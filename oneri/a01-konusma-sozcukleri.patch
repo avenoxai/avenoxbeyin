@@ -1,0 +1,824 @@
+diff --git a/HAKEM.md b/HAKEM.md
+new file mode 100644
+index 000000000..aeaa84e3f
+--- /dev/null
++++ b/HAKEM.md
+@@ -0,0 +1,52 @@
++MERGE AFTER CHANGES (remove rarity pruning and preserve subject words)
++
++The changes are in this worktree. The useful gain is fewer irrelevant notes.
++On my larger vault the submitted lane lost six top-three hits, including a school bus fee.
++The repair recovered five. It still missed one answer the parent found.
++
++## Paired measurements
++
++I compared b29a5981a, 850015199 and the repaired tree on Python 3.11.14.
++Each row counts strict context at limit three. Wrong-only includes any result on an absent topic.
++
++| Measure | Parent | Submitted | Repaired |
++|---|---:|---:|---:|
++| Author, 456 notes, top three / 120 | 108 | 115 | 113 |
++| Author, correct silence / 30 | 16 | 28 | 26 |
++| Author, wrong-only / 150 | 23 | 4 | 6 |
++| Author, candidates scored | 7,677 | 837 | 3,528 |
++| Mine, 40 notes, top three / 40 | 40 | 35 | 39 |
++| Mine, 40 notes, correct silence / 20 | 7 | 20 | 20 |
++| Mine, 160 notes, first / 40 | 37 | 31 | 38 |
++| Mine, 160 notes, top three / 40 | 39 | 33 | 38 |
++| Mine, 160 notes, correct silence / 20 | 8 | 20 | 20 |
++| Mine, 160 notes, wrong-only / 60 | 12 | 2 | 0 |
++| Mine, 160 notes, candidates scored | 437 | 143 | 215 |
++
++I reproduced the author's counts. All 150 repaired rankings agreed with synced Markdown and SQLite.
++I wrote 36 Turkish challenges, then 24 more prompts after the repair. Both synthetic vaults used the same 60.
++They covered chores, school, pets, names, digressions and absent topics. The larger one added 120 diary entries.
++On the later 16 answerable prompts in that vault, hits were 15, 14 and 14 respectively.
++
++## Repairs and checks
++
++- Two rare words about an emergency bag could displace every word of the school fee question.
++  I restored ordinary ranking in strict and advisor searches and replaced a test that required a typed miss.
++- Cleanup now distinguishes “sunu” from “şunu”, keeps names like Barış Bakar and Ben Soltan,
++  and preserves a single topic when the passage tokenizer already ignored the surrounding particles.
++- 156 focused tests passed. No private or stale note surfaced. Markdown bytes were unchanged.
++  I synced the same vault under the parent, repair and parent again. All 60 original rankings returned on rollback.
++  SQLite passed integrity checks at each step.
++- The read-only hook projection on 160 notes rendered 37,714 / 26,591 / 28,305 characters across 60 turns.
++  I did not measure tokens. In 240 alternating pairs the median saving was 0.5 ms with cleanup enabled.
++
++## Open
++
++Removing “diye” lost a carpet cleaner lookup whose only other match was “halı”.
++Keeping it added a false injection on the author's lavender oil question. Lowercase names can still disappear.
++An update invalidates fast source checks until sync. Windows, installed hook startup and real dictation remain untested.
++
++## Best next step
++
++Blindly score the parent and repair on a fresh set of naturally dictated, labeled questions from one vault,
++tracking each lost answer alongside each avoided injection.
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..ac2388501
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,87 @@
++# Verdict
++
++For Turkish dictation, Beyin put the intended note in the top three on 115 of 120 synthetic requests, up from 108.
++It correctly stayed silent on 28 of 30 unanswerable prompts, up from 16, and wrong-only results fell from 23 to 4 across all 150 prompts.
++I recommend merging now for relevance, with real-world recall and hook latency still to be confirmed.
++
++## What I measured
++
++`bench/spoken_tr.py` reads 150 individually written Turkish prompts from `bench/spoken_tr_dev.tsv` and `bench/spoken_tr_holdout.tsv`.
++The 90 development cases include seven extended digressions of 35–60 words, added after selecting the rule.
++The 60 independently written holdout prompts stayed out of tuning. Both sets search the same synthetic vault.
++Only the first three TSV fields generate notes. The prompt field never enters the index.
++There are 120 targets, 120 same-title notes for other names, 120 same-name notes on adjacent topics and 96 conversational notes.
++The notes include randomly placed surrounding prose. The default seed is 317.
++
++| Strict passage context, limit 3 | Before b29a5981a | After 850015199 |
++|---|---:|---:|
++| Intended note first | 103/120 | 111/120 |
++| Intended note in first three | 108/120 | 115/120 |
++| Correct silence | 16/30 | 28/30 |
++| Wrong notes only | 23/150 | 4/150 |
++| Silence despite an answer | 3/120 | 3/120 |
++| Holdout top three | 46/50 | 47/50 |
++| Holdout correct silence | 5/10 | 8/10 |
++| Holdout wrong notes only | 6/60 | 2/60 |
++| Index words requested, summed across prompts | 1,695 | 1,306 |
++| Candidate passages scored | 7,677 | 837 |
++| Warm query construction and ranking, 150 prompts | 78.70 ms | 27.66 ms |
++
++Wrong-only means a nonempty top three without the target, including any injection on a no-answer prompt.
++All seven gained hits and twelve gained silences were improvements on individual prompts. No correct top-three hit or correct silence was lost.
++For the opening example, three voice memos gave way to the right customer offer first and a different customer's offer second.
++The stems for customer, sent and offer occurred in 16, 1 and 4 sources respectively. Yesterday's occurred in 84.
++
++Timings are medians of nine batches on Python 3.11.14 with warm postings, excluding file I/O and sync.
++Both versions also matched the ordered IDs from a freshly synced Markdown and SQLite vault on every prompt.
++On the example alone, full strict context took 14.55 ms off and 13.84 ms on in nine alternating pairs on the same store.
++The shared machine was noisy. The reliable saving is 89% fewer candidate passages. I would make no hook speed claim.
++Across prose seeds 0–4, top-three hits rose from 104–111 to 114–116 and wrong-only results fell from 20–27 to 4 each time.
++With surrounding prose removed, hits went from 115 to 120 and wrong-only results from 11 to 2.
++
++### Repeat from the worktree root
++
++```sh
++old=$(mktemp -d /tmp/spoken-before.XXXXXXXX)
++export TMPDIR="$old"
++for f in beyin_v3.py beyin_v3_passage.py beyin_v3_sync.py; do
++  git show "b29a5981a:template/.claude/scripts/$f" > "$old/$f"
++done
++python3.11 -I -B bench/spoken_tr.py --scripts "$old" --check
++python3.11 -I -B bench/spoken_tr.py --check
++python3.11 -I -B bench/spoken_tr.py --alternatives
++PYTHONPATH=tests python3.11 -s -B -m unittest tests.v3_spoken_query_test
++```
++
++Replace `--check` in both measurements with `--short` or `--seed 0` through `--seed 4` for the sensitivity checks.
++
++## Implementation and review
++
++- `template/.claude/scripts/beyin_v3.py` makes a search copy for strict whole-note fallback and hook coverage.
++  It requires 5–120 whitespace-separated words, at most 1,500 characters, one conversational cue and at least two filler or request words.
++  It matches exact folded surfaces before stemming and preserves uppercase terms such as BI. Explicit search and stored text are unchanged.
++- `template/.claude/scripts/beyin_v3_passage.py` shares the cleanup across early abstention, strict ranking and the advisor's loose order.
++  With at least two supported clues it keeps terms present in at most one tenth of eligible sources, rounded down with a minimum of one.
++  Alternate roots remain available. Compounds and explicit identifiers keep their normal scoring. No new index reads or schema changes.
++- Review the single-word boundary. Stripping a multiword request down to one ordinary clue causes silence. A literal code such as D-68 still works.
++  A common customer name can lose weight when two incidental terms are rare. Lowercase names that sound like fillers can disappear from the search copy.
++- All five new tests in `tests/v3_spoken_query_test.py` failed against the parent and passed on Python 3.11–3.14.
++  The final 3.11 rerun passed 164 tests, one module or class at a time, including Turkish, particles, identifiers, long prompts, short subjects,
++  PassageContextTest, StrictRetrieveTest and QueryTermCoverageTest. Synthetic private and stale sources stayed excluded.
++
++## Next steps in order of value
++
++1. **Measure transfer (S).** Estimate the gain on the maintainer's 40 harder prompts. Run both revisions locally with the same labels and retain only aggregate paired outcomes.
++2. **Recover long requests (M).** Target the two remaining wrong answers on positive prompts, rows 7 and 14. Compare a nearby name and topic pair against scattered rare terms using existing postings. Keep the same floor and require no new false injections.
++3. **Reduce false injections (S).** Target the two remaining no-answer failures, rows 144 and 147. Add fresh synthetic continuation and absent-topic pairs before testing whether one conversational cue plus only common matches warrants silence.
++
++## Tried and rejected
++
++On the 90 development cases, cleanup alone scored 66/70 hits, 18/20 correct silences and four wrong-only results.
++Keeping just two known terms by rarity, latest position or repetition scored 55, 45 and 53 hits respectively.
++Two-word selection often discarded the customer or the differentiating detail. The selected rule scored 68 hits, 20 correct silences and two wrong-only results.
++
++## Not checked
++
++No real vault, audio transcription, external service, full suite, installed agent hook, Windows or Linux run.
++The named synthetic notes make the baseline much easier than the reported 9–15 hits in 40 real prompts. These numbers cannot predict that vault's absolute recall.
+diff --git a/bench/spoken_tr.py b/bench/spoken_tr.py
+new file mode 100644
+index 000000000..e3e9eec96
+--- /dev/null
++++ b/bench/spoken_tr.py
+@@ -0,0 +1,256 @@
++"""Synthetic Turkish dictation. Run python bench/spoken_tr.py [--check] [--scripts DIR].
++
++Each TSV row is name, short title, note body, dictation. Dashes mean there is no
++answer. Only the first three fields build the vault. The fourth is never indexed.
++Timing isolates query construction and ranking on warm postings. --check also
++verifies every result against a synced Markdown vault and times one full request.
++"""
++import argparse
++from collections import Counter
++from pathlib import Path
++import random
++import re
++from statistics import median
++import sys
++import tempfile
++import time
++
++HERE = Path(__file__).resolve().parent
++sys.path.insert(0, str(HERE.parent / "template/.claude/scripts"))
++
++# Siblings share the customer and the first title word, or the entire
++# title with another customer. Also include conversational meeting notes.
++SIBLINGS = (
++    ("görüşmesi", "Geçen hafta ekipten iki kişi geldi. Önce ihtiyaçları yazıp gönderelim."),
++    ("bütçesi", "Dünkü hesap tutmadı. Fiyatı yeniden sorup aylık bütçeye bakalım."),
++    ("sunumu", "İlk taslak hazır. Tasarım tarafında birkaç küçük değişiklik kaldı."),
++    ("talebi", "Takip listesine ekledim. Bir ara durumunu kontrol eder misin?"),
++    ("planı", "Şimdi karar vermiyoruz. Tarih netleşince tekrar konuşalım."),
++    ("denetimi", "Kontrol için ayrı bir ekip gerekli. Süre tahmini iki gün."),
++)
++BACKGROUND = (
++    ("Toplantı özeti", "Geçen gün konuştuğumuz konular vardı. Ben şimdi takvime baktım, cuma uygun."),
++    ("Kayıt dökümü", "Ya bir şey diyeceğim, hani geçen konuşmuştuk ya, onu bi kontrol eder misin?"),
++    ("Haftalık işler", "Önce masraf fişlerini al, sonra yeni müşteriye bilgi ver. Bunu unutma."),
++    ("Geri dönüş", "Hani geçen hafta bir şey demiştik ya, onu ben bulamadım. Tekrar yollar mısın?"),
++    ("Gün sonu", "Ekip çıktı. Şimdi şu dünkü notlara bir bak, gerisini sabah hallederiz."),
++    ("Ajanda", "Sabah ekip toplantısı var. Öğlen markayla konuş, sonra da ofisi ara."),
++    ("Sesli not", "Şuna bi baksana kanka, o gün bir sorun vardı ya. Tamam, sonra konuşuruz."),
++    ("Haftalık plan", "Perşembe dosyayı yollarız. Şimdi işi bitirelim de sonra bakarız."),
++)
++
++# Optional surrounding prose for all four kinds of note. One block, like
++# ordinary notes taken in a hurry. No answer text is copied across sources.
++CONTEXT = (
++    "Geçen hafta telefonda konuştuklarımızı buraya yazıyorum. Bir kısmı değişti, "
++    "eski mesajı bulunca iki listeyi yan yana koyup üzerinden geçeceğim.",
++    "Bunu ilk başta başka türlü düşünmüştüm ama zamanı yetirmemiz zor görünüyor. "
++    "Hemen karar vermeye gerek yok, önce herkes kendi kısmına bir baksın.",
++    "Yarın sabah çıkmadan önce bir kez daha kontrol edilecek. Ben akşam dönerken "
++    "uğrayıp eksik kalanları alabilirim, yalnız geç saatte kimseyi bulamayabilirim.",
++    "Gelen cevap çok net değildi. Bir daha sorunca aynı şeyi söylediler. "
++    "Uygun olursa önümüzdeki hafta kısa bir görüşme yapıp sonucu buraya eklerim.",
++    "İlk görüşmede alınan notlar henüz tam değil. İki seçenek arasındaki farkı "
++    "anlamak için ayrıntı istedik. Cuma gününe kadar haber vereceklerini söylediler.",
++    "Bende kalan son bilgi bu. Sonra bir değişiklik olduysa onu kaçırmış olabilirim. "
++    "Eski halini de burada bırakıyorum ki bir ay sonra bakınca ne yaptığımız anlaşılsın.",
++    "Bugün tekrar gündeme geldi. Aslında geçen ay da konuşmuştuk ama araya başka "
++    "işler girdi. Bu sefer unutmamak için takvime bir hatırlatma ekledim.",
++    "Şimdilik böyle kalsın dedik. Ablam dün akşam mesaj atmış, ben sabah gördüm. "
++    "Onun da aklına bir şey gelmiş, hafta sonu buluşunca anlatacak.",
++    "Tekrar lazım olursa diye fotoğrafları da aynı klasöre koydum. Dünkü konuşmanın "
++    "devamı grupta kaldı, oradan bakmak daha kolay olur diye düşünüyorum.",
++    "Önceki denemede bir sorun çıkmıştı, o yüzden bu defa erken başladık. "
++    "İlk adımı beraber yaparız, kalanını ben tek başıma hallederim.",
++    "İki kişi daha aynı noktaya dikkat çekti. Şimdi herkesin fikrini aldığımıza "
++    "göre haftaya tekrar baştan konuşmaya gerek kalmayacak diye umuyorum.",
++    "Ayrı ayrı yazmak yerine hepsini tek yerde topladım. Arada eksikler olabilir. "
++    "Özellikle tarihleri bir kez daha kontrol etmem lazım.",
++)
++
++
++def corpus(short=False, seed=317):
++    rows = []
++    for split in ("dev", "holdout"):
++        path = HERE / f"spoken_tr_{split}.tsv"
++        for line in path.read_text(encoding="utf-8").splitlines():
++            name, title, body, prompt = line.split("\t")
++            rows.append((split, name, title, body, prompt))
++    names = list(dict.fromkeys(name for _, name, *_ in rows if name != "-"))
++    rng = random.Random(183)
++    prose = random.Random(seed)
++    notes, cases = [], []
++
++    def note(name, title, body):
++        key = f"n{rng.getrandbits(32):08x}"
++        label = f"{name} / {title}"
++        if not short:
++            parts = prose.sample(CONTEXT, prose.choice((0, 1, 1, 2, 2, 3)))
++            parts.insert(prose.randrange(len(parts) + 1), body)
++            body = " ".join(parts)
++        notes.append(dict(id=key, title=label, source=f"notes/{key}.md",
++                          text=f"# {label}\n\n{body}\n", facts={}, kind="note",
++                          visibility="internal", status="active",
++                          updated_at=f"2026-10-{rng.randint(1, 28):02d}T12:00:00Z"))
++        return key
++
++    for n, (split, name, title, body, prompt) in enumerate(rows):
++        wanted = None
++        if name != "-":
++            wanted = note(name, title, body)
++            other = names[(names.index(name) + 7) % len(names)]
++            note(other, title, "Önceki dönem için kayıt kapandı. Arşivden eski belgeler istenebilir.")
++            suffix, detail = SIBLINGS[n % len(SIBLINGS)]
++            note(name, title.split()[0] + " " + suffix, detail)
++        cases.append((split, prompt, wanted))
++    for n, name in enumerate(names):
++        for title, body in BACKGROUND[4 * (n % 2):4 * (n % 2) + 4]:
++            note(name, title, body)
++    assert len(notes) == len({r["id"] for r in notes}) == 456
++    assert len(cases) == len({q for _, q, _ in cases}) == 150
++    assert sum(key is None for _, _, key in cases) == 30
++    return sorted(notes, key=lambda r: r["id"]), cases
++
++
++def score(cases, results):
++    hits = first = answered = wrong = silent = 0
++    for (_, _, wanted), ids in zip(cases, results, strict=True):
++        if wanted:
++            answered += 1
++            hits += wanted in ids
++            first += wanted in ids[:1]
++        else:
++            silent += not ids
++        wrong += bool(ids) and wanted not in ids
++    return (f"top1={first}/{answered} top3={hits}/{answered} "
++            f"silent={silent}/{len(cases) - answered} wrong_only={wrong}/{len(cases)}")
++
++
++def run(p, notes, cases, root, check, alternatives):
++    state = root / "state"
++    state.mkdir()
++    # Read the union once. Each query sees only its own requested words,
++    # exactly like a warm read, without disk I/O dominating the comparison.
++    prepare = getattr(p, "_prompt_terms", p._query_terms)
++    subject = getattr(p, "_spoken_topic", lambda query: query)
++    words = set()
++    for _, query, _ in cases:
++        terms, compounds, *_ = prepare(query, p.STOPWORDS)
++        words.update(p._query_lookups(query, terms, compounds, p.STOPWORDS))
++    p.build(state, notes)
++    warm = p.build(state, notes, words=words)
++    assert warm.cached == len(notes)
++    work = Counter()
++
++    class Counted(p.Index):
++        def candidates(self, words, minimum, exempt):
++            rows = super().candidates(words, minimum, exempt)
++            work.update(calls=1, candidates=len(rows), probes=len(words))
++            return rows
++
++    def lookup(query, cls, variant=None):
++        # Only the original lane (850015199) passed a pruning flag to search.
++        terms, compounds, *prune = prepare(query, p.STOPWORDS)
++        keys = p._query_lookups(query, terms, compounds, p.STOPWORDS)
++        if cls is Counted:
++            work.update(lookups=len(keys))
++        if terms <= p.ACK_WORDS:
++            return []
++        index = cls(notes, {}, keys, warm._snapshot, warm._stored)
++        if variant and subject(query) != query:
++            prune = []  # keep the same surface cleanup in every comparison
++            if variant != "words":
++                import beyin_v3 as core
++                df = index.source_df
++                present = terms.intersection(df)
++                if len(present) >= 2:
++                    counts = core._token_counts(query)
++                    position = {core._stem(w): i for i, w in enumerate(re.findall("[a-z0-9]+", core._fold(query)))}
++
++                    def priority(t):
++                        return (-(counts[t] if variant == "repeat" else 0),
++                                -(position[t] if variant == "late" else 0), df[t], t)
++
++                    terms = set(sorted(present, key=priority)[:2])
++        topic, links = p._link_topic(query, terms)
++        rows = p.search(index, terms, 3, compounds=compounds, with_runner_up=True,
++                        cases=p._query_cases(query, terms, p.STOPWORDS),
++                        dotted_names=p._query_dotted_names(topic), link_terms=links,
++                        **({"spoken": True} if prune and prune[0] else {}))
++        if not rows and len(terms) > 1:
++            rows = p._named_request(index, notes, query, terms, p.STOPWORDS, p.FLOOR, {})
++        return [first[0]["id"] for _, first, _ in rows]
++
++    results = [lookup(q, Counted) for _, q, _ in cases]
++    print(len(notes), "notes", score(cases, results), dict(work))
++    print("top3 misses and false injections by 1-based prompt number:",
++          [i for i, ((_, _, wanted), ids) in enumerate(zip(cases, results), 1)
++           if (wanted and wanted not in ids) or (not wanted and ids)])
++    for split in ("dev", "holdout"):
++        subset = [(c, ids) for c, ids in zip(cases, results) if c[0] == split]
++        if subset:
++            print(split, score(*zip(*subset)))
++    durations, cpu = [], []
++    for _ in range(9):
++        start, busy = time.perf_counter(), time.process_time()
++        again = [lookup(q, p.Index) for _, q, _ in cases]
++        cpu.append(1000 * (time.process_time() - busy))
++        durations.append(1000 * (time.perf_counter() - start))
++        assert results == again
++    print(f"median of 9 batches: {median(durations):.2f} ms wall, {median(cpu):.2f} ms CPU", flush=True)
++    if alternatives:
++        for variant in ("words", "rarest", "late", "repeat"):
++            trial = [lookup(q, p.Index, variant) for _, q, _ in cases]
++            print(variant, score(cases, trial))
++    if check:
++        from beyin_v3_sync import SyncEngine
++        vault = root / "vault"
++        (vault / "notes").mkdir(parents=True)
++        for r in notes:
++            header = f"---\nid: {r['id']}\ntitle: {r['title']}\nupdated_at: {r['updated_at']}\n---\n"
++            (vault / r["source"]).write_bytes((header + r["text"]).encode("utf-8"))
++        engine = SyncEngine(vault, root / "runtime")
++        engine.sync(index_only=True)
++        store = engine.store
++        assert len(store._records()) == len(notes)
++        p.build(store.state_dir, store._records())
++        for (_, query, _), ids in zip(cases, results):
++            actual = p.context_for(store, "claude", query, limit=3)
++            assert [r["id"] for r in actual["records"]] == ids, query
++        print("Markdown + SQLite results agree on all", len(cases), "prompts")
++        # Isolate the effect on wall time from load changes between processes.
++        # Alternate on/off on the same synced store, outside initial indexing.
++        if hasattr(p, "_spoken_topic"):
++            from unittest.mock import patch
++            full = {"off": [], "on": []}
++            for n in range(9):
++                for mode in (("on", "off") if n % 2 else ("off", "on")):
++                    fn = p._spoken_topic if mode == "on" else lambda q: q
++                    with patch.object(p, "_spoken_topic", fn):
++                        start = time.perf_counter()
++                        actual = p.context_for(store, "claude", cases[0][1], limit=3)
++                        full[mode].append(1000 * (time.perf_counter() - start))
++                    if mode == "on":
++                        assert [r["id"] for r in actual["records"]] == results[0]
++            print("first prompt, full context ms, median of 9 alternating pairs:",
++                  {k: round(median(v), 2) for k, v in full.items()})
++        store.close()
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--scripts", type=Path, help="compare a saved runtime with this same fixture")
++    parser.add_argument("--dev", action="store_true", help="leave holdout prompts unused")
++    parser.add_argument("--short", action="store_true", help="just the answer cards without surrounding prose")
++    parser.add_argument("--seed", type=int, default=317, help="change only the surrounding prose")
++    parser.add_argument("--check", action="store_true", help="also verify full strict passage context")
++    parser.add_argument("--alternatives", action="store_true", help="score simpler selection rules on dev")
++    args = parser.parse_args()
++    if args.scripts:
++        sys.path.insert(0, str(args.scripts.resolve()))
++    import beyin_v3_passage as passage
++    notes, cases = corpus(args.short, args.seed)
++    if args.dev or args.alternatives:
++        cases = [c for c in cases if c[0] == "dev"]
++    with tempfile.TemporaryDirectory(prefix="v3-spoken-") as temp:
++        run(passage, notes, cases, Path(temp), args.check, args.alternatives)
+diff --git a/bench/spoken_tr_dev.tsv b/bench/spoken_tr_dev.tsv
+new file mode 100644
+index 000000000..130731520
+--- /dev/null
++++ b/bench/spoken_tr_dev.tsv
+@@ -0,0 +1,90 @@
++Kavak	Müşteri teklifi	Müşteriye yolladığımız teklif iki taksit ve ücretsiz kurulum içeriyor. İndirim süresi on gün.	kanka şu dünkü şeye bi baksana hani müşteriye yolladığımız teklif vardı ya
++Kavak	Teslim çizelgesi	İlk teslim pilot gruba salı günü. Kalan paketler haftaya çıkacak.	kavağın şu teslim işini konuşmuştuk ya pilot ne zamandı bi hatırlatsana
++Kavak	Yenileme bedeli	Yıllık bakım bedeli için döviz kuru ocakta sabitlenecek.	ya şimdi müşteriden çıktım bizimkiler her sene aynı şeyi soruyolar ben de her seferinde karıştırıyorum bu döviz kuru bakım için ne zaman sabitleniyo
++Kavak	Bayilik sözleşmesi	Bayi bölgesi dışında satış yapamaz. İmza için merkez ofisi bekliyoruz.	kavak bayilik sözleşmesinde hani şey vardı ya bölgeyle ilgili bi bakar mısın
++Kavak	İade kargosu	Depoya geri gelen numunenin kargo masrafı bize ait.	şey kavak iade kargosu kime kalıyodu
++Poyraz	Checkout timeout	Mobil checkout sırasında ödeme dönüşü için timeout sekiz saniyeye çıktı.	abi poyraz checkout takılıyodu ya şu timeout kaç oldu en son
++Poyraz	Push bildirimi	Bildirim izni ilk açılış yerine sipariş sonrası istenecek.	şimdi bi saniye hani poyrazda push olayı vardı ya onu ne yapmıştık ben dün uygulamayı silip baştan kurdum falan bi şey sormadı bana sonra dedim acaba telefondan mı kapattım ayarlara da baktım orda da görünmüyo yani en başta mı soruyoruz yoksa ben bi şey yaptıktan sonra mı çıkıyodu o kutu
++Poyraz	İndirim kuponu	Sepette tek kupon geçerli. Hediye kartı varsa kupon alanını kapatıyoruz.	poyraz indirim kuponlarını tekrar bi kontrol eder misin
++Poyraz	Sipariş takibi	Kargo takip bağlantısı eposta ile gidecek. Mobil ekranda bağlantı görünmeyecek.	geçen gün konuşurken bi şey dedin de ben tam hatırlamıyorum poyrazda şu kargo takip linkini telefonda mı görüyorum yoksa mail mi geliyo bana sadece bunu söyle yeter
++Poyraz	Ödeme iadesi	Çift çekim durumunda iade muhasebe onayından sonra otomatik başlar.	poyrz ödeme iadesiyle ilgili ne vardı hani çift çekim olunca
++Morfil	Staging deploy	Staging ortamına etiket atınca deploy başlıyor. Önce worker ayağa kalkmalı.	ya morfil staging deploy sırasını bi söylesene
++Morfil	Worker kuyruğu	Yavaş görevleri ayrı kuyruğa alıyoruz. Worker sayısı geceleri ikiye düşer.	aklıma gelmişken dün gece grafiği açtım böyle inip çıkmış önce dedim servis gitti herhalde sonra şey geldi aklıma biz geceleri worker sayısını mı düşürüyoduk kaçtı o
++Morfil	Cache süresi	Ürün listesi cache için süre beş dakika. Stok değişimi beklemeyi atlar.	morfil cache kaçtı ya hani süresi
++Morfil	Webhook retry	Geciken bildirimler için webhook tekrar aralığı yarım dakika. Retry üç kez deneniyor.	ee şey morfil webhok retry meselesine bakabilir misin bir ara onu niye öyle yaptık çünkü ben şimdi loglara bakarken arka arkaya aynı satırı görüyorum ondan sonra baya bi boşluk var tekrar geliyor dün akşam da aynısı olmuş acaba iki yerden birden mi gönderiyoruz diyecektim de belki bilerek böyle ayarlamışızdır sen bi eski kararı bul sadece kodu elleme şimdilik
++Morfil	Sürüm takvimi	Android beta sürümü çarşamba, iOS için cuma hedeflendi.	morfil android beta
++Sedir	Kahvaltı menüsü	Hafta sonu kahvaltısına menemen ve ev yapımı ekmek eklendi.	ya ben şimdi marketteyim sedir kahvaltı menüsünde ne vardı bi hatırlatır mısın
++Sedir	Teras rezervasyonu	Teras için on iki kişilik masa ayrıldı. Yağmurda alt salona geçilecek.	bi de yağmur gösteriyor cumartesi için şemsiyeyi alırım da hani teras için masa ayırttık ya ben orayı aradığımda kadın bi şey anlatmıştı bana o gün dışarıdaydım otobüs geçiyodu tam duymadım sonra mesaj attı onu da ben sana okuyup bir yere yazdırmıştım galiba şimdi gruba herkes ayrı ayrı yazıyor iptal mi diye ben de bilmiyorum yani yağmurda nereye geçiyoruz bi baksana
++Sedir	Kahve siparişi	Filtre kahve için iki kilo çekirdek gerekiyor. Öğütme kalın olacak.	kanka sedir kahve kahve şey siparişine bi bakar mısın
++Sedir	Çocuk atölyesi	Cumartesi çocuklar seramik boyayacak. Önlükleri mekan verecek.	şu sedir çocuk atölyesini bulsana hani önlük falan diyoduk
++Sedir	Vitrin ölçüsü	Ön vitrin genişliği iki metre. Afiş için köşede boşluk bırakılacak.	sedrin vitrin ölçüsü neydi acaba onu bana bi çıkarıver
++Lodos	DNS geçişi	Alan adı taşınmadan önce TTL değeri beş dakikaya çekilecek.	lodos dns geçişinde şey vardı ya ttl neydi
++Lodos	Arama filtresi	Filtre panelinde şehir ve mahalle alanları beraber görünecek.	şimdi toplantıdayım cevap vericem de hani lodos arama filtresinde mahalle var mıydı bi baksana ben sadece şehir demişim galiba ama emin değilim şimdi
++Lodos	Renk paleti	Ana renk turkuaz kaldı. Koyu mod için kontrast artırılacak.	lodos renk paletine bi daha bakalım mı
++Lodos	Yük testi	Eş zamanlı kullanıcı denemesinde darboğaz görsel sunucusuydu.	abi lodos yük testini diyorum hani niye yavaşlamıştı
++Lodos	Alan adı faturası	Yenileme faturası yıllık kesilecek ve ödeme karttan çekilecek.	lodosun alan adı faturasını nereye atmıştık hatırlıyor musun
++İncir	Okul servisi	Sabah servisi doğu kapısından kalkıyor. Hareket saati yedi buçuk.	ya incir servis saatini bi söyler misin hani okulun
++İncir	Kitap listesi	Üçüncü sınıf okuma listesine iki masal kitabı ekledik.	incir kitap listesi neydi ya
++İncir	Yüzme kursu	Yüzme dersi için bone ve gözlük getirmek gerekiyor.	ben şimdi okulun ordayım havuzun önüne geldim bir şey eksik gibi yüzme için bone dışında ne lazımdı bi bakıversene gözlük müydü
++İncir	Gezi izni	Müze gezisi izin kağıdını perşembeye kadar imzalayıp sınıfa bırakacağız.	ben dün bir şey unuttum galiba şu incir müze gezisiyle ilgili bi kağıt vardı ya
++İncir	Veli toplantısı	Toplantı kütüphanede olacak. Öğretmenler notları tek tek anlatacak.	incir veli toplantısı nerdeydi
++Mercan	Dalış noktası	Resif turuna tekneyle gidiliyor. Dalış için sabah rüzgarı kontrol edilecek.	mercan dalış için hani şu şey vardı ya resif mi koy mu neresi
++Mercan	Dönüş bileti	Dönüş otobüsü pazartesi gece hareket ediyor. Koltuk numarası on dört.	kanka mercan dönüş biletini bi açsana ben yanlış günü mü aldım acaba
++Mercan	Çadır alanı	Kamp yerinde priz yok. Çadır için kum kazığı götür.	ya mercan çadır alanında elektrik var mıydı bi baksana
++Mercan	Bisiklet rotası	Sahil rotası iskelede bitiyor. Bisiklet kiralama otelin yanında.	bi dakika haritayı açtım da ters taraftayım galiba ben şunu bi hatırlat mercan bisiklet rotasını nerde bitiriyoduk ona göre oteli arıycam
++Mercan	Otobüs durağı	İlçe merkezindeki eski fırının önünden kalkan minibüse binilecek.	şey otobüs değil de minibüs nerde duruyordu mercanda
++Kumru	Podcast intro	Giriş kaydı on saniye olacak. Konuk adı intro sonuna eklenecek.	bi dakika kumru podcast intro süresini konuşmuştuk ya kaç dedik
++Kumru	Konuk takvimi	İlk bölümde bir mimar var. İkinci kayıt haftaya ertelendi.	kumru konuk takvimini göstersene
++Kumru	Kapak tasarımı	Kare kapak görseli için turuncu zemin ve siyah başlık seçtik.	kumru kapak şeyini hani tasarımı nasıl yapıyoduk biz
++Kumru	Sponsor metni	Sponsor anonsu bölüm ortasına taşınacak. İndirim kodu seslendirilmeyecek.	hani geçen hafta konuşmuştuk ya sonra ben de yazmayı unuttum kumru sponsor kısmı nereye geliyordu şey metni yani giriş dedim de yok galiba o başka bölümdü
++Kumru	Mikrofon ayarı	Yaka mikrofonu düşük kazançla odadaki yankıyı daha az alıyor.	kumru mikrofn ayarı için bi bakabilir miyiz
++Yelken	CSV export	Türkçe Excel için export noktalı virgül kullanıyor. UTF kodlaması korunuyor.	ya yelken csv export neyle ayırıyoduk bi baksana
++Yelken	Parola ekranı	Giriş ekranında şifremi unuttum bağlantısı altta kalacak.	şimdi bi şey sorcam ben dün bi tasarım gördüm sağ üste koymuşlar biz şifremi unuttum bağlantısını nereye koymuştuk hatırlıyor musun yani telefondan açınca klavye ekranın yarısını kaplıyo ya orada ben metni göremiyordum demiştim siz de onu bi yere taşıdık dediniz ben şimdi eski ekran görüntüsüne bakıyorum herhalde çünkü hala aynı yerde duruyo
++Yelken	Tablo sıralama	Önce teslim tarihi sonra müşteri adına göre sıralama yapılacak.	yelkende tablo sıralama nasıldı bi hatırlatsana
++Yelken	Dark mode	Karanlık temada grafik çizgisi açık gri. Dark mode seçimi cihazda saklanıyor.	dark mode dark mode ya yelken için ne diyorduk biz
++Yelken	Migration rollback	Eski sütunu düşürmeden önce veriyi kopyala. Rollback için ters migration hazır.	abi yelken migrasyon rollback mevzusuna bi bakar mısın
++Keten	Terzi provası	İkinci prova cuma öğleden sonra. Paça ölçüsü o gün kesinleşecek.	kanka keten prova ne zamandı hani terziye gidicektik ya
++Keten	Perde kumaşı	Salon perdesi için kırık beyaz kumaş seçtik. İki kanat yeterli.	şu keten perde kumaşını nerden aldık acaba bi bak
++Keten	Dikiş makinesi	Masura kapağı değişecek. Servis makineyi pazartesi alıyor.	ya makine yine takılıyo servisi arayacaktım da önce sana bi sorayım bizdeki dikiş makinesinin neresi bozuktu hani masura mı bir şey demişlerdi ya
++Keten	Kalıp dosyası	Çanta kalıbını gerçek ölçekte basmak için yazıcıda ölçeklemeyi kapat.	keten kalıp hani şey çanta için olan dosyayı bulabilir misin
++Keten	Fuar standı	Stand için iki askı ve bir masa ayırtıldı. Nakliye perşembe gelecek.	keten fuar standı
++Defne	Balkon sulama	Biber fidelerini sabah suluyoruz. Damla sulama saati yediye ayarlı.	şey defne balkon sulama saatini bi kontrol edelim
++Defne	Kombi bakımı	Yıllık bakım için yetkili servis salı öğlen gelecek.	ya defne kombi işine bi bakıver hani bakım için aramıştık
++Defne	Aidat artışı	Yönetim kararıyla aidat marttan itibaren zamlı ödenecek.	defnenin şu aidat artışı ne zaman başlıyodu hatırlıyor musun bana geçen ay başka bir rakam söylediler şimdi bi daha sorup rezil olmayayım az önce kapıda komşuyla denk geldim o da eski tutarı yatırmış ama diyor ki belki farkını sonradan isterler onu ben de bilmiyorum toplantıya gidememiştim zaten sadece hangi aydan itibaren yeni tutar onu bulsan yeter
++Defne	Kapı zili	Daire zili için pil alınacak. Dış kapıdaki düğme sağlam.	önce şunu halledelim dedim de defne kapı zili için ne alınacaktı ya
++Defne	Taşınma kolileri	Kitaplar küçük kolilere girecek. Kırılacak eşya ayrı araçla taşınacak.	ee defne taşınma kolileriyle ilgili yazmıştık ya onu bulsana
++Turna	Koşu antrenmanı	İlk tur yavaş tempo. Koşu sonrası esneme için on dakika ayır.	ben yoldayım şimdi turna koşu planını bi hatırlatır mısın bana
++Turna	Yarış kaydı	Yarış çipi başlangıç noktasındaki kayıt masasından alınacak.	turna yarış kaydı hani çip meselesi vardı ya
++Turna	Saha kirası	Kapalı saha ücreti kişi başına bölünecek. Kira peşin isteniyor.	şimdi millet bana para atıyor açıkçası karıştırdım yine ben kapalı saha için kişi başına ne ödememiz gerekiyordu onu bi çıkarsana
++Turna	Forma baskısı	Sırt numarası beyaz basılacak. Forma rengi lacivert olacak.	turna formaları için hangi renk baskıydı bi baksana
++Turna	Antrenör görüşmesi	Antrenörle çevrim içi görüşme pazar akşamına alındı.	abi turna antrenör olayı şey hangi gündü görüşme
++Çınar	Toplantı odası	Projeksiyon için büyük odayı ayırttık. Bağlantı kablosu dolapta.	çınar toplantı odasını biz dün mü ayırdık bi kontrol et
++Çınar	Matbaa teslimi	Matbaa kitapçıkları iki kutu halinde danışmaya getirecek.	ee şey çınar matbaa teslimi için ne demiştik biz
++Çınar	Konferans afişi	Afiş baskısı için konuşmacı fotoğrafları yarına kadar gelmeli.	cinar konfrans afisi hani fotograf lazimdi ya ona bi bakar misin
++Çınar	Salon yerleşimi	Sahnenin soluna iki sıra sandalye ekledik. Geçiş yolu açık kalacak.	ya çınarda salon yerleşimini en son nasıl bırakmıştık kapı tarafı boş kalsın diye sandalye eklemiycez dedik sonra ekledik mi öbür yana
++Çınar	Bilet ücreti	Öğrenci bileti yarı fiyatına. Erken kayıt indirimi aynı anda uygulanmıyor.	çınar bilet ücreti neydi kanka
++Sarnıç	Log rotation	Disk dolmadan log dosyalarını haftalık sıkıştır. Rotation kuralı pazar çalışıyor.	şimdi disk yine dolmuş da hani sarnıç log rotation vardı ya ne oldu o
++Sarnıç	Queue backlog	Toplu aktarım sırasında queue birikiyor. Backlog sınırı yükseltildi.	bi bakar mısın sarnıç queue backlog için neye karar vermişiz
++Sarnıç	Yedek denemesi	Şubat yedeğini boş sunucuya açtık. Geri yükleme tamamlandı.	sarnıç yedek denemesinde sorun var mıydı ya
++Sarnıç	Sağlık kontrolü	Health endpoint yalnızca servis çalışırsa olumlu yanıt dönüyor.	abi şey sarnıç health endpoint neye bakıyodu
++Sarnıç	Release branch	Acil düzeltmeler release dalına gidiyor. Ana branch gün sonunda eşitleniyor.	sarnic release branch konusu vardı ya hani önce ana dala mı atıyoruz yoksa öbürüne mi bi hatırlatsana şimdi yanlış yere gönderip sonra geri almayayım akşam akşam
++-	-	-	kanka şu dünkü şeye bi baksana hani vardı ya
++-	-	-	ya tamam şimdi kaldığımız yerden devam edelim
++-	-	-	şey sana bi şey soracaktım da unuttum dur şimdi önce şu elimdekini bırakayım ben telefondan konuşuyorum arada ses kesiliyo herhalde sen de yarısını duymadın galiba tamam tamam onu sonra söylerim sen şimdilik bir şey yapma
++-	-	-	abi bir saniye sesim geliyor mu şimdi
++-	-	-	hani geçen gün konuşmuştuk ya onu diyorum işte
++-	-	-	şunu bi daha söyler misin tam duyamadım
++-	-	-	vazgeçtim ya boş ver sonra bakarız
++-	-	-	şimdi ben ne diyodum heh tamam
++-	-	-	aklıma geldi bi baksana şuna ya
++-	-	-	bir de şey vardı onu sonra anlatırım
++-	-	-	bi bakar mısın kutup ışıkları hangi ayda görünüyor
++-	-	-	ya dün pizza hamuruna ne kadar maya koydum ben hani önce bir paket açtım sonra yarısını geri kaldırdım diye hatırlıyorum ama dolabı açtım şimdi iki tane yarım paket çıktı elimde senle konuşurken söylemiş miydim onu bi bakabilir misin akşama aynısını yapacağım çok güzel olmuştu
++-	-	-	hani akvaryum için fosfat ölçümü yapacaktık ona bi baksana
++-	-	-	kanka sence satrançta vezir mi daha değerli kale mi
++-	-	-	şey geçen gün lavanta yağı diye bi şey dediler ne o
++-	-	-	yelken gümrük beyannamesi vardı ya hatırlıyor musun
++-	-	-	abi lodos için arıcılık kursu ne zaman başlıyo
++-	-	-	kumru tarafında hani o piyano akordu vardı ya
++-	-	-	ya şu defne pasaport randevusunu bi bulsana
++-	-	-	ben şimdi tam anlayamadım da bisiklet lastiği kaç bar olmalı
+diff --git a/bench/spoken_tr_holdout.tsv b/bench/spoken_tr_holdout.tsv
+new file mode 100644
+index 000000000..23a70386f
+--- /dev/null
++++ b/bench/spoken_tr_holdout.tsv
+@@ -0,0 +1,60 @@
++Ardıçel	Bayi satış teklifi	Bayi kanalına iletilen teklif yüz kutu üzerinden hazırlandı. Sevkiyat bedelini ayrıca göstereceğiz.	abi ardıçel vardı ya hani bayiye yolladığımız teklif ne kadarlık bi şeydi
++Ardıçel	İade kargo kodu	İade için kargo kodu sadece üç iş günü geçerli. Süresi dolunca mağaza yenisini üretiyor.	ardıçelin şu iade kodu kaç gün gidiyodu bi bakıver
++Ardıçel	Vitrin fotoğrafları	Vitrin çekimini kapılar açılmadan yapalım dedik. Fotoğraflarda camdaki yansımayı azaltmak için filtre getirilecek.	şimdi ben sabah erkenden orda olucam ama boşuna da gitmiyim Ardıçel vitrin çekimini ne zamana koymuştuk hatırlatsana
++Ardıçel	Hafta sonu nöbeti	Cumartesi nöbeti öğlen başlayacak. Pazar günü çağrıları merkez ekip alıyor.	ardicel nobet pazar kim bakiyodu
++Ardıçel	Etiket yazıcısı	Raf etiketi basarken yazıcı kenardan kesiyordu. Kağıt genişliğini elli sekiz milimetre yapınca düzeldi.	şey ya ardıçelde yazıcı yine kenardan kesiyo geçen nasıl çözmüştük onu
++Kıyıtaş	İskele keşfi	İskele ayakları için keşif salı sabahına alındı. Tekne limanın doğusundan kalkacak.	kıyı taş iskele keşfi hangi gündü ya salı mıydı
++Kıyıtaş	Vinç kiralama	Vinç için günlük kiralama hafta içinde daha ucuz. Operatör ücrete dahil, yakıtı biz karşılıyoruz.	Kıyıtaş vinç kiralama işinde yakıt kimdendi
++Kıyıtaş	Balıkçı barınağı krokisi	Barınak krokisinin imzalı kopyası belediyede kaldı. Balıkçı kooperatifine taranmış halini gönderdik.	hani belediyeye gittik ya bi dosya vardı imzalattık hatta sonra ben onu çantaya koydum sandım ama yok kıyıtaşın o barınak krokisi nerede kaldı bi bulabilir misin
++Kıyıtaş	Zemin numuneleri	Zemin numuneleri iki ayrı sandıkta laboratuvara teslim edildi. Sonuçlar cuma çıkacak.	kıyıtaş numune sonuçlarını ne zaman alıcaz
++Kıyıtaş	Rüzgâr sınırı	Rüzgâr on sekiz knot hızını aşınca montaj duracak. Sınırı şantiye şefi teyit etti.	şunu bi açsana kıyıtaş rüzgar sınırı kaç knot demişlerdi
++Gökdoku	Webhook tekrarları	Ödeme webhook çağrısı iki kez gelince aynı sipariş iki kere açılmış. Tekrarları olay numarasına göre ayıklıyoruz.	ya gökdoku ödeme web huk iki defa düşüyodu hani onu napmıştık
++Gökdoku	Mobil splash ekranı	Android açılışında splash ekranı koyu temada beyaz kalıyordu. Gece için ayrı arka plan rengi tanımlandı.	gokdoku android splash ekranına bi dönelim
++Gökdoku	Cache temizliği	Yeni katalog yayına çıkınca CDN cache temizliği otomatik tetiklenecek. Görsellerin eski sürümü ancak o zaman gidiyor.	şimdi şu gökdoku cache var ya cache hani katalog değişince elle mi boşaltıcaz
++Gökdoku	Staging veritabanı	Staging ortamı için her pazartesi örnek veri yükleniyor. Veritabanı sıfırlanırken test hesapları korunacak.	Gökdoku'da staging'i sıfırlayınca bizim test hesapları da uçuyor muydu ya
++Gökdoku	Bildirim izni	Push bildirim izni ilk açılışta istenmeyecek. Kullanıcı ilk siparişini verdikten sonra soracağız.	bi saniye ya gökdoku pus bildirimi iznini tam nerde soruyoduk biz
++Çınariz	Atölye kayıt listesi	Seramik atölyesine on iki kişi kaydoldu. Kayıt listesi dolunca iki kişiyi yedeğe aldık.	çınariz seramik atölyesine kaç kişi yazılmıştı bi saysana
++Çınariz	Fırın programı	Sırlı parçaları fırına perşembe akşamı koyacağız. Program sabaha kadar sürecek.	çınariz fırını perşembe mi yakıcaktık cuma mıydı
++Çınariz	Çocuk grubu önlükleri	Çocuk grubu için küçük beden önlük siparişi verildi. Önlükleri girişte dağıtacağız.	ya bizim geçen hafta konuştuğumuz çocuklar vardı veliler gruba yazıyo şimdi hepsine tek tek dönmiyim çınariz için önlükleri aldık mı diye soruyolar
++Çınariz	Salon akustiği	Arka salonda yankı çok fazla. Akustik panel örneklerini tavana yakın deneyeceğiz.	Çınariz salon yankı meselesinde neye karar vermiştik
++Çınariz	Bağış makbuzları	Bağış makbuzlarının birer kopyası dernek arşivine girdi. Asılları ay sonunda kargolanıyor.	cinariz bagis makbuzlari kimde kaldi acaba bi baksana
++Bakıray	Fazla mesai onayı	Fazla mesai için vardiya sorumlusunun yazılı onayı gerekiyor. Sözlü bildirim bordroya geçmiyor.	bakırayda mesaiyi kim onaylıyodu ya
++Bakıray	Depo sayımı	Depo sayımı cuma kapanıştan hemen sonra yapılacak. Sayım bitene kadar mal kabul edilmeyecek.	önce bi bakırayın şu depo sayımına bakalım mal alabilecek miyiz o sırada
++Bakıray	Tedarikçi vadesi	Yeni tedarikçi ilk iki sevkiyat için peşin çalışıyor. Sonrasında ödeme vadesi kırk beş gün.	bakıray tedarikçi vade kaç gün
++Bakıray	Kırık palet tutanağı	Kırık palet için sürücü ile birlikte tutanak tutuldu. Fotoğraflar da teslim belgesine eklendi.	ya o kırık paletler için bi kağıt yapmıştık sanki bakıraydı müşteri galiba ne vardı elimizde
++Bakıray	Forklift bakım tarihi	Forklift bakım randevusu ayın on dördüne ertelendi. Önce fren balatalarına bakılacak.	bi de bakıray forklit bakımı kaçıydı ayın onu söylesene
++Morrota	Bülten konu satırı	Bültenin konu satırında indirim oranı yerine teslim süresini deniyoruz. İki versiyonu eşit gruplara yollayacağız.	morrota bülteninde başlığa indirim mi yazcaktık teslim mi
++Morrota	Podcast konuk sırası	Podcast çekiminde önce tasarım ekibi konuşacak. İkinci konuk uzaktan bağlanıyor.	mor rota podkast konuk sırası nasıldı
++Morrota	Reels altyazı şablonu	Reels altyazı şablonunda satır başına en fazla beş kelime var. Alttaki düğmeler kapanmasın diye yazıyı yukarı çektik.	şimdi ben yine videoyu açtım telefondan bakıyorum da yazı düğmelerin altına giriyor hani bunun ayarını yapmıştık ya morrota reels altyazı şablonunu bulur musun
++Morrota	Lansman afişi	Lansman afişinin baskısı için mat kağıt seçildi. Kare format yalnızca sosyal medyada kullanılacak.	morrota lansman afişini mat mı basıyoduk
++Morrota	Sponsor logosu	Sponsor logosu sahnenin sağ üstünde kalacak. Ekrandaki diğer logolarla aynı genişlikte olmalı.	Morrota'nın sponsor logosunu nereye koyacaktık hatırlıyor musun
++Filizkent	Damla sulama	Damla sulama hattı gün doğmadan açılıyor. Her sıraya yirmi dakika su verilecek.	filizkentte damla sulamayı kaç dakika açık tutuyoduk bi hatırlat
++Filizkent	Fide dağıtımı	Domates ve biber fidelerini pazar yerinde dağıtacağız. Her aileye en fazla altı fide düşüyor.	filizkent fide dağıtımı nerdeydi ya
++Filizkent	Kompost kutuları	Kompost kutuları gölgede kalması için kuzey duvarına taşındı. Kapakları haftada bir temizlenecek.	şey bi saniye filiz kent şu kompost kutularını nereye taşımışlar
++Filizkent	Gönüllü servis saati	Gönüllü servisi meydandan sekizi çeyrek geçe kalkacak. Dönüşte aynı durakta ineceğiz.	filizkent gönüllü servis sabah kaçta kalkıyo
++Filizkent	Sera naylonu	Sera örtüsü olarak çift kat naylon kullanacağız. Üretici rüzgâr alan taraf için ek bağlantı önerdi.	ya filizkentin serası vardı ya o naylonu tek kat mı alıyoruz çift mi
++İpekova	Kumaş renk kartelası	Keten kumaş için renk kartelası yenilendi. Kum beji artık standart renkler arasında.	ipekova kartelada kum beji var mıydı bi bakar mısın
++İpekova	Yıkama talimatı	Yıkama etiketine otuz derece ve düşük devir yazılacak. Kurutma makinesi önerilmiyor.	ipekovanın o yıkama etiketinde kaç derece yazıcaktı
++İpekova	Numune kargo adresi	Numune paketi merkez ofise gitmeyecek. Kargo doğrudan dikim atölyesine teslim edilecek.	kargocu kapıda bekliyo şimdi ben de yanlış yere göndermiyim diye dedim bi sana sorayım ipekova numuneyi ofise mi yolluyoruz atölyeye mi
++İpekova	Dikiş payı	Ceket kolunda dikiş payı iki santime çıkarıldı. İlk kalıpta kol boyu kısa gelmişti.	ipek ova ceketin kolunda dikiş payını kaça çıkarmıştık
++İpekova	Sezon sonu indirimi	Sezon sonu indirimi sadece mağaza stoklarına uygulanacak. İnternet fiyatı pazartesi değişiyor.	İpekova sezon sonu indirimi online da geçerli mi
++Poyrazlık	Harita offline modu	Offline harita yalnızca son indirilen bölgeyi açıyor. Daha geniş alan için ikinci bir paket gerekiyor.	poyrazlık offline harita kaç bölge tutuyo
++Poyrazlık	GPS sapması	GPS sapması tünel çıkışında artıyor. İlk üç konum örneği rotaya eklenmeyecek.	ya poyrazlıkta ci pi es sapması vardı tünelden çıkınca onu nasıl halletmiştik
++Poyrazlık	Pil tüketim testi	Pil tüketim testinde ekran kapalıyken konum aralığını uzattık. Dört saatte yüzde sekiz düşüş ölçüldü.	poyrazlik pil testi sonucu neydi
++Poyrazlık	Koyu tema ikonları	Koyu temada rota ikonları seçilmiyor. Çizginin dışına ince beyaz kontur ekleyeceğiz.	poyrazlık karanlık modda şu ikonlar görünmüyodu ne yapalım demiştik
++Poyrazlık	Beta davet kotası	Kapalı beta için ilk davet kotası elli kişi. Sonraki grubu hata raporlarına göre alacağız.	hani arkadaşlar denemek istiyor diye konuşmuştuk ben de herkese yollamayım şimdi poyrazlık beta daveti kaç kişilikti ilk seferde
++Tunçdal	Sözleşme yenileme	Sözleşme yenileme tarihi haziranın ilk haftası. Ek maddeler bir hafta önce gönderilecek.	tunçdal sözleşmeyi ne zaman yeniliyoduk
++Tunçdal	Avans kesintisi	Avans kesintisi üç eşit taksitte yapılacak. İlk taksit teslimden sonraki hakedişte.	tuncdal avans kaç taksitti bi baksana
++Tunçdal	Toplantı odası rezervasyonu	Toplantı için büyük oda ayrılmıştı ama katılımcı sayısı düşünce küçük odaya geçtik. Rezervasyon iki saat.	ya ben büyük diye hatırlıyorum da tunçdal toplantı odasını değiştirmiş miydik biz
++Tunçdal	Deneme hesabı süresi	Deneme hesabı açıldığı gün itibarıyla on dört gün çalışıyor. Talep gelirse bir hafta uzatabiliyoruz.	tunç dal deneme hesabını uzatabiliyor muyuz acaba
++Tunçdal	Kapanış sunumu	Kapanış sunumuna bütçe grafiği eklendi. Son slaytta yalnızca sonraki adımlar kalacak.	şimdi tunçdal sunumu sunumun en sonunda bütçe mi vardı yoksa yapılacakları mı yazmıştık
++-	-	-	tamam kanka sen bi devam et ben geliyorum
++-	-	-	ya yok yok onu demedim bi saniye dur
++-	-	-	hani o gün sana anlatmıştım ya neydi o şey hatırladın mı
++-	-	-	şimdilik böyle kalsın sonra bakarız tamam mı
++-	-	-	şu an sesim geliyo mu deneme bir iki
++-	-	-	bana akşam için mercimek çorbası tarifi bulsana
++-	-	-	geçen konuştuğumuz o akvaryum filtresinin markası neydi ya
++-	-	-	ya bi bakar mısın dünkü satranç turnuvasında kim birinci olmuş
++-	-	-	şimdi evdeki kombinin basıncı yine düşmüş hani geçen kış yaptığımız bi şey vardı vanayı mı çeviriyoduk neydi o
++-	-	-	dün geceki meteor yağmurunu nereden izleyebiliyoduk
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 5cd474920..d5b1d0b5d 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -1705,6 +1705,40 @@ _ABOUT_SURFACES = frozenset(("hakkinda", "hakkindaki", "konusunda", "konusundaki
+ _POINTS_BACK = _pattern(r"(?:bu|şu|o)(?:n(?:un|unla|a|u|da|dan|lar\w*))?")
+ 
+ 
++# In dictation these are addressed to the assistant. Match whole surfaces
++# before stemming: "bakar" must not erase "bakım", nor "bi" Power BI.
++_SPOKEN_CUES = frozenset("kanka abi hani ya bi sey seyi seye iste acaba simdi baksana ee".split())
++_SPOKEN_FILLERS = _SPOKEN_CUES | frozenset("""
++    yani falan ben biz onu sunu bunu oyle diye vardi konusmustuk demistik tarafinda sonra
++    misin musun misiniz musunuz bakar bakabilir bak hatirlatsana hatirlatir
++    hatirliyor soylesene bulsana
++""".split())
++
++
++def _spoken_surface(word):
++    word = word.strip(".,!?…")
++    # Folded "şunu" (that one) also spells "sunu" (presentation).
++    if word.isupper() or word.lower() == "sunu":
++        return ""
++    surface = _fold(word)
++    # Keep possible names (Ben, Bakar) but still recognise an opening "Kanka".
++    return surface if word.islower() or surface in _SPOKEN_CUES else ""
++
++
++def _spoken_topic(query):
++    """A search copy of a conversational prompt, with request words removed."""
++    if len(query) > 1500:
++        return query
++    words = query.split()
++    if not 5 <= len(words) <= 120:
++        return query
++    surfaces = [_spoken_surface(w) for w in words]
++    if _SPOKEN_CUES.isdisjoint(surfaces):
++        return query
++    kept = [w for w, surface in zip(words, surfaces) if surface not in _SPOKEN_FILLERS]
++    return " ".join(kept) if len(words) - len(kept) >= 2 else query
++
++
+ def asks_about_topic(query):
+     """True for "X hakkında ...", "X ile ilgili ..." and "notlarımda X ...": what do the notes say about X?
+ 
+@@ -2062,14 +2096,15 @@ def query_term_coverage(query, records):
+         texts.append(' '.join(pieces))
+         covered.update(_tokens(texts[-1]))
+ 
+-    folded = _fold(query or '')
++    query = _spoken_topic(query or '')
++    folded = _fold(query)
+     endings = _tokens(folded) - _tokens(drop_name_endings(folded))
+ 
+     def is_term(stem):
+         return stem not in STOPWORDS and stem not in _COVERAGE_FILLERS | endings and _strict_terms({stem})
+ 
+     # Repeated host/path words on unrelated links must not satisfy a topical question.
+-    prose, _ = _link_topic(query or '')
++    prose, _ = _link_topic(query)
+     text = _fold(strip_query_fillers(prose))
+     # As in retrieval, a second stem counts only where the delivered text writes the question's own word.
+     try:
+@@ -3612,7 +3647,10 @@ class MemoryStore:
+         terms = query_tokens - STOPWORDS - project_tokens
+         scoped_listing = project is not None and bool(query_tokens & project_tokens) and not (query_tokens - STOPWORDS - project_tokens)
+         if strict:
+-            terms, compounds = _query_compounds(query, _strict_terms(_strict_query_tokens(query) - STOPWORDS - project_tokens))
++            subject = _spoken_topic(query)
++            terms, compounds = _query_compounds(subject, _strict_terms(_strict_query_tokens(subject) - STOPWORDS - project_tokens))
++            if subject != query and len(terms) < self.STRICT_MIN_SHARED:
++                return [], terms, count_cache, None
+             if not terms and not scoped_listing and not snapshot:
+                 return [], terms, count_cache, None
+         else:
+diff --git a/template/.claude/scripts/beyin_v3_passage.py b/template/.claude/scripts/beyin_v3_passage.py
+index 4aefff3b9..6ee42ba00 100644
+--- a/template/.claude/scripts/beyin_v3_passage.py
++++ b/template/.claude/scripts/beyin_v3_passage.py
+@@ -95,6 +95,13 @@ except ImportError:  # The same for a core that reads the ending of Mustafa'nın
+         return folded
+ 
+ 
++try:
++    from beyin_v3 import _spoken_topic
++except ImportError:  # A core from before spoken-query filtering.
++    def _spoken_topic(query):
++        return query
++
++
+ # #83 chose 0.15 on one 263-note Turkish vault without a coverage cap. With the cap, on a
+ # second 1,285-note vault 0.20 is the lowest floor that keeps everyday and agent-command
+ # noise at or below the note-level path (0.15 exceeds it on both); docs/v3/PREFERENCES.md
+@@ -417,9 +424,20 @@ def _query_cases(query, terms, ignored):
+     return {stem: (second, reads(test)) for stem, (second, test) in second_stems(query, terms, ignored).items()}
+ 
+ 
++def _prompt_terms(query, ignored):
++    subject = _spoken_topic(query)
++    terms, compounds = _query_terms(subject, ignored)
++    # Do not promote an incidental word to a bare lookup. Preserve an
++    # existing single topic (e.g. "ya" and "şey" were already particles).
++    if subject != query and len(terms) == 1 and not any(map(_IDENTIFIER.fullmatch, terms)):
++        if terms != _query_terms(query, ignored)[0]:
++            return set(), {}
++    return terms, compounds
++
++
+ def topicless(query, project=None):
+     """Can the strict passage gate already abstain before any source reads?"""
+-    terms, _ = _query_terms(query, STOPWORDS | _tokens(project or ""))
++    terms, _ = _prompt_terms(query, STOPWORDS | _tokens(project or ""))
+     return terms <= ACK_WORDS
+ 
+ 
+@@ -1502,7 +1520,7 @@ def _context_from(store, query, project, audience, statuses, limit, budget_chars
+                   write, records, unchanged, payloads=None):
+     config = settings(store.state_dir)
+     ignored = STOPWORDS | _tokens(project or "")
+-    terms, compounds = _query_terms(query, ignored)
++    terms, compounds = _prompt_terms(query, ignored)
+     eligible, stale_count = store._eligible(audience, project, records=records, unchanged=unchanged)
+     superseded = store._superseded_ids(records)
+     candidates = pool(store, eligible, statuses, config["exclude"], superseded=superseded,
+@@ -1597,7 +1615,7 @@ def loose_ranking(store, query, project=None, limit=32):
+     ignored = STOPWORDS | _tokens(project or "")
+     # The strict pass's query terms (#430): a hyphenated name's joined stem only stands in for
+     # a missing part, so one hyphenated word never weighs as two terms in this order either.
+-    terms, compounds = _query_terms(query, ignored)
++    terms, compounds = _prompt_terms(query, ignored)
+     topic, link_terms = _link_topic(query, terms)
+     return [passage[0]["id"] for _rank, passage in
+             search(index, terms, limit, floor=0.0, min_shared=1, ignored=ignored, rank_adjustments=adjustments,
+diff --git a/tests/v3_spoken_query_test.py b/tests/v3_spoken_query_test.py
+new file mode 100644
+index 000000000..728a15e20
+--- /dev/null
++++ b/tests/v3_spoken_query_test.py
+@@ -0,0 +1,110 @@
++"""Dictated prompts use the visible vault's vocabulary. All sources are synthetic."""
++import unittest
++
++from tests import v3_passage_test
++
++core = v3_passage_test.runtime
++passage = v3_passage_test.passage
++
++
++class SpokenTest(v3_passage_test.Vault):
++    def add(self, key, text, **fields):
++        return self.ingest(key, text, f"notes/{key}.md", **fields)
++
++    def test_conversation_is_not_the_subject_on_either_strict_path(self):
++        query = "Kanka şu dünkü şeye bi baksana, hani müşteriye yolladığımız teklif vardı ya"
++        body = "Müşteriye yolladığımız teklif iki taksit içeriyor."
++        self.add("offer", body)
++        for n in range(4):
++            self.add(f"chat{n}", "Kanka bi baksana hani şey vardı ya.")
++        for passages in (True, False):
++            with self.subTest(passages=passages):
++                self.store.STRICT_PASSAGES = passages
++                result = self.strict(query, limit=3)
++                self.assertEqual([r["id"] for r in result["records"]], ["offer"])
++                self.assertEqual(result["records"][0]["text"], body)
++                if passages:
++                    self.assertEqual(passage.loose_ranking(self.store, query), ["offer"])
++        # Filtering the automatic query must not change the note or explicit retrieval.
++        manual = self.store.retrieve("kanka bi baksana hani şey vardı ya", explicit=True)
++        self.assertIn("chat0", [r["id"] for r in manual["records"]])
++
++    def test_no_single_incidental_word_even_with_floor_disabled(self):
++        self.configure(strict_floor=0)
++        self.add("noise", "Dünkü işler. Kanka hani vardı ya bi baksana.")
++        self.add("other", "Kuvars bakım.")
++        vague = "kanka şu dünkü şeye bi baksana hani vardı ya"
++        self.assertTrue(passage.topicless(vague))
++        for passages in (True, False):
++            self.store.STRICT_PASSAGES = passages
++            self.assertEqual(self.sources(vague), [])
++            self.assertEqual(self.sources("ya hani kuvars kuvars bi baksana"), [])
++            self.assertEqual(self.sources("kanka kuvars antimadde bi baksana"), [])
++        self.assertEqual(self.sources("kuvars"), ["notes/other.md"])
++
++    def test_acronyms_compounds_and_request_surfaces(self):
++        query = "kanka Power BI bakımına bi bakar mısın?"
++        self.assertEqual(core.query_term_coverage(query, [{"text": "Power BI bakım"}]),
++                         (["power", "bi", "bakimina"], []))
++        self.assertEqual(core.query_term_coverage("ya hani depo adresi ve zirkon vardı ya",
++                                                 [{"text": "Depo adres: İskele"}])[1], ["zirkon"])
++        self.add("mail", "Eposta ayarları.")
++        self.add("code", "D-68 yapılacak.")
++        self.add("noise", "Kanka bi bakar mısın ya hani vardı.")
++        self.configure(strict_floor=0)
++        self.assertEqual(self.sources("kanka e-posta ayarlarına bi bakar mısın"), ["notes/mail.md"])
++        self.assertEqual(self.sources("ya hani D-68'i bi baksana"), ["notes/code.md"])
++
++    def test_rare_digression_does_not_discard_a_frequent_subject(self):
++        self.add("fee", "Okul servis ücreti aylık 3200 lira.")
++        self.add("route", "Okul servis güzergâhı köprüden geçiyor.")
++        self.add("course", "Kurs ücreti peşin.")
++        self.add("kit", "Deprem çantası listesi dolapta.")
++        query = "Ya hani deprem çantası hazırlarken konuşmuştuk, okul servis ücreti ne kadardı?"
++        for _ in range(2):
++            self.assertIn("notes/fee.md", self.sources(query, limit=3))
++            self.assertIn("fee", passage.loose_ranking(self.store, query, limit=3))
++
++    def test_spoken_names_and_presentation_are_part_of_the_subject(self):
++        self.add("slides", "Sunu şablonu lacivert.")
++        self.add("host", "Barış Bakar atölyeyi yönetecek.")
++        self.add("artist", "Ben Soltan konser biletleri çekmecede.")
++        for query, key in (("Ya hani sunu şablonu vardı?", "slides"),
++                           ("Şimdi Barış Bakar kimdi ya?", "host"),
++                           ("Ben Soltan kimdi ya bi hatırlatsana", "artist")):
++            for passages in (True, False):
++                with self.subTest(query=query, passages=passages):
++                    self.store.STRICT_PASSAGES = passages
++                    self.assertEqual(self.sources(query), [f"notes/{key}.md"])
++        self.assertIn("sunu", core.query_term_coverage("ya hani sunu şablonu vardı", [])[1])
++        self.assertNotIn("sunu", core.query_term_coverage("ya hani şunu bulsana bana", [])[1])
++
++    def test_particles_already_ignored_do_not_disable_a_single_topic(self):
++        self.add("math", "Calculus derivatives.")
++        query = "Ya şu şey calculus nedir?"
++        self.assertFalse(passage.topicless(query))
++        self.assertEqual(self.sources(query), ["notes/math.md"])
++
++    def test_spoken_query_respects_floor_visibility_and_freshness(self):
++        self.add("cash", "Kurye tahsilat tutarı.")
++        self.add("hidden", "Kurye tahsilat.", visibility="private")
++        spoken = "ya şimdi kurye tahsilat tutarı neydi hani"
++        for _ in range(2):  # fresh and stored postings
++            self.assertEqual(self.sources(spoken), ["notes/cash.md"])
++        self.configure(strict_floor=2)
++        self.assertEqual(self.sources(spoken), [])
++        self.configure(strict_floor=0.2)
++        (self.vault / "notes/cash.md").write_text("Değişti.", encoding="utf-8")
++        self.assertEqual(self.sources(spoken), [])
++
++    def test_subject_keeps_alternate_stems_and_ignores_project_words(self):
++        self.configure(strict_floor=0)
++        self.add("height", "Boy ve adres burada.", project="lale")
++        self.add("other", "Kuvars gözlemevi.", project="lale")
++        self.add("noise", "Lale hani ya kanka bi baksana.", project="lale")
++        q = "kanka lale kuvars gözlemevi boyum adresi bi baksana"
++        self.assertEqual(set(self.sources(q, project="lale")), {"notes/other.md", "notes/height.md"})
++
++
++if __name__ == "__main__":
++    unittest.main()

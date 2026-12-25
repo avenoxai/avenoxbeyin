@@ -1,0 +1,1264 @@
+diff --git a/bench/code_health.py b/bench/code_health.py
+new file mode 100644
+index 00000000..adb2c9e3
+--- /dev/null
++++ b/bench/code_health.py
+@@ -0,0 +1,194 @@
++"""Rank Python maintenance candidates in a checkout. Only reads tracked product sources.
++Usage: python bench/code_health.py [checkout] [--top 20] [--only write_risk] [--json]
++
++A branch counts a conditional, loop, handler, match case or comprehension generator.
++Spans include nested definitions. Only a function's own decisions count toward its branches.
++Call sites use unique short names across scanned modules, so check dynamic and external users.
++Silent write sites are review candidates, including optional metadata and disposable caches.
++"""
++import argparse
++import ast
++from collections import Counter, defaultdict
++import json
++import math
++from pathlib import Path
++import subprocess
++
++ROOTS = ('scripts', 'template/.claude/scripts', 'extras')
++FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
++BRANCH = (ast.If, ast.IfExp, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler,
++          ast.match_case, ast.comprehension)
++WRITES = set('write writelines write_bytes write_text write_file replace_file rename_file remove_file '
++             'unlink remove rename rmtree truncate atomic atomic_json commit save dump log_writes'.split())
++
++
++def local(body):
++    """Each nested definition gets its own branch and exception counts."""
++    nodes = list(body)
++    for node in nodes:
++        if not isinstance(node, (*FUNCTION, ast.ClassDef, ast.Lambda)):
++            yield node
++            nodes.extend(ast.iter_child_nodes(node))
++
++
++def name(node):
++    return getattr(node, 'id', getattr(node, 'attr', ''))
++
++
++def writes(call):
++    op = name(call.func)
++    if op == 'write' and ast.unparse(call.func) in ('sys.stdout.write', 'sys.stderr.write'):
++        return False
++    if op == 'open':
++        offset = 0 if isinstance(call.func, ast.Attribute) and name(call.func.value) != 'io' else 1
++        modes = [k.value for k in call.keywords if k.arg == 'mode'] or call.args[offset:offset + 1]
++        return any(isinstance(m, ast.Constant) and set('wax+') & set(str(m.value)) for m in modes)
++    if op in ('execute', 'executemany', 'executescript') and call.args:
++        sql = getattr(call.args[0], 'value', None)
++        return isinstance(sql, str) and sql.lstrip().upper().startswith(('DELETE', 'INSERT', 'UPDATE', 'REPLACE', 'DROP'))
++    if op == 'replace' and isinstance(call.func, ast.Attribute):
++        return name(call.func.value) == 'os' or len(call.args) == 1  # Path.replace, unlike str.replace
++    return op in WRITES or op.startswith(('save_', 'write_')) or (op == 'move' and ast.unparse(call.func) == 'shutil.move')
++
++
++def exceptions(nodes):
++    silent, loss = [], []
++    for block in nodes:
++        if not isinstance(block, (ast.Try, ast.TryStar)):
++            continue
++        for h in block.handlers:
++            # Stick to silent fallbacks. Reporting, compensating calls and rethrows need review by hand.
++            if any(isinstance(n, (ast.Raise, ast.Call)) or isinstance(n, ast.Name) and n.id == h.name
++                   for n in local(h.body)):
++                continue
++            silent.append(h.lineno)
++            if h.type is None or any(name(t) in ('Exception', 'BaseException') for t in ast.walk(h.type)):
++                if any(isinstance(n, ast.Call) and writes(n) for n in local(block.body)):
++                    loss.append(h.lineno)
++    return silent, loss
++
++
++def defaults(args, calls):
++    """Only unambiguous names with actual call sites. Unpacking can supply unseen values."""
++    if not calls or any(any(isinstance(a, ast.Starred) for a in c.args) or
++                        any(k.arg is None for k in c.keywords) for c in calls):
++        return []
++    pos = args.posonlyargs + args.args
++    optional = pos[len(pos) - len(args.defaults):]
++    optional += [a for a, d in zip(args.kwonlyargs, args.kw_defaults) if d is not None]
++    supplied = {k.arg for c in calls for k in c.keywords}
++    for c in calls:
++        bound = bool(pos and pos[0].arg in ('self', 'cls') and isinstance(c.func, ast.Attribute))
++        supplied.update(a.arg for a in pos[:len(c.args) + bound])
++    return [a.arg for a in optional if a.arg not in supplied]
++
++
++def definitions(node, prefix=''):
++    for child in ast.iter_child_nodes(node):
++        path = prefix
++        if isinstance(child, (*FUNCTION, ast.ClassDef)):
++            path += child.name + '.'
++            if isinstance(child, FUNCTION):
++                yield child, path[:-1]
++        yield from definitions(child, path)
++
++
++def forwarding(fn, body):
++    if fn.decorator_list or len(body) != 1 or not isinstance(body[0], (ast.Return, ast.Expr)):
++        return None
++    call = body[0].value
++    if isinstance(call, ast.Await):
++        call = call.value
++    if isinstance(call, ast.Call) and all(isinstance(a, (ast.Name, ast.Starred, ast.Constant))
++                                          for a in [*call.args, *(k.value for k in call.keywords)]):
++        return call
++
++
++def analyse(sources, changes):
++    rows, calls, copies = [], defaultdict(list), defaultdict(list)
++    forwarded = {}
++    for path, source in sources:
++        tree = ast.parse(source, path)
++        aliases = {a.asname: a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
++                   for a in n.names if a.asname}
++        for n in ast.walk(tree):
++            if isinstance(n, ast.Call):
++                key = name(n.func)
++                calls[aliases.get(key, key) if isinstance(n.func, ast.Name) else key].append(n)
++        for fn, qualified in definitions(tree):
++            body = fn.body[1:] if ast.get_docstring(fn) is not None else fn.body
++            nodes = list(local(body))
++            silent, loss = exceptions(nodes)
++            row = dict(path=path, function=qualified, line=fn.lineno, changes=changes.get(path, 0),
++                       lines=fn.end_lineno - fn.lineno + 1, branches=sum(isinstance(n, BRANCH) for n in nodes),
++                       silent=silent, write_risk=loss)
++            if len(nodes) >= 20:  # exact bodies without docstrings, ignoring tiny idioms
++                copies[tuple(map(ast.dump, body))].append(row)
++            wrapper = forwarding(fn, body)
++            if wrapper:
++                forwarded[wrapper] = f'{path}:{fn.lineno}'
++            rows.append((row, fn.name, fn.args, name(wrapper.func) if wrapper else ''))
++
++    for group in copies.values():
++        if len({r['path'] for r in group}) > 1:
++            for r in group:
++                r['duplicates'] = [f"{o['path']}:{o['line']}" for o in group if o['path'] != r['path']]
++    counts = Counter(key for _, key, _, _ in rows)
++    for r, key, args, target in rows:
++        sites = calls[key] if counts[key] == 1 else []
++        r['unset'] = defaults(args, sites)
++        r['wrapper'] = target if len(sites) == 1 else ''
++        if len(sites) == 1 and sites[0] in forwarded:
++            r['wrapped_by'] = forwarded[sites[0]]
++        r['long'] = r['lines'] > 150
++        r['complex'] = r['branches'] > 12
++        # One point per decision and per 15 lines. A silent write outweighs a normal-sized function.
++        r['risk'] = (r['branches'] + math.ceil(r['lines'] / 15) + 3 * len(r['silent'])
++                     + 20 * len(r['write_risk']) + 3 * ('duplicates' in r) + len(r['unset'])
++                     + bool(r['wrapper']) + ('wrapped_by' in r))
++        r['score'] = round(r['risk'] * math.log2(2 + r['changes']), 2)
++    return sorted((r for r, *_ in rows), key=lambda r: (-r['score'], r['path'], r['line']))
++
++
++def scan(root):
++    def git(*args):
++        return subprocess.check_output(['git', *args, '-z', '--', *ROOTS], cwd=root).decode().split('\0')
++
++    changes = Counter(git('log', '--full-history', '--no-merges', '--no-renames', '--format=', '--name-only'))
++    paths = [p for p in git('ls-files') if p.endswith('.py') and not Path(p).name.startswith('test_')
++             and 'tests' not in Path(p).parts]
++    return analyse(((p, (root / p).read_bytes()) for p in paths), changes)
++
++
++FLAGS = ('long', 'complex', 'duplicates', 'unset', 'silent', 'write_risk', 'wrapper', 'wrapped_by')
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('checkout', type=Path, nargs='?', default=Path(__file__).resolve().parents[1])
++    parser.add_argument('--top', type=int, default=20)
++    parser.add_argument('--only', choices=FLAGS)
++    parser.add_argument('--sort', choices=('score', 'risk', 'changes'), default='score')
++    parser.add_argument('--json', action='store_true', help='include even unflagged functions unless filtered')
++    args = parser.parse_args()
++    rows = scan(args.checkout)
++    if args.only:
++        rows = [r for r in rows if r.get(args.only)]
++    if args.sort != 'score':
++        rows.sort(key=lambda r: -r[args.sort])
++    if args.json:
++        print(json.dumps(rows))
++        return
++    print(len(rows), 'functions', {k: sum(bool(r.get(k)) for r in rows) for k in FLAGS})
++    for metric, limit in [('lines', 150), ('branches', 12)]:
++        values = [r[metric] for r in rows]
++        print(metric, 'max', max(values, default=0), 'total excess over', limit, sum(max(0, v - limit) for v in values))
++    print(' score  risk commits lines branches  location and findings')
++    findings = [r for r in rows if any(r.get(k) for k in FLAGS)]
++    for r in findings[:args.top]:
++        print(f"{r['score']:7.2f} {r['risk']:4} {r['changes']:7} {r['lines']:5} {r['branches']:8} ",
++              f"{r['path']}:{r['line']} {r['function']}", {k: r[k] for k in FLAGS if r.get(k)})
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/scripts/beyin_entry.py b/scripts/beyin_entry.py
+index af829805..e3018e68 100644
+--- a/scripts/beyin_entry.py
++++ b/scripts/beyin_entry.py
+@@ -1664,2 +1664,15 @@ def human_result(result, command, installed_version=None):
+                  str(result['file']) not in message else ''))
++    if command == 'doctor':
++        return _DoctorReport(result).render(status, installed_version)
++
++    # Command-specific text takes priority over release statuses (e.g. moc "updated").
++    # A partial command result, such as a skill-sync with status off, can fall through.
++    for render in (_review_text, _diagnostic_text, _settings_text, _activity_text, _maintenance_text):
++        text = render(result, command, status)
++        if text is not None:
++            return text
++    return _status_text(result, command, status, installed_version)
++
++
++def _review_text(result, command, status):
+     if command == 'learn' and 'pending' in result:
+@@ -1691,2 +1704,5 @@ def human_result(result, command, installed_version=None):
+                 (' Atlanan not: ' + str(skipped) + '; nedenleri icin --json.' if skipped else ''))
++
++
++def _diagnostic_text(result, command, _status):
+     if command == 'hook-reconcile':
+@@ -1819,2 +1835,5 @@ def human_result(result, command, installed_version=None):
+         return '\n'.join(lines)
++
++
++def _settings_text(result, command, _status):
+     if command == 'preferences':
+@@ -1917,2 +1936,5 @@ def human_result(result, command, installed_version=None):
+         return '\n'.join(lines)
++
++
++def _activity_text(result, command, status):
+     if command == 'recap':
+@@ -1960,2 +1982,5 @@ def human_result(result, command, installed_version=None):
+         return '\n'.join(skill_sync_lines(result))
++
++
++def _maintenance_text(result, command, status):
+     if command == 'companion-compact':
+@@ -2075,4 +2100,11 @@ def human_result(result, command, installed_version=None):
+                     (' (zaten kuyrukta)' if result.get('duplicate') else '') + '.')
+-    if command == 'doctor':
+-        py_cmd = python_command()
++
++
++class _DoctorReport:
++    def __init__(self, result):
++        self.result = result
++        self.py_cmd = python_command()
++
++    def render(self, status, installed_version):
++        result, py_cmd = self.result, self.py_cmd
+         attention_count = doctor_attention_count(result)
+@@ -2091,2 +2123,16 @@ def human_result(result, command, installed_version=None):
+         ]
++        self.hooks_and_sync(lines)
++        self.hook_health_and_context(lines)
++        self.receipts(lines)
++        self.managed_files(lines)
++        self.companion(lines)
++        self.note_health(lines)
++        self.sessions_and_devices(lines)
++        self.index_and_machine_paths(lines)
++        if attention_count > 0:
++            lines.append('Ajanınıza "beyin doktor" diyerek ayrıntıyı inceletebilirsiniz.')
++        return '\n'.join(lines + update_lines(result.get('updates', {})))
++
++    def hooks_and_sync(self, lines):
++        result, py_cmd = self.result, self.py_cmd
+         lines += damaged_file_lines(result)
+@@ -2146,2 +2192,5 @@ def human_result(result, command, installed_version=None):
+         lines += missing_companion_lines(result.get('companion_sources'))
++
++    def hook_health_and_context(self, lines):
++        result, py_cmd = self.result, self.py_cmd
+         if result.get('hook-error.json'):
+@@ -2214,2 +2263,5 @@ def human_result(result, command, installed_version=None):
+             lines.append('Sır süzgeci ' + str(result['secrets_redacted']) + ' gizli bilgi eşleşmesini [REDACTED] olarak yazdı.')
++
++    def receipts(self, lines):
++        result, py_cmd = self.result, self.py_cmd
+         cov = result.get('receipt_coverage')
+@@ -2265,2 +2317,5 @@ def human_result(result, command, installed_version=None):
+         lines.extend(_thread_count_lines(scheduled.get('threads'), py_cmd + ' beyin.py'))
++
++    def managed_files(self, lines):
++        result, py_cmd = self.result, self.py_cmd
+         for conflict in result.get('instruction_conflicts', []):
+@@ -2302,2 +2357,5 @@ def human_result(result, command, installed_version=None):
+             lines.append('.beyin-exclusions.json geçersiz; düzeltilene kadar güncelleme durur: ' + plain_text(result['exclusions_error']))
++
++    def companion(self, lines):
++        result, py_cmd = self.result, self.py_cmd
+         hygiene = result.get('companion_hygiene') or {}
+@@ -2391,2 +2449,5 @@ def human_result(result, command, installed_version=None):
+         lines += project_rule_diagnosis_lines(result.get('project_rule_diagnosis'))
++
++    def note_health(self, lines):
++        result = self.result
+         references = result.get('instruction_references') or {}
+@@ -2454,2 +2515,5 @@ def human_result(result, command, installed_version=None):
+                 for entry in waiting[:3]) + (' ve ' + str(len(waiting) - 3) + ' klasör daha' if len(waiting) > 3 else '') + '.')
++
++    def sessions_and_devices(self, lines):
++        result, py_cmd = self.result, self.py_cmd
+         parallel = result.get('parallel_sessions') or {}
+@@ -2524,2 +2588,5 @@ def human_result(result, command, installed_version=None):
+                                  ', '.join(missing) + '); önerilen kuralları ekleyin (bkz. ' + DOCS_URL + 'MULTI-MACHINE.md).')
++
++    def index_and_machine_paths(self, lines):
++        result, py_cmd = self.result, self.py_cmd
+         index_scope = result.get('index_exclusions') or {}
+@@ -2645,5 +2712,5 @@ def human_result(result, command, installed_version=None):
+                          '. Düzenlemek veya temizlemek için: ' + py_cmd + ' beyin.py project-scope prune')
+-        if attention_count > 0:
+-            lines.append('Ajanınıza "beyin doktor" diyerek ayrıntıyı inceletebilirsiniz.')
+-        return '\n'.join(lines + update_lines(result.get('updates', {})))
++
++
++def _status_text(result, command, status, installed_version):
+     if status == 'recovery_required':
+@@ -2756,3 +2823,9 @@ def human_result(result, command, installed_version=None):
+                    search_index_left_line(result))
+-    elif command == 'context':
++    else:
++        return _command_summary(result, command, status)
++    return _with_notices(message, result, command, status)
++
++
++def _command_summary(result, command, status):
++    if command == 'context':
+         records = result.get('records', [])
+@@ -2879,2 +2952,6 @@ def human_result(result, command, installed_version=None):
+                                  isinstance(result.get('passages'), dict) else []))
++    return _with_notices(message, result, command, status)
++
++
++def _with_notices(message, result, command, status):
+     if command == 'skill-sync' and status == 'off' and result.get('note'):
+diff --git a/scripts/beyin_v3.py b/scripts/beyin_v3.py
+index f254e09e..481d9748 100644
+--- a/scripts/beyin_v3.py
++++ b/scripts/beyin_v3.py
+@@ -3143,5 +3143,27 @@ def main(argv=None, return_result=False, outside_check=True):
+         return 64
+-    state = sync = doctor_index_damage = context_refusal = None
++    command = _Command(args, return_result)
+     try:
+-        vault = args.vault.expanduser().resolve()
++        return command.run(argument_parser, receipt_flags, outside_check, started)
++    except Exception as exc:
++        return command.failure(exc)
++    finally:
++        # Also after a failure: a source replaced before a later step failed (a partial note write,
++        # a refresh conflict) was still written. Not for a mutation-queue replay: it applies writes
++        # that other sessions queued.
++        if command.sync is not None and writes_source(args):
++            log_session_write(command.sync, command.vault)
++
++
++class _Command:
++    """One invocation. Failure reporting and the write log also need partially opened state."""
++
++    def __init__(self, args, return_result):
++        self.args = args
++        self.return_result = return_result
++        self.vault = self.state = self.sync = None
++
++    def run(self, argument_parser, receipt_flags, outside_check, started):
++        args, return_result = self.args, self.return_result
++        doctor_index_damage = context_refusal = None
++        vault = self.vault = args.vault.expanduser().resolve()
+         if not vault.is_dir():
+@@ -3150,3 +3172,3 @@ def main(argv=None, return_result=False, outside_check=True):
+             raise ValueError("--state cannot be a Windows drive or network path on POSIX. Pass a local --state path.")
+-        state = (args.state.expanduser() if args.state else default_state(vault)).resolve()
++        state = self.state = (args.state.expanduser() if args.state else default_state(vault)).resolve()
+         if state_inside_vault(state, vault):
+@@ -3195,2 +3217,3 @@ def main(argv=None, return_result=False, outside_check=True):
+ 
++        harness = payload = None
+         if args.command == "receipt":
+@@ -3233,2 +3256,3 @@ def main(argv=None, return_result=False, outside_check=True):
+             sync = note_reader(vault, state)
++        self.sync = sync
+         if sync is not None and policy:
+@@ -3277,2 +3301,34 @@ def main(argv=None, return_result=False, outside_check=True):
+                         doctor_index_damage = exc.__cause__  # named below, with the rebuild step
++        self.engine, self.store = engine, store
++        if args.command in ("bridge", "ingest-server", "init", "parts"):
++            return self.setup(argument_parser)
++        if args.command == "preferences":
++            result = self.preferences()
++        elif args.command == "doctor":
++            result = self.doctor(doctor_index_damage)
++        elif args.command in ("jev", "jev-audit", "hook-reconcile"):
++            result = self.settings(argument_parser)
++        elif args.command in ("scheduled-check", "skill-sync", "skill-import", "project-scope",
++                              "companion-compact", "state-compact", "chat-trace"):
++            return self.maintenance(skill_plan, inputs, policy)
++        elif args.command in ("sync", "recover-views", "recap", "session-undo", "session-writes",
++                              "journey", "triage", "audit"):
++            result = self.reports()
++        elif args.command in ("ingest", "selftest", "note-read", "note-edit", "note-create", "homepage-create", "task-create"):
++            result = self.notes(argument_parser, request_json)
++        elif args.command in ("feedback", "goal", "checkpoint", "mutation-queue", "devices"):
++            result = self.sessions(dry_checkpoint, policy, request_json)
++        elif args.command == "context":
++            result = self.context(read_only_context, context_refusal)
++        elif args.command in ("jev-review", "jev-answer", "jev-memory", "receipt-forget", "receipt-forget-preview", "receipt"):
++            result = self.evidence(receipt_flags, inputs, request_json, harness, payload)
++        elif args.command in ("history", "observation", "learn"):
++            result = self.learning(read_only_review)
++        else:
++            result = self.workspace(request_json)
++        return self.finish(result)
++
++    def setup(self, argument_parser):
++        args, vault, state = self.args, self.vault, self.state
++        return_result = self.return_result
+         if args.command == "bridge":
+@@ -3333,7 +3389,11 @@ def main(argv=None, return_result=False, outside_check=True):
+             result = parts.status(vault)
+-        elif args.command == "preferences":
+-            _ensure_scripts_path()
+-            import beyin_v3_preferences as preferences
+-            settings_notices = []
++        return self.finish(result)
+ 
++    def preferences(self):
++        args, vault, state = self.args, self.vault, self.state
++        _ensure_scripts_path()
++        import beyin_v3_preferences as preferences
++        settings_notices = []
++
++        def read_templates():
+             def sibling_setting(read, option, name):
+@@ -3356,5 +3416,5 @@ def main(argv=None, return_result=False, outside_check=True):
+                                               '.beyin-person-template.json')
+-            import beyin_v3_companion as companion
+-            limits = {name: value for name, value in (('Last-Session.md', args.last_session_chars),
+-                                                      ('Threads.md', args.threads_chars)) if value is not None}
++            return note_language, daily_layout, person_template
++
++        def validate_inbox():
+             import beyin_v3_hygiene as hygiene
+@@ -3374,2 +3434,5 @@ def main(argv=None, return_result=False, outside_check=True):
+                 hygiene.check_inbox_settings(dict(current_inbox, **inbox_changes))
++            return hygiene, hygiene_changes, inbox_changes
++
++        def validate_index():
+             import beyin_v3_index as index_settings
+@@ -3392,2 +3455,5 @@ def main(argv=None, return_result=False, outside_check=True):
+                                           args.index_exclude_root_dir, args.index_include_root_dir)
++            return index_settings, filtered_names, index_changes
++
++        def validate_limits():
+             if hygiene_changes:  # validated before anything is saved, like the companion limits
+@@ -3418,2 +3484,4 @@ def main(argv=None, return_result=False, outside_check=True):
+                     raise ValueError('receipt-notice.enabled must be an empty regular file')
++
++        def read_notifications():
+             import beyin_v3_releases as releases
+@@ -3432,2 +3500,5 @@ def main(argv=None, return_result=False, outside_check=True):
+                 release_notice = 'release-preferences.json gecersiz; surum bildirimi kapali sayiliyor.'
++            return releases, update_notifications, release_notice
++
++        def validate_fill():
+             # Context-fill config (issue #685): machine-local in state/context-fill.json
+@@ -3450,2 +3521,5 @@ def main(argv=None, return_result=False, outside_check=True):
+                 context_fill.check_config(dict(current_fill, **fill_changes))
++            return context_fill, fill_changes, current_fill if fill_changes else None
++
++        def damaged_switches():
+             # The flag of these four switches also repairs a damaged file (#1770). A file that cannot be
+@@ -3469,2 +3543,5 @@ def main(argv=None, return_result=False, outside_check=True):
+                     pass  # named below, where the setting is written
++            return damaged
++
++        def save_profile():
+             changes = {key: getattr(args, key) for key in ('interval_minutes', 'context_mode', 'context_chars') if getattr(args, key) is not None}
+@@ -3516,2 +3593,5 @@ def main(argv=None, return_result=False, outside_check=True):
+                       'model_calls': False, 'timer_installed': False}
++            return result, opening_was_default, set_aside, exclusion_notice
++
++        def save_templates():
+             for path in filter(None, damaged):
+@@ -3547,2 +3627,4 @@ def main(argv=None, return_result=False, outside_check=True):
+                 result['exclusion_notice'] = exclusion_notice
++
++        def save_opening(update_notifications):
+             # Machine-local like update notifications: rollback-safe, outside the vault schema.
+@@ -3584,2 +3666,4 @@ def main(argv=None, return_result=False, outside_check=True):
+                 result['project_context_notice'] = 'project-context.json gecersiz; proje oturum basi baglami kapali sayiliyor.'
++
++        def save_hygiene_and_index():
+             # Machine-local and rollback-safe like companion limits: never a .beyin-preferences.json key.
+@@ -3626,2 +3710,4 @@ def main(argv=None, return_result=False, outside_check=True):
+                     'adını değiştirin.')
++
++        def save_switches():
+             # Machine-local (#170): an older release would reject a new .beyin-preferences.json key.
+@@ -3683,3 +3769,25 @@ def main(argv=None, return_result=False, outside_check=True):
+                 result['env_overrides'] = env_overrides
+-        elif args.command == "jev":
++
++        note_language, daily_layout, person_template = read_templates()
++        import beyin_v3_companion as companion
++        limits = {name: value for name, value in (('Last-Session.md', args.last_session_chars),
++                                                  ('Threads.md', args.threads_chars)) if value is not None}
++        hygiene, hygiene_changes, inbox_changes = validate_inbox()
++        index_settings, filtered_names, index_changes = validate_index()
++        validate_limits()
++        releases, update_notifications, release_notice = read_notifications()
++        context_fill, fill_changes, current_fill = validate_fill()
++        damaged = damaged_switches()
++
++        result, opening_was_default, set_aside, exclusion_notice = save_profile()
++        settings = result['preferences']
++        save_templates()
++        save_opening(update_notifications)
++        save_hygiene_and_index()
++        save_switches()
++        return result
++
++    def settings(self, argument_parser):
++        args, vault, state = self.args, self.vault, self.state
++        if args.command == "jev":
+             options = {key: value for key, value in (("base_url", args.base_url), ("model", args.model)) if value is not None}
+@@ -3721,8 +3829,13 @@ def main(argv=None, return_result=False, outside_check=True):
+             result = hook_reconcile(vault, state, force=getattr(args, 'force', False))
+-        elif args.command == "doctor":
++        return result
++
++    def doctor(self, doctor_index_damage):
++        vault, state, engine = self.vault, self.state, self.engine
++        # Each damaged file gets its repair, and the remaining checks still run.
++        damaged = []
++
++        def hook_queue(doctor_index_damage):
+             _ensure_scripts_path()
+             from beyin_v3_hook_done import summary as hook_done_summary
+-            # A damaged settings or state file is named with its repair, one needs-attention item
+-            # each, and the rest of doctor still runs (it is the command every hook notice names).
+-            damaged = []
++            store = self.store
+             done = {'acknowledged_events': 0, 'lifecycle': {}}  # unknown while the index is damaged
+@@ -3741,2 +3854,5 @@ def main(argv=None, return_result=False, outside_check=True):
+                       **done}
++            return result, store, doctor_index_damage
++
++        def hook_health():
+             # .beyin-parts.json: a file that cannot be read, or an entry this release cannot apply,
+@@ -3769,3 +3885,3 @@ def main(argv=None, return_result=False, outside_check=True):
+                 pass  # an interrupted update can leave an older hook module beside this CLI
+-            if done['lifecycle'].get('claude', {}).get('events'):  # other clients keep no such record (#1534)
++            if result['lifecycle'].get('claude', {}).get('events'):  # other clients keep no such record (#1534)
+                 try:
+@@ -3816,2 +3932,5 @@ def main(argv=None, return_result=False, outside_check=True):
+                 result['workspace_homepages'] = homepages
++            return gate
++
++        def integrations():
+             try:  # information only (#1085): whether Hermes can serve the local CLI/TUI
+@@ -3843,3 +3962,3 @@ def main(argv=None, return_result=False, outside_check=True):
+                 missing = [{'file': name, 'events': list(lost)}
+-                           for name, lost in lost_hook_entries(vault, state, done['lifecycle']).items()]
++                           for name, lost in lost_hook_entries(vault, state, result['lifecycle']).items()]
+                 if missing:
+@@ -3860,2 +3979,4 @@ def main(argv=None, return_result=False, outside_check=True):
+                 result['antigravity_pointer'] = {'status': 'unavailable', 'error': type(exc).__name__}
++
++        def weekly_evidence():
+             if store is not None:
+@@ -3886,2 +4007,17 @@ def main(argv=None, return_result=False, outside_check=True):
+                     result['repeated_rules'] = []
++
++        result, store, doctor_index_damage = hook_queue(doctor_index_damage)
++        gate = hook_health()
++        integrations()
++        weekly_evidence()
++        self.doctor_settings(result, damaged)
++        self.doctor_context(result, store, doctor_index_damage)
++        store = self.doctor_index(result, damaged, store, gate, doctor_index_damage)
++        self.doctor_health(result, damaged, store)
++        return result
++
++    def doctor_settings(self, result, damaged):
++        vault, state = self.vault, self.state
++
++        def installation():
+             result['tracked_machine_files'] = tracked_machine_files(vault)
+@@ -3920,3 +4056,3 @@ def main(argv=None, return_result=False, outside_check=True):
+             try:  # absent when every client that works here is still registered
+-                missing = managed.missing_registrations(vault, manifest_data, done['lifecycle'],
++                missing = managed.missing_registrations(vault, manifest_data, result['lifecycle'],
+                                                         set(configured_excluded) | set(result['excluded_components']))
+@@ -3937,2 +4073,4 @@ def main(argv=None, return_result=False, outside_check=True):
+                     result['hook_registrations_left'] = left
++
++        def preferences_and_updates():
+             import beyin_v3_preferences as preferences
+@@ -3988,2 +4126,9 @@ def main(argv=None, return_result=False, outside_check=True):
+ 
++        installation()
++        preferences_and_updates()
++
++    def doctor_context(self, result, store, doctor_index_damage):
++        args, vault, state, engine = self.args, self.vault, self.state, self.engine
++
++        def opening():
+             from beyin_v3_secrets import health as secret_filter_health
+@@ -4042,2 +4187,4 @@ def main(argv=None, return_result=False, outside_check=True):
+                 result['companion_opening'] = {'status': 'unavailable', 'error': type(exc).__name__}
++
++        def query():
+             if args.query is not None:  # its own guard: a failed diagnosis keeps the results above
+@@ -4062,2 +4209,5 @@ def main(argv=None, return_result=False, outside_check=True):
+                 result['project_rule_diagnosis'] = diagnosis
++
++        def advice():
++            prefs = result['preferences']
+             try:
+@@ -4079,2 +4229,11 @@ def main(argv=None, return_result=False, outside_check=True):
+             result['context_fill'] = context_fill.get_doctor_status(state)
++
++        opening()
++        query()
++        advice()
++
++    def doctor_index(self, result, damaged, store, gate, doctor_index_damage):
++        vault, state = self.vault, self.state
++
++        def coverage(store):
+             # Read-only questions about this run: can this client write the state, and was the vault ever read?
+@@ -4104,2 +4263,5 @@ def main(argv=None, return_result=False, outside_check=True):
+                     store = None
++            return health, store
++
++        def knowledge():
+             from beyin_v3_projections import knowledge_freshness, check_instruction_conflicts
+@@ -4131,2 +4293,4 @@ def main(argv=None, return_result=False, outside_check=True):
+                 result['skill_copies_behind'] = []
++
++        def sync_warnings():
+             from beyin_v3_projections import is_receipt_view_conflict, is_actionable_sync_warning, LAST_SYNC_WARNINGS_ROW, UNREADABLE_SOURCES_ROW
+@@ -4227,2 +4391,12 @@ def main(argv=None, return_result=False, outside_check=True):
+             }
++
++        health, store = coverage(store)
++        knowledge()
++        sync_warnings()
++        return store
++
++    def doctor_health(self, result, damaged, store):
++        vault, state = self.vault, self.state
++
++        def note_health():
+             if store is None:
+@@ -4290,2 +4464,4 @@ def main(argv=None, return_result=False, outside_check=True):
+                     result[key] = {'status': 'unavailable', 'error': type(exc).__name__}
++
++        def runtime():
+             try:  # read-only report of the opt-in parallel-session notice (#170)
+@@ -4357,2 +4533,6 @@ def main(argv=None, return_result=False, outside_check=True):
+                 result['devices'] = {'status': 'unavailable', 'error': type(exc).__name__}
++
++        def status():
++            effective_sync_status = result['sync_status']
++            sync_warning_count = result['sync_warnings']['count']
+             result['status'] = ('needs_attention' if effective_sync_status in ('conflict', 'degraded') or sync_warning_count > 0 or result['hook_paths'].get('status') == 'stale' or result['skill_conflicts'] or result.get('instruction_conflicts') or result['hook-error.json'] or result['quarantined_hook_events'] or result['task_completion']['strict_issue_count'] or result['task_completion'].get('error') or result['validity']['ignored_rejection_count'] or result['validity'].get('error') or result.get('project_scopes', {}).get('status') in ('error', 'warning') else 'pending' if result['pending_events'] else 'observed_metadata' if result['acknowledged_events'] else 'never_seen')
+@@ -4367,2 +4547,4 @@ def main(argv=None, return_result=False, outside_check=True):
+                 result['status'] = 'needs_attention'
++
++        def global_hook():
+             # Information only: a leftover global OMP hook copy predates the vault-owned plan
+@@ -4395,3 +4577,12 @@ def main(argv=None, return_result=False, outside_check=True):
+                 result['omp_global_hook'] = {'status': 'unavailable', 'error': type(exc).__name__}
+-        elif args.command == "scheduled-check":
++
++        note_health()
++        runtime()
++        status()
++        global_hook()
++
++    def maintenance(self, skill_plan, inputs, policy):
++        args, vault, state = self.args, self.vault, self.state
++        store, return_result = self.store, self.return_result
++        if args.command == "scheduled-check":
+             _ensure_scripts_path()
+@@ -4499,3 +4690,8 @@ def main(argv=None, return_result=False, outside_check=True):
+                           chat_trace.configure(state, args.action == 'on'))
+-        elif args.command in ("sync", "recover-views"):
++        return self.finish(result)
++
++    def reports(self):
++        args, vault, state = self.args, self.vault, self.state
++        sync, store, engine = self.sync, self.store, self.engine
++        if args.command in ("sync", "recover-views"):
+             recover = getattr(args, "recover_views", False) or args.command == "recover-views"
+@@ -4702,3 +4898,8 @@ def main(argv=None, return_result=False, outside_check=True):
+             )
+-        elif args.command == "ingest":
++        return result
++
++    def notes(self, argument_parser, request_json):
++        args, vault, state = self.args, self.vault, self.state
++        sync, store, engine = self.sync, self.store, self.engine
++        if args.command == "ingest":
+             payload = read_json(args.file)
+@@ -4791,3 +4992,7 @@ def main(argv=None, return_result=False, outside_check=True):
+             result = sync.task_create(source, body, metadata)
+-        elif args.command == "feedback":
++        return result
++
++    def sessions(self, dry_checkpoint, policy, request_json):
++        args, vault, state, store = self.args, self.vault, self.state, self.store
++        if args.command == "feedback":
+             _ensure_scripts_path()
+@@ -4880,3 +5085,9 @@ def main(argv=None, return_result=False, outside_check=True):
+                 result = devices_mod.status(vault, state)
+-        elif args.command == "context":
++        return result
++
++    def context(self, read_only_context, context_refusal):
++        args, vault, state = self.args, self.vault, self.state
++        sync, engine = self.sync, self.engine
++
++        def parameters():
+             default_limit = 20 if args.list_mode else 5
+@@ -4949,3 +5160,5 @@ def main(argv=None, return_result=False, outside_check=True):
+                 share = None
++            return params, named_workspaces, also, share
+ 
++        def retrieve(store, context_refusal):
+             if not read_only_context and context_refusal is None:
+@@ -4987,2 +5200,5 @@ def main(argv=None, return_result=False, outside_check=True):
+                         result['source_sync']['privacy_frontmatter_count'] = withheld
++            return result, context_refusal
++
++        def diagnose():
+             # Diagnose only the final delivered payload, never hidden/stale/unselected
+@@ -5033,3 +5249,11 @@ def main(argv=None, return_result=False, outside_check=True):
+                 result['named_workspaces'] = list(named_workspaces)
+-        elif args.command in ("jev-review", "jev-answer", "jev-memory"):
++
++        params, named_workspaces, also, share = parameters()
++        result, context_refusal = retrieve(self.store, context_refusal)
++        diagnose()
++        return result
++
++    def evidence(self, receipt_flags, inputs, request_json, harness, payload):
++        args, vault, state, sync = self.args, self.vault, self.state, self.sync
++        if args.command in ("jev-review", "jev-answer", "jev-memory"):
+             from beyin_v3_jev import review_candidate, verify_answer
+@@ -5123,3 +5347,9 @@ def main(argv=None, return_result=False, outside_check=True):
+                     pass  # A learning hint must never fail a committed receipt, including on a mixed install.
+-        elif args.command == "history":
++        return result
++
++    def learning(self, read_only_review):
++        args, vault, state = self.args, self.vault, self.state
++        sync, store, engine = self.sync, self.store, self.engine
++        return_result = self.return_result
++        if args.command == "history":
+             # History is source-verified, so refresh first like context: an edit
+@@ -5190,3 +5420,7 @@ def main(argv=None, return_result=False, outside_check=True):
+                 raise ValueError("one of --candidate, --list, or --resolve is required")
+-        elif args.command == "workspace":
++        return result
++
++    def workspace(self, request_json):
++        args, vault, state, sync = self.args, self.vault, self.state, self.sync
++        if args.command == "workspace":
+             _ensure_scripts_path()
+@@ -5227,2 +5461,7 @@ def main(argv=None, return_result=False, outside_check=True):
+             result = sync.update_task(task_id, payload["expected_revision"], changes)
++        return result
++
++    def finish(self, result):
++        args, vault, state = self.args, self.vault, self.state
++        return_result = self.return_result
+         if (writes_source(args)
+@@ -5259,3 +5498,6 @@ def main(argv=None, return_result=False, outside_check=True):
+         return exit_code
+-    except Exception as exc:
++
++    def failure(self, exc):
++        args, vault, state = self.args, self.vault, self.state
++        return_result = self.return_result
+         # No traceback or raw input dump: callers retain their local source files.
+@@ -5314,8 +5556,2 @@ def main(argv=None, return_result=False, outside_check=True):
+         return code
+-    finally:
+-        # Also after a failure: a source replaced before a later step failed (a partial note write,
+-        # a refresh conflict) was still written. Not for a mutation-queue replay: it applies writes
+-        # that other sessions queued.
+-        if sync is not None and writes_source(args):
+-            log_session_write(sync, vault)
+ 
+diff --git a/scripts/install_v3.py b/scripts/install_v3.py
+index e02a4e4c..ae59d901 100644
+--- a/scripts/install_v3.py
++++ b/scripts/install_v3.py
+@@ -76,3 +76,2 @@ line_endings_only = managed.line_endings_only
+ is_component_excluded = managed.is_component_excluded
+-# _install has a local named `managed`; it reaches these through module names.
+ AGENTS_BLOCK, inside_root = managed.AGENTS_BLOCK, managed.within
+@@ -1612,6 +1611,3 @@ def _reject_windows_drive_state(state):
+ 
+-def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", legacy_hashes=None,
+-             legacy_skill_hashes=None, migration=None, migration_plan=None, accept_customized=(),
+-             keep_customized=(), exclude_components=(), include_components=(), rebind_state=False,
+-             restore_changed=False, restore_deleted=False):
++def _read_install_record(vault, state, uninstall, plan_only, restore_deleted):
+     vault, state = vault.resolve(), state.resolve()
+@@ -1644,3 +1640,16 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
+                 for path in entry["files"]}
+-    if uninstall:
++    return _InstallRecord(vault, state, manifest, manifest_bytes, lost_record, ownership, inactive)
++
++
++class _InstallRecord:
++    def __init__(self, vault, state, manifest, manifest_bytes, lost_record, ownership, inactive):
++        self.vault, self.state = vault, state
++        self.manifest, self.manifest_bytes = manifest, manifest_bytes
++        self.lost_record = lost_record
++        self.ownership, self.inactive = ownership, inactive
++
++    def uninstall(self, restore_changed):
++        vault, state = self.vault, self.state
++        manifest_path = state / "v3-install.json"
++        ownership, inactive = self.ownership, self.inactive
+         spec = importlib.util.spec_from_file_location("beyin_uninstall_transaction", ROOT / "template/.claude/scripts/beyin_v3_update.py")
+@@ -1760,2 +1769,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
+         return finish_uninstall(vault, state, journal, result)
++
++
++def _restore_policy(record, rebind_state, restore_deleted):
++    vault, state, manifest = record.vault, record.state, record.manifest
++    ownership, inactive = record.ownership, record.inactive
+     # Before any write and in plan mode too, so `beyin.py update` in a moved vault stops here
+@@ -1784,4 +1798,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
+                 inactive.update(dict.fromkeys(ownership[key]["files"], lost_parts[key]))
+-    planned = {}
+-    modes = {}
++    return rebind, unproven_state, restore_deleted, lost_settings, lost_parts
++
++
++def _legacy_policy(vault, manifest, legacy_hashes, legacy_skill_hashes, accept_customized,
++                   keep_customized, migration_plan):
+     if legacy_hashes is None:
+@@ -1832,2 +1849,6 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
+         migration_plan['kept_legacy'] = kept
++    return legacy_hashes, legacy_skill_hashes, user_owned, kept
++
++
++def _exclusion_policy(vault, manifest, restore_deleted, exclude_components, include_components):
+     # .beyin-exclusions.json is the persistent source, so `beyin.py preferences` and the
+@@ -1846,4 +1867,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
+     exclusions.validate_exclusions(sorted(user_excluded))
++    return exclusions, stored_excluded, lost_excluded, user_excluded
+ 
+-    stamp_target = (vault / ".beyin-version").resolve()
++
++def _deleted_files(record, restore_deleted, stamp_target):
++    vault, manifest = record.vault, record.manifest
+     # What each deleted managed file held by the install record. A run that puts files back plans over
+@@ -1865,11 +1889,25 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
+             deleted[stamp_target] = (manifest["version"] + "\n").encode()
+-        if lost_record and manifest_bytes is not None:
+-            deleted[manifest_path] = manifest_bytes
++        if record.lost_record and record.manifest_bytes is not None:
++            deleted[record.state / "v3-install.json"] = record.manifest_bytes
++    return deleted, taken_out
++
++
++class _InstallFiles:
++    """The bytes to install, their destinations and the user edits to preserve."""
++
++    def __init__(self, record, user_excluded, restore_deleted):
++        self.vault, self.inactive = record.vault, record.inactive
++        self.user_excluded = user_excluded
++        self.stamp_target = (record.vault / ".beyin-version").resolve()
++        self.deleted, self.taken_out = _deleted_files(record, restore_deleted, self.stamp_target)
++        self.planned = {}
++        self.removed, self.preserved_excluded, self.restored = [], [], []
+ 
+-    def held(path):
++    def held(self, path):
+         """The bytes the plan starts from: the file's own, or the recorded ones of a deleted file."""
+-        return path.read_bytes() if path.exists() else deleted.get(path.resolve())
++        return path.read_bytes() if path.exists() else self.deleted.get(path.resolve())
+ 
+-    def add(name, content):
+-        if is_component_excluded(name, user_excluded):
++    def add(self, name, content):
++        vault = self.vault
++        if is_component_excluded(name, self.user_excluded):
+             return
+@@ -1879,9 +1917,13 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
+                              "linked file or folder. Nothing was changed: keep it inside the vault, then run this again")
+-        if (name == ".beyin-version") != (path == stamp_target):
++        if (name == ".beyin-version") != (path == self.stamp_target):
+             raise ValueError("Installation conflict: version stamp redirected or shared with " + name)
+         target = path.relative_to(vault).as_posix()
+-        if target in inactive:
++        if target in self.inactive:
+             raise ValueError("Managed destination redirected to an inactive hook file: " + target)
+-        planned[target] = content
++        self.planned[target] = content
+ 
++
++def _plan_runtime(record, add, version, legacy_hashes, kept):
++    vault, state, manifest = record.vault, record.state, record.manifest
++    modes = {}
+     for name, expected in legacy_hashes.items():
+@@ -1980,2 +2022,9 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
+     add(".claude/scripts/beyin_v3_cli.py", (ROOT / "scripts/beyin_v3.py").read_bytes())
++    return modes, disabled, kept_user_skills
++
++
++def _plan_clients(record, files, kept, disabled):
++    vault, state, manifest = record.vault, record.state, record.manifest
++    inactive, user_excluded = record.inactive, files.user_excluded
++    held, add = files.held, files.add
+     hook = vault / ".claude/scripts/beyin_v3_hook.py"
+@@ -2136,2 +2185,12 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
+         add(".codex/config.toml", codex_hooks_enabled(text).encode())
++    _plan_instructions(record, files, disabled, merge_inputs, merge_text, read_for_merge)
++    return hook_views, retired_foreign, merge_inputs
++
++
++def _plan_instructions(record, files, disabled, merge_inputs, merge_text, read_for_merge):
++    vault, manifest = record.vault, record.manifest
++    inactive, ownership = record.inactive, record.ownership
++    planned, user_excluded = files.planned, files.user_excluded
++    held, add = files.held, files.add
++    companion_off = 'seed/companion' in disabled
+     # The block carries no machine path (#112): AGENTS.md may be synced between machines with
+@@ -2179,3 +2238,3 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
+                                   hookless + ", kart başlığında kimliği atla.")
+-    removed, preserved_excluded = [], []
++    removed, preserved_excluded = files.removed, files.preserved_excluded
+     if companion_off:
+@@ -2248,4 +2307,10 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
+             add(name, text.encode())
+-    conflicts, changed_copies, restored = [], {}, [".beyin-exclusions.json"] if lost_excluded and user_excluded else []
+-    if lost_parts: restored.append(".beyin-parts.json")
++
++
++def _check_files(record, files, legacy_policy, merge_inputs, restore_changed, restore_deleted, unproven_state):
++    vault, manifest = record.vault, record.manifest
++    planned, user_excluded = files.planned, files.user_excluded
++    held, deleted, restored = files.held, files.deleted, files.restored
++    legacy_hashes, legacy_skill_hashes, user_owned, _ = legacy_policy
++    conflicts, changed_copies = [], {}
+     preimage_hashes = {}
+@@ -2316,2 +2381,11 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
+         raise ValueError(message)
++    return seen, preimage_hashes, changed_copies, stale_bytecode
++
++
++def _next_manifest(installation, files, legacy, version, seen, preimage_hashes):
++    vault, manifest, inactive = installation.vault, installation.manifest, installation.inactive
++    planned, user_excluded = files.planned, files.user_excluded
++    deleted, taken_out = files.deleted, files.taken_out
++    removed, preserved_excluded, restored = files.removed, files.preserved_excluded, files.restored
++    _, _, user_owned, kept = legacy
+     # A file an excluded component installed earlier is planned as None (delete) when untouched,
+@@ -2438,2 +2512,36 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
+         next_manifest.pop("excluded_components", None)
++    return next_manifest
++
++
++def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", legacy_hashes=None,
++             legacy_skill_hashes=None, migration=None, migration_plan=None, accept_customized=(),
++             keep_customized=(), exclude_components=(), include_components=(), rebind_state=False,
++             restore_changed=False, restore_deleted=False):
++    record = _read_install_record(vault, state, uninstall, plan_only, restore_deleted)
++    vault, state = record.vault, record.state
++    if uninstall:
++        return record.uninstall(restore_changed)
++
++    manifest, manifest_bytes, ownership = record.manifest, record.manifest_bytes, record.ownership
++    rebind, unproven_state, restore_deleted, lost_settings, lost_parts = _restore_policy(
++        record, rebind_state, restore_deleted)
++    legacy = _legacy_policy(vault, manifest, legacy_hashes, legacy_skill_hashes,
++                            accept_customized, keep_customized, migration_plan)
++    legacy_hashes, _, _, kept = legacy
++    exclusions, stored_excluded, lost_excluded, user_excluded = _exclusion_policy(
++        vault, manifest, restore_deleted, exclude_components, include_components)
++
++    files = _InstallFiles(record, user_excluded, restore_deleted)
++    modes, disabled, kept_user_skills = _plan_runtime(record, files.add, version, legacy_hashes, kept)
++    hook_views, retired_foreign, merge_inputs = _plan_clients(record, files, kept, disabled)
++    removed, preserved_excluded, restored = files.removed, files.preserved_excluded, files.restored
++    if lost_excluded and user_excluded:
++        restored.append(".beyin-exclusions.json")
++    if lost_parts:
++        restored.append(".beyin-parts.json")
++    seen, preimage_hashes, changed_copies, stale_bytecode = _check_files(
++        record, files, legacy, merge_inputs, restore_changed, restore_deleted, unproven_state)
++    next_manifest = _next_manifest(record, files, legacy, version, seen, preimage_hashes)
++    planned, deleted, stamp_target = files.planned, files.deleted, files.stamp_target
++
+     # New modules land first and withdrawn ones go last: an install or update that stops half way
+diff --git a/tests/compare_refactor.py b/tests/compare_refactor.py
+new file mode 100644
+index 00000000..b247db27
+--- /dev/null
++++ b/tests/compare_refactor.py
+@@ -0,0 +1,165 @@
++"""python tests/compare_refactor.py PATH_TO_CLEAN_BASE_WORKTREE"""
++from contextlib import redirect_stderr, redirect_stdout
++from datetime import datetime
++import hashlib
++import importlib.util
++import io
++from itertools import product, zip_longest
++import json
++import os
++from pathlib import Path
++import shutil
++import subprocess
++import sys
++import tempfile
++from types import SimpleNamespace
++from unittest.mock import patch
++
++from v3_doctor_human_language_test import ATTENTION_GRID, healthy_report
++from v3_package_helpers import isolated_env
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++def load(root, name):
++    spec = importlib.util.spec_from_file_location(name, root / 'scripts' / (name + '.py'))
++    module = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(module)
++    return module
++
++
++def human(root):
++    render = load(root, 'beyin_entry').human_result
++    for (_, a, _), (_, b, _) in product(ATTENTION_GRID, repeat=2):
++        report = healthy_report() | a | b
++        yield render(report, 'doctor', '3.12.0'), report
++    for command, status in product(('receipt', 'context', 'update', 'skill-sync', 'sync'),
++                                   ('noop', 'updated', 'available', 'recovered', 'off', 'succeeded')):
++        yield render({'status': status, 'version': '3.12.0', 'view_conflicts': [{'source': 'a'}], 'trust_review_required': True}, command)
++
++
++def cli(root, base):
++    run = load(root, 'beyin_v3').main
++    vault = base / 'kasa'
++    (vault / 'notes').mkdir(parents=True)
++    private = vault / 'notes/hidden.md'
++    original = b'---\n{"visibility":"private"}\n---\nquartz HIDDEN_BODY\r\n'
++    private.write_bytes(original)
++    prefix = ['--vault', str(vault), '--state', str(base / 'state'), '--json']
++
++    def invoke(command, payload=None, embedded=True):
++        out, err = io.StringIO(), io.StringIO()
++        with redirect_stdout(out), redirect_stderr(err), patch.object(sys, 'stdin', io.StringIO(json.dumps(payload))):
++            result = run(prefix + command.split(), return_result=embedded)
++        record = command, result, out.getvalue(), err.getvalue()
++        assert 'HIDDEN_BODY' not in str(record) and private.read_bytes() == original
++        return record
++
++    yield invoke('doctor')
++    for profile, chars in product(('manual', 'economical', 'normal'), (2000, -1)):
++        yield invoke(f'preferences --profile {profile} --context-chars {chars} --note-language tr')
++    for i in range(5):
++        source = f'knowledge/İş-{i}.md'
++        yield invoke('note-create', dict(source=source, text=f'Ölçüm quartz {i}', metadata={'id': f'item-{i}'}))
++        os.utime(vault / source, (1600000000 + i,) * 2)
++        yield invoke('note-edit', dict(source=source, content='stale', expected_sha256='0' * 64))
++        yield invoke('note-read ' + source)
++    for flags, query, scope, embedded in product(('', '--list', '--no-sync', '--also ölçüm', '--share balanced'),
++                                               ('quartz', 'unseen', 'ölçüm'), ('internal', 'public'), (True, False)):
++        yield invoke(f'context {query} --audience {scope} {flags}', embedded=embedded)
++    for command in ('doctor --query quartz', 'init', 'parts', 'workspace', 'observation list', 'learn --review',
++                    'chat-trace status', 'feedback --list', 'session-writes --source knowledge/İş-1.md', 'jev status', 'task-update',
++                    'ingest', 'note-read missing.md --must-exist', 'receipt --summary bad', 'preferences'):
++        yield invoke(command, {})
++    class Clock(datetime):
++        @classmethod
++        def now(cls, tz=None):
++            return cls.fromtimestamp(1600000010, tz)
++
++    with patch('beyin_v3_sync.datetime', Clock):
++        for summary in ('ölçüm', 'ölçüm', 'collision'):
++            yield invoke('receipt', dict(event_id='test-1', refs=[source], summary=summary))
++        yield invoke('receipt --event-id test-2 --summary örnek --ref ' + source)
++    yield {str(p.relative_to(vault)): p.read_bytes().hex() for p in sorted(vault.rglob('*')) if p.is_file()}
++
++
++def install_cases(root, directory):
++    installer = load(root, 'install_v3')
++    installer.ROOT = ROOT  # Compare the installers shipping exactly the same payload.
++    installer.time = SimpleNamespace(strftime=lambda fmt: '20000101-000000')
++    base = Path(directory) / 'install'
++    vault, state = base / 'Kasa ı', base / 'state'
++
++    def run(**options):
++        try:
++            result = installer._install(vault, state, **options)
++        except ValueError as exc:
++            if options or 'Reinstall conflict' not in str(exc):
++                raise
++            result = {'error': str(exc)}
++        if 'planned' in result:
++            result = {'plan': installer.digest(json.dumps(result, default=installer.digest).encode())}
++        files = {p.relative_to(base).as_posix(): (p.stat().st_mode, installer.digest(p.read_bytes()))
++                 for p in sorted(base.rglob('*')) if p.is_file()}
++        return options, result, files
++
++    with installer.runtime_modules():
++        for excluded in ([], ['agents_block'], ['adapters', 'skills']):
++            for deleted in (True, False):
++                base.mkdir()
++                try:
++                    vault.mkdir()
++                    note = vault / 'özel.md'
++                    original = '---\nvisibility: private\n---\nİçerik\r\n'.encode()
++                    note.write_bytes(original)
++                    agents = vault / 'AGENTS.md'
++                    agents.write_bytes('kural ş\r\n'.encode())
++                    yield run(plan_only=True, exclude_components=excluded)
++                    yield run(exclude_components=excluded)
++                    agents.write_bytes(agents.read_bytes() + b'ek\r\n')
++                    entry = vault / 'beyin.py'
++                    if deleted:
++                        entry.unlink()
++                    else:
++                        entry.write_bytes(b'# edited\n')
++                    conflict = run()
++                    assert 'error' in conflict[1]
++                    yield conflict
++                    yield run(include_components=excluded, restore_deleted=deleted, restore_changed=not deleted)
++                    yield run(uninstall=True)
++                    if not deleted:
++                        assert next((state / 'changed-files').rglob('beyin.py')).read_bytes() == b'# edited\n'
++                    assert note.read_bytes() == original
++                    assert agents.read_text(encoding='utf-8').split() == ['kural', 'ş', 'ek']
++                finally:
++                    shutil.rmtree(base)
++
++
++def generate(root, directory):
++    for label, cases in [('human', human(root)), ('cli', cli(root, directory)), ('install', install_cases(root, directory))]:
++        for i, record in enumerate(cases):
++            print(label, i, hashlib.sha256(json.dumps(record).encode()).hexdigest())
++
++
++def compare(base):
++    with tempfile.TemporaryDirectory() as tmp:
++        def run(root):
++            work = Path(tmp) / 'work'
++            work.mkdir()
++            env = dict(isolated_env(work / 'home'), PYTHONHASHSEED='0', BEYIN_UPDATES_OFF='1')
++            output = subprocess.check_output([sys.executable, __file__, str(root), str(work)], cwd=work, env=env)
++            shutil.rmtree(work)
++            return output.splitlines()
++
++        before, after = run(base), run(ROOT)
++        for a, b in zip_longest(before, after):
++            if a != b:
++                raise AssertionError((a, b))
++        print(len(before), 'identical cases')
++
++
++if __name__ == '__main__':
++    if len(sys.argv) == 2:
++        compare(Path(sys.argv[1]).resolve())
++    else:
++        generate(Path(sys.argv[1]), Path(sys.argv[2]))
+diff --git a/tests/v3_code_health_test.py b/tests/v3_code_health_test.py
+new file mode 100644
+index 00000000..f4b6b65c
+--- /dev/null
++++ b/tests/v3_code_health_test.py
+@@ -0,0 +1,75 @@
++import io
++import json
++from pathlib import Path
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT / 'bench'))
++from code_health import analyse, main
++
++
++class CodeHealthTest(unittest.TestCase):
++    def test_decisions_belong_to_their_own_scope_and_churn_breaks_ties(self):
++        body = '    if x: x += 1\n' * 12
++        source = 'def outer():\n    async def inner(x):\n' + '        if x: x += 1\n' * 12
++        source += '        return 1 if x else 0\n'
++        clone = 'def f(x):\n' + body
++        rows = analyse([('a.py', clone), ('b.py', clone), ('c.py', source)], {'b.py': 8})
++        self.assertEqual(rows[0]['path'], 'b.py')
++        self.assertEqual(rows[0]['duplicates'], ['a.py:1'])
++        self.assertFalse(rows[0]['complex'])
++        self.assertEqual({r['function']: r['branches'] for r in rows if r['path'] == 'c.py'},
++                         {'outer': 0, 'outer.inner': 13})
++        for lines in (150, 151):
++            row, = analyse([('a', 'def f():\n' + '    pass\n' * (lines - 1))], {})
++            self.assertEqual(row['long'], lines > 150)
++
++    def test_silent_fallback_and_broad_write_are_distinct(self):
++        for action, handler, silent, risk in [
++                ("p.open('w')", 'except Exception: pass', True, True),
++                ("db.execute('DELETE FROM n')", 'except: return False', True, True),
++                ('sys.stderr.write(msg)', 'except Exception: pass', True, False),
++                ('engine.log_writes(rows)', 'except Exception: pass', True, True),
++                ('p.unlink()', 'except OSError: pass', True, False),
++                ('p.read_text()', 'except Exception: pass', True, False),
++                ('write_file(p)', 'except Exception: raise', False, False),
++                ('p.write_bytes(b"")', 'except Exception as e: print(e)', False, False)]:
++            row, = analyse([('a', f'def f():\n    try: {action}\n    {handler}')], {})
++            self.assertEqual((bool(row['silent']), bool(row['write_risk'])), (silent, risk), handler)
++
++    def test_single_forwarder_and_optional_arguments(self):
++        rows = analyse([('a', '''def use(a=1, b=2, *, c=3, d=4): pass
++def shim(x): return use(x, c=2)
++shim(1)
++def unknown(x=1): pass
++unknown(**options)
++''')], {})
++        found = {r['function']: r for r in rows}
++        self.assertEqual(found['use']['unset'], ['b', 'd'])
++        self.assertEqual(found['use']['wrapped_by'], 'a:2')
++        self.assertEqual(found['shim']['wrapper'], 'use')
++        self.assertEqual(found['unknown']['unset'], [])
++
++    def test_history_uses_paths_and_ranks_only_requested_findings(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            for folder in ('extras', 'scripts'):
++                (Path(tmp) / folder).mkdir()
++                (Path(tmp) / folder / 'a.py').write_text('def f():\n    try: p.unlink()\n    except: pass')
++            history = b'extras/a.py\0scripts/a.py\0scripts/a.py\0'
++            paths = b'scripts/a.py\0extras/a.py\0extras/test_skip.py\0scripts/file.txt\0'
++            with patch('code_health.subprocess.check_output', side_effect=[history, paths]), \
++                    patch.object(sys, 'argv', ['scan', tmp, '--only', 'write_risk', '--sort', 'changes', '--json']), \
++                    patch.object(sys, 'stdout', io.StringIO()) as output:
++                main()
++            rows = json.loads(output.getvalue())
++            self.assertEqual([(r['path'], r['changes']) for r in rows], [('scripts/a.py', 2), ('extras/a.py', 1)])
++
++    def test_a_large_dispatcher_cannot_just_move_to_a_new_helper(self):
++        for script in ('beyin_entry.py', 'beyin_v3.py', 'install_v3.py'):
++            with self.subTest(script=script):
++                rows = analyse([(script, (ROOT / 'scripts' / script).read_bytes())], {})
++                self.assertFalse([(r['function'], r['branches'], r['lines']) for r in rows
++                                  if r['branches'] > 100 or r['lines'] > 450])

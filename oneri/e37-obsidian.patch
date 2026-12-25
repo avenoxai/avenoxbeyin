@@ -1,0 +1,1075 @@
+diff --git a/HAKEM.md b/HAKEM.md
+new file mode 100644
+index 000000000..e3058ccdb
+--- /dev/null
++++ b/HAKEM.md
+@@ -0,0 +1,55 @@
++MERGE
++
++Keep the repaired dashboard opt-in. It saves people from reading query code when
++they replace the old example. Running the command alone leaves old hits intact.
++I reviewed both commits because HEAD adds only RAPOR.md.
++
++## Markdown example → Base alone
++
++| Measure | Author | My small vault | My larger vault |
++| --- | --- | --- | --- |
++| Dashboard returned | 5/8 → 0/8 | 5/12 → 0/12 | 5/12 → 0/12 |
++| Correct source first | 4/4 → 4/4 | 6/6 → 6/6 | 6/6 → 6/6 |
++| Indexed dashboard bytes | 2,453 → 0 | 2,453 → 0 | 2,453 → 0 |
++| Empty searches | unreported | 1/12 → 6/12 | 1/12 → 6/12 |
++| Median batch, ms | 11.71 → 9.47 | 18.35 → 18.50 | 391.19 → 377.18 |
++| Graph paths before and after regex | 89 → 4 | 34 → 9 | 194 → 169 |
++
++Python 3.11.14, nine alternating warmed batches of explicit local retrievals.
++Each vault had two concert tasks, two decisions, one private scholarship decision,
++a journal, 18 receipts over six days and either 3 or 163 unrelated workshop notes.
++Six specific Turkish searches and six broad ones made up each batch. Two extra
++probes for the private title and body returned it zero times in all four setups.
++The graph regex kept the private filename. Timing ranges overlapped.
++
++Both files together gave 5/12 dashboard hits. Neither file gave 0/12.
++Across twelve searches, reported context fell from 14,695 to 2,345 characters.
++All five removed hits became empty results. The installed CLI also lost five hits,
++but starter notes still appeared on two of those searches. “Bu hafta bekleyen işler”
++went from 2,064 characters of dashboard output to a 27-character no-match message.
++No additional task surfaced. The author's fixture reproduced with four new empty answers.
++
++## Repaired and verified
++
++- Sync refused five decisions with nested private visibility. The filter model
++  admitted 5/5 before repair and 0/5 after. The Base now checks visibility directly,
++  skips object values and excludes inline tags on tasks and decisions. This also
++  hides ordinary `facts` notes. The CLI warns that index exclusions do not apply.
++- Documented and tested replacing only the old example, keeping personal text searchable.
++  Restored the personalized dashboard title. Fixed an alias test that wrote invalid
++  `[Baran Tekin] []`. It now checks sync success before checking both search modes.
++- The benchmark measures control hits and empty answers. Optimization no longer skips sync.
++  All 15 focused checks passed. Two local upgrade and rollback cycles from pre-lane
++  code preserved the edited Base, an edited legacy person template and a CRLF note.
++
++## Open
++
++The Python model cannot prove rendering or privacy. Obsidian documents that
++[`file.properties` may not refresh automatically](https://obsidian.md/help/bases/syntax).
++Existing Bases stay user-owned and receive no filter updates. Redirected cp1252
++output passed on macOS. Windows and the Obsidian UI remain untested.
++
++## Best next step
++
++In a disposable desktop vault, open all three embeds and change a visible decision
++to private. Check that its title disappears immediately and stays absent after reopening.
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..e4c8673a3
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,55 @@
++# Verdict
++
++Obsidian users can run `python3 beyin.py obsidian` once to get a Turkish dashboard for tasks, decisions and recent work. Across eight synthetic searches, unwanted dashboard matches fell from five to zero while all four control queries kept the correct source first. Merge the opt-in example now and verify it in Obsidian before making it the default.
++
++## Measurements
++
++Run `python3.11 bench/obsidian.py` from the checkout. It creates two temporary vaults, runs V3 sync, then alternates nine warmed batches of eight explicit local retrievals per vault. The baseline copies the previous optional `Calisma-masasi.md` example. The other vault uses only `Beyin.base`. The retrieval engine is identical in both.
++
++| Metric | Markdown example | Native Base |
++| --- | ---: | ---: |
++| Searches returning the dashboard | 5/8 | 0/8 |
++| Expected source first on four control queries | 4/4 | 4/4 |
++| Indexed dashboard payload in SQLite | 2,453 bytes | 0 bytes |
++| Private decision returned | 0/8 | 0/8 |
++| Median batch, first run | 11.714 ms | 9.470 ms |
++| Median batch, repeat | 20.994 ms | 14.820 ms |
++
++The four controls target one task and one decision with two queries each. The other queries use words common in a dashboard. Removing a spurious match can leave an empty answer. These timings exclude CLI startup, sync and Obsidian rendering. The counts repeated exactly. The clock varied too much to promise a general speedup.
++
++The same fixture has 70 receipts over 14 days, 14 generated daily pages, one outcomes page and four ordinary Markdown files. Applying the suggested graph regex to those paths leaves 4 of 89, including the personal journal, and 0 of 70 hash names. This models the manual filter. The previous guide also offered an unanchored filter. The new one preserves nested namesakes and `knowledge/v3/journey.md`.
++
++## Implementation and review
++
++- `scripts/beyin_entry.py` dispatches a static example before opening the index. `template/.claude/scripts/beyin_v3_obsidian.py` ships in the existing release allowlist. Exclusive creation preserves an existing `Beyin.base`. The command leaves settings, Markdown and receipts untouched.
++- `docs/v3/examples/obsidian/` contains the matching Base, optional `Pano.md` with three named embeds and Turkish instructions. The optional page uses `generated: true` to keep its instructions out of retrieval. Keep personal writing in a separate note. The command creates only the Base.
++- Review the file and property filters first. The example deliberately covers direct children of `tasks`, `notes` and `knowledge`. It skips tags and unfamiliar keys because they can carry privacy markers. Bases cannot enforce index exclusions or resolve superseded records. Treat this as a local view. The recent-work tab links only generated daily indexes in the default and flat layouts. It stays empty with daily output off.
++- `scripts/install_v3.py` and `template/📋 Templates/` give new person forms list aliases and use quoted Obsidian insertion dates in the templates. Nested `facts` still requires source mode. `SETUP.md` distinguishes legacy setup tokens from native date variables. The shared template quotes dashboard and rules dates and replaces three broken folder links with note targets. All four dashboard links resolve.
++- The release test in `tests/v3_obsidian_home_test.py` installs a local ZIP under a synthetic home, compares the example bytes and snapshots the tree around help, creation and a rerun with edits. Tests exercise V3 writers, private receipt withholding and all three daily layouts. A small Python model checks the predicates against fixtures.
++
++## Verification
++
++All 25 focused checks below passed. Run each command individually from the root with an empty temporary HOME and TMPDIR.
++```sh
++python3.11 tests/v3_obsidian_home_test.py
++python3.11 tests/v3_obsidian_guide_test.py
++python3.11 tests/v3_person_notes_test.py
++python3.14 tests/v3_stdlib_imports_test.py
++python3.14 tests/v3_ilk_kullanim_mesaj_test.py HelpTest.test_help_is_a_short_turkish_list_and_the_full_one_stays_reachable HelpTest.test_the_listed_commands_are_the_ones_the_parser_has
++python3.14 tests/v3_user_docs_test.py UserPagesTest.test_links_and_anchors_lead_somewhere ShownCommandsTest.test_the_everyday_commands_run_in_a_fresh_vault
++python3.14 tests/v3_journey_test.py JourneyMonthlyCountsTest.test_excludes_rules_history_mtime_fallback_undated
++```
++
++## Next steps in order
++
++1. **S · Verify the actual UI.** Catch rendering or privacy mistakes before wider rollout. Open a disposable vault with the two shipped files, one active task, one private decision and a generated day. Check all embeds, sorts, source links and graph results in reading mode.
++2. **M · Cover more real folders.** Let users include nested projects without broadening every query. Start with an explicit list of exact additional folder paths and fixtures for private siblings and templates.
++3. **M · Recover tagged decisions safely.** Start with paired cases for ordinary tags, Turkish privacy aliases, mixed case and nested tags. Compare the desktop results with V3's privacy normalization before relaxing the filter.
++
++## Rejected
++
++The previous inline Markdown dashboard entered agent search as a note. A separate Base avoids that row. Renaming receipts would break their identity. Automatic graph settings or daily template edits could override the user's choices. A vault-wide view could list private material and raw receipt summaries.
++
++## Unchecked
++
++No Obsidian desktop, mobile, Dataview or Templates UI, no GUI timing, no live vault, no network and no full suite. The model cannot verify Obsidian's YAML parser, expression semantics or property type inference. Windows and Linux were not exercised here.
+diff --git a/SETUP.md b/SETUP.md
+index 09c05a413..faba76e49 100644
+--- a/SETUP.md
++++ b/SETUP.md
+@@ -15,7 +15,8 @@
+ 2. **Never destroy.** If a target file or folder exists, show it and ask. Default to merge or
+    skip, never a silent clobber. In upgrade mode this is absolute: existing memory files are
+    read-only for you.
+-3. **Resolve every `{{PLACEHOLDER}}`.** Never leave a literal `{{...}}` in any written file.
++3. **Resolve every uppercase setup placeholder.** Preserve `{{date:YYYY-MM-DD}}` in
++   `📋 Templates/` so Obsidian inserts the day the person creates the note.
+ 4. **Don't block on optional steps** (obsidian-cli, mem0, swift icon). Log it, tell the user,
+    continue.
+ 5. **Verify each phase** with a quick check before moving on. End with the first-run report.
+@@ -241,11 +242,10 @@ cat .beyin-version         # 2.3.0
+ 
+ ## PHASE 3: Personalize (substitute placeholders)
+ 
+-Replace EVERY placeholder in EVERY file under `{{VAULT_PATH}}` with the resolved values, then
+-verify none remain:
++Replace the setup placeholders listed above under `{{VAULT_PATH}}`, then check for any left over.
+ 
+ ```bash
+-grep -rl "{{" "{{VAULT_PATH}}" || echo "✓ tüm placeholder'lar dolduruldu"
++grep -rlE '\{\{[A-Z_]+\}\}' "{{VAULT_PATH}}" || echo "✓ tüm placeholder'lar dolduruldu"
+ ```
+ 
+ Also update the structure section of `CLAUDE.md` to list any optional scope folders you created.
+diff --git a/bench/obsidian.py b/bench/obsidian.py
+new file mode 100644
+index 000000000..d8d5ec7e0
+--- /dev/null
++++ b/bench/obsidian.py
+@@ -0,0 +1,69 @@
++"""Compare the old inline dashboard with the native Base. Run python3 bench/obsidian.py."""
++from datetime import timezone
++import json
++from pathlib import Path
++import re
++from statistics import median
++import sys
++import tempfile
++from time import perf_counter_ns
++from unittest.mock import patch
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
++from v3_obsidian_home_test import EXAMPLES, GRAPH_FILTER, seed
++from v3_package_helpers import clean_environ, isolated_env
++
++QUERIES = ('Etiketi kontrol et', 'Yayın günü', 'Salı günü', 'etiket',
++           'Bekleyen işler', 'Sırada ne var', 'Görev durumu', 'Son çalışmalar')
++CONTROLS = ('tasks/etiket.md', 'notes/karar.md', 'notes/karar.md', 'tasks/etiket.md')
++
++
++def batch(engine):
++    return [[r['source'] for r in engine.store.retrieve(q, explicit=True)['records']] for q in QUERIES]
++
++
++def measure(root):
++    cases = {}
++    results = {}
++    for name in ('Calisma-masasi.md', 'Beyin.base'):
++        engine = seed(root / name, days=14, per_day=5)
++        path = engine.root / name
++        path.write_bytes((EXAMPLES / name).read_bytes())
++        if engine.sync()['status'] != 'succeeded':
++            raise RuntimeError(f'Sync failed for {name}')
++        hits = batch(engine)
++        if any('notes/kapali.md' in found for found in hits):
++            raise AssertionError(f'Private source returned for {name}')
++        with engine.store._connect() as db:
++            indexed_bytes = sum(len(payload.encode()) for payload, in db.execute('SELECT payload FROM records')
++                                if json.loads(payload)['source'] == name)
++        cases[name] = engine
++        results[name] = dict(dashboard_hits=sum(name in h for h in hits), dashboard_payload_bytes=indexed_bytes,
++                             top_source_controls=sum(h[:1] == [src] for h, src in zip(hits, CONTROLS)),
++                             empty_answers=hits.count([]), samples_ms=[])
++
++    # Alternate the two warmed vaults, keeping sync and fixture creation out of the timer.
++    for i in range(9):
++        for name in list(cases)[::1 if i % 2 == 0 else -1]:
++            start = perf_counter_ns()
++            batch(cases[name])
++            results[name]['samples_ms'].append(round((perf_counter_ns() - start) / 1e6, 3))
++    for row in results.values():
++        row['median_ms'] = median(row['samples_ms'])
++
++    # Count the paths the recipe removes, independently of Obsidian's graph renderer.
++    paths = [p.relative_to(engine.root).as_posix() for p in engine.root.rglob('*.md')
++             if not any(part.startswith('.') for part in p.relative_to(engine.root).parts)]
++    exclude = re.compile(GRAPH_FILTER.removeprefix('-path:/').removesuffix('/'))
++    visible = [p for p in paths if not exclude.search(p)]
++    results['graph_paths'] = dict(before=len(paths), after=len(visible),
++                                  receipts_before=sum(p.startswith('receipts/') for p in paths),
++                                  receipts_after=sum(p.startswith('receipts/') for p in visible))
++    return results
++
++
++if __name__ == '__main__':
++    with tempfile.TemporaryDirectory(prefix='obsidian-bench-') as tmp:
++        root = Path(tmp).resolve()
++        with clean_environ(**isolated_env(root / 'home')), patch('beyin_v3_projections._local_zone', return_value=timezone.utc):
++            print(json.dumps(measure(root), indent=2))
+diff --git a/docs/v3/KOMUTLAR.md b/docs/v3/KOMUTLAR.md
+index c18b46df3..f9d9026ff 100644
+--- a/docs/v3/KOMUTLAR.md
++++ b/docs/v3/KOMUTLAR.md
+@@ -11,6 +11,7 @@ Bu işlerin çoğunu ajanına söyleyerek de yaptırabilirsin. Terminalde komutl
+ | Yeni sürüm var mı, kur | `python3 beyin.py update --check`, sonra `python3 beyin.py update` |
+ | Son güncellemeyi geri al (yalnız bir sürüm) | `python3 beyin.py rollback` |
+ | Tarayıcıda bak | `python3 beyin.py web ac` ([ayrıntı](WEB.md)) |
++| Obsidian’da görev, karar ve çalışma panosu aç | `python3 beyin.py obsidian` ([örnek](examples/obsidian/README.md)) |
+ | Kaynak yakalama kısayolunu kur | `python3 beyin.py yakala kur` ([ayrıntı](YAKALA.md)) |
+ | Başka bir proje klasörünü Beyin'e bağla | `python3 beyin.py kapi kur` ([ayrıntı](KAPI.md)) |
+ | Terminale `beyin` yazınca Claude Code açılsın | `python3 beyin.py launcher install --default claude --add-path` ([ayrıntı](../../SETUP-V3.md#terminalden-beyin-ile-açma)) |
+diff --git a/docs/v3/PREFERENCES.md b/docs/v3/PREFERENCES.md
+index d8d2b98bb..644d63a63 100644
+--- a/docs/v3/PREFERENCES.md
++++ b/docs/v3/PREFERENCES.md
+@@ -327,7 +327,11 @@ python3 beyin.py sync
+ 
+ Receipt dosyasının adı (`receipts/<hash>.md`) kimliğidir. Yeniden adlandırma; adı eşleşmeyen dosya receipt olarak okunmaz. Obsidian grafiği dosya adını gösterdiği için receipt'ler hash olarak, `outcomes` büyük bir merkez olarak görünür. Beyin `.obsidian/` ayarlarına dokunmaz; gizlemek için:
+ 
+-- **Yalnız grafikte:** Graph view > Filters > Search files alanına `-path:"receipts/" -path:"daily/v3/" -path:"knowledge/v3/"` yaz. Yolun içinde arar; adı `receipts` ile biten başka klasör de gizlenir.
++- **Yalnız grafikte** Graph view → Filters → Search files alanına aşağıdaki satırı yapıştır. Kasa kökünden eşleşir. Kendi günlüklerin ve başka klasörlerin altındaki aynı adlı dizinler görünür kalır. Geri almak için filtreyi kaldır.
++
++  `-path:/^(receipts\/|daily\/v3\/|knowledge\/v3\/outcomes\.md$|📋 Templates\/)/`
++
++- **Çalışma günlerine erişmek için** [Obsidian panosunu](examples/obsidian/README.md) aç. Grafik filtresi panonun kaynaklarını değiştirmez.
+ - **Grafikte ve aramada:** Settings > Files and links > Excluded files listesine `receipts/` ekle; istersen `daily/v3/` ve `knowledge/v3/` de.
+ 
+ `flat` düzende `daily/` klasörünü dışlarsan kendi günlüklerin de gizlenir. Bu ayarlar Beyin'in aramasını değiştirmez. Özeti gizlenen receipt'in bağlantısında event id de gösterilmez.
+diff --git a/docs/v3/QUICKSTART.md b/docs/v3/QUICKSTART.md
+index 91bb35523..c8011b218 100644
+--- a/docs/v3/QUICKSTART.md
++++ b/docs/v3/QUICKSTART.md
+@@ -7,6 +7,7 @@ Her komutun ayrıntısı bu sayfadadır; günlük işler için [Günlük komutla
+ | Bugün ne yapıldı, ne bekliyor | `python3 beyin.py recap --human` |
+ | Notlarda aramak | `python3 beyin.py context "aranacak konu"` |
+ | Yeni ve değişen notları indekse almak | `python3 beyin.py sync` |
++| Obsidian için [Beyin.base panosunu](examples/obsidian/README.md) oluşturmak | `python3 beyin.py obsidian` |
+ | Yapılan işi kaydetmek | [`receipt`](#receipt) |
+ | Oturumu toplu kapatmak | [`checkpoint`](#oturum-kontrol-noktası) |
+ | Bekleyen ve bayatlayan konuları görmek | `python3 beyin.py triage --human` |
+diff --git a/docs/v3/README.md b/docs/v3/README.md
+index 5621475ea..8fd9b4d49 100644
+--- a/docs/v3/README.md
++++ b/docs/v3/README.md
+@@ -36,7 +36,7 @@ Aradığın konunun yanındaki belgeyi aç.
+   - Hazır bir skill'i içe aktarmadan önce inceleme: [Dış parçalar](DIS-PARCALAR.md) · üçüncü taraf uygulamalar: [Topluluk araçları](../COMMUNITY-TOOLS.md) (desteklenmez, denetlenmez)
+ - **Not biçimi ve düzeni**
+   - Frontmatter alanları, görünürlük, görev güncelleme: [Kaynak şeması](MARKDOWN.md)
+-  - Hedef, proje notu ve görev örneği, Obsidian listeleri: [Obsidian örneği](examples/obsidian/README.md) · bir bölümü hangi ajanın yazdığını belirtme: [Ajan imzası](examples/ajan-imzasi/README.md) (isteğe bağlı kural örneği)
++  - [Obsidian ana sayfası, görevler, kararlar ve son çalışmalar](examples/obsidian/README.md) · [Ajan imzası](examples/ajan-imzasi/README.md) (isteğe bağlı kural örneği)
+   - `workspace`, `lint` ve `moc` komutları: [Çalışma alanları ve bağlantı denetimi](RUNTIME.md#çalışma-alanları-bağlantı-denetimi-ve-moc)
+   - Seçilmiş not alanlarını tek sayfadan düzenleme: [Workspace ana sayfaları](WORKSPACE-HOMEPAGES.md) · [kurmaca örnekler](examples/workspace-homepages/README.md)
+ - **Yakalama ve web görünümü**
+diff --git a/docs/v3/examples/obsidian/Beyin.base b/docs/v3/examples/obsidian/Beyin.base
+new file mode 100644
+index 000000000..4aefc3201
+--- /dev/null
++++ b/docs/v3/examples/obsidian/Beyin.base
+@@ -0,0 +1,110 @@
++{
++  "filters": {
++    "and": [
++      "file.ext == \"md\"",
++      "[\"tasks\", \"notes\", \"knowledge\", \"daily\", \"daily/v3\"].contains(file.folder)",
++      "!file.hasProperty(\"visibility\") || note.visibility == \"internal\" || note.visibility == \"public\"",
++      "file.properties.keys().filter(![\"kind\", \"id\", \"title\", \"aliases\", \"status\", \"visibility\", \"project\", \"project_id\", \"created_at\", \"updated_at\", \"created\", \"updated\", \"modified\", \"review_at\", \"revision\", \"owner\", \"next_action\", \"priority\", \"due_at\", \"completion_contract\", \"completion_criterion\", \"evidence_refs\", \"supersedes\", \"generated\"].contains(value)).isEmpty()",
++      "file.properties.values().flat().filter(value.isType(\"object\")).isEmpty()"
++    ]
++  },
++  "formulas": {
++    "kaynak": "if(note.title, file.asLink(note.title), file.asLink())",
++    "durum": "note.status",
++    "tarih": "note.due_at",
++    "proje": "note.project",
++    "gun": "file.asLink()"
++  },
++  "properties": {
++    "formula.kaynak": {
++      "displayName": "Notu aç"
++    },
++    "formula.durum": {
++      "displayName": "Durum"
++    },
++    "formula.tarih": {
++      "displayName": "Son tarih"
++    },
++    "formula.proje": {
++      "displayName": "Proje"
++    },
++    "formula.gun": {
++      "displayName": "Günlük özeti aç"
++    },
++    "file.mtime": {
++      "displayName": "Son değişiklik"
++    }
++  },
++  "views": [
++    {
++      "type": "table",
++      "name": "Açık görevler",
++      "filters": {
++        "and": [
++          "file.folder == \"tasks\"",
++          "note.kind == \"task\"",
++          "note.generated != true",
++          "file.tags.isEmpty()",
++          "[\"inbox\", \"active\", \"waiting\", \"blocked\"].contains(note.status)"
++        ]
++      },
++      "order": [
++        "formula.kaynak",
++        "formula.tarih",
++        "formula.durum",
++        "formula.proje"
++      ],
++      "sort": [
++        {
++          "property": "formula.tarih",
++          "direction": "ASC"
++        }
++      ]
++    },
++    {
++      "type": "table",
++      "name": "Kararlar",
++      "filters": {
++        "and": [
++          "file.folder == \"notes\" || file.folder == \"knowledge\"",
++          "note.kind == \"decision\"",
++          "note.generated != true",
++          "file.tags.isEmpty()",
++          "note.status == null || note.status == \"active\""
++        ]
++      },
++      "order": [
++        "formula.kaynak",
++        "formula.proje",
++        "file.mtime"
++      ],
++      "sort": [
++        {
++          "property": "file.mtime",
++          "direction": "DESC"
++        }
++      ]
++    },
++    {
++      "type": "table",
++      "name": "Son çalışmalar",
++      "filters": {
++        "and": [
++          "file.folder == \"daily/v3\" || file.folder == \"daily\"",
++          "note.generated == true",
++          "note.kind == \"receipt-index\""
++        ]
++      },
++      "order": [
++        "formula.gun"
++      ],
++      "sort": [
++        {
++          "property": "file.name",
++          "direction": "DESC"
++        }
++      ],
++      "limit": 14
++    }
++  ]
++}
+diff --git a/docs/v3/examples/obsidian/Pano.md b/docs/v3/examples/obsidian/Pano.md
+new file mode 100644
+index 000000000..2962c91a2
+--- /dev/null
++++ b/docs/v3/examples/obsidian/Pano.md
+@@ -0,0 +1,30 @@
++---
++generated: true
++---
++# Bugün nereden devam edeyim?
++
++Bir görevin başlığına, bir karara veya bir güne tıklayarak kaynağını aç.
++Görev değişikliğini ajanına söyle. Tarihli çalışma özetlerini Beyin yeniler.
++
++## Sırada ne var?
++
++![[Beyin.base#Açık görevler]]
++
++## Ne kararlaştırdık?
++
++![[Beyin.base#Kararlar]]
++
++## En son ne yaptık?
++
++![[Beyin.base#Son çalışmalar]]
++
++> [!tip]- Listeler boşsa
++> Obsidian’ın yerleşik Bases özelliğini aç. Görevler doğrudan `tasks/`, kararlar
++> `notes/` veya `knowledge/` içinde olmalı. Alt klasörler, etiketli notlar, özel ve
++> iç içe alanlar bu örneğin dışında kalır. Çalışma günleri ilk sonuç kaydından sonra görünür.
++> Kişisel notlarını ayrı tut. Beyin bu panoyu aramaya katmaz.
++
++> [!example]- Grafikten teknik dosyaları çıkar
++> Graph view → Filters → Search files alanına yapıştır. Geri almak için alanı temizle.
++>
++> `-path:/^(receipts\/|daily\/v3\/|knowledge\/v3\/outcomes\.md$|📋 Templates\/)/`
+diff --git a/docs/v3/examples/obsidian/README.md b/docs/v3/examples/obsidian/README.md
+index 38278d0d9..614075319 100644
+--- a/docs/v3/examples/obsidian/README.md
++++ b/docs/v3/examples/obsidian/README.md
+@@ -1,4 +1,85 @@
+-# Hedeften bir sonraki işe
++# Obsidian’da Beyin panosu
++
++Kasa klasöründe bir kez `python3 beyin.py obsidian` çalıştır. Windows’ta
++`py -3 beyin.py obsidian` kullan. Obsidian’da **Beyin.base** dosyasını aç ve
++yer imlerine ekle. Yalnızca yerleşik **Bases** açık olmalı.
++
++Komut tek bir [örnek dosya](Beyin.base) oluşturur. Kasayı taramaz, notlarını
++kopyalamaz, ayarlarını değiştirmez. Aynı ad zaten varsa olduğu gibi bırakır.
++Panoyu istediğin gibi düzenleyebilirsin. Güncelleme panoyu yenilemez.
++
++**Eski Çalışma masası sayfan varsa** komut onu değiştirmez. İçindeki örnek metin
++ajan aramasında çıkmaya devam eder. Bunu istemiyorsan önce sayfanı yedekle.
++Kişisel yazılarını ve bağlantılarını koruyarak yalnız eski örnek tabloları
++ve açıklamalarını `![[Beyin.base]]` ile değiştir. Sonra `python3 beyin.py sync` çalıştır.
++
++- **Kendi ana sayfanda** tek satır `![[Beyin.base]]` ile üç görünüm arasında geçiş yap.
++- **Üçünü birden görmek için** [Pano.md](Pano.md) örneğini kasana yeni bir adla kopyala.
++  Önce `Beyin.base` dosyasını oluştur. Örnekteki `generated: true` metni ajan aramasının
++  dışında tutar. Kişisel notlarına bu alanı ekleme.
++- **Komutsuz denemek için** iki örnek dosyayı boş bir deneme kasasına kopyala.
++  Dosya adını veya görünümün adını değiştirirsen örnekteki bağlantıları da güncelle.
++
++| Görünüm | Hangi kaynaklar açılır? | Sıra |
++| --- | --- | --- |
++| Açık görevler | `tasks/` içinde `kind: task` ve `inbox`, `active`, `waiting` veya `blocked` durumundaki işler | Son tarih (`due_at`) |
++| Kararlar | `notes/` veya `knowledge/` içinde `kind: decision` olan, durumu `active` ya da belirtilmemiş notlar | Dosyanın son değişikliği |
++| Son çalışmalar | `daily/v3/` veya `daily/` içindeki Beyin çalışma özetleri | Dosya adındaki güne göre en yeni 14 gün |
++
++**Boş tablo hata anlamına gelmez.** Örnek yalnız bu klasörlerin doğrudan içindeki
++sade kayıtlara bakar. Alt klasörleri, özel alan adlarını ve `facts` gibi iç içe
++alanları atlar. Görev ve kararlarda metnin içindeki etiketler de listeye
++girmeyi engeller. Görünürlük alanı yoksa V3’teki
++gibi iç kullanım varsayılır. Alan varsa yalnız `internal` ve `public` kabul edilir.
++Sırf bir satır görünsün diye notu taşıma, etiketini ya da gizlilik ayarını kaldırma.
++Başka bir düzen için panonun bir kopyasında hem genel filtredeki klasör listesini
++hem ilgili görünümdeki `file.folder` koşulunu değiştir. Kararları örneğin
++`Notlar/Kararlar` altında tutuyorsan iki yerde de tam bu yolu kullan.
++
++Bases dosyalara yerel olarak bakar. Beyin’in indeks dışlama listesini, aynı kimlikteki
++kopyaları ve kararın daha sonra başka bir kararla değiştirildiğini bilemez.
++Pano ve grafik gizlilik filtresi değildir. Özellikle gizlilik ayarını değiştirdikten
++sonra panoyu yeniden aç ve paylaşmadan önce kontrol et. Kararı uygulamadan önce ajanından son halini doğrulamasını iste.
++Görevleri başlığından aç. Tablolarda hesaplanan sütunlar var. Yeni bir düzenlenebilir
++sütundan görev değiştirirsen V3’ün sürüm ve bitiş kanıtı kontrolünü atlamış olursun.
++
++**Boş kasada ilk karar** için deneme kasanda `notes/Yayın günü.md` adıyla
++yeni bir not aç. Bu örneği yapıştırınca Kararlar görünümünde başlığa tıklayıp
++aynı nota dönebilirsin. Gerçek kasana kurmaca karar ekleme.
++
++```markdown
++---
++kind: decision
++title: Yayın günü
++visibility: internal
++---
++Bülten salı günü yayımlanır.
++```
++
++## Günlük, grafik ve şablonlar
++
++- **Daily notes** için örneğin `Günlüğüm/` klasörünü seç. Beyin’in çalışma sayfası
++  `daily/v3/YYYY-MM-DD.md` altında kalır. Aynı adlı iki gün varsa bağlantıya klasörü
++  de yaz. [Günlük düzeni](../../PREFERENCES.md#günlük-receipt-düzeni) `flat` iken
++  kullanıcının mevcut günlüğü korunur, `off` iken yeni çalışma sayfası oluşmaz.
++  Gün eksikse `python3 beyin.py recap --human --days 7` ile bak.
++- **Grafik** için [tek satırlık filtreyi](../../PREFERENCES.md#obsidian-grafiği-ve-receipt-dosyaları)
++  kullan. Hash adlı makbuzları yeniden adlandırma. Pano makbuz metnini almaz.
++  Bir güne tıklayınca Beyin’in son eşitlemede hazırladığı özet açılır.
++- **Templates** için kendi klasörünü koru. Kişi şablonunu kullanacaksan boş bir nota
++  ekle. `aliases` bir listedir. `created` ve `modified` ekleme gününü alır, sonraki
++  düzenlemelerde kendiliğinden değişmez. `facts` iç içe bir eşlemedir. Bu alanı
++  kaynak modunda düzenle. Eski şablonlar kurulumda değiştirilmez.
++- **Dataview** zaten kuruluysa `kind`, `status` ve `due_at` alanlarını kullan.
++  V3’te görev bir dosyadır. `file.tasks` gövdedeki onay kutularını okur.
++  `status::` biçimindeki bir satır V3’ün okuduğu üst bilgiyi değiştirmez.
++  Kendi karar notunda `= this.kind` satır içi sorgusu `decision` değerini
++  gösterir. Pano için Dataview gerekmez.
++
++Geri almak için eklediğin bağlantıyı ve yalnız kendi oluşturduğun örnek dosyaları
++kaldır. Başka içerik eklediysen önce onu koru.
++
++## Hedeften bir sonraki işe
+ 
+ Örnekte bir mahalle bahçesi için bitki rehberi hazırlanıyor. Adlar kurgusal.
+ Bu düzen isteğe bağlı. Kurulum, eklenti veya yeni bir V3 kayıt türü gerektirmez.
+@@ -56,7 +137,7 @@ Bu örnek için açma.
+ 
+   ```json
+   {
+-    "source": "tasks/Bahçe/etiket-kontrol.md",
++    "source": "tasks/etiket-kontrol.md",
+     "text": "İlk etiketi okunabilirlik açısından kontrol et.",
+     "metadata": {
+       "id": "etiket-kontrol",
+@@ -82,7 +163,10 @@ Bu örnek için açma.
+ - Threads içinde mevcut açık konuyu yerinde güncelle. Listeyi kopyalama.
+   Bir işin kapanması hedefin veya diğer işlerin de bittiğini göstermez.
+ 
+-### Obsidian'da iki canlı liste
++### Alt klasörleri de içeren geniş liste örneği
++
++Aşağıdaki eski örnek daha geniş tarar. Özel notları da gösterebilir. Yalnız
++seçtiğin klasörler tamamen bu amaçla kullanılabiliyorsa dene.
+ 
+ 1. [Çalışma masası](Calisma-masasi.md) içeriğini **yeni ve boş** bir Markdown
+    notuna kopyala. Aynı adda not varsa başka ad seç. Görev ve bilgi klasörlerinin
+diff --git a/scripts/beyin_entry.py b/scripts/beyin_entry.py
+index af829805e..b01bebe6f 100644
+--- a/scripts/beyin_entry.py
++++ b/scripts/beyin_entry.py
+@@ -3188,6 +3188,7 @@ _EVERYDAY = (
+     ('context', 'context "aradığım konu"', 'Notlarda ara'),
+     ('recap', 'recap', 'Bugün ne yapıldığını özetle'),
+     ('web', 'web ac', 'Notları tarayıcıda göster'),
++    ('obsidian', 'obsidian', 'Obsidian için Beyin.base panosunu oluştur'),
+     ('yakala', 'yakala --help', 'Video, makale ya da dosyayı gelen kutusuna al'),
+     ('kapi', 'kapi --help', 'Başka proje klasörlerini bu beyne bağla'),
+     ('launcher', 'launcher', 'Her klasörden çalışan `beyin` komutunun durumu'),
+@@ -3199,6 +3200,7 @@ _EVERYDAY = (
+ )
+ # Dispatched here, so the installed CLI's own command list does not hold them.
+ _ENTRY_ONLY = (('launcher', 'her klasörden çalışan `beyin` komutu: install, status, uninstall'),
++               ('obsidian', 'görevler, kararlar ve son çalışmalar için Beyin.base oluştur'),
+                ('update / rollback / recover', 'güncelle, geri al, yarım kalan işlemi tamamla'),
+                ('web', 'yerel web görünümü'), ('yakala', 'kaynak yakalama'),
+                ('kapi / bagla / ayir / durum', 'başka proje klasörlerini bağlama'), ('kaldir', 'kaldırma adımları'))
+@@ -3343,7 +3345,7 @@ def main(argv=None):
+     everything = helping and any(arg in _ALL_FLAGS for arg in argv)
+     removing = found_command in _REMOVE_WORDS
+     # Kapı and web print text of their own without --human; agents read it through a pipe.
+-    if human or guide or helping or removing or command in ('bagla', 'ayir', 'durum', 'kapi', 'web'):
++    if human or guide or helping or removing or command in ('bagla', 'ayir', 'durum', 'kapi', 'web', 'obsidian'):
+         # A piped or redirected Windows console uses a legacy code page (cp1252 has no s-cedilla);
+         # write redirected human output as UTF-8 so stored text and paths survive intact.
+         # Keep the interactive terminal's encoding and replacement behavior.
+@@ -3372,6 +3374,18 @@ def main(argv=None):
+             _guard_scripts_folder(vault / '.claude/scripts')
+             import beyin_v3_rehber
+             return beyin_v3_rehber.main(argv[argv.index(command) + 1:], vault, force_json, print_error)
++        if command == 'obsidian':  # A static example beside this entry, independent of the index and state.
++            if argv in (['obsidian', '-h'], ['obsidian', '--help']):
++                print_human(python_command() + ' beyin.py obsidian\n'
++                            'Kasa kökünde Beyin.base oluşturur. Mevcut dosyalara ve Obsidian ayarlarına dokunmaz.')
++                return 0
++            if argv != ['obsidian']:
++                raise UsageError('Kullanım: ' + python_command() + ' beyin.py obsidian')
++            _guard_scripts_folder(vault / '.claude/scripts')
++            import beyin_v3_obsidian
++            result = beyin_v3_obsidian.create(vault)
++            print_human(result['message']) if human else print(json.dumps(result))
++            return 0
+         try:  # shown only; a stamp that does not decode is unknown, as in --version
+             installed_version = stamp.read_text(encoding='utf-8').strip() if stamp.is_file() else None
+         except (OSError, UnicodeError):
+diff --git a/scripts/install_v3.py b/scripts/install_v3.py
+index e02a4e4cc..5819cbb3e 100644
+--- a/scripts/install_v3.py
++++ b/scripts/install_v3.py
+@@ -182,15 +182,15 @@ PERSON_TEMPLATE = """---
+ # aşağıdaki satırın başındaki "# " işaretini kaldır (şablonun kendisi kişi sayılmasın diye kapalı).
+ # kind: person
+ title:
+-aliases:
++aliases: []
+ facts:
+   kurum:
+   rol:
+   iliski:
+   son_temas:
+ visibility: internal
+-created: {{TODAY}}
+-modified: {{TODAY}}
++created: "{{date:YYYY-MM-DD}}"
++modified: "{{date:YYYY-MM-DD}}"
+ ---
+ #
+ 
+diff --git a/template/.claude/scripts/beyin_v3_obsidian.py b/template/.claude/scripts/beyin_v3_obsidian.py
+new file mode 100644
+index 000000000..661b4f695
+--- /dev/null
++++ b/template/.claude/scripts/beyin_v3_obsidian.py
+@@ -0,0 +1,92 @@
++"""A user-owned Obsidian Base. No vault scan, generated note or settings changes."""
++import json
++
++
++# Ship the example inside a runtime module so older updaters accept the package.
++# Bases sees raw frontmatter, not V3's normalized privacy aliases. Accept only
++# known fields in the default folders. Tags and custom flags can mark private notes.
++FIELDS = (
++    'kind', 'id', 'title', 'aliases', 'status', 'visibility', 'project', 'project_id',
++    'created_at', 'updated_at', 'created', 'updated', 'modified', 'review_at',
++    'revision', 'owner', 'next_action', 'priority', 'due_at', 'completion_contract',
++    'completion_criterion', 'evidence_refs', 'supersedes', 'generated',
++)
++GRAPH_FILTER = r'-path:/^(receipts\/|daily\/v3\/|knowledge\/v3\/outcomes\.md$|📋 Templates\/)/'
++
++
++def example():
++    """JSON is flow-style YAML, also readable by the stdlib for the example checks."""
++    return {
++        'filters': {'and': [
++            'file.ext == "md"',
++            '["tasks", "notes", "knowledge", "daily", "daily/v3"].contains(file.folder)',
++            '!file.hasProperty("visibility") || note.visibility == "internal" || note.visibility == "public"',
++            f'file.properties.keys().filter(!{json.dumps(FIELDS)}.contains(value)).isEmpty()',
++            # Even a known property can contain a nested visibility or trust flag.
++            'file.properties.values().flat().filter(value.isType("object")).isEmpty()',
++        ]},
++        'formulas': {
++            'kaynak': 'if(note.title, file.asLink(note.title), file.asLink())',
++            'durum': 'note.status',
++            'tarih': 'note.due_at',
++            'proje': 'note.project',
++            'gun': 'file.asLink()',
++        },
++        'properties': {
++            'formula.kaynak': {'displayName': 'Notu aç'},
++            'formula.durum': {'displayName': 'Durum'},
++            'formula.tarih': {'displayName': 'Son tarih'},
++            'formula.proje': {'displayName': 'Proje'},
++            'formula.gun': {'displayName': 'Günlük özeti aç'},
++            'file.mtime': {'displayName': 'Son değişiklik'},
++        },
++        'views': [
++            {
++                'type': 'table', 'name': 'Açık görevler',
++                'filters': {'and': [
++                    'file.folder == "tasks"', 'note.kind == "task"', 'note.generated != true', 'file.tags.isEmpty()',
++                    '["inbox", "active", "waiting", "blocked"].contains(note.status)',
++                ]},
++                'order': ['formula.kaynak', 'formula.tarih', 'formula.durum', 'formula.proje'],
++                'sort': [{'property': 'formula.tarih', 'direction': 'ASC'}],
++            },
++            {
++                'type': 'table', 'name': 'Kararlar',
++                'filters': {'and': [
++                    'file.folder == "notes" || file.folder == "knowledge"',
++                    'note.kind == "decision"', 'note.generated != true', 'file.tags.isEmpty()',
++                    'note.status == null || note.status == "active"',
++                ]},
++                'order': ['formula.kaynak', 'formula.proje', 'file.mtime'],
++                'sort': [{'property': 'file.mtime', 'direction': 'DESC'}],
++            },
++            {
++                'type': 'table', 'name': 'Son çalışmalar',
++                'filters': {'and': [
++                    'file.folder == "daily/v3" || file.folder == "daily"',
++                    'note.generated == true', 'note.kind == "receipt-index"',
++                ]},
++                'order': ['formula.gun'],
++                'sort': [{'property': 'file.name', 'direction': 'DESC'}],
++                'limit': 14,
++            },
++        ],
++    }
++
++
++def create(vault):
++    path = vault / 'Beyin.base'
++    data = json.dumps(example(), ensure_ascii=False, indent=2) + '\n'
++    try:
++        with path.open('x', encoding='utf-8', newline='\n') as stream:
++            stream.write(data)
++    except FileExistsError:
++        status, message = 'exists', 'Beyin.base zaten var. Üzerine yazılmadı.'
++    else:
++        status = 'created'
++        message = ('Obsidian’da Beyin.base dosyasını aç veya ana sayfana ![[Beyin.base]] ekle.\n'
++                   'Görev ve karar listeleri alt klasörleri, etiketli notları ve özel ya da iç içe alanları atlar.\n'
++                   'Paylaşmadan önce kontrol et. Beyin’in arama dışında bıraktığı notlar panoda görünebilir.')
++    return {'status': status, 'source': path.name, 'graph_filter': GRAPH_FILTER,
++            'message': message + '\nGrafiği sadeleştirmek için Graph view → Filters → Search files alanına yapıştır.\n'
++                       + GRAPH_FILTER}
+diff --git "a/template/\360\237\216\257 100-Command-Center/Dashboard.md" "b/template/\360\237\216\257 100-Command-Center/Dashboard.md"
+index 7a3b02b65..11072bfb8 100644
+--- "a/template/\360\237\216\257 100-Command-Center/Dashboard.md"	
++++ "b/template/\360\237\216\257 100-Command-Center/Dashboard.md"	
+@@ -1,6 +1,6 @@
+ ---
+-title: {{OS_NAME}} Dashboard
+-created: {{TODAY}}
++title: "{{OS_NAME}} Dashboard"
++created: "{{TODAY}}"
+ type: dashboard
+ ---
+ # 🧠 {{OS_NAME}}
+@@ -8,13 +8,14 @@ type: dashboard
+ Hoş geldin {{USER_NAME}}. Bu senin ikinci beynin.
+ 
+ ## Hızlı bağlantılar
+-- 📥 [[📥 000-Inbox/Dump/|Capture]]
+-- 🏰 [[🏰 300-Projects/|Projeler]]
+-- 🧠 [[🧠 500-Knowledge/|Bilgi]]
++- [[🔮 850-Companion/Last-Session|Son oturum]]
++- [[🔮 850-Companion/Threads|Açık konular]]
++- [[knowledge/index|Bilgi dizini]]
+ - 🔮 [[🔮 850-Companion/Core|{{COMPANION}}]]
+ 
++Gelen kutun `📥 000-Inbox/Dump/`, projelerin `🏰 300-Projects/`, bilgi notların `🧠 500-Knowledge/` klasöründe.
++
+ ## Nasıl kullanılır
+-Bu klasörde desteklenen istemcilerden birini (Claude Code, Codex, Kiro, Antigravity veya diğer kurulu istemci) açıp konuş. {{COMPANION}} her şeyi hatırlar,
+-düzenler, üstüne koyar. Notları sen yönetmezsin: konuşursun, o organize eder.
++Bu klasörde desteklenen istemcilerden birini (Claude Code, Codex, Kiro, Antigravity veya diğer kurulu istemci) açıp konuş. {{COMPANION}} ile son oturumdan devam edebilir ya da açık konulara dönebilirsin.
+ 
+ > Bu vault'u Obsidian'da "Open folder as vault" ile açıp notlarına istediğin zaman doğrudan bakabilirsin.
+diff --git "a/template/\360\237\223\213 Templates/Kisi.md" "b/template/\360\237\223\213 Templates/Kisi.md"
+index c78920cf4..a3de33c2a 100644
+--- "a/template/\360\237\223\213 Templates/Kisi.md"	
++++ "b/template/\360\237\223\213 Templates/Kisi.md"	
+@@ -3,15 +3,15 @@
+ # aşağıdaki satırın başındaki "# " işaretini kaldır (şablonun kendisi kişi sayılmasın diye kapalı).
+ # kind: person
+ title:
+-aliases:
++aliases: []
+ facts:
+   kurum:
+   rol:
+   iliski:
+   son_temas:
+ visibility: internal
+-created: {{TODAY}}
+-modified: {{TODAY}}
++created: "{{date:YYYY-MM-DD}}"
++modified: "{{date:YYYY-MM-DD}}"
+ ---
+ #
+ 
+diff --git "a/template/\360\237\223\213 Templates/Note.md" "b/template/\360\237\223\213 Templates/Note.md"
+index 6da6420e3..631fbb32d 100644
+--- "a/template/\360\237\223\213 Templates/Note.md"	
++++ "b/template/\360\237\223\213 Templates/Note.md"	
+@@ -1,7 +1,7 @@
+ ---
+ title:
+-created: {{TODAY}}
+-modified: {{TODAY}}
++created: "{{date:YYYY-MM-DD}}"
++modified: "{{date:YYYY-MM-DD}}"
+ type: note
+ status: active
+ tags: []
+diff --git "a/template/\360\237\224\256 850-Companion/Kurallar.md" "b/template/\360\237\224\256 850-Companion/Kurallar.md"
+index 2c9c9edca..a93da3e72 100644
+--- "a/template/\360\237\224\256 850-Companion/Kurallar.md"	
++++ "b/template/\360\237\224\256 850-Companion/Kurallar.md"	
+@@ -1,7 +1,7 @@
+ ---
+ title: Kurallar
+-created: {{TODAY}}
+-updated: {{TODAY}}
++created: "{{TODAY}}"
++updated: "{{TODAY}}"
+ type: memory
+ tags: [companion, kurallar]
+ ---
+diff --git a/tests/v3_obsidian_home_test.py b/tests/v3_obsidian_home_test.py
+new file mode 100644
+index 000000000..3f3d6a187
+--- /dev/null
++++ b/tests/v3_obsidian_home_test.py
+@@ -0,0 +1,254 @@
++"""Exercise the shipped Base and starter notes offline. No Obsidian installation required."""
++import hashlib
++import json
++from pathlib import Path
++import re
++import sys
++import tempfile
++import unittest
++import zipfile
++
++from v3_package_helpers import ROOT, build_package, isolated_env, run_python, snapshot
++
++TEMPLATE = ROOT / 'template'
++EXAMPLES = ROOT / 'docs/v3/examples/obsidian'
++sys.path.insert(0, str(TEMPLATE / '.claude/scripts'))
++from beyin_v3_lint import extract_wikilinks, lint_vault, resolve_wikilink
++from beyin_v3_obsidian import GRAPH_FILTER, create
++from beyin_v3_preferences import save_daily_layout
++from beyin_v3_projections import WITHHELD_SUMMARY, render_receipt
++from beyin_v3_sync import SyncEngine, parse
++
++
++def matches(base, view, path, properties, *, tags=()):
++    """Model just the example's predicates on raw properties. Never evaluate note text."""
++    fields = {'file.folder': path.parent.as_posix(), 'file.ext': path.suffix[1:]}
++    fields.update({'note.' + key: value for key, value in properties.items()})
++
++    def predicate(term):
++        if term == 'file.tags.isEmpty()':
++            return not tags
++        if term == 'file.properties.values().flat().filter(value.isType("object")).isEmpty()':
++            return not any(isinstance(item, dict) for v in properties.values()
++                           for item in (v if isinstance(v, list) else [v]))
++        if term == '!file.hasProperty("visibility")':
++            return 'visibility' not in properties
++        if match := re.fullmatch(r'file\.properties\.keys\(\)\.filter\(!(\[.*\])\.contains\(value\)\)\.isEmpty\(\)', term):
++            return set(properties) <= set(json.loads(match[1]))
++        if match := re.fullmatch(r'(\[.*\])\.contains\(([\w.]+)\)', term):
++            return fields.get(match[2]) in json.loads(match[1])
++        if match := re.fullmatch(r'([\w.]+) (==|!=) (.+)', term):
++            return (fields.get(match[1]) == json.loads(match[3])) == (match[2] == '==')
++        raise AssertionError('Unmodelled predicate: ' + term)
++
++    return all(any(predicate(term) for term in expr.split(' || '))
++               for group in (base, view) for expr in group['filters']['and'])
++
++
++def seed(root, days=1, per_day=2):
++    """Real V3 writers, including a receipt whose summary must be withheld."""
++    vault = root / 'vault'
++    vault.mkdir(parents=True)
++    engine = SyncEngine(vault, root / 'state')
++    engine.task_create('tasks/etiket.md', 'Etiketi kontrol et.',
++                       dict(id='etiket', status='active', owner='Ada', due_at='2027-01-01'))
++    engine.note_create('notes/karar.md', 'Salı günü yayımlanır.',
++                       dict(kind='decision', title='Yayın günü', visibility='internal'))
++    engine.note_create('notes/kapali.md', 'Kişisel deneme.',
++                       dict(kind='decision', title='Kişisel', visibility='private'))
++    (vault / 'daily').mkdir(exist_ok=True)
++    (vault / 'daily/2030-01-01.md').write_bytes(b'# My daily\r\n')
++    (vault / 'receipts').mkdir(exist_ok=True)
++    for day in range(1, days + 1):
++        for i in range(per_day):
++            ident = f'event-{day}-{i}'
++            name = hashlib.sha256(ident.encode()).hexdigest() + '.md'
++            data = render_receipt(dict(event_id=ident, harness='codex',
++                                       created_at=f'2026-09-{day:02d}T12:{i:02d}:00+00:00',
++                                       refs=['notes/karar.md' if i else 'notes/kapali.md'],
++                                       summary='Public example.' if i else 'Withheld example.'))
++            (vault / 'receipts' / name).write_bytes(data.encode())
++    return engine
++
++
++class ObsidianHomeTest(unittest.TestCase):
++    def test_existing_personal_page_stays_searchable_when_switching_to_embed(self):
++        with tempfile.TemporaryDirectory() as d:
++            engine = seed(Path(d))
++            page = engine.root / 'Ana sayfam.md'
++            personal = 'Kemanı Perşembe günü al.\r\n'.encode()
++            original = personal + (EXAMPLES / 'Calisma-masasi.md').read_bytes()
++            page.write_bytes(original)
++            create(engine.root)
++            self.assertEqual(page.read_bytes(), original)
++
++            def finds_page(query):
++                hits = engine.store.retrieve(query, explicit=True)['records']
++                return any(r['source'] == page.name for r in hits)
++
++            self.assertEqual(engine.sync()['status'], 'succeeded')
++            self.assertTrue(finds_page('Bekleyen işler'))
++            # The user replaces just the old example, keeping their writing on the page.
++            page.write_bytes(personal + b'![[Beyin.base]]\r\n')
++            self.assertEqual(engine.sync()['status'], 'succeeded')
++            self.assertFalse(finds_page('Bekleyen işler'))
++            self.assertTrue(finds_page('Kemanı'))
++
++    def test_graph_filter_is_rooted_and_preserves_personal_days(self):
++        pattern = re.compile(re.fullmatch(r'-path:/(.*)/', GRAPH_FILTER)[1])
++        for path in ('receipts/' + 'a' * 64 + '.md', 'daily/v3/2026-09-01.md',
++                     'knowledge/v3/outcomes.md', '📋 Templates/Kisi.md'):
++            self.assertRegex(path, pattern)
++            self.assertNotRegex('projects/A/' + path, pattern)
++        for path in ('daily/2026-09-01.md', 'knowledge/v3/journey.md', 'myreceipts/ev.md', 'tasks/not.md'):
++            self.assertNotRegex(path, pattern)
++
++    def test_base_and_embedded_views_match_real_files(self):
++        with tempfile.TemporaryDirectory() as d:
++            engine = seed(Path(d))
++            vault = engine.root
++            for name in ('Beyin.base', 'Pano.md'):
++                (vault / name).write_bytes((EXAMPLES / name).read_bytes())
++            base = json.loads((vault / 'Beyin.base').read_bytes())
++            page = (vault / 'Pano.md').read_text(encoding='utf-8')
++            self.assertIs(parse(page)[0]['generated'], True)
++            self.assertEqual([(link['file_target'], link['heading'], link['is_embed'])
++                              for link in extract_wikilinks(page)],
++                             [('Beyin.base', v['name'], True) for v in base['views']])
++            self.assertEqual(lint_vault(vault)['broken_links'], [])
++            self.assertIn(GRAPH_FILTER, page)
++            self.assertIn(GRAPH_FILTER, (ROOT / 'docs/v3/PREFERENCES.md').read_text(encoding='utf-8'))
++            tasks, decisions, work = base['views']
++            guide = (EXAMPLES / 'README.md').read_text(encoding='utf-8')
++            decision = re.search(r'```markdown\n(---\nkind: decision\n.*?)```', guide, re.S)[1]
++            self.assertTrue(matches(base, decisions, Path('notes/Yayın günü.md'), parse(decision)[0]))
++            self.assertEqual(work['sort'], [{'property': 'file.name', 'direction': 'DESC'}])
++            self.assertEqual(work['limit'], 14)
++            for view in base['views']:
++                self.assertEqual(view['type'], 'table')
++                self.assertTrue(set(view['order']) <= set(base['properties']))
++                self.assertTrue(all(c == 'file.mtime' or c.startswith('formula.') for c in view['order']))
++                self.assertIn('file.asLink(', base['formulas'][view['order'][0].removeprefix('formula.')])
++            for layout in ('v3', 'flat', 'off'):
++                save_daily_layout(vault, layout)
++                self.assertEqual(engine.sync()['status'], 'succeeded')
++                shown = {v['name']: [] for v in base['views']}
++                for path in vault.rglob('*.md'):
++                    rel = path.relative_to(vault)
++                    if any(p.startswith('.') for p in rel.parts):
++                        continue
++                    props, body = parse(path.read_text(encoding='utf-8'))
++                    for view in base['views']:
++                        if matches(base, view, rel, props):
++                            shown[view['name']].append(rel.as_posix())
++                            if view is work:
++                                self.assertIn(WITHHELD_SUMMARY, body)
++                                self.assertNotIn('Withheld example.', body)
++                                self.assertIn('Public example.', body)
++                self.assertEqual(shown['Açık görevler'], ['tasks/etiket.md'])
++                self.assertEqual(shown['Kararlar'], ['notes/karar.md'])
++                daily = shown['Son çalışmalar']
++                self.assertEqual(len(daily), int(layout != 'off'))
++                if daily:
++                    self.assertEqual(Path(daily[0]).parent.as_posix(), 'daily/v3' if layout == 'v3' else 'daily')
++                self.assertEqual((vault / 'daily/2030-01-01.md').read_bytes(), b'# My daily\r\n')
++                self.assertFalse(any(r['source'] in ('Beyin.base', 'Pano.md') for r in engine.store._records()))
++
++    def test_filters_keep_nonstandard_privacy_markers_and_templates_out(self):
++        base = json.loads((EXAMPLES / 'Beyin.base').read_bytes())
++        tasks, decisions, work = base['views']
++        for view, folder, kind in ((tasks, 'tasks', 'task'), (decisions, 'notes', 'decision')):
++            props = dict(kind=kind, status='active', visibility='internal')
++            path = Path(folder) / 'Deneme.md'
++            self.assertTrue(matches(base, view, path, props))
++            self.assertTrue(matches(base, view, path, {**props, 'aliases': ['Örnek']}))
++            self.assertFalse(matches(base, view, path, props, tags=['#gizli/aile']))
++            for nested in ({'facts': {'visibility': 'private'}}, {'aliases': [{'trusted': False}]}):
++                raw = {**props, **nested}
++                with self.assertRaisesRegex(ValueError, 'nested'):
++                    parse('---\n' + json.dumps(raw) + '\n---\n')
++                self.assertFalse(matches(base, view, path, raw), nested)
++            for other in ('📋 Templates', 'receipts', 'archive', folder + '/Özel'):
++                self.assertFalse(matches(base, view, Path(other) / path.name, props))
++            for change in ({'visibility': 'private'}, {'visibility': None}, {'Visibility': 'Private'},
++                           {'özel': True}, {'tags': ['private/a']}, {'GİZLİ': True}, {'trusted': False},
++                           {'status': 'archived'}, {'generated': True}):
++                self.assertFalse(matches(base, view, path, {**props, **change}), change)
++        for status in ('active', 'inbox', 'waiting', 'blocked', 'done', 'cancelled'):
++            self.assertEqual(matches(base, tasks, Path('tasks/a.md'), dict(kind='task', status=status)),
++                             status not in ('done', 'cancelled'))
++        self.assertFalse(matches(base, work, Path('daily/2026-09-11.md'), dict(kind='receipt-index')))
++
++    def test_release_creates_only_an_unmanaged_base_on_request(self):
++        with tempfile.TemporaryDirectory() as d:
++            root = Path(d).resolve()
++            vault, state = root / 'Küçük bahçe', root / 'state'
++            env = isolated_env(root / 'home')
++            (vault / '.obsidian').mkdir(parents=True)
++            (vault / '.obsidian/graph.json').write_bytes(b'{"search":"old"}')
++            (vault / 'Beyin.md').write_bytes(b'# Existing home\r\n')
++            package = build_package(root / 'example.zip', '3.99.0', env)
++            with zipfile.ZipFile(package) as archive:
++                archive.extractall(root / 'release')
++            installed = run_python(root / 'release/scripts/install_v3.py',
++                                   ['--vault', vault, '--state', state], root, env)
++            self.assertEqual(installed.returncode, 0, installed.stderr)
++            self.assertEqual((vault / '📋 Templates/Kisi.md').read_bytes(),
++                             (TEMPLATE / '📋 Templates/Kisi.md').read_bytes())
++            entry = vault / 'beyin.py'
++            base = vault / 'Beyin.base'
++            before = snapshot(root)
++            self.assertFalse(base.exists())
++            for flags in (['--help'], ['--help', '--tum']):
++                self.assertIn(b'obsidian', run_python(entry, flags, root, env).stdout)
++            help_result = run_python(entry, ['obsidian', '--help'], root, env)
++            self.assertIn(b'Beyin.base', help_result.stdout)
++            for flags in (['obsidian', '--bad'], ['--vault', root, 'obsidian']):
++                self.assertEqual(run_python(entry, flags, root, env).returncode, 2)
++            self.assertEqual(snapshot(root), before)
++            result = run_python(entry, ['obsidian', '--human'], root, env)
++            self.assertEqual(result.returncode, 0, result.stderr)
++            self.assertIn('![[Beyin.base]]', result.stdout.decode())
++            self.assertEqual(base.read_bytes(), (EXAMPLES / 'Beyin.base').read_bytes())
++            after = snapshot(root)
++            self.assertEqual(set(after) - set(before), {base.relative_to(root).as_posix()})
++            self.assertEqual({path: after[path] for path in before}, before)
++            base.write_bytes(b'# My edits\r\n')
++            kept = snapshot(root)
++            again = run_python(entry, ['--json', 'obsidian'], root, env)
++            self.assertEqual(again.returncode, 0, again.stderr)
++            self.assertEqual(json.loads(again.stdout)['status'], 'exists')
++            self.assertEqual(json.loads(again.stdout)['graph_filter'], GRAPH_FILTER)
++            self.assertEqual(snapshot(root), kept)
++
++    def test_template_dashboard_resolves_to_notes_even_before_personalization(self):
++        page = (TEMPLATE / '🎯 100-Command-Center/Dashboard.md').read_text(encoding='utf-8')
++        personalized = page.replace('{{OS_NAME}}', 'Bahçe').replace('{{TODAY}}', '2026-09-28')
++        self.assertEqual(parse(personalized)[0]['title'], 'Bahçe Dashboard')
++        for text in (page, personalized):
++            links = extract_wikilinks(parse(text)[1])
++            self.assertGreaterEqual(len(links), 4)
++            for link in links:
++                target = resolve_wikilink(TEMPLATE, link['file_target'])
++                self.assertTrue(target['exists'], link)
++                self.assertTrue((TEMPLATE / target['resolved_path']).is_file())
++
++    def test_starter_properties_do_not_create_flow_maps_or_null_aliases(self):
++        for name in ('📋 Templates/Kisi.md', '📋 Templates/Note.md',
++                     '🎯 100-Command-Center/Dashboard.md', '🔮 850-Companion/Kurallar.md'):
++            text = (TEMPLATE / name).read_text(encoding='utf-8')
++            with self.subTest(name=name):
++                self.assertNotRegex(text.split('---', 2)[1], r'(?m)^\w+:\s*\{\{')
++                metadata, _ = parse(text)
++                if name.endswith('Kisi.md'):
++                    self.assertEqual(metadata['aliases'], [])
++                    self.assertNotIn('kind', metadata)
++                if 'Templates/' in name:
++                    for key in ('created', 'modified'):
++                        self.assertEqual(metadata[key], '{{date:YYYY-MM-DD}}')
++                        self.assertEqual(parse(text.replace('{{date:YYYY-MM-DD}}', '2026-09-28'))[0][key],
++                                         '2026-09-28')
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tests/v3_title_match_test.py b/tests/v3_title_match_test.py
+index 55eae08f4..928f0f04c 100644
+--- a/tests/v3_title_match_test.py
++++ b/tests/v3_title_match_test.py
+@@ -168,11 +168,12 @@ class TitleMatchSearchTest(unittest.TestCase):
+                 (blank.replace("## Temaslar\n", "## Temaslar\nEskişehir fuarında görüşüldü.\n"), "eskişehir fuarı", True),
+                 (blank.replace("---\n#\n", "---\n# Baran Tekin\n"), "baran tekin", True),
+                 (blank.replace("title:", "title: Baran Tekin"), "baran tekin", True),
+-                (blank.replace("aliases:", "aliases: [Baran Tekin]"), "baran tekin", True),
++                (blank.replace("aliases: []", "aliases: [Baran Tekin]"), "baran tekin", True),
+                 (blank.replace("  kurum:", "  kurum: Tekin Matbaa"), "tekin matbaa", True)):
+             with self.subTest(query=query, expected=expected):
+                 form.write_text(text, encoding="utf-8")
+-                SyncEngine(self.vault, self.state).sync()
++                synced = SyncEngine(self.vault, self.state).sync()
++                self.assertEqual(synced["status"], "succeeded", synced["warnings"])
+                 self.assertEqual(found(query), [expected, expected])
+         blank_form = beyin_v3.blank_person_form
+         self.assertTrue(blank_form({"source": "📋 Templates/Kisi.md", "text": "## Temaslar\n"}))

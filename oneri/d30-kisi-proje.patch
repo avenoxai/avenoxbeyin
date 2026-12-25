@@ -1,0 +1,1161 @@
+diff --git a/HAKEM.md b/HAKEM.md
+new file mode 100644
+index 000000000..68709ff6f
+--- /dev/null
++++ b/HAKEM.md
+@@ -0,0 +1,48 @@
++MERGE AFTER CHANGES (named)
++
++Merge the opt-in view with the attribution, text, privacy and limit fixes below, all applied here.
++For a named question I got a better first screen. The installed command took slightly longer.
++I would treat the directory as suggestions. Half its entries were wrong on fresh data.
++
++## Independent measurements
++
++Python 3.11.14 on macOS, synthetic data only. Arrows go from ordinary context to entities.
++Warm retrieval used 11 alternating pairs, five rows and 8,000 characters on one read-only index.
++
++| Measure | RAPOR | My review |
++| --- | --- | --- |
++| Exact name precision | 18/18 across 28 notes | 10/20 on 19 unseen notes, capitals alone 10/38 |
++| Exact name recall | 18/18 | 10/12 for both methods |
++| Named question, warm median | 31.52 → 6.39 ms on 120 notes | 16.85 → 11.52 ms on 188 notes |
++| Markdown reads | 119 → 11 | 187 → 71, or 187 → 13 for just “Şule” |
++| Compact result bytes | 1,997 → 1,420 | 1,938 → 1,396 |
++| Current facts, latest call first | 3 → 3, no → yes | 2 → 3, no → yes |
++| Installed human CLI with sync | unmeasured | 217.88 → 228.79 ms, seven alternating pairs |
++
++The name set covered audio production, travel and errands. Scores held before and after my repairs.
++The author's capital baseline also found 10 true names on my set but returned 28 extras. Bursa and USB fooled both.
++Çağdaş and Nazlı appeared just once and were missed. The author's two fixtures still scored 9/9 each.
++I asked “Şule’yle yaptığımız son görüşmede ne konuşuldu?” with 9 older calls, 3 facts, 174 fillers,
++one private note and one made private after sync. Only the view surfaced the yellow button request.
++The original lane also found all three facts on this question, in 14.50 ms versus 22.13 ms before repairs.
++On 85 notes all in project Irmak, both opened 85 files and warm retrieval rose from 6.86 to 9.87 ms.
++
++## Required fixes made and tested
++
++- “Emre Kaya” no longer also selects “Kaya”. In my test, “Emre Gazi” no longer returned “Emre Gül”.
++- A named action takes precedence over task participants. An unnamed action with competing people stays off their lists.
++  I replaced the assertion assigning “Belgeyi imzala” to Duru by title despite Bora also being present.
++- Preserve inline values such as `100` and `500` in evidence, ignore them for recognition and read dates after checkboxes.
++- Neither private marker appeared. A query-dependent stale count could disclose matches in formerly public text.
++  Named results now return null for that partial count. The directory still reports a total.
++- Named searches default to five rows. With sync, compact CLI JSON fell from 5,001 to 1,456 bytes.
++  The directory retains 20 rows. Turkish help documents both limits and the uncertainty.
++
++31 focused tests passed, including installation, public JSON and ordinary context. All 188 input hashes held.
++The pre-lane engine, revised engine and pre-lane engine again read one index with identical SQLite and note hashes.
++I did not exercise the installer rollback, Windows or the full suite.
++
++## Open risk and best next step
++
++Repeated sentence starters outranked Şule. Unlinked names, shared names and inferred task ownership remain fallible.
++Next, test requiring a second kind of evidence for repeated sentence-initial words on a new labelled Turkish corpus.
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..d5239d5aa
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,75 @@
++# Verdict
++
++Turkish users can now ask `context --entities` about a person or project and see recent conversations, open tasks, decisions and source notes together.
++After tuning, the view found all 18 names with no extras across 28 synthetic notes, and a separate 120-note lookup dropped from 119 Markdown reads to 11 and from 31.52 to 6.39 ms median.
++Merge it as an opt-in local view, with source checks for ambiguous names and task ownership.
++
++## Measurements
++
++Run from the worktree root with Python 3.11. All data is synthetic and the benchmark creates its own temporary vault.
++
++```sh
++python3.11 bench/context_entities.py
++```
++
++The old command had no name directory. The recognition baseline extracts capitalized spans of one to three words, splitting at apostrophes.
++Score each corpus separately by exact unique full name after Turkish and accent folding. A fragment counts as a false positive.
++
++| Corpus | Capitalization precision | View precision | Recall before and after |
++| --- | ---: | ---: | ---: |
++| Development, 12 notes | 9/44 (20.5%) | 9/9 (100%) | 9/9 |
++| Challenge, 16 notes | 9/36 (25.0%) | 9/9 (100%) | 9/9 |
++
++The independently written challenge first scored 8/9 precision and recall. A month filter split Eylül Kaya into Kaya.
++The final numbers include that fix. Both sets are now regression fixtures. Neither is an untouched estimate of real-world accuracy.
++
++For retrieval, compare ordinary explicit context with the new mode using the same read-only index, five rows and 8,000 characters.
++The question was “Ayşe ile en son ne konuşmuştuk?” with eight older calls, three current facts, 108 unrelated notes and one private note.
++The script counts work separately, then alternates order over 11 timed pairs. Medians exclude startup, sync and rendering.
++
++| Metric | Ordinary context | Entity view |
++| --- | ---: | ---: |
++| Median retrieval | 31.52 ms | 6.39 ms |
++| Markdown files opened | 119 | 11 |
++| Markdown bytes read | 15,603 | 917 |
++| SQL statements | 1 | 1 |
++| Compact result bytes | 1,997 | 1,420 |
++| Current facts in five rows | 3/3 | 3/3 |
++| Latest conversation first | No | Yes |
++
++Both paths still read the indexed payloads. The directory without a query verifies all eligible sources. The read reduction applies to named lookups.
++
++## Implementation and review
++
++- `scripts/beyin_v3.py` adds local-only `context --entities`. Omit the query for a directory or supply a name or Turkish question. Jev is incompatible.
++- `template/.claude/scripts/beyin_v3.py` filters possible hits after visibility, trust and scope. Review that every retained source still passes path and hash checks, and supersession uses the full index.
++- `template/.claude/scripts/beyin_v3_entities.py` derives names from titles, links, project metadata and capitalized spans in two distinct admitted notes. It strips Turkish case endings, groups dated evidence by name and reuses context budgeting and citations. No new persistent state or hook work.
++- `scripts/beyin_entry.py` groups terminal output by name and section. `docs/v3/KOMUTLAR.md` covers use and limits.
++- Review mixed-person notes first. An unnamed action can inherit the title, equal spellings can conflate people, and the fallback date can be the note's update date. Check the cited source before acting.
++
++All commands below passed individually. The feature module has 11 tests, including a fresh install, exclusion before counting, source edits, same first names and bounded output.
++
++```sh
++python3.11 tests/v3_context_entities_test.py
++python3.14 tests/v3_context_entities_test.py
++python3.11 tests/v3_context_default_path_test.py
++python3.11 tests/v3_context_json_audience_test.py
++python3.11 tests/v3_user_docs_test.py UserPagesTest ShownCommandsTest.test_the_everyday_commands_run_in_a_fresh_vault
++```
++
++## Next steps in value order
++
++1. **M** Reduce wrong task ownership. Label individual evidence rows in a fresh mixed-person corpus, then compare the current fallback with requiring an explicit owner when a note has several names.
++2. **S** Make inferred dates easier to judge. Carry the winning date field through each row and mark note-level dates in the terminal.
++3. **M** Reduce directory latency in large vaults. First measure parsing versus source verification on a larger synthetic index, then evaluate caching candidate spans per source revision while retaining live admission checks.
++
++## Tried and rejected
++
++- Capitalization alone admitted headings, dates and document names. Requiring a title, local link, project field or corroboration removed that noise on these fixtures.
++- Opening every visible file for a named question made the first version slower than ordinary context. Screening indexed text before reopening files cut most of that work.
++- Assigning unnamed lines to the only confirmed name moved Onur's task to Duru when a second source was outside the lookup. Unconfirmed names now also inform attribution.
++
++## Not checked
++
++No personal vaults, independent post-fix holdout, large-vault stress run, Windows or Linux checks, Python 3.12 or 3.13 runs, full suite or end-to-end timing.
++The timings cover a single warm lookup and the recognition score measures names, not the correctness of every inferred relationship.
+diff --git a/bench/context_entities.py b/bench/context_entities.py
+new file mode 100644
+index 000000000..9f12e5ea8
+--- /dev/null
++++ b/bench/context_entities.py
+@@ -0,0 +1,169 @@
++"""Offline, synthetic comparison for context --entities. No existing vault or settings."""
++from contextlib import contextmanager
++from pathlib import Path
++import re
++from statistics import median
++import sys
++import tempfile
++from time import perf_counter
++from unittest.mock import patch
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
++from beyin_v3 import MemoryStore, _fold, _json
++from beyin_v3_entities import entity_context
++from beyin_v3_sync import SyncEngine
++
++# Canonical person and project names only. A fragment, place or document is a false positive.
++DEV = [
++    ("Haftalık plan", "Bugün Özgür’le teslim tarihini konuştuk. Yelken için iki gün daha istedi.\n"
++     "- [ ] Özgür’e örnek ekranı gönder."),
++    ("İpek Şahin", "Telefonda yeni taslağı onayladı. Cuma günü faturayı soracak."),
++    ("Proje: Yelken", "Karar: İlk sürümde yalnızca kartla ödeme var.\nSon çizimler [[Tasarım arşivi]] içinde."),
++    ("Görüşme notları", "Dün [[Sema Çınar]] ile görüştük. Kuzey Işığı’nın bütçesi hâlâ açık.\n"
++     "- [ ] Maliyet tablosunu düzelt."),
++    ("Ödemeler", "Bu sabah İpek Şahin’den dekont geldi. Özgür de kendi payını yatırdı.\n"
++     "Ayrıntılar için [[Banka işlemleri]] sayfasına bak."),
++    ("Kuzey Işığı", "Projenin ilk denemesi İzmir’de yapılacak. Sema Çınar’a haber verdim."),
++    ("Eylül takvimi", "Pazartesi ofis kapalı. Salı günü Ankara’ya gideceğiz.\n"
++     "Bu hafta [[Toplantı notları]] sayfasını temizle."),
++    ("Toplantı özeti", "Dün Onur aradı. Kovan projesinde arama kutusunu kaldırmaya karar verdik.\n"
++     "- [x] Onur’a eski ekranı göster."),
++    ("Teklifler", "Bugün [[Duru]] ile fiyatları karşılaştırdık. Kovan’ın teklifi yetişmedi.\n"
++     "- [ ] Yeni tutarı Onur’a bildir."),
++    ("Hafta sonu", "Cumartesi yağmur yağdı. Pazar günü sahilde yürüdüm.\n"
++     "Sonra [hava durumuna](https://example.org/hava) baktım."),
++    ("Fatura takibi", "Duru’dan henüz yanıt yok. Turna projesinin faturası yanlış kesilmiş.\nPazartesi yeniden ara."),
++    ("Müşteri görüşmesi", "Sabah müşteriye [[Turna]] için hazırlanan örneği gösterdik.\n"
++     "Karar: Teslim tarihi değişmeyecek. Son durumu e-postayla ilet."),
++]
++DEV_GOLD = {"İpek Şahin", "Özgür", "Sema Çınar", "Onur", "Duru", "Yelken", "Kuzey Işığı", "Kovan", "Turna"}
++
++# Independently authored after the development set. No common source files or labels.
++CHALLENGE = [
++    ("Derya Aksoy ile görüşme", "Sabah Derya Aksoy’la konuştuk. Kıyı Atlası projesinin ilk taslağı hazır."),
++    ("Haftalık Plan", "Pazartesi sabahı toplantı var. Önce eski notları gözden geçireceğiz."),
++    ("Kıyı Atlası", "Projenin haritalarını [[Derya Aksoy]] güncelleyecek. Cuma günü teslim."),
++    ("Toplantı Notları", "Eylül Kaya'nın önerisini kabul ettik. [[Mavi Defter]] projesine ekliyoruz."),
++    ("Mavi Defter — ikinci sürüm", "[Eylül Kaya](../kisiler/eylul-kaya.md) bugün proje dosyasını gönderdi."),
++    ("12 Eylül 2025", "Sabah yağmur yağdı. Öğleden sonra eski fotoğrafları sıraladım."),
++    ("Kısa görüşme", "[[Kişiler/Can Erdem|Can Erdem]] ile [[Projeler/Gece Hattı|Gece Hattı]] projesinin bütçesini konuştuk."),
++    ("Gece Hattı", "Can Erdem’e yazdım. Projenin deneme süresini bir hafta uzattık."),
++    ("Haftalık Plan", "## Yapılacaklar\n- Arşivi düzenle\n- Eski belgeleri tara\n- Cuma günü yedek al"),
++    ("İpek Şen", "İpek Şen, [Kıyı Atlası](../projeler/kiyi-atlasi.md) projesinin çizimlerini incelemiş."),
++    ("Deneme verileri", 'Örnek çıktı aşağıda.\n```json\n{"person": "Örnek Kişi", "project": "Sahte Proje"}\n```\n'
++     'Gerçek kayıtlar henüz gelmedi.'),
++    ("Ara değerlendirme", "Mavi Defter’in takvimi değişti. İpek Şen ile Eylül Kaya yeni tarihleri belirleyecek."),
++    ("Yeni proje", "Projenin adını Pusula koyduk. İlk prototipi Barış Yüce hazırlayacak."),
++    ("Pusula için geri bildirim", "Barış Yüce’den iki not geldi. `Test Kullanıcısı` alanı kaldırılacak."),
++    ("Toplantı Notları", "## Kararlar\nGece Hattı ve Kıyı Atlası projelerinin bütçeleri ayrı tutulacak."),
++    ("Gün sonu", "Sabah planı değişti. [Haftalık Plan](haftalik-plan.md) ve [[Toplantı Notları]] güncellendi."),
++]
++CHALLENGE_GOLD = {"Derya Aksoy", "Eylül Kaya", "Can Erdem", "İpek Şen", "Barış Yüce",
++                  "Kıyı Atlası", "Mavi Defter", "Gece Hattı", "Pusula"}
++
++# Baseline gets multiword spans and apostrophe boundaries too, but no signal weighting.
++CAPITALS = re.compile(r"\b[A-ZÇĞİÖŞÜ][^\W_]+(?:[ \t]+[A-ZÇĞİÖŞÜ][^\W_]+){0,2}")
++
++
++def recognition(notes, gold):
++    records = [dict(id=str(i), source=f'note-{i}.md', title=title, text=body)
++               for i, (title, body) in enumerate(notes)]
++    naive = {name for title, body in notes for name in CAPITALS.findall(title + '\n' + body)}
++    result = entity_context(records, '', None, 1000, 1_000_000, 0, 'top')
++    assert not result['truncated']
++    found = {row['entity'] for row in result['records']}
++    expected = {_fold(name) for name in gold}
++    for method, names in [('capitals', naive), ('entities', found)]:
++        predicted = {_fold(name) for name in names}
++        tp = len(predicted & expected)
++        print(f'{method}: {tp}/{len(predicted)} precision {tp/max(1,len(predicted)):.1%}, '
++              f'{tp}/{len(expected)} recall {tp/len(expected):.1%}')
++        if method == 'entities':
++            print('  extra', sorted(predicted - expected), 'missed', sorted(expected - predicted))
++    return found
++
++
++QUERY = "Ayşe ile en son ne konuşmuştuk?"
++FACTS = ("etikette lacivert", "teslim belgesini iste", "ödeme iki parça")
++
++
++def workload(vault):
++    """Eight older calls, three current facts, one private note, 108 unrelated notes."""
++    work = [
++        ("2026-09-10", f"Ayşe'yle görüştük, {FACTS[0]} kullanacağız."),
++        ("2026-09-11", f"- [ ] Ayşe'den {FACTS[1]}."),
++        ("2026-09-07", f"Karar: Ayşe için {FACTS[2]} olacak."),
++    ]
++    for day in range(1, 9):
++        work.append((f"2026-08-{day:02d}", "Ayşe ile eski katalogları konuştuk. Yeni ölçüleri bekliyoruz."))
++    for day, text in work:
++        (vault / f'{day}.md').write_text('# Görüşme notları\n' + text, encoding='utf-8')
++    (vault / 'hidden.md').write_text('---\nvisibility: private\n---\n# Ayşe\nÖzel not.', encoding='utf-8')
++    for i in range(108):
++        (vault / f'note-{i}.md').write_text(
++            f'# Haftalık plan {i}\nBugün [[Kuzey Işığı]] ekibiyle prova yaptık.\n'
++            'Paketin ölçüleri aynı kaldı. Depoda hazır ürün bekliyor.\n',
++            encoding='utf-8')
++
++
++def count_work(store, retrieve):
++    work = dict(files=0, bytes=0, sql=0)
++    read, connect = Path.read_bytes, store._connect
++
++    def measured(path):
++        data = read(path)
++        if path.is_relative_to(store.vault_root) and path.suffix == '.md':
++            work['files'] += 1
++            work['bytes'] += len(data)
++        return data
++
++    def count(_statement):
++        work['sql'] += 1
++
++    @contextmanager
++    def traced():
++        with connect() as db:
++            db.set_trace_callback(count)
++            yield db
++
++    with patch.object(Path, 'read_bytes', measured), patch.object(store, '_connect', traced):
++        result = retrieve()
++    text = ' '.join(row['text'] for row in result['records'])
++    work['facts'] = sum(fact in text for fact in FACTS)
++    work['latest_first'] = FACTS[0] in result['records'][0]['text']
++    work['json_bytes'] = len(_json(result).encode())
++    return work
++
++
++def retrieval():
++    with tempfile.TemporaryDirectory() as folder:
++        root = Path(folder).resolve()
++        vault, state = root / 'vault', root / 'state'
++        vault.mkdir()
++        workload(vault)
++        assert SyncEngine(vault, state).sync()['status'] == 'succeeded'
++        store = MemoryStore(state, vault, read_only=True)
++
++        def run(view):
++            return store.context_for('codex', QUERY, explicit=True, term_dictionary=True,
++                                     limit=5, budget_chars=8000, entities=view)
++
++        times = {False: [], True: []}
++        for view in times:
++            print('entities' if view else 'context', count_work(store, lambda: run(view)))
++        for i in range(11):
++            for view in (i % 2 == 0, i % 2 != 0):
++                start = perf_counter()
++                run(view)
++                times[view].append((perf_counter() - start) * 1000)
++        print('median ms (11 pairs)', {('entities' if k else 'context'): round(median(v), 2)
++                                       for k, v in times.items()})
++
++
++if __name__ == '__main__':
++    print("Development (12 notes)")
++    recognition(DEV, DEV_GOLD)
++    print("Challenge (16 notes)")
++    recognition(CHALLENGE, CHALLENGE_GOLD)
++    retrieval()
+diff --git a/docs/v3/KOMUTLAR.md b/docs/v3/KOMUTLAR.md
+index c18b46df3..21c371509 100644
+--- a/docs/v3/KOMUTLAR.md
++++ b/docs/v3/KOMUTLAR.md
+@@ -7,6 +7,8 @@ Bu işlerin çoğunu ajanına söyleyerek de yaptırabilirsin. Terminalde komutl
+ | Beyin çalışıyor mu? | `python3 beyin.py doctor` |
+ | Bugün ne yaptık, ne bekliyor? | `python3 beyin.py recap` |
+ | Notlarımda ara | `python3 beyin.py context "örnek projede hangi dil"` |
++| Kişi ve proje adlarını bul | `python3 beyin.py context --entities` |
++| Ayşe ile en son ne konuştuk, hangi işler açık? | `python3 beyin.py context --entities "Ayşe ile en son ne konuşmuştuk?"` |
+ | Yeni ya da değişen notları hemen tanıt | `python3 beyin.py sync` |
+ | Yeni sürüm var mı, kur | `python3 beyin.py update --check`, sonra `python3 beyin.py update` |
+ | Son güncellemeyi geri al (yalnız bir sürüm) | `python3 beyin.py rollback` |
+@@ -19,6 +21,25 @@ Bu işlerin çoğunu ajanına söyleyerek de yaptırabilirsin. Terminalde komutl
+ 
+ Hiç güncelleme yapmadıysan `rollback` ilk kurulumu geri alır, yani Beyin'i kaldırır. Terminalde önce sorar. Notların kalır.
+ 
++## Kişiler ve projeler
++
++`context --entities` olası adları, not ve açık iş sayılarını listeler. Adı ekleyince son temasları,
++açık işleri, kararları ve ilgili notları kaynaklarıyla gösterir. Örneğin
++`python3 beyin.py context --entities "Kuzey Işığı"`. Aynı ada sahip kişiler için soyadıyla ara.
++Müşterinin proje kodu `atlas` ise `python3 beyin.py context --entities --project atlas "Bu müşterinin nesi eksik?"` komutunu kullanabilirsin.
++
++Bu görünüm yereldir. Ayrı bir kişi listesi tutman gerekmez. Beyin başlıklardan, yerel bağlantılardan,
++proje alanından ve en az iki notta büyük harfle yazılan adlardan yararlanır. `Ayşe'yle` ve `Ayşe’nin`
++aynı adla eşleşir. Özel notlar sayımlara da girmez. Yer adları ve sık tekrarlanan cümlelerin ilk
++kelimeleri de listede görünebilir. Tek bir notta geçen bir ad atlanabilir. Birden çok kişinin
++geçtiği notlarda isimsiz işler yalnızca proje altında görünebilir. Tarih, ilgili satırdan veya
++başlıktan, yoksa dosya adından ya da notun tarih alanlarından gelir. Görüşme tarihini, işin kime
++ait olduğunu ve hâlâ açık olup olmadığını kaynaktan doğrula.
++
++Varsayılan sınır adla aramada 5 satır, ad listesinde 20 satırdır. İkisinde de sınır 8.000 karakterdir.
++Daha fazlası için `--limit` ve `--budget-chars` kullan. Adla arama yalnızca olası kaynakları kontrol
++ettiğinden JSON çıktısında güncelliğini yitirmiş not sayısı (`stale_count`) `null` olur.
++
+ ## Sık kullanılan ayarlar
+ 
+ | Ayar | Komut |
+diff --git a/scripts/beyin_entry.py b/scripts/beyin_entry.py
+index af829805e..1aff01feb 100644
+--- a/scripts/beyin_entry.py
++++ b/scripts/beyin_entry.py
+@@ -1633,6 +1633,28 @@ def learning_review_line(review):
+             f"Kavram notuna bağlanmamış {review['pending']} farklı öğrenim beyanı var.")
+ 
+ 
++def _entity_view(result):
++    sections = {'contact': 'Son temaslar', 'open_task': 'Açık işler', 'decision': 'Kararlar', 'note': 'Notlar'}
++    lines, by_name = [], {}
++    for row in result['records']:
++        name = plain_text(row['entity'])
++        if row['section'] == 'overview':
++            lines.append(f"{name} · {row['note_count']} not · {row['open_task_count']} açık iş")
++        else:
++            by_name.setdefault(name, {}).setdefault(row['section'], []).append(row)
++    for name, groups in by_name.items():
++        lines.append(name)
++        for key, label in sections.items():
++            if key in groups:
++                lines.append(label)
++                for row in groups[key]:
++                    stamp = row['date'] or 'tarihsiz'
++                    lines.append(f"  {stamp} · {terminal_text(row['text'])} ({plain_text(row['source'])})")
++    if result['truncated']:
++        lines.append('Sonuç kısaltıldı. Daha fazlası için --limit veya --budget-chars değerini artır.')
++    return '\n'.join(lines) or 'Eşleşen kişi veya proje bulunamadı.'
++
++
+ def human_result(result, command, installed_version=None):
+     status = result.get('status', '')
+     if command == 'scheduled-check' and 'status' in result:
+@@ -2756,8 +2778,11 @@ def human_result(result, command, installed_version=None):
+                    search_index_left_line(result))
+     elif command == 'context':
+         records = result.get('records', [])
+-        message = '\n\n'.join(plain_text(r.get('source', '')) + '\n' + terminal_text(r.get('text', ''))
+-                                for r in records) or 'Eslesen kaynak bulunamadi.'
++        if result.get('entity_view'):
++            message = _entity_view(result)
++        else:
++            message = '\n\n'.join(plain_text(r.get('source', '')) + '\n' + terminal_text(r.get('text', ''))
++                                    for r in records) or 'Eslesen kaynak bulunamadi.'
+         if result.get('hint'):
+             message += '\n' + plain_text(result['hint'])
+     elif command == 'project-scope':
+diff --git a/scripts/beyin_v3.py b/scripts/beyin_v3.py
+index f254e09ef..f81293507 100644
+--- a/scripts/beyin_v3.py
++++ b/scripts/beyin_v3.py
+@@ -2868,6 +2868,8 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
+     context.add_argument("--share", choices=("top", "balanced"), default=None,
+                          help="Budget sharing across matched records in local context: top (default) or balanced")
+     context.add_argument("--list", action="store_true", dest="list_mode", help="Return a compact candidate list with short matching snippets instead of full note bodies")
++    context.add_argument("--entities", action="store_true",
++                         help="List likely people and projects, or give a name to see contacts, open work, decisions and notes (local only)")
+     context.add_argument("--jev", action="store_true", help="Explicit optional remote advisor; requires state/jev.json and --project")
+     review = sub.add_parser("jev-review", help="Advisory source review; never saves or approves a candidate")
+     review.add_argument("--file", required=True, help="JSON proposal (maximum 24,000 characters)")
+@@ -3207,6 +3209,8 @@ def main(argv=None, return_result=False, outside_check=True):
+             raise ValueError("context --no-sync cannot be combined with --jev")
+         if args.command == "context" and args.list_mode and args.jev:
+             raise ValueError("--list is only available for local context")
++        if args.command == "context" and args.entities and (args.jev or args.also or args.list_mode or args.near_name):
++            raise ValueError("--entities is a local view and cannot be combined with --jev, --also, --list or --near-name")
+         if args.command == "context" and args.also:
+             if args.jev or args.file:
+                 raise ValueError("--also requires local context with a positional query")
+@@ -4879,7 +4883,8 @@ def main(argv=None, return_result=False, outside_check=True):
+             else:
+                 result = devices_mod.status(vault, state)
+         elif args.command == "context":
+-            default_limit = 20 if args.list_mode else 5
++            directory = args.entities and args.query is None and not args.file
++            default_limit = 20 if args.list_mode or directory else 5
+             params = {"query": args.query, "project": args.project, "audience": args.audience,
+                       "statuses": args.statuses,
+                       "limit": default_limit if args.limit is None else args.limit,
+@@ -4902,7 +4907,11 @@ def main(argv=None, return_result=False, outside_check=True):
+                 params["project"] = args.project
+             if params["audience"] not in ("internal", "public"):
+                 raise ValueError("context audience must be internal or public")
+-            if not isinstance(params["query"], str) or not params["query"].strip():
++            if args.entities:
++                params["entities"] = True
++            if directory:
++                params["query"] = ""  # the directory, only when explicitly requested
++            elif not isinstance(params["query"], str) or not params["query"].strip():
+                 raise ValueError("context requires a nonempty query")
+             named_workspaces = []
+             also = args.also[0] if args.also else None
+@@ -4999,6 +5008,8 @@ def main(argv=None, return_result=False, outside_check=True):
+             covered = set()
+             for record in result.get('records', []):
+                 keys = ('text', 'title', 'facts', 'aliases')
++                if args.entities:
++                    keys += ('entity',)
+                 if not args.jev and engine._is_task(record):
+                     keys += engine.TASK_SEARCH_FIELDS
+                 covered.update(engine._tokens(' '.join(
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 5cd474920..34eb84d39 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -2851,11 +2851,11 @@ class MemoryStore:
+             db.execute("INSERT OR IGNORE INTO receipts VALUES (?,?)", (event_id, payload))
+         return dict(event, id=event_id, status="succeeded")
+ 
+-    def retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, strict=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False, term_dictionary=False):
++    def retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, strict=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False, term_dictionary=False, entities=False):
+         # explicit=True is the `beyin.py context` command: see the unscoped explicit rules below.
+         return self._retrieve(query, project, audience, statuses, limit, budget_chars, strict=strict, today=today,
+                               explicit=explicit, share=share, list_mode=list_mode, also=also, near_name=near_name,
+-                              term_dictionary=term_dictionary)
++                              term_dictionary=term_dictionary, entities=entities)
+ 
+     def candidates(self, query, project=None, audience="internal", statuses=None, limit=32, strict=False, today=None,
+                    *, due_tiebreak=False):
+@@ -3389,7 +3389,8 @@ class MemoryStore:
+                 return False
+         return plain
+ 
+-    def _eligible(self, audience="internal", project=None, rejected_only=False, records=None, max_read=None, unchanged=None):
++    def _eligible(self, audience="internal", project=None, rejected_only=False, records=None, max_read=None, unchanged=None,
++                  candidate=None):
+         """Visibility, trust, project and source-freshness gates shared by every retrieval path.
+ 
+         rejected_only inverts the rejection gate alone, for rejected_matches: the same
+@@ -3400,6 +3401,8 @@ class MemoryStore:
+         raises ReadBudgetExceeded instead of returning a partial answer.
+         unchanged(record, path) may vouch for a source without reading it. A caller that
+         passes it must check what it delivers again without it.
++        candidate(record) may reject irrelevant indexed rows before opening their sources.
++        It runs after visibility and scope and cannot exempt a hit from verification.
+         """
+         if audience not in ("public", "internal", "private"):
+             raise ValueError("invalid audience")
+@@ -3433,6 +3436,8 @@ class MemoryStore:
+                     if (scope != project and not (scope is None and scopes["shared_unscoped"])
+                             and not workspace_read_grant(record, project, scopes)):
+                         continue
++            if candidate is not None and not candidate(record):
++                continue
+             try:
+                 if self._source(record["source"], plain) is not None:
+                     check_link(record["source"])
+@@ -3472,7 +3477,7 @@ class MemoryStore:
+             return set()
+         return resolve_supersedes(records)[0]
+ 
+-    def _retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, snapshot=False, strict=False, candidate_only=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False, term_dictionary=False, _verified=None, due_tiebreak=False):
++    def _retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, snapshot=False, strict=False, candidate_only=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False, term_dictionary=False, _verified=None, due_tiebreak=False, entities=False):
+         if audience not in ("public", "internal", "private"):
+             raise ValueError("invalid audience")
+         if (not isinstance(query, str) or type(limit) is not int or limit < 0
+@@ -3485,10 +3490,17 @@ class MemoryStore:
+             raise ValueError("also requires a nonempty alternate for explicit local context")
+         if term_dictionary and (type(term_dictionary) is not bool or not explicit or strict or snapshot):
+             raise ValueError("term_dictionary requires explicit non-strict local context")
++        if entities and (not explicit or strict or audience == "private" or also or list_mode or near_name):
++            raise ValueError("entities requires explicit local context for a public or internal audience")
++        if entities:
++            if _MODULE_DIR not in sys.path:
++                sys.path.insert(0, _MODULE_DIR)
++            from beyin_v3_entities import candidate_filter, entity_context
+         _check_deadline()
+         if _verified is None:
+             records = self._records()
+-            eligible, stale_count = self._eligible(audience, project, records=records)
++            candidate = candidate_filter(query, project) if entities and query else None
++            eligible, stale_count = self._eligible(audience, project, records=records, candidate=candidate)
+             superseded = self._superseded_ids(records)
+         else:
+             eligible, stale_count, superseded = _verified
+@@ -3541,6 +3553,9 @@ class MemoryStore:
+                     elif isinstance(record.get(key), str):
+                         record[key] = redact_task_fields(record[key], self.state_dir, preserve_status=True)[0]
+             scanned.append(record)
++        if entities:
++            # Count names only after every source, scope, status and task-field gate above.
++            return entity_context(scanned, query, project, limit, budget_chars, stale_count, share)
+         multi = also is not None and also != query
+         if multi and today is None:
+             today = date.today()
+diff --git a/template/.claude/scripts/beyin_v3_entities.py b/template/.claude/scripts/beyin_v3_entities.py
+new file mode 100644
+index 000000000..7b9b71728
+--- /dev/null
++++ b/template/.claude/scripts/beyin_v3_entities.py
+@@ -0,0 +1,324 @@
++"""On-demand people and project views. Input is the already admitted context corpus.
++
++A title or a local link can name a subject on its own. Prose needs corroboration
++from a different note. Never open a link, infer a date from mtime or save a roster.
++"""
++from collections import Counter, defaultdict
++from datetime import date
++from itertools import zip_longest
++from pathlib import PurePosixPath
++import re
++import unicodedata
++from urllib.parse import unquote
++
++from beyin_v3 import (
++    NAME_GENERIC_TERMS, STOPWORDS, _MARKDOWN_LINK, _fold, _is_open_task, _is_task,
++    _list_snippet, _stem, _tokens, blank_person_form, drop_name_endings, iso_date_text, pack_context,
++)
++from beyin_v3_lint import WIKILINK_PATTERN, _blank_inline_code, _lines_outside_code
++from beyin_v3_compact import DATE, DECISION, MONTHS, OPEN_ITEM, _iso, _placeholder
++from beyin_v3_companion import STARTERS
++
++# Frequent headings and sentence starters carry little identity evidence.
++_COMMON = STOPWORDS | NAME_GENERIC_TERMS | _tokens("""
++    bugun dun yarin sonra simdi once bu hafta haftalik aylik gunluk gunu sabah aksam
++    pazartesi sali carsamba persembe cuma cumartesi pazar yeni ilk tekrar ayrica ancak lutfen
++    toplanti gorusme temas musteri kisi plan planlama is isler acik gorev yapilacak takip
++    gundem rapor kaynak bilgi dosya tarih teklif teslim butce taslak detay
++    tasarim satis takvim iletisim odeme tutanak hatirlatma sozlesme sunum ekip
++    notes note meeting daily weekly summary tasks todo action contacts journal threads
++    henuz kullanicinin bey hanim eposta telefon mesaj
++""")
++_MONTHS = {_fold(name) for name in MONTHS}
++_WORD = re.compile(r"[^\W\d_][^\W_]*(?:-[^\W_]+)*")
++_SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-ZÇĞİÖŞÜ\[])")
++_CASE = re.compile(r"(?:[dt][ae]n?|y?[aeiu]|n?[iu]n|y?l[ae]|nd[ae]n?|n[ae])")
++_CHECKBOX = re.compile(r"^(?:[-*+]|\d+[.)])\s+\[(.)\]\s+")
++_PERSON_CUE = re.compile(r"['’]|\b(?:ile|için|\w+s[ıiuü]n)\b", re.I)  # e.g. Melis arasın
++_CONTACT = re.compile(r"\b(?:(?:gorus|konus|yazis|bulus)tu(?:k|m)|aradi[mk]?|yazdi[mk]?|"
++                      r"mesaj atti[mk]?|donus yapti[mk]?|toplandik|met with|spoke with)\b"
++                      r"|\b(?:gorusme|toplanti|temas|meeting)\s*:")
++_DECISION = re.compile(r"\b(?:karar(?:imiz)?\s*[:–-]|karar verdi[km]?\b|kararlastirdi[km]?\b|"
++                       r"anlastik\b|decision\s*:|decided\b)")
++_SECTIONS = ('contact', 'open_task', 'decision', 'note')
++
++
++def candidate_filter(query, project):
++    """Cheap necessary condition on indexed text, never a source of evidence.
++
++    Keep every possible root of an attached case ending. A percent-encoded
++    Markdown destination can hide a name entirely, so keep those links too.
++    """
++    words = _WORD.findall(drop_name_endings(_fold(query)))
++    prefixes = {next((word[:-n] for n in (4, 3, 2, 1)
++                      if len(word) >= n + 2 and _CASE.fullmatch(word[-n:])), word)
++                for word in words if len(word) >= 2 and _stem(word) not in _COMMON}
++    if project:
++        prefixes.add(_fold(project))
++    if not prefixes or len(prefixes) > 16:
++        return None
++
++    def possible(record):
++        text = '\n'.join(str(record.get(k) or '') for k in ('title', 'source', 'project', 'next_action', 'text'))
++        if '%' in text and '](' in text:
++            return True
++        folded = _fold(text)
++        return any(prefix in folded for prefix in prefixes)
++
++    return possible
++
++
++def _names(text):
++    """Contiguous capitalized words, retaining spellings such as Ayşe Yılmaz and Ada-42."""
++    run = []
++    end = 0
++    for word in _WORD.finditer(text):
++        token = word[0]
++        proper = 2 <= len(token) <= 48 and token[0].isupper()
++        if proper:
++            key = _fold(token)
++            proper = _stem(key.replace('-', '')) not in _COMMON
++            if key in _MONTHS and text[max(0, word.start()-4):word.start()].rstrip()[-1:].isdigit():
++                proper = False
++        if run and (not proper or not text[end:word.start()].isspace()):
++            if len(run) <= 3:
++                yield ' '.join(run)
++            run = []
++        if proper:
++            run.append(token)
++            end = word.end()
++    if run and len(run) <= 3:
++        yield ' '.join(run)
++
++
++def _is_title_name(text, name):
++    # In a sentence-case document title, the first capital alone is weak
++    # ("Fatura takibi"). Keep stand-alone names and explicit subject cues.
++    tail = text.removeprefix(name)
++    return (tail == text or not tail or not tail[0].isspace() or
++            bool(re.match(r"\s+(?:[A-ZÇĞİÖŞÜ–—-]|ile\b|projesi\b|görüşmesi\b|notları\b)", tail)))
++
++
++def _mentions(text, anchors, spelling, title=False):
++    """Read local link names as written, without consulting even the target's existence."""
++    names = set()
++
++    def add(surface, anchor):
++        key = _fold(surface)
++        if key in _MONTHS:  # Eylül alone is usually a month. Eylül Kaya can be a person.
++            return
++        if anchor:
++            anchors.add(key)
++        if key not in spelling or spelling[key].islower():
++            spelling[key] = surface
++        names.add(key)
++
++    def link(match):
++        raw = match[0]
++        if raw.startswith('!'):
++            return ' '
++        if raw.startswith('[['):
++            target = match[1].split('|', 1)[0]
++        else:
++            target = unquote(match[1] or match[2])
++            if re.match(r'[a-zA-Z][\w+.-]*:', target):
++                return ' '
++            label = raw[1:raw.index(']')]
++            if any(_names(label)):
++                target = label
++        base = target.split('#', 1)[0].rsplit('/', 1)[-1].removesuffix('.md')
++        for surface in _names(base):
++            add(surface, _is_title_name(base, surface))
++        return ' '
++
++    text = unicodedata.normalize('NFC', text)
++    if '[' in text:
++        text = _MARKDOWN_LINK.sub(link, WIKILINK_PATTERN.sub(link, text))
++    for surface in _names(re.sub(r'https?://\S+', ' ', text)):
++        add(surface, title and _is_title_name(text, surface))
++    return names
++
++
++def _base(key, known):
++    # Apostrophes already end a word. Without one, peel only onto an attested name:
++    # Çiğdemle -> Çiğdem, but never guess that the name Emre should be shortened.
++    if key not in known:
++        for n in (4, 3, 2, 1):
++            if key[:-n] in known and _CASE.fullmatch(key[-n:]):
++                return key[:-n]
++    return key
++
++
++def _day(value):
++    iso = iso_date_text(value)
++    if iso:
++        try:
++            return date.fromisoformat(iso[:10]).isoformat()
++        except ValueError:
++            pass
++    return ''
++
++
++def _written_day(text, *, leading=False):
++    match = DATE.match(text.lstrip('-*+ [')) if leading else DATE.search(text)
++    return (_iso(match) or '') if match else ''
++
++
++def _scan(record, anchors, spelling):
++    """Keep candidate keys beside their lines so selecting a name needs no second file read."""
++    source = PurePosixPath(record['source'])
++    title = record.get('title')
++    title = title.strip() if isinstance(title, str) else ''
++    fields = ('date', 'tarih', 'updated_at', 'created_at', 'created')
++    day = _written_day(title) or _written_day(source.stem) or next(
++        (d for k in fields if (d := _day(record.get(k)))), '')
++    subjects = _mentions(title, anchors, spelling, True)
++    project = (record.get('project') or '').strip()
++    if project:
++        key = _fold(project)
++        anchors.add(key)
++        spelling.setdefault(key, project)
++        subjects.add(key)
++    rows = []
++    section = heading_day = ''
++    for _, raw in _lines_outside_code(record['text'], blank_inline_code=False):
++        visible = raw.strip()
++        line = _blank_inline_code(visible)
++        if not line.strip():
++            continue
++        heading = re.match(r'^(#{1,6})\s+(.+)', line.rstrip())
++        if heading:
++            heading_day = _written_day(line)
++            label = _fold(heading[2]).strip(' #:')
++            section = ('contact' if label in ('temaslar', 'gorusmeler', 'contacts') else
++                       'decision' if label in ('kararlar', 'decisions') else '')
++            if heading[1] == '#':
++                title = title or heading[2]
++                if not STARTERS.get(source.name, '').startswith(line + '\n'):
++                    subjects.update(_mentions(heading[2], anchors, spelling, True))
++                day = heading_day or day
++            continue
++        checked = _CHECKBOX.match(visible)
++        if checked and checked[1] != ' ':
++            continue
++        opened = OPEN_ITEM.match(visible)
++        if opened and (not opened[1] or _placeholder(opened[1])):
++            continue
++        task = checked or opened or re.match(r'^(?:todo|yapilacak)\s*:', _fold(line[:12]))
++        # Mask code for recognition only. Its original characters can be essential
++        # to an action or decision, and the mask preserves their positions.
++        start = 0
++        ends = [] if task else [m.start() for m in _SENTENCE.finditer(line)]
++        ends.append(len(line))
++        for end in ends:
++            part = line[start:end].strip()
++            text = visible[start:end].strip()
++            start = end
++            names = _mentions(part, anchors, spelling)
++            folded = _fold(part)
++            kind = ('open_task' if task else
++                    'decision' if DECISION.match(part) or _DECISION.search(folded) or record.get('kind') == 'decision' else
++                    'contact' if _CONTACT.search(folded) else section or 'note')
++            # A delivery date later in prose is not the date of the conversation.
++            stamp = _written_day(part[checked.end():] if checked else part, leading=True) or heading_day or day
++            rows.append((names, kind, stamp, text))
++    if not title:
++        title = source.stem
++        subjects.update(_mentions(title, anchors, spelling, True))
++    projects = {_fold(project)} if project else set()
++    if record.get('kind') == 'project' or re.search(r'\bproje(si)?\b', _fold(title)):
++        projects.update(subjects)
++    if _is_open_task(record):
++        action = record.get('next_action')
++        if not isinstance(action, str) or not action.strip():
++            action = title if record.get('title') else next((r[3] for r in rows), title)
++        # Participants in the body still get a citation. Only the action supplies
++        # direct mentions, just as it does for a Markdown checkbox.
++        subjects.update(*(r[0] for r in rows))
++        rows = [(_mentions(_blank_inline_code(action), anchors, spelling), 'open_task', day, action)]
++    return subjects, projects, rows, title, day
++
++
++def _matches(query, names, project):
++    words = _WORD.findall(drop_name_endings(_fold(query)))
++    matched = set()
++    i = 0
++    while i < len(words):
++        for size in range(min(3, len(words) - i), 0, -1):
++            key = _base(' '.join(words[i:i+size]), names)
++            if key in names:
++                matched.add(key)
++                i += size  # a surname is not a second query
++                break
++        else:
++            i += 1
++    if not matched and project and re.search(r'\bbu (?:musteri|proje)', _fold(query)):
++        matched.add(_fold(project))
++    if not matched and not any(' ' in name for name in _names(query)):
++        # A first name can identify a full name, but keep namesakes separate.
++        matched = {name for name in names if name.split()[0] in words}
++    return matched
++
++
++def entity_context(records, query, project, limit, budget_chars, stale_count, share):
++    anchors, spelling, counts, notes = set(), {}, Counter(), []
++    for record in records:
++        if blank_person_form(record) or (_is_task(record) and not _is_open_task(record)):
++            continue
++        subjects, projects, rows, title, day = _scan(record, anchors, spelling)
++        mentions = subjects.union(*(r[0] for r in rows))
++        counts.update(mentions)
++        notes.append((record, subjects, projects, rows, title, day))
++    names = anchors | {key for key, n in counts.items() if n >= 2}
++    wanted = _matches(query, names, project) if query else names
++    groups = defaultdict(lambda: {k: [] for k in _SECTIONS})
++    for record, subjects, projects, rows, title, day in notes:
++        subjects = {_base(key, names) for key in subjects} & names
++        evidence, mentioned = [], subjects.copy()
++        for keys, kind, stamp, line in rows:
++            direct = {_base(key, names) for key in keys}
++            # An initial capital alone is weak. Keep one-off names with a cue:
++            # a lookup for Duru may never open the note confirming Bora.
++            if direct and direct.isdisjoint(names) and not _PERSON_CUE.search(line):
++                direct.clear()
++            mentioned.update(direct)
++            evidence.append((direct, kind, stamp, line))
++        if not mentioned & wanted:
++            continue
++        default = subjects or (mentioned if len(mentioned) == 1 else set())
++        task_default = default if len(mentioned - projects) == 1 else set()
++        ref = dict(id=record['id'], source=record['source'])
++        snippets = {}
++        for direct, kind, stamp, line in evidence:
++            fallback = task_default if kind == 'open_task' else default
++            for key in ((direct or fallback) | projects) & wanted:
++                if kind == 'note':
++                    snippets.setdefault(key, line)
++                else:
++                    groups[key][kind].append(dict(ref, date=stamp, text=line))
++        for key in mentioned & wanted:
++            groups[key]['note'].append(dict(ref, date=day, text=snippets.get(key, title)))
++
++    output = []
++    for key in sorted(groups, key=lambda k: (-len(groups[k]['note']), k)):
++        group = groups[key]
++        for items in group.values():
++            items.sort(key=lambda r: r['date'], reverse=True)
++        if not query:
++            output.append(dict(group['note'][0], entity=spelling[key], section='overview',
++                               note_count=len(group['note']), open_task_count=len(group['open_task']),
++                               text=spelling[key]))
++            continue
++        # Reserve a turn for each section before a long conversation history fills the budget.
++        for turn in zip_longest(*group.values()):
++            for section, row in zip(_SECTIONS, turn):
++                if row:
++                    text, clipped = _list_snippet(row['text'], query=key, max_chars=280)
++                    output.append(dict(row, entity=spelling[key], section=section, text=text,
++                                       text_truncated=clipped))
++    # A named lookup verifies only candidates. Its stale count would say which
++    # queries matched old text, even after a source was made private.
++    packed = pack_context(output, limit, budget_chars, None if query else stale_count,
++                          query=query, project=project, share=share)
++    packed['entity_view'] = True
++    return packed
+diff --git a/tests/v3_context_entities_test.py b/tests/v3_context_entities_test.py
+new file mode 100644
+index 000000000..c3e59edfa
+--- /dev/null
++++ b/tests/v3_context_entities_test.py
+@@ -0,0 +1,291 @@
++"""People and projects are a view of the caller's current, visible Markdown only."""
++import json
++from pathlib import Path
++import sys
++import tempfile
++import unicodedata
++import unittest
++from unittest.mock import patch
++
++from v3_package_helpers import install, isolated_env, run_python
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
++from beyin_v3 import _json, MemoryStore
++from beyin_v3_sync import SyncEngine
++
++
++class EntitiesTest(unittest.TestCase):
++    def setUp(self):
++        tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        self.root = Path(tmp.name).resolve()
++        self.vault, self.state = self.root / 'vault', self.root / 'state'
++        self.vault.mkdir()
++        self.env = dict(isolated_env(self.root / 'home'), BEYIN_UPDATES_OFF='1')
++
++    def note(self, slug, text, **metadata):
++        path = self.vault / (slug + '.md')
++        path.parent.mkdir(parents=True, exist_ok=True)
++        path.write_text('---\n' + json.dumps(dict(metadata, id=slug)) + '\n---\n' + text, encoding='utf-8')
++        return path
++
++    def sync(self):
++        self.assertEqual(SyncEngine(self.vault, self.state).sync()['status'], 'succeeded')
++        self.store = MemoryStore(self.state, self.vault, read_only=True)
++
++    def view(self, query='', **options):
++        return self.store.context_for('claude', query, explicit=True, entities=True, **dict({'limit': 20}, **options))
++
++    def cli(self, *args, payload=None):
++        return run_python(ROOT / 'scripts/beyin_v3.py', ['--vault', self.vault, '--state', self.state,
++                          'context', '--entities', *args], self.root, self.env, payload, timeout=15)
++
++    def test_last_conversation_open_work_decisions_and_notes(self):
++        self.note('old', "# Ayşe\n## Temaslar\n- 2026-06-01 E-posta ile teklif geldi.\n"
++                         "## Kararlar\n- Teslimat iki etap olacak.\n- [ ] Sözleşmeyi hazırla.\n"
++                         "- [x] Eski dosyayı kaldır.", updated_at='2026-07-01')
++        self.note('daily/2026-06-11', "Bugün Ayşe’yle fiyatı konuştuk.\n- [ ] [[Bora]] için afiş hazırla.")
++        self.note('other', "21.06.2026 Ayşe'yi aradım, maviyi seçti.\nAyşe'yle yarın görüşeceğiz.")
++        self.note('tasks/order', 'Sipariş için', title='Ayşe', kind='task', status='waiting',
++                  next_action='Onay formunu gönder.')
++        self.note('tasks/done', 'Ayşe için kapalı kayıt.', kind='task', status='tamamlandı')
++        self.sync()
++        result = self.view('ayse ile en son ne konuşmuştuk?')
++        self.assertEqual({r['entity'] for r in result['records']}, {'Ayşe'})
++        def rows(section):
++            return [r for r in result['records'] if r['section'] == section]
++        self.assertEqual([r['date'] for r in rows('contact')], ['2026-06-21', '2026-06-11', '2026-06-01'])
++        self.assertEqual({r['text'] for r in rows('open_task')},
++                         {'- [ ] Sözleşmeyi hazırla.', 'Onay formunu gönder.'})
++        self.assertEqual([r['text'] for r in rows('decision')], ['- Teslimat iki etap olacak.'])
++        self.assertIn('old.md', {r['source'] for r in rows('note')})
++        self.assertNotIn('kapalı kayıt', str(result))
++        self.assertNotIn('afiş', str(result))
++        self.assertEqual(result['citations'], [dict(id=r['id'], source=r['source']) for r in result['records']])
++        self.assertEqual(self.view('Ayşe', limit=1)['records'][0]['source'], 'other.md')
++        small = self.view('Ayşe', budget_chars=480)
++        self.assertEqual(small['used_chars'], sum(len(_json(r)) for r in small['records'] + small['citations']))
++        self.assertLessEqual(small['used_chars'], 480)
++        self.assertTrue(small['truncated'])
++        self.assertTrue(self.view('Ayşe', budget_chars=0)['abstained'])
++
++    def test_directory_titles_links_repetition_and_turkish_endings(self):
++        self.note('n1', "Bugün İpek'ten bilgi geldi. [[kişiler/Ayşe Yılmaz#Gündem|müşteri]] ile görüştük.\n"
++                        "Yarın [Kuzey Işığı](projeler/kuzey.md) için toplantı var.\n"
++                        "Tek seferlik örnek. `[[KodAdı]]` <!-- [[Gizlenen]] -->\n"
++                        "~~~\n# Deneme\n[[KodAdı]]\n~~~\n", title="Haftalık Toplantı Notları")
++        self.note('n2', unicodedata.normalize('NFD', "Bugün İpek’le konuştuk.\nYarın görüşürüz.\n"
++                                             "Karar: Kuzey Işığı'nda renk mavi."))
++        self.note('n3', "Baskı hazır.", title='Çiğdem')
++        self.note('n4', 'Bugün Çiğdemle görüştük.')
++        self.note('n5', '# Mert\nNotlar burada.')
++        self.sync()
++        directory = self.view()
++        self.assertEqual({r['entity'] for r in directory['records']},
++                         {'Ayşe Yılmaz', 'Kuzey Işığı', 'Çiğdem', 'Mert', 'İpek'})
++        self.assertEqual({r['id'] for r in self.view("Çiğdem’in")['records']}, {'n3', 'n4'})
++        self.assertEqual({r['id'] for r in self.view("İPEK'le")['records']}, {'n1', 'n2'})
++        self.assertEqual(self.view('Ayşe')['records'][0]['entity'], 'Ayşe Yılmaz')
++        self.assertEqual(self.view("kuzey isigi'nin nesi eksik?")['records'][0]['section'], 'decision')
++        self.assertTrue(self.view('Mertcan')['abstained'])
++
++    def test_admission_precedes_counting_and_evidence_even_on_no_sync(self):
++        self.note('ok', 'Bugün Pelin aradı. [[Atlas]] için sunum.', visibility='public', project='atlas')
++        for slug, fields in [
++            ('private', {'visibility': 'private'}), ('alias', {'gizli': True}),
++            ('untrusted', {'trusted': False}), ('old', {'status': 'archived'}),
++            ('gone', {}), ('stale', {}), ('Özel/hidden', {}),
++        ]:
++            self.note(slug, 'Bugün Pelin aradı. [[Atlas]] için yasak. [[Saklı]]',
++                      **dict({'visibility': 'public', 'project': 'atlas'}, **fields))
++        self.note('new', 'Yenilendi.', supersedes=['gone'], visibility='public')
++        self.note('internal', 'Bugün Pelin aradı. [[Atlas]] için içeride.', project='atlas')
++        self.note('other', 'Bugün Pelin aradı. [[Atlas]] için diğer.', project='beta', visibility='public')
++        self.sync()
++        self.note('stale', 'Güncellendi.', visibility='private')
++        scope = dict(project='atlas', audience='public')
++        answer = self.view(**scope)
++        self.assertEqual([(r['entity'], r['note_count']) for r in answer['records']], [('Atlas', 1)])
++        self.assertTrue(self.view('Pelin', **scope)['abstained'])
++        self.assertEqual({r['id'] for r in self.view('Atlas', **scope)['records']}, {'ok'})
++        self.assertNotIn('yasak', str(self.view('Atlas')))
++        self.assertFalse(self.view('Pelin', project='atlas')['abstained'])
++        with self.assertRaises(ValueError):
++            self.view(audience='private')
++
++    def test_project_owns_named_work_and_contact_but_people_stay_separate(self):
++        self.note('team', "# Atlas Projesi\n## 12 Ekim 2026\n[[Ayşe]] ile görüştüm.\n"
++                  "- [ ] [[Can]] için teklif yaz.\n**Karar (Ayşe):** Teslim cuma.\n"
++                  "**Açık:** Taslağı gönder.\n**Açık:** yok.\n![[Onizleme.png]]", project='atlas')
++        self.note('tasks/form', '[[Ayşe]] için.', kind='task', status='active',
++                  next_action='Formu imzala.', project='atlas')
++        self.sync()
++        answer = self.view('bu müşterinin nesi eksik?', project='atlas')
++        self.assertEqual({r['entity'] for r in answer['records']}, {'Atlas'})
++        self.assertEqual({r['text'] for r in answer['records'] if r['section'] == 'open_task'},
++                         {'- [ ] [[Can]] için teklif yaz.', '**Açık:** Taslağı gönder.', 'Formu imzala.'})
++        person = self.view('Ayşe')['records']
++        self.assertEqual([r['date'] for r in person if r['section'] == 'contact'], ['2026-10-12'])
++        self.assertEqual([r['text'] for r in person if r['section'] == 'open_task'], ['Formu imzala.'])
++        self.assertEqual([r['text'] for r in person if r['section'] == 'decision'],
++                         ['**Karar (Ayşe):** Teslim cuma.'])
++        self.assertNotIn('Onizleme', str(self.view()))
++
++    def test_namesakes_and_missing_dates(self):
++        self.note('a', '# Ayşe Kaya\nGörüştük.\n- [ ] Evrak bekleniyor.')
++        self.note('b', '# Ayşe Uzun\nGörüştük.\n- [ ] Teklif bekleniyor.')
++        self.sync()
++        self.assertEqual({r['entity'] for r in self.view('Ayşe')['records']}, {'Ayşe Kaya', 'Ayşe Uzun'})
++        self.assertEqual({r['id'] for r in self.view("Ayşe Kaya'ya")['records']}, {'a'})
++        self.assertEqual(self.view('Ayşe Kaya')['records'][0]['date'], '')
++
++    def test_full_name_does_not_also_select_a_person_named_like_the_surname(self):
++        self.note('a', '# Emre Kaya\nAradı.')
++        self.note('b', '# Kaya\nAradı.')
++        self.note('c', '# Emre Gül\nAradı.')
++        self.sync()
++        self.assertEqual({r['id'] for r in self.view("Emre Kaya'yı aradım mı?")['records']}, {'a'})
++        self.assertTrue(self.view('Emre Gazi')['abstained'])
++        self.assertEqual({r['id'] for r in self.view('Emre')['records']}, {'a', 'c'})
++
++    def test_inline_values_survive_without_becoming_names_or_splitting_evidence(self):
++        self.note('a', '# Ulaş\n- [ ] 2026-11-13 Ulaş için `100` yerine `500` yaz.\n'
++                       'Karar: `[[Deneme]]. Bitti` kalsın. [[Tuna]] aradı. <!-- gizli -->',
++                  date='2026-07-08')
++        self.sync()
++        self.assertEqual({r['entity'] for r in self.view()['records']}, {'Ulaş', 'Tuna'})
++        rows = {r['section']: r for r in self.view('Ulaş')['records']}
++        self.assertEqual(rows['open_task']['date'], '2026-11-13')
++        self.assertEqual(rows['open_task']['text'], '- [ ] 2026-11-13 Ulaş için `100` yerine `500` yaz.')
++        self.assertEqual(rows['decision']['text'], 'Karar: `[[Deneme]]. Bitti` kalsın.')
++        self.assertEqual(self.view('Tuna')['records'][0]['text'], '[[Tuna]] aradı.')
++
++    def test_task_action_names_take_precedence_over_participants_in_the_body(self):
++        self.note('tasks/form', '[[Selin]] ile görüştük.', kind='task', status='active',
++                  next_action='[[Orhan]] imzalasın.', project='kale')
++        self.sync()
++        self.assertEqual({r['entity']: r['open_task_count'] for r in self.view()['records']},
++                         {'Selin': 0, 'Orhan': 1, 'kale': 1})
++        self.assertEqual([r['section'] for r in self.view('Selin')['records']], ['note'])
++        for name in ('Orhan', 'kale'):
++            self.assertEqual(self.view(name)['records'][0]['text'], '[[Orhan]] imzalasın.')
++
++    def test_unnamed_work_with_two_participants_stays_with_the_project(self):
++        self.note('tasks/order', '[[Gizem]] ve [[Tolga]] ile görüştük.', kind='task', status='active',
++                  next_action='formu imzala.', project='sahil')
++        self.note('meeting', '# Gizem\n[[Tolga]] aradı.\n- [ ] dosyayı gönder.', project='sahil')
++        self.sync()
++        self.assertEqual({r['entity']: r['open_task_count'] for r in self.view()['records']},
++                         {'Gizem': 0, 'Tolga': 0, 'sahil': 2})
++        for person in ('Gizem', 'Tolga'):
++            self.assertFalse(any(r['section'] == 'open_task' for r in self.view(person)['records']))
++
++    def test_third_person_request_keeps_its_subject_in_a_filtered_lookup(self):
++        self.note('a', '# Jale\n- [ ] Melis arasın.')
++        self.note('b', '# Melis\nGörüştük.')
++        self.sync()
++        self.assertEqual({r['entity']: r['open_task_count'] for r in self.view()['records']},
++                         {'Jale': 0, 'Melis': 1})
++        self.assertEqual([r['section'] for r in self.view('Jale')['records']], ['note'])
++        self.assertEqual([r['text'] for r in self.view('Melis')['records'] if r['section'] == 'open_task'],
++                         ['- [ ] Melis arasın.'])
++
++    def test_ordinary_document_titles_and_separate_sentences(self):
++        self.note('a', "Dün [[Onur]] aradı. [[Kovan]] için iki taksite karar verdik.\n"
++                  "Ekler [[Banka işlemleri]] sayfasında.", title="Fatura takibi")
++        self.note('b', "Çizimleri inceledik.", title='Ayşe ile görüşme')
++        self.sync()
++        self.assertEqual({r['entity'] for r in self.view()['records']}, {'Onur', 'Kovan', 'Ayşe'})
++        self.assertEqual([(r['section'], r['text']) for r in self.view('Onur')['records']
++                          if r['section'] != 'note'], [('contact', 'Dün [[Onur]] aradı.')])
++        self.assertEqual(self.view('Kovan')['records'][0]['section'], 'decision')
++
++    def test_named_lookup_reads_only_possible_hits_and_checks_their_bytes(self):
++        for i in range(15):
++            self.note(f'other-{i}', 'Paket hazır, öğleden sonra çıkıyor.')
++        self.note('encoded', 'Dün [kişi](notlar/%C3%87i%C4%9Fdem.md) ile görüştüm.')
++        self.note('nfd', unicodedata.normalize('NFD', "# Çiğdem\n- [ ] Örneği gönder."))
++        self.note('task', '', kind='task', status='active', next_action="Çiğdem'e dosyayı ilet.")
++        self.note('hidden', '# Çiğdem', visibility='private')
++        self.sync()
++        seen = []
++        read = Path.read_bytes
++
++        def track(path):
++            if path.is_relative_to(self.vault) and path.suffix == '.md':
++                seen.append(path.stem)
++            return read(path)
++
++        with patch.object(Path, 'read_bytes', track):
++            result = self.view('Cigdemle en son ne konuştuk?')
++        self.assertEqual(sorted(seen), ['encoded', 'nfd', 'task'])
++        self.assertEqual({row['id'] for row in result['records']}, set(seen))
++
++    def test_month_names_in_people_and_dated_headings(self):
++        self.note('call', "Eylül Kaya'ya yazdım.", title='12 Eylül 2026')
++        self.note('other', '[[Eylül Kaya]] ile görüştük.', title='Eylül takvimi')
++        self.sync()
++        self.assertEqual([r['entity'] for r in self.view()['records']], ['Eylül Kaya'])
++        self.assertEqual(len([r for r in self.view("Eylül Kaya'nın")['records'] if r['section'] == 'contact']), 2)
++
++    def test_another_persons_task_does_not_move_to_the_query_subject(self):
++        self.note('one', "Bugün [[Duru]] ile görüştük.\n- [ ] Yeni tutarı Onur’a bildir.")
++        self.note('two', "# Onur\nAradı.")
++        self.note('three', "# Duru\nBora ile konuştuk.\n- [ ] Bora'ya fiyatı gönder.\n- [ ] Belgeyi imzala.")
++        self.sync()
++        details = self.view('Duru')['records']
++        # "Belgeyi imzala" names neither participant. The title alone cannot resolve it.
++        self.assertFalse(any(r['section'] == 'open_task' for r in details))
++        self.assertIn('three', {r['id'] for r in details if r['section'] == 'note'})
++        self.assertEqual([r['text'] for r in details if r['section'] == 'contact'], ['Bugün [[Duru]] ile görüştük.'])
++        self.assertNotIn('Onur', str(details))
++
++    def test_cli_refresh_read_only_public_json_and_local_only(self):
++        path = self.note('test', "# Atlas\n- [ ] Teklif eksik.")
++        first = self.cli("Atlas'ın nesi eksik?")
++        self.assertEqual(first.returncode, 0, first.stderr)
++        self.assertEqual(json.loads(first.stdout)['records'][0]['section'], 'open_task')
++        self.assertEqual(json.loads(self.cli().stdout)['records'][0]['entity'], 'Atlas')
++        self.assertTrue(json.loads(self.cli('--audience', 'public').stdout)['abstained'])
++        self.assertNotEqual(self.cli('--file', '-', payload={'query': 'Atlas', 'audience': 'private'}).returncode, 0)
++        self.assertNotEqual(self.cli('Atlas', '--jev').returncode, 0)
++        path.write_text('---\nvisibility: private\n---\n# Atlas\n', encoding='utf-8')
++        data = json.loads(self.cli('Atlas', '--no-sync').stdout)
++        self.assertTrue(data['abstained'])
++        self.assertEqual(data['source_sync']['reason'], 'explicit_no_sync')
++        self.assertTrue(json.loads(self.cli('Atlas').stdout)['abstained'])
++
++    def test_named_view_does_not_report_matches_in_outdated_index_text(self):
++        self.note('once', '# Serap\nAradı.', visibility='public')
++        self.sync()
++        self.note('once', '# Serap\nAradı.', visibility='private')
++        for query in ('Serap', 'Gökçe'):
++            result = self.view(query, audience='public')
++            self.assertTrue(result['abstained'])
++            self.assertIsNone(result['stale_count'])
++        self.assertEqual(self.view(audience='public')['stale_count'], 1)
++
++    def test_cli_defaults_keep_named_results_short_and_directory_browsable(self):
++        self.note('a', '# Nil\n' + 'Nil aradı.\n' * 8)
++        self.note('b', '[[Tolga]] [[Ülkü]] [[Oktay]] [[Gizem]] [[Nesrin]]')
++        self.sync()
++        for args, expected in [(('Nil',), 5), ((), 6), (('Nil', '--limit', '7'), 7)]:
++            result = json.loads(self.cli('--no-sync', *args).stdout)
++            self.assertEqual(len(result['records']), expected)
++
++    def test_installed_human_view(self):
++        self.note('one', '# Deniz\n2026-02-03 Deniz ile konuştuk.\n- [ ] Sözleşme\nKarar: Mavi kapak.')
++        installed = install(self.vault, self.state, self.env)
++        self.assertEqual(installed.returncode, 0, installed.stderr)
++        directory = run_python(self.vault / 'beyin.py', ['context', '--entities'], self.vault, self.env)
++        self.assertEqual([r['entity'] for r in json.loads(directory.stdout)['records']], ['Deniz'])
++        result = run_python(self.vault / 'beyin.py', ['context', '--human', '--entities', 'Deniz'],
++                            self.vault, self.env, timeout=20)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        for text in ('Deniz', 'Son temaslar', 'Açık işler', 'Kararlar', 'Notlar', '2026-02-03', 'one.md'):
++            self.assertIn(text, result.stdout.decode('utf-8'))
++
++
++if __name__ == '__main__':
++    unittest.main()

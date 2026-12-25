@@ -1,0 +1,1572 @@
+diff --git a/HAKEM.md b/HAKEM.md
+new file mode 100644
+index 000000000..076d539ab
+--- /dev/null
++++ b/HAKEM.md
+@@ -0,0 +1,44 @@
++MERGE
++
++This verdict covers the repaired worktree. I compared both lane commits with `b29a5981a`.
++The gain is clearest when a Turkish speaker starts a search or gets no results.
++An empty query now gives a runnable example. A miss suggests a shorter query or the note title.
++The author's 60 edits are a manual count. No one measured how many people completed a task.
++
++## Independent checks
++
++| Measure | RAPOR, base → lane | My repeat, base → lane | After repair |
++| --- | --- | --- | --- |
++| Flagged human formatter rows | 233/606 → 207/610 | 233/606 → 207/610 | 203/610 |
++| English search descriptions | 11/11 → 0/11 | 11/11 → 0/11 | 0/11 |
++| Help lines at 56 and 80 columns | unmeasured | 53 → 60 and 38 → 41 | 55 and 37 |
++| Preferences characters in my vault | unmeasured | 1,219 → 1,435 | 1,426 |
++| Folders still searchable after following the installer advice | unmeasured | 6/6 → 5/6 | 0/6 |
++
++I used Python 3.11.14 and the same 183 source files for both scans, substituting the four changed product files.
++The repaired scanner gives 232/606 on the base. It recognizes the polite imperative `çalıştırın`.
++On 12 new error pairs it caught 9/12 missing steps. False alarms on the 12 actionable versions fell from 1 to 0.
++It still missed “İstek reddedildi”, “Erişim yok” and “Randevu çakışıyor”.
++
++Seven searches across 37 synthetic notes returned 27 records on both versions, with no private markers or lost result text.
++On a second vault I ran the old, repaired and old CLI against the same state. All 83 Markdown hashes and the
++source/text pairs from 16 internal and public searches matched throughout. This exercised reader compatibility only.
++
++## Repairs
++
++- The base command failed on `-Pasaport`. The lane passed only that first name. I parsed the suggested arguments,
++  ran preferences, synced and searched again. The command now covers every printable, valid name shown.
++  Omitted names get a warning. Exclusions still affect names at every depth and require the user's action.
++- I shortened search help, separated per-message and opening limits, and qualified the promise about detected secrets.
++- Three hook notices now include the Python launcher. I restored doctor wording required by two failing tests
++  and a custom-vault status check, and updated negative assertions that could no longer catch generic sync advice.
++- 64 focused tests passed with Git unavailable to the test children. Windows quoting and launchers were simulated.
++
++## Open
++
++Six search options still lack descriptions. Settings remain longer and partly ASCII. I did not measure model tokens,
++run a package rollback, or test a live Windows terminal. The offline scanner says nothing about user wait time.
++
++## Best next step
++
++Watch first-time Turkish users exclude two synthetic folders and find a third note without coaching, recording wrong turns.
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..cde6200e4
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,103 @@
++# Verdict
++
++Turkish users get 60 clearer messages across setup, search, settings, hooks and troubleshooting.
++All 11 search descriptions are now in Turkish, and the number of strings flagged in the main human-facing formatters fell from 233 to 207.
++I recommend merging now, with the remaining flags reviewed separately.
++
++## Measurement
++
++I ranked first use, repeated interactions and recovery from problems by reading the command paths. No usage telemetry was available.
++I counted one message per user decision or output line, grouping its fragments and conditional variants together.
++
++| Area | Messages |
++| --- | ---: |
++| Installer, folder selection, recovery and removal | 15 |
++| Hook notices, including the combined edit count and missing work record | 5 |
++| Doctor opening, warnings, privacy and next steps | 11 |
++| Settings, automatic note delivery, limits and external contact | 10 |
++| Search command and option descriptions | 11 |
++| Missing query and empty result | 2 |
++| Everyday help, generic failure, update previews | 6 |
++
++I used the same static scanner on b29a5981a and the working tree, alternating order on each pass.
++Both scans read 183 files once per pass, 6,917,702 bytes before and 6,920,037 after.
++Median scan time over seven runs was 2.342 s before and 1.974 s after. Ranges overlapped (1.572 to 3.714 s and 1.526 to 2.408 s).
++These times measure the offline audit only. They give no evidence of faster hooks or better search ranking.
++Total candidates went from 8,859 to 8,865. Rows with any flag fell from 3,745 to 3,701.
++The Turkish filter found 4,752 then 4,772 candidates, of which 1,460 then 1,430 had flags.
++In the six named human formatters the flagged share fell from 233/606 (38.4%) to 207/610 (33.9%).
++All 11 product descriptions for context had English flags before and none after. Python's own help labels are separate.
++
++| Review flag in all source candidates | Before | After |
++| --- | ---: | ---: |
++| English | 2062 | 2050 |
++| No next step | 1094 | 1088 |
++| Competing terms | 821 | 812 |
++| Missing Turkish characters | 570 | 553 |
++| Jargon | 331 | 326 |
++| Over two sentences | 198 | 194 |
++| Dash | 30 | 28 |
++| Blame | 1 | 0 |
++
++Repeat from the repository root with Python 3.11. The archive is only a local snapshot of the source folders.
++
++```sh
++d=$(mktemp -d /tmp/beyin-copy.XXXXXXXX)
++git archive -o "$d/base.tar" b29a5981a scripts template/.claude/scripts template/.claude/hooks extras
++tar -xf "$d/base.tar" -C "$d"
++python3.11 -IB - "$d" <<'PY'
++import sys, time, statistics, collections
++from pathlib import Path
++sys.path.insert(0,'scripts')
++import audit_v3_messages as a
++roots = [Path(sys.argv[1]), Path('.')]
++times = {p: [] for p in roots}
++for i in range(7):
++    for p in roots[::(-1)**i]:
++        stats = collections.Counter()
++        start = time.perf_counter()
++        rows = list(a.inventory(p, stats))
++        times[p].append(time.perf_counter() - start)
++        if i == 6:
++            print(p, stats, len(rows), statistics.median(times[p]), min(times[p]), max(times[p]))
++            for group in [rows, [r for r in rows if a.TURKISH.search(r['text']) or 'ascii' in r['issues']],
++                          [r for r in rows if r['kind']=='human'],
++                          [r for r in rows if r['path']=='scripts/beyin_v3.py' and r['kind']=='help' and 2853<=r['line']<=2871]]:
++                flags = collections.Counter(f for r in group for f in r['issues'])
++                print(len(group), sum(bool(r['issues']) for r in group), flags.total(), flags)
++PY
++```
++
++The four rows per revision cover all candidates, probable Turkish, named human formatters and the 11 search descriptions.
++Each gives row count, rows with any flag, total flags and counts by rule. A row can trigger several rules.
++
++## Implementation and review
++
++* `scripts/audit_v3_messages.py` emits JSON Lines with file, line, kind, text and flags. Run `python3 scripts/audit_v3_messages.py --turkish` for the inventory or `--issue english` for potential leftovers. It parses source without importing the product or opening notes. It adds no work to startup or search.
++* `docs/v3/MESAJLAR.md` gives one page of Turkish guidance, terms and review commands.
++* `scripts/beyin_v3.py` and `scripts/beyin_entry.py` change help and human presentation. Check that a specific repair beats generic help, empty searches retain the supplied hint, and doctor still gives counts without revealing private note names.
++* `template/.claude/scripts/beyin_v3_hook_main.py` shares the missing record sentence. Check the timeout prefix used for timing reports, stderr versus JSON, and the combined two-sentence notice.
++* `scripts/install_v3.py` reuses platform quoting for the displayed exclusion command. Review names with spaces, quotes or an initial hyphen, unlistable names, and the warning about other folders of the same name.
++* 62 tests passed on Python 3.11, one module at a time. I ran the three new modules, the timeout and audit read error modules, and the relevant tests from the other 11 changed modules. The three new modules also passed on 3.12, 3.13 and 3.14.
++* Against the original source, all eight copy tests and five installer tests failed assertions. The sixth installer test stopped because the original function lacked the terminal argument.
++
++Repeat the new modules individually with `python3.11 -IB tests/v3_message_copy_test.py`, `python3.11 -IB tests/v3_installer_copy_test.py` and `python3.11 -IB tests/v3_message_audit_test.py`.
++
++## Next steps in order of value
++
++1. Localize remaining common error families (M). More failed commands would give a specific fix. Group `--kind error --issue english` by command and start with unreadable files. Preserve machine responses and never replace text inside a user value.
++2. Finish settings and recap (S). Fewer mixed spellings on frequently used screens. Review `--kind human --issue ascii` against rendered output, starting with daily layout and date ranges.
++3. Review generated help and optional screens (M). This would catch text static analysis misses. Capture `context --help` and one synthetic web session per locale, separating Python's own labels from product copy.
++
++## Rejected
++
++Global string replacement would also change user text and machine identifiers. Translating agent instructions could affect retrieval or recording.
++Treating every candidate as a violation did not work. A fragment may have its next step on another line, and an exception may never reach a person.
++The initial pass missed one separator between substitutions. The final scan and regression test cover that case.
++
++## Not checked
++
++No full suite, network, real notes, usage study, live clients or cross-platform terminal matrix. No claim about user completion time.
++The scan covers Python, shell, PowerShell, JS, MJS and HTML under the four source roots. Quoted non-Python strings use line-oriented matching.
++Dynamic assembly, generated argparse labels, Markdown instructions, platform translations and short ASCII-only Turkish text may escape it.
++Standard argparse headings and some raw diagnostic details still appear in English. The audit cannot prove every message is visible or every flag is accurate.
+diff --git a/docs/v3/MESAJLAR.md b/docs/v3/MESAJLAR.md
+new file mode 100644
+index 000000000..9c754fa1c
+--- /dev/null
++++ b/docs/v3/MESAJLAR.md
+@@ -0,0 +1,28 @@
++# Beyin'in Türkçe mesajları
++
++Kişi ilk satırı okuyunca ne olduğunu, ikinci satırı okuyunca ne yapabileceğini bilmeli.
++
++1. **Sonucu önce söyleyin.** Başarılı işlemde neyin değiştiğini belirtin. Sorun varsa etkisini ve işe yarayan ilk adımı yazın. Örneğin “Eşleşen not bulunamadı. Daha az sözcükle veya notun başlığıyla yeniden arayın.”
++2. **Bir mesajı iki cümleyle sınırlayın.** Uzun komutu ayrı satıra alın. Birden fazla sorun varsa her birini kendi çözümüyle gösterin. İşlem gerekmiyorsa görev uydurmayın.
++3. **Kişiyi suçlamayın.** “Yanlış klasörü seçtiniz” yerine “Klasör bulunamadı. `--vault` ile notlarınızın bulunduğu klasörü seçin.” deyin. Yönergelerde “açın”, “yazın”, “deneyin” biçimini kullanın.
++4. **Türkçe harflerle yazın.** Cümleleri tireyle ayırmayın. Uzun ve orta çizgi kullanmayın. Dosya adı, seçenek, tarih, eksi işareti ve kullanıcının metni aynen kalır. Eski terminale uyarlamayı çıktı katmanına bırakın.
++5. **Sınırı açıkça söyleyin.** Gizlilik ayarı etkisizse notun nerede görünebileceğini belirtin. Özel notun adını, yolunu veya içeriğini yeni bir çıktıya taşımayın. Gerekirse yalnız sayıyı verin. Dış hizmete hangi işlemle başvurulduğunu söyleyin.
++
++## Aynı kavram için aynı söz
++
++| Kodda veya eski metinde | Ekranda |
++| --- | --- |
++| `vault` | İlk kullanımda “notlarınızın bulunduğu klasör (kasa)”, sonra “kasa” |
++| `state`, runtime | Bu bilgisayardaki kayıt klasörü |
++| index, sync | Arama dizini, notları yeniden okuyup aramayı güncelleme |
++| hook, kanca | Otomatik bağlantı. Codex'te onay için `/hooks` yazılır. |
++| receipt, makbuz | İş kaydı. Oturumun özeti ayrı bir bilgidir. |
++| context, prompt | Sohbete eklenen notlar, kullanıcının mesajı |
++| skill, frontmatter | Beceri, notun başındaki üst bilgi |
++| doctor, CLI | Kontrol için `beyin.py doctor`, komut yazılan yer için “terminal” |
++
++## Göndermeden önce
++
++Komutları, seçenekleri, durum kodlarını ve JSON alanlarını çevirmeyin. Komut örneğinde platformun çalıştırıcısını kullanın. Klasör adını komuta koyarken boşlukları ve tırnakları koruyun. Bir hatanın ekrandaki karşılığını değiştirirken aynı girdinin JSON yanıtını da sınayın.
++
++`python3 scripts/audit_v3_messages.py --turkish` olası Türkçe metinleri dosya ve satırla listeler. İngilizce kalanlar için dil süzgecini kaldırıp `--issue english` kullanın. Diğer süzgeçler `jargon`, `terms`, `next`, `blame`, `long`, `dash` ve `ascii`. `--kind human` ile insan için biçimlenen çıktılara odaklanın. Tarama yalnızca adayları bulur. Aynı satırın başka bir parçasında açıklama veya çözüm olabilir.
+diff --git a/scripts/audit_v3_messages.py b/scripts/audit_v3_messages.py
+new file mode 100644
+index 000000000..6df02ed9e
+--- /dev/null
++++ b/scripts/audit_v3_messages.py
+@@ -0,0 +1,192 @@
++"""Inventory product copy as JSON Lines without importing or running the product.
++
++Use --summary for counts, --issue to review one rule. See docs/v3/MESAJLAR.md.
++"""
++import argparse
++import ast
++from collections import Counter
++import json
++from pathlib import Path
++import re
++import sys
++
++
++SOURCES = ('scripts', 'template/.claude/scripts', 'template/.claude/hooks', 'extras')
++EXTENSIONS = {'.py', '.ps1', '.sh', '.js', '.mjs', '.html'}
++WORDS = re.compile(r'[^\W\d_]+')
++TECH = re.compile(r'`[^`\n]+`|https?://\S+|(?<!\w)--?[\w-]+|[\w./-]+\.(?:py|md|json|sqlite3)\b|'
++                  r'\bbeyin\.py(?: [a-z][a-z-]*)?|\b(?:jobs|hooks|skills)/[\w-]+|\{[^{}]*\}')
++TURKISH = re.compile(r'[çğıöşüİÇĞÖŞÜ]|(?i:\b(?:bir|bu|ve|ile|dosya|kasa|notlar|yok|var|için|icin|komut|sonra|'
++                     r'gerekir|evet|hayır|ara|bekle|kaydet|vazgeç|iptal|sil|ekle|geri|kapat|aç|durum|tamam|'
++                     r'bul|adres|hata|kaynak|otomatik|aramada|sonuç|deneyin|içerik|kontrol|yeniden|bulundu)\b)')
++ASCII_TR = re.compile(r'\b(?:dosyasi|icin|klasor\w*|calistir\w*|guncel\w*|degil|uyari|acik|kapali|baglam\w*|'
++                      r'kayit\w*|islem\w*|bulunamadi|okunamadi|yapilamadi|surum\w*|kullanici\w*)\b', re.I | re.ASCII)
++ENGLISH = re.compile(r'\b(?:the|is|are|must|cannot|could|unable|failed|failure|invalid|unknown|missing|'
++                     r'error|only|without|from|requires?|use|with|your|read|write|run|show|retrieve|search|'
++                     r'expand|return|existing|please|file|directory|query|settings|local|remote|optional|retrieval|reinstall)\b', re.I)
++JARGON = re.compile(r'\b(?:cli|sandbox|frontmatter|harness|token|payload|fallback|metadata|rollback|'
++                    r'checkpoint|symlink|stdin|hijyen|damıtma|kanca)\b', re.I)
++VARIANTS = re.compile(r'\b(?:vault|state|hook|receipt|skill|makbuz|ajan kaydı|oturum kaydı|indeks|index)\b', re.I)
++BLAME = re.compile(r'\b(?:unuttun|(?:yanlış|hatalı) (?:\w+ ){0,2}(?:seçti|yazdı|girdi|yaptı)|senin yüzünden|'
++                   r'you (?:forgot|failed|entered|chose))', re.I)
++PROBLEM = re.compile(r'\b(?:hata|uyarı|sorun|eksik|geçersiz|bozuk|bulunamadı|okunamadı|yazılamadı|'
++                     r'\w+amadı|\w+emedi|failed|error|invalid|missing|cannot)\b', re.I)
++ACTION = re.compile(r'\b(?:beyin\.py|deneyin|düzeltin|kontrol et|kontrol edin|bakın|değiştirin|açın|'
++                    r'kullanın|yazın|seçin|inceleyin|girin|çalıştır(?:ın)?|ekleyin|belirtin|kaydedin|verin|arayın|'
++                    r'run|use|check|retry|try|fix|open)\b', re.I)
++
++
++def issues(text):
++    """Suggestions for review. A status line, for instance, may have its action on the next line."""
++    prose = TECH.sub('X', text)
++    if ENGLISH.search(prose):
++        yield 'english'
++    if JARGON.search(prose):
++        yield 'jargon'
++    if VARIANTS.search(prose):
++        yield 'terms'
++    if PROBLEM.search(prose) and not ACTION.search(text) and not text.startswith('Bilgi:'):
++        yield 'next'
++    if BLAME.search(prose):
++        yield 'blame'
++    if re.search(r'[\u2013\u2014]|\S[ \t]+-[ \t]+(?!for stdin|ile |["\'])\S', prose):
++        yield 'dash'
++    sentences = re.sub(r'\b(?:ör|vb|vs|\d+)\.', '', prose, flags=re.I)
++    if len(re.split(r'[.!?]+\s+(?=\S)', sentences.strip().rstrip('.!?'))) > 2:
++        yield 'long'
++    if ASCII_TR.search(prose):
++        yield 'ascii'
++
++
++def literal(node, nested):
++    """Keep the sentence around variable data, never evaluate a substitution."""
++    if isinstance(node, ast.Constant):
++        return node.value if isinstance(node.value, str) else '{}'
++    if isinstance(node, ast.JoinedStr):
++        return ''.join(literal(part, nested) for part in node.values)
++    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
++        return literal(node.left, nested) + literal(node.right, nested)
++    nested.append(node)
++    return '{}'
++
++
++def python_strings(node, kind='candidate'):
++    if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
++        return  # docstring
++    if isinstance(node, (ast.Compare, ast.Subscript, ast.Import, ast.ImportFrom)):
++        return  # input patterns, dictionary lookups
++    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
++        if node.name in ('human_result', 'format_human', 'help_lines', 'install_lines', 'uninstall_lines', 'doctor_opening_lines'):
++            kind = 'human'
++        for statement in node.body:
++            yield from python_strings(statement, kind)
++        return
++    if isinstance(node, ast.keyword) and node.arg in ('help', 'description', 'epilog'):
++        kind = 'help'
++    if isinstance(node, ast.Raise):
++        kind = 'error'
++    if isinstance(node, ast.Call):
++        name = getattr(node.func, 'id', None) or getattr(node.func, 'attr', '')
++        if name in ('print', 'print_human', 'input', 'show', 'exit', 'error', 'warn', 'write_human_output'):
++            kind = 'output'
++        elif name == 'get':
++            for arg in node.args[1:]:
++                yield from python_strings(arg, kind)
++            return
++        elif name in ('compile', '_pattern', 'match', 'search', 'startswith', 'endswith', 'replace', 'sub', 'execute', 'executescript'):
++            return
++    if isinstance(node, ast.Dict):
++        for key, value in zip(node.keys, node.values):
++            label = getattr(key, 'value', None)
++            yield from python_strings(value, 'message' if label in (
++                'hint', 'message', 'notice', 'warning', 'systemMessage', 'mesaj', 'next_step') else kind)
++        return
++    if isinstance(node, ast.Assign):
++        target = node.targets[0]
++        if isinstance(target, ast.Name):
++            if target.id in ('APP_CSS', '_BIP39_ENGLISH') or target.id.endswith(('_SKILL_TEXT', '_SKILL_MD')):
++                return
++            if target.id.endswith(('_NOTICE', '_WARNING', '_HINT', '_MESSAGE')):
++                kind = 'message'
++        if isinstance(target, ast.Subscript) and getattr(target.slice, 'value', None) in (
++                'hint', 'message', 'notice', 'warning', 'systemMessage', 'next_step'):
++            kind = 'message'
++    if isinstance(node, (ast.Constant, ast.JoinedStr)) or isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
++        nested = []
++        text = literal(node, nested)
++        if text.strip('{} \n\t'):
++            if '\n' in text and ('<html' in text.lower() or 'document.' in text or 'node:child_process' in text):
++                yield from other_strings(text, node.lineno)
++            elif not text.startswith(('---\nname:', 'SELECT ', 'CREATE ', 'INSERT ', 'UPDATE ')):
++                yield node.lineno, kind, text
++        for part in nested:  # e.g. conditional alternatives in a placeholder
++            yield from python_strings(part, kind)
++        return
++    for child in ast.iter_child_nodes(node):
++        yield from python_strings(child, kind)
++
++
++QUOTED = re.compile(r"""'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)"|`([^`]*)`|>([^<>]+)<""")
++OUTPUT = re.compile(r'\b(?:write-(?:host|warning|error|output)|throw|echo|say|step|die|printf|alert|confirm)\b', re.I)
++
++
++def other_strings(source, start=1):
++    """Line-oriented fallback for shell, PowerShell and JavaScript, including embedded pages."""
++    for number, line in enumerate(source.splitlines(), start):
++        if line.lstrip().startswith(('#', '//', '/*')):
++            continue
++        kind = 'output' if OUTPUT.search(line) else 'candidate'
++        for match in QUOTED.finditer(line):
++            yield number, kind, match[match.lastindex]
++
++
++def inventory(root, stats):
++    for area in SOURCES:
++        for path in sorted((root / area).rglob('*')):
++            if (path.suffix not in EXTENSIONS or path.name == Path(__file__).name or path.name.startswith('test_')
++                    or path.is_symlink() or not path.is_file()):
++                continue
++            raw = path.read_bytes()
++            stats['files'] += 1
++            stats['bytes'] += len(raw)
++            source = raw.decode('utf-8-sig')
++            strings = python_strings(ast.parse(source, filename=str(path))) if path.suffix == '.py' else other_strings(source)
++            for line, kind, text in strings:
++                text = text.strip()
++                # A separator between two substitutions can be the entire static message.
++                if not WORDS.search(text) and not ('{}' in text and 'dash' in issues(text)):
++                    continue
++                if kind in ('candidate', 'human') and not (TURKISH.search(text) or ASCII_TR.search(text) or
++                                                           ' ' in text and (ENGLISH.search(text) or text[0].isupper()) or
++                                                           re.search(r'[\u2013\u2014]', text)):
++                    continue
++                yield dict(path=path.relative_to(root).as_posix(), line=line, kind=kind, text=text, issues=list(issues(text)))
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1], help='Source checkout to scan')
++    parser.add_argument('--summary', action='store_true')
++    parser.add_argument('--issue', choices='english jargon terms next blame dash long ascii'.split())
++    parser.add_argument('--kind', choices='human help output message error candidate'.split())
++    parser.add_argument('--turkish', action='store_true', help='Only likely Turkish, including known ASCII spellings')
++    args = parser.parse_args()
++    stats, counts, kinds = Counter(), Counter(), Counter()
++    for row in inventory(args.root, stats):
++        if args.kind and args.kind != row['kind']:
++            continue
++        if args.turkish and not (TURKISH.search(row['text']) or 'ascii' in row['issues']):
++            continue
++        if args.issue and args.issue not in row['issues']:
++            continue
++        kinds[row['kind']] += 1
++        counts.update(row['issues'])
++        if not args.summary:
++            print(json.dumps(row, ensure_ascii=False))
++    if args.summary:
++        print(json.dumps(dict(stats, rows=kinds.total(), kinds=kinds, issues=counts), sort_keys=True))
++
++
++if __name__ == '__main__':
++    sys.stdout.reconfigure(encoding='utf-8')
++    main()
+diff --git a/scripts/beyin_entry.py b/scripts/beyin_entry.py
+index af829805e..9988c4d0f 100644
+--- a/scripts/beyin_entry.py
++++ b/scripts/beyin_entry.py
+@@ -1066,15 +1066,16 @@ def doctor_opening_lines(result, attention_count, py_cmd):
+     unread = 'Notlarınız henüz okunmadı. Okumak için: ' + py_cmd + ' beyin.py sync' if read is False else ''
+     found = f'Bakmanız gereken {attention_count} şey var.' if attention_count else ''
+     if result.get('state_writable') is False:
+-        lines = ["Bu ortamda Beyin'in kayıt klasörüne yazılamıyor (sandbox ya da izin). sync ve kayıt burada çalışmaz" +
+-                 ('; arama son okunan notlarla yapılır' if read else '') + '. Bu komutu normal bir terminalde yeniden çalıştırın.', found, unread]
++        lines = ["Bu ortamda Beyin'in kayıt klasörüne yazılamıyor, bu yüzden sync ve kayıt burada çalışmaz" +
++                 (' (arama son okunan notlarla sınırlı)' if read else '') +
++                 '. Komutu bu klasöre yazma izni olan bir terminalde yeniden çalıştırın.', found, unread]
+     elif attention_count or unread:
+         lines = [found, unread]
+     else:
+         lines = ['Her şey yolunda; sırada ilk oturumu açmak var.' if unopened else 'Her şey yolunda; yapmanız gereken bir şey yok.']
+     if unopened:
+-        lines.append('İlk adım: bu klasörü Claude Code ya da Codex ile açıp bir mesaj yazın. Codex kancalar için onay ister: '
+-                     '/hooks yazıp Beyin kancalarını onaylayın, onaya kadar otomatik hafıza çalışmaz.')
++        lines.append("İlk adım: bu klasörü Claude Code ya da Codex ile açıp bir mesaj yazın. "
++                     "Codex'te notların sohbete otomatik eklenmesi için /hooks yazıp Beyin'in bağlantılarını inceleyin ve onaylayın.")
+     return [line for line in lines if line]
+ 
+ 
+@@ -1656,9 +1657,12 @@ def human_result(result, command, installed_version=None):
+             return update_conflict_text(result['message'])
+         result = with_recovery_hint(result)
+         message = str(result.get('message', result['error']))
++        if command == 'context' and message == 'context requires a nonempty query':
++            return 'Aranacak konuyu yazın. Örneğin şu komutu deneyin:\n' + python_command() + ' beyin.py context "kahve tarifi"'
+         if result.get('hint') and (message.startswith(MOVED_VAULT_ERRORS) or ' blocked: source sync ' in message):
+             return 'İşlem tamamlanamadı.\n' + terminal_text(result['hint'])  # the hint says it all, in Turkish
+-        return ('Islem tamamlanamadi: ' + message + ('\n' + terminal_text(result['hint']) if result.get('hint') else '') +
++        step = result.get('hint') or 'Komutun seçeneklerini görmek için sonuna --help ekleyin.'
++        return ('İşlem tamamlanamadı: ' + message + '\n' + terminal_text(step) +
+                 # The hint names a file by its last part; the place it lies in is said once.
+                 ('\nDosya: ' + plain_text(result['file']) if result.get('hint') and result.get('file') and
+                  str(result['file']) not in message else ''))
+@@ -1819,13 +1823,17 @@ def human_result(result, command, installed_version=None):
+         return '\n'.join(lines)
+     if command == 'preferences':
+         prefs = result['preferences']
+-        lines = ['Otomatik kontrol: ' + ('acik' if prefs['auto_sync'] else 'kapali'),
+-                 'Kontrol araligi: ' + str(prefs['interval_minutes']) + ' dakika (0 = her olay)',
+-                 'Otomatik baglam: ' + prefs['context_mode'],
+-                 'Baglam ust siniri: ' + str(prefs['context_chars']) + ' karakter',
+-                 'Sır süzgeci: ' + ('açık' if prefs['secret_filter'] else 'kapalı (vault dışından çalışan CLI not, görev, receipt ve checkpoint yazmalarında sır varsa yazma reddedilir; web sayfası, Yakala ve ingest-server kapsamda değil)'),
+-                 'Surum bildirimi: ' + ('acik' if result.get('update_notifications', {}).get('effective') else 'kapali'),
+-                 'Proje oturum basi baglami: ' + ('acik' if result.get('project_context') == 'on' else 'kapali')]
++        modes = {'turn': 'her mesajda', 'session': 'oturum başında', 'off': 'kapalı'}
++        mode = prefs['context_mode']
++        lines = ['Not değişikliklerini otomatik kontrol etme: ' + ('açık' if prefs['auto_sync'] else 'kapalı'),
++                 'Kontrol aralığı: ' + (str(prefs['interval_minutes']) + ' dakika' if prefs['interval_minutes'] else 'her olayda (0 dakika)'),
++                 'Sohbete otomatik not ekleme: ' + (modes[mode] + ' (' + mode + ')' if mode in modes else mode),
++                 'Mesaj başına varsayılan not sınırı: ' + str(prefs['context_chars']) + ' karakter',
++                 'Sır süzgeci: ' + ('açık' if prefs['secret_filter'] else
++                    'kapalı olsa da kasa dışından komutla yazılan not, görev, iş kaydı veya oturum özetinde bir sır algılanırsa kayıt yapılmaz. '
++                    "Bu koruma web sayfasını, Yakala'yı ve ingest-server komutunu kapsamaz."),
++                 'Yeni sürüm bildirimleri: ' + ('açık' if result.get('update_notifications', {}).get('effective') else 'kapalı'),
++                 'Oturum başında projenin iş kaydını ve zamanı gelen görevleri gösterme: ' + ('açık' if result.get('project_context') == 'on' else 'kapalı')]
+         if result.get('update_notifications_notice'):
+             lines.append(result['update_notifications_notice'])
+         if result.get('project_context_notice'):
+@@ -1843,9 +1851,9 @@ def human_result(result, command, installed_version=None):
+         opening = (result.get('companion_context') or {}).get('context_chars')
+         if opening is not None:
+             default = result.get('companion_context_default')
+-            lines.append('Oturum basi hafiza baglami: ' + (str(opening) + ' karakter' if opening else
+-                         f"Claude Code ve Codex'te {default} karakter (varsayilan), digerlerinde baglam ust siniri kadar" if default else
+-                         'baglam ust siniri kadar'))
++            lines.append('Oturum başındaki not sınırı: ' + (str(opening) + ' karakter' if opening else
++                         f"Claude Code ve Codex'te {default} karakter (varsayılan), diğerlerinde mesaj başına sınır" if default else
++                         'mesaj başına sınır'))
+         if result.get('companion_context_notice'):
+             lines.append(result['companion_context_notice'])
+         for name, value in (result.get('companion_limits') or {}).items():
+@@ -1882,7 +1890,7 @@ def human_result(result, command, installed_version=None):
+         if result.get('session_goal'):
+             lines.append('Oturum hedefi: ' + ('acik' if result['session_goal'] == 'on' else 'kapali'))
+         if result.get('receipt_notice'):
+-            lines.append('Receipt hatirlatma bildirimi: ' + ('acik' if result['receipt_notice'] == 'on' else 'kapali'))
++            lines.append('İş kaydı hatırlatması: ' + ('açık' if result['receipt_notice'] == 'on' else 'kapalı'))
+         ctx_fill = result.get('context_fill')
+         if isinstance(ctx_fill, dict):
+             lines.append('Baglam doluluk hatirlatmasi: ' +
+@@ -1912,8 +1920,8 @@ def human_result(result, command, installed_version=None):
+         if result.get('index_include_notice'):
+             lines.insert(0, plain_text(result['index_include_notice']))
+         lines += env_override_lines(result.get('env_overrides'))
+-        lines.append('Acikken gunde en fazla bir kez GitHub surum bilgisi okunur; notlar gonderilmez.')
+-        lines.append('Yerel kontroller model cagirmaz. Zamanlayici kurulmaz.')
++        lines.append("Sürüm bildirimleri açıksa Beyin günde en fazla bir kez GitHub'da yeni sürüm arar. Notlarınız gönderilmez.")
++        lines.append('Yerel kontroller için yapay zeka modeli çağrılmaz ve bilgisayarınıza zamanlanmış görev eklenmez.')
+         return '\n'.join(lines)
+     if command == 'recap':
+         if isinstance(result.get('daily_summary'), dict):
+@@ -2079,9 +2087,9 @@ def human_result(result, command, installed_version=None):
+         opening = doctor_opening_lines(result, attention_count, py_cmd)
+         labels = {
+             'never_seen': 'Henüz gerçek bir istemci oturumu gözlenmedi; ilk sohbetinizde izlenmeye başlar (Codex, Kiro ve Antigravity önce güven onayı ister).',
+-            'observed_metadata': 'Oturum olayları normal şekilde gözleniyor.',
+-            'pending': 'İşlenmeyi bekleyen oturum olayları var; eşitlemek için: ' + py_cmd + ' beyin.py sync',
+-            'needs_attention': 'Kontrol gerektiren bir sorun var; ayrıntılar aşağıda listelenmiştir.',
++            'observed_metadata': 'Beyin oturumunuzdan bilgi alıyor.',
++            'pending': 'Bekleyen oturum bilgilerini işlemek için şu komutu çalıştırın: ' + py_cmd + ' beyin.py sync',
++            'needs_attention': 'Aşağıdaki uyarıları inceleyin ve her birinde belirtilen adımı uygulayın.',
+         }
+         lines = [
+             *opening,
+@@ -2100,7 +2108,7 @@ def human_result(result, command, installed_version=None):
+                          'ya da kaydı off yapıp resmi paketin kurucusunu (scripts/install_v3.py) aynı --vault '
+                          've --state ile çalıştırın.')
+         if 'jobs/receipt-gate' in result.get('parts_off', ()):
+-            lines.append('Bilgi: jobs/receipt-gate kapalı. Eksik receipt sayılmıyor.')
++            lines.append('Bilgi: jobs/receipt-gate kapalı. Bu yüzden eksik iş kayıtları sayılmıyor.')
+         if result.get('note_language'):
+             lines.append('Not dili: ' + plain_text(result['note_language']))
+         elif result.get('note_language_notice'):
+@@ -2114,24 +2122,22 @@ def human_result(result, command, installed_version=None):
+         told = homepages and all(row.get('homepage') or row.get('private') for key in ('conflicts', 'warnings') for row in homepages.get(key) or [])
+         sync_status, left_out = doctor_sync_status(result), unreadable_notes_lines(result)
+         if sync_status == 'conflict':
+-            lines.append('Çakışan notlar var (ör. aynı id iki notta). Hangileri olduğunu ve ne yapacağınızı görmek için: ' +
++            lines.append('Bazı notlar çakışıyor, örneğin iki not aynı kimliği (id) taşıyor olabilir. Hangileri olduğunu ve ne yapacağınızı görmek için: ' +
+                          py_cmd + ' beyin.py sync')
+         elif sync_status == 'error' and not left_out or sync_status == 'degraded' and not left_out and not told:
+             # With a list of notes, the list ends in the step that helps.
+-            lines.append('Kaynak eşitlemesinde sorun var; durumu düzeltmek için: ' + py_cmd + ' beyin.py sync')
++            lines.append('Kaynak eşitlemesinde sorun var. Notları yeniden okumak ve varsa hataları görmek için çalıştırın: ' + py_cmd + ' beyin.py sync')
+         privacy_spellings = privacy_spelling_count(result)
+         if privacy_spellings:
+             # Count only: doctor output reaches agents, and the path of such a note is often its title.
+-            lines.append('Gizlilik yazımı uyarısı: ' + str(privacy_spellings) + ' notun gizlilik alanı standart dışı '
+-                         'yazılmış (ör. private: true, tags: [private], Visibility: Private). Bu sürüm onları tanıyor; '
+-                         'eski bir sürüme dönülürse not açığa çıkabilir ya da indeksten düşebilir. Not adlarını ve '
+-                         'doğru yazımı görmek için: ' + py_cmd + ' beyin.py sync')
++            lines.append('Gizlilik yazımı uyarısı: ' + str(privacy_spellings) + ' notun gizlilik alanını bu sürüm tanıyor ancak '
++                         'eski sürümlerde bu notlar açığa çıkabilir veya aramadan düşebilir. Not adlarını ve doğru yazımı görmek için çalıştırın: ' +
++                         py_cmd + ' beyin.py sync')
+         privacy_open = privacy_open_count(result)
+         if privacy_open:
+-            lines.append('Gizlilik uyarısı: ' + str(privacy_open) + ' notta gizlilik isteği gibi duran ama notu gizlemeyen '
+-                         'bir alan var (ör. gizlilik: gizli, is_private: true). Bu notlar açık; aramada ve ajan bağlamında '
+-                         'çıkabilir. Gizlemek için üst bilgiye visibility: private, açık kalacaksa visibility: internal '
+-                         'yazın. Not adları için: ' + py_cmd + ' beyin.py sync')
++            lines.append('Gizlilik uyarısı: ' + str(privacy_open) + ' notta gizlilik ayarı etkisiz, bu notlar aramada ve sohbette '
++                         'görünebilir. ' + py_cmd + ' beyin.py sync ile notları bulun ve üst bilgiye gizlemek için visibility: private, '
++                         'açık bırakmak için visibility: internal yazın.')
+         lines += left_out
+         weekly = result.get('weekly_write_evidence')
+         if weekly:
+@@ -2145,7 +2151,7 @@ def human_result(result, command, installed_version=None):
+                          f"({top['count']} kez): {plain_text(top['line'])}. Bu kural bir otomatik kontrole aday.")
+         lines += missing_companion_lines(result.get('companion_sources'))
+         if result.get('hook-error.json'):
+-            lines.append('Son kanca (hook) çalışmasında hata kaydedildi; ayrıntıyı görmek için ajanınıza "beyin doktor" deyin.')
++            lines.append('Beyin ile uygulama arasındaki otomatik bağlantıda hata oluştu. Ayrıntıları öğrenmek için sohbete "beyin doktor" yazın.')
+         timeouts = result.get('context_timeouts')
+         if isinstance(timeouts, dict) and timeouts.get('count'):
+             from datetime import datetime
+@@ -2664,15 +2670,16 @@ def human_result(result, command, installed_version=None):
+         for name, action in result['files'].items():
+             if action in labels:
+                 lines.append(labels[action] + ': ' + name)
+-        actions = {'register': 'kancaları kaydet', 'enable': 'kancaları etkinleştir',
+-                   'clean_legacy': 'eski kayıtları temizle', 'skip': 'dokunma', 'retire': 'ürün kaydını kaldır'}
++        actions = {'register': 'otomatik bağlantılar kaydedilecek', 'enable': 'otomatik bağlantılar açılacak',
++                   'clean_legacy': 'eski kayıtlar temizlenecek', 'skip': 'değişmeyecek', 'retire': 'ürün kaydı kaldırılacak'}
+         for part, entry in result.get('hook_ownership', {}).items():
+             if entry['state'] == 'on':
+                 continue  # the default: the preview reads as the previous release's did
+             for name, action in entry['files'].items():
+-                lines.append(f"{part} ({entry['state']}) {name} — {actions.get(action, action)}")
++                lines.append(f"{part} ({entry['state']}) {name}: {actions.get(action, action)}")
+             for name, events in entry.get('registered', {}).items():
+-                lines.append(f"{part} ({entry['state']}) {name} — Beyin kaydı hala çalışıyor ({', '.join(events)})")
++                lines.append(f"{part} ({entry['state']}) {name}: Beyin kaydı hala çalışıyor ({', '.join(events)}). "
++                             "Çift çalışmayı önlemek için bağlantı ayarlarını kontrol edin.")
+         if result.get('trust_review_files'):
+             lines.append('Kanca onayı gerekecek: ' + ', '.join(result['trust_review_files']))
+         return '\n'.join(lines)
+@@ -2757,7 +2764,7 @@ def human_result(result, command, installed_version=None):
+     elif command == 'context':
+         records = result.get('records', [])
+         message = '\n\n'.join(plain_text(r.get('source', '')) + '\n' + terminal_text(r.get('text', ''))
+-                                for r in records) or 'Eslesen kaynak bulunamadi.'
++                                for r in records) or 'Eşleşen not bulunamadı. Daha az sözcükle veya notun başlığıyla yeniden arayın.'
+         if result.get('hint'):
+             message += '\n' + plain_text(result['hint'])
+     elif command == 'project-scope':
+@@ -3188,8 +3195,8 @@ _EVERYDAY = (
+     ('context', 'context "aradığım konu"', 'Notlarda ara'),
+     ('recap', 'recap', 'Bugün ne yapıldığını özetle'),
+     ('web', 'web ac', 'Notları tarayıcıda göster'),
+-    ('yakala', 'yakala --help', 'Video, makale ya da dosyayı gelen kutusuna al'),
+-    ('kapi', 'kapi --help', 'Başka proje klasörlerini bu beyne bağla'),
++    ('yakala', 'yakala --help', 'Gelen kutusuna video, makale veya dosya eklemeyi öğren'),
++    ('kapi', 'kapi --help', 'Başka proje klasörlerini bu kasaya bağlamayı öğren'),
+     ('launcher', 'launcher', 'Her klasörden çalışan `beyin` komutunun durumu'),
+     ('preferences', 'preferences', 'Ayarları göster ya da değiştir'),
+     ('update', 'update', 'Yeni sürüme geç'),
+@@ -3224,7 +3231,7 @@ _MEANT = {'ara': 'context', 'arama': 'context', 'search': 'context', 'bul': 'con
+ def help_lines():
+     py = python_command() + ' beyin.py '
+     width = max(len(typed) for _, typed, _ in _EVERYDAY)
+-    return ['Beyin: notlarınızı AI ajanınızla kullanmanızı sağlar. Komutları kasa klasöründe çalıştırın.', '',
++    return ['Beyin, ilgili notlarınızı sohbete ekler. Komutları notlarınızın bulunduğu klasörde (kasada) çalıştırın.', '',
+             *('  ' + py + typed.ljust(width + 2) + about for _, typed, about in _EVERYDAY), '',
+             'Bir komutun seçenekleri: ' + py + '<komut> --help', 'Bütün komutlar: ' + py + '--help --tum']
+ 
+diff --git a/scripts/beyin_v3.py b/scripts/beyin_v3.py
+index f254e09ef..93501fb3f 100644
+--- a/scripts/beyin_v3.py
++++ b/scripts/beyin_v3.py
+@@ -2850,25 +2850,25 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
+     devices.add_argument("--level", choices=["solo", "phone", "computers"], help="solo: one computer; phone: + phone/tablet via file sync; computers: multiple computers via Git")
+     devices.add_argument("--phone-sync", choices=["icloud", "obsidian-sync", "other"], help="How the phone sees the vault")
+     devices.add_argument("--push", action="store_true", help="With --sync-once: push local commits after a clean rebase and local sync")
+-    context = sub.add_parser("context", help="Retrieve source-backed shared context")
+-    context.add_argument("--compact-json", action="store_true", help="Use compact UTF-8 when displaying the result as JSON")
+-    context.add_argument("query", nargs="?", help="Query; alternatively use --file")
+-    context.add_argument("--near-name", action="store_true", help="Expand a missing word to a unique nearby title or alias in local context")
++    context = sub.add_parser("context", help="Notlarda arayın ve sonuçların hangi dosyalardan geldiğini görün")
++    context.add_argument("--compact-json", action="store_true", help="JSON çıktısını UTF-8 biçiminde, girintisiz yazdırın")
++    context.add_argument("query", nargs="?", help='Konuyu yazın (ör. "kahve tarifi") veya --file kullanın')
++    context.add_argument("--near-name", action="store_true", help="Yerel aramada bulunamayan sözcüğe yakın tek bir başlığı veya diğer adı da deneyin")
+     context.add_argument("--also", action="append", metavar="QUERY",
+-                         help="Search one additional wording in the same local scope and alternate unique results")
+-    context.add_argument("--file", help="JSON retrieval arguments, or - for stdin")
++                         help="Yerel aramada ikinci bir ifadeyi de deneyin. Sonuçlar iki listeden sırayla ve tekrarsız gelir.")
++    context.add_argument("--file", help='Arama seçeneklerini JSON dosyasından okuyun. Komut satırından aktarmak için "-" yazın.')
+     context.add_argument("--harness", choices=("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi", "dsh", "openbot"), default="codex")
+     context.add_argument("--project")
+     context.add_argument("--audience", choices=("internal", "public"), default="internal")
+     context.add_argument("--status", action="append", dest="statuses")
+     context.add_argument("--limit", type=int, default=None)
+     context.add_argument("--budget-chars", type=int, default=8000)
+-    context.add_argument("--no-sync", action="store_true", help="Read an existing index without writing to the vault or runtime")
+-    context.add_argument("--strip-fillers", action="store_true", help="Drop Turkish question wrappers in local context searches")
++    context.add_argument("--no-sync", action="store_true", help="Kasaya veya kayıt klasörüne yazmadan son okunan notlarda arayın")
++    context.add_argument("--strip-fillers", action="store_true", help="Yerel aramada Türkçe soru kalıplarını yok sayın")
+     context.add_argument("--share", choices=("top", "balanced"), default=None,
+-                         help="Budget sharing across matched records in local context: top (default) or balanced")
+-    context.add_argument("--list", action="store_true", dest="list_mode", help="Return a compact candidate list with short matching snippets instead of full note bodies")
+-    context.add_argument("--jev", action="store_true", help="Explicit optional remote advisor; requires state/jev.json and --project")
++                         help="Yerel aramada karakter sınırını en iyi sonuçlara ayırın (top, varsayılan) veya paylaştırın (balanced)")
++    context.add_argument("--list", action="store_true", dest="list_mode", help="Eşleşen notları kısa alıntılarla listeleyin")
++    context.add_argument("--jev", action="store_true", help="Jev adlı dış hizmete danışın. Kayıt klasöründe jev.json ve komutta --project gerekir.")
+     review = sub.add_parser("jev-review", help="Advisory source review; never saves or approves a candidate")
+     review.add_argument("--file", required=True, help="JSON proposal (maximum 24,000 characters)")
+     review.add_argument("--project", required=True)
+diff --git a/scripts/install_v3.py b/scripts/install_v3.py
+index e02a4e4cc..a3b1ac90d 100644
+--- a/scripts/install_v3.py
++++ b/scripts/install_v3.py
+@@ -1286,9 +1286,9 @@ def nothing_to_uninstall(vault, state):
+                           ("Kasanın kaydı şu klasörde; komutu onunla çalıştır: --state " + str(named)
+                            if (named := _pinned_state(vault)) is not None and _has_record(named) else
+                            "State klasörünü taşıdıysan ya da kopyası duruyorsa yolunu --state ile ver."))
+-    return ValueError("Bu klasörde kaldırılacak bir Beyin kurulumu bulunamadı: " + str(vault) + "\nBakılan state klasörü: " +
+-                      str(state) + "\nHiçbir şey değiştirilmedi. Klasörün yolunu kontrol et; kurulumda --state "
+-                      "verdiysen aynı yolu yine --state ile ver.")
++    return ValueError("Bu klasörde kaldırılacak bir Beyin kurulumu bulunamadı, hiçbir şey değiştirilmedi.\nKasa: " +
++                      str(vault) + "\nKayıt klasörü: " + str(state) + "\n--vault yolunu kontrol edin ve kurulumda "
++                      "--state kullandıysanız aynı yolu belirtin.")
+ 
+ 
+ def _pinned_state(vault):
+@@ -2651,7 +2651,17 @@ def package_defaults():
+     return updater.validate_package(archive)[0]
+ 
+ 
+-def index_scope(vault, state, add=(), root_add=()):
++def index_exclude_argument(name):
++    """One quoted word, with '=' so a leading dash in the name is never an option."""
++    word = '--index-exclude-dir=' + name
++    if os.name != 'nt':
++        return shlex.quote(word)
++    if re.fullmatch(r'[A-Za-z0-9_@%+=:,./-]+', word):
++        return word
++    return "'" + re.sub("['\u2018\u2019\u201a\u201b]", lambda match: match.group(0) * 2, word) + "'"
++
++
++def index_scope(vault, state, add=(), root_add=(), *, terminal=False):
+     """The index exclusions this install leaves in place and the vault's private-looking top-level folders.
+ 
+     One source of truth: the runtime's own <state>/index.json and <state>/index-root.json rules
+@@ -2691,17 +2701,22 @@ def index_scope(vault, state, add=(), root_add=()):
+         report['review'] = found['review']
+         if found.get('truncated'):
+             report['truncated'] = True
+-        # One quoted word per name, value attached with "=" (a leading dash is no option): safe to
+-        # paste whatever the name holds. A name index.json cannot hold is left out of it.
+-        quote = ((lambda word: word if re.fullmatch(r'[A-Za-z0-9_@%+=:,./-]+', word) else
+-                  "'" + re.sub("['\u2018\u2019\u201a\u201b]", lambda match: match.group(0) * 2, word) + "'")
+-                 if os.name == 'nt' else shlex.quote)
+-        arguments = ' '.join(quote('--index-exclude-dir=' + name) for name in found['review']
+-                             if index_settings.listable(name))
+-        report['notice'] = ('Bu ust klasorlerin adi ozel veya finansal icerik gibi duruyor ve ilk taramada '
+-                            'indekslenecek. Indeks disinda kalmalarini istiyorsan kullaniciya sor ve kurulum '
+-                            'komutuna su argumanlari aynen ekle: ' + arguments + '\nKurulumdan sonra ayni secenek '
+-                            '"beyin.py preferences" ile verilir, ardindan "beyin.py sync".')
++        arguments = [index_exclude_argument(name) for name in found['review']
++                     if name.isprintable() and index_settings.listable(name)]
++        if not arguments:
++            report['notice'] = ('Bu klasörler aranmaya devam eder. Arama dışında tutmak için önce klasör adlarındaki '
++                                'özel karakterleri ve baştaki veya sondaki boşlukları kontrol edin.')
++        elif terminal:
++            python = "py -3" if os.name == "nt" else "python3"
++            report['notice'] = ('Komuttaki klasörleri ve onlarla aynı adı taşıyan tüm klasörleri arama dışında tutmak için '
++                                'kasada sırayla çalıştırın:\n' + python + ' beyin.py preferences ' + ' '.join(arguments) +
++                                '\n' + python + ' beyin.py sync')
++        else:
++            report['notice'] = ('Özel veya mali bilgiler içerebilecek bu klasörler ilk taramadan itibaren aranır. '
++                                'Kullanıcıya sorun ve arama dışında tutmak istiyorsa kurulum komutuna şunları ekleyin: '
++                                + ' '.join(arguments) + '\nKurulumdan sonra aynı seçeneklerle "beyin.py preferences", ardından "beyin.py sync"')
++        if arguments and (found.get('truncated') or len(arguments) < len(found['review'])):
++            report['notice'] += '\nUyarı: Komuta eklenemeyen klasörler aranmaya devam eder.'
+     return report
+ 
+ 
+@@ -2817,8 +2832,8 @@ def _finish_resumed_install(vault, state, directory, exclusions, exclude_compone
+     if skipped:
+         found['options_not_applied'] = skipped
+     if skipped or found.get('pending_exclusions') or found.get('exclusions_error'):
+-        found['notice'] = ('Yarida kalan kurulum tamamlandi, istenen her secenek henuz uygulanmadi. '
+-                           'Ayni komutu bir kez daha calistir.')
++        found['notice'] = ('Yarıda kalan kurulum tamamlandı ancak bazı seçenekler uygulanmadı. '
++                           'Bu seçenekleri uygulamak için aynı kurulum komutunu yeniden çalıştırın.')
+     return found
+ 
+ 
+@@ -2889,9 +2904,8 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
+ 
+ 
+ ELEVATED_SHELL_WARNING = (
+-    "Kurucu yönetici olarak açılmış bir pencerede çalışıyor. Bu yetkiyle oluşturulan klasörlere normal "
+-    "pencerede açılan istemciler erişemeyebilir (WinError 5). Beyin'i her zaman yönetici olarak "
+-    "kullanmıyorsan kurulumu ve beyin.py komutlarını normal bir terminalde çalıştır.")
++    "Kurulum yönetici yetkisiyle çalıştığı için diğer uygulamalar oluşturulan klasörlere erişemeyebilir (WinError 5). "
++    "Beyin'i her zaman yönetici olarak kullanmıyorsanız kurulumu ve beyin.py komutlarını normal bir terminalde çalıştırın.")
+ 
+ 
+ def elevated_windows():
+@@ -2918,12 +2932,13 @@ def check_folders(vault, state, uninstall=False):
+     if not vault.is_dir():
+         path = str(vault.absolute())
+         if os.path.lexists(vault):
+-            raise ValueError("--vault bir klasör olmalı, burada başka bir şey var: " + path)
++            raise ValueError("Bu yol bir klasörü göstermiyor: " + path + "\n--vault ile notlarınızın bulunduğu klasörü seçin.")
+         if uninstall:
+-            raise ValueError("Klasör bulunamadı: " + path + "\nYolu kontrol et. Hiçbir şey değiştirilmedi.")
++            raise ValueError("Klasör bulunamadığı için hiçbir şey değiştirilmedi: " + path +
++                             "\n--vault ile Beyin'in kurulu olduğu klasörü belirtin.")
+         make = "mkdir " + ('"' + path + '"' if os.name == "nt" else "-p " + shlex.quote(path))
+-        raise ValueError("Klasör bulunamadı: " + path + "\nNotların başka bir yerdeyse yolu düzelt. Yeni bir kasa "
+-                         "açıyorsan önce klasörü oluştur, sonra aynı komutu yinele:\n" + make)
++        raise ValueError("Klasör bulunamadı: " + path + "\n--vault ile notlarınızın bulunduğu klasörü seçin veya yeni "
++                         "bir kasa için aşağıdaki komutla klasörü oluşturup kurulumu tekrarlayın.\n" + make)
+     if state is not None and inside_root(state.resolve(), vault.resolve()):
+         raise ValueError("State klasörü kasanın içinde olamaz: " + str(state.absolute()) + "\n--state ile kasa dışında bir "
+                          "klasör ver ya da --state yazma, kurucu yerini kendi seçer.")
+@@ -2954,13 +2969,12 @@ def other_vaults(vault):
+         return None
+     lines = []
+     if above:
+-        lines.append("Bu klasör başka bir Beyin kasasının içinde: " + ", ".join(above) + ". İki kasanın kuralları ve "
+-                     "notları birbirine karışır.")
++        lines.append("Bu klasörü içeren kasalar: " + ", ".join(above))
+     if below:
+-        lines.append("Bu klasörün içinde başka bir Beyin kasası var: " + ", ".join(below[:5]) + ". O kasanın notları "
+-                     "burada da aranır.")
+-    lines.append("Yanlış klasörü seçtiysen --vault ile doğrusunu ver.")
+-    return {**({"inside": above} if above else {}), **({"contains": below} if below else {}), "notice": " ".join(lines)}
++        lines.append("Bu klasördeki diğer kasalar: " + ", ".join(below[:5]))
++    lines.append("İç içe kasalarda kurallar karışabilir ve alt kasadaki notlar üst kasada da aranır. "
++                 "Kasaları ayrı tutmak için --vault ile başka bir klasör seçin.")
++    return {**({"inside": above} if above else {}), **({"contains": below} if below else {}), "notice": "\n".join(lines)}
+ 
+ 
+ # Result fields install_lines says in words; any other field with something in it is shown as it is.
+@@ -2983,25 +2997,26 @@ def install_lines(result, vault):
+         lines.append("Dikkat: " + result["other_vaults"]["notice"])
+     companion = result.get("companion") or {}
+     if companion.get("directory"):
+-        lines.append("Kimlik ve devir notların bu klasörde: " + companion["directory"])
++        lines.append("Beyin sizi tanımak ve kaldığınız yeri hatırlamak için bu klasördeki notları kullanır: " + companion["directory"])
+     if companion.get("reason"):
+         lines.append("Kimlik notları açılmadı: " + companion["reason"])
+     own = (result.get("skills") or {}).get("kept_user_skills")
+     if own:
+-        lines.append("Aynı adlı kendi skill'lerin olduğu gibi kaldı: " + ", ".join(own))
++        lines.append("Aynı adı taşıyan kendi becerileriniz korundu: " + ", ".join(own))
+     scope = result.get("index_scope") or {}
+     closed = [*scope.get("skipped", ()), *scope.get("excluded_dirs", ()), *scope.get("root_excluded_dirs", ())]
+     if closed:
+         lines.append("Aranmayan klasörler: " + ", ".join(dict.fromkeys(closed)))
+     if scope.get("review"):
+-        lines.append("Adı özel görünen ama aranan klasörler: " + ", ".join(scope["review"]) + ". Aranmasın istersen kasa "
+-                     "klasöründe: " + python + " beyin.py preferences --index-exclude-dir \"" + scope["review"][0] +
+-                     "\", ardından " + python + " beyin.py sync")
++        shown = ", ".join(name if name.isprintable() and name == name.strip() else repr(name) for name in scope["review"])
++        lines.append("Özel bilgi içerebilecek bu klasörler de aranır: " + shown + "\n" + scope["notice"])
+     if scope.get("error"):
+-        lines.append("Aranmayacak klasör listesi okunamadı: " + str(scope["error"]))
++        lines.append("Aranmayacak klasörlerin listesi okunamadı: " + str(scope["error"]) +
++                     "\nAyarları kontrol etmek için kasa klasöründe şu komutu çalıştırın:\n" + python + " beyin.py doctor")
+     changed = result.get("restored_changed") or {}
+     if changed.get("files"):
+-        lines.append("Kurulu metne dönen dosyalar: " + ", ".join(changed["files"]) + ". Senin halin burada: " + changed["folder"])
++        lines.append("Şu dosyalarda Beyin'in kurulu metni geri yüklendi: " + ", ".join(changed["files"]) +
++                     "\nDeğişikliklerinizin kopyası: " + changed["folder"])
+     if result.get("restored_deleted"):
+         lines.append("Silinmiş dosyalar geri kondu: " + ", ".join(result["restored_deleted"]))
+     launcher = result.get("launcher") or {}
+@@ -3009,8 +3024,9 @@ def install_lines(result, vault):
+         lines.append("Terminal komutu hazır: beyin (" + launcher["command"] + ")")
+     if launcher.get("message"):  # a client that is missing was said when the command was made
+         lines.append(launcher["message"])
+-    lines.append("Şimdi bu klasörü istemcinde aç ve yeni bir oturum başlat.")
+-    lines.append("Codex kullanıyorsan ilk oturumda /hooks yaz ve Beyin kancalarını onayla; onaya kadar hafıza kendiliğinden gelmez.")
++    lines.append("Kasa klasörünü Claude Code, Codex veya kullandığınız diğer uygulamada açın ve yeni bir oturum başlatın.")
++    lines.append("Codex'te ilk oturumda /hooks yazıp Beyin'in otomatik bağlantılarını inceleyin ve onaylayın. "
++                 "Onay verene kadar ilgili notlarınız konuşmaya otomatik olarak eklenmez.")
+     if result.get("elevated_shell_warning"):
+         lines.append("Dikkat: " + result["elevated_shell_warning"])
+     rest = {key: value for key, value in result.items() if key not in SAID_IN_LINES and value}
+@@ -3181,6 +3197,7 @@ def main():
+                 result['launcher'] = user_launcher().manage(args.vault.resolve(), options, report=False)
+             except (OSError, ValueError) as exc:
+                 result['launcher'] = {'status': 'needs_attention', 'message': str(exc)}
++        terminal = at_terminal(sys.stdout) and not args.plan
+         if args.plan:
+             result = plan_report(result)
+             # Kept apart from plan_report: what the first scan would index, not what is written.
+@@ -3189,7 +3206,7 @@ def main():
+                 result['index_scope'] = scope
+         elif not args.uninstall:
+             try:
+-                scope = index_scope(args.vault, selected_state)
++                scope = index_scope(args.vault, selected_state, terminal=terminal)
+             except (OSError, ValueError) as exc:  # the install is done: this only describes it
+                 scope = {'error': str(exc)}
+             if scope:
+@@ -3199,7 +3216,7 @@ def main():
+             result['other_vaults'] = nested
+         if not args.uninstall and elevated_windows():
+             result['elevated_shell_warning'] = ELEVATED_SHELL_WARNING
+-        if at_terminal(sys.stdout) and not args.plan:
++        if terminal:
+             show((uninstall_lines if args.uninstall else install_lines)(result, args.vault.resolve()), sys.stdout)
+         else:
+             print(json.dumps(result))
+diff --git a/template/.claude/scripts/beyin_v3_hook_main.py b/template/.claude/scripts/beyin_v3_hook_main.py
+index 0bf049cb8..090a975d6 100644
+--- a/template/.claude/scripts/beyin_v3_hook_main.py
++++ b/template/.claude/scripts/beyin_v3_hook_main.py
+@@ -136,6 +136,7 @@ def _local_cli(text, platform=os.name, which=None):
+     return text
+ 
+ 
++MISSING_RECEIPT_NOTICE = 'Henüz iş kaydı yok, ajana kaydı yazması hatırlatıldı.'
+ RECEIPT_LEARNING_GUIDANCE = (
+     " Add a separate line in the receipt summary using 'Öğrenilen: <one sentence>' or 'Learned: <one sentence>'. "
+     "If there was no lasting learning, use 'Öğrenilen: yok (<reason>)'."
+@@ -1032,7 +1033,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
+                     from beyin_v3_preferences import receipt_notice
+                     try:
+                         if receipt_notice(state):
+-                            result['systemMessage'] = 'Beyin: iş kaydı yazılmadı. Ajana hatırlatıldı.'
++                            result['systemMessage'] = 'Beyin: ' + MISSING_RECEIPT_NOTICE
+                     except OSError:
+                         pass
+                 return result
+@@ -1878,12 +1879,12 @@ def _opening_parts(vault, state, harness, session):
+     if not held or not _first_warning(state, harness, session, 'parts-held'):
+         return enabled, ''
+     # Never echo parser errors or values from the vault into a client message.
+-    reason = 'okunamadı' if switches['error'] else 'içinde tanınmayan değer var'
++    reason = 'okunamadı' if switches['error'] else 'dosyasında tanınmayan ayar var'
+     names = ', '.join(entry['name'] for entry in held)
+-    gate = ' Otomatik receipt kontrolü durdu.' if any(
++    gate = ', iş kaydı kontrolü de durdu' if any(
+         entry['name'] == 'jobs/receipt-gate' for entry in held) else ''
+-    return enabled, (f'Beyin: .beyin-parts.json {reason}. Bekleyen kararlar: {names}.{gate} '
+-                     'Dosyayı düzeltip beyin.py doctor ile doğrulayın.')
++    return enabled, _local_cli(f'Beyin: .beyin-parts.json {reason}{gate}. '
++                               f'Şu ayarları düzeltip python3 beyin.py doctor ile kontrol edin: {names}')
+ 
+ 
+ def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, cache, deadline=None, warnings=None):
+@@ -1957,8 +1958,8 @@ def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, ca
+                     record_error(state, exc)
+                     record_timeout(state)
+                     if warnings is not None and _first_warning(state, harness, topic_session, 'context-timeout'):
+-                        message = ('Beyin: süre sınırı aşıldı, bu isteme otomatik not bağlamı eklenemedi. '
+-                                   'Tekrarlanırsa beyin.py doctor ile kontrol edin.')
++                        message = _local_cli('Beyin: süre sınırı aşıldı, bu mesaja not eklenemedi. '
++                                             'Tekrarlanırsa python3 beyin.py doctor çalıştırın.')
+                         warnings.append(message)
+                         notice = message + '\n' + notice
+             except (ValueError, OSError):
+@@ -2270,7 +2271,9 @@ def main(*, grant_origin=None, gate=None):
+     except (OSError, ValueError, RuntimeError):
+         pinned_state = None
+     if state != pinned_state and not os.environ.get('BEYIN_V3_INTERNAL') and os.environ.get('BEYIN_V3_SKIP') != '1':
+-        print('V3 state fallback: synced foreign default resolved to this machine; reinstall hooks locally.', file=sys.stderr)
++        print(_local_cli('Beyin ayarlardaki kayıt klasörü yerine bu bilgisayarın varsayılan klasörünü kullanıyor. '
++                         'Bağlantıları yenilemek için kasa klasöründe python3 beyin.py hook-reconcile çalıştırın.'),
++              file=sys.stderr)
+     if state == vault or vault in state.parents:
+         raise ValueError("Runtime state must be outside vault")
+     os.umask(0o077)
+@@ -2587,9 +2590,9 @@ def main(*, grant_origin=None, gate=None):
+                     count = turn_write_count(vault, state, args.harness, event, payload, turn, observed_keys)
+                     if count:
+                         result = dict(reminder or {})
+-                        message = f'Beyin: bu turda kasada {count} dosyada düzenleme gözlendi.'
++                        message = f'Beyin: Bu turda kasadaki {count} dosyada değişiklik görüldü.'
+                         if 'systemMessage' in result:
+-                            message += ' İş kaydı yazılmadı. Ajana hatırlatıldı.'
++                            message += ' ' + MISSING_RECEIPT_NOTICE
+                         result['systemMessage'] = message
+                         reminder = result
+             except Exception:
+diff --git a/tests/v3_audit_read_errors_test.py b/tests/v3_audit_read_errors_test.py
+index 1cae68c2e..b99dab3bf 100644
+--- a/tests/v3_audit_read_errors_test.py
++++ b/tests/v3_audit_read_errors_test.py
+@@ -72,7 +72,7 @@ class AuditReadErrorsTest(unittest.TestCase):
+                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                 self.assertEqual(result.stdout, '')
+                 if flag == ['--human']:
+-                    self.assertIn('Islem tamamlanamadi: audit source scan failed', result.stderr)
++                    self.assertIn('İşlem tamamlanamadı: audit source scan failed', result.stderr)
+                     self.assertNotIn('hafiza durumu dengeli', result.stderr)
+                 else:
+                     self.assertEqual(json.loads(result.stderr), self.ERROR)
+diff --git a/tests/v3_context_timeouts_test.py b/tests/v3_context_timeouts_test.py
+index 3a35ae8a6..19122ee7f 100644
+--- a/tests/v3_context_timeouts_test.py
++++ b/tests/v3_context_timeouts_test.py
+@@ -63,7 +63,9 @@ class ContextTimeoutsTest(unittest.TestCase):
+ 
+         started = time.time()
+         first, second = (self.prompt(number, self.spent, self.scripts) for number in (1, 2))
+-        self.assertIn('süre sınırı', json.loads(first)['hookSpecificOutput']['additionalContext'])
++        warning = json.loads(first)['hookSpecificOutput']['additionalContext']
++        self.assertIn('Beyin: süre sınırı aşıldı', warning)
++        self.assertRegex(warning, r'(?:python3|py -3) beyin\.py doctor')
+         self.assertNotIn('süre sınırı', second)  # the notice comes once per session, the count does not
+         self.assertEqual(json.loads(self.error.read_text(encoding='utf-8'))['error'], 'ContextDeadlineExceeded')
+         self.worker()
+diff --git a/tests/v3_doctor_human_language_test.py b/tests/v3_doctor_human_language_test.py
+index 00c867c47..a43e41837 100644
+--- a/tests/v3_doctor_human_language_test.py
++++ b/tests/v3_doctor_human_language_test.py
+@@ -236,7 +236,7 @@ ATTENTION_GRID = (
+ # and the optional release notice. Anything else is a problem line and must be counted.
+ INFORMATION_LINE = re.compile('|'.join((
+     r'.*\(bilgi\)',
+-    r'Beyin \S', r'Henüz gerçek bir istemci oturumu gözlenmedi', r'Oturum olayları normal şekilde gözleniyor',
++    r'Beyin \S', r'Henüz gerçek bir istemci oturumu gözlenmedi',
+     r'Sağlık kontrolü tamamlandı', r'Bekleyen iş: 0$', r'İlk adım: bu klasörü ',
+     r'Henüz oturum gözlenmeyen istemciler: ', r'[a-z]+: olay görüldü$',
+     r'Akıllı bağlam desteği \(Jev\): ', r'Bağlam doluluk hatırlatması: (etkin|kapalı)',
+diff --git a/tests/v3_entry_test.py b/tests/v3_entry_test.py
+index eeab57611..c36608aa2 100644
+--- a/tests/v3_entry_test.py
++++ b/tests/v3_entry_test.py
+@@ -114,12 +114,12 @@ class EntryPresentationTest(unittest.TestCase):
+         for command, result, expected in cases:
+             with self.subTest(command=command, expected=expected):
+                 self.assertIn(expected, entry.human_result(result, command))
+-        # A finished workspace action, a single staged candidate and an error keep their short lines.
++        # Finished actions keep short lines. Errors also give the next step.
+         self.assertEqual(entry.human_result({'status': 'created', 'action': 'create', 'workspace': {'id': 'liman'}}, 'workspace'),
+                          'Islem sonucu: created')
+         self.assertEqual(entry.human_result({'status': 'candidate', 'candidate': 'x'}, 'learn'), 'Islem sonucu: candidate')
+         self.assertEqual(entry.human_result({'error': 'ValueError', 'message': 'yok'}, 'workspace'),
+-                         'Islem tamamlanamadi: yok')
++                         'İşlem tamamlanamadı: yok\nKomutun seçeneklerini görmek için sonuna --help ekleyin.')
+ 
+     def test_trust_review_names_only_the_clients_whose_hooks_changed(self):
+         spec = importlib.util.spec_from_file_location('v3_entry_trust_review', ROOT / 'scripts/beyin_entry.py')
+diff --git a/tests/v3_homepages_test.py b/tests/v3_homepages_test.py
+index c7fd3a159..003043776 100644
+--- a/tests/v3_homepages_test.py
++++ b/tests/v3_homepages_test.py
+@@ -244,7 +244,7 @@ class HomepageTest(unittest.TestCase):
+             for part in parts:
+                 self.assertIn(part, lines[0])
+             self.assertNotIn('Her şey yolunda', text)
+-            self.assertNotIn('durumu düzeltmek için', text)
++            self.assertNotIn('Kaynak eşitlemesinde sorun var', text)
+         self.assertEqual(result['status'], 'needs_attention')
+         self.assertEqual(result['sync_status'], 'degraded')
+ 
+diff --git a/tests/v3_hook_reconcile_test.py b/tests/v3_hook_reconcile_test.py
+index bee1df128..e71d021b9 100644
+--- a/tests/v3_hook_reconcile_test.py
++++ b/tests/v3_hook_reconcile_test.py
+@@ -124,7 +124,7 @@ class HookReconcileTest(unittest.TestCase):
+                 import beyin_entry
+                 text = beyin_entry.human_result(report, "doctor", "3.4.0")
+                 self.assertNotIn("Her şey yolunda", text)
+-                self.assertNotIn("Oturum olayları normal", text)
++                self.assertNotIn("Beyin oturumunuzdan bilgi alıyor", text)
+                 self.assertIn("claude: olay görüldü (kanca kaydı eksik)", text)
+                 line = next(line for line in text.splitlines() if ".claude/settings.local.json" in line)
+                 for part in (*lost, "beyin.py hook-reconcile", ".beyin-parts.json", "hooks/claude"):
+diff --git a/tests/v3_hook_test.py b/tests/v3_hook_test.py
+index 870e4b21f..1f24e0798 100644
+--- a/tests/v3_hook_test.py
++++ b/tests/v3_hook_test.py
+@@ -157,6 +157,19 @@ class HookInstallerTest(unittest.TestCase):
+         self.assertEqual(result, {})
+         self.assertTrue((expected / 'hook-queue').is_dir())
+ 
++    def test_foreign_pin_notice_names_the_local_repair_only_on_stderr(self):
++        import io
++        argv = ['hook', '--vault', str(self.vault), '--state', str(self.root / 'other'), '--harness', 'codex', '--drain-queue']
++        out, err = io.StringIO(), io.StringIO()
++        with (patch.object(sys, 'argv', argv), patch.object(sys, 'stdin', io.StringIO()),
++              patch.object(sys, 'stdout', out), patch.object(sys, 'stderr', err), patch.object(os, 'umask'),
++              patch('beyin_v3.resolve_state', return_value=self.state),
++              patch.object(self.hook, 'drain_queue', return_value={'failed': 0})):
++            self.hook.main()
++        self.assertEqual(json.loads(out.getvalue()), {'failed': 0})
++        self.assertRegex(err.getvalue(), r'kasa klasöründe (?:python3|py -3) beyin\.py hook-reconcile')
++        self.assertNotIn(str(self.root), err.getvalue())
++
+     def lifecycle(self, event, session, harness='claude', extra=None, **fields):
+         self.lifecycle_count = getattr(self, 'lifecycle_count', 0) + 1
+         payload = dict({'hook_event_name': event, 'session_id': session,
+@@ -549,7 +562,7 @@ class HookInstallerTest(unittest.TestCase):
+             self.lifecycle('PostToolUse', session, harness)
+             result = self.lifecycle('Stop', session, harness)
+             self.assertEqual(result['decision'], 'block')
+-            self.assertEqual(result['systemMessage'], 'Beyin: iş kaydı yazılmadı. Ajana hatırlatıldı.')
++            self.assertEqual(result['systemMessage'], 'Beyin: Henüz iş kaydı yok, ajana kaydı yazması hatırlatıldı.')
+             self.assertEqual(self.lifecycle('Stop', session, harness), {})
+         receipt_notice(self.state, 'off')
+         self.lifecycle('PostToolUse', 'off', 'claude')
+@@ -571,8 +584,13 @@ class HookInstallerTest(unittest.TestCase):
+                 self.lifecycle('PostToolUse', name, harness, tool_input=tool_input, cwd=str(self.vault))
+             engine.receipt(name, 'İş bitti.', [relative], harness, session=hashlib.sha256(name.encode()).hexdigest()[:24])
+             result = self.lifecycle('Stop', name, harness)
+-            self.assertEqual(result, {'systemMessage': 'Beyin: bu turda kasada 2 dosyada düzenleme gözlendi.'})
++            self.assertEqual(result, {'systemMessage': 'Beyin: Bu turda kasadaki 2 dosyada değişiklik görüldü.'})
+             self.assertEqual(self.lifecycle('Stop', name, harness), {})
++            self.lifecycle('UserPromptSubmit', name, harness, prompt='bir kez daha düzenle')
++            self.lifecycle('PostToolUse', name, harness, tool_input=tool_input, cwd=str(self.vault))
++            combined = self.lifecycle('Stop', name, harness)
++            self.assertEqual(combined['systemMessage'], 'Beyin: Bu turda kasadaki 1 dosyada değişiklik görüldü. '
++                                                        'Henüz iş kaydı yok, ajana kaydı yazması hatırlatıldı.')
+             self.lifecycle('UserPromptSubmit', name, harness, prompt='soru')
+             self.assertEqual(self.lifecycle('Stop', name, harness), {})
+ 
+diff --git a/tests/v3_ilk_kullanim_kurucu_test.py b/tests/v3_ilk_kullanim_kurucu_test.py
+index 2267e7bc9..f8f678b79 100644
+--- a/tests/v3_ilk_kullanim_kurucu_test.py
++++ b/tests/v3_ilk_kullanim_kurucu_test.py
+@@ -779,7 +779,7 @@ class FirstMessagesTest(Case):
+         code, said = terminal()
+         self.assertEqual(code, 0, said)
+         self.assertNotIn('{', said)
+-        for part in ('Beyin kuruldu: ' + str(self.old), 'Aranmayan klas\u00f6rler: Finans', '/hooks', 'istemcinde a\u00e7'):
++        for part in ('Beyin kuruldu: ' + str(self.old), 'Aranmayan klas\u00f6rler: Finans', '/hooks', 'uygulamada a\u00e7\u0131n'):
+             self.assertIn(part, said)
+         code, said = terminal('--uninstall')
+         self.assertEqual(code, 0, said)
+diff --git a/tests/v3_ilk_kullanim_mesaj_test.py b/tests/v3_ilk_kullanim_mesaj_test.py
+index 4a243dc6f..065e1e935 100644
+--- a/tests/v3_ilk_kullanim_mesaj_test.py
++++ b/tests/v3_ilk_kullanim_mesaj_test.py
+@@ -405,7 +405,7 @@ class DoctorMessageTest(InstalledCase):
+         self.note('Notlar/acik.md', '---\nbaslik: x\n')
+         self.beyin('sync')
+         human = self.beyin('doctor', '--human')
+-        self.assertNotIn('durumu düzeltmek için', human)
++        self.assertNotIn('Kaynak eşitlemesinde sorun var', human)
+         self.assertIn('Önce notu düzeltin, sonra çalıştırın: ' + PY + ' beyin.py sync', human)
+         self.assertIn('İlk adım: ', '\n'.join(human.splitlines()[:2]))
+ 
+@@ -423,7 +423,7 @@ class DoctorMessageTest(InstalledCase):
+     def test_a_conflict_points_to_the_command_that_names_the_files(self):
+         human = entry.human_result({'status': 'needs_attention', 'sync_status': 'conflict'}, 'doctor')
+         self.assertIn('Hangileri olduğunu ve ne yapacağınızı görmek için: ' + PY + ' beyin.py sync', human)
+-        self.assertNotIn('durumu düzeltmek için', human)
++        self.assertNotIn('Kaynak eşitlemesinde sorun var', human)
+ 
+     def test_privacy_counts_come_from_the_newer_of_the_hook_and_the_manual_sync(self):
+         health = self.state / 'hook-health.json'
+diff --git a/tests/v3_installer_copy_test.py b/tests/v3_installer_copy_test.py
+new file mode 100644
+index 000000000..8181c835e
+--- /dev/null
++++ b/tests/v3_installer_copy_test.py
+@@ -0,0 +1,131 @@
++"""Turkish instructions on the first install, recovery and removal screens."""
++import importlib.util
++import os
++from pathlib import Path
++import shlex
++import sys
++import tempfile
++import unittest
++from unittest.mock import Mock, patch
++
++
++def setUpModule():
++    global installer
++    source = Path(__file__).resolve().parents[1] / 'scripts/install_v3.py'
++    spec = importlib.util.spec_from_file_location('copy_installer', source)
++    installer = importlib.util.module_from_spec(spec)
++    with patch.object(sys, 'dont_write_bytecode', True):
++        spec.loader.exec_module(installer)
++
++
++class InstallerCopyTest(unittest.TestCase):
++    def setUp(self):
++        tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        self.base = Path(tmp.name).resolve()
++        self.vault = self.base / 'Örnek Kasa'
++        self.vault.mkdir()
++        self.state = self.base / 'Kayıt'
++
++    def test_folder_errors_identify_the_option_and_the_next_step(self):
++        note = self.vault / 'not.md'
++        note.touch()
++        missing = self.base / 'Yeni Kasa'
++        for path, uninstall, action in ((note, False, 'klasörü seçin'), (missing, True, 'kurulu olduğu klasörü'),
++                                        (missing, False, 'kurulumu tekrarlayın')):
++            with self.subTest(action=action), self.assertRaises(ValueError) as raised:
++                installer.check_folders(path, self.state, uninstall)
++            for part in (str(path), '--vault', action):
++                self.assertIn(part, str(raised.exception))
++        self.assertIn('mkdir ', str(raised.exception))
++        self.assertFalse(missing.exists())
++        message = str(installer.nothing_to_uninstall(self.vault, self.state))
++        for part in ('Kayıt klasörü: ' + str(self.state), '--vault', '--state', 'hiçbir şey değiştirilmedi'):
++            self.assertIn(part, message)
++
++    def test_nested_vault_reports_both_paths_and_how_to_separate_them(self):
++        child = self.vault / 'Alt'
++        child.mkdir()
++        markers = {p / '.beyin-version' for p in (self.base, child)}
++        with patch.object(os.path, 'isfile', side_effect=lambda p: Path(p) in markers):
++            notice = installer.other_vaults(self.vault)['notice']
++        for part in (str(self.base), str(child), 'üst kasada da aranır', '--vault ile başka bir klasör seçin'):
++            self.assertIn(part, notice)
++        self.assertNotIn('Yanlış', notice)
++
++    def test_completed_install_explains_what_is_kept_and_how_notes_arrive(self):
++        data = {'companion': {'directory': 'Kimlik'}, 'skills': {'kept_user_skills': ['özet']},
++                'restored_changed': {'files': ['AGENTS.md'], 'folder': 'Yedek'}}
++        report = '\n'.join(installer.install_lines(data, self.vault))
++        for part in ('kaldığınız yeri hatırlamak', 'Kimlik', 'becerileriniz korundu: özet', 'AGENTS.md',
++                     'Değişikliklerinizin kopyası: Yedek', 'yeni bir oturum başlatın', '/hooks',
++                     'Onay verene kadar ilgili notlarınız'):
++            with self.subTest(part=part):
++                self.assertIn(part, report)
++
++    def test_search_notice_preserves_consent_and_copyable_commands(self):
++        name = "Taha's Wallet"
++        (self.vault / name).mkdir()
++        scope = installer.index_scope(self.vault, self.state)
++        for part in ('ilk taramadan itibaren aranır', 'Kullanıcıya sorun', 'beyin.py preferences', 'beyin.py sync'):
++            self.assertIn(part, scope['notice'])
++        terminal = installer.index_scope(self.vault, self.state, terminal=True)
++        terminal['error'] = 'index.json'
++        report = '\n'.join(installer.install_lines({'index_scope': terminal}, self.vault))
++        for part in ('aynı adı taşıyan tüm klasörleri', 'beyin.py sync', 'index.json', 'beyin.py doctor'):
++            self.assertIn(part, report)
++        command = report.split('beyin.py preferences ', 1)[1].splitlines()[0]
++        if os.name == 'nt':
++            self.assertEqual(command, "'--index-exclude-dir=Taha''s Wallet'")
++        else:
++            self.assertEqual(shlex.split(command), ['--index-exclude-dir=' + name])
++        self.assertIn(command, scope['notice'])
++
++    def test_search_notice_only_suggests_a_name_the_command_accepts(self):
++        (self.vault / ' Wallet').mkdir()
++        scope = installer.index_scope(self.vault, self.state, terminal=True)
++        self.assertIn('aranmaya devam', scope['notice'])
++        self.assertNotIn('preferences', scope['notice'])
++        (self.vault / 'Personal-Finance').mkdir()
++        scope = installer.index_scope(self.vault, self.state, terminal=True)
++        self.assertIn('--index-exclude-dir=Personal-Finance', scope['notice'])
++        self.assertNotIn(' Wallet', scope['notice'])
++        self.assertIn('aranmaya devam', scope['notice'])
++
++    def test_one_paste_covers_every_listed_folder_and_warns_about_the_cutoff(self):
++        for name in ["-Pasaport", "Arda'nın Kliniği", *(f"Banka {i}" for i in range(21))]:
++            (self.vault / name).mkdir()
++        scope = installer.index_scope(self.vault, self.state, terminal=True)
++        self.assertTrue(scope['truncated'])
++        self.assertIn('aranmaya devam', scope['notice'])
++        command = scope['notice'].split('beyin.py preferences ', 1)[1].splitlines()[0]
++        self.assertEqual(command.count('--index-exclude-dir='), len(scope['review']))
++        if os.name != 'nt':
++            self.assertEqual(shlex.split(command), ['--index-exclude-dir=' + n for n in scope['review']])
++
++    def test_line_break_in_folder_name_cannot_split_the_displayed_command(self):
++        name = 'Banka\u2028Mart'
++        (self.vault / name).mkdir()
++        (self.vault / 'Pasaport').mkdir()
++        scope = installer.index_scope(self.vault, self.state, terminal=True)
++        self.assertIn(name, scope['review'])
++        report = '\n'.join(installer.install_lines({'index_scope': scope}, self.vault))
++        self.assertNotIn('\u2028', report)
++        self.assertIn('preferences --index-exclude-dir=Pasaport\n', report)
++        self.assertIn('aranmaya devam', report)
++
++    def test_interrupted_and_elevated_installs_say_what_to_repeat(self):
++        exclusions = Mock()
++        exclusions.read_exclusions.return_value = exclusions.validate_exclusions.return_value = []
++        with patch.object(installer, '_seed_companion', return_value={}):
++            result = installer._finish_resumed_install(self.vault, self.state, self.base, exclusions,
++                                                        (), (), (), (), rebind_state=True)
++        self.assertIn('bazı seçenekler uygulanmadı', result['notice'])
++        self.assertIn('aynı kurulum komutunu yeniden çalıştırın', result['notice'])
++        self.assertIn('WinError 5', installer.ELEVATED_SHELL_WARNING)
++        self.assertIn('normal bir terminalde çalıştırın', installer.ELEVATED_SHELL_WARNING)
++        self.assertEqual(installer.ELEVATED_SHELL_WARNING.count('. '), 1)
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tests/v3_jev_toggle_test.py b/tests/v3_jev_toggle_test.py
+index d59c0119f..373dc1a5e 100644
+--- a/tests/v3_jev_toggle_test.py
++++ b/tests/v3_jev_toggle_test.py
+@@ -284,7 +284,7 @@ class LayaCommandTest(JevToggleTestCase):
+                 self.assertEqual(error['hint'], error['hint'].encode('ascii', 'replace').decode('ascii'))
+                 self.assertFalse((self.state / 'jev.json').exists())
+                 human = entry.human_result(error, 'jev')
+-                self.assertTrue(human.startswith('Islem tamamlanamadi: laya_shadow_only\nLaya yalniz golge modda calisir'), human)
++                self.assertTrue(human.startswith('İşlem tamamlanamadı: laya_shadow_only\nLaya yalniz golge modda calisir'), human)
+         self.jev('shadow', '--provider', 'laya')
+         before = (self.state / 'jev.json').read_bytes()
+         result = self.cli('jev', 'on')
+diff --git a/tests/v3_learning_list_errors_test.py b/tests/v3_learning_list_errors_test.py
+index 4baaff2f9..ff1eafb5b 100644
+--- a/tests/v3_learning_list_errors_test.py
++++ b/tests/v3_learning_list_errors_test.py
+@@ -209,7 +209,8 @@ class LearningListErrorsTest(unittest.TestCase):
+                 self.assertEqual(result.stdout, b'')
+                 if prefix == ['--human']:
+                     self.assertEqual(result.stderr.decode('utf-8').splitlines(),
+-                                     ['Islem tamamlanamadi: learning candidate listing failed'])
++                                     ['İşlem tamamlanamadı: learning candidate listing failed',
++                                      'Komutun seçeneklerini görmek için sonuna --help ekleyin.'])
+                 else:
+                     self.assertEqual(json.loads(result.stderr),
+                                      {'error': 'OSError', 'message': 'learning candidate listing failed'})
+diff --git a/tests/v3_message_audit_test.py b/tests/v3_message_audit_test.py
+new file mode 100644
+index 000000000..605e162b9
+--- /dev/null
++++ b/tests/v3_message_audit_test.py
+@@ -0,0 +1,96 @@
++"""Check source extraction without invoking a product command or reading notes."""
++from collections import Counter
++from contextlib import redirect_stdout
++import importlib.util
++import io
++import json
++from pathlib import Path
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++
++
++SOURCE = Path(__file__).resolve().parents[1] / 'scripts/audit_v3_messages.py'
++spec = importlib.util.spec_from_file_location('message_audit', SOURCE)
++audit = importlib.util.module_from_spec(spec)
++spec.loader.exec_module(audit)
++
++
++class MessageAuditTest(unittest.TestCase):
++    def setUp(self):
++        tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        self.root = Path(tmp.name)
++
++    def write(self, name, text):
++        path = self.root / name
++        path.parent.mkdir(parents=True, exist_ok=True)
++        path.write_text(text, encoding='utf-8')
++
++    def test_python_templates_remain_static_and_locatable(self):
++        self.write('scripts/entry.py', '''"""Bu açıklama gösterilmez."""
++from does_not_exist import run
++# print("Bu yorum gösterilmez.")
++print(f"Okunamayan {run()} dosya var. " "Yeniden deneyin.")
++parser.add_argument("--query", help="Search your notes")
++raise ValueError("Dosya bulunamadı: " + name)
++report['notice'] = "Kurulum tamamlandı."
++def human_result():
++    return 'Sonuç: ' + ('açık' if enabled else 'kapalı')
++''')
++        self.write('scripts/notes.md', 'Bu bir not.')
++        self.write('personal/other.py', 'print("Bu bir not.")')
++        stats = Counter()
++        rows = list(audit.inventory(self.root, stats))
++        self.assertEqual(stats['files'], 1)
++        self.assertEqual(stats['bytes'], (self.root / 'scripts/entry.py').stat().st_size)
++        self.assertEqual([(r['kind'], r['line'], r['text']) for r in rows], [
++            ('output', 4, 'Okunamayan {} dosya var. Yeniden deneyin.'),
++            ('help', 5, 'Search your notes'), ('error', 6, 'Dosya bulunamadı: {}'),
++            ('message', 7, 'Kurulum tamamlandı.'), ('human', 9, 'Sonuç: {}'),
++            ('human', 9, 'açık'), ('human', 9, 'kapalı')])
++
++    def test_windows_shell_hooks_and_web_can_be_reviewed_together(self):
++        self.write('scripts/install.ps1', 'Write-Host "Klasor bulunamadi."')
++        self.write('template/.claude/hooks/session.sh', "printf 'Oturum bitti.\\n'")
++        self.write('extras/view.js', 'alert("Kayıt silindi.")')
++        self.write('extras/page.html', '<button>Vazgeç</button>')
++        self.write('template/.claude/scripts/web.py', '''PAGE = """
++document.title = "Kişiler";
++"""''')
++        rows = list(audit.inventory(self.root, Counter()))
++        self.assertEqual({r['text'] for r in rows}, {'Klasor bulunamadi.', 'Oturum bitti.\\n', 'Kayıt silindi.', 'Vazgeç', 'Kişiler'})
++        self.assertEqual(next(r['line'] for r in rows if r['text'] == 'Kişiler'), 2)
++
++    def test_review_rules_leave_flags_paths_and_sentence_bounds_alone(self):
++        self.write('scripts/entry.py', 'def human_result():\n    return f"{file} \u2014 {action}"')
++        [row] = audit.inventory(self.root, Counter())
++        self.assertEqual(row['issues'], ['dash'])
++        examples = {'english': 'Missing file', 'ascii': 'Klasor bulunamadi.', 'terms': 'Vault açıldı.',
++                    'blame': 'Yanlış klasörü seçtiysen düzelt.', 'jargon': 'Sandbox izin vermedi.',
++                    'long': 'Bitti. İşlem durdu. Yeniden deneyin.', 'next': 'Not okunamadı.',
++                    'dash': 'Kayıt \u2014 eksik'}
++        for rule, text in examples.items():
++            with self.subTest(rule=rule):
++                self.assertIn(rule, list(audit.issues(text)))
++        for text in ('Not okunamadı. Dosya izinlerini kontrol edin.', 'Ayarları görmek için beyin.py --help yazın.',
++                     'Tarama başlatılamadı. Uygulamayı yeniden çalıştırın.',
++                     '1. Ayarlar için .beyin-parts.json dosyasını açın. Sonra tekrar deneyin.',
++                     'Kayıt için `--state` ve `--vault` kullanın.', 'Komut satırında "-" yazın.'):
++            self.assertEqual(list(audit.issues(text)), [], text)
++
++    def test_json_lines_and_summary_share_the_same_filters(self):
++        self.write('scripts/app.py', 'print("Klasor bulunamadi.")\nprint("Search your notes")\nprint("Kayıt bulundu.")')
++        def run(*args):
++            with patch.object(sys, 'argv', ['audit', '--root', str(self.root), *args]), redirect_stdout(io.StringIO()) as out:
++                audit.main()
++            return [json.loads(row) for row in out.getvalue().splitlines()]
++        self.assertEqual([r['line'] for r in run('--turkish')], [1, 3])
++        self.assertEqual(run('--issue', 'english')[0]['text'], 'Search your notes')
++        self.assertEqual(run('--turkish', '--summary')[0]['rows'], 2)
++        self.assertEqual(run('--kind', 'help'), [])
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tests/v3_message_copy_test.py b/tests/v3_message_copy_test.py
+new file mode 100644
+index 000000000..d7cf1f59a
+--- /dev/null
++++ b/tests/v3_message_copy_test.py
+@@ -0,0 +1,130 @@
++"""Exercise the Turkish human renderers with synthetic records only."""
++import argparse
++import importlib.util
++import io
++from pathlib import Path
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++
++
++def load(name):
++    source = Path(__file__).resolve().parents[1] / 'scripts' / (name + '.py')
++    spec = importlib.util.spec_from_file_location('copy_' + name, source)
++    module = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(module)
++    return module
++
++
++class MessageCopyTest(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        cls.entry = load('beyin_entry')
++        cls.cli = load('beyin_v3')
++
++    def test_first_help_distinguishes_help_from_taking_an_action(self):
++        lines = self.entry.help_lines()
++        self.assertIn('notlarınızın bulunduğu klasörde (kasada)', lines[0])
++        for command, action in [('yakala --help', 'eklemeyi öğren'), ('kapi --help', 'bağlamayı öğren')]:
++            with self.subTest(command=command):
++                self.assertIn(action, next(line for line in lines if command in line))
++
++    def test_generic_error_preserves_details_and_prefers_specific_repair(self):
++        error = dict(error='ValueError', message='Dosya okunamadı')
++        text = self.entry.human_result(error, 'sync')
++        self.assertIn('İşlem tamamlanamadı: Dosya okunamadı', text)
++        self.assertIn('--help', text)
++        text = self.entry.human_result(dict(error, hint='İzinleri kontrol edin.', file='Örnek.md'), 'sync')
++        self.assertIn('İzinleri kontrol edin.\nDosya: Örnek.md', text)
++        self.assertNotIn('--help', text)
++
++    def test_search_options_explain_inputs_side_effects_and_remote_use(self):
++        parser = self.cli.parser()
++        sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
++        self.assertIn('Notlarda arayın', parser.format_help())
++        descriptions = {a.dest: a.help for a in sub.choices['context']._actions}
++        rendered = ' '.join(sub.choices['context'].format_help().split())
++        for field, part in [('query', 'kahve tarifi'), ('file', 'JSON dosyasından'), ('near_name', 'başlığı'),
++                            ('also', 'ikinci bir ifadeyi'), ('compact_json', 'girintisiz'), ('no_sync', 'yazmadan'),
++                            ('strip_fillers', 'Türkçe soru kalıplarını'), ('share', 'karakter sınırını'),
++                            ('list_mode', 'kısa alıntılarla'), ('jev', 'dış hizmete')]:
++            with self.subTest(field=field):
++                self.assertIn(part, descriptions[field])
++                self.assertIn(part, rendered)
++        for required in ('jev.json', '--project'):
++            self.assertIn(required, descriptions['jev'])
++
++    def test_missing_query_and_no_match_have_different_next_steps(self):
++        with tempfile.TemporaryDirectory() as base, patch.object(sys, 'stdin', io.StringIO()):
++            vault = Path(base) / 'kasa'
++            vault.mkdir()
++            args = ['--vault', str(vault), '--state', str(vault.parent / 'state'), 'context']
++            error, code = self.cli.main(args, return_result=True)
++        self.assertEqual(code, 1)
++        self.assertIn(self.entry.python_command() + ' beyin.py context "kahve tarifi"', self.entry.human_result(error, 'context'))
++        self.assertEqual(error, {'error': 'ValueError', 'message': 'context requires a nonempty query'})
++        empty = self.entry.human_result({'records': [], 'hint': 'Aranmayan klasörler: Finans'}, 'context')
++        self.assertIn('Daha az sözcükle', empty)
++        self.assertTrue(empty.endswith('Aranmayan klasörler: Finans'))
++        note = 'Yazıldığı gibi: vault, state, receipt.'
++        self.assertIn(note, self.entry.human_result({'records': [{'text': note}]}, 'context'))
++
++    def test_preferences_explain_modes_limits_and_privacy(self):
++        prefs = dict(auto_sync=True, interval_minutes=0, context_mode='turn', context_chars=5000, secret_filter=False)
++        report = dict(preferences=prefs, project_context='on', receipt_notice='on',
++                      companion_context={'context_chars': 9400})
++        text = self.entry.human_result(report, 'preferences')
++        for part in ('Not değişikliklerini otomatik kontrol etme: açık', 'her olayda (0 dakika)',
++                     'her mesajda (turn)', 'Mesaj başına varsayılan not sınırı: 5000 karakter',
++                     'Oturum başındaki not sınırı: 9400 karakter', 'kasa dışından komutla', 'sır algılanırsa',
++                     'Yeni sürüm bildirimleri: kapalı', 'zamanı gelen görevleri gösterme: açık',
++                     'İş kaydı hatırlatması: açık', "GitHub'da yeni sürüm arar. Notlarınız gönderilmez.",
++                     'zamanlanmış görev eklenmez'):
++            with self.subTest(part=part):
++                self.assertIn(part, text)
++        prefs.update(interval_minutes=15, secret_filter=True)
++        for mode, label in [('session', 'oturum başında'), ('off', 'kapalı')]:
++            prefs['context_mode'] = mode
++            text = self.entry.human_result(report, 'preferences')
++            self.assertIn(f'{label} ({mode})', text)
++            self.assertIn('Kontrol aralığı: 15 dakika', text)
++            self.assertIn('Sır süzgeci: açık', text)
++
++    def test_doctor_explains_first_use_pending_work_and_read_only_search(self):
++        for state, phrase in [('never_seen', 'notların sohbete otomatik eklenmesi için /hooks'),
++                              ('observed_metadata', 'oturumunuzdan bilgi alıyor'),
++                              ('pending', 'Bekleyen oturum bilgilerini işlemek'),
++                              ('needs_attention', 'Aşağıdaki uyarıları inceleyin')]:
++            with self.subTest(state=state):
++                self.assertIn(phrase, self.entry.human_result({'status': state}, 'doctor'))
++        for read in (True, False):
++            first = self.entry.doctor_opening_lines(dict(state_writable=False, first_sync_done=read), 1, 'py -3')[0]
++            self.assertIn('yazma izni olan bir terminalde', first)
++            self.assertEqual('son okunan notlarla' in first, read)
++
++    def test_doctor_separates_private_from_exposed_without_naming_notes(self):
++        report = {'status': 'needs_attention', 'parts_off': ['jobs/receipt-gate'],
++                  'hook-health.json': {'sync': {'status': 'conflict'}}, 'hook-error.json': {'error': 'OSError'},
++                  'sync_privacy': {'privacy_open_count': 1, 'privacy_frontmatter_count': 3, 'source': 'Sentetik.md'}}
++        text = self.entry.human_result(report, 'doctor')
++        for part in ('eksik iş kayıtları sayılmıyor', 'aynı kimliği (id)', '2 notun gizlilik alanını bu sürüm tanıyor',
++                     '1 notta gizlilik ayarı etkisiz', 'visibility: private', 'visibility: internal',
++                     'otomatik bağlantıda hata', 'beyin.py sync'):
++            with self.subTest(part=part):
++                self.assertIn(part, text)
++        self.assertNotIn('Sentetik.md', text)
++        report['hook-health.json']['sync']['status'] = 'degraded'
++        self.assertIn('Notları yeniden okumak', self.entry.human_result(report, 'doctor'))
++
++    def test_update_preview_distinguishes_plan_and_live_registration_without_dashes(self):
++        ownership = {'hooks/codex': {'state': 'replaced', 'files': {'a.json': 'skip'}, 'registered': {'a.json': ['Stop']}}}
++        plan = dict(status='plan', current_version='1', version='2', files={}, hook_ownership=ownership)
++        text = self.entry.human_result(plan, 'update')
++        self.assertIn('a.json: değişmeyecek', text)
++        self.assertIn('Çift çalışmayı önlemek', text)
++        self.assertNotRegex(text, r'[\u2013\u2014]')
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tests/v3_outside_secret_refusal_test.py b/tests/v3_outside_secret_refusal_test.py
+index ff30b3eb6..8bb6344f5 100644
+--- a/tests/v3_outside_secret_refusal_test.py
++++ b/tests/v3_outside_secret_refusal_test.py
+@@ -108,9 +108,10 @@ class OutsideSecretRefusalTest(unittest.TestCase):
+     def test_preferences_view_says_outside_writes_with_a_secret_are_refused(self):
+         done = run_python(self.vault / 'beyin.py', ['preferences', '--human'], self.repo, self.env)
+         self.assertEqual(done.returncode, 0, done.stderr)
+-        self.assertIn('Sır süzgeci: kapalı (vault dışından çalışan CLI not, görev, receipt ve checkpoint yazmalarında sır '
+-                      'varsa yazma reddedilir; web sayfası, Yakala ve ingest-server kapsamda değil)',
+-                      done.stdout.decode('utf-8'))
++        text = done.stdout.decode('utf-8')
++        for part in ('Sır süzgeci: kapalı', 'kasa dışından komutla', 'sır algılanırsa kayıt yapılmaz',
++                     "web sayfasını, Yakala'yı ve ingest-server komutunu kapsamaz"):
++            self.assertIn(part, text)
+ 
+     def test_journey_publication_outside_accepts_no_free_text_or_secret(self):
+         code, result, _ = self.run_cli(self.repo, 'journey', '--write', KEY)
+diff --git a/tests/v3_parts_file_test.py b/tests/v3_parts_file_test.py
+index 091c479f3..df7c452ea 100644
+--- a/tests/v3_parts_file_test.py
++++ b/tests/v3_parts_file_test.py
+@@ -266,14 +266,16 @@ class InstalledVaultTest(unittest.TestCase):
+         result = start()
+         message = result.get('systemMessage', '')
+         self.assertIn('.beyin-parts.json okunamadı', message)
++        self.assertIn('iş kaydı kontrolü de durdu', message)
++        self.assertRegex(message, r'(?:python3|py -3) beyin\.py doctor')
+         for name in ALL_SWITCHES:
+             self.assertIn(name, message)
+-        self.assertIn('doctor', message)
+         self.assertIn(message, result['hookSpecificOutput']['additionalContext'])
+         self.assertNotIn('systemMessage', start())
+         self.assertNotIn(b'.beyin-parts.json', self.gate_hook('UserPromptSubmit', prompt='devam'))
+         self.write(parts.PARTS_FILE, '{"parts":{"jobs/receipt-gate":"off","hooks/codex":"PRIVATE"}}')
+         message = start('partial')['systemMessage']
++        self.assertIn('tanınmayan ayar var', message)
+         self.assertIn('hooks/codex', message)
+         self.assertNotIn('PRIVATE', message)
+         self.assertNotIn('receipt', message)
+diff --git a/tests/v3_preferences_test.py b/tests/v3_preferences_test.py
+index 77b53cede..d95ea6e17 100644
+--- a/tests/v3_preferences_test.py
++++ b/tests/v3_preferences_test.py
+@@ -820,7 +820,7 @@ class PreferencesTest(unittest.TestCase):
+         human_default = beyin_entry.human_result(current, 'preferences')
+         self.assertIn('Kisi sablonu: otomatik (seed)', human_default)
+         self.assertIn('Oturum hedefi: kapali', human_default)
+-        self.assertIn('Receipt hatirlatma bildirimi: kapali', human_default)
++        self.assertIn('İş kaydı hatırlatması: kapalı', human_default)
+         self.assertIn('Baglam doluluk hatirlatmasi: kapali', human_default)
+ 
+         # Updating context_fill and toggling person_template/session_goal/receipt_notice persists and renders in human mode.
+@@ -837,7 +837,7 @@ class PreferencesTest(unittest.TestCase):
+         human_on = beyin_entry.human_result(reloaded, 'preferences')
+         self.assertIn('Kisi sablonu: kapali (off)', human_on)
+         self.assertIn('Oturum hedefi: acik', human_on)
+-        self.assertIn('Receipt hatirlatma bildirimi: acik', human_on)
++        self.assertIn('İş kaydı hatırlatması: açık', human_on)
+         self.assertIn('Baglam doluluk hatirlatmasi: acik (ilk esik 120000, tekrar 60000 token)', human_on)
+ 
+         # UTF-8 BOM context-fill.json is accepted on read; double BOM is invalid.
+diff --git a/tests/v3_privacy_frontmatter_test.py b/tests/v3_privacy_frontmatter_test.py
+index 5e30cf77c..a3936b0bc 100644
+--- a/tests/v3_privacy_frontmatter_test.py
++++ b/tests/v3_privacy_frontmatter_test.py
+@@ -460,7 +460,7 @@ class PrivacyFrontmatterTest(unittest.TestCase):
+         spec.loader.exec_module(entry)
+         human = entry.human_result(doctor, 'doctor', '3.19.0')
+         self.assertNotIn('Her şey yolunda', human)
+-        self.assertIn('Gizlilik yazımı uyarısı: 2 notun gizlilik alanı standart dışı yazılmış', human)
++        self.assertIn('Gizlilik yazımı uyarısı: 2 notun gizlilik alanını bu sürüm tanıyor', human)
+         for leaked in ('Saglik Raporu', 'Banka Sifresi', 'CANARY'):
+             self.assertNotIn(leaked, human)
+ 
+@@ -469,7 +469,7 @@ class PrivacyFrontmatterTest(unittest.TestCase):
+         spec = importlib.util.spec_from_file_location('beyin_entry_privacy_open', ROOT / 'scripts/beyin_entry.py')
+         entry = importlib.util.module_from_spec(spec)
+         spec.loader.exec_module(entry)
+-        recognized, ineffective = 'Bu sürüm onları tanıyor', 'gizlilik isteği gibi duran ama notu gizlemeyen'
++        recognized, ineffective = 'gizlilik alanını bu sürüm tanıyor', 'gizlilik ayarı etkisiz'
+         self.write_note('notes/Maas Pazarligi.md', '---\nis_private: true\n---\nZirkon OPEN_CANARY.\n')
+         for extra, spellings in ((None, 0), ('notes/Saglik Raporu.md', 1)):
+             with self.subTest(spellings=spellings):

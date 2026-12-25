@@ -1,0 +1,958 @@
+diff --git a/HAKEM.md b/HAKEM.md
+new file mode 100644
+index 000000000..f96fdc733
+--- /dev/null
++++ b/HAKEM.md
+@@ -0,0 +1,48 @@
++MERGE
++
++This verdict covers the repaired worktree. The submitted MOC cache exposed a newly private title.
++The runtime changes are in c1ba07704. The last commit only adds RAPOR.md.
++
++## What a person waits for
++
++Median milliseconds from b29a5981a to each version, including Python startup and human output.
++The author used Python 3.14.10. I used 3.11.14 on macOS and alternated fresh processes.
++
++| Command | Author, notes | Author, ms | Mine, notes | Repaired, ms | My Markdown opens |
++|---|---:|---:|---:|---:|---:|
++| context | 300 | 186 → 131 | 160 | 152 → 111 | 145 → 5 |
++| context | 5,000 | 1,047 → 457 | 3,200 | 567 → 339 | 2,909 → 5 |
++| triage | 5,000 | 4,312 → 1,228 | 3,200 | 921 → 440 | 6,164 → 3,212 |
++| moc | 5,000 | 5,956 → 3,921 | 3,200 | 868 → 760 | 6,400 → 6,109 |
++
++I used 13 folders, Turkish gardening and craft notes of varying lengths, every eleventh private,
++one in four without a title field, and two syncs over two seconds apart. I counted opens separately.
++Seven runs per version for context, five for the other commands. A second seven-run search
++measured 345 → 181 ms. The clock varied, but the same five files were read on both repeats.
++“fesleğen sulama” returned the same 1,455 bytes and five hits. Digest and map bytes also matched.
++Saving 41 ms in a small vault is subtle. Saving 163–228 ms per large search and nearly half
++a second on triage is noticeable. The repaired map still takes longer than half a second.
++
++## What broke and what I changed
++
++- A same-size public-to-private edit during indexing kept the same simulated coarse timestamps
++  and inode. The baseline omitted the link. The lane wrote “Ev adresi” into the map.
++  I removed label reuse and the one-read assertion. Visibility and title now come from one
++  fresh read per remaining candidate. The map still skips unnecessary attachment lookups.
++  Before repair, three paired runs measured 1,253 → 715 ms and 6,400 → 3,200 opens.
++- Both original versions printed a private replacement's heading during triage. I check the
++  second read against the authorized header, including indented dividers. Tests cover a plain
++  note, a BOM, an indented divider and an open note with legacy Turkish bytes.
++- I exercised an old SQLite signature epoch and required the next eligible search hit to win.
++  All 52 focused tests passed on both Python 3.11 and 3.14, including handwritten MOC preservation.
++
++## Limits and next step
++
++Six equal-size internal/private edits with restored mtime gave the right search output every time.
++Swapping runtime versions in the same 160-note vault preserved output through upgrade and rollback.
++The first search opened 470 Markdown files after upgrade and 465 after rollback, then 5 and 145
++respectively after settling. Warm results do not predict that first wait.
++Windows, cloud storage and the other command timings remain unverified.
++
++**Next step** — Repeat the edit and upgrade sequence on Windows 3.11 with a OneDrive vault,
++recording the first and settled search times and checking each result for private text.
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..a88bb590f
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,92 @@
++# Verdict
++
++On 5,000 synthetic notes, `context` users waited 457 ms instead of 1,047 ms, with Markdown opens falling from 4,782 to one. Median `triage` time fell 72% and `moc` time fell 34%, though both still took over a second. Merge the three speedups now and keep the half-second target open for six of the eight supported commands at this size.
++
++## Measurement
++
++I compared the runtime from b29a5981a with this lane using CPython 3.14.10 on shared macOS.
++The harness alternates versions for seven fresh processes each and reports median wall time,
++including startup and output capture. A separate run counts Python Markdown read opens and realpath calls.
++Git was absent from the synthetic PATH. The process counter stayed at zero for all nine commands.
++Each vault has 20 knowledge folders, short Turkish notes with one link each, 252 rotating dates,
++every 23rd note private, an installed-layout launcher, a warm code cache and a twice-synced index.
++I used `beyin.py COMMAND --human`, checked that `context kalibrasyon42` hit not42.md, and moved
++each generated MOC outside the vault before the next sample. `status` exits 2 and suggests doctor.
++
++Each pair is before → after. Single work counts stayed the same.
++
++| Command | 300 notes (ms) | Opens | Realpaths | 5,000 notes (ms) | Opens | Realpaths |
++|---|---:|---:|---:|---:|---:|---:|
++| doctor | 265.9→252.0 | 586→300 | 457→172 | 1602.3→739.4 | 9782→5000 | 4953→172 |
++| recap | 149.5→130.7 | 286→0 | 326→41 | 1817.5→1727.8 | 4782→0 | 4822→41 |
++| triage | 332.7→243.1 | 586→300 | 331 | 4312.4→1228.3 | 9782→5000 | 4827 |
++| journey | 173.2→161.4 | 286 | 599→313 | 2029.9→1786.5 | 4782 | 9591→4809 |
++| lint | 163.5→141.3 | 586 | 616→317 | 2938.3→2748.0 | 9782 | 10016→5017 |
++| moc | 223.2→182.8 | 600→300 | 1809→910 | 5955.7→3921.0 | 10000→5000 | 29805→14806 |
++| context | 185.5→130.5 | 286→1 | 307→23 | 1046.8→456.7 | 4782→1 | 4803→23 |
++| status | 163.3→311.4 | 0 | 8 | 107.5→152.8 | 0 | 8 |
++| help | 53.4→53.3 | 0 | 0 | 60.3→57.1 | 0 | 0 |
++
++Repeat on the same checkout with the original revision available locally. Pass one command name at a time for 5,000 notes. I reused the staged pair between commands to exclude setup.
++
++```sh
++python3.14 tests/v3_command_benchmark.py --before b29a5981a 300
++python3.14 tests/v3_command_benchmark.py --before b29a5981a 5000 context
++```
++
++Substitute each row name for context. The timed runs use only the local files, SQLite and Python.
++The first 5,000-note pair gave context 1199.5→455.6 ms and recap 775.7→423.8 ms.
++The first doctor pairs were 350.0→506.4 ms at 300 and 1281.9→955.4 ms at 5,000.
++The table uses the repeats for all three. The early small-vault doctor slowdown did not repeat.
++Only context and help cleared 500 ms at 5,000. All eight supported commands cleared it at 300
++on the reported runs. The status error was slower at both sizes despite identical counted work.
++The clock varied substantially, especially for recap. Its file savings reproduced.
++
++## Implementation and review
++
++- `beyin_v3.py` uses the existing settled signatures to rank explicit context and opening snapshots.
++  It rechecks selected sources and the term dictionary against live bytes, retries once on change
++  and returns no records on a second race. Review the project, homepage and private-note gates.
++- `beyin_v3_triage.py` reuses the privacy-checked header for dates and titles and caches repeated
++  date conversions for one scan. A missing title can still need a body read. Creation dates win.
++- `beyin_v3_lint.py` and `beyin_v3_recap.py` resolve each vault root once per scan.
++  MOC keeps labels from the index walk and rechecks the file identity and change time.
++  Changed files, uncertain timestamps and aliases use the regular reader. Review private replacements
++  outside the map folder, folder casing and edits while a map is being assembled.
++
++## Verification
++
++All 233 tests passed on Python 3.14, one module at a time. The nine new work-count and privacy
++tests also passed on 3.11, 3.12 and 3.13. The product files above live in `template/.claude/scripts/`.
++Repeat each with `PYTHONPATH=tests:. python3.14 -m unittest tests.v3_command_work_test`,
++substituting the module name below.
++
++- `v3_command_work_test` (9), `v3_cli_context_test` (40), `v3_recap_test` (6), `v3_journey_test` (14)
++- `v3_knowledge_lint_test` (100), `v3_lint_read_errors_test` (5)
++- `v3_triage_test` (54), `v3_triage_private_metadata_test` (5)
++
++## Next steps by expected value
++
++1. **M**. Remove up to 5,000 extra doctor header reads on settled vaults. Start by comparing
++   `knowledge_freshness` with sync's saved records on generated, private and date-only files.
++   Preserve the existing date semantics and revalidate the latest source before naming it.
++2. **M**. Cut three full doctor JSON passes, about 15,000 decodes at 5,000 notes. Its work count
++   stayed at 30,010 loads. Pass one ordered records snapshot to completion, validity and
++   supersession diagnostics. Keep independent errors and compare private-name output.
++3. **L**. Avoid most link parsing on repeat lint runs. First prototype a bounded cache of
++   outgoing edges keyed by content hash. Recheck visibility, retirement and live target errors
++   each time, including links from outside a selected folder.
++
++## Tried and rejected
++
++- A single walk for MOC missed differently cased folder names on this Mac and could keep a
++  label after the source turned private. Both cases failed in tests. The second listing stays.
++- Dropping lint's late read would hide a source removed after indexing. I kept the error contract.
++- I left `status` alone. Treating a quick unknown-command response as a working health check
++  would misrepresent what a person gets.
++
++## Not checked
++
++No full suite, Windows or Linux run, real vaults, network, Git-backed doctor, cloud drives,
++large attachments, cold builds or long-term memory measurements. The synthetic corpus does
++not model a large receipt history. A sub-500 ms median on this fixture is no tail-latency guarantee.
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 5cd474920..2b603a3c1 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -2853,9 +2853,33 @@ class MemoryStore:
+ 
+     def retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, strict=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False, term_dictionary=False):
+         # explicit=True is the `beyin.py context` command: see the unscoped explicit rules below.
+-        return self._retrieve(query, project, audience, statuses, limit, budget_chars, strict=strict, today=today,
+-                              explicit=explicit, share=share, list_mode=list_mode, also=also, near_name=near_name,
+-                              term_dictionary=term_dictionary)
++        retrieve = self._checked_retrieval if explicit and not strict else self._retrieve
++        return retrieve(query, project=project, audience=audience, statuses=statuses, limit=limit,
++                        budget_chars=budget_chars, strict=strict, today=today, explicit=explicit, share=share,
++                        list_mode=list_mode, also=also, near_name=near_name, term_dictionary=term_dictionary)
++
++    def _checked_retrieval(self, query, *, project, audience, **options):
++        """Rank with sync's settled signatures, then verify the actual selection from disk.
++
++        As with passage search, a match is only a ranking hint. If a winner changed while
++        ranking, retry with full reads so the next note can take its place.
++        """
++        records, unchanged = self._signed_records()
++        superseded = self._superseded_ids(records)
++        for check in (unchanged, None):
++            eligible, stale = self._eligible(audience, project, records=records, unchanged=check)
++            result = self._retrieve(query, project=project, audience=audience, **options,
++                                    _verified=(eligible, stale, superseded))
++            selected = {r["id"] for r in result["records"]}
++            # An opt-in dictionary can contribute without appearing among the results.
++            verify = [r for r in eligible if r["id"] in selected or
++                      (options.get("term_dictionary") and r["source"] == TERM_DICTIONARY_SOURCE)]
++            current, _ = self._eligible(audience, project, records=verify)
++            if len(current) == len(verify):
++                return result
++        # Concurrent edits on both attempts: keep the normal result shape, including list mode.
++        return self._retrieve(query, project=project, audience=audience, **options,
++                              _verified=([], stale, superseded))
+ 
+     def candidates(self, query, project=None, audience="internal", statuses=None, limit=32, strict=False, today=None,
+                    *, due_tiebreak=False):
+@@ -2878,9 +2902,9 @@ class MemoryStore:
+         plain_notes=False leaves out notes with neither a date, a status nor a kind. Nothing orders
+         those but their id, the hash of the path: every session would open with the same few old ones.
+         """
+-        return self._retrieve("", project=project, audience=audience, statuses=("active", "waiting", "inbox"),
+-                              limit=limit, budget_chars=budget_chars, snapshot=True if plain_notes else "marked",
+-                              today=today)
++        return self._checked_retrieval("", project=project, audience=audience, statuses=("active", "waiting", "inbox"),
++                                       limit=limit, budget_chars=budget_chars, snapshot=True if plain_notes else "marked",
++                                       today=today)
+ 
+     def due_tasks_context(self, audience="internal", budget_chars=1500, limit=5, project=None, today=None):
+         """Bounded due task snapshot when ambient snapshot is skipped."""
+diff --git a/template/.claude/scripts/beyin_v3_lint.py b/template/.claude/scripts/beyin_v3_lint.py
+index f0b286861..dfa1f3db0 100644
+--- a/template/.claude/scripts/beyin_v3_lint.py
++++ b/template/.claude/scripts/beyin_v3_lint.py
+@@ -368,15 +368,17 @@ def _read_note_text(path):
+     return data.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
+ 
+ 
+-def _note_metadata(vault_root, path, *, include_withheld=False, include_content=False):
++def _note_metadata(vault_root, path, *, include_withheld=False, include_content=False, relative=None):
+     """Read note metadata or flag a withheld path or unparseable frontmatter for the index.
+ 
+     With include_content, return the metadata, parsed body and source text from the same read.
+     """
+     from beyin_v3_sync import _has_conflict_markers, parse
+     try:
+-        relative = path.relative_to(vault_root).as_posix()
+-        if path.is_symlink() or not path.resolve().is_relative_to(vault_root.resolve()):
++        if relative is None:  # direct caller without the walk's canonical root and relative name
++            relative = path.relative_to(vault_root).as_posix()
++            vault_root = vault_root.resolve()
++        if path.is_symlink() or not path.resolve().is_relative_to(vault_root):
+             return None
+         if _withheld_path(relative):
+             return _WITHHELD_SENTINEL if include_withheld and path.is_file() else None
+@@ -406,12 +408,12 @@ def _note_metadata(vault_root, path, *, include_withheld=False, include_content=
+     return (metadata, body, text) if include_content else metadata
+ 
+ 
+-def build_vault_index(vault_root):
+-    """Build fast lookup table of markdown files in the vault."""
++def build_vault_index(vault_root, *, withheld_only=False):
++    """Index the vault, or return only the set of withheld paths for a map."""
+     from beyin_v3_sync import _hash
+-    vault_root = Path(vault_root)
++    vault_root = Path(vault_root).resolve()
+     if not vault_root.exists():
+-        return {"by_rel": {}, "by_basename": {}, "attachments": {}}
++        return set() if withheld_only else {"by_rel": {}, "by_basename": {}, "attachments": {}}
+ 
+     files_by_rel = {}
+     files_by_basename = defaultdict(list)
+@@ -428,30 +430,26 @@ def build_vault_index(vault_root):
+             and d.casefold() not in EXCLUDED_DIR_NAMES
+             and not (Path(root) / d).is_symlink()
+         ]
++        directory = Path(root)
++        prefix = directory.relative_to(vault_root).as_posix()
++        prefix = '' if prefix == '.' else prefix + '/'
+         for f in files:
+             if f.startswith("."):
+                 continue
+-            full_path = Path(root) / f
++            full_path = directory / f
++            rel_path = prefix + f
+             if not f.lower().endswith(".md"):
+-                # Images, PDFs and other attachments: Obsidian finds them by name anywhere.
+-                try:
+-                    rel_path = full_path.relative_to(vault_root).as_posix()
+-                except ValueError:
+-                    continue
+-                if not full_path.is_symlink():
++                # Only lint needs to resolve attachments.
++                if not withheld_only and not full_path.is_symlink():
+                     (withheld_attachments if _withheld_path(rel_path) else attachments)[_norm_key(f)].append(rel_path)
+                 continue
+-            try:
+-                rel_path = full_path.relative_to(vault_root).as_posix()
+-            except ValueError:
+-                continue
+             if f.casefold() in EXCLUDED_FILE_NAMES:
+-                # Never read here, but a link to an existing AGENTS.md or Codex.md is not broken.
++                # Lint skips these names. A map lists them but they cannot retire other notes.
+                 if full_path.is_file() and not full_path.is_symlink():
+                     withheld_paths.append(rel_path)
+                 continue
+ 
+-            metadata = _note_metadata(vault_root, full_path, include_withheld=True)
++            metadata = _note_metadata(vault_root, full_path, include_withheld=True, relative=rel_path)
+             if metadata is _UNPARSEABLE_FRONTMATTER or metadata is _WITHHELD_SENTINEL:
+                 withheld_paths.append(rel_path)
+                 continue
+@@ -471,10 +469,13 @@ def build_vault_index(vault_root):
+         rel_path = record['source']
+         if _withheld_metadata(record) or record['id'] in retired:
+             withheld_paths.append(rel_path)
+-        else:
++        elif not withheld_only:
+             files_by_rel[_norm_key(rel_path)] = rel_path
+             files_by_basename[_norm_key(Path(rel_path).stem)].append(rel_path)
+ 
++    if withheld_only:
++        return {_norm_key(path) for path in withheld_paths}
++
+     withheld_by_rel = {}
+     withheld_by_basename = defaultdict(list)
+     for rel_path in withheld_paths:
+@@ -1098,7 +1099,7 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
+         return gate(dict(metadata, source=source, homepage_dependencies=[]))
+     moc_remote = remote(moc_metadata, moc_rel)
+ 
+-    withheld_paths = build_vault_index(vault_root)["withheld_by_rel"]
++    withheld_paths = build_vault_index(vault_root, withheld_only=True)
+ 
+     # Collect notes in folder (excluding moc itself)
+     notes_by_category = defaultdict(list)
+@@ -1111,15 +1112,16 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
+             f_path = Path(root) / f
+             if f_path == moc_path or os.path.realpath(f_path) == moc_real:
+                 continue
+-            note = _note_metadata(vault_root, f_path, include_content=True)
+-            if note is None:
+-                continue
+-            metadata, body, content = note
+-
+             rel_to_vault = f_path.relative_to(vault_root).as_posix()
+             # Lint leaves these file names unread; a map lists such a note like any other.
+             if _norm_key(rel_to_vault) in withheld_paths and f.casefold() not in EXCLUDED_FILE_NAMES:
+                 continue
++            # A same-size privacy edit can share the index walk's timestamp.
++            # Get the title and visibility together from the current bytes.
++            note = _note_metadata(vault_root, f_path, include_content=True, relative=rel_to_vault)
++            if note is None:
++                continue
++            metadata, body, content = note
+             reason = _moc_skip_reason(metadata, rel_to_vault, scopes, moc_scope, moc_rank)
+             if reason is not None:
+                 skipped[reason] += 1
+diff --git a/template/.claude/scripts/beyin_v3_recap.py b/template/.claude/scripts/beyin_v3_recap.py
+index da79f7535..ffc30db2a 100644
+--- a/template/.claude/scripts/beyin_v3_recap.py
++++ b/template/.claude/scripts/beyin_v3_recap.py
+@@ -103,20 +103,19 @@ def _safe_regular_file(path: Path, vault: Path, *, max_bytes: int = MAX_READ_BYT
+         rel = path.relative_to(vault_root)
+     except (OSError, ValueError):
+         return False
++    return _safe_from_root(vault_root, rel, path, max_bytes)
++
++
++def _safe_from_root(vault_root, rel, path, max_bytes):
++    """Walk a relative name from the already resolved root. No child is cached."""
+     current = vault_root
+-    for part in rel.parts:
+-        current = current / part
+-        try:
+-            info = os.lstat(current)
+-        except OSError:
+-            return False
+-        if _is_link_or_reparse(info):
+-            return False
+     try:
+-        final_info = os.lstat(path)
+-        if _is_link_or_reparse(final_info) or not stat.S_ISREG(final_info.st_mode):
+-            return False
+-        if final_info.st_nlink > 1 or final_info.st_size > max_bytes:
++        for part in rel.parts[:-1]:
++            current = current / part
++            if _is_link_or_reparse(os.lstat(current)):
++                return False
++        info = os.lstat(path)
++        if _is_link_or_reparse(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink > 1 or info.st_size > max_bytes:
+             return False
+         return path.resolve().is_relative_to(vault_root)
+     except (OSError, ValueError):
+@@ -157,7 +156,7 @@ def source_filter(vault: Path, state: Path | None, *, index_walk_skips=()):
+         if reference and dir_key(relative.parts[0]) == 'receipts':
+             return False
+         path = vault / relative
+-        return _safe_regular_file(path, vault) and _scan_allowed(
++        return _safe_from_root(vault, relative, path, MAX_READ_BYTES) and _scan_allowed(
+             path, vault, keys, index_walk_skips=index_walk_skips, root_excluded=rkeys)
+ 
+     return allowed
+diff --git a/template/.claude/scripts/beyin_v3_triage.py b/template/.claude/scripts/beyin_v3_triage.py
+index 63d98d02b..40df53cbc 100644
+--- a/template/.claude/scripts/beyin_v3_triage.py
++++ b/template/.claude/scripts/beyin_v3_triage.py
+@@ -2,6 +2,7 @@
+ from __future__ import annotations
+ 
+ from datetime import datetime, timezone
++from functools import lru_cache
+ import json
+ import os
+ from pathlib import Path, PureWindowsPath
+@@ -140,17 +141,20 @@ def _note_frontmatter_timestamp(path: Path, front_keys: tuple[str, ...], onerror
+     return None
+ 
+ 
+-def _note_age_and_source(path: Path, now: float) -> tuple[float, str]:
++_CREATED = ('created', 'created_at', 'date', 'tarih')
++_UPDATED = ('updated_at', 'updated', 'modified')
++
++
++def _note_age_and_source(path: Path, now: float, values, parse_date) -> tuple[float, str]:
+     """Age of a knowledge note in days and the date source used ('created', 'updated', or 'mtime').
+     Prioritizes creation date for knowledge production rhythm (#469).
+     """
+-    ts_created = _note_frontmatter_timestamp(path, ('created', 'created_at', 'date', 'tarih'))
+-    if ts_created is not None:
+-        return max(0.0, (now - ts_created) / 86400.0), 'created'
+-
+-    ts_updated = _note_frontmatter_timestamp(path, ('updated_at', 'updated', 'modified'))
+-    if ts_updated is not None:
+-        return max(0.0, (now - ts_updated) / 86400.0), 'updated'
++    for source, keys in (('created', _CREATED), ('updated', _UPDATED)):
++        for key in keys:
++            if raw := values.get(key):
++                ts = parse_date(raw) if len(raw) <= 64 else _parse_timestamp(raw)
++                if ts is not None:
++                    return max(0.0, (now - ts) / 86400.0), source
+ 
+     try:
+         mtime = path.stat().st_mtime
+@@ -289,7 +293,7 @@ def _scan_exclusion_keys(vault, state):
+     return keys, root_keys(report)
+ 
+ 
+-def _scan_front_values(path, keys):
++def _scan_front_values(path, keys, *, header=None):
+     """Frontmatter values, or None when the header cannot be read closed.
+ 
+     A private note whose header is a BOM, longer than the old 4 KiB peek, unterminated, or not
+@@ -329,12 +333,14 @@ def _scan_front_values(path, keys):
+                         metadata, _ = parse(''.join(lines) if line.startswith('---') else note_text(path.read_bytes()[:limit]))
+                     except (TypeError, ValueError, RecursionError):
+                         return None
++                    if header is not None:
++                        header.extend(lines)
+                     return {key: fold(str(metadata[key])).strip() for key in keys
+                             if key in metadata and metadata[key] is not None}
+     return None
+ 
+ 
+-def _scan_allowed(path, vault, excluded, onerror=None, *, index_walk_skips=(), root_excluded=frozenset()):
++def _scan_allowed(path, vault, excluded, onerror=None, *, index_walk_skips=(), root_excluded=frozenset(), header=None):
+     from beyin_v3_index import dir_key
+     try:
+         parts = path.relative_to(vault).parts[:-1]
+@@ -346,7 +352,7 @@ def _scan_allowed(path, vault, excluded, onerror=None, *, index_walk_skips=(), r
+             return False
+         if not _is_safe_file(path, onerror=onerror):
+             return False
+-        values = _scan_front_values(path, ('visibility', 'trust', 'trusted', 'status', 'durum', 'kind'))
++        values = _scan_front_values(path, ('visibility', 'trust', 'trusted', 'status', 'durum', 'kind'), header=header)
+         if values is None:
+             return False
+         # Missing visibility keeps the internal default. Anything else must be public or internal:
+@@ -774,6 +780,28 @@ def scan_stale_threads(vault: Path, now: float, stale_days: int = 14, state: Pat
+     return report
+ 
+ 
++def _digest_heading(path, header):
++    """None if the second read no longer has the header that passed the privacy check."""
++    from beyin_v3_compact import _frontmatter_end
++    head = read_head(path)
++    lines = head.splitlines()
++    if header:
++        if lines[:len(header)] != ''.join(header).removeprefix('\ufeff').splitlines():
++            return None
++        if not header[-1].startswith('---'):
++            # As in _scan_front_values, an indented divider can precede more metadata.
++            from beyin_v3_sync import parse
++            try:
++                parse(head)
++            except ValueError:
++                return None
++    elif lines:
++        # A UTF-16 BOM decodes as two replacements. A lone bad byte can be Turkish text.
++        if lines[0].lstrip('\ufeff').strip() == '---' or (head.startswith('\ufffd\ufffd') and '\0' in head):
++            return None
++    return _heading_title(lines[_frontmatter_end(lines):])
++
++
+ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: Path | None = None) -> dict:
+     try:
+         from beyin_v3_projections import is_distillation_path_excluded
+@@ -782,7 +810,6 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state:
+             folded = relative.casefold()
+             return folded.startswith('knowledge/v3/') or folded in ('knowledge/index.md', 'knowledge/log.md')
+     from beyin_v3 import _path_redirected
+-    from beyin_v3_compact import _frontmatter_end
+     from beyin_v3_index import dir_key
+ 
+     vault = Path(vault).resolve()
+@@ -800,6 +827,9 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state:
+ 
+     knowledge_folders = _find_top_matching_dirs(vault, is_knowledge_dir, onerror=scan_error)
+     seen_dirs = {_path_key(folder) for folder in knowledge_folders}
++    # Local midnight depends on the machine's time zone. Reuse it within this scan only.
++    parse_date = lru_cache(maxsize=512)(_parse_timestamp)
++    digest_keys = (*_CREATED, *_UPDATED, 'title', 'baslik')
+ 
+     for starter in ('knowledge', '🧠 500-Knowledge', '500-Knowledge', 'decisions'):
+         f = vault / starter
+@@ -824,8 +854,9 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state:
+             for f in files:
+                 file_path = Path(root) / f
+                 rel = file_path.relative_to(vault).as_posix()
++                header = []
+                 if (file_path.suffix.lower() != '.md' or is_distillation_path_excluded(rel) or not _scan_allowed(
+-                        file_path, vault, excluded, onerror=scan_error, root_excluded=root_excluded)):
++                        file_path, vault, excluded, onerror=scan_error, root_excluded=root_excluded, header=header)):
+                     continue
+ 
+                 f_key = _path_key(file_path)
+@@ -833,18 +864,19 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state:
+                     continue
+                 seen_files.add(f_key)
+ 
+-                age, date_source = _note_age_and_source(file_path, now)
++                # Keep the digest's YAML labels and date precedence, using the same bytes
++                # that passed the privacy check. Only a missing title needs the body.
++                values = _front_values(''.join(header), digest_keys, fold_values=False)
++                age, date_source = _note_age_and_source(file_path, now, values, parse_date)
+                 if age <= digest_days:
+-                    title = ''
+-                    try:
+-                        head = read_head(file_path)
+-                        val = _front_values(head, ('title', 'baslik'), fold_values=False)
+-                        title = val.get('title') or val.get('baslik') or ''
+-                        if not title:
+-                            lines = head.splitlines()
+-                            title = _heading_title(lines[_frontmatter_end(lines):])
+-                    except OSError:
+-                        pass
++                    title = values.get('title') or values.get('baslik')
++                    if not title:
++                        try:
++                            title = _digest_heading(file_path, header)
++                            if title is None:
++                                continue
++                        except OSError:
++                            pass
+ 
+                     if not title:
+                         title = Path(f).stem
+@@ -857,8 +889,10 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state:
+                     })
+ 
+     outcomes_file = vault / 'outcomes.md'
+-    if _scan_allowed(outcomes_file, vault, excluded, onerror=scan_error, root_excluded=root_excluded):
+-        age, date_source = _note_age_and_source(outcomes_file, now)
++    header = []
++    if _scan_allowed(outcomes_file, vault, excluded, onerror=scan_error, root_excluded=root_excluded, header=header):
++        values = _front_values(''.join(header), digest_keys, fold_values=False)
++        age, date_source = _note_age_and_source(outcomes_file, now, values, parse_date)
+         if age <= digest_days:
+             recent_items.append({
+                 'path': 'outcomes.md',
+diff --git a/tests/v3_command_benchmark.py b/tests/v3_command_benchmark.py
+new file mode 100644
+index 000000000..bac4faeac
+--- /dev/null
++++ b/tests/v3_command_benchmark.py
+@@ -0,0 +1,126 @@
++"""Fresh-process human CLI medians and a separate untimed work count on generated notes."""
++import argparse
++import hashlib
++import json
++import os
++from pathlib import Path
++import shutil
++import statistics
++import subprocess
++import sys
++import tempfile
++import time
++
++ROOT = Path(__file__).resolve().parents[1]
++COMMANDS = ('doctor', 'recap', 'triage', 'journey', 'lint', 'context', 'status', 'help', 'moc')
++
++# Run from the synthetic vault. Count open attempts (including missing optional files)
++# and decoding calls, not note text. No per-call instrumentation in the wall samples.
++COUNT = """
++import json, os, sys
++counts = dict(markdown=0, loads=0, realpath=0, children=0)
++def audit(event, args):
++    if event == 'open' and isinstance(args[0], str) and args[0].lower().endswith('.md') and not (args[2] & os.O_WRONLY):
++        counts['markdown'] += 1
++    if event == 'subprocess.Popen':
++        counts['children'] += 1
++def counted(fn, name):
++    def call(*args, **kwargs):
++        counts[name] += 1
++        return fn(*args, **kwargs)
++    return call
++sys.addaudithook(audit)
++json.loads = counted(json.loads, 'loads')
++os.path.realpath = counted(os.path.realpath, 'realpath')
++sys.argv.pop(0)
++__file__ = sys.argv[0]
++sys.path[0] = os.getcwd()
++try:
++    exec(compile(open(__file__, 'rb').read(), __file__, 'exec'))
++finally:
++    print(json.dumps(counts), file=sys.stderr)
++"""
++
++
++def fixture(base, size):
++    vault, home = base / 'vault', base / 'home'
++    home.mkdir()
++    env = {k: os.environ[k] for k in ('SYSTEMROOT', 'WINDIR') if k in os.environ}
++    env.update(HOME=str(home), USERPROFILE=str(home), LOCALAPPDATA=str(home), XDG_STATE_HOME=str(home),
++               TMPDIR=str(base), TMP=str(base), TEMP=str(base), PATH=str(home), PYTHONNOUSERSITE='1',
++               BEYIN_UPDATES_OFF='1', BEYIN_V3_NO_SPAWN='1', BEYIN_JEV_DISABLE='1', PYTHONIOENCODING='utf-8')
++    modules = vault / '.claude/scripts'
++    modules.mkdir(parents=True)
++    for source in (ROOT / 'template/.claude/scripts').glob('*.py'):
++        shutil.copyfile(source, modules / source.name)
++    shutil.copyfile(ROOT / 'scripts/beyin_v3.py', modules / 'beyin_v3_cli.py')
++    shutil.copyfile(ROOT / 'scripts/beyin_entry.py', vault / 'beyin.py')
++    parent = home / 'Library/Application Support' if sys.platform == 'darwin' else home
++    state = parent / 'beyin-v3' / hashlib.sha256(str(vault).encode()).hexdigest()[:16]
++    state.mkdir(parents=True, mode=0o700)
++    (vault / '.beyin-runtime.json').write_text(json.dumps({'state': str(state)}), encoding='utf-8')
++    for i in range(size):
++        folder = vault / f'knowledge/konu{i % 20:02}'
++        folder.mkdir(parents=True, exist_ok=True)
++        visibility = 'private' if i % 23 == 0 else 'internal'
++        note = (f'---\ntitle: Deney {i}\nvisibility: {visibility}\ndate: 2026-{1+i%9:02}-{1+i%28:02}\n---\n'
++                f'# Deney {i}\nÖlçüm için kalibrasyon{i} yöntemi. [[not{(i+1) % size}]]\n')
++        (folder / f'not{i}.md').write_text(note, encoding='utf-8')
++    return vault, env
++
++
++def measure(vault, env, command, count=False):
++    args = [sys.executable, *(['-c', COUNT] if count else []), str(vault / 'beyin.py'), command, '--human']
++    if command == 'context':
++        args.append('kalibrasyon42')
++    start = time.perf_counter()
++    done = subprocess.run(args, env=env, cwd=vault, capture_output=True, timeout=85)
++    elapsed = (time.perf_counter() - start) * 1000
++    if done.returncode != (2 if command == 'status' else 0):
++        raise RuntimeError(f'{command} exited {done.returncode}')
++    if command == 'context' and b'not42.md' not in done.stdout:
++        raise RuntimeError('Expected synthetic context hit was absent')
++    if command == 'moc':
++        (vault / 'knowledge/MOC.md').replace(vault.parent / 'last-moc.md')
++    if count:
++        return json.loads(done.stderr.splitlines()[-1])
++    return elapsed
++
++
++def benchmark(base, size, commands, before):
++    setups = []
++    for label in (('before', 'after') if before else ('after',)):
++        root = base / label
++        root.mkdir()
++        vault, env = fixture(root, size)
++        if label == 'before':
++            for name in ('beyin_v3.py', 'beyin_v3_lint.py', 'beyin_v3_triage.py', 'beyin_v3_recap.py'):
++                source = subprocess.check_output(
++                    ['git', 'show', f'{before}:template/.claude/scripts/{name}'], cwd=ROOT)
++                (vault / '.claude/scripts' / name).write_bytes(source)
++        measure(vault, env, 'sync')
++        setups.append((label, vault, env, time.monotonic()))
++    # A second observation after sync's two-second racy window settles the signatures.
++    for _, vault, env, first in setups:
++        time.sleep(max(0, first + 2.05 - time.monotonic()))
++        measure(vault, env, 'sync')
++    for command in commands:
++        counts = {label: measure(vault, env, command, True) for label, vault, env, _ in setups}
++        samples = {label: [] for label in counts}
++        for i in range(7):
++            for label, vault, env, _ in (setups if i % 2 == 0 else reversed(setups)):
++                samples[label].append(measure(vault, env, command))
++        for label, values in samples.items():
++            print(size, command, label, round(statistics.median(values), 1), counts[label], flush=True)
++
++
++if __name__ == '__main__':
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--before', help='Compare the changed runtime modules at this local commit')
++    parser.add_argument('size', type=int, choices=(300, 5000))
++    parser.add_argument('commands', nargs='*')
++    args = parser.parse_args()
++    if set(args.commands) - set(COMMANDS):
++        parser.error('unknown command')
++    with tempfile.TemporaryDirectory(prefix='beyin-cli-') as directory:
++        benchmark(Path(directory).resolve(), args.size, args.commands or COMMANDS, args.before)
+diff --git a/tests/v3_command_work_test.py b/tests/v3_command_work_test.py
+new file mode 100644
+index 000000000..986d8cf1f
+--- /dev/null
++++ b/tests/v3_command_work_test.py
+@@ -0,0 +1,264 @@
++"""Work-count regressions for human commands on a synthetic vault."""
++from pathlib import Path
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
++import beyin_v3 as runtime
++import beyin_v3_sync as sync
++
++
++class CommandRetrievalTest(unittest.TestCase):
++    def setUp(self):
++        tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        root = Path(tmp.name).resolve()
++        self.vault = root / 'vault'
++        self.vault.mkdir()
++        for i in range(24):
++            text = f'---\nid: note-{i}\nstatus: active\n---\nDeney kalibrasyon{i} ölçümü.\n'
++            (self.vault / f'{i}.md').write_text(text, encoding='utf-8')
++        self.engine = sync.SyncEngine(self.vault, root / 'state')
++        self.store = self.engine.store
++        self.addCleanup(self.store.close)
++        now = sync.time.time_ns()
++        with patch.object(sync.time, 'time_ns', return_value=now):
++            self.engine.sync()
++        with patch.object(sync.time, 'time_ns', return_value=now + 5_000_000_000):
++            self.engine.sync()
++
++    def test_settled_sources_are_read_only_for_delivery(self):
++        for options in (dict(explicit=True), dict(explicit=True, list_mode=True), dict(snapshot='marked')):
++            with self.subTest(options=options):
++                query = '' if options.get('snapshot') else 'kalibrasyon7'
++                reference = self.store._retrieve(query, limit=3, **options)
++                opened = []
++                read = Path.read_bytes
++
++                def counted(path):
++                    if path.suffix == '.md':
++                        opened.append(path.name)
++                    return read(path)
++
++                with patch.object(Path, 'read_bytes', counted), patch.object(runtime, '_has_change_time', return_value=True):
++                    if query:
++                        result = self.store.retrieve(query, limit=3, **options)
++                    else:
++                        result = self.store.snapshot_context(plain_notes=False, limit=3, budget_chars=8000)
++                self.assertEqual(result, reference)
++                self.assertTrue(result['records'])
++                self.assertCountEqual(opened, [r['source'] for r in result['records']])
++
++    def test_mid_ranking_privacy_change_on_an_older_index(self):
++        with self.store._connect() as db:
++            db.execute("UPDATE metadata SET value='previous-version' WHERE key='source_signature_epoch'")
++        self._check_private_winner()
++
++    def test_mid_ranking_privacy_change_reranks_with_fresh_bytes(self):
++        self._check_private_winner()
++
++    def _check_private_winner(self):
++        rank = self.store._rank_query
++        first, second = self.store.retrieve('ölçümü', explicit=True, limit=2)['records']
++        target = self.vault / first['source']
++
++        def change(*args, **kwargs):
++            result = rank(*args, **kwargs)
++            target.write_text('---\nvisibility: private\n---\nHidden', encoding='utf-8')
++            return result
++
++        with patch.object(self.store, '_rank_query', change):
++            result = self.store.retrieve('ölçümü', explicit=True, limit=1)
++        self.assertEqual([r['source'] for r in result['records']], [second['source']])
++        self.assertEqual(result['stale_count'], 1)
++
++
++class DigestWorkTest(unittest.TestCase):
++    def test_digest_keeps_a_heading_after_a_legacy_turkish_byte(self):
++        import beyin_v3_triage as triage
++        with tempfile.TemporaryDirectory() as root:
++            vault = Path(root).resolve()
++            (vault / 'knowledge').mkdir()
++            (vault / 'knowledge/hamur.md').write_bytes('Çörek\n# Tarif\n'.encode('cp1254'))
++            report = triage.scan_knowledge_digest(vault, triage.time.time())
++            self.assertEqual([item['title'] for item in report['items']], ['Tarif'])
++
++    def test_digest_does_not_take_a_heading_from_a_private_replacement(self):
++        import beyin_v3_triage as triage
++        with tempfile.TemporaryDirectory() as root:
++            vault = Path(root).resolve()
++            folder = vault / 'knowledge'
++            folder.mkdir()
++            source = folder / 'gezi.md'
++            allowed = triage._scan_allowed
++
++            def change(path, *args, **kwargs):
++                result = allowed(path, *args, **kwargs)
++                if path == source:
++                    source.write_text(replacement + 'visibility: private\n---\n# Gizli adres', encoding='utf-8')
++                return result
++
++            indented = '---\ndescription: |\n  Not\n  ---\n'
++            for prefix, replacement in (('', '---\n'), ('\ufeff---\nvisibility: public\n---\n', '---\n'),
++                                        (indented, indented)):
++                with self.subTest(prefix=prefix):
++                    source.write_text(prefix + '# Rota', encoding='utf-8')
++                    report = triage.scan_knowledge_digest(vault, triage.time.time())
++                    self.assertEqual([item['title'] for item in report['items']], ['Rota'])
++                    with patch.object(triage, '_scan_allowed', change):
++                        report = triage.scan_knowledge_digest(vault, triage.time.time())
++                    self.assertEqual(report['items'], [])
++
++    def test_use_authorized_header_and_parse_each_date_once_per_scan(self):
++        import beyin_v3_triage as triage
++        with tempfile.TemporaryDirectory() as root:
++            vault = Path(root).resolve()
++            folder = vault / 'knowledge'
++            folder.mkdir()
++            for i in range(10):
++                text = (f'---\ntitle: Başlık {i}\ncreated: 2026-01-14\nupdated: 2026-02-15\n---\n'
++                        '# Ignored heading\n')
++                (folder / f'{i}.md').write_text(text, encoding='utf-8')
++            (folder / 'hidden.md').write_text('---\ntitle: Hidden\ngizli: true\n---\n', encoding='utf-8')
++            original = Path.open
++            opened = []
++
++            def counted(path, *args, **kwargs):
++                if path.suffix == '.md':
++                    opened.append(path.name)
++                return original(path, *args, **kwargs)
++
++            now = triage._parse_timestamp('2026-01-15')
++            with patch.object(Path, 'open', counted), patch.object(triage, '_parse_timestamp',
++                                                                   wraps=triage._parse_timestamp) as parse:
++                for _ in range(2):
++                    report = triage.scan_knowledge_digest(vault, now)
++                    self.assertEqual(report['count'], 10)
++                    self.assertEqual({item['title'] for item in report['items']}, {f'Başlık {i}' for i in range(10)})
++                    self.assertEqual({item['date_source'] for item in report['items']}, {'created'})
++            self.assertEqual(len(opened), 22)
++            self.assertEqual(parse.call_count, 2)
++
++
++class IndexWorkTest(unittest.TestCase):
++    def test_moc_respects_out_of_folder_replacements(self):
++        import beyin_v3_lint as lint
++        with tempfile.TemporaryDirectory() as root:
++            vault = Path(root).resolve()
++            folder = vault / 'knowledge'
++            folder.mkdir()
++            notes = {'knowledge/old.md': '---\nid: old\n---\n# Old',
++                     'knowledge/new.md': '# New',
++                     'knowledge/AGENTS.md': '# Instructions',
++                     'knowledge/private.md': '---\nvisibility: private\n---\n# Private',
++                     'elsewhere.md': '---\nvisibility: private\nsupersedes: old\n---\n# Outside'}
++            for name, text in notes.items():
++                (vault / name).write_text(text, encoding='utf-8')
++            lint.generate_moc(vault)
++            links = lint.extract_wikilinks((folder / 'MOC.md').read_text(encoding='utf-8'))
++            self.assertCountEqual([link['display'] for link in links], ['New', 'Instructions'])
++
++    def test_lint_resolves_the_root_once(self):
++        import beyin_v3_lint as lint
++        with tempfile.TemporaryDirectory() as root:
++            vault = Path(root).resolve()
++            for i in range(8):
++                (vault / f'{i}.md').write_text('# Plain', encoding='utf-8')
++            original = Path.resolve
++            roots = []
++
++            def counted(path, *args, **kwargs):
++                if path == vault:
++                    roots.append(path)
++                return original(path, *args, **kwargs)
++
++            with patch.object(Path, 'resolve', counted):
++                report = lint.lint_vault(vault)
++            self.assertEqual(report['scanned_files_count'], 8)
++            self.assertLessEqual(len(roots), 1)
++
++    def test_map_rechecks_privacy_changed_after_indexing(self):
++        import beyin_v3_lint as lint
++        with tempfile.TemporaryDirectory() as root:
++            vault = Path(root).resolve()
++            folder = vault / 'knowledge'
++            folder.mkdir()
++            source = folder / 'one.md'
++            source.write_text('---\nvisibility: public \n---\n# Shared', encoding='utf-8')
++            resolve = runtime.resolve_supersedes
++
++            def change(records):
++                replacement = folder / 'replacement.tmp'
++                replacement.write_text('---\nvisibility: private\n---\n# Hidden', encoding='utf-8')
++                replacement.replace(source)
++                return resolve(records)
++
++            with patch.object(runtime, 'resolve_supersedes', change):
++                lint.generate_moc(vault)
++            self.assertNotIn('one.md', (folder / 'MOC.md').read_text(encoding='utf-8'))
++
++    def test_map_rechecks_in_place_edit_within_one_timestamp_tick(self):
++        import beyin_v3_lint as lint
++        from types import SimpleNamespace
++        with tempfile.TemporaryDirectory() as root:
++            vault = Path(root).resolve()
++            folder = vault / 'knowledge'
++            folder.mkdir()
++            source = folder / 'bahçe.md'
++            text = '---\nvisibility: public \n---\n# Ev adresi'
++            source.write_text(text, encoding='utf-8')
++            info = source.stat()
++            # A coarse clock and a preserved mtime can hide an equal-size edit.
++            tick = info.st_ctime_ns // 1_000_000_000 * 1_000_000_000
++            frozen = SimpleNamespace(st_mode=info.st_mode, st_size=info.st_size, st_ino=info.st_ino,
++                                     st_mtime_ns=tick - 1_000_000_000, st_ctime_ns=tick)
++            resolve = runtime.resolve_supersedes
++
++            def change(records):
++                source.write_text(text.replace('public ', 'private'), encoding='utf-8')
++                return resolve(records)
++
++            with patch.object(runtime, 'source_stat', return_value=frozen), \
++                    patch.object(runtime, 'resolve_supersedes', change):
++                lint.generate_moc(vault)
++            output = (folder / 'MOC.md').read_text(encoding='utf-8')
++            self.assertNotIn('Ev adresi', output)
++            self.assertNotIn(source.name, output)
++
++    def test_moc_folder_with_an_alternate_case_on_case_insensitive_disks(self):
++        import beyin_v3_lint as lint
++        with tempfile.TemporaryDirectory() as root:
++            vault = Path(root).resolve()
++            folder = vault / 'Knowledge'
++            folder.mkdir()
++            (folder / 'one.md').write_text('# Visible', encoding='utf-8')
++            if not (vault / 'knowledge').is_dir():
++                self.skipTest('case-sensitive disk')
++            lint.generate_moc(vault)
++            self.assertIn('Visible', (folder / 'MOC.md').read_text(encoding='utf-8'))
++
++
++    def test_journey_authorization_resolves_root_once_and_checks_each_live_path(self):
++        from beyin_v3_recap import source_filter
++        with tempfile.TemporaryDirectory() as root:
++            vault = Path(root).resolve()
++            folder = vault / 'knowledge'
++            folder.mkdir()
++            note = folder / 'one.md'
++            note.write_text('Visible', encoding='utf-8')
++            original = Path.resolve
++            roots = []
++
++            def counted(path, *args, **kwargs):
++                if path == vault:
++                    roots.append(path)
++                return original(path, *args, **kwargs)
++
++            with patch.object(Path, 'resolve', counted):
++                allowed = source_filter(vault, None)
++                self.assertTrue(allowed('knowledge/one.md'))
++                note.write_text('---\nvisibility: private\n---\nHidden', encoding='utf-8')
++                self.assertFalse(allowed('knowledge/one.md'))
++            self.assertEqual(len(roots), 1)

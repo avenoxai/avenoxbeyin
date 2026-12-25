@@ -1,0 +1,1082 @@
+diff --git a/HAKEM.md b/HAKEM.md
+new file mode 100644
+index 000000000..6e94d6b3c
+--- /dev/null
++++ b/HAKEM.md
+@@ -0,0 +1,49 @@
++MERGE
++
++This verdict covers the repaired worktree. The submitted lane let an older client
++publish a conflicting receipt, exposed a private filename and replayed a refused edit.
++The code is in 9ee1da27b. I compared it with b29a5981a on macOS, Python 3.11.14.
++
++## Independent measurements
++
++Medians in ms. The author's note was 6,144 bytes. Mine were Turkish knitting
++and greenhouse notes of 168 bytes (LF) and 98,841 bytes (CRLF), in that order.
++
++| Check | Author, before → lane | Mine, before → lane → repaired |
++| --- | --- | --- |
++| Overlapping read | 182.53 → 1.03 | 98.71 → 1.01 → 0.69 and 182.22 → 2.34 → 2.36 |
++| Lock attempts | 2 exclusive → 1 shared | 2 exclusive → 1 shared → 1 shared |
++| Solo read | 1.26 → 0.92 | 0.51 → 0.81 → 0.67 and 1.75 → 1.60 → 1.40 |
++| Original scheduler + publication tests | 9/18 → 18/18 | 9/18 → 18/18 before extending the tests |
++
++Two warm engines read the same note. I paused A at the byte read until B tried
++flock (13 pairs per size), checked contents and hashes, and timed 21 solo reads.
++With only a simultaneous start and no patched calls, the slower reader took
++at least 40 ms in 49/50 pairs before, 0/50 in the lane and 0/50 after repair.
++Two agents avoid a noticeable pause. A person reading alone gains little.
++At journal pruning, equal-size edits to four recipes survived 0/4 → 4/4 → 4/4.
++For 73,812-byte task edits, medians of three 15-edit runs in rotated order
++were 9.86 → 8.83 → 8.78 ms. Cleanup took 0.25 ms. Run-to-run noise exceeded the difference.
++
++## Repairs verified here
++
++- After an interrupted receipt, the old engine published a different summary before
++  reporting a conflict. Restoring the fixed journal name made it refuse before writing.
++  The attempt ID now lives in JSON. A nonblocking SQLite transaction protects the
++  comparison and unlink. This removes the directory scan and preserves identical retries.
++- A directory swap or failed final read now cancels the queued task change. Restoring
++  the original and syncing used to mark it done. Private recovery conflicts omit the path.
++- Note and task writers compare bytes again after a Windows sharing wait. Simulated
++  saves survived waits 1, 3 and 6. Unbound indexes containing only receipts or history
++  now require migration. Tests name the interleavings and bound the actual reader lock.
++- 86 focused tests passed on 3.11. All 14 scheduler tests also passed on 3.12 and 3.14.
++
++## Open risks and next step
++
++All three builds lost 4/4 saves injected after the last check inside the rename wrapper.
++The backup held the earlier text. How often this happens in practice is unknown.
++Busy cleanup can leave an intent until the next sync. An old running writer still
++ignores attempt IDs. Native Windows, network volumes and sustained writer starvation remain untested.
++
++Next, prototype an atomic exchange that retains the displaced file privately and
++require all four late recipe saves to be recoverable before enabling it.
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..5f9d3b3b5
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,100 @@
++# Verdict
++
++Agents sharing a vault now preserve editor saves and pending receipt retries in the races we reproduced.
++All nine new regression tests went from failing to passing, and the repeated POSIX overlap benchmark dropped from 182.53 ms to 1.03 ms median with one fewer lock attempt.
++I recommend merging now, with the remaining gap between the final check and rename and the lack of Windows testing noted.
++
++## Evidence
++
++I compared the same tests against release candidate `b29a5981a` and the driver's `9ee1da27b` on macOS.
++All data was synthetic. The scheduler runs an actor to a seeded file or database boundary,
++executes its competitor there and resumes the first actor. No sleep determines a test outcome.
++Seeds 0, 1 and 5 cover three positions each for a keyed edit and a receipt retry.
++
++| Python 3.11 repeat | Before | After |
++| --- | ---: | ---: |
++| Scheduler module | 0/7 pass | 7/7 pass |
++| Note publication module, including two new fallback cases | 9/11 pass | 11/11 pass |
++| Overlapping read, 11 samples | 182.530 ms median | 1.032 ms median |
++| Acquisition calls per overlapping read | 2 exclusive | 1 shared |
++| Uncontended read, 11 samples | 1.257 ms median | 0.915 ms median |
++| Acquisition calls per uncontended read | 1 exclusive | 1 shared |
++
++One 6,144-byte CRLF note, warm engine, actual flock calls. Reader A releases its shared hold just
++after B's first attempt. B used to enter a 50 ms polling sleep whose wall time varied under load.
++The first three 11-sample overlap medians were 131.578, 163.238 and 142.212 ms before and
++0.952, 0.754 and 0.604 ms after. Uncontended results moved both ways. No general speedup claimed.
++
++### Reproduce from the repository root
++
++The two baseline test commands intentionally return nonzero. Run the commands separately.
++
++```sh
++base=$(mktemp -d /tmp/beyin-before.XXXXXXXX)
++mkdir -p "$base/tests" "$base/home"
++export HOME="$base/home" TMPDIR="$base" PYTHONDONTWRITEBYTECODE=1 BEYIN_V3_NO_SPAWN=1 BEYIN_UPDATES_OFF=1
++git archive b29a5981a template/.claude/scripts | tar -x -C "$base"
++cp tests/v3_writer_schedule_test.py tests/v3_note_publish_test.py "$base/tests/"
++python3.11 -B "$base/tests/v3_writer_schedule_test.py" -v
++python3.11 -B "$base/tests/v3_note_publish_test.py"
++python3.11 -B tests/v3_writer_schedule_test.py -v
++python3.11 -B tests/v3_note_publish_test.py
++python3.11 -B bench/note_read_contention.py "$base"
++python3.11 -B bench/note_read_contention.py
++```
++
++Both changed test modules passed on Python 3.11, 3.12, 3.13 and 3.14. The final 3.11 run
++also passed all 31 runtime and 14 published-intent tests, 10 targeted note-edit tests and
++8 targeted sync tests. Earlier focused runs covered index locks, read-only clients,
++retry keys, queue binding, receipt privacy and real child-process recovery.
++
++## Implementation and review
++
++[The lock map](docs/v3/CONCURRENCY.md) covers acquisition order, publication, recovery, queues,
++optional writers, stale owners and starvation. Production files are under `template/.claude/scripts/`.
++
++* `beyin_v3.py` claims an empty index with one conditional insert and rereads the winning root
++  in the transaction. Previously a losing first opener could use another vault's index.
++* `beyin_v3_notes.py` shares an existing reader lock on POSIX. Windows byte locks stay exclusive.
++  The last source comparison now follows retry-journal flush and pruning, with no extra note read.
++  Review equal-size saves on coarse volumes and writer fairness under continuous readers.
++* `beyin_v3_sync.py` rechecks the live task or replay after staging, adding one existing-source
++  read. Interrupted creates still require absence. A changed replay is preserved for review.
++  Two syncs can commit the same recovery. A per-attempt suffix prevents the slower cleanup
++  deleting a later retry. A committed entry disappearing between listing and open is benign.
++  The pending check now lists the journal once instead of probing one fixed name.
++  It accepts old names. Older submitters only probe fixed names, so drain before downgrading.
++* `beyin_v3_note_metadata.py` holds the no-link reservation open and checks identity, metadata
++  and emptiness before replacing or cleaning up. This protects both in-place and rename saves.
++
++## Next steps by value
++
++1. **Recover an edit in the final syscall gap (L).** Preserve the displaced version even if an
++   editor saves after the last check. First prototype atomic exchange with a private retained
++   preimage and a seeded save inside the rename wrapper. Keep the portable fallback explicit.
++2. **Prevent split locks on uninstall (M).** In `scripts/install_v3.py:remove_emptied_folders`,
++   inject a writer after the current probe. Remove only known unchanged lock artifacts while
++   holding ownership, accounting for Windows open handles. Preserve late user files.
++3. **Shorten receipt contention (M).** Save one writer acquisition per verified replay.
++   Start with a read transaction for a matching row and marker, then reacquire IMMEDIATE
++   and recheck on a miss. Race this against forget before removing the current submit lock.
++4. **Retire the inner compaction lock (S).** Save one OS lock and its separate 10 s timeout
++   once old compactors are gone. First prove every supported target has one vault lock domain.
++5. **Replace OpenBot's exclusive-create claim (S).** Avoid permanent busy state after a crash.
++   Start with an owner-death test and switch to a persistent OS-locked handle.
++
++## Tried and rejected
++
++Skipping both ignored metadata inserts made warm opens succeed under a writer, but broke
++busy handling for state compaction and incompletely initialized or incompatible indexes.
++I kept the writable-open probe. All 15 index-lock tests passed after that correction.
++Holding the vault lock while a sync waits inside SQLite would invert the note writer's order.
++Recovery keeps its nonblocking try and defers if busy.
++
++## Not checked
++
++No full suite, Windows or Linux execution, real cloud or network filesystem, forced power loss,
++or sustained writer starvation test. Coarse timestamps and missing hard links were simulated.
++An unlocked reader can briefly see an empty fallback reservation. A crash between publication
++and its journal update can still make an immediate manual undo ambiguous. The tests cover
++specific interleavings and do not establish atomicity across files, databases or machines.
+diff --git a/bench/note_read_contention.py b/bench/note_read_contention.py
+new file mode 100644
+index 000000000..a2666a1eb
+--- /dev/null
++++ b/bench/note_read_contention.py
+@@ -0,0 +1,60 @@
++"""Run with python3 bench/note_read_contention.py [repository]. POSIX, synthetic data only."""
++from contextlib import ExitStack
++import os
++from pathlib import Path
++from statistics import median
++import sys
++from tempfile import TemporaryDirectory
++from time import perf_counter_ns
++from unittest.mock import patch
++
++
++def main():
++    if os.name == 'nt':
++        raise SystemExit('This comparison measures POSIX shared file locks.')
++    import fcntl
++    repo = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[1]
++    sys.path.insert(0, str(repo / 'template/.claude/scripts'))
++    from beyin_v3_notes import vault_locked
++    from beyin_v3_sync import SyncEngine
++
++    with TemporaryDirectory(prefix='beyin-read-') as tmp:
++        root = Path(tmp).resolve()
++        vault = root / 'vault'
++        vault.mkdir()
++        body = 'Plan\r\n' * 1024
++        (vault / 'plan.md').write_bytes(body.encode())
++        engine = SyncEngine(vault, root / 'state')
++        engine.note_read('plan.md')  # first use creates the lock
++        flock = fcntl.flock
++
++        def attempt(fd, flags):
++            if flags == fcntl.LOCK_UN:
++                return flock(fd, flags)
++            calls.append('exclusive' if flags & fcntl.LOCK_EX else 'shared')
++            try:
++                return flock(fd, flags)
++            finally:
++                # A finishes just as B tries to acquire, even if B has to retry.
++                # No timed sleep or assumption about OS thread scheduling.
++                peer.close()
++
++        for overlap in (False, True):
++            elapsed, counts = [], []
++            for _ in range(11):
++                calls = []
++                with ExitStack() as peer:
++                    if overlap:
++                        peer.enter_context(vault_locked(vault, shared=True))
++                    with patch.object(fcntl, 'flock', attempt):
++                        start = perf_counter_ns()
++                        result = engine.note_read('plan.md')
++                        elapsed.append((perf_counter_ns() - start) / 1e6)
++                assert result['content'] == body
++                counts.append(tuple(calls))
++            assert len(set(counts)) == 1
++            print(f'overlap={overlap} n={len(elapsed)} median_ms={median(elapsed):.3f} attempts={counts[0]}')
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/docs/v3/CONCURRENCY.md b/docs/v3/CONCURRENCY.md
+new file mode 100644
+index 000000000..827082c91
+--- /dev/null
++++ b/docs/v3/CONCURRENCY.md
+@@ -0,0 +1,123 @@
++# Who can write while a note is being saved?
++
++This is a maintainer's map of the local protocols. Module names below omit
++`template/.claude/scripts/beyin_v3_` and `.py`. A vault can have several state
++directories. Only the vault lock follows it across those directories. A shared
++folder, a Git checkout and an editor do not participate in that lock.
++
++## Acquisition order
++
++An arrow means the left side can still be held when the right side is requested.
++Separate lines are independent paths, not phases of one transaction.
++
++```text
++state mutation queue ──┬──> vault writer ──────> memory.sqlite3 writer
++                      └──────────────────────> memory.sqlite3 writer
++state chat writer ────────> vault writer
++vault writer ─────────────> companion compact lock
++vault writer ─────────────> observations.lock
++memory.sqlite3 writer ────> vault writer  [try once, defer note recovery if busy]
++update-lock.sqlite3 ──┬───> existing memory.sqlite3
++                     └───> passages.sqlite3
++devices-sync.lock ────────> Git operation or sync callback
++scheduled-check.lock ─────> child sync, then child doctor
++Yakala worker.lock ───────> queue.lock  [queue.lock can enclose card commit]
++```
++
++* `notes.vault_locked` opens persistent `.beyin-note-write/writer.lock`, checks
++  the opened device/inode against the name after acquisition and retries stale
++  handles. POSIX uses nonblocking flock, Windows byte zero. Waiters poll every
++  50 ms for up to 15 s by default. A writer can re-enter on the same PID,
++  thread and normalized root. A shared hold never authorizes a write. A crash
++  releases the OS lock. An empty lock file is normal and deleting it can split
++  the lock domain. Polling has no FIFO guarantee.
++* `MemoryStore._connect` uses scoped SQLite connections, normally with a
++  10 s busy timeout, shortened for context deadlines. Read-only connections use
++  `mode=ro` and `query_only`. A writable open claims an empty, unowned index
++  and reads the winning root in the same transaction. Even a warm writable
++  open still probes for write access when initializing the index identity.
++* `sync._sync` holds `BEGIN IMMEDIATE` across recovery, scanning, indexing,
++  history and projecting receipt views. It commits **before** unlinking
++  completed intents. For tasks and receipts it takes a second, nonblocking
++  SQLite write transaction to check the attempt and unlink together. If busy,
++  cleanup waits for a later sync. Its only reverse edge to a human-note writer uses
++  `timeout=0`. Waiting there would deadlock a writer about to sync. A successful
++  recovery hold outlives commit and cleanup. Homepage adoption runs before the
++  transaction and refresh after it. Repeated contention can defer recovery.
++* `receipt_forget.apply` releases both vault and database **before** queue
++  scrubbing. Keep this order because mutation replay holds the queue across
++  its calls to the engine. `retention` also ends its database batches before
++  the vault staging sweep. The update/uninstall path only probes the vault
++  lock with timeout zero during folder cleanup.
++
++## Files, publication and replay
++
++| Actor | Serialization, comparison and remaining evidence |
++| --- | --- |
++| Ordinary note read | `notes.read` takes an existing shared lock, still exclusive on Windows. First use tries to create it. Where access is denied the reader can proceed without it and retries an empty read once after 200 ms. It revalidates the path, excludes managed views and returns a hash of the bytes it read. |
++| Targeted edit | `notes._apply` holds the vault writer through source and index readback and derived homepage edits. It checks the expected SHA-256 and unique anchors, stages, saves the old bytes in `backups/<uuid>.json` and optionally writes a pending `idempotency/<key hash>.json` under the lock directory. The last byte comparison follows that flush. A post-rename failure reports a partial write. A matching retry verifies the projection before sealing the key. The key cache is bounded to 256 entries and seven days. |
++| Create, task change, receipt | `sync._intent` runs inside the state writer transaction. Note creation also holds the vault writer. Tasks check revision and source hash. Receipts check event identity, refs, privacy evidence and deletion marker. New files require absence. The next sync verifies the projection. Tasks and receipts do **not** take the human-note lock on this path. |
++| Interrupted source write | `state/markdown-journal/<source hash>.json` stores the attempt ID, old hash, desired text and any receipt event. A pending attempt blocks another for that source even after rollback. The attempt ID protects a retry from late cleanup. Publication replaces the intent with a published record whose old hash is now the new hash. Replay checks existing bytes again inside the stage. Mismatches are set aside as unique `.diverged` files. Recovery omits private filenames from conflicts. An index-only sync refuses outstanding intents. |
++| Receipt views | `projections.project_receipts` compares current, tracked and rendered hashes, including supported newline variants. It rechecks before replacement and retirement. Manual changes cause conflicts. Explicit recovery archives the original. Immutable private-ref and quarantine markers under `receipts/` protect evidence across index rebuilds. These are several files, with no atomic snapshot across them. |
++| Receipt deletion | `receipt_forget` records a local digest, creates a durable empty `.forgotten` marker, parks the source in `.<digest>.forget-pending/source`, verifies the moved bytes and only then removes it. It deletes the row with secure deletion, scrubs the queue and resyncs. Replay and final submission both consult the marker. |
++| Hook delivery | `hook_main.drain_queue` reads `hook-queue/*.json`, quarantines invalid items, records checkpoints, syncs, then records editor writes keyed by delivery. A separate index writer serializes moves to `hook-done/` because two Windows renames can otherwise both count one event. `hook_done.prune` migrates acknowledgements before pruning files. Health reports and `parallel` presence files are snapshots, not locks. |
++| Offline queue and approvals | `mutation._queue_lock` uses the same lock implementation rooted in **state**. Replay checks reflected bytes/revisions, acknowledges each operation and isolates collisions. Pruning saves tombstones first. `observations` holds the vault while deciding and releases its ledger lock around note creation. It reconciles missed approval rows. |
++| Companion and workspace | `checkpoint` retries a changed card/topic up to three attempts only if the edited part is unchanged. `chat_trace` uses a state writer and checkpoint markers. `compact` takes the vault then `.beyin-compact.lock` for old clients, writes verified full/delta archives and checks live bytes. Companion initialization, projects, workspaces, MOC, homepages, journey and selftest also use the vault protocol. |
++| Write evidence and undo | `writelog` binds the separate writes database to index and root, with its own bounded first lock. Restore holds the vault writer across plan/hash comparisons, saved originals, `session-undo/<plan>/transaction.json`, apply and sync. Pending plans compensate only known postimages. |
++| Installation, migration and update | `scripts/install_v3.py` and `update.locked` take the update database (30 s) then the existing index (5 s). `update-journal.json` carries recoverable old/new file operations. Passage saves share the update lock. Legacy migration checks old locks. Device sync serializes its own Git run per state, without excluding editors or another state's sync. |
++
++### Write primitives
++
++* `files.write_file` creates an exclusive sibling `.beyin-<8 hex>`, normally
++  flushes and fsyncs it, runs any last comparison and replaces the target.
++  Directory sync is best effort on POSIX. Windows sharing retries re-run the
++  supplied comparison. `keep_edits` compares against the bytes seen at helper
++  entry. It cannot detect a stale read used to construct the input earlier.
++* `note_metadata.staged_note` fsyncs a sibling temporary. Existing POSIX
++  notes use a private `.beyin-note-*` directory and descriptor metadata checks.
++  Windows checks security metadata. Publication rechecks stamps. Targeted
++  edits, task updates and replay also compare bytes after a sharing wait. New files
++  use Windows no-replace rename or POSIX link then unlink of the stage. Without
++  links, an open exclusive empty reservation is checked before replacement
++  and error cleanup. Retention ages recognized stages and rechecks under the
++  vault lock. It cannot infer ownership of arbitrary temporary files.
++
++### Other lock domains
++
++* `learning-state.lock`, `observations.lock`, context-fill's writer, the hook's
++  receipt-reminder and passage-warm claims use `learning._ledger_lock`.
++  Hermes turns, Kapi, Hatırla, launcher settings and scheduled checks have
++  separate OS locks. Legacy compile, flush and Antigravity use `_portalock`.
++  Jev cache cleanup attempts a nonblocking directory lock.
++* Skills, check cadence, release notices, note usage and secret-filter counts
++  use independent SQLite files. A DB lock in one never protects a different
++  file. HTTP request, UI session and worker thread mutexes are process-local.
++* Yakala serializes card commits with a process RLock plus a Windows named
++  mutex or POSIX vault device/inode lock. Queue, worker, memory, tools, music
++  and provider settings use separate agent locks. Extras have their own
++  domains, including Hivemind's ledger, Rüya runner, summary and research
++  queue, and the usage panel database. None substitutes for the note lock.
++
++## Remaining boundaries and candidates for removal
++
++* The last comparison and rename are separate system calls. A nonparticipating
++  writer can still win that gap. In-place edits can be read mid-save, including
++  the hard-linked settings path in `bridge`. Atomic replacement gives one
++  pathname a complete file, without making a vault scan a snapshot.
++* There is a crash window between source rename and marking the intent
++  published. If the old bytes return in that window, recovery cannot tell
++  undo from an interrupted write. Older versions can see the fixed journal name
++  but their cleanup does not check attempt IDs. Stop running writers before rollback.
++* Uninstall probes and then releases the lock before deleting its folder
++  contents. A late writer can lose its lock inode. OpenBot uses exclusive
++  creation and exit cleanup, so a crash can leave a stale workspace claim.
++  Never break a live lock by age alone.
++* First retirement candidate is the nested compact lock after retiring old
++  compactors and verifying that one companion directory maps to one vault.
++  The final receipt submit could use a read-only verification when a matching
++  row exists, preserving the marker check and a serialized missing-row path.
++  Keep vault writer exclusion, queue ordering and Windows hook acknowledgement.
++
++The deterministic examples are in `tests/v3_writer_schedule_test.py` and
++`tests/v3_note_publish_test.py`. The POSIX lock comparison is reproducible with
++`python3 bench/note_read_contention.py`.
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 5cd474920..36ed16565 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -2537,14 +2537,21 @@ class MemoryStore:
+             """ + ("COMMIT;" if new else ""))
+             root = str(self.vault_root)
+             binding = db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
+-            if binding and not same_vault_spelling(binding[0], root):
++            if not binding:
++                # Claim only an empty index. Another opener can win after the SELECT,
++                # so read the actual owner under the INSERT's write transaction.
++                db.execute("INSERT OR IGNORE INTO metadata SELECT 'vault_root',? "
++                           "WHERE NOT EXISTS (SELECT 1 FROM records) "
++                           "AND NOT EXISTS (SELECT 1 FROM receipts) "
++                           "AND NOT EXISTS (SELECT 1 FROM events)", (root,))
++                binding = db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
++                if not binding:
++                    raise ValueError("unbound existing runtime requires explicit migration")
++            if not same_vault_spelling(binding[0], root):
+                 raise ValueError("runtime belongs to another vault")
+-            if not binding and db.execute("SELECT COUNT(*) FROM records").fetchone()[0]:
+-                raise ValueError("unbound existing runtime requires explicit migration")
+-            db.execute("INSERT OR IGNORE INTO metadata VALUES ('vault_root',?)", (root,))
+             # The recorded spelling stays as it is: the bound logs and the installer's rebind
+             # carry that exact text, and a rewrite would flip it on every open from the other side.
+-            self.vault_binding = binding[0] if binding else root
++            self.vault_binding = binding[0]
+             # Stable across a supported vault move, distinct for a new index at the same path.
+             # total_changes, not rowcount: Python 3.12 under a Turkish locale reports -1 for an ignored INSERT.
+             before = db.total_changes
+diff --git a/template/.claude/scripts/beyin_v3_note_metadata.py b/template/.claude/scripts/beyin_v3_note_metadata.py
+index 204ddf820..1800fd439 100644
+--- a/template/.claude/scripts/beyin_v3_note_metadata.py
++++ b/template/.claude/scripts/beyin_v3_note_metadata.py
+@@ -27,7 +27,8 @@ def publish_new(staged, path):
+     """Give a complete file in the same folder its final name, or raise FileExistsError.
+ 
+     Yakala, editors and sync clients do not take the note writer's lock. A name one of them
+-    used after the last check is never replaced, and a reader sees nothing or the whole file.
++    used after the last check is never replaced by link or Windows rename. Where neither
++    exists, a short-lived empty reservation is visible to readers without the lock.
+     """
+     if os.name == 'nt':
+         rename_file(staged, path)  # Windows refuses every existing destination.
+@@ -36,15 +37,29 @@ def publish_new(staged, path):
+         if not hasattr(os, 'link'):  # Termux
+             raise OSError(errno.ENOSYS, 'hard links are not available on this platform')
+         os.link(staged, path)
++    except FileExistsError:
++        raise
+     except OSError:
+-        # A taken name, or a volume without hard links: reserve the name, which fails when it is
+-        # taken, then replace only that reservation.
+-        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
++        # Keep the reservation open so a replacement cannot reuse its inode.
++        # An editor can also save in place, keeping the inode but filling the file.
++        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+         try:
+-            replace_file(staged, path)
+-        except BaseException:
+-            remove_file(path)
+-            raise
++            reserved = os.fstat(fd)
++
++            def still_empty():
++                info = _snapshot(Path(path))
++                return info is not None and info.st_size == 0 and _stamp(info) == _stamp(reserved)
++
++            if not still_empty():
++                raise FileExistsError(errno.EEXIST, 'note reservation changed', path)
++            try:
++                replace_file(staged, path)
++            except BaseException:
++                if still_empty():
++                    remove_file(path)
++                raise
++        finally:
++            os.close(fd)
+     else:
+         with suppress(OSError):  # published; the caller's cleanup tries this name again
+             remove_file(staged)
+@@ -356,7 +371,7 @@ def _attribute_refusal(path, attributes):
+ 
+ @contextmanager
+ def staged_note(path, data, *, expected_exists=None):
+-    """Yield the rename so note-edit can journal before it and record success before cleanup."""
++    """Yield the rename. Set publish.before_retry to repeat a source check after a Windows wait."""
+     path.parent.mkdir(parents=True, exist_ok=True)
+     info = _snapshot(path)
+     if expected_exists is not None and expected_exists != (info is not None):
+@@ -424,6 +439,8 @@ def staged_note(path, data, *, expected_exists=None):
+                             _check_provider_identity(api, staged)
+                         finally:
+                             os.close(staged)
++                    if waiting and publish.before_retry is not None:
++                        publish.before_retry()
+                 except OSError as exc:
+                     if waiting and isinstance(exc, PermissionError):
+                         raise  # still held: replace_file goes on waiting
+@@ -439,7 +456,11 @@ def staged_note(path, data, *, expected_exists=None):
+                 except FileExistsError as exc:
+                     raise NoteReplacementRefused('note existence changed before replacement') from exc
+ 
+-            yield publish
++            publish.before_retry = None
++            try:
++                yield publish
++            finally:
++                del publish  # Break the look/publish cycle and release the caller's note bytes.
+         finally:
+             remove_file(name)
+ 
+diff --git a/template/.claude/scripts/beyin_v3_notes.py b/template/.claude/scripts/beyin_v3_notes.py
+index 50b4afe61..1a86c9da3 100644
+--- a/template/.claude/scripts/beyin_v3_notes.py
++++ b/template/.claude/scripts/beyin_v3_notes.py
+@@ -454,7 +454,7 @@ def vault_locked(vault, timeout=15, *, shared=False):
+ 
+     Order: note lock -> optional companion lock -> database transaction.
+     Recovery already holding the DB may only try this lock with timeout=0.
+-    shared is for a reader that may not write here: it waits for a running writer through a
++    shared is for a reader: it waits for a running writer through a
+     read-only handle and creates nothing, so a missing or unreadable lock file is an OSError.
+     """
+     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+@@ -554,16 +554,23 @@ def vault_locked(vault, timeout=15, *, shared=False):
+ def _enter_read_lock(stack, engine):
+     """Reading waits for a running writer but needs no right to write (#1679).
+ 
+-    A read-only sandbox refuses to create the lock or open it for writing; the existing lock is
+-    then held shared. Where it cannot be opened at all the note is read without it, and False is
++    Readers share the existing lock. Only the first reader needs to create it.
++    Where it cannot be opened at all the note is read without it, and False is
+     returned: a writer publishes whole files only and note-edit compares the SHA-256 again.
+     """
++    try:
++        stack.enter_context(vault_locked(engine.root, shared=True))
++        return True
++    except FileNotFoundError:
++        pass
++    except PermissionError:
++        return False
+     try:
+         stack.enter_context(locked(engine))
+     except OSError as exc:
+         if exc.errno not in (errno.EPERM, errno.EACCES, errno.EROFS):
+             raise
+-        try:
++        try:  # A writer may have created the lock since our first attempt.
+             stack.enter_context(vault_locked(engine.root, shared=True))
+         except (FileNotFoundError, PermissionError):
+             return False
+@@ -1181,10 +1188,6 @@ def _apply(engine, request, committed, finalize=None):
+                     json.dump(backup_dict, out)
+                     out.flush()
+                     os.fsync(out.fileno())
+-            path = source_path(engine, source)
+-            _refuse_tracked_view(engine, path.relative_to(engine.root).as_posix())
+-            if _bytes(path) != raw:
+-                raise NoteConflict('external edit detected before replace; source preserved')
+             details = {'source': source, 'written_sha256': _hash(updated),
+                        'backup': backup.relative_to(engine.root).as_posix() if backup else None}
+             journal = {'status': 'written', 'source': source, 'sha256': _hash(updated),
+@@ -1192,6 +1195,16 @@ def _apply(engine, request, committed, finalize=None):
+             if idempotency_file:
+                 # Journal before replacement: a failure here leaves the source untouched.
+                 _journal_idempotency(idempotency_file, journal, fingerprint, 'pending')
++            # Check bytes after the journal flush and pruning. An editor's equal-size
++            # save during that work can leave the same timestamps on a coarse volume.
++            def check_source():
++                current = source_path(engine, source)
++                _refuse_tracked_view(engine, current.relative_to(engine.root).as_posix())
++                if current != path or _bytes(current) != raw:
++                    raise NoteConflict('external edit detected before replace; source preserved')
++
++            check_source()
++            publish.before_retry = check_source
+             publish()
+             if engine.writes is not None:
+                 engine.writes.append((source, actual, _hash(updated), bool(getattr(engine, '_refreshing', False))))
+diff --git a/template/.claude/scripts/beyin_v3_sync.py b/template/.claude/scripts/beyin_v3_sync.py
+index 59bb8d48c..97ccf45c0 100644
+--- a/template/.claude/scripts/beyin_v3_sync.py
++++ b/template/.claude/scripts/beyin_v3_sync.py
+@@ -42,8 +42,8 @@ from beyin_v3_projections import (EXTERNAL_REASON_PREFIX, external_work_reason,
+                                   LAST_SYNC_WARNINGS_ROW, RECEIPT_VIEW_SOURCES_ROW, UNREADABLE_SOURCES_ROW)
+ from beyin_v3_preferences import read as read_preferences
+ from beyin_v3_secret_health import OutsideSecretRefused, record as record_redactions, refusal
+-from beyin_v3_note_metadata import NoteReplacementRefused, atomic_note, staged_note
+-from beyin_v3_notes import (NoteConflict, locked as note_locked, _unlinked, _fsync_parent,
++from beyin_v3_note_metadata import NoteReplacementRefused, staged_note
++from beyin_v3_notes import (NoteConflict, locked as note_locked, _unlinked, _fsync_parent, _bytes as note_bytes,
+                             validate_source_name, refuse_unicode_alias,
+                             read as note_read_source, apply as note_apply_edits,
+                             decode_utf8, require_utf8_text, require_utf8_values)
+@@ -2160,16 +2160,47 @@ class SyncEngine:
+         rename_file(entry, saved)
+         return saved.name
+ 
++    @staticmethod
++    def _publish_checked(path, actual, publish):
++        # A save can land before recovery takes its metadata snapshot or during
++        # a live writer's journal flush. A coarse timestamp need not change.
++        def check(waiting=False):
++            try:
++                raw = note_bytes(path)
++            except (ValueError, OSError) as exc:
++                if waiting and isinstance(exc, PermissionError):
++                    raise  # let the Windows sharing retry continue
++                raise NoteReplacementRefused('source cannot be verified before replacement') from exc
++            if raw is None or _hash(raw) != actual:
++                raise NoteReplacementRefused('source changed before replacement')
++
++        if actual is not None:  # creates already publish without replacing an existing file
++            check()
++            publish.before_retry = lambda: check(waiting=True)
++        publish()
++
++    def _replay_source(self, path, content, actual):
++        with staged_note(path, content.encode('utf-8'), expected_exists=actual is not None) as publish:
++            try:
++                self._publish_checked(path, actual, publish)
++            except NoteReplacementRefused:
++                return False
++        _fsync_parent(path)
++        return True
++
+     def _recover(self, db, note_locks=None, warnings=None):
+-        completed, conflicts = [], []
++        completed, conflicts = {}, []
+         warnings = [] if warnings is None else warnings
+         for entry in sorted(self.journal.glob('*.json')):
+             try:
+-                intent = json.loads(entry.read_text(encoding='utf-8'))
++                try:
++                    intent = json.loads(entry.read_text(encoding='utf-8'))
++                except FileNotFoundError:
++                    continue  # The preceding sync committed and finished cleanup after our glob.
+                 if intent.get('kind') == 'receipt':
+                     event = intent['event']
+                     if receipt_forgotten(self.root, _hash(event['event_id'])):
+-                        completed.append(entry)
++                        completed[entry] = None  # the forget marker rules out another submission
+                         continue
+                     # The journal carries both the index row and the exact bytes to publish.
+                     # Check their refs before replay, even when the old note has since moved.
+@@ -2201,8 +2232,8 @@ class SyncEngine:
+                     path = self._path(intent['source'])
+                     actual = _hash(path.read_bytes()) if path.exists() else None
+                     desired = _hash(intent['content'])
+-                    if actual == intent['old_hash'] and intent.get('published') is not True:
+-                        atomic_note(path, intent['content'], expected_exists=actual is not None)
++                    if (actual == intent['old_hash'] and intent.get('published') is not True
++                            and self._replay_source(path, intent['content'], actual)):
+                         # The replay is a publication too: an undo before this sync commits stays.
+                         # replaced_hash is diagnostic only; nothing reads it.
+                         intent.update(old_hash=desired, replaced_hash=actual, published=True)
+@@ -2213,7 +2244,10 @@ class SyncEngine:
+                     elif actual != desired:
+                         # A later edit restoring old bytes must never revive this abandoned write.
+                         # A published write that no longer matches was undone after the rename.
+-                        conflicts.append({'source': intent['source'], 'journal': self._set_aside(entry),
++                        # Conflicts also reach agents through unrelated write diagnostics.
++                        hidden = (header_hides(intent['content']) or
++                                  (path.exists() and self._private_source(intent['source'])))
++                        conflicts.append({'source': None if hidden else intent['source'], 'journal': self._set_aside(entry),
+                                           'reason': 'recovery conflict; manual edit preserved; review the diverged journal'})
+                         continue
+                     if note_locks is not None:
+@@ -2227,18 +2261,42 @@ class SyncEngine:
+                                 (previous['refs'], previous.get('links')) != (event['refs'], event.get('links'))):
+                             raise ReceiptConflict('event id collision during recovery')
+                     db.execute('INSERT OR IGNORE INTO receipts VALUES (?,?)', (event['event_id'], _json(event)))
+-                completed.append(entry)
++                # Notes retain their vault lock through cleanup. Other writers can
++                # reuse the same journal name as soon as a competing sync removes it.
++                completed[entry] = None if intent['kind'] == 'note' else intent.get('attempt', '')
+             except (ValueError, OSError, KeyError, NoteConflict) as exc:
+                 conflicts.append({'journal': entry.name, 'reason': str(exc)})
+         for entry in self.journal.glob('*.diverged'):
+             try:  # a receipt's kept journal holds its whole summary: it goes with the receipt
+                 intent = json.loads(entry.read_text(encoding='utf-8'))
+                 if intent.get('kind') == 'receipt' and receipt_forgotten(self.root, _hash(intent['event']['event_id'])):
+-                    completed.append(entry)
++                    completed[entry] = None
+             except (ValueError, OSError, KeyError, TypeError, AttributeError):
+                 continue  # kept for inspection
+         return completed, conflicts
+ 
++    @staticmethod
++    def _finish_recovery(db, completed):
++        # Serialize the comparison AND unlink with _intent. A second sync may
++        # already have cleaned up our attempt and a retry may have the same bytes.
++        if any(attempt is not None for attempt in completed.values()):
++            db.execute('PRAGMA busy_timeout=0')  # last use of this connection after commit
++            try:
++                db.execute('BEGIN IMMEDIATE')
++            except sqlite3.OperationalError as exc:
++                if getattr(exc, 'sqlite_errorcode', None) == sqlite3.SQLITE_BUSY:
++                    return  # The next sync can finish cleanup without a second writer wait.
++                raise
++        for entry, attempt in completed.items():
++            if attempt is not None:
++                try:
++                    current = json.loads(entry.read_text(encoding='utf-8'))
++                except (FileNotFoundError, ValueError, RecursionError):
++                    continue
++                if not isinstance(current, dict) or current.get('attempt', '') != attempt:
++                    continue
++            remove_file(entry)
++
+     def _receipt_event(self, relative, expected_summary=None, *, raw=None):
+         """Rebuild a receipts row from its immutable source; ValueError when the file is not a valid receipt."""
+         path = self._path(relative, existing=raw is None)
+@@ -2774,8 +2832,9 @@ class SyncEngine:
+                 pass  # Mixed versions use the full scan.
+             else:
+                 remember_verified_map(db, records, indexed, independent=independent)
+-        for entry in completed:
+-            remove_file(entry)
++            if completed:
++                db.commit()  # A failed scan must leave its intents recoverable.
++                self._finish_recovery(db, completed)
+         result = {'status': sync_status, 'indexed': len(records), 'deleted': deleted, 'warnings': warnings, 'conflicts': conflicts}
+         if recover_views:
+             result['recovered_views'] = recovered_views or []
+@@ -2825,10 +2884,12 @@ class SyncEngine:
+ 
+     def _intent(self, relative, old_hash, content, kind, event=None):
+         path = self._path(relative)
++        # Older submitters check this exact name after a rollback.
+         entry = self.journal / (_hash(relative) + '.json')
+         if entry.exists():
+             raise RevisionConflict('pending source operation; sync and resolve first')
+-        intent = {'source': relative, 'old_hash': old_hash, 'content': content, 'kind': kind}
++        intent = {'source': relative, 'old_hash': old_hash, 'content': content, 'kind': kind,
++                  'attempt': os.urandom(12).hex()}
+         if event:
+             intent['event'] = event
+         # A metadata refusal must not leave an unperformed edit queued for a later sync.
+@@ -2841,7 +2902,7 @@ class SyncEngine:
+                 raise RevisionConflict('source changed before replace')
+             atomic(entry, _json(intent))
+             try:
+-                publish()
++                self._publish_checked(path, actual, publish)
+             except NoteReplacementRefused:
+                 # The destination changed after staging, but no rename was attempted.
+                 # A later sync must never revive this refused operation.
+diff --git a/tests/v3_note_publish_test.py b/tests/v3_note_publish_test.py
+index 7f226014a..966605845 100644
+--- a/tests/v3_note_publish_test.py
++++ b/tests/v3_note_publish_test.py
+@@ -114,6 +114,38 @@ class CreateNeverReplacesTest(_Case):
+                 self.engine.note_edit({'source': 'notes/x.md', 'expected_sha256': None, 'content': 'x\n'})
+         self.assertFalse((self.vault / 'notes/x.md').exists())
+ 
++    @unittest.skipIf(os.name == 'nt', 'Windows uses no-replace rename')
++    def test_an_editor_can_save_into_the_reserved_name(self):
++        path = self.vault / 'notes/new.md'
++        original = os.open
++
++        def reserve(name, flags, *args, **kwargs):
++            fd = original(name, flags, *args, **kwargs)
++            if Path(name) == path and flags & os.O_EXCL:
++                path.write_bytes(b'editor\n')
++            return fd
++
++        with without_hard_links(), patch.object(os, 'open', reserve):
++            with self.assertRaises(note_metadata.NoteReplacementRefused):
++                self.engine.note_create('notes/new.md', 'agent')
++        self.assertEqual(path.read_bytes(), b'editor\n')
++        self.assertFalse(list(self.engine.journal.glob('*.json')))
++
++    @unittest.skipIf(os.name == 'nt', 'Windows uses no-replace rename')
++    def test_failed_publish_does_not_unlink_an_editors_replacement(self):
++        path = self.vault / 'new.md'
++        saved = self.vault / 'editor.tmp'
++        saved.write_bytes(b'editor\n')
++
++        def failed(staged, destination):
++            saved.replace(destination)
++            raise OSError('publish failed')
++
++        with without_hard_links(), patch.object(note_metadata, 'replace_file', failed):
++            with self.assertRaisesRegex(OSError, 'publish failed'):
++                note_metadata.create_note(path, 'agent')
++        self.assertEqual(path.read_bytes(), b'editor\n')
++
+ 
+ class CreatedCompleteTest(_Case):
+     """Writers that hold the lock must not show a reader without it a half written note."""
+diff --git a/tests/v3_note_review_test.py b/tests/v3_note_review_test.py
+index 54599821a..a12347110 100644
+--- a/tests/v3_note_review_test.py
++++ b/tests/v3_note_review_test.py
+@@ -199,8 +199,8 @@ print(json.dumps(result))
+ from beyin_v3_sync import SyncEngine
+ import beyin_v3_notes as notes
+ engine = SyncEngine(sys.argv[1], sys.argv[2])
+-original = notes.locked
+-notes.locked = lambda engine, timeout=0.1: original(engine, timeout=timeout)
++original = notes.vault_locked
++notes.vault_locked = lambda vault, timeout=15, **kw: original(vault, timeout=0.1, **kw)
+ try:
+     # Reading takes the same reservation, so a busy writer may stop here already.
+     snapshot = engine.note_read('notes/new.md')
+diff --git a/tests/v3_writer_schedule_test.py b/tests/v3_writer_schedule_test.py
+new file mode 100644
+index 000000000..10a08151e
+--- /dev/null
++++ b/tests/v3_writer_schedule_test.py
+@@ -0,0 +1,312 @@
++"""One-process scheduler. Yield at real file/DB boundaries, never by sleeping."""
++from contextlib import contextmanager
++import os
++from pathlib import Path
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
++import beyin_v3_note_metadata as metadata
++import beyin_v3_notes as notes
++import beyin_v3_sync as sync
++
++
++def coarse_volume():
++    """Simulate two saves in one timestamp tick, retaining identity, modes and size."""
++    stamp = metadata._stamp
++
++    def coarse(info):
++        fields = stamp(info)
++        return fields[:7] + fields[9:] if fields else None
++
++    return patch.object(metadata, '_stamp', coarse)
++
++
++class Schedule:
++    """Run the competing operation to completion at one named yield point."""
++    def __init__(self, point, action):
++        self.point = point
++        self.action = action
++        self.ran = False
++
++    def at(self, point):
++        if point == self.point and not self.ran:
++            self.ran = True
++            self.action()
++
++    def after(self, module, name, point, path=None):
++        operation = getattr(module, name)
++
++        def run(target, *args, **kwargs):
++            result = operation(target, *args, **kwargs)
++            if path is None or target == path:
++                self.at(point)
++            return result
++
++        return patch.object(module, name, run)
++
++
++class WriterScheduleTest(unittest.TestCase):
++    def setUp(self):
++        tmp = tempfile.TemporaryDirectory(prefix='beyin-schedule-')
++        self.addCleanup(tmp.cleanup)
++        self.root = Path(tmp.name).resolve()
++        self.vault, self.state = self.root / 'vault', self.root / 'state'
++        self.vault.mkdir()
++        self.note = self.vault / 'plan.md'
++        self.note.write_bytes(b'plan A\r\n')
++        self.engine = sync.SyncEngine(self.vault, self.state)
++
++    def test_keyed_edit_vs_editor_on_coarse_volume(self):
++        for point in ('read', 'journal', 'publish'):
++            with self.subTest(point=point):
++                self.note.write_bytes(b'plan A\r\n')
++                request = dict(source='plan.md', expected_sha256=sync._hash(self.note.read_bytes()),
++                               edits=[dict(old='A', new='B')], idempotency_key=f'edit-{point}')
++                editor = b'plan C\r\n'
++                schedule = Schedule(point, lambda: self.note.write_bytes(editor))
++                with coarse_volume(), schedule.after(notes, '_bytes', 'read', self.note), \
++                        schedule.after(notes, '_journal_idempotency', 'journal'), \
++                        schedule.after(notes, '_fsync_parent', 'publish', self.note):
++                    with self.assertRaises(notes.NoteConflict) as caught:
++                        self.engine.note_edit(request)
++                self.assertTrue(schedule.ran)
++                self.assertEqual(getattr(caught.exception, 'write_occurred', False), schedule.point == 'publish')
++                self.assertEqual(self.note.read_bytes(), editor)
++
++    def test_late_cleanup_cannot_acknowledge_the_next_receipt(self):
++        peer = sync.SyncEngine(self.vault, self.state)
++        for point in ('before sync', 'before cleanup', 'after cleanup'):
++            with self.subTest(point=point):
++                event = f'work-{point}'
++                source = self.vault / 'receipts' / (sync._hash(event) + '.md')
++
++                def submit():
++                    peer.receipt(event, 'Test tamam.', ['plan.md'], 'codex')
++
++                # A writer dies after publication. Two syncs can recover that same intent.
++                with patch.object(peer, 'sync', side_effect=InterruptedError), self.assertRaises(InterruptedError):
++                    submit()
++                original = source.read_bytes()
++                finish = self.engine._finish_recovery
++
++                def retry():
++                    self.assertEqual(peer.sync()['conflicts'], [])
++                    source.rename(self.root / event)
++                    with patch.object(metadata, 'publish_new', side_effect=InterruptedError), \
++                            self.assertRaises(InterruptedError):
++                        submit()
++                    # A third attempt must respect the new pending intent until sync.
++                    with self.assertRaises(sync.RevisionConflict):
++                        submit()
++
++                schedule = Schedule(point, retry)
++
++                def cleanup(db, completed):
++                    schedule.at('before cleanup')
++                    finish(db, completed)
++
++                schedule.at('before sync')
++                with patch.object(self.engine, '_finish_recovery', cleanup):
++                    self.assertEqual(self.engine.sync()['conflicts'], [])
++                schedule.at('after cleanup')
++                self.assertTrue(schedule.ran)
++                self.assertEqual(len(list(peer.journal.glob('*.json'))), int(schedule.point != 'before sync'))
++                self.assertEqual(peer.sync()['conflicts'], [])
++                self.assertEqual(source.read_bytes(), original)
++                self.assertFalse(list(peer.journal.glob('*.json')))
++
++    def task(self):
++        self.engine.task_create('tasks/t.md', 'Plan A', dict(id='t', title='Plan', owner='Tester', status='active'))
++        path = self.vault / 'tasks/t.md'
++        saved = path.read_bytes().replace(b'Plan A', b'Plan C')
++        self.assertNotEqual(saved, path.read_bytes())
++        return path, saved
++
++    def test_previous_submitter_sees_a_pending_receipt_after_rollback(self):
++        with patch.object(metadata, 'publish_new', side_effect=InterruptedError), self.assertRaises(InterruptedError):
++            self.engine.receipt('fuar', 'Yün alındı.', ['plan.md'], 'codex')
++        source = 'receipts/' + sync._hash('fuar') + '.md'
++        # The previous release probes exactly this name before writing a competing summary.
++        self.assertTrue((self.engine.journal / (sync._hash(source) + '.json')).exists())
++        self.assertEqual(self.engine.sync()['conflicts'], [])
++        self.assertIn('Yün alındı.'.encode(), (self.vault / source).read_bytes())
++
++    def test_busy_cleanup_defers_without_failing_a_committed_receipt(self):
++        finish = self.engine._finish_recovery
++
++        def competing_writer(db, completed):
++            with self.engine.store._connect() as peer:
++                peer.execute('BEGIN IMMEDIATE')
++                finish(db, completed)
++
++        self.engine.store.busy_timeout = 0
++        with patch.object(self.engine, '_finish_recovery', competing_writer):
++            result = self.engine.receipt('atölye', 'Çamur hazır.', ['plan.md'], 'codex')
++        self.assertEqual(result['status'], 'succeeded')
++        self.assertTrue(list(self.engine.journal.glob('*.json')))
++        self.assertEqual(self.engine.sync()['conflicts'], [])
++        self.assertFalse(list(self.engine.journal.glob('*.json')))
++
++    def test_refused_task_does_not_run_after_the_source_returns(self):
++        path, _ = self.task()
++        original = path.read_bytes()
++        moved = self.root / 'saved.md'
++
++        def move_aside():
++            path.rename(moved)
++            path.mkdir()
++
++        schedule = Schedule('journal', move_aside)
++        with schedule.after(sync, 'atomic', 'journal'), self.assertRaises(metadata.NoteReplacementRefused):
++            self.engine.update_task('t', 1, {'status': 'done'})
++        path.rmdir()
++        moved.rename(path)
++        self.assertEqual(self.engine.sync()['conflicts'], [])
++        self.assertEqual(path.read_bytes(), original)
++
++    def test_failed_final_read_never_queues_the_update(self):
++        path, _ = self.task()
++        original = path.read_bytes()
++        with patch.object(sync, 'note_bytes', side_effect=PermissionError), self.assertRaises(metadata.NoteReplacementRefused):
++            self.engine.update_task('t', 1, {'status': 'done'})
++        self.assertFalse(list(self.engine.journal.glob('*.json')))
++        self.assertEqual(self.engine.sync()['conflicts'], [])
++        self.assertEqual(path.read_bytes(), original)
++
++    def test_private_save_during_recovery_does_not_name_the_note(self):
++        path, _ = self.task()
++        with patch.object(metadata, 'replace_file', side_effect=InterruptedError), self.assertRaises(InterruptedError):
++            self.engine.update_task('t', 1, {'status': 'done'})
++        saved = '---\nvisibility: private\n---\nKira görüşmesi\n'.encode()
++        schedule = Schedule('read', lambda: path.write_bytes(saved))
++        with schedule.after(Path, 'read_bytes', 'read', path):
++            result = self.engine.sync()
++        self.assertEqual(path.read_bytes(), saved)
++        self.assertTrue(result['conflicts'])
++        self.assertNotIn('tasks/t.md', str(result['conflicts']))
++        self.assertNotIn('Kira', str(result['conflicts']))
++
++    def test_windows_retry_rechecks_equal_size_saves_on_coarse_volume(self):
++        path, saved = self.task()
++
++        def retry(source, destination, *, recheck):
++            destination.write_bytes(saved)  # An editor saves while Windows holds the file open.
++            recheck()
++            os.replace(source, destination)
++
++        with coarse_volume(), patch.object(metadata, 'replace_file', retry):
++            with self.assertRaises(metadata.NoteReplacementRefused):
++                self.engine.update_task('t', 1, {'status': 'done'})
++        self.assertEqual(path.read_bytes(), saved)
++        self.assertFalse(list(self.engine.journal.glob('*.json')))
++
++        saved = b'plan D\r\n'
++        request = dict(source='plan.md', expected_sha256=sync._hash(self.note.read_bytes()),
++                       edits=[dict(old='A', new='B')])
++        with coarse_volume(), patch.object(metadata, 'replace_file', retry), self.assertRaises(notes.NoteConflict):
++            self.engine.note_edit(request)
++        self.assertEqual(self.note.read_bytes(), saved)
++
++    def test_task_update_must_compare_after_journaling(self):
++        path, saved = self.task()
++        schedule = Schedule('journal', lambda: path.write_bytes(saved))
++        with coarse_volume(), schedule.after(sync, 'atomic', 'journal'):
++            with self.assertRaises(metadata.NoteReplacementRefused):
++                self.engine.update_task('t', 1, {'status': 'done'})
++        self.assertTrue(schedule.ran)
++        self.assertEqual(path.read_bytes(), saved)
++        self.assertFalse(list(self.engine.journal.glob('*.json')))
++
++    def test_recovery_must_compare_the_bytes_it_actually_replaces(self):
++        path, saved = self.task()
++        with patch.object(metadata, 'replace_file', side_effect=InterruptedError), self.assertRaises(InterruptedError):
++            self.engine.update_task('t', 1, {'status': 'done'})
++        schedule = Schedule('read', lambda: path.write_bytes(saved))
++        with schedule.after(Path, 'read_bytes', 'read', path):
++            result = self.engine.sync()
++        self.assertTrue(schedule.ran)
++        self.assertEqual(path.read_bytes(), saved)
++        self.assertTrue(result['conflicts'])
++        self.assertEqual(len(list(self.engine.journal.glob('*.diverged'))), 1)
++
++    def test_only_the_winning_vault_can_use_a_fresh_state(self):
++        state, other = self.root / 'fresh', self.root / 'other'
++        other.mkdir()
++        connect = sync.MemoryStore._connect
++        first = True
++
++        @contextmanager
++        def competing_open(store):
++            with connect(store) as db:
++                class Connection:
++                    def __getattr__(self, name):
++                        return getattr(db, name)
++
++                    def execute(self, sql, *args):
++                        nonlocal first
++                        if first and sql == "SELECT value FROM metadata WHERE key='vault_root'":
++                            first = False
++                            cursor = db.execute(sql, *args)  # empty result, before either insert
++                            sync.MemoryStore(state, other)
++                            return cursor
++                        return db.execute(sql, *args)
++                yield Connection()
++
++        with patch.object(sync.MemoryStore, '_connect', competing_open), \
++                self.assertRaisesRegex(ValueError, 'runtime belongs to another vault'):
++            sync.MemoryStore(state, self.vault)
++        self.assertEqual(sync.MemoryStore(state, other).vault_binding, str(other))
++
++    def test_unbound_index_with_only_history_or_receipts_is_not_empty(self):
++        other = self.root / 'other'
++        other.mkdir()
++        for table, insert in [('receipts', "INSERT INTO receipts VALUES ('fuar','{}')"),
++                              ('events', "INSERT INTO events VALUES (1,'delete','fuar',1,'{}')")]:
++            with self.subTest(table=table):
++                store = sync.MemoryStore(self.root / table, self.vault)
++                with store._connect() as db:
++                    db.execute("DELETE FROM metadata WHERE key='vault_root'")
++                    db.execute(insert)
++                with self.assertRaisesRegex(ValueError, 'explicit migration'):
++                    sync.MemoryStore(store.state_dir, other)
++
++    def test_cleanup_between_journal_listing_and_open_is_not_a_conflict(self):
++        peer = sync.SyncEngine(self.vault, self.state)
++        remove, read = sync.remove_file, Path.read_text
++        delayed = []
++
++        def delay(path):
++            if path.parent == peer.journal:
++                delayed.append(path)
++            else:
++                remove(path)
++
++        with patch.object(sync, 'remove_file', delay):
++            peer.receipt('committed', 'Tamam.', ['plan.md'], 'codex')
++        entry, = delayed
++
++        def resume(target, **kwargs):
++            if target == entry:
++                remove(target)
++            return read(target, **kwargs)
++
++        with patch.object(Path, 'read_text', resume):
++            self.assertEqual(self.engine.sync()['conflicts'], [])
++        self.assertFalse(entry.exists())
++
++    @unittest.skipIf(os.name == 'nt', 'Windows byte locks are exclusive')
++    def test_a_normal_reader_can_join_another_reader_but_a_writer_cannot(self):
++        self.engine.note_read('plan.md')  # create the persistent lock
++        lock = notes.vault_locked
++        with lock(self.vault, shared=True), patch.object(
++                notes, 'vault_locked', lambda vault, timeout=15, **kw: lock(vault, timeout=0, **kw)):
++            self.assertEqual(self.engine.note_read('plan.md')['content'], 'plan A\r\n')
++            with self.assertRaisesRegex(notes.NoteConflict, 'writer busy'):
++                self.engine.note_edit(dict(source='new.md', expected_sha256=None, content='Yeni'))
++
++
++if __name__ == '__main__':
++    unittest.main()

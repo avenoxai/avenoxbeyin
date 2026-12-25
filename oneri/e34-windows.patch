@@ -1,0 +1,827 @@
+diff --git a/HAKEM.md b/HAKEM.md
+new file mode 100644
+index 000000000..c4978f143
+--- /dev/null
++++ b/HAKEM.md
+@@ -0,0 +1,52 @@
++MERGE
++
++This verdict covers the repaired worktree. I would not ship the shared-interpreter release check in 636722c39.
++
++## Independent measurements
++
++I compared b29a5981a with both lane commits on macOS, Python 3.11.14.
++Numbers are medians in milliseconds, before → lane. RAPOR's repeat is alongside mine.
++
++| Operation | RAPOR | Independent |
++| --- | --- | --- |
++| Unlocked Codex enqueue | 2.135 → 2.847, both 7/7 | 1.216 → 1.167, both 9/9 |
++| Exclusive writer | 2620.730 → 1.454, 0 → 7/7 | 2732.770 → 1.331, 0 → 5/5 |
++| Claude edit through hook exit | One Stop reminder after unlock | 2890 → 199, 0 → 3/3 reminded, zero repeats |
++| Release preflight | 2749.7 → 1194.7, 4 → 1 starts | 561.6 → 706.8, 4 → 1 starts |
++
++I used Turkish gardening notes of 59–115,259 bytes, Edit events and a synced index with a live journal.
++All five locked edits carried the correct content hash and drained after unlock. No prompt text entered the queue.
++The Claude timings include interpreter startup with background workers disabled. Opt-out created no event.
++
++Sync uses BEGIN IMMEDIATE. A 3 KiB write let both versions save 7/7 in about 1 ms.
++With 6 MiB pending, 0/3 became 3/3 and 2627 ms became 1.13 ms.
++Someone editing during a large write can avoid a multi-second pause and a lost reminder.
++I found no perceptible gain in ordinary uncontended edits. The frequency of long locks is unknown.
++
++## Repairs and verification
++
++- A staged CLI that forgot its context import path passed after sync primed the interpreter.
++  Launched alone, context exited 1. Both the baseline and the repair rejected that package.
++  I removed the shared runner and its one-process assertion, restored four independent launches
++  with separate timeouts, and added a regression test for the missing import.
++  My release trials used 89 Python files, three runs per version. A second comparison measured
++  1036 ms baseline and 1272 ms repaired. Timing was noisy. The repair costs three starts over the lane.
++- Three Windows hints suggested a missing python when only python3 was available.
++  They now follow the hook's launcher order. Tests cover all three launcher choices.
++- The installed-hook test now opens a write journal and checks the queued note digest.
++- In a separate baseline install, I updated, edited under lock, rolled back and synced.
++  The old hook acknowledged the new event. Both Turkish CRLF notes survived byte for byte,
++  including the later edit. Public searches returned zero private matches on both versions.
++- 31 distinct targeted tests passed. Two installed-update tests briefly exceeded the two-process
++  limit when the test runner and CLI waited on a preflight child. I ran the separate upgrade directly.
++
++## Still open
++
++A supplied event ID timed out and lost 1/1 enqueue on both versions during the large write.
++Skipping its replay check would risk duplicates. PowerShell quoting was simulated on macOS.
++RAPOR reports credentials exposed in a prior transcript. Rotation remains unverified.
++
++## Best next step
++
++Run the printed repair and uninstall commands in Windows PowerShell 5.1 without py,
++using a Turkish path containing an apostrophe, $ and &. Compare note hashes after removal.
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..63f6383b3
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,79 @@
++# Windows lifecycle review
++
++## Verdict
++
++With SQLite locked, the hook queued 7 of 7 simulated Codex edit checkpoints, up from 0 of 7, and the installed Claude Code hook requested the missing receipt exactly once. PowerShell simulations passed for repair and removal without `py`, and release checks started Python once instead of four times. Hold the merge for a native Windows check and rotate the credentials my failed test assertion exposed in the tool transcript.
++
++## Measurements
++
++macOS, Python 3.11.14, synthetic data, seven trials per cell. Times are medians in ms. Counts cover all seven trials.
++The baseline was `b29a5981a`. The repeat used the final tree. Both samples ran on a busy shared machine.
++
++| Work | First before → after | Repeat before → after | Work counted, before → after |
++| --- | ---: | ---: | --- |
++| Enqueue a new edit, unlocked | 1.192 → 1.768 | 2.135 → 2.847 | 7 → 0 index opens, 7 → 7 saved |
++| Same edit under BEGIN EXCLUSIVE | 2720.310 → 1.406 | 2620.730 → 1.454 | 7 → 0 index opens, 0 → 7 saved |
++| Stage and check a release | 1072.9 → 877.2 | 2749.7 → 1194.7 | 28 → 7 child starts, 85 Python files per trial both ways |
++
++The unlocked queue was slower in both samples. The gain is surviving contention. The timer covers `enqueue_event`, excluding interpreter start and the worker.
++The benchmark counts queue files and Python audit events. The timed edit uses Codex. A separate installed Claude test checked that Stop asked exactly once after unlocking.
++Release timing includes staging, compilation and all four commands, excluding download and installation. At 0.3–1 s per Windows start, the three removed starts would save 0.9–3 s. That is a model. The variation above makes a percentage prediction unreliable.
++
++Repeat from the checkout with Python 3.11 on PATH. The baseline archive includes only the measured source.
++```sh
++b=$(mktemp -d /tmp/beyin-windows.XXXXXXXX)
++py=$(command -v python3.11)
++git archive -o "$b/old.tar" b29a5981a scripts/beyin_v3.py template/.claude/scripts
++tar -xf "$b/old.tar" -C "$b"
++run_clean() {
++  env -i HOME="$b" USERPROFILE="$b" LOCALAPPDATA="$b" APPDATA="$b" TMPDIR="$b" TMP="$b" TEMP="$b" \
++    PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG=en_US.UTF-8 PYTHONPATH=template/.claude/scripts:tests \
++    BEYIN_V3_NO_SPAWN=1 BEYIN_UPDATES_OFF=1 BEYIN_JEV_DISABLE=1 "$py" -B "$@"
++}
++run_clean -I bench/windows_lifecycle.py "$b"
++run_clean -I bench/windows_lifecycle.py
++run_clean tests/v3_hook_done_test.py HookDoneLedgerTest.test_new_events_queue_even_while_another_sync_has_the_index_locked
++run_clean tests/v3_hook_test.py HookInstallerTest.test_installed_edit_during_index_lock_still_prompts_once_at_stop
++run_clean tests/v3_ilk_kullanim_mesaj_test.py WindowsCommandsTest
++run_clean tests/v3_update_test.py PreflightTest
++```
++
++## What changed and what to review
++
++1. `template/.claude/scripts/beyin_v3_hook_main.py` writes metadata directly for a fresh UUID. This removes two existence checks and a replay query per new event. A caller-supplied ID still checks the queue, recent acknowledgements and archived ledger. Review that boundary, the unchanged privacy gate and replay after compaction. An explicit ID can still wait on SQLite.
++2. `template/.claude/scripts/beyin_v3_update.py` runs the staged CLI as four fresh main modules in one isolated child. Init, sync, context and receipt must each finish and produce valid JSON. A missing delimiter, failed exit, empty retrieval or unsuccessful sync/receipt stops the update. Review shared imported modules, the single 120 s budget (formerly per command) and old-package compatibility. A very slow scanner could exhaust that budget.
++3. `scripts/{install_v3,beyin_entry,beyin_v3}.py` and the hook prefer the available launcher for short hints. Pasted PowerShell repair and removal commands use the running executable with `&` and literal paths. The old advice assumed `py` and used native argv quoting that could expand `$Kasa` or split a path. Tests simulate spaces, Turkish letters, ampersands and straight/curly apostrophes. Keep absolute home paths out of prompt hints. See `SETUP-WINDOWS.md` and `docs/v3/UPDATE.md`.
++
++42 selected tests passed on 3.11, one module at a time. Under `tests/v3_*_test.py` these were `hook_done` (3), `hook` (13), `ilk_kullanim_mesaj` (16), `ilk_kullanim_birlikte` (3), `doctor_human_language` (1) and `update` (6).
++They cover retry and late replay, previous-index retrieval, private receipt references, public results, UTF-8 BOM and cp1252 redirects, actual removal preserving notes, release rejection, timeout and rollback. The six update selections also passed on 3.14 before the final empty-string exit correction.
++A failing mock assertion in an early baseline run printed inherited environment values. I alerted the operator, replaced the assertion with a count and cleared the environment for subsequent checks. I could neither remove the transcript nor rotate the affected credentials.
++
++## Remaining waits and failure points, in lifecycle order
++
++- **Install.** Store aliases can open the Store or select an older version. PATH lookup cannot verify a version. Some static agent instructions and the cached update notification still say `py -3`. OneDrive hydration and antivirus amplify repeated destination resolution and journal I/O. Keep machine state local. Store app directory redirection needs a real check.
++- **Prompt.** The encoded PowerShell command and Python start before the 3.8 s hook budget. Normal settings can then start a sync worker and SessionStart can launch release discovery. A prompt has at most about 1.3 s left for sync after reserving 2.5 s for search. A late worker can leave only the previous index or a pending notice. Codex may still need trust approval. A legacy .NET file guard can miss a long path.
++- **Edit.** Direct edits can read and hash up to 8 MiB per file, then start a maintenance worker per event. Repeated cold starts compete with the next prompt. New queue entries now survive the index lock, but a locked queue directory can still prevent the write.
++- **Stop.** Receipt lookups have a one-second SQLite timeout and can fail open. Shell evidence and the edit marker still matter. PowerShell 5.1 may damage Turkish JSON before Python sees a pipe. Prefer a UTF-8 receipt file.
++- **Update.** A full check stages the package even for a no-op. Defender can scan every source and bytecode file. Busy rename/removal retries total 945 ms per file for transient Windows errors. Read-only files and prolonged sharing violations still require intervention.
++- **Uninstall.** `kaldir` only prints instructions. Outside integrations go first, then the package installer. Open handles and locally modified managed files can stop removal. State survives and can contain a copy of the notes.
++
++## Next steps by value
++
++1. **M** Coalesce repeated edit workers. Target one start per burst, saving nine starts for ten rapid edits. First test two concurrent enqueues as the worker exits, proving the last event drains and Stop still sees it.
++2. **S** Skip redundant path resolution during installation. Target two fewer `_destination` calls per operation when `deleted` is empty. Count calls in the two restoration passes around `plan_drift`, keeping the drift check and journal intact.
++3. **M** Prove the native launcher path. Target one fewer foreground process per prompt (0.3–1 s). First compare a direct invocation with the encoded command under Git Bash, cmd and PowerShell for Unicode, long paths, missing scripts and unchanged client trust.
++4. **S** Cover remaining launcher hints and Store aliases. Target zero dead suggested commands in a Python-only shell. First exercise `beyin_v3_releases.notification` and the recovery hints with a PATH containing only a working python.exe.
++
++## Ten-minute volunteer check
++
++Use an ordinary Windows account, Windows PowerShell 5.1, Git for Windows and a disposable checkout. Have a verified local release ZIP ready. Use synthetic files only and keep Defender on. Report pass/fail, elapsed times and Windows error numbers without paths or note bodies.
++- **0–2 min.** Check `python --version` in a shell without `py`. If the Store opens, use the full interpreter path with `&`. Set `$env:BEYIN_UPDATES_OFF='1'`. From the checkout set `$v=Join-Path $env:TEMP "Çağrı Şen'in & İş $(Get-Random)"`, `mkdir $v` and `$s="$v-state"`. Put one Turkish UTF-8 note and a different synthetic marker under `Finans` there. Save both file hashes.
++- **2–4 min.** Run `python scripts/install_v3.py --vault $v --state $s --plan`, then repeat without `--plan`. In the vault try `python beyin.py doctor` and `python beyin.py context <ordinary-keyword>`. Expect intact Turkish text, the correct source and no private marker. Check `context <private-keyword> --audience public` too.
++- **4–6 min.** From the checkout run `python tests/v3_hook_test.py HookInstallerTest.test_installed_command_runs_with_spaces_and_unicode HookInstallerTest.test_installed_edit_during_index_lock_still_prompts_once_at_stop HookInstallerTest.test_cli_reads_utf8_bom_json_stdin`. Expect three passes covering native launch, edit/Stop and receipt input.
++- **6–8 min.** In the vault run `python beyin.py update --check --package $zip` with `$zip` set to the local ZIP. Run `python tests/v3_update_test.py PreflightTest` from the checkout. Record hangs or access errors. On a second machine use an entirely synthetic, locally available OneDrive folder or a path longer than 260 characters for the same run.
++- **8–10 min.** In the vault run `python beyin.py kaldir`. Paste its installer line including `&` from the package root. Confirm both hashes match, managed hooks are gone and the state directory remains.
++
++## Rejected and unchecked
++
++I kept the encoded hook launcher because changing the command affects shell quoting, missing-script behavior and client trust. I kept replay checks for supplied IDs because late deliveries are real. A temporary comparison without staged bytecode was interrupted and gave no usable result. It is outside the tree.
++No native Windows, PowerShell, Defender, Store, cloud hydration, NTFS sharing modes, long-path policy, live clients or network calls were tested. SQLite contention is a different lock from a Windows file handle. No full suite or complete Python/OS matrix was run.
+diff --git a/SETUP-WINDOWS.md b/SETUP-WINDOWS.md
+index 684e6d3e4..aa2705149 100644
+--- a/SETUP-WINDOWS.md
++++ b/SETUP-WINDOWS.md
+@@ -8,6 +8,8 @@ En kısa yol [README'deki kurulum mesajı](README.md#kurulum): ajan bu adımlar
+    py -3 --version
+    ```
+ 
++   `py` bulunamazsa `python --version` dene. 3.11 veya üstünü görürsen bu rehberdeki ve Beyin'in verdiği komutlarda `py -3` yerine `python` yaz. Microsoft Store açılırsa o kısayol Python'u başlatmıyor. Kurduğun Python'un tam yolunu PowerShell'de `& 'C:\Python313\python.exe' --version` biçiminde dene. Örnekteki yolu kendi yolunla değiştir ve çalışan komutun başını sonraki adımlarda da kullan.
++
+ 2. **Pencere normal olsun.** PowerShell'i yönetici olarak açma. O pencerede kurulan klasörü istemcin sonradan açamayabilir (`WinError 5`).
+ 3. **Not klasörünü hazırla.** Zaten bir not klasörün varsa bu adımı atla. Yoksa kısa bir yol seç ve oluştur, kurucu klasörü kendisi açmaz:
+ 
+diff --git a/bench/windows_lifecycle.py b/bench/windows_lifecycle.py
+new file mode 100644
+index 000000000..d093b9b07
+--- /dev/null
++++ b/bench/windows_lifecycle.py
+@@ -0,0 +1,70 @@
++"""Offline Windows wait simulations. Pass an optional extracted source tree to compare releases."""
++from collections import Counter
++from contextlib import closing
++from pathlib import Path
++import sqlite3
++from statistics import median
++import sys
++import tempfile
++import time
++
++ROOT = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parents[1]
++RUNTIME = ROOT / 'template/.claude/scripts'
++sys.path.insert(0, str(RUNTIME))
++import beyin_v3_hook as hook
++import beyin_v3_update as update
++
++calls = Counter()
++
++
++def count(event, args):
++    if event in ('sqlite3.connect', 'subprocess.Popen'):
++        calls[event] += 1
++
++
++def measure(root, locked):
++    vault, state = root / 'Çağrı Şen', root / 'state'
++    vault.mkdir()
++    state.mkdir()
++    note = vault / 'Görüşme.md'
++    note.write_text('# Görüşme\nSalı saat üç.\n', encoding='utf-8')
++    event = dict(hook_event_name='PostToolUse', session_id='synthetic', tool_name='Write',
++                 tool_input={'file_path': str(note)})
++    times, queued = [], 0
++    with closing(sqlite3.connect(state / 'memory.sqlite3')) as db:
++        db.execute('CREATE TABLE hook_done_ledger(key TEXT PRIMARY KEY)')
++        if locked:
++            db.execute('BEGIN EXCLUSIVE')
++        calls.clear()
++        for _ in range(7):
++            started = time.perf_counter()
++            try:
++                hook.enqueue_event(vault, state, event, 'codex')
++                queued += 1
++            except sqlite3.OperationalError as exc:
++                if not locked or 'locked' not in str(exc):
++                    raise
++            times.append(time.perf_counter() - started)
++    assert len(list((state / 'hook-queue').glob('*.json'))) == queued
++    print(f"Queue locked={locked}: {median(times)*1000:.3f} ms, {calls['sqlite3.connect']} connections, {queued}/7 saved")
++
++
++def preflight(root):
++    files = {path.relative_to(ROOT).as_posix(): path.read_bytes() for path in
++             [*RUNTIME.glob('beyin_v3*.py'), ROOT / 'scripts/beyin_v3.py']}
++    times = []
++    calls.clear()
++    for i in range(7):
++        started = time.perf_counter()
++        update._preflight(root / f'Ölçüm {i}' / 'package', files)
++        times.append(time.perf_counter() - started)
++    print(f"Preflight: {median(times)*1000:.1f} ms, {calls['subprocess.Popen']} processes/7, {len(files)} Python files/run")
++
++
++if __name__ == '__main__':
++    sys.addaudithook(count)
++    for locked in (False, True):
++        with tempfile.TemporaryDirectory() as tmp:
++            measure(Path(tmp), locked)
++    with tempfile.TemporaryDirectory() as tmp:
++        preflight(Path(tmp))
+diff --git a/docs/v3/UPDATE.md b/docs/v3/UPDATE.md
+index 88f7349b2..c4ce098ce 100644
+--- a/docs/v3/UPDATE.md
++++ b/docs/v3/UPDATE.md
+@@ -1,6 +1,6 @@
+ # Kurulum, güncelleme ve geri alma
+ 
+-Komutları vault klasöründe çalıştır. Örneklerdeki `python3` yerine Windows'ta `py -3` yaz. `/tam/yol/Beynim` örnektir, yerine kendi klasörünün yolunu yaz. Python 3.11+ gerekir.
++Komutları vault klasöründe çalıştır. Windows'ta `python3` yerine [kurulumda çalıştığını doğruladığın](../../SETUP-WINDOWS.md) `py -3` veya `python` komutunu kullan. `/tam/yol/Beynim` örnektir, yerine kendi klasörünün yolunu yaz. Python 3.11+ gerekir.
+ 
+ | İstediğin | Komut |
+ | --- | --- |
+@@ -182,6 +182,8 @@ python3 beyin.py kaldir
+ 2. **Paketi indir.** Kurucu vault'ta durmaz: [son sürümün](https://github.com/avenoxai/avenoxbeyin/releases/latest) ZIP'ini aç. Daha yeni bir paket eski kurulumu da kaldırır.
+ 3. **Paket klasöründe kaldır:**
+ 
++   Windows'ta yukarıdaki `kaldir` çıktısından `scripts/install_v3.py` içeren satırı başındaki `&` ve tırnaklarla birlikte PowerShell'e yapıştır.
++
+    ```sh
+    python3 scripts/install_v3.py --vault "/tam/yol/Beynim" --uninstall
+    ```
+diff --git a/scripts/beyin_entry.py b/scripts/beyin_entry.py
+index af829805e..6092b9c3f 100644
+--- a/scripts/beyin_entry.py
++++ b/scripts/beyin_entry.py
+@@ -51,7 +51,16 @@ INSTALL_URL = REPO_URL + '#kurulum'
+ 
+ def python_command():
+     """What a person types before beyin.py on this system."""
+-    return 'py -3' if sys.platform == 'win32' else 'python3'
++    if sys.platform != 'win32':
++        return 'python3'
++    import shutil
++    if shutil.which('py'):
++        return 'py -3'
++    return 'python' if shutil.which('python') else 'python3'
++
++
++def _powershell_literal(value):
++    return "'" + str(value).translate(str.maketrans({c: c * 2 for c in "'‘’‚‛"})) + "'"
+ 
+ 
+ def release_notes_url(result):
+@@ -670,7 +679,7 @@ def index_exclude_arguments(names, windows=None):
+         elif re.fullmatch(r'[A-Za-z0-9_@%+=:,./-]+', word):
+             words.append(word)
+         else:
+-            words.append("'" + re.sub('[\'\u2018\u2019\u201a\u201b]', lambda match: match.group(0) * 2, word) + "'")
++            words.append(_powershell_literal(word))
+     return ' '.join(words)
+ 
+ 
+@@ -2874,7 +2883,7 @@ def human_result(result, command, installed_version=None):
+                                 (remote_only_line(result['remote_only_notes'].get('count'), result['remote_only_notes'].get('sources') or ())
+                                  if command == 'sync' and isinstance(result.get('remote_only_notes'), dict) else []) +
+                                 supersedes_lines(result.get('supersedes_issues'), result.get('supersedes_issue_count')) +
+-                                homepage_lines(result.get('workspace_homepages'), 'py -3' if sys.platform == 'win32' else 'python3') +
++                                homepage_lines(result.get('workspace_homepages'), python_command()) +
+                                 (passage_cache_lines(result['passages']) if command == 'sync' and
+                                  isinstance(result.get('passages'), dict) else []))
+     if command == 'skill-sync' and status == 'off' and result.get('note'):
+@@ -3252,9 +3261,12 @@ def kept_state_text(state):
+ def removal_lines(vault, state):
+     """How to take Beyin out, in order. Printing this removes nothing."""
+     import shlex
+-    import subprocess
+-    py = python_command()
+-    quote = (lambda value: subprocess.list2cmdline([str(value)])) if sys.platform == 'win32' else (lambda value: shlex.quote(str(value)))
++    if sys.platform == 'win32':
++        # This is pasted into PowerShell. Use the interpreter that actually ran
++        # beyin.py even if python.exe on PATH would open the Store.
++        py, quote = '& ' + _powershell_literal(sys.executable), _powershell_literal
++    else:
++        py, quote = python_command(), lambda value: shlex.quote(str(value))
+     return ["Beyin'i kaldırma adımları (bu komut hiçbir şeyi kaldırmaz):",
+             '1. Kasanın dışına kurduğunuz bir parça varsa önce onu kaldırın:',
+             *('   ' + name + ': ' + py + ' beyin.py ' + command for name, command in OUTSIDE_PARTS),
+diff --git a/scripts/beyin_v3.py b/scripts/beyin_v3.py
+index f254e09ef..7975c21f6 100644
+--- a/scripts/beyin_v3.py
++++ b/scripts/beyin_v3.py
+@@ -890,7 +890,12 @@ DAMAGED_REPAIRS = {
+ }
+ def python_command():
+     """What a person types before beyin.py on this system."""
+-    return "py -3" if os.name == "nt" else "python3"
++    if os.name != "nt":
++        return "python3"
++    import shutil
++    if shutil.which("py"):
++        return "py -3"
++    return "python" if shutil.which("python") else "python3"
+ 
+ 
+ def refuse_unscanned_copy(state, vault):
+diff --git a/scripts/install_v3.py b/scripts/install_v3.py
+index e02a4e4cc..5382afaaa 100644
+--- a/scripts/install_v3.py
++++ b/scripts/install_v3.py
+@@ -693,6 +693,15 @@ def jbytes(value):
+     return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode()
+ 
+ 
++def _powershell_literal(value):
++    # PowerShell recognizes typographic single quotes as delimiters too.
++    return "'" + str(value).translate(str.maketrans({c: c * 2 for c in "'‘’‚‛"})) + "'"
++
++
++def _powershell_word(word):
++    return word if re.fullmatch(r'[A-Za-z0-9_@%+=:,./-]+', word) else _powershell_literal(word)
++
++
+ def commands(argv, guard=False):
+     """The POSIX and Windows command of a hook, run by the client's shell.
+ 
+@@ -713,13 +722,11 @@ def commands(argv, guard=False):
+         posix = "test -f " + shlex.quote(portable_argv[1]) + " && exec " + posix + " ; exit 0"
+     # Explicit PowerShell invocation with single-quoted literals inside encoded code.
+     # EncodedCommand prevents cmd.exe metacharacters in paths being evaluated.
+-    # PowerShell recognizes typographic single quotes as delimiters too.
+-    quote_map = str.maketrans({quote: quote * 2 for quote in "'‘’‚‛"})
+-    script = "& " + " ".join("'" + str(value).translate(quote_map) + "'" for value in argv)
++    script = "& " + " ".join(map(_powershell_literal, argv))
+     script += "; exit $LASTEXITCODE"
+     if guard:
+         # Not Test-Path: a cmdlet loads its module first, and this runs before every message.
+-        script = "if (-not [IO.File]::Exists('" + str(argv[1]).translate(quote_map) + "')) { exit 0 }; " + script
++        script = "if (-not [IO.File]::Exists(" + _powershell_literal(argv[1]) + ")) { exit 0 }; " + script
+     encoded = base64.b64encode(script.encode("utf-16le")).decode()
+     launcher = "powershell.exe"
+     if os.name == "nt":
+@@ -1098,7 +1105,7 @@ def stop_for_yakala(vault, state, moved_from):
+     command takes them out, so it has to run first; asked before the uninstall changes anything."""
+     if not os.path.lexists(state / "yakala.json"):
+         return
+-    run = ("py -3" if os.name == "nt" else "python3") + " beyin.py yakala kaldir"
++    run = python_command() + " beyin.py yakala kaldir"
+     if moved_from is not None:
+         steps = ("Yakala eski yola bağlı: " + moved_from + "\nKlasöre eski adını ve yerini geri ver, o klasörde bu komutu "
+                  "çalıştır:\n" + run)
+@@ -1367,7 +1374,7 @@ def steps_after_rebind(vault, state, former=None):
+             return False
+         return former is None or any(json.dumps(path, ensure_ascii=ascii)[1:-1] in text
+                                      for path in former for ascii in (True, False))
+-    python, steps = "py -3" if os.name == "nt" else "python3", []
++    python, steps = python_command(), []
+     if names_old("kapi-kur.json"):
+         steps.append("Kapı eski yolu gösteriyor. Yenilemek için kasa klasöründe: " + python + " beyin.py kapi kur")
+     elif former is None and not (state / "kapi-kur.json").is_file() and own_bridges(vault, state):
+@@ -1378,11 +1385,21 @@ def steps_after_rebind(vault, state, former=None):
+     return steps
+ 
+ 
++def python_command():
++    if os.name != "nt":
++        return "python3"
++    import shutil
++    if shutil.which("py"):
++        return "py -3"
++    return "python" if shutil.which("python") else "python3"
++
++
+ def installer_command(*arguments, script="scripts/install_v3.py"):
+     """A command line of this package, ready to paste into the system's terminal."""
+     words = [str(ROOT / script), *map(str, arguments)]
+     if os.name == "nt":
+-        return "py -3 " + subprocess.list2cmdline(words)
++        # list2cmdline quotes for a native argv parser, not for PowerShell.
++        return "& " + _powershell_literal(sys.executable) + " " + " ".join(map(_powershell_word, words))
+     return shlex.join([sys.executable, *words])
+ 
+ 
+@@ -2693,9 +2710,7 @@ def index_scope(vault, state, add=(), root_add=()):
+             report['truncated'] = True
+         # One quoted word per name, value attached with "=" (a leading dash is no option): safe to
+         # paste whatever the name holds. A name index.json cannot hold is left out of it.
+-        quote = ((lambda word: word if re.fullmatch(r'[A-Za-z0-9_@%+=:,./-]+', word) else
+-                  "'" + re.sub("['\u2018\u2019\u201a\u201b]", lambda match: match.group(0) * 2, word) + "'")
+-                 if os.name == 'nt' else shlex.quote)
++        quote = _powershell_word if os.name == 'nt' else shlex.quote
+         arguments = ' '.join(quote('--index-exclude-dir=' + name) for name in found['review']
+                              if index_settings.listable(name))
+         report['notice'] = ('Bu ust klasorlerin adi ozel veya finansal icerik gibi duruyor ve ilk taramada '
+@@ -2921,7 +2936,7 @@ def check_folders(vault, state, uninstall=False):
+             raise ValueError("--vault bir klasör olmalı, burada başka bir şey var: " + path)
+         if uninstall:
+             raise ValueError("Klasör bulunamadı: " + path + "\nYolu kontrol et. Hiçbir şey değiştirilmedi.")
+-        make = "mkdir " + ('"' + path + '"' if os.name == "nt" else "-p " + shlex.quote(path))
++        make = "mkdir " + (_powershell_literal(path) if os.name == "nt" else "-p " + shlex.quote(path))
+         raise ValueError("Klasör bulunamadı: " + path + "\nNotların başka bir yerdeyse yolu düzelt. Yeni bir kasa "
+                          "açıyorsan önce klasörü oluştur, sonra aynı komutu yinele:\n" + make)
+     if state is not None and inside_root(state.resolve(), vault.resolve()):
+@@ -2972,7 +2987,7 @@ SAID_IN_LINES = frozenset((
+ 
+ def install_lines(result, vault):
+     """The install result in a few Turkish lines, for a person at a terminal."""
+-    python = "py -3" if os.name == "nt" else "python3"
++    python = python_command()
+     lines = [("Yarıda kalan kurulum tamamlandı: " if result.get("install_resumed") else "Beyin kuruldu: ") + str(vault)]
+     if result.get("notice"):
+         lines.append(result["notice"])
+@@ -2994,9 +3009,10 @@ def install_lines(result, vault):
+     if closed:
+         lines.append("Aranmayan klasörler: " + ", ".join(dict.fromkeys(closed)))
+     if scope.get("review"):
++        quote = _powershell_literal if os.name == "nt" else shlex.quote
+         lines.append("Adı özel görünen ama aranan klasörler: " + ", ".join(scope["review"]) + ". Aranmasın istersen kasa "
+-                     "klasöründe: " + python + " beyin.py preferences --index-exclude-dir \"" + scope["review"][0] +
+-                     "\", ardından " + python + " beyin.py sync")
++                     "klasöründe: " + python + " beyin.py preferences " + quote("--index-exclude-dir=" + scope["review"][0]) +
++                     ", ardından " + python + " beyin.py sync")
+     if scope.get("error"):
+         lines.append("Aranmayacak klasör listesi okunamadı: " + str(scope["error"]))
+     changed = result.get("restored_changed") or {}
+diff --git a/template/.claude/scripts/beyin_v3_hook_main.py b/template/.claude/scripts/beyin_v3_hook_main.py
+index 0bf049cb8..1b29704a4 100644
+--- a/template/.claude/scripts/beyin_v3_hook_main.py
++++ b/template/.claude/scripts/beyin_v3_hook_main.py
+@@ -126,13 +126,14 @@ PERMISSION_REFUSALS = frozenset({errno.EPERM, errno.EACCES, errno.EROFS})
+ def _local_cli(text, platform=os.name, which=None):
+     """Name the vault CLI in an agent-facing message by a command this machine can run.
+ 
+-    Windows ships no real ``python3``: the name opens the Microsoft Store alias unless some
+-    other install shadows it. Use the ``py`` launcher there when it is on PATH.
++    Windows setup also accepts python without the py launcher. Prefer that
++    spelling over python3, which can be a Store alias. Keep home paths out of prompts.
+     """
+     if platform == 'nt' and which is None:
+         from shutil import which
+-    if platform == 'nt' and which('py'):
+-        return text.replace('python3 beyin.py', 'py -3 beyin.py')
++    if platform == 'nt':
++        command = 'py -3' if which('py') else 'python' if which('python') else 'python3'
++        return text.replace('python3 beyin.py', command + ' beyin.py')
+     return text
+ 
+ 
+@@ -1106,13 +1107,19 @@ def enqueue_event(vault, state, payload, harness, observed=None, at=None, *, gra
+     elif isinstance(payload.get('prompt'), str) and payload['prompt'].strip():
+         # Hermes and OpenCode deliver the first user prompt as SessionStart; keep only the fact, never the text.
+         metadata['prompted'] = True
+-    identity = str(payload.get("event_id") or uuid.uuid4().hex)
++    event_id = payload.get("event_id")
++    identity = str(event_id or uuid.uuid4().hex)
+     key = hashlib.sha256(identity.encode()).hexdigest()
+     path = state / "hook-queue" / (key + ".json")
+-    if not path.exists() and not (state / "hook-done" / (key + ".json")).exists():
++    # Only a client-supplied ID can be a replay. A new UUID must reach the queue
++    # even while the previous worker holds an exclusive lock on the index.
++    if event_id:
++        if path.exists() or (state / "hook-done" / path.name).exists():
++            return key
+         from beyin_v3_hook_done import acknowledged
+-        if not acknowledged(state, key):
+-            atomic(path, dict(metadata, at=time.time() if at is None else at))
++        if acknowledged(state, key):
++            return key
++    atomic(path, dict(metadata, at=time.time() if at is None else at))
+     return key
+ 
+ 
+diff --git a/template/.claude/scripts/beyin_v3_update.py b/template/.claude/scripts/beyin_v3_update.py
+index 2c2f38a56..9e64ed881 100644
+--- a/template/.claude/scripts/beyin_v3_update.py
++++ b/template/.claude/scripts/beyin_v3_update.py
+@@ -1056,8 +1056,7 @@ def _preflight(stage, files):
+         destination.parent.mkdir(parents=True, exist_ok=True)
+         destination.write_bytes(data)
+         if name.endswith('.py'):
+-            # The syntax check of every module, kept in this temporary stage: the probes below would
+-            # otherwise compile the runtime again, once per command. Never in a vault.
++            # Reuse the syntax check's bytecode across commands. Only in this temporary stage.
+             try:
+                 py_compile.compile(str(destination), dfile=name, doraise=True,
+                                    invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
+@@ -1070,16 +1069,18 @@ def _preflight(stage, files):
+     (test_vault / 'proof.md').write_text('---\n{"id":"release-probe","kind":"fact","status":"active"}\n---\nsynthetic checksum verification\n', encoding='utf-8')
+     receipt = stage.parent / 'probe-receipt.json'
+     receipt.write_text(json.dumps({'event_id':'release-probe','summary':'Synthetic release validation','refs':['proof.md']}), encoding='utf-8')
+-    environment = os.environ.copy()
+-    environment['PYTHONDONTWRITEBYTECODE'] = '1'
+-    for command in (['init'], ['sync'], ['context','checksum'], ['receipt','--file',str(receipt)]):
+-        result = subprocess.run([sys.executable,str(stage/'scripts/beyin_v3.py'),'--vault',str(test_vault),'--state',str(test_state)]+command,
+-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+-                                timeout=PREFLIGHT_TIMEOUT, env=environment)
++    # Each command must find its own imports, even when sync previously loaded them.
++    cli = [sys.executable, '-I', '-B', str(stage / 'scripts/beyin_v3.py'),
++           '--vault', str(test_vault), '--state', str(test_state)]
++    for command in (['init'], ['sync'], ['context', 'checksum'], ['receipt', '--file', str(receipt)]):
++        result = subprocess.run(cli + command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
++                                stderr=subprocess.DEVNULL, timeout=PREFLIGHT_TIMEOUT)
+         if result.returncode:
+             raise ValueError('release synthetic runtime preflight failed: ' + command[0])
+         try: payload = json.loads(result.stdout)
+         except ValueError as exc: raise ValueError('release preflight returned invalid result') from exc
++        if not isinstance(payload, dict):
++            raise ValueError('release preflight returned invalid result')
+         if command[0] == 'context' and not payload.get('records'):
+             raise ValueError('release preflight could not retrieve source')
+         if command[0] in ('sync','receipt') and payload.get('status') != 'succeeded':
+diff --git a/tests/v3_doctor_human_language_test.py b/tests/v3_doctor_human_language_test.py
+index 00c867c47..1fa99b359 100644
+--- a/tests/v3_doctor_human_language_test.py
++++ b/tests/v3_doctor_human_language_test.py
+@@ -517,8 +517,8 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
+         lines = {label: self.entry.human_result(dict(healthy_report(), **overrides), 'doctor', '3.12.0')
+                  for label, overrides, _ in ATTENTION_GRID if label.startswith('queue')}
+         self.assertIn('Çevrimdışı işlem kuyruğu: açık (0 bekleyen, 1 çakışma, 0 başarısız); incelemek için: '
+-                      'python3 beyin.py mutation-queue --list --status conflict; inceledikten sonra kayıt kimliğiyle '
+-                      '--retry ya da --dismiss', lines['queue conflict'].replace('py -3', 'python3'))
++                      f'{self.entry.python_command()} beyin.py mutation-queue --list --status conflict; inceledikten sonra kayıt kimliğiyle '
++                      '--retry ya da --dismiss', lines['queue conflict'])
+         self.assertIn('--list --status failed;', lines['queue failed'])
+         self.assertIn('(2 bekleyen, 0 çakışma, 0 başarısız); kasaya uygulamak için: ', lines['queue pending'])
+         self.assertIn('beyin.py mutation-queue --replay', lines['queue pending'])
+diff --git a/tests/v3_hook_done_test.py b/tests/v3_hook_done_test.py
+index c858e3e2f..3c790ea30 100644
+--- a/tests/v3_hook_done_test.py
++++ b/tests/v3_hook_done_test.py
+@@ -190,6 +190,20 @@ class HookDoneLedgerTest(unittest.TestCase):
+         self.assertEqual(hook.enqueue_event(self.vault, self.state, payload, "claude"), key)
+         self.assertEqual(list((self.state / "hook-queue").glob("*.json")), [])
+ 
++    def test_new_events_queue_even_while_another_sync_has_the_index_locked(self):
++        with closing(sqlite3.connect(self.store.database)) as writer:
++            writer.execute("BEGIN EXCLUSIVE")
++            with patch.object(sqlite3, "connect", wraps=sqlite3.connect) as readers:
++                keys = [hook.enqueue_event(self.vault, self.state, {
++                    "hook_event_name": event, "session_id": "synthetic", "prompt": "sentetik metin"
++                }, "claude") for event in ("UserPromptSubmit", "PostToolUse", "PostToolUse", "Stop")]
++            readers.assert_not_called()
++        self.assertEqual(len(set(keys)), 4)
++        for key in keys:
++            data = (self.state / "hook-queue" / (key + ".json")).read_text(encoding="utf-8")
++            self.assertNotIn("sentetik metin", data)
++        self.assertEqual(hook.drain_queue(self.vault, self.state)["processed"], 4)
++
+     def test_actual_queue_drain_and_late_replay(self):
+         from beyin_v3_sync import SyncEngine
+         note = self.vault / "notes/task.md"
+diff --git a/tests/v3_hook_test.py b/tests/v3_hook_test.py
+index 870e4b21f..2875589db 100644
+--- a/tests/v3_hook_test.py
++++ b/tests/v3_hook_test.py
+@@ -602,9 +602,32 @@ class HookInstallerTest(unittest.TestCase):
+         hook, text = load_hook(), 'run python3 beyin.py receipt'
+         found, missing = (lambda name: name), (lambda name: None)
+         self.assertEqual(hook._local_cli(text, 'nt', found), 'run py -3 beyin.py receipt')
++        python_only = {'python': r'C:\Users\Çağrı Şen\python.exe'}.get
++        self.assertEqual(hook._local_cli(text, 'nt', python_only), 'run python beyin.py receipt')
+         self.assertEqual(hook._local_cli(text, 'nt', missing), text)
+         self.assertEqual(hook._local_cli(text, 'posix', found), text)
+ 
++    def test_installed_edit_during_index_lock_still_prompts_once_at_stop(self):
++        self.seed()
++        self.install()
++        script = self.vault / '.claude/scripts/beyin_v3_hook.py'
++        note = self.vault / "Çağrı'nın $Kasa & İş.md"
++        note.write_text('Görüşme salı günü.\n', encoding='utf-8')
++        session = {'session_id': 'locked-edit'}
++        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as writer:
++            writer.execute('BEGIN EXCLUSIVE')
++            # A live writer leaves a journal, so the installed hook also tries recovery.
++            writer.execute('CREATE TABLE pending_sync (n INTEGER)')
++            edit = dict(session, hook_event_name='PostToolUse', tool_name='Write',
++                        tool_input={'file_path': str(note)})
++            self.assertEqual(self.invoke(edit, 'claude', script=script), {})
++            queued, = (self.state / 'hook-queue').glob('*.json')
++            write, = json.loads(queued.read_bytes())['writes']
++            self.assertEqual(write['sha256'], hashlib.sha256(note.read_bytes()).hexdigest())
++        stop = dict(session, hook_event_name='Stop')
++        self.assertEqual(self.invoke(stop, 'claude', script=script)['decision'], 'block')
++        self.assertEqual(self.invoke(stop, 'claude', script=script), {})
++
+     def test_installed_stop_receipt_reminder_includes_learning_line(self):
+         self.install()
+         script = self.vault / '.claude/scripts/beyin_v3_hook.py'
+diff --git a/tests/v3_ilk_kullanim_birlikte_test.py b/tests/v3_ilk_kullanim_birlikte_test.py
+index 1414d1b2d..8cf3216a6 100644
+--- a/tests/v3_ilk_kullanim_birlikte_test.py
++++ b/tests/v3_ilk_kullanim_birlikte_test.py
+@@ -14,11 +14,14 @@ import tempfile
+ import unicodedata
+ import unittest
+ 
+-from v3_package_helpers import ROOT, build_package, inherited_env, isolated_env, run_python
++from v3_package_helpers import ROOT, build_package, inherited_env, isolated_env, isolated_path, run_python
+ 
+ SCRIPTS = ROOT / 'template/.claude/scripts'
+ VERSION = (ROOT / 'VERSION').read_text(encoding='utf-8').strip()
+-PY = 'py -3' if sys.platform == 'win32' else 'python3'
++PY = 'python3'
++if sys.platform == 'win32':
++    path = isolated_path(Path(sys.executable).parent)
++    PY = 'py -3' if shutil.which('py', path=path) else 'python' if shutil.which('python', path=path) else 'python3'
+ 
+ 
+ def load(name, path):
+diff --git a/tests/v3_ilk_kullanim_mesaj_test.py b/tests/v3_ilk_kullanim_mesaj_test.py
+index 4a243dc6f..5a148fb37 100644
+--- a/tests/v3_ilk_kullanim_mesaj_test.py
++++ b/tests/v3_ilk_kullanim_mesaj_test.py
+@@ -12,17 +12,21 @@ import os
+ from pathlib import Path
+ import re
+ import shlex
++import shutil
+ import subprocess
+ import sys
+ import tempfile
+ import unittest
+ from unittest.mock import patch
+ 
+-from v3_package_helpers import install, isolated_env, run_python
++from v3_package_helpers import install, isolated_env, isolated_path, run_python
+ 
+ ROOT = Path(__file__).resolve().parents[1]
+ SCRIPTS = ROOT / 'template/.claude/scripts'
+-PY = 'py -3' if sys.platform == 'win32' else 'python3'
++PY = 'python3'
++if sys.platform == 'win32':
++    path = isolated_path(Path(sys.executable).parent)
++    PY = 'py -3' if shutil.which('py', path=path) else 'python' if shutil.which('python', path=path) else 'python3'
+ ROOTED = os.name == 'nt' or (hasattr(os, 'geteuid') and os.geteuid() == 0)
+ 
+ 
+@@ -37,6 +41,55 @@ entry = load('ilk_kullanim_entry', ROOT / 'scripts/beyin_entry.py')
+ cli = load('ilk_kullanim_cli', ROOT / 'scripts/beyin_v3.py')
+ 
+ 
++class WindowsCommandsTest(unittest.TestCase):
++    def test_windows_short_commands_use_an_available_launcher(self):
++        installer = load('windows_installer', ROOT / 'scripts/install_v3.py')
++        for names, expected in [(('py', 'python', 'python3'), 'py -3'),
++                                (('python', 'python3'), 'python'), (('python3',), 'python3')]:
++            found = {name: name + '.exe' for name in names}
++            with self.subTest(names=names), patch.object(sys, 'platform', 'win32'), \
++                    patch.object(os, 'name', 'nt'), patch.object(shutil, 'which', side_effect=found.get):
++                for module in (entry, cli, installer):
++                    self.assertEqual(module.python_command(), expected, module.__name__)
++
++    def test_windows_without_py_uses_python_for_short_commands(self):
++        installer = load('windows_installer', ROOT / 'scripts/install_v3.py')
++        with patch.object(sys, 'platform', 'win32'), patch.object(os, 'name', 'nt'), \
++                patch.object(shutil, 'which', side_effect={'python': r'C:\Python313\python.exe'}.get):
++            self.assertIn('python beyin.py update', entry.update_lines(
++                {'status': 'available', 'version': '3.0.1', 'release_url': 'example'})[-1])
++            self.assertEqual(cli.python_command(), 'python')
++            lines = installer.install_lines({'index_scope': {'review': ["Çağrı'nın $Kasa"]}}, 'Kasa')
++            self.assertIn("python beyin.py preferences '--index-exclude-dir=Çağrı''nın $Kasa'", '\n'.join(lines))
++
++    def test_powershell_repair_and_removal_use_the_working_exe_and_literal_paths(self):
++        from pathlib import PureWindowsPath
++        from v3_install_index_scope_test import powershell_words
++        installer = load('windows_repair', ROOT / 'scripts/install_v3.py')
++        package = PureWindowsPath(r"C:\Users\Çağrı Şen\İndirme ’25")
++        vault = PureWindowsPath(r"D:\OneDrive\Ali'nin $Kasa & İş")
++        state = PureWindowsPath(r"C:\Users\Çağrı Şen\Yerel\İndeks")
++        python = r"C:\Users\Çağrı Şen\Python ’25\python.exe"
++        with patch.object(sys, 'platform', 'win32'), patch.object(os, 'name', 'nt'), \
++                patch.object(sys, 'executable', python), patch.object(installer, 'ROOT', package):
++            repair = installer.installer_command('--vault', vault, '--state', state, '--rebind-state')
++            steps = entry.removal_lines(vault, state)
++        remove = next(line for line in steps if '--uninstall' in line and 'install_v3.py' in line)
++        for line, script, flag in ((repair, str(package / 'scripts/install_v3.py'), '--rebind-state'),
++                                   (remove, 'scripts/install_v3.py', '--uninstall')):
++            self.assertEqual(powershell_words(line),
++                             ['&', python, script, '--vault', str(vault), '--state', str(state), flag])
++            self.assertIn("'D:\\OneDrive\\Ali''nin $Kasa & İş'", line)
++
++    def test_mkdir_advice_quotes_the_windows_path_without_variable_expansion(self):
++        installer = load('windows_mkdir', ROOT / 'scripts/install_v3.py')
++        with tempfile.TemporaryDirectory() as folder:
++            vault = Path(folder) / "Çağrı'nın $Kasa"
++            with patch.object(installer.os, 'name', 'nt'), self.assertRaises(ValueError) as raised:
++                installer.check_folders(vault, None)
++            self.assertEqual(str(raised.exception).splitlines()[-1], "mkdir '" + str(vault).replace("'", "''") + "'")
++
++
+ class InstalledCase(unittest.TestCase):
+     """One installed vault with ordinary notes and two folders the built-in privacy filter holds."""
+ 
+@@ -412,17 +465,18 @@ class DoctorMessageTest(InstalledCase):
+     def test_sync_is_offered_where_it_can_help(self):
+         def lines(reason, source='a.md'):
+             return entry.unreadable_notes_lines({'sync_warnings': {'count': 1, 'warnings': [{'source': source, 'reason': reason}]}})
+-        self.assertIn('Yeniden denemek için: ' + PY + ' beyin.py sync', lines('source changed while scanning')[-1])
++        py = entry.python_command()
++        self.assertIn('Yeniden denemek için: ' + py + ' beyin.py sync', lines('source changed while scanning')[-1])
+         self.assertIn('Önce notu düzeltin', lines('record id required')[-1])
+         self.assertIn('tırnak içine alın (ör. id: "2024")', lines('record id required')[1])
+         unnamed = lines('invalid visibility', source=None)
+         self.assertIn('  - ?: ', unnamed[1])
+-        self.assertIn('önce ' + PY + ' beyin.py sync', unnamed[2])
+-        self.assertIn('sonra yeniden ' + PY + ' beyin.py doctor', unnamed[2])
++        self.assertIn('önce ' + py + ' beyin.py sync', unnamed[2])
++        self.assertIn('sonra yeniden ' + py + ' beyin.py doctor', unnamed[2])
+ 
+     def test_a_conflict_points_to_the_command_that_names_the_files(self):
+         human = entry.human_result({'status': 'needs_attention', 'sync_status': 'conflict'}, 'doctor')
+-        self.assertIn('Hangileri olduğunu ve ne yapacağınızı görmek için: ' + PY + ' beyin.py sync', human)
++        self.assertIn('Hangileri olduğunu ve ne yapacağınızı görmek için: ' + entry.python_command() + ' beyin.py sync', human)
+         self.assertNotIn('durumu düzeltmek için', human)
+ 
+     def test_privacy_counts_come_from_the_newer_of_the_hook_and_the_manual_sync(self):
+@@ -470,8 +524,9 @@ class UpdateMessageTest(unittest.TestCase):
+     def test_the_available_message_has_the_link_and_a_command_that_runs(self):
+         text = entry.human_result({'status': 'available', 'current_version': '3.33.0', 'version': '3.34.0'}, 'update')
+         self.assertIn(self.NOTES, text)
+-        self.assertIn('Guncellemek icin: ' + PY + ' beyin.py update', text)
+-        self.assertNotIn(' python beyin.py', text)
++        self.assertIn('Guncellemek icin: ' + entry.python_command() + ' beyin.py update', text)
++        if os.name != 'nt':
++            self.assertNotIn(' python beyin.py', text)
+ 
+     def test_a_rebound_vault_is_not_called_an_update_to_the_same_version(self):
+         text = entry.human_result({'status': 'updated', 'from_version': '3.34.0', 'version': '3.34.0',
+@@ -585,7 +640,11 @@ class HelpTest(InstalledCase):
+     def test_the_printed_removal_command_removes_beyin_and_keeps_the_notes(self):
+         line = next(line for line in self.beyin('kaldir').splitlines() if 'install_v3.py' in line)
+         arguments = line.split('install_v3.py ', 1)[1]
+-        arguments = shlex.split(arguments.replace('\\', '\\\\') if os.name == 'nt' else arguments)
++        if os.name == 'nt':
++            from v3_install_index_scope_test import powershell_words
++            arguments = powershell_words(arguments)
++        else:
++            arguments = shlex.split(arguments)
+         done = run_python(ROOT / 'scripts/install_v3.py', arguments, ROOT, self.env)
+         self.assertEqual(done.returncode, 0, done.stderr)
+         self.assertFalse((self.vault / 'beyin.py').exists())
+diff --git a/tests/v3_update_test.py b/tests/v3_update_test.py
+index ddbe9f2d5..ac565213a 100644
+--- a/tests/v3_update_test.py
++++ b/tests/v3_update_test.py
+@@ -37,6 +37,60 @@ def writable(path):
+     return bool(os.stat(path).st_mode & stat.S_IWRITE)
+ 
+ 
++class PreflightTest(unittest.TestCase):
++    # Like the staged CLI, use argv, stdout and SystemExit, without a release build.
++    CLI = b"""
++import json, sys
++from pathlib import Path
++assert __name__ == '__main__'
++vault, state, action = Path(sys.argv[2]), Path(sys.argv[4]), sys.argv[5]
++with (vault / 'calls').open('a', encoding='utf-8') as calls:
++    print(action, file=calls)
++if action == 'receipt':
++    assert json.loads(Path(sys.argv[7]).read_bytes())['refs'] == ['proof.md']
++print(json.dumps(dict(status='succeeded', records=[1]), indent=2))
++raise SystemExit(0)
++"""
++
++    def test_all_four_commands_run_in_order(self):
++        updater = load_updater()
++        with ScratchDirectory(prefix='v3-Çağrı Şen-') as tmp:
++            stage = Path(tmp) / 'package'
++            with patch.dict(os.environ, isolated_env(stage.parent / 'home'), clear=True):
++                updater._preflight(stage, {'scripts/beyin_v3.py': self.CLI})
++            self.assertEqual((stage.parent / 'probe-vault/calls').read_text().splitlines(),
++                             ['init', 'sync', 'context', 'receipt'])
++
++    def test_context_must_start_without_sync_setting_its_import_path(self):
++        updater = load_updater()
++        # This package forgot to locate the runtime when context runs on its own.
++        setup = b"""
++if action == 'sync':
++    sys.path.insert(0, str(Path(__file__).parents[1] / 'template/.claude/scripts'))
++    import beyin_v3_example
++if action == 'context':
++    import beyin_v3_example
++"""
++        cli = self.CLI.replace(b'with (vault', setup + b'with (vault')
++        files = {'scripts/beyin_v3.py': cli, 'template/.claude/scripts/beyin_v3_example.py': b''}
++        with ScratchDirectory() as tmp, patch.dict(os.environ, isolated_env(Path(tmp) / 'home'), clear=True):
++            with self.assertRaisesRegex(ValueError, 'preflight failed: context'):
++                updater._preflight(Path(tmp) / 'package', files)
++
++    def test_one_bad_probe_still_rejects_the_release(self):
++        updater = load_updater()
++        for failure in (b"if action == 'sync': raise SystemExit(1)",
++                        b"if action == 'sync': print(json.dumps(dict(status='succeeded'))); sys.exit('')",
++                        b"if action == 'sync': print('bad json')",
++                        b"if action == 'context': print('{}'); sys.exit(0)",
++                        b"if action == 'receipt': print('{}'); sys.exit(0)",
++                        b"if action == 'receipt': sys.exit(0)"):
++            with self.subTest(failure=failure), ScratchDirectory() as tmp:
++                cli = self.CLI.replace(b'print(json.dumps', failure + b'\nprint(json.dumps')
++                with patch.dict(os.environ, isolated_env(Path(tmp) / 'home'), clear=True), self.assertRaises(ValueError):
++                    updater._preflight(Path(tmp) / 'package', {'scripts/beyin_v3.py': cli})
++
++
+ class OfflineUpdateTest(unittest.TestCase):
+     def setUp(self):
+         self.module = load_updater()

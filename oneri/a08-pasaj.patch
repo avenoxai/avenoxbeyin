@@ -1,0 +1,754 @@
+diff --git a/HAKEM.md b/HAKEM.md
+new file mode 100644
+index 000000000..b3fb91684
+--- /dev/null
++++ b/HAKEM.md
+@@ -0,0 +1,58 @@
++MERGE AFTER CHANGES (preserve intact paragraphs and remove cross-source deduplication)
++
++The submitted lane dropped a summer fire ban and a required permission letter
++despite spare room. It also hid one of two branches quoting the same price.
++
++## Results
++
++Cells show hits out of 64 and the author's whole-prompt token estimate per hit, misses included.
++Before is b29a5981a, two commits back. Submitted is 7d937d30f. Fixed includes my edits.
++
++| Questions | Budget | Before | Submitted | Fixed |
++| --- | ---: | ---: | ---: | ---: |
++| Author | 5,000 | 61 / 881.9 | 64 / 338.6 | 64 / 552.7 |
++| Mine | 5,000 | 64 / 840.4 | 48 / 385.5 | 64 / 480.2 |
++| Author | 1,000 | 21 / 1,079.4 | 64 / 300.1 | 64 / 327.0 |
++| Mine | 1,000 | 46 / 517.3 | 48 / 372.4 | 64 / 345.5 |
++
++I reproduced the author's hit and token counts. That benchmark accepts one labeled
++phrase in any record. I measured all three versions on four new 20-note vaults
++with 2,400, 3,700, 7,200 and 14,200 character targets and varied numbered prose.
++Each got 15 Turkish questions and one English question about ferries, camping,
++rentals and other new topics. Half required both a rule and its qualification in
++the correct source in the final Claude JSON. Submitted lost 16 of those 32 pairs.
++
++At 5,000 the fix saved 43% of estimated tokens on my prompts (53,785 to 30,731)
++with the same complete answers. At 1,000 it delivered 18 more complete answers.
++Warm median ms/query over five alternating batches went 3.66 → 3.53 → 3.11 at
++5,000 and 2.98 → 3.02 → 3.58 at 1,000. Users are unlikely to feel that difference.
++
++Local replay from this worktree while the temporary files exist
++```sh
++d=/tmp/avenox-review.BpfC2o
++HOME="$d" TMPDIR="$d" python3.11 -I -B "$d/review.py" fixed
++HOME="$d" TMPDIR="$d" python3.11 -I -B "$d/stress.py"
++```
++
++## Repairs and checks
++
++- Kept heading-only lists and whole matching paragraphs when they fit.
++- Removed cross-source suppression. Equal wording can carry different titles,
++  and a second passage can disappear during repacking. Four repeated answers
++  return on the author's set. Tests now require each branch's evidence.
++- 99 targeted tests passed on Python 3.11.14. The new tests check the hook JSON.
++  No private marker appeared on internal runs. Private-audience and opt-in dedupe
++  comparisons each matched the old output on 32/32 prompts. Old and new readers
++  reused the same index in both directions and left the Markdown byte-identical.
++
++## Open
++
++In a separate 14-question camping test I moved an exception 0–360 characters
++before or after a price among competing notes. Complete pairs went 14 → 3 → 14
++at 5,000 but 10 → 3 → 7 at 1,000. Five of the seven remaining misses preceded
++the price. A third excerpt size recovered two but added 1,182 estimated tokens
++across my 64 tight prompts, so I left it out. Overlapping windows can still omit
++conditions. Windows, cold startup, model answers and billed tokens remain untested.
++
++**Next step** — Fit earlier sentences to the remaining 1,000-character budget.
++Aim for at least 10/14 complete pairs while keeping all 14 prices.
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..e0dcbb6e7
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,86 @@
++# Verdict
++
++For people asking about long, multi-topic notes, the hook now sends the matching sentences and nearby conditions with fewer repeated facts.
++At the default 5,000-character budget, the answer appeared in 64 of 64 synthetic prompts, up from 61, and estimated tokens per answer fell 62% from 882 to 339.
++I recommend merging for ordinary notes, with the existing behavior retained for private queries and opt-in session deduplication.
++
++## Measurement
++
++Run from the worktree root with Python 3.11 and a POSIX shell.
++
++```sh
++d=$(mktemp -d /tmp/pasaj.XXXXXXXX)
++git show b29a5981a22f:template/.claude/scripts/beyin_v3_passage.py > "$d/before.py"
++HOME="$d" TMPDIR="$d" python3.11 -I -B bench/passage_delivery.py --baseline "$d/before.py" --repeat 7
++```
++
++The harness syncs four temporary vaults of 20 Markdown notes each. Indexed bodies are
++2,000, 5,000, 10,000 or 20,000 characters. Each vault gets the same 15 Turkish questions
++and one English question, covering prose, tables, identifiers, inflections, copied facts,
++competing notes, headings, adjacent paragraphs and a price with a later exception.
++Each hit requires the complete labeled answer in a record's text in the final Claude
++prompt JSON. The test also checks that the delivered projection matches that JSON.
++
++| Character budget | Hits out of 64 | Estimated tokens per hit | Total estimated tokens | Total UTF-8 bytes | Median ms/query |
++|---|---|---|---|---|---|
++| 1,000 | 21 → 64 | 1,079.4 → 300.1 | 22,667 → 19,207 | 59,522 → 47,229 | 3.229 → 2.955 |
++| 2,000 | 60 → 64 | 639.0 → 338.6 | 38,340 → 21,672 | 112,026 → 53,399 | 2.741 → 2.675 |
++| 5,000 | 61 → 64 | 881.9 → 338.6 | 53,796 → 21,672 | 162,696 → 53,399 | 3.716 → 3.654 |
++
++The offline estimate counts each punctuation mark and each four-byte chunk of a word,
++rounding up per word. It covers the entire hook text including header, JSON and citations.
++Cost per hit divides all sends, including misses, by successful prompts. Total estimated
++tokens fell 60% at 5,000 and 43% at 2,000. At 1,000 they fell only 15% as many more answers fit.
++
++Per budget, duplicate copies of labeled answers fell from four to zero. The old path
++called split_blocks 96 times on 888,000 characters. The new path used cached offsets,
++with zero splits and 387 passage-tokenizer calls on 17,193 characters, up from zero such
++calls. These count different operations. Repeated filler benefits the per-query cache.
++Timing alternates versions over seven warm 64-query batches, excluding sync, cold build,
++instrumentation and process startup. Timing varied across runs. No reliable speedup claimed.
++
++## Implementation and review
++
++- `template/.claude/scripts/beyin_v3_passage.py` keeps admission and source ranking intact.
++  For ordinary notes over 1,800 characters it scores sentences and rows inside the top
++  two blocks by query-term rarity. The best body hit can outrank a title-only match.
++  A compact heading path and short follow-ons share the 150-character reservation.
++  The packer spends remaining space on second hits, then neighbouring context in rank order.
++- Exact duplicates require matching project, status, heading and expanded text. Records
++  with structured facts are exempt. Review duplicate suppression under very tight budgets.
++  An earlier source can fit while its optional second passage drops during a later repack.
++  Distant qualifications and paraphrased duplicates remain hard for lexical windows.
++- Review source offsets, heading boundaries and the last evidence variant. The advisor
++  retains its original card. Chat traces, tasks, private-audience retrieval, literal-name
++  fallback and session deduplication keep their previous selection rules. No index migration.
++- `bench/passage_delivery.py` measures the two paths. `tests/v3_passage_focus_test.py`
++  covers clipping, sharing, neighbours, duplicate facts, privacy and evidence.
++  All 11 new tests passed on Python 3.11, 3.12, 3.13 and 3.14. Repeat with
++  `python3.11 -B -m unittest discover -s tests -p v3_passage_focus_test.py`.
++  On 3.11, passage (54), extensions (7), continuity evidence (4), advisor evidence
++  integration (7) and passage index SameNotesTest (13) also passed individually.
++
++## Next steps by value
++
++1. **Protect optional duplicate evidence (M).** Reduce misses during final repacking.
++   Start with a copied second passage that fits at lookup and drops beside a long hook
++   header. Compare actual delivered ranges before suppressing the other copy.
++2. **Broaden the evaluation (S).** Quantify how often distant conditions get lost.
++   Add unseen synthetic questions with unique filler and label both a rule and its exception.
++3. **Support session deduplication (M).** Extend the savings to opted-in users.
++   First replay two queries for the same revision using overlapping source ranges
++   as the identity instead of the current leading-text fingerprint.
++
++## Tried and rejected
++
++Whole-section expansion spent spare room on unrelated text and missed answers when
++the section did not fit. Keeping just one following sentence lost the student exemption
++in all four sizes. Keeping complete short follow-ons within the reservation fixed it.
++Dropping entire duplicate sources also lost distinct stock information, so comparison
++now happens per passage. Separate timing runs were too noisy to compare fairly.
++
++## Not checked
++
++No full suite, personal data, network, provider tokenizer, model answers, Windows or Linux
++runs. These measurements establish sentence presence on synthetic notes. Real-world
++accuracy, cold-hook latency and provider billing remain unmeasured.
+diff --git a/bench/passage_delivery.py b/bench/passage_delivery.py
+new file mode 100644
+index 000000000..8a8d5196f
+--- /dev/null
++++ b/bench/passage_delivery.py
+@@ -0,0 +1,188 @@
++"""Synthetic strict-search → prompt envelope benchmark. No vault or provider required.
++
++Run with python3 bench/passage_delivery.py. For paired timing, --baseline takes
++a trusted earlier copy of beyin_v3_passage.py with the same index format.
++"""
++import argparse
++from collections import Counter
++import importlib.util
++import json
++import math
++from pathlib import Path
++import re
++import statistics
++import sys
++import tempfile
++import time
++from unittest.mock import patch
++
++
++# Shape, prompt, verbatim answer. The positions are varied independently of size.
++CASES = [
++    ('prose', 'Zümrüt arşiv saklama süresi nedir?', 'Zümrüt arşiv saklama süresi 45 gündür.'),
++    ('tail', 'Nergis servisi hangi peronda?', 'Nergis servisi altıncı peronda bekliyor.'),
++    ('heading', 'Turna depo giriş kodu', 'Girişte danışmadan geçici kart alınır.'),
++    ('next', 'Sedef topluluk buluşması nerede?', 'Alt kattaki mavi salonda toplanıyoruz.'),
++    ('previous', 'Kuzgun atölye teslim günü', 'Teslimler sadece salı günü kabul edilir.'),
++    ('lines', 'Papatya baskı ölçüsü', 'Papatya baskı ölçüsü | 18 × 24 cm | mat'),
++    ('title', 'Menekşe abonelik iptali', 'Menekşe abonelik iptali her ayın 12’sine kadar yapılabilir.'),
++    ('copy', 'Çınar bahçe sulama saati', 'Çınar bahçe sulama saati sabah 06.30 olarak belirlendi.'),
++    ('crowded', 'Martı bilet iadesi ne zaman?', 'Martı bilet iadesi en geç üç iş gününde tamamlanır.'),
++    ('english', 'Where is the copper relay fuse?', 'The copper relay fuse is behind panel nineteen.'),
++    ('long-section', 'Defne mutfak anahtarı kimde?', 'Yedek kopyayı Emel Hanım saklıyor.'),
++    ('rare', 'Ekip salon listeleri Akik', 'Akik için son dosya turuncu çekmecede.'),
++    ('identifier', "K-734'ü kontrol et", 'K-734 folyosu üçüncü rafta duruyor.'),
++    ('inflection', 'Gülhane kitaplığındaki dergiler', 'Gülhane kitaplığında dergiler soyadına göre sıralanır.'),
++    ('exception', 'Fesleğen sinema bilet fiyatı', 'Öğrencilerden ise ücret alınmıyor.'),
++    ('overlap', 'Selvi mutfak havalandırma', 'Selvi mutfak havalandırma anahtarı kapının yanında.'),
++]
++
++PROSE = ('Satın alma çizelgesi haftanın ilk gününde düzenleniyor. '
++         'Salonun perdeleri ve lambaları geçen hafta yenilendi. '
++         'Listeleri hazırlayan ekip daha sonra kütüphaneye uğradı. '
++         'Ürünlerin her biri ayrı bir kutuya yerleştirildi. ')
++
++
++def fill(size):
++    return (PROSE * (1 + size // len(PROSE)))[:size]
++
++
++def fixture(root, size):
++    from beyin_v3_sync import SyncEngine, render
++
++    vault = root / 'vault'
++    vault.mkdir(parents=True)
++
++    def note(name, middle, title='Gündem', fraction=.5):
++        before = '# Günlük\n\n## Alışveriş\n\n'
++        after = '\n\n## Seyahat\n\n'
++        room = size - len(before + middle + after)
++        left = int(room * fraction)
++        text = before + fill(left) + middle + after + fill(room - left)
++        assert len(text) == size
++        path = vault / (name + '.md')
++        path.write_bytes(render(dict(id=name, title=title, updated_at='2026-01-01T00:00:00Z'), text).encode())
++
++    for i, (shape, query, answer) in enumerate(CASES):
++        head = '\n\n## Toplantı\n\n'
++        title = 'Gündem'
++        offset = (size // 10 + 197 * i) % 940
++        body = fill(offset) + '. ' + answer + ' ' + fill(1120 - offset)
++        if shape == 'tail':
++            body = fill(901) + '. ' + answer
++        elif shape == 'heading':
++            head = '\n\n## ' + query + '\n\n'
++            body = 'Hafta içi açıktır.\n\n' + answer + '\n\n' + fill(1200)
++        elif shape == 'next':
++            body = fill(740) + '. Sedef topluluk buluşması.\n\n' + answer + '\n\n' + fill(460)
++        elif shape == 'previous':
++            body = fill(590) + '\n\n' + answer + '\n\nKuzgun atölye teslim günü için geçerlidir.\n\n' + fill(630)
++        elif shape == 'lines':
++            body = '| Ürün | Boyut | Doku |\n' + '| Çerçeve | 5 × 9 | parlak |\n' * 27 + '| ' + answer + ' |'
++        elif shape == 'title':
++            title = query
++            head = '\n\n## Özet\n\nİşlem tamam.\n\n## Üyelik\n\n'
++        elif shape == 'copy':
++            body = answer
++            note('kopya', head + answer, fraction=.84)
++        elif shape == 'crowded':
++            for j in range(3):
++                note('diğer' + str(j), head + 'Martı bilet fiyatı ' + str(50 + j) + ' lira. ' + fill(920))
++        elif shape == 'long-section':
++            body = 'Defne mutfak anahtarı.\n\n' + answer + '\n\n' + fill(size - 300)
++        elif shape == 'rare':
++            body = 'Ekip salon listeleri güncellendi. ' + fill(740) + '. ' + answer + ' ' + fill(160)
++        elif shape == 'exception':
++            body = (fill(650) + '. Fesleğen sinema bilet fiyatı 75 lira. Gişe saat onda açılır. '
++                    + answer + ' ' + fill(380))
++        elif shape == 'overlap':
++            body = fill(963) + '. ' + answer + ' ' + fill(480)
++        note(shape, head + body, title, fraction=(i * 3 % 9 + 1) / 10)
++    engine = SyncEngine(vault, root / 'state')
++    result = engine.sync(index_only=True)
++    assert result['status'] == 'succeeded'
++    assert len(engine.store._records()) == len(CASES) + 4
++    return engine.store
++
++
++def tokens(text):
++    """Offline proxy: each punctuation mark and each 4-byte piece of a word costs one."""
++    return sum(math.ceil(len(part.encode()) / 4) for part in re.findall(r'\w+|[^\w\s]', text))
++
++
++def measure(repeat, verbose, baseline):
++    import beyin_v3_passage as current
++    import beyin_v3_hook as hook
++    versions = {'current': current}
++    if baseline:
++        spec = importlib.util.spec_from_file_location('old_passage', baseline)
++        old = importlib.util.module_from_spec(spec)
++        spec.loader.exec_module(old)
++        versions = {'baseline': old, **versions}
++
++    def deliver(passage, store, query, budget):
++        local = passage.context_for(store, 'claude', query, budget_chars=budget)
++        turn = hook.prompt_context(store, 'claude', {'prompt': query}, budget,
++                                   lookup=('', local, False, True), session='0' * 24)
++        assert len(turn.text) <= budget
++        return turn
++
++    def counts(passage, budget):
++        stats = Counter()
++
++        def count(name, func):
++            def wrapped(text, *args, **kwargs):
++                stats[name] += 1
++                stats[name + '_chars'] += len(text)
++                return func(text, *args, **kwargs)
++            return wrapped
++
++        with patch.object(passage, 'split_blocks', count('split', passage.split_blocks)), \
++                patch.object(passage, '_passage_tokens', count('tokenize', passage._passage_tokens)):
++            for store in stores:
++                for shape, query, answer in CASES:
++                    turn = deliver(passage, store, query, budget)
++                    shown = json.loads(turn.text[turn.text.index('{'):])['records']
++                    assert [r['text'] for r in shown] == [r['text'] for r in turn.delivered['records']]
++                    hits = sum(r['text'].count(answer) for r in shown)
++                    stats.update(queries=1, hits=int(bool(hits)), copies=max(0, hits - 1),
++                                 bytes=len(turn.text.encode()), tokens=tokens(turn.text),
++                                 records=len(turn.delivered['records']))
++                    if verbose:
++                        print(store.vault_root.parent.name, shape, hits, len(turn.text))
++        return stats
++
++    with tempfile.TemporaryDirectory(prefix='passage-delivery-') as tmp:
++        stores = [fixture(Path(tmp) / str(n), n) for n in (2000, 5000, 10000, 20000)]
++        for store in stores:
++            deliver(current, store, CASES[0][1], 5000)
++        for budget in (1000, 2000, 5000):
++            totals, samples = {}, {name: [] for name in versions}
++            for iteration in range(repeat + 1):
++                for name in (reversed(versions) if iteration % 2 else versions):
++                    passage = versions[name]
++                    # Evidence helpers also import the active module by name.
++                    with patch.dict(sys.modules, beyin_v3_passage=passage):
++                        if iteration == 0:
++                            totals[name] = counts(passage, budget)
++                            continue
++                        start = time.perf_counter()
++                        for store in stores:
++                            for _, query, _ in CASES:
++                                deliver(passage, store, query, budget)
++                        samples[name].append(1000 * (time.perf_counter() - start) / totals[name]['queries'])
++            for name, stats in totals.items():
++                print(budget, name, dict(stats), 'estimated tokens/hit', round(stats['tokens'] / max(stats['hits'], 1), 1),
++                      'median ms/query', round(statistics.median(samples[name]), 3))
++        for store in stores:
++            store.close()
++
++
++if __name__ == '__main__':
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--baseline', type=Path)
++    parser.add_argument('--repeat', type=int, default=7)
++    parser.add_argument('--verbose', action='store_true')
++    args = parser.parse_args()
++    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
++    measure(args.repeat, args.verbose, args.baseline)
+diff --git a/template/.claude/scripts/beyin_v3_passage.py b/template/.claude/scripts/beyin_v3_passage.py
+index 4aefff3b9..26c0ed896 100644
+--- a/template/.claude/scripts/beyin_v3_passage.py
++++ b/template/.claude/scripts/beyin_v3_passage.py
+@@ -1028,6 +1028,18 @@ class Index:
+                  " " + " ".join(stored[reference]) + " ")
+                 for reference, _tokens_ in self._ordered(self._tokens_of(set(stored)), memory)]
+ 
++    def blocks_for(self, ids):
++        """All offsets for the winners, including neighbours with no postings for this query."""
++        blocks = {}
++        for doc, spans in self._spans.items():  # already decoded by passage()
++            rid = self.records[self._stored[doc]]["id"]
++            if rid in ids:
++                blocks[rid] = spans
++        for record, head, start, end, _tokens_ in self.passages:  # newly indexed sources
++            if record["id"] in ids:
++                blocks.setdefault(record["id"], []).append((head, start, end))
++        return blocks
++
+ 
+ def _lookups(terms, compounds=None):
+     """Every word search() may look up for these query terms: itself, its short root, its joined name."""
+@@ -1470,6 +1482,87 @@ def _project_request(store, index, query, project, ignored, limit, adjustments,
+                   due_ids=due_ids, passage_filter=lambda row: row[0]["id"] in own)
+ 
+ 
++_UNIT_END = re.compile(r"""[.!?…]["')\]”’]*\s+|[\r\n]+""")
++_FOCUS_CHARS = 3 * MIN_CONTEXT_TEXT
++
++
++def _units(text, start, end):
++    """Sentence/row offsets in the original text. Even a run-on paragraph has local windows."""
++    cuts = [m.end() for m in _UNIT_END.finditer(text, start, end)]
++    for stop in cuts + [end]:
++        piece = text[start:stop]
++        if piece.strip():
++            left = start + len(piece) - len(piece.lstrip())
++            right = start + len(piece.rstrip())
++            yield from _windows(text, left, right, MIN_CONTEXT_TEXT, MIN_CONTEXT_TEXT // 2)
++        start = stop
++
++
++def _brief_heading(head, score):
++    """Keep both levels on one line, with room left for the answer even in a small slot."""
++    if len(head) <= 96:
++        return head
++    parts = []
++    for title in head.rsplit(" > ", 1):
++        windows = _windows(title, 0, len(title), 30, 14)
++        start, end = max(windows, key=lambda pair: score(title[slice(*pair)]))
++        parts.append(("…" if start else "") + title[start:end].strip() + ("…" if end < len(title) else ""))
++    return " > ".join(parts)
++
++
++def _focus(passage, blocks, score):
++    """Return a scored core and an optional wider reading, both in source coordinates."""
++    record, head, start, end, tokens = passage
++    text = record["text"]
++    # A pathological note can have merged blocks far larger than a normal index window.
++    if start == end or end - start > BLOCK_TARGET + BLOCK_OVERLAP:
++        return 0, passage, passage
++    units = list(_units(text, start, end))
++    scores = [score(text[a:b]) for a, b in units]
++    peak = max(scores)
++    i = j = scores.index(peak)
++    # Keep tied lines together. For a heading-only match no line outranks
++    # the others, so the original block remains the answer.
++    while j + 1 < len(units) and scores[j + 1] == peak:
++        j += 1
++    low, high = units[i][0], units[j][1]
++    path = _brief_heading(head, score)
++    # Cross a paragraph break only for neighbouring prose under the same
++    # heading. Even a repeated Markdown heading is a real boundary.
++    pos = bisect.bisect_left(blocks, start, key=lambda b: b[1])
++    left = blocks[pos - 1] if pos else None
++    right = blocks[pos + 1] if pos + 1 < len(blocks) else None
++    if not i and left and left[0] == head and left[2] > start - _FOCUS_CHARS:
++        if not text[left[2]:start].strip():
++            before = list(_units(text, max(left[1], start - _FOCUS_CHARS), start))
++            if before:
++                units.insert(0, before[-1])
++                i += 1
++                j += 1
++    if right and right[0] == head and right[1] - low < _FOCUS_CHARS:
++        if not text[end:right[1]].strip():
++            after = next(_units(text, end, min(right[2], end + _FOCUS_CHARS)), None)
++            if after:
++                units.append(after)
++
++    # Keep the hit in the guaranteed prefix when adding earlier conditions.
++    # The packer can trim later sentences if the envelope is tight.
++    while i and high - units[i - 1][0] + len(path) + 2 <= MIN_CONTEXT_TEXT:
++        i -= 1
++        low = units[i][0]
++    while j + 1 < len(units) and units[j + 1][1] - low <= _FOCUS_CHARS:
++        j += 1
++        high = units[j][1]
++    core = (record, path, low, high, tokens)
++    # Spend spare room on an intact paragraph, including conditions away
++    # from the query. Overlapping index windows are only fragments of one.
++    if (not left or left[2] <= start) and (not right or right[1] >= end):
++        low, high = min(low, start), max(high, end)
++    if i and units[i - 1][0] < start:
++        low = units[i - 1][0]
++    return peak, core, (record, path, low, high, tokens)
++
++
+ def context_for(store, harness, query, project=None, audience="internal", statuses=None, limit=5,
+                 budget_chars=8000, strict=True, today=None, fallback_pending=False, *, write=True):
+     """Strict per-turn context from passages. Same result shape as MemoryStore.retrieve."""
+@@ -1541,39 +1634,92 @@ def _context_from(store, query, project, audience, statuses, limit, budget_chars
+         min_shared = LONG_MIN_SHARED
+         if not terms:
+             return pack_context([], limit, budget_chars, stale_count)
+-    from beyin_v3_evidence import reference, strict_extensions
+-    records, wider, seconds, evidence, extensions = [], {}, {}, {}, {}
+     topic, link_terms = _link_topic(query, terms)
++    cases = _query_cases(query, terms, ignored)
+     ranked = search(index, terms, limit, config["floor"], min_shared=min_shared, ignored=ignored,
+-                    rank_adjustments=adjustments, with_runner_up=True, cases=_query_cases(query, terms, ignored),
++                    rank_adjustments=adjustments, with_runner_up=True, cases=cases,
+                     compounds=compounds, dotted_names=_query_dotted_names(topic),
+                     due_ids=due_ids, link_terms=link_terms)
++    # A literal-name rescue already chose its own guaranteed prefix. A smaller ordinary
++    # source must never make room for a previously omitted private note either.
++    can_focus = bool(ranked) and audience != "private"
+     if not ranked and limit and len(terms) > 1:
+         ranked = _named_request(index, candidates, query, terms, ignored, config['floor'], adjustments)
+     own = _project_request(store, index, query, project, ignored, limit, adjustments, due_ids)
+     if own:
+         first_ids = {first[0]["id"] for _rank, first, _second in own}
+         ranked = (own + [row for row in ranked if row[1][0]["id"] not in first_ids])[:limit]
++    focus = {r["id"] for _rank, (r, *_rest), _second in ranked
++             if can_focus and len(r["text"]) > 2 * BLOCK_TARGET
++             and r.get("kind", "note") == "note" and not r.get("chat_trace")}
++    if focus:
++        # The opt-in session ledger identifies a passage by its stable leading characters.
++        # Query-dependent windows would make the same passage look new every turn.
++        from beyin_v3_dedupe import is_enabled
++        if is_enabled(store.state_dir):
++            focus.clear()
++    blocks = index.blocks_for(focus) if focus else {}
++    score = _focus_scorer(index, terms, ignored, compounds, cases) if focus else None
++    return _pack_passages(ranked, blocks, score, limit, budget_chars, stale_count)
++
++
++def _focus_scorer(index, terms, ignored, compounds, cases):
++    roots = _query_roots(terms, lambda w: index.source_df.get(w, 0), ignored)
++    words = terms | set(roots.values()) | set(compounds.values()) | {stem for stem, _test in cases.values()}
++    weights = {w: 1 + math.log((index.total + 1) / (index.block_df[w] + 1))
++               for w in words if w in index.block_df}
++    scores = {}  # overlapping windows and repeated lines, only within this prompt
++
++    def score(text):
++        if text not in scores:
++            scores[text] = sum(weights[w] for w in sorted(weights.keys() & _passage_tokens(text)))
++        return scores[text]
++    return score
++
++
++def _pack_passages(ranked, blocks, score, limit, budget_chars, stale_count):
++    """Reserve one core per source, then second matches, then neighbours in relevance order."""
++    from beyin_v3_evidence import reference, strict_extensions
++    records, wider, seconds, evidence, extensions = [], {}, {}, {}, {}
+     for _rank, first, second in ranked:
++        _check_deadline()
+         record = first[0]
+-        # Only text and text_truncated change, so advisor signatures still match the index.
+-        records.append(dict(record, text=_excerpt(record, [first]), text_truncated=_partial(record, [first])))
+-        evidence[record['id']] = reference(record, [(first[1], first[2], first[3])], 'strict')
+-        if second is not None:
+-            # A second passage may answer what the first one only names; it only takes room the
+-            # first passages of every source left over (pack_widened), at each later pack too.
+-            wider[record["id"]] = dict(record, text=_excerpt(record, [first, second]),
+-                                       text_truncated=_partial(record, [first, second]))
+-            seconds[record["id"]] = dict(record, text=_excerpt(record, [second]),
+-                                         text_truncated=_partial(record, [second]))
+-            for spans in ([second], [first, second]):  # the pair stays last: it is the advisor's card
+-                evidence[record['id']]['variants'] += reference(record, [(p[1], p[2], p[3]) for p in spans], 'strict')['variants']
+-        selected = [first] + ([second] if second is not None else [])
+-        choices, variants = strict_extensions(record, [(p[1], p[2], p[3]) for p in selected], budget_chars)
++        rid = record["id"]
++        original = [first] + ([second] if second is not None else [])
++        card = [p[1:4] for p in original]
++        ref = reference(record, card, "strict")
++        variants = []
++
++        def view(parts):
++            # Render each projection only once. Keep the original as the last variant
++            # so the advisor never receives newly joined neighbouring paragraphs.
++            if parts == original:
++                variant = ref["variants"][0]
++            else:
++                variant = reference(record, [p[1:4] for p in parts], "strict")["variants"][0]
++                variants.append(variant)
++            return dict(record, text=variant["text"], text_truncated=_partial(record, parts))
++
++        if rid in blocks:
++            hits = [_focus(p, blocks[rid], score) for p in original]
++            selected, expanded = [], []
++            for _value, core, wide in sorted(hits, key=lambda hit: hit[0], reverse=True):
++                if selected and selected[0][2] <= core[2] and core[3] <= selected[0][3]:
++                    continue  # same hit in overlapping index windows
++                selected.append(core)
++                expanded.append(wide)
++            choices = [view(expanded)] if expanded != selected else []
++        else:
++            selected = original
++            choices, variants = strict_extensions(record, card, budget_chars)
++        records.append(view(selected[:1]))
++        if len(selected) > 1:
++            seconds[rid] = view(selected[1:])
++            wider[rid] = view(selected)
+         if choices:
+-            extensions[record['id']] = choices
+-            # The last variant remains the original advisor card selection.
+-            evidence[record['id']]['variants'][0:0] = variants
++            extensions[rid] = choices
++        ref["variants"][:0] = variants
++        evidence[rid] = ref
+     packed = pack_widened(records, wider, limit, budget_chars, stale_count, extensions=extensions)
+     packed.evidence = {r['id']: evidence[r['id']] for r in packed['records']}
+     packed.seconds = seconds
+diff --git a/tests/v3_passage_focus_test.py b/tests/v3_passage_focus_test.py
+new file mode 100644
+index 000000000..2d0e2ef55
+--- /dev/null
++++ b/tests/v3_passage_focus_test.py
+@@ -0,0 +1,174 @@
++"""Long strict matches, tested through the final envelope with synthetic sources."""
++import json
++import unittest
++from unittest.mock import patch
++
++from v3_evidence_helpers import EvidenceFixture, rt
++import beyin_v3_hook as hook
++import beyin_v3_passage as passage
++from beyin_v3_evidence import card_excerpt, delivered_ranges
++
++
++class PassageFocusTest(EvidenceFixture):
++    def turn(self, query, budget=5000, **kwargs):
++        local = passage.context_for(self.store, 'claude', query, budget_chars=budget, **kwargs)
++        turn = hook.prompt_context(self.store, 'claude', {'prompt': query}, budget,
++                                   lookup=('', local, False, True), session='0' * 24)
++        self.assertLessEqual(len(turn.text), budget)
++        wire = json.loads(turn.text[turn.text.index('{'):])
++        self.assertEqual([(r['id'], r['text']) for r in wire['records']],
++                         [(r['id'], r['text']) for r in turn.delivered['records']])
++        return turn.delivered
++
++    def test_rare_sentence_survives_both_packs_and_offsets_remain_verbatim(self):
++        answer = 'İğde arşivi 09.45’te açılır.'
++        condition = 'Bu saatler sadece hafta içi geçerli.'
++        text = ('# Merkez\r\n\r\n## Kayıt\r\n\r\n' + condition + ' ' + 'Arşivi inceleyen ekip döndü. ' * 29 +
++                answer + '\r\n\r\n## Ek\r\n\r\n' + 'Pencereler boyandı. ' * 120)
++        source = self.note('plan', text)
++        for budget in (1000, 5000):
++            shown = self.turn('iğde arşivi', budget)
++            record = shown['records'][0]
++            self.assertIn('Merkez > Kayıt\n\n', record['text'])
++            self.assertIn(answer, record['text'])
++            self.assertNotIn('boyandı', record['text'])
++            if budget == 5000:
++                self.assertIn(condition, record['text'])
++            else:
++                self.assertLess(len(record['text']), 400)
++            self.assertTrue(record['text_truncated'])
++            ranges = delivered_ranges(shown.evidence['plan'], record)
++            self.assertTrue(any(answer in source['text'][s:e] for s, e in ranges))
++            for s, e in ranges:
++                self.assertIn(source['text'][s:e], record['text'])
++
++    def test_neighbours_stop_at_heading_and_do_not_change_the_advisor_card(self):
++        answer = 'Sadece çarşamba günleri açık.'
++        self.note('plan', '# Plan\n\n## Saatler\n\nKuzey gişesi.\n\n' + answer +
++                  '\n\n' + 'Önceki toplantı burada yapıldı. ' * 230)
++        query = 'kuzey gişesi'
++        shown = self.turn(query, 1200)
++        self.assertIn(answer, shown['records'][0]['text'])
++        card = card_excerpt(query, shown['records'][0], ref=shown.evidence['plan'])
++        self.assertNotIn(answer, card)
++        self.note('diğer', '# Plan\n\n## Saatler\n\nGüney gişesi.\n\n## Ek\n\n' + answer +
++                  ' Kalan kayıtlar. ' * 140)
++        self.assertNotIn(answer, self.turn('güney gişesi')['records'][0]['text'])
++
++    def test_equal_prices_still_need_their_own_branch_citations(self):
++        for name, amount in [('Kadıköy', 40), ('Beyoğlu', 40), ('Beşiktaş', 41)]:
++            self.note(name, '# Bütçe\n\n## Fiyat\n\nKobalt defter ücreti %d lira.\n\n## Ek\n\n' % amount
++                      + (name + ' farklı kayıt. ') * 200)
++        shown = self.turn('kobalt defter ücreti')
++        prices = {r['title']: r['text'] for r in shown['records']}
++        self.assertEqual({c['id'] for c in shown['citations']}, {'Kadıköy', 'Beyoğlu', 'Beşiktaş'})
++        self.assertIn('40 lira.', prices['Kadıköy'])
++        self.assertIn('40 lira.', prices['Beyoğlu'])
++        self.assertIn('41 lira.', prices['Beşiktaş'])
++
++    def test_warm_selection_uses_cached_offsets_and_keeps_body_over_title(self):
++        query = 'Kumsal servis saati'
++        answer = 'Kumsal servis saati 07.30 olarak değişti.'
++        self.note('plan', '# ' + query + '\n\n## Özet\n\nBitti.\n\n## Rota\n\n' +
++                  'Duraklar kayda geçirildi. ' * 29 + answer + '\n\n## Ek\n\n' + 'Dolgu. ' * 1500)
++        self.turn(query)
++        with patch.object(passage, 'split_blocks', side_effect=AssertionError('re-split warm note')):
++            shown = self.turn(query, 1050)
++        self.assertIn(answer, shown['records'][0]['text'])
++
++    def test_oversized_metadata_cannot_hide_the_usable_copy(self):
++        text = 'Kobalt defter ücreti 40 lira.\n\n## Uzun ek\n\n' + 'Dipnot. ' * 400
++        self.note('z', text, extra='x' * 5000)
++        self.note('a', text)
++        shown = self.turn('kobalt defter ücreti', 1200)
++        self.assertEqual([r['id'] for r in shown['records']], ['a'])
++
++    def test_each_source_keeps_its_price_and_its_own_condition(self):
++        common = 'Kobalt defter ücreti 40 lira.'
++        for name, condition in [('a', 'Kobalt defter teslimi yarın.'), ('b', 'Kobalt defter stokta yok.')]:
++            self.note(name, '# Ürünler\n\n## Fiyat\n\n' + common + '\n\n## Stok\n\n' + condition
++                      + '\n\n## Ek\n\n' + 'Dipnot. ' * 400)
++        shown = self.turn('Kobalt defter ücreti')
++        body = {r['id']: r['text'] for r in shown['records']}
++        self.assertIn(common, body['a'])
++        self.assertIn(common, body['b'])
++        self.assertIn('teslimi yarın', body['a'])
++        self.assertIn('stokta yok', body['b'])
++
++    def test_heading_checklist_keeps_first_and_last_requirements(self):
++        first = 'İki fotoğraf getir.'
++        last = 'Veliden imzalı izin yazısı da gerekli.'
++        checklist = first + ' ' + 'Tüm belgeler asıl olmalı. ' * 13 + last
++        self.note('kamp', '## Ardıç kampı evrakları\n\n' + checklist + '\n\n## Ek\n\n' + 'Ek bilgi. ' * 250)
++        for query in ('Ardıç kampı evrakları', 'Ardıç kampı için hangi evraklar gerekli?'):
++            with self.subTest(query=query):
++                body = self.turn(query)['records'][0]['text']
++                self.assertIn(first, body)
++                self.assertIn(last, body)
++
++    def test_later_exception_in_the_same_paragraph_reaches_the_prompt(self):
++        rule = 'Orkide piknik alanında mangal serbest.'
++        exception = 'Fakat yaz aylarında ateş yasak.'
++        paragraph = ('Girişte danışma var. ' * 10 + rule + ' ' +
++                     'Masalar gölgededir. ' * 9 + exception + ' Patika açık.' * 20)
++        self.note('piknik', paragraph + '\n\n## Ek\n\n' + 'Ek bilgi. ' * 250)
++        for budget in (1000, 5000):
++            body = self.turn('Orkide piknik alanında mangal', budget)['records'][0]['text']
++            self.assertIn(rule, body)
++            self.assertIn(exception, body)
++
++    def test_neighbours_do_not_cross_a_repeated_section_title(self):
++        self.note('plan', '# Plan\n\n## Ücret\n\nKobalt defter 40 lira.\n\n## Ücret\n\nDün 70 liraydı.\n\n'
++                  + 'Dipnot. ' * 400)
++        shown = self.turn('kobalt defter')
++        self.assertIn('40 lira', shown['records'][0]['text'])
++        self.assertNotIn('70 lira', shown['records'][0]['text'])
++        self.assertNotIn('## Ücret', shown['records'][0]['text'])
++
++    def test_two_sources_share_a_small_budget_including_a_run_on_line(self):
++        self.note('a', '# Ankara\n\n' + 'görüşme ' * 98 + 'Kuzey servis ücreti 38 lira '
++                  + 'kart ' * 28 + '\n\n## Ek\n\n' + 'Dolgu. ' * 700)
++        self.note('b', '# İzmir\n\n' + 'Başka bir açıklama. ' * 38 + 'Kuzey servis ücreti 35 lira.'
++                  + '\n\n## Ek\n\n' + 'Dolgu. ' * 700)
++        shown = self.turn('Kuzey servis ücreti', 1500)
++        body = '\n'.join(r['text'] for r in shown['records'])
++        self.assertIn('38 lira', body)
++        self.assertIn('35 lira', body)
++        self.assertEqual(len(shown['citations']), 2)
++
++    def test_a_short_exception_stays_with_the_price_amid_competing_sources(self):
++        price = 'Zambak park giriş ücreti 60 lira.'
++        exception = 'Üyeler için ise ücretsiz.'
++        self.note('price', '# Güncel\n\n' + 'Duyurular panoya asıldı. ' * 27 +
++                  price + ' Kapı saat onda açılır. ' + exception +
++                  ' ' + 'Kuzeyde durak var. ' * 150)
++        self.note('other', 'Zambak park otobüsü öğlen kalkıyor. ' + 'Rota bilgisi. ' * 180)
++        for budget in (1000, 5000):
++            shown = self.turn('Zambak park giriş ücreti', budget)
++            self.assertIn(price, shown['records'][0]['text'])
++            self.assertIn(exception, shown['records'][0]['text'])
++
++    def test_query_term_in_a_long_heading_leaves_room_for_the_answer(self):
++        answer = 'Kapı saat beşte kapanıyor.'
++        self.note('a', '# ' + 'Aylık rapor ' * 12 + '\n\n## ' + 'Genel bilgiler ' * 8 +
++                  'Kuzey gişesi\n\n' + answer + '\n\n## Ek\n\n' + 'Dolgu. ' * 700)
++        shown = self.turn('Kuzey gişesi', 1000)
++        text = shown['records'][0]['text']
++        self.assertIn('Kuzey gişesi', text.splitlines()[0])
++        self.assertIn(' > ', text.splitlines()[0])
++        self.assertIn(answer, text)
++        self.assertLess(len(text), rt.MIN_CONTEXT_TEXT)
++
++    def test_no_widening_into_another_session_or_private_source(self):
++        self.note('sessions', '# Sessions\n\nZümrüt pano.\n\nBaşka oturum.\n\n' + 'Dolgu. ' * 800,
++                  chat_trace=True)
++        self.note('hidden', 'Zümrüt pano. Sadece bana ait. ' * 90, visibility='private')
++        self.note('normal', 'Zümrüt pano.\n\n## Ek\n\n' + 'Dolgu. ' * 800)
++        shown = self.turn('zümrüt pano')
++        self.assertEqual({r['id'] for r in shown['records']}, {'sessions', 'normal'})
++        self.assertNotIn('Başka oturum', str(shown))
++        self.assertNotIn('bana ait', str(shown))
++
++
++if __name__ == '__main__':
++    unittest.main()

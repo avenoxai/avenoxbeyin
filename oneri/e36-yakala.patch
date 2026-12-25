@@ -1,0 +1,546 @@
+diff --git a/HAKEM.md b/HAKEM.md
+new file mode 100644
+index 000000000..2c18fc8d5
+--- /dev/null
++++ b/HAKEM.md
+@@ -0,0 +1,48 @@
++MERGE
++
++Merge the repaired worktree. Rolling back the submitted version could erase part of a user's note.
++New cards produce less clutter for some searches. Existing vaults can see no improvement at all.
++
++## Independent check
++
++I compared b29a5981a, the submitted 658ef33e9 and the repair on Python 3.11.14.
++I used 18 distinct Turkish topics across six text selections, six mail selections and six local HTML fixtures.
++The added prose ranged from 17 to 1,051 characters. Five cards had reasons and two summaries said “Aile notu”.
++I ran capture, process, finish, SQLite sync and owner search. Each query had one target and six result slots.
++I also reran the author's four six-card vaults and reproduced the reported counts and bytes.
++
++| Measure | RAPOR before → lane, 24 queries | Mine before → lane → repaired, 18 queries |
++|---|---:|---:|
++| Other results for topic + “notu” | 90 → 0 | 90 → 34 → 34 |
++| Correct card first for those queries | 24 → 24 | 18 → 17 → 17 |
++| Returned passage bytes | 20,226 → 3,554 | 25,829 → 13,820 → 15,732 |
++| Markdown body bytes | 4,240 → 3,578 | 7,883 → 6,794 → 7,354 |
++| Whole card bytes | 12,100 → 11,438 | 14,274 → 13,185 → 13,745 |
++| Median capture through finish, ms excluding sync | 260 → 268 | 110 → 107 → 101 |
++| Median search batch, ms | 128 → 116 | 83 → 84 → 82 |
++
++One warm-up and 12 timed runs per version, rotating all six orders. Timing ranges overlapped.
++Passage bytes measure preview volume. I did not measure model tokens.
++
++“Bisiklet notu” put a bus ticket first. The cycling email fell from first to third, then second after repair.
++Removing just the two real “Aile notu” phrases restored 18/18 first and zero other hits in both new versions.
++Topic alone and topic + “ne zaman” gave 18/18 first with no other hits throughout.
++For topic + “notlarım”, other hits fell from 90 to zero. For topic + “neden”, they went from 90 to 85 to 90.
++With 24 older finished cards already indexed, “notu” returned 90 other hits and 18/18 first in all versions.
++
++## Repairs and checks
++
++I wrote cards with each version and ran the actual older processor and batch preview against them.
++Without the URL heading, title extraction replaced “# Kendi hesaplarım” inside a multiline reason.
++Without the initial Neden heading, the older preview offered a later note as the original request.
++I kept both headings and left missing values blank. Title extraction replaces only the generated URL heading.
++I restored the original link and attachment formatting, updated the Turkish guide and corrected the tests.
++Both rollback checks failed on the submission and passed after repair. All 75 focused tests passed.
++Private mail and text stayed out of internal retrieval. A raw-only marker stayed out of owner search.
++Upgrade and rollback preserved quoted text and privacy with a UTF-8 BOM and CRLF. Native Windows was untested.
++
++## Remaining trade-off and next step
++
++Untitled links can repeat their address. On the author's fixtures the repair saves 9.3% of body bytes,
++versus 15.6% submitted, while keeping 24/24 first and zero unrelated “notu” results. Old cards are untouched.
++Next, test ranking topic matches above “notu”-only matches in mixed-age vaults, preserving literal “bilgi notu” searches.
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..3edc58cc4
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,86 @@
++# Verdict
++
++Yakala now saves shorter cards that give Hatırla users fewer unrelated results for searches like “köprü notu”.
++Across 24 fixture searches, unrelated results fell from 90 to zero, the right card stayed first every time, and card bodies shrank 15.6%.
++Merge the card changes now and keep the module split separate.
++
++## What I measured
++
++Compared `b29a5981a` with `658ef33e9` offline on Python 3.11. One warm-up and nine timed runs per version, fresh temporary vaults each time.
++I saved the same six sources in four vaults. Two used explicit titles and reasons, two omitted both. Within each pair, one linked a knowledge note at completion.
++These are overlapping failure counts in a balanced fixture set. They do not estimate frequency in real vaults.
++
++| Ranked failure | Before / 24 | After / 24 | What the reader sees |
++|---|---:|---:|---|
++| Empty fields contribute searchable words | 18 | 0 | “not yok” and “bilgi notu yok” match unrelated topics |
++| A source fact is absent from search previews before finishing | 16 | 16 | Article, video, post and PDF text stays in private `.ham`. The fact becomes searchable through the summary |
++| Generic card title | 8 | 8 | URL, `rapor.pdf` or “Post by @ornek on X” in `baslik` |
++| Same address or short selection twice before finishing | 6 | 2 | Repeated URL removed, short plain text can still be both title and quote |
++| Processing advice disappears from the card | 4 | 4 | The mail thread reminder is in the command response only |
++
++The tests supply the article lead about a bridge opening, Turkish YouTube transcript, short X post about completion criteria,
++rescheduled meeting mail, one-page PDF with a text layer and plain text about context loss.
++`bench/yakala_quality.py` uses fixtures from `v3_yakala_{test,web_source_test,pdf_warning_test}.py`. HTML and helper replies are local stand-ins.
++Card writes, extraction logic, finishing, SQLite sync and Hatırla search are real. Each fixed one-line summary is a verbatim source fact.
++All 24 retained the fact in the private untrusted raw block and finished summary, source URL, file link or original text, and capture time with offset.
++Mail, files and plain text stayed private. Capture time does not establish publication time.
++
++| Measure | Before | After |
++|---|---:|---:|
++| Finished fact queries returning the correct card and fact first | 24/24 | 24/24 |
++| Separate topic + “notu” queries returning the correct card first | 24/24 | 24/24 |
++| Other results in those 24 searches, six slots each | 90 | 0 |
++| UTF-8 bytes of passages returned by those searches | 20,226 | 3,554 |
++| Body bytes / whole Markdown card bytes | 4,240 / 12,100 | 3,578 / 11,438 |
++| Hits on “not yok” / “bilgi notu” across four vaults | 12 / 18 | 0 / 0 |
++| Median ms for 24 capture + process + finish cycles, excluding sync | 259.73 | 267.68 |
++| Median ms for 24 topic + “notu” searches | 127.60 | 116.37 |
++
++Saving took 3.1% longer on the repeat run. Shared-machine timings varied, so I would make no speed claim.
++
++Run from the worktree root with Python 3.11–3.14. The optional argument selects only the baseline Yakala module.
++
++```sh
++d=$(mktemp -d /tmp/yk-quality.XXXXXXXX)
++export HOME="$d" TMPDIR="$d" XDG_STATE_HOME="$d/state" BEYIN_V3_NO_SPAWN=1
++git show b29a5981a:template/.claude/scripts/beyin_v3_yakala.py > "$d/beyin_v3_yakala.py"
++python3.11 -I -B bench/yakala_quality.py "$d"
++python3.11 -I -B bench/yakala_quality.py
++for m in quality extra_links pano ekle_items standalone_cli; do
++  python3.11 -B -m unittest discover -s tests -p "v3_yakala_${m}_test.py" || break
++done
++```
++
++Across those five modules, 101 tests passed and seven Windows clipboard tests were skipped. Eight focused `YakalaUnitTest` cases also passed.
++All five new tests failed against the baseline and passed on Python 3.11, 3.12, 3.13 and 3.14.
++
++## Implementation and review
++
++- `template/.claude/scripts/beyin_v3_yakala.py` omits empty reasons and missing-link prose. An empty finish updates status and time only.
++- An untitled link starts with sections and keeps the full address under `Kaynak`. A real extracted title can add an H1.
++  Review old cards with duplicated URL headings, hand-edited headings and long URLs. Consumers assuming every card has an H1 or `## Neden` must allow absence.
++- A later capture or summary cannot supply a missing initial batch request. Review the shared section boundary with Web Clipper.
++- No migration or change to indexing or permissions. Existing placeholders can still match. Literal user text resembling a placeholder survives.
++- `tests/v3_yakala_quality_test.py` checks owner and internal retrieval, batch intent, literal text, reprocessing and sources.
++  Popup and extra-link assertions now distinguish a missing reason from a real one. `docs/v3/YAKALA.md` explains the optional section.
++
++## Next steps by value
++
++1. **Earlier recall (M).** Up to 16/24 cards lack a visible fact before finishing. Start with an editable, user-written recall phrase in the existing Neden field. Measure retrieval before `bitti` with and without that phrase. Keep raw text local and unindexed.
++2. **Recognizable names (S).** Eight generic titles remain. In Hatırla, preview the existing reason or selection beside a generic title only after owner eligibility checks. Test the title shown for untitled mail and files without copying text to metadata.
++3. **Split the source (L).** Moving desktop and background-agent code leaves 252,029 of 834,877 bytes before wiring, a 69.8% reduction in the main file. First isolate shared locks, process launch, charset detection and the launcher path. Keep card I/O, extraction, CLI dispatch and busy states in core.
++   - Baseline lines 3601–9931 hold desktop context, popup and listeners (299,072 B). Lines 10789–16039 hold the optional agent (283,776 B). Use lazy `beyin_v3_yakala_desktop.py` and `beyin_v3_yakala_agent.py` siblings.
++   - `kur` copies one file on three platforms. Stage versioned siblings together before switching the launcher. Pass its path explicitly to child commands using `__file__`. Keep help, text capture, list, process and finish working with just the core. Test standalone, upgrade, rollback, Windows IPC and notice generation.
++   - Adoption is unknown. Music identification (51,298 B) requires extra tools and upload consent for AudD. Batch dispatch (27,667 B) needs explicit selection. These are optional candidates inside the agent total. Keep permission checks on ordinary job load.
++4. **Persistent scope (S).** All four mail selections lose the thread reminder. Start by rendering existing `yontem: secim` as “yalnız seçili metin” in the owner preview. No extra mail content needed.
++
++## Tried and rejected
++
++- Keeping the URL only in an H1 failed four same-page address cases including timestamps and fragments. Keeping the source line fixed them.
++- Global stopwords would hide genuine Turkish notes. The regression fixture keeps a real “bilgi notu” discoverable. Copying raw text into searchable cards would cross the privacy boundary.
++- No safe dead feature surfaced. Conservative AST name traversal from module initialization, `main` and the hook fallback `session_notice` reaches all 571 top-level definitions. This cannot prove runtime use.
++- Six identical file helpers in `beyin_v3_files.py` and `_runtime_pin` in `beyin_v3_web.py` total 7,317 B of matching definitions. Removing these alone would break standalone use for little gain. The notice reader is generated. The two HTML parsers differ in form filtering and link extraction.
++
++## Not checked
++
++No live sources, real PDF or media tools, OCR, model-written knowledge notes, production usage, native Windows/Linux UI, full suite or actual module split. The six source examples repeat across four configurations.
+diff --git a/bench/yakala_quality.py b/bench/yakala_quality.py
+new file mode 100644
+index 000000000..14041a256
+--- /dev/null
++++ b/bench/yakala_quality.py
+@@ -0,0 +1,138 @@
++"""Offline capture → process → finish → Hatırla. Optionally pass a directory with an older Yakala."""
++from collections import Counter
++from contextlib import nullcontext
++from datetime import datetime
++from itertools import product
++import json
++from pathlib import Path
++from statistics import median
++import sys
++import tempfile
++from time import perf_counter
++from unittest.mock import patch
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path[:0] = [str(ROOT / 'tests'), str(ROOT / 'template/.claude/scripts')]
++if __name__ == '__main__' and sys.argv[1:]:
++    sys.path.insert(0, sys.argv[1])
++import beyin_v3_yakala as y  # noqa: E402
++import beyin_v3_hatirla as recall  # noqa: E402
++from v3_yakala_test import TURKISH, VIDEO, defuddle  # noqa: E402
++from v3_yakala_web_source_test import BODY, NO_TOOLS  # noqa: E402
++with patch('shutil.which', return_value=None):  # only the fixture writer, no local PDF helper
++    from v3_yakala_pdf_warning_test import write_pdf
++
++
++ARTICLE = 'Köprü bugün trafiğe açıldı.'
++POST = 'Ajana önce bitiş ölçütünü yaz, sonra işi anlat.'
++MAIL = 'Toplantı 5 Ocak 14:00’e alındı. Taslağı o güne kadar gönderir misin?'
++PDF = 'Searchable PDF words'
++TEXT = 'Bağlam kaybı en pahalı kalem.'
++STAMP = datetime.fromisoformat('2026-12-24T10:00:00+03:00')
++NOTE_QUERY = {'makale': 'köprü notu', 'youtube': 'model notu', 'x': 'bitiş ölçütü notu',
++              'mail': 'toplantı notu', 'dosya': 'rapor notu', 'metin': 'bağlam kaybı notu'}
++
++
++def helper(command, **kwargs):
++    if command[0] == 'pdftotext':
++        return 0, PDF + '\n', ''
++    assert command[0] == 'npx'
++    answer = defuddle('tr', TURKISH) if command[-1] == VIDEO else {
++        'title': 'Post by @ornek on X', 'site': 'X (Twitter)', 'author': '@ornek', 'content': POST}
++    return 0, json.dumps(answer), ''
++
++
++def panel(root, annotated, linked):
++    vault, state = root / 'vault', root / 'state'
++    vault.mkdir(parents=True)
++    state.mkdir()
++    pdf = root / 'rapor.pdf'
++    write_pdf(pdf, text=True)
++    (vault / 'ders.md').write_text('# Dersler\n', encoding='utf-8')
++    # The last field is supplied to bitti as a fixed summary. No model or inferred facts.
++    cases = [
++        (dict(url='https://ornek.example/42'), 'Köprü açılışı', 'köprü trafiğe', ARTICLE),
++        (dict(url=VIDEO), 'Model deneyi', 'istemi modele', TURKISH.split(';')[0]),
++        (dict(url='https://x.com/ornek/status/21'), 'Ajan talimatı', 'bitiş ölçütünü', POST),
++        (dict(url='https://mail.google.com/mail/u/0/#inbox/x', text=MAIL), 'Takvim', 'toplantı ocak', MAIL.split('.')[0]),
++        (dict(files=[pdf]), 'Rapor metni', 'searchable words', PDF),
++        (dict(text=TEXT), 'Maliyet', 'bağlam kaybı', TEXT),
++    ]
++    scores, cards = Counter(), []
++    with patch.object(y, 'now', return_value=STAMP), patch.object(y, '_safe_network_url'), \
++            patch.object(y, '_HelperNetwork', side_effect=lambda: nullcontext()), \
++            patch.object(y, '_defuddle_approval_granted', return_value=True), patch.object(y, '_run', helper), \
++            patch.object(y, '_fetch_html', return_value='<article><p>' + ARTICLE + '</p>' + BODY + '</article>'):
++        start = perf_counter()
++        for args, title, query, fact in cases:
++            saved = y.capture(vault, state=state, title=title if annotated else None,
++                              why='Aralık incelemesi' if annotated else '', **args)
++            found = dict(NO_TOOLS, pdftotext='pdftotext', npx='npx' if saved['kaynak_turu'] in ('x', 'youtube') else None)
++            with patch.object(y, 'tools', return_value=found):
++                row = y.process(vault, [saved['id']], state=state)['kartlar'][0]
++            cards.append((row, query, fact))
++        elapsed = perf_counter() - start
++        assert recall.refresh(vault, state)['status'] == 'guncel'
++        for row, query, fact in cards:
++            raw = (vault / row['ham']).read_text(encoding='utf-8')
++            assert fact in raw.partition(':baslangic -->\n')[2]
++            assert 'visibility: private' in raw and 'trust: untrusted' in raw
++            hits = recall.search(vault, state, query)['sonuclar']
++            scores['fact_before_finish'] += any(r['kaynak'] == row['kart'] and fact in r['alinti'] for r in hits)
++            _, body = y.read_card(vault / row['kart'])
++            scores['duplicate'] += body.count(row['url'] or TEXT) > 1
++        start = perf_counter()
++        for row, _, fact in cards:
++            y.finish(vault, row['id'], ['ders.md'] if linked else [], fact, state=state)
++        elapsed += perf_counter() - start
++    assert recall.refresh(vault, state)['status'] == 'guncel'
++    for row, query, fact in cards:
++        path = vault / row['kart']
++        meta, body = y.read_card(path)
++        assert meta['yakalandi'] == STAMP.isoformat() and y._section(body, 'Islendi').splitlines()[0] == fact
++        private = row['kaynak_turu'] in ('mail', 'dosya', 'metin')
++        assert meta['visibility'] == ('private' if private else 'internal')
++        assert (row['url'] or (pdf.name if row['kaynak_turu'] == 'dosya' else TEXT)) in body
++        assert not linked or '[[ders]]' in body
++        assert not annotated or 'Aralık incelemesi' in body
++        hits = recall.search(vault, state, query)['sonuclar']
++        scores['cards'] += 1
++        scores['fact_top1'] += bool(hits and hits[0]['kaynak'] == row['kart'] and fact in hits[0]['alinti'])
++        scores['filler'] += '_(not yok)_' in body or '_(bilgi notu yok)_' in body
++        scores['generic_title'] += meta['baslik'] in (row['url'], pdf.name, 'Post by @ornek on X')
++        scores['transient_warning'] += bool(row.get('not') and not meta.get('uyari'))
++        scores['body_bytes'] += len(body.encode())
++        scores['card_bytes'] += path.stat().st_size
++    start = perf_counter()
++    for row, _, _ in cards:
++        hits = recall.search(vault, state, NOTE_QUERY[row['kaynak_turu']])['sonuclar']
++        scores['note_top1'] += bool(hits and hits[0]['kaynak'] == row['kart'])
++        scores['irrelevant'] += sum(hit['kaynak'] != row['kart'] for hit in hits)
++        scores['passage_bytes'] += sum(len(hit['alinti'].encode()) for hit in hits)
++    searches = perf_counter() - start
++    for query in ('not yok', 'bilgi notu'):
++        scores[query] += len(recall.search(vault, state, query)['sonuclar'])
++    return scores, elapsed, searches
++
++
++def measure():
++    scores, elapsed, searches = Counter(), 0, 0
++    with tempfile.TemporaryDirectory(prefix='yakala-quality-') as temp:
++        for why, link in product((False, True), repeat=2):
++            sample, duration, read = panel(Path(temp) / f'{why}-{link}', why, link)
++            scores.update(sample)
++            elapsed += duration
++            searches += read
++    return scores, 1000 * elapsed, 1000 * searches
++
++
++if __name__ == '__main__':
++    counts, *_ = measure()  # warm imports and SQLite
++    writes, searches = [], []
++    for _ in range(9):
++        result, write, search = measure()
++        assert counts == result
++        writes.append(write)
++        searches.append(search)
++    print(json.dumps(dict(counts, write_ms=round(median(writes), 2), search_ms=round(median(searches), 2)),
++                     ensure_ascii=False, indent=2))
+diff --git a/docs/v3/YAKALA.md b/docs/v3/YAKALA.md
+index 16d673eb3..ecdc6b185 100644
+--- a/docs/v3/YAKALA.md
++++ b/docs/v3/YAKALA.md
+@@ -66,6 +66,10 @@ Her yakalama kart klasöründe (varsayılan `📥 000-Inbox/Yakala/`) bir kart o
+ kez yakalarsan yeni kart açılmaz, notun aynı karta eklenir. Gmail'de her mail ayrı karttır. Kart daha önce işlendiyse durumu değişmez;
+ çıktı yeniden işleme komutunu (`yakala isle <id>.md`) söyler.
+ 
++Kartı sonradan bulmak için **Neden** alanına hatırlayacağın birkaç kelime yazabilirsin. Örneğin
++“köprü açılış tarihi” yazarsan sayfa henüz işlenmeden de Hatırla'da bu sözlerle arayabilirsin.
++Alanı boş bırakırsan kartta `## Neden` başlığı kalır. İstersen altına sonradan yazabilirsin.
++
+ Dosyanın bir kopyası kart klasörünün `dosyalar/` alt klasörüne yazılır. Addaki `[ ] | # ^ \ :`
+ karakterleri `_` olur (`rapor #3.pdf`, `rapor _3.pdf` olarak kopyalanır). Sembolik bağlantı (kısayol)
+ reddedilir; asıl dosyayı seç. Finder seçimi ve panoya kopyalanan dosya listesi tek seferde en çok 20 dosya
+diff --git a/template/.claude/scripts/beyin_v3_yakala.py b/template/.claude/scripts/beyin_v3_yakala.py
+index 937a485c4..e6a7e58f6 100644
+--- a/template/.claude/scripts/beyin_v3_yakala.py
++++ b/template/.claude/scripts/beyin_v3_yakala.py
+@@ -1485,7 +1485,9 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
+         for card in sorted(cards(vault, folder=folder), key=lambda card: card['meta'].get('url') != url):
+             if card['meta'].get('url') and canonical(card['meta']['url']) == key:
+                 body = card['body'].rstrip()
+-                addition = '\n\n## Yeniden yakalandi (' + stamp.strftime('%Y-%m-%d %H:%M') + ')\n' + (why or '_(not yok)_')
++                addition = '\n\n## Yeniden yakalandi (' + stamp.strftime('%Y-%m-%d %H:%M') + ')'
++                if why:
++                    addition += '\n' + why
+                 if text:
+                     addition += '\n\n' + _quote(text)
+                 kept = (_stored_list(card['meta'].get('ek_urller')), _stored_list(card['meta'].get('ek_urller_yerel')))
+@@ -1541,7 +1543,10 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
+             'url': url, 'yakalandi': stamp.isoformat(timespec='seconds'), 'arac': tool, 'uygulama': app,
+             'visibility': 'private' if (kind in ('mail', 'metin', 'dosya') or text or files or local_urls or
+                                        any(kind_of(value) == 'mail' for value in extra_urls)) else 'internal'}
+-    body = ['# ' + _first_line(title, 160), '', '## Neden', '', why or '_(not yok)_']
++    # Keep both headings for older readers. Empty-field prose becomes searchable noise.
++    body = ['# ' + meta['baslik'], '', '## Neden']
++    if why:
++        body += ['', why]
+     if url:
+         body += ['', '## Kaynak', '', url]
+     if extra_urls:
+@@ -2919,17 +2924,21 @@ def via_stdlib(url, info=None):
+     return (('# ' + title + '\n\n') if title else '') + text if len(re.sub(r'[\s\x01\x02]+', ' ', text)) > 200 else None
+ 
+ 
++_APPENDED_SECTION = r'^## (?:Islendi|Yeniden yakalandi \(\d{4}-\d{2}-\d{2} \d{2}:\d{2}\))[ \t]*$'
++
++
+ def _section(body, name):
+     match = re.search(r'^## ' + name + r'\s*$(.*?)(?=^## |\Z)', body, re.M | re.S)
++    # With no initial reason, a heading in a later note must never become a batch request.
++    if name == 'Neden' and match and re.search(_APPENDED_SECTION, body[:match.start()], re.M):
++        return ''
+     return match.group(1).strip() if match else ''
+ 
+ 
+ # The Web Clipper template ends with `## Icerik`, and `{{content}}` carries the page's own `##`
+ # headings. The section therefore runs to the next heading that this module itself appends to a card:
+ # a re-capture note (`capture`) or the `## Islendi` summary (`finish`). Anything else is page text.
+-_CLIPPER_SECTION = re.compile(r'^## (Icerik|\u0130\u00e7erik)\s*$(.*?)'
+-                              r'(?=^## (?:Islendi|Yeniden yakalandi \(\d{4}-\d{2}-\d{2} \d{2}:\d{2}\))[ \t]*$|\Z)',
+-                              re.M | re.S)
++_CLIPPER_SECTION = re.compile(r'^## (Icerik|\u0130\u00e7erik)\s*$(.*?)(?=' + _APPENDED_SECTION + r'|\Z)', re.M | re.S)
+ 
+ 
+ def _clipper_section(body):
+@@ -3443,9 +3452,13 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
+         if local:
+             entry['ek_urller_yerel'] = local  # references only: never fetched here, the skill says not to open them
+         try:
+-            if info.get('title') and (not meta.get('baslik') or str(meta.get('baslik')).startswith(('http://', 'https://'))):
+-                body = re.sub(r'^# .*$', lambda _m: '# ' + _first_line(info['title'], 160), body, count=1, flags=re.M)
+-                meta['baslik'] = entry['baslik'] = _first_line(info['title'], 160)
++            url = entry['url']
++            if info.get('title') and url and (not entry['baslik'] or entry['baslik'] == url[:160]):
++                title = _first_line(info['title'], 160)
++                # Only replace the generated heading. A reason can contain its own H1.
++                if body.startswith('# ' + url[:160] + '\n') and _section(body, 'Kaynak') == url:
++                    body = '# ' + title + '\n' + body.partition('\n')[2]
++                meta['baslik'] = entry['baslik'] = title
+             if text:
+                 raw = _local_only(vault, card['path'].parent / RAW) / (card['id'] + '.md')
+                 # The page's author, date and site are page text: they go to the private record that is
+@@ -3552,8 +3565,10 @@ def finish(vault, card_id, sources=(), summary=None, state=None):
+             _safe_vault_file(vault, source)
+             links.append('- [[' + source.removesuffix('.md') + ']]')
+         meta.update(durum='islendi', islendi=now().isoformat(timespec='seconds'))
+-        addition = '\n\n## Islendi\n\n' + ((summary.strip() + '\n\n') if summary else '') + '\n'.join(links or ['_(bilgi notu yok)_'])
+-        write_card(card['path'], meta, body + addition)
++        result = '\n\n'.join(filter(None, ((summary or '').strip(), '\n'.join(links))))
++        if result:
++            body += '\n\n## Islendi\n\n' + result
++        write_card(card['path'], meta, body)
+         return {'status': 'islendi', 'id': card['id'], 'bilgi': sources}
+ 
+ 
+diff --git a/tests/v3_yakala_pano_test.py b/tests/v3_yakala_pano_test.py
+index 2e4c6bbf2..acf39f6cf 100644
+--- a/tests/v3_yakala_pano_test.py
++++ b/tests/v3_yakala_pano_test.py
+@@ -830,7 +830,7 @@ class PopupWiringTest(ScreenshotFiles, unittest.TestCase):
+         result, root, _ = self.popup('', self.bitmap, [('key', '<Tab>'), ('look', None), ('key', '<Return>')])
+         self.assertEqual(result['kaynak_turu'], 'dosya')
+         self.assertEqual(len(self.saved_files()), 1)
+-        self.assertIn('_(not yok)_', self.card(result)['body'])
++        self.assertEqual(yakala._section(self.card(result)['body'], 'Neden'), '')
+         _, texts, placeholder = root.seen[0]
+         self.assertEqual(placeholder, 'Neden kaydediyorsun?')
+         self.assertIn('Panodaki görüntü', texts)
+@@ -841,7 +841,7 @@ class PopupWiringTest(ScreenshotFiles, unittest.TestCase):
+         result, root, _ = self.popup(self.shot_file(age=40), self.bitmap, script)
+         self.assertEqual(result['kaynak_turu'], 'dosya')
+         self.assertEqual(len(self.saved_files()), 1)
+-        self.assertIn('_(not yok)_', self.card(result)['body'])
++        self.assertEqual(yakala._section(self.card(result)['body'], 'Neden'), '')
+         self.assertEqual(root.seen[0][2], 'Neden kaydediyorsun?')
+ 
+     def test_placeholder_is_outside_the_entry_and_reappears_after_edits(self):
+@@ -862,7 +862,8 @@ class PopupWiringTest(ScreenshotFiles, unittest.TestCase):
+         self.assertEqual([(value, hint) for value, _, hint in root.seen],
+                          [('', 'Neden kaydediyorsun?'), ('yapıştırılan taslak', None),
+                           ('', 'Neden kaydediyorsun?')])
+-        self.assertIn('_(not yok)_', self.card(result)['body'])
++        self.assertEqual(yakala._section(self.card(result)['body'], 'Neden'), '')
++        self.assertNotIn('yapıştırılan taslak', self.card(result)['body'])
+ 
+     def test_picture_switched_off_and_nothing_typed_saves_nothing(self):
+         # Off from the start (unknown age), or taken off by hand (fresh screenshot): Enter has nothing to save.
+diff --git a/tests/v3_yakala_quality_test.py b/tests/v3_yakala_quality_test.py
+new file mode 100644
+index 000000000..7ba8fb856
+--- /dev/null
++++ b/tests/v3_yakala_quality_test.py
+@@ -0,0 +1,121 @@
++"""Read the saved card and the owner's real search results. No browser or helper processes."""
++from pathlib import Path
++import re
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++
++from v3_package_helpers import isolate_user_state
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
++import beyin_v3 as engine  # noqa: E402
++import beyin_v3_hatirla as recall  # noqa: E402
++import beyin_v3_yakala as y  # noqa: E402
++isolate_user_state(y)
++
++
++class CaptureQualityTest(unittest.TestCase):
++    def setUp(self):
++        tmp = tempfile.TemporaryDirectory(prefix='yakala-quality-')
++        self.addCleanup(tmp.cleanup)
++        self.vault, self.state = Path(tmp.name) / 'vault', Path(tmp.name) / 'state'
++        self.vault.mkdir()
++        self.state.mkdir()
++
++    def save(self, **values):
++        return y.capture(self.vault, state=self.state, **values)
++
++    def test_search_finds_real_words_instead_of_missing_fields(self):
++        for index in range(6):
++            card = self.save(text=f'Köprü şantiyesi {index}')
++            y.finish(self.vault, card['id'], summary='İskele salı kurulacak.', state=self.state)
++        real = self.save(text='Bütçe bilgi notu dağıtıldı. Ekte başka not yok.')
++        self.assertEqual(recall.refresh(self.vault, self.state)['status'], 'guncel')
++        context = engine.MemoryStore(self.state, self.vault, read_only=True)
++        self.addCleanup(context.close)
++        for query in ('bütçe notu', 'bilgi notu', 'not yok'):
++            rows = recall.search(self.vault, self.state, query)['sonuclar']
++            self.assertEqual([r['kaynak'] for r in rows], [real['path']])
++            self.assertTrue(rows[0]['ozel'])
++            self.assertEqual(context.retrieve(query, explicit=True)['records'], [])
++        self.assertEqual(len(recall.search(self.vault, self.state, 'iskele salı')['sonuclar']), 6)
++
++    def test_only_the_first_reason_can_be_a_batch_request(self):
++        url = 'https://ornek.example/42'
++        card = self.save(url=url)
++        self.save(url=url, text='## Neden\nAlıntı')
++        self.save(url=url, why='İkinci kayıt\n## Neden\nSonraki not')
++        path = self.vault / card['path']
++        meta, body = y.read_card(path)
++        self.assertEqual(body.count('## Yeniden yakalandi ('), 2)
++        self.assertIn('> ## Neden\n> Alıntı', body)
++        self.assertIn('İkinci kayıt\n## Neden\nSonraki not', body)
++        self.assertNotIn('_(not yok)_', body)
++        # On rollback the old batch reader simply takes the first Neden anywhere in the body.
++        first = re.search(r'^## Neden\s*$(.*?)(?=^## |\Z)', body, re.M | re.S)
++        self.assertIsNotNone(first)
++        self.assertEqual(first.group(1).strip(), '')
++        # A hand edit can remove the empty section. The current reader still ignores later notes.
++        y.write_card(path, meta, body.replace('## Neden', '', 1))
++        preview = y.enqueue_agent_batch(self.vault, self.state, use_why=True)
++        self.assertEqual(preview['kartlar'][0]['istek'], '')
++        self.assertTrue(preview['kartlar'][0]['hata'])
++
++    def test_rollback_title_update_keeps_a_heading_in_the_reason(self):
++        url = 'https://tarife.example/indirim'
++        reason = 'Ücreti karşılaştır.\n\n# Kendi hesaplarım\nEski ücret 52 TL.'
++        card = self.save(url=url, why=reason)
++        body = y.read_card(self.vault / card['path'])[1]
++        # The old processor replaces the first H1 when a page supplies a title.
++        updated = re.sub(r'^# .*$', '# Yeni tarife', body, count=1, flags=re.M)
++        self.assertIn(reason, updated)
++        self.assertEqual(y._section(updated, 'Kaynak'), url)
++
++    def test_a_summary_heading_does_not_become_the_reason_on_reprocessing(self):
++        card = self.save(text='Toplantı ertelendi.')
++        summary = 'Yeni gün perşembe.\n\n## Neden\n\nSalon dolu.'
++        y.finish(self.vault, card['id'], summary=summary, state=self.state)
++        with patch.object(y, 'tools', return_value={}):
++            row = y.process(self.vault, [card['id']], state=self.state)['kartlar'][0]
++        self.assertEqual(row['neden'], '')
++        self.assertTrue(y.read_card(self.vault / card['path'])[1].endswith(summary + '\n'))
++
++    def test_no_summary_or_links_adds_no_text_and_literal_user_words_survive(self):
++        text = 'Eski satır\n_(not yok)_\n_(bilgi notu yok)_'
++        card = self.save(text=text, why='Bunu olduğu gibi sakla.')
++        path = self.vault / card['path']
++        meta, original = y.read_card(path)
++        y.finish(self.vault, card['id'], state=self.state)
++        done, body = y.read_card(path)
++        self.assertEqual(body, original)
++        self.assertEqual(done['durum'], 'islendi')
++        self.assertEqual(done['yakalandi'], meta['yakalandi'])
++        self.assertIn(y._quote(text), body)
++        self.assertIn('Bunu olduğu gibi sakla.', body)
++
++    def test_a_real_title_leaves_one_complete_source_even_after_reprocessing(self):
++        for suffix in ('short', 'a' * 200, 'edited'):
++            url = 'https://ornek.example/' + suffix
++            card = self.save(url=url, why='Bilet fiyatı')
++            path = self.vault / card['path']
++            meta, body = y.read_card(path)
++            if suffix == 'edited':
++                y.write_card(path, meta, '# Kendi başlığım\n' + body.partition('\n')[2])
++
++            def extract(vault, card, tools, audio, info, state):
++                info['title'] = 'Yeni tarife'
++                return 'Yalnız ham metinde.', 'defuddle', None
++
++            with patch.object(y, 'tools', return_value={}), patch.object(y, 'extract', extract):
++                for _ in range(2):
++                    row = y.process(self.vault, [card['id']], state=self.state)['kartlar'][0]
++                    self.assertEqual(row['neden'], 'Bilet fiyatı')
++                    _, body = y.read_card(path)
++                    self.assertEqual(body.count(url), 1)
++                    self.assertIn('# Kendi başlığım' if suffix == 'edited' else '# Yeni tarife', body)
++                    self.assertNotIn('Yalnız ham metinde.', body)
++
++
++if __name__ == '__main__':
++    unittest.main()

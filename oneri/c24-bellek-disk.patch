@@ -1,0 +1,816 @@
+diff --git a/HAKEM.md b/HAKEM.md
+new file mode 100644
+index 000000000..b7a89a72a
+--- /dev/null
++++ b/HAKEM.md
+@@ -0,0 +1,46 @@
++MERGE
++
++This verdict covers the repaired worktree. The last commit added only RAPOR.md, so I used b29a5981a (HEAD~2) as the baseline.
++
++## Independent measurements
++
++| Before → after | Author, 365 days | My light vault, 120 days | My busy vault, 300 days |
++|---|---:|---:|---:|
++| Acknowledgements kept | 153,665 | 4,560 | 113,400 |
++| Allocated MB, fresh ledger | 105.85 → 84.17 | 4.10 → 2.88 | 36.25 → 19.30 |
++| Allocated MB, existing ledger | unmeasured | 4.10 → 3.21 | 36.25 → 27.56 |
++| Ledger pages, MB, fresh | 26.64 → 15.34 | 0.75 → 0.46 | 19.53 → 11.37 |
++| Loose markers | 2,947 → 421 | 266 → 38 | 2,646 → 378 |
++| Doctor acknowledgement summary, ms | 324 → 83 | 22.5 → 2.9 | 146 → 34 |
++
++I used Python 3.11.14 and SQLite 3.50.4 on macOS. My totals count allocated file blocks in the vault and state after sweeping.
++The author's totals also include an install, rollback files and simulated usage history. Compare savings within each column.
++I generated one Turkish pottery note and one receipt per day. The light vault had two daily sessions of eight prompts, the busy one six of thirty.
++Each session had one edit. I batched older keys and aged nine days of JSON, then ran checkpoint recording, sync, pruning and real hooks.
++I verified every original key, harness and event across SQLite and JSON. All 840 notes and receipts stayed byte-identical.
++
++The light user saves about 1 MB and 20 ms on one doctor check. The main benefit is fewer files to copy.
++On the busy vault, seven alternating fresh-process pairs gave median prompt times of 105 → 108 ms and worker times of 218 → 205 ms.
++The author reported 266 → 570 and 2,317 → 2,145 ms. I see no reliable prompt speedup.
++My peak RSS medians were 47.25 → 47.45 MB for prompts and 50.64 → 50.04 MB for workers, also nearly flat.
++Both prompt outputs were 2,010 bytes. The only difference in a captured pair was the synthetic receipt timestamp.
++
++## Repairs and checks
++
++- A temporary read denial during edit recovery still set the completion flag. The next sweep discarded the two-day-old edit's timestamp and session.
++  The scan now retries on file or directory I/O errors before saving partial results or enabling early pruning. It skips links.
++- I restored durable health writes. Prompts use that file for warnings. Skipping the flush saved 0.047 ms per write at the median over 20 pairs and no space.
++  I replaced the test requiring skipped flushes with a disk-error retry test. The gap test now permits either SQL row order.
++- Both regression tests failed before repair. All 92 targeted tests passed afterward, including privacy, crash recovery and warm sync.
++- A Turkish note made private and its receipt disappeared from context on three syncs. A manual CRLF edit to the generated view survived.
++- The baseline runtime read both ledger formats, rejected a replay, appended a new event and compacted it after rollback.
++
++## Still open
++
++Existing ledgers keep their larger index. In my busy upgrade logical size grew from 22.15 to 22.30 MB despite lower allocation.
++The nine-day backlog took twelve batches instead of three. A persistent read failure can force repeated backfill scans.
++I simulated a sharing error. Native Windows and physical power loss remain untested.
++
++## Best next step
++
++Run the locked-marker upgrade and rollback on Windows with a real file handle held through the first scan, then verify edit time and replay after release.
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..b417c3f8c
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,98 @@
++# Verdict
++
++For daily Beyin users, a fresh install cut disk use after a simulated year from 105.9 MB to 84.2 MB with nearly unchanged peak memory. It kept all 153,665 acknowledgements with 2,526 fewer loose files. Merge now, with the smaller SQLite layout applying only to new ledgers.
++
++## Measurement and reproduction
++
++Run from the worktree on a POSIX machine with Python 3.11. Each command uses synthetic data only.
++
++```sh
++b=$(mktemp -d /tmp/beyin-before.XXXXXXXX)
++git archive b29a5981a22f template scripts VERSION --output="$b/base.tar"
++tar -xf "$b/base.tar" -C "$b"
++python3.11 -ISB bench/footprint.py "$b"
++python3.11 -ISB bench/footprint.py
++python3.11 -ISB bench/footprint.py --cards
++```
++
++- Fresh install, default daily layout, normal Claude hooks, separate local state. Eight sessions/day × 25 prompts, one receipt/session, five new Turkish notes/day. One note delivered per prompt, one reference per receipt.
++- 73,000 prompts + 73,000 Stops + 5,840 starts/ends + 1,825 observed writes = 153,665 acknowledgements. Both versions counted all of them.
++- The benchmark batches historical rows and files, simulates marker age, and runs real checkpoint handling, sync, pruning, passage warming and hook calls. It models retained usage and 30-day write evidence. It does not replay 153,665 processes.
++- macOS, Python 3.11.14, SQLite 3.50.4. Decimal MB. Logical bytes are file lengths. Allocated bytes sum st_blocks × 512, excluding directory metadata. Allocation varies with filesystem and SQLite page history.
++
++### Installed footprint just after the last daily sweep
++
++| Area | Before | After |
++|---|---:|---:|
++| Vault + state, allocated MB | 105.85 | 84.17 |
++| Vault + state, logical MB | 75.56 | 63.97 |
++| State, allocated MB / files | 79.47 / 3,089 | 57.79 / 563 |
++| State, logical MB | 66.70 | 55.11 |
++| Vault, allocated MB / files | 26.38 / 5,239 | 26.38 / 5,239 |
++| Vault, logical MB | 8.85 | 8.86 |
++| memory.sqlite3, MB | 34.62 | 23.30 |
++| Of which ledger pages, MB / keys | 26.64 / 150,718 | 15.34 / 153,244 |
++| Loose hook-done, allocated MB / files | 12.07 / 2,947 | 1.72 / 421 |
++| Passage DB + token counts, logical MB | 3.06 + 0.63 | 3.06 + 0.63 |
++| Usage DB + write log, logical MB | 4.77 + 0.18 | 4.77 + 0.18 |
++| Latest rollback + install manifest, logical MB | 16.14 + 6.92 | 16.14 + 6.92 |
++
++Fresh installation alone used 28.51 MB allocated. Small-file overhead matters. The remaining 421 JSON markers held 46,984 bytes. The 128 topic references held 28,416 bytes in 524,288 allocated bytes.
++
++Obsidian's visible Markdown count stayed at **5,120**. The total includes nine starter/instruction files, 1,825 notes (1.66 MB), 2,920 receipts (1.14 MB), 365 daily pages (0.87 MB) and one outcomes page (13,525 bytes). This counts Markdown outside dot paths.
++
++For a quieter new vault, setting `daily_layout` to `off` before the first receipt would skip the 366 generated views, leaving 4,754 visible Markdown files in this model. The receipts themselves remain.
++
++### Seven-run medians at year end
++
++| Phase | Before | After |
++|---|---:|---:|
++| Doctor acknowledgement summary only | 324 ms | 83 ms |
++| Prompt body | 266 ms | 570 ms |
++| Worker drain | 2,317 ms | 2,145 ms |
++| Peak prompt RSS | 58.3 MB | 57.7 MB |
++| Peak worker RSS | 63.0 MB | 63.7 MB |
++
++Each warm pair uses separate interpreters, excludes startup and initial hook import from timing, and runs serially. RSS is per-process high-water memory, including the interpreter. Beyin has no persistent server.
++
++The foreground was slower in the reported pair despite identical SQL and file replacement counts. A second set of seven-run medians gave 170 / 151 ms for the prompt, 1,235 / 860 ms for the worker and 151 / 33 ms for the acknowledgement summary (before / after). No prompt speedup claimed. The other disk samples were 105.25 / 83.69 MB, with the same file counts.
++
++## Growth and write activity
++
++- The acknowledgement ledger keeps every key for replay safety and grows indefinitely. Receipt files, their SQL records, citations, session checkpoints, daily paths and unresolved gap details have no age cap. A stalled worker can accumulate queued files. Invalid markers stay for recovery.
++- The passage index scales with eligible notes and has no total byte budget. The separate token-count cache has a 64 MiB limit. The latest version of each live note stays. Old versions have a 10-per-record and 30-day limit. SQLite reuses free pages and can keep its high-water size until vacuumed.
++- The write log and receipt evidence keep 30 days. The usage DB retains up to 20,000 delivery keys and 2,000 recent sessions plus up to 2,000 per-note counters and lifetime citation keys. Topic references keep at most 128 sessions. The error snapshot holds one event and the timeout log holds up to 200 entries over seven days.
++- Base case uses new files only. No note-edit backups or companion archives accrued. The install manifest and latest update rollback are included above. Additional state rebinds can leave full index backups.
++- In the separate `--cards` case, eight Last-Session edits/day plus nightly compaction kept all 2,920 cards. Twelve monthly Markdown archives added 12 visible files and 1.33 MB, the live file ended at 2,162 bytes, and 2,920 hidden undo files added an estimated 13.73 MB. Estimate uses base64 length of each previous text and the first real backup's JSON overhead. Neither archive nor backup count has an expiry.
++
++### What changes on a warm matching prompt
++
++- The foreground atomically publishes a queued event and a topic reference, and records delivery in note-usage.sqlite3. The worker commits sync/checkpoint metadata in memory.sqlite3, replaces hook-health.json, then moves the queue file to hook-done. The number of file replacements was unchanged.
++- No visible vault file changed in this sample. Daily and outcomes pages change with rendered content. Receipt gaps can change on a Stop and the next prompt. Optional parallel sessions check `.presence/` on real prompts and throttle each synced session marker to once per five minutes. Keep state outside OneDrive/iCloud. The economical profile batches work but still queues events.
++- Work from a separate instrumented warm pair. Prompt SQL stayed at 71 statements and sampled note-usage journal lengths varied between 41,552 and 53,864 B. Worker SQL fell from 534 to 525 statements. Full receipt scans fell from five to four and checkpoint scans from two to one, avoiding 2,920 payload decodes and 2,920 checkpoint rows per drain.
++- Worker memory.sqlite3 rollback journal length at COMMIT fell from 37,960 to 17,440 B. Python fsync calls per prompt/worker pair fell from four to two on macOS. Two explicit flushes saved per drain would mean 307,330 fewer calls/year at one drain per event. SQLite's native flushes are excluded. Journal lengths do not measure physical writes.
++
++## Implementation and review
++
++- `template/.claude/scripts/beyin_v3_hook_done.py` stores a new ledger as a single SQLite primary-key tree (`WITHOUT ROWID`). The same three text columns support previous writers. Existing tables stay as they are. For those upgrades the marker reduction alone saves about 10.35 MB of file blocks here, less the space needed for 2,526 more database rows.
++- Loose JSON moves into the ledger after 24 hours once the historical edit-time backfill has committed. The seven-day fallback stays until then. A daily sweep, up to 256 files per successful drain, leaves about one to two days in steady state. Review the commit-before-unlink ordering and duplicate replay on both schemas.
++- `beyin_v3_sync.py` updates sync metadata in place and skips equal values, including the growing list of daily paths. Verify that changed provenance and exclusions still persist. `beyin_v3_projections.py` collects missing sessions during coverage calculation. Review project fields, sessions without prompts and edit thresholds.
++- `beyin_v3_hook_main.py` still atomically replaces the worker health snapshot. Only this diagnostic skips forced flushes. A power loss may leave it and the resulting prompt warnings stale or absent until another drain. Queue, errors and SQLite durability are unchanged. `docs/v3/RUNTIME.md` documents marker retention.
++
++On Python 3.11, 85 targeted tests passed. Run each module separately with `python3.11 -BS tests/<name>.py`. Modules were `v3_hook_done_test` (20), `v3_perf_small_wins_test` (9), `v3_receipt_coverage_test` (31), and `v3_sync_warm_test` (22). Three additional `v3_hook_test` cases covered retry/deduplication, degraded sync health and a crash between sync and acknowledgement.
++
++## Next steps in value order
++
++1. **M — Existing ledgers.** Recover about 11 MB per 150,000 legacy keys. Add a size estimate to `state-compact --dry-run`, then copy and compare all three columns inside one transaction before a table swap and explicit vacuum. Test interruption and old readers.
++2. **M — Undo history.** Reduce the 13.7 MB/year and 2,920 tiny files in the handoff scenario. First prototype a versioned, compressed pack for closed months with per-entry hashes. Require byte-exact restores through session undo and retain the originals until verified.
++3. **M — Repeated receipt work.** Up to three more full payload scans per worker could go. Trace the remaining four callers and share decoded rows only within one sync and one visibility policy. Test a note becoming private mid-sync.
++4. **S — Capacity warnings.** Catch stalled workers and oversized caches without expiring history. Start with doctor reporting passage and undo bytes plus oldest queue age. Try advisory thresholds of 100 MiB per category and 24 hours pending. Only offer rebuilding derived caches, preserving user records and undo files.
++
++## Rejected
++
++- Deleting older IDs would allow replay. Moving all markers after a day unconditionally would truncate historical edit recovery. Reusing an old health file would misreport the last worker and time.
++- A runtime-only simulation missed about 28.5 MB of installation and rollback files. The reported totals include a real temporary install.
++
++## What I did not check
++
++No full suite, Windows/Linux run, live Obsidian, cloud sync traffic, SSD wear, forced power loss, large attachments, optional adapters or parallel agent load. These estimates omit Python bytecode and caches outside vault/state. Real note sizes, number of tool events, delivery rate and unresolved sessions change the result.
+diff --git a/bench/footprint.py b/bench/footprint.py
+new file mode 100644
+index 000000000..d4d61a02c
+--- /dev/null
++++ b/bench/footprint.py
+@@ -0,0 +1,304 @@
++"""One synthetic year, then seven warm hook/worker pairs. Only installs in a temporary vault.
++
++python3.11 -ISB bench/footprint.py [source checkout] [--cards]
++Use the supplied checkout's runtime for before/after comparisons. Materialize retained
++rows in batches instead of launching 153,665 processes. Sizes are bytes, times are ms.
++"""
++from collections import Counter, defaultdict, deque
++from contextlib import closing, redirect_stdout
++from datetime import date, datetime, time as clock, timedelta
++import hashlib
++import io
++import json
++import os
++from pathlib import Path
++import sqlite3
++import statistics
++import subprocess
++import sys
++import tempfile
++import time
++
++DAYS = 365
++QUERY = 'Kuzeyfeneri mavisarnıç ölçümleri'
++RUNS = 7
++
++
++def digest(value):
++    return hashlib.sha256(value.encode()).hexdigest()
++
++
++def handoffs(root):
++    """Separate scenario: eight Last-Session edits and one companion-compact each evening."""
++    from beyin_v3_checkpoint import _prepare_card
++    from beyin_v3_compact import compact, archive_directory
++    from beyin_v3_companion import DEFAULT_DIRECTORY, STARTERS
++    from beyin_v3_sync import SyncEngine
++    vault, state = root / 'vault', root / 'state'
++    folder = vault / DEFAULT_DIRECTORY
++    folder.mkdir(parents=True)
++    live = folder / 'Last-Session.md'
++    text = STARTERS[live.name]
++    live.write_bytes(text.encode())
++    sync = SyncEngine(vault, state)
++    backup_bytes = 0
++    for d in range(DAYS):
++        for i in range(8):
++            now = datetime(2025, 1, 1, 9 + i) + timedelta(days=d)
++            card = dict(label='Bahçe', body=f'{d+1}. gün, alan {i}. Sulama tamamlandı. '
++                        'Vanaları kontrol ettik ve ekibin yarın kullanacağı ölçümleri kaydettik.')
++            updated = _prepare_card(text, card, digest(f'{d}-{i}')[:24], now)[0]
++            encoded = 4 * ((len(text.encode()) + 2) // 3)
++            if d == i == 0:
++                # Measure JSON overhead once. Each changed edit backs up the complete preceding bytes.
++                sync.note_edit(dict(source=live.relative_to(vault).as_posix(), expected_sha256=digest(text),
++                                    edits=[dict(old=text, new=updated)]))
++                backup = next((vault / '.beyin-note-write/backups').glob('*.json'))
++                overhead = backup.stat().st_size - encoded
++            backup_bytes += overhead + encoded
++            text = updated
++        live.write_bytes(text.encode())
++        result = compact(vault, state, now=now)
++        assert result['status'] in ('compacted', 'within_limit')
++        text = live.read_bytes().decode()
++    archives = list((folder / archive_directory(folder)).glob('*.md'))
++    assert sum(path.read_bytes().count(b'<!-- /beyin-checkpoint:') for path in [live, *archives]) == 8 * DAYS
++    print(dict(estimated_backup_bytes=backup_bytes, backups=DAYS * 8, archives=len(archives),
++               archive_bytes=sum(path.stat().st_size for path in archives), live_bytes=live.stat().st_size))
++
++
++def seed(engine):
++    """Eight sessions of 25 turns, one receipt each, five observed new Markdown files per day."""
++    import beyin_v3_continuity as continuity
++    import beyin_v3_hook_done as ledger
++    import beyin_v3_projections as views
++    import beyin_v3_usage as usage
++    import beyin_v3_writelog as writes
++
++    vault, state = engine.root, engine.state
++    for folder in (vault / 'notes', vault / 'receipts', state / 'hook-done', state / 'topic-refs'):
++        folder.mkdir()
++    recent = deque(maxlen=usage.MAX_ENTRIES * 10)
++    sessions = deque(maxlen=usage.MAX_ENTRIES)
++    counters = Counter()
++    evidence, edits = [], []
++    first = date.today() - timedelta(days=DAYS)
++    sweep = time.time()
++    with engine.store._connect() as db:
++        db.execute(ledger._CREATE)
++        for d in range(DAYS):
++            day = first + timedelta(days=d)
++            events, old = [], []
++            for i in range(8):
++                ref = f'notes/{day}-{i % 5}.md'
++                session = digest(f'session-{d}-{i}')[:24]
++                start = datetime.combine(day, clock(9 + i)).astimezone()
++                if i < 5:
++                    title = QUERY if d == i == 0 else f'Bahçe {day} bölüm {i}'
++                    body = ''.join(f'\n## Alan {n}\n\nToprak nemi yüzde {30 + (d+i+n)%40}. '
++                                   'Sabah sulamasını ve vana basıncını yeniden kontrol ettik.\n' for n in range(9))
++                    (vault / ref).write_bytes(f'# {title}\n{body}'.encode())
++                event_id = f'work-{day}-{i}'
++                at = start + timedelta(minutes=51)
++                receipt = dict(event_id=event_id, session=session, harness='claude', refs=[ref],
++                               created_at=at.isoformat(), summary=f'{day} bölge {i} için sulama raporu hazırlandı. '
++                               'Basınç değerleri kontrol edildi. Ekip yarın yeni ölçümleri karşılaştıracak.')
++                (vault / 'receipts' / (digest(event_id) + '.md')).write_bytes(views.render_receipt(receipt).encode())
++                if d >= DAYS - 30:
++                    evidence.append(receipt)
++                    if i < 5:
++                        edits.append((digest(event_id), 0, session, 'claude', at.timestamp()-60, 'editor',
++                                      writes.source_key(ref), None, hashlib.sha256((vault / ref).read_bytes()).hexdigest()))
++                sessions.append((session, ref, at.timestamp()))
++                counters[ref] += 1
++                kinds = ['SessionStart'] + ['UserPromptSubmit', 'Stop'] * 25
++                if i < 5:
++                    kinds.insert(-1, 'PostToolUse')
++                kinds.append('SessionEnd')
++                for k, kind in enumerate(kinds):
++                    key = digest(f'{event_id}-{k}')
++                    row = dict(event=kind, harness='claude', session=session, at=start.timestamp() + k * 60)
++                    if kind == 'UserPromptSubmit':
++                        row['prompted'] = True
++                        recent.append((digest(session + ':' + key),))
++                    events.append(row)
++                    if d < DAYS - 7:
++                        old.append((key, 'claude', kind))
++                    else:
++                        marker = state / 'hook-done' / (key + '.json')
++                        marker.write_bytes(json.dumps(row).encode())
++                        # Age at the midpoint of each day, independent of local DST.
++                        mtime = sweep - (DAYS - d - 0.5) * 86400
++                        os.utime(marker, (mtime, mtime))
++            db.executemany('INSERT INTO hook_done_ledger VALUES (?,?,?)', old)
++            db.commit()
++            views.record_checkpoints(engine, events)
++
++    result = engine.sync()
++    assert result['status'] == 'succeeded'
++    while ledger.prune(engine.store, now=sweep) == ledger.BATCH_SIZE:
++        pass
++    records = {r['source']: r for r in engine.store._records()}
++    assert sum(source.startswith('notes/') for source in records) == 5 * DAYS
++    engine.log_writes(edits)
++    for event in evidence:
++        writes.remember_receipt(engine.store, event, event['session'], datetime.fromisoformat(event['created_at']).timestamp())
++    # Model one delivered note per prompt, the same source cited at the end of its session.
++    with closing(sqlite3.connect(state / usage.DATABASE)) as db, db:
++        usage._schema(db)
++        db.executemany('INSERT INTO deliveries VALUES (?)', recent)
++        db.executemany('INSERT INTO citations VALUES (?)', ((path.stem,) for path in (vault / 'receipts').glob('*.md')))
++        for source, count in counters.items():
++            at = datetime.fromisoformat(source[6:16] + 'T16:50:00').timestamp()
++            db.execute('INSERT INTO notes(id,source,injected,recent,cited,touched) VALUES (?,?,?,?,?,?)',
++                       (records[source]['id'], source, count * 25, json.dumps([at - n*120 for n in range(9, -1, -1)]),
++                        count, at))
++        for session, ref, at in sessions:
++            record = records[ref]
++            db.execute('INSERT INTO turns VALUES (?,?,?)', (session, at, json.dumps({record['id']: ref})))
++            db.execute('INSERT INTO turn_versions VALUES (?,?)', (session, json.dumps({record['id']: usage._version(record)})))
++    for session, ref, at in list(sessions)[-continuity.MAX_SESSIONS:]:
++        record = records[ref]
++        anchor = {key: record[key] for key in ('id', 'revision', 'source_sha256')}
++        anchor['ranges'] = [[0, len(record['text'])]]
++        path = continuity._path(engine.store, 'claude', session)
++        path.write_bytes(json.dumps(dict(version=2, at=at, project=None, refs=[anchor])).encode())
++
++
++def inventory(root):
++    totals = defaultdict(Counter)
++    for path in root.rglob('*'):
++        if not path.is_file():
++            continue
++        folder, group, *_ = path.relative_to(root).parts
++        st = path.stat()
++        for name in (folder, folder + '/' + group):
++            totals[name].update(files=1, bytes=st.st_size)
++            if hasattr(st, 'st_blocks'):
++                totals[name]['allocated'] += st.st_blocks * 512
++    return dict(sorted(totals.items()))
++
++
++def sample(worker, count):
++    """Called in a new interpreter in the synthetic folder. Count work separately from timing."""
++    vault, state = Path.cwd() / 'vault', Path.cwd() / 'state'
++    import beyin_v3_hook as hook
++    counts = Counter()
++    if count:
++        connect, fsync, replace = sqlite3.connect, os.fsync, os.replace
++
++        def trace(statement):
++            counts['sql'] += 1
++            if statement in ('SELECT payload FROM receipts', 'SELECT id, payload FROM receipts ORDER BY id'):
++                counts['receipt_scans'] += 1
++            if statement.endswith(' FROM receipt_checkpoints'):
++                counts['checkpoint_scans'] += 1
++            if statement == 'COMMIT':
++                for path in state.glob('*.sqlite3-journal'):
++                    counts[path.name] += path.stat().st_size
++
++        def counted(*args, **kwargs):
++            db = connect(*args, **kwargs)
++            db.set_trace_callback(trace)
++            return db
++
++        def flush(fd):
++            counts['python_fsync'] += 1
++            fsync(fd)
++
++        def moved(src, dst):
++            path = Path(dst)
++            counts['replace:' + '/'.join(path.relative_to(Path.cwd()).parts[:2])] += 1
++            replace(src, dst)
++
++        sqlite3.connect, os.fsync, os.replace = counted, flush, moved
++    sys.argv = ['hook', '--vault', str(vault), '--state', str(state), '--harness', 'claude']
++    sys.stdin = io.StringIO(json.dumps(dict(hook_event_name='UserPromptSubmit', session_id='sample',
++                                            cwd=str(vault), prompt=QUERY)))
++    started = time.perf_counter()
++    if worker:
++        result = hook.drain_queue(vault, state)
++        assert result['processed'] == 1
++    else:
++        with redirect_stdout(io.StringIO()) as result:
++            hook.main()
++        assert 'Kuzeyfeneri' in result.getvalue() and not (state / 'hook-error.json').exists()
++    if not count:
++        counts['ms'] = 1000 * (time.perf_counter() - started)
++        if sys.platform in ('darwin', 'linux'):
++            import resource
++            counts['peak_rss'] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == 'darwin' else 1024)
++    print(json.dumps(counts))
++
++
++def run(root, source):
++    scripts = source / 'template/.claude/scripts'
++    (root / 'vault').mkdir()
++    subprocess.run([sys.executable, '-ISB', str(source / 'scripts/install_v3.py'),
++                    '--vault', str(root / 'vault'), '--state', str(root / 'state')],
++                   stdout=subprocess.PIPE, check=True, timeout=15)
++    initial = inventory(root)
++    print('install', {k: dict(initial[k]) for k in ('state', 'vault')})
++    from beyin_v3_sync import SyncEngine
++    import beyin_v3_passage as passage
++    import beyin_v3_hook_done as ledger
++    import beyin_v3_hook as hook
++    engine = SyncEngine(root / 'vault', root / 'state')
++    seed(engine)
++    warmed = passage.warm(engine.store)
++    assert warmed['status'] == 'complete'
++    engine.store.retrieve(QUERY)
++    result = hook.drain_queue(engine.root, engine.state, maintenance=True)
++    assert result['failed'] == 0 and not (engine.state / 'hook-error.json').exists()
++    with engine.store._connect() as db:
++        count = db.execute('SELECT count(*) FROM hook_done_ledger').fetchone()[0]
++        print('ledger rows', count, 'SQLite', sqlite3.sqlite_version, 'Python', sys.version.split()[0])
++        try:
++            print('ledger bytes', db.execute("SELECT sum(pgsize) FROM dbstat WHERE name LIKE '%hook_done_ledger%'").fetchone()[0])
++        except sqlite3.OperationalError:
++            pass  # optional SQLite extension
++    samples = defaultdict(list)
++    for _ in range(RUNS):
++        started = time.perf_counter()
++        report = ledger.summary(engine.state, ['claude'])
++        samples['doctor_ledger_ms'].append(1000 * (time.perf_counter() - started))
++        assert report['acknowledged_events'] == DAYS * 421
++    print(json.dumps(inventory(root), indent=2))
++    print('visible Markdown', sum(1 for p in engine.root.rglob('*.md')
++                                  if not any(s.startswith('.') for s in p.relative_to(engine.root).parts)))
++    # Sample prompt and worker separately with spawn disabled so their RSS peaks are independent.
++    for i in range(RUNS + 2):
++        for worker, phase in enumerate(('prompt', 'worker')):
++            code = (f'import sys; sys.path[:0] = {[str(scripts), str(Path(__file__).resolve().parent)]!r}; '
++                    f'from footprint import sample; sample({worker}, {i == 1})')
++            done = subprocess.run([sys.executable, '-ISB', '-c', code], cwd=root, stdout=subprocess.PIPE,
++                                  timeout=15, check=True)
++            result = json.loads(done.stdout)
++            if i == 1:
++                print(phase, 'work', result)
++            if i >= 2:
++                for key, value in result.items():
++                    samples[phase + '_' + key].append(value)
++    print('medians', {k: round(statistics.median(v), 2) for k, v in samples.items()})
++
++
++if __name__ == '__main__':
++    import argparse
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('source', type=Path, nargs='?', default=Path(__file__).resolve().parents[1])
++    parser.add_argument('--cards', action='store_true', help='measure the extra handoff workload separately')
++    args = parser.parse_args()
++    source = args.source.resolve()
++    runtime = source / 'template/.claude/scripts'
++    sys.path.insert(0, str(runtime))
++    with tempfile.TemporaryDirectory(prefix='beyin-year-', dir=None if os.name == 'nt' else '/tmp') as work:
++        root = Path(work).resolve()
++        for key in list(os.environ):
++            if key.startswith('BEYIN_'):
++                del os.environ[key]
++        os.environ.update(HOME=work, USERPROFILE=work, XDG_STATE_HOME=work, LOCALAPPDATA=work,
++                          BEYIN_V3_NO_SPAWN='1', BEYIN_UPDATES_OFF='1')
++        if args.cards:
++            handoffs(root)
++        else:
++            run(root, source)
+diff --git a/docs/v3/RUNTIME.md b/docs/v3/RUNTIME.md
+index 9492e1e27..b47111039 100644
+--- a/docs/v3/RUNTIME.md
++++ b/docs/v3/RUNTIME.md
+@@ -380,7 +380,9 @@ Kasada yalnız Beyin'in yarıda kesilmiş yazımlarından kalan geçici kopyalar
+ 
+ ### İşlenmiş kanca olayları
+ 
+-Her işlenen olay `hook-done/<sha256>.json` işareti bırakır; aynı olay yeniden gelirse iki kez işlenmez. Yedi günü geçen işaretler, çalışma başına en çok 256 tane, `memory.sqlite3` içindeki `hook_done_ledger` tablosuna geçer. Önce tablo yazılır, sonra dosya silinir. Tabloda yalnız olay özeti, istemci ve olay adı vardır. Çok geç yinelenen olaylar tanınsın diye bu özetler silinmez. Yedek alırken veya geri yüklerken `memory.sqlite3` ve `hook-done/` birlikte taşınmalıdır.
++Her işlenen olay `hook-done/<sha256>.json` işareti bırakır. Aynı olay yeniden gelirse iki kez işlenmez. İşçi günlük taramada 24 saati dolan işaretleri `memory.sqlite3` içindeki `hook_done_ledger` tablosuna taşır. Eski oturumların düzenleme zamanları henüz tamamlanmadıysa yedi günlük süre korunur. İşçi her çalışmada en çok 256 işaret taşır. Birikenler sonraki çalışmalarda taşınır.
++
++Önce tablo yazılır, sonra dosya silinir. Tabloda yalnız olay özeti, istemci ve olay adı vardır. Çok geç yinelenen olaylar tanınsın diye bu özetler silinmez. Yeni tablolarda her özet diskte tek kez tutulur. Mevcut tablolar aynı biçimde kullanılmaya devam eder. Yedek alırken veya geri yüklerken `memory.sqlite3` ve `hook-done/` birlikte taşınmalıdır.
+ 
+ `hook-error.json` son kanca hatasının zamanını, türünü ve varsa `errno` değerini tutar; ayar dosyası bozuksa onun adını da. Hata iletisi ve istem saklanmaz.
+ 
+diff --git a/template/.claude/scripts/beyin_v3_hook_done.py b/template/.claude/scripts/beyin_v3_hook_done.py
+index 28317bb7a..714ae8359 100644
+--- a/template/.claude/scripts/beyin_v3_hook_done.py
++++ b/template/.claude/scripts/beyin_v3_hook_done.py
+@@ -15,12 +15,15 @@ import stat
+ import time
+ 
+ RETENTION_SECONDS = 7 * 86400
++AFTER_BACKFILL_SECONDS = 86400
+ CHECK_INTERVAL_SECONDS = 86400
+ BATCH_SIZE = 256
+ MAX_EVENT_BYTES = 65536
+ _KEY_RE = re.compile(r"[a-f0-9]{64}\.json\Z")
++# The digest is the only lookup key. Keep one copy for the lifetime of the
++# vault, instead of one in the table and another in a separate primary index.
+ _CREATE = ("CREATE TABLE IF NOT EXISTS hook_done_ledger ("
+-           "key TEXT PRIMARY KEY, harness TEXT NOT NULL, event TEXT NOT NULL)")
++           "key TEXT PRIMARY KEY, harness TEXT NOT NULL, event TEXT NOT NULL) WITHOUT ROWID")
+ 
+ 
+ def recover_index(state):
+@@ -97,6 +100,10 @@ def prune(store, now=None):
+                 return 0
+             reset_stale = previous_raw is not None and (last is None or not math.isfinite(last) or last > now)
+             db.execute(_CREATE)
++            # Only the one-time edit backfill needs the session and timestamp
++            # in the JSON. Keep its full week until that scan has committed.
++            backfilled = db.execute("SELECT 1 FROM metadata WHERE key='edit_at_backfilled'").fetchone()
++            keep = AFTER_BACKFILL_SECONDS if backfilled else RETENTION_SECONDS
+             for path in done.glob("*.json"):
+                 if len(batch) >= BATCH_SIZE:
+                     break
+@@ -105,7 +112,7 @@ def prune(store, now=None):
+                 try:
+                     info = path.lstat()
+                     if (not stat.S_ISREG(info.st_mode) or info.st_size > MAX_EVENT_BYTES
+-                            or now - info.st_mtime < RETENTION_SECONDS):
++                            or now - info.st_mtime < keep):
+                         continue
+                     data = json.loads(path.read_text(encoding="utf-8"))
+                     if not isinstance(data, dict):
+diff --git a/template/.claude/scripts/beyin_v3_projections.py b/template/.claude/scripts/beyin_v3_projections.py
+index 6f59cc726..eaba2703b 100644
+--- a/template/.claude/scripts/beyin_v3_projections.py
++++ b/template/.claude/scripts/beyin_v3_projections.py
+@@ -1092,7 +1092,7 @@ def backfill_edit_at(db, state):
+     if db.execute("SELECT 1 FROM metadata WHERE key='edit_at_backfilled'").fetchone():
+         return 0
+     hook_done = state_dir / "hook-done"
+-    if not hook_done.is_dir():
++    if hook_done.is_symlink() or not hook_done.is_dir():
+         return 0
+ 
+     unfilled = {
+@@ -1106,10 +1106,14 @@ def backfill_edit_at(db, state):
+     edits = {}
+     prompt_turns = {}
+     try:
+-        for path in hook_done.glob("*.json"):
++        # glob can hide directory read errors. Only a complete scan may let
++        # prune discard session and time information after one day.
++        for path in hook_done.iterdir():
++            if path.suffix.lower() != '.json' or not stat.S_ISREG(path.lstat().st_mode):
++                continue
+             try:
+                 data = json.loads(path.read_text(encoding='utf-8'))
+-            except (OSError, ValueError, UnicodeError):
++            except ValueError:
+                 continue
+             if not isinstance(data, dict) or data.get('no_memory') or data.get('receipt_gate_off'):
+                 continue
+@@ -1128,7 +1132,7 @@ def backfill_edit_at(db, state):
+             elif ev == 'PostToolUse' and ev_at:
+                 edits.setdefault(sess, []).append(ev_at)
+     except OSError:
+-        return 0
++        return 0  # retry the whole scan before recording any partial turn boundaries
+ 
+     count = 0
+     for sess, edit_times in edits.items():
+@@ -1226,7 +1230,8 @@ def hermes_without_terminal(db):
+                       f"AND (at IS NULL OR at = 0{older_terminal})").fetchone()[0]
+ 
+ 
+-def receipt_coverage(db, now=None, state=None, *, read_only=False):
++def receipt_coverage(db, now=None, state=None, *, read_only=False, gaps=None):
++    """Count sessions and optionally collect the missing ones during the same scan."""
+     if now is None:
+         now = time.time()
+     seven_days = now - 7 * 86400
+@@ -1269,6 +1274,14 @@ def receipt_coverage(db, now=None, state=None, *, read_only=False):
+         threshold = _coverage_threshold(row[2], row[3], row[7])
+         matched = latest.get((row[0], row[1]), float('-inf')) >= threshold
+         is_no_edit = row[0] in EDIT_OBSERVING_HARNESSES and not bool(row[7])
++        if gaps is not None and not matched:
++            item = {'harness': row[0], 'session': row[1], 'checkpoint_at': chk_at,
++                    'turn_at': row[3], 'scope': 'turn' if row[3] else 'terminal_only'}
++            if is_no_edit:
++                item['no_observed_edit'] = True
++            if row[4] and row[5]:
++                item.update(project=row[4], project_id=row[5])
++            gaps.append(item)
+         for w_name, w_active in active:
+             if w_active:
+                 windows[w_name]['total'] += 1
+@@ -1326,31 +1339,11 @@ def _holds_privately(path, text):
+ 
+ def refresh_gaps(engine, db):
+     atomic = engine.projection_helpers()[1]
+-    _checkpoint_schema(db, state=engine.state)
+-    latest = _latest_receipts(db)
+     gaps = []
+-    for row in db.execute('SELECT harness,session,at,turn_at,project,project_id,edit_at,prompt_at FROM receipt_checkpoints'):
+-        if not row[2] or row[2] < row[3] or not row[7]:
+-            continue
+-        threshold = _coverage_threshold(row[2], row[3], row[6])
+-        matched = latest.get((row[0], row[1]), float('-inf')) >= threshold
+-        if not matched:
+-            gap_item = {
+-                'harness': row[0],
+-                'session': row[1],
+-                'checkpoint_at': row[2],
+-                'turn_at': row[3],
+-                'scope': 'turn' if row[3] else 'terminal_only'
+-            }
+-            if row[0] in EDIT_OBSERVING_HARNESSES and not row[6]:
+-                gap_item['no_observed_edit'] = True
+-            if row[4] and row[5]:
+-                gap_item.update(project=row[4], project_id=row[5])
+-            gaps.append(gap_item)
+-    coverage = receipt_coverage(db, now=time.time(), state=engine.state)
++    coverage = receipt_coverage(db, state=engine.state, gaps=gaps)
+     content = json.dumps({
+         'potential_missing_receipts': len(gaps),
+-        'no_observed_edit': sum(1 for item in gaps if item.get('no_observed_edit')),
++        'no_observed_edit': coverage['missing_no_observed_edit'],
+         'receipt_coverage': coverage,
+         'checkpoints': gaps,
+         'scope_limits': {'missing_prompt_event': 'terminal_only; receipt attribution may be incomplete'},
+diff --git a/template/.claude/scripts/beyin_v3_sync.py b/template/.claude/scripts/beyin_v3_sync.py
+index 59bb8d48c..9bacbb42d 100644
+--- a/template/.claude/scripts/beyin_v3_sync.py
++++ b/template/.claude/scripts/beyin_v3_sync.py
+@@ -73,6 +73,11 @@ except ImportError:  # this file alone, or an update that is not finished
+ # MAX_RECORD_DEPTH, so a note it cannot decode gets the same reason as one _check_record_depth refuses.
+ FRONTMATTER_TOO_DEEP = 'frontmatter nested too deeply (at most %d levels)' % MAX_RECORD_DEPTH
+ 
++# Sync runs on every prompt. Update timestamps in place without rewriting the
++# key index, and leave the growing list of daily paths alone on unchanged days.
++_SYNC_METADATA = ('INSERT INTO metadata(key,value) VALUES (?,?) '
++                  'ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE metadata.value IS NOT excluded.value')
++
+ 
+ def redact_secrets(text, state, *, preserve_status=False, late=True):
+     if _MODULE_DIR not in sys.path:
+@@ -2536,7 +2541,7 @@ class SyncEngine:
+                         })
+                 except (ValueError, TypeError):
+                     pass
+-            db.execute("INSERT OR REPLACE INTO metadata VALUES ('last_sync_time', ?)", (str(now_sec),))
++            db.execute(_SYNC_METADATA, ('last_sync_time', str(now_sec)))
+             if index_only and any(self.journal.glob('*.json')):
+                 raise ValueError('pending source operation; run sync first')
+             recovery_warnings = []
+@@ -2715,8 +2720,7 @@ class SyncEngine:
+             provenance_durable = quarantine_receipt_view_history(self, db, self.receipt_view_sources, warnings, persist=not index_only)
+             if layout_issue:
+                 warnings.append(layout_issue)
+-            db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',
+-                       (RECEIPT_VIEW_SOURCES_ROW, _json(sorted(self.receipt_view_sources))))
++            db.execute(_SYNC_METADATA, (RECEIPT_VIEW_SOURCES_ROW, _json(sorted(self.receipt_view_sources))))
+             recovered_views = [] if recover_views else None
+             # The scan can remove a formerly private record. Record its current
+             # exclusion/unreadable evidence before rendering from the new index.
+@@ -2766,8 +2770,7 @@ class SyncEngine:
+                     previous = None
+                 if isinstance(previous, dict) and isinstance(previous.get('receipt_view_conflicts'), list):
+                     sync_health['receipt_view_conflicts'] = previous['receipt_view_conflicts']
+-            db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',
+-                       (LAST_SYNC_WARNINGS_ROW, json.dumps(sync_health)))  # ASCII escapes even for lone surrogates
++            db.execute(_SYNC_METADATA, (LAST_SYNC_WARNINGS_ROW, json.dumps(sync_health)))  # escape lone surrogates
+             try:
+                 from beyin_v3_learning import remember_verified_map
+             except ImportError:
+diff --git a/tests/v3_hook_done_test.py b/tests/v3_hook_done_test.py
+index c858e3e2f..be83f5449 100644
+--- a/tests/v3_hook_done_test.py
++++ b/tests/v3_hook_done_test.py
+@@ -76,6 +76,62 @@ class HookDoneLedgerTest(unittest.TestCase):
+             self.assertEqual(ledger.prune(self.store), 0)
+         self.assertFalse(ledger.acknowledged(self.state, key))
+ 
++    def test_new_ledger_stores_each_digest_once_and_accepts_old_writers(self):
++        key, _ = self.marker("first")
++        self.assertEqual(ledger.prune(self.store), 1)
++        with self.store._connect() as db:
++            # A rowid table would also store the entire key in a separate unique index.
++            trees = db.execute("SELECT type FROM sqlite_master WHERE tbl_name='hook_done_ledger' "
++                               "AND rootpage>0").fetchall()
++            self.assertEqual(trees, [('table',)])
++            db.execute("INSERT OR IGNORE INTO hook_done_ledger VALUES (?,?,?)", (key, "codex", "Stop"))
++        self.assertTrue(ledger.acknowledged(self.state, key))
++        self.assertEqual(ledger.summary(self.state, ("claude",))["lifecycle"]["claude"]["events"], ["SessionEnd"])
++
++    def test_one_day_markers_move_only_after_edit_backfill_even_on_legacy_ledger(self):
++        from beyin_v3_projections import _checkpoint_schema
++        now = time.time()
++        key, old = self.marker("edit", event="PostToolUse", old=False)
++        _, recent = self.marker("recent", old=False)
++        os.utime(old, (now - 2*86400, now - 2*86400))
++        with self.store._connect() as db:
++            db.execute("CREATE TABLE hook_done_ledger (key TEXT PRIMARY KEY, harness TEXT NOT NULL, event TEXT NOT NULL)")
++            _checkpoint_schema(db)
++            db.execute("INSERT INTO receipt_checkpoints(harness,session,at,turn_at) "
++                       "VALUES ('claude','private-session',150,100)")
++        self.assertEqual(ledger.prune(self.store, now=now), 0)
++        self.assertTrue(old.exists())
++        with self.store._connect() as db:
++            _checkpoint_schema(db, state=self.state)
++            self.assertEqual(db.execute("SELECT edit_at FROM receipt_checkpoints").fetchone(), (100,))
++        tomorrow = now + 86400
++        os.utime(recent, (tomorrow - 3600, tomorrow - 3600))
++        self.assertEqual(ledger.prune(self.store, now=tomorrow), 1)
++        self.assertFalse(old.exists())
++        self.assertTrue(recent.exists())
++        self.assertTrue(ledger.acknowledged(self.state, key))
++        self.assertEqual(ledger.summary(self.state, ("claude",))["acknowledged_events"], 2)
++
++    def test_temporarily_unreadable_edit_does_not_enable_early_pruning(self):
++        from beyin_v3_projections import _checkpoint_schema
++        now = time.time()
++        key, edit = self.marker("locked-edit", event="PostToolUse", old=False)
++        os.utime(edit, (now - 2 * 86400,) * 2)
++        with self.store._connect() as db:
++            _checkpoint_schema(db)
++            db.execute("INSERT INTO receipt_checkpoints(harness,session,at,turn_at,prompt_at) "
++                       "VALUES ('claude','private-session',150,100,100)")
++            with patch.object(Path, "read_text", side_effect=PermissionError("file in use")):
++                _checkpoint_schema(db, state=self.state)
++        # The lock clears between backfill and the worker's retention sweep.
++        self.assertEqual(ledger.prune(self.store, now=now), 0)
++        self.assertTrue(edit.exists())
++        with self.store._connect() as db:
++            _checkpoint_schema(db, state=self.state)
++            self.assertEqual(db.execute("SELECT edit_at FROM receipt_checkpoints").fetchone(), (100,))
++        self.assertEqual(ledger.prune(self.store, now=now + 86400), 1)
++        self.assertTrue(ledger.acknowledged(self.state, key))
++
+     def test_batch_limit_drains_backlog_without_forgetting(self):
+         items = [self.marker(f"older-{i}") for i in range(ledger.BATCH_SIZE + 1)]
+         self.assertEqual(ledger.prune(self.store), ledger.BATCH_SIZE)
+@@ -217,6 +273,23 @@ class HookDoneLedgerTest(unittest.TestCase):
+         self.assertEqual(hook.enqueue_event(self.vault, self.state, payload, "claude"), key)
+         self.assertEqual(list((self.state / "hook-queue").glob("*.json")), [])
+ 
++    def test_health_flush_failure_leaves_event_for_retry(self):
++        key = hook.enqueue_event(self.vault, self.state, {"session_id": "sample", "hook_event_name": "Stop"}, "claude")
++        health = self.state / "hook-health.json"
++        write = hook.write_file
++
++        def fail_health_flush(path, *args, **kwargs):
++            if path == health:
++                with patch.object(os, "fsync", side_effect=OSError("disk full")):
++                    return write(path, *args, **kwargs)
++            return write(path, *args, **kwargs)
++
++        with patch.object(hook, "write_file", fail_health_flush), self.assertRaises(OSError):
++            hook.drain_queue(self.vault, self.state)
++        self.assertFalse(health.exists())
++        self.assertTrue((self.state / "hook-queue" / (key + ".json")).is_file())
++        self.assertEqual(hook.drain_queue(self.vault, self.state)["processed"], 1)
++
+     def test_doctor_cli_preserves_archived_lifecycle(self):
+         self.marker("old-claude", harness="claude", event="SessionStart")
+         self.marker("recent-codex", harness="codex", event="Stop", old=False)
+diff --git a/tests/v3_perf_small_wins_test.py b/tests/v3_perf_small_wins_test.py
+index 687fd4898..2345c76e1 100644
+--- a/tests/v3_perf_small_wins_test.py
++++ b/tests/v3_perf_small_wins_test.py
+@@ -85,6 +85,55 @@ class SmallWinsPerfTest(unittest.TestCase):
+             self.assertIn("receipt-gaps.json", written)
+             self.assertEqual(json.loads(gaps.read_text(encoding="utf-8"))["checkpoints"], [])
+ 
++    def test_gap_details_and_totals_share_one_pass_over_each_history(self):
++        with tempfile.TemporaryDirectory() as td:
++            engine, gaps = self.synced(td)
++            with engine.store._connect() as db:
++                db.executemany("INSERT INTO receipt_checkpoints "
++                               "(harness,session,at,turn_at,prompt_at,edit_at,project,project_id) "
++                               "VALUES ('codex',?,?,?,?,?,?,?)", [
++                                   ("edited", 30, 20, 20, 19, "garden", "one"),
++                                   ("chat", 31, 22, 22, 0, None, None),
++                                   ("open", 10, 23, 23, 0, None, None),
++                                   ("empty", 12, 10, 0, 0, None, None)])
++                scans = []
++                db.set_trace_callback(lambda sql: scans.append(sql.lower().split(" from ")[-1])
++                                      if sql.lower().startswith("select ") else None)
++                projections.refresh_gaps(engine, db)
++            report = json.loads(gaps.read_bytes())
++            self.assertCountEqual(report["checkpoints"], [
++                dict(harness="codex", session="edited", checkpoint_at=30, turn_at=20, scope="turn",
++                     project="garden", project_id="one"),
++                dict(harness="codex", session="chat", checkpoint_at=31, turn_at=22, scope="turn",
++                     no_observed_edit=True)])
++            self.assertEqual(report["receipt_coverage"]["missing"], 2)
++            self.assertEqual(report["no_observed_edit"], 1)
++            self.assertEqual([scans.count(name) for name in ("receipts", "receipt_checkpoints")], [1, 1])
++
++    def test_sync_keeps_metadata_in_place_and_only_updates_changed_provenance(self):
++        with tempfile.TemporaryDirectory() as td:
++            engine, _ = self.synced(td)
++            with engine.store._connect() as db:
++                db.executescript("""
++                    CREATE TABLE changed(action, key);
++                    CREATE TRIGGER added AFTER INSERT ON metadata BEGIN
++                      INSERT INTO changed VALUES ('added', NEW.key);
++                    END;
++                    CREATE TRIGGER edited AFTER UPDATE ON metadata BEGIN
++                      INSERT INTO changed VALUES ('edited', NEW.key);
++                    END;
++                """)
++            engine.receipt("one", "Work done", ["note.md"], "codex")
++            engine.sync()
++            with engine.store._connect() as db:
++                self.assertEqual(db.execute("SELECT action FROM changed WHERE key='receipt_view_sources'").fetchall(),
++                                 [("edited",)])
++                self.assertEqual(db.execute("SELECT count(*) FROM changed WHERE action='added' AND "
++                                            "key IN ('last_sync_time','last_sync_warnings')").fetchone()[0], 0)
++                views = json.loads(db.execute("SELECT value FROM metadata WHERE key='receipt_view_sources'").fetchone()[0])
++            self.assertIn("knowledge/v3/outcomes.md", views)
++            self.assertEqual(len(views), 2)
++
+     def test_a_damaged_gaps_file_is_written_over(self):
+         with tempfile.TemporaryDirectory() as td:
+             engine, gaps = self.synced(td)

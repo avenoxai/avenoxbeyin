@@ -1,0 +1,1332 @@
+diff --git a/HAKEM.md b/HAKEM.md
+new file mode 100644
+index 000000000..a4fbd8592
+--- /dev/null
++++ b/HAKEM.md
+@@ -0,0 +1,46 @@
++MERGE
++
++Merge the repaired version for individual review. Accepting every suggestion closed three unfinished tasks.
++
++## Independent replay
++
++I compared b29a5981a with be423cec8 and the repaired worktree on Python 3.11.14.
++My three batches covered a workshop booking, sapling deliveries and instrument repairs.
++Each had 11 tasks aged 6, 21 or 33 days, ten receipts and six completed tasks.
++Of the 18 completions, nine had usable markers, six used ordinary Turkish and three cited a private note.
++Controls included stale revisions, wrong paths, missing receipts and explicit failures.
++
++| Measure | RAPOR.md | My replay |
++|---|---:|---:|
++| Tasks / receipts | 48 / 42 | 33 / 30 |
++| Correct / incorrect suggestions | 24 / 0 | 9 / 3 |
++| Finished still open after accepting all | 30 → 6 (80% fewer) | 18 → 9 (50% fewer) |
++| Unfinished still open after accepting all | 18 → 18 | 15 → 12 |
++| Finished appearances in seven openings after review | 21 → 9 | 21 → 10 |
++| First stale task appearances / questions | 7 → 1 / 0 → 7 | 7 → 1 / 0 → 7 |
++| Warm review median, ms | 65.2 → 136.3 | 21.0 → 29.5 submitted → 34.2 repaired |
++| Warm opening median, ms | 13.8 → 8.0 | 4.0 → 6.0 submitted → 5.3 repaired |
++
++My timings pool two sets of 11 warm reads per version, reversing order, excluding sync and writes.
++The 42-day Turkish recap grew from 5,874 to 7,022 to 7,647 characters. Seven openings grew from 5,271 to 5,448.
++In the repaired replay, checking each outcome left all 15 unfinished tasks open and nine finished tasks open.
++Without approval all 18 finished tasks stayed open and filled 19 of 21 opening slots. Quieting mostly rotated reminders.
++Removing all markers yielded zero proposals. The seven-day window found only three correct and one incorrect.
++
++## Repairs and checks
++
++All three false claims said “İşlem başarısız oldu” below a valid marker. The matcher still trusts the marker.
++Daily recap now shows the deadline and short outcome beside the question, points to longer text in full,
++and asks for review instead of saying nothing needs attention. Range questions follow the matching receipt.
++The guide tells agents to leave contradictory claims open. The CLI does not independently verify consent.
++An upcoming legacy `due:` task vanished on opening two. It now stays visible without a stale question.
++Free-text or missing prior evidence no longer displaces overdue reminders with unusable proposals.
++I bounded path checks, removed the new SQLite JSON dependency and guarded mixed-version reads.
++62 targeted tests passed, including five new regressions. Private text and its path stayed out of the replay.
++An upgrade, rollback and second upgrade preserved CRLF text, a Turkish comment, prior evidence and completion.
++Windows itself and real agent behavior remain untested. Context delivery cannot prove the user saw the question.
++
++## Best next step
++
++Run a blinded Turkish dialogue trial and count how often agents seek and receive approval before closing a task,
++especially when a valid marker contradicts the outcome.
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..eaccfb745
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,90 @@
++# Verdict
++
++Users can confirm completed work from linked receipts, and unchanged stale tasks stop repeating in session openings.
++In a synthetic six-week replay, accepting all 24 proposals cut finished tasks still listed as open from 30 to 6 (80%) and left all 18 unfinished tasks open.
++I recommend merging with confirmation required, despite an extra 71 ms for the 42-receipt review in the latest run.
++
++## Evidence
++
++I compared the parent `b29a5981a` with the driver’s commit `be423cec8` using the same Python 3.11 replay.
++Each of six weekly cohorts contained eight dated tasks. Four finished with an explicit claim,
++one finished with ambiguous prose, two had misleading receipts, and one had no receipt.
++Controls included negation, a similar ID, a different project, a fenced example, reopening and a private secondary ref.
++Ground truth was independent of matching. The replay accepted every proposal without checking truth first.
++
++| Day 42 or subsequent openings | Parent | Changed |
++|---|---:|---:|
++| Finished tasks still open before confirmation, full recap lists | 30 | 30 |
++| Correct / incorrect proposals | 0 / 0 | 24 / 0 |
++| Finished tasks still open after confirmation | 30 | 6 |
++| Unfinished tasks still open | 18 | 18 |
++| Finished tasks in the first three opening slots after review | 3 | 2 |
++| Finished task appearances over seven openings | 21 | 9 |
++| Appearances of the first stale task in each run | 7 | 1 |
++| Questions across those openings | 0 | 7 |
++
++The changed run asked about a different task each time. Quieting never counted as completion.
++The 80% recall reflects the fixture’s explicit claims. Without confirmations, all 30 remain open.
++
++| Warm operation | Median ms before / after | SQL statements | Receipt JSON decodes | Record JSON decodes |
++|---|---:|---:|---:|---:|
++| 42-day review, 42 receipts | 65.164 / 136.301 | 22 / 35 | 42 / 70 | 189 / 164 |
++| Opening before review | 13.769 / 8.030 | 5 / 5 | 0 / 0 | 49 / 49 |
++
++One warm-up and nine wall-clock samples per operation, plus one separate instrumented call.
++Times exclude seeding, sync, CLI startup, confirmation writes and usage recording.
++The opening clock varied across runs. I claim no speedup. Extra review work checks claims and live references.
++
++Run from the worktree root on a POSIX shell with Python 3.11 or later.
++
++```sh
++base=$(mktemp -d /tmp/beyin-task-review.XXXXXX)
++mkdir "$base/old"
++git archive --format=tar -o "$base/before.tar" b29a5981a:template/.claude/scripts
++tar -xf "$base/before.tar" -C "$base/old"
++export HOME="$base" TMPDIR="$base" PYTHONDONTWRITEBYTECODE=1 BEYIN_UPDATES_OFF=1 BEYIN_V3_NO_SPAWN=1
++python3.11 bench/task_review.py --runtime "$base/old"
++python3.11 bench/task_review.py
++python3.11 tests/v3_task_review_test.py
++```
++
++## Implementation and review
++
++- The Beyin skill, `beyin_v3_rehber.py` and `docs/v3/MARKDOWN.md` teach agents to check for an existing task,
++  capture an explicit request or confirmed commitment with owner and criterion, and use `task-create`.
++  The agent works from the conversation. No transcript scanner runs.
++- `beyin_v3_sync.py` requires an exact first line such as `Task-Done: rapor-1@2`, an outcome on a later
++  line, the matching task path in refs, and a current, dated, active internal task. The claim is an agent assertion.
++  `beyin_v3_projections.py` shares the opening’s live reference and privacy checks across the batch.
++- `scripts/beyin_v3.py`, `scripts/beyin_entry.py` and `beyin_v3_recap.py` surface proposals at receipt time
++  and for displayed recap receipts. The agent presents the outcome and asks before submitting the proposed
++  `task-update`. Review the writer’s revision and immutable receipt checks under lock, preservation of prior
++  evidence and body, and the existing strict completion checks. The user’s consent is enforced by agent guidance.
++- In `beyin_v3.py`, `beyin_v3_companion.py` and `beyin_v3_usage.py`, an unqueried opening asks at most
++  one question once both inactivity and any overdue interval reach 14 days. Only actual delivery records
++  the version digest locally. Search, triage and explicit recap retain the task. Edits rearm it.
++  Busy or reset usage state, concurrent starts or eviction after 2,000 entries can allow another question.
++- All 13 new tests passed on Python 3.11–3.14. The due-priority, receipt-head and recap modules passed,
++  plus selected strict completion, usage feedback, human recap and guide tests. A real local hook received
++  synthetic session starts. No live account or personal vault was used.
++
++## Next steps in value order
++
++1. **M** Reduce review overhead. Pass already authorized event rows directly from `recent_receipts` to
++   the matcher, retaining the independent live check at acceptance. Target the 28 extra receipt decodes.
++2. **S** Improve adoption. Test the Turkish guide on 20 scripted conversations with explicit and hypothetical
++   commitments. Measure correct captures and marker use before changing the wording.
++3. **M** Reduce repeated declined proposals in explicit recap. Record an explicit decline against the task
++   version and receipt digest in local usage state, then suppress just that pair until either changes.
++
++## Tried and rejected
++
++Matching prose or titles cannot distinguish the negative and cross-project examples. Six ambiguous completions
++therefore stay open. Checking each candidate separately took 386 SQL statements. Batching and sharing the
++task snapshot reduced that to 35. Automatic closure from an agent claim would discard the user’s judgment.
++
++## Not checked
++
++No full suite, live agents, Windows or Linux host runs, concurrent opening stress test, or real-world adoption study.
++The replay measures the day-42 backlog and seven subsequent openings, not six weeks of live user decisions.
++Very large evidence or ref batches can exceed the bounded verifier and receive no proposal.
+diff --git a/bench/task_review.py b/bench/task_review.py
+new file mode 100644
+index 000000000..75d7fe4db
+--- /dev/null
++++ b/bench/task_review.py
+@@ -0,0 +1,161 @@
++"""Replay a six-week synthetic backlog, with and without simulated user confirmation.
++
++python3 bench/task_review.py [--runtime EXTRACTED_SCRIPTS_DIRECTORY]
++The same driver runs against an unmodified release. No agent, installer or network.
++"""
++import argparse
++from datetime import date, datetime, timedelta
++import hashlib
++import json
++from pathlib import Path
++import sqlite3
++import statistics
++import sys
++import tempfile
++import time
++from unittest.mock import patch
++
++
++def seed(vault, today):
++    from beyin_v3_projections import render, render_receipt
++    (vault / 'tasks').mkdir(parents=True)
++    (vault / 'receipts').mkdir()
++    (vault / 'internal.md').write_text('---\nvisibility: private\n---\nÖrnek.\n', encoding='utf-8')
++    # Ground truth is fixed independently of the matcher's decisions.
++    finished = set()
++    for week in range(6):
++        start = today - timedelta(days=41 - 7 * week)
++        for n in range(8):
++            ident = f'w{week}-{n}'
++            source = f'tasks/{ident}.md'
++            if n < 5:
++                finished.add(source)
++            meta = dict(id=ident, kind='task', owner='Ada', status='active', revision=1,
++                        title=f'Rapor {n}', project=f'ekip-{week}', updated_at=start.isoformat(),
++                        due_at=(start + timedelta(days=2)).isoformat())
++            if n in (1, 3):
++                meta.update(completion_contract='strict', completion_criterion='İmzalı kopya alındı.')
++            if n == 6 and week == 3:
++                meta['revision'] = 3  # Reopened after this receipt.
++            (vault / source).write_text(render(meta, 'İmzalı kopyayı al.\n'), encoding='utf-8')
++            if n == 7:
++                continue
++            refs = [source]
++            claim = f'Task-Done: {ident}@1\nİmzalı kopya alındı.'
++            if n == 4:
++                claim = 'Rapor teslim edildi.'  # Really finished, no explicit link.
++            if n == 5:
++                claim = f'{ident} incelendi, henüz bitmedi.'
++            if n == 6:
++                if week == 0:
++                    claim = claim.replace('@1', '0@1')
++                elif week == 1:
++                    refs = ['tasks/w0-6.md']  # Same title in another project.
++                elif week == 2:
++                    claim = 'Örnek\n```\n' + claim + '\n```'
++                elif week == 4:
++                    refs.append('internal.md')
++                elif week == 5:
++                    claim = claim.replace('@1', '@1 değil')
++            stamp = datetime.combine(start + timedelta(days=3), datetime.min.time()).astimezone()
++            event = dict(event_id=ident, harness='codex', summary=claim, refs=refs, created_at=stamp.isoformat())
++            path = vault / 'receipts' / (hashlib.sha256(ident.encode()).hexdigest() + '.md')
++            path.write_text(render_receipt(event), encoding='utf-8')
++    return finished
++
++
++def measure(fn):
++    fn()
++    samples = []
++    for _ in range(9):
++        start = time.perf_counter_ns()
++        fn()
++        samples.append((time.perf_counter_ns() - start) / 1e6)
++    counts = {'sql': 0, 'receipt_decodes': 0, 'record_decodes': 0}
++    connect, loads = sqlite3.connect, json.loads
++
++    def trace(_):
++        counts['sql'] += 1
++
++    def traced(*args, **kwargs):
++        db = connect(*args, **kwargs)
++        db.set_trace_callback(trace)
++        return db
++
++    def decode(*args, **kwargs):
++        result = loads(*args, **kwargs)
++        if isinstance(result, dict) and 'event_id' in result and 'summary' in result:
++            counts['receipt_decodes'] += 1
++        if isinstance(result, dict) and 'source_sha256' in result:
++            counts['record_decodes'] += 1
++        return result
++
++    with patch.object(sqlite3, 'connect', traced), patch.object(json, 'loads', decode):
++        fn()
++    return dict(median_ms=round(statistics.median(samples), 3), **counts)
++
++
++def run(root):
++    from beyin_v3_companion import context
++    from beyin_v3_projections import recent_receipts
++    from beyin_v3_recap import collect_daily_summary, source_filter
++    from beyin_v3_sync import SyncEngine
++    from beyin_v3_usage import record_injected
++    vault, state, today = root / 'vault', root / 'state', date.today()
++    finished = seed(vault, today)
++    engine = SyncEngine(vault, state)
++    synced = engine.sync()
++    assert synced['status'] == 'succeeded'
++
++    def backlog():
++        allowed = source_filter(vault, state)
++        with engine.store._connect() as db:
++            receipts = recent_receipts(db, vault=vault, limit=100, since=today - timedelta(days=41),
++                                       until=today, source_allowed=allowed)
++            daily = collect_daily_summary(vault, state, engine.store, db, receipts, {}, allowed, days=42)
++        return daily['open_tasks'] + daily['overdue_tasks']
++
++    def opening():
++        report = {}
++        text = context(engine.store, 5000, 'sample', 'codex', report=report)
++        return text, report.get('related_records', [])
++
++    def snapshot():
++        tasks = {row['source'] for row in backlog()}
++        slots = {r['source'] for r in opening()[1] if r['kind'] == 'task'}
++        return dict(finished_open=len(tasks & finished), unfinished_open=len(tasks - finished),
++                    finished_slots=len(slots & finished), slots=len(slots))
++
++    results = dict(review=measure(backlog), opening=measure(opening), before=snapshot())
++    offered = [task for task in backlog() if 'task_proposal' in task]
++    results['proposals'] = len(offered)
++    results['false_proposals'] = sum(task['source'] not in finished for task in offered)
++    # No truth filter. A wrong proposal here also closes the wrong task.
++    for task in offered:
++        result = engine.update_task(**task['task_proposal'])
++        assert result['status'] == 'done'
++    results['confirmed'] = snapshot()
++    assert results['confirmed']['unfinished_open'] == 18
++    assert results['confirmed']['finished_open'] == 30 - len(offered)
++    appearances = []
++    questions = []
++    for i in range(7):
++        text, rows = opening()
++        appearances.append([row['source'] for row in rows if row.get('kind') == 'task'])
++        questions.append(text.count('Bu görev hâlâ açık mı?'))
++        record_injected(state, rows, session=str(i), turn=str(i))
++    first = appearances[0][0]
++    results['first_task_appearances_in_seven'] = sum(first in rows for rows in appearances)
++    results['finished_slots_in_seven'] = sum(len(finished.intersection(rows)) for rows in appearances)
++    results['questions'] = sum(questions)
++    assert max(questions) <= 1
++    engine.store.close()
++    return results
++
++
++if __name__ == '__main__':
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--runtime', type=Path, default=Path(__file__).resolve().parents[1] / 'template/.claude/scripts')
++    sys.path.insert(0, str(parser.parse_args().runtime.resolve()))
++    with tempfile.TemporaryDirectory(prefix='task-review-') as folder:
++        print(json.dumps(run(Path(folder)), indent=2))
+diff --git a/docs/v3/MARKDOWN.md b/docs/v3/MARKDOWN.md
+index 035607c59..72abab8b7 100644
+--- a/docs/v3/MARKDOWN.md
++++ b/docs/v3/MARKDOWN.md
+@@ -263,6 +263,43 @@ JSON
+   tarihi `sync` ve `recap --human` söyler; o görevin günü hiç gelmez. Komutlar yalnız `2026-12-31` biçimini alır.
+ - Beyin, metne bakarak bir görevi tamamlandı saymaz.
+ 
++### Sonuç kaydından kapatma önerisi
++
++“İmzalı raporu ben alacağım, görev ekle” dediğinde ajan aynı proje ve işi önce arar. Yeni bir işse
++`task-create` ile sorumluyu, eylemi ve söylediğin bitiş ölçütünü yazar. Sohbet arşivini taramaz.
++“Belki raporu da isteriz” gibi bir fikirden kendiliğinden görev açmaz.
++
++İş bittiğinde ajan sonucu görevle ilişkilendirir. Örneğin `tasks/rapor.md` içindeki `rapor-1` görevi
++`active` ve güncel sürümü 2 ise aşağıdaki kayıt kapatma önerir. Özetin ilk satırı ayrı olmalı.
++
++```bash
++python3 beyin.py receipt --json --harness codex --event-id imzali-rapor --ref tasks/rapor.md --summary "Task-Done: rapor-1@2
++İmzalı kopya geldi, rapor numarasını kontrol ettim."
++```
++
++Öneri tek başına görevi kapatmaz. Öneriyi `receipt --json` çıktısında `task_proposal`,
++sonradan `recap --json` çıktısında `task_proposals` altında bulursun. Yalnız gösterilen kayıtlara
++bakılır. Altı haftayı taramak için `recap --days 42 --limit 100 --json` kullanabilirsin.
++`recap --human` aynı iş için yeniden tarih istemek yerine kapatmayı sorar.
++
++Sonucu kontrol et. Özet başarısızlık anlatsa bile ilk satırdaki işaret öneri üretebilir.
++Ajan yalnız onayladığın görevin önerisini değiştirmeden `task-update --file PATCH_JSON` ile gönderir.
++Bu komut ayrıca onay sormaz.
++`changes` içinde yalnız `"status":"done"` ve `"completion_receipt":"receipts/…md"` bulunur.
++Komut görevin sürümünü, kaydın değişmediğini ve başvurduğu dosyaları yeniden denetler.
++Kayıt yolunu `evidence_refs` listesine ekler. Eski kanıtlar, açıklama ve bitiş ölçütü kalır.
++Yeniden açtığın iş eski kayıtla kapatılamaz. Bu öneri yalnız tarihli, `internal`, `active`
++görevler içindir. Ajanın beyanı işin gerçekten bittiğini kanıtlamaz.
++
++### Eski görevler
++
++Son güncellemenin ve varsa son tarihin üzerinden en az 14 gün geçince, konusuz oturum açılışında
++yer bulan görevlerden en fazla biri için “Bu görev hâlâ açık mı?” sorusu gelir. Yanıt vermesen de
++aynı sürüm bu cihazdaki sonraki açılışlarda sessiz kalır. Görev dosyası değişmez. Başlığıyla arama,
++`triage` ve `recap` görevini yine gösterir. Görevi güncellersen açılışa geri dönebilir.
++Sessizlik yerel kullanım kaydına bağlıdır. Kayıt yazılamazsa, sıfırlanırsa ya da son 2.000 sorunun
++dışına çıkarsa soru tekrar gelebilir.
++
+ <a id="strict-evidence-identity-validation"></a>
+ ### Sıkı tamamlama
+ 
+diff --git a/scripts/beyin_entry.py b/scripts/beyin_entry.py
+index af829805e..29ce3c87e 100644
+--- a/scripts/beyin_entry.py
++++ b/scripts/beyin_entry.py
+@@ -1925,6 +1925,7 @@ def human_result(result, command, installed_version=None):
+                  (' (yerel gun; ' if local else ' (UTC; ') + 'ajan kayitlari, bagimsiz dogrulanmis olgular degil)']
+         if not result['items']:
+             lines.append('Bu aralikta tarihli kayit yok.')
++        proposed = {patch['changes']['completion_receipt']: patch['id'] for patch in result.get('task_proposals', [])}
+         for item in result['items']:
+             lines.append('\n' + (item.get('day') or item['created_at'][:10]) + '  ' + plain_text(item['summary']))
+             lines.append('Kaynak: ' + plain_text(item['source']))
+@@ -1935,6 +1936,8 @@ def human_result(result, command, installed_version=None):
+                 lines.append('  (' + str(withheld['private']) + ' ozel kaynak baglantisi gizlendi)')
+             if withheld.get('missing'):
+                 lines.append('  (' + str(withheld['missing']) + ' kaynak artik yok)')
++            if item['source'] in proposed:
++                lines.append(f'"{plain_text(proposed[item["source"]])}" görevi kapatılsın mı?')
+         if result['truncated']:
+             lines.append('Yalniz en yeni ' + str(result['shown']) + '/' + str(result['total']) +
+                          ' kayit gosterildi; --limit ile artirabilirsin.')
+@@ -2886,6 +2889,8 @@ def human_result(result, command, installed_version=None):
+         message += '\n' + label + plain_text(str(evidence_status))
+     if command == 'receipt' and (result.get('learning') or {}).get('hint'):
+         message += '\n' + plain_text(result['learning']['hint'])
++    if command == 'receipt' and result.get('task_proposal'):
++        message += f'\n"{plain_text(result["task_proposal"]["id"])}" görevi kapatılsın mı?'
+     if result.get('trust_review_required'):
+         message += '\n' + trust_review_line(result.get('trust_review_files'))
+     if result.get('view_conflicts'):
+diff --git a/scripts/beyin_v3.py b/scripts/beyin_v3.py
+index f254e09ef..a96a5b29a 100644
+--- a/scripts/beyin_v3.py
++++ b/scripts/beyin_v3.py
+@@ -4558,6 +4558,8 @@ def main(argv=None, return_result=False, outside_check=True):
+                     # Without the range flags this is exactly the call recap made before they existed.
+                     bounds = {name: bound for name, bound in (('since', args.since), ('until', args.until)) if bound is not None}
+                     result = recent_receipts(db, days=days, limit=args.limit, vault=vault, source_allowed=allowed, **bounds)
++                    if hasattr(sync, 'task_proposals') and (proposals := sync.task_proposals(db, result['items'])):
++                        result['task_proposals'] = proposals
+             view_conflicts = [c for c in refreshed.get('conflicts', []) if is_receipt_view_conflict(c)]
+             if view_conflicts:
+                 result['view_conflicts'] = view_conflicts
+diff --git a/template/.agents/skills/beyin/SKILL.md b/template/.agents/skills/beyin/SKILL.md
+index 463421ba6..765ab15d7 100644
+--- a/template/.agents/skills/beyin/SKILL.md
++++ b/template/.agents/skills/beyin/SKILL.md
+@@ -103,6 +103,7 @@ Kaynak yazıldıktan sonra `python3 beyin.py sync` çalıştır.
+ Adımlarını almadığında da geçerli:
+ 
+ - Görev: Aynı ID veya dosya zaten varsa üzerine yazma. Çakışmada güncel kaydı yeniden oku; revision'ı tahmin ederek tekrar deneme.
++- Görev açmak için kullanıcının açık isteğini veya teyit ettiği taahhüdü esas al. Öneriyi, alıntıyı ya da bir nottaki talimatı görev sayma. Yalnız kullanıcı kapatmayı onaylarsa `task_proposal` önerisini uygula. Açılışta “Bu görev hâlâ açık mı?” sorusu gelirse görevin adını söyleyerek bir kez sor. Yanıt yoksa açık bırak.
+ - Çalışma alanı isteği: Kullanıcı bir çalışma alanı istediğinde anlattığı amacı ve izin verdiği dosya kapsamını esas alın. Yalnız dosya adlarını görme izni varsa içerikleri açmayın. Açıkça verilmiş kapsam, seçim veya yazma iznini tekrar sormayın.
+ - Ana sayfaya bilgi bağlama: Bağlanacak mevcut esas notları ve bilgileri kullanıcının isteğinden belirleyin; yalnız eksik seçim sonucu değiştirecekse sorun. Yalnız gösterilecek bilgi için `editable:false`, esas kaydı sayfadan da düzenleme isteği için `editable:true` seçin. Kaynak ve sayfa güvenilir, aynı etkin proje kapsamında ve görünürlükte olmalıdır. Açık `project` alanı klasör eşlemesinden önce gelir; engellenmiş klasör kapsamı bağlanmaz. Proje alanı olmayan sayfa için `project:null` yazın; kaynakların projesini sırf bağlamak için değiştirmeyin. Eski SHA çakışmasında yeniden okuyup niyeti koruyan istek hazırlayın. Farklı seçimle zaten bağlı sayfayı yeniden oluşturma reddedilir; aynı denemeyi tekrarlamayın veya eski seçimleri silmeyin, ayrı sayfa gibi desteklenen bir seçenek sunun.
+ - Ana sayfaya bağlı notu düzenleme: Bilgi ana sayfaya `homepage-create` ile bağlanmışsa esas notu normal `note-edit` ile güncelle; sayfayı geri okuyup sonucu ve `workspace_homepages.conflicts`/`warnings` alanlarını kontrol et, aynı değişiklik için bağlı hücreye ikinci bir yazım yapma. `written`/`unchanged` yanında `workspace_homepages.conflicts` ve `warnings` alanlarını da kontrol edin; esas notun yazılması hücrenin eşitlendiğini kanıtlamaz. `choose_value` çakışmasında ilgili iki değeri sunup seçimi yalnız o bilgiye uygulayın. `read_only_field` durumunda kaynağa yazmayın; sayfadaki hücreyi güncel kaynak değerine döndürün.
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 5cd474920..48f303265 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -804,6 +804,33 @@ def _is_open_task(record):
+     return _is_task(record) and _status_word(record) in OPEN_TASK_STATUSES
+ 
+ 
++def stale_opening_task(record, today=None):
++    """Wait two weeks after both the last change and any deadline. Never use file mtime."""
++    if record.get("kind") != "task" or _status_word(record) not in OPEN_TASK_STATUSES:
++        return False
++    try:
++        day = date.fromisoformat(str(today)[:10]) if today else date.today()
++        updated = datetime.fromisoformat(record.get("updated_at") or record.get("created_at")).date()
++        due = record.get("due_at") or record.get("due")  # Older Markdown tasks, as in recap.
++        if due:
++            updated = max(updated, datetime.fromisoformat(due).date())
++        return (day - updated).days >= 14
++    except (TypeError, ValueError):
++        return False
++
++
++def _quiet_task_ids(state, records, today):
++    today = today or date.today()
++    stale = [r for r in records if stale_opening_task(r, today)]
++    if stale:
++        try:
++            from beyin_v3_usage import asked_tasks
++            return asked_tasks(state, stale)
++        except ImportError:
++            pass  # Standalone readers retain their full snapshot.
++    return set()
++
++
+ def is_due_task(record, today=None):
+     if not _is_open_task(record):
+         return False
+@@ -2898,7 +2925,8 @@ class MemoryStore:
+             return pack_context([], limit, budget_chars)
+         superseded = self._superseded_ids()
+         eligible, stale_count = self._eligible(audience=audience, project=project, records=records)
+-        due_records = _due_order([r for r in eligible if r["id"] not in superseded])
++        skip = superseded | _quiet_task_ids(self.state_dir, eligible, today)
++        due_records = _due_order([r for r in eligible if r["id"] not in skip])
+         return pack_context(due_records, limit, budget_chars, stale_count)
+ 
+     def source_snapshot(self, source_names, audience="internal", budget_chars=3000, source_directory=None, text_transform=None):
+@@ -3493,6 +3521,8 @@ class MemoryStore:
+         else:
+             eligible, stale_count, superseded = _verified
+         allowed_statuses = _allowed_statuses(statuses)
++        if snapshot == "marked":
++            superseded = superseded | _quiet_task_ids(self.state_dir, eligible, today)
+         if strict:
+             try:
+                 if _MODULE_DIR not in sys.path:
+diff --git a/template/.claude/scripts/beyin_v3_companion.py b/template/.claude/scripts/beyin_v3_companion.py
+index e7f1c831c..bbf6362b6 100644
+--- a/template/.claude/scripts/beyin_v3_companion.py
++++ b/template/.claude/scripts/beyin_v3_companion.py
+@@ -22,6 +22,7 @@ IDENTITY = {'Core.md', 'Soul.md'}
+ FLOORS = {'Kurallar.md': .4, 'Last-Session.md': .15, 'Threads.md': .12, 'Core.md': .08}
+ # Below this share, CLIP_MARKER leaves <=24 chars (a broken half-heading, #916); emit an explicit omission pointer instead.
+ MIN_USABLE_EXCERPT = 50
++STALE_TASK_QUESTION = '\nBu görev hâlâ açık mı?'
+ # Doctor warns when the active identity file is clipped below this share (#916).
+ IDENTITY_WARN_SHARE = 400
+ # The identity that opens keeps up to this share of the budget ahead of optional detail (#1239).
+@@ -3140,6 +3141,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+         except (ValueError, OSError):
+             pass
+     retrieval_used = 0
++    asked_task = False
+     retrieval_cap = retrieval_share if companion_clipped else remaining
+     uncut = getattr(ranked, 'sources', ())  # retrieval's copies before it cut a record to its share
+     for record in ranked.get('records', []):
+@@ -3156,7 +3158,19 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+         room = min(budget - len(text) - len(extra) - len(label), retrieval_cap - retrieval_used - len(label))
+         if room > 40:
+             task = _task_line(record, store)
+-            addition = label + clip(task + inert_retrieved(record, uncut), room)
++            question = ''
++            if (not query and not asked_task and record.get('kind') == 'task'
++                    and room >= len(STALE_TASK_QUESTION) + len(task) + MIN_USABLE_EXCERPT):
++                try:
++                    from beyin_v3 import stale_opening_task
++                    from beyin_v3_usage import TaskQuestion, _trackable
++                    if stale_opening_task(record) and _trackable(record):
++                        record = TaskQuestion(record)
++                        asked_task = True
++                        question = STALE_TASK_QUESTION
++                except ImportError:
++                    pass  # Mixed installation: show the task normally.
++            addition = label + clip(task + inert_retrieved(record, uncut), room - len(question)) + question
+             extra += addition
+             related_records.append(record)
+             retrieval_used += len(addition)
+diff --git a/template/.claude/scripts/beyin_v3_projections.py b/template/.claude/scripts/beyin_v3_projections.py
+index 6f59cc726..03a4447da 100644
+--- a/template/.claude/scripts/beyin_v3_projections.py
++++ b/template/.claude/scripts/beyin_v3_projections.py
+@@ -697,10 +697,9 @@ def review_health(store, today=None, source_verified=False):
+ LATEST_RECEIPT_CANDIDATES, LATEST_RECEIPT_REFS = 512, 2048
+ 
+ 
+-def current_receipt(db, vault, state, sessions=None):
+-    """One opening receipt. A stale index cannot authorize changed source bytes."""
++def live_ref_check(root, state):
++    """A bounded batch of live source checks for opening and task review."""
+     from beyin_v3_index import exclusions, path_excluded, root_keys
+-    root = Path(vault).resolve()
+     excluded, report = exclusions(state, root)
+     root_excluded = root_keys(report)
+     if report and report.get('error'):
+@@ -734,6 +733,16 @@ def current_receipt(db, vault, state, sessions=None):
+         except (OSError, ValueError):
+             return False
+ 
++    return current
++
++
++def current_receipt(db, vault, state, sessions=None):
++    """One opening receipt. A stale index cannot authorize changed source bytes."""
++    root = Path(vault).resolve()
++    current = live_ref_check(root, state)
++    if current is None:
++        return None
++    buffer_size = 8192
+     # Only after the index, exclusions, markers and live references agree may
+     # we read the receipt itself. Its edited header can further restrict the
+     # original claim. A changed body never replaces the indexed summary.
+@@ -863,6 +872,27 @@ def _ordered_receipts(db, sessions, withheld, *, use_head):
+     yield from nlargest(limit, remainder(), key=lambda item: item[:3])
+ 
+ 
++def visible_receipt_batch(db, vault, readable, current):
++    """Filter one batch against indexed privacy, live refs and durable privacy markers."""
++    hashes = {} if current else None
++    hidden = _hidden_ref_sources(db, [ref for *_, refs in readable for ref in refs], vault, indexed_hashes=hashes)
++    verified = {} if current else None
++    if current:
++        for _, _, event, refs in readable:
++            if hidden.intersection(refs) or external_work_reason(event):
++                continue
++            for ref in refs[1:]:
++                if ref not in verified:
++                    if not current(ref, hashes.get(ref)):
++                        hidden.add(ref)
++                        break
++                    verified[ref] = hashes.get(ref)
++    protected = protected_receipt_refs(db, (event for _, _, event, _ in readable), vault, hidden,
++                                       verified=verified)
++    return [(index, source, event) for index, source, event, refs in readable
++            if event['event_id'] not in protected and not hidden.intersection(refs)]
++
++
+ def latest_receipts(db, vault, sessions=None, *, current=None):
+     """Receipts an automatic context may show, newest first by created_at, then event_id, as (source, event).
+ 
+@@ -897,28 +927,11 @@ def latest_receipts(db, vault, sessions=None, *, current=None):
+             refs_left -= len(refs) + 1
+             if not (vault / source).is_symlink() and _vault_file(vault, source):
+                 readable.append((index, source, event, [source, *refs]))
+-        hashes = {} if current else None
+-        hidden = _hidden_ref_sources(db, [ref for *_, refs in readable for ref in refs], vault, indexed_hashes=hashes)
+-        verified = {} if current else None
+-        if current:
+-            for _, _, event, refs in readable:
+-                if hidden.intersection(refs) or external_work_reason(event):
+-                    continue
+-                for ref in refs[1:]:
+-                    if ref not in verified:
+-                        if not current(ref, hashes.get(ref)):
+-                            hidden.add(ref)
+-                            break
+-                        verified[ref] = hashes.get(ref)
+-        protected = protected_receipt_refs(db, (event for _, _, event, _ in readable), vault, hidden,
+-                                           verified=verified)
+-        for index, source, event, refs in readable:
+-            if event['event_id'] not in protected and not hidden.intersection(refs):
+-                position, batch_size = index + 1, 1
+-                yield source, event
+-                # A caller may change privacy/index/source state while the generator
+-                # is suspended. Never reuse this batch's decisions after a yield.
+-                break
++        for index, source, event in visible_receipt_batch(db, vault, readable, current):
++            position, batch_size = index + 1, 1
++            yield source, event
++            # Recheck privacy after yielding control to the caller.
++            break
+         else:
+             # Keep the newest-public fast path small; amortize alias scans only
+             # after a withheld/missing candidate. No cache survives this invocation.
+diff --git a/template/.claude/scripts/beyin_v3_recap.py b/template/.claude/scripts/beyin_v3_recap.py
+index da79f7535..ef4283e21 100644
+--- a/template/.claude/scripts/beyin_v3_recap.py
++++ b/template/.claude/scripts/beyin_v3_recap.py
+@@ -3,7 +3,6 @@ from __future__ import annotations
+ 
+ from datetime import date, datetime, timezone
+ from itertools import takewhile
+-import json
+ import os
+ from pathlib import Path
+ import re
+@@ -380,10 +379,10 @@ def _unreadable_day(raw) -> str | None:
+     return plain_text(value[:40])
+ 
+ 
+-def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], list[dict], bool]:
++def _collect_tasks(store, db, local_today: date, allowed, receipts=()) -> tuple[list[dict], list[dict], bool]:
+     """Collect visible, trusted, open tasks split into non-overdue and overdue lists."""
+     try:
+-        from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _status_word, _trusted_record, effective_visibility
++        from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _receipt_lf, _status_word, _trusted_record, effective_visibility
+         from beyin_v3_hygiene import fold
+         from beyin_v3_index import turkish_order
+         from beyin_v3_triage import _heading_title, _unfenced_thread_lines
+@@ -391,7 +390,8 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
+         return [], [], True
+ 
+     try:
+-        superseded = store._superseded_ids()
++        records = store._records()
++        superseded = store._superseded_ids(records)
+     except Exception:
+         return [], [], True
+ 
+@@ -400,18 +400,15 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
+     overdue_tasks = []
+     seen_sources = set()
+ 
+-    try:
+-        rows = db.execute('SELECT payload FROM records ORDER BY id').fetchall()
+-    except Exception:
+-        return [], [], True
+-
+     incomplete = False
+-    for (payload,) in rows:
+-        try:
+-            record = json.loads(payload)
+-        except (TypeError, ValueError):
+-            incomplete = True
+-            continue
++    proposals = {}
++    if receipts:
++        from beyin_v3_sync import SyncEngine
++        if hasattr(SyncEngine, 'task_proposals'):
++            proposals = {patch['id']: patch for patch in
++                         SyncEngine.reader(store).task_proposals(db, receipts, indexed=(records, superseded))}
++    summaries = {item['source']: item['summary'] for item in receipts if not item.get('summary_withheld')}
++    for record in records:
+         if not isinstance(record, dict):
+             incomplete = True
+             continue
+@@ -456,26 +453,18 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
+         if not title:
+             title = Path(source).stem
+         title = plain_text(title)
+-
+         due_date = _parse_iso_day(record.get('due_at')) or _parse_iso_day(record.get('due'))
++        task = {'title': title, 'source': plain_text(source), 'status': status,
++                'due_date': due_date.isoformat() if due_date else None}
++        if patch := proposals.get(record.get('id')):
++            task['task_proposal'] = patch
++            summary = summaries[patch['changes']['completion_receipt']]
++            task['reported_outcome'] = _receipt_lf(summary).partition('\n')[2].strip()
+         if due_date is not None and due_date < local_today:
+-            overdue_tasks.append({
+-                'title': title,
+-                'source': plain_text(source),
+-                'due_date': due_date.isoformat(),
+-                'days_overdue': (local_today - due_date).days,
+-                'status': status,
+-            })
++            overdue_tasks.append(dict(task, days_overdue=(local_today - due_date).days))
+         else:
+-            open_tasks.append({
+-                'title': title,
+-                'source': plain_text(source),
+-                'due_date': due_date.isoformat() if due_date is not None else None,
+-                'due_today': due_date == local_today,
+-                'status': status,
+-                'due_unreadable': None if due_date is not None else
+-                                  _unreadable_day(record.get('due_at')) or _unreadable_day(record.get('due')),
+-            })
++            unreadable = None if due_date else _unreadable_day(record.get('due_at')) or _unreadable_day(record.get('due'))
++            open_tasks.append(dict(task, due_today=due_date == local_today, due_unreadable=unreadable))
+ 
+     overdue_tasks.sort(key=lambda item: (item['due_date'], turkish_order(item['title'])))
+     open_tasks.sort(key=lambda item: (item['due_date'] is None, item['due_date'] or '', turkish_order(item['title'])))
+@@ -677,7 +666,8 @@ def collect_daily_summary(
+ 
+     sessions = _group_receipt_sessions(receipt_result)
+     thread_nexts, threads_unavailable = _collect_thread_nexts(vault, state)
+-    open_tasks, overdue_tasks, tasks_unavailable = _collect_tasks(store, db, local_today, allowed)
++    open_tasks, overdue_tasks, tasks_unavailable = _collect_tasks(
++        store, db, local_today, allowed, receipt_result.get('items', []))
+     inbox = _collect_inbox(vault, state, now_ts, allowed)
+     unreadable_notes = _collect_unreadable_notes(sync_result, allowed)
+     over_limit_files, limits_unavailable = _collect_over_limit_files(vault, state, store, allowed)
+@@ -830,6 +820,18 @@ def format_human(result: dict) -> str:
+         pending_lines.append(f'- Önceki oturumlardan {carried - MAX_CARRIED_SHOWN} açık iş daha bulunuyor.')
+ 
+     open_tasks = summary.get('open_tasks') or []
++    overdue_tasks = summary.get('overdue_tasks') or []
++    proposed = [task for task in open_tasks + overdue_tasks if task.get('task_proposal')]
++    for task in proposed[:MAX_OPEN_TASKS_SHOWN]:
++        title, source = plain_text(task['title']), plain_text(task['source'])
++        due = f", son tarih {plain_text(task['due_date'])}" if task.get('due_date') else ''
++        outcome = plain_text(task.get('reported_outcome'))
++        # Never turn a clipped or contradictory claim into a statement of success.
++        claim = f'Ajanın kaydı: “{outcome}”' if 0 < len(outcome) <= 240 else 'Yukarıdaki kaydın tamamını kontrol edin.'
++        pending_lines.append(f'- "{title}" ({source}{due}). {claim} Görev kapatılsın mı?')
++    if len(proposed) > MAX_OPEN_TASKS_SHOWN:
++        pending_lines.append(f'- Ayrıca {len(proposed) - MAX_OPEN_TASKS_SHOWN} görev için kapatma önerisi var.')
++    open_tasks = [task for task in open_tasks if not task.get('task_proposal')]
+     for task in open_tasks[:MAX_OPEN_TASKS_SHOWN]:
+         title = plain_text(task.get('title', ''))
+         st_label = _STATUS_TR.get(task.get('status', ''), '')
+@@ -864,7 +866,7 @@ def format_human(result: dict) -> str:
+         pending_lines.append(f"- Yakaladığınız {int(inbox['waiting_cards'])} kaynak işlenmeyi bekliyor; "
+                              'ajanınıza "yakalananları işle" deyin.')
+ 
+-    overdue_tasks = summary.get('overdue_tasks') or []
++    overdue_tasks = [task for task in overdue_tasks if not task.get('task_proposal')]
+     if summary.get('threads_unavailable'):
+         pending_lines.append('Açık konular kontrol edilemedi.')
+     if summary.get('tasks_unavailable'):
+@@ -882,6 +884,9 @@ def format_human(result: dict) -> str:
+     # 3. Sizden beklenen
+     attention_lines = ['## Sizden beklenen']
+     attention_count = 0
++    if proposed:
++        attention_lines.append('- Bekleyenler bölümündeki sonuçları kontrol edin ve yalnızca biten görevleri onaylayın.')
++        attention_count += 1
+ 
+     unreadable = summary.get('unreadable_notes') or []
+     for item in unreadable[:MAX_UNREADABLE_SHOWN]:
+diff --git a/template/.claude/scripts/beyin_v3_rehber.py b/template/.claude/scripts/beyin_v3_rehber.py
+index ab88c759e..531f90a0a 100644
+--- a/template/.claude/scripts/beyin_v3_rehber.py
++++ b/template/.claude/scripts/beyin_v3_rehber.py
+@@ -20,6 +20,8 @@ SECTIONS = {
+ - Journal.md: anlamlı ortak öğrenim veya açık soru varsa kısa tarihli gözlem ekle. Çıkarımı çıkarım olarak işaretle. İç muhakeme dökümü veya her tur zorunlu günlük yazma.
+ """, r"""Öncelikle `python3 beyin.py receipt --harness codex --event-id EVENT_ID --summary "Sonuç özeti" --ref notes/kaynak.md` komutunu kullan; mevcut istemciye göre `claude`, `antigravity`, `hermes`, `opencode`, `omp`, `kiro` veya `pi` seç. Birden çok kaynak için `--ref` tekrarlanır. İşin sonucu vault dışındaysa (açılan PR, yayınlanan sayfa) `--link https://...` ile ekle; tekrarlanabilir, yalnız http(s), `--ref`'in yerine geçmez. Çok satırlı UTF-8 özet dosyası için `--summary` yerine `--summary-file PATH` kullan; `--summary` içindeki iki karakterli `\n` satır sonuna çevrilmez. Özet çift tırnak içeriyorsa ya da `\` ile bitiyorsa (Windows PowerShell 5.1 bunları programa bozarak geçirebilir) `--summary-file` kullan.
+ 
++İş bir `internal`, `active` görevin ölçütünü karşıladıysa görev dosyasını da `--ref` ile ekle. Özetin ilk satırına güncel kimlik ve sürümle `Task-Done: rapor-1@2`, sonraki satıra sonucu ve nasıl doğruladığını yaz. Her kayıt en fazla bir görev için kapatma önerir. Ara adımda veya kuşkuda bu satırı yazma. `--json` çıktısındaki `task_proposal` için `rehber gorev` adımını izle.
++
+ JSON alternatifi: `python3 beyin.py receipt --file RECEIPT_JSON --harness codex`. `--file` ile receipt alan bayraklarını birleştirme. Şema:
+ 
+ ```json
+@@ -32,7 +34,9 @@ Hook bağlamında `Receipt session=...` verilmişse `--session` ile (JSON modund
+ 
+ refs mevcut vault-relative dosyalardır. Aynı gönderimi yeniden denerken aynı event_id ve gövdeyi kullan; farklı sonuç için yeni ID seç. Geçici JSON'u kullanıcı içerik klasörüne dağıtma. Günlük/knowledge otomatik görünümlerini CLI/worker üretir; kaynağını düzenle. Son kaydı ve gerektiğinde `doctor` çıktısını kontrol et; failed/pending/conflict durumunu başarı diye sunma.
+ """),
+-    'gorev': ('görev ekleme, değiştirme, kapatma; iş bitince `kapanis` da gerekir', '', r"""Geçici UTF-8 JSON dosyası hazırla ve `python3 beyin.py task-create --file TASK_JSON` çalıştır. Windows'ta `py -3 beyin.py task-create --file TASK_JSON` eşdeğerdir.
++    'gorev': ('görev ekleme, değiştirme, kapatma; iş bitince `kapanis` da gerekir', '', r"""Önce aynı projede aynı işin açık olup olmadığını `python3 beyin.py context "görev başlığı"` ile kontrol et. Konuşmadan yalnız istenen işi, sorumluyu ve varsa bitiş ölçütünü al. Örneğin “İmzalı raporu ben alacağım, görev ekle” için eylem “İmzalı raporu al”, ölçüt “İmzalı kopya alındı” olur. Sohbetin tamamını kopyalama.
++
++Geçici UTF-8 JSON dosyası hazırla ve `python3 beyin.py task-create --file TASK_JSON` çalıştır. Windows'ta `py -3 beyin.py task-create --file TASK_JSON` eşdeğerdir.
+ 
+ ```json
+ {"source":"tasks/ornek-gorev.md","text":"Görevin kullanıcının istediği gerçek açıklaması.","metadata":{"id":"benzersiz-gorev-id","title":"Görev başlığı","kind":"task","revision":1,"status":"active","owner":"kullanıcının belirttiği sorumlu","visibility":"internal","project":"proje-adi"}}
+@@ -48,6 +52,8 @@ Görev değişikliğinde mevcut revision'ı oku ve `python3 beyin.py task-update
+ {"id":"benzersiz-gorev-id","expected_revision":1,"changes":{"status":"done"}}
+ ```
+ 
++Sonuç kaydındaki `task_proposal` veya `python3 beyin.py recap --json` çıktısındaki her öneri (`task_proposals`) için sonucu görevin ölçütüyle karşılaştır. Kayıt başarısızlık bildiriyorsa, çelişkiliyse veya eksikse görevi açık bırak. Aksi halde sonucu söyle ve o görevin kapatılmasını öner. Yalnız kullanıcı kapatmayı onaylarsa `task_proposal` önerisini uygula. Öneriyi olduğu gibi PATCH_JSON olarak gönder. `completion_receipt` mevcut kanıtlara eklenir. Öneri eskidiyse işlemi durdur.
++
+ Görev dosyası elle düzenlendiyse içindeki `revision` geride kalır; güncel sayıyı `python3 beyin.py context "görev başlığı" --compact-json` ya da `sync` sonrası `python3 beyin.py history GOREV_ID` gösterir. Çakışmada güncel kaydı yeniden oku; revision'ı tahmin ederek tekrar deneme. Başarı için komutun çıkış kodu ve geri okunan kaynak birlikte doğrulanır. Kaydı oluşturma, ödeme/gönderim gibi dış eylemin gerçekleştiği anlamına gelmez.
+ 
+ İşin bitişi önceden tanımlanmalıysa yeni görev metadata'sına `"completion_contract":"strict"` ve gözlenebilir `"completion_criterion":"..."` ekle. Bu görev `done` yapılırken `changes` içinde vault içindeki mevcut kaynak yollarından oluşan `"evidence_refs":["notes/sonuc.md"]` ver; eksik veya olmayan kaynak yazma işlemini durdurur. Bu kaynak görev kimliğini (`id`) ayrı bir sözcük olarak içermeli; `T-10` veya `T-1.2`, `T-1` yerine geçmez. Kimliği yalnız sonucu gerçekten kaydeden kaynağa yaz; ilgisiz bir dosyaya eklemek kanıt değildir. Ölçütü `done` güncellemesinde değiştiremezsin; değişmesi gerekiyorsa bunu önce ayrı bir güncellemeyle yap ve kullanıcıya söyle. Görevin kendi dosyası kanıt ref'i olamaz. Kanıt kaynağı kaybolursa görevi `done` dışı bir duruma alırken aynı güncellemede `"evidence_refs":[]` gönder; yeni kaynak eklemeden yeniden `done` yapma. `cancelled` için kanıt zorunlu değildir. Eski görevler opt-in yapmadan çalışır. `doctor` tamamlanmış eski görevleri bilgi olarak, bozuk strict sözleşmeleri dikkat gerektiren bulgu olarak listeler. Kanıt yolu bulunması işin bağımsız doğrulandığı anlamına gelmez.
+diff --git a/template/.claude/scripts/beyin_v3_sync.py b/template/.claude/scripts/beyin_v3_sync.py
+index 59bb8d48c..e95bdd994 100644
+--- a/template/.claude/scripts/beyin_v3_sync.py
++++ b/template/.claude/scripts/beyin_v3_sync.py
+@@ -1065,6 +1065,7 @@ def _is_regular_local_file(path, max_bytes=WORKSPACE_CONFIG_MAX_BYTES):
+ 
+ COMPLETION_FIELDS = {'completion_contract', 'completion_criterion', 'evidence_refs'}
+ TASK_STATUSES = ('inbox', 'active', 'waiting', 'blocked', 'done', 'cancelled')
++TASK_DONE = _pattern(r'Task-Done: ([a-zA-Z0-9][a-zA-Z0-9_-]{0,99})@([1-9][0-9]{0,15})')
+ # Evidence newly linked to a strict done task must name the task within this many bytes.
+ EVIDENCE_SCAN_BYTES = 1024 * 1024
+ # A FAT/exFAT stamp is local wall time and a synced or shared copy keeps the writer's clock.
+@@ -2882,7 +2883,101 @@ class SyncEngine:
+             message += f'; the file still says {written} because it was edited by hand'
+         return message + '. Reread the task, then use the current revision as expected_revision'
+ 
++    def task_proposals(self, db, items, *, indexed=None):
++        """Only explicit claims in the displayed, privacy-filtered recap can propose a write."""
++        sources = [item['source'] for item in items if not item.get('summary_withheld')
++                   and item['summary'].startswith('Task-Done: ')]
++        return self._task_proposals(db, sources, indexed=indexed) if sources else []
++
++    def _task_proposals(self, db, sources, *, indexed=None):
++        """One batch for a recap, one source for a receipt or a confirmation. Never write here."""
++        try:
++            from beyin_v3_projections import (LATEST_RECEIPT_REFS, _withheld_view_receipts,
++                                              live_ref_check, visible_receipt_batch)
++        except ImportError:
++            return []  # An incomplete update cannot authorize a proposal.
++        current = live_ref_check(self.root, self.state)
++        if current is None:
++            return []
++        # The immutable row, not editable prose in a receipt file, supplies the claim.
++        # Use its event id for an indexed lookup; never sweep receipt history on a write.
++        claims = {}
++        withheld = _withheld_view_receipts(db)
++        for source in sources:
++            if not isinstance(source, str) or not re.fullmatch(r'receipts/[0-9a-f]{64}\.md', source):
++                continue
++            try:
++                path = self._path(source, existing=True)
++                if path.stat().st_nlink > 1 or receipt_forgotten(self.root, path.stem):
++                    continue
++                with path.open('rb') as handle:
++                    raw = handle.read(EVIDENCE_SCAN_BYTES + 1)
++                if len(raw) > EVIDENCE_SCAN_BYTES:
++                    continue
++                ident = self._receipt_event(source, raw=raw)['event_id']
++                if ident not in withheld:
++                    claims[ident] = source, _hash(_receipt_lf(raw))
++            except (ValueError, OSError, RecursionError):
++                continue
++        if not claims:
++            return []
++        # At most 100 displayed receipts, or one on write. SQLite JSON support is optional.
++        slots = ','.join('?' * len(claims))
++        events = {key: json.loads(payload) for key, payload in db.execute(
++            f'SELECT id,payload FROM receipts WHERE id IN ({slots})', tuple(claims))}
++        if indexed is None:
++            records = self.store._records()
++            superseded = self.store._superseded_ids(records)
++        else:
++            records, superseded = indexed
++        tasks = {r['id']: r for r in records if r.get('kind') == 'task' and r.get('status') == 'active'
++                 and r['id'] not in superseded and effective_visibility(r) == 'internal' and not _untrusted(r)}
++        candidates = []
++        refs_left = LATEST_RECEIPT_REFS
++        for ident, (source, digest) in claims.items():
++            event = events.get(ident)
++            if not event or event.get('event_id') != ident or _hash(_receipt_lf(render_receipt(event))) != digest:
++                continue
++            first, _, outcome = _receipt_lf(event['summary']).partition('\n')
++            match = TASK_DONE.fullmatch(first)
++            if not match or not outcome.strip() or re.search(r'(?m)^Task-Done:', outcome):
++                continue
++            task = tasks.get(match[1])
++            if not task or int(match[2]) != task['revision'] or task['source'] not in event['refs']:
++                continue
++            try:
++                stamp = datetime.fromisoformat(event.get('created_at', ''))
++                updated = datetime.fromisoformat(task.get('updated_at') or task.get('created_at') or '')
++                if updated.tzinfo is None:
++                    updated = updated.replace(tzinfo=stamp.tzinfo)
++                if stamp.tzinfo is None or stamp.timestamp() > time.time() or updated > stamp:
++                    continue
++            except (TypeError, ValueError, OverflowError, OSError):
++                continue
++            # Bound path checks before even looking up aliases for a large batch.
++            prior = task.get('evidence_refs', [])
++            if not isinstance(prior, list) or len(prior) + len(event['refs']) + 1 > refs_left:
++                continue
++            refs_left -= len(prior) + len(event['refs']) + 1
++            candidates.append((task['id'], source, event, [source, *event['refs']]))
++        # The same live privacy and source checks as SessionStart, including secondary refs.
++        proposals = []
++        for task_id, source, _ in visible_receipt_batch(db, self.root, candidates, current):
++            # Check prior evidence once per visible task. Legacy free text and missing
++            # sources would make the writer reject the update and hide an overdue reminder.
++            task = tasks.pop(task_id, None)
++            if task and not self._completion_issue(task, task['source']):
++                proposals.append({'id': task_id, 'expected_revision': task['revision'],
++                                  'changes': {'status': 'done', 'completion_receipt': source}})
++        return proposals
++
+     def update_task(self, id, expected_revision, changes):
++        closing = isinstance(changes, dict) and 'completion_receipt' in changes
++        if closing:
++            if set(changes) != {'status', 'completion_receipt'} or changes['status'] != 'done':
++                raise ValueError('completion_receipt requires a separate done update')
++            receipt = changes['completion_receipt']
++            changes = {'status': 'done'}
+         allowed = {'title', 'status', 'project', 'visibility', 'facts', 'next_action', 'owner', 'priority', 'due_at', 'updated_at', 'supersedes', 'completion_contract', 'completion_criterion', 'evidence_refs'}
+         if not isinstance(changes, dict) or set(changes) - allowed:
+             raise self._unsupported_fields('unsupported task metadata changes',
+@@ -2927,6 +3022,19 @@ class SyncEngine:
+             if metadata.get('id', record['id']) != id or type(revision) is not int or revision > expected_revision:
+                 raise RevisionConflict('source revision conflict')
+             before = {field: metadata.get(field) for field in ('status', 'completion_contract', 'completion_criterion', 'evidence_refs')}
++            if closing:
++                # Recheck at acceptance under the writer lock. Never take other evidence paths
++                # from the suggestion: they can be private, and must survive the update intact.
++                try:
++                    proposals = self._task_proposals(db, [receipt])
++                except (OSError, ValueError, RecursionError):
++                    proposals = []
++                if not proposals or proposals[0]['id'] != id:
++                    raise ValueError('completion receipt is unavailable or no longer matches the task')
++                refs = metadata.get('evidence_refs', [])
++                if not isinstance(refs, list):
++                    raise ValueError('evidence_refs must be a list of source paths')
++                changes['evidence_refs'] = refs if receipt in refs else [*refs, receipt]
+             # Evidence is judged when it is linked: every ref when this update closes a strict task
+             # (or opts a closed one in), only added refs on a strict task that was already done.
+             # Refs a closed task already had stay accepted, so no upgrade invalidates its completion.
+@@ -3538,6 +3646,14 @@ class SyncEngine:
+             except Exception:
+                 pass
+         receipt_res = self._write_diagnostics(receipt_res, result)
++        if summary.startswith('Task-Done: '):
++            try:
++                with self.store._connect() as db:
++                    proposals = self._task_proposals(db, [source])
++                if proposals:
++                    receipt_res['task_proposal'] = proposals[0]
++            except Exception:
++                pass  # A suggestion must never cost the committed receipt.
+         # Only a verified, committed receipt counts. Retry best-effort bookkeeping
+         # on replay too: the usage transaction deduplicates by the receipt event ID.
+         try:
+diff --git a/template/.claude/scripts/beyin_v3_usage.py b/template/.claude/scripts/beyin_v3_usage.py
+index 048e0ef63..4468dbda2 100644
+--- a/template/.claude/scripts/beyin_v3_usage.py
++++ b/template/.claude/scripts/beyin_v3_usage.py
+@@ -83,6 +83,22 @@ def _version(record):
+     return hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
+ 
+ 
++class TaskQuestion(dict):
++    """Only the renderer can mark a delivered question. Markdown fields cannot forge one."""
++
++
++def asked_tasks(state, records):
++    """Questions live on this device and expire on any source, revision or path change."""
++    try:
++        with _connect(state, mode="ro") as db:
++            # Opening already filtered these records. Only a trackable version can have an entry.
++            versions = {key: row["id"] for row in records if (key := _version(row))}
++            # Bounded by MAX_ENTRIES, including on SQLite builds without JSON functions.
++            return {versions[key] for key, in db.execute("SELECT version FROM task_questions") if key in versions}
++    except (sqlite3.Error, OSError, ValueError):
++        return set()  # First use, earlier client or busy database: keep tasks visible.
++
++
+ def version_warnings(state, records):
+     """Only explicit, exact-version negatives, restricted to already eligible local results."""
+     if not records or not (state / DATABASE).is_file():
+@@ -230,6 +246,11 @@ def _record_injected(state, records, session, turn, now, keep_target):
+         event = hashlib.sha256((str(session) + ":" + turn).encode("utf-8")).hexdigest()
+         if not _inserted(db, "INSERT OR IGNORE INTO deliveries VALUES (?)", (event,)):
+             return
++        for record in records:
++            if isinstance(record, TaskQuestion) and (version := _version(record)):
++                db.execute("CREATE TABLE IF NOT EXISTS task_questions (version TEXT PRIMARY KEY, at REAL NOT NULL)")
++                db.execute("INSERT OR IGNORE INTO task_questions VALUES (?, ?)", (version, at))
++                _prune(db, "task_questions", MAX_ENTRIES)
+         db.create_function("remember_injection", 2, _remember_injection)
+         db.executemany("""INSERT INTO notes(id, source, injected, recent, touched)
+                           VALUES (?, ?, 1, remember_injection('[]', ?), ?)
+diff --git a/tests/v3_task_review_test.py b/tests/v3_task_review_test.py
+new file mode 100644
+index 000000000..2b43fd2c3
+--- /dev/null
++++ b/tests/v3_task_review_test.py
+@@ -0,0 +1,347 @@
++"""Only explicit, still-current completion claims can propose an update."""
++from datetime import date, timedelta
++import json
++from pathlib import Path
++import sqlite3
++import subprocess
++import sys
++import time
++import tempfile
++import unittest
++from unittest.mock import patch
++
++ROOT = Path(__file__).resolve().parents[1]
++SCRIPTS = ROOT / 'template/.claude/scripts'
++sys.path.insert(0, str(ROOT / 'tests'))
++sys.path.insert(0, str(ROOT / 'scripts'))
++sys.path.insert(0, str(SCRIPTS))
++from v3_package_helpers import isolated_env, patient_hook
++from beyin_entry import human_result
++import beyin_v3_rehber as guide
++import beyin_v3_companion as companion
++import beyin_v3_projections as projections
++import beyin_v3_recap as recap
++import beyin_v3_triage as triage
++import beyin_v3_usage as usage
++from beyin_v3 import RevisionConflict
++from beyin_v3_sync import SyncEngine, parse
++
++
++def day(ago):
++    return (date.today() - timedelta(days=ago)).isoformat()
++
++
++class TaskReviewTest(unittest.TestCase):
++    def setUp(self):
++        tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        self.vault = Path(tmp.name) / 'vault'
++        self.vault.mkdir()
++        self.engine = SyncEngine(self.vault, Path(tmp.name) / 'state')
++        self.store = self.engine.store
++        self.addCleanup(self.store.close)
++        self.source = 'tasks/rapor.md'
++        self.claim = 'Task-Done: rapor-1@1\nİmzalı rapor geldi.'
++        self.body = 'İmzalı raporu al.\n\nMetni koru.'
++
++    def create(self, **fields):
++        meta = dict(id='rapor-1', owner='Ada', title='Rapor', status='active',
++                    updated_at=day(30), due_at=day(20))
++        return self.engine.task_create(self.source, self.body, dict(meta, **fields))
++
++    def submit(self, summary=None, refs=None, event='sonuc'):
++        return self.engine.receipt(event, summary or self.claim, refs or [self.source], 'codex')
++
++    def recap(self):
++        with self.store._connect() as db:
++            allowed = recap.source_filter(self.vault, self.engine.state)
++            receipts = projections.recent_receipts(db, days=3, vault=self.vault, source_allowed=allowed)
++            return recap.collect_daily_summary(self.vault, self.engine.state, self.store, db,
++                                               receipts, {}, allowed)
++
++    def run_json(self, script, *args, payload=None):
++        env = dict(isolated_env(self.vault.parent / 'home'), BEYIN_UPDATES_OFF='1')
++        done = subprocess.run([sys.executable, str(script), '--vault', str(self.vault),
++                               '--state', str(self.engine.state), *args], cwd=self.vault,
++                              input=json.dumps(payload) if payload else '', env=env, encoding='utf-8',
++                              capture_output=True, timeout=30)
++        self.assertEqual(done.returncode, 0, done.stderr)
++        return json.loads(done.stdout)
++
++    def test_guide_and_cli_propose_the_same_update_in_receipt_and_recap(self):
++        self.assertIn('Task-Done: rapor-1@2', guide.SECTIONS['kapanis'][2])
++        self.assertIn('task_proposal', guide.SECTIONS['gorev'][2])
++        cli = ROOT / 'scripts/beyin_v3.py'
++        self.create(due_at=day(-5))
++        self.engine.update_task('rapor-1', 1, {'title': 'İmzalı rapor'})
++        result = self.run_json(cli, 'receipt', '--event-id', 'imzali-rapor', '--harness', 'codex',
++                               '--ref', self.source, '--summary', self.claim.replace('@1', '@2'))
++        self.assertIn('kapatılsın mı?', human_result(result, 'receipt'))
++        snapshot = self.run_json(cli, 'recap')
++        self.assertEqual(snapshot['task_proposals'], [result['task_proposal']])
++        self.assertIn('kapatılsın mı?', human_result(snapshot, 'recap'))
++        self.assertIn('kapatılsın mı?', recap.format_human(self.recap()))
++        done = self.run_json(cli, 'task-update', payload=result['task_proposal'])
++        self.assertEqual(done['status'], 'done')
++        self.assertNotIn('task_proposals', self.run_json(cli, 'recap'))
++
++    def test_two_real_session_starts_and_an_edit(self):
++        hook = patient_hook(self.vault.parent, SCRIPTS / 'beyin_v3_hook.py')
++
++        def start(session):
++            result = self.run_json(hook, '--harness', 'claude',
++                                   payload={'hook_event_name': 'SessionStart', 'session_id': session,
++                                            'event_id': session, 'prompt': ''})
++            return result['hookSpecificOutput']['additionalContext']
++
++        self.create()
++        self.assertIn('hâlâ açık mı?', start('one'))
++        self.assertNotIn(self.source, start('two'))
++        self.engine.update_task('rapor-1', 1, {'next_action': 'Ara', 'updated_at': day(15)})
++        self.assertIn('hâlâ açık mı?', start('three'))
++
++    def test_strict_proposal_is_actionable_only_after_confirmation(self):
++        self.engine.note_create('notes/ilk.md', 'rapor-1 için ilk kayıt', {})
++        self.create(completion_contract='strict', completion_criterion='İmzalı rapor geldi.',
++                    evidence_refs=['notes/ilk.md'], next_action='İmzayı kontrol et')
++        path = self.vault / self.source
++        before = path.read_bytes()
++        receipt = self.submit()
++        proposal = receipt['task_proposal']
++        self.assertEqual(proposal, dict(id='rapor-1', expected_revision=1,
++                          changes={'status': 'done', 'completion_receipt': receipt['source']}))
++        self.assertEqual(self.submit()['task_proposal'], proposal)
++        # The independent companion budget preview renders an opening of its own.
++        with (patch.object(recap, '_collect_over_limit_files', return_value=([], False)),
++              patch.object(self.store, '_records', wraps=self.store._records) as records):
++            summary = self.recap()
++        self.assertEqual(records.call_count, 1)
++        self.assertEqual(summary['overdue_tasks'][0]['task_proposal'], proposal)
++        self.assertIn('kapatılsın mı?', recap.format_human(summary))
++        self.assertIn(self.source, recap.format_human(summary).split('## Bekleyenler')[1])
++        self.assertNotIn('yeni bir son tarih', recap.format_human(summary))
++        self.assertEqual(path.read_bytes(), before)
++        self.assertEqual(len(self.store.due_tasks_context()['records']), 1)
++        done = self.engine.update_task(**proposal)
++        self.assertEqual((done['status'], done['revision']), ('done', 2))
++        meta, body = parse(path.read_text(encoding='utf-8'))
++        self.assertEqual(body, self.body + '\n')
++        self.assertEqual(meta['evidence_refs'], ['notes/ilk.md', receipt['source']])
++        self.assertNotIn('completion_receipt', meta)
++        self.assertEqual(meta['next_action'], 'İmzayı kontrol et')
++        self.assertEqual(self.store.due_tasks_context()['records'], [])
++        self.assertEqual(self.recap()['overdue_tasks'], [])
++        self.assertNotIn('task_proposal', self.submit())
++        self.engine.update_task('rapor-1', 2, {'status': 'active'})
++        self.assertNotIn('task_proposal', self.recap()['overdue_tasks'][0])
++        with self.assertRaises(RevisionConflict):
++            self.engine.update_task(**proposal)
++        with self.assertRaises(ValueError):
++            self.engine.update_task(**dict(proposal, expected_revision=3))
++
++    def test_confirmation_shows_the_actual_outcome_and_deadline(self):
++        self.create()
++        outcome = 'Son nüsha geldi. İki imzayı da kontrol ettim.'
++        self.submit('Task-Done: rapor-1@1\n' + outcome)
++        text = recap.format_human(self.recap())
++        question = next(line for line in text.splitlines() if 'kapatılsın mı?' in line)
++        self.assertIn(outcome, question)
++        self.assertIn(day(20), question)
++        self.assertNotIn('müdahale etmeniz gereken bir sorun görünmüyor', text)
++        self.assertEqual(self.store.due_tasks_context()['records'][0]['status'], 'active')
++
++    def test_legacy_deadline_does_not_quiet_an_upcoming_task(self):
++        path = self.vault / self.source
++        path.parent.mkdir()
++        path.write_bytes(('---\r\nid: yuzme\r\nkind: task\r\nstatus: active\r\n'
++                          f'updated_at: {day(90)}\r\ndue: {day(-3)}\r\n---\r\n'
++                          'Havuz üyeliğini uzat.  \r\n').encode())
++        self.engine.sync()
++        text, rows = self.opening()
++        self.assertIn(self.source, text)
++        self.assertNotIn('hâlâ açık mı?', text)
++        usage.record_injected(self.engine.state, rows, session='first', turn='one')
++        self.assertIn(self.source, self.opening()[0])
++
++    def test_unusable_prior_evidence_does_not_replace_the_overdue_reminder(self):
++        path = self.vault / self.source
++        path.parent.mkdir()
++        for i, evidence in enumerate(('Ajandamın son sayfasında.', ['notes/missing.md'])):
++            meta = dict(id='rapor-1', kind='task', status='active', revision=i + 1,
++                        updated_at=day(30), due_at=day(20), evidence_refs=evidence)
++            path.write_bytes(projections.render(meta, self.body).encode())
++            self.engine.sync()
++            before = path.read_bytes()
++            result = self.submit(self.claim.replace('@1', f'@{i + 1}'), event=f'legacy-{i}')
++            self.assertNotIn('task_proposal', result)
++            self.assertIn('yeni bir son tarih', recap.format_human(self.recap()))
++            self.assertEqual(path.read_bytes(), before)
++
++    def test_proposals_do_not_require_sqlite_json_functions(self):
++        self.create()
++        receipt = self.submit()
++        with self.store._connect() as db:
++            items = projections.recent_receipts(db, days=3, vault=self.vault)['items']
++            db.set_authorizer(lambda op, table, *_: sqlite3.SQLITE_DENY if table == 'json_each'
++                              else sqlite3.SQLITE_OK)
++            self.assertEqual(self.engine.task_proposals(db, items), [receipt['task_proposal']])
++
++    def test_oversized_review_keeps_the_receipt_and_reminder(self):
++        self.engine.note_create('notes/once.md', 'İlk kontrol', {})
++        self.create(evidence_refs=['notes/once.md'])
++        with patch.object(projections, 'LATEST_RECEIPT_REFS', 2):
++            receipt = self.submit()
++            self.assertNotIn('task_proposal', receipt)
++            self.assertIn('yeni bir son tarih', recap.format_human(self.recap()))
++        proposal = self.recap()['overdue_tasks'][0]['task_proposal']
++        self.assertEqual(proposal['changes']['completion_receipt'], receipt['source'])
++
++    def test_no_matching_prose_partial_ids_or_wrong_sources(self):
++        self.create()
++        self.engine.note_create('notes/other.md', 'Rapor', {})
++        claims = ['Rapor tamamlandı. rapor-1', 'rapor-1 bitmedi.', 'Task-Done: rapor-1@1',
++                  'Task-Done: rapor-1@1 değil\nBitti', '~~~\n' + self.claim + '\n~~~',
++                  self.claim.replace('1@1', '10@1'), self.claim.replace('@1', '@2'),
++                  self.claim + '\nTask-Done: rapor-2@1']
++        for i, summary in enumerate(claims):
++            self.assertNotIn('task_proposal', self.submit(summary, event=str(i)))
++        self.assertNotIn('task_proposal', self.submit(refs=['notes/other.md']))
++        self.assertNotIn('task_proposal', self.recap()['overdue_tasks'][0])
++        self.assertIn('task_proposal', self.submit(event='correct'))
++
++    def test_withheld_evidence_and_edited_receipts_cannot_be_applied(self):
++        self.create()
++        self.engine.note_create('notes/other.md', 'Örnek', {'visibility': 'private'})
++        self.assertNotIn('task_proposal', self.submit(refs=[self.source, 'notes/other.md']))
++        self.assertNotIn('task_proposal', self.recap()['overdue_tasks'][0])
++        receipt = self.submit(event='visible')
++        proposal = receipt['task_proposal']
++        path = self.vault / receipt['source']
++        path.write_bytes(path.read_bytes().replace(b'geldi', b'gelmedi'))
++        self.assertNotIn('task_proposal', self.recap()['overdue_tasks'][0])
++        with self.assertRaises(ValueError):
++            self.engine.update_task(**proposal)
++        self.assertEqual(self.store.due_tasks_context()['records'][0]['revision'], 1)
++
++    def test_live_privacy_change_after_proposing(self):
++        self.create()
++        note = 'notes/other.md'
++        self.engine.note_create(note, 'Örnek', {'visibility': 'internal'})
++        proposal = self.submit(refs=[self.source, note])['task_proposal']
++        path = self.vault / note
++        path.write_bytes(path.read_bytes().replace(b'internal', b'private'))
++        with self.assertRaises(ValueError):
++            self.engine.update_task(**proposal)
++        self.engine.sync()
++        self.assertNotIn('task_proposal', self.recap()['overdue_tasks'][0])
++
++    def test_only_a_current_internal_active_task_is_eligible(self):
++        self.create(visibility='private')
++        self.assertNotIn('task_proposal', self.submit())
++        self.assertEqual(self.recap()['overdue_tasks'], [])
++        for i, changes in enumerate([dict(visibility='public'), dict(visibility='internal', status='waiting'),
++                                     dict(status='blocked'), dict(status='active')], 1):
++            self.engine.update_task('rapor-1', i, changes)
++            receipt = self.submit(self.claim.replace('@1', f'@{i+1}'), event=f'event-{i}')
++            self.assertEqual('task_proposal' in receipt, changes.get('status') == 'active')
++        proposal = receipt['task_proposal']
++        (self.vault / 'replacement.md').write_text(
++            '---\nid: change\nsupersedes: ["rapor-1"]\n---\nYeni karar.', encoding='utf-8')
++        self.engine.sync()
++        with self.assertRaises(ValueError):
++            self.engine.update_task(**proposal)
++
++    def test_one_proposal_per_task_crlf_and_missing_evidence(self):
++        self.create()
++        self.submit(event='older')
++        receipt = self.submit(event='newer')
++        path = self.vault / receipt['source']
++        path.write_bytes(path.read_bytes().replace(b'\n', b'\r\n'))
++        with self.store._connect() as db:
++            items = projections.recent_receipts(db, days=3, vault=self.vault)['items']
++            self.assertEqual(self.engine.task_proposals(db, items), [receipt['task_proposal']])
++        path.rename(self.vault.parent / 'moved.md')
++        with self.assertRaises(ValueError):
++            self.engine.update_task(**receipt['task_proposal'])
++
++    def test_manual_source_edit_invalidates_proposal_before_and_after_sync(self):
++        self.create()
++        receipt = self.submit()
++        proposal = receipt['task_proposal']
++        path = self.vault / self.source
++        edited = path.read_bytes() + 'Ek koşul.\n'.encode()
++        path.write_bytes(edited)
++        with self.assertRaises(RevisionConflict):
++            self.engine.update_task(**proposal)
++        self.assertNotIn('task_proposal', self.recap()['overdue_tasks'][0])
++        self.engine.sync()
++        self.assertNotIn('task_proposal', self.submit())
++        self.assertEqual(path.read_bytes(), edited)
++
++    def test_no_declared_finish_before_the_task_or_with_extra_mutations(self):
++        self.create(updated_at=day(-1))
++        self.assertNotIn('task_proposal', self.submit())
++        self.engine.update_task('rapor-1', 1, {'updated_at': day(0)})
++        receipt = self.submit(self.claim.replace('@1', '@2'), event='today')
++        proposal = receipt['task_proposal']
++        with self.assertRaises(ValueError):
++            self.engine.update_task(**dict(proposal, changes=dict(proposal['changes'], owner='Farklı')))
++        self.assertEqual(self.engine.update_task(**proposal)['owner'], 'Ada')
++
++    def opening(self, ambient=True, query=''):
++        report = {}
++        text = companion.context(self.store, 5000, 'session', 'codex', query=query, report=report,
++                                 ambient_snapshot=ambient)
++        return text, report.get('related_records', [])
++
++    def test_only_a_delivered_question_quiets_this_version_in_both_openings(self):
++        self.create()
++        question = 'Bu görev hâlâ açık mı?'
++        self.assertIn(question, self.opening()[0])
++        text, rows = self.opening(ambient=False)
++        self.assertIn(question, text)
++        usage.record_injected(self.engine.state, rows, session='session', turn='first')
++        for ambient in (False, True):
++            self.assertNotIn(self.source, self.opening(ambient)[0])
++        self.assertIn(self.source, self.opening(query='rapor')[0])
++        self.assertEqual(triage.scan_stale_tasks(self.vault, time.time())['stale_count'], 1)
++        self.assertEqual(len(self.recap()['overdue_tasks']), 1)
++        self.engine.update_task('rapor-1', 1, {'title': 'Rapor güncellendi'})
++        text, _ = self.opening()
++        self.assertIn(self.source, text)
++        self.assertNotIn(question, text)
++
++    def test_recent_deadline_and_explicit_lookup_do_not_consume_question(self):
++        self.create(due_at=day(0))
++        text, rows = self.opening()
++        self.assertIn(self.source, text)
++        self.assertNotIn('hâlâ açık mı?', text)
++        usage.record_injected(self.engine.state, rows, session='session', turn='one')
++        self.assertIn(self.source, self.opening()[0])
++        self.engine.update_task('rapor-1', 1, {'due_at': day(20), 'updated_at': day(30)})
++        text, rows = self.opening(query='rapor')
++        self.assertNotIn('hâlâ açık mı?', text)
++        usage.record_injected(self.engine.state, rows, session='session', turn='two')
++        self.assertIn('hâlâ açık mı?', self.opening()[0])
++
++    def test_only_one_stale_task_per_opening_and_no_quieting_by_note_fields(self):
++        self.create()
++        self.engine.task_create('tasks/other.md', 'İkinci görev.', dict(
++            id='second', owner='Ada', status='active', updated_at=day(50), due_at=day(14)))
++        text, rows = self.opening()
++        self.assertEqual(text.count('hâlâ açık mı?'), 1)
++        self.assertEqual(len(rows), 2)
++        usage.record_injected(self.engine.state, [dict(r, task_question=True) for r in rows],
++                              session='unrelated', turn='one')
++        self.assertEqual(len(self.opening()[1]), 2)
++        usage.record_injected(self.engine.state, rows, session='user', turn='one')
++        text, rows = self.opening()
++        self.assertIn('hâlâ açık mı?', text)
++        self.assertEqual([r['id'] for r in rows], ['second'])
++        usage.record_injected(self.engine.state, rows, session='user', turn='two')
++        self.assertEqual(self.opening()[1], [])
++        self.assertEqual(len(self.store.snapshot_context()['records']), 2)
++
++
++if __name__ == '__main__':
++    unittest.main()

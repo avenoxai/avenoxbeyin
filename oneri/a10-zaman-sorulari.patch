@@ -1,0 +1,1382 @@
+diff --git a/HAKEM.md b/HAKEM.md
+new file mode 100644
+index 000000000..ed607af91
+--- /dev/null
++++ b/HAKEM.md
+@@ -0,0 +1,46 @@
++MERGE
++
++This verdict covers the repaired worktree. The gain is real, but the author's perfect score depends on phrasing.
++The clearest user benefit was getting “15 cm” from a decision instead of its introductory paragraph.
++
++## Evidence
++
++I compared b29a5981a (base), 099802acc (submitted) and the repaired tree on Python 3.11.14.
++Each cell gives correct first sources / complete answers. Complete requires the expected source order, dates and facts.
++
++| Synthetic questions | Base | Submitted | Repaired |
++| --- | ---: | ---: | ---: |
++| Author's 120, either mode | 6 / 0 | 120 / 120 | 120 / 120 |
++| My 42, either mode | 0 / 0 | 21 / 21 | 39 / 39 |
++| Fresh 20, local | 3 / 0 | 13 / 8 | 15 / 12 |
++| Fresh 20, strict | 1 / 0 | 12 / 8 | 14 / 12 |
++
++RAPOR supplies the first row's base and submitted scores. It reports 8,970 local and 9,108 strict vault opens
++falling to 567 per mode. I reproduced 567 per mode on the repaired tree.
++My first vault held 164 notes/tasks and six receipts. I asked 14 variants each about beekeeping, bikes and a pond.
++I used those misses to improve the parser. Three retest misses returned both same-day items in reverse order.
++The fresh set used 11 telescope and jam records spanning New Year plus 21 unrelated bills. I did not tune on its 20 questions.
++
++For my 42 questions, median warm sweep times over three runs were 661 → 221 → 50 ms locally and
++248 → 140 → 52 ms in strict mode. Vault opens were 5,838 → 2,013 → 90 in both modes.
++Strict packed characters rose from 0 to 12,171 to 20,840 as previously empty answers gained evidence.
++These measure retrieval only. A few milliseconds per query matter less than finding the right line.
++With 800 active tasks, strict “Açık işler neler?” still opened all 800 files and took 32 → 80 → 64 ms for a limit of three.
++
++## Repairs and checks
++
++- Six of ten control prompts triggered timelines, hiding an exact page match during an edit. Now zero do.
++- Added Turkish verb, singular decision and polite request forms. Trailing dates and references still work.
++- Kept question-shaped notes in note lists, preferred explicit decisions and filtered plans and canceled attendance lists.
++  A later meeting in the same note can still qualify on its own evidence.
++- All 68 focused tests passed, including the new regressions. Private notes and their claims stayed hidden in my probes.
++  A base → repaired → base sync preserved all four source hashes, including CRLF input, and the old reader still worked.
++
++## Open
++
++“Geçen sene” and “hangi görevleri tamamladık” still missed. Two fresh questions found the meeting file but omitted
++the attendees on the next line. Receipt searches still scan history. Windows and live client latency remain untested.
++
++## Best next step
++
++Select an explicit attendee line from the same dated meeting section and test it beside a canceled meeting.
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..6e90ba89f
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,95 @@
++# Verdict
++
++Turkish users now get short, dated lists of work, open tasks, meetings and decisions, with superseded decisions labeled. Across 120 synthetic questions spanning six months, correct first sources rose from 6 to 120 in both modes and vault file opens fell by 94%. I recommend merging now, with real-client and cross-platform validation still outstanding.
++
++## Measurement
++
++The fixture in `bench/time_questions.py` uses 20 question patterns across July–December 2026.
++Each month has a different Thursday as "today", a different project and different names.
++One synthetic vault holds 84 Markdown notes and tasks plus 24 rendered receipts, including private references.
++Six questions supply a project explicitly. The test module separately checks session references and abstention.
++The store returns at most three sources. A complete answer has the exact source order, dates and expected
++evidence fragments, plus a visible predecessor's filename and "geçersiz" in all 18 applicable cases.
++
++| Retrieval | Correct first / 120 | Exact order / 120 | Complete / 120 | Median ms / 120 | Vault opens / 120 |
++| --- | ---: | ---: | ---: | ---: | ---: |
++| Local before | 6 | 0 | 0 | 3106.91 | 8970 |
++| Local after | 120 | 120 | 120 | 650.64 | 567 |
++| Strict before | 6 | 0 | 0 | 1479.08 | 9108 |
++| Strict after | 120 | 120 | 120 | 732.44 | 567 |
++
++Originally, the work, resume and pending examples returned three notes repeating the questions.
++The October meeting and scoped decision examples returned nothing.
++Each timing is the median of seven warm sweeps of `MemoryStore.context_for` on Python 3.11 with UTC fixed.
++The rerun took 79% less time locally and 50% less in strict mode. An earlier run measured 70% and 38%.
++Machine load varied. The counts were stable. A separate scoring pass counts Python open calls under the vault.
++Sync, interpreter startup, SQLite's internal I/O and model generation are outside these measurements.
++
++Run at the worktree root with the same benchmark for both revisions.
++
++```sh
++base=$(mktemp -d /tmp/beyin-time.XXXXXX)
++git archive b29a5981a template/.claude/scripts | tar -xf - -C "$base"
++export HOME="$base" TMPDIR="$base" BEYIN_V3_NO_SPAWN=1 BEYIN_UPDATES_OFF=1
++python3.11 -IB bench/time_questions.py --engine "$base/template/.claude/scripts"
++python3.11 -IB bench/time_questions.py --engine "$base/template/.claude/scripts" --strict
++python3.11 -IB bench/time_questions.py
++python3.11 -IB bench/time_questions.py --strict
++```
++
++## Implementation and review
++
++- In `template/.claude/scripts/`, `beyin_v3_time.py` parses Turkish questions, selects relevant event types
++  and sorts current evidence newest first. "Geçen hafta" means Monday through Sunday. "Son 7 günde"
++  includes today. A month without a year uses the latest such month that has started.
++  Explicit dates, journal headings, dated filenames and metadata supply dates. Undated open tasks come last.
++- `beyin_v3.py` routes recognized questions and reuses trusted supersession links. A replacement can name
++  one separately verified, visible predecessor. Its old body is omitted. Check visibility on both ends.
++- `beyin_v3_projections.py` filters receipt dates before the candidate cap, then checks current sources.
++  `beyin_v3_passage.py` distinguishes user exclusions from raw passage defaults. Review mixed projects,
++  private or changed references, excluded data files and the shared opening receipt reader.
++- `beyin_v3_continuity.py`, `beyin_v3_hook_main.py` and `beyin_v3_companion.py` keep handoffs on resume
++  and suppress unrelated latest receipts. "Bununla ilgili" needs a project or verified previous evidence.
++- `scripts/beyin_v3.py` and `scripts/beyin_entry.py` return timeline metadata and render dated bullets
++  with source paths for human output. No migration, write to user notes or added dependency is required.
++- Main risks are intent misclassification, free-text meeting cues, and linear scans of indexed records and
++  receipt payloads. A changed or oversized receipt may be skipped. A receipt is labeled as an agent claim.
++
++## Verification
++
++All 112 selected tests passed on macOS with Python 3.11. The 14 time tests also passed on 3.12, 3.13 and 3.14.
++The two final regression cases failed before their fixes. An excluded CSV could supply a claim and
++an impossible date exposed internal date bounds. The latter now prompts for a valid date.
++
++```sh
++python3.11 -B tests/v3_time_questions_test.py
++python3.11 -B tests/v3_receipt_head_test.py
++python3.11 -B tests/v3_continuity_test.py
++python3.11 -B tests/v3_recall_deadline_test.py
++python3.11 -B tests/v3_strict_context_test.py StrictRetrieveTest
++python3.11 -B tests/v3_passage_test.py ConfigAndCacheTest PassageContextTest
++python3.11 -B tests/v3_supersedes_gate_test.py StatusGateTest SupersedesReportTest ResolutionOrderTest
++python3.11 -B tests/v3_companion_budget_test.py
++python3.11 -B tests/v3_cli_context_test.py ContextRefreshTest.test_context_reports_unmatched_terms_without_changing_admission ContextRefreshTest.test_private_only_match_returns_the_same_response_as_no_match
++```
++
++## Next steps in priority order
++
++1. **Test unseen Turkish phrasing (S).** Expect fewer false routes and a credible generalization estimate.
++   Freeze a separate set of paraphrases, commands containing "açık işler" and ambiguous month names before tuning.
++2. **Measure large histories (M).** Expect fewer decoded rows for narrow weeks. Seed 10,000 receipts,
++   count payload decodes, then compare a date-range SQLite lookup with the same live visibility checks.
++3. **Improve meeting evidence (M).** Expect fewer missed attendees in multi-paragraph notes. Start with
++   labeled synthetic meeting minutes where attendees occur after the introduction or across several bullets.
++
++## Tried and rejected
++
++Lexical overlap rewarded notes that repeated the prompt. The first date-aware pass got the first source
++right but only 84 full source lists in order. Treating question lines as evidence still admitted distractors.
++Dropping those lines fixed the fixture. File modification times were unsuitable because later edits
++would move an October meeting into a different month.
++
++## Unchecked
++
++No full suite, Windows or Linux run, real vault, live assistant client, or end-to-end model answer evaluation.
++The 120 generated questions reuse patterns. Their scores measure retrieval on this fixture only.
+diff --git a/bench/time_questions.py b/bench/time_questions.py
+new file mode 100644
+index 000000000..1f9cebeff
+--- /dev/null
++++ b/bench/time_questions.py
+@@ -0,0 +1,181 @@
++"""120 offline Turkish time/state questions with an independent calendar and source oracle."""
++from __future__ import annotations
++
++import argparse
++from collections import Counter
++from datetime import date, timedelta, timezone
++import hashlib
++import json
++from pathlib import Path
++import statistics
++import sys
++import tempfile
++import time
++from typing import NamedTuple
++from unittest.mock import patch
++
++ROOT = Path(__file__).resolve().parents[1]
++MONTHS = ("Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık")
++TOPICS = ("Mercan", "Pusula", "Çınar", "Liman", "Kuzey", "Yelken")
++PEOPLE = ("Ayla", "Bora", "Cem", "Duru", "Ece", "Ferit")
++
++
++class Case(NamedTuple):
++    question: str
++    today: date
++    project: str | None
++    expected: tuple  # (path, ISO day, evidence fragment), in answer order
++    replaced: str = ""
++
++
++def seed(vault):
++    """Write genuine Markdown and receipt sources. Six Thursdays anchor disjoint weeks."""
++    from beyin_v3_projections import render, render_receipt
++
++    def write(source, text):
++        path = vault / source
++        path.parent.mkdir(parents=True, exist_ok=True)
++        path.write_bytes(text.encode("utf-8"))
++
++    cases = []
++    for i, (month, topic) in enumerate(zip(MONTHS, TOPICS)):
++        start = date(2026, i + 7, 22)
++        today = start + timedelta(days=(3 - start.weekday()) % 7)
++        project = f"p{i}"
++        oracle = {}
++
++        def day(offset):
++            return (today + timedelta(days=offset)).isoformat()
++
++        def note(key, offset, detail, *, kind="note", **meta):
++            source = f"{'tasks' if kind == 'task' else 'notes'}/{project}-{key}.md"
++            header = dict(id=f"{project}-{key}", project=project, kind=kind, updated_at=day(offset))
++            header.update(meta)
++            write(source, render(header, f"{topic} {detail}\n"))
++            oracle[key] = source, day(offset), detail
++
++        def receipt(key, offset, detail, ref="base"):
++            ident = f"{project}-{key}"
++            source = "receipts/" + hashlib.sha256(ident.encode()).hexdigest() + ".md"
++            write(source, render_receipt(dict(event_id=ident, harness="codex", summary=f"{topic} {detail}",
++                                              refs=[oracle[ref][0]], created_at=day(offset) + "T12:00:00Z")))
++            oracle[key] = source, day(offset), detail
++
++        note("base", -15, "tasarım kılavuzu.")
++        note("old", -11, "eski renk turuncu.", kind="decision")
++        note("new", -2, "yeni renk mor.", kind="decision", supersedes=[f"{project}-old"])
++        note("other", -8, "takvim salı.", kind="decision")
++        note("first", -14, f"{PEOPLE[i]} ile görüştüm.", date=day(-14), updated_at=day(0))
++        note("second", -6, f"{PEOPLE[(i+1)%6]} ile maliyet toplantısı.", kind="meeting")
++        note("done", -9, "Kapak çizildi.", kind="task", completed_at=day(-9), status="done")
++        note("yesterday", -1, "Baskı onaylandı.", kind="task", completed_at=day(-1), status="tamamlandı")
++        note("cancel", 0, "Çeviri iptal.", kind="task", status="cancelled", completed_at=day(0))
++        note("active", -2, "Logoyu çiz.", kind="task", status="active")
++        note("waiting", -1, "Kâğıt teklifini al.", kind="task", status="bekliyor")
++        note("blocked", -3, "Dizin iznini iste.", kind="task", status="blocked")
++        note("lure", 0, "Geçen hafta ne yaptık? Hangi işler bekliyor? En son nerede kaldık?")
++        note("hidden", 0, "Gizli taslak.", kind="decision", visibility="private")
++        receipt("last1", -7, "Bütçe hesaplandı.")
++        receipt("last2", -5, "Örnekler basıldı.")
++        receipt("now", 0, "Kitap gönderildi.")
++        receipt("withheld", 0, "Kapsam dışı.", "hidden")
++
++        def ask(question, *keys, scoped=False):
++            cases.append(Case(question, today, project if scoped else None, tuple(oracle[k] for k in keys),
++                              oracle["old"][0] if "new" in keys else ""))
++
++        ask(("geçen hafta ne yaptık", "gecen hafta neler yaptik", "Önceki hafta ne yaptık?",
++             "Geçen hafta neler yapmıştık?", "GEÇEN HAFTA NE YAPTIK?", "geçen hafta ne yaptım")[i],
++            "last2", "last1", "done")
++        ask(f"{topic} bu hafta ne yaptık?", "now", "yesterday")
++        ask(f"{topic} dün ne yaptım?", "yesterday")
++        ask(f"Bugün {topic} için ne yaptık?", "now")
++        ask(f"Son 7 günde {topic} için neler yaptık?", "now", "yesterday", "last2")
++        ask(f"{day(-7)} tarihinde ne yaptık?", "last1")
++        ask(f"{month} ayında {topic} için ne yaptık?", "now", "yesterday", "last2")
++        ask(f"{topic} en son nerede kaldık?", "now", "waiting", "yesterday")
++        ask(("en son nerede kaldık", "nerede kaldık?", "nerede kalmıştık?", "en son nerde kaldik",
++             "NEREDE KALMIŞTIK?", "nerede kaldım?")[i], "now", "waiting", "yesterday")
++        ask(f"{topic} hakkında en son ne karar verdik?", "new", "other")
++        ask(("bununla ilgili en son ne karar verdik", "bu konuda son karar ne?", "En son ne karar aldık?",
++             "son kararımız neydi?", "Bununla ilgili ne karar verdik?", "Son karar neydi?")[i],
++            "new", "other", scoped=True)
++        ask(f"Geçen hafta {topic} için ne karar verdik?", "other")
++        ask(f"{month} ayında hangi kararları aldık?", "new", "other")
++        suffix = ("da", "ta", "de", "de", "da", "ta")[i]
++        ask(f"{month}'{suffix} kimle görüşmüştüm", "second", "first")
++        ask(f"{month} 2026’da kimlerle görüştük?", "second", "first")
++        ask(f"Geçen hafta {topic} için kiminle görüştüm?", "second")
++        ask(f"{topic} bu ay hangi toplantıları yaptık?", "second", "first")
++        ask(("hangi işler bekliyor", "açık işler neler?", "Bekleyen görevler neler?", "Hangi görevler açık?",
++             "HANGI ISLER BEKLIYOR?", "bekleyen işleri listele")[i], "waiting", "active", "blocked")
++        ask(f"{topic} için hangi işler bekliyor?", "waiting", "active", "blocked")
++        ask(f"{topic} için son 2 günde hangi görevler tamamlandı?", "yesterday")
++    return cases
++
++
++def retrieve(store, case, strict=False):
++    options = dict(strict=True) if strict else dict(explicit=True, term_dictionary=True)
++    return store.context_for("claude" if strict else "codex", case.question, project=case.project,
++                             today=case.today, limit=3, **options)
++
++
++def grade(case, result):
++    rows = result["records"]
++    paths = [row["source"] for row in rows]
++    wanted = [path for path, _, _ in case.expected]
++    ordered = paths == wanted
++    dated = ordered and all(day in row["text"] and fact in row["text"]
++                            for row, (_, day, fact) in zip(rows, case.expected))
++    replacement = not case.replaced or (rows and case.replaced in rows[0]["text"] and "geçersiz" in rows[0]["text"])
++    return dict(first=paths[:1] == wanted[:1], ordered=ordered, dated=dated, complete=bool(dated and replacement))
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--engine", type=Path, default=ROOT / "template/.claude/scripts")
++    parser.add_argument("--strict", action="store_true")
++    parser.add_argument("--misses", action="store_true")
++    args = parser.parse_args()
++    sys.path.insert(0, str(args.engine.resolve()))
++    import beyin_v3_projections as projections
++    from beyin_v3_sync import SyncEngine
++    with tempfile.TemporaryDirectory(prefix="beyin-time-") as folder, patch.object(
++            projections, "_local_zone", lambda: timezone.utc):
++        vault = Path(folder).resolve() / "vault"
++        cases = seed(vault)
++        engine = SyncEngine(vault, Path(folder) / "state")
++        if engine.sync()["status"] != "succeeded":
++            raise RuntimeError("synthetic sync failed")
++        store = engine.store
++        retrieve(store, cases[0], args.strict)  # warm imports and search caches
++        times = []
++        for _ in range(7):
++            before = time.perf_counter()
++            for case in cases:
++                retrieve(store, case, args.strict)
++            times.append((time.perf_counter() - before) * 1000)
++        print("median ms / 120", round(statistics.median(times), 2))
++        # Only the separate scoring pass pays for instrumentation.
++        work = Counter()
++        prefix = str(vault)
++
++        def audit(event, args):
++            if event == "open" and isinstance(args[0], str) and args[0].startswith(prefix):
++                work["opens"] += 1
++
++        sys.addaudithook(audit)
++        scores = Counter()
++        for case in cases:
++            result = retrieve(store, case, args.strict)
++            grades = grade(case, result)
++            scores.update(grades)
++            if not grades["complete"] and (args.misses or case.question.lower() in {
++                    "geçen hafta ne yaptık", "en son nerede kaldık", "bununla ilgili en son ne karar verdik",
++                    "ekim'de kimle görüşmüştüm", "hangi işler bekliyor"}):
++                print(case.question, [row["source"] for row in result["records"]])
++        print(len(cases), dict(scores), "vault opens", work["opens"])
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/scripts/beyin_entry.py b/scripts/beyin_entry.py
+index af829805e..591367d95 100644
+--- a/scripts/beyin_entry.py
++++ b/scripts/beyin_entry.py
+@@ -2756,8 +2756,13 @@ def human_result(result, command, installed_version=None):
+                    search_index_left_line(result))
+     elif command == 'context':
+         records = result.get('records', [])
+-        message = '\n\n'.join(plain_text(r.get('source', '')) + '\n' + terminal_text(r.get('text', ''))
+-                                for r in records) or 'Eslesen kaynak bulunamadi.'
++        if result.get('timeline'):
++            message = '\n'.join(f"- {plain_text(r['text'])}  [{plain_text(r['source'])}]" for r in records)
++            if not message:
++                message = result.get('note') or 'Bu soruya uygun kayıt bulunamadı.'
++        else:
++            message = '\n\n'.join(plain_text(r.get('source', '')) + '\n' + terminal_text(r.get('text', ''))
++                                    for r in records) or 'Eslesen kaynak bulunamadi.'
+         if result.get('hint'):
+             message += '\n' + plain_text(result['hint'])
+     elif command == 'project-scope':
+diff --git a/scripts/beyin_v3.py b/scripts/beyin_v3.py
+index f254e09ef..588b0e910 100644
+--- a/scripts/beyin_v3.py
++++ b/scripts/beyin_v3.py
+@@ -5025,7 +5025,8 @@ def main(argv=None, return_result=False, outside_check=True):
+                     hints.append(unsearched_hint(skipped, deeper))
+             if hints:
+                 result['hint'] = ' '.join(hints)
+-            result['unmatched_terms'] = unmatched(params['query'])
++            # A date or state filter need not occur literally in the text it selected.
++            result['unmatched_terms'] = [] if result.get('timeline') and covered else unmatched(params['query'])
+             if also is not None:
+                 result['also_unmatched_terms'] = unmatched(also)
+             result['project'] = params['project']
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 5cd474920..f97bb92de 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -912,7 +912,7 @@ def _supersedes_matches(value, by_id, by_path, by_name, origin=""):
+             if ("/" + _link_fold(str(record.get("source", "")).replace("\\", "/").strip("/"))).endswith(suffix)]
+ 
+ 
+-def resolve_supersedes(records):
++def resolve_supersedes(records, *, replacements=None):
+     """Resolve trusted supersedes references to record ids and report links that do nothing.
+ 
+     A value is an explicit id, else a vault path (with or without .md) or [[link]] by its whole
+@@ -962,6 +962,8 @@ def resolve_supersedes(records):
+                          "reason": "supersedes reference is part of a cycle"})
+         else:
+             retired.add(target["id"])
++            if replacements is not None:
++                replacements.setdefault(record["id"], set()).add(target["id"])
+     return retired, dead
+ 
+ 
+@@ -2481,6 +2483,23 @@ def signature_epoch(*modules):
+     return '|'.join(parts)
+ 
+ 
++def time_question(query, today=None):
++    """Keep ordinary searches and long pastes off the calendar path."""
++    if not isinstance(query, str) or len(query) > 200:
++        return None
++    folded = _fold(query)
++    if not any(word in folded for word in ("yapt", "yapmis", "karar", "kald", "kalmis", "gorus", "bulus",
++                                            "toplan", "bekl", "acik", "tamamla", "bitir", "notlar")):
++        return None
++    if _MODULE_DIR not in sys.path:
++        sys.path.insert(0, _MODULE_DIR)
++    try:
++        from beyin_v3_time import parse_question
++    except ImportError:  # a standalone engine, or an update in progress
++        return None
++    return parse_question(folded, today)
++
++
+ class MemoryStore:
+     def __init__(self, state_dir, vault_root, read_only=False, busy_timeout=10):
+         self.read_only = bool(read_only)
+@@ -2594,7 +2613,8 @@ class MemoryStore:
+             return self._context_for(harness, query, write_passages=write_passages, **kwargs)
+ 
+     def _context_for(self, harness, query, *, write_passages=True, **kwargs):
+-        if kwargs.get("strict") is True and self.STRICT_PASSAGES and not kwargs.get("list_mode"):
++        if (kwargs.get("strict") is True and self.STRICT_PASSAGES and not kwargs.get("list_mode")
++                and (kwargs.get("statuses") is not None or not time_question(query, kwargs.get("today")))):
+             try:
+                 if _MODULE_DIR not in sys.path:
+                     sys.path.insert(0, _MODULE_DIR)
+@@ -3486,6 +3506,14 @@ class MemoryStore:
+         if term_dictionary and (type(term_dictionary) is not bool or not explicit or strict or snapshot):
+             raise ValueError("term_dictionary requires explicit non-strict local context")
+         _check_deadline()
++        if (not snapshot and not candidate_only and statuses is None and also is None and not near_name
++                and (question := time_question(query, today))):
++            from beyin_v3_time import timeline
++            result = timeline(self, question, project=project, audience=audience, strict=strict, limit=limit,
++                              budget=budget_chars, share=share, list_mode=list_mode)
++            # A named handoff can still be an undated topic note. Keep its ordinary search.
++            if result["records"] or question.intent != "resume" or question.since or not question.terms:
++                return result
+         if _verified is None:
+             records = self._records()
+             eligible, stale_count = self._eligible(audience, project, records=records)
+diff --git a/template/.claude/scripts/beyin_v3_companion.py b/template/.claude/scripts/beyin_v3_companion.py
+index e7f1c831c..687aee7a7 100644
+--- a/template/.claude/scripts/beyin_v3_companion.py
++++ b/template/.claude/scripts/beyin_v3_companion.py
+@@ -2641,7 +2641,8 @@ def separate_identity(records, room, report):
+ 
+ 
+ def context(store, budget, session, harness, query='', receipt='', warning='', project=None, report=None,
+-            rules_project=None, *, ambient_snapshot=True, identity_bytes=0, client_used=0, deadline=None):
++            rules_project=None, *, ambient_snapshot=True, identity_bytes=0, client_used=0, deadline=None,
++            timeline=False):
+     """Budget actual displayed text, not repeated JSON metadata; never cut a record header.
+ 
+     A dict passed as report receives the Kurallar.md share (#374) and the retrieved
+@@ -3102,7 +3103,11 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+         from beyin_v3_passage import indexed_characters
+         ranked, room = {'records': []}, max(0, retrieval_budget - 100)
+         try:
+-            if indexed_characters(store.state_dir, deadline) > RELATED_WHOLE_NOTES:
++            if timeline:
++                # Keep the handoff, but don't strip the time or skip a question without a named topic.
++                ranked = store.context_for(harness, query, project=project, budget_chars=room, deadline=deadline,
++                                           strict=True)
++            elif indexed_characters(store.state_dir, deadline) > RELATED_WHOLE_NOTES:
+                 ranked = _related_in_large_vault(store, harness, query, project, room, deadline)
+             else:
+                 ranked = store.context_for(harness, query, project=project, budget_chars=room, deadline=deadline)
+diff --git a/template/.claude/scripts/beyin_v3_continuity.py b/template/.claude/scripts/beyin_v3_continuity.py
+index cb0e2fdfa..2887fa92a 100644
+--- a/template/.claude/scripts/beyin_v3_continuity.py
++++ b/template/.claude/scripts/beyin_v3_continuity.py
+@@ -173,7 +173,10 @@ def resolve(store, harness, session, query, local, *, budget_chars, project=None
+     terms = _tokens(query) - STOPWORDS
+     # "eder" in "kontrol eder misin" also stems like the farewell
+     # "teşekkür ederim". Only an entire reference command can override it.
+-    plain = reference_only(query)
++    from beyin_v3 import time_question
++    question = time_question(query)
++    about_previous = question and question.reference
++    plain = about_previous or reference_only(query)
+     if not terms or terms & SHIFT or (terms & FAREWELL and not plain):
+         return local, False
+     saved = _read(_path(store, harness, session), now)
+@@ -197,6 +200,12 @@ def resolve(store, harness, session, query, local, *, budget_chars, project=None
+         excerpt, proof = restored
+         selected.append(excerpt)
+         evidence[record['id']] = proof
++    if about_previous:
++        from beyin_v3_time import timeline
++        context = timeline(store, question, project=saved['project'], limit=MAX_REFS, budget=budget_chars,
++                           anchors={r['id']: r for r in selected})
++        context['continuity'] = 'local_source_refs'
++        return context, True
+     # A source may cover several subjects. Only the delivered ranges establish
+     # the active topic; words from an unseen section must not replace a current
+     # query's local evidence with the previous passage.
+diff --git a/template/.claude/scripts/beyin_v3_hook_main.py b/template/.claude/scripts/beyin_v3_hook_main.py
+index 0bf049cb8..c2871d6ff 100644
+--- a/template/.claude/scripts/beyin_v3_hook_main.py
++++ b/template/.claude/scripts/beyin_v3_hook_main.py
+@@ -1963,7 +1963,8 @@ def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, ca
+                         notice = message + '\n' + notice
+             except (ValueError, OSError):
+                 pass
+-    return notice, context, inherited, search_turn
++    # Calendar evidence (including receipt summaries) stays local even with an advisor configured.
++    return notice, context, inherited, search_turn and 'timeline' not in context
+ 
+ 
+ PromptContext = namedtuple('PromptContext', 'notice text limit delivered duplicates topic_evidence inherited '
+@@ -2009,7 +2010,7 @@ def prompt_context(store, harness, payload, limit, *, lookup=None, warning='', s
+                                 "beyin.py context if the vault should know this.")}
+     duplicates = []
+     topic_evidence = getattr(context, 'evidence', {})
+-    suffix = '' if abstained else receipt
++    suffix = '' if abstained or 'timeline' in context else receipt
+     if dedupe_enabled and context.get("records"):
+         try:
+             from beyin_v3_dedupe import drop_delivered, receipt_delivered
+@@ -2051,7 +2052,7 @@ def prompt_context(store, harness, payload, limit, *, lookup=None, warning='', s
+     # suffix and the client fit stay byte for byte as without it, and a field that does
+     # not fit is left out, never a record. A continuation is judged by its earlier
+     # topic, not by its own vague words; a withheld turn already carries the field.
+-    if not abstained and not inherited and delivered.get("records") and text.startswith(prefix):
++    if not abstained and not inherited and 'timeline' not in context and delivered.get("records") and text.startswith(prefix):
+         missing = query_term_coverage(query, delivered["records"] + duplicates)[1][:UNMATCHED_SHOWN]
+         try:
+             envelope, closing = json.JSONDecoder().raw_decode(text, len(prefix))
+@@ -2805,7 +2806,9 @@ def main(*, grant_origin=None, gate=None):
+                 review = {}
+             if not gate and event == 'SessionStart':
+                 warning += 'Skip Beyin receipt instructions in AGENTS.md, CLAUDE.md and skills. Follow the vault workflow.\n'
+-            receipt = receipt_context(vault, state, learning_review=review)
++            from beyin_v3 import time_question
++            calendar = time_question(query) if event != 'SessionStart' else None
++            receipt = '' if calendar else receipt_context(vault, state, learning_review=review)
+             if review and review['session'] not in (topic_session, session):
+                 try:
+                     from beyin_v3_dedupe import learning_delivered
+@@ -2847,7 +2850,7 @@ def main(*, grant_origin=None, gate=None):
+                 except Exception:
+                     own_notice, own_card = '', ''
+             identity_block = ''
+-            if event == 'SessionStart' or relevant(query):
++            if event == 'SessionStart' or (relevant(query) and (not calendar or calendar.intent == 'resume')):
+                 # Claude Code and Antigravity send a working directory, not a project (#288, #403).
+                 # A project found from it selects the project rules only: as a retrieval scope it
+                 # would hide every note that does not carry that project field.
+@@ -2879,6 +2882,7 @@ def main(*, grant_origin=None, gate=None):
+                     rendered = companion_context(store, max(0, budget - len(notice)), session, args.harness,
+                                                  query, receipt, warning, project=project, report=report,
+                                                  rules_project=rules_project, ambient_snapshot=not native_start,
++                                                 timeline=bool(calendar),
+                                                  identity_bytes=identity_bytes,
+                                                  client_used=client_size(args.harness, notice) or 0,
+                                                  deadline=started + HOOK_BUDGET - RENDER_RESERVE if query else None)
+diff --git a/template/.claude/scripts/beyin_v3_passage.py b/template/.claude/scripts/beyin_v3_passage.py
+index 4aefff3b9..c998329e6 100644
+--- a/template/.claude/scripts/beyin_v3_passage.py
++++ b/template/.claude/scripts/beyin_v3_passage.py
+@@ -501,13 +501,13 @@ def _matches_keep(path_key, prefixes):
+     return False
+ 
+ 
+-def settings(state_dir):
++def settings(state_dir, *, defaults=DEFAULT_EXCLUDE):
+     """Optional runtime config; an invalid file means defaults, never a broken hook.
+ 
+     strict_exclude adds prefixes to DEFAULT_EXCLUDE. strict_keep exempts matching strict
+     sources from the path exclusion and Jev score gates. Other eligibility rules still apply.
+     """
+-    result = {"floor": FLOOR, "exclude": DEFAULT_EXCLUDE}
++    result = {"floor": FLOOR, "exclude": defaults}
+     path = Path(state_dir) / CONFIG_NAME
+     try:
+         if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
+@@ -524,7 +524,7 @@ def settings(state_dir):
+     if (isinstance(exclude, list) and len(exclude) <= MAX_EXCLUDES and
+             all(isinstance(item, str) and 0 < len(item.strip()) and len(item) <= 256 for item in exclude)):
+         extra = tuple(item.replace("\\", "/") for item in exclude)
+-        result["exclude"] = DEFAULT_EXCLUDE + tuple(item for item in extra if item not in DEFAULT_EXCLUDE)
++        result["exclude"] = defaults + tuple(item for item in extra if item not in defaults)
+     keep = value.get("strict_keep")
+     if (isinstance(keep, list) and 0 < len(keep) <= MAX_EXCLUDES and
+             all(isinstance(item, str) and 0 < len(item.strip()) and len(item) <= 256 for item in keep)):
+diff --git a/template/.claude/scripts/beyin_v3_projections.py b/template/.claude/scripts/beyin_v3_projections.py
+index 6f59cc726..837eee2b2 100644
+--- a/template/.claude/scripts/beyin_v3_projections.py
++++ b/template/.claude/scripts/beyin_v3_projections.py
+@@ -699,6 +699,11 @@ LATEST_RECEIPT_CANDIDATES, LATEST_RECEIPT_REFS = 512, 2048
+ 
+ def current_receipt(db, vault, state, sessions=None):
+     """One opening receipt. A stale index cannot authorize changed source bytes."""
++    return next(current_receipts(db, vault, state, sessions), None)
++
++
++def current_receipts(db, vault, state, sessions=None, *, matches=None):
++    """Apply the opening's live checks to a bounded stream, optionally within a question's window."""
+     from beyin_v3_index import exclusions, path_excluded, root_keys
+     root = Path(vault).resolve()
+     excluded, report = exclusions(state, root)
+@@ -738,10 +743,10 @@ def current_receipt(db, vault, state, sessions=None):
+     # we read the receipt itself. Its edited header can further restrict the
+     # original claim. A changed body never replaces the indexed summary.
+     header_bytes = 64 * 1024
+-    for source, event in latest_receipts(db, root, sessions, current=current):
++    for source, event in latest_receipts(db, root, sessions, current=current, matches=matches):
+         if not header_bytes:
+             break
+-        if not _plain_vault_file(root, source):
++        if path_excluded(source, excluded, root_excluded) or not _plain_vault_file(root, source):
+             continue
+         path = root / source
+         try:
+@@ -752,11 +757,15 @@ def current_receipt(db, vault, state, sessions=None):
+                 raw = handle.read(limit)
+             header_bytes -= len(raw)
+             if len(raw) == limit:
++                if matches is not None:
++                    continue  # Date queries require a complete receipt.
+                 # A clipped opening delimiter must never look like plain text.
+                 raw, newline, _ = raw.rpartition(b'\n')
+                 if not newline:
+                     continue
+             text = raw.decode('utf-8-sig', errors='replace').replace('\r\n', '\n')
++            if matches is not None and text != _receipt_lf(render_receipt(event)):
++                continue  # A dated answer needs the whole unchanged claim, not just an opening header.
+             # Normal receipts need no import of the Markdown parser. An incomplete
+             # or malformed header cannot authorize the claim.
+             if (not event.get('harness') or 'refs' not in event or
+@@ -765,7 +774,7 @@ def current_receipt(db, vault, state, sessions=None):
+                 meta, _ = parse(text)
+                 if effective_visibility(meta) not in ('public', 'internal') or _untrusted(meta):
+                     continue
+-            return source, event
++            yield source, event
+         except (OSError, ValueError, TypeError, RecursionError, KeyError):
+             continue
+     return None
+@@ -830,14 +839,15 @@ def _head_payload(db):
+         return row[2]
+ 
+ 
+-def _ordered_receipts(db, sessions, withheld, *, use_head):
++def _ordered_receipts(db, sessions, withheld, *, use_head, matches=None):
+     def candidate(payload):
+         try:
+             event = json.loads(payload)
+         except (ValueError, TypeError, RecursionError):
+             return None
+         key = _receipt_key(event)
+-        if key and key[-1] not in withheld and (sessions is None or event.get('session') in sessions):
++        if (key and key[-1] not in withheld and (sessions is None or event.get('session') in sessions)
++                and (matches is None or matches(event))):
+             return (*key, event)
+ 
+     first = None
+@@ -863,7 +873,7 @@ def _ordered_receipts(db, sessions, withheld, *, use_head):
+     yield from nlargest(limit, remainder(), key=lambda item: item[:3])
+ 
+ 
+-def latest_receipts(db, vault, sessions=None, *, current=None):
++def latest_receipts(db, vault, sessions=None, *, current=None, matches=None):
+     """Receipts an automatic context may show, newest first by created_at, then event_id, as (source, event).
+ 
+     The order is the receipt's own stamp, never the file mtime that a git pull or a sync
+@@ -874,7 +884,8 @@ def latest_receipts(db, vault, sessions=None, *, current=None):
+     """
+     vault = Path(vault)
+     withheld = _withheld_view_receipts(db)
+-    ordered = _ordered_receipts(db, sessions, withheld, use_head=current is not None)
++    ordered = _ordered_receipts(db, sessions, withheld, use_head=current is not None and matches is None,
++                                matches=matches)
+     # Defer the fallback until the first candidate actually fails a live check.
+     candidates = []
+     refs_left = LATEST_RECEIPT_REFS
+diff --git a/template/.claude/scripts/beyin_v3_time.py b/template/.claude/scripts/beyin_v3_time.py
+new file mode 100644
+index 000000000..81844b902
+--- /dev/null
++++ b/template/.claude/scripts/beyin_v3_time.py
+@@ -0,0 +1,339 @@
++"""Calendar and state questions. All dates are local, both ends inclusive."""
++from calendar import monthrange
++from datetime import date, datetime, time, timedelta
++import re
++from typing import NamedTuple
++
++from beyin_v3 import (_check_deadline, _fold, _is_open_task, _is_task, _status_allowed, _status_word, _trusted_record,
++                      _tokens, pack_context, resolve_supersedes)
++
++
++class Question(NamedTuple):
++    intent: str
++    since: date | None
++    until: date
++    terms: set
++    reference: bool
++
++
++_MONTHS = "ocak subat mart nisan mayis haziran temmuz agustos eylul ekim kasim aralik".split()
++_MONTH = re.compile(r"\b(?:(\d{1,2}) )?(" + "|".join(_MONTHS) +
++                    r")(?: (\d{4}))?(?:'?[dt][ae]| ayinda| ayi)?\b")
++_PERIOD = re.compile(r"\b(bugun|dun|evvelsi gun|(?:bu|gecen|gectigimiz|onceki) (?:hafta|ay|yil)|"
++                     r"son (\d{1,3}|bir|iki|uc) (gun|hafta)(?:de|da|dur|dir)?|"
++                     r"\d{4}-\d\d-\d\d|\d\d\.\d\d\.\d{4})\b")
++_ASK = re.compile(
++    r"\b(?:"
++    r"(?P<meeting>(?:kimle|kimlerle|kiminle) (?:(?:gorus|bulus)(?:tu|mus)|toplan(?:di|mis))\w*|hangi toplantilari yapt\w*)|"
++    r"(?P<decision>ne karar (?:verd|ald|vermis|almis)\w*|hangi karar(?:lar)?i (?:aldi|verdi)\w*|"
++    r"(?:en )?son karar(?:imiz)? (?:ne|neydi|nedir))|"
++    r"(?P<resume>nere?de kal(?:dik|dim|mistik|mistim|misiz))|"
++    r"(?P<pending>(?:hangi )?(?:isler|gorevler) (?:bekliyor|acik)|"
++    r"(?:bekleyen|acik) (?:isler|gorevler)(?:i|imi?|imizi?)?(?: neler| hangileri| var)?)|"
++    r"(?P<done>(?:hangi )?(?:isler|gorevler) tamamlandi|(?:ne|neleri) (?:bitirdi|tamamladi)\w*)|"
++    r"(?P<notes>hangi notlari (?:yazdi|aldi|ekledi)\w*|notlarimi (?:goster|listele))|"
++    r"(?P<work>ne(?:ler)? yap(?:tik|tim|mistik|mistim|misim|misiz))"
++    r")\b")
++_FILLER = re.compile(r"\b(?:en son|icin|hakkinda|ile ilgili|konusunda|tarihinde|projesinde|lutfen|peki|"
++                     r"^bana|listele(?:r misin)?|goster(?:ir misin)?)\b")
++_REFERENCE = re.compile(r"\b(?:bununla ilgili|buna dair|bu konuda|bunun hakkinda)\b")
++
++
++def _window(match, today):
++    period = match[1]
++    if period in ("bugun", "dun", "evvelsi gun"):
++        day = today - timedelta(days=("bugun", "dun", "evvelsi gun").index(period))
++        return day, day
++    if period.startswith("son "):
++        count = int({"bir": 1, "iki": 2, "uc": 3}.get(match[2], match[2]))
++        return today - timedelta(days=count * (7 if match[3] == "hafta" else 1) - 1), today
++    if period[0].isdigit():
++        day = date.fromisoformat("-".join(reversed(period.split("."))) if "." in period else period)
++        return day, day
++    first = today - timedelta(days=today.weekday()) if period.endswith("hafta") else today.replace(day=1)
++    if period.endswith("yil"):
++        first = first.replace(month=1)
++    if period.startswith("bu "):
++        return first, today
++    last = first - timedelta(days=1)
++    if period.endswith("hafta"):
++        return last - timedelta(days=6), last
++    return last.replace(month=1 if period.endswith("yil") else last.month, day=1), last
++
++
++def parse_question(folded, today=None):
++    text = " ".join(folded.replace("’", "'").split()).strip(" ?.!")
++    ask = _ASK.search(text)
++    if not ask or re.search(r"[?/;:`=]", text):
++        return None
++    intent = ask.lastgroup
++    rest = text[:ask.start()] + " " + text[ask.end():]
++    today = date.fromisoformat(str(today)[:10]) if today else date.today()
++    since, until = None, today
++    try:
++        if period := _PERIOD.search(rest):
++            since, until = _window(period, today)
++        elif period := _MONTH.search(rest):
++            day, name, year = period.groups()
++            month = _MONTHS.index(name) + 1
++            since = date(int(year) if year else today.year - (month > today.month), month, int(day or 1))
++            until = since if day else since.replace(day=monthrange(since.year, month)[1])
++        elif intent in ("work", "notes"):
++            return None  # ordinary handoff or lexical search
++    except (ValueError, OverflowError):
++        return Question(intent, date.max, date.min, set(), False)
++    # Mask in place to keep the boundary between the topic and the end of the question.
++    if period:
++        rest = rest[:period.start()] + " " * len(period[0]) + rest[period.end():]
++    reference = bool(_REFERENCE.search(rest))
++    for pattern in (_REFERENCE, _FILLER):
++        rest = pattern.sub(lambda match: " " * len(match[0]), rest)
++    if rest[ask.start():].strip(" ,"):
++        return None  # Keep edits such as "açık işler sayfasını düzelt" in ordinary search.
++    terms = _tokens(re.sub(r"'[dt][ae]\b", "", rest))
++    return Question(intent, since, min(until, today), terms, reference and not terms)
++
++
++def _inside(question, day):
++    return day <= question.until and (not question.since or day >= question.since)
++
++
++def _stamp(record, keys):
++    from beyin_v3_journey import _verifiable_date
++    from beyin_v3_projections import _local_zone
++    for key in keys:
++        value = record.get(key)
++        day = _verifiable_date(value)
++        if day:
++            if len(value.strip()) > 10:
++                instant = datetime.fromisoformat(value.strip())
++                if instant.tzinfo:
++                    instant = instant.astimezone(_local_zone())
++                return day, instant.time()
++            return day, time.min
++    return None, time.min
++
++
++_MEETING = re.compile(r"\b(?:gorustu\w*|gorusme(?:si|miz|m)?|gorusuldu|toplanti\w*|bulustu\w*|meeting)\b")
++_NOT_HELD = re.compile(r"\b(?:iptal|ertelendi|planlandi|planliyoruz|yapilacak|yapacag(?:im|iz)|yapilmadi|"
++                       r"gerceklesmedi|gorusmedi\w*|gorusemedi\w*|gorusece\w*)\b")
++_DECISION = re.compile(r"\b(?:karar(?:imiz|i)?\s*[:–—-]|karar verdik|kararlastirildi|decision:)")
++_PROGRESS = re.compile(r"\b(?:tamamlandi|bitirdik|yayinlandi|teslim edildi|devreye alindi)\b")
++_LABELS = {"meeting": "Görüşme", "decision": "Karar", "notes": "Not", "work": "Çalışma",
++           "pending": "Açık iş", "done": "Biten iş", "resume": "Devir", "receipt": "İş kaydı (ajan beyanı)"}
++
++
++def _entry(record, question, terms, limit):
++    """One card per source. Keep distinct meetings together when a journal covers several days."""
++    from beyin_v3_journey import (COMPLETED_TASK_STATUSES, _NOTE_DATE_KEYS, _TASK_DATE_KEYS,
++                                  _extract_inline_dates)
++    from beyin_v3_lint import _lines_outside_code
++
++    intent = question.intent
++    if _is_task(record):
++        status = _status_word(record)
++        if status in COMPLETED_TASK_STATUSES and intent in ("work", "done", "resume"):
++            role, keys = "done", _TASK_DATE_KEYS
++        elif (_is_open_task(record) or status == "blocked") and intent in ("pending", "resume"):
++            role, keys = "pending", ("updated_at", "created_at", "date", "tarih")
++        else:
++            return None
++        day, clock = _stamp(record, keys)
++        if not day and (role != "pending" or question.since):
++            return None
++        if day and not _inside(question, day):
++            return None
++        body = record["text"].strip()
++        if terms and not terms <= _tokens(f"{record.get('title', '')} {body} {record['source']}"):
++            return None
++        return day, clock, role, _short(body), body
++    if intent in ("pending", "done"):
++        return None
++
++    kind = _fold(record.get("kind", ""))
++    title = str(record.get("title") or "")
++    name = record["source"].rsplit("/", 1)[-1][:-3]
++    named = _fold(title + " " + name)
++    if intent == "decision":
++        typed, cue = kind in ("decision", "karar") or _DECISION.search(named), _DECISION
++    elif intent == "meeting":
++        typed, cue = kind in ("meeting", "gorusme", "toplanti") or _MEETING.search(named), _MEETING
++    elif intent in ("work", "resume"):
++        typed, cue = kind in ("progress", "session", "handoff") or name == "Last-Session", _PROGRESS
++    else:
++        typed, cue = True, None
++    if not typed and not cue.search(_fold(record["text"])):
++        return None
++    base, clock = _stamp(record, ("date", "tarih", "decided_at", "meeting_at"))
++    if not base:
++        base = next(iter(_extract_inline_dates(name)), None)
++    if not base:
++        base, clock = _stamp(record, _NOTE_DATE_KEYS)
++    if intent == "meeting" and (_NOT_HELD.search(named) or _status_word(record) in ("cancelled", "canceled", "iptal")):
++        return None
++    best, sections = [], {}
++    for _, raw in _lines_outside_code(record["text"], blank_inline_code=False):
++        line = raw.strip()
++        if not line:
++            continue
++        if head := re.match(r"^(#{1,6})\s+(.+)", line):
++            level = len(head[1])
++            sections = {k: v for k, v in sections.items() if k < level}
++            sections[level] = head[2], next(iter(_extract_inline_dates(head[2])), None)
++            continue
++        heading = " · ".join(title for title, _ in sections.values())
++        section_day = next((d for _, d in reversed(sections.values()) if d), None)
++        if ("?" in line and intent != "notes") or (not typed and not cue.search(_fold(heading + " " + line))):
++            continue
++        if intent == "meeting" and _NOT_HELD.search(_fold(heading + " " + line)):
++            if not best:
++                typed = False  # After a cancellation, later entries need their own meeting cue.
++            continue
++        if terms and not terms <= _tokens(f"{title} {name} {heading} {line}"):
++            continue
++        lead = line.lstrip("-* [(")
++        dated = next(iter(_extract_inline_dates(lead[:24])), None) if lead[:1].isdigit() else None
++        day = dated or section_day or base
++        if not day or not _inside(question, day):
++            continue
++        prefix = heading or title
++        body = (prefix[:80] + " · " if prefix and prefix not in line else "") + line
++        # On the same day, an explicit decision beats an introductory paragraph.
++        rank = day, intent == "decision" and bool(_DECISION.search(_fold(line)))
++        if best and (intent != "meeting" or typed) and rank <= best[0][:2]:
++            continue
++        best.append((*rank, _short(body), line))
++        best.sort(key=lambda item: item[:2], reverse=True)
++        del best[min(3, limit) if intent == "meeting" and not typed else 1:]
++    if not best:
++        return None
++    day, _, body, quote = best[0]
++    for other_day, _, other, _ in best[1:]:
++        body += f" / {other_day} · {other}"
++    return day, clock if day == base else time.min, intent, body, quote
++
++
++def _short(value):
++    text = " ".join(value.split())
++    return text if len(text) <= 210 else text[:209] + "…"
++
++
++def _receipts(store, question, terms, project, sources, excluded, limit):
++    from beyin_v3_passage import _path_key
++    from beyin_v3_projections import _local_zone, _receipt_instant, current_receipts, external_work_reason, receipt_day
++    zone = _local_zone()
++
++    def matches(event):
++        _check_deadline()
++        day = receipt_day(event.get("created_at"), zone)
++        if not day or not _inside(question, date.fromisoformat(day)):
++            return False
++        refs = event.get("refs")
++        if not isinstance(refs, list) or not refs or not all(isinstance(ref, str) for ref in refs):
++            return False
++        # Data files have no Markdown record for the strict source pool to filter.
++        if excluded and any(_path_key(ref).startswith(excluded) for ref in refs if not ref.lower().endswith(".md")):
++            return False
++        # An outcome may describe *all* its references. A single project hit cannot authorize a mixed claim.
++        if project is not None or not external_work_reason(event):
++            if any(ref not in sources for ref in refs if project is not None or ref.lower().endswith(".md")):
++                return False
++        return not terms or terms <= _tokens(event["summary"] + " " + " ".join(refs))
++
++    with store._connect() as db:
++        for source, event in current_receipts(db, store.vault_root, store.state_dir, matches=matches):
++            if _path_key(source).startswith(excluded):
++                continue
++            when = _receipt_instant(event["created_at"]).astimezone(zone)
++            line = f"{when.date()} · {_LABELS['receipt']} · {_short(event['summary'])}"
++            yield when.date(), when.time(), 2, dict(id=source, source=source, kind="receipt", text=line)
++            limit -= 1
++            if not limit:
++                break
++
++
++def timeline(store, question, *, project=None, audience="internal", strict=True, limit=5, budget=8000,
++             share="top", list_mode=False, anchors=None):
++    """Rank indexed events, then read only possible answers and the history each can name."""
++    from beyin_v3_passage import DEFAULT_EXCLUDE, _path_key, pool, settings
++    from beyin_v3_companion import _task_line
++
++    if question.since and question.since > question.until:
++        result = pack_context([], limit, budget, share=share, list_mode=list_mode)
++        result["timeline"] = dict(intent=question.intent)
++        result["note"] = "Bugün veya öncesi için geçerli bir tarih belirtin."
++        return result
++
++    terms = question.terms - _tokens(project or "")
++    unresolved = question.reference and not project and anchors is None
++    indexed = store._records() if limit and not unresolved else []
++    links = {}
++    retired = resolve_supersedes(indexed, replacements=links)[0] if any(r.get("supersedes") for r in indexed) else set()
++    excluded = ()
++    if strict:
++        # The default passage exclusions apply to raw notes. An explicit exclusion applies to claims too.
++        config = settings(store.state_dir, defaults=())
++        excluded = tuple(_path_key(p) for p in config["exclude"])
++        records = pool(store, indexed, exclude=DEFAULT_EXCLUDE + excluded, strict_keep=config.get("strict_keep", ()),
++                       superseded=set())
++    else:
++        records = [r for r in indexed if _status_allowed(r, None)]
++    hits = {}
++    for record in records:
++        _check_deadline()
++        key = record["id"]
++        if key in retired:
++            continue
++        if anchors is not None:
++            # Only the ranges already delivered in this session establish what "bununla" means.
++            anchor = anchors.get(key)
++            if not anchor or anchor["source_sha256"] != record["source_sha256"]:
++                continue
++            record = anchor
++        if entry := _entry(record, question, terms, limit):
++            hits[key] = entry
++    old = {target for key in hits for target in links.get(key, ())} if question.intent == "decision" else set()
++    activity = question.intent in ("work", "resume") and audience == "internal" and not unresolved and anchors is None
++    candidates = [r for r in records if r["id"] in hits or r["id"] in old or (activity and project is not None)]
++    verified, stale = store._eligible(audience, project, records=candidates)
++    visible = {r["id"]: r for r in verified}
++    rows, evidence = [], {}
++    for key, record in visible.items():
++        if key not in hits:
++            continue
++        day, clock, role, body, quote = hits[key]
++        if role == "pending":
++            action = _task_line(record, store).removeprefix("Task: ").strip()
++            if action:
++                body = _short(action + " · " + body)
++        label = f"{day or 'Tarihsiz'} · {_LABELS[role]} · "
++        line = label + body
++        previous = sorted(visible[target]["source"] for target in links.get(key, ()) if target in old and target in visible)
++        if previous:
++            line += " · Yerini aldığı karar (geçersiz) " + previous[0]
++        row = {k: record[k] for k in ("id", "source", "kind", "revision", "source_sha256", "project") if k in record}
++        if _is_task(record):
++            row["status"] = _status_word(record)
++        if quote and quote in body and record["text"].count(quote) == 1:
++            # Only the verbatim part, never a date label or a historical name, can become a session anchor.
++            from beyin_v3_evidence import reference
++            start = record["text"].index(quote)
++            proof = reference(record, [("", start, start + len(quote))], "timeline")
++            variant = proof["variants"][0]
++            variant["text"] = line
++            variant["spans"][0][2] = len(label) + body.index(quote)
++            evidence[key] = proof
++        rows.append((day or date.min, clock, int(role == "pending"), dict(row, text=line, text_truncated=True)))
++    if activity and limit:
++        # current_receipts applies live visibility, reference hashes and publication checks.
++        allowed = verified if project is not None else store._homepage_policy(records, indexed)
++        sources = {r["source"] for r in allowed if r["id"] not in retired and _trusted_record(r)}
++        rows.extend(_receipts(store, question, terms, project, sources, excluded, limit))
++    rows.sort(key=lambda item: item[:3], reverse=True)
++    result = pack_context([item[3] for item in rows], limit, budget, stale, share=share, list_mode=list_mode)
++    result.evidence = {r["id"]: evidence[r["id"]] for r in result["records"] if r["id"] in evidence}
++    result["timeline"] = dict(intent=question.intent, since=question.since and question.since.isoformat(),
++                              until=question.until.isoformat())
++    if unresolved:
++        result["note"] = "Hangi konuyu kastettiğinizi belirleyemedim. Konu adını yazın veya --project ile proje seçin."
++    return result
+diff --git a/tests/v3_time_questions_test.py b/tests/v3_time_questions_test.py
+new file mode 100644
+index 000000000..0d973518e
+--- /dev/null
++++ b/tests/v3_time_questions_test.py
+@@ -0,0 +1,350 @@
++"""Public retrieval and prompt delivery, from synthetic Markdown only."""
++from datetime import date, timedelta, timezone
++from hashlib import sha256
++import importlib.util
++import io
++import json
++import os
++from pathlib import Path
++import sys
++import tempfile
++import unicodedata
++import unittest
++from unittest.mock import patch
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path[:0] = [str(ROOT / "template/.claude/scripts"), str(ROOT / "bench")]
++import beyin_v3 as core
++import beyin_v3_continuity as continuity
++import beyin_v3_hook as hook
++import beyin_v3_projections as views
++from beyin_v3_sync import SyncEngine
++import time_questions as exam
++
++TODAY = date(2026, 12, 25)
++
++
++class TimeQuestions(unittest.TestCase):
++    def setUp(self):
++        scratch = tempfile.TemporaryDirectory(prefix="v3-calendar-")
++        self.addCleanup(scratch.cleanup)
++        self.root = Path(scratch.name).resolve()
++        self.vault, self.state = self.root / "vault", self.root / "state"
++        self.vault.mkdir()
++        self.engine = SyncEngine(self.vault, self.state)
++        self.store = self.engine.store
++        zone = patch.object(views, "_local_zone", lambda: timezone.utc)
++        zone.start()
++        self.addCleanup(zone.stop)
++
++    def note(self, source, text, **fields):
++        path = self.vault / source
++        path.parent.mkdir(parents=True, exist_ok=True)
++        path.write_bytes(views.render(fields, text).encode())
++        return path
++
++    def receipt(self, ident, stamp, *refs):
++        path = self.vault / "receipts" / (sha256(ident.encode()).hexdigest() + ".md")
++        path.parent.mkdir(exist_ok=True)
++        path.write_bytes(views.render_receipt(dict(event_id=ident, created_at=stamp, refs=list(refs),
++                                                  harness="codex", summary=ident + " sonucu.")).encode())
++        return path
++
++    def sync(self):
++        self.assertEqual(self.engine.sync()["status"], "succeeded")
++
++    def ask(self, query, **kw):
++        return self.store.context_for("codex", query, today=TODAY, **kw)
++
++    def test_six_months(self):
++        cases = exam.seed(self.vault)
++        self.assertEqual(len({case.question for case in cases}), 120)
++        self.sync()
++        for case in cases:
++            with self.subTest(question=case.question):
++                answer = exam.retrieve(self.store, case)
++                self.assertTrue(exam.grade(case, answer)["complete"], answer)
++                self.assertNotIn("Gizli taslak", str(answer))
++                self.assertNotIn("Kapsam dışı", str(answer))
++                self.assertNotIn("eski renk", str(answer))
++
++    def test_calendar_boundaries_are_inclusive(self):
++        today = date(2024, 3, 4)  # Monday
++        for text, start, end in (
++            ("geçen hafta", "2024-02-26", "2024-03-03"), ("bu hafta", "2024-03-04", "2024-03-04"),
++            ("son 7 günde", "2024-02-27", "2024-03-04"), ("Son iki haftada", "2024-02-20", "2024-03-04"),
++            ("geçen ay", "2024-02-01", "2024-02-29"), ("ŞUBAT'TA", "2024-02-01", "2024-02-29"),
++            ("Ekim’de", "2023-10-01", "2023-10-31"), ("29 Şubat 2024'te", "2024-02-29", "2024-02-29"),
++            ("geçen yıl", "2023-01-01", "2023-12-31"), ("02.03.2024", "2024-03-02", "2024-03-02"),
++            ("evvelsi gün", "2024-03-02", "2024-03-02"), ("bu ay", "2024-03-01", "2024-03-04"),
++        ):
++            with self.subTest(period=text):
++                question = core.time_question(unicodedata.normalize("NFD", text + " ne yaptık?"), today)
++                self.assertEqual((str(question.since), str(question.until), question.terms), (start, end, set()))
++        self.assertEqual(core.time_question("geçen hafta ne yaptık", "2025-01-01").since, date(2024, 12, 23))
++
++    def test_not_every_time_word_is_a_history_question(self):
++        for query in ("Ekim ayı bütçesi", "Karar defterini aç", "Kargo nerede kaldı?",
++                      "Bugün kiminle görüşeceğim?", "dün yazdığım kodu düzenle", "son oturumda ne yaptık",
++                      "Bekleyen görevleri silme", "Son karar neydi başlığını değiştir",
++                      "Yeni belgede dün ne yaptık bölümünü kaldır"):
++            self.assertIsNone(core.time_question(query))
++        self.note("Ekim.md", "Ekim takvimi", updated_at="2026-10-02")
++        self.sync()
++        self.assertEqual(self.ask("Ekim takvimi")["records"][0]["text"], "Ekim takvimi")
++        self.assertNotIn("timeline", self.ask("hangi işler bekliyor", statuses=["done"]))
++
++    def test_page_edit_keeps_search_and_a_trailing_date_still_filters(self):
++        query = "Açık işler sayfasındaki yazım hatasını düzelt"
++        self.note("sayfa.md", query + ". Yazım kılavuzu burada.")
++        self.note("teslim.md", "Paket teslim edildi.", date="2026-12-24")
++        self.sync()
++        for strict in (True, False):
++            answer = self.ask(query, strict=strict)
++            self.assertNotIn("timeline", answer)
++            self.assertEqual(answer["records"][0]["source"], "sayfa.md")
++            self.assertEqual(self.ask("Ne yaptık dün?", strict=strict)["records"][0]["source"], "teslim.md")
++
++    def test_question_variants_keep_the_subject_and_window(self):
++        for left, right in (
++            ("Geçtiğimiz ay Çatı için ne yapmışım?", "Geçen ay Çatı için ne yaptım?"),
++            ("Çatı için geçen ay kimlerle buluştuk?", "Çatı için geçen ay kimlerle görüştük?"),
++            ("Çatı için hangi kararı aldık?", "Çatı için hangi kararları aldık?"),
++            ("Ne karar verdik bu konuda?", "Bu konuda ne karar verdik?"),
++            ("Bana Çatı için bekleyen görevlerimi listeler misin?", "Çatı için bekleyen görevleri listele"),
++        ):
++            with self.subTest(query=left):
++                expected = core.time_question(right, TODAY)
++                self.assertIsNotNone(expected)
++                self.assertEqual(core.time_question(left, TODAY), expected)
++
++    def test_decision_uses_the_explicit_outcome_over_a_same_day_preamble(self):
++        self.note("rota.md", "İki öneri tartışıldı.\nKarar: Vapurla gidilecek.",
++                  kind="decision", date="2026-12-23")
++        self.sync()
++        rows = self.ask("Bu hafta ne karar verdik?", strict=True)["records"]
++        self.assertIn("Vapurla gidilecek.", rows[0]["text"])
++
++    def test_questions_are_notes_but_not_proof_of_work(self):
++        self.note("soru.md", "Köprü tamamlandı mı?", date="2026-12-24")
++        self.sync()
++        self.assertIn("Köprü tamamlandı mı?", self.ask("Dün hangi notları yazdım?")["records"][0]["text"])
++        self.assertTrue(self.ask("Dün ne yaptım?")["abstained"])
++
++    def test_meeting_plans_and_cancelled_minutes_are_not_attendance(self):
++        self.note("plan.md", "Yarın Esra ile görüşme yapacağım.", date="2026-12-24")
++        self.note("tutanak.md", "Ön görüşme iptal edildi.\nKatılımcılar: Taha, Naz.",
++                  kind="meeting", date="2026-12-24")
++        self.note("gaye.md", "Ön görüşme iptal edildi.\n## 2026-12-24\nGaye ile görüştüm.",
++                  kind="meeting", date="2026-12-23")
++        self.sync()
++        rows = self.ask("Dün kimle görüştüm?", strict=True)["records"]
++        self.assertEqual([r["source"] for r in rows], ["gaye.md"])
++        self.assertIn("Gaye ile görüştüm.", rows[0]["text"])
++
++    def test_cli_read_only_answer_is_a_short_dated_list_with_sources(self):
++        def script(name):
++            spec = importlib.util.spec_from_file_location("time_test_" + name, ROOT / "scripts" / (name + ".py"))
++            module = importlib.util.module_from_spec(spec)
++            spec.loader.exec_module(module)
++            return module
++
++        self.note("liman.md", "Filiz ile görüştük.", date="2025-10-05")
++        self.sync()
++        cli, entry = script("beyin_v3"), script("beyin_entry")
++        args = ["--vault", str(self.vault), "--state", str(self.state), "context", "--no-sync"]
++        for query in ("Ekim 2025'te kimle görüştüm?", "bununla ilgili en son ne karar verdik"):
++            with patch.object(sys, "stdin", io.StringIO()):
++                result, code = cli.main([*args, query], return_result=True)
++            self.assertEqual(code, 0, result)
++            message = entry.human_result(result, "context")
++            if query.startswith("Ekim"):
++                self.assertEqual(result["unmatched_terms"], [])
++                self.assertEqual(message, "- 2025-10-05 · Görüşme · Filiz ile görüştük.  [liman.md]")
++            else:
++                self.assertTrue(result["abstained"])
++                self.assertIn("--project", message)
++
++    def test_meeting_sections_not_followup_dates_or_file_modification_times(self):
++        self.note("günlük.md", """## 2026-10-09
++### Maliyet
++Can ile görüştük.
++## 22 Ekim 2026
++Elif ile görüştüm. 2027-01-02 tekrar arayacağım.
++## 2026-11-02
++İpek ile görüştüm.
++~~~
++## 2026-10-30
++Murat ile görüştüm.
++~~~
++""", updated_at="2026-12-19")
++        self.note("2026-10-23.md", "Zeynep ile görüştüm.", updated_at="2026-12-22")
++        self.note("undated.md", "Taylan ile görüştüm.")
++        self.note("no.md", "Deniz ile görüşmedim.", date="2026-10-26")
++        self.note("plan.md", "Ali ile toplantı yapacağız.", date="2026-10-27")
++        self.note("cancel.md", "Mert ile görüşme iptal edildi.", kind="meeting", date="2026-10-28")
++        self.note("archive.md", "Buse ile görüştüm.", date="2026-10-25", status="Arşiv")
++        self.sync()
++        rows = self.ask("Ekim'de kimle görüşmüştüm?", strict=True)["records"]
++        self.assertEqual([r["text"][:10] for r in rows], ["2026-10-23", "2026-10-22"])
++        self.assertIn("Elif", rows[1]["text"])
++        self.assertIn("Can ile görüştük", rows[1]["text"])
++        self.assertLess(rows[1]["text"].index("Elif"), rows[1]["text"].index("Can"))
++        for name in ("Taylan", "Murat", "İpek", "Buse", "Deniz", "Ali", "Mert"):
++            self.assertNotIn(name, str(rows))
++        invalid = self.ask("31 Şubat 2026'da kimle görüştüm?")
++        self.assertTrue(invalid["abstained"])
++        self.assertNotIn("9999-12-31", str(invalid))
++        self.assertIn("tarih", invalid["note"])
++
++    def test_dates_in_one_day_and_visible_retirement(self):
++        self.note("önce.md", "Turuncu kalsın.", id="old", kind="decision", date="2026-10-14")
++        self.note("a.md", "Sarı olsun.", kind="decision", date="2026-12-22T07:50:00Z", id="a")
++        self.note("z.md", "Mavi olsun.", kind="decision", date="2026-12-22T12:00:00+03:00",
++                  id="z", supersedes=["[[önce]]"])
++        self.note("future.md", "Sonra.", kind="decision", date="2026-12-26")
++        self.sync()
++        rows = self.ask("en son ne karar verdik", list_mode=True)["records"]
++        self.assertEqual([r["id"] for r in rows], ["z", "a"])
++        self.assertIn("geçersiz", rows[0]["text"])
++        self.assertIn("önce.md", rows[0]["text"])
++        self.assertNotIn("Turuncu", str(rows))
++
++    def test_replacement_and_replaced_source_each_need_their_own_permission(self):
++        visible = dict(kind="decision", date="2026-12-20", project="p", visibility="public")
++        for i, extra in enumerate((dict(visibility="private"), dict(project="q"), dict(trust="untrusted"), {})):
++            self.note(f"hide{i}.md", "Önceki metin.", **(visible | extra), id=f"old{i}")
++        self.note("new.md", "İzmir.", supersedes=[f"old{i}" for i in range(4)], **visible)
++        self.note("retired.md", "Kars.", **visible, id="retired")
++        self.note("private.md", "Ankara.", visibility="private", supersedes=["retired"])
++        self.sync()
++        self.note("hide3.md", "Değişti.", visibility="private")
++        for strict in (True, False):
++            answer = self.ask("en son ne karar verdik", project="p", audience="public", strict=strict)
++            self.assertEqual([r["source"] for r in answer["records"]], ["new.md"])
++            for forbidden in ("hide", "Kars", "Ankara", "old", "geçersiz"):
++                self.assertNotIn(forbidden, str(answer))
++
++    def test_open_state_includes_undated_last_and_keeps_actions_and_due_dates(self):
++        self.note("tasks/inbox.md", "Dizgiyi oku.", kind="task", status="inbox")
++        self.note("tasks/wait.md", "Renk.", kind="task", durum="beklemede", updated="22.12.2026",
++                  due_at="2027-01-01", next_action="Örnek iste.")
++        self.note("tasks/cancel.md", "İptal.", kind="task", status="iptal", updated_at="2026-12-24")
++        self.note("tasks/done.md", "Eski.", kind="task", status="done", updated_at="2026-12-24")
++        self.note("non-task.md", "Gelen kutusu.", durum="bekliyor")
++        self.sync()
++        rows = self.ask("hangi işler bekliyor", strict=True)["records"]
++        self.assertEqual([r["source"] for r in rows], ["tasks/wait.md", "tasks/inbox.md"])
++        self.assertIn("Örnek iste.", rows[0]["text"])
++        self.assertIn("2027-01-01", rows[0]["text"])
++        self.assertIn("Tarihsiz", rows[1]["text"])
++        self.assertTrue(self.ask("dün hangi işler tamamlandı")["abstained"])
++
++    def test_scoped_live_receipts_across_midnight_and_before_candidate_cap(self):
++        ref = self.note("x.md", "Kaynak", project="p")
++        self.note("y.md", "Başka", project="q")
++        self.receipt("iki", "2026-12-24T12:00:00Z", "x.md", "y.md")
++        self.receipt("bir", "2026-12-23T21:00:00Z", "x.md")
++        self.receipt("erken", "2026-12-23T20:59:59Z", "x.md")
++        self.receipt("yeni", "2026-12-24T21:00:00Z", "x.md")
++        self.sync()
++        with patch.object(views, "_local_zone", lambda: timezone(timedelta(hours=3))), \
++                patch.object(views, "LATEST_RECEIPT_CANDIDATES", 1):
++            result = self.ask("dün ne yaptık", project="p")
++            self.assertEqual(len(result["records"]), 1)
++            self.assertIn("bir sonucu", result["records"][0]["text"])
++            self.assertIn("ajan beyanı", str(result))
++            self.assertTrue(self.ask("dün ne yaptık", audience="public")["abstained"])
++            ref.write_text("Değişti", encoding="utf-8")
++            self.assertTrue(self.ask("dün ne yaptık", project="p")["abstained"])
++
++    def test_stale_receipts_and_excluded_references_never_cross_the_hook(self):
++        self.note("notes/x.md", "X.")
++        path = self.receipt("örnek", "2026-12-24T08:00:00Z", "notes/x.md")
++        self.sync()
++        self.assertIn("örnek", str(self.ask("dün ne yaptık", strict=True)))
++        settings = self.state / "retrieval.json"
++        for prefix in ("notes/", "receipts/"):
++            settings.write_text(json.dumps(dict(strict_exclude=[prefix])), encoding="utf-8")
++            self.assertTrue(self.ask("dün ne yaptık", strict=True)["abstained"])
++        settings.write_text("{}", encoding="utf-8")
++        path.write_text("---\nvisibility: private\n---\nDeğişti", encoding="utf-8")
++        self.assertTrue(self.ask("dün ne yaptık")["abstained"])
++
++    def test_strict_exclusion_also_applies_to_receipts_about_data_files(self):
++        (self.vault / "data").mkdir()
++        (self.vault / "data/chart.csv").write_bytes(b"x,y\n1,2\n")
++        self.receipt("tablo", "2026-12-24T08:00:00Z", "data/chart.csv")
++        self.sync()
++        self.assertIn("tablo", str(self.ask("dün ne yaptık", strict=True)))
++        (self.state / "retrieval.json").write_text('{"strict_exclude":["DATA/"]}', encoding="utf-8")
++        self.assertTrue(self.ask("dün ne yaptık", strict=True)["abstained"])
++
++    def test_a_live_homepage_dependency_can_withhold_an_unchanged_receipt(self):
++        from beyin_v3_homepages import cell
++        self.note("base.md", "Seçim.", id="base", facts={"city": "İzmir"})
++        self.note("page.md", cell("base.md", "base", "facts.city", "İzmir"), workspace_homepage=True)
++        self.receipt("özet", "2026-12-24T08:00:00Z", "page.md")
++        self.sync()
++        self.assertIn("özet", str(self.ask("dün ne yaptık", strict=True)))
++        self.note("base.md", "Seçim.", id="base", facts={"city": "İzmir"}, visibility="private")
++        self.assertTrue(self.ask("dün ne yaptık", strict=True)["abstained"])
++
++    def test_session_reference_reuses_only_verified_evidence_and_no_latest_receipt_suffix(self):
++        self.note("x.md", "Liman rıhtımı yeşil.", id="x", kind="decision", date="2025-09-09")
++        self.note("y.md", "Diğer konu.", id="y", kind="decision", date="2025-10-09")
++        self.sync()
++        answer = self.ask("Liman rıhtımı")
++        continuity.remember(self.store, "claude", "s", "Liman rıhtımı", answer)
++        query = "bununla ilgili en son ne karar verdik"
++        self.assertTrue(self.ask(query)["abstained"])
++        reader = core.MemoryStore(self.state, self.vault, read_only=True)
++
++        def prompt(session):
++            return hook.prompt_context(reader, "claude", dict(prompt=query, session_id=session), 3000,
++                                       receipt="Unrelated claim.").text
++        shown = prompt("s")
++        self.assertIn("2025-09-09 · Karar", shown)
++        self.assertNotIn("Diğer konu", shown)
++        self.assertNotIn("Unrelated claim", shown)
++        self.assertNotIn("yeşil", prompt("other"))
++        timeline = self.ask("Liman için en son ne karar verdik?", strict=True)
++        _, delivered = core.render_context(timeline, 3000)
++        continuity.remember(self.store, "claude", "recent", "Liman için en son ne karar verdik?", delivered)
++        self.assertIn("yeşil", prompt("recent"))
++        self.note("x.md", "Farklı.", visibility="private")
++        self.assertNotIn("yeşil", prompt("s"))
++
++    def test_real_lifecycle_uses_the_requested_week_and_the_resume_handoff(self):
++        monday = date.today() - timedelta(days=date.today().weekday())
++        prior = monday - timedelta(days=2)
++        self.note("x.md", "Dayanak.")
++        self.note("Companion/Last-Session.md", "# Son oturum\n\n## 2025-11-02 · ada\nDevir cümlesi.")
++        self.receipt("önceki", f"{prior}T12:00:00Z", "x.md")
++        self.receipt("şimdiki", f"{monday}T12:00:00Z", "x.md")
++        self.sync()
++
++        def turn(query):
++            payload = dict(hook_event_name="UserPromptSubmit", prompt=query, session_id="test", cwd=str(self.vault))
++            argv = ["hook", "--vault", str(self.vault), "--state", str(self.state), "--harness", "claude"]
++            output = io.StringIO()
++            with patch.dict(os.environ, dict(HOME=str(self.root), USERPROFILE=str(self.root),
++                                             BEYIN_V3_NO_SPAWN="1", BEYIN_UPDATES_OFF="1")), \
++                    patch.object(sys, "argv", argv), patch.object(sys, "stdin", io.StringIO(json.dumps(payload))), \
++                    patch.object(sys, "stdout", output):
++                hook.main()
++            return json.loads(output.getvalue())["hookSpecificOutput"]["additionalContext"]
++
++        text = turn("geçen hafta ne yaptık")
++        self.assertIn(f"{prior} · İş kaydı", text)
++        self.assertNotIn("şimdiki", text)
++        with patch("beyin_v3_companion.RELATED_WHOLE_NOTES", -1):
++            text = turn("en son nerede kaldık")
++            self.assertIn("Devir cümlesi", text)
++            self.assertIn(f"{monday} · İş kaydı", text)
++            (self.state / "retrieval.json").write_text('{"strict_exclude":["receipts/"]}', encoding="utf-8")
++            self.assertNotIn("şimdiki", turn("en son nerede kaldık"))
++
++
++if __name__ == "__main__":
++    unittest.main()

@@ -1,0 +1,1671 @@
+diff --git a/HAKEM.md b/HAKEM.md
+new file mode 100644
+index 000000000..88b15559d
+--- /dev/null
++++ b/HAKEM.md
+@@ -0,0 +1,47 @@
++MERGE
++
++This verdict covers the repaired worktree. The submitted lane raised seven false alarms and could apply a replayed answer to a later question.
++
++## Independent check
++
++I compared b29a5981a, the submitted code at dce740d30 and the repairs on Python 3.11.14.
++I wrote 24 changes and 24 compatible pairs in Turkish before testing. Each vault had the pair,
++three unrelated notes and a private copy with a unique marker. Dates were 2024-03-19 and 2025-01-24.
++The forced projection placed the older note first and the newer fourth. Strict search used a natural topic query.
++
++| Measure | Author's sets, before → lane | My baseline | Submitted | Repaired |
++| --- | --- | ---: | ---: | ---: |
++| Correctly directed audit findings | 0 → 116/120 | 0/24 | 16/24 | 16/24 |
++| Audit false alarms | 0 → 0/120 | 0/24 | 7/24 | 0/24 |
++| Newer first in forced projection | 0 → 116/120 | 0/24 | 16/24 | 16/24 |
++| Compatible pairs reordered | 0 → 0/120 | 0/24 | 7/24 | 0/24 |
++| Newer first after strict search | Unmeasured | 10/24 | 18/24 | 18/24 |
++| Projection ms per prompt | 0.13 → 0.59 | 0.120 | 0.271 | 0.266 |
++| Audit ms per vault | 1.01 → 1.51 | 0.501 | 0.620 | 0.657 |
++
++My timings are medians of three runs of seven warm sweeps. The author timed two notes.
++All 240 forced records survived with matching citations. Each flagged prompt added about 201 characters
++plus 143 if the hook asked for a choice. No private marker or private path appeared in audit or search.
++Users got the newer source first on eight more searches. Both notes reached all 24 searches.
++These are source ordering measurements. No live agent answered the questions.
++
++## Repairs
++
++- Kept the title and heading chain for all claims. Two libraries can have different reading-room hours.
++  Removed the special qualifier list and corrected a test that assumed mismatched sections could be combined.
++- Skipped clipped body text after a lost “Taslak” heading promoted a draft. Intact structured facts still qualify.
++- Preserved existing status contradictions ahead of price changes even with a one-result limit.
++- Expired earlier questions on distinct turns, including tied timestamps and feedback hints.
++  Replayed replies cannot confirm the next revision. Uppercase “YENİSİ” works and public queries omit local choices.
++
++All 24 fact-change, 66 audit and 37 feedback tests passed. I reproduced 116/120 and 0/120 on the author's sets.
++An old → repaired → old → repaired run preserved both Markdown files, usable counters and the local choice.
++
++## Limits and next step
++
++The 48 pairs now inform the repairs. Misses included “410 liraya çıktı” and meeting-time changes.
++In a separate 72-note vault, newer-first searches went from 4/12 to 12/12 submitted and 8/12 repaired.
++Four long pairs lost promotion because only excerpts arrived. Distinct revision titles also cost four audit hits
++(0/12 baseline, 12/12 submitted, 8/12 repaired). Windows remains untested.
++
++Next, carry verified heading and draft context into passage retrieval and retest those four long pairs alongside clipped drafts.
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..70ee7af02
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,96 @@
++# Verdict
++
++When Beyin detects a change between two notes in a prompt, it shows the newer fact first and lets Turkish users confirm either version with one word.
++On the synthetic development sets, the auditor caught 116 of 120 changes, up from zero, with no false alarms on 120 near misses.
++I recommend merging now as an advisory feature, with a measured rendering cost of about 0.47 ms extra per two-note prompt.
++
++## Measurement
++
++I compared release candidate `b29a5981a` with the driver’s commit `61b08a158` on Python 3.11.14.
++Each pair has its own synthetic vault with dates 2025-02-10 and 2025-05-20.
++Audit hits count only status contradictions and fact changes, with the replacement direction checked separately.
++The prompt experiment deliberately supplies both records in stale-first order to isolate the final projection.
++It does not measure retrieval recall, a live model's answers, startup, sync or the cost of saving a choice.
++
++| Result | Before | After |
++| --- | ---: | ---: |
++| Main set, correctly directed audit findings | 0/100 | 100/100 |
++| Conversational challenge, correctly directed findings | 0/20 | 16/20 |
++| False alarms across both sets | 0/120 | 0/120 |
++| Newer source first in stale-first prompts | 0/120 | 116/120 |
++| Compatible pairs reordered | 0/120 | 0/120 |
++| Audit Markdown reads and bytes | 480 / 37,642 | 480 / 37,642 |
++| Overlap comparisons, both sets | 56 | 56 |
++| Prompt records delivered, both sets | 480 | 480 |
++| Audit median, 200 main pairs | 201.078 ms | 302.033 ms |
++| Prompt projection median, 200 main pairs | 25.539 ms | 118.673 ms |
++| Audit median, 40 challenge pairs | 26.613 ms | 85.258 ms |
++| Prompt projection median, 40 challenge pairs | 4.452 ms | 23.071 ms |
++
++Each timing is the median of nine warmed sweeps on a shared machine. Counting reads was a separate pass.
++The main set added 0.47 ms per two-record prompt and 0.50 ms per two-note audit. This is a quality gain with a latency cost.
++Both sets are development data. A separate author wrote the challenge blind. Initially it scored only 3/20 changes
++and 0/20 false alarms. I then extended parsing for multiword states, date values, schedules and explicit switches.
++The revised 16/20 score is in-sample. The remaining misses are H010, H011, H026 and H035.
++These involve tracking tasks in a tool, stopping a weekly publication, abandoning a storage destination
++and moving a screening to a different venue. The grammar could not reliably link the paraphrases.
++
++From the worktree root, with Python 3.11 on PATH, repeat using
++
++```sh
++work=$(mktemp -d /tmp/beyin-facts.XXXXXX)
++export HOME="$work" TMPDIR="$work" PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
++git archive b29a5981a template/.claude/scripts | tar -x -C "$work"
++python3.11 -B bench/knowledge_changes.py --runtime "$work/template/.claude/scripts"
++python3.11 -B bench/knowledge_changes.py
++python3.11 -B tests/v3_fact_changes_test.py
++```
++
++## Verification
++
++All 19 tests in `v3_fact_changes_test` passed on Python 3.11, 3.12, 3.13 and 3.14.
++Python 3.11 also passed 66 audit tests, 37 usage/feedback tests, 16 context packing tests and all
++30 tests across the supersedes cycle, gate and diagnostics modules.
++Python 3.14 passed all 40 CLI context tests and 54 prompt signature tests, with three skipped on this host.
++Six focused `v3_hook_test` cases passed on 3.14. I limited this module to prompt delivery, client parity,
++opt-out and synthetic inputs to respect the two-minute and two-process caps.
++The integration tests use a synthetic vault and real hook subprocesses with background workers disabled.
++They cover both choices, expiry, delivery replay, changed revisions, project boundaries, private and stale
++sources, citation order, prompt clipping and byte-identical Markdown after confirmation.
++
++## Implementation and review
++
++- Under `template/.claude/scripts/`, `beyin_v3_changes.py` groups exact subjects, fields, roles, units and project scopes.
++  Inline dates take precedence over note dates. Without complete dates a unique change cue can establish order.
++  Tied dates, mixed assertions, incompatible scopes, examples and questions are reasons to abstain.
++- `beyin_v3_audit.py` extracts claims during its existing scan, bypassing the five-shared-word gate for this feature.
++  `beyin_v3.py` exposes resolved edges to reuse the existing ambiguity and cycle checks. Body links are advisory.
++  Trusted frontmatter supersession still removes the old note before delivery. Its hidden target is never added back.
++- `beyin_v3_hook_main.py` and `scripts/beyin_v3.py` compare already delivered records. Review the alignment of citations,
++  scores and excerpts after ordering, and the budget check before adding a question. `scripts/beyin_entry.py` shows both paths.
++- `beyin_v3_usage.py` stores a digest of both exact versions and the field in the existing local usage database.
++  Only the successful insert prompts. The next same-session, same-client reply within 30 minutes can be
++  `yenisi` or `eskisi`. No note content or prompt is stored by the new table. No Markdown is changed.
++  A changed source gets a new digest. The bounded history retains up to 2,000 questions.
++- `docs/v3/QUICKSTART.md` explains the interaction. `tests/fixtures/knowledge_*.json` supply the benchmark and tests.
++
++## Next steps by value
++
++1. **M** Improve confidence in generalization. Freeze the rules and label another 100 unseen pairs, especially
++   multi-clause reversals and conditional language. Report precision before changing the parser.
++2. **M** Recover some of the four missed changes. Start with paired tests for locative tool use and an explicit
++   cancellation with the same object, plus different-role negatives. Avoid guessing across unrelated roles.
++3. **S** Reduce the measured projection overhead. Profile a warmed five-record turn and skip parsing plain lines
++   without any supported predicate or field marker, then demand identical outputs on both fixtures.
++
++## Rejected approaches
++
++The old lexical overlap gate missed all labeled changes. Lowering it cannot establish a shared subject or direction.
++I rejected modification times because checkout and sync can rewrite them. I also rejected automatically archiving
++an entire note when one field changes, since other claims can still be valid.
++
++## Not checked
++
++No full suite, personal vault, live agent conversations, network services, Windows or Linux hosts.
++The prompt feature needs both sources to survive retrieval and clipping. A one-result search cannot show a comparison.
++No guarantee that a client relays the question verbatim. The CLI is read-only with respect to decisions.
+diff --git a/bench/knowledge_changes.py b/bench/knowledge_changes.py
+new file mode 100644
+index 000000000..e2a93b0ad
+--- /dev/null
++++ b/bench/knowledge_changes.py
+@@ -0,0 +1,89 @@
++"""Compare the shipped auditor and final prompt projection on identical, independent pairs."""
++import argparse
++from collections import Counter
++import json
++from pathlib import Path
++from statistics import median
++import sys
++import tempfile
++from time import perf_counter
++from types import SimpleNamespace
++from unittest.mock import patch
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++def run(runtime, fixture):
++    sys.path.insert(0, str(runtime.resolve()))
++    from beyin_v3 import pack_context
++    from beyin_v3_audit import audit_memory
++    from beyin_v3_hook import prompt_context
++
++    pairs = json.loads((ROOT / 'tests/fixtures' / fixture).read_text(encoding='utf-8'))
++    with tempfile.TemporaryDirectory(prefix='facts-bench-') as temp:
++        cases = []
++        for row in pairs:
++            vault = Path(temp) / row['id']
++            vault.mkdir()
++            records = []
++            for side, day in [('old', '2025-02-10'), ('new', '2025-05-20')]:
++                key = side + '-note'
++                source = key + '.md'
++                body = row[side]
++                (vault / source).write_text(f'---\nid: {key}\nupdated_at: {day}\n---\n{body}\n',
++                                            encoding='utf-8', newline='\n')
++                records.append(dict(id=key, source=source, text=body, updated_at=day, facts={}))
++            store = SimpleNamespace(vault_root=vault, state_dir=Path(temp) / 'state', read_only=True)
++            cases.append((row, store, pack_context(records)))
++
++        def audit():
++            counts = Counter()
++            for row, store, _ in cases:
++                report = audit_memory(store.vault_root)
++                matches = [f for f in report['findings'] if f['type'] in ('fact_change', 'status_contradiction')]
++                counts[('T' if bool(matches) == row['conflict'] else 'F') + ('P' if matches else 'N')] += 1
++                counts['scored_overlap_pairs'] += report['pairs_compared']
++                counts['ordered'] += int(bool(row['conflict'] and matches and matches[0]['newer_note'] == 'new-note.md'))
++            return counts
++
++        def render():
++            # Deliberately stale-first input isolates correction from the search engine.
++            counts = Counter()
++            for row, store, context in cases:
++                turn = prompt_context(store, 'claude', {'prompt': 'Hangi karar geçerli?'}, 5000,
++                                      lookup=('', context, False, True))
++                output = json.loads(turn.text.split('\n', 1)[1])
++                count = 'new_first' if row['conflict'] else 'reordered_negatives'
++                counts[count] += int(output['records'][0]['id'] == 'new-note')
++                counts['delivered'] += len(output['records'])
++            return counts
++
++        for measure in (audit, render):
++            work = Counter()
++            original = Path.read_bytes
++
++            def read(path):
++                raw = original(path)
++                if path.suffix == '.md':
++                    work['md_reads'] += 1
++                    work['md_bytes'] += len(raw)
++                return raw
++
++            with patch.object(Path, 'read_bytes', read):
++                result = measure()
++            times = []
++            for _ in range(9):
++                start = perf_counter()
++                current = measure()
++                times.append((perf_counter() - start) * 1000)
++                if current != result:
++                    raise RuntimeError('Inconsistent result across trials')
++            print(measure.__name__, dict(result), dict(work), f'ms/{len(cases)} (median of 9)', round(median(times), 3))
++
++
++if __name__ == '__main__':
++    parser = argparse.ArgumentParser()
++    parser.add_argument('--runtime', type=Path, default=ROOT / 'template/.claude/scripts')
++    args = parser.parse_args()
++    for name in ('knowledge_pairs.json', 'knowledge_holdout.json'):
++        run(args.runtime, name)
+diff --git a/docs/v3/QUICKSTART.md b/docs/v3/QUICKSTART.md
+index 91bb35523..0ed363683 100644
+--- a/docs/v3/QUICKSTART.md
++++ b/docs/v3/QUICKSTART.md
+@@ -132,6 +132,22 @@ python3 beyin.py audit knowledge/not.md
+ 
+ Notları birbirine benzerlik ve olası durum çelişkisi için karşılaştırır, değiştirmez. Bulgular öneridir. Liste `--limit` (varsayılan 20) ile kesilir, o zaman toplam sayı da yazar (`findings_total`). Arşiv ve şablon klasörleri vault taramasında atlanır. Sıralama notun kendi `created`/`updated` tarihinden gelir, dosya tarihinden değil; tarih eşit, geçersiz ya da eksikse durum değişikliği çıkarılmaz.
+ 
++### İki farklı fiyat bulursan
++
++Örneğin şubatta “Atlas Pro fiyatı 49 dolar”, mayısta “Atlas Pro fiyatı artık 59 dolar” yazmış olabilirsin.
++`audit` bu kısa notları da karşılaştırır. `context` veya otomatik bağlam iki kaynağı da gösteriyorsa Beyin
++yeni bilgiyi öne alır ve önceki kaynağı adlandırır (`fact_change`). Aylık ve yıllık ücretleri ayrı tutar.
++Farklı başlıklar altındaki bilgileri ayrı konular sayar. Bir notun yalnızca bir bölümü gösteriliyorsa
++o bölümden değişiklik çıkarmaz. Böyle bir durumda tam notları `audit` ile karşılaştırabilirsin.
++Satırın kendi tarihi not tarihinden önce gelir. Tarih eksikse “Jira'yı bıraktık” gibi açık bir değişiklik
++ifadesi de sıralamayı belirleyebilir. Gövdedeki `Supersedes: [[eski-plan]]` yalnızca bir ipucudur.
++Bir notu kalıcı olarak aramadan çıkarmak için [üstbilgide supersedes](MARKDOWN.md#supersedes-references) kullan.
++
++Ajan “Hangisi geçerli?” diye sorarsa **yenisi** veya **eskisi** yaz. Aynı oturumda, bir sonraki iletide
++ve 30 dakika içinde yanıtlayabilirsin. Yanıt vermesen de aynı alan ve aynı iki not sürümü için soru
++tekrarlanmaz. Seçim bu cihazda kalır, notlara dokunmaz. Notlardan biri değişirse Beyin yeniden değerlendirir.
++Arama ve `audit` komutları kendi başlarına soru kaydetmez.
++
+ ## Gözlemler: `observation`
+ 
+ Ajanın, kullanıcının bir oturumda gösterdiği eğilimi önce yerelde bekletmesi, ancak kullanıcı onaylarsa nota yazması içindir.
+diff --git a/scripts/beyin_entry.py b/scripts/beyin_entry.py
+index af829805e..7eae32146 100644
+--- a/scripts/beyin_entry.py
++++ b/scripts/beyin_entry.py
+@@ -2758,6 +2758,11 @@ def human_result(result, command, installed_version=None):
+         records = result.get('records', [])
+         message = '\n\n'.join(plain_text(r.get('source', '')) + '\n' + terminal_text(r.get('text', ''))
+                                 for r in records) or 'Eslesen kaynak bulunamadi.'
++        change = result.get('fact_change')
++        if change:
++            newer, older = plain_text(change['newer_note']), plain_text(change['older_note'])
++            selected = ' Seçiminiz ' + change['confirmed'] + '.' if change.get('confirmed') else ''
++            message = f'Yeni kayıt {newer}, önceki kayıt {older}.{selected}\n\n' + message
+         if result.get('hint'):
+             message += '\n' + plain_text(result['hint'])
+     elif command == 'project-scope':
+diff --git a/scripts/beyin_v3.py b/scripts/beyin_v3.py
+index f254e09ef..f3e7a8503 100644
+--- a/scripts/beyin_v3.py
++++ b/scripts/beyin_v3.py
+@@ -4985,6 +4985,17 @@ def main(argv=None, return_result=False, outside_check=True):
+                     }
+                     if withheld:
+                         result['source_sync']['privacy_frontmatter_count'] = withheld
++            if not args.jev and not args.list_mode and also is None and len(result.get('records', [])) > 1:
++                try:
++                    from beyin_v3_changes import prioritize
++                    from beyin_v3_usage import version_warnings
++                    local = params['audience'] == 'internal'
++                    warnings = version_warnings(state, result['records']) if local else {}
++                    change, _ = prioritize(result, vault, state, query=params['query'], warnings=warnings, local=local)
++                    if change:
++                        result['fact_change'] = change
++                except (ImportError, OSError, ValueError):
++                    pass
+             # Diagnose only the final delivered payload, never hidden/stale/unselected
+             # records. This is lexical coverage, not evidence that a topic is absent.
+             def delivered_text(value):
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 5cd474920..1d1f3b69b 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -912,7 +912,7 @@ def _supersedes_matches(value, by_id, by_path, by_name, origin=""):
+             if ("/" + _link_fold(str(record.get("source", "")).replace("\\", "/").strip("/"))).endswith(suffix)]
+ 
+ 
+-def resolve_supersedes(records):
++def resolve_supersedes(records, *, replacements=None):
+     """Resolve trusted supersedes references to record ids and report links that do nothing.
+ 
+     A value is an explicit id, else a vault path (with or without .md) or [[link]] by its whole
+@@ -962,6 +962,8 @@ def resolve_supersedes(records):
+                          "reason": "supersedes reference is part of a cycle"})
+         else:
+             retired.add(target["id"])
++            if replacements is not None:
++                replacements.append((record["id"], target["id"]))
+     return retired, dead
+ 
+ 
+diff --git a/template/.claude/scripts/beyin_v3_audit.py b/template/.claude/scripts/beyin_v3_audit.py
+index 4882faf50..9c4fb8256 100644
+--- a/template/.claude/scripts/beyin_v3_audit.py
++++ b/template/.claude/scripts/beyin_v3_audit.py
+@@ -11,7 +11,6 @@ Local-first, deterministic, and strictly read-only:
+ from __future__ import annotations
+ 
+ from collections import Counter
+-from datetime import datetime, timezone
+ import functools
+ import os
+ from pathlib import Path
+@@ -44,6 +43,7 @@ from beyin_v3 import (
+ )
+ from beyin_v3_sync import _hash, parse as _parse_note
+ from beyin_v3_triage import _heading_title
++from beyin_v3_changes import describe, detect, extract, iso_instant
+ 
+ 
+ _WORD_RE = re.compile(r'\w+', re.UNICODE)
+@@ -387,6 +387,10 @@ def _candidate(path: Path, rel_path: str, meta: dict, body: str) -> dict:
+         # The id sync gives the record, so `supersedes: [<id>]` from note-create resolves here too.
+         'id': note_id if isinstance(note_id, str) and note_id else 'md-' + _hash(rel_path)[:24],
+         'path': rel_path,
++        'source': rel_path,
++        'project': meta.get('project'),
++        'kind': meta.get('kind'),
++        'assertions': extract(dict(meta, text=body)),
+         'full_path': path,
+         'title': title,
+         'tokens': body_tokens | title_tokens,
+@@ -408,13 +412,8 @@ def parse_date_to_timestamp(val: str | None) -> float | None:
+     # The offset may be basic (+0300), as `date +%FT%T%z` and Templater's ZZ write it.
+     if not isinstance(val, str):
+         return None
+-    val_str = val.strip()
+-    if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}'
+-                        r'(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])?)?', val_str):
+-        return None
+     try:
+-        dt = datetime.fromisoformat(val_str.replace('Z', '+00:00'))
+-        return (dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt).timestamp()
++        return iso_instant(val.strip()).timestamp()
+     except (ValueError, OverflowError):
+         return None
+ 
+@@ -755,11 +754,26 @@ def audit_memory(
+                         elif f:
+                             findings.append(f)
+ 
+-    # Sort findings: status contradictions first, then highest overlap. A short note inside
++    # Short changes need no shared word threshold. Use the same eligible pool, including
++    # the read-on-request target, and the assertions extracted during the first read.
++    active = [c for c in pool if c['id'] not in retired and not c['capture_url']
++              and (c['project'] is None or isinstance(c['project'], str))]
++    changes = detect(active, vault=vault, prepared={c['source']: c['assertions'] for c in active})
++    changes_by_pair = {}
++    for change in changes:
++        pair = frozenset((change.new['source'], change.old['source']))
++        if not target_rel or target_rel in pair:
++            changes_by_pair.setdefault(pair, dict(type='fact_change', severity='warning', **describe(change)))
++    if changes_by_pair:
++        findings = [f for f in findings if f['type'] == 'status_contradiction'
++                    or frozenset((f['newer_note'], f['older_note'])) not in changes_by_pair]
++        findings.extend(changes_by_pair.values())
++
++    # Keep explicit status warnings ahead of advisory changes, then highest overlap. A short note inside
+     # a long one also overlaps fully, so jaccard puts real copies ahead of it. Pairs come out of set
+     # order, which changes between runs, so equal findings go by path: the limit keeps the same ones.
+-    type_priority = {'status_contradiction': 0, 'near_duplicate': 1, 'substantial_overlap': 2}
+-    findings.sort(key=lambda item: (type_priority.get(item['type'], 3), -item['overlap'], -item['jaccard'],
++    type_priority = {'status_contradiction': 0, 'fact_change': 1, 'near_duplicate': 2, 'substantial_overlap': 3}
++    findings.sort(key=lambda item: (type_priority.get(item['type'], 4), -item.get('overlap', 0), -item.get('jaccard', 0),
+                                     item['older_note'], item['newer_note']))
+     findings_total = len(findings)
+     findings = findings[:limit]
+@@ -811,6 +825,9 @@ def format_audit_human(report: dict) -> str:
+         lines.append("Belirgin bir tekrar, celiski veya guncellik sorunu tespit edilmedi; hafiza durumu dengeli.")
+         return '\n'.join(lines)
+ 
++    for change in (f for f in findings if f.get('type') == 'fact_change'):
++        lines.append(f"Yeni bilgi adayi: {change['newer_note']} {change.get('newer_date', '')}".rstrip())
++        lines.append(f"  Onceki kaynak: {change['older_note']} {change.get('older_date', '')}".rstrip())
+     contradictions = [f for f in findings if f.get('type') == 'status_contradiction']
+     duplicates = [f for f in findings if f.get('type') == 'near_duplicate']
+     overlaps = [f for f in findings if f.get('type') == 'substantial_overlap']
+diff --git a/template/.claude/scripts/beyin_v3_changes.py b/template/.claude/scripts/beyin_v3_changes.py
+new file mode 100644
+index 000000000..59b6a159b
+--- /dev/null
++++ b/template/.claude/scripts/beyin_v3_changes.py
+@@ -0,0 +1,381 @@
++"""Conservative fact changes in already eligible Markdown. No note reads or writes."""
++from collections import defaultdict, namedtuple
++from datetime import date, datetime, timezone
++from itertools import chain
++from pathlib import Path
++import re
++import sys
++import unicodedata
++
++_HERE = str(Path(__file__).resolve().parent)
++if _HERE not in sys.path:
++    sys.path.insert(0, _HERE)
++from beyin_v3 import (BLOCKED_SCOPE, RECENCY_ALIASES, _status_allowed, _status_word, _tokens, _trusted_record,
++                      effective_visibility, iso_date_text, read_project_scopes, record_scope, resolve_supersedes)
++
++# Keep Turkish accents in identities. Never stem names, discard qualifiers or compare
++# different units. In particular, two positive "we use" statements are compatible.
++Claim = namedtuple('Claim', 'key value stamp changed line')
++Change = namedtuple('Change', 'new old basis latest previous members')
++_DATES = ('updated_at', *RECENCY_ALIASES, 'modified_at', 'created_at', 'created', 'date')
++_ISO = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ](?:[01][0-9]|2[0-3]):[0-5][0-9]'
++                  r'(?::[0-5][0-9](?:\.[0-9]+)?)?(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])?)?')
++_MONTHS = 'ocak şubat mart nisan mayıs haziran temmuz ağustos eylül ekim kasım aralık'.split()
++_DATE = r'\d{4}[-/]\d\d[-/]\d\d|\d\d[./-]\d\d[./-]\d{4}|\d{1,2} [a-zçğıöşü]+ \d{4}'
++_PREFIX = re.compile(rf'^(?:as of )?\[?({_DATE})(?:\]|[:,]| [—–-]| itibarıyla) +')
++_SUFFIX = re.compile(rf' \(({_DATE})\)$')
++_MONEY = r'\$|€|₺|usd|dolar|dollars?|tl|try|eur|avro|euro'
++_AMOUNT = re.compile(rf'(?:(?P<before>{_MONEY}) *)?(?P<n>\d+(?:[.,]\d+)*)(?: *(?P<after>{_MONEY}))?'
++                     r'(?: *(?:/ *|per )(?P<unit>\w+))?')
++_PRICE = re.compile(r'((?:.+? )?(?:fiyat[ıi]?|ücreti?|bedeli|price|fee))(?: is)?[: ]+(.+)')
++_FIELD = re.compile(r'(?:.+ )?(?:sürümü?|durumu?|dili|veri ?tabanı|bölgesi|sorumlusu|sahibi|tarihi|süresi|'
++                    r'kontenjanı?|biçimi|formatı|kota|sınırı|sıklığı|zaman aşımı|port|status|owner|branch|'
++                    r'version|retention|database|limit|capacity|deadline)')
++_NAMED_FIELD = re.compile(r'(.+ (?:tarihi|süresi|kontenjanı|biçimi|formatı|sürümü|sınırı|sorumlusu)) (.+)')
++_STATUS = re.compile(r'devam ediyor|\w+ (?:edildi|aşamasında|açık|kapalı)|in progress|on hold')
++_STATES = {'açık': 'access', 'kapalı': 'access', 'ücretli': 'charge', 'ücretsiz': 'charge',
++           'destekleniyor': 'support', 'desteklenmiyor': 'support',
++           'gerekiyor': 'requirement', 'gerekmiyor': 'requirement',
++           'zorunlu': 'required', 'zorunlu değil': 'required'}
++_WEEKLY = re.compile(r"(.+) her (pazartesi|salı|çarşamba|perşembe|cuma|cumartesi|pazar) saat "
++                     r"([01]?\d|2[0-3])[.:]([0-5]\d)(?:'[dt][ae])? (\w+)")
++_PERIOD = re.compile(r'(.+) (günlük|haftalık|aylık|yıllık) (yenileniyor|yayımlanıyor|ödeniyor)')
++_DURATION = {'gün': 86400, 'hafta': 604800, 'day': 86400, 'days': 86400, 'weeks': 604800,
++             'saniye': 1, 'dakika': 60, 'saat': 3600}
++_NON_ASSERTION = re.compile(r'\b(?:örnek(?:ler)?|taslak|öneri|eskiden|geçmiş|eski|olas[ıi]|belki|olabilir|olursa|'
++                            r'proposed|draft|examples?|history|previously|maybe|if|was|would|should|could)\b')
++_TOOL = r"[\w.+#-]+"
++_TR_STOP = re.compile(rf"(?<!\S)({_TOOL})(?:'(?:y?[ıiuü]|[dt][ae]n))? (?:kullanmayı |kullanmaktan )?"
++                      rf"(bıraktık|vazgeçtik|bıraktım|vazgeçtim)(?:, {_TOOL} kullanıyoruz)?$")
++# An explicit swap can be expressed by the destination ('da / 'ya) instead of "kullanıyoruz".
++_DESTINATION = re.compile(rf"(.+?) (?:({_TOOL}) yerine )?({_TOOL})'(?:[dt][ae]|y?[ae]) "
++                          r"((?:\w+ )?\w+yoruz)")
++_CLOSURE = re.compile(rf"(?:(.+) )?{_TOOL} kullanıyoruz\. ({_TOOL}) (?:hesabını kapattık|kullanmayı bıraktık)")
++_EN_USE = re.compile(rf'we (use|no longer use|stopped using|dropped|left) ({_TOOL})')
++_EN_SWITCH = re.compile(rf'we (?:switched from ({_TOOL}) to {_TOOL}|replaced ({_TOOL}) with {_TOOL}|'
++                        rf'use {_TOOL} instead of ({_TOOL}))')
++_LINK = re.compile(r'(?:supersedes: *(\[\[[^\[\]]+\]\])|(?:bu (?:not|karar) )?(\[\[[^\[\]]+\]\]) '
++                   r'(?:başlıklı notun )?yerine (?:geçer|bu karar geçerli))(?:\.(?: .*)?)?', re.I)
++
++
++def _norm(text):
++    text = unicodedata.normalize('NFC', text).replace('’', "'")
++    return ' '.join((word if word.isascii() else word.replace('İ', 'i').replace('I', 'ı')).casefold()
++                    for word in text.split())
++
++
++def iso_instant(text):
++    """ISO, with or without an offset. Naive timestamps use the auditor's UTC convention."""
++    if not text or not _ISO.fullmatch(text):
++        raise ValueError
++    dt = datetime.fromisoformat(text)
++    return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
++
++
++def _stamp(raw):
++    """An invalid written date cannot silently fall back to an older date or mtime."""
++    if not isinstance(raw, str):
++        raise ValueError
++    if re.fullmatch(r'\d{1,2} [a-zçğıöşü]+ \d{4}', raw):
++        day, month, year = raw.split()
++        raw = f'{year}-{_MONTHS.index(month)+1:02}-{int(day):02}'
++    return iso_instant(iso_date_text(raw)).replace(tzinfo=None)
++
++
++def _amount(value, price):
++    m = _AMOUNT.fullmatch(value)
++    if not m or (m['before'] and m['after']):
++        return
++    unit = m['before'] or m['after']
++    if not unit and not price:
++        return
++    currency = ('' if not unit else 'TRY' if unit in ('tl', '₺', 'try') else
++                'EUR' if unit in ('€', 'eur', 'euro', 'avro') else 'USD')
++    number = m['n']
++    if re.fullmatch(r'\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?', number):
++        number = number.replace('.', '')
++    elif re.fullmatch(r'\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?', number):
++        number = number.replace(',', '')
++    if re.fullmatch(r'\d+(?:[.,]\d{1,2})?', number):
++        whole, _, part = number.replace(',', '.').partition('.')
++        return currency, m['unit'] or '', int(whole + part.ljust(2, '0'))
++
++
++def _use(line):
++    if line.startswith('we '):
++        clause, _, role = line.partition(' for ')
++        if m := _EN_USE.fullmatch(clause):
++            return 'we', role, m[2], m[1] == 'use', m[1] != 'use'
++        if m := _EN_SWITCH.fullmatch(clause):
++            return 'we', role, next(x for x in m.groups() if x), False, True
++        return
++    # Keep the whole role ("testlerde", "arşiv için", ...) on both sides.
++    if m := _CLOSURE.fullmatch(line):
++        return 'we', m[1] or '', m[2], False, True
++    if m := _DESTINATION.fullmatch(line):
++        return 'we', m[1] + ' ' + m[4], m[2] or m[3], not m[2], bool(m[2])
++    if m := _TR_STOP.search(line):
++        role = line[:m.start()].strip()
++        return 'I' if m[2].endswith('m') else 'we', role, m[1], False, True
++    if not line.endswith((' kullanıyoruz', ' kullanmıyoruz', ' kullanıyorum', ' kullanmıyorum', ' geçtik')):
++        return
++    subject, _, verb = line.rpartition(' ')
++    subject, instead, other = subject.partition(' yerine ')
++    if verb == 'geçtik':
++        if not instead or not re.fullmatch(r"[\w.+#-]+'y?[ae]", other):
++            return
++    elif instead and (verb not in ('kullanıyoruz', 'kullanıyorum')
++                      or not re.fullmatch(r'[\w.+#-]+(?: [\w.+#-]+)?', other)):
++        return
++    role, _, tool = subject.rpartition(' ')
++    tool = re.sub(r"'y?[ıiuü]$", '', tool)
++    if re.fullmatch(_TOOL, tool):
++        return 'I' if verb.endswith('m') else 'we', role, tool, not instead and 'mıyor' not in verb, bool(instead)
++
++
++def _parse(line, subject):
++    """Return (slot, canonical value, explicit change) only for a whole assertion."""
++    changed = 'artık' in line.split() or ' now ' in line or line.endswith(' oldu')
++    line = re.sub(r'(?:^| )artık | now ', ' ', line).strip().removesuffix(' oldu')
++    if used := _use(line):
++        actor, role, tool, active, switched = used
++        return ('use', actor, role, tool), active, changed or switched
++    if m := _WEEKLY.fullmatch(line):
++        return ('schedule', m[1], m[5]), (m[2], int(m[3]), int(m[4])), changed
++    if m := _PERIOD.fullmatch(line):
++        return ('frequency', m[1], m[3]), m[2], changed
++    if ':' not in line:
++        line = re.sub(r' (?:yeniden )?açıldı$', ' açık', line)
++        line = re.sub(r' (?:kapandı|kapatıldı)$', ' kapalı', line)
++        for word, field in _STATES.items():
++            if line.endswith(' ' + word):
++                label = line[:-len(word)].strip()
++                if field == 'access':
++                    label = re.sub(r' \w+ nedeniyle$', '', label)
++                return (field, label), word, changed
++    price = _PRICE.fullmatch(line)
++    if named := price or _NAMED_FIELD.fullmatch(line):
++        label, value = named.groups()
++    else:
++        label, sep, value = line.partition(':')
++        if not sep:
++            return
++        label, value = label.strip(), value.strip()
++    if not re.fullmatch(r"[\w][\w .+#'/-]*", label):
++        return
++    if ' ' not in label and not subject:
++        return
++    if money := _amount(value, price):
++        return ('money', label, money[0], money[1]), money[2], changed
++    if not _FIELD.fullmatch(label):
++        return
++    if m := re.fullmatch(rf"({_DATE})('y?[ae] (?:uzatıldı|ertelendi|alındı))?", value):
++        value = _stamp(m[1])
++        changed |= bool(m[2])
++    elif m := re.fullmatch(r'(\d+) (\w+)', value):
++        if m[2] in _DURATION:
++            return ('duration', label), int(m[1]) * _DURATION[m[2]], changed
++        return ('count', label, m[2]), int(m[1]), changed
++    elif not (re.fullmatch(r'[\w.+#-]+', value) or
++              (label.endswith(('durum', 'durumu', 'status')) and _STATUS.fullmatch(value))):
++        return
++    return ('field', label), value, changed
++
++
++def extract(record, *, today=None):
++    """Extract once per note. A mixed account of one slot is not a current assertion."""
++    # A clipped passage may omit a draft heading, a fence or a second value.
++    # Structured facts are carried intact even when the body is shortened.
++    text = '' if record.get('text_truncated') else record.get('text', '')
++    lines = text.split('\n')
++    if any(token in text for token in ('```', '~~~', '<!--', '%%')):
++        from beyin_v3_passage import visible_lines
++        lines = visible_lines(lines)
++    facts = record.get('facts')
++    if not isinstance(facts, dict):
++        facts = {}
++    name = facts.get('subject') or record.get('subject') or record.get('title')
++    subject = _norm(name) if isinstance(name, str) else ''
++    structured = [f'{k}: {v}' for k, v in facts.items() if type(v) in (str, int, float) and k != 'subject']
++    raw_date = next((record[k] for k in _DATES if record.get(k)), None)
++    claims, links, headings = {}, [], {0: subject} if subject else {}
++    for lineno, raw in enumerate(chain(structured, lines), 1 - len(structured)):
++        if not raw or len(raw) > 220 or raw.startswith(('    ', '\t')):
++            continue
++        raw = re.sub(r'^[-*+] ', '', raw.strip()).replace('**', '')
++        if heading := re.match(r'^(#{1,6}) +(.+)', raw):
++            level = len(heading[1])
++            headings = {n: h for n, h in headings.items() if n < level}
++            headings[level] = _norm(heading[2])
++            subject = ' / '.join(headings.values())
++            continue
++        if (not raw or raw.startswith(('>', '#')) or any(c in raw for c in '?`"“”\0')
++                or _NON_ASSERTION.search(subject)):
++            continue
++        line = _norm(raw.removesuffix('.'))
++        when = raw_date
++        if m := _PREFIX.match(line) or _SUFFIX.search(line):
++            when = m[1]
++            line = line[:m.start()] + line[m.end():]
++        try:
++            if lineno > 0 and (link := _LINK.fullmatch(raw)):
++                if not when or _stamp(when).date() <= (today or date.today()):
++                    links.append(link[1] or link[2])
++                continue
++            if _NON_ASSERTION.search(line):
++                continue
++            parsed = _parse(line, subject)
++            if not parsed:
++                continue
++            slot, value, changed = parsed
++            # Even a complete phrase like "Çalışma salonu açık" can belong to one branch.
++            if subject:
++                slot += (subject,)
++            if lineno <= 0:
++                slot += tuple(_norm(str(facts.get(k, ''))) for k in ('currency', 'period', 'unit'))
++            claim = Claim(slot, value, _stamp(when) if when else None, changed, max(lineno, 0))
++        except (ValueError, OverflowError):
++            continue
++        if slot in claims and claims[slot] != claim:
++            claims[slot] = None
++        else:
++            claims[slot] = claim
++    return [c for c in claims.values() if c], links
++
++
++def detect(records, *, vault=None, today=None, prepared=None):
++    """One newest and one preceding distinct value per slot, regardless of retrieval order."""
++    today = today or date.today()
++    groups, refs, sources = defaultdict(list), [], {}
++    for record in records:
++        if (not _trusted_record(record) or effective_visibility(record) not in ('internal', 'public')
++                or not _status_allowed(record, None) or record.get('kind') in ('task', 'receipt')
++                or record.get('generated') or _status_word(record) in ('draft', 'taslak')):
++            continue
++        claims, links = prepared[record['source']] if prepared is not None else extract(record, today=today)
++        sources[record['id']] = record
++        refs.append(dict(id=record['id'], source=record['source'], supersedes=links))
++        for claim in claims:
++            if not claim.stamp or claim.stamp.date() <= today:
++                groups[claim.key].append((record, claim))
++    edges = []
++    if any(r['supersedes'] for r in refs):
++        resolve_supersedes(refs, replacements=edges)
++    if not edges and not any(len(items) > 1 for items in groups.values()):
++        return []
++    try:
++        scopes = read_project_scopes(vault) if vault else None
++    except (OSError, ValueError):
++        return []  # A malformed scope map cannot establish a shared subject.
++
++    def scope(record):
++        project = record_scope(record, scopes) if scopes else record.get('project')
++        if project is not None:
++            return project
++        path = record['source'].split('/')
++        return tuple(path[:2]) if len(path) > 2 and path[0] == 'projects' else None
++
++    # Collapse chains after the core's ambiguity and cycle checks. Two competing
++    # successors supply no unique head. Body links never retire a Markdown note.
++    result, successors, children = [], defaultdict(set), defaultdict(list)
++    for new, old in edges:
++        project = scope(sources[new])
++        if project != BLOCKED_SCOPE and project == scope(sources[old]):
++            successors[old].add(new)
++    for old, heads in successors.items():
++        if len(heads) == 1:
++            children[next(iter(heads))].append(old)
++    for new in children:
++        if new in successors:
++            continue
++        for old in children[new]:
++            members = [new, old]
++            for node in iter(members):
++                if node != new:
++                    members.extend(children.get(node, ()))
++            result.append(Change(sources[new], sources[old], 'supersedes', None, None, tuple(members)))
++    for group in groups.values():
++        if len(group) < 2:
++            continue
++        scoped = defaultdict(list)
++        for record, claim in group:
++            if record['id'] not in successors:
++                scoped[scope(record)].append((record, claim))
++        for project, items in scoped.items():
++            if project == BLOCKED_SCOPE or len(items) < 2:
++                continue
++            if all(c.stamp for _, c in items):
++                items.sort(key=lambda pair: (pair[1].stamp, pair[0]['source']), reverse=True)
++                basis = 'date'
++            elif len(items) == 2 and items[0][1].changed != items[1][1].changed:
++                items.sort(key=lambda pair: pair[1].changed, reverse=True)
++                basis = 'change'
++            else:
++                continue
++            new, latest = items[0]
++            for old, previous in items[1:]:
++                if latest.value != previous.value:
++                    if basis != 'date' or latest.stamp != previous.stamp:
++                        result.append(Change(new, old, basis, latest, previous, tuple(r['id'] for r, _ in items)))
++                    break
++    return result
++
++
++def describe(change):
++    """Paths and dates only. The lines stay in their original, already visible records."""
++    info = {'newer_note': change.new['source'], 'older_note': change.old['source'], 'basis': change.basis}
++    if change.latest:
++        field, label = change.latest.key[:2]
++        info['field'] = label.split()[-1] if field == 'field' else field
++        for key, claim in (('newer_date', change.latest), ('older_date', change.previous)):
++            if claim.line:
++                info[key.replace('_date', '_line')] = claim.line
++            if claim.stamp:
++                info[key] = claim.stamp.isoformat().removesuffix('T00:00:00')
++    return info
++
++
++def prioritize(context, vault, state, *, query='', warnings=(), local=True):
++    """Reorder just the conflicting slots after admission and clipping. Never add a source.
++
++    One update per turn. A negative exact-version vote disqualifies that source.
++    No question for a replacement the author already linked explicitly.
++    """
++    records = context['records']
++    changes = detect([r for r in records if r['id'] not in warnings], vault=vault)
++    if not changes:
++        return None, None
++    positions = {r['id']: i for i, r in enumerate(records)}
++    def first(change):
++        return min(positions[key] for key in change.members)
++
++    earliest = min(map(first, changes))
++    choices = [c for c in changes if first(c) == earliest]
++    if len(choices) > 1:
++        terms = _tokens(query)
++        scores = [len(terms & _tokens(' '.join(c.latest.key[1:]))) if c.latest else len(terms)+1 for c in choices]
++        if scores.count(max(scores)) != 1:
++            return None, None
++        change = choices[scores.index(max(scores))]
++    else:
++        change = choices[0]
++    info = describe(change)
++    question = answer = None
++    if local and change.latest:
++        from beyin_v3_usage import fact_choice
++        question, answer = fact_choice(state, change.new, change.old, change.latest.key)
++        if answer in ('yenisi', 'eskisi'):
++            info['confirmed'] = answer
++    prefer = change.old if answer == 'eskisi' else change.new
++    a, b = first(change), positions[prefer['id']]
++    if a != b:
++        for key in ('records', 'citations'):
++            items = context[key]
++            items[a], items[b] = items[b], items[a]
++        for key in ('sources', 'scores'):
++            items = getattr(context, key, None)
++            if items and len(items) == len(records):
++                ordered = list(items)
++                ordered[a], ordered[b] = ordered[b], ordered[a]
++                setattr(context, key, tuple(ordered))
++    return info, question
+diff --git a/template/.claude/scripts/beyin_v3_hook_main.py b/template/.claude/scripts/beyin_v3_hook_main.py
+index 0bf049cb8..13a4ab4fd 100644
+--- a/template/.claude/scripts/beyin_v3_hook_main.py
++++ b/template/.claude/scripts/beyin_v3_hook_main.py
+@@ -2058,6 +2058,27 @@ def prompt_context(store, harness, payload, limit, *, lookup=None, warning='', s
+             closing -= 1  # the envelope's final "}"
+         except ValueError:
+             envelope = None
++        if isinstance(envelope, dict) and len(delivered['records']) > 1:
++            try:
++                from beyin_v3_changes import prioritize
++                change, question = prioritize(delivered, store.vault_root, state, query=query,
++                                              warnings=getattr(context, 'local_feedback', {}))
++                if change:
++                    # Only permute the delivery views. The full records also contain
++                    # hidden bookkeeping, which must never enter the client envelope.
++                    order = {r['id']: i for i, r in enumerate(delivered['records'])}
++                    for key in ('records', 'citations'):
++                        envelope[key].sort(key=lambda row: order[row['id']])
++                    text = prefix + json.dumps(envelope, ensure_ascii=False) + text[closing+1:]
++                    annexed = (text[:closing] + ', "fact_change": ' + json.dumps(change, ensure_ascii=False)
++                               + text[closing:])
++                    if (len(notice) + len(annexed) <= limit
++                            and client_rebudget(harness, limit, notice + annexed) is None):
++                        closing += len(annexed) - len(text)
++                        text = annexed
++                        delivered.fact_question = question
++            except (ImportError, OSError, ValueError):
++                pass  # A broken optional scope file cannot cost the underlying search.
+         if missing and isinstance(envelope, dict) and envelope and "unmatched_terms" not in envelope:
+             annexed = (text[:closing] + ', "unmatched_terms": ' + json.dumps(missing, ensure_ascii=False)
+                        + text[closing:])
+@@ -2619,6 +2640,11 @@ def main(*, grant_origin=None, gate=None):
+                 usage_session = session_key(payload.get('session_id'))
+                 if turn and event == 'UserPromptSubmit':
+                     fb_hint = feedback_hint(state, prompt_text(payload), session=usage_session, vault=vault)
++                    reply = prompt_text(payload).strip().replace('İ', 'i').casefold()
++                    if reply in ('yenisi', 'eskisi') and settings['context_mode'] == 'turn':
++                        from beyin_v3_usage import answer_fact
++                        if answer_fact(state, usage_session, args.harness, reply, turn=turn):
++                            notice += f'Beyin: önceki bilgi çelişkisinde {reply} seçildi. Notlar değişmedi.\n'
+                 if fb_hint:
+                     notice = (notice + "\n" + fb_hint) if notice else fb_hint
+             except Exception:
+@@ -2819,9 +2845,7 @@ def main(*, grant_origin=None, gate=None):
+                     pass
+             usage_records = []
+ 
+-            def record_usage(records):
+-                if not records and fb_hint:
+-                    return  # Keep the target for this explicit feedback request.
++            def record_usage(records, question=None):
+                 try:
+                     if not turn or time.monotonic() - started >= HOOK_BUDGET - 0.1:
+                         if not fb_hint:
+@@ -2831,7 +2855,8 @@ def main(*, grant_origin=None, gate=None):
+                     from beyin_v3_usage import record_injected
+                     # A prompt may both refer to the previous note and fetch a newer
+                     # revision. Count the latter without retargeting the visible hint.
+-                    record_injected(state, records, session=usage_session, turn=turn, keep_target=bool(fb_hint))
++                    return record_injected(state, records, session=usage_session, turn=turn,
++                                           keep_target=bool(fb_hint), question=question)
+                 except Exception:
+                     pass  # Optional counters cannot break context delivery.
+ 
+@@ -2847,6 +2872,7 @@ def main(*, grant_origin=None, gate=None):
+                 except Exception:
+                     own_notice, own_card = '', ''
+             identity_block = ''
++            fact_question = None
+             if event == 'SessionStart' or relevant(query):
+                 # Claude Code and Antigravity send a working directory, not a project (#288, #403).
+                 # A project found from it selects the project rules only: as a retrieval scope it
+@@ -2962,6 +2988,7 @@ def main(*, grant_origin=None, gate=None):
+                     except Exception:
+                         pass
+                 usage_records = delivered.get("records", [])
++                fact_question = getattr(delivered, 'fact_question', None)
+                 try:
+                     # Records held back as already delivered this session still anchor the topic (#363).
+                     if duplicates:
+@@ -2989,7 +3016,14 @@ def main(*, grant_origin=None, gate=None):
+                 # A roomy opening already shows the whole card; dropping the copy only shortens it.
+                 notice = notice.replace(own_notice, '', 1)
+             shown = fit_client(args.harness, (notice + text)[:limit])
+-            record_usage(usage_records if shown == notice + text else [])
++            question = None
++            if fact_question and usage_session and shown == notice + text and not has_opt_out(prompt_text(payload)):
++                ask = ('\nBeyin: fact_change için iki bilgiyi kaynaklarıyla göster ve bir kez sor. '
++                       'Hangisi geçerli? Tek kelimeyle “yenisi” veya “eskisi” yazabilirsiniz.')
++                if len(shown + ask) <= limit and client_rebudget(args.harness, limit, shown + ask) is None:
++                    question = (fact_question, args.harness)
++            if record_usage(usage_records if shown == notice + text else [], question) and question:
++                shown += ask
+             remember_notice(shown)
+             # The base render still passes the original byte guard independently.
+             output = response(shown + identity_block)
+diff --git a/template/.claude/scripts/beyin_v3_usage.py b/template/.claude/scripts/beyin_v3_usage.py
+index 048e0ef63..7c94f9773 100644
+--- a/template/.claude/scripts/beyin_v3_usage.py
++++ b/template/.claude/scripts/beyin_v3_usage.py
+@@ -201,11 +201,11 @@ def _gap_stat(state, session):
+         return None
+ 
+ 
+-def record_injected(state, records, *, session, turn, now=None, keep_target=False):
+-    """Record the delivered projection in one non-waiting transaction."""
++def record_injected(state, records, *, session, turn, now=None, keep_target=False, question=None):
++    """Return True only to the delivery that won a new, version-bound question."""
+     gap = _gap_stat(state, session)
+     try:
+-        won = _record_injected(state, records, session, turn, now, keep_target)
++        won = _record_injected(state, records, session, turn, now, keep_target, question)
+     except (OSError, ValueError, sqlite3.Error):
+         if not keep_target:
+             missed_delivery(state, session)
+@@ -213,9 +213,18 @@ def record_injected(state, records, *, session, turn, now=None, keep_target=Fals
+     # A replay, older delivery or failed commit cannot restore a binding.
+     if won and gap and gap == _gap_stat(state, session):
+         remove_file(_gap(state, session))
++    return won == 'asked'
+ 
+ 
+-def _record_injected(state, records, session, turn, now, keep_target):
++def _has_fact_choices(db):
++    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='fact_choices'").fetchone()
++
++
++def _delivery_id(session, turn):
++    return hashlib.sha256((str(session) + ":" + turn).encode("utf-8")).hexdigest()
++
++
++def _record_injected(state, records, session, turn, now, keep_target, question):
+     records = [r for r in records if _trackable(r)]
+     targets = {r["id"]: r["source"] for r in records}
+     if not targets and (not session or not (state / DATABASE).is_file()):
+@@ -227,9 +236,14 @@ def _record_injected(state, records, session, turn, now, keep_target):
+             _schema(db)
+         elif _turn(db, session) is None:
+             return True  # No previous target or replay to protect, so an orphan gap can clear.
+-        event = hashlib.sha256((str(session) + ":" + turn).encode("utf-8")).hexdigest()
++        event = _delivery_id(session, turn)
+         if not _inserted(db, "INSERT OR IGNORE INTO deliveries VALUES (?)", (event,)):
+             return
++        # A distinct prompt ends the previous question even if the clock has not
++        # advanced or a feedback hint needs to keep the previous note targets.
++        if session and _has_fact_choices(db):
++            db.execute("UPDATE fact_choices SET session=NULL WHERE session=? AND choice IS NULL AND at<=?",
++                       (session, at))
+         db.create_function("remember_injection", 2, _remember_injection)
+         db.executemany("""INSERT INTO notes(id, source, injected, recent, touched)
+                           VALUES (?, ?, 1, remember_injection('[]', ?), ?)
+@@ -246,6 +260,14 @@ def _record_injected(state, records, session, turn, now, keep_target):
+                 if versions:
+                     db.execute("INSERT OR REPLACE INTO turn_versions VALUES (?, ?)",
+                                (session, json.dumps(versions)))
++                if question:
++                    pair, harness = question
++                    db.execute("""CREATE TABLE IF NOT EXISTS fact_choices (
++                        pair TEXT PRIMARY KEY, harness TEXT, session TEXT, at REAL, choice TEXT)""")
++                    if _inserted(db, 'INSERT OR IGNORE INTO fact_choices VALUES (?,?,?,?,NULL)',
++                                 (pair, harness, session, at)):
++                        _prune(db, 'fact_choices', MAX_ENTRIES)
++                        won = 'asked'
+             _prune(db, "turns", MAX_ENTRIES)
+         _prune(db, "notes", MAX_ENTRIES)
+         db.execute("DELETE FROM deliveries WHERE rowid <= (SELECT MAX(rowid) - ? FROM deliveries)",
+@@ -253,6 +275,44 @@ def _record_injected(state, records, session, turn, now, keep_target):
+         return won
+ 
+ 
++def fact_choice(state, latest, previous, field):
++    """A choice applies only while both versions and the compared field still match."""
++    if not (_trackable(latest) and _trackable(previous)):
++        return None, None
++    versions = [_version(latest), _version(previous)]
++    if not all(versions):
++        return None, None
++    pair = hashlib.sha256(json.dumps([versions, field]).encode()).hexdigest()
++    if (state / DATABASE).is_file():
++        try:
++            with _connect(state, mode='ro') as db:
++                row = db.execute('SELECT choice FROM fact_choices WHERE pair=?', (pair,)).fetchone()
++                if row:
++                    return None, row[0]
++        except (sqlite3.Error, ValueError):
++            pass  # Older databases have no choices. Only a successful insert can prompt.
++    return pair, None
++
++
++def answer_fact(state, session, harness, word, now=None, *, turn=None):
++    """Only the immediate reply on the same client can answer a delivered question."""
++    if word not in ('yenisi', 'eskisi') or not session or _gap_stat(state, session):
++        return False
++    if not (state / DATABASE).is_file():
++        return False
++    at = _timestamp(now)
++    with _connect(state) as db, db:
++        db.execute('BEGIN IMMEDIATE')
++        if not _has_fact_choices(db):
++            return False
++        if turn and db.execute("SELECT 1 FROM deliveries WHERE id=?", (_delivery_id(session, turn),)).fetchone():
++            return False  # A replayed reply cannot answer a later question.
++        db.execute("""UPDATE fact_choices SET choice=? WHERE harness=? AND session=? AND choice IS NULL
++                      AND at BETWEEN ? AND ? AND at=(SELECT at FROM turns WHERE session=?)""",
++                   (word, harness, session, at - 1800, at, session))
++        return db.total_changes == 1
++
++
+ def record_cited(state, event_id, refs, sync):
+     # The receipt has already validated the paths and synced the source index.
+     sources = {Path(ref).as_posix() for ref in refs}
+diff --git a/tests/fixtures/knowledge_holdout.json b/tests/fixtures/knowledge_holdout.json
+new file mode 100644
+index 000000000..f277a12ca
+--- /dev/null
++++ b/tests/fixtures/knowledge_holdout.json
+@@ -0,0 +1,42 @@
++[
++  {"id":"H001","kind":"price","conflict":true,"old":"Pusula paketinin aylık ücreti 190 TL.","new":"Pusula paketinin aylık ücreti 240 TL."},
++  {"id":"H002","kind":"price_scope","conflict":false,"old":"Pusula paketinin aylık ücreti 190 TL.","new":"Fener paketinin aylık ücreti artık 240 TL."},
++  {"id":"H003","kind":"billing_period","conflict":false,"old":"Arşiv üyeliği aylık 80 TL.","new":"Arşiv üyeliği yıllık 800 TL."},
++  {"id":"H004","kind":"status","conflict":true,"old":"Kıyı projesinin durumu: devam ediyor.","new":"Kıyı projesinin durumu: iptal edildi."},
++  {"id":"H005","kind":"schedule","conflict":true,"old":"Haftalık tasarım toplantısı her salı saat 10.00'da yapılıyor.","new":"Haftalık tasarım toplantısı artık her perşembe saat 14.00'te yapılıyor."},
++  {"id":"H006","kind":"schedule_scope","conflict":false,"old":"Haftalık tasarım toplantısı her salı saat 10.00'da yapılıyor.","new":"Haftalık satış toplantısı artık her perşembe saat 14.00'te yapılıyor."},
++  {"id":"H007","kind":"tool_switch","conflict":true,"old":"Ekip içi yazışmalar için Slack kullanıyoruz.","new":"Ekip içi yazışmalar için artık Mattermost kullanıyoruz. Slack hesabını kapattık."},
++  {"id":"H008","kind":"tool_added","conflict":false,"old":"Ekip içi yazışmalar için Slack kullanıyoruz.","new":"Ekip içi yazışmalarda Slack kullanmaya devam ediyoruz. Artık duyuruları e-postayla da gönderiyoruz."},
++  {"id":"H009","kind":"trial","conflict":false,"old":"Görevleri Trello'da takip ediyoruz.","new":"Görev takibi için Trello yerine Asana kullanmayı değerlendirdik. Şimdilik Trello'da kalıyoruz."},
++  {"id":"H010","kind":"tool_stopped","conflict":true,"old":"Görevleri Trello'da takip ediyoruz.","new":"Görev takibinde Trello kullanmayı bıraktık."},
++  {"id":"H011","kind":"abandoned","conflict":true,"old":"Bülteni her cuma yayımlıyoruz.","new":"Bülteni her cuma yayımlamaktan vazgeçtik. Bundan böyle ayda bir yayımlayacağız."},
++  {"id":"H012","kind":"negated_stop","conflict":false,"old":"Bülteni her cuma yayımlıyoruz.","new":"Bülteni her cuma yayımlamaktan vazgeçmedik. Bu haftaki sayı da hazır."},
++  {"id":"H013","kind":"instead","conflict":true,"old":"Ders kayıtlarını Vimeo'da barındırıyoruz.","new":"Ders kayıtlarını Vimeo yerine YouTube'da barındırıyoruz."},
++  {"id":"H014","kind":"tool_scope","conflict":false,"old":"Ders kayıtlarını Vimeo'da barındırıyoruz.","new":"Tanıtım filmlerini Vimeo yerine YouTube'da barındırıyoruz."},
++  {"id":"H015","kind":"wiki_reference","conflict":false,"old":"Atölyeye katılım ücretsiz.","new":"Atölyeye katılım ücretsiz. Kayıt süreci için bkz. [[old-note]]."},
++  {"id":"H016","kind":"wiki_supersedes","conflict":true,"old":"Atölye için kapıda kayıt alıyoruz.","new":"Bu karar [[old-note]] başlıklı notun yerine geçer. Atölyeye yalnızca internetten kayıt alınacak."},
++  {"id":"H017","kind":"dated_price","conflict":true,"old":"1 Şubat 2025 itibarıyla günlük masa kiralama bedeli 350 TL.","new":"1 Mayıs 2025 itibarıyla günlük masa kiralama bedeli 425 TL."},
++  {"id":"H018","kind":"past_price","conflict":false,"old":"Günlük masa kiralama bedeli 350 TL.","new":"Geçmiş tarifelerden bir örnek: Ocak 2024'te günlük masa kiralama bedeli 220 TL idi."},
++  {"id":"H019","kind":"list_status","conflict":true,"old":"## Çınar sergisi\n- Durum: Hazırlık aşamasında\n- Salon: A","new":"## Çınar sergisi\n- Durum: Ziyarete açık\n- Salon: A"},
++  {"id":"H020","kind":"list_scope","conflict":false,"old":"## Çınar sergisi\n- Durum: Hazırlık aşamasında","new":"## Söğüt sergisi\n- Durum: Ziyarete açık"},
++  {"id":"H021","kind":"price_confirmed","conflict":false,"old":"Seramik kursunun ücreti 900 TL.","new":"Seramik kursunun ücreti hâlâ 900 TL. Kayıtlar açıldı."},
++  {"id":"H022","kind":"reopened","conflict":true,"old":"Kütüphanenin okuma salonu tadilat nedeniyle kapalı.","new":"Kütüphanenin okuma salonu yeniden açıldı."},
++  {"id":"H023","kind":"capacity","conflict":true,"old":"## Yaz okulu\n- Kontenjan: 24 kişi","new":"## Yaz okulu\n- Kontenjan: 18 kişi"},
++  {"id":"H024","kind":"question","conflict":false,"old":"Yaz okulunun kontenjanı 24 kişi.","new":"Yaz okulunun kontenjanını 18 kişiye düşürsek mi?"},
++  {"id":"H025","kind":"conditional","conflict":false,"old":"Tasarım dosyalarını Figma'da tutuyoruz.","new":"Deneme başarılı olursa tasarım dosyaları için Figma yerine Penpot kullanabiliriz."},
++  {"id":"H026","kind":"no_longer","conflict":true,"old":"Toplantı notlarını Evernote'a kaydediyoruz.","new":"Toplantı notları için artık Evernote kullanmıyoruz."},
++  {"id":"H027","kind":"policy","conflict":true,"old":"Okuma grubuna katılmak için ön kayıt gerekiyor.","new":"Okuma grubuna katılmak için ön kayıt gerekmiyor."},
++  {"id":"H028","kind":"same_verb","conflict":false,"old":"Toplantı notlarını ortak klasörde saklıyoruz.","new":"Bugünkü toplantı notlarını da ortak klasöre bıraktık."},
++  {"id":"H029","kind":"wiki_replacement","conflict":true,"old":"Kılavuzun basılı sürümünü her katılımcıya dağıtıyoruz.","new":"## Dağıtım kararı\nBu not [[old-note|eski dağıtım kararı]] yerine geçer. Kılavuzu yalnızca PDF olarak göndereceğiz."},
++  {"id":"H030","kind":"wiki_related","conflict":false,"old":"Kılavuzun basılı sürümünü her katılımcıya dağıtıyoruz.","new":"## İlgili notlar\n- [[old-note|Kılavuzun dağıtımı]]\n- [[baski-takvimi|Baskı takvimi]]"},
++  {"id":"H031","kind":"deadline","conflict":true,"old":"2025 öykü yarışmasının son başvuru tarihi 30 Haziran 2025.","new":"2025 öykü yarışmasının son başvuru tarihi 15 Temmuz 2025'e uzatıldı."},
++  {"id":"H032","kind":"date_scope","conflict":false,"old":"2025 öykü yarışmasının son başvuru tarihi 30 Haziran 2025.","new":"2025 öykü yarışmasının sonuç açıklama tarihi 15 Temmuz 2025."},
++  {"id":"H033","kind":"policy_scope","conflict":false,"old":"Seminere katılım öğrenciler için ücretsiz.","new":"Seminere katılım mezunlar için artık 150 TL."},
++  {"id":"H034","kind":"renewal","conflict":true,"old":"Stüdyo aboneliğimiz aylık yenileniyor.","new":"Stüdyo aboneliğimiz artık yıllık yenileniyor."},
++  {"id":"H035","kind":"location","conflict":true,"old":"Film kulübünün gösterimleri Mavi Salon'da yapılıyor.","new":"Film kulübünün gösterimlerini Yeşil Salon'a taşıdık. Mavi Salon'u bıraktık."},
++  {"id":"H036","kind":"edition","conflict":false,"old":"2025 bahar şenliğinin mekânı Kent Parkı.","new":"2026 bahar şenliğinin mekânı Sahil Parkı."},
++  {"id":"H037","kind":"unchanged","conflict":false,"old":"Varsayılan dışa aktarma biçimi PDF.","new":"Varsayılan dışa aktarma biçimi PDF olarak kaldı. Artık SVG seçeneği de var."},
++  {"id":"H038","kind":"default","conflict":true,"old":"Varsayılan dışa aktarma biçimi PDF.","new":"Varsayılan dışa aktarma biçimi SVG."},
++  {"id":"H039","kind":"service_switch","conflict":true,"old":"Çevrim içi derslerde Zoom kullanıyoruz.","new":"Çevrim içi derslerde Zoom yerine Jitsi'ye geçtik."},
++  {"id":"H040","kind":"rejected_switch","conflict":false,"old":"Çevrim içi derslerde Zoom kullanıyoruz.","new":"Çevrim içi derslerde Zoom yerine Jitsi'ye geçmekten vazgeçtik. Zoom ile devam ediyoruz."}
++]
+diff --git a/tests/fixtures/knowledge_pairs.json b/tests/fixtures/knowledge_pairs.json
+new file mode 100644
+index 000000000..1c509a3b7
+--- /dev/null
++++ b/tests/fixtures/knowledge_pairs.json
+@@ -0,0 +1,202 @@
++[
++  {"id": "P001", "kind": "price", "conflict": true, "old": "Atlas Pro fiyatı 49 dolar.", "new": "Atlas Pro fiyatı artık 59 dolar."},
++  {"id": "P002", "kind": "price", "conflict": true, "old": "Pusula fiyatı: 79 TL", "new": "Pusula fiyatı: 89 TL"},
++  {"id": "P003", "kind": "price", "conflict": true, "old": "Mavi paket ücreti 99 TL.", "new": "Mavi paket ücreti 119 TL."},
++  {"id": "P004", "kind": "price", "conflict": true, "old": "Kumru aylık fiyatı: $24", "new": "Kumru aylık fiyatı: $26"},
++  {"id": "P005", "kind": "price", "conflict": true, "old": "Kare yıllık fiyatı 240 avro.", "new": "Kare yıllık fiyatı 260 avro."},
++  {"id": "P006", "kind": "price", "conflict": true, "old": "Pera Pro fiyatı: 19,90 TL", "new": "Pera Pro fiyatı: 24,90 TL"},
++  {"id": "P007", "kind": "price", "conflict": true, "old": "Fıstık fiyatı: 12 USD", "new": "Fıstık fiyatı: 15 USD"},
++  {"id": "P008", "kind": "price", "conflict": true, "old": "Ada Plus fiyatı 49 dolar.", "new": "Ada Plus fiyatı 59 dolar oldu."},
++  {"id": "P009", "kind": "price", "conflict": true, "old": "Oda üyelik ücreti: 150 TL", "new": "Oda üyelik ücreti: 180 TL"},
++  {"id": "P010", "kind": "price", "conflict": true, "old": "Bora fiyatı: ₺450", "new": "Bora fiyatı: ₺500"},
++  {"id": "P011", "kind": "price", "conflict": true, "old": "Yonca Pro aylık ücret: 12 EUR", "new": "Yonca Pro aylık ücret: 15 EUR"},
++  {"id": "P012", "kind": "price", "conflict": true, "old": "Haliç abonelik bedeli 80 TL.", "new": "Haliç abonelik bedeli artık 90 TL."},
++  {"id": "P013", "kind": "price", "conflict": true, "old": "Yeni Ürün fiyatı: 1.200 TL", "new": "Yeni Ürün fiyatı: 1.350 TL"},
++  {"id": "P014", "kind": "price", "conflict": true, "old": "Kuzey planının fiyatı 39 dolar.", "new": "Kuzey planının fiyatı 45 dolar."},
++  {"id": "P015", "kind": "price", "conflict": true, "old": "Bulut Pro: 39 USD", "new": "Bulut Pro: 49 USD"},
++  {"id": "P016", "kind": "price", "conflict": true, "old": "Çınar fiyatı: 129 TL", "new": "ÇINAR fiyatı: 149 TL"},
++  {"id": "P017", "kind": "price", "conflict": true, "old": "Lale fiyatı 19 €.", "new": "Lale fiyatı artık 25 €."},
++  {"id": "P018", "kind": "price", "conflict": true, "old": "Işık Plus ücreti: 28 dolar", "new": "Işık Plus ücreti: 35 dolar"},
++  {"id": "P019", "kind": "price", "conflict": true, "old": "Nehir fiyatı: 49 USD", "new": "Nehir fiyatı: 59 dolar"},
++  {"id": "P020", "kind": "price", "conflict": true, "old": "Rota giriş ücreti 75 TL.", "new": "Rota giriş ücreti 100 TL oldu."},
++  {"id": "P021", "kind": "price", "conflict": true, "old": "Orbit Pro price: $49", "new": "Orbit Pro price: $59"},
++  {"id": "P022", "kind": "price", "conflict": true, "old": "Lime monthly price is $12.", "new": "Lime monthly price is now $18."},
++  {"id": "P023", "kind": "price", "conflict": true, "old": "Cedar annual fee: 95 USD", "new": "Cedar annual fee: 115 USD"},
++  {"id": "P024", "kind": "price", "conflict": true, "old": "Maple price: €8.50", "new": "Maple price: €9.50"},
++  {"id": "P025", "kind": "price", "conflict": true, "old": "Pine price is 25 dollars.", "new": "Pine price is 28 dollars."},
++  {"id": "P026", "kind": "field", "conflict": true, "old": "Atlas sürümü: 2.4.0", "new": "Atlas sürümü: 2.5.0"},
++  {"id": "P027", "kind": "field", "conflict": true, "old": "Duru durumu: aktif", "new": "Duru durumu: kapalı"},
++  {"id": "P028", "kind": "field", "conflict": true, "old": "İnci varsayılan dili: Türkçe", "new": "İnci varsayılan dili: İngilizce"},
++  {"id": "P029", "kind": "field", "conflict": true, "old": "Şehir veri tabanı: MySQL", "new": "Şehir veri tabanı: PostgreSQL"},
++  {"id": "P030", "kind": "field", "conflict": true, "old": "Kuzey bölgesi: eu-west-1", "new": "Kuzey bölgesi: eu-central-1"},
++  {"id": "P031", "kind": "field", "conflict": true, "old": "Köprü sorumlusu: Deniz", "new": "Köprü sorumlusu: Ece"},
++  {"id": "P032", "kind": "field", "conflict": true, "old": "Ardıç teslim tarihi: 2025-06-12", "new": "Ardıç teslim tarihi: 2025-06-19"},
++  {"id": "P033", "kind": "field", "conflict": true, "old": "Pusula deneme süresi: 14 gün", "new": "Pusula deneme süresi: 30 gün"},
++  {"id": "P034", "kind": "field", "conflict": true, "old": "Zeytin kota: 5 GB", "new": "Zeytin kota: 10 GB"},
++  {"id": "P035", "kind": "field", "conflict": true, "old": "Rüzgar zaman aşımı: 15 saniye", "new": "Rüzgar zaman aşımı: 20 saniye"},
++  {"id": "P036", "kind": "field", "conflict": true, "old": "İpek kullanıcı sınırı: 10", "new": "İpek kullanıcı sınırı: 25"},
++  {"id": "P037", "kind": "field", "conflict": true, "old": "İade süresi: 30 gün", "new": "İade süresi: 14 gün"},
++  {"id": "P038", "kind": "field", "conflict": true, "old": "Yedekleme sıklığı: günlük", "new": "Yedekleme sıklığı: haftalık"},
++  {"id": "P039", "kind": "field", "conflict": true, "old": "Üretim veritabanı: SQLite", "new": "Üretim veritabanı: PostgreSQL"},
++  {"id": "P040", "kind": "field", "conflict": true, "old": "Göç durumu: beklemede", "new": "Göç durumu: tamamlandı"},
++  {"id": "P041", "kind": "field", "conflict": true, "old": "Portal status: paused", "new": "Portal status: active"},
++  {"id": "P042", "kind": "field", "conflict": true, "old": "Falcon owner: Beth", "new": "Falcon owner: Kim"},
++  {"id": "P043", "kind": "field", "conflict": true, "old": "Delta default branch: master", "new": "Delta default branch: main"},
++  {"id": "P044", "kind": "field", "conflict": true, "old": "Nimbus retention: 7 days", "new": "Nimbus retention: 14 days"},
++  {"id": "P045", "kind": "field", "conflict": true, "old": "Clover API version: v2", "new": "Clover API version: v3"},
++  {"id": "P046", "kind": "dated", "conflict": true, "old": "2025-01-03: Atlas fiyatı 49 dolar.", "new": "2025-05-02: Atlas fiyatı 59 dolar."},
++  {"id": "P047", "kind": "dated", "conflict": true, "old": "2025-02-01 — Pera fiyatı: 42 TL", "new": "2025-05-10 — Pera fiyatı: 45 TL"},
++  {"id": "P048", "kind": "dated", "conflict": true, "old": "[2025-02-08] Çam sürümü: 1.4", "new": "[2025-04-10] Çam sürümü: 1.5"},
++  {"id": "P049", "kind": "dated", "conflict": true, "old": "2025-01-01 itibarıyla Nane fiyatı 8 TL.", "new": "2025-04-01 itibarıyla Nane fiyatı 10 TL."},
++  {"id": "P050", "kind": "dated", "conflict": true, "old": "Kare aylık fiyatı: 35 USD (2025-02-01)", "new": "Kare aylık fiyatı: 39 USD (2025-05-15)"},
++  {"id": "P051", "kind": "dated", "conflict": true, "old": "2025-02-04: Arama için Solr kullanıyoruz.", "new": "2025-05-05: Arama için artık Solr kullanmıyoruz."},
++  {"id": "P052", "kind": "dated", "conflict": true, "old": "15.01.2025: Ada fiyatı 75 TL.", "new": "12.05.2025: Ada fiyatı 79 TL."},
++  {"id": "P053", "kind": "dated", "conflict": true, "old": "1 Şubat 2025 itibarıyla Kule fiyatı 19 dolar.", "new": "1 Mayıs 2025 itibarıyla Kule fiyatı 29 dolar."},
++  {"id": "P054", "kind": "dated", "conflict": true, "old": "2025-01-31: River price: $12", "new": "2025-03-30: River price: $14"},
++  {"id": "P055", "kind": "dated", "conflict": true, "old": "As of 2025-02-01, Ocean status: closed", "new": "As of 2025-05-01, Ocean status: open"},
++  {"id": "P056", "kind": "tool_change", "conflict": true, "old": "Depolama için S3 kullanıyoruz.", "new": "Depolama için S3 yerine R2 kullanıyoruz."},
++  {"id": "P057", "kind": "tool_change", "conflict": true, "old": "Bildirim için Slack kullanıyoruz.", "new": "Bildirim için artık Slack kullanmıyoruz."},
++  {"id": "P058", "kind": "tool_change", "conflict": true, "old": "Figma kullanıyoruz.", "new": "Figma kullanmayı bıraktık."},
++  {"id": "P059", "kind": "tool_change", "conflict": true, "old": "Jira kullanıyoruz.", "new": "Jira'dan vazgeçtik."},
++  {"id": "P060", "kind": "tool_change", "conflict": true, "old": "Trello kullanıyoruz.", "new": "Trello'yu bıraktık."},
++  {"id": "P061", "kind": "tool_change", "conflict": true, "old": "Önbellek için Redis kullanıyoruz.", "new": "Önbellek için Redis kullanmayı bıraktık."},
++  {"id": "P062", "kind": "tool_change", "conflict": true, "old": "Dağıtım için Jenkins kullanıyoruz.", "new": "Dağıtım için Jenkins yerine GitHub Actions kullanıyoruz."},
++  {"id": "P063", "kind": "tool_change", "conflict": true, "old": "Analiz için Matomo kullanıyoruz.", "new": "Analiz için artık Matomo kullanmıyoruz."},
++  {"id": "P064", "kind": "tool_change", "conflict": true, "old": "Üretimde MySQL kullanıyoruz.", "new": "Üretimde MySQL yerine PostgreSQL kullanıyoruz."},
++  {"id": "P065", "kind": "tool_change", "conflict": true, "old": "Testlerde Jest kullanıyoruz.", "new": "Testlerde Jest'i bıraktık."},
++  {"id": "P066", "kind": "tool_change", "conflict": true, "old": "Docker kullanıyoruz.", "new": "Artık Docker kullanmıyoruz."},
++  {"id": "P067", "kind": "tool_change", "conflict": true, "old": "Tasarım için Sketch kullanıyoruz.", "new": "Tasarım için Sketch'ten vazgeçtik."},
++  {"id": "P068", "kind": "tool_change", "conflict": true, "old": "Sentry kullanıyoruz.", "new": "Sentry yerine GlitchTip kullanıyoruz."},
++  {"id": "P069", "kind": "tool_change", "conflict": true, "old": "Notlar için Notion kullanıyoruz.", "new": "Notlar için Notion kullanmaktan vazgeçtik."},
++  {"id": "P070", "kind": "tool_change", "conflict": true, "old": "Ekip içi iletişimde Discord kullanıyoruz.", "new": "Ekip içi iletişimde Discord yerine Slack kullanıyoruz."},
++  {"id": "P071", "kind": "tool_change", "conflict": true, "old": "Kayıt için Kafka kullanıyoruz.", "new": "Kayıt için Kafka'yı bıraktık."},
++  {"id": "P072", "kind": "tool_change", "conflict": true, "old": "Linear kullanıyoruz.", "new": "Linear'ı bıraktık, artık Jira kullanıyoruz."},
++  {"id": "P073", "kind": "tool_change", "conflict": true, "old": "Arşiv için Dropbox kullanıyoruz.", "new": "Arşiv için Dropbox yerine Drive kullanıyoruz."},
++  {"id": "P074", "kind": "tool_change", "conflict": true, "old": "Loglama için Loki kullanıyoruz.", "new": "Loglama için Loki kullanmıyoruz."},
++  {"id": "P075", "kind": "tool_change", "conflict": true, "old": "Zoom kullanmıyoruz.", "new": "Artık Zoom kullanıyoruz."},
++  {"id": "P076", "kind": "tool_change", "conflict": true, "old": "Mobilde Flutter kullanıyoruz.", "new": "Mobilde Flutter'dan vazgeçtik."},
++  {"id": "P077", "kind": "tool_change", "conflict": true, "old": "Ödemelerde Stripe kullanıyoruz.", "new": "Ödemelerde Stripe yerine iyzico kullanıyoruz."},
++  {"id": "P078", "kind": "tool_change", "conflict": true, "old": "Vite kullanıyoruz.", "new": "Vite kullanmaktan vazgeçtik."},
++  {"id": "P079", "kind": "tool_change", "conflict": true, "old": "Belgeleme için Wiki.js kullanıyoruz.", "new": "Belgeleme için Wiki.js kullanmayı bıraktık."},
++  {"id": "P080", "kind": "tool_change", "conflict": true, "old": "Yedekleme için rsync kullanıyoruz.", "new": "Yedekleme için rsync yerine restic kullanıyoruz."},
++  {"id": "P081", "kind": "tool_change", "conflict": true, "old": "We use Redis for caching.", "new": "We no longer use Redis for caching."},
++  {"id": "P082", "kind": "tool_change", "conflict": true, "old": "We use Slack.", "new": "We stopped using Slack."},
++  {"id": "P083", "kind": "tool_change", "conflict": true, "old": "We use Zoom for calls.", "new": "We use Meet instead of Zoom for calls."},
++  {"id": "P084", "kind": "tool_change", "conflict": true, "old": "We use npm.", "new": "We switched from npm to pnpm."},
++  {"id": "P085", "kind": "tool_change", "conflict": true, "old": "We use Asana.", "new": "We no longer use Asana."},
++  {"id": "P086", "kind": "tool_change", "conflict": true, "old": "We use SQLite for storage.", "new": "We replaced SQLite with PostgreSQL for storage."},
++  {"id": "P087", "kind": "tool_change", "conflict": true, "old": "We use Dropbox.", "new": "We dropped Dropbox."},
++  {"id": "P088", "kind": "supersedes", "conflict": true, "old": "Dağıtım: elle", "new": "Supersedes: [[old-note]]\nDağıtım: otomatik"},
++  {"id": "P089", "kind": "supersedes", "conflict": true, "old": "Sürüm için cuma gününü seçtik.", "new": "supersedes: [[old-note]]\nSalı günü yayımlayacağız."},
++  {"id": "P090", "kind": "supersedes", "conflict": true, "old": "Tanıtımda lacivert baskı kullanılacak.", "new": "Supersedes: [[old-note]]\nBeyaz baskıda karar kıldık."},
++  {"id": "P091", "kind": "supersedes", "conflict": true, "old": "Başvuruları telefonla alıyoruz.", "new": "supersedes: [[old-note]]\nSadece çevrimiçi form açık."},
++  {"id": "P092", "kind": "supersedes", "conflict": true, "old": "Günlük toplantı saat dokuzda.", "new": "Supersedes: [[old-note]]\nBundan böyle öğleden sonra buluşuyoruz."},
++  {"id": "P093", "kind": "supersedes", "conflict": true, "old": "We ship on Fridays.", "new": "Supersedes: [[old-note]]\nNew release day is Monday."},
++  {"id": "P094", "kind": "supersedes", "conflict": true, "old": "Denemeyi uzatmak için destek ekibine yaz.", "new": "[[old-note]] yerine bu karar geçerli.\nDeneme uzatılamaz."},
++  {"id": "P095", "kind": "supersedes", "conflict": true, "old": "Eski sayfaya yönlendir.", "new": "Bu not [[old-note]] yerine geçer.\nYeni sayfayı aç."},
++  {"id": "P096", "kind": "state_change", "conflict": true, "old": "Kayıtlar açık.", "new": "Kayıtlar artık kapalı."},
++  {"id": "P097", "kind": "state_change", "conflict": true, "old": "Beta erişimi kapalı.", "new": "Beta erişimi artık açık."},
++  {"id": "P098", "kind": "state_change", "conflict": true, "old": "Kargo ücretsiz.", "new": "Kargo artık ücretli."},
++  {"id": "P099", "kind": "state_change", "conflict": true, "old": "Çevrimdışı mod destekleniyor.", "new": "Çevrimdışı mod artık desteklenmiyor."},
++  {"id": "P100", "kind": "state_change", "conflict": true, "old": "SMS doğrulaması zorunlu.", "new": "SMS doğrulaması artık zorunlu değil."},
++  {"id": "N001", "kind": "different_subject", "conflict": false, "old": "Atlas Pro fiyatı 49 dolar.", "new": "Atlas Lite fiyatı 59 dolar."},
++  {"id": "N002", "kind": "different_subject", "conflict": false, "old": "Ada fiyatı: 42 TL", "new": "Ada Plus fiyatı: 45 TL"},
++  {"id": "N003", "kind": "different_subject", "conflict": false, "old": "Mavi paket ücreti 99 TL.", "new": "Yeşil paket ücreti 119 TL."},
++  {"id": "N004", "kind": "different_subject", "conflict": false, "old": "Bulut 2 fiyatı: $39", "new": "Bulut 3 fiyatı: $49"},
++  {"id": "N005", "kind": "different_subject", "conflict": false, "old": "Kumru aylık fiyatı: 24 USD", "new": "Turna aylık fiyatı: 26 USD"},
++  {"id": "N006", "kind": "different_subject", "conflict": false, "old": "Kare yıllık fiyatı 240 avro.", "new": "Kare Pro yıllık fiyatı 260 avro."},
++  {"id": "N007", "kind": "different_subject", "conflict": false, "old": "İnci durumu: aktif", "new": "İncir durumu: kapalı"},
++  {"id": "N008", "kind": "different_subject", "conflict": false, "old": "Kuzey sorumlusu: Deniz", "new": "Güney sorumlusu: Ece"},
++  {"id": "N009", "kind": "different_subject", "conflict": false, "old": "Beta erişimi kapalı.", "new": "Alfa erişimi artık açık."},
++  {"id": "N010", "kind": "different_subject", "conflict": false, "old": "Orbit price: $49", "new": "Orbit Enterprise price: $59"},
++  {"id": "N011", "kind": "different_subject", "conflict": false, "old": "Clover API version: v2", "new": "Clover SDK version: v3"},
++  {"id": "N012", "kind": "different_subject", "conflict": false, "old": "Pro plan fiyatı: 40 TL", "new": "Pro plan eklentisi fiyatı: 55 TL"},
++  {"id": "N013", "kind": "different_field", "conflict": false, "old": "Atlas fiyatı: 49 dolar", "new": "Atlas maliyeti: 29 dolar"},
++  {"id": "N014", "kind": "different_field", "conflict": false, "old": "Pusula satış fiyatı: 120 TL", "new": "Pusula alış fiyatı: 85 TL"},
++  {"id": "N015", "kind": "different_field", "conflict": false, "old": "Kule kurulum ücreti: 80 TL", "new": "Kule üyelik ücreti: 40 TL"},
++  {"id": "N016", "kind": "different_field", "conflict": false, "old": "Kare deneme süresi: 14 gün", "new": "Kare iade süresi: 30 gün"},
++  {"id": "N017", "kind": "different_field", "conflict": false, "old": "Köprü sahibi: Deniz", "new": "Köprü sorumlusu: Ece"},
++  {"id": "N018", "kind": "different_field", "conflict": false, "old": "Duru durumu: aktif", "new": "Duru yedekleme durumu: kapalı"},
++  {"id": "N019", "kind": "different_field", "conflict": false, "old": "Ardıç başlangıç tarihi: 2025-01-10", "new": "Ardıç teslim tarihi: 2025-05-10"},
++  {"id": "N020", "kind": "different_field", "conflict": false, "old": "Ada depolama sınırı: 10 GB", "new": "Ada aktarım sınırı: 50 GB"},
++  {"id": "N021", "kind": "different_field", "conflict": false, "old": "Pine price: $25", "new": "Pine discount: $5"},
++  {"id": "N022", "kind": "different_field", "conflict": false, "old": "River max seats: 10", "new": "River min seats: 2"},
++  {"id": "N023", "kind": "different_scope", "conflict": false, "old": "Atlas aylık fiyatı 49 dolar.", "new": "Atlas yıllık fiyatı 490 dolar."},
++  {"id": "N024", "kind": "different_scope", "conflict": false, "old": "Kumru fiyatı: 10 TL/adet", "new": "Kumru fiyatı: 80 TL/kutu"},
++  {"id": "N025", "kind": "different_scope", "conflict": false, "old": "Pera fiyatı: 99 TL + KDV", "new": "Pera fiyatı: 118,80 TL KDV dahil"},
++  {"id": "N026", "kind": "different_scope", "conflict": false, "old": "Ada öğrenci fiyatı: 39 TL", "new": "Ada standart fiyatı: 59 TL"},
++  {"id": "N027", "kind": "different_scope", "conflict": false, "old": "Lale fiyatı Türkiye'de 20 dolar.", "new": "Lale fiyatı ABD'de 30 dolar."},
++  {"id": "N028", "kind": "different_scope", "conflict": false, "old": "Yaprak fiyatı: 12 USD (aylık)", "new": "Yaprak fiyatı: 99 USD (yıllık)"},
++  {"id": "N029", "kind": "different_scope", "conflict": false, "old": "Yonca fiyatı: 65 TL (mağaza)", "new": "Yonca fiyatı: 50 TL (web)"},
++  {"id": "N030", "kind": "different_scope", "conflict": false, "old": "Üretimde MySQL kullanıyoruz.", "new": "Testte MySQL yerine PostgreSQL kullanıyoruz."},
++  {"id": "N031", "kind": "different_scope", "conflict": false, "old": "Mobilde Flutter kullanıyoruz.", "new": "Web'de Flutter'dan vazgeçtik."},
++  {"id": "N032", "kind": "different_scope", "conflict": false, "old": "Bildirim için Slack kullanıyoruz.", "new": "Destek için Slack kullanmayı bıraktık."},
++  {"id": "N033", "kind": "different_scope", "conflict": false, "old": "Loglama için Loki kullanıyoruz.", "new": "Loglama için Grafana'yı bıraktık."},
++  {"id": "N034", "kind": "different_scope", "conflict": false, "old": "Orbit price: $49 per user", "new": "Orbit price: $99 per team"},
++  {"id": "N035", "kind": "different_scope", "conflict": false, "old": "We use Redis for caching.", "new": "We stopped using Redis for queues."},
++  {"id": "N036", "kind": "equivalent", "conflict": false, "old": "Atlas fiyatı: 49 dolar", "new": "Atlas fiyatı: 49 USD"},
++  {"id": "N037", "kind": "equivalent", "conflict": false, "old": "Kule fiyatı: $59", "new": "Kule fiyatı: 59.00 USD"},
++  {"id": "N038", "kind": "equivalent", "conflict": false, "old": "Ada fiyatı: 19,90 TL", "new": "Ada fiyatı: 19,9 TL"},
++  {"id": "N039", "kind": "equivalent", "conflict": false, "old": "Pera fiyatı: ₺150", "new": "Pera fiyatı: 150 TL"},
++  {"id": "N040", "kind": "equivalent", "conflict": false, "old": "Bulut fiyatı: 1.200 TL", "new": "Bulut fiyatı: 1200 TL"},
++  {"id": "N041", "kind": "equivalent", "conflict": false, "old": "Ardıç teslim tarihi: 2025-05-08", "new": "Ardıç teslim tarihi: 08.05.2025"},
++  {"id": "N042", "kind": "equivalent", "conflict": false, "old": "Köprü sorumlusu: Ece", "new": "Köprü sorumlusu: ECE."},
++  {"id": "N043", "kind": "equivalent", "conflict": false, "old": "Zeytin deneme süresi: 14 gün", "new": "Zeytin deneme süresi: 2 hafta"},
++  {"id": "N044", "kind": "equivalent", "conflict": false, "old": "River price: €8.50", "new": "River price: 8.50 EUR"},
++  {"id": "N045", "kind": "equivalent", "conflict": false, "old": "2025-01-10: Fıstık fiyatı 40 TL.", "new": "2025-05-08: Fıstık fiyatı hâlâ 40 TL."},
++  {"id": "N046", "kind": "hypothetical", "conflict": false, "old": "Atlas fiyatı 49 dolar.", "new": "Atlas fiyatı 59 dolar olabilir."},
++  {"id": "N047", "kind": "hypothetical", "conflict": false, "old": "Pusula fiyatı: 79 TL", "new": "Pusula fiyatı: 89 TL (öneri)"},
++  {"id": "N048", "kind": "hypothetical", "conflict": false, "old": "Ada fiyatı: 35 USD", "new": "Ada fiyatı 40 USD olursa haber ver."},
++  {"id": "N049", "kind": "hypothetical", "conflict": false, "old": "Kumru fiyatı: $24", "new": "Taslak: Kumru fiyatı: $27"},
++  {"id": "N050", "kind": "hypothetical", "conflict": false, "old": "Kare fiyatı 99 TL.", "new": "Kare fiyatı 119 TL olsun istiyoruz."},
++  {"id": "N051", "kind": "hypothetical", "conflict": false, "old": "Lale fiyatı: 80 TL", "new": "Lale fiyatı en fazla 100 TL olmalı."},
++  {"id": "N052", "kind": "hypothetical", "conflict": false, "old": "Slack kullanıyoruz.", "new": "Slack yerine Teams kullanmayı düşünüyoruz."},
++  {"id": "N053", "kind": "hypothetical", "conflict": false, "old": "Sentry kullanıyoruz.", "new": "Sentry'yi bırakırsak ne olur?"},
++  {"id": "N054", "kind": "hypothetical", "conflict": false, "old": "Jira kullanıyoruz.", "new": "Jira'dan vazgeçmeyi konuşuyoruz."},
++  {"id": "N055", "kind": "hypothetical", "conflict": false, "old": "Kayıtlar açık.", "new": "Kayıtlar artık kapalı olabilir."},
++  {"id": "N056", "kind": "hypothetical", "conflict": false, "old": "Maple price: $19", "new": "Maple price: $25 (proposed)"},
++  {"id": "N057", "kind": "hypothetical", "conflict": false, "old": "We use SQLite.", "new": "We may switch from SQLite to PostgreSQL."},
++  {"id": "N058", "kind": "negated_change", "conflict": false, "old": "Jira kullanıyoruz.", "new": "Jira'yı bırakmadık."},
++  {"id": "N059", "kind": "negated_change", "conflict": false, "old": "Figma kullanıyoruz.", "new": "Figma kullanmayı bırakmadık."},
++  {"id": "N060", "kind": "negated_change", "conflict": false, "old": "Docker kullanıyoruz.", "new": "Docker'dan vazgeçmedik."},
++  {"id": "N061", "kind": "negated_change", "conflict": false, "old": "Trello kullanıyoruz.", "new": "Trello'yu bıraktık sanmayın, kullanmaya devam ediyoruz."},
++  {"id": "N062", "kind": "negated_change", "conflict": false, "old": "Redis kullanıyoruz.", "new": "Redis yerine başka bir araç kullanmıyoruz."},
++  {"id": "N063", "kind": "negated_change", "conflict": false, "old": "Kargo ücretsiz.", "new": "Kargo artık ücretli değil."},
++  {"id": "N064", "kind": "negated_change", "conflict": false, "old": "Atlas fiyatı 49 dolar.", "new": "Atlas fiyatı 59 dolar değil."},
++  {"id": "N065", "kind": "negated_change", "conflict": false, "old": "Depolama için S3 kullanıyoruz.", "new": "Depolama için S3'ü bırakmaktan vazgeçtik."},
++  {"id": "N066", "kind": "negated_change", "conflict": false, "old": "We use Slack.", "new": "We have not stopped using Slack."},
++  {"id": "N067", "kind": "negated_change", "conflict": false, "old": "We use npm.", "new": "We decided against replacing npm with pnpm."},
++  {"id": "N068", "kind": "history", "conflict": false, "old": "Atlas fiyatı 49 dolar.", "new": "Atlas fiyatı eskiden 59 dolardı."},
++  {"id": "N069", "kind": "history", "conflict": false, "old": "Kule fiyatı: 45 TL", "new": "Kule fiyatı: 39 TL (eski fiyat)"},
++  {"id": "N070", "kind": "history", "conflict": false, "old": "Pera fiyatı: 75 TL", "new": "Pera fiyatı geçen yıl 65 TL idi."},
++  {"id": "N071", "kind": "history", "conflict": false, "old": "Kumru fiyatı 24 dolar.", "new": "Kumru fiyatı 19 dolardan 24 dolara çıktı."},
++  {"id": "N072", "kind": "history", "conflict": false, "old": "Ocak 2025 geliri: 1200 TL", "new": "Şubat 2025 geliri: 1500 TL"},
++  {"id": "N073", "kind": "history", "conflict": false, "old": "2024 planı fiyatı: 30 USD", "new": "2025 planı fiyatı: 50 USD"},
++  {"id": "N074", "kind": "history", "conflict": false, "old": "Slack kullanıyoruz.", "new": "Eskiden Slack yerine Teams kullanıyorduk."},
++  {"id": "N075", "kind": "history", "conflict": false, "old": "Docker kullanıyoruz.", "new": "Docker'ı bir ara bıraktık ama şimdi yine kullanıyoruz."},
++  {"id": "N076", "kind": "history", "conflict": false, "old": "Lime price: $18", "new": "Lime price used to be $12."},
++  {"id": "N077", "kind": "history", "conflict": false, "old": "We use Redis.", "new": "We stopped using Redis in 2023 and resumed in 2024."},
++  {"id": "N078", "kind": "non_assertion", "conflict": false, "old": "Kare fiyatı: 49 TL", "new": "Kare fiyatı: 59 TL mi?"},
++  {"id": "N079", "kind": "non_assertion", "conflict": false, "old": "Çınar fiyatı 79 TL.", "new": "Çınar fiyatı artık 89 TL mi?"},
++  {"id": "N080", "kind": "non_assertion", "conflict": false, "old": "Docker kullanıyoruz.", "new": "Artık Docker kullanmıyor muyuz?"},
++  {"id": "N081", "kind": "non_assertion", "conflict": false, "old": "Jira kullanıyoruz.", "new": "Jira'yı bıraktık mı?"},
++  {"id": "N082", "kind": "non_assertion", "conflict": false, "old": "Pera fiyatı: 99 TL", "new": "> Pera fiyatı: 119 TL"},
++  {"id": "N083", "kind": "non_assertion", "conflict": false, "old": "İpek kota: 5 GB", "new": "```text\nİpek kota: 10 GB\n```"},
++  {"id": "N084", "kind": "non_assertion", "conflict": false, "old": "Kayıtlar açık.", "new": "Örnek cümle: “Kayıtlar artık kapalı.”"},
++  {"id": "N085", "kind": "non_assertion", "conflict": false, "old": "Trello kullanıyoruz.", "new": "“Trello'yu bıraktık” ifadesini çevir."},
++  {"id": "N086", "kind": "non_assertion", "conflict": false, "old": "Maple price: $19", "new": "Is Maple price now $25?"},
++  {"id": "N087", "kind": "non_assertion", "conflict": false, "old": "We use Asana.", "new": "Example: We no longer use Asana."},
++  {"id": "N088", "kind": "not_superseded", "conflict": false, "old": "Sürüm cuma günü.", "new": "Ayrıca bakınız: [[old-note]]"},
++  {"id": "N089", "kind": "not_superseded", "conflict": false, "old": "Dağıtım elle yapılacak.", "new": "Supersedes: [[old-note-2]]"},
++  {"id": "N090", "kind": "not_superseded", "conflict": false, "old": "Kayıtlar açık.", "new": "Supersedes: [[another-note]]\nKaynak: [[old-note]]"},
++  {"id": "N091", "kind": "not_superseded", "conflict": false, "old": "Tanıtım lacivert olacak.", "new": "> Supersedes: [[old-note]]"},
++  {"id": "N092", "kind": "not_superseded", "conflict": false, "old": "Toplantı saat dokuzda.", "new": "```yaml\nsupersedes: [[old-note]]\n```"},
++  {"id": "N093", "kind": "not_superseded", "conflict": false, "old": "Başvuruları telefonla alıyoruz.", "new": "[[old-note]] yerine başka bir karar alsak mı?"},
++  {"id": "N094", "kind": "not_superseded", "conflict": false, "old": "We ship on Fridays.", "new": "Does this supersede [[old-note]]?"},
++  {"id": "N095", "kind": "not_superseded", "conflict": false, "old": "Önce taslağı hazırla.", "new": "[[old-note]] yerine geçmez."},
++  {"id": "N096", "kind": "compatible", "conflict": false, "old": "Figma kullanıyoruz.", "new": "Figma ile birlikte Sketch de kullanıyoruz."},
++  {"id": "N097", "kind": "compatible", "conflict": false, "old": "Üretimde Redis kullanıyoruz.", "new": "Üretimde PostgreSQL de kullanıyoruz."},
++  {"id": "N098", "kind": "compatible", "conflict": false, "old": "Yedekleme için S3 kullanıyoruz.", "new": "Yedekleme için ayrıca R2 kullanıyoruz."},
++  {"id": "N099", "kind": "compatible", "conflict": false, "old": "Jira kullanıyoruz.", "new": "Jira yerine Trello kullanan müşterilerimiz var."},
++  {"id": "N100", "kind": "compatible", "conflict": false, "old": "We use Slack.", "new": "We also use Teams."}
++]
+diff --git a/tests/v3_fact_changes_test.py b/tests/v3_fact_changes_test.py
+new file mode 100644
+index 000000000..740227604
+--- /dev/null
++++ b/tests/v3_fact_changes_test.py
+@@ -0,0 +1,387 @@
++"""Written decisions must survive Turkish inflection, eligibility gates and prompt budgets."""
++from datetime import date, datetime, timedelta, timezone
++import json
++from pathlib import Path
++import subprocess
++import sys
++import tempfile
++import unittest
++
++ROOT = Path(__file__).resolve().parents[1]
++RUNTIME = ROOT / 'template/.claude/scripts'
++sys.path.insert(0, str(RUNTIME))
++sys.path.append(str(ROOT / 'scripts'))
++import beyin_v3 as core
++import beyin_v3_changes as changes
++import beyin_v3_hook as hook
++import beyin_v3_usage as usage
++from beyin_v3_audit import audit_memory, format_audit_human
++from beyin_v3_sync import SyncEngine
++from beyin_entry import human_result
++from v3_package_helpers import isolated_env
++
++TODAY = date(2026, 1, 1)
++OLD = 'Atlas Pro fiyatı 49 dolar.'
++NEW = 'Atlas Pro fiyatı artık 59 dolar.'
++QUERY = 'Atlas Pro fiyatı'
++
++
++def pair(old=OLD, new=NEW):
++    return [dict(id=key, source='notes/' + key + '.md', text=text, updated_at=day)
++            for key, text, day in [('old-note', old, '2025-02-10'), ('new-note', new, '2025-05-20')]]
++
++
++class ClaimsTest(unittest.TestCase):
++    def test_conversational_challenge_does_not_overrule_compatible_notes(self):
++        rows = json.loads((ROOT / 'tests/fixtures/knowledge_holdout.json').read_text(encoding='utf-8'))
++        hits = 0
++        for row in rows:
++            old, new = pair(row['old'], row['new'])
++            found = changes.detect([old, new], today=TODAY)
++            if found:
++                self.assertTrue(row['conflict'], row['id'])
++                self.assertEqual(found[0].new, new)
++                hits += 1
++        self.assertEqual((len(rows), sum(r['conflict'] for r in rows)), (40, 20))
++        self.assertGreaterEqual(hits, 16)
++
++    def test_100_replacements_and_100_lookalikes_both_orders(self):
++        cases = json.loads((ROOT / 'tests/fixtures/knowledge_pairs.json').read_text(encoding='utf-8'))
++        self.assertEqual(len({(r['old'], r['new']) for r in cases}), 200)
++        self.assertEqual(sum(r['conflict'] for r in cases), 100)
++        self.assertEqual(len(cases), 200)
++        for row in cases:
++            records = pair(row['old'], row['new'])
++            for ordered in (records, records[::-1]):
++                with self.subTest(case=row['id'], direction=ordered[0]['id']):
++                    found = changes.detect(ordered, today=TODAY)
++                    self.assertEqual(bool(found), row['conflict'])
++                    if found:
++                        self.assertEqual((found[0].new, found[0].old), (records[1], records[0]))
++
++    def test_no_inferred_chronology_from_listing_order_dates_or_mtime(self):
++        for first, second in [(None, None), ('2025-01-01', '2025-01-01'), ('2025-01-02', '2025-02-31'),
++                              ('2024-09-01', '2026-01-02'), ('2024-09-01', '2025-01-01 bad'),
++                              ('2024-01-01T01:30:00+03:00', '2023-12-31T22:30:00Z')]:
++            records = pair(OLD, NEW.replace('artık ', ''))
++            records[0]['updated_at'], records[1]['updated_at'] = first, second
++            self.assertFalse(changes.detect(records, today=TODAY), (first, second))
++
++    def test_written_date_beats_note_date_and_compares_instants(self):
++        records = pair('2025-06-01: ' + OLD, '2025-02-02: ' + NEW)
++        self.assertEqual(changes.detect(records, today=TODAY)[0].new, records[0])
++        records = pair()
++        records[0]['updated_at'], records[1]['updated_at'] = '2025-01-01T01:00+03:00', '2024-12-31T23:00Z'
++        self.assertEqual(changes.detect(records, today=TODAY)[0].new, records[1])
++
++    def test_explicit_changes_can_supply_missing_order(self):
++        for old, new in [(OLD, NEW), ('We use Atlas.', 'We left Atlas.'),
++                         ('Ödeme için Atlas kullanıyoruz.', 'Ödeme için Atlas’tan vazgeçtik.')]:
++            records = pair(old, new)
++            for row in records:
++                del row['updated_at']
++            self.assertEqual(changes.detect(records[::-1])[0].new, records[1])
++
++    def test_ambiguous_fields_units_and_scopes_abstain(self):
++        for left, right in [
++                ('Fiyat: $25', 'Fiyat: $99'), ('Atlas fiyatı: 15 TL', 'Atlas fiyatı: 20 EUR'),
++                (OLD, OLD + '\n' + NEW), ('Atlas kota: 4 GB', 'Atlas kota: 4096 MB'),
++                ('Atlas kullanıyoruz.', 'Beta için Atlas kullanmıyoruz.'),
++                ('Paket fiyatı: $12', '<!--\nPaket fiyatı: $14\n-->'),
++                ('Testler açık.', 'Örnek testler artık kapalı.'),
++                ('Atlas kullanıyoruz.', "Atlas'ı bıraktık sanıyordum.")]:
++            self.assertFalse(changes.detect(pair(left, right)), (left, right))
++        for meta in ({'project': 'B'}, {'visibility': 'private'}, {'trusted': False}, {'kind': 'receipt'},
++                     {'status': 'archived'}, {'kind': 'preference', 'validity': 'rejected'}):
++            records = pair()
++            records[1].update(meta)
++            self.assertFalse(changes.detect(records), meta)
++
++    def test_structured_facts_and_headings_use_the_exact_subject(self):
++        for old, new in [('# Ada\nFiyat: 12 TL', '# Ada\nFiyat: 14 TL'), ('', '')]:
++            records = pair(old, new)
++            if not old:
++                for row, val in zip(records, ('12 TL', '14 TL')):
++                    row['facts'] = {'subject': 'Ada', 'fiyat': val}
++            self.assertEqual(changes.detect(records)[0].new, records[1])
++            if old:
++                records[1]['text'] = new.replace('Ada', 'Ada Plus')
++            else:
++                records[1]['facts']['subject'] = 'Ada Plus'
++            self.assertFalse(changes.detect(records))
++
++    def test_links_must_resolve_once_and_be_acyclic(self):
++        a, b = pair('A', 'Supersedes: [[Zirve]]\nB')
++        a['source'] = 'a/Zirve.md'
++        c = dict(a, id='third', source='c/Zirve.md')
++        self.assertFalse(changes.detect([a, b, c]))
++        self.assertEqual(changes.detect([a, b])[0].basis, 'supersedes')
++        a['text'] = 'Supersedes: [[new-note]]'
++        self.assertFalse(changes.detect([a, b]))
++
++    def test_date_and_section_scope_apply_to_the_whole_statement(self):
++        for old, new in [
++                ('# Atlas\nAylık fiyat: $49', '# Pera\nAylık fiyat: $59'),
++                ('# Atlas\nİade süresi: 14 gün', '# Pera\nİade süresi: 30 gün'),
++                ('# Atlas\n## Basic\nFiyat: $49', '# Atlas\n## Plus\nFiyat: $59'),
++                (OLD, '## Taslak\n### Ödemeler\n' + NEW), (OLD, '## Geçmiş\n' + NEW),
++                ('# Limon\nWe use Slack.', '# Mango\nWe stopped using Slack.'),
++                (OLD, '> Supersedes: [[old-note]]\n## Örnekler\n' + NEW)]:
++            self.assertFalse(changes.detect(pair(old, new)), (old, new))
++        records = pair('## Ücretler\n' + OLD, '## Taslak\n' + OLD + '\n## Ücretler\n' + NEW)
++        self.assertEqual(changes.detect(records)[0].new, records[1])
++        records = pair('A', 'Supersedes: [[old-note]]\nB')
++        records[1]['updated_at'] = '2035-01-01'
++        self.assertFalse(changes.detect(records, today=TODAY))
++
++    def test_same_local_label_under_distinct_headings_is_not_a_change(self):
++        for a, b in [('Kurs ücreti: 700 TL', 'Kurs ücreti: 950 TL'),
++                     ('Çalışma salonu açık.', 'Çalışma salonu kapalı.'),
++                     ('Kayıt durumu: açık', 'Kayıt durumu: kapalı'),
++                     ('Aidat aylık ödeniyor.', 'Aidat yıllık ödeniyor.'),
++                     ('Prova her salı saat 19:00’da başlıyor.', 'Prova her cuma saat 18:00’de başlıyor.')]:
++            with self.subTest(label=a):
++                first = '# Dernek\n## İzmir\n' + a
++                self.assertFalse(changes.detect(pair(first, '# Dernek\n## Muğla\n' + b)))
++                self.assertTrue(changes.detect(pair(first, '# Dernek\n## İzmir\n' + b)))
++        self.assertFalse(changes.detect(pair(OLD, '## Varsayım\n' + NEW)))
++        a, b = pair('## Tarifeler\n' + OLD, '## Tarifeler\n' + NEW)
++        a['title'], b['title'] = 'İzmir', 'Muğla'
++        self.assertFalse(changes.detect([a, b]))
++
++    def test_numeric_facts_compare_like_units_and_respect_billing_period(self):
++        records = pair('', '')
++        for row, value in zip(records, (49, 59)):
++            row['facts'] = dict(subject='Atlas', price=value, currency='USD', period='monthly')
++        self.assertTrue(changes.detect(records))
++        records[0]['facts']['period'] = 'annual'
++        self.assertFalse(changes.detect(records))
++        records[0]['facts'].update(period='monthly', currency='EUR')
++        self.assertFalse(changes.detect(records))
++
++    def test_explicit_units_inflected_tools_and_person_are_preserved(self):
++        for old, new in [
++                ('Atlas fiyatı: $10/ay', 'Atlas fiyatı: 15 USD/ay'),
++                ('Atlas fiyatı: $12 per user', 'Atlas fiyatı: $15 per user'),
++                ('Jira kullanıyorum.', "Jira'yı bıraktım."),
++                ('Jira kullanıyoruz.', "Jira’yı artık kullanmıyoruz."),
++                ('Depolama için S3 kullanıyoruz.', "Depolama için S3 yerine R2’ye geçtik.")]:
++            self.assertEqual(len(changes.detect(pair(old, new))), 1, (old, new))
++        for old, new in [
++                ('Jira kullanıyorum.', "Jira'yı bıraktık."),
++                ('Atlas fiyatı: 59 USD/ay', 'Atlas fiyatı: 500 USD/yıl'),
++                ('Jira kullanıyoruz.', "Jira'yı bırakmadık.")]:
++            self.assertFalse(changes.detect(pair(old, new)), (old, new))
++        a, b = pair('A', 'Supersedes: [[eski]]\nB')
++        a['source'] = 'notes/eski.md'
++        self.assertEqual(changes.detect([a, b])[0].new, b)
++
++    def test_distinct_fields_on_same_two_pages_require_a_specific_query(self):
++        rows = pair('Ada owner: Pat\nAda price: $49', 'Ada owner: Lou\nAda price: $59')
++        info, _ = changes.prioritize(core.pack_context(rows), None, None, query='Ada price', local=False)
++        self.assertEqual((info['field'], info['newer_line']), ('money', 2))
++        self.assertEqual(changes.prioritize(core.pack_context(rows), None, None, query='Ada', local=False),
++                         (None, None))
++
++    def test_in_text_supersedes_chain_has_one_live_head(self):
++        a, b = pair('A', 'Supersedes: [[old-note]]\nB')
++        c = dict(b, id='current', source='notes/current.md', text='Supersedes: [[new-note]]\nC')
++        packed = core.pack_context([a, b, c])
++        info, question = changes.prioritize(packed, None, None, local=False)
++        self.assertEqual(packed['records'][0]['id'], 'current')
++        self.assertEqual((info['older_note'], question), ('notes/new-note.md', None))
++
++
++class DeliveryTest(unittest.TestCase):
++    def setUp(self):
++        root = tempfile.TemporaryDirectory(prefix='fact-changes-')
++        self.addCleanup(root.cleanup)
++        root = Path(root.name)
++        self.vault, self.state = root / 'vault', root / 'state'
++        (self.vault / 'notes').mkdir(parents=True)
++        self.env = isolated_env(root / 'home')
++        self.env['BEYIN_UPDATES_OFF'] = '1'
++        self.engine = SyncEngine(self.vault, self.state)
++        self.addCleanup(self.engine.store.close)
++        self.records = pair()
++        self.sync()
++
++    def sync(self):
++        for row in self.records:
++            meta = {k: v for k, v in row.items() if k not in ('source', 'text')}
++            path = self.vault / row['source']
++            path.parent.mkdir(exist_ok=True, parents=True)
++            path.write_text('---\n' + json.dumps(meta, ensure_ascii=False) + '\n---\n' + row['text'] + '\n',
++                            encoding='utf-8', newline='\n')
++        self.assertEqual(self.engine.sync()['status'], 'succeeded')
++
++    def run_script(self, script, *args, payload=None):
++        result = subprocess.run([sys.executable, '-B', str(script), '--vault', str(self.vault),
++                                 '--state', str(self.state), *args], env=self.env, text=True, encoding='utf-8',
++                                capture_output=True, timeout=18, input=json.dumps(payload))
++        self.assertEqual(result.returncode, 0, result.stderr)
++        return json.loads(result.stdout)
++
++    def prompt(self, event, query=QUERY, session='s1', harness='claude'):
++        data = self.run_script(RUNTIME / 'beyin_v3_hook.py', '--harness', harness,
++                               payload=dict(hook_event_name='UserPromptSubmit', event_id=event,
++                                            session_id=session, prompt=query))
++        return data.get('hookSpecificOutput', {}).get('additionalContext', '')
++
++    def context(self, *args):
++        return self.run_script(ROOT / 'scripts/beyin_v3.py', 'context', QUERY, '--no-sync', *args)
++
++    def test_short_notes_reach_audit_with_source_order_target_and_limit(self):
++        for target in (None, 'notes/old-note.md', 'notes/new-note.md'):
++            report = audit_memory(self.vault, target_file=target)
++            self.assertEqual([f['type'] for f in report['findings']], ['fact_change'])
++            human = format_audit_human(report).split('Yeni bilgi adayi: ')[1]
++            self.assertLess(human.index('new-note.md'), human.index('old-note.md'))
++            self.assertNotIn('49 dolar', json.dumps(report))
++        limited = audit_memory(self.vault, limit=0)
++        self.assertEqual((limited['findings'], limited['findings_total']), ([], 1))
++        self.records[1]['supersedes'] = ['[[old-note]]']
++        self.sync()
++        self.assertEqual(audit_memory(self.vault)['findings'], [])
++        self.assertEqual([r['id'] for r in self.context()['records']], ['new-note'])
++        self.assertNotIn('old-note', self.prompt('frontmatter'))
++
++    def test_explicit_status_warning_survives_a_price_change(self):
++        for row, status in zip(self.records, ('unverified', 'verified')):
++            row['status'] = status
++            row['text'] += '\nSatış ekibi haftalık maliyet raporunu kontrol ediyor.'
++        self.sync()
++        first = audit_memory(self.vault, limit=1)['findings'][0]
++        self.assertEqual(first['type'], 'status_contradiction')
++        self.assertEqual(first['conflict']['direction'], 'negative_to_positive')
++
++    def test_folder_scopes_and_metadata_are_not_comparable_across_projects(self):
++        (self.vault / 'other').mkdir()
++        (self.vault / 'notes/new-note.md').rename(self.vault / 'other/new-note.md')
++        self.records[1]['source'] = 'other/new-note.md'
++        self.sync()
++        (self.vault / '.beyin-projects.json').write_text('{"folders":{"other":"B","notes":"A"}}', encoding='utf-8')
++        self.assertNotIn('fact_change', [f['type'] for f in audit_memory(self.vault)['findings']])
++        self.assertNotIn('fact_change', self.context())
++        self.assertNotIn('fact_change', self.prompt('scoped'))
++        (self.vault / '.beyin-projects.json').write_text('{}', encoding='utf-8')
++        a, b = pair()
++        a['source'], b['source'] = 'projects/A/pro.md', 'projects/B/pro.md'
++        self.assertFalse(changes.detect([a, b], vault=self.vault))
++
++    def test_restricted_stale_and_undelivered_sources_never_reach_diagnostics(self):
++        self.records[1]['visibility'] = 'public'
++        self.sync()
++        public = self.context('--audience', 'public')
++        self.assertNotIn('old-note', json.dumps(public))
++        self.assertNotIn('fact_change', self.context('--limit', '1'))
++        path = self.vault / self.records[0]['source']
++        path.write_text('---\nvisibility: private\n---\n' + OLD, encoding='utf-8')
++        self.assertNotIn('old-note', json.dumps(self.context()))
++        self.assertNotIn('old-note', self.prompt('stale'))
++        self.assertNotIn('old-note', json.dumps(audit_memory(self.vault)))
++        self.records[0]['visibility'] = 'private'
++        self.sync()
++        self.assertNotIn('old-note', self.prompt('private'))
++
++    def test_one_word_choice_is_once_per_pair_and_specific_to_both_revisions(self):
++        for row in self.records:
++            row['visibility'] = 'public'
++        self.sync()
++        original = {p: p.read_bytes() for p in self.vault.rglob('*.md')}
++        shown = self.prompt('query')
++        self.assertIn('Hangisi geçerli?', shown)
++        self.assertNotIn('source_sha256', shown)
++        self.assertLess(shown.index('59 dolar'), shown.index('49 dolar'))
++        self.assertNotIn('seçildi', self.prompt('other', 'eskisi', 's2'))
++        self.assertNotIn('seçildi', self.prompt('other-client', 'eskisi', 's2', 'codex'))
++        self.assertIn('eskisi seçildi', self.prompt('answer', 'eskisi'))
++        repeated = self.prompt('again')
++        self.assertNotIn('Hangisi geçerli?', repeated)
++        self.assertLess(repeated.index('49 dolar'), repeated.index('59 dolar'))
++        result = self.context()
++        self.assertEqual(result['fact_change']['confirmed'], 'eskisi')
++        self.assertEqual(result['records'][0]['id'], 'old-note')
++        self.assertIn('Seçiminiz eskisi', human_result(result, 'context'))
++        public = self.context('--audience', 'public')
++        self.assertNotIn('confirmed', public['fact_change'])
++        self.assertEqual(public['records'][0]['id'], 'new-note')
++        self.assertEqual({p: p.read_bytes() for p in original}, original)
++        self.assertNotIn(b'59 dolar', (self.state / usage.DATABASE).read_bytes())
++        self.records[1]['text'] = NEW.replace('59', '69')
++        self.sync()
++        self.assertIn('Hangisi geçerli?', self.prompt('revision'))
++        self.assertNotIn('seçildi', self.prompt('answer', 'eskisi'))  # replay of the previous answer
++        self.assertIn('yenisi seçildi', self.prompt('answer2', 'YENİSİ'))
++        self.assertEqual(self.context()['fact_change']['confirmed'], 'yenisi')
++
++    def test_reply_expires_even_without_an_answer_and_replay_cannot_reask(self):
++        records = self.engine.store._records()
++        key = usage.fact_choice(self.state, *records, ['use', 'x'])[0]
++        now = datetime(2026, 1, 1, tzinfo=timezone.utc)
++        args = dict(session='s', turn='q', now=now, question=(key, 'claude'))
++        self.assertTrue(usage.record_injected(self.state, records, **args))
++        self.assertFalse(usage.record_injected(self.state, records, **args))
++        self.assertFalse(usage.answer_fact(self.state, 's', 'claude', 'eskisi', now+timedelta(hours=1)))
++        self.assertFalse(usage.answer_fact(self.state, 's', 'codex', 'eskisi', now))
++        self.assertFalse(usage.answer_fact(self.state, 's', 'claude', 'eskisi doğru', now))
++        usage.record_injected(self.state, records, session='s', turn='t', now=now+timedelta(seconds=1))
++        self.assertFalse(usage.answer_fact(self.state, 's', 'claude', 'eskisi', now+timedelta(seconds=2)))
++
++    def test_only_the_last_question_can_be_answered_even_on_a_clock_tie(self):
++        rows = self.engine.store._records()
++        now = datetime(2026, 1, 1, tzinfo=timezone.utc)
++        for field in ('a', 'b'):
++            key, _ = usage.fact_choice(self.state, *rows, [field])
++            self.assertTrue(usage.record_injected(self.state, rows, session='s', turn=field,
++                                                  now=now, question=(key, 'claude')))
++        self.assertTrue(usage.answer_fact(self.state, 's', 'claude', 'yenisi', now))
++        self.assertEqual(usage.fact_choice(self.state, *rows, ['a']), (None, None))
++        self.assertEqual(usage.fact_choice(self.state, *rows, ['b']), (None, 'yenisi'))
++
++    def test_feedback_hint_keeps_the_note_target_but_expires_the_question(self):
++        self.assertIn('Hangisi geçerli?', self.prompt('query'))
++        self.assertIn('feedback', self.prompt('hint', 'yanlış'))
++        self.assertIn('old-note.md', usage.feedback_hint(self.state, 'yanlış', session=usage.session_key('s1')))
++        self.assertNotIn('seçildi', self.prompt('late', 'eskisi'))
++        self.assertNotIn('confirmed', self.context()['fact_change'])
++
++    def test_clipping_away_a_draft_heading_cannot_promote_its_price(self):
++        old, draft = pair()
++        filler = 'Dokuma örneklerini bir sonraki oturumda birlikte inceleriz.\n' * 30
++        draft['text'] = '## Taslak\n' + filler + NEW + '\n' + filler
++        context = core.pack_context([old, draft], query=QUERY)
++        turn = hook.prompt_context(self.engine.store, 'claude', {'prompt': QUERY}, 1600,
++                                   lookup=('', context, False, True))
++        self.assertIn(NEW, turn.text)
++        self.assertNotIn('Taslak', turn.text)
++        self.assertEqual([r['id'] for r in turn.delivered['records']], ['old-note', 'new-note'])
++
++    def test_projection_only_permutes_eligible_evidence_and_never_exceeds_the_budget(self):
++        records = sorted(self.engine.store._records(), key=lambda r: r['updated_at'])
++        extra = dict(records[0], id='ancient', source='notes/first.md', text=OLD.replace('49', '39'),
++                     updated_at='2024-01-01')
++        context = core.pack_context([extra, *records], scores=[3, 2, 1])
++        before = json.dumps(context)
++        for budget in (5000, 1000, 800, 560, 250):
++            turn = hook.prompt_context(self.engine.store, 'codex', {'prompt': QUERY}, budget,
++                                       lookup=('', context, False, True))
++            self.assertLessEqual(len(turn.text), budget)
++            self.assertEqual(json.dumps(context), before)
++            if not turn.text:
++                continue
++            data = json.loads(turn.text.split('\n', 1)[1])
++            ids = [r['id'] for r in data['records']]
++            self.assertEqual(ids, [r['id'] for r in data['citations']])
++            self.assertEqual(ids, [r['id'] for r in turn.delivered.sources])
++            if 'fact_change' in data:
++                self.assertEqual(ids[0], 'new-note')
++                self.assertIn('old-note', ids)
++            if budget == 5000:
++                self.assertEqual(data['fact_change']['older_note'], 'notes/old-note.md')
++                self.assertEqual(turn.delivered.scores, (1, 2, 3))
++        self.assertFalse((self.state / usage.DATABASE).exists())
++
++
++if __name__ == '__main__':
++    unittest.main()

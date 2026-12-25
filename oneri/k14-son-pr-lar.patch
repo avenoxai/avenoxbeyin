@@ -1,0 +1,1096 @@
+diff --git a/scripts/v3_test_seconds.json b/scripts/v3_test_seconds.json
+index cca40b49..d018114b 100644
+--- a/scripts/v3_test_seconds.json
++++ b/scripts/v3_test_seconds.json
+@@ -76,7 +76,6 @@
+ "v3_context_share_test.py": 5.9,
+ "v3_context_timeouts_test.py": 2.4,
+ "v3_continuity_evidence_test.py": 0.3,
+-"v3_continuity_replace_retry_test.py": 0.3,
+ "v3_continuity_test.py": 1.1,
+ "v3_continuity_topic_test.py": 4.5,
+ "v3_corpus_safe_line_post_unlink_redact_test.py": 0.4,
+@@ -127,7 +126,6 @@
+ "v3_evaluate_v3_stdout_utf8_test.py": 0.3,
+ "v3_example_homepages_output_tilde_test.py": 0.3,
+ "v3_excluded_dirs_test.py": 7.4,
+-"v3_exclusions_replace_retry_test.py": 0.3,
+ "v3_explicit_query_clues_test.py": 0.4,
+ "v3_external_content_rule_test.py": 4.9,
+ "v3_external_project_boundary_test.py": 1.4,
+@@ -216,7 +214,6 @@
+ "v3_inbox_file_errors_test.py": 3.1,
+ "v3_index_diagnostics_test.py": 5.1,
+ "v3_index_locked_test.py": 12.8,
+-"v3_index_replace_retry_test.py": 0.3,
+ "v3_ingest_batch_test.py": 0.7,
+ "v3_ingest_frontmatter_separators_test.py": 0.3,
+ "v3_ingest_refusal_delivery_test.py": 7.2,
+@@ -320,7 +317,6 @@
+ "v3_notes_instruction_files_test.py": 2.8,
+ "v3_notes_regular_file_test.py": 5.5,
+ "v3_observation_ledger_test.py": 12.1,
+-"v3_observations_replace_retry_test.py": 0.3,
+ "v3_obsidian_guide_test.py": 0.7,
+ "v3_omp_test.py": 6.3,
+ "v3_openbot_test.py": 6.2,
+@@ -331,7 +327,6 @@
+ "v3_other_hooks_test.py": 3.2,
+ "v3_outside_secret_refusal_test.py": 16.3,
+ "v3_pack_context_test.py": 0.5,
+-"v3_parallel_replace_retry_test.py": 0.4,
+ "v3_parallel_sessions_test.py": 13.4,
+ "v3_parser_properties_test.py": 2.3,
+ "v3_parts_contract_test.py": 5.6,
+@@ -357,7 +352,6 @@
+ "v3_product_test.py": 9.7,
+ "v3_project_request_test.py": 1.0,
+ "v3_project_scope_options_test.py": 10.5,
+-"v3_project_scopes_replace_retry_test.py": 0.3,
+ "v3_project_scopes_test.py": 3.9,
+ "v3_projections_fold_tr_nfd_test.py": 0.3,
+ "v3_prompt_signature_test.py": 3.2,
+@@ -423,7 +417,6 @@
+ "v3_ruya_schedule_test.py": 0.3,
+ "v3_ruya_task_audit_nfd_test.py": 0.3,
+ "v3_scheduled_check_test.py": 16.7,
+-"v3_scheduled_replace_retry_test.py": 0.3,
+ "v3_search_benchmark_test.py": 3.1,
+ "v3_search_dotted_name_test.py": 0.4,
+ "v3_search_url_noise_test.py": 0.4,
+@@ -724,7 +717,6 @@
+ "v3_context_share_test.py": 16.0,
+ "v3_context_timeouts_test.py": 7.6,
+ "v3_continuity_evidence_test.py": 0.7,
+-"v3_continuity_replace_retry_test.py": 0.5,
+ "v3_continuity_test.py": 8.8,
+ "v3_continuity_topic_test.py": 21.2,
+ "v3_corpus_safe_line_post_unlink_redact_test.py": 0.9,
+@@ -775,7 +767,6 @@
+ "v3_evaluate_v3_stdout_utf8_test.py": 0.5,
+ "v3_example_homepages_output_tilde_test.py": 0.5,
+ "v3_excluded_dirs_test.py": 24.1,
+-"v3_exclusions_replace_retry_test.py": 0.5,
+ "v3_explicit_query_clues_test.py": 0.8,
+ "v3_external_content_rule_test.py": 10.3,
+ "v3_external_project_boundary_test.py": 5.6,
+@@ -864,7 +855,6 @@
+ "v3_inbox_file_errors_test.py": 0.5,
+ "v3_index_diagnostics_test.py": 12.2,
+ "v3_index_locked_test.py": 8.3,
+-"v3_index_replace_retry_test.py": 0.5,
+ "v3_ingest_batch_test.py": 1.9,
+ "v3_ingest_frontmatter_separators_test.py": 0.8,
+ "v3_ingest_refusal_delivery_test.py": 5.6,
+@@ -968,7 +958,6 @@
+ "v3_notes_instruction_files_test.py": 6.4,
+ "v3_notes_regular_file_test.py": 14.1,
+ "v3_observation_ledger_test.py": 39.1,
+-"v3_observations_replace_retry_test.py": 0.5,
+ "v3_obsidian_guide_test.py": 1.9,
+ "v3_omp_test.py": 26.3,
+ "v3_openbot_test.py": 14.1,
+@@ -979,7 +968,6 @@
+ "v3_other_hooks_test.py": 10.1,
+ "v3_outside_secret_refusal_test.py": 53.9,
+ "v3_pack_context_test.py": 1.8,
+-"v3_parallel_replace_retry_test.py": 0.5,
+ "v3_parallel_sessions_test.py": 26.9,
+ "v3_parser_properties_test.py": 4.6,
+ "v3_parts_contract_test.py": 15.7,
+@@ -1005,7 +993,6 @@
+ "v3_product_test.py": 26.3,
+ "v3_project_request_test.py": 3.2,
+ "v3_project_scope_options_test.py": 31.7,
+-"v3_project_scopes_replace_retry_test.py": 0.5,
+ "v3_project_scopes_test.py": 8.2,
+ "v3_projections_fold_tr_nfd_test.py": 0.5,
+ "v3_prompt_signature_test.py": 8.3,
+@@ -1071,7 +1058,6 @@
+ "v3_ruya_schedule_test.py": 12.3,
+ "v3_ruya_task_audit_nfd_test.py": 0.5,
+ "v3_scheduled_check_test.py": 34.8,
+-"v3_scheduled_replace_retry_test.py": 0.5,
+ "v3_search_benchmark_test.py": 3.6,
+ "v3_search_dotted_name_test.py": 1.0,
+ "v3_search_url_noise_test.py": 0.9,
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 5cd47492..9fb027d3 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -2606,12 +2606,10 @@ class MemoryStore:
+                 pass  # a real failure or a still-building index keeps the note-level path
+         return shared_context(self, harness, query, **kwargs)
+ 
+-    def _source(self, value, plain=None, *, _resolved=None):
+-        """The canonical vault-relative name. None when `plain` (_plain_sources) vouches for it."""
++    def _source(self, value, *, _resolved=None):
++        """The canonical vault-relative name."""
+         if not isinstance(value, str) or not value:
+             raise ValueError("source must be an existing vault-relative file")
+-        if plain is not None and plain(value):
+-            return None
+         # Canonical POSIX names need no extra Path just to parse and return
+         # the same spelling. Both paths below use the original fresh resolver,
+         # containment, file and checkout checks, even on consecutive reads.
+@@ -3303,11 +3301,10 @@ class MemoryStore:
+                 raise  # a lock: the caller's fallback waits for it once more, not twice
+             return self._records(), None
+ 
+-        def unchanged(record, path):
++        def unchanged(record, st):
+             known = signatures.get(record['id'])
+             if known is None:
+                 return False
+-            st = source_stat(path)
+             return _has_change_time(st) and known == _stat_signature(st)
+         # The digest of each row as read, by record object: the passage index recognises a record by it.
+         unchanged.payloads = payloads
+@@ -3357,17 +3354,17 @@ class MemoryStore:
+         return check
+ 
+     def _plain_sources(self):
+-        """plain(source): True for an ordinary note, which _source and _link_check would both pass.
++        """Return the stat of an ordinary note that _source and _link_check would both pass.
+ 
+         They walk every parent folder of every note, and most notes share a few hundred folders.
+         One pass over the index looks at each folder once here, and at each note itself: no link
+-        on the way and no nested checkout. Any other shape, a link included, is False and gets
++        on the way and no nested checkout. Any other shape, a link included, returns None and gets
+         the full checks. A folder swapped during the pass goes unseen, so only a caller that
+         checks what it delivers again may use this."""
+         root = str(self.vault_root)
+         # A vault at a drive or filesystem root has no parent for plain_folder to stop below.
+         if os.path.realpath(root) != root or os.path.dirname(root) == root:
+-            return lambda source: False
++            return lambda source: None
+ 
+         @functools.lru_cache(maxsize=None)
+         def plain_folder(folder):
+@@ -3376,17 +3373,18 @@ class MemoryStore:
+ 
+         def plain(source):
+             if not isinstance(source, str) or not {"", ".", ".."}.isdisjoint(source.split("/")):
+-                return False
++                return None
+             # Windows reads these as another path: a separator, a drive, a stream, a trimmed name.
+             if os.name != "posix" and _WINDOWS_ODD_PATH.search(source):
+-                return False
++                return None
+             path = root + "/" + source
+             try:
+-                info = os.lstat(path)
+-                return (stat.S_ISREG(info.st_mode) and not getattr(info, "st_reparse_tag", 0)
+-                        and plain_folder(os.path.dirname(path)))
++                info = source_stat(path, follow_symlinks=False)
++                if (stat.S_ISREG(info.st_mode) and not getattr(info, "st_reparse_tag", 0)
++                        and plain_folder(os.path.dirname(path))):
++                    return info
+             except (OSError, ValueError):
+-                return False
++                return None
+         return plain
+ 
+     def _eligible(self, audience="internal", project=None, rejected_only=False, records=None, max_read=None, unchanged=None):
+@@ -3398,7 +3396,7 @@ class MemoryStore:
+         the full index, never just that subset. Ordinary subsets need no table scan.
+         max_read bounds the bytes the freshness gate reads in total; past it the gate
+         raises ReadBudgetExceeded instead of returning a partial answer.
+-        unchanged(record, path) may vouch for a source without reading it. A caller that
++        unchanged(record, stat) may vouch for a source without reading it. A caller that
+         passes it must check what it delivers again without it.
+         """
+         if audience not in ("public", "internal", "private"):
+@@ -3416,7 +3414,6 @@ class MemoryStore:
+         remaining = max_read
+         check_link = self._link_check()
+         plain = self._plain_sources() if unchanged is not None else None
+-        root = str(self.vault_root)
+         for record in records:
+             _check_deadline()
+             # Old indexes can still hold these notes until the next sync. Never deliver them.
+@@ -3434,16 +3431,17 @@ class MemoryStore:
+                             and not workspace_read_grant(record, project, scopes)):
+                         continue
+             try:
+-                if self._source(record["source"], plain) is not None:
+-                    check_link(record["source"])
+-                    path = self.vault_root / record["source"]
+-                else:  # plain: no part that a Path would rewrite
+-                    path = os.path.join(root, record["source"])
+-                if unchanged is not None and unchanged(record, path):
++                source = record["source"]
++                info = plain(source) if plain else None
++                if info is None:
++                    self._source(source)
++                    check_link(source)
++                if unchanged is not None and unchanged(record, info or source_stat(self.vault_root / source)):
+                     eligible.append(record)
+                     continue
++                path = self.vault_root / source
+                 if remaining is None:
+-                    raw = Path(path).read_bytes()
++                    raw = path.read_bytes()
+                 else:
+                     with open(path, "rb") as handle:
+                         raw = handle.read(remaining + 1)
+diff --git a/template/.claude/scripts/beyin_v3_hook_main.py b/template/.claude/scripts/beyin_v3_hook_main.py
+index 0bf049cb..35bd8619 100644
+--- a/template/.claude/scripts/beyin_v3_hook_main.py
++++ b/template/.claude/scripts/beyin_v3_hook_main.py
+@@ -620,8 +620,12 @@ def receipt_context(vault, state, *, learning_review=None):
+     return f"\nLatest receipt ({one_line(source)}; historical agent claim, not independently verified):\n" + content
+ 
+ 
++# created_at is written in whole microseconds. The time of an edit can be finer.
++_RECEIPT_TICK = 1e-6
++
++
+ def _get_session_receipts(database, harness, session, since, own_id=None):
+-    """Every receipt of the edit window, oldest first.
++    """Pairs of (timestamp, receipt) in the edit window, oldest first.
+ 
+     Same (harness, session, created_at) match as beyin_v3_projections.refresh_gaps: `session` is the
+     key this hook prints, `own_id` the client's own ID, which a receipt stores as given (#1415). The
+@@ -641,7 +645,7 @@ def _get_session_receipts(database, harness, session, since, own_id=None):
+                           names).fetchall()
+     finally:
+         db.close()
+-    since -= 1e-6  # created_at is written in whole microseconds; the time of an edit is finer
++    since -= _RECEIPT_TICK
+     found = []
+     for (raw,) in rows:
+         try:
+@@ -652,13 +656,13 @@ def _get_session_receipts(database, harness, session, since, own_id=None):
+         except Exception:
+             continue
+     found.sort(key=lambda item: item[0])  # stable: equal times keep insertion order
+-    return [receipt for _, receipt in found]
++    return found
+ 
+ 
+ def _get_session_receipt(database, harness, session, since, own_id=None):
+     """The oldest receipt of the edit window, or None."""
+     receipts = _get_session_receipts(database, harness, session, since, own_id)
+-    return receipts[0] if receipts else None
++    return receipts[0][1] if receipts else None
+ 
+ 
+ def _has_staged_candidates(state, session, since):
+@@ -1016,7 +1020,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
+         # reminder asked for or a window already reminded closes as before: one left open would keep
+         # the next window's reminder from coming.
+         if (receipts and not continued and not _reminded(done, since) and not _reminded(kdone, since) and
+-                not _get_session_receipts(db_path, harness, session, edited.stat().st_mtime, session_id)):
++                receipts[-1][0] < edited.stat().st_mtime - _RECEIPT_TICK):
+             receipts = []
+         if not receipts:
+             if next_prompt and not pending_receipt.is_file():
+@@ -1048,14 +1052,14 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
+         # The knowledge tree walk and the ledger read run only when a reminder is still due.
+         if not _reminded(kdone, since):
+             from beyin_v3_learning import receipt_learning
+-            kinds = [receipt_learning(receipt.get("summary", ""))[0] for receipt in receipts]
++            kinds = [receipt_learning(receipt.get("summary", ""))[0] for _, receipt in receipts]
+             reason = (KNOWLEDGE_REMINDER if 'declared' in kinds
+                       else NO_LEARNING_CHALLENGE_REMINDER.format(session=session)
+                       # A later 'yok (gerekçe)' answers the bare one; a declared lesson stays due.
+                       if 'bare_none' in kinds and kinds[-1] != 'none' else None)
+             if (reason and marker.get("knowledge") is not True and
+                     not _has_staged_candidates(state, session, since) and
+-                    not any(_has_knowledge_update(vault, receipt, since) for receipt in receipts)):
++                    not any(_has_knowledge_update(vault, receipt, since) for _, receipt in receipts)):
+                 if continued:
+                     return None
+                 if bridge_cli is not None:
+diff --git a/tests/v3_continuity_replace_retry_test.py b/tests/v3_continuity_replace_retry_test.py
+deleted file mode 100644
+index 424d494b..00000000
+--- a/tests/v3_continuity_replace_retry_test.py
++++ /dev/null
+@@ -1,94 +0,0 @@
+-"""Regression tests for Windows sharing-violation retry in continuity anchor writes."""
+-from __future__ import annotations
+-
+-import json
+-import os
+-from pathlib import Path
+-import sys
+-import tempfile
+-from types import SimpleNamespace
+-import unittest
+-from unittest import mock
+-
+-ROOT = Path(__file__).resolve().parents[1]
+-SCRIPTS = ROOT / "template" / ".claude" / "scripts"
+-if str(SCRIPTS) not in sys.path:
+-    sys.path.insert(0, str(SCRIPTS))
+-
+-import beyin_v3 as runtime
+-import beyin_v3_continuity as continuity
+-
+-
+-def _winerror(code: int, message: str = "sharing violation") -> PermissionError:
+-    err = PermissionError(13, message)
+-    err.winerror = code
+-    return err
+-
+-
+-def windows_os(replace):
+-    """A module's own view of os. Patching os.name itself breaks Path() on Linux and macOS."""
+-    return SimpleNamespace(**{**vars(os), "name": "nt", "replace": replace})
+-
+-
+-class ContinuityReplaceRetryTest(unittest.TestCase):
+-    def setUp(self):
+-        self.tmp = tempfile.TemporaryDirectory(prefix="avx-continuity-retry-")
+-        self.vault = Path(self.tmp.name) / "vault"
+-        self.state = Path(self.tmp.name) / "state"
+-        self.vault.mkdir()
+-        self.state.mkdir()
+-        self.store = runtime.MemoryStore(self.state, self.vault)
+-        (self.vault / "notes").mkdir()
+-        text = "# Alpha Plan\n\nRelease checklist for widget service.\n"
+-        (self.vault / "notes" / "alpha.md").write_text(text, encoding="utf-8")
+-        self.record = self.store.ingest({
+-            "id": "alpha-1",
+-            "kind": "note",
+-            "visibility": "internal",
+-            "project": "alpha",
+-            "title": "Alpha Plan",
+-            "text": text,
+-            "source": "notes/alpha.md",
+-            "updated_at": "2026-12-01T00:00:00Z",
+-        })
+-
+-    def tearDown(self):
+-        self.tmp.cleanup()
+-
+-    def test_remember_retries_transient_windows_sharing_violation(self):
+-        delivered = runtime.pack_context([self.record], 3, 4000)
+-        path = continuity._path(self.store, "claude", "sess-1", create=True)
+-        path.write_text(json.dumps({"version": 2, "at": 1, "project": "alpha", "refs": []}), encoding="utf-8")
+-
+-        real_replace = os.replace
+-        calls = []
+-
+-        def flaky_replace(src, dst):
+-            calls.append((src, dst))
+-            if len(calls) == 1:
+-                raise _winerror(32)
+-            return real_replace(src, dst)
+-
+-        with (
+-            mock.patch("beyin_v3_files.os", windows_os(flaky_replace)),
+-            mock.patch("beyin_v3_files.time.sleep"),
+-        ):
+-            continuity.remember(
+-                self.store,
+-                "claude",
+-                "sess-1",
+-                "alpha widget checklist",
+-                delivered,
+-                now=1000.0,
+-            )
+-
+-        self.assertEqual(len(calls), 2)
+-        self.assertTrue(path.is_file(), "existing anchor must not be unlinked on transient lock")
+-        saved = json.loads(path.read_text(encoding="utf-8"))
+-        self.assertEqual(saved["at"], 1000.0)
+-        self.assertEqual(saved["project"], "alpha")
+-        self.assertEqual(saved["refs"][0]["id"], "alpha-1")
+-
+-
+-if __name__ == "__main__":
+-    unittest.main()
+diff --git a/tests/v3_continuity_test.py b/tests/v3_continuity_test.py
+index 4bfa9f1a..71a93d17 100644
+--- a/tests/v3_continuity_test.py
++++ b/tests/v3_continuity_test.py
+@@ -51,6 +51,17 @@ class ContinuityTest(unittest.TestCase):
+         return dict(project=project, refs=[{k: row[k] for k in ('id', 'revision', 'source_sha256')}
+                                          for row in records])
+ 
++    def test_a_short_hold_replaces_the_previous_anchor(self):
++        from v3_file_writes_test import held
++        delivered = runtime.pack_context([self.note('target')], 3, 4000)
++        path = continuity._path(self.store, 'claude', 'session', create=True)
++        path.write_bytes(b'{"version":2,"at":1,"project":"demo","refs":[]}')
++        with held(1) as (calls, _):
++            continuity.remember(self.store, 'claude', 'session', 'Quartz deployment', delivered, now=1000)
++        self.assertEqual(len(calls), 2)
++        saved = json.loads(path.read_bytes())
++        self.assertEqual((saved['at'], saved['project'], saved['refs'][0]['id']), (1000, 'demo', 'target'))
++
+     def test_rendered_turn_anchors_the_topic_although_the_envelope_is_slim(self):
+         # The hook remembers the delivered projection of render_context, not the envelope text:
+         # the envelope leaves revision and source_sha256 out, the projection must keep them.
+diff --git a/tests/v3_exclusions_replace_retry_test.py b/tests/v3_exclusions_replace_retry_test.py
+deleted file mode 100644
+index 370e14ae..00000000
+--- a/tests/v3_exclusions_replace_retry_test.py
++++ /dev/null
+@@ -1,118 +0,0 @@
+-import os
+-import sys
+-import tempfile
+-import unittest
+-from pathlib import Path
+-from types import SimpleNamespace
+-from unittest import mock
+-
+-ROOT = Path(__file__).resolve().parents[1]
+-sys.path.insert(0, str(ROOT / 'template' / '.claude' / 'scripts'))
+-
+-import beyin_v3_exclusions as exclusions
+-import beyin_v3_files as files
+-
+-
+-def _win_perm_error(winerror):
+-    exc = PermissionError(13, 'Access denied')
+-    exc.winerror = winerror
+-    return exc
+-
+-
+-def windows_os(replace):
+-    """A module's own view of os. Patching os.name itself breaks Path() on Linux and macOS."""
+-    return SimpleNamespace(**{**vars(os), 'name': 'nt', 'replace': replace})
+-
+-
+-class ExclusionsReplaceRetryTest(unittest.TestCase):
+-    def test_retries_transient_windows_sharing_violation(self):
+-        with tempfile.TemporaryDirectory() as tmp:
+-            vault = Path(tmp) / 'vault'
+-            vault.mkdir()
+-            calls = []
+-            real_replace = os.replace
+-
+-            def flaky_replace(src, dst):
+-                calls.append(dst)
+-                if len(calls) < 3:
+-                    raise _win_perm_error(32)
+-                return real_replace(src, dst)
+-
+-            with (
+-                mock.patch.object(files, 'os', windows_os(flaky_replace)),
+-                mock.patch.object(files.time, 'sleep'),
+-            ):
+-                saved = exclusions.save_exclusions(vault, ['launchers'])
+-
+-            self.assertEqual(saved, ['launchers'])
+-            self.assertEqual(len(calls), 3)
+-            self.assertEqual(exclusions.read_exclusions(vault), ['launchers'])
+-
+-    def test_does_not_retry_read_only_target(self):
+-        with tempfile.TemporaryDirectory() as tmp:
+-            vault = Path(tmp) / 'vault'
+-            vault.mkdir()
+-            calls = []
+-
+-            def denied(src, dst):
+-                calls.append(dst)
+-                raise _win_perm_error(5)
+-
+-            with (
+-                mock.patch.object(files, 'os', windows_os(denied)),
+-                mock.patch.object(files, '_read_only', return_value=True),
+-                mock.patch.object(files.time, 'sleep') as sleep,
+-            ):
+-                with self.assertRaises(PermissionError):
+-                    exclusions.save_exclusions(vault, ['launchers'])
+-
+-            self.assertEqual(len(calls), 1)
+-            sleep.assert_not_called()
+-
+-    def test_does_not_retry_on_posix(self):
+-        with tempfile.TemporaryDirectory() as tmp:
+-            src = Path(tmp) / 'src'
+-            dst = Path(tmp) / 'dst'
+-            src.write_text('x', encoding='utf-8')
+-            calls = []
+-
+-            def denied(source, target):
+-                calls.append(target)
+-                raise PermissionError(13, 'Permission denied')
+-
+-            with (
+-                mock.patch.object(files.os, 'name', 'posix'),
+-                mock.patch.object(files.os, 'replace', side_effect=denied),
+-                mock.patch.object(files.time, 'sleep') as sleep,
+-            ):
+-                with self.assertRaises(PermissionError):
+-                    files.replace_file(src, dst)
+-
+-            self.assertEqual(len(calls), 1)
+-            sleep.assert_not_called()
+-
+-    def test_cleans_up_temp_file_after_exhausted_retries(self):
+-        with tempfile.TemporaryDirectory() as tmp:
+-            vault = Path(tmp) / 'vault'
+-            vault.mkdir()
+-            calls = []
+-
+-            def locked(src, dst):
+-                calls.append(src)
+-                raise _win_perm_error(33)
+-
+-            with (
+-                mock.patch.object(files, 'os', windows_os(locked)),
+-                mock.patch.object(files, '_read_only', return_value=False),
+-                mock.patch.object(files.time, 'sleep') as sleep,
+-            ):
+-                with self.assertRaises(PermissionError):
+-                    exclusions.save_exclusions(vault, ['launchers'])
+-
+-            self.assertEqual(len(calls), len(files.WAITS) + 1)
+-            self.assertEqual(sleep.call_count, len(files.WAITS))
+-            self.assertEqual(list(vault.iterdir()), [])
+-
+-
+-if __name__ == '__main__':
+-    unittest.main()
+diff --git a/tests/v3_file_writes_test.py b/tests/v3_file_writes_test.py
+index 2a4e42a4..477dd809 100644
+--- a/tests/v3_file_writes_test.py
++++ b/tests/v3_file_writes_test.py
+@@ -9,6 +9,7 @@ import errno
+ import functools
+ import hashlib
+ import importlib.util
++import json
+ import os
+ from datetime import datetime, timezone
+ from pathlib import Path
+@@ -285,6 +286,58 @@ class RenameAndRemoveTest(Folder):
+         files.remove_file(first)  # already gone is fine
+ 
+ 
++class FirstWriteTest(Folder):
++    """The places below replace existing files. A first save must also survive a short hold."""
++
++    def test_settings_are_readable_after_a_retry(self):
++        import beyin_v3_exclusions as exclusions
++        import beyin_v3_index as index
++        import beyin_v3_parallel as parallel
++        import beyin_v3_projects as projects
++        import beyin_v3_scheduled as scheduled
++
++        def retried(write, *args, **kwargs):
++            with held(2) as (calls, _):
++                result = write(*args, **kwargs)
++            self.assertEqual(len(calls), 3, write)
++            return result
++
++        vault, state = self.folder, self.folder / 'state'
++        self.assertEqual(retried(exclusions.save_exclusions, vault, ['launchers']), ['launchers'])
++        self.assertEqual(exclusions.read_exclusions(vault), ['launchers'])
++        self.assertTrue(retried(parallel.save_settings, state, True))
++        self.assertEqual(parallel.read_settings(state), (True, True))
++        self.assertTrue(retried(parallel._write, state / 'marker.json', {'schema': 1, 'session': 'abc'}))
++        self.assertTrue((state / 'marker.json').is_file())
++        self.assertEqual(retried(index.save, state, vault, add=('vendor',)), ['vendor'])
++        self.assertEqual(index.read(state, vault)[0], ['vendor'])
++        record = {'schema': 1, 'status': 'ok'}
++        retried(scheduled._write, state / scheduled.RECORD_FILE, record)
++        self.assertEqual(scheduled._read(state / scheduled.RECORD_FILE), record)
++        scopes = {'folders': {'alpha': 'alpha'}, 'shared_unscoped': False}
++        retried(projects._save_project_scopes, vault, scopes)
++        self.assertEqual(json.loads((vault / projects.PROJECT_SCOPES_FILE).read_bytes()), scopes)
++
++    def test_a_failed_first_save_leaves_no_file(self):
++        import beyin_v3_exclusions as exclusions
++        import beyin_v3_parallel as parallel
++        import beyin_v3_projects as projects
++        import beyin_v3_scheduled as scheduled
++
++        save = lambda: exclusions.save_exclusions(self.folder, ['launchers'])
++        schedule = lambda: scheduled._write(self.folder / scheduled.RECORD_FILE, {'schema': 1, 'status': 'ok'})
++        for write, code in ((save, 33), (schedule, 33), (save, 5), (schedule, 5),
++                            (lambda: parallel.save_settings(self.folder, True), 5),
++                            (lambda: projects._save_project_scopes(self.folder, {'folders': {}}), None)):
++            with self.subTest(write=write, code=code), held(99, code=code) as (calls, waits), \
++                    patch.object(files, '_read_only', return_value=code == 5):
++                with self.assertRaises(PermissionError):
++                    write()
++                self.assertEqual(waits, list(files.WAITS) if code == 33 else [])
++                self.assertEqual(len(calls), len(waits) + 1)
++                self.assertEqual(self.names(), [])
++
++
+ PLACES = {}
+ 
+ 
+@@ -635,6 +688,8 @@ def private_observations(state, vault, busy):
+     busy()
+     module._moved_to_private(path)
+     assert path.stat().st_ino != before
++    assert path.read_bytes() == b'{}\n'
++    assert not list(state.glob(f'.{module.LEDGER}.*.private'))
+     path.write_bytes(b'{}\n{}\n')  # what the caller does next
+     return path
+ 
+diff --git a/tests/v3_folder_memory_test.py b/tests/v3_folder_memory_test.py
+index 5fb11709..d6451014 100644
+--- a/tests/v3_folder_memory_test.py
++++ b/tests/v3_folder_memory_test.py
+@@ -78,13 +78,18 @@ class FolderMemoryTest(unittest.TestCase):
+     def test_each_folder_is_looked_at_once(self):
+         folders = ['a', 'a/b', 'a/b/c', 'a/b/c/d']
+         self.index(*(f'a/b/c/d/n{number}.md' for number in range(40)))
+-        looked, lstat = [], os.lstat
+-
+-        def counted(path, *args, **kwargs):
+-            looked.append(os.fspath(path).replace(os.sep, '/'))
+-            return lstat(path, *args, **kwargs)
+-        with patch.object(os, 'lstat', counted):
+-            found, stale = self.eligible()
++        records, unchanged = self.store._signed_records()
++        self.assertIsNotNone(unchanged)
++        looked = []
++
++        def counted(read):
++            def record(path, *args, **kwargs):
++                looked.append(os.fspath(path).replace(os.sep, '/'))
++                return read(path, *args, **kwargs)
++            return record
++
++        with patch.object(os, 'lstat', counted(os.lstat)), patch.object(os, 'stat', counted(os.stat)):
++            found, stale = self.eligible(records, unchanged)
+         self.assertEqual((len(found), stale), (40, 0))
+         for folder in folders:
+             self.assertEqual(looked.count((self.vault / folder).as_posix()), 1, folder)
+diff --git a/tests/v3_index_replace_retry_test.py b/tests/v3_index_replace_retry_test.py
+deleted file mode 100644
+index 829dcb35..00000000
+--- a/tests/v3_index_replace_retry_test.py
++++ /dev/null
+@@ -1,52 +0,0 @@
+-"""Tests that beyin_v3_index.save() retries transient Windows sharing violations."""
+-import json
+-import os
+-from pathlib import Path
+-import sys
+-import tempfile
+-from types import SimpleNamespace
+-import unittest
+-from unittest import mock
+-
+-SCRIPTS = Path(__file__).resolve().parents[1] / "template" / ".claude" / "scripts"
+-if str(SCRIPTS) not in sys.path:
+-    sys.path.insert(0, str(SCRIPTS))
+-
+-import beyin_v3_files  # noqa: E402
+-import beyin_v3_index  # noqa: E402
+-
+-
+-class IndexReplaceRetryTest(unittest.TestCase):
+-    def test_save_retries_windows_sharing_violation(self):
+-        with tempfile.TemporaryDirectory() as tmp:
+-            root = Path(tmp)
+-            vault = root / "vault"
+-            state = root / "state"
+-            vault.mkdir()
+-            state.mkdir()
+-
+-            real_replace = os.replace
+-            calls = []
+-
+-            def flaky_replace(src, dst):
+-                calls.append((src, dst))
+-                if len(calls) < 3:
+-                    err = PermissionError(13, "sharing violation")
+-                    err.winerror = 32
+-                    raise err
+-                return real_replace(src, dst)
+-
+-            # Only this module's view of os: patching os.name itself breaks Path() on Linux and macOS.
+-            windows_os = SimpleNamespace(**{**vars(os), "name": "nt", "replace": flaky_replace})
+-            with mock.patch.object(beyin_v3_files, "os", windows_os), \
+-                    mock.patch.object(beyin_v3_files.time, "sleep"):
+-                result = beyin_v3_index.save(state, vault, add=("vendor",))
+-
+-            self.assertEqual(result, ["vendor"])
+-            self.assertEqual(len(calls), 3)
+-            data = json.loads((state / beyin_v3_index.CONFIG_NAME).read_text(encoding="utf-8"))
+-            self.assertEqual(data["excluded_dirs"], ["vendor"])
+-
+-
+-if __name__ == "__main__":
+-    unittest.main()
+diff --git a/tests/v3_observations_replace_retry_test.py b/tests/v3_observations_replace_retry_test.py
+deleted file mode 100644
+index 33b6266f..00000000
+--- a/tests/v3_observations_replace_retry_test.py
++++ /dev/null
+@@ -1,67 +0,0 @@
+-"""Regression tests for Windows sharing-violation retry in observation ledger hardening."""
+-from __future__ import annotations
+-
+-import os
+-from pathlib import Path
+-import sys
+-import tempfile
+-from types import SimpleNamespace
+-import unittest
+-from unittest import mock
+-
+-ROOT = Path(__file__).resolve().parents[1]
+-SCRIPTS = ROOT / "template" / ".claude" / "scripts"
+-if str(SCRIPTS) not in sys.path:
+-    sys.path.insert(0, str(SCRIPTS))
+-
+-import beyin_v3_observations as observations
+-
+-
+-def _winerror(code: int, message: str = "sharing violation") -> PermissionError:
+-    err = PermissionError(13, message)
+-    err.winerror = code
+-    return err
+-
+-
+-def windows_os(replace):
+-    """A module's own view of os. Patching os.name itself breaks Path() on Linux and macOS."""
+-    return SimpleNamespace(**{**vars(os), "name": "nt", "replace": replace})
+-
+-
+-class ObservationsReplaceRetryTest(unittest.TestCase):
+-    def setUp(self):
+-        self.tmp = tempfile.TemporaryDirectory(prefix="avx-observations-retry-")
+-        self.state = Path(self.tmp.name) / "state"
+-        self.state.mkdir()
+-
+-    def tearDown(self):
+-        self.tmp.cleanup()
+-
+-    def test_moved_to_private_retries_transient_windows_sharing_violation(self):
+-        ledger = self.state / observations.LEDGER
+-        ledger.write_text('{"id":"o1"}\n', encoding="utf-8")
+-
+-        real_replace = os.replace
+-        calls = []
+-
+-        def flaky_replace(src, dst):
+-            calls.append((src, dst))
+-            if len(calls) == 1:
+-                raise _winerror(32)
+-            return real_replace(src, dst)
+-
+-        with (
+-            mock.patch("beyin_v3_files.os", windows_os(flaky_replace)),
+-            mock.patch("beyin_v3_files.time.sleep"),
+-        ):
+-            observations._moved_to_private(ledger)
+-
+-        self.assertEqual(len(calls), 2)
+-        self.assertTrue(ledger.is_file())
+-        self.assertEqual(ledger.read_text(encoding="utf-8"), '{"id":"o1"}\n')
+-        leftovers = list(self.state.glob(f".{observations.LEDGER}.*.private"))
+-        self.assertEqual(leftovers, [])
+-
+-
+-if __name__ == "__main__":
+-    unittest.main()
+diff --git a/tests/v3_parallel_replace_retry_test.py b/tests/v3_parallel_replace_retry_test.py
+deleted file mode 100644
+index 1005d38f..00000000
+--- a/tests/v3_parallel_replace_retry_test.py
++++ /dev/null
+@@ -1,93 +0,0 @@
+-import os
+-import sys
+-import tempfile
+-import unittest
+-from pathlib import Path
+-from types import SimpleNamespace
+-from unittest import mock
+-
+-ROOT = Path(__file__).resolve().parents[1]
+-sys.path.insert(0, str(ROOT / 'template' / '.claude' / 'scripts'))
+-
+-import beyin_v3_files as files
+-import beyin_v3_parallel as parallel
+-
+-
+-def _win_perm_error(winerror):
+-    exc = PermissionError(13, 'Access denied')
+-    exc.winerror = winerror
+-    return exc
+-
+-
+-def windows_os(replace):
+-    """A module's own view of os. Patching os.name itself breaks Path() on Linux and macOS."""
+-    return SimpleNamespace(**{**vars(os), 'name': 'nt', 'replace': replace})
+-
+-
+-class ParallelReplaceRetryTest(unittest.TestCase):
+-    def test_save_settings_retries_transient_windows_sharing_violation(self):
+-        with tempfile.TemporaryDirectory() as tmp:
+-            state = Path(tmp) / 'state'
+-            calls = []
+-            real_replace = os.replace
+-
+-            def flaky_replace(src, dst):
+-                calls.append(dst)
+-                if len(calls) < 3:
+-                    raise _win_perm_error(32)
+-                return real_replace(src, dst)
+-
+-            with (
+-                mock.patch.object(files, 'os', windows_os(flaky_replace)),
+-                mock.patch.object(files.time, 'sleep'),
+-            ):
+-                saved = parallel.save_settings(state, True)
+-
+-            self.assertTrue(saved)
+-            self.assertEqual(len(calls), 3)
+-            self.assertEqual(parallel.read_settings(state), (True, True))
+-
+-    def test_marker_write_retries_transient_windows_sharing_violation(self):
+-        with tempfile.TemporaryDirectory() as tmp:
+-            target = Path(tmp) / 'marker.json'
+-            calls = []
+-            real_replace = os.replace
+-
+-            def flaky_replace(src, dst):
+-                calls.append(dst)
+-                if len(calls) < 3:
+-                    raise _win_perm_error(32)
+-                return real_replace(src, dst)
+-
+-            with (
+-                mock.patch.object(files, 'os', windows_os(flaky_replace)),
+-                mock.patch.object(files.time, 'sleep'),
+-            ):
+-                ok = parallel._write(target, {'schema': 1, 'session': 'abc'})
+-
+-            self.assertTrue(ok)
+-            self.assertEqual(len(calls), 3)
+-            self.assertTrue(target.exists())
+-
+-    def test_save_settings_does_not_retry_read_only_target(self):
+-        with tempfile.TemporaryDirectory() as tmp:
+-            state = Path(tmp) / 'state'
+-            calls = []
+-
+-            def denied(src, dst):
+-                calls.append(dst)
+-                raise _win_perm_error(5)
+-
+-            with (
+-                mock.patch.object(files, 'os', windows_os(denied)),
+-                mock.patch.object(files, '_read_only', return_value=True),
+-                mock.patch.object(files.time, 'sleep') as sleep,
+-            ):
+-                with self.assertRaises(PermissionError):
+-                    parallel.save_settings(state, True)
+-
+-            self.assertEqual(len(calls), 1)
+-            sleep.assert_not_called()
+-
+-if __name__ == '__main__':
+-    unittest.main()
+diff --git a/tests/v3_project_scopes_replace_retry_test.py b/tests/v3_project_scopes_replace_retry_test.py
+deleted file mode 100644
+index 2dfec33c..00000000
+--- a/tests/v3_project_scopes_replace_retry_test.py
++++ /dev/null
+@@ -1,63 +0,0 @@
+-"""Regression tests for Windows sharing-violation retry in beyin_v3_projects._save_project_scopes()."""
+-import json
+-import os
+-from pathlib import Path
+-import sys
+-import tempfile
+-from types import SimpleNamespace
+-import unittest
+-from unittest.mock import patch
+-
+-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "template" / ".claude" / "scripts"))
+-import beyin_v3_projects
+-
+-
+-def windows_os(replace):
+-    """beyin_v3_files's own view of os. Patching os.name itself breaks Path() on Linux and macOS."""
+-    return patch("beyin_v3_files.os", SimpleNamespace(**{**vars(os), "name": "nt", "replace": replace}))
+-
+-
+-class ProjectScopesReplaceRetryTests(unittest.TestCase):
+-    def test_save_project_scopes_retries_transient_windows_sharing_violation(self):
+-        with tempfile.TemporaryDirectory() as tmp:
+-            vault = Path(tmp) / "vault"
+-            vault.mkdir()
+-            original_replace = os.replace
+-            calls = []
+-
+-            def flaky_replace(src, dst):
+-                calls.append((src, dst))
+-                if len(calls) == 1:
+-                    err = PermissionError(13, "sharing violation")
+-                    err.winerror = 32
+-                    raise err
+-                return original_replace(src, dst)
+-
+-            payload = {"folders": {"alpha": "alpha"}, "shared_unscoped": False}
+-            with windows_os(flaky_replace), patch("beyin_v3_files.time.sleep"):
+-                beyin_v3_projects._save_project_scopes(vault, payload)
+-
+-            self.assertEqual(len(calls), 2)
+-            saved = json.loads((vault / beyin_v3_projects.PROJECT_SCOPES_FILE).read_text(encoding="utf-8"))
+-            self.assertEqual(saved, payload)
+-
+-    def test_save_project_scopes_does_not_retry_non_sharing_permission_error(self):
+-        with tempfile.TemporaryDirectory() as tmp:
+-            vault = Path(tmp) / "vault"
+-            vault.mkdir()
+-            calls = []
+-
+-            def denied_replace(src, dst):
+-                calls.append((src, dst))
+-                raise PermissionError(13, "permission denied")
+-
+-            with windows_os(denied_replace):
+-                with self.assertRaises(PermissionError):
+-                    beyin_v3_projects._save_project_scopes(vault, {"folders": {}, "shared_unscoped": False})
+-
+-            self.assertEqual(len(calls), 1)
+-            self.assertFalse((vault / beyin_v3_projects.PROJECT_SCOPES_FILE).exists())
+-
+-
+-if __name__ == "__main__":
+-    unittest.main()
+diff --git a/tests/v3_receipt_raw_session_test.py b/tests/v3_receipt_raw_session_test.py
+index f9325477..13ca6a56 100644
+--- a/tests/v3_receipt_raw_session_test.py
++++ b/tests/v3_receipt_raw_session_test.py
+@@ -7,10 +7,12 @@ import hashlib
+ import json
+ import os
+ from pathlib import Path
++import sqlite3
+ import sys
+ import tempfile
+ import time
+ import unittest
++from unittest.mock import patch
+ 
+ from v3_package_helpers import clean_environ
+ 
+@@ -66,6 +68,20 @@ class RawSessionReceiptTest(unittest.TestCase):
+             stored = json.loads(db.execute("SELECT payload FROM receipts WHERE id='own-claude'").fetchone()[0])
+         self.assertEqual(stored['session'], OWN + 'b', 'the receipt keeps the ID it was given')
+ 
++    def test_stop_checks_both_ends_of_the_edit_window_in_one_scan(self):
++        self.remind('PostToolUse', OWN)
++        self.receipt('own', OWN)
++        statements, connect = [], sqlite3.connect
++
++        def traced(*args, **kwargs):
++            db = connect(*args, **kwargs)
++            db.set_trace_callback(statements.append)
++            return db
++
++        with patch.object(sqlite3, 'connect', traced):
++            self.assertIsNone(self.remind('Stop', OWN))
++        self.assertEqual(sum('from receipts' in sql.lower() for sql in statements), 1)
++
+     def test_a_receipt_of_the_same_clock_tick_follows_the_edit(self):
+         # Python before 3.13 reads a clock on Windows that moves in steps of up to 16 ms.
+         self.receipt('own', OWN)
+diff --git a/tests/v3_scheduled_replace_retry_test.py b/tests/v3_scheduled_replace_retry_test.py
+deleted file mode 100644
+index ddb29a36..00000000
+--- a/tests/v3_scheduled_replace_retry_test.py
++++ /dev/null
+@@ -1,92 +0,0 @@
+-import os
+-import sys
+-import tempfile
+-import unittest
+-from pathlib import Path
+-from types import SimpleNamespace
+-from unittest import mock
+-
+-ROOT = Path(__file__).resolve().parents[1]
+-sys.path.insert(0, str(ROOT / 'template' / '.claude' / 'scripts'))
+-
+-import beyin_v3_files as files
+-import beyin_v3_scheduled as scheduled
+-
+-
+-def _win_perm_error(winerror):
+-    exc = PermissionError(13, 'Access denied')
+-    exc.winerror = winerror
+-    return exc
+-
+-
+-def windows_os(replace):
+-    """A module's own view of os. Patching os.name itself breaks Path() on Linux and macOS."""
+-    return SimpleNamespace(**{**vars(os), 'name': 'nt', 'replace': replace})
+-
+-
+-class ScheduledReplaceRetryTest(unittest.TestCase):
+-    def test_retries_transient_windows_sharing_violation(self):
+-        with tempfile.TemporaryDirectory() as tmp:
+-            target = Path(tmp) / scheduled.RECORD_FILE
+-            calls = []
+-            real_replace = os.replace
+-
+-            def flaky_replace(src, dst):
+-                calls.append(dst)
+-                if len(calls) < 3:
+-                    raise _win_perm_error(32)
+-                return real_replace(src, dst)
+-
+-            with (
+-                mock.patch.object(files, 'os', windows_os(flaky_replace)),
+-                mock.patch.object(files.time, 'sleep'),
+-            ):
+-                scheduled._write(target, {'schema': 1, 'status': 'ok'})
+-
+-            self.assertEqual(len(calls), 3)
+-            self.assertEqual(scheduled._read(target), {'schema': 1, 'status': 'ok'})
+-
+-    def test_does_not_retry_read_only_target(self):
+-        with tempfile.TemporaryDirectory() as tmp:
+-            target = Path(tmp) / scheduled.RECORD_FILE
+-            calls = []
+-
+-            def denied(src, dst):
+-                calls.append(dst)
+-                raise _win_perm_error(5)
+-
+-            with (
+-                mock.patch.object(files, 'os', windows_os(denied)),
+-                mock.patch.object(files, '_read_only', return_value=True),
+-                mock.patch.object(files.time, 'sleep') as sleep,
+-            ):
+-                with self.assertRaises(PermissionError):
+-                    scheduled._write(target, {'schema': 1, 'status': 'ok'})
+-
+-            self.assertEqual(len(calls), 1)
+-            sleep.assert_not_called()
+-
+-    def test_cleans_up_temp_file_after_exhausted_retries(self):
+-        with tempfile.TemporaryDirectory() as tmp:
+-            target = Path(tmp) / scheduled.RECORD_FILE
+-            calls = []
+-
+-            def locked(src, dst):
+-                calls.append(src)
+-                raise _win_perm_error(33)
+-
+-            with (
+-                mock.patch.object(files, 'os', windows_os(locked)),
+-                mock.patch.object(files, '_read_only', return_value=False),
+-                mock.patch.object(files.time, 'sleep') as sleep,
+-            ):
+-                with self.assertRaises(PermissionError):
+-                    scheduled._write(target, {'schema': 1, 'status': 'ok'})
+-
+-            self.assertEqual(len(calls), len(files.WAITS) + 1)
+-            self.assertEqual(sleep.call_count, len(files.WAITS))
+-            self.assertEqual(list(Path(tmp).iterdir()), [])
+-
+-
+-if __name__ == '__main__':
+-    unittest.main()

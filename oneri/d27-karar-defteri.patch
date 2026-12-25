@@ -1,0 +1,1157 @@
+diff --git a/HAKEM.md b/HAKEM.md
+new file mode 100644
+index 000000000..a940cf7b3
+--- /dev/null
++++ b/HAKEM.md
+@@ -0,0 +1,49 @@
++MERGE
++
++This verdict covers the repaired worktree. The submitted lane displaced correct answers to ordinary lookups.
++
++## Independent measurement
++
++I compared the pre-lane runtime (`b29a5981a`), the submitted lane (`5e5e2a560`) and the repairs on Python 3.11.14.
++My 44 synthetic Markdown files covered shipping labels, class recordings, basket discounts and shuttle routes.
++Four decisions competed with 16 working notes, four open tasks and 20 unrelated notes.
++I scored the first source for 20 Turkish decision prompts and 12 controls, with one warm-up and five timed batches.
++
++| Measure | Author, before → lane | Mine, before → lane → repaired |
++| --- | --- | --- |
++| Strict first result | 2 → 10 of 10 | 16 → 19 → 19 of 20 |
++| Explicit context first result | 2 → 10 of 10 | 15 → 20 → 20 of 20 |
++| Controls, each path | 6 → 6 of 6 | 8 → 8 → 12 of 12 |
++| Strict batch median | 53.99 → 69.58 ms for 16 | 42.06 → 50.80 → 48.08 ms for 32 |
++| Explicit batch median | 95.23 → 94.23 ms for 16 | 117.66 → 128.25 → 129.99 ms for 32 |
++| Claude follow-ups | 0 → 1 of 1 | 0 → 2 → 2 of 3 |
++
++I also reproduced the author's 2/10 → 10/10 on both paths with the original fixtures.
++All three new strict wins came from proposed actions matching recorded aliases. Reworded actions already scored 4/4.
++In rendered Codex prompts with 750 characters available, the correct decision reached the agent 16 → 19 → 19 times.
++At 2,000 characters it reached the agent 19 → 19 → 19 times. Only the order improved.
++The repaired hook added 899 rendered characters across 32 turns at that budget. The guide grew by 1,098 characters.
++Timings varied between runs. I would expect users to notice which source fits in a short answer more than the delay.
++
++## Repairs and verification
++
++- On 52 files I added 16 questions about buttons and faults. Strict accuracy fell 16 → 5 and explicit fell 16 → 4.
++  Both recovered to 16/16. Ranking now respects extra matching words in a title or passage, even around a quoted action.
++  A plain note covering the entire fault can beat a partial decision match. An expired decision cannot use that shortcut.
++- A fourth delivered source could hide a second decision beyond the three saved references. Follow-ups now check uniqueness
++  across the original delivery and verify the saved evidence. Old references without that check abstain until a fresh turn.
++- A new passage module with the old core raised TypeError on every query. Both mixed versions now retain passage evidence.
++  Upgrade and rollback preserved a Turkish BOM/CRLF note byte for byte. The private test note stayed out of context.
++- History skips the graph when sync certifies no replacement links. On 240 files the median fell from 1.041 to 0.334 ms
++  versus 0.189 ms before the lane. Vaults with links still require graph resolution.
++- I shortened the guide and clarified why the first line should name only the chosen option.
++  Five new regression tests passed, with 135 tests passing in seven targeted modules overall.
++
++## Open
++
++Strict search missed “Tüneli seçmemizin sebebi neydi?” and the follow-up “Niye böyle yapıyorduk?” failed.
++Handwritten choices such as “Kayak yerine yüzme” can match either option. Windows and live agent capture remain untested.
++
++## Best next step
++
++Run a blind Turkish conversation test from confirmation through paraphrased follow-up, scoring the cited reason the user sees.
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..5efa30606
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,83 @@
++# Decision memory
++
++## Verdict
++
++Turkish-speaking Beyin users can now recover the reason for a decision, check its validity and spot a proposed reversal when it matches a recorded alternative.
++Both search paths put the right decision first on 10 of 10 synthetic prompts, up from 2 of 10, and kept all 6 controls correct.
++I recommend merging now for the recall gain, accepting a 15.59 ms increase across 16 hook prompts while the follow-up fell from 3.65 to 0.89 ms.
++
++## Measurement
++
++I compared `b29a5981a` with the candidate on macOS and Python 3.11 using the same 15 synthetic Markdown files.
++Three decisions compete with nine meeting notes and three active tasks.
++Each batch includes ten Turkish questions or proposed actions, three ordinary lookups and three troubleshooting questions.
++The hook uses strict Codex passage retrieval and local `context` uses explicit search with the term dictionary, both limited to one result.
++The separate read-only Claude turn asks “Bunu neden seçtik, hâlâ geçerli mi?” after “stok sayımı” in the same session.
++
++| Path | Correct first result, before → after | Median ms | Markdown reads | Bytes |
++| --- | --- | --- | --- | --- |
++| Hook, 16 prompts | 2/10 → 10/10, controls 6/6 → 6/6 | 53.99 → 69.58 | 15 → 16 | 3,008 → 4,270 |
++| Local context, 16 prompts | 2/10 → 10/10, controls 6/6 → 6/6 | 95.23 → 94.23 | 240 → 240 | 53,104 → 53,104 |
++| Follow-up, one prompt | empty → correct newsletter decision | 3.649 → 0.885 | 1 → 1 | 326 → 326 |
++
++One warm-up preceded 11 timed repetitions per row. A separate pass counted vault Markdown `Path.read_bytes` calls.
++The follow-up verified the prior source and cut passage searches from one to zero.
++The hook read one more file and averaged about 0.97 ms extra per prompt in this run.
++These are warm in-process medians on a shared machine. The small local context difference could be noise.
++
++Run from the candidate worktree in a POSIX shell.
++
++```sh
++d=$(mktemp -d /tmp/beyin-karar.XXXXXXXX)
++export HOME="$d" TMPDIR="$d" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
++export BEYIN_V3_NO_SPAWN=1 BEYIN_UPDATES_OFF=1 BEYIN_JEV_DISABLE=1
++cp -R template/.claude/scripts "$d/before"
++for f in beyin_v3.py beyin_v3_passage.py beyin_v3_continuity.py
++do
++  git --no-pager show "b29a5981a:template/.claude/scripts/$f" > "$d/before/$f" || exit 1
++done
++python3.11 -B tests/v3_decision_memory_test.py --measure "$d/before"
++python3.11 -B tests/v3_decision_memory_test.py --measure
++python3.11 -B tests/v3_decision_memory_test.py
++```
++
++## Implementation and review
++
++- `template/.agents/skills/beyin/SKILL.md` tells the agent to save a confirmed lasting choice in the same turn with
++  `note-create`, respect privacy and opt-outs, leave unknowns explicit and link a completion receipt when appropriate.
++  Capture depends on the agent following the guide. No transcript scanner or new command runs.
++- `docs/v3/KARARLAR.md` walks through newsletter scheduling, an expired SQLite trial and a change to video autoplay in Turkish.
++  `docs/v3/MARKDOWN.md` and `docs/v3/README.md` point to the workflow. I exercised the examples in a disposable installation.
++- In `template/.claude/scripts/beyin_v3.py`, a decision carries its reason and alternatives in the body, plus
++  `decided_at` and optional inclusive `valid_until`. Read-time state labels expired or uncertain evidence.
++  The new note stores `supersedes`. Review the same-project, visibility and source checks before `history` shows direct
++  `replaced_by` IDs. An absent link cannot prove that a choice still stands.
++- `beyin_v3.py` and `beyin_v3_passage.py` promote one relevant decision before truncation. Check short questions,
++  more specific competing titles and declined actions in `aliases`. Unrecorded paraphrases can still miss.
++- `beyin_v3_continuity.py` reuses previously shown evidence for a narrow follow-up with one verified decision in scope.
++  Review ambiguity, session isolation and the existing 20-minute lifetime.
++- `tests/v3_decision_memory_test.py` contains the benchmark and 10 regression tests, passing on Python 3.11 and 3.14.
++  In total, 141 tests passed on Python 3.11 across seven modules run individually with `python3.11 -B tests/<module>.py`.
++  The six companion modules were `v3_passage_test` (54), `v3_runtime_test` (31), `v3_continuity_test` (6),
++  `v3_continuity_topic_test` (16), `v3_supersedes_gate_test` (15) and `v3_rehber_test` (9).
++
++## Next steps by value
++
++1. **M** — Estimate missed reversals and false reminders on unseen wording. First, collect independent synthetic Turkish
++   paraphrases and near misses for the three cases, then score first results without editing the aliases.
++2. **S** — Identify how much of the observed 0.97 ms per hook prompt can be recovered. First, profile matching on
++   1,000 synthetic notes with zero decisions and then with 100 decisions, holding prompts and cache warmth fixed.
++3. **M** — Reduce missed or invented decisions across clients. First, replay a proposal, confirmation, opt-out and
++   one-time exception in isolated Claude Code and Codex sessions and compare the resulting Markdown.
++
++## Tried and rejected
++
++- Tasks and receipts alone lose the distinction between a lasting choice and completed work. A separate note survives task closure.
++- Writing a reverse link into the old note needs two edits and can reveal a private successor. Deriving it on read leaves prior text intact.
++- A broad two-word boost displaced the troubleshooting result for “Otomatik oynatma hatası neden değişti?”.
++  A more specific matching title now wins. Reordering alone also missed short questions below the passage threshold.
++
++## Not checked
++
++No full suite, real vaults, live model capture, Windows, Linux, Python 3.12 or 3.13, cold-start or large-vault measurements.
++The small synthetic cases were used during development. They measure retrieval and source selection, not generated answer quality.
+diff --git a/docs/v3/KARARLAR.md b/docs/v3/KARARLAR.md
+new file mode 100644
+index 000000000..96f581794
+--- /dev/null
++++ b/docs/v3/KARARLAR.md
+@@ -0,0 +1,127 @@
++# Neden böyle karar verdik, hâlâ geçerli mi?
++
++“Bülteni salı gönderelim, pazartesi stok sayıyoruz.” Seçimini böyle söylemen yeterli.
++Beyin rehberini izleyen ajan kararı aynı konuşmada kısa bir Markdown notuna yazar.
++“Salı mı göndersek?” henüz bir öneri. “Bunu kaydetme” dersen kayıt açılmaz.
++Konuşmayı tarayan ayrı bir program yok. Kaydı ajanın yazdığını, verdiği kaynak yolundan kontrol edebilirsin.
++
++Karar **neyi neden seçtiğini** saklar. Görev kimin ne yapacağını, makbuz ise ajanın hangi işi bitirdiğini gösterir.
++Bir görev kapanınca karar geçerliliğini yitirmez. Makbuzun `--ref` alanı karar dosyasına gider.
++
++## Tek notta neler var?
++
++İlk örneğin elle de yazabileceğin biçimi şöyle.
++
++```markdown
++---
++kind: decision
++id: bulten-01
++project: magaza
++title: Bülten günü
++aliases: ["bülteni pazartesi gönder"]
++decided_at: 2026-12-01
++valid_until: 2027-01-31
++---
++Karar: Bülteni salı gönderiyoruz.
++Gerekçe: Pazartesi stok sayımı var.
++Alternatif: Pazartesi gönderimi.
++```
++
++Her karar için ayrı bir dosya kullan. Konuyu başlığa, `Karar:` satırına yalnız seçtiğin seçeneği yaz.
++Arama “Kayak yerine yüzme” ifadesinde iki seçeneği de bulur. Bu yüzden kayağı `Alternatif:` satırına ayır.
++Gerekçe ve seçenekleri kararla aynı kısa paragrafta tut. Söylenmeyen gerekçe veya seçenek için “belirtilmedi” de.
++Son gün yoksa `valid_until` satırını atla.
++Karar değişince yeni notta `supersedes` ile eskisinin kimliğini belirt. Eski dosyaya dönüp ikinci bağlantı yazman gerekmez.
++`history` eski kararı **neyin değiştirdiğini** `replaced_by` alanında gösterir.
++
++## Üç konuşma
++
++Örneklerde bugün 25 Aralık 2026. Komutlar ajanın yaptığı işi görmek isteyenler için.
++Kasa kökünde çalışırlar. Windows'ta `py -3` kullan ve iki `JSON` işareti arasındaki nesneyi UTF-8 dosyaya kaydedip
++`note-create --file istek.json` ver. Aynı örneği hem elle hem komutla yazma.
++
++### 1. Yayın günü ve ters yönde bir istek
++
++**Sen, 1 Aralık** — Bülteni pazartesi yerine salı gönderelim. Pazartesi stok sayıyoruz. Ocak sonuna kadar böyle kalsın.
++
++```bash
++python3 beyin.py note-create --file - <<'JSON'
++{"source":"notes/kararlar/bulten-01.md","text":"Karar: Bülteni salı gönderiyoruz.\nGerekçe: Pazartesi stok sayımı var.\nAlternatif: Pazartesi gönderimi.","metadata":{"kind":"decision","id":"bulten-01","project":"magaza","title":"Bülten günü","aliases":["bülteni pazartesi gönder"],"decided_at":"2026-12-01","valid_until":"2027-01-31"}}
++JSON
++python3 beyin.py receipt --harness codex --event-id bulten-01-kayit --ref notes/kararlar/bulten-01.md --summary "Yayın günü kararı kaydedildi."
++python3 beyin.py context "Bülteni neden salı gönderiyoruz?" --project magaza --limit 1
++```
++
++**Sen, bugün** — Bülteni neden salı gönderiyoruz?
++
++**Ajan** — Pazartesi stok sayımı var. 1 Aralık'ta salıyı seçtin. Karar 31 Ocak dahil geçerli. Kaynak `notes/kararlar/bulten-01.md`.
++
++Hemen ardından “Bu karar hâlâ geçerli mi?” veya “Bunu neden seçtik, hâlâ geçerli mi?” de diyebilirsin.
++Kanca aynı oturumda son konuda tek karar gösterildiyse ve ilk üç kaynak arasındaysa saklanan kaynakları
++tekrar doğrular ve yalnız o kararın alıntısını getirir.
++Konu 20 dakika sonra zaman aşımına uğrar. İki karar varsa, kaynak değişmişse veya başka bir oturumdaysan konuyu adlandır.
++
++**Sen** — Bu hafta bülteni pazartesi gönder.
++
++**Ajan** — Pazartesi stok sayımına denk geliyor. Bu haftaya özel mi, bundan sonra da pazartesiye mi alalım?
++
++“Sadece bu hafta” dersen kalıcı karar değişmez. Ajanın bunu hatırlamasına `aliases` içindeki kısa eylem yardımcı olur.
++
++### 2. Şubelerde süresi dolan deneme
++
++**Sen, 10 Kasım** — Şubeler çevrimdışı çalışıyor. Redis yerine önbelleği SQLite içinde tutalım. Deneme 20 Aralık'ta bitsin.
++
++```bash
++python3 beyin.py note-create --file - <<'JSON'
++{"source":"notes/kararlar/depo-01.md","text":"Karar: Önbellek SQLite içinde kalacak.\nGerekçe: Şubeler çevrimdışı çalışıyor.\nAlternatif: Redis.","metadata":{"kind":"decision","id":"depo-01","project":"subeler","title":"Önbellek seçimi","aliases":["önbelleği Redis’e taşı"],"decided_at":"2026-11-10","valid_until":"2026-12-20"}}
++JSON
++python3 beyin.py context "Önbellek için niye SQLite seçtik?" --project subeler --limit 1
++```
++
++**Sen, bugün** — Önbellek için niye SQLite seçtik? Hâlâ geçerli mi?
++
++**Ajan** — Şubeler internetsiz de çalışabilsin diye SQLite seçtik. 20 Aralık'ta deneme bitti.
++Bir uzatma kararı bulamadım. Kaynak `notes/kararlar/depo-01.md` (`expired`).
++
++### 3. Videoda eski kararın yerini yenisi alıyor
++
++**Sen, 4 Aralık** — Önizleme görülsün diye videolar sessiz başlasın. Elle başlatmayı da düşündük.
++
++```bash
++python3 beyin.py note-create --file - <<'JSON'
++{"source":"notes/kararlar/video-01.md","text":"Karar: Videolar sessiz başlasın.\nGerekçe: Önizleme görülsün.\nAlternatif: Elle başlatma.","metadata":{"kind":"decision","id":"video-01","project":"yol","title":"Otomatik oynatma","aliases":["otomatik oynatmayı kapat"],"decided_at":"2026-12-04"}}
++JSON
++python3 beyin.py context "Otomatik oynatma kararı neydi?" --project yol
++```
++
++**Sen, 22 Aralık** — Yolcuların mobil kotası sınırlı. Eski kararımızı değiştirelim, artık sadece dokununca oynasın.
++
++```bash
++python3 beyin.py note-create --file - <<'JSON'
++{"source":"notes/kararlar/video-02.md","text":"Karar: Otomatik oynatma kapalı kalsın. Videoyu dokununca başlat.\nGerekçe: Yolcuların mobil kotası sınırlı.\nAlternatif: Sessiz otomatik oynatma.","metadata":{"kind":"decision","id":"video-02","project":"yol","title":"Otomatik oynatma","aliases":["otomatik oynatmayı aç"],"decided_at":"2026-12-22","supersedes":["video-01"]}}
++JSON
++python3 beyin.py context "Otomatik oynatmayı niçin kapattık?" --project yol --limit 1
++python3 beyin.py history video-01
++```
++
++**Sen, bugün** — Otomatik oynatmayı niçin kapattık? Önceden açıktı.
++
++**Ajan** — 4 Aralık'ta önizleme için sessiz başlatmayı seçtin. 22 Aralık'ta yolcuların mobil kotasını korumak için
++dokunarak başlatmaya geçtin. Son gün belirtilmedi. Kaynaklar `video-01.md` ve `video-02.md`.
++
++Normal aramada yalnız yeni karar gelir. `history video-01` son olayın yanında `"replaced_by": ["video-02"]` gösterir.
++Bağlantı doğrudan ardıla gider. Birden çok sonuç varsa en yenisini kendiliğinden seçme.
++
++## Hatırlatmanın sınırları
++
++- Kanca ve yerel `context` aramasında kararın öne çıkması için genellikle konudan iki sözcük eşleşmeli,
++  en az biri başlıkta olmalı. “Neden SQLite seçtik?” gibi tek seçenekli bir soruda ilk satırdaki
++  `Karar:` ifadesinden sonra SQLite geçmesi yeterli olabilir. Yalnızca alternatifler arasında geçmesi yetmez.
++  Ters eylem için `aliases` alanına konuşulan diğer seçeneği kısa bir eylem olarak yaz.
++  Sözcükleri tümüyle farklı bir isteğin anlamını Beyin tahmin edemez. Eksik sonuçta aynı proje içinde konu başlığıyla ara.
++- `decision_state` her okumada yerel güne göre hesaplanır. `current` kayıtlı süre içindedir, doğruluk garantisi vermez.
++  `expired` geçmişi açıklar. `undated` karar gününün eksik olduğunu, `check_dates` tarihlerin, `check_status` durumun
++  kontrol gerektirdiğini söyler. `review_at` yalnızca hatırlatmadır. Tarih biçimi `YYYY-AA-GG`.
++- [Görünürlük, kapsam ve emeklilik](MARKDOWN.md) kuralları geçerlidir. Kimlikleri, alternatifleri ve gerekçeyi
++  daha geniş kapsamlı bir nota ya da makbuz özetine kopyalama. Özel bir not eskisini emekli edebilir.
++  `replaced_by` yalnız aynı projedeki görünür ve doğrulanmış bağlantıları verir. Alan yoksa değişiklik olmadığını varsayma.
+diff --git a/docs/v3/MARKDOWN.md b/docs/v3/MARKDOWN.md
+index 035607c59..98343f032 100644
+--- a/docs/v3/MARKDOWN.md
++++ b/docs/v3/MARKDOWN.md
+@@ -45,7 +45,8 @@ Baştaki alanların hiçbiri zorunlu değildir. Düz bir Markdown dosyası da t
+ | --- | --- | --- |
+ | `id` | boş olmayan metin | Notun kalıcı kimliği. Yoksa dosya yolundan üretilir; dosyayı taşırsan kimlik değişir. |
+ | `title`, `aliases` | metin; liste (`[ad, diğer ad]`) | `context` aramasına katılır. Tek ad için de liste yaz: `aliases: [ad]`. |
+-| `kind` | metin, varsayılan `note` | `task`, `inference` ve `preference` aşağıda anlatılır. `receipt` indekslenmez. |
++| `kind` | metin, varsayılan `note` | [Karar](KARARLAR.md) için `decision` yaz. `task`, `inference` ve `preference` aşağıda anlatılır. `receipt` indekslenmez. |
++| `decided_at`, `valid_until` | `2026-12-25` | Kararın verildiği gün ve varsa geçerli olduğu son gün. Yalnız `kind: decision` için yorumlanır. |
+ | `project` | metin | `--project AD` yalnız bu projenin notlarını getirir. |
+ | `status` (veya `durum`) | metin | Emekli sayılan bir durum notu bağlamdan çıkarır (aşağıda). Başka kelimeler çıkarmaz. |
+ | `visibility` | `public`, `internal` (varsayılan), `private` | `private` notu bağlama sokmaz. `--audience public` yalnız `public` notları getirir. |
+@@ -64,8 +65,8 @@ Baştaki alanların hiçbiri zorunlu değildir. Düz bir Markdown dosyası da t
+   o değer olarak okunur. Uzun liste veya sayı yazılırsa not indekse girmez.
+ - `id` ve `supersedes` içindeki tam sayı metin sayılır: `id: 202300005` ile `id: "202300005"` aynıdır.
+ - Diğer alanlar (`tags` dahil) notla birlikte saklanır, `context` aramasında eşleşmez.
+-- Son kullanma tarihi alanı yoktur: `valid_until` gibi bir alan notu gizlemez. Eskiyen notu `status: retired` veya
+-  yeni notta `supersedes` ile çıkar.
++- Kararın süresi dolunca arama gerekçeyi `decision_state: expired` ile gösterir. Açılış özetine girmez.
++  Diğer türlerde `valid_until` etkisizdir. Bir notu bağlamdan çıkarmak için `status: retired` veya yeni notta `supersedes` kullan.
+ 
+ ### Gizli ve güvenilmeyen notlar
+ 
+diff --git a/docs/v3/README.md b/docs/v3/README.md
+index 5621475ea..ad4e5eb48 100644
+--- a/docs/v3/README.md
++++ b/docs/v3/README.md
+@@ -35,6 +35,7 @@ Aradığın konunun yanındaki belgeyi aç.
+   - Aramanın doğru notu getirip getirmediğini sınama (`selftest`): [Kasanın verdiği cevabı sınama](#kasanın-verdiği-cevabı-sınama)
+   - Hazır bir skill'i içe aktarmadan önce inceleme: [Dış parçalar](DIS-PARCALAR.md) · üçüncü taraf uygulamalar: [Topluluk araçları](../COMMUNITY-TOOLS.md) (desteklenmez, denetlenmez)
+ - **Not biçimi ve düzeni**
++  - [Neden böyle karar verdik, hâlâ geçerli mi?](KARARLAR.md) Üç konuşma ve kararların değişim geçmişi
+   - Frontmatter alanları, görünürlük, görev güncelleme: [Kaynak şeması](MARKDOWN.md)
+   - Hedef, proje notu ve görev örneği, Obsidian listeleri: [Obsidian örneği](examples/obsidian/README.md) · bir bölümü hangi ajanın yazdığını belirtme: [Ajan imzası](examples/ajan-imzasi/README.md) (isteğe bağlı kural örneği)
+   - `workspace`, `lint` ve `moc` komutları: [Çalışma alanları ve bağlantı denetimi](RUNTIME.md#çalışma-alanları-bağlantı-denetimi-ve-moc)
+diff --git a/template/.agents/skills/beyin/SKILL.md b/template/.agents/skills/beyin/SKILL.md
+index 463421ba6..3d02bf44d 100644
+--- a/template/.agents/skills/beyin/SKILL.md
++++ b/template/.agents/skills/beyin/SKILL.md
+@@ -81,9 +81,15 @@ Kullanıcının seçtiği klasörü ve mevcut dosyaları koru. **Yeni görev iç
+ Yeni `notes/` veya `knowledge/` kaydı için `python3 beyin.py note-create --file NOTE_JSON` mevcut dosyanın üzerine yazmayı reddeden güvenli giriş yoludur:
+ 
+ ```json
+-{"source":"knowledge/ornek-karar.md","text":"Kalıcı karar ve dayandığı kaynak bağlantıları.","metadata":{"kind":"fact","project":"proje-adi","visibility":"internal"}}
++{"source":"notes/kararlar/bulten-01.md","text":"Karar: Bülteni salı gönderiyoruz.\nGerekçe: Pazartesi stok sayımı var.\nAlternatif: Pazartesi gönderimi.","metadata":{"kind":"decision","id":"bulten-01","project":"magaza","title":"Bülten günü","aliases":["bülteni pazartesi gönder"],"decided_at":"2026-12-01","valid_until":"2027-01-31"}}
+ ```
+ 
++No-memory/no-tools isteğine, proje ve gizlilik sınırlarına uy. Özel bilgiyi ortak kayda taşıma. Yalnız kullanıcının kesinleşmiş kalıcı seçimini kaydet. Öneri, varsayım veya alıntıyı karar sayma. Önce aynı kapsamda `context` ile ara. Yeniyse o turda yaz ve makbuza `--ref` ile bağla.
++
++Başlığa konuyu, `Karar:` satırına yalnız seçileni, `aliases` listesine konuşulan ters eylemi yaz. Eksik gerekçe veya alternatif için “belirtilmedi” de. `decided_at` karar günüdür. Bitiş belirtilmediyse `valid_until` ekleme. Değişiklikte eski notu koru, aynı proje ve görünürlükteki yeni nota `"supersedes":["eski-id"]` ekle.
++
++Sorulunca gerekçeyi, tarihi ve kaynağı göster. `decision_state: current` kayıtlı süre içinde, `expired` süresi dolmuş demektir. Diğer durumları doğrula. Süre veya yetki uydurma. `history` içindeki `replaced_by` görünür ardılları gösterir. Ters eylemden önce çelişkiyi belirt, niyet belirsizse sor. Açık yeni kararı uygula.
++
+ Kullanıcının başka bir klasör düzeni varsa onu koru; yeni insan notunu `note-edit` ile `expected_sha256: null` ve `content` vererek oluşturabilirsin. Aynı adı taşıyan mevcut notu yeni not sanıp ezme.
+ 
+ Var olan insan yazımı notları (Last-Session.md, Threads.md, Journal.md, proje ve kişi notları) doğrudan dosya araçlarıyla düzenleme. Önce `python3 beyin.py note-read "klasor/not.md"` ile JSON `content` ve `sha256` oku; ardından `python3 beyin.py note-edit --file ISTEK_JSON` kullan (`--file -` stdin okur). Windows'ta `py -3` kullan. İstek:
+@@ -96,7 +102,7 @@ Her `old` tam bir kez geçmeli; BOM ve CRLF dahil okunan metni ve satır sonlar
+ 
+ `.beyin-note-write/` klasörünü ve içindeki yedekleri silme; iş bitince yalnız kendi geçici istek dosyanı sil.
+ 
+-Genel notlar frontmatter olmadan da indekslenir. Kalıcı karar veya öğrenimde `kind: fact` kullanabilir, dayandığı kaynakları notun gövdesinde bağlayabilirsin. Kullanıcının söylediği ile bağımsız doğruladığın sonucu ayır. Var olan dosyanın gövdesini ve ilgisiz alanlarını koru.
++Genel notlar frontmatter olmadan da indekslenir. Doğrulanmış bilgi için `kind: fact` kullanabilir, dayandığı kaynakları notun gövdesinde bağlayabilirsin. Kullanıcının söylediği ile bağımsız doğruladığın sonucu ayır. Var olan dosyanın gövdesini ve ilgisiz alanlarını koru.
+ 
+ Kaynak yazıldıktan sonra `python3 beyin.py sync` çalıştır.
+ 
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 5cd474920..d960a6a77 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -716,6 +716,25 @@ def _status_allowed(record, allowed):
+     return word not in RETIRED_STATUSES if allowed is None else word in allowed
+ 
+ 
++def _decision_state(record, today):
++    """A local calendar window, evaluated on read even when the index is warm."""
++    if _status_word(record) not in ("active", "aktif", "current"):
++        return "check_status"
++    start, end = record.get("decided_at"), record.get("valid_until")
++    for day in (start, end):
++        if day is not None:
++            try:
++                if date.fromisoformat(day).isoformat() != day:
++                    return "check_dates"
++            except (TypeError, ValueError):
++                return "check_dates"
++    if start and (start > today or (end and end < start)):
++        return "check_dates"
++    if end and end < today:
++        return "expired"
++    return "current" if start else "undated"
++
++
+ def _untrusted_canonical(record):
+     """The released gate: untrusted marker in trust, status (or durum) or kind, or trusted: false."""
+     return record.get("trusted") is False or "untrusted" in (
+@@ -912,7 +931,7 @@ def _supersedes_matches(value, by_id, by_path, by_name, origin=""):
+             if ("/" + _link_fold(str(record.get("source", "")).replace("\\", "/").strip("/"))).endswith(suffix)]
+ 
+ 
+-def resolve_supersedes(records):
++def resolve_supersedes(records, *, successors=None):
+     """Resolve trusted supersedes references to record ids and report links that do nothing.
+ 
+     A value is an explicit id, else a vault path (with or without .md) or [[link]] by its whole
+@@ -923,6 +942,8 @@ def resolve_supersedes(records):
+     Untrusted notes neither retire nor are counted as targets. An edge on a supersedes cycle
+     (A->B->...->A) retires nothing either: applying it would silently retire every member, so
+     it is reported with the other dead references instead.
++    Optional successors collects accepted edges for history. Like retired, it is
++    index-wide and must be filtered for the reader before displaying any id.
+     """
+     trusted = [record for record in records if isinstance(record, dict) and _trusted_record(record)]
+     by_id = {record.get("id"): record for record in trusted if isinstance(record.get("id"), str)}
+@@ -962,6 +983,8 @@ def resolve_supersedes(records):
+                          "reason": "supersedes reference is part of a cycle"})
+         else:
+             retired.add(target["id"])
++            if successors is not None:
++                successors.setdefault(target["id"], set()).add(record["id"])
+     return retired, dead
+ 
+ 
+@@ -2268,6 +2291,106 @@ def _detail_terms(terms):
+     return _strict_terms(terms - _LOOKUP_WORDS)
+ 
+ 
++_DECISION_QUESTION = _pattern(
++    r"\b(?:neden|niye|nicin|gerekce\w*|karar\w*|gecerli|yururlukte|degisti|why|rationale|still valid)\b")
++_DECISION_FILLERS = _tokens("niçin gerekçe gerekçesi geçerli hâlâ değişti yürürlükte still valid rationale")
++_CHOICE_VERBS = _tokens("seçtik seçmiştik choose chose")
++
++
++def _decision_question(query, terms):
++    if query and len(query) <= 512 and _DECISION_QUESTION.search(_fold(query)):
++        words = _detail_terms(terms - _DECISION_FILLERS)
++        # A single subject is meaningful only with an explicit choice verb.
++        if len(words) == 2 and words & _CHOICE_VERBS:
++            return words - _CHOICE_VERBS
++        return words if len(words) >= 2 else set()
++    return None
++
++
++def _states_choice(record, subject):
++    """'Neden SQLite seçtik?' must name the choice itself, never just an alternative."""
++    if record.get("kind") != "decision" or record.get("decision_state") == "check_status":
++        return False
++    first = record["text"][:256].lstrip().partition("\n")[0]
++    label, colon, choice = first.partition(":")
++    return bool(colon and _fold(label) == "karar" and subject <= _tokens(choice))
++
++
++def _declined_action(record, prompt):
++    aliases = record.get("aliases")
++    if isinstance(aliases, list):
++        for alias in aliases[:32]:
++            if not isinstance(alias, str) or len(alias) > 160:
++                continue
++            words = _strict_terms(_tokens(alias) - STOPWORDS)
++            if len(words) < 2 or not words - NAME_GENERIC_TERMS:
++                continue
++            # Exact phrase, allowing the ordinary Turkish invitation (aç → açalım).
++            phrase = re.escape(_fold(alias.strip()).replace("’", "'"))
++            if re.search(r"(?<!\w)" + phrase + r"(?:y?[ae]lim)?(?!\w)", prompt):
++                return True
++    return False
++
++
++def _prefer_decision(ranked, query, words, vocabularies=None):
++    """Prefer a decision unless a more specific result answers the question.
++
++    A reason needs two topical matches or a stated choice. For an action the
++    writer supplies the declined phrase as an alias. Never guess the opposite.
++    """
++    if len(ranked) < 2 or not query or len(query) > 512 or (words is not None and not words):
++        return
++
++    def overlap(hit, terms):
++        if vocabularies is not None:
++            return terms & vocabularies[hit["id"]]
++        return {word for word in terms if " " + word + " " in hit[4]}
++
++    prompt = None
++    winner = None
++    lead = ranked[0][1]
++    minimum = max(2, len(overlap(lead, words))) if words else 0
++    for pos, (_, hit) in enumerate(ranked):
++        record = hit[0] if vocabularies is None else hit
++        if record.get("kind") != "decision" or record["decision_state"] == "check_status":
++            continue
++        current = record["decision_state"] == "current"
++        if words and len(words) == 1:
++            if not _states_choice(record, words):
++                continue
++        elif words is not None:
++            title = record.get("title")
++            if not isinstance(title, str) or not words.intersection(_tokens(title[:160])):
++                continue
++            if len(overlap(hit, words)) < minimum:
++                continue
++        else:
++            prompt = prompt or _fold(query).replace("’", "'")
++            if not current or not _declined_action(record, prompt):
++                continue
++            # An action can also name a button. Require the lead to match
++            # the verb as well as the extra context before deferring to it.
++            details = _strict_terms(_tokens(prompt) - STOPWORDS)
++            if overlap(lead, details) > overlap(hit, details):
++                continue
++        if current or winner is None:
++            winner = pos
++        if current:
++            break
++    if winner is not None and words and len(words) > 2 and overlap(ranked[winner][1], words) != words:
++        # A title like "Ders kaydı" can outrank the passage that also
++        # matches "görünmüyor". Only a plain note can take this shortcut,
++        # never a closed task or a decision that failed the checks above.
++        for i, (_, hit) in enumerate(ranked):
++            record = hit[0] if vocabularies is None else hit
++            if record.get("kind", "note") == "note" and overlap(hit, words) == words:
++                winner = i
++                break
++    if winner:
++        # Tie the lead score so list mode and balanced packing keep their ordering contract.
++        ranked.insert(0, (ranked[0][0], ranked.pop(winner)[1]))
++
++
+ def _specific_names(names, matches, wanted):
+     """A general title cannot settle a more specific question.
+ 
+@@ -2803,11 +2926,38 @@ class MemoryStore:
+             return []
+         # A deleted record's last snapshot can predate the folding of `Remote_allowed`.
+         local_only = normalize_privacy_metadata(boundary)[0].get('remote_allowed') is False
+-        return [{"sequence": row[0], "event_type": row[1], "record_id": row[2], "revision": row[3],
+-                 "record": dict(record, remote_allowed=False) if local_only else record}
+-                for row in rows if not sensitive_source((record := json.loads(row[4])).get("source")) and
+-                effective_visibility(record) in allowed and
+-                row[0] > quarantined.get(record.get("source"), 0) and not _untrusted(record)]
++        events = [{"sequence": row[0], "event_type": row[1], "record_id": row[2], "revision": row[3],
++                   "record": dict(record, remote_allowed=False) if local_only else record}
++                  for row in rows if not sensitive_source((record := json.loads(row[4])).get("source")) and
++                  effective_visibility(record) in allowed and
++                  row[0] > quarantined.get(record.get("source"), 0) and not _untrusted(record)]
++        if events and current and boundary.get("kind") == "decision":
++            # A live annotation beside the last event, never part of an immutable snapshot.
++            try:
++                from beyin_v3_learning import topic_records
++                # An exact-id lookup is safe only when sync certified there are no edges.
++                if topic_records(self, ()) is not None:
++                    return events
++            except (ImportError, sqlite3.Error):
++                pass  # Older installations still resolve the full graph.
++            records, successors = self._records(), {}
++            resolve_supersedes(records, successors=successors)
++            if record_id in successors:
++                try:
++                    scopes = read_project_scopes(self.vault_root)
++                except (OSError, ValueError):
++                    return events  # An unknown scope cannot authorize a cross-note hint.
++
++                def scope(r):
++                    return record_scope(r, scopes) if scopes else r.get("project")
++
++                project = scope(boundary)
++                linked = [r for r in records if r["id"] in successors[record_id]
++                          and project is not BLOCKED_SCOPE and scope(r) == project]
++                visible, _ = self._eligible("public" if audience == "public" else "internal", records=linked)
++                if visible:
++                    events[-1]["replaced_by"] = sorted(r["id"] for r in visible)
++        return events
+ 
+     def _hidden_since(self, source, allowed):
+         """Whether the note of a record that left the index is still there and now hides itself. A copied
+@@ -3389,7 +3539,8 @@ class MemoryStore:
+                 return False
+         return plain
+ 
+-    def _eligible(self, audience="internal", project=None, rejected_only=False, records=None, max_read=None, unchanged=None):
++    def _eligible(self, audience="internal", project=None, rejected_only=False, records=None, max_read=None, unchanged=None,
++                  today=None):
+         """Visibility, trust, project and source-freshness gates shared by every retrieval path.
+ 
+         rejected_only inverts the rejection gate alone, for rejected_matches: the same
+@@ -3433,6 +3584,15 @@ class MemoryStore:
+                     if (scope != project and not (scope is None and scopes["shared_unscoped"])
+                             and not workspace_read_grant(record, project, scopes)):
+                         continue
++            if record.get("kind") == "decision":
++                today = today or date.today()
++                # Only the calendar label changes. The passage tokens still belong
++                # to this exact indexed row, so keep its warm-cache identity.
++                payloads = getattr(unchanged, "payloads", None)
++                payload = payloads.get(id(record)) if payloads else None
++                record = dict(record, decision_state=_decision_state(record, str(today)[:10]))
++                if payload:
++                    payloads[id(record)] = payload
+             try:
+                 if self._source(record["source"], plain) is not None:
+                     check_link(record["source"])
+@@ -3488,7 +3648,7 @@ class MemoryStore:
+         _check_deadline()
+         if _verified is None:
+             records = self._records()
+-            eligible, stale_count = self._eligible(audience, project, records=records)
++            eligible, stale_count = self._eligible(audience, project, records=records, today=today)
+             superseded = self._superseded_ids(records)
+         else:
+             eligible, stale_count, superseded = _verified
+@@ -3524,6 +3684,8 @@ class MemoryStore:
+             _check_deadline()
+             if record["id"] in superseded:
+                 continue
++            if snapshot and record.get("kind") == "decision" and record["decision_state"] in ("expired", "check_dates"):
++                continue
+             # The Turkish words open a task only: a waiting Yakala card (durum: bekliyor) has its own notice.
+             if not _status_allowed(record, allowed_statuses) and not (snapshot and _is_open_task(record)):
+                 continue
+@@ -3712,7 +3874,7 @@ class MemoryStore:
+                            and terms & vocabularies[record["id"]]]
+         synonyms = {}
+         expanded = _dictionary_expansion(dictionary, query_terms, synonyms) - fixes if dictionary else set()
+-        topic, link_terms = _link_topic(query, query_terms) if (strict or explicit) and not snapshot else (query, ())
++        topic, link_terms = _link_topic(query, query_terms) if (strict or explicit) and not snapshot else (query, frozenset())
+         # A host in a pasted link is not a request for a same-named note.
+         # Admission and field-only checks still use the original names.
+         rank_names = name_scores
+@@ -3723,6 +3885,7 @@ class MemoryStore:
+         if strict and not snapshot:
+             ranked = self._strict_rank(ranked, terms, vocabularies, name_scores=rank_names, link_terms=link_terms,
+                                        today=today, allowed_statuses=allowed_statuses)
++            _prefer_decision(ranked, topic, _decision_question(topic, query_terms - link_terms), vocabularies)
+         else:
+             factors = None
+             min_shared = 1
+@@ -3764,6 +3927,8 @@ class MemoryStore:
+                 order = {r["id"]: i for i, r in enumerate(_due_order(
+                     [r for _, r in ranked if is_due_task(r, today_iso)]))}
+                 ranked.sort(key=lambda item: order.get(item[1]["id"], len(order)))
++            else:
++                _prefer_decision(ranked, topic, _decision_question(topic, query_terms - link_terms), vocabularies)
+             if expanded:
+                 # Synonym-only notes never outrank or reorder a direct match: they follow it.
+                 direct = {record["id"] for _, record in ranked}
+@@ -4150,6 +4315,10 @@ def pack_list_context(records, limit=20, budget_chars=8000, stale_count=0, query
+         kind = record.get("kind")
+         if kind and kind != "note":
+             item["kind"] = kind
++        if kind == "decision":
++            for field in ("decision_state", "decided_at", "valid_until"):
++                if isinstance(record.get(field), str) and len(record[field]) <= 16:
++                    item[field] = record[field]
+         if record.get("status"):
+             item["status"] = record["status"]
+         if record.get("project"):
+diff --git a/template/.claude/scripts/beyin_v3_continuity.py b/template/.claude/scripts/beyin_v3_continuity.py
+index cb0e2fdfa..be5fcdf7b 100644
+--- a/template/.claude/scripts/beyin_v3_continuity.py
++++ b/template/.claude/scripts/beyin_v3_continuity.py
+@@ -8,6 +8,7 @@ import hashlib
+ import json
+ import os
+ from pathlib import Path
++import re
+ import time
+ import unicodedata
+ 
+@@ -20,7 +21,7 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
+     def write_file(path, data, **_):
+         from beyin_v3_update import atomic
+         atomic(path, data)
+-from beyin_v3 import HARNESSES, STOPWORDS, CONTEXT_MARKER, _tokens, pack_context
++from beyin_v3 import HARNESSES, STOPWORDS, CONTEXT_MARKER, _fold, _tokens, pack_context
+ 
+ TTL_SECONDS = 1200
+ MAX_SESSIONS = 128
+@@ -67,10 +68,22 @@ def _literal_object(query):
+     return False
+ 
+ 
++def _decision_followup(query):
++    """Only a whole, subjectless question may reuse a previously delivered decision."""
++    return re.fullmatch(
++        r"(?:peki,? )?(?:(?:bu (?:karar )?)?hala gecerli mi|"
++        r"(?:bunu (?:neden|niye) sectik|neden boyle karar verdik|bu karari neden aldik)"
++        r"(?:[,?]? (?:ve )?hala gecerli mi)?|"
++        r"why did we decide this(?: and is it still valid)?|is this decision still valid)",
++        _fold(query.strip().rstrip('!?.…')))
++
++
+ def reference_only(query):
+     """Is the entire instruction a request about an unnamed previous object?"""
+     if not query or len(query) > 160:
+         return False
++    if _decision_followup(query):
++        return True
+     words = unicodedata.normalize('NFC', query).strip().rstrip('!?.…').split()
+     if not 2 <= len(words) <= 12:
+         return False
+@@ -179,6 +192,9 @@ def resolve(store, harness, session, query, local, *, budget_chars, project=None
+     saved = _read(_path(store, harness, session), now)
+     if saved is None or (project is not None and saved['project'] != project):
+         return local, False
++    decision = plain and _decision_followup(query)
++    if decision and saved.get('single_decision') is not True:
++        return local, False
+     # This necessary predicate needs no records or source freshness checks.
+     continuation = bool(terms & DEICTIC or terms & ACTIONS) and len(terms) <= 16
+     if not plain and (not continuation or (terms & DEICTIC and _literal_object(query))):
+@@ -189,8 +205,12 @@ def resolve(store, harness, session, query, local, *, budget_chars, project=None
+         return local, False
+     if not records:
+         return local, False
++    if decision and sum(r.get('kind') == 'decision' for r in records) != 1:
++        return local, False
+     selected, evidence = [], {}
+     for record, ref in zip(records, saved['refs']):
++        if decision and record.get('kind') != 'decision':
++            continue
+         restored = _restore(record, ref)
+         if restored is None:
+             return local, False
+@@ -284,6 +304,9 @@ def remember(store, harness, session, query, delivered, *, inherited=False, now=
+             return  # Never silently replace one member of an ambiguous topic.
+         refs.append(dict({k: record[k] for k in ('id', 'revision', 'source_sha256')}, ranges=ranges))
+     value = dict(version=2, at=now, project=next(iter(projects)), refs=refs)
++    # A second decision beyond MAX_REFS still makes a follow-up ambiguous.
++    if sum(r.get('kind') == 'decision' for r in records) == 1:
++        value['single_decision'] = True
+     try:
+         previous = path.stat(follow_symlinks=False)
+     except OSError:
+diff --git a/template/.claude/scripts/beyin_v3_passage.py b/template/.claude/scripts/beyin_v3_passage.py
+index 4aefff3b9..12e0cf5d8 100644
+--- a/template/.claude/scripts/beyin_v3_passage.py
++++ b/template/.claude/scripts/beyin_v3_passage.py
+@@ -40,6 +40,11 @@ from beyin_v3 import (
+ )
+ import beyin_v3_passage_store as index_store
+ 
++try:
++    from beyin_v3 import _decision_question, _prefer_decision, _states_choice
++except ImportError:  # Interrupted update: earlier cores also lack _eligible(today=...).
++    _decision_question = None
++
+ try:
+     from beyin_v3 import _check_deadline, _context_deadline
+ except ImportError:  # Older cores have no hook deadline.
+@@ -1184,7 +1189,7 @@ def _weight(shared, frequency, total, size):
+ 
+ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=STOPWORDS,
+            rank_adjustments=None, with_runner_up=False, compounds=None, dotted_names=(), due_ids=frozenset(),
+-           link_terms=frozenset(), passage_filter=None, cases=None):
++           link_terms=frozenset(), passage_filter=None, cases=None, query=None):
+     """Best admitted passage per source, ranked. Returns [(rank weight, passage), ...].
+ 
+     ignored: stems a query root may not become (the caller's stopwords and project words).
+@@ -1223,6 +1228,8 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
+     dotted_patterns = _compile_dotted_patterns(dotted_names) if dotted_names else ()
+     name_terms = terms - link_terms if link_terms else terms
+     details = _detail_terms(name_terms)
++    question = _decision_question(query, name_terms) if query and _decision_question else None
++    subject = question if question and len(question) == 1 else frozenset()
+     # Use the actual matched spelling for idf, but give coverage credit
+     # to its original query term exactly once (#430).
+     owner = {root: term for term, root in root_of.items()}
+@@ -1230,7 +1237,7 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
+     owner.update({second: term for term, (second, _test) in (cases or {}).items() if term in terms})
+     best, matches, dotted_meta = {}, {}, {}
+     looked_up = [row[0] for row in probes] + [row[1] for row in roots + cased] + [row[2] for row in joined]
+-    for reference, tokens in index.candidates(looked_up, min_shared, minimum_exempt):
++    for reference, tokens in index.candidates(looked_up, min_shared, minimum_exempt | subject):
+         _check_deadline()
+         if passage_filter is not None and not passage_filter(index.passage(reference)):
+             continue
+@@ -1244,12 +1251,21 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
+                     if probe in tokens and not any(other in tokens for other in others)]
+             if late and len(shared) + len(late) >= min_shared:
+                 shared += [second for second, test in late if test(index.passage(reference))]
+-        if len(shared) < min_shared and not minimum_exempt.intersection(shared):
++        # For a one-subject choice question, apply the ordinary one-word floor
++        # only to the passage containing the written decision.
++        choice = (subject and subject.intersection(shared) and index.passage(reference)[2] == 0
++                  and _states_choice(index.passage(reference)[0], subject))
++        if len(shared) < min_shared and not choice and not minimum_exempt.intersection(shared):
+             continue
+         size = tokens.count(" ") - 1
+         coverage = min(1.0, len(shared) / wanted)
+-        if named.intersection(shared):
++        if choice or named.intersection(shared):
+             coverage = 1.0  # the identifier names the thing; the other words of the prompt do not dilute it
++        elif question and len(question) < wanted and len(question.intersection(shared)) >= 2:
++            # "Niçin" need not appear beside the answer. Measure decision coverage on
++            # the subject, with the same minimum matches and configured weight floor.
++            if index.passage(reference)[0].get("kind") == "decision":
++                coverage = max(coverage, len(question.intersection(shared)) / len(question))
+         # A weight is never negative, so a floor at or below zero admits without computing it.
+         if floor > 0 and not named.intersection(shared) and _weight(shared, index.block_df, passages_total, size) * coverage < floor:
+             continue
+@@ -1275,6 +1291,8 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
+     ranked = [(rank + 10.0 * names.get(key, 0), passage) for key, (rank, passage) in best.items()]
+     ranked.sort(key=lambda item: (item[0], item[1][0]["id"] in due_ids,
+                                   item[1][0].get("updated_at", ""), item[1][0]["id"]), reverse=True)
++    if query and _decision_question:
++        _prefer_decision(ranked, query, question)
+     ranked = ranked[:limit]
+     if not with_runner_up:
+         return ranked
+@@ -1503,7 +1521,8 @@ def _context_from(store, query, project, audience, statuses, limit, budget_chars
+     config = settings(store.state_dir)
+     ignored = STOPWORDS | _tokens(project or "")
+     terms, compounds = _query_terms(query, ignored)
+-    eligible, stale_count = store._eligible(audience, project, records=records, unchanged=unchanged)
++    dates = {"today": today} if _decision_question else {}
++    eligible, stale_count = store._eligible(audience, project, records=records, unchanged=unchanged, **dates)
+     superseded = store._superseded_ids(records)
+     candidates = pool(store, eligible, statuses, config["exclude"], superseded=superseded,
+                       strict_keep=config.get("strict_keep", ()))
+@@ -1547,7 +1566,7 @@ def _context_from(store, query, project, audience, statuses, limit, budget_chars
+     ranked = search(index, terms, limit, config["floor"], min_shared=min_shared, ignored=ignored,
+                     rank_adjustments=adjustments, with_runner_up=True, cases=_query_cases(query, terms, ignored),
+                     compounds=compounds, dotted_names=_query_dotted_names(topic),
+-                    due_ids=due_ids, link_terms=link_terms)
++                    due_ids=due_ids, link_terms=link_terms, query=topic)
+     if not ranked and limit and len(terms) > 1:
+         ranked = _named_request(index, candidates, query, terms, ignored, config['floor'], adjustments)
+     own = _project_request(store, index, query, project, ignored, limit, adjustments, due_ids)
+diff --git a/tests/v3_decision_memory_test.py b/tests/v3_decision_memory_test.py
+new file mode 100644
+index 000000000..3b8dee2e4
+--- /dev/null
++++ b/tests/v3_decision_memory_test.py
+@@ -0,0 +1,346 @@
++"""Turkish decision recall through the actual note writer and both local rankers."""
++import json
++from pathlib import Path
++import re
++import statistics
++import sys
++import tempfile
++import time
++import unittest
++from unittest.mock import patch
++
++ROOT = Path(__file__).resolve().parents[1]
++SCRIPTS = ROOT / 'template/.claude/scripts'
++sys.path.insert(0, str(SCRIPTS))
++if __name__ == '__main__' and sys.argv[1:2] == ['--measure'] and len(sys.argv) > 2:
++    sys.path.insert(0, sys.argv[2])  # optional directory with the previous runtime
++import beyin_v3 as core
++import beyin_v3_continuity as continuity
++import beyin_v3_hook_main as hook
++import beyin_v3_passage as passages
++from beyin_v3_sync import SyncEngine
++
++
++DAY = '2026-12-25'
++FOLLOWUP = 'Bunu neden seçtik, hâlâ geçerli mi?'
++# Decision title, declined action, body, why / validity / proposed action, ordinary lookup.
++CASES = {
++    'bulten': ('Bülten günü', 'bülteni pazartesi gönder',
++               'Karar: Bülteni salı gönderiyoruz.\nGerekçe: Pazartesi stok sayımı var.\nAlternatif: Pazartesi gönderimi.',
++               'Bülteni neden salı gönderiyoruz?', 'Bülten günü hâlâ geçerli mi?',
++               'Bülteni pazartesi gönder.', 'Bülten açılma oranı'),
++    'depo': ('Önbellek seçimi', 'önbelleği Redis’e taşı',
++             'Karar: Önbellek SQLite içinde kalacak.\nGerekçe: Şubeler çevrimdışı çalışıyor.\nAlternatif: Redis.',
++             'Önbellek için niye SQLite seçtik?', 'Önbellek seçimi değişti mi?',
++             'Önbelleği Redis’e taşı.', 'Önbellek boyutu'),
++    'video': ('Otomatik oynatma', 'otomatik oynatmayı aç',
++              'Karar: Otomatik oynatma kapalı kalsın.\nGerekçe: Yolcuların mobil kotası sınırlı.\nAlternatif: Sessiz otomatik oynatma.',
++              'Otomatik oynatmayı niçin kapattık?', 'Otomatik oynatma kararı neydi?',
++              'Ana sayfada otomatik oynatmayı aç.', 'Otomatik oynatma hatası'),
++}
++TASKS = {
++    'bulten': 'Salı bülteni için görselleri hazırla. Pazartesi test gönderimini unutma.',
++    'depo': 'Önbellek için SQLite ölçümlerini Redis sonuçlarıyla karşılaştır.',
++    'video': 'Ana sayfada otomatik oynatma denemesini mobil tarayıcılarda tekrarla.',
++}
++
++
++def seed(engine):
++    for key, (title, action, text, *_, lookup) in CASES.items():
++        engine.note_create(f'notes/kararlar/{key}.md', text, dict(
++            id=key, kind='decision', title=title, aliases=[action], project='atlas',
++            decided_at='2026-12-01', valid_until=DAY))
++        # Working notes and open tasks share the topic, often more concisely than the reason.
++        for index, subject in enumerate((title, action, lookup)):
++            name = f'{key}-{index}'
++            engine.note_create(f'notes/{name}.md', subject + ' toplantı gündemi.',
++                               dict(id=name, title=subject, project='atlas', updated_at=DAY))
++        engine.task_create(f'tasks/{key}.md', TASKS[key],
++                           dict(id=f'task-{key}', status='active', owner='Ece', title=title, project='atlas'))
++
++
++def queries():
++    for key, (_, _, _, why, valid, action, lookup) in CASES.items():
++        for query in (why, valid, action):
++            yield query, key
++        yield lookup, key + '-2'
++        yield lookup + ' neden değişti?', key + '-2'
++    yield "SQLite'ı neden seçtik?", 'depo'
++
++
++def ask(store, query, strict, **opts):
++    if not strict:
++        opts.update(explicit=True, term_dictionary=True)
++    return store.context_for('codex', query, strict=strict, today=DAY, limit=1, **opts)
++
++
++def followup(reader, query=FOLLOWUP, project='atlas', session='turn'):
++    payload = dict(prompt=query, project=project, session_id=session)
++    return hook.prompt_context(reader, 'claude', payload, 3000)
++
++
++class DecisionMemoryTest(unittest.TestCase):
++    def setUp(self):
++        tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        self.vault = Path(tmp.name) / 'vault'
++        self.vault.mkdir()
++        self.engine = SyncEngine(self.vault, self.vault.parent / 'state')
++        self.store = self.engine.store
++
++    def decision(self, key='one', **changes):
++        title, action, body, *_ = CASES['bulten']
++        metadata = dict(id=key, kind='decision', title=title, aliases=[action], project='atlas',
++                        decided_at='2026-12-01', valid_until=DAY)
++        self.engine.note_create(f'notes/{key}.md', body, dict(metadata, **changes))
++        return self.vault / 'notes' / (key + '.md')
++
++    def test_first_before_limit_with_source_and_reason(self):
++        seed(self.engine)
++        for strict in (True, False):
++            for query, expected in queries():
++                with self.subTest(query=query, strict=strict):
++                    result = ask(self.store, query, strict)
++                    self.assertEqual([r['id'] for r in result['records']], [expected])
++                    if expected in CASES:
++                        self.assertIn('Gerekçe:', result['records'][0]['text'])
++                        self.assertEqual(result['citations'][0]['source'], f'notes/kararlar/{expected}.md')
++                        if strict:
++                            self.assertEqual(result.evidence[expected]['channel'], 'strict')
++
++    def test_last_day_then_expiry_without_sync_or_changes_to_markdown(self):
++        note = self.decision(decision_state='current')
++        original = note.read_bytes()
++        query = 'Bülten günü hâlâ geçerli mi?'
++        for day, state in ((DAY, 'current'), ('2026-12-26', 'expired')):
++            for options in ({'strict': True}, {'explicit': True}, {'explicit': True, 'list_mode': True}):
++                record = self.store.context_for('claude', query, today=day, **options)['records'][0]
++                self.assertEqual((record['decision_state'], record['decided_at'], record['valid_until']),
++                                 (state, '2026-12-01', DAY))
++            self.assertEqual(bool(self.store.snapshot_context(today=day)['records']), state == 'current')
++        self.assertEqual(note.read_bytes(), original)
++        self.assertEqual(self.store.history('one')[-1]['record']['decision_state'], 'current')
++
++    def test_no_authority_from_drafts_bad_dates_or_future_decisions(self):
++        for key, fields in (('draft', {'status': 'draft'}), ('future', {'decided_at': '2027-01-01'}),
++                            ('bad', {'valid_until': '2026-02-30'}), ('list', {'valid_until': [DAY]}),
++                            ('backwards', {'valid_until': '2026-11-30'}), ('old', {'decided_at': None})):
++            self.decision(key, **fields)
++        self.engine.note_create('notes/plain.md', 'Bülten günü toplantısı', {'id': 'plain', 'valid_until': '2001-01-01'})
++        rows = self.store.retrieve('Bülten günü', today=DAY, limit=10)['records']
++        self.assertEqual({r['id']: r.get('decision_state') for r in rows}, {
++            'draft': 'check_status', 'future': 'check_dates', 'bad': 'check_dates', 'list': 'check_dates',
++            'backwards': 'check_dates', 'old': 'undated', 'plain': None})
++
++    def test_declined_action_and_question_do_not_promote_on_a_partial_match(self):
++        self.decision()
++        action = CASES['bulten'][1]
++        self.engine.note_create('notes/plan.md', action, {'id': 'plan', 'title': action, 'updated_at': DAY})
++        for strict in (True, False):
++            for q, first in [('BÜLTENİ PAZARTESİ GÖNDERELİM', 'one'), ('Bülteni pazartesi gönderme', 'plan')]:
++                self.assertEqual(ask(self.store, q, strict)['records'][0]['id'], first)
++            after = self.store.context_for('claude', action, strict=strict, today='2026-12-26')
++            self.assertEqual(after['records'][0]['id'], 'plan')
++
++    def test_a_more_specific_lookup_or_diagnosis_keeps_first_place(self):
++        self.engine.note_create('notes/kayit.md', 'Karar: Ders kaydı yalnız öğretmende kalacak.\n'
++                                'Gerekçe: Velilerin izni yok.', dict(
++                                    id='kayit', title='Ders kaydı', kind='decision',
++                                    aliases=['ders kaydını paylaş'], decided_at='2026-10-03'))
++        self.engine.note_create('notes/menu.md', 'Ayarlar menüsünde.',
++                                dict(id='menu', title='Ders kaydını paylaş düğmesi'))
++        self.engine.note_create('notes/destek.md', 'Ders kaydı mobil uygulamada görünmüyor. Bağlantıyı denetle.',
++                                dict(id='destek', title='Görüntü sorunları'))
++        self.engine.task_create('tasks/kayit.md', 'Ders kaydı için raporu güncelle.',
++                                dict(id='rapor', title='Ders kaydı', owner='Ata', status='active'))
++        for strict in (True, False):
++            for query, expected in (('Ders kaydını paylaş düğmesi nerede?', 'menu'),
++                                    ('Ders kaydı neden mobil uygulamada görünmüyor?', 'destek'),
++                                    ('Ders kaydı neden görünmüyor?', 'destek'),
++                                    ('Ders kaydını paylaş.', 'kayit')):
++                with self.subTest(strict=strict, query=query):
++                    self.assertEqual(ask(self.store, query, strict)['records'][0]['id'], expected)
++
++    def test_extra_word_in_expired_decision_does_not_override_current_choice(self):
++        self.engine.note_create('notes/gezi.md', 'Karar: Sınıf gezisi hafta sonuna alındı.', dict(
++            id='gezi', title='Sınıf gezisi', kind='decision', decided_at='2026-12-10'))
++        self.engine.note_create('notes/eski.md', 'Karar: Sınıf gezisi cumartesi yapılmayacak.', dict(
++            id='eski', title='Önceki çerçeve', kind='decision', decided_at='2025-11-01', valid_until='2025-12-01'))
++        for strict in (True, False):
++            self.assertEqual(ask(self.store, 'Sınıf gezisi neden cumartesi?', strict)['records'][0]['id'], 'gezi')
++
++    def test_scope_retirement_and_private_sources_stay_out_even_in_fallback(self):
++        for key, fields in (('hidden', {'visibility': 'private'}), ('web', {'trust': 'untrusted'}),
++                            ('gone', {'status': 'retired'}), ('south', {'project': 'south'}),
++                            ('inside', {})):
++            self.decision(key, **fields)
++        changed = self.decision('stale')
++        changed.write_text('---\nvisibility: private\n---\nBülten günü', encoding='utf-8')
++        for route in ({'strict': True}, {'explicit': True}, {'explicit': True, 'list_mode': True}):
++            result = self.store.context_for('claude', CASES['bulten'][4], project='atlas', today=DAY, **route)
++            self.assertEqual([r['id'] for r in result['records']], ['inside'])
++            self.assertEqual(result['records'][0]['decision_state'], 'current')
++        with patch.object(passages, 'build', side_effect=passages.IndexPending('warming')):
++            result = ask(self.store, CASES['bulten'][4], True, project='atlas')
++            self.assertEqual(result['records'][0]['decision_state'], 'current')
++        self.assertEqual(self.store.history('hidden'), [])
++        (self.store.state_dir / passages.CONFIG_NAME).write_text('{"strict_floor": 2}', encoding='utf-8')
++        self.assertFalse(ask(self.store, CASES['bulten'][4], True, project='atlas')['records'])
++
++    def test_history_resolves_only_visible_verified_same_scope_successors(self):
++        old = self.decision('old', visibility='public')
++        original = old.read_bytes()
++        for key, fields in (('new', {}), ('hidden', {'visibility': 'private'}), ('foreign', {'project': 'other'}),
++                            ('web', {'trust': 'untrusted'}), ('stale', {})):
++            self.decision(key, supersedes=['old'], **fields)
++        (self.vault / 'notes/stale.md').write_text('changed', encoding='utf-8')
++        event = self.store.history('old')[-1]
++        self.assertEqual(event['replaced_by'], ['new'])
++        self.assertNotIn('replaced_by', event['record'])
++        self.assertNotIn('replaced_by', self.store.history('old', audience='public')[-1])
++        for strict in (True, False):
++            self.assertEqual(ask(self.store, CASES['bulten'][4], strict, project='atlas')['records'][0]['id'], 'new')
++        self.assertEqual(old.read_bytes(), original)
++
++    def test_synced_history_skips_graph_until_a_replacement_is_added(self):
++        self.decision('old')
++        self.engine.sync()
++        with patch.object(self.store, '_records', side_effect=AssertionError('unnecessary vault scan')):
++            self.assertNotIn('replaced_by', self.store.history('old')[-1])
++        self.decision('new', supersedes=['old'])
++        self.assertEqual(self.store.history('old')[-1]['replaced_by'], ['new'])
++
++    def test_interrupted_update_with_older_core_keeps_passage_evidence(self):
++        self.engine.note_create('notes/kurs.md', 'Bağlama kursu çarşamba günü.', {'id': 'kurs'})
++        eligible = self.store._eligible
++
++        def legacy(audience, project, *, records, unchanged=None):
++            return eligible(audience, project, records=records, unchanged=unchanged)
++
++        with patch.object(passages, '_decision_question', None, create=True), patch.object(self.store, '_eligible', legacy):
++            result = ask(self.store, 'Bağlama kursu', True)
++            self.assertEqual(result.evidence['kurs']['channel'], 'strict')
++
++    def test_followup_requires_one_unchanged_decision_in_the_same_session(self):
++        first = self.decision()
++        reader = core.MemoryStore(self.store.state_dir, self.vault, read_only=True)
++        query = 'stok sayımı'
++        for count in (1, 2):
++            if count == 2:
++                self.decision('two')
++            context = self.store.context_for('claude', query, strict=True)
++            continuity.remember(self.store, 'claude', 'turn', query, context)
++            with patch.object(reader, 'context_for', side_effect=AssertionError('unscoped retry')):
++                for q in (FOLLOWUP, 'Bu karar hâlâ geçerli mi?', 'Neden böyle karar verdik ve hâlâ geçerli mi?'):
++                    result = followup(reader, q)
++                    self.assertEqual(result.inherited, count == 1)
++                    self.assertEqual([r['id'] for r in result.delivered['records']], ['one'] if count == 1 else [])
++                    if count == 1:
++                        self.assertIn('stok sayımı', result.text)
++                        self.assertIn('decision_state', result.text)
++                self.assertFalse(followup(reader, session='other').inherited)
++                self.assertFalse(followup(reader, project='other').inherited)
++            self.assertFalse(followup(reader, 'Bunu neden seçtik, Redis ne oldu?').inherited)
++            if count == 1:
++                original = first.read_bytes()
++                first.write_text('---\nvisibility: private\n---\nBaşka bir not', encoding='utf-8')
++                self.assertFalse(followup(reader).delivered['records'])
++                first.write_bytes(original)
++
++    def test_second_decision_beyond_saved_reference_limit_is_still_ambiguous(self):
++        self.decision('first')
++        self.decision('last')
++        for i in range(continuity.MAX_REFS - 1):
++            self.engine.note_create(f'notes/ara{i}.md', 'Stok sayımı.', dict(id=f'ara{i}', project='atlas'))
++        records = {r['id']: r for r in self.store._records()}
++        ordered = [records['first'], *(records[f'ara{i}'] for i in range(continuity.MAX_REFS - 1)), records['last']]
++        continuity.remember(self.store, 'claude', 'turn', 'stok sayımı', dict(records=ordered))
++        reader = core.MemoryStore(self.store.state_dir, self.vault, read_only=True)
++        self.assertFalse(followup(reader).delivered['records'])
++        self.assertTrue(followup(reader, 'Bunu anlat').inherited)
++
++    def test_read_time_state_keeps_the_warm_passage_cache(self):
++        self.decision()
++        q = CASES['bulten'][4]
++        ask(self.store, q, True)
++        with patch.object(passages, '_key', wraps=passages._key) as rehash:
++            result = self.store.context_for('claude', q, strict=True, today='2026-12-26')
++        self.assertEqual(result['records'][0]['decision_state'], 'expired')
++        self.assertTrue(result.evidence)
++        rehash.assert_not_called()
++
++    def test_short_choice_needs_the_actual_decision_line_and_the_normal_floor(self):
++        seed(self.engine)
++        for question in ('Neden SQLite seçtik?', 'SQLite’ı niye seçmiştik?', 'Why did we choose SQLite?'):
++            self.assertEqual(ask(self.store, question, True)['records'][0]['id'], 'depo')
++        for question in ('Neden Redis seçtik?', 'Neden SQLite hata veriyor?', 'Neden SQLite seçtik? pin kodu'):
++            self.assertFalse(ask(self.store, question, True)['records'])
++        (self.store.state_dir / passages.CONFIG_NAME).write_text('{"strict_floor": 2}', encoding='utf-8')
++        self.assertFalse(ask(self.store, 'Neden SQLite seçtik?', True)['records'])
++
++    def test_skill_example_writes_once_and_links_the_receipt(self):
++        skill = (ROOT / 'template/.agents/skills/beyin/SKILL.md').read_text(encoding='utf-8')
++        request = json.loads(re.search(r'(?m)^\{.*"kind":"decision".*\}$', skill)[0])
++        self.assertEqual(self.engine.note_create(**request)['status'], 'succeeded')
++        source = request['source']
++        self.engine.receipt('bulten-secimi', 'Yayın günü kaydedildi.', [source], 'codex')
++        self.engine.sync(full=True)
++        result = ask(self.store, 'Bülten günü hâlâ geçerli mi?', True)
++        self.assertEqual(result['records'][0]['decision_state'], 'current')
++        self.assertIn('stok sayımı', result['records'][0]['text'])
++        self.assertEqual(result['citations'][0]['source'], source)
++
++
++def measure():
++    with tempfile.TemporaryDirectory() as tmp:
++        vault = Path(tmp) / 'vault'
++        vault.mkdir()
++        engine = SyncEngine(vault, Path(tmp) / 'state')
++        seed(engine)
++        # Settle the writer's racy-signature window without sleeping.
++        clock = time.time_ns
++        with patch.object(time, 'time_ns', side_effect=lambda: clock() + 60_000_000_000):
++            engine.sync()
++        reader = core.MemoryStore(engine.store.state_dir, vault, read_only=True)
++        query = 'stok sayımı'
++        source = engine.store.context_for('claude', query, strict=True)
++        assert [r['id'] for r in source['records']] == ['bulten']
++        continuity.remember(engine.store, 'claude', 'turn', query, source)
++        for strict in (True, False, None):
++            def batch():
++                if strict is None:
++                    return [r['id'] for r in followup(reader).delivered['records']]
++                return [next((r['id'] for r in ask(engine.store, q, strict)['records']), None)
++                        for q, _ in queries()]
++
++            hits = batch()  # warm caches
++            timings = []
++            for _ in range(11):
++                start = time.perf_counter()
++                assert batch() == hits
++                timings.append(1000 * (time.perf_counter() - start))
++            read, sizes = Path.read_bytes, []
++
++            def count(path):
++                raw = read(path)
++                if path.is_relative_to(engine.root) and path.suffix == '.md':
++                    sizes.append(len(raw))
++                return raw
++
++            with patch.object(Path, 'read_bytes', count), patch.object(passages, 'search', wraps=passages.search) as search:
++                assert batch() == hits
++            if strict is None:
++                print('follow-up', hits, 'median ms', round(statistics.median(timings), 3),
++                      'Markdown reads', len(sizes), 'bytes', sum(sizes), 'passage searches', search.call_count)
++                continue
++            pairs = [(value == expected, expected in CASES) for value, (_, expected) in zip(hits, queries())]
++            print('hook' if strict else 'context', 'top-1', sum(ok and target for ok, target in pairs),
++                  '/ 10, controls', sum(ok and not target for ok, target in pairs), '/ 6, median ms',
++                  round(statistics.median(timings), 2), 'Markdown reads', len(sizes), 'bytes', sum(sizes))
++
++
++if __name__ == '__main__':
++    if sys.argv[1:2] == ['--measure']:
++        measure()
++    else:
++        unittest.main()

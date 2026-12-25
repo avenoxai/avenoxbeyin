@@ -1,0 +1,1294 @@
+diff --git a/HAKEM.md b/HAKEM.md
+new file mode 100644
+index 000000000..d336be2ba
+--- /dev/null
++++ b/HAKEM.md
+@@ -0,0 +1,48 @@
++MERGE
++
++This verdict covers the repaired worktree. The submitted hook lost both context and the
++queued event when the projects module was still at the baseline version. It exited with status 0.
++
++## Time to a Claude Code prompt answer
++
++Each cell gives notes, median milliseconds before → after, and faster pairs.
++The baseline was b29a5981a throughout. The implementation is in 837ec93d2, one commit below HEAD.
++
++| Python | Author, submitted | My run, submitted | My run, repaired |
++|---|---|---|---|
++| 3.14 | 300, 170.06 → 151.73, 25/26 | 96, 180.75 → 147.11, 8/11 | 96, 153.80 → 125.05, 14/15 |
++| 3.14 | 3,000, 318.58 → 248.51, 21/26 | 1,800, 179.05 → 160.88, 8/11 | 1,800, 203.82 → 175.30, 12/15 |
++| 3.13 | 300, 156.53 → 147.92, 15/26 | — | 96, 121.11 → 108.02, 9/15 |
++| 3.13 | 3,000, 224.76 → 219.27, 20/26 | — | 1,800, 162.61 → 150.99, 12/15 |
++| 3.11 | — | 96, 134.98 → 123.48, 8/11 | 96, 103.22 → 100.28, 7/15 |
++| 3.11 | — | — | 1,800, 154.66 → 146.51, 5/15 |
++| 3.11 repeat | — | — | 1,800, 158.51 → 141.30, 13/15 |
++
++I used a separate macOS driver, fresh interpreters, alternating order, separate synthetic homes,
++two syncs, a warm passage index and one untimed prompt per side. I timed exec through stdout
++flush with the normal worker and verified its acknowledgements. Each batch had its own baseline.
++Turkish prompts asked for a pottery workshop day or a route stop. Notes varied in length across
++17 folders. Context matched byte for byte after masking the clock (542 and 533 bytes respectively).
++No matching private text appeared, and the hook added no extra text to the prompt.
++
++On 3.14 the repaired hook saved about 29 ms per prompt (18.7% and 14.0%). That is a real but
++small saving beside an agent reply. No batch reached 40% median savings. On 3.11 the larger vault lost 10 of 15
++pairs on the first run and only two on repeat. I would promise no speedup there.
++
++## Repair and checks
++
++I reproduced the failure with the baseline projects file. The bridge fallback retried the same
++missing imports. I kept project identity in the bridge, deferred its Windows command formatter's
++subprocess import and removed the test's ban on loading the bridge. A new test failed before
++the fix and now verifies that an older resolver supplies the queued project without prompt text.
++The mixed installation returned the right note and queued the correct project after repair.
++
++On 3.11 I reused an old index, made the matching note private with identical size and restored
++mtime, then rolled back without syncing. Both versions withheld it and preserved all 96 files.
++Targeted checks passed for startup (3.11–3.15), signatures, links, timeouts, project selection
++and interrupted writes. Three Windows-only checks skipped. I compared Windows URI spellings
++with PureWindowsPath, but native Windows file access and cold-start latency remain unverified.
++
++## Best next step
++
++Repeat the paired 1,800-note test with Python 3.11 on Windows NTFS, including the same-size privacy edit.
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..97b032b0c
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,97 @@
++# Verdict
++
++On Python 3.14, the Claude Code hook returned the same context with 10.8% less median waiting time for 300 synthetic notes and 22.0% less for 3,000. Python 3.13 gains of 5.5% and 2.4% were small compared with timing noise, and both versions missed the 40% target. I recommend merging now because the hook and worker made 33% and 15% fewer calls on Python 3.14 while preserving the timeout fallback.
++
++## Measurements
++
++macOS, CPython 3.14.10 and 3.13.11, release candidate b29a5981a versus this tree.
++Each row pools two independent batches of 13 fresh processes per side, alternating which side goes first.
++The hook and its normal worker ran together. Each batch used two new synthetic homes, two syncs,
++a warm passage index and the existing compiled code cache. The prompt asked about a Turkish decision.
++Each answer had to include the matching internal note, omit the matching private note and avoid pending sync.
++All responses matched within each batch after removing the clock. Times run from exec to answer, excluding shutdown.
++
++| Python | Notes | Before ms | After ms | Reduction | Faster pairs / 26 | Batch medians in ms, before → after |
++|---|---:|---:|---:|---:|---:|---|
++| 3.14 | 300 | 170.06 | 151.73 | 10.8% | 25 | 163.73 → 140.78, 228.74 → 157.93 |
++| 3.14 | 3,000 | 318.58 | 248.51 | 22.0% | 21 | 360.34 → 259.88, 292.41 → 241.96 |
++| 3.13 | 300 | 156.53 | 147.92 | 5.5% | 15 | 164.12 → 225.20, 154.11 → 146.80 |
++| 3.13 | 3,000 | 224.76 | 219.27 | 2.4% | 20 | 215.62 → 188.96, 230.47 → 225.38 |
++
++The first small 3.13 batch regressed. Under shared load, the small pooled 3.13 gains are inconclusive.
++Repeat each live command twice, individually, pooling the printed samples before taking each median.
++The last two commands run seven separate profiling rounds. The outer flags only isolate the driver.
++The driver replaces itself with the live hook to stay within two processes. Each run leaves its new fixture in /tmp.
++
++```sh
++python3.14 -I -B -S bench/hook_startup.py --before b29a5981a --notes 300 --runs 13
++python3.14 -I -B -S bench/hook_startup.py --before b29a5981a --notes 3000 --runs 13
++python3.13 -I -B -S bench/hook_startup.py --before b29a5981a --notes 300 --runs 13
++python3.13 -I -B -S bench/hook_startup.py --before b29a5981a --notes 3000 --runs 13
++python3.14 -I -B -S bench/hook_startup.py --before b29a5981a --notes 300 --runs 7 --profile
++python3.14 -I -B -S bench/hook_startup.py --before b29a5981a --notes 3000 --runs 7 --profile
++```
++
++## Where the time went
++
++The profiling driver disables spawning for the foreground, then drains exactly its event in a fresh worker.
++Separate passes measure wall time, -X importtime self times and cProfile calls including builtins.
++H means foreground and W means worker. Each cell shows before → after. Timings are medians in ms.
++Import, regex and application times overlap. Profiling adds overhead and the isolated wall runs include exit.
++
++| Metric | 300 H | 300 W | 3,000 H | 3,000 W |
++|---|---:|---:|---:|---:|
++| Isolated wall | 214 → 161 | 463 → 90 | 312 → 417 | 268 → 292 |
++| Import entries | 173 → 118 | 182 → 129 | 173 → 118 | 182 → 129 |
++| Import self time | 232 → 44 | 234 → 68 | 106 → 114 | 118 → 171 |
++| Regex compiles | 74 → 40 | 77 → 37 | 74 → 40 | 77 → 37 |
++| Regex compile time | 39.3 → 9.7 | 25.8 → 7.7 | 22.7 → 21.1 | 17.3 → 7.8 |
++| SQLite opens | 8 → 8 | 10 → 10 | 8 → 8 | 10 → 10 |
++| SQLite connect time | 3.6 → 1.8 | 2.5 → 1.5 | 1.4 → 2.9 | 2.3 → 2.4 |
++| _prompt_lookup or _sync | 105 → 47 | 32 → 37 | 299 → 524 | 140 → 136 |
++| stat + lstat calls | 1,202 → 744 | 958 → 794 | 6,602 → 3,444 | 3,658 → 3,494 |
++| Total calls | 164,650 → 116,824 | 120,422 → 74,664 | 594,318 → 519,490 | 220,322 → 174,562 |
++
++Even an identical empty interpreter took 114 → 59 ms at 300 and 41 → 83 ms at 3,000.
++With -S those controls took 60 → 36 and 45 → 62 ms. The isolated 3,000-note wall times worsened.
++Counts give firmer evidence. Combined calls fell 32.8% and 14.8%. Compiled-module loader calls
++fell from 19 to 16 in H and 23 to 22 in W. Each retained two source compilations for bootstrap.
++
++## Implementation and review
++
++Files below are in template/.claude/scripts/ with the beyin_v3 prefix omitted. Groups share some files by hunk.
++
++1. **Local SQLite URIs** in _files, _hook_done, _hook_main, _passage_store, _usage and core.
++   Python 3.14 Path.as_uri pulled in urllib.request, HTTP, email and TLS on both paths.
++   Quote local path bytes directly. Review drive letters, percent signs, mode=ro and fallback for UNC or older installs.
++2. **Foreground imports** in _projects, _bridge, _hook_main and _corrections. Project identity now lives with
++   project lookup. Ordinary prompts skip bridge, chat and editing code. Check Antigravity workspace and opt-out handling.
++3. **Deferred work** in _sync, _homepages, _projections, _skills, _passage, _companion, _hook_main and core.
++   Delay writer, HTML and process imports and compile unused patterns on demand. Review first task write after path loading.
++4. **File signatures** in beyin_v3.py. A single no-follow stat verifies the ordinary leaf and its signature.
++   Check reparse points and Windows change time. Folder checks and the final source read still apply.
++
++## Verification and limits
++
++tests/v3_hook_startup_test.py passed on Python 3.11 through 3.14 for Claude, Codex, worker, correction and URI cases.
++The new probes caught eager imports, and v3_folder_memory_test.py counted two leaf stats before and one after.
++Passed the adjacent import, folder memory, prompt signature (three skips), URL noise, companion returning,
++skills and correction cue modules. Also passed 24 background warm cases and selected hook timeout, refused spawn,
++bridge, synthetic turn, homepage, hook ledger and usage feedback cases. No full suite or three-process warm test.
++No Windows or Linux run, cold cache timing, real personal vault, live Codex timing or mixed-version install test.
++
++## Next steps in value order
++
++1. **Reduce worker startup (L)**. Target 30–60 ms. First separate the unchanged scan from queue draining and
++   replay changed, newly private and locked fixtures against both paths. Preserve the detached timeout fallback.
++2. **Reduce per-note work (M)**. Target 10% fewer foreground calls at 3,000 notes. First count repeated metadata
++   normalization by record in _eligible and compare the eligible IDs after each private or revoked edit.
++3. **Check launcher flags (S)**. Potential single-digit ms per process on quieter hosts. Start with -S in a
++   disposable installed launcher and compare sibling imports, UTF-8 I/O, path isolation and Windows startup.
++
++## Tried and rejected
++
++-I omits the adjacent script path the bootstrap protects. -E ignores user Python environment settings.
++The -S control was inconsistent. Kept launch flags unchanged. The sealed cache already reused compiled modules.
++Inline sync would lose the worker's ability to finish after the hook returns the previous index.
++No sync interval, private-note filter or delivery check was relaxed to meet the target.
+diff --git a/bench/hook_startup.py b/bench/hook_startup.py
+new file mode 100644
+index 000000000..c17d5bd9e
+--- /dev/null
++++ b/bench/hook_startup.py
+@@ -0,0 +1,218 @@
++#!/usr/bin/env python3
++"""Interleave two fresh hook processes on separate, warm, synthetic vaults.
++
++python3 -I -B bench/hook_startup.py --before REV --notes 300 [--profile]
++Default measures a normal prompt through its answer. --profile isolates the foreground
++and its worker, with a separate uninstrumented run, -X importtime and cProfile.
++"""
++import argparse
++import io
++import json
++import os
++from pathlib import Path
++import re
++import statistics
++import subprocess
++import sys
++import tarfile
++import tempfile
++import time
++
++ROOT = Path(__file__).resolve().parents[1]
++SCRIPTS = Path('template/.claude/scripts')
++PROMPT = 'Turnusol feneri hakkında ne karar verdik?'
++
++PREPARE = """
++import sys, time
++from pathlib import Path
++from unittest.mock import patch
++sys.path.insert(0, '.claude/scripts')
++from beyin_v3 import default_state
++from beyin_v3_sync import SyncEngine
++from beyin_v3_passage import warm
++from beyin_v3_hook import passage_warm_due
++vault = Path.cwd()
++engine = SyncEngine(vault, default_state(vault))
++assert engine.sync()['status'] == 'succeeded'
++with patch.object(time, 'time_ns', return_value=time.time_ns() + 60_000_000_000):
++    assert engine.sync()['status'] == 'succeeded'
++assert warm(engine.store)['status'] == 'complete'
++assert not passage_warm_due(engine.state)
++print(engine.state)
++"""
++
++# -c leaves the script directory off sys.path. Restore exactly the entry the bootstrap pops.
++ENTRY = """
++import os, sys, time
++sys.argv = sys.argv[1:]
++__file__ = sys.argv[0]
++sys.path[0] = os.path.dirname(__file__)
++with open(__file__, 'rb') as source:
++    exec(compile(source.read(), __file__, 'exec'))
++"""
++PROFILE = 'import cProfile\npr = cProfile.Profile()\npr.enable()\n' + ENTRY + """
++pr.disable()
++stats = pr.getstats()
++def entries(name, file=''):
++    return [x for x in stats if (not file and name in x.code if isinstance(x.code, str) else
++            x.code.co_name == name and x.code.co_filename.endswith(file))]
++def ms(rows):
++    return sum(x.totaltime for x in rows) * 1000
++def count(rows):
++    return sum(x.callcount for x in rows)
++regex = entries('compile', '_compiler.py')
++connect = entries('_sqlite3.connect')
++print(json.dumps(dict(calls=count(stats), regex=count(regex), regex_ms=ms(regex),
++    opens=count(connect), open_ms=ms(connect), stat=count(entries('posix.stat') + entries('posix.lstat')),
++    work_ms=ms(entries('_prompt_lookup') + entries('_sync', 'beyin_v3_sync.py')),
++    modules=count(entries('_cached_code')), source_compiles=count(entries('builtins.compile')))), file=sys.stderr)
++"""
++
++
++def prepare(root, revision, count):
++    vault = root / 'vault'
++    scripts = vault / '.claude/scripts'
++    scripts.mkdir(parents=True)
++    home = root / 'home'
++    home.mkdir()
++    env = {k: os.environ[k] for k in ('PATH', 'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE') if k in os.environ}
++    env.update(HOME=str(home), USERPROFILE=str(home), LOCALAPPDATA=str(home / 'local'), APPDATA=str(home / 'roaming'),
++               XDG_STATE_HOME=str(home / 'state'), TMPDIR=str(home), TEMP=str(home), TMP=str(home),
++               BEYIN_JEV_DISABLE='1', BEYIN_UPDATES_OFF='1', PYTHONIOENCODING='utf-8')
++    if revision:
++        data = subprocess.check_output(['git', 'archive', '--format=tar', revision, str(SCRIPTS)],
++                                       cwd=ROOT, env=env, timeout=15)
++        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
++            for item in archive:
++                name = Path(item.name)
++                if item.isfile() and name.parent == SCRIPTS and name.match('beyin_v3*.py'):
++                    (scripts / name.name).write_bytes(archive.extractfile(item).read())
++    else:
++        for file in (ROOT / SCRIPTS).glob('beyin_v3*.py'):
++            (scripts / file.name).write_bytes(file.read_bytes())
++    notes = vault / 'notes'
++    notes.mkdir()
++    for i in range(count):
++        text = ('Turnusol feneri mora boyanacak. VISIBLE' if i == 0 else 'Turnusol feneri HIDDEN' if i == 1
++                else f'Sentetik örnek {i} sonuçları ve ölçüm notları. Başka bir konu.')
++        meta = dict(id=f'note-{i}', kind='note', visibility='private' if i == 1 else 'internal',
++                    revision=1, updated_at='2026-01-15T00:00:00Z')
++        (notes / f'note-{i:05}.md').write_text('---\n' + json.dumps(meta) + '\n---\n' + text + '\n', encoding='utf-8')
++    state = subprocess.check_output([sys.executable, '-B', '-S', '-c', PREPARE], cwd=vault,
++                                    env=env, timeout=60).decode().strip()
++    command = [str(scripts / 'beyin_v3_hook.py'), '--vault', str(vault), '--state', state, '--harness', 'claude']
++    payload = dict(hook_event_name='UserPromptSubmit', cwd=str(vault), session_id='synthetic', prompt=PROMPT)
++    return command, env, json.dumps(payload)
++
++
++def check(output):
++    assert 'VISIBLE' in output and 'HIDDEN' not in output and 'previous index' not in output and 'pending' not in output, output[:160]
++    return re.sub(r'now=\d{4}-\d\d-\d\d \d\d:\d\d [+-]\d{4}', 'now=clock', output)
++
++
++def run(fixture, flags=(), worker=False):
++    command, env, payload = fixture
++    if worker:
++        command = [*command, '--worker']
++    else:
++        env = dict(env, BEYIN_V3_NO_SPAWN='1')
++    start = time.perf_counter()
++    result = subprocess.run([sys.executable, *flags, *command], input=payload, cwd=command[2], env=env,
++                            text=True, encoding='utf-8', capture_output=True, check=True, timeout=15)
++    wall = (time.perf_counter() - start) * 1000
++    if worker:
++        assert json.loads(result.stdout) == dict(processed=1, failed=0, pending=0)
++    else:
++        check(result.stdout)
++    return wall, result.stderr
++
++
++def profile(fixture):
++    rows = {}
++    for name, flags in (('python', []), ('no_site', ['-S'])):
++        start = time.perf_counter()
++        subprocess.run([sys.executable, *flags, '-c', 'pass'], cwd=fixture[0][2], env=fixture[1], check=True, timeout=10)
++        rows[name] = (time.perf_counter() - start) * 1000
++    for flags in ([], ['-X', 'importtime'], ['-c', PROFILE]):
++        for worker in (False, True):
++            prefix = 'worker_' if worker else 'hook_'
++            wall, trace = run(fixture, flags, worker)
++            if not flags:
++                rows[prefix + 'wall_ms'] = wall
++            elif flags[0] == '-X':
++                times = re.findall(r'^import time:\s+(\d+)\s*\|\s*\d+\s*\| (.+)$', trace, re.M)
++                rows[prefix + 'imports'] = len(times)
++                rows[prefix + 'import_ms'] = sum(int(t) for t, _ in times) / 1000
++            else:
++                rows.update({prefix + k: v for k, v in json.loads(trace).items()})
++    return rows
++
++
++def medians(rows):
++    return {key: round(statistics.median(row[key] for row in rows), 3) for key in rows[0]}
++
++
++# exec replaces the driver. Only the hook and its normal sync worker run together.
++# Time from just before exec until the hook has written its answer, excluding analysis and exit.
++LIVE = """
++import io, sys
++sys.stdout = io.StringIO()
++""" + ENTRY + """
++elapsed = (time.perf_counter_ns() - int(os.environ['BENCH_START'])) / 1e6
++answer = sys.stdout.getvalue()
++sys.stdout = sys.__stdout__
++import json
++with open(os.environ['BENCH_PLAN'], encoding='utf-8') as plan:
++    jobs, rows, script = json.load(plan)
++rows.append((jobs.pop(0)[0], elapsed, answer))
++exec(compile(open(script, 'rb').read(), script, 'exec'), {'__file__': script, '__name__': 'benchmark',
++     'jobs': jobs, 'rows': rows, 'plan_path': plan.name})
++"""
++
++
++def advance(jobs, rows, plan_path):
++    if not jobs:
++        assert len({check(value) for _, _, value in rows}) == 1, 'different answers'
++        for label in ('before', 'after'):
++            samples = [round(ms, 2) for side, ms, _ in rows if side == label]
++            print(label, 'median ms', statistics.median(samples), samples)
++        return
++    _, (command, env, payload) = jobs[0]
++    Path(plan_path).write_text(json.dumps([jobs, rows, str(Path(__file__).resolve())]), encoding='utf-8')
++    os.chdir(command[2])
++    with open(plan_path + '.stdin', 'w+b') as stream:
++        stream.write(payload.encode())
++        stream.seek(0)
++        os.dup2(stream.fileno(), 0)
++    env.update(BENCH_PLAN=plan_path, BENCH_START=str(time.perf_counter_ns()))
++    os.execve(sys.executable, [sys.executable, '-c', LIVE, *command], env)
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--before', required=True)
++    parser.add_argument('--notes', type=int, choices=[300, 3000], required=True)
++    parser.add_argument('--runs', type=int, default=9)
++    parser.add_argument('--profile', action='store_true')
++    args = parser.parse_args()
++    root = Path(tempfile.mkdtemp(prefix='hook-startup-', dir='/tmp' if os.name == 'posix' else None)).resolve()
++    print(root, sys.version.split()[0], args.notes, flush=True)
++    fixtures = {label: prepare(root / label, rev, args.notes) for label, rev in (('before', args.before), ('after', None))}
++    for fixture in fixtures.values():
++        run(fixture)
++        run(fixture, worker=True)
++    jobs = [(label, fixtures[label]) for n in range(args.runs)
++            for label in (('after', 'before') if n % 2 else ('before', 'after'))]
++    if not args.profile:
++        return advance(jobs, [], str(root / 'plan.json'))
++    rows = {'before': [], 'after': []}
++    for label, fixture in jobs:
++        rows[label].append(profile(fixture))
++    for label, values in rows.items():
++        print(label, json.dumps(medians(values), indent=2))
++
++
++if __name__ == '__main__':
++    main()
++elif __name__ == 'benchmark':
++    advance(jobs, rows, plan_path)
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 5cd474920..0bcde4603 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -20,6 +20,11 @@ import sys
+ import time
+ from types import SimpleNamespace
+ import unicodedata
++try:
++    from beyin_v3_files import file_uri
++except ImportError:  # standalone or mid-update
++    file_uri = Path.as_uri
++
+ try:
+     from beyin_v3_patterns import later as _pattern  # compiled on first use
+ except ImportError:  # this file alone, or an update that is not finished
+@@ -1488,7 +1493,7 @@ _CASE_AFTER_POSSESSIVE = _pattern(
+ # The genitive of a four-letter vowel root is one letter short of the "nin" floor: kiranın -> "kiran",
+ # beside kira. Folded it also reads as a consonant stem (balonun, balon+un), so the passage search
+ # tries the root only where more passages use it than the inflected stem (as _query_roots does).
+-_GENITIVE_ON_FOUR = re.compile("(?<![\\w\u2010-])([^\\W\\d_]{3}[aeıioöuü])n[ıiuü]n(?!\\w)")
++_GENITIVE_ON_FOUR = _pattern("(?<![\\w\u2010-])([^\\W\\d_]{3}[aeıioöuü])n[ıiuü]n(?!\\w)")
+ # Here the root itself ends in n (gold, not six; novel, not Rome), however often the vault writes the other.
+ _ROOTS_IN_N = frozenset(("altın altin kadın kadin yarın yarin yakın yakin insan zaman roman koyun neden düzen "
+                          "duzen kalan gelen bayan aslan yılan yilan yasin selin baran turan").split())
+@@ -1512,7 +1517,7 @@ def _case_roots(query):
+ 
+ # A root that ends in a vowel and s or ş meets its own possessive on another stem: _stem reads
+ # adresi as adre+si, like kapısı, while adres and adresini stay "adres". Only a question tries both.
+-_ROOT_IN_S = re.compile("(?<![\\w\u2010-])([^\\W\\d_]{2,60}[aeıioöuü][sş])([^\\W\\d_]{0,12})(?!\\w)")
++_ROOT_IN_S = _pattern("(?<![\\w\u2010-])([^\\W\\d_]{2,60}[aeıioöuü][sş])([^\\W\\d_]{0,12})(?!\\w)")
+ 
+ 
+ # Spelled with a plain s, these are other words with -su/-si (kurusu, yarısı, karısı, kendisi, birisi, başkası),
+@@ -1537,7 +1542,7 @@ def _s_roots(query):
+ # A note writes 18.500 and is read as 18 and 500; the question says 18500. Its last group stands in,
+ # where the text spells the whole number.
+ # A year is not grouped; 2000 may also be a price, but not in "2000 yılı" or "2000 model".
+-_PLAIN_NUMBER = re.compile("(?<![\\w.,/:-])(?!(?:19[0-9]{2}|20(?:0[1-9]|[1-9][0-9]))(?![0-9]))(?!2000[ \\t]+(?:[yY][ıiIİ]l|[mM]odel))[1-9][0-9]{3,8}(?![\\w/:-]|[.,][0-9])")
++_PLAIN_NUMBER = _pattern("(?<![\\w.,/:-])(?!(?:19[0-9]{2}|20(?:0[1-9]|[1-9][0-9]))(?![0-9]))(?!2000[ \\t]+(?:[yY][ıiIİ]l|[mM]odel))[1-9][0-9]{3,8}(?![\\w/:-]|[.,][0-9])")
+ 
+ 
+ def _grouped_numbers(query):
+@@ -1960,10 +1965,9 @@ def _link_topic(query, terms=frozenset()):
+     return query, frozenset()
+ 
+ 
+-_ATTACHED_CASE = _pattern(r"(?<=[a-z0-9])['’](?:[dt][ae]n?|y?[aeiu]|n?[iu]n|y?l[ae])\b(?![.-][a-z0-9])")
+-
+-
+-_LONG_NAME_CASE = re.compile(r"(?<=[a-z0-9]{3})" + _ATTACHED_CASE.pattern.partition(")")[2])  # not A'la, Ta'un
++_CASE_ENDING = r"['’](?:[dt][ae]n?|y?[aeiu]|n?[iu]n|y?l[ae])\b(?![.-][a-z0-9])"
++_ATTACHED_CASE = _pattern(r"(?<=[a-z0-9])" + _CASE_ENDING)
++_LONG_NAME_CASE = _pattern(r"(?<=[a-z0-9]{3})" + _CASE_ENDING)  # not A'la, Ta'un
+ 
+ 
+ def drop_name_endings(folded):
+@@ -2449,7 +2453,7 @@ def _windows_change_time():
+ def source_stat(path, follow_symlinks=True):
+     """os.stat for a signature. Windows reports the creation time as st_ctime; here it is the
+     change time, which also moves when an edit puts size and mtime back."""
+-    st = os.stat(path, follow_symlinks=follow_symlinks)
++    st = os.stat(path) if follow_symlinks else os.lstat(path)
+     if os.name != 'nt':
+         return st
+     try:
+@@ -2569,7 +2573,7 @@ class MemoryStore:
+         if deadline is not None:
+             timeout = min(timeout, max(0, deadline - time.monotonic()))
+         if self.read_only:
+-            db = sqlite3.connect(self.database.resolve().as_uri() + "?mode=ro", uri=True, timeout=timeout)
++            db = sqlite3.connect(file_uri(self.database.resolve()) + "?mode=ro", uri=True, timeout=timeout)
+             db.execute("PRAGMA query_only=ON")
+         else:
+             db = sqlite3.connect(self.database, timeout=timeout)
+@@ -2606,12 +2610,10 @@ class MemoryStore:
+                 pass  # a real failure or a still-building index keeps the note-level path
+         return shared_context(self, harness, query, **kwargs)
+ 
+-    def _source(self, value, plain=None, *, _resolved=None):
+-        """The canonical vault-relative name. None when `plain` (_plain_sources) vouches for it."""
++    def _source(self, value, *, _resolved=None):
++        """The canonical vault-relative name."""
+         if not isinstance(value, str) or not value:
+             raise ValueError("source must be an existing vault-relative file")
+-        if plain is not None and plain(value):
+-            return None
+         # Canonical POSIX names need no extra Path just to parse and return
+         # the same spelling. Both paths below use the original fresh resolver,
+         # containment, file and checkout checks, even on consecutive reads.
+@@ -3303,12 +3305,9 @@ class MemoryStore:
+                 raise  # a lock: the caller's fallback waits for it once more, not twice
+             return self._records(), None
+ 
+-        def unchanged(record, path):
++        def unchanged(record, st):
+             known = signatures.get(record['id'])
+-            if known is None:
+-                return False
+-            st = source_stat(path)
+-            return _has_change_time(st) and known == _stat_signature(st)
++            return known is not None and _has_change_time(st) and known == _stat_signature(st)
+         # The digest of each row as read, by record object: the passage index recognises a record by it.
+         unchanged.payloads = payloads
+         return records, unchanged
+@@ -3357,7 +3356,7 @@ class MemoryStore:
+         return check
+ 
+     def _plain_sources(self):
+-        """plain(source): True for an ordinary note, which _source and _link_check would both pass.
++        """plain(source): path and stat for an ordinary note that _source and _link_check would both pass.
+ 
+         They walk every parent folder of every note, and most notes share a few hundred folders.
+         One pass over the index looks at each folder once here, and at each note itself: no link
+@@ -3382,11 +3381,13 @@ class MemoryStore:
+                 return False
+             path = root + "/" + source
+             try:
+-                info = os.lstat(path)
+-                return (stat.S_ISREG(info.st_mode) and not getattr(info, "st_reparse_tag", 0)
+-                        and plain_folder(os.path.dirname(path)))
++                if plain_folder(os.path.dirname(path)):
++                    info = source_stat(path, follow_symlinks=False)
++                    if stat.S_ISREG(info.st_mode) and not getattr(info, "st_reparse_tag", 0):
++                        return path, info
+             except (OSError, ValueError):
+-                return False
++                pass
++            return False
+         return plain
+ 
+     def _eligible(self, audience="internal", project=None, rejected_only=False, records=None, max_read=None, unchanged=None):
+@@ -3398,7 +3399,7 @@ class MemoryStore:
+         the full index, never just that subset. Ordinary subsets need no table scan.
+         max_read bounds the bytes the freshness gate reads in total; past it the gate
+         raises ReadBudgetExceeded instead of returning a partial answer.
+-        unchanged(record, path) may vouch for a source without reading it. A caller that
++        unchanged(record, stat_result) may vouch for a source without reading it. A caller that
+         passes it must check what it delivers again without it.
+         """
+         if audience not in ("public", "internal", "private"):
+@@ -3416,7 +3417,6 @@ class MemoryStore:
+         remaining = max_read
+         check_link = self._link_check()
+         plain = self._plain_sources() if unchanged is not None else None
+-        root = str(self.vault_root)
+         for record in records:
+             _check_deadline()
+             # Old indexes can still hold these notes until the next sync. Never deliver them.
+@@ -3434,12 +3434,17 @@ class MemoryStore:
+                             and not workspace_read_grant(record, project, scopes)):
+                         continue
+             try:
+-                if self._source(record["source"], plain) is not None:
++                ordinary = plain and plain(record["source"])
++                if ordinary:
++                    # The same no-follow stat proves the leaf is a file and checks its signature.
++                    path, info = ordinary
++                else:
++                    self._source(record["source"])
+                     check_link(record["source"])
+                     path = self.vault_root / record["source"]
+-                else:  # plain: no part that a Path would rewrite
+-                    path = os.path.join(root, record["source"])
+-                if unchanged is not None and unchanged(record, path):
++                    if unchanged is not None:
++                        info = source_stat(path)
++                if unchanged is not None and unchanged(record, info):
+                     eligible.append(record)
+                     continue
+                 if remaining is None:
+diff --git a/template/.claude/scripts/beyin_v3_bridge.py b/template/.claude/scripts/beyin_v3_bridge.py
+index faf7ef7dc..a68a38cbc 100644
+--- a/template/.claude/scripts/beyin_v3_bridge.py
++++ b/template/.claude/scripts/beyin_v3_bridge.py
+@@ -37,7 +37,6 @@ from pathlib import Path
+ import re
+ import shlex
+ import stat
+-import subprocess
+ import sys
+ import time
+ import unicodedata
+@@ -505,6 +504,7 @@ def shell_command(argv):
+     encoded = base64.b64encode(script.encode('utf-16le')).decode()
+     system = Path(os.environ.get('SYSTEMROOT') or os.environ.get('WINDIR') or r'C:\Windows')
+     launcher = str(system / 'System32/WindowsPowerShell/v1.0/powershell.exe').replace('\\', '/')
++    import subprocess
+     return subprocess.list2cmdline([launcher]) + ' -NoProfile -NonInteractive -EncodedCommand ' + encoded
+ 
+ 
+diff --git a/template/.claude/scripts/beyin_v3_companion.py b/template/.claude/scripts/beyin_v3_companion.py
+index e7f1c831c..31d3e381a 100644
+--- a/template/.claude/scripts/beyin_v3_companion.py
++++ b/template/.claude/scripts/beyin_v3_companion.py
+@@ -1497,7 +1497,7 @@ def scope_key(value):
+ 
+ # The rules template shows the tag in backticks, and people copied it so: right at the start it is the tag.
+ # A checkbox, a pin and the marks of bold text may stand before it.
+-OPENING_TAG = re.compile(r'(?i)^([ \t]*(?:[-*+]|\d+[.)])[ \t]+(?:(?:\[[ x]\]|<!--[ \t]*beyin:pin[ \t]*-->)[ \t]*|\*\*|__)*)(`+)([ \t]*\[(?:scope|kapsam):[^\[\]`]+\][ \t]*)\2(?!`)')
++OPENING_TAG = _pattern(r'(?i)^([ \t]*(?:[-*+]|\d+[.)])[ \t]+(?:(?:\[[ x]\]|<!--[ \t]*beyin:pin[ \t]*-->)[ \t]*|\*\*|__)*)(`+)([ \t]*\[(?:scope|kapsam):[^\[\]`]+\][ \t]*)\2(?!`)')
+ 
+ 
+ def _masked_item(item):
+diff --git a/template/.claude/scripts/beyin_v3_corrections.py b/template/.claude/scripts/beyin_v3_corrections.py
+index 530b206ec..9074686b4 100644
+--- a/template/.claude/scripts/beyin_v3_corrections.py
++++ b/template/.claude/scripts/beyin_v3_corrections.py
+@@ -159,15 +159,16 @@ def record_prompt(vault, state, harness, payload, opt_out_only=False):
+     raw = payload.get('session_id')
+     if not isinstance(raw, str) or raw in ('', 'unknown') or not re.fullmatch(r'[a-z]+', harness):
+         return
+-    from beyin_v3_chat_trace import _human_content
+     from beyin_v3_hook import atomic, has_opt_out, prompt_text
+-    from beyin_v3_notes import _unlinked
+-    if not _human_content(payload):
+-        return  # delegated, synthetic or no-memory turns are not the person's words
+     prompt = prompt_text(payload)
+     opt_out = has_opt_out(prompt)
+-    if not opt_out and (opt_out_only or not has_cue(prompt) or _automated(harness, payload)):
+-        return  # an unattended turn (a Codex one costs a file read) is no correction, but its opt-out still holds
++    if not opt_out and (opt_out_only or not has_cue(prompt)):
++        return
++    # Only a cue or opt-out needs the origin checks and a marker writer.
++    from beyin_v3_chat_trace import _human_content
++    if not _human_content(payload) or (not opt_out and _automated(harness, payload)):
++        return
++    from beyin_v3_notes import _unlinked
+     folder = Path(state) / FOLDER
+     name = f'{harness}-{session_hash(raw)}'
+     cue, marker = folder / (name + '.json'), folder / (name + '.optout')
+diff --git a/template/.claude/scripts/beyin_v3_files.py b/template/.claude/scripts/beyin_v3_files.py
+index 59183b5f3..4518b2396 100644
+--- a/template/.claude/scripts/beyin_v3_files.py
++++ b/template/.claude/scripts/beyin_v3_files.py
+@@ -33,6 +33,17 @@ import time
+ WAITS = (0.015, 0.03, 0.06, 0.12, 0.24, 0.48)  # seconds between the attempts; under one second in all
+ 
+ 
++def file_uri(path):
++    """Path.as_uri for local SQLite files, without importing the HTTP client on Python 3.14."""
++    from urllib.parse import quote_from_bytes
++    if path.is_absolute():
++        if os.name == 'posix':
++            return 'file://' + quote_from_bytes(os.fsencode(path))
++        if os.name == 'nt' and len(path.drive) == 2:  # local drive, keep the colon literal
++            return 'file:///' + path.drive + quote_from_bytes(path.as_posix()[2:].encode())
++    return path.as_uri()  # UNC, device paths and the usual error for a relative path
++
++
+ def _read_only(path):
+     """True only for a file that carries the Windows read-only attribute.
+ 
+diff --git a/template/.claude/scripts/beyin_v3_homepages.py b/template/.claude/scripts/beyin_v3_homepages.py
+index c5ca7364b..7070df1e2 100644
+--- a/template/.claude/scripts/beyin_v3_homepages.py
++++ b/template/.claude/scripts/beyin_v3_homepages.py
+@@ -4,16 +4,13 @@ Only facts explicitly selected on a trusted homepage are writable. Baselines liv
+ beside each cell, so a crash after a source write converges without repeating it.
+ """
+ import errno
+-import html
+ import hashlib
+-from html.entities import html5
+ import json
+ import os
+ from pathlib import Path
+ import posixpath
+ import re
+ import sqlite3
+-import tempfile
+ from urllib.parse import quote
+ 
+ from beyin_v3 import BLOCKED_SCOPE, _trusted_record, _status_allowed, read_project_scopes, record_scope, resolve_supersedes
+@@ -54,6 +51,7 @@ def _json(value):
+ def _display(value):
+     if isinstance(value, (dict, list)) or '\n' in str(value) or '\r' in str(value):
+         raise ValueError('homepage fields require single-line scalar facts')
++    import html
+     displayed = html.escape(value if isinstance(value, str) else _json(value), quote=False)
+     for character in '|`[]*':
+         displayed = displayed.replace(character, '&#' + str(ord(character)) + ';')
+@@ -67,6 +65,8 @@ _REFERENCE = re.compile(r'&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|([A-Za-z][A-Za-z
+ def _shown(displayed):
+     """The value a cell shows. html.unescape alone also reads names without a semicolon: a pasted
+     link with &region=tr or &copy=2 would reach the source with a sign in place of the name."""
++    import html
++    from html.entities import html5
+     return _REFERENCE.sub(lambda match: html.unescape(match[0]) if not match[1] or match[1] + ';' in html5
+                           else match[0], displayed)
+ 
+@@ -74,6 +74,7 @@ def _shown(displayed):
+ def _markdown_text(value):
+     """Keep generated headings and labels literal inside Markdown formatting."""
+     escapes = {ord(character): '&#' + str(ord(character)) + ';' for character in '\\`*_[]#|'}
++    import html
+     return html.escape(value, quote=False).translate(escapes)
+ 
+ 
+@@ -346,6 +347,7 @@ def adopt_existing(engine):
+     except (ValueError, TypeError, RecursionError) as exc:
+         # A value the index held cannot be stored; never let it stop the scan. Fail closed.
+         text, warning = _selections_text({}).encode('utf-8'), 'existing homepages not adopted: ' + str(exc)
++    import tempfile
+     fd, temporary = tempfile.mkstemp(prefix='.beyin-', dir=path.parent)
+     try:
+         with os.fdopen(fd, 'wb') as handle:
+diff --git a/template/.claude/scripts/beyin_v3_hook_done.py b/template/.claude/scripts/beyin_v3_hook_done.py
+index 28317bb7a..cd6edb1a7 100644
+--- a/template/.claude/scripts/beyin_v3_hook_done.py
++++ b/template/.claude/scripts/beyin_v3_hook_done.py
+@@ -14,6 +14,11 @@ import sqlite3
+ import stat
+ import time
+ 
++try:
++    from beyin_v3_files import file_uri
++except ImportError:  # standalone or mid-update
++    file_uri = Path.as_uri
++
+ RETENTION_SECONDS = 7 * 86400
+ CHECK_INTERVAL_SECONDS = 86400
+ BATCH_SIZE = 256
+@@ -34,7 +39,7 @@ def recover_index(state):
+     if database.is_symlink() or not database.is_file():
+         return
+     try:
+-        with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=rw", uri=True, timeout=0)) as db:
++        with closing(sqlite3.connect(file_uri(database.resolve()) + "?mode=rw", uri=True, timeout=0)) as db:
+             db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+     except sqlite3.Error:
+         pass  # the read that follows reports what is wrong
+@@ -49,7 +54,7 @@ def _reader(state):
+     if not database.is_file():
+         yield None
+         return
+-    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro",
++    with closing(sqlite3.connect(file_uri(database.resolve()) + "?mode=ro",
+                                  uri=True, timeout=1)) as db:
+         yield db
+ 
+diff --git a/template/.claude/scripts/beyin_v3_hook_main.py b/template/.claude/scripts/beyin_v3_hook_main.py
+index 0bf049cb8..f06a1526c 100644
+--- a/template/.claude/scripts/beyin_v3_hook_main.py
++++ b/template/.claude/scripts/beyin_v3_hook_main.py
+@@ -8,12 +8,16 @@ import os
+ from pathlib import Path
+ import re
+ import stat
+-import subprocess
+ import sys
+ sys.dont_write_bytecode = True
+ import time
+ from types import SimpleNamespace
+ import uuid
++try:
++    from beyin_v3_files import file_uri
++except ImportError:  # standalone or mid-update
++    file_uri = Path.as_uri
++
+ try:
+     from beyin_v3_files import remove_file, rename_file, replace_file, write_file
+ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+@@ -215,6 +219,8 @@ def is_harness_text(text):
+     text = text.lstrip()
+     if text.startswith(HARNESS_SYNTHETIC_PROMPT_PREFIXES):
+         return True
++    if not text.startswith(("<", "[")):
++        return False
+     end = 0
+     while message := _PEER_TURN.match(text, end):
+         end = message.end()
+@@ -385,6 +391,7 @@ def warm_passages(vault, state, delay=0):
+ 
+ 
+ def _background_options():
++    import subprocess
+     options = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.DEVNULL, "close_fds": True}
+     if os.name == "nt":
+@@ -415,7 +422,8 @@ _CLIENT_TAG = _pattern(r"<(?=/?(?:system-reminder|task-notification|agent-messag
+ 
+ 
+ def output_context(harness, event, text):
+-    text = _CLIENT_TAG.sub("[", text)
++    if "<" in text:
++        text = _CLIENT_TAG.sub("[", text)
+     # OpenCode's vault plugin parses the Claude/Codex shape, so one parser serves three clients.
+     return {"injectSteps": [{"ephemeralMessage": text}]} if harness == "antigravity" else {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
+ 
+@@ -454,6 +462,8 @@ _REMINDER_CLOSE = _pattern(r"</system-reminder(?=[\s/>]|$)", re.I)
+ 
+ 
+ def _strip_voice_note(text):
++    if "<" not in text:
++        return text
+     voice = _VOICE_NOTE.match(text)
+     if not voice:
+         return text
+@@ -561,7 +571,7 @@ def receipt_context(vault, state, *, learning_review=None):
+     if database.is_symlink() or not database.is_file():
+         return ""
+     # Short read-only timeout: a busy worker must not push SessionStart past the host limit.
+-    db = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
++    db = sqlite3.connect(file_uri(database.resolve()) + "?mode=ro", uri=True, timeout=1)
+     try:
+         found = current_receipt(db, vault, state)
+     except sqlite3.Error:
+@@ -634,7 +644,7 @@ def _get_session_receipts(database, harness, session, since, own_id=None):
+         raise ValueError("database must not be a symlink")
+     if not database.is_file():
+         return []
+-    db = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
++    db = sqlite3.connect(file_uri(database.resolve()) + "?mode=ro", uri=True, timeout=1)
+     try:
+         names = tuple(name for name in (session, own_id) if name)
+         rows = db.execute("SELECT payload FROM receipts WHERE " + " OR ".join(["instr(payload, ?) > 0"] * len(names)),
+@@ -2296,6 +2306,7 @@ def main(*, grant_origin=None, gate=None):
+             # start or prompt hook may be waiting for this worker.
+             try:
+                 if passage_warm_due(state):
++                    import subprocess
+                     warm = [sys.executable, *no_bytecode, str(Path(__file__).resolve()), "--vault", str(vault),
+                             "--state", str(state), "--harness", args.harness, "--worker", "--warm-passages"]
+                     subprocess.Popen(warm + ["--maintenance"] * args.maintenance, **_background_options())
+@@ -2544,7 +2555,6 @@ def main(*, grant_origin=None, gate=None):
+             command.append("--maintenance")  # no hook waits for this worker
+         if args.metadata_only:
+             command.append("--metadata-only")  # the bridge injects nothing: no passage cache needed
+-        options = _background_options()
+         disabled = os.environ.get("BEYIN_V3_NO_SPAWN") == "1"
+         cadence_skip = []
+         # A refused queue write also prevents claiming the cadence database.
+@@ -2556,7 +2566,8 @@ def main(*, grant_origin=None, gate=None):
+         process = None
+         if due:
+             try:
+-                process = subprocess.Popen(command, **options)
++                import subprocess
++                process = subprocess.Popen(command, **_background_options())
+             except OSError as exc:
+                 if not permission_refused(exc):
+                     raise
+@@ -2630,16 +2641,16 @@ def main(*, grant_origin=None, gate=None):
+         if event in ("SessionStart", "UserPromptSubmit"):
+             deferred = not due and not disabled and not sync_note
+             pending = False
+-            try:
+-                if process is not None:
++            if process is not None:
++                try:
+                     # The wait and the search share one budget. A sync still running after the wait
+                     # leaves only the previous index to read, so the wait never takes the search's share.
+                     until = time.monotonic() + min(SYNC_WAIT, max(0.0, HOOK_BUDGET - SEARCH_RESERVE
+                                                                   - (time.monotonic() - started)))
+                     _load_context_modules()
+                     _wait_worker(process, max(0.0, until - time.monotonic()))
+-            except subprocess.TimeoutExpired:
+-                pending = True
++                except subprocess.TimeoutExpired:
++                    pending = True
+             if process is not None and not pending and process.returncode:
+                 raise RuntimeError("Source sync worker failed")
+             # Context only reads the store. SyncEngine adds the Markdown journal and the
+diff --git a/template/.claude/scripts/beyin_v3_passage.py b/template/.claude/scripts/beyin_v3_passage.py
+index 4aefff3b9..56f8e1491 100644
+--- a/template/.claude/scripts/beyin_v3_passage.py
++++ b/template/.claude/scripts/beyin_v3_passage.py
+@@ -40,6 +40,11 @@ from beyin_v3 import (
+ )
+ import beyin_v3_passage_store as index_store
+ 
++try:
++    from beyin_v3_patterns import later as _pattern
++except ImportError:  # an update that is not finished
++    _pattern = re.compile
++
+ try:
+     from beyin_v3 import _check_deadline, _context_deadline
+ except ImportError:  # Older cores have no hook deadline.
+@@ -203,8 +208,8 @@ def _passage_tokens(text):
+ 
+ 
+ _SECOND_LEVEL_TLDS = frozenset(("co", "com", "net", "org", "gov", "edu", "ac"))
+-_URL_USERINFO = re.compile(r"([a-z][a-z0-9+.-]{0,15}://)[^\s/@]+@", re.I)
+-_DOTTED_RUN = re.compile(r"[\w.-]+")
++_URL_USERINFO = _pattern(r"([a-z][a-z0-9+.-]{0,15}://)[^\s/@]+@", re.I)
++_DOTTED_RUN = _pattern(r"[\w.-]+")
+ 
+ 
+ def _dotted_text(text):
+@@ -282,12 +287,14 @@ def dotted_record_scores(query, ranked):
+ 
+ 
+ # watch?v=... and item?id=... name the page: a pasted link must still find the note that holds it.
+-_URL_PAGE_ID = re.compile(r"[?&](?:v|id)=([\w-]+)", re.IGNORECASE)
++_URL_PAGE_ID = _pattern(r"[?&](?:v|id)=([\w-]+)", re.IGNORECASE)
+ 
+ 
+ def _clean_query_urls(query):
+     """Clean hosts and drop URL tails through the end of each whitespace-separated token.
+     Bare hosts lose tails only when recognized and followed by a path. A page id stays."""
++    if "." not in query and "://" not in query:
++        return query
+     pattern = re.compile(r"(?<![\w.@/-])(?:(?P<scheme>[a-z][a-z0-9+.-]{0,15}://)(?:[^\s/@?#]+@)?(?P<host>[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::\d+)?|(?P<bare>(?:[a-z0-9-]+\.)+[a-z]{2,6}))(?![\w-]|\.[a-z0-9])", re.IGNORECASE)
+ 
+     def recognized(match):
+@@ -353,7 +360,7 @@ def _query_terms(query, ignored):
+     return terms, compounds
+ 
+ 
+-_MARKS = re.compile("[çğıöşü]")
++_MARKS = _pattern("[çğıöşü]")
+ _UNMARKED = str.maketrans("ıâîû", "iaiu")
+ 
+ 
+@@ -468,12 +475,12 @@ class IndexPending(RuntimeError):
+ # Only the opening "#" run is a pattern; the title and its optional closing "#" sequence are
+ # trimmed in _heading. One pattern for both let a heading line with a long run of spaces or
+ # tabs backtrack quadratically (about 10 s for 40,000 spaces), inside a hook turn.
+-_HEADING = re.compile(r" {0,3}(#{1,6})(?=[ \t]|$)")
++_HEADING = _pattern(r" {0,3}(#{1,6})(?=[ \t]|$)")
+ # A backtick fence has no backtick after its run: a ```code``` line is an inline span (#228).
+ # It may stand after the marker of a list item: "- ```sh".
+-_FENCE = re.compile(r"([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(`{3,}(?=[^`\n]*$)|~{3,})")
+-_QUOTE = re.compile(r"(?:[ \t]*>)+ ?")
+-_SENTENCE = re.compile(r"[.!?…][\"')\]]*\s+")
++_FENCE = _pattern(r"([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(`{3,}(?=[^`\n]*$)|~{3,})")
++_QUOTE = _pattern(r"(?:[ \t]*>)+ ?")
++_SENTENCE = _pattern(r"[.!?…][\"')\]]*\s+")
+ 
+ 
+ def _heading(bare):
+diff --git a/template/.claude/scripts/beyin_v3_passage_store.py b/template/.claude/scripts/beyin_v3_passage_store.py
+index ca0761233..4fa5366fd 100644
+--- a/template/.claude/scripts/beyin_v3_passage_store.py
++++ b/template/.claude/scripts/beyin_v3_passage_store.py
+@@ -33,6 +33,11 @@ import struct
+ import time
+ import zlib
+ 
++try:
++    from beyin_v3_files import file_uri
++except ImportError:  # standalone or mid-update
++    file_uri = Path.as_uri
++
+ NAME = "passages.sqlite3"
+ LOCK, JOURNAL = "update-lock.sqlite3", "update-journal.json"  # of beyin_v3_update
+ VERSION = 2  # 1 never left its branch
+@@ -181,7 +186,7 @@ class Snapshot:
+ def _reading(path, read_only, wait=None):
+     wait = WAIT if wait is None else wait
+     if read_only:
+-        db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=wait, isolation_level=None)
++        db = sqlite3.connect(file_uri(path.resolve()) + "?mode=ro", uri=True, timeout=wait, isolation_level=None)
+     else:  # may have to roll back what a killed writer left
+         db = sqlite3.connect(path, timeout=wait, isolation_level=None)
+     with closing(db):
+diff --git a/template/.claude/scripts/beyin_v3_projections.py b/template/.claude/scripts/beyin_v3_projections.py
+index 6f59cc726..965ea56f2 100644
+--- a/template/.claude/scripts/beyin_v3_projections.py
++++ b/template/.claude/scripts/beyin_v3_projections.py
+@@ -10,7 +10,6 @@ import re
+ import sqlite3
+ import stat
+ import time
+-import tempfile
+ import unicodedata
+ import math
+ 
+@@ -1467,6 +1466,7 @@ def _archive_receipt_view(engine, path, expected_hash, _hash):
+     archive_dir.mkdir(parents=True, exist_ok=True)
+     engine._path((archive_dir / 'probe.md').relative_to(engine.root).as_posix())
+     stamp = datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')
++    import tempfile
+     fd, filename = tempfile.mkstemp(prefix=path.stem + '-' + stamp + '-', suffix=path.suffix, dir=archive_dir)
+     with os.fdopen(fd, 'wb') as out:
+         out.write(raw)
+diff --git a/template/.claude/scripts/beyin_v3_skills.py b/template/.claude/scripts/beyin_v3_skills.py
+index 62da46ce4..dc38178b9 100644
+--- a/template/.claude/scripts/beyin_v3_skills.py
++++ b/template/.claude/scripts/beyin_v3_skills.py
+@@ -2,10 +2,8 @@
+ from pathlib import Path
+ import hashlib
+ import os
+-import shutil
+ import sqlite3
+ import stat
+-import tempfile
+ import time
+ import uuid
+ try:
+@@ -303,6 +301,8 @@ def _copy(source, target, expected, vault, source_root=None, cache=None):
+     if target.exists() and _tree(target, vault, cache, True) != expected:
+         raise ValueError('skill changed concurrently')
+     backup_root = _backup_root(target.parent, vault)
++    import shutil
++    import tempfile
+     stage = Path(tempfile.mkdtemp(prefix='.v3-skill-', dir=backup_root))
+     try:
+         shutil.copytree(source, stage, dirs_exist_ok=True)
+diff --git a/template/.claude/scripts/beyin_v3_sync.py b/template/.claude/scripts/beyin_v3_sync.py
+index 59bb8d48c..bdd2818a7 100644
+--- a/template/.claude/scripts/beyin_v3_sync.py
++++ b/template/.claude/scripts/beyin_v3_sync.py
+@@ -42,7 +42,6 @@ from beyin_v3_projections import (EXTERNAL_REASON_PREFIX, external_work_reason,
+                                   LAST_SYNC_WARNINGS_ROW, RECEIPT_VIEW_SOURCES_ROW, UNREADABLE_SOURCES_ROW)
+ from beyin_v3_preferences import read as read_preferences
+ from beyin_v3_secret_health import OutsideSecretRefused, record as record_redactions, refusal
+-from beyin_v3_note_metadata import NoteReplacementRefused, atomic_note, staged_note
+ from beyin_v3_notes import (NoteConflict, locked as note_locked, _unlinked, _fsync_parent,
+                             validate_source_name, refuse_unicode_alias,
+                             read as note_read_source, apply as note_apply_edits,
+@@ -284,9 +283,9 @@ def _parse_yaml_value(value):
+             return _plain_scalar(value)
+ 
+ 
+-_LINKS = re.compile(_LINK + r'(?:[ \t]*,[ \t]*' + _LINK + ')*')
++_LINKS = _pattern(_LINK + r'(?:[ \t]*,[ \t]*' + _LINK + ')*')
+ _TITLE_KEYS = frozenset(('title', 'baslik', 'name', 'isim', 'ad'))
+-_BLOCK_START = re.compile(r'[|>][-+]?')
++_BLOCK_START = _pattern(r'[|>][-+]?')
+ 
+ 
+ def _tag_words(value):
+@@ -356,7 +355,7 @@ COMMA_LIST_KEYS = ('tags', 'aliases')
+ # A property name starts with a letter. `\w` does not match the combining marks of a decomposed
+ # (NFD) `görev`, as text pasted from a macOS file name or a PDF holds it.
+ _KEY = r'[^\W\d][\w\u0300-\u036f-]*'
+-_MARK = re.compile(r'[\u0300-\u036f]')
++_MARK = _pattern(r'[\u0300-\u036f]')
+ # An Obsidian property name may hold spaces (`son tarih: 2027-01-15`). The colon must then end the
+ # line or precede whitespace, so prose such as `saat bilgisi 10:30` is not read as a property.
+ _SPACED_PROPERTY = _pattern(r'(%s(?: +[\w\u0300-\u036f-]+)+):(?=[ \t]|$)[ \t]*(.*)' % _KEY)
+@@ -601,7 +600,7 @@ def _normalized_privacy(metadata, pairs=None):
+     return normalized, warnings + trust_warnings, conflict
+ 
+ 
+-_VISIBILITY_LINE = re.compile(r'^[ \t]*(?:[-*+>][ \t]+)?[*_"\']*([vV]\w{7,11})[*_"\']*[ \t]*:[ \t*_"\']*(\w+)', re.M)
++_VISIBILITY_LINE = _pattern(r'^[ \t]*(?:[-*+>][ \t]+)?[*_"\']*([vV]\w{7,11})[*_"\']*[ \t]*:[ \t*_"\']*(\w+)', re.M)
+ 
+ 
+ def _hides(line):
+@@ -1153,7 +1152,7 @@ def _has_conflict_markers(text):
+ 
+ 
+ # [[target]] up to its |alias, and [text](target) without a URL scheme.
+-_NOTE_LINK_TARGET = re.compile(r'(?<=\[\[)[^\[\]\r\n|]+(?=\||\]\])|(?<=\]\()(?![a-zA-Z][\w+.-]*:)(?:[^()\r\n]|\([^()\r\n]*\))+(?=\))')
++_NOTE_LINK_TARGET = _pattern(r'(?<=\[\[)[^\[\]\r\n|]+(?=\||\]\])|(?<=\]\()(?![a-zA-Z][\w+.-]*:)(?:[^()\r\n]|\([^()\r\n]*\))+(?=\))')
+ 
+ 
+ def _without_link_targets(summary):
+@@ -2202,6 +2201,7 @@ class SyncEngine:
+                     actual = _hash(path.read_bytes()) if path.exists() else None
+                     desired = _hash(intent['content'])
+                     if actual == intent['old_hash'] and intent.get('published') is not True:
++                        from beyin_v3_note_metadata import atomic_note
+                         atomic_note(path, intent['content'], expected_exists=actual is not None)
+                         # The replay is a publication too: an undo before this sync commits stays.
+                         # replaced_hash is diagnostic only; nothing reads it.
+@@ -2835,6 +2835,9 @@ class SyncEngine:
+         encoded = content.encode('utf-8')
+         if kind == 'task':  # Both task-create and task-update use this path.
+             _check_source_size(len(encoded))
++        if _MODULE_DIR not in sys.path:
++            sys.path.insert(0, _MODULE_DIR)
++        from beyin_v3_note_metadata import NoteReplacementRefused, staged_note
+         with staged_note(path, encoded) as publish:
+             actual = _hash(path.read_bytes()) if path.exists() else None
+             if actual != old_hash:
+diff --git a/template/.claude/scripts/beyin_v3_usage.py b/template/.claude/scripts/beyin_v3_usage.py
+index 048e0ef63..bac34f173 100644
+--- a/template/.claude/scripts/beyin_v3_usage.py
++++ b/template/.claude/scripts/beyin_v3_usage.py
+@@ -11,6 +11,11 @@ import re
+ import sqlite3
+ import unicodedata
+ 
++try:
++    from beyin_v3_files import file_uri
++except ImportError:  # standalone or mid-update
++    file_uri = Path.as_uri
++
+ try:
+     from beyin_v3_files import remove_file, write_file
+ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+@@ -118,7 +123,7 @@ def _connect(state, *, mode="rw", timeout=0):
+     path = state / DATABASE
+     if path.is_symlink():
+         raise ValueError("Usage database must not be a symlink")
+-    uri = path.absolute().as_uri() + "?mode=" + mode
++    uri = file_uri(path.absolute()) + "?mode=" + mode
+     db = closing(sqlite3.connect(uri, uri=True, timeout=timeout))
+     if mode != "ro":
+         try:
+diff --git a/tests/v3_adjacent_import_test.py b/tests/v3_adjacent_import_test.py
+index f1605b219..a5b7e1c76 100644
+--- a/tests/v3_adjacent_import_test.py
++++ b/tests/v3_adjacent_import_test.py
+@@ -64,6 +64,25 @@ result = engine.note_edit({'source': 'notes/first.md',
+     'edits': [{'old': 'Zircon calibration.', 'new': 'Zircon calibrated.'}]})
+ assert result['status'] == 'written', result
+ assert 'Zircon calibrated.' in (vault / 'notes/first.md').read_text(encoding='utf-8')
++''')
++
++    def test_first_task_write_after_loader_restores_path(self):
++        self.run_isolated('''
++sync = load('beyin_v3_sync')
++engine = sync.SyncEngine(vault, root / 'state')
++restore_path()
++record = engine.task_create('tasks/first.md', 'Calibrate.', {
++    'id': 'first', 'title': 'Calibration', 'owner': 'user', 'status': 'active'})
++assert record['id'] == 'first'
++''')
++
++    def test_bridge_origin_after_loader_restores_path(self):
++        self.run_isolated('''
++bridge = load('beyin_v3_bridge')
++restore_path()
++payload = {'workspacePaths': [str(vault)]}
++assert bridge.working_directory(payload, 'antigravity') == vault.resolve()
++assert bridge.origin(payload, 'antigravity')['project'] == 'vault'
+ ''')
+ 
+     def test_passage_context_after_loader_restores_path(self):
+diff --git a/tests/v3_folder_memory_test.py b/tests/v3_folder_memory_test.py
+index 5fb117090..6419b7bc8 100644
+--- a/tests/v3_folder_memory_test.py
++++ b/tests/v3_folder_memory_test.py
+@@ -92,6 +92,17 @@ class FolderMemoryTest(unittest.TestCase):
+         # The note itself is never remembered: it can be replaced by a link at any moment.
+         self.assertEqual({looked.count((self.vault / record['source']).as_posix()) for record in self.records}, {1})
+ 
++    def test_one_file_stat_serves_both_the_plain_path_and_signature_checks(self):
++        self.index('notes/a.md', 'notes/b.md', 'notes/c.md')
++        records, unchanged = self.store._signed_records()
++        self.assertIsNotNone(unchanged)
++        with patch.object(os, 'stat', wraps=os.stat) as stat, patch.object(os, 'lstat', wraps=os.lstat) as lstat:
++            found, stale = self.store._eligible(records=records, unchanged=unchanged)
++        self.assertEqual((found, stale), (records, 0))
++        files = [Path(call.args[0]) for call in stat.call_args_list + lstat.call_args_list
++                 if str(call.args[0]).endswith('.md')]
++        self.assertCountEqual(files, [self.vault / r['source'] for r in records])
++
+     def test_links_out_of_the_vault(self):
+         self.index('kalan/a.md', 'kalan/b.md', 'giden/alt/c.md', 'giden/alt/d.md')
+         outside = self.root / 'dis'
+diff --git a/tests/v3_hook_startup_test.py b/tests/v3_hook_startup_test.py
+new file mode 100644
+index 000000000..7c7baa2c1
+--- /dev/null
++++ b/tests/v3_hook_startup_test.py
+@@ -0,0 +1,146 @@
++"""Count work in fresh hook interpreters. Timings belong in bench/hook_startup.py."""
++import json
++import os
++from pathlib import Path
++import sqlite3
++import subprocess
++import sys
++import tempfile
++import time
++from types import SimpleNamespace
++import unittest
++from unittest.mock import patch
++
++SCRIPTS = Path(__file__).resolve().parents[1] / 'template/.claude/scripts'
++sys.path.insert(0, str(SCRIPTS))
++from beyin_v3_sync import SyncEngine
++from beyin_v3_files import file_uri
++
++
++# Run the real bootstrap, including its import guard. Report only names and counts.
++PROBE = r"""
++import os, re, sys
++sys.argv = sys.argv[1:]
++__file__ = sys.argv[0]
++sys.path[0] = os.path.dirname(__file__)
++compiled = []
++original = re.compile
++def observe(pattern, *args, **kwargs):
++    compiled.append(pattern)
++    return original(pattern, *args, **kwargs)
++re.compile = observe
++initial = set(sys.modules)
++exec(compile(open(__file__, 'rb').read(), __file__, 'exec'))
++re.compile = original
++unused = []
++for module, names in (
++    ('beyin_v3_passage', ('_FENCE', '_QUOTE', '_SENTENCE', '_URL_USERINFO', '_URL_PAGE_ID', '_DOTTED_RUN')),
++    ('beyin_v3_hook', ('_CLIENT_TAG', '_VOICE_NOTE', '_PEER_TURN')),
++    ('beyin_v3', ('_ATTACHED_CASE',)),
++    ('beyin_v3_companion', ('OPENING_TAG',)),
++    ('beyin_v3_sync', ('_LINKS', '_BLOCK_START', '_MARK', '_VISIBILITY_LINE', '_NOTE_LINK_TARGET')),
++):
++    if module in sys.modules:
++        for name in names:
++            if getattr(sys.modules[module], name).pattern in compiled:
++                unused.append(name)
++if '--worker' in sys.argv:
++    for name in ('_HEADING', '_MARKS'):
++        if getattr(sys.modules['beyin_v3_passage'], name).pattern in compiled:
++            unused.append(name)
++    for name in ('_ROOT_IN_S', '_GENITIVE_ON_FOUR', '_PLAIN_NUMBER', '_LONG_NAME_CASE'):
++        if getattr(sys.modules['beyin_v3'], name).pattern in compiled:
++            unused.append(name)
++if any('(?P<scheme>' in p for p in compiled if isinstance(p, str)):
++    unused.append('URL parser')
++print(json.dumps([sorted(set(sys.modules) - initial), unused]), file=sys.stderr)
++"""
++
++
++class HookStartupTest(unittest.TestCase):
++    def setUp(self):
++        tmp = tempfile.TemporaryDirectory(prefix='hook-startup-')
++        self.addCleanup(tmp.cleanup)
++        self.root = Path(tmp.name).resolve()
++        self.vault, self.state = self.root / 'Ölçüm', self.root / 'Ölçüm #1 %20'
++        self.vault.mkdir()
++        (self.vault / 'fener.md').write_text('Turnusol feneri\nMora boyanacak.', encoding='utf-8')
++        (self.vault / 'other.md').write_text('---\nvisibility: private\n---\nTurnusol feneri HIDDEN.', encoding='utf-8')
++        engine = SyncEngine(self.vault, self.state)
++        self.assertEqual(engine.sync()['status'], 'succeeded')
++        # Let the second sync settle signatures, without waiting out the racy window.
++        with patch.object(time, 'time_ns', return_value=time.time_ns() + 60_000_000_000):
++            self.assertEqual(engine.sync()['status'], 'succeeded')
++        engine.store.context_for('claude', 'Turnusol feneri', strict=True)
++        engine.store.close()
++
++    def run_hook(self, *args, prompt='Turnusol feneri', harness='claude'):
++        env = {key: os.environ[key] for key in ('PATH', 'SystemRoot', 'SYSTEMROOT') if key in os.environ}
++        env.update(HOME=str(self.root), USERPROFILE=str(self.root), BEYIN_V3_NO_SPAWN='0' if '--worker' in args else '1',
++                   BEYIN_JEV_DISABLE='1', BEYIN_UPDATES_OFF='1', PYTHONIOENCODING='utf-8',
++                   TMPDIR=str(self.root), TMP=str(self.root), TEMP=str(self.root),
++                   APPDATA=str(self.root / 'roaming'), LOCALAPPDATA=str(self.root / 'local'))
++        payload = dict(cwd=str(self.vault), session_id='test', hook_event_name='UserPromptSubmit', prompt=prompt)
++        result = subprocess.run([sys.executable, '-B', '-S', '-c', PROBE, str(SCRIPTS / 'beyin_v3_hook.py'),
++                                 '--vault', str(self.vault), '--state', str(self.state), '--harness', harness, *args],
++                                input=json.dumps(payload), text=True, encoding='utf-8', cwd=self.vault,
++                                capture_output=True, env=env, timeout=30)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        modules, unused = json.loads(result.stderr)
++        return json.loads(result.stdout), set(modules), unused
++
++    def test_sqlite_uses_the_same_file_and_read_only_mode(self):
++        path = self.state / 'memory.sqlite3'
++        for name in ('a b/İğne #1%20', 'a?mode=rw&b', 'name:b+[c]', '灯'):
++            self.assertEqual(file_uri(self.root / name), (self.root / name).as_uri())
++        with self.assertRaises(ValueError):
++            file_uri(Path('relative'))
++        db = sqlite3.connect(file_uri(path) + '?mode=ro', uri=True)
++        self.addCleanup(db.close)
++        self.assertEqual(db.execute('select count(*) from records').fetchone()[0], 2)
++        with self.assertRaises(sqlite3.OperationalError):
++            db.execute('create table readonly_test (id)')
++
++    def test_queue_with_previous_project_module_during_update(self):
++        from beyin_v3_hook import enqueue_event
++        # The previous module resolves configured projects but has no bridge helpers.
++        previous = SimpleNamespace(resolve_active_project=lambda vault, cwd: 'Seramik')
++        payload = dict(hook_event_name='UserPromptSubmit', cwd=str(self.vault), prompt='Atölye hangi gün?')
++        with patch.dict(sys.modules, beyin_v3_projects=previous):
++            key = enqueue_event(self.vault, self.state, payload, 'claude')
++        event = json.loads((self.state / 'hook-queue' / (key + '.json')).read_bytes())
++        self.assertEqual(event['project'], 'Seramik')
++        self.assertNotIn(payload['prompt'], str(event))
++
++    def test_plain_prompt_skips_editing_and_worker_dependencies(self):
++        for harness in ('claude', 'codex'):
++            with self.subTest(harness=harness):
++                output, loaded, unused = self.run_hook(harness=harness)
++                text = output['hookSpecificOutput']['additionalContext']
++                self.assertIn('Mora boyanacak', text)
++                self.assertNotIn('HIDDEN', text)
++                self.assertIn('beyin_v3_passage', loaded)
++                self.assertFalse({'beyin_v3_chat_trace', 'beyin_v3_notes', 'beyin_v3_sync',
++                                  'tempfile', 'subprocess', 'urllib.request'} & loaded, sorted(loaded))
++                self.assertEqual(unused, [])
++        queued = [json.loads(path.read_text('utf-8')) for path in (self.state / 'hook-queue').glob('*.json')]
++        self.assertEqual({event['harness'] for event in queued}, {'claude', 'codex'})
++        self.assertTrue(all(event['project'] == 'Ölçüm' and len(event['project_id']) == 24 for event in queued))
++
++    def test_correction_and_opt_out_still_go_through_human_and_path_checks(self):
++        for prompt in ('Bundan sonra kısa yaz', '[kaydetme]'):
++            _, loaded, _ = self.run_hook(prompt=prompt)
++            self.assertTrue({'beyin_v3_chat_trace', 'beyin_v3_notes'} <= loaded)
++        self.assertEqual([p.suffix for p in (self.state / 'correction-cues').iterdir()], ['.optout'])
++
++    def test_warm_worker_needs_no_note_publisher_or_process_launcher(self):
++        self.run_hook()
++        output, loaded, unused = self.run_hook('--worker')
++        self.assertEqual(output, {'processed': 1, 'failed': 0, 'pending': 0})
++        self.assertIn('beyin_v3_sync', loaded)
++        self.assertFalse({'beyin_v3_note_metadata', 'tempfile', 'subprocess', 'html.entities', 'urllib.request'} & loaded)
++        self.assertEqual(unused, [])
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tests/v3_passage_background_warm_test.py b/tests/v3_passage_background_warm_test.py
+index 3836a3585..850f140d0 100644
+--- a/tests/v3_passage_background_warm_test.py
++++ b/tests/v3_passage_background_warm_test.py
+@@ -65,7 +65,7 @@ class BackgroundWarmTest(unittest.TestCase):
+         started = []
+         argv = ['hook', '--vault', str(self.vault), '--state', str(self.state), '--harness', 'claude', '--worker', *extra]
+         with patch.object(sys, 'argv', argv), patch.dict(os.environ, inherited_env(**env), clear=True), \
+-                patch('builtins.print'), patch.object(hook.subprocess, 'Popen', lambda cmd, **kw: started.append(cmd)):
++                patch('builtins.print'), patch.object(subprocess, 'Popen', lambda cmd, **kw: started.append(cmd)):
+             hook.main()
+         return [cmd for cmd in started if '--warm-passages' in cmd]
+ 

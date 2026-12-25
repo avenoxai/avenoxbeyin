@@ -1,0 +1,781 @@
+diff --git a/README.md b/README.md
+index fe676c62..970df50c 100644
+--- a/README.md
++++ b/README.md
+@@ -2,2 +2,4 @@
+ 
++[English quick start](docs/v3/ENGLISH.md)
++
+ ![İkinci Beyin: farklı ajanlar aynı Markdown notlarına bağlanır.](docs/assets/readme/cover.png)
+diff --git a/after-update.json b/after-update.json
+index 9fb82f15..6d79e598 100644
+--- a/after-update.json
++++ b/after-update.json
+@@ -6,3 +6,4 @@
+       "text": "Yakala dinleyicisini ve skill kopyasını yenile. Kısayol kurmadan kullanıyorsan önceki --kisayol-yok seçimini koru.",
+-      "command": "beyin.py yakala kur"
++      "command": "beyin.py yakala kur",
++      "text_en": "Refresh the Yakala listener and skill copy. Keep --kisayol-yok if you previously chose to skip shortcuts."
+     },
+@@ -11,3 +12,4 @@
+       "condition": "always",
+-      "text": "Resmi becerilere kasana özel kural eklemek istersen artık .agents/skills-local/<beceri-adı>.md dosyasına yaz. SKILL.md dosyalarına yazılan ek sonraki güncellemeyi durdurur."
++      "text": "Resmi becerilere kasana özel kural eklemek istersen artık .agents/skills-local/<beceri-adı>.md dosyasına yaz. SKILL.md dosyalarına yazılan ek sonraki güncellemeyi durdurur.",
++      "text_en": "Put vault-specific additions to official skills in .agents/skills-local/<skill-name>.md. Editing SKILL.md will block the next update."
+     },
+@@ -16,3 +18,4 @@
+       "condition": "always",
+-      "text": "Threads.md içinde ## Beklemede, ## Parked ya da ## On hold başlıklı bir bölümün varsa konuları artık açılışta tek tek görünmez, yalnız sayıları yazar. Her oturumda görmek istediğin konuyu aktif bölüme al ya da başlığın adını değiştir."
++      "text": "Threads.md içinde ## Beklemede, ## Parked ya da ## On hold başlıklı bir bölümün varsa konuları artık açılışta tek tek görünmez, yalnız sayıları yazar. Her oturumda görmek istediğin konuyu aktif bölüme al ya da başlığın adını değiştir.",
++      "text_en": "At startup, Threads.md sections headed ## Beklemede, ## Parked or ## On hold now show only counts. Move topics to the active section or rename the heading to see them every session."
+     },
+@@ -22,3 +25,4 @@
+       "component": "adapters/hermes",
+-      "text": "Hermes profilinde Beyin eklentisi etkinse çalışan işleri bitirdikten sonra o profilin gateway servisini yeniden başlat veya elle başlattığın serve/Desktop arka ucunu kapatıp yeniden aç. Beyin bunu otomatik yapmaz."
++      "text": "Hermes profilinde Beyin eklentisi etkinse çalışan işleri bitirdikten sonra o profilin gateway servisini yeniden başlat veya elle başlattığın serve/Desktop arka ucunu kapatıp yeniden aç. Beyin bunu otomatik yapmaz.",
++      "text_en": "If the Beyin plugin is enabled in your Hermes profile, finish running jobs and restart that profile’s gateway service or manually restart the serve/Desktop backend. Beyin does not restart it automatically."
+     }
+diff --git a/docs/v3/ENGLISH.md b/docs/v3/ENGLISH.md
+new file mode 100644
+index 00000000..6bbe134b
+--- /dev/null
++++ b/docs/v3/ENGLISH.md
+@@ -0,0 +1,29 @@
++# Start using Beyin in English
++
++Use Python 3.11 or newer. Pick an empty folder for your first try. To use your own notes, first make a separate backup. Beyin runs locally, but your AI client can send retrieved text to its provider.
++
++1. Download the [latest stable release](https://github.com/avenoxai/avenoxbeyin/releases/latest) ZIP named `beyin-v3-X.Y.Z.zip` and its `.sha256` file. Substitute the published version. In Downloads run `shasum -a 256 -c beyin-v3-X.Y.Z.zip.sha256` on macOS or `sha256sum -c beyin-v3-X.Y.Z.zip.sha256` on Linux. On Windows compare `(Get-FileHash .\beyin-v3-X.Y.Z.zip).Hash` in PowerShell with the published hash. Stop on a mismatch. Unzip and open a terminal in the package folder.
++2. Set `export BEYIN_LANG=en` in that terminal. In PowerShell use `$env:BEYIN_LANG="en"` and replace `python3` below with `py -3`. Use an existing folder in place of `/path/to/notes`.
++3. Preview and install from the package folder.
++
++```sh
++python3 scripts/install_v3.py --vault "/path/to/notes" --plan
++python3 scripts/install_v3.py --vault "/path/to/notes" --human
++```
++
++In the plan, `index_scope.review` folders **will be searched**. Check other folders too. Add `--index-exclude-dir "Finance"` to both commands for each folder name to skip. To hide a note from recall, set `visibility: private` in its YAML front matter. This does not prevent an agent from reading the file directly.
++
++4. Open the notes folder in Claude Code or Codex from that terminal. Review trust settings and approve Beyin hooks in Codex via `/hooks`. Start a fresh session. Try “Save a decision note that we chose Python for Quartz because the team knows it.” Check the file. In another session ask “Which language did we choose for Quartz and why? Cite the note.”
++5. In the notes folder check the connection, preview changes, then update when ready. The default update checks GitHub. For an offline update add `--package "/path/to/verified.zip"` to both update commands.
++
++```sh
++python3 beyin.py doctor --human
++python3 beyin.py update --plan --human
++python3 beyin.py update --human
++```
++
++Set the variable again in new terminals or add it to your shell profile. Use `BEYIN_LANG=tr` to switch back. This changes supported messages and newly created starter notes. Existing notes, filenames and search language stay as they are. Some diagnostics, skills, agent instructions and older release messages are still in Turkish.
++
++## Contributing translations
++
++Use `ui('Turkish', 'English')` with literal templates and format values afterwards. Keep commands, data and JSON keys outside translation. Run `python3 scripts/audit_languages.py --list likely_tr` from a source checkout for suspected Turkish literals or `--list all` to include other multiword strings. The tool reports locations and fails on broken pairs and missing English release steps. Review candidates manually. They include search terms and Markdown templates, and the spelling heuristic misses some ASCII Turkish.
+diff --git a/scripts/audit_languages.py b/scripts/audit_languages.py
+new file mode 100644
+index 00000000..05357551
+--- /dev/null
++++ b/scripts/audit_languages.py
+@@ -0,0 +1,95 @@
++"""Inventory source literals without executing the product. Run from a source checkout."""
++import argparse
++import ast
++from collections import Counter
++import json
++from pathlib import Path
++import re
++import string
++import sys
++
++# Include common ASCII spellings used by older terminal messages.
++TURKISH = re.compile(r'(?-i:[çÇğĞıİöÖşŞüÜ])|\b(icin|veya|yok|ve|bir|bulunamadi|dosya|guncel|surum|hatasi|gerekli)\b', re.I)
++WORDS = re.compile(r'[^\W\d_]{2,}')
++
++
++def fields(text):
++    return Counter((name, spec, conversion) for _, name, spec, conversion in string.Formatter().parse(text)
++                   if name is not None)
++
++
++class Audit(ast.NodeVisitor):
++    def __init__(self):
++        self.counts = Counter()
++        self.rows = []
++
++    def visit_Expr(self, node):
++        if not isinstance(node.value, ast.Constant):  # omit docstrings
++            self.generic_visit(node)
++
++    def visit_Call(self, node):
++        if not isinstance(node.func, ast.Name) or node.func.id != 'ui':
++            return self.generic_visit(node)
++        if len(node.args) == 2 and all(isinstance(arg, ast.Constant) and isinstance(arg.value, str)
++                                       and arg.value.strip() for arg in node.args):
++            tr, en = (arg.value for arg in node.args)
++            if tr != en and fields(tr) == fields(en):
++                self.counts['paired'] += 1
++                return
++        self.counts['broken'] += 1
++        self.rows.append((node.lineno, 'broken', ast.unparse(node)))
++
++    def visit_JoinedStr(self, node):
++        self.literal(node, ''.join(part.value if isinstance(part, ast.Constant) else '{}'
++                                   for part in node.values))
++        for part in node.values:
++            if isinstance(part, ast.FormattedValue):
++                self.visit(part.value)
++
++    def visit_Constant(self, node):
++        if isinstance(node.value, str):
++            self.literal(node, node.value)
++
++    def literal(self, node, value):
++        kind = 'likely_tr' if TURKISH.search(value) else 'other'
++        if kind == 'likely_tr' or len(WORDS.findall(value)) >= 2:
++            self.counts[kind] += 1
++            self.rows.append((node.lineno, kind, ' '.join(value.split())[:100]))
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1])
++    parser.add_argument('--list', choices=['likely_tr', 'all'])
++    args = parser.parse_args()
++    root = args.root
++    broken = 0
++    for folder in ('scripts', 'template/.claude/scripts'):
++        counts = Counter()
++        for path in sorted((root / folder).rglob('*.py')):
++            if path.name == 'audit_languages.py':
++                continue
++            audit = Audit()
++            audit.visit(ast.parse(path.read_bytes(), filename=str(path)))
++            counts.update(audit.counts)
++            counts['files'] += 1
++            for line, kind, value in audit.rows:
++                if kind == 'broken' or args.list in ('all', kind):
++                    print(f'{path.relative_to(root)}:{line}: {kind} {value}')
++        print(folder, dict(counts))
++        broken += counts['broken']
++    for folder in ('docs/v3', 'template/.agents/skills'):
++        files = [p for p in (root / folder).rglob('*.md') if 'releases' not in p.relative_to(root).parts]
++        texts = [p.read_text(encoding='utf-8') for p in files]
++        print(folder, 'files', len(files), 'likely_tr', sum(bool(TURKISH.search(t)) for t in texts),
++              'words', sum(len(t.split()) for t in texts))
++    for step in json.loads((root / 'after-update.json').read_text(encoding='utf-8'))['steps']:
++        if not step.get('text_en'):
++            print('after-update.json missing English', step['id'])
++            broken += 1
++    return int(bool(broken))
++
++
++if __name__ == '__main__':
++    sys.stdout.reconfigure(encoding="utf-8")
++    raise SystemExit(main())
+diff --git a/scripts/beyin_entry.py b/scripts/beyin_entry.py
+index af829805..978c965d 100644
+--- a/scripts/beyin_entry.py
++++ b/scripts/beyin_entry.py
+@@ -25,2 +25,3 @@ import importlib.util
+ import json
++import os
+ from pathlib import Path
+@@ -30,2 +31,9 @@ sys.dont_write_bytecode = True
+ 
++# Both entry points must work on their own, even during an interrupted update.
++_ENGLISH = os.environ.get('BEYIN_LANG') == 'en'
++
++
++def ui(tr, en):
++    return en if _ENGLISH else tr
++
+ 
+@@ -83,16 +91,21 @@ def update_lines(result):
+     if status == 'available':
+-        lines = ['Yeni sürüm: ' + str(result['version']),
+-                 'Sürüm notları: ' + str(result['release_url']),
+-                 'Güncellemek için: ' + command + ' beyin.py update']
++        lines = [ui('Yeni sürüm: ', 'New version: ') + str(result['version']),
++                 ui('Sürüm notları: ', 'Release notes: ') + str(result['release_url']),
++                 ui('Güncellemek için: ', 'To update: ') + command + ' beyin.py update']
+     else:
+-        messages = {'disabled': 'Sürüm bildirimleri kapalı (bir şey yapmanıza gerek yok).',
+-                    'unknown': 'Sürüm kontrolü henüz yapılmadı (bir şey yapmanıza gerek yok).',
+-                    'recovery_required': 'Tamamlanmamış güncelleme veya geri alma var. Kurtarmak için: ' + command + ' beyin.py recover',
+-                    'unavailable': 'Sürüm kontrolü yapılamadı; güncellik doğrulanmadı.',
+-                    'up_to_date': 'Beyin güncel: ' + str(result.get('current_version', '?')),
+-                    'ahead': 'Kurulu sürüm resmi kararlı sürümden ileride.'}
+-        lines = [messages.get(status, 'Sürüm bilgisi alınamadı.')]
++        messages = {'disabled': ui('Sürüm bildirimleri kapalı (bir şey yapmanıza gerek yok).',
++                                   'Release notifications are off. No action needed.'),
++                    'unknown': ui('Sürüm kontrolü henüz yapılmadı (bir şey yapmanıza gerek yok).',
++                                  'No version check yet. No action needed.'),
++                    'recovery_required': ui('Tamamlanmamış güncelleme veya geri alma var. Kurtarmak için: ',
++                                            'Unfinished update or rollback. To recover: ') + command + ' beyin.py recover',
++                    'unavailable': ui('Sürüm kontrolü yapılamadı; güncellik doğrulanmadı.',
++                                      'Version check failed. Your version may be out of date.'),
++                    'up_to_date': ui('Beyin güncel: ', 'Beyin is up to date: ') + str(result.get('current_version', '?')),
++                    'ahead': ui('Kurulu sürüm resmi kararlı sürümden ileride.',
++                                'Beyin is ahead of the latest stable release.')}
++        lines = [messages.get(status, ui('Sürüm bilgisi alınamadı.', 'Version information unavailable.'))]
+     if result.get('checked_at'):
+         from datetime import datetime, timezone
+-        lines.append('Son kontrol: ' + datetime.fromtimestamp(result['checked_at'], timezone.utc).astimezone().strftime('%Y-%m-%d %H:%M'))
++        lines.append(ui('Son kontrol: ', 'Last checked: ') + datetime.fromtimestamp(result['checked_at'], timezone.utc).astimezone().strftime('%Y-%m-%d %H:%M'))
+     return lines
+@@ -467,10 +480,14 @@ def privacy_summary_lines(result):
+     private = privacy.get('private_notes')
+-    parts = [str(private) + ' not'] if private or (folders or deeper) and private == 0 else []
++    parts = [ui('{} not', 'private notes: {}').format(private)] if private or (folders or deeper) and private == 0 else []
++    if folders or deeper:
++        names = [plain_text(name) for name in folders[:5]] + ([str(len(folders) - 5) + ui(' klasör daha', ' more folders')] if len(folders) > 5 else [])
++        parts.append(ui('aranmayan klasörler: ', 'excluded folders: ') + ui(' ve ', ' and ').join(filter(None, (
++            ', '.join(names), str(deeper) + ui(' alt klasör', ' subfolders') if deeper else ''))))
++    lines = [ui('Özel: {} (bilgi).', 'Privacy: {}.').format(', '.join(parts))] if parts else []
+     if folders or deeper:
+-        names = [plain_text(name) for name in folders[:5]] + ([str(len(folders) - 5) + ' klasör daha'] if len(folders) > 5 else [])
+-        parts.append('aranmayan klasörler: ' + ' ve '.join(filter(None, (
+-            ', '.join(names), str(deeper) + ' alt klasör' if deeper else ''))))
+-    lines = ['Özel: ' + ', '.join(parts) + ' (bilgi).' + (
+-        ' Bu klasörlerin adı yerleşik gizlilik süzgecine takılıyor; içlerindeki notlar aranmaz ve hatırlanmaz. Not başka bir '
+-        'klasöre taşınırsa ya da klasörün adı değişirse aranır.' if folders or deeper else '')] if parts else []
++        lines[0] += ui(
++            ' Bu klasörlerin adı yerleşik gizlilik süzgecine takılıyor; içlerindeki notlar aranmaz ve hatırlanmaz. Not başka bir '
++            'klasöre taşınırsa ya da klasörün adı değişirse aranır.',
++            ' The privacy filter skips these folder names in search and recall. Moving notes or renaming folders '
++            'can make them searchable.')
+     return lines + remote_only_line(privacy.get('remote_only_notes'))
+@@ -682,10 +699,12 @@ def sensitive_review_lines(report, py_cmd):
+         return []
+-    shown = ', '.join(plain_text(entry['dir']) + (' (' + str(entry['notes']) + ' not)' if entry.get('notes') else '')
++    shown = ', '.join(plain_text(entry['dir']) + (' (' + str(entry['notes']) + ui(' not)', ' notes)') if entry.get('notes') else '')
+                       for entry in dirs[:5])
+     arguments = index_exclude_arguments([entry['dir'] for entry in dirs])
+-    line = ('Gizlilik (bilgi): adı özel ya da finansal içerik gibi görünen bu üst klasörler indekslenir: ' + shown +
+-            (' ve başka klasörler' if len(dirs) > 5 or review.get('truncated') else '') + '.')
++    line = (ui('Gizlilik (bilgi): adı özel ya da finansal içerik gibi görünen bu üst klasörler indekslenir: ',
++               'Privacy: these potentially sensitive or financial folders ARE indexed: ') + shown +
++            (ui(' ve başka klasörler', ' and others') if len(dirs) > 5 or review.get('truncated') else '') + '.')
+     if arguments:
+-        line += (' Aramada ve bağlamda görünmesini istemiyorsanız indeks dışında tutun: ' + py_cmd +
+-                 ' beyin.py preferences ' + arguments + ', ardından ' + py_cmd + ' beyin.py sync')
++        line += (ui(' Aramada ve bağlamda görünmesini istemiyorsanız indeks dışında tutun: ',
++                    ' To exclude them from search and context: ') + py_cmd +
++                 ' beyin.py preferences ' + arguments + ui(', ardından ', ', then ') + py_cmd + ' beyin.py sync')
+     return [line]
+@@ -709,3 +728,4 @@ def env_override_lines(overrides):
+         return []
+-    return ['Ortam ayarları (bilgi): ' + ', '.join(items) + '; bunlar bu komutun ortamı, kanca ortamı farklı olabilir.']
++    return [ui('Ortam ayarları (bilgi): {}; bunlar bu komutun ortamı, kanca ortamı farklı olabilir.',
++               'Environment for this command: {}. Hook settings may differ.').format(', '.join(items))]
+ 
+@@ -1065,4 +1085,4 @@ def doctor_opening_lines(result, attention_count, py_cmd):
+         result.get('status') == 'needs_attention' and read is not None and result.get('acknowledged_events') == 0 and not result.get('pending_events'))
+-    unread = 'Notlarınız henüz okunmadı. Okumak için: ' + py_cmd + ' beyin.py sync' if read is False else ''
+-    found = f'Bakmanız gereken {attention_count} şey var.' if attention_count else ''
++    unread = ui('Notlarınız henüz okunmadı. Okumak için: ', 'Notes have not been indexed yet. Run ') + py_cmd + ' beyin.py sync' if read is False else ''
++    found = ui('Bakmanız gereken {} şey var.', 'Items needing attention: {}').format(attention_count) if attention_count else ''
+     if result.get('state_writable') is False:
+@@ -1073,6 +1093,8 @@ def doctor_opening_lines(result, attention_count, py_cmd):
+     else:
+-        lines = ['Her şey yolunda; sırada ilk oturumu açmak var.' if unopened else 'Her şey yolunda; yapmanız gereken bir şey yok.']
++        lines = [ui('Her şey yolunda; sırada ilk oturumu açmak var.', 'All clear. Start your first session.')
++                 if unopened else ui('Her şey yolunda; yapmanız gereken bir şey yok.', 'All clear. No action needed.')]
+     if unopened:
+-        lines.append('İlk adım: bu klasörü Claude Code ya da Codex ile açıp bir mesaj yazın. Codex kancalar için onay ister: '
+-                     '/hooks yazıp Beyin kancalarını onaylayın, onaya kadar otomatik hafıza çalışmaz.')
++        lines.append(ui('İlk adım: bu klasörü Claude Code ya da Codex ile açıp bir mesaj yazın. Codex kancalar için onay ister: '
++                     '/hooks yazıp Beyin kancalarını onaylayın, onaya kadar otomatik hafıza çalışmaz.',
++                        'Open this folder in Claude Code or Codex and send a message. In Codex, approve the Beyin hooks via /hooks to enable automatic recall.'))
+     return [line for line in lines if line]
+@@ -1223,4 +1245,4 @@ def lifecycle_lines(result):
+     status_labels = {
+-        'observed_metadata': 'olay görüldü',
+-        'never_seen': 'henüz oturum gözlenmedi',
++        'observed_metadata': ui('olay görüldü', 'event received'),
++        'never_seen': ui('henüz oturum gözlenmedi', 'no session yet'),
+     }
+@@ -1246,3 +1268,3 @@ def lifecycle_lines(result):
+     if unused:
+-        lines.append('Henüz oturum gözlenmeyen istemciler: ' + ', '.join(unused) + ' (' + str(len(unused)) + ')')
++        lines.append(ui('Henüz oturum gözlenmeyen istemciler: ', 'No session detected yet for: ') + ', '.join(unused) + ' (' + str(len(unused)) + ')')
+     return lines
+@@ -1660,5 +1682,5 @@ def human_result(result, command, installed_version=None):
+             return 'İşlem tamamlanamadı.\n' + terminal_text(result['hint'])  # the hint says it all, in Turkish
+-        return ('Islem tamamlanamadi: ' + message + ('\n' + terminal_text(result['hint']) if result.get('hint') else '') +
++        return (ui('Islem tamamlanamadi: ', 'Operation failed: ') + message + ('\n' + terminal_text(result['hint']) if result.get('hint') else '') +
+                 # The hint names a file by its last part; the place it lies in is said once.
+-                ('\nDosya: ' + plain_text(result['file']) if result.get('hint') and result.get('file') and
++                (ui('\nDosya: ', '\nFile: ') + plain_text(result['file']) if result.get('hint') and result.get('file') and
+                  str(result['file']) not in message else ''))
+@@ -1833,3 +1855,3 @@ def human_result(result, command, installed_version=None):
+         if result.get('note_language'):
+-            lines.append('Not dili: ' + plain_text(result['note_language']))
++            lines.append(ui('Not dili: ', 'Note language: ') + plain_text(result['note_language']))
+         if result.get('daily_layout') == 'off':
+@@ -2080,6 +2102,10 @@ def human_result(result, command, installed_version=None):
+         labels = {
+-            'never_seen': 'Henüz gerçek bir istemci oturumu gözlenmedi; ilk sohbetinizde izlenmeye başlar (Codex, Kiro ve Antigravity önce güven onayı ister).',
+-            'observed_metadata': 'Oturum olayları normal şekilde gözleniyor.',
+-            'pending': 'İşlenmeyi bekleyen oturum olayları var; eşitlemek için: ' + py_cmd + ' beyin.py sync',
+-            'needs_attention': 'Kontrol gerektiren bir sorun var; ayrıntılar aşağıda listelenmiştir.',
++            'never_seen': ui('Henüz gerçek bir istemci oturumu gözlenmedi; ilk sohbetinizde izlenmeye başlar (Codex, Kiro ve Antigravity önce güven onayı ister).',
++                             'No client session detected yet. Send your first message after reviewing trust settings in Codex, Kiro or Antigravity.'),
++            'observed_metadata': ui('Oturum olayları normal şekilde gözleniyor.',
++                                    'Session events are arriving normally.'),
++            'pending': ui('İşlenmeyi bekleyen oturum olayları var; eşitlemek için: ',
++                          'Session events are queued. To sync: ') + py_cmd + ' beyin.py sync',
++            'needs_attention': ui('Kontrol gerektiren bir sorun var; ayrıntılar aşağıda listelenmiştir.',
++                                  'See the issues below.'),
+         }
+@@ -2087,5 +2113,5 @@ def human_result(result, command, installed_version=None):
+             *opening,
+-            'Beyin ' + (installed_version or 'sürümü bilinmiyor'),
+-            labels.get(status, 'Sağlık kontrolü tamamlandı.'),
+-            'Bekleyen iş: ' + str(result.get('pending_events', 0)),
++            'Beyin ' + (installed_version or ui('sürümü bilinmiyor', 'version unknown')),
++            labels.get(status, ui('Sağlık kontrolü tamamlandı.', 'Health check complete.')),
++            ui('Bekleyen iş: ', 'Pending events: ') + str(result.get('pending_events', 0)),
+         ]
+@@ -2104,3 +2130,3 @@ def human_result(result, command, installed_version=None):
+         if result.get('note_language'):
+-            lines.append('Not dili: ' + plain_text(result['note_language']))
++            lines.append(ui('Not dili: ', 'Note language: ') + plain_text(result['note_language']))
+         elif result.get('note_language_notice'):
+@@ -2178,3 +2204,4 @@ def human_result(result, command, installed_version=None):
+         elif jev.get('mode', 'off') == 'off':
+-            lines.append('Akıllı bağlam desteği (Jev): kapalı (ek işlem gerekmiyor).')
++            lines.append(ui('Akıllı bağlam desteği (Jev): kapalı (ek işlem gerekmiyor).',
++                            'Smart context (Jev) is off. No action needed.'))
+         else:
+@@ -2244,3 +2271,4 @@ def human_result(result, command, installed_version=None):
+             else:
+-                lines.append('Son bilgi damıtması: henüz kavram notu damıtılmadı (toplam ' + str(kf.get('receipts_since', 0)) + ' oturum kaydı; çalıştıkça oluşur)')
++                lines.append(ui('Son bilgi damıtması: henüz kavram notu damıtılmadı (toplam {} oturum kaydı; çalıştıkça oluşur)',
++                                'No concept notes distilled yet. Session records so far: {}.').format(kf.get('receipts_since', 0)))
+         gone = result.get('receipt_refs') or {}
+@@ -2407,3 +2435,4 @@ def human_result(result, command, installed_version=None):
+             'parent_obsidian_index': 'Kök sınırı (bilgi): üst klasörde de bir .obsidian var; Obsidian üst klasörü açıp bu kasayı alt klasör sayabilir.',
+-            'no_root_obsidian': 'Kök sınırı (bilgi): kasa kökünde .obsidian yok; Obsidian\'da tam olarak bu klasörü açın.',
++            'no_root_obsidian': ui('Kök sınırı (bilgi): kasa kökünde .obsidian yok; Obsidian\'da tam olarak bu klasörü açın.',
++                                   'No .obsidian at the vault root. Open this exact folder in Obsidian.'),
+         }
+@@ -2467,7 +2496,7 @@ def human_result(result, command, installed_version=None):
+             totals = usage.get('feedback_totals', {})
+-            lines.append(
+-                f"Not kullanım takibi: {usage.get('tracked', 0)} kayıt, "
+-                f"{usage.get('dead_weight_count', 0)} hiç kullanılmayan not, "
+-                f"geri bildirim [faydalı: {totals.get('ok', 0)}, yanlış: {totals.get('wrong', 0)}, eskimiş: {totals.get('stale', 0)}]"
+-            )
++            lines.append(ui('Not kullanım takibi: {} kayıt, {} hiç kullanılmayan not, geri bildirim '
++                            '[faydalı: {}, yanlış: {}, eskimiş: {}]',
++                            'Note usage: {} tracked, {} never used. Feedback [helpful: {}, wrong: {}, outdated: {}]')
++                         .format(usage.get('tracked', 0), usage.get('dead_weight_count', 0),
++                                 totals.get('ok', 0), totals.get('wrong', 0), totals.get('stale', 0)))
+ 
+@@ -2550,5 +2579,7 @@ def human_result(result, command, installed_version=None):
+         if backup.get('status') == 'remote_configured':
+-            lines.append('Yedek (bilgi): Git uzak adresi ayarlı; güncel ve geri yüklenebilir ikinci kopya doğrulanmadı. ' + DOCS_URL + 'BACKUP.md')
++            lines.append(ui('Yedek (bilgi): Git uzak adresi ayarlı; güncel ve geri yüklenebilir ikinci kopya doğrulanmadı. ',
++                            'Backup: Git remote configured. No current, restorable copy verified. ') + DOCS_URL + 'BACKUP.md')
+         elif backup:
+-            lines.append('Yedek (bilgi): Bu kasanın ikinci kopyası doğrulanamadı; başka yolla aldığınız yedek burada görünmez. Disk arızasına karşı ayrı bir kopya tutun. Nasıl yapılır: ' + DOCS_URL + 'BACKUP.md')
++            lines.append(ui('Yedek (bilgi): Bu kasanın ikinci kopyası doğrulanamadı; başka yolla aldığınız yedek burada görünmez. Disk arızasına karşı ayrı bir kopya tutun. Nasıl yapılır: ',
++                            'Backup: could not verify a second copy. External backups may be invisible here. Keep a separate copy in case of disk failure. See ') + DOCS_URL + 'BACKUP.md')
+ 
+@@ -2614,8 +2645,12 @@ def human_result(result, command, installed_version=None):
+             skip_reasons = {
+-                'not_git_repository': 'Bu klasör bir Git deposu değil; ek bir işlem gerekmiyor.',
+-                'not_worktree': 'Bu klasör bir Git çalışma alanı değil; ek bir işlem gerekmiyor.',
+-                'git_unavailable': 'Bu bilgisayarda Git bulunamadı; ek bir işlem gerekmiyor.',
++                'not_git_repository': ui('Bu klasör bir Git deposu değil; ek bir işlem gerekmiyor.',
++                                         'This folder is outside a Git repository. No action needed.'),
++                'not_worktree': ui('Bu klasör bir Git çalışma alanı değil; ek bir işlem gerekmiyor.',
++                                   'No Git working tree. No action needed.'),
++                'git_unavailable': ui('Bu bilgisayarda Git bulunamadı; ek bir işlem gerekmiyor.',
++                                      'Git is unavailable. No action needed.'),
+             }
+-            lines.append('Git kontrolü (bilgi): ' + skip_reasons.get(
+-                tracked.get('reason'), 'Bu klasörde Git kontrolü uygulanmadı; ek bir işlem gerekmiyor.'))
++            lines.append(ui('Git kontrolü (bilgi): ', 'Git check: ') + skip_reasons.get(
++                tracked.get('reason'), ui('Bu klasörde Git kontrolü uygulanmadı; ek bir işlem gerekmiyor.',
++                                          'Skipped for this folder. No action needed.')))
+         elif tracked.get('status') == 'unavailable':
+@@ -2625,3 +2660,3 @@ def human_result(result, command, installed_version=None):
+             }
+-            lines.append('Git kontrolü (bilgi): ' + unavail_reasons.get(
++            lines.append(ui('Git kontrolü (bilgi): ', 'Git check: ') + unavail_reasons.get(
+                 tracked.get('reason'), 'Git bilgisi okunamadığı için kurulum dosyaları denetlenemedi; sorun yaşıyorsanız Git durumunu kontrol edin.'))
+@@ -2646,3 +2681,4 @@ def human_result(result, command, installed_version=None):
+         if attention_count > 0:
+-            lines.append('Ajanınıza "beyin doktor" diyerek ayrıntıyı inceletebilirsiniz.')
++            lines.append(ui('Ajanınıza "beyin doktor" diyerek ayrıntıyı inceletebilirsiniz.',
++                            'Ask your agent to run Beyin doctor for details.'))
+         return '\n'.join(lines + update_lines(result.get('updates', {})))
+@@ -2651,5 +2687,6 @@ def human_result(result, command, installed_version=None):
+     if result.get('verification') == 'metadata_only':
+-        return '\n'.join(update_lines(result) + ['Yalniz surum bilgisi kontrol edildi; paket kurulumu denenmedi.'])
++        return '\n'.join(update_lines(result) + [ui('Yalniz surum bilgisi kontrol edildi; paket kurulumu denenmedi.',
++                                                    'Checked version information only. No installation attempted.')])
+     if command == 'update' and status == 'plan':
+-        lines = [f"Güncelleme önizlemesi {result['current_version']} -> {result['version']}"]
++        lines = [ui('Güncelleme önizlemesi ', 'Update preview ') + f"{result['current_version']} -> {result['version']}"]
+         rebind = result.get('rebind')
+@@ -2662,3 +2699,3 @@ def human_result(result, command, installed_version=None):
+             lines.append('Silinmiş, geri konacak: ' + ', '.join(plain_text(name) for name in result['restored_deleted']))
+-        labels = {'added': 'Eklenecek', 'updated': 'Değişecek', 'removed': 'Kaldırılacak'}
++        labels = {'added': ui('Eklenecek', 'Add'), 'updated': ui('Değişecek', 'Change'), 'removed': ui('Kaldırılacak', 'Remove')}
+         for name, action in result['files'].items():
+@@ -2676,3 +2713,3 @@ def human_result(result, command, installed_version=None):
+         if result.get('trust_review_files'):
+-            lines.append('Kanca onayı gerekecek: ' + ', '.join(result['trust_review_files']))
++            lines.append(ui('Kanca onayı gerekecek: ', 'Hook approval required: ') + ', '.join(result['trust_review_files']))
+         return '\n'.join(lines)
+@@ -2680,4 +2717,4 @@ def human_result(result, command, installed_version=None):
+         changed = result.get('from_version') != result['version']
+-        message = ('Beyin guncellendi: ' + str(result.get('from_version', installed_version or '?')) + ' -> ' + str(result['version'])
+-                   if changed else 'Beyin onarildi; surum ayni: ' + str(result['version']))
++        message = (ui('Beyin guncellendi: ', 'Beyin updated: ') + str(result.get('from_version', installed_version or '?')) + ' -> ' + str(result['version'])
++                   if changed else ui('Beyin onarildi; surum ayni: ', 'Beyin repaired. Version unchanged: ') + str(result['version']))
+         rebound = result.get('rebound')
+@@ -2700,3 +2737,5 @@ def human_result(result, command, installed_version=None):
+         def step_text(step):
+-            return (step.get('text') or step.get('summary', '')) + (f" ({step['command']})" if step.get('command') else '')
++            original = step.get('text') or step.get('summary', '')
++            text = (step.get('text_en') or original) if _ENGLISH else original
++            return text + (f" ({step['command']})" if step.get('command') else '')
+ 
+@@ -2705,12 +2744,14 @@ def human_result(result, command, installed_version=None):
+         for step in privacy:  # before everything else: it says what may already have left the vault
+-            message += '\nGizlilik duzeltmesi: ' + step_text(step)
++            message += ui('\nGizlilik duzeltmesi: ', '\nPrivacy fix: ') + step_text(step)
+         if changed:
+-            message += '\nBu surumde neler degisti: ' + release_notes_url(result)
++            message += ui('\nBu surumde neler degisti: ', '\nRelease notes: ') + release_notes_url(result)
+         others = [step for step in steps if step not in privacy]
+         if others:
+-            message += '\n' + '\n'.join(['Guncelleme sonrasi adimlar:'] + ['  - ' + step_text(step) for step in others])
++            message += '\n' + '\n'.join([ui('Guncelleme sonrasi adimlar:', 'After updating:')] + ['  - ' + step_text(step) for step in others])
+         if result.get('removed'):
+-            message += '\nHaric tutulan ya da artik kullanilmayan dosyalar kaldirildi: ' + ', '.join(result['removed']) + '.'
++            message += ui('\nHaric tutulan ya da artik kullanilmayan dosyalar kaldirildi: ',
++                          '\nRemoved excluded or obsolete files: ') + ', '.join(result['removed']) + '.'
+         if result.get('preserved_excluded'):
+-            message += '\nHaric tutulan ya da artik kullanilmayan, ancak degistirilmis dosyalar korundu: ' + ', '.join(result['preserved_excluded']) + '.'
++            message += ui('\nHaric tutulan ya da artik kullanilmayan, ancak degistirilmis dosyalar korundu: ',
++                          '\nKept edited copies of excluded or obsolete files: ') + ', '.join(result['preserved_excluded']) + '.'
+         if result.get('orphaned_legacy_state'):
+@@ -2723,9 +2764,9 @@ def human_result(result, command, installed_version=None):
+     elif status == 'available':
+-        message = ('Yeni surum var: ' + str(result.get('current_version', '?')) + ' -> ' + str(result['version']) +
+-                   '\nBu surumde neler degisti: ' + release_notes_url(result) +
+-                   '\nGuncellemek icin: ' + python_command() + ' beyin.py update')
++        message = (ui('Yeni surum var: ', 'New release: ') + str(result.get('current_version', '?')) + ' -> ' + str(result['version']) +
++                   ui('\nBu surumde neler degisti: ', '\nRelease notes: ') + release_notes_url(result) +
++                   ui('\nGuncellemek icin: ', '\nTo update: ') + python_command() + ' beyin.py update')
+     elif status == 'noop':
+-        message = 'Beyin guncel: ' + str(result.get('version', installed_version or '?'))
++        message = ui('Beyin guncel: ', 'Beyin is up to date: ') + str(result.get('version', installed_version or '?'))
+     elif status == 'dismissed':
+-        message = 'Bu surumun oturum bildirimi susturuldu: ' + result['version']
++        message = ui('Bu surumun oturum bildirimi susturuldu: ', 'Muted notifications for version ') + result['version']
+     elif status in ('uninstalled', 'rolled_back'):
+@@ -2759,3 +2800,3 @@ def human_result(result, command, installed_version=None):
+         message = '\n\n'.join(plain_text(r.get('source', '')) + '\n' + terminal_text(r.get('text', ''))
+-                                for r in records) or 'Eslesen kaynak bulunamadi.'
++                                for r in records) or ui('Eslesen kaynak bulunamadi.', 'No matching sources.')
+         if result.get('hint'):
+@@ -2897,6 +2938,7 @@ def human_result(result, command, installed_version=None):
+ TRUST_REVIEW = {
+-    '.codex/hooks.json': 'Codex: /hooks guven incelemesi',
+-    '.kiro/hooks/beyin-v3.json': 'Kiro: Agent Hooks paneli veya CLI /hooks incelemesi',
+-    '.agents/hooks.json': 'Antigravity: vault klasorune guven',
+-    '.claude/settings.local.json': 'Claude Code: ek inceleme yok',
++    '.codex/hooks.json': ui('Codex: /hooks guven incelemesi', 'Codex: review /hooks'),
++    '.kiro/hooks/beyin-v3.json': ui('Kiro: Agent Hooks paneli veya CLI /hooks incelemesi',
++                                    'Kiro: review Agent Hooks or /hooks in the CLI'),
++    '.agents/hooks.json': ui('Antigravity: vault klasorune guven', 'Antigravity: trust the vault folder'),
++    '.claude/settings.local.json': ui('Claude Code: ek inceleme yok', 'Claude Code: no additional review needed'),
+ }
+@@ -2908,5 +2950,7 @@ def trust_review_line(files):
+     if not changed:
+-        return 'Hook tanimi degisti: kullandigin istemcide guven incelemesini tamamla ve yeni oturum ac.'
+-    return ('Hook tanimi degisti (' + ', '.join(changed) + '). ' +
+-            '; '.join(TRUST_REVIEW[name] for name in changed) + '. Ardindan yeni oturum ac.')
++        return ui('Hook tanimi degisti: kullandigin istemcide guven incelemesini tamamla ve yeni oturum ac.',
++                  'Hooks changed. Review trust settings in your client and start a new session.')
++    return (ui('Hook tanimi degisti (', 'Hooks changed (') + ', '.join(changed) + '). ' +
++            '; '.join(TRUST_REVIEW[name] for name in changed) + ui('. Ardindan yeni oturum ac.',
++                                                                   '. Then start a new session.'))
+ 
+@@ -3523,2 +3567,5 @@ def main(argv=None):
+             else:
++                # Keep the existing machine protocol even for bilingual release packages.
++                for step in result.get('after_update_steps', ()):
++                    step.pop('text_en', None)
+                 print(json.dumps(result, ensure_ascii=True, indent=2))
+diff --git a/scripts/install_v3.py b/scripts/install_v3.py
+index e02a4e4c..5f10570b 100644
+--- a/scripts/install_v3.py
++++ b/scripts/install_v3.py
+@@ -40,2 +40,10 @@ sys.dont_write_bytecode = True
+ 
++
++# Both entry points must work on their own, even during an interrupted update.
++_ENGLISH = os.environ.get('BEYIN_LANG') == 'en'
++
++
++def ui(tr, en):
++    return en if _ENGLISH else tr
++
+ ROOT = Path(__file__).resolve().parents[1]
+@@ -2973,5 +2981,7 @@ SAID_IN_LINES = frozenset((
+ def install_lines(result, vault):
+-    """The install result in a few Turkish lines, for a person at a terminal."""
++    """The install result in a few lines, for a person at a terminal."""
+     python = "py -3" if os.name == "nt" else "python3"
+-    lines = [("Yarıda kalan kurulum tamamlandı: " if result.get("install_resumed") else "Beyin kuruldu: ") + str(vault)]
++    title = (ui("Yarıda kalan kurulum tamamlandı: ", "Finished the interrupted installation in ")
++             if result.get("install_resumed") else ui("Beyin kuruldu: ", "Beyin installed in "))
++    lines = [title + str(vault)]
+     if result.get("notice"):
+@@ -2979,14 +2989,16 @@ def install_lines(result, vault):
+     if result.get("rebound"):
+-        lines.append("Kasa yeni yoluna bağlandı. Eski yol: " + result["rebound"]["from"])
++        lines.append(ui("Kasa yeni yoluna bağlandı. Eski yol: ",
++                        'Vault linked to its new location. Previous path: ') + result["rebound"]["from"])
+     lines.extend(result.get("rebound_next") or ())
+     if result.get("other_vaults"):
+-        lines.append("Dikkat: " + result["other_vaults"]["notice"])
++        lines.append(ui("Dikkat: ", 'Warning: ') + result["other_vaults"]["notice"])
+     companion = result.get("companion") or {}
+     if companion.get("directory"):
+-        lines.append("Kimlik ve devir notların bu klasörde: " + companion["directory"])
++        lines.append(ui("Kimlik ve devir notların bu klasörde: ", 'Your profile and handoff notes are in ') + companion["directory"])
+     if companion.get("reason"):
+-        lines.append("Kimlik notları açılmadı: " + companion["reason"])
++        lines.append(ui("Kimlik notları açılmadı: ", 'Could not create profile notes: ') + companion["reason"])
+     own = (result.get("skills") or {}).get("kept_user_skills")
+     if own:
+-        lines.append("Aynı adlı kendi skill'lerin olduğu gibi kaldı: " + ", ".join(own))
++        lines.append(ui("Aynı adlı kendi skill'lerin olduğu gibi kaldı: ",
++                        'Kept your existing skills with matching names: ') + ", ".join(own))
+     scope = result.get("index_scope") or {}
+@@ -2994,26 +3006,31 @@ def install_lines(result, vault):
+     if closed:
+-        lines.append("Aranmayan klasörler: " + ", ".join(dict.fromkeys(closed)))
++        lines.append(ui("Aranmayan klasörler: ", 'Excluded from search: ') + ", ".join(dict.fromkeys(closed)))
+     if scope.get("review"):
+-        lines.append("Adı özel görünen ama aranan klasörler: " + ", ".join(scope["review"]) + ". Aranmasın istersen kasa "
+-                     "klasöründe: " + python + " beyin.py preferences --index-exclude-dir \"" + scope["review"][0] +
+-                     "\", ardından " + python + " beyin.py sync")
++        lines.append(ui("Adı özel görünen ama aranan klasörler: {}. Aranmasın istersen kasa klasöründe: {}, ardından {}",
++                        "These folders may be sensitive and ARE searchable: {}. To exclude the first one, "
++                        "run in the vault: {}, then {}").format(
++                            ", ".join(scope["review"]), python + ' beyin.py preferences --index-exclude-dir "' +
++                            scope["review"][0] + '"', python + " beyin.py sync"))
+     if scope.get("error"):
+-        lines.append("Aranmayacak klasör listesi okunamadı: " + str(scope["error"]))
++        lines.append(ui("Aranmayacak klasör listesi okunamadı: ", 'Could not read search exclusions: ') + str(scope["error"]))
+     changed = result.get("restored_changed") or {}
+     if changed.get("files"):
+-        lines.append("Kurulu metne dönen dosyalar: " + ", ".join(changed["files"]) + ". Senin halin burada: " + changed["folder"])
++        lines.append(ui("Kurulu metne dönen dosyalar: {}. Senin halin burada: {}", "Restored files: {}. Saved your copies in {}")
++                     .format(", ".join(changed["files"]), changed["folder"]))
+     if result.get("restored_deleted"):
+-        lines.append("Silinmiş dosyalar geri kondu: " + ", ".join(result["restored_deleted"]))
++        lines.append(ui("Silinmiş dosyalar geri kondu: ", 'Restored deleted files: ') + ", ".join(result["restored_deleted"]))
+     launcher = result.get("launcher") or {}
+     if launcher.get("command"):
+-        lines.append("Terminal komutu hazır: beyin (" + launcher["command"] + ")")
++        lines.append(ui("Terminal komutu hazır: beyin (", 'Terminal command ready: beyin (') + launcher["command"] + ")")
+     if launcher.get("message"):  # a client that is missing was said when the command was made
+         lines.append(launcher["message"])
+-    lines.append("Şimdi bu klasörü istemcinde aç ve yeni bir oturum başlat.")
+-    lines.append("Codex kullanıyorsan ilk oturumda /hooks yaz ve Beyin kancalarını onayla; onaya kadar hafıza kendiliğinden gelmez.")
++    lines.append(ui("Şimdi bu klasörü istemcinde aç ve yeni bir oturum başlat.",
++                    'Open this folder in your client and start a new session.'))
++    lines.append(ui("Codex kullanıyorsan ilk oturumda /hooks yaz ve Beyin kancalarını onayla; onaya kadar hafıza kendiliğinden gelmez.",
++                    'In Codex, type /hooks and approve the Beyin hooks in your first session to enable automatic recall.'))
+     if result.get("elevated_shell_warning"):
+-        lines.append("Dikkat: " + result["elevated_shell_warning"])
++        lines.append(ui("Dikkat: ", 'Warning: ') + result["elevated_shell_warning"])
+     rest = {key: value for key, value in result.items() if key not in SAID_IN_LINES and value}
+     if rest:
+-        lines.append("Ayrıntı: " + json.dumps(rest, ensure_ascii=False))
++        lines.append(ui("Ayrıntı: ", 'Details: ') + json.dumps(rest, ensure_ascii=False))
+     return lines
+@@ -3067,2 +3084,3 @@ def main():
+     parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--human", action="store_true", help="show terminal output even when redirected (BEYIN_LANG=en for English)")
+     parser.add_argument("--vault", required=True, type=folder_argument)
+@@ -3201,3 +3219,3 @@ def main():
+             result['elevated_shell_warning'] = ELEVATED_SHELL_WARNING
+-        if at_terminal(sys.stdout) and not args.plan:
++        if (args.human or at_terminal(sys.stdout)) and not args.plan:
+             show((uninstall_lines if args.uninstall else install_lines)(result, args.vault.resolve()), sys.stdout)
+@@ -3215,3 +3233,3 @@ def main():
+                         "önce state klasörüne kopyalanır, komut kopyanın yerini yazar.")
+-        if at_terminal(sys.stderr):
++        if args.human or at_terminal(sys.stderr):
+             show([message or type(exc).__name__, *filter(None, [error.get("hint")])], sys.stderr)
+diff --git a/template/.claude/scripts/beyin_v3_companion.py b/template/.claude/scripts/beyin_v3_companion.py
+index e7f1c831..9c54283a 100644
+--- a/template/.claude/scripts/beyin_v3_companion.py
++++ b/template/.claude/scripts/beyin_v3_companion.py
+@@ -155,3 +155,24 @@ def _initialize(vault, state):
+     created = []
+-    for name, text in STARTERS.items():
++    # Choose only at creation. Existing notes (even untouched templates) belong to the user.
++    starters = STARTERS
++    if os.environ.get('BEYIN_LANG') == 'en':
++        starters = {
++            'Core.md': '# Thinking partner\n\nI am your thinking partner and second brain. We decide together how to work.\n\n'
++                       '## Working together\nAsk about the user’s name, preferred form of address, work and expectations. '
++                       'Never invent a shared history.\n\n## Lasting preferences\n'
++                       'Record explicit preferences here with their sources.\n',
++            'Kurallar.md': '# User corrections\n\nRecord explicit corrections with dates in one or two lines each. '
++                           'Copy longer originals verbatim to Kurallar-Detay.md and keep conditions, exceptions and a link here. '
++                           'Project or area rules belong in projects/<project>/Kurallar.md (🏰 300-Projects/<project>/Kurallar.md '
++                           'in the template). Leave only a one-line [kapsam: <project>] pointer here. '
++                           'Temporary requests are not permanent rules.\n',
++            'Kurallar-Detay.md': '# Rule details\n',
++            'Last-Session.md': '# Last session\n\nAfter meaningful work, record the result, reason, next step and source links '
++                               'under `## YYYY-MM-DD HH:MM · <label> · <session_id[:8]>`. Use the current turn’s hook '
++                               '`now=` or read the local clock. Never guess. In parallel sessions edit only your own card.\n',
++            'Threads.md': '# Threads\n\n## Active Threads\n\n## Closed Threads\n',
++            'Journal.md': '# Journal\n\nObservations, lessons and open questions from working together. '
++                          'Keep inferences separate from facts about the user.\n',
++        }
++    for name, text in starters.items():
+         path = target / name
+diff --git a/template/.claude/scripts/beyin_v3_releases.py b/template/.claude/scripts/beyin_v3_releases.py
+index 946c405e..11c49df9 100644
+--- a/template/.claude/scripts/beyin_v3_releases.py
++++ b/template/.claude/scripts/beyin_v3_releases.py
+@@ -401,2 +401,5 @@ def notification(vault, state, now=None):
+         command = 'py -3' if os.name == 'nt' else 'python3'
++        if os.environ.get('BEYIN_LANG') == 'en':
++            return ('Beyin ' + result['version'] + ' is available. Release notes: ' + result['release_url'] +
++                    '\nRun ' + command + ' beyin.py update in the vault or ask your agent to update Beyin.\n')
+         return ('Beyin ' + result['version'] + ' hazir. Surum notlari: ' + result['release_url'] +
+diff --git a/template/.claude/scripts/beyin_v3_update.py b/template/.claude/scripts/beyin_v3_update.py
+index 2c2f38a5..ab746cbd 100644
+--- a/template/.claude/scripts/beyin_v3_update.py
++++ b/template/.claude/scripts/beyin_v3_update.py
+@@ -288,2 +288,4 @@ def _filter_after_update_steps(steps, vault, state, result, excluded=()):
+             clean_step = {'id': step_id, 'text': text}
++            if isinstance(step.get('text_en'), str):
++                clean_step['text_en'] = step['text_en']
+             if 'command' in step and isinstance(step['command'], str):
+diff --git a/tests/v3_language_test.py b/tests/v3_language_test.py
+new file mode 100644
+index 00000000..090292e0
+--- /dev/null
++++ b/tests/v3_language_test.py
+@@ -0,0 +1,106 @@
++"""Exercise the installed, offline English path, including both Codex events."""
++import json
++import time
++from pathlib import Path
++import unittest
++
++from v3_package_helpers import ROOT, ScratchDirectory, build_package, isolated_env, patient_hook, run_python
++
++
++class LanguageTest(unittest.TestCase):
++    def test_inventory(self):
++        with ScratchDirectory() as tmp:
++            root = Path(tmp)
++            (root / 'scripts').mkdir()
++            (root / 'after-update.json').write_text('{"steps":[]}')
++            source = root / 'scripts/sample.py'
++            source.write_text("""# gizli
++print('Arama ' 'bulunamadi')
++print(f'Not sayısı {count}')
++ui('Sürüm {}', 'Version {}')
++ui('Dosya {}', 'File')
++ui('Eksik', '')
++""", encoding='utf-8')
++            result = run_python(ROOT / 'scripts/audit_languages.py', ['--root', root, '--list', 'likely_tr'],
++                                root, dict(isolated_env(root / 'home'), PYTHONIOENCODING='ascii'))
++            self.assertEqual(result.returncode, 1)
++            self.assertIn(b'sample.py:2: likely_tr', result.stdout)
++            self.assertIn(b'sample.py:3: likely_tr', result.stdout)
++            self.assertNotIn(b'sample.py:4:', result.stdout)
++            self.assertEqual(result.stdout.count(b': broken '), 2)
++
++    def test_first_session(self):
++        with ScratchDirectory() as tmp:
++            base = Path(tmp).resolve()
++            vault, state = base / 'Vault', base / 'state'
++            vault.mkdir()
++            env = dict(isolated_env(base / 'home'), BEYIN_LANG='en')
++            entry = vault / 'beyin.py'
++
++            def run(*args, script=entry, payload=None):
++                result = run_python(script, args, vault, env, payload)
++                self.assertEqual(result.returncode, 0, result.stderr)
++                return result.stdout.decode('utf-8')
++
++            installer = ROOT / 'scripts/install_v3.py'
++            args = ['--vault', vault, '--state', state, '--version', '3.0.0']
++            (vault / 'Finance').mkdir()
++            output = run(*args, '--human', script=installer)
++            self.assertIn('Beyin installed', output)
++            self.assertIn('/hooks', output)
++            self.assertIn('ARE searchable: Finance', output)
++            first = run('doctor', '--human')
++            self.assertIn('No client session', first)
++            self.assertNotRegex(first, '[çÇğĞıİöÖşŞüÜ]')
++            self.assertIn('status', json.loads(run('doctor', '--json')))
++            (vault / 'Quartz.md').write_text('# Quartz\nWe chose Python for Quartz.', encoding='utf-8')
++            (vault / 'Hidden.md').write_text('---\nvisibility: private\n---\n# Quartz\nQuartz SECRET', encoding='utf-8')
++            run('sync', '--json')  # isolated_env disables background sync and online checks
++            hook = patient_hook(base, vault / '.claude/scripts/beyin_v3_hook.py')
++
++            def context(event):
++                data = run('--vault', vault, '--state', state, '--harness', 'codex', '--event', event,
++                           script=hook, payload={'session_id': 'example', 'prompt': 'What did we choose for Quartz?'})
++                return json.loads(data)['hookSpecificOutput']['additionalContext']
++
++            release = dict(version='3.0.1', release_url='https://github.com/avenoxai/avenoxbeyin/releases/tag/v3.0.1')
++            (state / 'release-cache.json').write_text(json.dumps(dict(schema=1, checked_at=time.time(), release=release)))
++            opening = context('SessionStart')
++            prompt = context('UserPromptSubmit')
++            self.assertIn('3.0.1 is available', opening)
++            self.assertIn('Thinking partner', opening)
++            self.assertIn('We chose Python', prompt)
++            doctor = run('doctor', '--human')
++            self.assertIn('Note usage:', doctor)
++            self.assertIn('private notes: 1', doctor)
++            self.assertNotRegex(opening + prompt + doctor, 'Hidden.md|SECRET|[çÇğĞıİöÖşŞüÜ]')
++            run('sync', '--json')
++            healthy = run('doctor', '--human')
++            self.assertIn('codex: event received', healthy)
++            self.assertNotRegex(healthy, '[çÇğĞıİöÖşŞüÜ]')
++            core = next(vault.glob('*/Core.md'))
++            original = core.read_bytes() + 'İçerik {0}'.encode()
++            core.write_bytes(original)
++            package = build_package(base / 'release.zip', '3.0.1', env)
++            update = ['update', '--package', package, '--human']
++            self.assertIn('New release:', run(*update, '--check'))
++            self.assertIn('Update preview', run(*update, '--plan'))
++            updated = run(*update)
++            self.assertIn('Beyin updated: 3.0.0 -> 3.0.1', updated)
++            self.assertIn('Editing SKILL.md', updated)
++            self.assertIn('restart', updated)
++            self.assertIn('up to date', run(*update))
++            failed = run_python(entry, ['update', '--package', base / 'missing.zip', '--human'], vault, env)
++            self.assertNotEqual(failed.returncode, 0)
++            self.assertIn(b'Operation failed:', failed.stderr)
++            next_zip = build_package(base / 'next.zip', '3.0.2', env)
++            steps = json.loads(run('update', '--package', next_zip, '--json'))['after_update_steps']
++            self.assertIn('kasana', next(row['text'] for row in steps if row['id'] == 'local-skill-additions'))
++            self.assertTrue(all('text_en' not in row for row in steps))
++            env['BEYIN_LANG'] = 'unknown'
++            self.assertIn('Bekleyen iş', run('doctor', '--human'))
++            self.assertEqual(core.read_bytes(), original)
++
++
++if __name__ == '__main__':
++    unittest.main()

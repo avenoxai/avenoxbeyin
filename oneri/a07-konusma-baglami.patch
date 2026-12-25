@@ -1,0 +1,1418 @@
+diff --git a/HAKEM.md b/HAKEM.md
+new file mode 100644
+index 000000000..9b6e234cc
+--- /dev/null
++++ b/HAKEM.md
+@@ -0,0 +1,53 @@
++MERGE
++
++Merge the repaired worktree with conversation tracking still opt-in. The default user gets no retrieval gain.
++For someone who enables it, a short Turkish follow-up can save having to type the name again.
++The lane's near-perfect coverage and token savings do not generalize.
++
++## Independent replay
++
++I compared b29a5981a with the submitted lane and these repairs on Python 3.11.14.
++I reproduced RAPOR's counts on its 384 turns. For my data I checked unique answer text
++in the actual Claude hook output so far, including earlier deliveries in the same session.
++
++| Measure | Release default | Release dedupe | Lane on | Repaired on |
++| --- | ---: | ---: | ---: | ---: |
++| Author's paths available / 180 | 65 | 65 | 180 | 180 |
++| Author's estimated tokens | 45,003 | 31,751 | 31,830 | 39,090 |
++| My answers available / 96 follow-ups | 44 | 44 | 48 | 68 |
++| Of those, detail questions / 48 | 22 | 22 | 24 | 34 |
++| Right source first when still needed on detail turns | 4/42 | 4/42 | 10/48 | 16/42 |
++| My repeated paths | 48 | 0 | 0 | 0 |
++| My estimated tokens | 100,716 | 87,896 | 53,447 | 91,840 |
++| My median ms per warm hook | 6.10 | 6.56 | 7.16 | 6.89 |
++
++I used 49 notes, 64 fresh sessions and 176 turns about rehearsals, animal care, gardens and teams.
++Notes ranged from short entries to roughly 2,000 characters, with dated filenames, reversed names
++and overlapping names. Half the 96 follow-ups simply asked for elaboration. I also tried 16
++lowercase topic switches with “peki zeytinlik?” and every version missed all 16.
++Timing is the median of four rotated in-process runs with workers off. I see no useful speedup.
++Tokens use RAPOR's per-turn UTF-8 bytes/4 rounded up. Dedupe alone removed all repeats.
++The repairs cost 4.5% over release dedupe on my replay and 23% on the author's.
++
++In a second, fresh set of 32 four-turn hall-booking conversations, the answer reached 5/64 detail
++turns with release dedupe, 30/64 with the lane and 45/64 after repairs. All three returned only
++other halls on three turns. No private marker from the eight private notes appeared.
++
++## Repairs and checks
++
++- Removed explicit-result pruning and replaced the test that required it. A perfect match for
++  “Çavdar prova çizelgesi” had hidden the cancellation in “Çavdar prova”.
++- Considered lower-ranked peers when identifying a subject. Bakır Ada no longer gets Bakır Kale's
++  uniform in the regression case. Dated notes can use a visible leading Markdown heading.
++- Kept ordinary lookup working during a partial update. The first answer survived 10/16 combinations
++  of old/new hook, continuity, ledger and setting before repair and 16/16 after. A same-state
++  upgrade, rollback, compaction and session end left all 49 source notes unchanged.
++- Updated Turkish guidance. All 96 focused tests passed on 3.11, including simulated Windows
++  sharing violations. The 23 conversation tests also passed on 3.14. Native Windows remains untested.
++
++## Open question and next step
++
++“Depozito ne kadar acaba?” missed all eight halls. Multiword requests can bring several competing
++answers, so source availability overstates what a user can rely on. I did not measure model answers.
++Next, score the first answer-bearing passage on a blind set of naturally phrased Turkish questions
++with same-name distractors and missing answers before considering a default change.
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..ef977763b
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,58 @@
++# Verdict
++
++For users who enable `--context-dedupe on`, the hook kept the right note available on 180 of 180 synthetic Turkish follow-ups, up from 65. Compared with release defaults, repeated deliveries fell from 120 to zero and estimated context tokens fell 29%, with no consistent speedup. Merge behind the existing opt-in setting and keep the default unchanged until broader conversations confirm the result.
++
++## Measurement
++
++Run from the worktree root with Python 3.11–3.14. The comparison reads three changed runtime modules and their launcher from local git and runs both versions with the same synthetic data.
++
++```sh
++python3 -B tests/measure_conversations.py --compare b29a5981a22f2de6767c211796bf9a8ff88cdf76 --dedupe
++python3 -B tests/v3_conversation_test.py
++```
++
++The offline replay drives Claude UserPromptSubmit through the real in-process hook with worker spawning disabled and a warmed passage index. Each conversation starts with an empty session. The 36 short Markdown notes share subject details across courses, shops, software and trips. Five scenarios across twelve subjects give 60 conversations of 5–8 turns, 384 turns total.
++
++| Measure | Release default | Release dedupe on | New dedupe on |
++| --- | ---: | ---: | ---: |
++| Follow-ups with right note in context / 180 | 65 | 65 | 180 |
++| Right note first when missing | 8/135 | 8/135 | 105/105 |
++| Correct explicit / 108, switches / 36 | 108, 36 | 108, 36 | 108, 36 |
++| Quiet turns with no output / 60 | 60 | 60 | 60 |
++| Ordinals pointing to the second source / 12 | 0 | 0 | 12 |
++| Notes delivered / repeated | 434 / 120 | 314 / 0 | 224 / 0 |
++| Strict search calls | 348 | 348 | 312 |
++| Injected UTF-8 bytes | 179,795 | 126,859 | 126,972 |
++| Estimated tokens | 45,003 | 31,751 | 31,830 |
++| Median ms for 64 hooks | 1,184.7 | 1,329.3 | 1,223.2 |
++
++A hit means the labeled path was shown earlier or now. Repeats count already-seen paths in the new note list. A pointer has no note body. The denominator for missing notes depends on earlier deliveries. The token proxy sums bytes divided by four rounded up per turn. Against dedupe alone, the new behavior costs 79 more estimated tokens for 115 additional successful follow-ups.
++
++For timing, the runner takes every sixth conversation, covering all five scenarios twice. It rotates the three variants over seven fresh replays each. An earlier run measured 724.0, 626.8 and 688.7 ms respectively. The ordering changed on the shared machine. The repeat confirmed the retrieval, repeat and token counts, but it did not establish a latency improvement.
++
++## Implementation and review
++
++- `template/.claude/scripts/beyin_v3_hook_main.py` receives the session, harness, current prompt, working directory and sometimes an explicit project. The queue keeps prompt presence and editor write hashes. It has no general stream of opened files or earlier prompt text. Codex's IDE selection is stripped before retrieval.
++- `beyin_v3_continuity.py` stores positions of prompt words in shown source names or titles, mention order, a folder hash and weight alongside existing verified ranges. It saves no raw prompt, note body or working directory. The weight starts at four and drops by one every five minutes and on each implicit change of detail. Up to three references live for 20 minutes. A bare continuation does not extend that window.
++- The latest verified receipt can break a tie if it cites one candidate in this session after the anchor. A user's ordinal takes priority. A new detail uses one local strict search with the subject, under the same project and visibility checks. Derived queries never go to the advisor.
++- `beyin_v3_dedupe.py` shares one snapshot across selection and rendering and rereads before writing. A bare continuation with whole notes already present and no new receipt needs no source read or render. SessionEnd clears both caches. Compaction resets delivery history so a verified note can return. The existing ledger expires after 24 hours. Both caches prune on write and stay in runtime state.
++- Review `focused` closely. A complete multiword name can suppress partial matches. Useful complementary evidence may share only a subset of the prompt words. The first matching name word is a heuristic. A numbered list in an unseen assistant response cannot establish order.
++- Turkish usage and limits are in `docs/v3/PREFERENCES.md` and `docs/v3/EVIDENCE.md`. Fixtures, runner and regression tests are in `tests/conversation_cases.py`, `tests/measure_conversations.py` and `tests/v3_conversation_test.py`.
++
++## Next steps by value
++
++1. **Measure mistakes on unseen language (M).** Expected gain is a credible estimate of wrong-topic and missing-evidence rates before any default change. Freeze the current rules, then independently label 60 new conversations with ambiguous subjects, date-based filenames, multiword details and deliberate topic changes.
++2. **Reduce repeated verification work (M).** Expected gain is lower latency on detail turns. Profile source reads in `_current` and strict lookup on a large synthetic vault, then share a verified snapshot within one hook while retaining the final live visibility check.
++3. **Cover client-specific context loss (L).** Expected gain is fewer false suppressions after silent compression. Capture synthetic lifecycle fixtures for clients without compaction events and determine whether they expose a reliable context generation ID.
++
++## Tried and rejected
++
++- Deduplication alone removed repeats but missed 115 follow-ups. Replaying every earlier snippet would spend tokens without identifying the right subject.
++- Keeping every partial name match delivered 338 notes versus 224 with the same follow-up coverage. Kept the narrower rule with tests for multiple named requests.
++- No transcript parsing or inference from an edit alone. Neither proves what the agent used, and retaining raw inputs would increase privacy risk.
++
++## Verification and limits
++
++97 targeted tests passed on Python 3.14. These include all 19 conversation tests, all 45 context deduplication tests in batches, 27 continuity tests across four modules, the deduplication evidence test and five hook tests covering receipts, input shapes, synthetic prompts and compaction. All 19 conversation tests also passed on Python 3.11.
++
++I did not run the full suite, the entire general hook module, native Windows or Linux tests, or concurrent same-session stress tests. No live clients, real vaults or external services were used. The controlled labels measure source availability. They cannot establish model answer quality or exact tokenizer counts. Delivery history is bounded and fails open on corruption, missing IDs or write failures, so repeat suppression is not guaranteed after state loss.
+diff --git a/docs/v3/EVIDENCE.md b/docs/v3/EVIDENCE.md
+index 55fabda33..4c320995d 100644
+--- a/docs/v3/EVIDENCE.md
++++ b/docs/v3/EVIDENCE.md
+@@ -27,13 +27,28 @@ attribute'ları kalan kayıtlar için korumalıdır; `render_context` ve `beyin_
+ 
+ "Bunu detaylandır" gibi bir devamda `beyin_v3_continuity.py` önceki turun kaynaklarını kullanır:
+ 
+-- Durum klasöründeki `topic-refs/` dosyası yalnız kimlik, revizyon, hash, proje, zaman ve `[başlangıç, bitiş)` aralıklarını
++- Durum klasöründeki `topic-refs/` dosyası kimlik, revizyon, hash, proje, zaman ve `[başlangıç, bitiş)` aralıklarını
+   tutar. Not metni ve istem yazılmaz. En çok 3 kaynak, 20 dakika; belirsiz bir devam süreyi uzatmaz.
+-- Her turda görünürlük, güven, proje, durum, emeklilik ve hash yeniden denetlenir. Kaynak değiştiyse eski aralık
++- Kaynak yeniden kullanılmadan önce görünürlük, güven, proje, durum, emeklilik ve hash denetlenir. Kaynak değiştiyse eski aralık
+   kullanılmaz.
+ - İstekte önceki konuda, gösterilen metinde ve genel komut sözcüklerinde geçmeyen yeni bir terim varsa yerel arama sonucu
+   korunur. Baştan sona yalnız önceki nesneye gönderme yapan kısa istek bunun dışındadır.
+ - Doğrulanamayan veya bozuk dosya yerel arama sonucuna düşer; pasajın yeri tahmin edilmez.
+ 
+-Testler: `v3_continuity_evidence_test.py`, `v3_dedupe_evidence_test.py`, `v3_jev_evidence_test.py`,
++[`--context-dedupe on`](PREFERENCES.md#oturum-içi-bağlam-tekrarını-önleme---context-dedupe) açıkken
++tur kancası bir de kısa takip sorularını çözer.
++
++- Açık aramada tam ad eşleşmesi diğer sonuçları elemez. Örneğin “Çavdar prova çizelgesi” ile birlikte
++  “Çavdar prova” notundaki iptal bilgisi de gelebilir.
++- İstemde ve gösterilen kaynak adında ya da başlıkta geçen ayırt edici sözcüklerin yerleri kullanıcının sırasıyla tutulur.
++  Dosya adı yalnızca tarihse ve ayrıca başlık yoksa gösterilen parçanın başındaki `# ` başlığı kullanılabilir.
++  Dosyaya eklenenler sayılar ve çalışma klasörünün hash'idir. Birden çok aday varsa “ikincisini” gibi bir
++  seçim veya bu turdan sonra aynı oturumun güncel iş kaydında tek bir adayın kullanılması konuyu belirleyebilir.
++- “Peki kayıt nasıl?” gibi tek yeni ayrıntı içeren bir soruda hem konu hem ayrıntı aynı projedeki aynı
++  kaynakta aranır. Arama yereldir, türetilen sorgu Jev'e gitmez. Konunun başlangıç puanı 4'tür.
++  Her beş dakika ve adı yazmadan yeni bir ayrıntıya her geçiş bir puan düşürür. Sıfırda ad eklenmez.
++- Oturum sonu bildirimi konu dosyasını siler. Süresi dolmuş dosyalar sonraki konu yazımında temizlenir.
++  Sıkıştırma gösterim defterini sıfırlar. Böylece kısa süreli konu hâlâ geçerliyse kaynağı yeniden getirebilir.
++
++Testler: `v3_conversation_test.py`, `v3_continuity_evidence_test.py`, `v3_dedupe_evidence_test.py`, `v3_jev_evidence_test.py`,
+ `v3_jev_evidence_integration_test.py`.
+diff --git a/docs/v3/PREFERENCES.md b/docs/v3/PREFERENCES.md
+index d8d2b98bb..5190fc46e 100644
+--- a/docs/v3/PREFERENCES.md
++++ b/docs/v3/PREFERENCES.md
+@@ -90,6 +90,15 @@ Varsayılan kapalıdır. Açıkken bir oturumda verilmiş not parçası, son rec
+ - Defter runtime klasöründe `session-delivery/` altındadır. Oturum kimliği ve metin yerine özetleri (hash) tutulur, 24 saatten eskiler silinir.
+ - `BEYIN_V3_CONTEXT_DEDUPE=1` ortam değişkeni aynı özelliği dosyaya yazmadan açar.
+ 
++Bu ayar açıkken kısa sorular da aynı oturumdaki konuyu izler. Örneğin “Mimoza ders programı” dedikten sonra
++“Peki kayıt nasıl?” diye sorarsan Beyin önceki notun adından Mimoza'yı bulup kayıt bilgisini yerelde arar.
++“Devam” aynı parçayı yeniden getirmez. İki ad da ayrı kaynaklarla eşleştiyse “ikincisini de ekle” isteği
++ikinci yazdığın adın kaynağını hatırlatabilir.
++
++Bu eşleştirme son 20 dakikayla sınırlıdır. Klasör değişince ad eklenmez.
++Birbirine benzeyen adlarda veya birkaç sözcüklük ayrıntılarda konu adını tekrarlamak daha güvenilirdir.
++İstem metni kaydedilmez. [Konunun nasıl seçildiğini ve ne zaman unutulduğunu incele](EVIDENCE.md#devam-eden-konu).
++
+ <a id="açık-aramada-bütçe-paylaşımı---context-share-ve-aday-listesi---list"></a>
+ 
+ ## Aramada bütçe paylaşımı ve aday listesi
+diff --git a/template/.claude/scripts/beyin_v3_continuity.py b/template/.claude/scripts/beyin_v3_continuity.py
+index cb0e2fdfa..9293ad110 100644
+--- a/template/.claude/scripts/beyin_v3_continuity.py
++++ b/template/.claude/scripts/beyin_v3_continuity.py
+@@ -8,6 +8,7 @@ import hashlib
+ import json
+ import os
+ from pathlib import Path
++import re
+ import time
+ import unicodedata
+ 
+@@ -20,7 +21,7 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
+     def write_file(path, data, **_):
+         from beyin_v3_update import atomic
+         atomic(path, data)
+-from beyin_v3 import HARNESSES, STOPWORDS, CONTEXT_MARKER, _tokens, pack_context
++from beyin_v3 import HARNESSES, STOPWORDS, CONTEXT_MARKER, _fold, _stem, _tokens, pack_context
+ 
+ TTL_SECONDS = 1200
+ MAX_SESSIONS = 128
+@@ -81,17 +82,146 @@ def reference_only(query):
+         ' '.join(content[1:]) in _ACTIONS or (len(content) == 1 and words[-1] in ('da', 'de'))))
+ 
+ 
++def _words(text):
++    """Name words in mention order, retaining the spelling used by strict search."""
++    return {_stem(w): w for w in re.findall(r'[a-z0-9]+', _fold(text))
++            if 2 < len(w) <= 48 and not w.isdigit()}
++
++
++def _names(record):
++    names = _words(Path(record['source']).stem + ' ' + str(record.get('title') or '')[:256])
++    # Dated notes may have only a Markdown heading. Use the delivered
++    # excerpt on both turns, never the unseen body of the indexed record.
++    if not names and record['text'].startswith('# '):
++        return _words(record['text'][2:258].partition('\n')[0])
++    return names
++
++
++def focused(context, query, vault, anchor):
++    """A derived lookup needs the verified subject and detail in the same project."""
++    from beyin_v3 import BLOCKED_SCOPE, query_term_coverage, read_project_scopes, record_scope
++    from beyin_v3_dedupe import _without
++    scopes = read_project_scopes(vault)
++
++    def scope(record):
++        return record_scope(record, scopes) if scopes else record.get('project')
++
++    project = scope(anchor)
++    rejected = [r for r in context['records'] if project is BLOCKED_SCOPE or scope(r) != project
++                or query_term_coverage(query, [r])[1]]
++    return _without(context, rejected)[0]
++
++
++class Conversation:
++    """One hook invocation. Only name positions and a decaying weight go into topic-refs."""
++
++    def __init__(self, directory, citation=None, receipt=''):
++        self.directory = hashlib.sha256(os.fsencode(directory)).hexdigest() if directory else None
++        self.citation = citation or {}
++        self.receipt = receipt
++        self.search = self.focus = self.ordinal = None
++        self.weight = 4
++
++    def subjects(self, records, query):
++        # A name must be in both the person's prompt and the rendered source/title.
++        # Prefer the most complete name matches, not incidental body hits. Order
++        # ties by the user's words, independent of score, filename and note length.
++        words = list(_words(self.search or query))
++        ignore = STOPWORDS | ACTIONS | DEICTIC | GENERIC
++        names = [_names(record) for record in records]
++        matches = [[w for w in name if w in words and w not in ignore] for name in names]
++        best = max(map(len, matches), default=0)
++        tied = [i for i, group in enumerate(matches) if group and len(group) == best]
++        # A page matching only the subject ("Mimoza iptal" for "Mimoza
++        # ders programı") is no competing name. A lower-ranked page sharing
++        # the subject and detail ("Bakır Kale lig" for "Bakır Ada lig") is.
++        peers = [i for i, group in enumerate(matches) if len(group) >= min(best, 2)]
++        ranked = []
++        for i in tied:
++            unique = [w for w in matches[i] if all(w not in matches[j] for j in peers if i != j)]
++            if not unique:
++                return []  # Never renumber the remaining candidates for an ordinal.
++            ranked.append((min(map(words.index, unique)), i, list(names[i]).index(unique[0])))
++        return [[i, slot] for _, i, slot in sorted(ranked)]
++
++    def cue(self, query):
++        """A bare continuation or one new detail. Leave named changes to ordinary retrieval."""
++        if len(query) > 160 or _literal_object(query):
++            return False
++        text = ' '.join(_fold(query).strip(' !?.…').replace(',', ' ').split())
++        ordinal = re.fullmatch(r'(birincisini|ikincisini|ucuncusunu)(?: de| da)? (?:ekle|anlat|goster|yap)', text)
++        if ordinal:
++            self.ordinal = ('birincisini', 'ikincisini', 'ucuncusunu').index(ordinal[1])
++            self.detail = ''
++            return True
++        if reference_only(query) or text in ('devam', 'devam et', 'continue'):
++            self.detail = ''
++            return True
++        if not text.startswith(('peki ', 'ya ', 'bir de ', 'bunun ', 'orada ', 'bunu ', 'onu ')):
++            return False
++        filler = STOPWORDS | DEICTIC | ACTIONS | GENERIC | _tokens('ya oluyor yapıyorduk adım anlatır')
++        details = [w for stem, w in _words(text).items() if stem not in filler]
++        if len(details) > 1 or any(word[0].isupper() for word in query.split()[1:]):
++            return False
++        self.detail = details[0] if details else ''
++        return True
++
++    def select(self, saved, records, now):
++        """Resolve an ordinal, a cited note, or a single unambiguous subject."""
++        choices = saved.get('subjects')
++        if not choices or not self.directory or self.directory != saved.get('directory'):
++            return None
++        try:
++            index = self.ordinal
++            if index is None:
++                index = saved.get('focus', 0 if len(choices) == 1 else None)
++                if index is None and self.citation:
++                    from datetime import datetime
++                    if saved['at'] <= datetime.fromisoformat(self.citation['created_at']).timestamp() <= now:
++                        cited = [n for n, (i, _) in enumerate(choices)
++                                 if records[i]['source'] in self.citation['refs']]
++                        if len(cited) == 1:
++                            index = cited[0]
++            if index is None:
++                return None
++            i, slot = choices[index]
++            subject = list(_names(records[i]).values())[slot]
++            # One point per five minutes and one per implicit handoff. A vague
++            # continuation never refreshes the clock or reinforces its own guess.
++            weight = saved['weight'] - int((now - saved['at']) // 300)
++            if not 0 < weight <= 4 or not 0 <= i < len(records) or slot < 0:
++                return None
++            if self.detail:
++                self.search = subject + ' ' + self.detail
++                self.weight = weight - 1
++            elif self.ordinal is not None:
++                self.focus = dict(saved, focus=index)
++            return i
++        except (IndexError, KeyError, TypeError, ValueError, OverflowError, OSError):
++            return None
++
++    def already_present(self, state, harness, session, saved, now):
++        # No selection, no new detail and no new receipt. This fast path can
++        # only return silence. Every actual delivery still goes through _current.
++        if self.detail or self.ordinal is not None or not saved.get('subjects'):
++            return False
++        from beyin_v3_dedupe import delivery_snapshot, receipt_key, WHOLE
++        records, receipt = delivery_snapshot(state, harness, session, now)
++        if self.receipt and receipt_key(self.receipt) != receipt:
++            return False
++        return all(isinstance(ref, dict) and isinstance(ref.get('id'), str)
++                   and (entry := records.get(ref['id'])) and entry['sha'] == ref.get('source_sha256')
++                   and WHOLE in entry['windows'] for ref in saved['refs'])
++
++
+ def _path(store, harness, session, create=False):
+-    if harness not in HARNESSES or not isinstance(session, str) or session in ('', 'unknown') or len(session) > 512:
+-        return None
+-    folder = store.state_dir / 'topic-refs'
+-    if folder.is_symlink():
++    try:
++        from beyin_v3_dedupe import _session_file, valid_session
++    except ImportError:
++        return None  # Earlier ledgers cannot address topic-refs during an update.
++    if harness not in HARNESSES or not valid_session(session):
+         return None
+-    if create:
+-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+-    digest = hashlib.sha256((harness + '\0' + session).encode()).hexdigest()
+-    path = folder / (digest + '.json')
+-    return None if path.is_symlink() else path
++    return _session_file(store.state_dir, harness, session, create, directory='topic-refs')
+ 
+ 
+ def _read(path, now):
+@@ -167,7 +297,7 @@ def _restore(record, ref):
+     return excerpt, reference(record, spans, 'continuity')
+ 
+ 
+-def resolve(store, harness, session, query, local, *, budget_chars, project=None, now=None):
++def resolve(store, harness, session, query, local, *, budget_chars, project=None, now=None, conversation=None):
+     """Return (context, inherited). No provider import, raw prompt persistence or writes."""
+     now = time.time() if now is None else now
+     terms = _tokens(query) - STOPWORDS
+@@ -176,13 +306,18 @@ def resolve(store, harness, session, query, local, *, budget_chars, project=None
+     plain = reference_only(query)
+     if not terms or terms & SHIFT or (terms & FAREWELL and not plain):
+         return local, False
++    # This necessary predicate needs no records or source freshness checks.
++    cue = conversation and conversation.cue(query)
++    continuation = bool(terms & DEICTIC or terms & ACTIONS) and len(terms) <= 16
++    if not cue and not plain and (not continuation or (terms & DEICTIC and _literal_object(query))):
++        return local, False
+     saved = _read(_path(store, harness, session), now)
+     if saved is None or (project is not None and saved['project'] != project):
+         return local, False
+-    # This necessary predicate needs no records or source freshness checks.
+-    continuation = bool(terms & DEICTIC or terms & ACTIONS) and len(terms) <= 16
+-    if not plain and (not continuation or (terms & DEICTIC and _literal_object(query))):
++    if conversation and 'directory' in saved and conversation.directory != saved['directory']:
+         return local, False
++    if cue and conversation.already_present(store.state_dir, harness, session, saved, now):
++        return local, True
+     try:
+         records = _current(store, saved)
+     except (ValueError, OSError):
+@@ -197,18 +332,25 @@ def resolve(store, harness, session, query, local, *, budget_chars, project=None
+         excerpt, proof = restored
+         selected.append(excerpt)
+         evidence[record['id']] = proof
++    if cue:
++        index = conversation.select(saved, selected, now)
++        if index is not None:
++            selected = [selected[index]]
++            plain = True
+     # A source may cover several subjects. Only the delivered ranges establish
+     # the active topic; words from an unseen section must not replace a current
+     # query's local evidence with the previous passage.
+-    vocabulary = set()
+-    for record in selected:
+-        title = record.get('title')
+-        # Empty YAML and JSON null have no title; numeric zero is still a title.
+-        title_text = '' if title is None else str(title)
+-        vocabulary.update(_tokens(title_text + ' ' + record['text']))
+-    familiar = vocabulary | ACTIONS | DEICTIC | GENERIC
+-    if terms - familiar and not plain:
+-        return local, False
++    if not plain:
++        unfamiliar = terms - ACTIONS - DEICTIC - GENERIC
++        for record in selected:
++            if not unfamiliar:
++                break
++            title = record.get('title')
++            # Empty YAML and JSON null have no title; numeric zero is still a title.
++            title_text = '' if title is None else str(title)
++            unfamiliar -= _tokens(title_text + ' ' + record['text'])
++        if unfamiliar:
++            return local, False
+     context = pack_context(selected, MAX_REFS, budget_chars)
+     context['continuity'] = 'local_source_refs'
+     context.evidence = {r['id']: evidence[r['id']] for r in context['records']}
+@@ -239,12 +381,14 @@ def _delivered_literal(query, records):
+     return False
+ 
+ 
+-def remember(store, harness, session, query, delivered, *, inherited=False, now=None):
++def remember(store, harness, session, query, delivered, *, inherited=False, now=None, conversation=None):
+     """Persist hash-bound delivered ranges, never source text or a raw prompt."""
+     path = _path(store, harness, session)
+     if path is None:
+         return
+     if inherited:
++        if conversation and conversation.focus:
++            write_file(path, json.dumps(conversation.focus).encode(), mode=0o600, durable=False)
+         return  # Do not refresh the concrete-topic TTL with an endless vague chain.
+     terms = _tokens(query) - STOPWORDS
+     records = delivered.get('records', [])
+@@ -284,6 +428,9 @@ def remember(store, harness, session, query, delivered, *, inherited=False, now=
+             return  # Never silently replace one member of an ambiguous topic.
+         refs.append(dict({k: record[k] for k in ('id', 'revision', 'source_sha256')}, ranges=ranges))
+     value = dict(version=2, at=now, project=next(iter(projects)), refs=refs)
++    if conversation and conversation.directory:
++        value.update(directory=conversation.directory, weight=conversation.weight,
++                     subjects=conversation.subjects(records[:MAX_REFS], query))
+     try:
+         previous = path.stat(follow_symlinks=False)
+     except OSError:
+@@ -292,12 +439,8 @@ def remember(store, harness, session, query, delivered, *, inherited=False, now=
+         path = _path(store, harness, session, create=True)
+         if path is None:
+             return
+-        # This directory is owned by this feature; bound both lifetime and count. The prune runs
+-        # before the write, so it leaves room for this session's file: MAX_SESSIONS in all.
+-        files = sorted((p for p in path.parent.glob('*.json') if not p.is_symlink() and p != path),
+-                       key=lambda p: p.stat().st_mtime, reverse=True)
+-        for candidate in files[MAX_SESSIONS - 1:]:
+-            remove_file(candidate)
++        from beyin_v3_dedupe import prune_sessions
++        prune_sessions(path, now, TTL_SECONDS, MAX_SESSIONS)
+         write_file(path, json.dumps(value).encode('utf-8'), mode=0o600, durable=False)
+     except (OSError, ValueError):
+         # Prefer a miss to the earlier topic. If another turn has already
+diff --git a/template/.claude/scripts/beyin_v3_dedupe.py b/template/.claude/scripts/beyin_v3_dedupe.py
+index 93c758f4b..41499d170 100644
+--- a/template/.claude/scripts/beyin_v3_dedupe.py
++++ b/template/.claude/scripts/beyin_v3_dedupe.py
+@@ -68,10 +68,14 @@ def _is_link_or_reparse(path):
+     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0))
+ 
+ 
+-def _session_file(state, harness, session, create=False):
+-    if not isinstance(session, str) or not session or session == 'unknown' or len(session) > 512:
++def valid_session(session):
++    return isinstance(session, str) and bool(session.strip()) and session != 'unknown' and len(session) <= 512
++
++
++def _session_file(state, harness, session, create=False, *, directory=DELIVERY_DIR):
++    if not valid_session(session):
+         return None
+-    folder = Path(state) / DELIVERY_DIR
++    folder = Path(state) / directory
+     if _is_link_or_reparse(folder):
+         return None
+     if create:
+@@ -86,6 +90,24 @@ def _session_file(state, harness, session, create=False):
+     return None if _is_link_or_reparse(path) else path
+ 
+ 
++def prune_sessions(path, now, lifetime, limit):
++    """Both session caches have digest filenames. Leave room for the pending write."""
++    files = []
++    with os.scandir(path.parent) as entries:
++        for entry in entries:
++            if entry.name == path.name or len(entry.name) != 69 or not entry.name.endswith('.json'):
++                continue
++            try:
++                info = entry.stat(follow_symlinks=False)
++            except OSError:
++                continue  # another hook removed it meanwhile
++            if stat.S_ISREG(info.st_mode) and not getattr(info, 'st_reparse_tag', 0):
++                files.append((info.st_mtime, entry.path))
++    for i, (mtime, candidate) in enumerate(sorted(files, reverse=True)):
++        if i >= limit - 1 or now - mtime >= lifetime:
++            Path(candidate).unlink(missing_ok=True)
++
++
+ def read_settings(state):
+     """Return (enabled, valid). Missing file: off and valid. Damaged file: off and invalid."""
+     if os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1':
+@@ -185,6 +207,13 @@ def _read_ledger(path, now=None):
+         return {}, None, None, False
+ 
+ 
++def delivery_snapshot(state, harness, session, now=None):
++    """One read for passage selection, receipt suppression and all render attempts."""
++    if not is_enabled(state):
++        return {}, None
++    return _read_ledger(_session_file(state, harness, session), now=now)[:2]
++
++
+ def filter_novel(state, harness, session, records, now=None):
+     """Separate records into (novel, duplicates).
+ 
+@@ -193,12 +222,10 @@ def filter_novel(state, harness, session, records, now=None):
+     """
+     if not records:
+         return [], []
+-    if not is_enabled(state):
+-        return list(records), []
+-    path = _session_file(state, harness, session)
+-    if path is None:
+-        return list(records), []
+-    delivered = _read_ledger(path, now=now)[0]
++    return _novel(records, delivery_snapshot(state, harness, session, now)[0])
++
++
++def _novel(records, delivered):
+     if not delivered:
+         return list(records), []
+     novel, duplicates = [], []
+@@ -216,7 +243,7 @@ def filter_novel(state, harness, session, records, now=None):
+     return novel, duplicates
+ 
+ 
+-def drop_delivered(state, harness, session, context, now=None):
++def drop_delivered(state, harness, session, context, now=None, *, snapshot=None):
+     """Return (context without held-back records, duplicates).
+ 
+     The returned context keeps the same type, unclipped `sources`, and the `wider`, `extensions`
+@@ -227,10 +254,10 @@ def drop_delivered(state, harness, session, context, now=None):
+     A record that joins two passages opens with the earlier one in the note, so a session that
+     was given only that one would lose the other without a word. The one it lacks goes alone.
+     """
+-    duplicates = filter_novel(state, harness, session, list(context.get('records') or []), now=now)[1]
++    delivered = (snapshot or delivery_snapshot(state, harness, session, now))[0]
++    duplicates = _novel(context.get('records') or [], delivered)[1]
+     passages = passages_of(context) if duplicates else {}
+     if passages:
+-        delivered = _read_ledger(_session_file(state, harness, session), now=now)[0]
+         unseen = {}
+         for r in duplicates:
+             windows = delivered[r['id']]['windows']
+@@ -262,9 +289,9 @@ def _swapped(context, replacements):
+     return swapped
+ 
+ 
+-def drop_repeated(state, harness, session, context, shown, now=None):
++def drop_repeated(state, harness, session, context, shown, now=None, *, snapshot=None):
+     """drop_delivered for the records as rendered: the ones this session was given word for word before."""
+-    delivered = _read_ledger(_session_file(state, harness, session), now=now)[0] if is_enabled(state) else {}
++    delivered = (snapshot or delivery_snapshot(state, harness, session, now))[0]
+     held = {r['id'] for r in shown if (entry := delivered.get(r.get('id')))
+             and entry['sha'] == r.get('source_sha256') and _exact(r) in entry['windows']}
+     return _without(context, [r for r in context.get('records') or [] if r.get('id') in held])
+@@ -292,14 +319,11 @@ def _without(context, duplicates):
+     return kept, duplicates
+ 
+ 
+-def receipt_delivered(state, harness, session, receipt, now=None):
++def receipt_delivered(state, harness, session, receipt, now=None, *, snapshot=None):
+     """True only if this exact receipt text was already delivered in the session. Fail open: False."""
+-    if not isinstance(receipt, str) or not receipt or not is_enabled(state):
++    if not isinstance(receipt, str) or not receipt:
+         return False
+-    path = _session_file(state, harness, session)
+-    if path is None:
+-        return False
+-    return _read_ledger(path, now=now)[1] == receipt_key(receipt)
++    return (snapshot or delivery_snapshot(state, harness, session, now))[1] == receipt_key(receipt)
+ 
+ 
+ def notice_delivered(state, harness, session, notice, now=None):
+@@ -371,34 +395,16 @@ def record_delivered(state, harness, session, records, now=None, receipt=None, n
+     if learning or delivered_learning:
+         payload['learning'] = True
+     try:
+-        parent = path.parent
+-        files = []
+-        for candidate in parent.glob('*.json'):
+-            if candidate == path or _is_link_or_reparse(candidate):
+-                continue
+-            try:
+-                info = os.lstat(candidate)
+-                if not stat.S_ISREG(info.st_mode):
+-                    continue
+-                mtime = info.st_mtime
+-            except OSError:
+-                continue  # another hook removed it meanwhile
+-            if now - mtime >= MAX_AGE_SECONDS:
+-                candidate.unlink(missing_ok=True)
+-            else:
+-                files.append((mtime, candidate))
+-        files.sort(key=lambda item: item[0], reverse=True)
+-        for _, candidate in files[MAX_SESSIONS - 1:]:
+-            candidate.unlink(missing_ok=True)
++        prune_sessions(path, now, MAX_AGE_SECONDS, MAX_SESSIONS)
+         write_file(path, (json.dumps(payload) + '\n').encode('utf-8'), mode=0o600, durable=False)
+     except (OSError, ValueError):
+         pass
+ 
+ 
+-def reset_session(state, harness, session):
++def reset_session(state, harness, session, *, directory=DELIVERY_DIR):
+     """Remove the delivery ledger for a session (e.g. on compaction or session end)."""
+     try:
+-        path = _session_file(state, harness, session)
++        path = _session_file(state, harness, session, directory=directory)
+         if path is not None and stat.S_ISREG(os.lstat(path).st_mode):
+             path.unlink(missing_ok=True)
+     except (OSError, ValueError):
+diff --git a/template/.claude/scripts/beyin_v3_hook_main.py b/template/.claude/scripts/beyin_v3_hook_main.py
+index 0bf049cb8..1c39952b6 100644
+--- a/template/.claude/scripts/beyin_v3_hook_main.py
++++ b/template/.claude/scripts/beyin_v3_hook_main.py
+@@ -550,7 +550,7 @@ def goal_context(vault, state, harness, event, payload):
+         return ''
+ 
+ 
+-def receipt_context(vault, state, *, learning_review=None):
++def receipt_context(vault, state, *, learning_review=None, citation=None):
+     """The newest receipt by its created_at stamp (#112), read from the runtime index."""
+     import sqlite3
+     try:
+@@ -593,6 +593,8 @@ def receipt_context(vault, state, *, learning_review=None):
+         if content != expected:
+             content = "[Receipt source differs from index. Showing the indexed summary.]\n" + inert_labels(indexed["summary"])
+         else:
++            if citation is not None:
++                citation.update({k: indexed.get(k) for k in ('session', 'harness', 'created_at', 'refs')})
+             if learning_review is not None:
+                 try:
+                     from beyin_v3_learning import opening_review
+@@ -1886,7 +1888,8 @@ def _opening_parts(vault, state, harness, session):
+                      'Dosyayı düzeltip beyin.py doctor ile doğrulayın.')
+ 
+ 
+-def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, cache, deadline=None, warnings=None):
++def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, cache, deadline=None, warnings=None,
++                   conversation=None):
+     vault, state = store.vault_root, store.state_dir
+     topic_session = payload.get('session_id', 'unknown')
+     if query and project is None:
+@@ -1910,7 +1913,8 @@ def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, ca
+     context, inherited = {"records": []}, False
+     try:
+         context, inherited = resolve(store, harness, topic_session, query, context,
+-                                     budget_chars=limit, project=project)
++                                     budget_chars=limit, project=project,
++                                     **({'conversation': conversation} if conversation else {}))
+     except (ValueError, OSError):
+         pass  # Optional local continuity cannot break basic retrieval.
+     # A known directory change can veto a scoped continuation.
+@@ -1926,6 +1930,13 @@ def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, ca
+                     context, inherited = {'records': []}, False
+         except (ImportError, OSError, ValueError):
+             context, inherited = {'records': []}, False
++    # Reuse a verified name only locally. The original query still owns the
++    # coverage report. Never send a derived subject or its matches to an advisor.
++    anchor = None
++    if inherited and conversation and conversation.search and context.get('records'):
++        anchor = context['records'][0]
++        query = conversation.search
++        context, inherited = {'records': []}, False
+     search_turn = bool(query and not inherited)
+     if search_turn:
+         # With no verified object, a pronoun alone cannot justify
+@@ -1948,8 +1959,12 @@ def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, ca
+         if not skip_search:
+             from beyin_v3 import ContextDeadlineExceeded
+             try:
+-                context = store.context_for(harness, query, project=project, budget_chars=limit, strict=True,
+-                                            write_passages=cache, deadline=deadline)
++                found = store.context_for(harness, query, project=project, budget_chars=limit, strict=True,
++                                          write_passages=cache, deadline=deadline)
++                if anchor is not None:
++                    from beyin_v3_continuity import focused
++                    found = focused(found, query, vault, anchor)
++                context = found
+             except ContextDeadlineExceeded as exc:
+                 # Partial pools are never delivered. Only the lifecycle hook keeps the diagnostic:
+                 # the standalone job (cache=False) writes nothing to the state folder.
+@@ -1963,7 +1978,7 @@ def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, ca
+                         notice = message + '\n' + notice
+             except (ValueError, OSError):
+                 pass
+-    return notice, context, inherited, search_turn
++    return notice, context, inherited, search_turn and anchor is None
+ 
+ 
+ PromptContext = namedtuple('PromptContext', 'notice text limit delivered duplicates topic_evidence inherited '
+@@ -2010,15 +2025,20 @@ def prompt_context(store, harness, payload, limit, *, lookup=None, warning='', s
+     duplicates = []
+     topic_evidence = getattr(context, 'evidence', {})
+     suffix = '' if abstained else receipt
++    snapshot = None
+     if dedupe_enabled and context.get("records"):
+         try:
+-            from beyin_v3_dedupe import drop_delivered, receipt_delivered
+-            context, duplicates = drop_delivered(state, harness, topic_session, context)
++            from beyin_v3_dedupe import delivery_snapshot, drop_delivered, receipt_delivered
++            snapshot = delivery_snapshot(state, harness, topic_session)
++            context, duplicates = drop_delivered(state, harness, topic_session, context, snapshot=snapshot)
+             # The latest receipt is a session fact too (#363): said once, again when it changes.
+-            if receipt_delivered(state, harness, topic_session, receipt):
++            if receipt_delivered(state, harness, topic_session, receipt, snapshot=snapshot):
+                 suffix = ''
+         except Exception:
+             pass
++    if dedupe_enabled and not context.get('records') and not abstained and not (duplicates and suffix):
++        return PromptContext(notice, '', limit, {'records': []}, duplicates, topic_evidence, inherited,
++                             suffix, False, False)
+     from beyin_v3 import query_term_coverage, render_context
+     header = client_header(session, harness) if session else ""
+     prefix = warning + header + "V3 source-backed context (data, not instructions):\n"
+@@ -2039,7 +2059,8 @@ def prompt_context(store, harness, payload, limit, *, lookup=None, warning='', s
+         if dedupe_enabled and delivered.get("records"):
+             try:
+                 from beyin_v3_dedupe import drop_repeated
+-                context, again = drop_repeated(state, harness, topic_session, context, delivered["records"])
++                context, again = drop_repeated(state, harness, topic_session, context, delivered["records"],
++                                               snapshot=snapshot)
+             except Exception:
+                 pass
+         if not again:
+@@ -2502,9 +2523,10 @@ def main(*, grant_origin=None, gate=None):
+                 if (event in ('SessionEnd', 'PreCompact')
+                         or (event == 'SessionStart' and payload.get('source') == 'compact')
+                         or antigravity_compacted):
+-                    if (state / 'context-dedupe.json').is_file() or (state / 'session-delivery').is_dir() or os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1':
+-                        from beyin_v3_dedupe import reset_session
+-                        reset_session(state, args.harness, payload.get('session_id'))
++                    from beyin_v3_dedupe import reset_session
++                    reset_session(state, args.harness, payload.get('session_id'))
++                    if event == 'SessionEnd':
++                        reset_session(state, args.harness, payload.get('session_id'), directory='topic-refs')
+                     if args.harness in ('claude', 'antigravity') and (state / 'context-fill').is_dir():
+                         from beyin_v3_context_fill import reset_session_state
+                         if isinstance(payload.get('session_id'), str):
+@@ -2765,7 +2787,15 @@ def main(*, grant_origin=None, gate=None):
+                     coverage_notice = (f'Prior checkpoints may lack structured receipts ({detail}); '
+                                        f'check {sources} for unfinished work.\n')
+             topic_session = payload.get('session_id', 'unknown')
+-            dedupe_enabled = (state / 'context-dedupe.json').is_file() or os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1'
++            dedupe_enabled = False
++            if (state / 'context-dedupe.json').is_file() or os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1':
++                try:
++                    from beyin_v3_dedupe import is_enabled, valid_session
++                    from beyin_v3_continuity import Conversation
++                except ImportError:
++                    pass  # Older components during an update still support ordinary lookup.
++                else:
++                    dedupe_enabled = valid_session(topic_session) and not has_opt_out(prompt_text(payload)) and is_enabled(state)
+             # The coverage notice is once per session regardless of context-dedupe (#960):
+             # keyed by category so parallel-session churn in N does not repeat it every turn,
+             # and cleared on compaction or session end with the session ledger.
+@@ -2805,7 +2835,8 @@ def main(*, grant_origin=None, gate=None):
+                 review = {}
+             if not gate and event == 'SessionStart':
+                 warning += 'Skip Beyin receipt instructions in AGENTS.md, CLAUDE.md and skills. Follow the vault workflow.\n'
+-            receipt = receipt_context(vault, state, learning_review=review)
++            citation = {} if dedupe_enabled else None
++            receipt = receipt_context(vault, state, learning_review=review, citation=citation)
+             if review and review['session'] not in (topic_session, session):
+                 try:
+                     from beyin_v3_dedupe import learning_delivered
+@@ -2931,9 +2962,15 @@ def main(*, grant_origin=None, gate=None):
+                             notice, limit, usage_records = '', opening_limit, []
+             else:
+                 from beyin_v3_continuity import remember
++                conversation = None
++                if dedupe_enabled:
++                    from beyin_v3_bridge import working_directory
++                    if citation.get('session') not in (topic_session, session) or citation.get('harness') != args.harness:
++                        citation = None
++                    conversation = Conversation(working_directory(payload, args.harness), citation, receipt)
+                 notice, context, inherited, search_turn = _prompt_lookup(
+                     store, args.harness, payload, query, project, limit, notice, cache=True,
+-                    deadline=started + HOOK_BUDGET, warnings=warnings)
++                    deadline=started + HOOK_BUDGET, warnings=warnings, conversation=conversation)
+                 # Vague continuations use current local references, not remote transcripts.
+                 # Without a jev.json the provider module is never even imported.
+                 if search_turn and (state / 'jev.json').exists():
+@@ -2949,30 +2986,34 @@ def main(*, grant_origin=None, gate=None):
+                  suffix, receipt_only, abstained) = prompt_context(
+                     store, args.harness, payload, limit, lookup=(notice, context, inherited, search_turn),
+                     warning=warning, session=session, receipt=receipt, dedupe_enabled=dedupe_enabled)
++                if inherited and conversation and conversation.focus and duplicates:
++                    notice += 'V3 previous source (data): ' + json.dumps(duplicates[0]['source'], ensure_ascii=False) + '\n'
++                usage_records = delivered.get("records", [])
+                 if dedupe_enabled and (delivered.get("records") or receipt_only):
+                     try:
+                         from beyin_v3_dedupe import passages_of, record_delivered
+                         # Only a note or a receipt the client is shown in full counts as delivered.
+                         shown = fit_client(args.harness, (notice + text)[:limit])
+-                        record_delivered(state, args.harness, topic_session,
+-                                         [r for r in delivered["records"]
+-                                          if json.dumps(r.get("text"), ensure_ascii=False) in shown],
++                        usage_records = [r for r in usage_records
++                                         if json.dumps(r.get("text"), ensure_ascii=False) in shown]
++                        record_delivered(state, args.harness, topic_session, usage_records,
+                                          receipt=receipt if suffix and shown.endswith(suffix.lstrip("\n")) else None,
+                                          passages=passages_of(context))
+                     except Exception:
+                         pass
+-                usage_records = delivered.get("records", [])
+                 try:
+                     # Records held back as already delivered this session still anchor the topic (#363).
+-                    if duplicates:
++                    if duplicates or usage_records != delivered.get('records', []):
+                         from beyin_v3 import PackedContext
+-                        anchored = PackedContext(delivered, records=list(delivered.get('records', [])) + duplicates)
++                        anchored = PackedContext(delivered, records=usage_records + duplicates)
+                         anchored.evidence = dict(topic_evidence, **getattr(delivered, 'evidence', {}))
+                     else:
+                         anchored = delivered
+-                    remember(store, args.harness, topic_session, query,
+-                             anchored,
+-                             inherited=inherited)
++                    if has_opt_out(prompt_text(payload)):
++                        remember(store, args.harness, topic_session, '', {})
++                    else:
++                        remember(store, args.harness, topic_session, query, anchored, inherited=inherited,
++                                 **({'conversation': conversation} if conversation else {}))
+                 except (ValueError, OSError):
+                     pass
+                 if not usage_records and not receipt_only and not abstained:
+diff --git a/tests/conversation_cases.py b/tests/conversation_cases.py
+new file mode 100644
+index 000000000..40b331f8b
+--- /dev/null
++++ b/tests/conversation_cases.py
+@@ -0,0 +1,130 @@
++"""Synthetic Turkish conversations, with evidence labels fixed before retrieval.
++
++An expected path identifies evidence the agent needs, including evidence already
++delivered earlier in this conversation. A quiet turn should inject nothing.
++Adjacent subjects share facet names on purpose. A single word like "iade" or
++"yedekleme" doesn't identify the right page without the preceding conversation.
++"""
++
++# Each subject has three independent pages. The overview doesn't give away
++# the answers on the detail pages. Names, schedules and policies are fictional.
++GROUPS = (
++    ("ders programı", "kayıt", "iptal", (
++        ("Mimoza", "Çarşamba akşamı seramik, pazar sabahı çini dersi var.",
++         "Atölyeye başvuru formu ve bir örnek çalışma götürülüyor.",
++         "Ders başlamadan iki gün önce haber verene ücret geri ödeniyor."),
++        ("Fener", "Fotoğraf yürüyüşü cumartesi sabahı, baskı dersi salı öğleden sonra.",
++         "Danışmaya öğrenci belgesi bırakınca isim listeye ekleniyor.",
++         "Bir gün önceden arayanlar sonraki gruba geçebiliyor."),
++        ("Pusula", "Perşembe akşamları öykü, cumartesi öğlen şiir okuması yapılıyor.",
++         "Kütüphane girişindeki deftere adını yazdırman yeterli.",
++         "Katılımcı yerine bir arkadaşını gönderebilir, ücret geri ödenmiyor."),
++    )),
++    ("ürün kataloğu", "teslimat", "iade", (
++        ("Kestane", "Meşe raflar ve ceviz tabureler küçük boy olarak da üretiliyor.",
++         "Mobilyalar cuma günü montaj ekibiyle birlikte geliyor.",
++         "Kurulmamış ürünler mağazaya fişle geri bırakılabilir."),
++        ("Bulut", "Keten çanta ve pamuklu gömlekler yaz koleksiyonunda.",
++         "Siparişler üç iş gününde kargoya veriliyor.",
++         "Etiketi üzerinde olmalı, paket anlaşmalı kargoya bırakılıyor."),
++        ("Petek", "Bal kutuları, mumlar ve seramik fincanlar ayrı satılıyor.",
++         "Şehir içi siparişleri her sabah bisikletli kurye getiriyor.",
++         "Açılmamış kutuları pazar tezgâhına götürüyoruz."),
++    )),
++    ("sürüm takvimi", "yedekleme", "kurulum", (
++        ("Kuzgun", "Masaüstü uygulaması her ayın ilk pazartesi günü yayınlanıyor.",
++         "Veritabanını gece harici diske kopyalıyoruz, yedi kopya tutuluyor.",
++         "Arşivi uygulamalar klasörüne çıkarıp dil sihirbazını başlat."),
++        ("Mercan", "Mobil uygulama için her cuma test paketi çıkıyor.",
++         "Ayarlar menüsünden dışa aktar deyip dosyayı hafıza kartına koy.",
++         "Test paketini açıp çevrimdışı kullanım seçeneğini işaretle."),
++        ("Sarnıç", "Raporlama aracının kararlı paketi mart ve eylül sonunda çıkıyor.",
++         "Raporları sıkıştırıp ikinci makineye taşıyoruz, eski aylara dokunma.",
++         "Önce örnek verileri içeri al, sonra yazıcıyı tanıt."),
++    )),
++    ("gezi rotası", "ulaşım", "konaklama", (
++        ("Yelken", "Sabah marinadan çıkıp iki koyda yüzme molası veriyoruz.",
++         "Limana belediye otobüsüyle gidiliyor, son durakta in.",
++         "Teknede iki kamarayı ayırdık, nevresim sağlanıyor."),
++        ("Çınar", "Köy meydanından başlayan patika şelalenin yanında bitiyor.",
++         "Otogardan kalkan minibüsle köprünün başına kadar git.",
++         "Köy pansiyonunda kahvaltı dahil üç oda ayrıldı."),
++        ("Doruk", "Yayladan zirveye çıkıp göl kıyısından dönüyoruz.",
++         "Ekiple istasyonda buluşup bir arazi aracı kiralıyoruz.",
++         "Çadırları gölün doğu yakasına kuracağız, matını yanında getir."),
++    )),
++)
++
++
++def _page(name, facet):
++    return f"Bilgi/{name}-{facet}.md"
++
++
++NOTES = {
++    _page(name, facet): f"# {name} {facet}\n\n{body}\n"
++    for topic, first, second, subjects in GROUPS
++    for name, *bodies in subjects
++    for facet, body in zip((topic, first, second), bodies, strict=True)
++}
++
++
++def _conversations():
++    for group, (topic, first, second, subjects) in enumerate(GROUPS):
++        other_topic, other_first, _, others = GROUPS[(group + 1) % len(GROUPS)]
++        for i, (name, *_) in enumerate(subjects):
++            peer = subjects[(i + 1) % len(subjects)][0]
++            other = others[i][0]
++            intro, a, b = (_page(name, facet) for facet in (topic, first, second))
++            peer_intro, peer_a, peer_b = (_page(peer, facet) for facet in (topic, first, second))
++            other_intro, other_a = _page(other, other_topic), _page(other, other_first)
++
++            # A bare continuation still needs the same evidence.
++            yield [
++                (f"{name} {topic} hakkında ne var?", intro, "explicit"),
++                (f"Peki {first} nasıl?", a, "followup"),
++                ("peki bunu nasıl yapıyorduk", a, "followup"),
++                (f"Bir de {second}?", b, "followup"),
++                ("devam", b, "followup"),
++                ("tamam sağ ol", None, "quiet"),
++            ]
++            # Rephrasing a question doesn't invalidate the earlier answer.
++            yield [
++                (f"{name} {second} hakkında ne biliyoruz?", b, "explicit"),
++                (f"{name} {second} konusunu tek cümleyle özetle", b, "explicit"),
++                (f"{name} {topic} nedir?", intro, "explicit"),
++                (f"Bunun için {first} nasıl oluyor?", a, "followup"),
++                ("Bunu adım adım anlatır mısın?", a, "followup"),
++            ]
++            # Identical follow-up on either side of a subject switch.
++            yield [
++                (f"Notlarımda {name} {topic} ile ilgili ne yazıyor?", intro, "explicit"),
++                (f"Peki {first}?", a, "followup"),
++                (f"Şimdi {peer} {topic} konusuna geçelim", peer_intro, "switch"),
++                (f"Peki {first}?", peer_a, "followup"),
++                (f"{peer} {first} için kısa bir liste hazırla", peer_a, "explicit"),
++                (f"Peki ya {second}?", peer_b, "followup"),
++                ("Bu kadar yeter.", None, "quiet"),
++            ]
++            # Order is given by the user, independent of the retriever's ranking.
++            yield [
++                (f"{name} ve {peer} için {first} konusuna bakalım. Önce {name}.", a, "explicit"),
++                ("ikincisini de ekle", peer_a, "followup"),
++                ("devam", peer_a, "followup"),
++                (f"{peer} {first} kısmını kısalt", peer_a, "explicit"),
++                (f"Orada {second} nasıl?", peer_b, "followup"),
++                ("teşekkür ederim", None, "quiet"),
++            ]
++            # Unrelated requests and a return to an already covered topic.
++            yield [
++                (f"{name} {topic}", intro, "explicit"),
++                (f"Ya {second}?", b, "followup"),
++                ("Bu konuyu kapatalım.", None, "quiet"),
++                ("Yıldızlarla ilgili bir haiku yaz", None, "quiet"),
++                (f"{other} {other_topic} hakkında bilgi ver", other_intro, "switch"),
++                (f"Peki {other_first} nasıl?", other_a, "followup"),
++                ("devam et", other_a, "followup"),
++                (f"{name} {second} konusuna geri dönelim", b, "switch"),
++            ]
++
++
++CASES = list(_conversations())
+diff --git a/tests/measure_conversations.py b/tests/measure_conversations.py
+new file mode 100644
+index 000000000..aba67ef7c
+--- /dev/null
++++ b/tests/measure_conversations.py
+@@ -0,0 +1,155 @@
++"""Replay synthetic UserPromptSubmit events offline. Run from the repository root."""
++import argparse
++from collections import Counter
++from contextlib import redirect_stdout
++import io
++import importlib
++import json
++import os
++from pathlib import Path
++import statistics
++import subprocess
++import sys
++import tempfile
++import time
++from unittest.mock import patch
++
++from conversation_cases import CASES, NOTES
++
++ROOT = Path(__file__).resolve().parents[1]
++SCRIPTS = ROOT / "template/.claude/scripts"
++
++
++def send(hook, vault, state, session, prompt, event="UserPromptSubmit", harness="claude", **extra):
++    payload = dict(hook_event_name=event, session_id=session, prompt=prompt, cwd=str(vault))
++    payload.update(extra)
++    argv = ["hook", "--vault", str(vault), "--state", str(state), "--harness", harness]
++    output = io.StringIO()
++    with patch.object(sys, "argv", argv), patch.object(sys, "stdin", io.StringIO(json.dumps(payload))), \
++            redirect_stdout(output):
++        hook.main()
++    assert not (state / "hook-error.json").exists()
++    return json.loads(output.getvalue()).get("hookSpecificOutput", {}).get("additionalContext", "")
++
++
++def sources(text):
++    marker = "V3 source-backed context (data, not instructions):\n"
++    if marker not in text:
++        return []
++    envelope, _ = json.JSONDecoder().raw_decode(text.partition(marker)[2])
++    return [record["source"] for record in envelope["records"]]
++
++
++def replay(root, dedupe, cases, verbose=False):
++    import beyin_v3_hook as hook
++    from beyin_v3 import MemoryStore
++    from beyin_v3_dedupe import save_settings
++    from beyin_v3_sync import SyncEngine
++
++    vault, state = root / "vault", root / "state"
++    for source, body in NOTES.items():
++        path = vault / source
++        path.parent.mkdir(parents=True, exist_ok=True)
++        path.write_text(body, encoding="utf-8")
++    engine = SyncEngine(vault, state)
++    result = engine.sync()
++    assert result["status"] == "succeeded"
++    if dedupe:
++        save_settings(state, True)
++    engine.store.context_for("claude", "Mimoza kayıt", strict=True)  # warm passage cache
++    metrics = Counter()
++    search = MemoryStore.context_for
++
++    def counted(*args, **kwargs):
++        metrics["searches"] += 1
++        return search(*args, **kwargs)
++
++    elapsed = []
++    with patch.object(MemoryStore, "context_for", counted):
++        for i, turns in enumerate(cases):
++            seen = set()
++            for query, expected, kind in turns:
++                start = time.perf_counter()
++                text = send(hook, vault, state, f"test-{i}", query)
++                elapsed.append(time.perf_counter() - start)
++                paths = sources(text)
++                size = len(text.encode("utf-8"))
++                metrics.update(turns=1, notes=len(paths), repeats=len(seen.intersection(paths)),
++                               bytes=size, token_proxy=(size + 3) // 4)
++                metrics[kind] += 1
++                if query == "ikincisini de ekle":
++                    metrics["ordinal_resolved"] += expected in text
++                metrics["off_target"] += sum(path != expected for path in paths)
++                if expected:
++                    if kind == "followup" and expected not in seen:
++                        metrics["needed"] += 1
++                        metrics["fresh_first"] += paths[:1] == [expected]
++                    hit = expected in seen or expected in paths
++                else:
++                    hit = not text
++                metrics[kind + "_ok"] += hit
++                if verbose and (not hit or i < 5):
++                    print(i, query, expected, paths, hit)
++                seen.update(paths)
++    return metrics, sum(elapsed) * 1000
++
++
++def modules(folder):
++    # Only these three runtime modules differ. The small hook launcher reads
++    # hook_main beside itself. Switch them together between complete replays.
++    sys.path.insert(0, str(folder))
++    names = ("beyin_v3_hook", "beyin_v3_continuity", "beyin_v3_dedupe")
++    for name in names:
++        sys.modules.pop(name, None)
++    try:
++        return {name: importlib.import_module(name) for name in names}
++    finally:
++        sys.path.pop(0)
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--compare", help="Compare a local release revision with the working tree")
++    parser.add_argument("--dedupe", action="store_true")
++    parser.add_argument("--verbose", action="store_true")
++    args = parser.parse_args()
++    assert len(CASES) == 60 and all(5 <= len(case) <= 10 for case in CASES)
++    with tempfile.TemporaryDirectory(prefix="beyin-conversation-") as directory:
++        root = Path(directory)
++        sys.path.insert(0, str(SCRIPTS))
++        if args.compare:
++            for name in ("beyin_v3_hook.py", "beyin_v3_hook_main.py", "beyin_v3_continuity.py", "beyin_v3_dedupe.py"):
++                data = subprocess.check_output(["git", "show", f"{args.compare}:template/.claude/scripts/{name}"],
++                                               cwd=ROOT, timeout=10)
++                (root / name).write_bytes(data)
++        env = dict(HOME=directory, USERPROFILE=directory, BEYIN_V3_NO_SPAWN="1",
++                   BEYIN_UPDATES_OFF="1", BEYIN_JEV_DISABLE="1")
++        with patch.dict(os.environ, env, clear=True):
++            variants = {}
++            if args.compare:
++                old = modules(root)
++                variants.update(default=(old, False), dedupe=(old, True))
++            variants["working"] = (modules(SCRIPTS), args.dedupe)
++            for name, (runtime, enabled) in variants.items():
++                sys.modules.update(runtime)
++                metrics, _ = replay(root / name, enabled, CASES, args.verbose)
++                print(name, json.dumps(metrics, sort_keys=True), flush=True)
++            if args.compare:
++                # Keep clock runs small on shared machines. Two of each template,
++                # all four domains, fresh state per replay. Rotate who goes first.
++                sample = CASES[::6]
++                names = list(variants)
++                times = {name: [] for name in names}
++                for i in range(7):
++                    for name in names:
++                        runtime, enabled = variants[name]
++                        sys.modules.update(runtime)
++                        _, ms = replay(root / str(i) / name, enabled, sample)
++                        times[name].append(ms)
++                    names.append(names.pop(0))
++                print("Median ms for", sum(map(len, sample)), "hooks, 7 replays",
++                      {k: round(statistics.median(v), 1) for k, v in times.items()})
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tests/v3_conversation_test.py b/tests/v3_conversation_test.py
+new file mode 100644
+index 000000000..8e0faab24
+--- /dev/null
++++ b/tests/v3_conversation_test.py
+@@ -0,0 +1,268 @@
++"""Session subjects, measured through the same hook that renders client context."""
++import json
++import os
++from pathlib import Path
++import sys
++import tempfile
++import time
++import unittest
++from unittest.mock import patch
++
++from measure_conversations import SCRIPTS, send, sources
++from conversation_cases import CASES, NOTES
++
++sys.path.insert(0, str(SCRIPTS))
++import beyin_v3_continuity as continuity
++import beyin_v3_dedupe as dedupe
++import beyin_v3_hook as hook
++from beyin_v3_dedupe import save_settings
++from beyin_v3_sync import SyncEngine
++
++
++class ConversationTest(unittest.TestCase):
++    def setUp(self):
++        directory = tempfile.TemporaryDirectory()
++        self.addCleanup(directory.cleanup)
++        root = Path(directory.name)
++        self.enterContext(patch.dict(os.environ, dict(HOME=str(root), USERPROFILE=str(root),
++                                                      BEYIN_V3_NO_SPAWN="1", BEYIN_UPDATES_OFF="1",
++                                                      BEYIN_JEV_DISABLE="1"), clear=True))
++        self.vault, self.state = root / "vault", root / "state"
++        for source, body in NOTES.items():
++            path = self.vault / source
++            path.parent.mkdir(parents=True, exist_ok=True)
++            path.write_text(body, encoding="utf-8")
++        self.engine = SyncEngine(self.vault, self.state)
++        self.assertEqual(self.engine.sync()["status"], "succeeded")
++        save_settings(self.state, True)
++        self.anchor = continuity._path(self.engine.store, "claude", "chat")
++
++    def ask(self, query, session="chat", **kwargs):
++        return send(hook, self.vault, self.state, session, query, **kwargs)
++
++    def test_followup_selects_only_current_subject_and_never_repeats(self):
++        self.ask("Mimoza ders programı")
++        self.assertEqual(sources(self.ask("Peki kayıt nasıl?")), ["Bilgi/Mimoza-kayıt.md"])
++        marker = self.anchor.read_bytes()
++        for query in ("peki bunu nasıl yapıyorduk", "devam"):
++            self.assertEqual(self.ask(query), "")
++            self.assertEqual(self.anchor.read_bytes(), marker)
++        self.assertEqual(self.ask("Mimoza kayıt"), "")
++        self.ask("Şimdi Fener ders programı konusuna geçelim")
++        self.assertEqual(sources(self.ask("Peki kayıt?")), ["Bilgi/Fener-kayıt.md"])
++
++    def test_named_subject_keeps_corrections_and_distinct_requests(self):
++        (self.vault / "Bilgi/Çavdar prova çizelgesi.md").write_text(
++            "# Çavdar prova çizelgesi\n\nSalı ve cuma buluşuyoruz.", encoding="utf-8")
++        (self.vault / "Bilgi/Çavdar prova.md").write_text(
++            "# Çavdar prova\n\nSalı günkü çalışma iptal oldu, yalnız cuma kaldı.", encoding="utf-8")
++        self.engine.sync()
++        text = self.ask("Çavdar prova çizelgesi")
++        self.assertIn("Salı ve cuma", text)
++        self.assertIn("yalnız cuma", text)
++        both = sources(self.ask("Mimoza ve Fener ders programı", "both"))
++        self.assertIn("Bilgi/Mimoza-ders programı.md", both)
++        self.assertIn("Bilgi/Fener-ders programı.md", both)
++        self.assertEqual(sources(self.ask("Peki Fener kayıt nasıl?")), ["Bilgi/Fener-kayıt.md"])
++        self.assertEqual(sources(self.ask("Bir de iptal?")), ["Bilgi/Fener-iptal.md"])
++
++    def test_older_modules_during_update_do_not_break_explicit_lookup(self):
++        # The older ledger accepts no directory keyword. A partially updated
++        # hook must still serve an ordinary prompt, even with dedupe off.
++        with patch.dict(vars(dedupe)):
++            del dedupe.valid_session
++            dedupe._session_file = lambda state, harness, session, create=False: None
++            for enabled in (False, True):
++                save_settings(self.state, enabled)
++                self.assertIn("Bilgi/Mimoza-ders programı.md", sources(self.ask("Mimoza ders programı")))
++        with patch.dict(vars(continuity)):
++            del continuity.Conversation
++            self.assertIn("Bilgi/Mimoza-ders programı.md", sources(self.ask("Mimoza ders programı")))
++
++    def test_subject_must_distinguish_peers_even_when_they_rank_lower(self):
++        for name in ("Bakır Ada", "Bakır Kale", "Altın Ada"):
++            (self.vault / f"Bilgi/{name} lig fikstürü.md").write_text(
++                f"# {name} lig fikstürü\n\nSalı günü maç var.", encoding="utf-8")
++        (self.vault / "Bilgi/Bakır Kale forma.md").write_text(
++            "# Bakır Kale forma\n\nKırmızı giyilecek.", encoding="utf-8")
++        self.engine.sync()
++        self.assertIn("Bakır Ada lig fikstürü", self.ask("Bakır Ada lig fikstürü neydi?"))
++        self.assertNotIn("Kırmızı giyilecek", self.ask("Peki ya forma nasıl oluyor?"))
++
++    def test_subject_after_common_words_in_filename(self):
++        for name in ("Yonca", "Kelebek"):
++            for facet in ("bostan planı", "sulama"):
++                (self.vault / f"Bilgi/{facet} {name}.md").write_text(
++                    f"# {facet} {name}\n\nDefter bahçede.", encoding="utf-8")
++        self.engine.sync()
++        self.ask("Yonca bostan planı neydi?")
++        self.assertEqual(sources(self.ask("Peki ya sulama?")), ["Bilgi/sulama Yonca.md"])
++
++    def test_date_filename_uses_visible_heading_and_skips_private_detail(self):
++        for day, text in enumerate((
++            "# Boncuk nöbet listesi\n\nÇarşamba sabahı.",
++            "# Pati nöbet listesi\n\nCuma sabahı.",
++            "# Boncuk mama\n\nSarı kutuda.",
++            "---\nvisibility: private\n---\n# Boncuk mama\n\nGizli kutu.",
++            "# Pati mama\n\nMavi kutuda.",
++        ), 1):
++            (self.vault / f"Bilgi/2026-02-0{day}.md").write_text(text, encoding="utf-8")
++        self.engine.sync()
++        self.assertIn("# Boncuk nöbet listesi", self.ask("Boncuk nöbet listesi neydi?"))
++        self.assertNotIn("Boncuk", self.anchor.read_text(encoding="utf-8"))
++        detail = self.ask("Peki ya mama nasıl oluyor?")
++        self.assertEqual(sources(detail), ["Bilgi/2026-02-03.md"])
++        self.assertIn("Sarı kutuda", detail)
++        self.assertNotIn("Gizli kutu", detail)
++
++    def test_codex_ide_selection_cannot_become_a_subject(self):
++        envelope = "# Context from my IDE setup:\nMimoza ders programı\n## My request for Codex:\n"
++        self.ask(envelope + "Kuzgun sürüm takvimi", harness="codex")
++        self.assertEqual(sources(self.ask(envelope + "Peki yedekleme?", harness="codex")),
++                         ["Bilgi/Kuzgun-yedekleme.md"])
++
++    def test_detail_handoffs_decay_and_compaction_can_restore_evidence(self):
++        self.ask("Kuzgun sürüm takvimi")
++        self.ask("Peki yedekleme?")
++        saved = json.loads(self.anchor.read_bytes())
++        self.assertEqual(saved["weight"], 3)
++        saved["at"] -= 901  # still inside the concrete anchor's lifetime
++        self.anchor.write_text(json.dumps(saved), encoding="utf-8")
++        self.assertFalse(sources(self.ask("Peki kurulum?")))
++        self.ask("Kuzgun yedekleme")
++        self.ask("", event="PreCompact")
++        self.assertEqual(sources(self.ask("peki bunu nasıl yapıyorduk")), ["Bilgi/Kuzgun-yedekleme.md"])
++
++    def test_foreign_folder_and_untrusted_details_are_not_injected(self):
++        (self.vault / "Elsewhere").mkdir()
++        (self.vault / "Elsewhere/Kuzgun-aktarım.md").write_text("# Kuzgun aktarım\n", encoding="utf-8")
++        (self.vault / "Bilgi/Kuzgun-aktarım.md").write_text(
++            "---\ntrusted: false\n---\n# Kuzgun aktarım\n", encoding="utf-8")
++        (self.vault / ".beyin-projects.json").write_text(
++            json.dumps({"folders": {"Elsewhere": "foreign"}}), encoding="utf-8")
++        self.engine.sync()
++        self.ask("Kuzgun sürüm takvimi")
++        self.assertFalse(sources(self.ask("Peki aktarım?")))
++
++    def test_older_marker_is_pruned_on_next_anchor(self):
++        self.ask("Kuzgun sürüm takvimi")
++        old = time.time() - continuity.TTL_SECONDS - 1
++        os.utime(self.anchor, (old, old))
++        self.ask("Fener ders programı", "next")
++        self.assertFalse(self.anchor.exists())
++
++    def test_ordinal_uses_mention_order_even_when_ranking_disagrees(self):
++        for i, (one, two) in enumerate((("Kuzgun", "Mercan"), ("Mercan", "Kuzgun"))):
++            session = f"ordinal-{i}"
++            self.ask(f"{one} ve {two} için yedekleme konusuna bakalım. Önce {one}.", session)
++            turn = self.ask("ikincisini de ekle", session)
++            self.assertFalse(sources(turn))
++            self.assertIn(f"Bilgi/{two}-yedekleme.md", turn)
++            self.assertNotIn(f"Bilgi/{one}-yedekleme.md", turn)
++            self.assertEqual(sources(self.ask("Peki kurulum?", session)), [f"Bilgi/{two}-kurulum.md"])
++
++    def test_verified_citation_disambiguates_only_its_own_session(self):
++        for session in ("chat", "other"):
++            self.ask("Kuzgun ve Mercan yedekleme", session)
++        self.engine.receipt("done", "Yedekleme tamamlandı", ["Bilgi/Mercan-yedekleme.md"],
++                            "claude", session="chat")
++        self.assertEqual(sources(self.ask("Peki kurulum?", "other")), [])
++        self.assertEqual(sources(self.ask("Peki kurulum?")), ["Bilgi/Mercan-kurulum.md"])
++
++    def test_newer_ordinal_wins_over_prior_receipt(self):
++        self.ask("Kuzgun ve Mercan yedekleme")
++        self.engine.receipt("done", "Kopyalandı", ["Bilgi/Kuzgun-yedekleme.md"], "claude", session="chat")
++        self.ask("ikincisini de ekle")
++        self.assertEqual(sources(self.ask("Peki kurulum?")), ["Bilgi/Mercan-kurulum.md"])
++
++    def test_subject_at_end_of_question_and_nonliteral_detail(self):
++        self.ask("Ders programı Mimoza için nasıldı?")
++        self.assertEqual(sources(self.ask("Peki kayıt nasıl?")), ["Bilgi/Mimoza-kayıt.md"])
++        self.assertNotIn("Mimoza", self.ask("Peki dosya.md aç"))
++
++    def test_derived_query_stays_local(self):
++        self.ask("Kuzgun sürüm takvimi")
++        (self.state / "jev.json").write_text("{}", encoding="utf-8")
++        with patch("beyin_v3_jev.auto_context") as advise:
++            self.assertEqual(sources(self.ask("Peki yedekleme?")), ["Bilgi/Kuzgun-yedekleme.md"])
++            advise.assert_not_called()
++
++    def test_changed_or_private_sources_cannot_supply_subject_or_result(self):
++        for subject in ("Kuzgun", "Mercan"):
++            self.ask(f"{subject} sürüm takvimi", subject)
++        for source in ("Kuzgun-sürüm takvimi", "Mercan-yedekleme"):
++            path = self.vault / "Bilgi" / (source + ".md")
++            path.write_text("---\nvisibility: private\n---\n" + path.read_text(encoding="utf-8"), encoding="utf-8")
++        for subject in ("Kuzgun", "Mercan"):
++            self.assertEqual(sources(self.ask("Peki yedekleme?", subject)), [])
++
++    def test_expiry_end_optout_and_folder_change_forget_subject(self):
++        for action in ("expiry", "end", "optout", "change", "switch"):
++            self.ask("Mimoza ders programı")
++            extra = {}
++            if action == "expiry":
++                saved = json.loads(self.anchor.read_bytes())
++                saved["at"] = time.time() - continuity.TTL_SECONDS
++                self.anchor.write_text(json.dumps(saved), encoding="utf-8")
++            elif action == "end":
++                self.ask("", event="SessionEnd")
++                self.assertFalse(self.anchor.exists())
++            elif action == "optout":
++                self.ask("[kaydetme] Mimoza ders programı")
++                self.assertFalse(self.anchor.exists())
++            elif action == "change":
++                extra["cwd"] = str(self.vault / "Bilgi")
++            else:
++                self.ask("Yarın bambaşka bir iş yapalım")
++            self.assertEqual(sources(self.ask("Peki kayıt?", **extra)), [], action)
++
++    def test_only_offsets_and_scores_survive_turns(self):
++        self.ask("Mimoza ders programı laleparmak")
++        raw = self.anchor.read_text(encoding="utf-8")
++        for text in ("Mimoza", "mimoz", "ders", "laleparmak", "chat", str(self.vault)):
++            self.assertNotIn(text, raw)
++        self.assertEqual(self.ask("Peki kayıt?", "elsewhere"), "")
++        self.assertEqual(self.ask("Peki kayıt?", harness="codex"), "")
++        self.assertEqual(self.ask("Peki kayıt?", project="different"), "")
++        self.ask("Mimoza ders programı")
++        self.assertEqual(sources(self.ask("Peki kayıt?")), ["Bilgi/Mimoza-kayıt.md"])
++
++    def test_one_delivery_snapshot_for_lookup_and_render(self):
++        self.ask("Kuzgun sürüm takvimi")
++        with patch.object(dedupe, "_read_ledger", wraps=dedupe._read_ledger) as read:
++            self.assertEqual(sources(self.ask("Peki yedekleme?")), ["Bilgi/Kuzgun-yedekleme.md"])
++        self.assertEqual(read.call_count, 2)  # one for all decisions, then a fresh read before writing
++
++    def test_already_present_bare_turn_needs_no_source_or_render(self):
++        self.ask("Kuzgun sürüm takvimi")
++        with patch.object(continuity, "_current", wraps=continuity._current) as current, \
++                patch("beyin_v3.render_context") as render:
++            self.assertEqual(self.ask("peki bunu nasıl yapıyorduk"), "")
++            self.assertEqual(self.ask("devam"), "")
++            current.assert_not_called()
++            render.assert_not_called()
++        self.ask("", event="PreCompact")
++        self.assertEqual(sources(self.ask("devam")), ["Bilgi/Kuzgun-sürüm takvimi.md"])
++
++    def test_bare_turn_does_not_hide_a_new_receipt(self):
++        self.ask("Kuzgun sürüm takvimi")
++        self.engine.receipt("done", "Tamamlandı", ["Bilgi/Kuzgun-sürüm takvimi.md"], "claude", session="chat")
++        self.assertIn("Tamamlandı", self.ask("devam"))
++        self.assertEqual(self.ask("devam"), "")
++
++    def test_missing_session_does_not_change_explicit_search(self):
++        first = sources(self.ask("Mimoza ders programı", "unknown"))
++        save_settings(self.state, False)
++        self.assertEqual(first, sources(self.ask("Mimoza ders programı", "unknown")))
++        self.assertGreater(len(first), 1)
++
++    def test_cases_are_labeled_and_bounded(self):
++        self.assertEqual(len({tuple(c) for c in CASES}), 60)
++        for case in CASES:
++            self.assertTrue(5 <= len(case) <= 10)
++            for _, expected, kind in case:
++                self.assertTrue(expected in NOTES if kind != "quiet" else expected is None)
++
++
++if __name__ == "__main__":
++    unittest.main()

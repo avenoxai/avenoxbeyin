@@ -1,0 +1,866 @@
+diff --git a/HAKEM.md b/HAKEM.md
+new file mode 100644
+index 000000000..c1fa66dc6
+--- /dev/null
++++ b/HAKEM.md
+@@ -0,0 +1,46 @@
++MERGE AFTER CHANGES (shared title scale and regression test)
++
++Both changes are in this worktree. I would merge the repaired scorer for explicit lookups.
++The large gain is real on the author's templates. I found little change in everyday use.
++
++## First result correct
++
++| Synthetic trial | Before | Lane | Repaired |
++| --- | ---: | ---: | ---: |
++| Author's holdout as reported | 145/348 | 276/348 | — |
++| My replay of that holdout | 145/348 | 276/348 | 276/348 |
++| Independently written Turkish subset of that replay | 46/60 | 45/60 | 45/60 |
++| My 83-note vault with short reminders | 17/36 | 19/36 | 23/36 |
++| My 253-note vault with long background notes | 21/36 | 19/36 | 23/36 |
++| Separate 36-note household vault | 18/25 | 18/25 | 18/25 |
++
++I compared b29a5981a with 6532c074f and the repair on Python 3.11.14.
++The replay used pre-packing scores. All 12 unanswered controls still returned results.
++All 288 generated positives name a team with its own note. They account for all 132 gains.
++
++My trials used explicit retrieve with five slots. I reused the same 36 Turkish queries at both sizes.
++They cover 12 everyday questions, 12 named subjects and 12 overlapping titles, each with a near miss.
++At 8,000 characters all versions put all 36 targets in the first three and delivered 20/24 complete
++answer sentences. With balanced sharing at 2,400 characters that fell to 12/24 for all three.
++In the household vault only two targets moved, both from third to second. Mean packed size stayed
++at 1,568 characters. Median times over five rotating warm runs were 9.83, 9.85 and 10.16 ms.
++I see no speed advantage. Characters are a proxy for token use.
++
++## Repair and limits
++
++The lane dropped overlapping titles from 11/12 to 6/12 at both sizes. It gave “Masal” and
++“Masal Arşivi” equal credit because it excluded “Arşivi” from query details. Scaling all matched
++names by the same denominator brought the score back to 10/12. “Merdiven ölçüleri neymiş” still favors the index.
++The new generic and numeric title test failed in plain and explicit search before the fix.
++I removed an exact 15-point assertion and checked the whole result list for the private note.
++90 focused tests passed. Strict retrieval matched across versions. A private canary stayed hidden,
++CRLF Markdown was byte-identical and the old reader recovered its original first results on rollback.
++I did not run native Windows or live hooks.
++
++Long answers remain vulnerable. At 950 characters in the larger vault, the Vadi parking answer
++source fell from second to third and disappeared from the packed result (36/36 targets to 35/36).
++
++## Best next step
++
++Freeze a fresh Turkish set with long answers and several plausible distractors per question.
++Measure whether the answer sentence reaches the user at tight and default budgets before tuning again.
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..92377e7a0
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,91 @@
++# Verdict
++
++On the synthetic holdout, explicit search ranked the right note first on 276 of 348 questions, up from 145.
++The gains came from generated scenarios, while the independently written Turkish subset slipped from 46 to 45 of 60.
++I recommend merging for the targeted search improvement, with no consistent speedup and no change to automatic hook ranking.
++
++## Measurement
++
++[The one-page scoring map](docs/v3/ranking-current.md) reconstructs the three paths at `b29a5981a`. The driver froze the change at `6532c074f` before I ran the holdout once.
++Development had 612 eligible notes and holdout had 624. Each had 360 questions, comprising 288 generated lookups, 60 frozen Turkish lookups and 12 unanswered controls.
++Each split has 24 projects in 12 pairs. Different projects, subjects and seeds share question templates. The first 60 cases from each matching `context_turkish*` fixture supply the independent slice.
++Targets were assigned before scoring. We check eligibility once on immutable synthetic sources, run production ranking before packing and assert identical explicit candidate sets.
++Counts below are hits at 1 / 3 / 5, then mean reciprocal rank through 5, with misses worth zero. The 12 negatives are separate.
++
++| Method | Development | Holdout |
++|---|---|---|
++| Explicit before | 145 / 257 / 289 · .5871 | 145 / 253 / 287 · .5813 |
++| **Explicit after** | **280 / 326 / 345 · .8756** | **276 / 326 / 345 · .8731** |
++| BM25F | 138 / 243 / 259 · .5401 | 143 / 234 / 250 · .5379 |
++| BM25F + proximity | 145 / 246 / 264 · .5555 | 147 / 240 / 254 · .5508 |
++| BM25F + rare coverage | 144 / 253 / 266 · .5590 | 145 / 245 / 261 · .5556 |
++| BM25F + both | 149 / 253 / 267 · .5674 | 148 / 245 / 260 · .5605 |
++| Both + old product bonuses | 173 / 257 / 290 · .6281 | 170 / 257 / 280 · .6140 |
++| Both + revised product bonuses | 220 / 271 / 293 · .7125 | 200 / 271 / 283 · .6747 |
++| Plain non-strict before | 67 / 163 / 230 · .3466 | 55 / 152 / 212 · .3085 |
++| Plain non-strict after | 67 / 260 / 285 · .4497 | 56 / 262 / 282 · .4257 |
++| Strict fallback, unchanged | 180 / 263 / 279 · .6352 | 190 / 272 / 297 · .6742 |
++| Passage search, unchanged | 231 / 278 / 287 · .7338 | 240 / 288 / 308 · .7669 |
++
++The holdout gained 132 first places and lost one (+37.6 percentage points net). Generated hits went from 99 to 231 of 288. Headings went from 1 to 22, tasks 2 to 24 and typos 0 to 24, each out of 24. Direct names stayed 24/24. Tags and folders stayed 0/24.
++All negatives mention a known project. Every non-strict method returned a result on all 12 in each split. Both strict methods returned none. Passage numbers exclude wrapper retries and packing.
++BM25F reranks the same admitted notes with title, aliases, ATX headings, tags, folder and body weights 4, 4, 2, 2, 1.5 and 1. Body includes facts and task actions.
++Normalize TF per field against its mean (b=.25, body .75), pool, then saturate once (k1=1.5) with document IDF and shared spelling weights.
++Multiply by `1 + .25 × (proximity + coverage)`. Proximity is inverse minimum distance between distinct matched stems in one field. Coverage is the fraction of rare query stems matched. A stem is rare when `0 < df/N ≤ .10`.
++
++### One rule removed at a time
++
++The independent score replica exactly matched every development ordering. These deltas remove one component of the old explicit score with fixed admission. Positive means removal helped.
++
++| Removed | Δ first / top five | Decision |
++|---|---|---|
++| Repeated term credit | 0 / +4 | Two wins, two losses. Keep for focused notes over mentions. |
++| IDF | +15 / +10 | Interacts with length. Removing it from the revised function costs 3 / 8. |
++| Length normalization | +64 / +36 | Delete the corpus mean. Retain a penalty for very long hubs. |
++| Spelling vote split | 0 / 0 | Only 2 of 37 expanded queries split votes. Insufficient evidence to delete. |
++| URL discount | −10 / −13 | Keep |
++| Named day | −9 / −7 | Keep |
++| Dotted identifier | −16 / 0 | Keep |
++| Full name bonus | +56 / −4 | Replace. Removal loses 20 former first places. |
++| Specificity suppression | −34 / −4 | Keep. Disabling it still fails the small-vault piano test. |
++| Due tie priority | 0 / 0 | MRR falls to .5756. Keep. |
++| Closed penalty | 0 / −3 | Keep |
++| Recency | 0 / 0 | Two more top-three hits without it. Keep the freshness contract. |
++| ID | 0 / 0 | Stable input order effectively reverses ID ties. Keep deterministic ordering. |
++
++In plain retrieval, replacing the +50 due bonus with a tie gave 74 vs 67 first places but lost 24 existing hits. Provider behavior stays intact.
++
++### Repeat from the repository root
++
++```sh
++export TMPDIR=/tmp PYTHONHASHSEED=0
++d=$(mktemp -d /tmp/beyin-rank.XXXXXXXX)
++git show b29a5981a:template/.claude/scripts/beyin_v3.py > "$d/original.py"
++python3.11 -B bench/ranking.py --before "$d/original.py" dev
++python3.11 -B bench/ranking.py --before "$d/original.py" speed
++python3.11 -B bench/ranking.py --before "$d/original.py" controls
++python3.11 -B bench/ranking.py --before "$d/original.py" holdout
++```
++
++Two runs, each the median of nine alternating warm batches of 15 development queries. Scoring alone went 0.235→0.181 and 0.312→0.228 ms/query. Full in-memory ranking went 8.550→8.531 and 13.144→14.080 ms/query. No end-to-end speed claim.
++Per batch, length sums fell 9,180→895 and count entries visited for lengths fell 134,412→15,324. IDF still sees all scanned notes.
++
++## Implementation and review
++
++`template/.claude/scripts/beyin_v3.py` changes only non-strict ranking. BM25 uses `1.5 × (.75 + .25L/50)` in the denominator alongside TF. Only admitted notes need a length.
++Name credit becomes `20 × (m/max(1,m,d))²` for m matched name stems and d original detail stems excluding attached links. A project name covering half the topic earns 5. Name alone still earns 20.
++Review long manuals in long-note vaults, partial title lookups and score-sensitive balanced packing. No changes to admission, privacy, text, storage or hook scoring.
++`bench/ranking{,_data}.py` contains the experiment. All five production regressions in `tests/v3_note_scoring_test.py` failed against the old core. Its sixth test checks BM25F. All six passed on Python 3.11–3.14.
++97 tests passed on 3.11, running `python3.11 -B -m unittest tests.v3_NAME_test` separately for note_scoring, non_strict_rank, title_match, explicit_query_clues, search_dotted_name, task_due_priority, search_benchmark and unscoped_dominant_project.
++Public API controls kept 175/177 explicit first places across titles, relevance, relevance control and search benchmark. Standalone Turkish stayed 53/60 first, fell 59→58 at five. Plain Turkish fell 50→49 first.
++
++## Next steps in order
++
++1. **Independent questions (M).** Estimate generalization beyond templates. Freeze 100 fresh Turkish question–source pairs from a second author, stratified by note length, before tuning again.
++2. **Folder and tag evidence (S).** BM25F recovered six folder hits on holdout. Try a bounded bonus only on admitted notes and repeat the private-source checks.
++3. **Waiting time (M).** Name matching dominated the development profile. Measure reusing each filename stem within one scan against the same 15-query batch.
++
++## Rejected and unchecked
++
++BM25F trailed the revised scorer even with product bonuses. Flat length scored 295 first on development but lets a long hub win the existing focused-note case. A linear name share reached 271 vs 280. A fixed four-point title bonus broke a direct lookup.
++No personal data, full suite, native Windows/Linux runs, real hook delivery, optional project-weight ablations or generated-answer grading. Repeated templates make these stress-test counts unsuitable as estimates of typical user gains.
+diff --git a/bench/ranking.py b/bench/ranking.py
+new file mode 100644
+index 000000000..0fb878746
+--- /dev/null
++++ b/bench/ranking.py
+@@ -0,0 +1,361 @@
++"""Offline ranking experiment. See RAPOR.md for split, baseline and commands."""
++from collections import Counter, defaultdict
++from contextlib import contextmanager
++from pathlib import Path
++import argparse
++import importlib.util
++import math
++import re
++import statistics
++import sys
++import tempfile
++import time
++from unittest.mock import patch
++
++from ranking_data import corpus
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
++import beyin_v3 as live
++import beyin_v3_passage as passages
++
++TODAY = "2026-10-20"
++
++
++def fields(row):
++    """Six disjoint fields. Include synthetic facts and task actions in the body."""
++    heading, body = [], []
++    for line in row["text"].splitlines():
++        (heading if passages._heading(line) else body).append(line)
++    body.append(live._json(row["facts"]))
++    body.extend(row.get(k, "") for k in live.TASK_SEARCH_FIELDS)
++    return (row.get("title", ""), " ".join(row.get("aliases", [])), "\n".join(heading),
++            " ".join(row.get("tags", [])), row["source"].rpartition("/")[0], "\n".join(body))
++
++
++class BM25F:
++    """Pool length-normalized TF across fields before saturating once per term."""
++
++    def __init__(self, rows):
++        self.n = len(rows)
++        self.freq = Counter()
++        self.tf = {r["id"]: Counter() for r in rows}
++        self.positions = defaultdict(list)
++        columns = zip(*map(fields, rows))
++        for i, (texts, boost) in enumerate(zip(columns, (4, 4, 2, 2, 1.5, 1))):
++            counts = [live._token_counts(s) for s in texts]
++            lengths = [sum(c.values()) for c in counts]
++            mean = statistics.mean(lengths) or 1
++            b = .75 if i == 5 else .25
++            for r, text, count, length in zip(rows, texts, counts, lengths):
++                key = r["id"]
++                norm = 1 - b + b * length / mean
++                for term, tf in count.items():
++                    self.tf[key][term] += boost * tf / norm
++                self.positions[key].append(list(map(live._stem, re.findall("[a-z0-9]+", live._fold(text)))))
++        for counts in self.tf.values():
++            self.freq.update(counts.keys())
++
++    def score(self, terms, candidates, query, guesses=None):
++        # Match the baseline's Turkish and hyphen alternatives once per query word.
++        roots = live._query_roots(terms, self.freq.__getitem__, live.STOPWORDS)
++        _, joined = live._query_compounds(query, live._explicit_query_tokens(query) - live.STOPWORDS,
++                                         prefer_topic=True)
++        matches = {}
++        df = Counter()
++        for key, tf in self.tf.items():
++            part = {t: tf[t] + tf[roots.get(t)] or tf[joined.get(t)] for t in terms}
++            matches[key] = {t: f for t, f in part.items() if f}
++            df.update(matches[key].keys())
++        idf = {t: math.log((self.n + 1) / (d + .5)) for t, d in df.items()}
++        rare = {t for t, d in df.items() if d <= self.n / 10}
++        variants = {arm: [] for arm in ("F", "F+near", "F+rare", "F+both")}
++        for _, r in candidates:
++            key = r["id"]
++            hits = matches[key]
++            total = math.fsum(idf[t] * (guesses or {}).get(t, 1) * 2.5 * f / (1.5 + f)
++                              for t, f in hits.items())
++            coverage = len(rare.intersection(hits)) / max(1, len(rare))
++            proximity = 0
++            if len(hits) >= 2:
++                for words in self.positions[key]:
++                    last = None
++                    for pos, term in enumerate(words):
++                        if term in hits:
++                            if last and last[1] != term:
++                                proximity = max(proximity, 1 / (pos - last[0]))
++                            last = pos, term
++            for label, extra in (("F", 0), ("F+near", proximity), ("F+rare", coverage),
++                                 ("F+both", proximity + coverage)):
++                variants[label].append((total * (1 + .25 * extra), r))
++        return {name: live.MemoryStore._by_weight(rows) for name, rows in variants.items()}
++
++
++def comparisons(store, query, field_scores, dev, candidates, terms, counts, **opts):
++    """One score component off per arm. Keep candidate admission, df and length inputs fixed."""
++    names = opts["name_scores"]
++    links = opts["link_terms"]
++    days = opts["day_hits"]
++    guesses = opts["guess_weights"] or {}
++    dots = opts["dotted_scores"] or {}
++    n = len(counts)
++    avg = sum(sum(c.values()) for c in counts.values()) / n or 1
++    df = {t: sum(t in c for c in counts.values()) for t in terms}
++    idf = {t: math.log((n - d + .5) / (d + .5) + 1) for t, d in df.items()}
++    dot_idf = math.log((n + 1) / (sum(map(bool, dots.values())) + .5))
++    date_idf = math.log((n + 1) / (len(days) + .5))
++    original = live._explicit_query_tokens(query) - live.STOPWORDS
++    name_terms = live._query_compounds(query, original, prefer_topic=True)[0] - links
++    details = live._detail_terms(name_terms)
++    arms = ["F+policy", "F+newPolicy"]
++    if dev:
++        arms.extend(("replica", "-tf", "-idf", "-length", "-guess", "-link", "-day", "-dotted", "-name",
++                     "-specific", "-due", "-closed", "-recency", "-id", "nameOnly", "lengthOnly",
++                     "noSpecificNew", "linearName", "flatLength", "new-idf", "new-tf"))
++    scores = {arm: [] for arm in arms}
++    due_ids = set()
++    for _, r in candidates:
++        key = r["id"]
++        tf = counts[key]
++        shared = terms.intersection(tf)
++        length = sum(tf.values())
++        link = live._link_weight(shared, links)
++        date = date_idf if key in days else 0
++        dotted = min(20, dot_idf * dots.get(key, 0))
++        closed = -50 if live._is_closed_task(r) else 0
++        if key not in opts["task_field_matches_only"] and live.is_due_task(r, TODAY):
++            due_ids.add(key)
++        name = names.get(key, 0)
++        unfiltered = store._name_match_score(r, name_terms)
++        share = name / max(1, name, len(details))
++
++        def bm25(norm, off=""):
++            votes = []
++            for t in shared:
++                weight = (1 if off == "idf" else idf[t]) * (1 if off == "guess" else guesses.get(t, 1))
++                f = 1 if off == "tf" else tf[t]
++                votes.append(weight * f * 2.5 / (f + norm))
++            return math.fsum(votes)
++
++        norm = 1.5 * (.25 + .75 * (length / avg))
++        base = bm25(norm)
++        revised = bm25(1.5 * (.75 + .25 * length / 50))
++        for arm in arms:
++            lexical, bonus = base, name
++            if arm in ("-idf", "-tf", "-guess"):
++                lexical = bm25(norm, arm[1:])
++            elif arm in ("-length", "flatLength"):
++                lexical = bm25(1.5)
++            elif arm in ("new-idf", "new-tf"):
++                lexical = bm25(1.5 * (.75 + .25 * length / 50), arm[4:])
++            elif arm in ("lengthOnly", "noSpecificNew", "linearName"):
++                lexical = revised
++            elif arm.startswith("F+"):
++                lexical = field_scores[key]
++            if arm == "-name":
++                bonus = 0
++            elif arm == "-specific":
++                bonus = unfiltered
++            elif arm == "noSpecificNew":
++                bonus = (unfiltered / max(1, unfiltered, len(details))) ** 2
++            elif arm == "linearName":
++                bonus = share
++            elif arm in ("nameOnly", "flatLength", "F+newPolicy", "new-idf", "new-tf"):
++                bonus = share ** 2
++            value = (lexical + (0 if arm == "-day" else date)) * (1 if arm == "-link" else link)
++            value += 0 if arm == "-dotted" else dotted
++            value += 20 * bonus
++            value += 0 if arm == "-closed" else closed
++            scores[arm].append((value, r))
++    for arm, rows in scores.items():
++        rows.sort(key=lambda x: (x[0], arm != "-due" and x[1]["id"] in due_ids,
++                                 arm != "-recency" and x[1].get("updated_at", ""),
++                                 arm != "-id" and x[1]["id"]), reverse=True)
++    return scores
++
++
++def hook(index, query, due, adjustments):
++    terms, compounds = passages._query_terms(query, live.STOPWORDS)
++    topic, links = live._link_topic(query, terms)
++    hits = passages.search(index, terms, limit=5, compounds=compounds, link_terms=links,
++                           cases=passages._query_cases(query, terms, live.STOPWORDS),
++                           dotted_names=passages._query_dotted_names(topic),
++                           due_ids=due, rank_adjustments=adjustments)
++    return [(score, span[0]) for score, span in hits]
++
++
++@contextmanager
++def experiment(split, before):
++    rows, questions = corpus(split)
++    with tempfile.TemporaryDirectory(prefix="rank-") as tmp:
++        root = Path(tmp)
++        vault = root / "vault"
++        vault.mkdir()
++        store = live.MemoryStore(root / "state", vault)
++        # Check eligibility once on immutable synthetic sources. No SQLite or vault I/O per query.
++        for row in rows:
++            path = vault / row["source"]
++            path.parent.mkdir(exist_ok=True, parents=True)
++            path.write_text(row["text"], encoding="utf-8")
++        rows = sorted(map(store._validate, rows), key=lambda r: r["id"])
++        eligible, stale = store._eligible(records=rows)
++        superseded = store._superseded_ids(rows)
++        scanned = [r for r in eligible if r["id"] not in superseded and live._status_allowed(r, None)]
++        ids = {r["id"] for r in scanned}
++        assert not stale and len(ids) == len(scanned) and all(t is None or t in ids for _, _, t in questions)
++        print(split, len(rows), "notes", len(ids), "eligible", len(questions), "queries")
++        old = before.MemoryStore(root / "state", vault)
++        yield old, store, scanned, questions
++
++
++def rank(store, rows, query, cache, explicit=True, strict=False):
++    return store._rank_query(query, None, rows, rows, None, strict, False, explicit, TODAY, cache,
++                             stable_sum=False)[0]
++
++
++def evaluate(old, store, rows, questions, before, dev):
++    challenger = BM25F(rows)
++    strict = passages.pool(store, rows, superseded=set())
++    index = passages.Index(strict, {i: passages._passages(r) for i, r in enumerate(strict)})
++    due = {r["id"] for r in strict if live.is_due_task(r, TODAY)}
++    penalties = {r["id"]: -50 for r in strict if live._is_closed_task(r)}
++    baseline = old._weighted_rank
++
++    def capture(*args, **opts):
++        if opts["due_tiebreak"]:
++            active["spelling"] += bool(opts["guess_weights"])
++            active["split"] += any(w != 1 for w in (opts["guess_weights"] or {}).values())
++            arms.update(challenger.score(args[1], args[0], query, opts["guess_weights"]))
++            field_scores = {r["id"]: score for score, r in arms["F+both"]}
++            arms.update(comparisons(old, query, field_scores, dev, *args, **opts))
++        elif dev:
++            arms["plainTie"] = baseline(*args, **dict(opts, due_tiebreak=True))
++        return baseline(*args, **opts)
++
++    old._weighted_rank = capture
++    cache = before._CountCache(old.state_dir)
++    current = live._CountCache(store.state_dir)
++    results = defaultdict(list)
++    active = Counter()
++    for family, query, gold in questions:
++        arms = {}
++        arms["before"] = rank(old, rows, query, cache)
++        arms["live"] = rank(store, rows, query, current)
++        assert {r["id"] for _, r in arms["before"]} == {r["id"] for _, r in arms["live"]}
++        arms["plainOld"] = rank(old, rows, query, cache, explicit=False)
++        arms["plainNew"] = rank(store, rows, query, current, explicit=False)
++        arms["fallback"] = rank(store, strict, query, current, explicit=False, strict=True)
++        arms["hook"] = hook(index, query, due, penalties)
++        if dev:
++            assert [r["id"] for _, r in arms["replica"]] == [r["id"] for _, r in arms["before"]], query
++        assert not results or results.keys() == arms.keys()
++        for arm, ranking in arms.items():
++            top = [r["id"] for _, r in ranking[:5]]
++            result = int(bool(top)) if gold is None else top.index(gold) + 1 if gold in top else 0
++            results[arm].append(result)
++
++    print("Spelling expansion and split votes", dict(active))
++    print("arm              @1  @3  @5   MRR5  false/12  +1  -1")
++    positive = [i for i, (_, _, t) in enumerate(questions) if t is not None]
++    for arm, ranks in results.items():
++        hits = [ranks[i] for i in positive]
++        a, b, c = [sum(0 < v <= k for v in hits) for k in (1, 3, 5)]
++        false = sum(ranks[i] for i, (_, _, t) in enumerate(questions) if t is None)
++        reference = results["plainOld" if arm.startswith("plain") else "before"]
++        gain = sum(ranks[i] == 1 and reference[i] != 1 for i in positive)
++        loss = sum(ranks[i] != 1 and reference[i] == 1 for i in positive)
++        print(f"{arm:16} {a:3} {b:3} {c:3} {sum(1/v for v in hits if v)/len(hits):.4f} {false:6} {gain:5} {loss:3}")
++    by_family = ("before", "live", "F+both", "F+newPolicy", "plainOld", "plainNew", "hook")
++    print("family         n", *by_family)
++    for family in sorted(set(f for f, _, _ in questions) - {"absent"}):
++        group = [i for i, (f, _, _) in enumerate(questions) if f == family]
++        print(f"{family:12} {len(group):3}", *(sum(results[a][i] == 1 for i in group) for a in by_family))
++
++
++def speed(old, store, rows, questions, before):
++    """One dev query per family, including the miss. Alternate order within each pair."""
++    queries = {}
++    for family, query, _ in questions:
++        queries.setdefault(family, query)
++    samples = defaultdict(list)
++    jobs = []
++    for label, engine, module in (("old", old, before), ("live", store, live)):
++        cache = module._CountCache(engine.state_dir)
++        calls = []
++
++        def capture(*args, **opts):
++            calls.append((args, opts))
++            return []
++
++        def batch(engine=engine, cache=cache):
++            for query in queries.values():
++                rank(engine, rows, query, cache)
++
++        with patch.object(engine, "_weighted_rank", capture):
++            batch()
++
++        def scoring(calls=calls, engine=engine):
++            for args, opts in calls:
++                engine._weighted_rank(*args, **opts)
++
++        work = Counter()
++
++        class Measured(Counter):
++            def values(self):
++                work["lengths"] += 1
++                work["counts"] += len(self)
++                return super().values()
++
++        for (candidates, terms, counts), opts in calls:
++            measured = {k: Measured(c) for k, c in counts.items()}
++            engine._weighted_rank(candidates, terms, measured, **opts)
++        print(label, len(calls), "queries", dict(work))
++        jobs.extend(((label + " score", scoring), (label + " rank", batch)))
++    for i in range(10):
++        for label, job in (jobs if i % 2 else reversed(jobs)):
++            start = time.perf_counter()
++            job()
++            elapsed = time.perf_counter() - start
++            if i:
++                samples[label].append(elapsed * 1000 / len(queries))
++    for label, values in samples.items():
++        print(label, "ms/query, median of 9 batches", round(statistics.median(values), 3))
++
++
++def controls(before):
++    """Independent synthetic fixtures through the public APIs including context packing."""
++    sys.path.insert(0, str(ROOT / "scripts"))
++    import evaluate_v3_search as frozen
++    for name in ("context_titles", "context_relevance", "context_relevance_control",
++                 "search_benchmark", "context_turkish"):
++        data, _ = frozen.read_fixture(frozen.DEFAULT_FIXTURE.with_name(name + ".json"))
++        with tempfile.TemporaryDirectory(prefix="rank-control-") as folder:
++            base, _ = frozen.seed_store(before, Path(folder), data)
++            store = live.MemoryStore(base.state_dir, base.vault_root)
++            for mode in ("explicit", "non_strict"):
++                hits = []
++                for engine in base, store:
++                    result = frozen.evaluate_mode(engine, data["cases"], mode, limit=5)
++                    ranks = [c["rank"] or 0 for c in result["case_results"]]
++                    hits.append(tuple(sum(0 < r <= k for r in ranks) for k in (1, 3, 5)))
++                print(name, mode, len(ranks), *hits)
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--before", type=Path, required=True, help="original beyin_v3.py exported with git show")
++    parser.add_argument("run", choices=("dev", "holdout", "speed", "controls"), default="dev", nargs="?")
++    args = parser.parse_args()
++    spec = importlib.util.spec_from_file_location("before", args.before)
++    before = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(before)
++    if args.run == "controls":
++        return controls(before)
++    with experiment("holdout" if args.run == "holdout" else "dev", before) as data:
++        if args.run == "speed":
++            return speed(*data, before)
++        evaluate(*data, before, args.run == "dev")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/bench/ranking_data.py b/bench/ranking_data.py
+new file mode 100644
+index 000000000..3518ac194
+--- /dev/null
++++ b/bench/ranking_data.py
+@@ -0,0 +1,130 @@
++"""Synthetic, single-source judgments. Each pair runs similar projects under different names.
++
++Labels name the document that answers the question, independently of the scorer.
++The other team, a project index, meeting chatter and older plans are hard negatives.
++No shared project or subject cards between splits. The frozen Turkish questions
++provide a second author and different phrasing outside this generator.
++"""
++from pathlib import Path
++import hashlib
++import json
++import random
++
++
++# Two teams | subject | equipment | issue | English technical term | workaround
++CARDS = {
++    "dev": """Lodos Mercan|yelken okulu|can yeleği|tokada çatlak|wind sensor|yedek toka
++Yonca Kırlangıç|seramik kursu|sır fırını|ısı kaybı|heat curve|taş yünü
++Çınar Badem|kütüphane|barkod okuyucu|ışık yansıması|loan tracker|mat kaplama
++Poyraz Ilgın|bisiklet turu|arka fren|tel kopması|ride planner|çelik tel
++Misket Leylak|kukla sahnesi|perde rayı|makara sesi|stage monitor|keçe bant
++Şafak Toprak|kamp alanı|su filtresi|basınç düşüşü|flow meter|geniş boru
++Duru Yamaç|yazı atölyesi|lazer yazıcı|kağıt sıkışması|print queue|ince kağıt
++Yelkovan Koza|ekmek fırını|hamur teknesi|maya taşıması|batch scheduler|derin kap
++Başak Akarsu|dikiş sınıfı|pedal kablosu|temas hatası|speed limiter|yeni soket
++Kutup Çağla|tırmanış duvarı|emniyet ipi|kılıf aşınması|route finder|örgü kılıf
++Kanyon Papatya|robot kulübü|servo motor|dişli boşluğu|motor controller|pirinç mil
++Bora Kuzgun|ses stüdyosu|mikrofon kolu|zemin titreşimi|noise gate|lastik ayak""",
++    "holdout": """Mavi Kekik|film kulübü|projeksiyon cihazı|renk sapması|frame capture|beyaz perde
++Kiraz Tılsım|arı kovanı|besleme kabı|şurup sızıntısı|hive scale|mum conta
++Zümrüt Doruk|dağ evi|çatı oluğu|yağmur taşması|rain gauge|geniş oluk
++Kaya Ihlamur|gezici müze|cam vitrin|nem artışı|climate recorder|silika jel
++Bulut İnci|kahve dükkanı|çekirdek öğütücü|ayar kayması|order terminal|sabit vida
++Ekin Ardıç|bahçe sulama|damla hortumu|yüzey çatlağı|valve driver|kauçuk hortum
++Kumru Güneş|açık pazar|kasa terazisi|ölçüm farkı|price display|denge taşı
++Safran Çakıl|yüzme havuzu|ısı pompası|akım kaçağı|power relay|yalıtkan plaka
++Filiz Eylül|yoga salonu|tavan askısı|vida gevşemesi|class booking|kilit somun
++Bozkır Karaca|dokuma tezgahı|iplik bobini|düğüm hatası|pattern editor|ahşap mekik
++Kardelen Gürgen|kuş gözlemi|dürbün çantası|fermuar kırığı|species map|metal sürgü
++Okyanus Rüzgar|model uçak|kanat profili|gövde eğilmesi|flight logger|karbon çubuk""",
++}
++FILL = ("Sahada iki deneme yapıldı. Ölçüleri deftere geçirdik. Sonuçlar toplantıda değerlendirilecek. ",
++        "Giriş ve çıkış saatleri değişmedi. Ekip hafta içi çalışıyor. ",
++        "Maliyet için gelen teklifler karşılaştırıldı. Nakliye ayrı tutuldu. ",
++        "Hafta sonu için bir anahtar daha bırakıldı. Katılım listesi panoda. ")
++
++
++def corpus(split):
++    """Return note dicts and (family, question, target id or None) triples."""
++    held = split == "holdout"
++    rng = random.Random(7937 if held else 3083)
++    path = Path(__file__).resolve().parents[1] / "tests/fixtures/v3"
++    path /= "context_turkish_holdout.json" if held else "context_turkish.json"
++    raw = path.read_bytes()
++    assert hashlib.sha256(raw).hexdigest() == path.with_suffix(".sha256").read_text().split()[0]
++    fixture = json.loads(raw)
++    notes = fixture["records"]
++    cases = [("frozen", c["query"], c["target_id"]) for c in fixture["cases"][:60]]
++    for number, card in enumerate(CARDS[split].splitlines()):
++        names, subject, gear, fault, tech, fix = card.split("|")
++        for side, team in enumerate(names.split()):
++            def add(text, *, folder="notes", **fields):
++                # Both dates and tie IDs are independent of insertion order.
++                key = f"r{rng.getrandbits(48):012x}"
++                fields.setdefault("updated_at", f"2026-{rng.randint(1, 9):02}-{rng.randint(1, 28):02}")
++                notes.append(dict(id=key, source=f"{folder}/{key}.md", text=text, **fields))
++                return key
++
++            def ask(family, query, target):
++                cases.append((family, query, target))
++
++            def pad():
++                return "".join(rng.choices(FILL, k=rng.choice((0, 0, 1, 2, 4, 9))))
++
++            day = rng.randint(1, 9)
++            month = rng.choice(("Ocak", "Mayıs", "Haziran", "Ağustos", "Kasım"))
++            alias = team + (" Rehberi" if side else " Kitapçık")
++            home = add(f"{subject.capitalize()} amaçları ve ekip listesi. {pad()}", title=team, aliases=[alias])
++            ask("name", rng.choice((f"{team} projesini aç", team, f"{alias} notunu oku")), home)
++            add(f"{team} {subject} genel duyuru. " * rng.randint(2, 8), title="Duyurular")
++
++            manual = add(f"{pad()}\n## {team} {gear}\nParça kodu {rng.randint(105, 990)}. "
++                         f"Bakım aralığı {rng.randint(2, 9)} hafta. {pad()}", title=subject)
++            ask("heading", rng.choice((f"{team} {gear} bakım aralığı?", f"{team} {gear} parça kodu nedir?",
++                                       f"{team} {gear} bakımı ne sıklıkta?")), manual)
++            add(f"{gear.capitalize()} bakım aralığı ve parça kodu için satıcı aranacak.", title="Gelen kutusu")
++            decision = add(f"{team} toplantısı. {fault.capitalize()} yüzünden {fix} kullanmaya karar verdik. {pad()}")
++            ask("reason", f"{team} için {fix} neden seçildi?" if side else f"{team} {fault} çözümü?", decision)
++            add(f"{team} için ilk denemede {gear} uygun görünüyordu. {pad()}", title="İlk bakış")
++
++            dated = add(f"{day} {month} {team} sevkiyat için {rng.randint(2, 9)} koli hazırlandı. {pad()}")
++            ask("day", f"{team} {day} {month} sevkiyat kaç koli?" if side else
++                f"{day} {month}’ta {team} sevkiyat nasıldı?", dated)
++            add(f"1{day} {month} {team} sevkiyat için {day} koli hazırlandı.")
++            owner = rng.choice(("Can", "Naz", "İpek", "Umut", "Ada", "Efe", "Barış", "Esra"))
++            action = f"{team} {gear} teslim onayı"
++            due = add(f"{action}. Görevli {owner}.", kind="task", status="active", due_at="2026-05-01",
++                      updated_at="2026-01-02")
++            add(f"{action}. Görevli Oya.", kind="task", status="active", due_at="2027-10-01")
++            add(action, kind="task", status="done")
++            ask("task", f"{action} geciken görev kimde?" if side else f"{team} bekleyen {gear} teslim onayı", due)
++
++            target = add(f"{team} {tech} offline retry limit is {rng.randint(2, 8)}. {pad()}")
++            ask("mixed", f"{team} {tech} retry kaç?" if side else f"offline retry limit for {team} {tech}", target)
++            add(f"{tech} offline retry limit. Check the vendor defaults.")
++            dotted = f"{team.lower()}.sync.json"
++            settings = add(f"Yükleme sırası için {dotted} dosyasını oku. {pad()}")
++            ask("dotted", f"{dotted} yükleme sırası" if side else dotted, settings)
++            add(f"{team} JSON sync yükleme sırası.")
++            url = f"https://example.org/{tech.split()[0]}/catalog"
++            add(f"Kaynak listesi {url}", title="Catalog")
++            invoice = add(f"{team} fatura adresi değişti. Yeni adres {owner} sokak 8. {pad()}")
++            ask("link", f"{team} fatura adresi neresi? {url}", invoice)
++
++            # The folder or a tag is the only team marker on an otherwise ordinary budget note.
++            place = dict(folder=team) if side else dict(tags=[team])
++            budget = add(f"{subject} bütçe sınırı {rng.randint(3, 9)} bin lira. {pad()}", **place)
++            ask("folder" if side else "tag", f"{team} {subject} bütçe sınırı", budget)
++
++            # Shared stems, different relation. Both the warning and the positive include both nouns.
++            service = add(f"{team} depo kontrolü her salı. Atölye anahtarı {owner} ile. {pad()}")
++            add(f"{team} atölye kontrolü cuma. Depo anahtarı panoda. {pad()}")
++            ask("phrase", f"{team} depo kontrolü ne zaman?" if side else f"{team} atölye anahtarı kimde?", service)
++            field = add(f"{team} için malzeme seçimi.", kind="task", status="active",
++                        next_action=f"{fix} numunesi iste")
++            ask("action", f"{team} {fix} numunesi iste", field)
++            memo = add(f"{team} için kargo takip numarası {rng.randint(200, 899)}.", title="Gönderiler")
++            ask("typo", f"{team} kargo tkapi numarası" if side else f"{team} krago takip numarası", memo)
++            if not side:
++                ask("absent", f"{team} pasaport randevusu", None)
++    return notes, cases
+diff --git a/docs/v3/ranking-current.md b/docs/v3/ranking-current.md
+new file mode 100644
+index 000000000..d589650f3
+--- /dev/null
++++ b/docs/v3/ranking-current.md
+@@ -0,0 +1,24 @@
++# Local ranking before the scoring experiment
++
++Before packing or optional reranking in `template/.claude/scripts/{beyin_v3,beyin_v3_passage}.py`.
++
++**Pool.** Apply sensitive-path, audience, trust, rejection, project, freshness, supersession and status gates (default excludes retired records). Strict also excludes receipts, daily logs and configured prefixes (`strict_keep` can restore non-receipts). Fold case, accents, ı→i and ə→e. Stem ASCII alphanumeric runs. Deduplicate query stems, dropping stopwords, project words and explicit apostrophe case suffixes. A joined hyphen spelling can replace a missing part. Short-root alternatives require higher source frequency.
++
++**Whole notes** (`_rank_query`). Count body including headings, JSON facts, title, aliases (32 × 160 characters), filename stem on name matches and screened task action/completion criterion in explicit search. Strip stock rule labels, blank person-form content and stopwords. No separate folder/tag weights. Admit any shared stem or full name, all for project listings or snapshots. Non-strict missing nonnumeric stems ≥4 characters add ≤3 guesses (difflib ≥.75, letter-count distance ≤1). Optional near-name edits allow 1 at 5–8 letters, 2 at 9–64, vetoing ambiguity within one extra edit. Dictation targets must be eligible names.
++
++**BM25** (`_weighted_rank`). For N scanned notes, stem count f, document frequency d and note length L in stems, sum `I(d) × 2.5f / (f + 1.5(.25 + .75L/mean(L)))` over hits, with `I(d)=ln((N+1)/(d+.5))`.
++
++| Explicit topic | Effect in scoring order |
++|---|---|
++| Spelling and day | Split each missing stem's vote equally among guesses, taking the largest share per guess. Add `I(hit count)` for one literal Turkish day/month (year if specified) in title[:160] or body[:2048]. |
++| Unscoped options | Default off. Require 2 shared words for multiword queries (fixes grouped, name or own-project word suffices). In ≥20 eligible records multiply by configured `0<w≤1` for a project owning >50% unless named. |
++| HTTP(S) | With ≥2 substantive prose terms, use prose for name/date/dotted bonuses and multiply by `(non-link hits + 1)/all hits` if >1 link-only hit. |
++| Dotted identifiers | Up to 8 names of ≤128 characters. Sum 2 per exact or 1 per partial match across source, title, aliases and body (16,384-character field cap). Add `min(20, points × I(notes with points))`. |
++| Name | Add 20 × maximum distinct non-stop stems (length ≥2, ≥1 non-generic) in a fully covered title, filename (also minus numeric prefix) or alias, each capped at 160 characters. Without fixes, if any result covers all ≥3 detail stems, suppress bonuses for results missing ≥2 (omit penalized tasks from comparison). |
++| Tasks and ties | Subtract 50 for closed tasks unless filtering statuses explicitly. Sort descending by score, open task due by today (except task-field-only hits), updated_at string, id. Explicit topics use `fsum`. |
++
++Plain non-strict retrieval retains BM25, full guess votes, names and closed penalty. Due adds 50 instead of breaking ties unless requested. Snapshots put due tasks first, oldest then newest remaining, id ascending within day. Dictionary-only hits (8 expansion stems per entry, 16 overall) rank separately below direct hits. Alternate queries interleave by rank, primary first, first occurrence wins.
++
++**Strict ranking.** No typo guesses. Drop fillers, single characters and numbers shorter than three digits. Define `R = Σ[1+ln((N+1)/(d+1))] / ([1+ln((N+1)/2)] × ln(10+distinct stems))` over shared stems. Whole-note fallback requires ≥2 hits and R≥.30 (single-term query, 1 and .20). Apply link factor, closed penalty, then 10 per name stem with the detail rule. Due breaks ties as above.
++
++**Hook passages.** Skip empty or acknowledgment-only topics. Clean URLs and particles. Combine block, heading path, source, title, aliases and facts. Require ≥min(2, terms) hits. Over 1,500 characters or 120 terms, keep 12 rarest present in ≤max(1, floor(N/4)) sources and require up to 4 hits. Multiply R by `min(1,hits/min(4,terms))`. Gate on passage frequencies at .20 (configurable 0–2), rank on source frequencies with passage vocabulary size. Hyphenated IDs or joined equivalents get full coverage and bypass floor and minimum (joined still needs long minimum). Apply link factor, raw dotted points and closed penalty. Keep first highest passage per source, then strict name bonus and ties. Runner-up maximizes body hits then summed passage IDF. A short literal-name retry can rescue an empty result. Short explicit project requests prepend 1–5 own name matches at one hit and zero floor.
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 5cd474920..c511613da 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -3090,7 +3090,7 @@ class MemoryStore:
+         return self._by_weight(weighted, due_ids)
+ 
+     BM25_K1 = 1.5
+-    BM25_B = 0.75
++    BM25_REFERENCE_LENGTH = 50
+     NAME_MATCH_WEIGHT = 20.0
+     NAME_MATCH_STRICT_WEIGHT = 10.0
+     DUE_BONUS = 50.0
+@@ -3099,7 +3099,7 @@ class MemoryStore:
+     def _weighted_rank(self, ranked, terms, term_counts, name_scores=None, today=None, allowed_statuses=None,
+                        factors=None, task_field_matches_only=frozenset(), *, due_tiebreak=False,
+                        link_terms=frozenset(), dotted_scores=None, guess_weights=None, day_hits=()):
+-        """Order without dropping anything: Okapi BM25 over stem counts, no thresholds.
++        """Order without dropping anything using fixed-reference BM25 over stem counts.
+ 
+         A raw shared-term count favours whichever note has the largest vocabulary, so one long
+         hub note can win every query; a presence-only idf weight still cannot tell a note that
+@@ -3110,8 +3110,6 @@ class MemoryStore:
+         In explicit topic searches, due tasks break ties without changing the score.
+         """
+         total = len(term_counts)
+-        lengths = {rid: sum(counts.values()) for rid, counts in term_counts.items()}
+-        average = sum(lengths.values()) / total if total else 0
+         # Compute idf once per term, including its share of a spelling guess.
+         term_weights = {}
+         for term in terms:
+@@ -3120,7 +3118,7 @@ class MemoryStore:
+             term_weights[term] = idf * guess_weights.get(term, 1) if guess_weights else idf
+         day_idf = math.log((total + 1) / (len(day_hits) + 0.5)) if day_hits else 0.0
+         # A dotted name is also one phrase. Weight each match point by the BM25
+-        # idf of dotted hits, capped at a single title term even on multi-name queries.
++        # idf of dotted hits, with a single cap even on multi-name queries.
+         if dotted_scores:
+             hits = sum(bool(score) for score in dotted_scores.values())
+             dotted_idf = math.log((total + 1) / (hits + 0.5))
+@@ -3132,7 +3130,9 @@ class MemoryStore:
+         sum_terms = math.fsum if due_tiebreak else sum
+         for _, record in ranked:
+             counts = term_counts[record["id"]]
+-            norm = self.BM25_K1 * (1 - self.BM25_B + self.BM25_B * (lengths[record["id"]] / average if average else 0))
++            # Anchor length at a short paragraph. Adding lots of tiny reminders
++            # then leaves the length penalty alone. Only sum admitted notes.
++            norm = self.BM25_K1 * (0.75 + 0.25 * sum(counts.values()) / self.BM25_REFERENCE_LENGTH)
+             weight = sum_terms(term_weights[term] * counts[term] * (self.BM25_K1 + 1) / (counts[term] + norm)
+                                for term in terms if counts.get(term))
+             if record["id"] in day_hits:
+@@ -3735,12 +3735,17 @@ class MemoryStore:
+                                                            name_scores, min_shared, dominant_weight)
+             field_only = {rid for rid, baseline in task_counts_without_fields.items()
+                           if not scoped_listing and rid not in name_scores and not terms.intersection(baseline)}
+-            if topic_search and rank_names and not fixes:
+-                details = _detail_terms(query_terms - link_terms)
+-                if len(details) >= 3:
++            if rank_names:
++                details = _detail_terms(query_terms.difference(link_terms))
++                if topic_search and not fixes and len(details) >= 3:
+                     matches = {r["id"]: len(details & vocabularies[r["id"]]) for _, r in ranked
+                                if allowed_statuses is not None or not _is_closed_task(r)}
+                     rank_names = _specific_names(rank_names, matches, len(details))
++                # Use one scale for competing titles. "Arşivi" and "12" are
++                # filtered from details, but distinguish Masal Arşivi or Masal 12
++                # from Masal. Only the longest match can earn the full bonus.
++                width = max(1, len(details), max(rank_names.values(), default=0))
++                rank_names = {rid: (size / width) ** 2 for rid, size in rank_names.items()}
+             dotted_scores = None
+             if topic_search and "." in topic:
+                 try:
+diff --git a/tests/v3_note_scoring_test.py b/tests/v3_note_scoring_test.py
+new file mode 100644
+index 000000000..3ccdf08ca
+--- /dev/null
++++ b/tests/v3_note_scoring_test.py
+@@ -0,0 +1,106 @@
++"""Whole-note search should reward answers, even in a vault full of short notes."""
++from collections import Counter
++from pathlib import Path
++import sys
++import tempfile
++import unittest
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "template/.claude/scripts"))
++import beyin_v3 as core
++
++
++class NoteScoringTest(unittest.TestCase):
++    def setUp(self):
++        temp = tempfile.TemporaryDirectory()
++        self.addCleanup(temp.cleanup)
++        root = Path(temp.name)
++        vault = root / "vault"
++        vault.mkdir()
++        self.store = core.MemoryStore(root / "runtime", vault)
++        self.addCleanup(self.store.close)
++
++    def add(self, key, text, **fields):
++        source = key + ".md"
++        (self.store.vault_root / source).write_text(text, encoding="utf-8")
++        self.store.ingest(dict(id=key, source=source, text=text, **fields))
++
++    def first(self, query):
++        return self.store.retrieve(query, explicit=True, limit=1)["records"][0]["id"]
++
++    def test_handbook_beats_a_short_partial_match_among_short_notes(self):
++        self.add("a", "İstasyon dolap bileti nereden alınır? Görevliye sorun. " +
++                 "Kayıp eşyaları danışmaya bırakın. " * 15)
++        self.add("b", "İstasyon dolap")
++        for i in range(12):
++            self.add(f"x{i}", "Ders iptal.")
++        self.assertEqual(self.first("istasyon dolap bileti"), "a")
++
++    def test_project_lookup_and_question_with_an_unmatched_word(self):
++        self.add("a", "Çalışma ekibi.", title="Yakamoz")
++        self.add("b", "Yakamoz kargo teslim noktası giriş katında.")
++        self.add("c", "Yakamoz kargo teslim saati.", visibility="private", title="Yakamoz kargo teslim")
++        for i in range(16):
++            self.add(f"x{i}", "Atölye tadilatı sürüyor.")
++        self.assertEqual(self.first("Yakamoz notunu aç"), "a")
++        results = self.store.retrieve("Yakamoz kargo teslim yeri", explicit=True)["records"]
++        self.assertEqual(results[0]["id"], "b")
++        self.assertNotIn("c", {r["id"] for r in results})
++
++    def test_unrelated_note_length_does_not_change_a_score(self):
++        # Simulate an edit with no effect on corpus size or the df of a query word.
++        def weight(other):
++            counts = {"a": Counter(kargo=1), "b": other}
++            return self.store._weighted_rank([(1, {"id": "a"})], {"kargo"}, counts)[0][0]
++        self.assertEqual(weight(Counter()), weight(Counter(takvim=10000)))
++
++    def test_specific_title_keeps_its_lead_when_a_word_is_generic_or_numeric(self):
++        self.add("index", "Masal Arşivi ve Masal 12 burada listelenir.", title="Masal")
++        self.add("archive", "Kırk ayrı öykü. " * 50, title="Masal Arşivi")
++        self.add("story", "Güneş dağların ardında kayboldu. " * 30, title="Masal 12")
++        for query, expected in (("Masal", "index"), ("Masal Arşivi", "archive"), ("Masal 12", "story")):
++            for explicit in (False, True):
++                with self.subTest(query=query, explicit=explicit):
++                    result = self.store.retrieve(query, explicit=explicit, limit=1)
++                    self.assertEqual(result["records"][0]["id"], expected)
++
++    def test_name_credit_uses_the_original_topic(self):
++        self.add("a", "Ekip buluşması.", aliases=["Gümüş dere"])
++        self.add("b", "İskelenin yanında.")
++        # Same lexical hits. Attached links and opening words do not dilute a name.
++        def score(query):
++            return self.store.retrieve(query, explicit=True, list_mode=True)["records"][0]["score"]
++        direct = score("Gümüş dere")
++        self.assertEqual(direct, score("Gümüş dere notunu aç"))
++        self.assertEqual(direct, score("Gümüş dere https://example.org/test"))
++        self.assertGreater(direct, score("Gümüş dere yürüyüş parkuru"))
++
++    def test_only_admitted_notes_need_lengths_but_all_count_for_idf(self):
++        class Unranked(Counter):
++            def values(self):
++                raise AssertionError("unranked note measured")
++
++        def weight(other):
++            counts = {"a": Counter(kargo=1), "b": other}
++            return self.store._weighted_rank([(1, {"id": "a"})], {"kargo"}, counts)[0][0]
++        self.assertGreater(weight(Unranked()), weight(Unranked(kargo=1)))
++
++
++class ScoringExperimentTest(unittest.TestCase):
++    def test_bm25f_positions_and_rare_coverage(self):
++        bench = str(Path(__file__).resolve().parents[1] / "bench")
++        sys.path.insert(0, bench)
++        self.addCleanup(sys.path.remove, bench)
++        import ranking
++        rows = [dict(id=str(i), source=f"notes/{i}.md", text="ortak", facts={}) for i in range(30)]
++        rows[0]["text"] = "akik mermer ortak"
++        rows[1]["text"] = "akik ortak mermer"
++        rows[2]["tags"] = ["akik"]
++        index = ranking.BM25F(rows)
++        scores = index.score(core._tokens("akik mermer"), [(1, r) for r in rows[:3]], "akik mermer")
++        by_id = {k: {r["id"]: score for score, r in result} for k, result in scores.items()}
++        self.assertGreater(by_id["F"]["2"], 0)
++        self.assertEqual(by_id["F"]["0"], by_id["F"]["1"])
++        self.assertGreater(by_id["F+near"]["0"], by_id["F+near"]["1"])
++        self.assertAlmostEqual(by_id["F+rare"]["0"], by_id["F"]["0"] * 1.25)
++        self.assertAlmostEqual(by_id["F+rare"]["2"], by_id["F"]["2"] * 1.125)
++        self.assertEqual(by_id["F+both"]["2"], by_id["F+rare"]["2"])

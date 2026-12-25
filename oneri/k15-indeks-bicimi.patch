@@ -1,0 +1,831 @@
+diff --git a/bench/measure_prompt_map.py b/bench/measure_prompt_map.py
+new file mode 100644
+index 00000000..0ce72c0a
+--- /dev/null
++++ b/bench/measure_prompt_map.py
+@@ -0,0 +1,159 @@
++"""Synthetic sync + prompt experiment. Run python3 bench/measure_prompt_map.py.
++
++Times each command from the parent, including interpreter startup and exit.
++Cold = evict only the relevant index files (verified on Linux). Warm = same
++question, next fresh process. No global cache flush or privileged operation.
++"""
++import json
++import os
++from pathlib import Path
++import sys
++import time
++
++HERE = Path(__file__).resolve()
++SCRIPTS = HERE.parents[1] / "template/.claude/scripts"
++ARMS = ("sql", "map")
++
++
++def worker(action, root):
++    sys.path.insert(0, str(SCRIPTS))
++    vault, state = root / "vault", root / "state"
++    if action == "sync":
++        from beyin_v3_sync import SyncEngine
++        import prompt_map
++        engine = SyncEngine(vault, state)
++        if prompt_map.sync(engine)["status"] != "succeeded":
++            raise RuntimeError("incomplete sync")
++        with engine.store._connect() as db:
++            return db.execute("SELECT count(*) FROM records").fetchone()[0]
++    if action == "map":
++        # Even the optional note-usage module cannot open a database.
++        sys.modules["sqlite3"] = None
++    import beyin_v3 as core
++    import beyin_v3_passage as passage
++    if action == "scan":
++        store = core.MemoryStore(state, vault, read_only=True)
++        rows, unchanged = store._signed_records()
++        return len(store._eligible(records=rows, unchanged=unchanged)[0])
++    if action.startswith("build-"):
++        store = core.MemoryStore(state, vault, read_only=True)
++        if action == "build-map":
++            import prompt_map
++            return prompt_map.build(store)
++        report = passage.warm(store)
++        if report["status"] != "complete":
++            raise RuntimeError(report)
++        return report["records"]
++
++    from beyin_v3_hook_main import prompt_context, _retrieval_query
++    payload = json.loads(sys.stdin.buffer.read())
++    query, budget = _retrieval_query("claude", payload), 5000
++    if action == "map":
++        import prompt_map
++        store = prompt_map.Reader(state, vault)
++        context = store.lookup(query, budget)
++    else:
++        store = core.MemoryStore(state, vault, read_only=True)
++        context = passage.context_for(store, "claude", query, write=False, budget_chars=budget)
++    # Same strict lookup and hook rendering. No session, project triggers or feedback DB.
++    turn = prompt_context(store, "claude", payload, budget, lookup=("", context, False, True))
++    return [turn.notice, turn.text, turn.delivered, turn.topic_evidence]
++
++
++def run(action, root, prompt=""):
++    import subprocess
++    args = [sys.executable, str(HERE), "--worker", action, str(root)]
++    payload = json.dumps({"prompt": prompt}).encode()
++    start = time.perf_counter()
++    raw = subprocess.check_output(args, input=payload)
++    return (time.perf_counter() - start) * 1000, json.loads(raw)
++
++
++def evict(paths):
++    if not sys.platform.startswith("linux"):
++        return False
++    import ctypes
++    import mmap
++    for path in paths:
++        with path.open("rb") as f:
++            os.fsync(f.fileno())
++            os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
++            with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_COPY) as data:
++                pages = (len(data) + mmap.PAGESIZE - 1) // mmap.PAGESIZE
++                vec = (ctypes.c_ubyte * pages)()
++                address = ctypes.byref(ctypes.c_char.from_buffer(data))
++                result = ctypes.CDLL(None).mincore(address, ctypes.c_size_t(len(data)), vec)
++                del address
++                if result or any(vec):
++                    return False
++    return True
++
++
++def measure(root, count, trials):
++    import statistics
++    import hook_speed
++    vault, state = root / "vault", root / "state"
++    # generate() adds three companion notes.
++    titles = hook_speed.generate(vault, count - 3)
++    # Give the synthetic finance folder an ordinary name before indexing.
++    # Production sync deliberately excludes every "finans" directory.
++    (vault / "notes/finans").rename(vault / "notes/bahçe")
++    sync, total = run("sync", root)
++    if total != count:
++        raise RuntimeError((total, count))
++    paths = {"sql": [state / "memory.sqlite3", state / "passages.sqlite3"],
++             "map": [state / "prompt.map", state / "prompt.crc"]}
++    builds = {arm: run("build-" + arm, root) for arm in ARMS}
++    if builds["sql"][1] != builds["map"][1]:
++        raise RuntimeError(builds)
++    print("notes", count, "sync ms", round(sync, 1), "pool", builds["sql"][1], flush=True)
++    for arm in ARMS:
++        print(arm, "build ms", round(builds[arm][0], 1), "bytes", [p.stat().st_size for p in paths[arm]], flush=True)
++    samples = {(arm, mode): [] for arm in ARMS for mode in ("cold", "warm")}
++    matched = 0
++    for i, q in enumerate(hook_speed.prompts(titles, trials)):
++        expected = None
++        for arm in ARMS[::1 if i % 2 else -1]:
++            cold = evict(paths[arm])
++            for mode in ("cold", "warm"):
++                elapsed, reply = run(arm, root, q)
++                if mode == "warm" or cold:
++                    samples[arm, mode].append(elapsed)
++                if expected is None:
++                    expected = reply
++                if reply != expected:
++                    raise RuntimeError(f"answer mismatch on {count} notes, prompt {i}, {arm} {mode}")
++        matched += bool(expected[2]["records"])
++    print("identical", trials, "with records", matched)
++    for key, values in samples.items():
++        if values:
++            print(*key, "n", len(values), "median ms", round(statistics.median(values), 1),
++                  "p95", round(sorted(values)[(95 * len(values) - 1) // 100], 1), flush=True)
++
++    # Attribute the win: how much of an ordinary warm prompt is spent before ranking?
++    print("warm signed records + eligibility ms", round(statistics.median(
++        run("scan", root)[0] for _ in range(5)), 1), flush=True)
++    with min((vault / "notes").rglob("*.md")).open("a", encoding="utf-8") as out:
++        out.write("\n\nZirkon kalibrasyon protokolü.\n")
++    print("one edit ms", {step: round(run(step, root)[0], 1) for step in ("sync", "build-sql", "build-map")},
++          flush=True)
++
++
++def main():
++    import argparse
++    import tempfile
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--sizes", nargs="+", type=int, default=[300, 3000, 20000])
++    parser.add_argument("--trials", type=int, default=21)
++    args = parser.parse_args()
++    os.environ.update(PYTHONHASHSEED="0", BEYIN_UPDATES_OFF="1", BEYIN_JEV_DISABLE="1")
++    for n in args.sizes:
++        with tempfile.TemporaryDirectory(prefix="prompt-map-") as path:
++            measure(Path(path), n, args.trials)
++
++
++if __name__ == "__main__":
++    if sys.argv[1:2] == ["--worker"]:
++        print(json.dumps(worker(sys.argv[2], Path(sys.argv[3]))))
++    else:
++        main()
+diff --git a/bench/prompt_map.py b/bench/prompt_map.py
+new file mode 100644
+index 00000000..f8fe4740
+--- /dev/null
++++ b/bench/prompt_map.py
+@@ -0,0 +1,224 @@
++"""One frozen, internal, unscoped prompt pool. Synthetic benchmark only.
++
++The sync writer uses the real policy and tokenizer. A prompt opens only this
++file, its checksum and selected Markdown sources. No installation or runtime switch.
++"""
++from collections import Counter, defaultdict
++import json
++import mmap
++from pathlib import Path
++import struct
++import zlib
++
++import beyin_v3 as core
++import beyin_v3_passage as passage
++from beyin_v3_files import remove_file, write_file
++
++NAME, CHECK = "prompt.map", "prompt.crc"
++MAGIC = b"BV3MAP01"
++HEADER = struct.Struct("<8sIIII")  # metadata bytes, documents, passages, terms
++DOC = struct.Struct("<QII")        # blob offset, compressed bytes, first passage
++SPAN = struct.Struct("<IIII")      # document, character start/end, token count
++TERM = struct.Struct("<QIII")      # blob offset, key bytes, posting bytes, source df
++CRC = struct.Struct("<I")          # publication marker covers header, tables and blobs
++
++
++def _identity(store, config):
++    return core._json([str(store.vault_root), passage._FORMAT, config])
++
++
++def _encode(out, value):
++    while value >= 128:
++        out.append((value & 127) | 128)
++        value >>= 7
++    out.append(value)
++
++
++def _decode(data):
++    # Dense passage numbers in pool order, low bit marks a heading-only hit.
++    hits = {}
++    number = value = shift = 0
++    for byte in data:
++        value |= (byte & 127) << shift
++        if byte < 128:
++            number += value >> 1
++            hits[number] = value & 1
++            value = shift = 0
++        else:
++            shift += 7
++    return hits
++
++
++def sync(engine):
++    """Single writer. Invalidate before a private superseder can retire an unchanged source."""
++    remove_file(engine.state / CHECK)
++    return engine.sync()
++
++
++def build(store):
++    """Write a complete replacement after sync, outside the synthetic vault."""
++    config = passage.settings(store.state_dir)
++    rows, unchanged = store._signed_records()
++    if store._homepage_dependent(rows):
++        raise ValueError("homepages need live dependencies")
++    eligible, stale = store._eligible(records=rows, unchanged=unchanged)
++    if stale:
++        raise ValueError("sync first")
++    pool = passage.pool(store, eligible, exclude=config["exclude"], superseded=store._superseded_ids(rows),
++                        strict_keep=config.get("strict_keep", ()))
++    docs, spans, terms, blob = (bytearray() for _ in range(4))
++    lists, last, frequencies = defaultdict(bytearray), {}, Counter()
++    tasks = []
++    for doc, record in enumerate(pool):
++        if core._is_task(record):
++            tasks.append(doc)
++        first = len(spans) // SPAN.size
++        heads, seen = [], set()
++        for heading, start, end, tokens, inherited in passage._passages(record):
++            number = first + len(heads)
++            heads.append(heading)
++            words, head = tokens.split(), set(inherited.split())
++            spans.extend(SPAN.pack(doc, start, end, len(words)))
++            for word in words:
++                _encode(lists[word], ((number - last.get(word, 0)) << 1) | (word in head))
++                last[word] = number
++            seen.update(words)
++        frequencies.update(seen)
++        data = zlib.compress(core._json([record, heads]).encode(), 1)
++        docs.extend(DOC.pack(len(blob), len(data), first))
++        blob.extend(data)
++    for word in sorted(lists):
++        key, hits = word.encode(), lists[word]
++        terms.extend(TERM.pack(len(blob), len(key), len(hits), frequencies[word]))
++        blob.extend(key)
++        blob.extend(hits)
++    meta = core._json([_identity(store, config), tasks]).encode()
++    data = bytearray(HEADER.pack(MAGIC, len(meta), len(pool), len(spans) // SPAN.size, len(lists)))
++    for block in (meta, docs, spans, terms, blob):
++        data.extend(block)
++    # Same-directory private temporary, fsync, replace with bounded Windows retries.
++    write_file(store.state_dir / NAME, data, mode=0o600)
++    write_file(store.state_dir / CHECK, CRC.pack(zlib.crc32(data)), mode=0o600)
++    return len(pool)
++
++
++class Index:
++    """The search() interface. Only admitted passages need the document blob."""
++
++    def __init__(self, data, checksum, identity, words):
++        self.data = data
++        magic, size, self.sources, self.total, self.count = HEADER.unpack_from(data)
++        if magic != MAGIC or CRC.pack(zlib.crc32(data)) != checksum:
++            raise ValueError("damaged map")
++        self.docs = HEADER.size + size
++        bound, self.tasks = json.loads(data[HEADER.size:self.docs])
++        if bound != identity:
++            raise ValueError("different vault, tokenizer or retrieval policy")
++        self.spans = self.docs + DOC.size * self.sources
++        self.terms = self.spans + SPAN.size * self.total
++        self.blob = self.terms + TERM.size * self.count
++        self.loaded, self.made = {}, {}
++        self.hits, self.block_df, self.source_df = {}, {}, {}
++        for word in words:
++            self._lookup(word)
++
++    def _lookup(self, word):
++        target, lo, hi = word.encode(), 0, self.count
++        while lo < hi:
++            mid = (lo + hi) // 2
++            offset, size, length, sources = TERM.unpack_from(self.data, self.terms + TERM.size * mid)
++            pos = self.blob + offset
++            key = self.data[pos:pos + size]
++            if target < key:
++                hi = mid
++            elif target > key:
++                lo = mid + 1
++            else:
++                pos += size
++                hits = self.hits[word] = _decode(self.data[pos:pos + length])
++                self.block_df[word], self.source_df[word] = len(hits), sources
++                return
++
++    def document(self, doc):
++        if doc not in self.loaded:
++            offset, size, first = DOC.unpack_from(self.data, self.docs + DOC.size * doc)
++            pos = self.blob + offset
++            record, heads = json.loads(zlib.decompress(self.data[pos:pos + size]))
++            self.loaded[doc] = record, heads, first
++        return self.loaded[doc]
++
++    @property
++    def records(self):
++        # Only the literal-name fallback needs to establish uniqueness across all titles.
++        return (self.document(i)[0] for i in range(self.sources))
++
++    def _span(self, number):
++        return SPAN.unpack_from(self.data, self.spans + SPAN.size * number)
++
++    def _tokens(self, number, size):
++        words = [word for word, hits in self.hits.items() if number in hits]
++        return " " + " ".join(words) + " " * (size - len(words) + 1)
++
++    def candidates(self, words, minimum, exempt):
++        counts = Counter()
++        for word in words:
++            if word in self.hits:
++                counts.update(self.hits[word].keys())
++        keep = {n for n, count in counts.items() if count >= minimum}
++        for word in exempt:
++            keep.update(self.hits.get(word, ()))
++        for n in sorted(keep):
++            yield n, self._tokens(n, self._span(n)[3])
++
++    def passage(self, number):
++        if number not in self.made:
++            doc, start, end, size = self._span(number)
++            record, heads, first = self.document(doc)
++            self.made[number] = record, heads[number - first], start, end, self._tokens(number, size)
++        return self.made[number]
++
++    def siblings(self, ids):
++        for record, heads, first in self.loaded.values():
++            if record["id"] in ids:
++                for n in range(first, first + len(heads)):
++                    if any(n in hits for hits in self.hits.values()):
++                        head = " ".join(word for word, hits in self.hits.items() if hits.get(n))
++                        yield self.passage(n), " " + head + " "
++
++
++class Reader(core.MemoryStore):
++    """Reuse live source verification without constructing a database connection."""
++
++    def __init__(self, state, vault):
++        self.state_dir = Path(state).resolve()
++        self.vault_root = Path(vault).resolve()
++        self.read_only = True
++
++    def _connect(self):
++        raise AssertionError("mapped prompt attempted SQL")
++
++    def lookup(self, query, budget):
++        try:
++            return self._lookup(query, budget)
++        except (OSError, ValueError, struct.error, zlib.error):
++            return core.pack_context([], 5, budget, 0)
++
++    def _lookup(self, query, budget):
++        config = passage.settings(self.state_dir)
++        terms, compounds = passage._query_terms(query, core.STOPWORDS)
++        words = passage._query_lookups(query, terms, compounds, core.STOPWORDS)
++        marker = self.state_dir / CHECK
++        checksum = marker.read_bytes()
++        with (self.state_dir / NAME).open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
++            index = Index(data, checksum, _identity(self, config), words)
++            tasks = [index.document(doc)[0] for doc in index.tasks]
++            due = {r["id"] for r in tasks if core.is_due_task(r)}
++            adjustments = {r["id"]: -self.CLOSED_TASK_PENALTY for r in tasks if core._is_closed_task(r)}
++            result = passage._rank_context(self, index, query, None, terms, compounds, core.STOPWORDS,
++                                           config["floor"], adjustments, due, 5, budget, 0)
++        wanted = {r["id"] for r in result["records"]}
++        originals = [r for r, _, _ in index.loaded.values() if r["id"] in wanted]
++        current, _ = self._eligible(records=originals)
++        if {r["id"] for r in current} != wanted or marker.read_bytes() != checksum:
++            raise ValueError("source changed")
++        return result
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 5cd47492..4a1abd9c 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -14,7 +14,6 @@ import os
+ from pathlib import Path
+ import posixpath
+ import re
+-import sqlite3
+ import stat
+ import sys
+ import time
+@@ -2483,6 +2482,7 @@ def signature_epoch(*modules):
+ 
+ class MemoryStore:
+     def __init__(self, state_dir, vault_root, read_only=False, busy_timeout=10):
++        import sqlite3
+         self.read_only = bool(read_only)
+         # Seconds a connection waits for another process's write lock. A hook reading
+         # while the sync worker commits passes its remaining budget instead of the default.
+@@ -2564,6 +2564,7 @@ class MemoryStore:
+ 
+     @contextmanager
+     def _connect(self):
++        import sqlite3
+         timeout = self.busy_timeout
+         deadline = _context_deadline.get()
+         if deadline is not None:
+@@ -2917,6 +2918,7 @@ class MemoryStore:
+         # Other records (ingest): every writer stores _json() payloads, so a matching
+         # source contains the name exactly as _json() serializes it (Unicode, escapes).
+         # Both are supersets of the matches; anything unusual keeps the full scan.
++        import sqlite3
+         needles = list(dict.fromkeys(_json(name)[1:-1] for name in source_names))
+         wanted = set(source_names)
+         with self._connect() as db:
+@@ -3266,6 +3268,7 @@ class MemoryStore:
+         One statement reads both, so a sync that commits meanwhile cannot pair an old payload
+         with a new signature.
+         """
++        import sqlite3
+         try:
+             # Not imported from beyin_v3_sync: loading that module costs every prompt about 0.1 s.
+             epoch = signature_epoch(os.path.join(_MODULE_DIR, 'beyin_v3_sync.py'), __file__)
+diff --git a/template/.claude/scripts/beyin_v3_passage.py b/template/.claude/scripts/beyin_v3_passage.py
+index 4aefff3b..affc5230 100644
+--- a/template/.claude/scripts/beyin_v3_passage.py
++++ b/template/.claude/scripts/beyin_v3_passage.py
+@@ -1533,6 +1533,13 @@ def _context_from(store, query, project, audience, statuses, limit, budget_chars
+                    if statuses is None and _is_closed_task(r)}
+     # The advisor's loose pool (loose_ranking) reuses this index within the same process.
+     store._passage_index = ((audience, project, statuses), index, adjustments, due_ids)
++    return _rank_context(store, index, query, project, terms, compounds, ignored, config["floor"],
++                         adjustments, due_ids, limit, budget_chars, stale_count)
++
++
++def _rank_context(store, index, query, project, terms, compounds, ignored, floor,
++                  adjustments, due_ids, limit, budget_chars, stale_count):
++    """Rank and pack an already eligible pool. The caller verifies sources before delivery."""
+     if not terms or terms <= ACK_WORDS:
+         return pack_context([], limit, budget_chars, stale_count)
+     min_shared = MIN_SHARED
+@@ -1544,12 +1551,12 @@ def _context_from(store, query, project, audience, statuses, limit, budget_chars
+     from beyin_v3_evidence import reference, strict_extensions
+     records, wider, seconds, evidence, extensions = [], {}, {}, {}, {}
+     topic, link_terms = _link_topic(query, terms)
+-    ranked = search(index, terms, limit, config["floor"], min_shared=min_shared, ignored=ignored,
++    ranked = search(index, terms, limit, floor, min_shared=min_shared, ignored=ignored,
+                     rank_adjustments=adjustments, with_runner_up=True, cases=_query_cases(query, terms, ignored),
+                     compounds=compounds, dotted_names=_query_dotted_names(topic),
+                     due_ids=due_ids, link_terms=link_terms)
+     if not ranked and limit and len(terms) > 1:
+-        ranked = _named_request(index, candidates, query, terms, ignored, config['floor'], adjustments)
++        ranked = _named_request(index, index.records, query, terms, ignored, floor, adjustments)
+     own = _project_request(store, index, query, project, ignored, limit, adjustments, due_ids)
+     if own:
+         first_ids = {first[0]["id"] for _rank, first, _second in own}
+diff --git a/template/.claude/scripts/beyin_v3_passage_store.py b/template/.claude/scripts/beyin_v3_passage_store.py
+index ca076123..2d3d170c 100644
+--- a/template/.claude/scripts/beyin_v3_passage_store.py
++++ b/template/.claude/scripts/beyin_v3_passage_store.py
+@@ -28,7 +28,6 @@ from contextlib import closing, contextmanager
+ import json
+ import os
+ from pathlib import Path
+-import sqlite3
+ import struct
+ import time
+ import zlib
+@@ -179,6 +178,7 @@ class Snapshot:
+ 
+ @contextmanager
+ def _reading(path, read_only, wait=None):
++    import sqlite3
+     wait = WAIT if wait is None else wait
+     if read_only:
+         db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=wait, isolation_level=None)
+@@ -193,6 +193,7 @@ def _reading(path, read_only, wait=None):
+ def _writing(path, until):
+     """until: when a hook has to go on with its search. A prompt waits for no other writer, whose work is as
+     good as its own, and for readers no longer than that."""
++    import sqlite3
+     with closing(sqlite3.connect(path, timeout=WAIT if until is None else 0, isolation_level=None)) as db:  # closing rolls back
+         db.execute("PRAGMA secure_delete=ON")
+         db.execute("PRAGMA cache_spill=OFF")  # no early exclusive lock: readers wait for the commit only
+@@ -206,6 +207,7 @@ def _writing(path, until):
+ @contextmanager
+ def _saving(state_dir, wait):
+     """One save at a time, and none while an update or a rollback replaces this module (beyin_v3_update.locked)."""
++    import sqlite3
+     with closing(sqlite3.connect(Path(state_dir) / LOCK, timeout=wait, isolation_level=None)) as lock:
+         lock.execute("BEGIN IMMEDIATE")
+         yield
+@@ -245,14 +247,13 @@ def _slot(db, groups, slot):
+ # What may pass by itself: a lock, a full disk, a missing permission. Everything else SQLite says about this
+ # file is damage. One flipped bit has many names there, SQLITE_ERROR and no code at all (text that is no UTF-8)
+ # among them; taken for a lock, such a file would stay unusable for good.
+-_PASSING = {getattr(sqlite3, "SQLITE_" + name) for name in (
+-    "PERM", "BUSY", "LOCKED", "NOMEM", "READONLY", "INTERRUPT", "IOERR", "FULL", "CANTOPEN", "PROTOCOL", "AUTH")}
+-
+-
+ def _is_damage(exc):
++    import sqlite3
++    passing = {getattr(sqlite3, "SQLITE_" + name) for name in (
++        "PERM", "BUSY", "LOCKED", "NOMEM", "READONLY", "INTERRUPT", "IOERR", "FULL", "CANTOPEN", "PROTOCOL", "AUTH")}
+     if isinstance(exc, sqlite3.Error):
+         code = getattr(exc, "sqlite_errorcode", None) or 0
+-        return code & 0xFF not in _PASSING or code == sqlite3.SQLITE_IOERR_SHORT_READ  # the file was cut
++        return code & 0xFF not in passing or code == sqlite3.SQLITE_IOERR_SHORT_READ  # the file was cut
+     return not isinstance(exc, OSError)
+ 
+ 
+@@ -264,7 +265,9 @@ def _check_header(path):
+             raise Damaged("header")
+ 
+ 
+-_ERRORS = (OSError, sqlite3.Error, Damaged, ValueError, TypeError, struct.error)
++def _errors():
++    import sqlite3
++    return OSError, sqlite3.Error, Damaged, ValueError, TypeError, struct.error
+ 
+ 
+ def mark(state_dir):
+@@ -308,7 +311,7 @@ def read(state_dir, format, words=(), read_only=False, wait=None, every=False):
+                         postings), "ok"
+     except Foreign:
+         return None, "foreign"
+-    except _ERRORS as exc:
++    except _errors() as exc:
+         return None, "damaged" if _is_damage(exc) else "busy"
+ 
+ 
+@@ -320,12 +323,13 @@ def current(state_dir, format):
+             return False
+         with _reading(path, True) as db:
+             return db.execute("SELECT format FROM head").fetchall() == [(format,)]
+-    except _ERRORS:
++    except _errors():
+         return False
+ 
+ 
+ def _create(path, format, until):
+     """Empty tables, in a new file or over a sound file of another format."""
++    import sqlite3
+     try:
+         # Created here and not by SQLite: 0600 from the first byte, and never through a link.
+         os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
+@@ -359,6 +363,7 @@ def remove(state_dir):
+ 
+ def settled(state_dir, seen):
+     """Whether the file is still the one mark() saw, now that no save is on its way."""
++    import sqlite3
+     try:
+         with _saving(state_dir, WAIT):
+             return mark(state_dir) == seen
+@@ -378,6 +383,7 @@ def save(state_dir, format, status, added=(), payloads=None, gone=None, until=No
+     found damage. standing(added): those that may still be stored; asked under the lock, so whoever takes a
+     note out after that finds the document of this save.
+     """
++    import sqlite3
+     state_dir = Path(state_dir)
+     try:
+         with _saving(state_dir, WAIT if until is None else 0):
+@@ -392,6 +398,7 @@ def save(state_dir, format, status, added=(), payloads=None, gone=None, until=No
+ 
+ 
+ def _refused(exc):
++    import sqlite3
+     return None if (getattr(exc, "sqlite_errorcode", None) or 0) & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) else False
+ 
+ 
+@@ -411,7 +418,7 @@ def _save(path, format, status, added, payloads, gone, until):
+             if (added or gone) and until is not None and time.monotonic() > until:
+                 return False
+         return True
+-    except (Foreign, *_ERRORS) as exc:
++    except (Foreign, *_errors()) as exc:
+         if isinstance(exc, Foreign):
+             return None
+         if _is_damage(exc):
+diff --git a/tests/v3_passage_index_test.py b/tests/v3_passage_index_test.py
+index baedde6b..753bdff5 100644
+--- a/tests/v3_passage_index_test.py
++++ b/tests/v3_passage_index_test.py
+@@ -428,7 +428,7 @@ class DamageTest(IndexCase):
+             db = connect(*args, **kwargs)
+             db.execute('PRAGMA max_page_count=1')
+             return db
+-        with patch.object(index_store.sqlite3, 'connect', full):
++        with patch.object(sqlite3, 'connect', full):
+             self.check()
+         self.check()
+ 
+@@ -694,7 +694,7 @@ class LateWriterTest(IndexCase):
+             if 'memory.sqlite3' not in str(path):
+                 waits.append(kwargs['timeout'])
+             return connect(path, *args, factory=Watched, **kwargs)
+-        with patch.object(index_store.sqlite3, 'connect', watched):
++        with patch.object(sqlite3, 'connect', watched):
+             self.store.context_for('claude', 'zirkon kovası', strict=True, deadline=time.monotonic() + 0.9)
+         self.assertGreater(len(waits), 2)
+         self.assertLessEqual(max(waits), 0.9 + 1e-6)  # the clock of Windows may not have moved yet
+diff --git a/tests/v3_prompt_map_test.py b/tests/v3_prompt_map_test.py
+new file mode 100644
+index 00000000..e2634d42
+--- /dev/null
++++ b/tests/v3_prompt_map_test.py
+@@ -0,0 +1,151 @@
++"""Differential tests of the synthetic, unscoped prompt-map experiment."""
++import mmap
++import os
++from pathlib import Path
++import subprocess
++import sys
++import tempfile
++import unicodedata
++import unittest
++from unittest.mock import patch
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path[:0] = [str(ROOT / "bench"), str(ROOT / "template/.claude/scripts")]
++import beyin_v3_files as files
++import beyin_v3_passage as passage
++from beyin_v3_sync import SyncEngine
++import measure_prompt_map as bench
++import passage_index_equality as fixtures
++import prompt_map as binary
++
++QUERY = "zirkon yedekleme"
++
++
++class PromptMapTest(unittest.TestCase):
++    def setUp(self):
++        tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        self.root = Path(tmp.name).resolve()
++        self.vault, self.state = self.root / "vault", self.root / "state"
++        self.vault.mkdir()
++        self.target = self.vault / "ölçüm.md"
++        self.target.write_bytes(("---\nid: hedef\nvisibility: internal\ntitle: Zirkon\n---\n"
++                                 "# Ölçüm\n\nZirkon yedekleme saati 🚀.\n\n## İkinci\n\nYedekleme takvimi.\n").encode())
++        for n in range(12):
++            (self.vault / f"f{n}.md").write_text("Bahçe sulama takvimi.", encoding="utf-8")
++        self.engine = SyncEngine(self.vault, self.state)
++        self.reader = binary.Reader(self.state, self.vault)
++        self.path = self.state / binary.NAME
++
++    def build(self):
++        binary.sync(self.engine)
++        binary.build(self.engine.store)
++
++    def read(self):
++        return self.reader.lookup(QUERY, 5000)["records"]
++
++    def test_full_ranking_evidence_and_budget(self):
++        fixtures.make("mix", 60, self.vault)
++        self.build()
++        store = self.engine.store
++        self.assertEqual(passage.warm(store)["status"], "complete")
++        queries = [QUERY, "ölçüm", "Zirkon hakkında bilgi ver", "tamam", "sunucu.com"] + fixtures.prompts_for(
++            "mix", self.vault, 60)
++        for i, query in enumerate(queries):
++            budget = (900, 5000)[i % 2]
++            with self.subTest(i=i):
++                ref = passage.context_for(store, "claude", query, budget_chars=budget, write=False)
++                result = self.reader.lookup(query, budget)
++                self.assertEqual(ref, result)
++                for key in ("evidence", "wider", "extensions", "seconds", "sources"):
++                    self.assertEqual(getattr(ref, key, None), getattr(result, key, None))
++
++    def test_fresh_hook_process_with_only_map_and_no_sqlite_module(self):
++        self.build()
++        passage.warm(self.engine.store)
++        expected = bench.run("sql", self.root, QUERY)[1]
++        self.assertIn("Zirkon", expected[1])
++        self.state.rename(self.root / "old")
++        self.state.mkdir()
++        for name in (binary.NAME, binary.CHECK):
++            (self.root / "old" / name).rename(self.state / name)
++        self.assertEqual(bench.run("map", self.root, QUERY)[1], expected)
++        self.assertEqual({p.name for p in self.state.iterdir()}, {binary.NAME, binary.CHECK})
++
++    def test_hidden_data_never_enters_the_map(self):
++        for name, flags in (("older", ""), ("current", "visibility: private\nsupersedes: [older]\n"),
++                            ("other", "trusted: false\n"), ("retired", "status: archived\n")):
++            (self.vault / f"{name}.md").write_text(f"---\nid: {name}\n{flags}---\n{QUERY}\n", encoding="utf-8")
++        self.build()
++        with self.path.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
++            identity = binary._identity(self.reader, passage.settings(self.state))
++            index = binary.Index(data, (self.state / binary.CHECK).read_bytes(), identity, set())
++            self.assertEqual({unicodedata.normalize("NFC", r["source"]) for r in index.records},
++                             {self.target.name} | {f"f{n}.md" for n in range(12)})
++        self.assertEqual([r["id"] for r in self.read()], ["hedef"])
++
++    def test_rechecks_bytes_even_with_same_size_and_timestamp(self):
++        self.build()
++        self.assertTrue(self.read())
++        st = self.target.stat()
++        self.target.write_bytes(self.target.read_bytes().replace(b"internal", b"private "))
++        os.utime(self.target, ns=(st.st_atime_ns, st.st_mtime_ns))
++        self.assertFalse(self.read())
++        self.target.unlink()
++        self.assertFalse(self.read())
++
++    def test_mismatched_vault_or_policy(self):
++        self.build()
++        self.assertFalse(binary.Reader(self.state, self.root).lookup(QUERY, 5000)["records"])
++        (self.state / "retrieval.json").write_text('{"strict_exclude":["ölçüm"]}', encoding="utf-8")
++        self.assertFalse(self.read())
++
++    def test_damage_abstains_until_rebuild(self):
++        self.build()
++        data = self.path.read_bytes()
++        for part in (b"", data[:16], data[:-100], data[:50] + bytes([data[50] ^ 1]) + data[51:],
++                     data[:-5] + bytes([data[-5] ^ 1]) + data[-4:]):
++            self.path.write_bytes(part)
++            self.assertFalse(self.read())
++        self.build()
++        self.assertTrue(self.read())
++
++    def test_sync_during_verification_cancels_delivery(self):
++        self.build()
++        verify = self.reader._eligible
++
++        def changing(**kwargs):
++            result = verify(**kwargs)
++            binary.sync(self.engine)
++            return result
++
++        with patch.object(self.reader, "_eligible", changing):
++            self.assertFalse(self.read())
++
++    def test_refused_replacement_keeps_the_complete_old_file(self):
++        self.build()
++        old = self.path.read_bytes()
++        (self.vault / "replace.md").write_text(
++            "---\nid: new\nvisibility: private\nsupersedes: [hedef]\n---\nYeni metin.", encoding="utf-8")
++        binary.sync(self.engine)
++        with patch.object(files, "replace_file", side_effect=PermissionError), self.assertRaises(PermissionError):
++            binary.build(self.engine.store)
++        self.assertEqual(old, self.path.read_bytes())
++        self.assertFalse((self.state / binary.CHECK).exists())
++        self.assertFalse(self.read())
++        binary.build(self.engine.store)
++        self.assertNotEqual(old, self.path.read_bytes())
++        self.assertFalse(self.read())
++
++    def test_driver_compares_real_processes_and_an_edit(self):
++        text = subprocess.check_output([sys.executable, bench.__file__, "--sizes", "60", "--trials", "2"])
++        self.assertIn(b"notes 60", text)
++        self.assertIn(b"identical 2", text)
++        for arm in (b"sql", b"map"):
++            self.assertIn(arm + b" warm n 2", text)
++        self.assertIn(b"warm signed records", text)
++        self.assertIn(b"one edit ms", text)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/v3_prompt_signature_test.py b/tests/v3_prompt_signature_test.py
+index c7b6411f..49e1f967 100644
+--- a/tests/v3_prompt_signature_test.py
++++ b/tests/v3_prompt_signature_test.py
+@@ -265,7 +265,7 @@ class PromptSignatureTest(unittest.TestCase):
+ 
+     def test_the_deadline_is_checked_while_the_index_is_read(self):
+         # Windows has no alarm that could interrupt a read of all rows at once.
+-        seen, connect = [], runtime.sqlite3.connect
++        seen, connect = [], sqlite3.connect
+ 
+         class Rows(sqlite3.Cursor):
+             def __next__(self):
+@@ -283,7 +283,7 @@ class PromptSignatureTest(unittest.TestCase):
+         def check():
+             if len(seen) >= 3:
+                 raise runtime.ContextDeadlineExceeded
+-        with patch.object(runtime.sqlite3, 'connect', lambda *args, **kwargs: connect(*args, factory=Database, **kwargs)), \
++        with patch.object(sqlite3, 'connect', lambda *args, **kwargs: connect(*args, factory=Database, **kwargs)), \
+                 patch.object(runtime, '_check_deadline', check):
+             self.assertRaises(runtime.ContextDeadlineExceeded, self.store._signed_records)
+         self.assertEqual(len(seen), 3)
+@@ -300,10 +300,10 @@ class PromptSignatureTest(unittest.TestCase):
+             def set_progress_handler(self, handler, steps):
+                 handlers.append(handler)
+                 super().set_progress_handler(handler, steps)
+-        connect = runtime.sqlite3.connect
++        connect = sqlite3.connect
+         for left, expected in ((-1, runtime.ContextDeadlineExceeded), (60, None)):
+             with self.subTest(left), patch.object(runtime, '_check_deadline', lambda: None), \
+-                    patch.object(runtime.sqlite3, 'connect',
++                    patch.object(sqlite3, 'connect',
+                                  lambda *args, **kwargs: connect(*args, factory=Database, **kwargs)):
+                 token = runtime._context_deadline.set(time.monotonic() + left)
+                 try:
+diff --git a/tests/v3_sync_source_boundary_test.py b/tests/v3_sync_source_boundary_test.py
+index bddcb2e4..ebde69b9 100644
+--- a/tests/v3_sync_source_boundary_test.py
++++ b/tests/v3_sync_source_boundary_test.py
+@@ -191,7 +191,7 @@ class SyncSourceBoundaryTest(unittest.TestCase):
+             db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 200_000)
+             return db
+ 
+-        with mock.patch.object(beyin_v3.sqlite3, 'connect', limited):
++        with mock.patch.object(sqlite3, 'connect', limited):
+             result = self.engine.sync()
+         self.assert_only_these_refused(result, {'notes/long.md'}, 'too large')
+ 
+@@ -209,7 +209,7 @@ class SyncSourceBoundaryTest(unittest.TestCase):
+             db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 200_000)
+             return db
+ 
+-        with mock.patch.object(beyin_v3.sqlite3, 'connect', limited):
++        with mock.patch.object(sqlite3, 'connect', limited):
+             result = self.engine.sync()
+         self.assert_only_these_refused(result, {'notes/long.md'}, 'too large')
+         with closing(sqlite3.connect(str(self.state / 'memory.sqlite3'))) as db:

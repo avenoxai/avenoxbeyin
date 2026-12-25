@@ -1,0 +1,1649 @@
+diff --git a/HAKEM.md b/HAKEM.md
+new file mode 100644
+index 000000000..8725813cd
+--- /dev/null
++++ b/HAKEM.md
+@@ -0,0 +1,42 @@
++MERGE
++
++This verdict covers the repaired worktree. The submitted panel showed titles from newly excluded folders.
++
++## Opening cost
++
++| Synthetic records (notes / tasks / decisions) | Old → Bugün, ms | Markdown reads | Bugün with Doctor, ms |
++| --- | ---: | ---: | ---: |
++| Author, 612 (500 / 100 / 12), repeat | 350.15 → 31.59 | 712 → 60 | 321.43 |
++| Review, 41 (31 / 6 / 4) | 82.96 → 9.91 | 47 → 12 | 96.60 |
++| Review, 788 (220 / 540 / 28) | 333.91 → 53.08 | 1,328 → 468 | 221.69 |
++| Review, 860 (820 / 32 / 8) | 235.33 → 18.98 | 892 → 38 | 202.66 |
++
++I compared the actual pre-lane server at `HEAD~2` with the repaired code on Python 3.11.14.
++I used Turkish orchard and irrigation notes, mixed task states, 2/9/11 receipts and four recorded deliveries per vault.
++My server medians cover five alternating warm runs including UTF-8 JSON. I counted successful Markdown `read_bytes` calls separately.
++Open counts agreed at 5, 450 and 27. Before repairs, Bugün took 9.42, 52.17 and 17.03 ms.
++
++Five warm sequential loopback HTTP runs including HTML, CSS, JS and status gave median openings of
++71 → 14, 166 → 42 and 128 → 12 ms respectively. Both larger vaults saved over 100 ms and returned task titles without opening the board.
++The small vault saved just 57 ms and response bodies grew from 41,097 to 46,508 bytes.
++Most of the saving comes from deferring Doctor. Opening it can cost more than the old dashboard.
++
++## Repairs and checks
++
++- Before sync, exclusions left a task, a decision and yesterday's notes visible. The old preview also returned the body.
++  Web reads now apply both exclusion lists before ranking and counting, withhold dependent homepage copies and fail closed on broken settings.
++- The old privacy test used `now-private.md`, which tracking skipped by name. It now proves a note appears before being made private.
++- With pauses and Enter, typing `sulama` issued six searches in the shipped JavaScript. Replaying them cost 5,160 reads on 860 records.
++  I removed automatic searches. Enter or Ara issues one request for 860 reads. All 27 unrestricted search responses matched the baseline.
++- A delayed dialog close can no longer clear a newer preview. Missing counter code now leaves the agenda available.
++- 45 focused tests passed on each of Python 3.11 and 3.14, including Node UI tests and simulated Windows output.
++  Legacy and locked counters omitted history. A simulated older writer replacing a turn cleared its binding. HTTP checks left all Markdown byte-identical.
++
++## Still open
++
++History is partial, each submitted search still scans the vault, and Doctor warnings require opening the section.
++No model calls were added. Browser paint, native Windows and a complete installer rollback remain unmeasured.
++
++## Best next step
++
++Benchmark a narrower search against the full scan, requiring the same ranked results after edits and live exclusions.
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..73ecc99d3
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,86 @@
++# Verdict
++
++Beyin users can open Bugün to see tasks due today or overdue, decision notes updated last week and examples of notes sent to agents yesterday.
++On 612 synthetic records, median server time for the opening view fell from 350 to 32 ms and Markdown read calls fell from 712 to 60.
++Merge now with Doctor on demand and yesterday’s history clearly marked as partial.
++
++## Measurement
++
++From the repository root, run `python3.14 -I -B bench/web_morning.py` in an isolated temporary environment.
++The script creates 500 notes, 100 tasks, 12 decisions, 8 receipts and 3 recorded deliveries in a disposable vault.
++It uses a synthetic home, disables spawning and updates, and leaves Git off the fixture PATH.
++Each plan gets one instrumented warm-up and nine timed runs, reversing the order on alternate rounds.
++The old plan calls Doctor, the full board and receipts. The new plan calls Today and the short receipt list.
++Both use the real in-process methods and UTF-8 JSON encoding. The server serializes work.
++The shared session/status request, HTTP transport, assets, browser paint and fixture creation are outside the measurement.
++
++| Plan | First median ms | Repeat median ms | Calls | SQL statements | Markdown reads | JSON bytes |
++| --- | ---: | ---: | ---: | ---: | ---: | ---: |
++| Old opening | 182.68 | 350.15 | 3 | 110 | 712 | 56,941 |
++| Bugün | 18.91 | 31.59 | 2 | 23 | 60 | 1,777 |
++| Bugün plus Doctor | 185.93 | 321.43 | 3 | 111 | 672 | 1,956 |
++| One search for “Bülten” | 97.96 | 179.65 | 1 | 5 | 612 | 7,861 |
++
++Work counts matched across both runs. Reads count successful `Path.read_bytes()` calls on Markdown, including repeats.
++Opening took about 90% less time in both runs. Most of the gain comes from deferring Doctor.
++Both paths counted the same 50 open tasks. The new view adds up to 11 directly previewable titles.
++Search still reads all 612 sources. Its server time excludes the 180 ms typing pause. Enter skips that pause.
++
++## Implementation and review
++
++- [Turkish design](docs/v3/WEB.md) and [offline prototype](docs/v3/bugun.html) use one search box, four questions,
++  expandable sources and a single column on phones. Try `bulten`, Escape and the theme button. All examples are fictional.
++- `template/.claude/scripts/beyin_v3_web.py` adds authenticated GET `/api/bugun` and a five-item receipt projection.
++  The same full supersession graph and internal visibility and freshness checks run before counts and limits.
++  Today comes first, then oldest overdue, then other active work. Missing or invalid deadlines are counted separately.
++  The previous Monday through Sunday uses decision update dates. An update does not establish when a decision was made.
++- Review the read-only join of `turns` and `turn_versions`. A delivery must match ID, path, revision and content hash
++  and still be trackable and visible. New turns can replace older evidence. Missing or busy counters omit the section.
++  No prompt, session identifier or historical body is returned. Delivery alone cannot establish use in an answer.
++- `beyin_v3_web_ui.py` renders the agenda independently of receipts, rechecks previews by ID, and keeps one search
++  in flight plus the latest pending query. Doctor runs when expanded. The existing loopback, session, CSP, CSRF
++  and read-only write checks are unchanged. No new runtime dependency, hook, persistent cache or write route.
++
++## Verification
++
++75 selected tests passed on Python 3.14 and 19 focused tests passed on Python 3.11 on macOS.
++The existing Node test harness runs the shipped JavaScript, including `tests/v3_web_task_board_test.js`.
++Run from the repository root with HOME and TMPDIR pointing to a new temporary directory.
++
++```sh
++python3.14 -I -B tests/v3_web_test.py WebGuardTest WebPrivacyTest WebReceiptsCoreTest WebWriteTest \
++  WebRuntimeChangeTest WebReadOnlyTest WebAssetTest WebLifecycleTest WebReviewTest WebTaskSummaryTest \
++  WebTitleTest WebReviewNavigationTest WebInstalledEntryTest.test_standalone_web_status_follows_a_bom_runtime_pin \
++  WebInstalledEntryTest.test_release_package_carries_the_web_files_through_the_updater_allowlist \
++  WebInstalledEntryTest.test_no_runtime_path_imports_the_web_view
++python3.11 -I -B tests/v3_web_test.py WebAssetTest WebReviewNavigationTest WebReadOnlyTest WebTaskSummaryTest \
++  WebPrivacyTest.test_receipts_enforce_live_privacy_exclusions_and_missing_sources_before_sync
++```
++
++New tests failed before implementation on the missing summary, eager Doctor call, unbounded receipt preview,
++missing delivery list and duplicate Enter request. The final rerun includes the duplicate-request fix.
++An offline script smoke test also exercised both prototype themes, Turkish folding, hidden detail matches and Escape.
++
++## Next steps in order of value
++
++1. **Reduce search reads (L).** Target tens of source reads per query instead of 612 on this fixture.
++   First compare a signature-assisted candidate pass against the existing ranking, rehashing every returned file.
++   Require identical results under edits, replacements, privacy changes and homepage dependencies before shipping.
++2. **Explain selection (M).** Give a verifiable reason for future deliveries that have one.
++   First attach a small reason code to the exact delivered version at selection time, without storing query text.
++   Show a reason only when that version still passes the live gates. Leave old deliveries unexplained.
++3. **Check phone use (S).** Reduce scrolling and missed actions. First try a 320 px viewport with long Turkish
++   titles, both themes, keyboard focus return and a failed preview, then adjust spacing from the observed problems.
++
++## Tried and rejected
++
++- Waiting for all panels kept the agenda behind Doctor. Running Doctor alongside the new view cost nearly as much as before.
++- Counting lifetime injections or treating receipt citations as selection evidence could misattribute a newer note.
++  The exact-version join sacrifices coverage. The prototype’s fictional selection reason stays out of the live panel.
++- A debounce alone still repeated a running search on Enter. The regression test reproduced three calls where two sufficed.
++
++## Not checked
++
++No full suite, real vault, live agent, browser rendering, physical phone, screen reader, Windows, Linux or Python 3.12/3.13 run.
++The two installer subprocess scenarios were outside the selected web tests. The package allowlist test passed.
++No claim about end-to-end paint time, answer quality or the completeness of yesterday’s history.
+diff --git a/bench/web_morning.py b/bench/web_morning.py
+new file mode 100644
+index 000000000..0348c93af
+--- /dev/null
++++ b/bench/web_morning.py
+@@ -0,0 +1,100 @@
++"""Offline comparison of the serialized cockpit reads. Run python3 -I -B bench/web_morning.py."""
++from collections import Counter
++from datetime import date, datetime, time as clock, timedelta
++import json
++import os
++from pathlib import Path
++import sqlite3
++from statistics import median
++import sys
++import tempfile
++import time
++from unittest.mock import patch
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path[:0] = [str(ROOT / 'template/.claude/scripts'), str(ROOT / 'tests')]
++from v3_package_helpers import isolated_env
++from beyin_v3_web import Core
++from beyin_v3_usage import record_injected
++
++
++def fixture(root):
++    vault = root / 'vault'
++    (vault / 'notes').mkdir(parents=True)
++    (vault / 'tasks').mkdir()
++    today = date.today()
++    sunday = today - timedelta(days=today.weekday() + 1)
++    for kind, count in [('note', 500), ('decision', 12), ('task', 100)]:
++        for i in range(count):
++            ident = f'{kind}-{i}'
++            meta = dict(id=ident, kind=kind, title=f'Bülten {i}', revision=1)
++            if kind == 'task':
++                meta.update(status=('active', 'blocked', 'done', 'done')[i % 4],
++                            due_at=(today + timedelta(days=i % 5 - 1)).isoformat())
++            elif kind == 'decision':
++                meta.update(updated_at=(sunday - timedelta(days=i)).isoformat())
++            folder = 'tasks' if kind == 'task' else 'notes'
++            (vault / folder / f'{ident}.md').write_text(
++                '---\n' + json.dumps(meta) + '\n---\n' + 'Bülten için örnek metin. ' * 16, encoding='utf-8')
++    core = Core(vault, root / 'state')
++    core.run('sync')
++    for i in range(8):
++        core.run_json('receipt', dict(event_id=f'work-{i}', summary=f'Bülten {i} hazır.', refs=[f'notes/note-{i}.md']))
++    records = [r for r in core.store()._records() if r['id'] in {'note-0', 'note-1', 'note-2'}]
++    record_injected(core.state, records, session='sample', turn='one',
++                    now=datetime.combine(today - timedelta(days=1), clock(14, 30)))
++    assert core.tasks()['acik_sayilari'] == core.today()['acik_sayilari'] == dict(toplam=50, aktif=25, engellenmis=25)
++    summary = core.today()
++    assert summary['karar_sayisi'] == 7 and len(summary['dun']) == 3 and core.receipts()['toplam'] == 8
++    return core
++
++
++def render(calls):
++    # WebServer.work_lock serializes the calls. Include the handler's UTF-8 encoding.
++    return sum(len(json.dumps(call(), ensure_ascii=False).encode('utf-8')) for call in calls)
++
++
++def count_work(calls):
++    counts = Counter(calls=len(calls))
++    connect, read = sqlite3.connect, Path.read_bytes
++
++    def trace(_statement):
++        counts['sql'] += 1
++
++    def traced(*args, **kwargs):
++        db = connect(*args, **kwargs)
++        db.set_trace_callback(trace)
++        return db
++
++    def counted(path):
++        data = read(path)
++        if path.suffix == '.md':
++            counts['md_read_bytes_calls'] += 1
++        return data
++
++    with patch.object(sqlite3, 'connect', traced), patch.object(Path, 'read_bytes', counted):
++        counts['json_bytes'] = render(calls)
++    return counts
++
++
++def measure(root):
++    env = dict(isolated_env(root / 'home'), PATH=str(root / 'home'), BEYIN_UPDATES_OFF='1', BEYIN_JEV_DISABLE='1')
++    with patch.dict(os.environ, env, clear=True):
++        core = fixture(root)
++        before = (core.doctor, core.tasks, core.receipts)
++        after = (core.today, lambda: core.receipts(brief=True))
++        plans = {'before': before, 'after': after, 'after_with_doctor': (*after, core.doctor),
++                 'one_search': (lambda: core.search('Bülten'),)}
++        work = {name: count_work(calls) for name, calls in plans.items()}  # also warms each path
++        times = {name: [] for name in plans}
++        for i in range(9):
++            for name in (plans if i % 2 == 0 else reversed(plans)):
++                start = time.perf_counter_ns()
++                render(plans[name])
++                times[name].append((time.perf_counter_ns() - start) / 1e6)
++        return {name: dict(work[name], median_ms=round(median(values), 2)) for name, values in times.items()}
++
++
++if __name__ == '__main__':
++    with tempfile.TemporaryDirectory(prefix='beyin-web-morning-') as tmp:
++        print(json.dumps(measure(Path(tmp).resolve()), indent=2))
+diff --git a/docs/v3/WEB.md b/docs/v3/WEB.md
+index d3888d79b..c074e17cb 100644
+--- a/docs/v3/WEB.md
++++ b/docs/v3/WEB.md
+@@ -1,6 +1,7 @@
+ # İsteğe bağlı yerel web görünümü
+ 
+-Vault'un görevlerini, son receipt'lerini, hafıza dosyalarını ve doktor özetini tarayıcıda gösterir.
++**Bugün** sayfası, sıradaki işleri, geçen haftanın karar notlarını ve dün ajana giden notlardan
++örnekleri bir arada gösterir. Sayfa bilgisayarının açık veya koyu tema seçimini izler.
+ Vault klasöründe çalıştır:
+ 
+ | Komut | Ne yapar |
+@@ -24,11 +25,46 @@ güncellenir ya da geri alınırsa sunucu bir sonraki istekte kapanır; yeniden
+   Firefox ve Chromium) ve WSL içinden açılan Windows tarayıcısı için gerekir, çünkü açılış dosyasını
+   okuyamazlar.
+ 
++## Sabah nereden başlamalı?
++
++**Bugün** açılınca ilk beş iş görünür. Önce bugün bitecek işler, sonra en uzun süredir
++gecikenler, yer kalırsa diğer aktif görevler gelir. Başlığa dokunarak kaynağı okuyabilirsin.
++Bitiş günü görevdeki `due_at` tarihidir. Saat dilimi günü kaydırmaz. Tarihi eksik veya
++okunamayan görevler ayrı sayılır. Engellenmiş bir görev de gecikebilir.
++
++**Geçen hafta güncellenen kararlar** bölümünde önceki pazartesiden pazara kadar
++`updated_at` alanı o haftaya denk gelen en yeni üç [karar notu](MARKDOWN.md#örnek-not)
++görünür. Tarih, notun güncelleme günüdür. Notu daha önce almış olabilirsin.
++`kind: decision` kullan. Taslaklar, öneriler ve yerini başka bir nota bırakan kararlar burada yer almaz.
++
++**Dün ajana gönderilen notlar** varsa en fazla üç örnek gösterilir. Beyin her oturumun
++geri bildirim için saklanan son kaydına bakar. Yalnız dün bu bilgisayarda gönderilmiş,
++bugün de aynı sürümü görülebilen notlar listelenir. Yeni bir tur önceki kaydın yerini alabilir.
++Liste eksik olabilir. Kaydın bulunması, ajanın notu cevabında kullandığını göstermez.
++Seçim gerekçesi bu kayıtlarda yoktur. Panel sohbet dökümlerini açmaz.
++
++Arama kutusuna en az iki harf yazıp **Ara** düğmesine veya Enter'a bas. Sonuçlar aynı sayfada
++açılır. Önizlemeyi kapatınca listede kaldığın yere dönersin. Görevleri düzenlemek için
++**Tüm görevler** bağlantısını, sistem denetimi için sayfanın sonundaki **Doktor** satırını aç.
++Denetim ancak bu satır açılınca çalışır.
++
++### Tasarım örneği
++
++[Tek dosyalık örneği](bugun.html) indirip tarayıcıda açabilirsin. İnternet ve kasa
++gerektirmez. Örnekte arama kutusuna `bulten` yaz, bir satırı aç, sonra Esc ile listeye dön.
++Tema düğmesi yalnız bu sayfayı değiştirir.
++
++Örneğin düzeni sabah sorularını okuma sırasına koyar. İlk sırada bugünkü iş ve ona yön
++veren karar, ikinci sırada dünkü notun kaynağı ve eksik bilgi var. Telefonda aynı sıra tek
++sütuna iner. Her satırda başlık ile gün görünür, ayrıntı ve dosya yolu istek üzerine açılır.
++Örnekteki seçim gerekçesi kurgusaldır. Gerçek panelde bir iş kaydındaki atıf, o notun
++seçilme nedeni olarak gösterilmez. Eksikler ilgili işin ya da kaydın yanında belirtilir.
++
+ ## Ne gösterir, ne yazar
+ 
+ | Bölüm | Kaynak | Yazma |
+ | --- | --- | --- |
+-| Kokpit | `doctor` özeti, açık görev sayıları, son receipt'ler | yok |
++| Bugün | Açık görevler, kararlar, dünkü notlardan örnekler, son 5 iş kaydı ve isteğe bağlı `doctor` özeti | yok |
+ | Görevler | `kind: task` kayıtları, en çok 500 | yeni görev (`task-create`), durum değişikliği (`task-update`) |
+ | Gözden geçir | Gelen Kutusu klasör sayıları, bayat ve tarihsiz konular/görevler, taslaklar | yok |
+ | Arama | ajanların bağlam için kullandığı dizin; en çok 20 sonuç | yok |
+@@ -42,7 +78,7 @@ güncellenir ya da geri alınırsa sunucu bir sonraki istekte kapanır; yeniden
+   aynıdır.
+ - Görev bu arada değiştiyse güncelleme `revision conflict` ile reddedilir: Eşitle, sayfayı yenile,
+   yeniden dene ([görevler](MARKDOWN.md#görevler)).
+-- Standart sütunlara uymayan durumlar **Diğer** sütununda görünür. Kokpit sayıları 500 sınırından
++- Standart sütunlara uymayan durumlar **Diğer** sütununda görünür. Bugün sayfasındaki sayılar 500 sınırından
+   etkilenmez.
+ - Tarihi olmayan görev ve konu bayat sayılmaz, **Tarihsiz** olarak ayrı gösterilir; ilk 20'si listelenir.
+ 
+@@ -50,7 +86,7 @@ güncellenir ya da geri alınırsa sunucu bir sonraki istekte kapanır; yeniden
+ 
+ `visibility: private` notlar ve görevler, `trust: untrusted` kayıtlar, kasa sınıfı klasörler (Kasa,
+ Şifre, Müşteri, Finans...), dizinden hariç tutulan klasörler ve son eşitlemeden sonra değişmiş notlar
+-aramada, görev listesinde ve önizlemede görünmez; kimliği bilinse bile açılamaz ya da güncellenemez.
++Bugün sayfasında, aramada, görev listesinde ve önizlemede görünmez; kimliği bilinse bile açılamaz ya da güncellenemez.
+ Vault yolu doğrudan istenemez; not önizlemesi yalnız dizindeki bir kaydın kimliğiyle açılır.
+ 
+ Receipt listesi gizli, güvenilmeyen, dışlanan veya silinen kaynakların yollarını ve ilgili özetleri
+diff --git a/docs/v3/bugun.html b/docs/v3/bugun.html
+new file mode 100644
+index 000000000..af68d2f72
+--- /dev/null
++++ b/docs/v3/bugun.html
+@@ -0,0 +1,268 @@
++<!doctype html>
++<html lang="tr">
++<head>
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width, initial-scale=1">
++<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
++<title>Bugün · Beyin · Örnek kasa</title>
++<style>
++  :root {
++    color-scheme: light;
++    --paper: #f6f5ef; --panel: #fffefa; --ink: #162f2c; --muted: #546663; --line: #d9dfd8;
++    --green: #176050; --tint: #e6f1e9; --sun: #f2bb36; --honey: #ffe291; --sun-ink: #6d4906;
++    --late: #993d21; --late-bg: #fbe9df; --wash: #f0f2ec;
++    --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
++    --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
++  }
++  :root[data-theme="dark"] {
++    color-scheme: dark;
++    --paper: #101c1c; --panel: #182827; --ink: #edf2e6; --muted: #abc1b9; --line: #334945;
++    --green: #91d9bf; --tint: #203e36; --sun: #f9c94e; --honey: #5b431a; --sun-ink: #ffe3a1;
++    --late: #ffba99; --late-bg: #482f26; --wash: #233532;
++  }
++  * { box-sizing: border-box; }
++  [hidden] { display: none !important; }
++  body { background: var(--paper); color: var(--ink); margin: 0; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
++  main, header, footer { width: min(1100px, 92%); margin: auto; }
++  svg { display: block; flex-shrink: 0; }
++  p, h1, h2 { margin: 0; }
++  button, input { color: inherit; font: inherit; }
++  button, summary { cursor: pointer; }
++  button { display: inline-flex; align-items: center; gap: 8px; background: var(--panel); border: 1px solid var(--line);
++    border-radius: 24px; padding: 9px 15px; min-height: 44px; font-size: 14px; font-weight: 600; }
++  button:hover, summary:hover { color: var(--green); }
++  :focus-visible { outline: 3px solid var(--green); outline-offset: 3px; }
++  header, footer, .brand, .hero, .search, .top { display: flex; align-items: center; gap: 12px; }
++  header, footer, .hero { justify-content: space-between; }
++  header { border-bottom: 1px solid var(--line); padding: 18px 0; }
++  .brand strong { font: bold 26px/1 var(--serif); letter-spacing: -.045em; }
++  .brand small { padding-left: 13px; border-left: 1px solid var(--line); }
++  .brand small, footer, .meta, .when, .hint, .body, .sub { color: var(--muted); font-size: 14px; }
++  .hero { padding: 28px 0 24px; }
++  .day { font-weight: 650; color: var(--green); font-size: 15px; }
++  h1 { font: 500 clamp(48px, 6vw, 74px)/1.08 var(--serif); letter-spacing: -.05em; margin: 4px 0 11px; }
++  .hero > svg { width: min(38%, 350px); color: var(--green); }
++  .summary { color: var(--muted); font-size: 17px; }
++  .summary b { color: var(--ink); font-weight: 650; }
++  .search { padding: 10px 14px 10px 19px; background: var(--panel); border-radius: 15px; color: var(--muted);
++    border: 1px solid var(--line); box-shadow: 0 3px 8px #182a2210; }
++  .search:focus-within { outline: 2px solid var(--green); outline-offset: 1px; }
++  input { flex: 1; min-width: 0; width: 100%; border: none; padding: 6px 0; background: transparent; color: var(--ink); font-size: 17px; }
++  input::placeholder { color: var(--muted); opacity: 1; }
++  input:focus-visible { outline: none; }
++  kbd { font: 14px var(--mono); border: 1px solid var(--line); padding: 4px 9px; border-radius: 6px; background: var(--paper); }
++  #found:not(:empty) { margin-top: 15px; }
++  .grid { display: grid; grid-template-columns: minmax(0, 1.16fr) minmax(0, 1fr); gap: 20px; align-items: start; margin: 24px 0; }
++  section { padding: 22px 24px 5px; border: 1px solid var(--line); border-radius: 18px; background: var(--panel); }
++  .top { margin: 0 0 7px; }
++  .icon { display: grid; place-items: center; color: var(--green); width: 35px; height: 35px; border-radius: 11px; background: var(--tint); flex-shrink: 0; }
++  .work .icon { background: var(--honey); color: var(--sun-ink); }
++  h2 { font-size: 20px; font-weight: 680; letter-spacing: -.035em; line-height: 1.25; }
++  .sub { margin: 0 0 9px; }
++  details { border-top: 1px solid var(--line); }
++  details:first-of-type { border-top-color: transparent; }
++  summary { list-style: none; display: flex; gap: 13px; align-items: center; padding: 16px 0; }
++  summary::-webkit-details-marker { display: none; }
++  summary::after { content: ""; align-self: center; width: 7px; height: 7px; margin: 0 4px 0 2px; flex-shrink: 0;
++    border-bottom: 1.6px solid var(--muted); border-right: 1.6px solid var(--muted); transform: rotate(-45deg); }
++  details[open] summary::after { transform: rotate(45deg); }
++  .title { display: block; flex: 1; font-weight: 620; line-height: 1.4; overflow-wrap: anywhere; }
++  .meta { display: block; font-weight: 400; margin-top: 4px; }
++  .badge { display: inline-block; font-weight: 600; font-size: 13px; line-height: 1.6; padding: 3px 10px; border-radius: 8px;
++    background: var(--tint); color: var(--green); }
++  .late { color: var(--late); background: var(--late-bg); }
++  .when { font: 13px/1.6 var(--mono); white-space: nowrap; }
++  .body { background: var(--wash); border-radius: 10px; padding: 14px; margin-bottom: 16px; overflow-wrap: anywhere; }
++  .body strong { color: var(--ink); }
++  .body p + p { margin-top: 8px; }
++  .body code { display: block; color: var(--green); font: 13px/1.6 var(--mono); margin-top: 10px; }
++  .gap { background: var(--tint); }
++  .gap .icon { background: var(--panel); }
++  footer { margin: 28px auto 34px; border-top: 1px solid var(--line); padding-top: 16px; flex-wrap: wrap; }
++  .dot { display: inline-block; width: 8px; height: 8px; background: var(--green); border-radius: 50%; margin-right: 6px; }
++  @media (max-width: 820px) {
++    main, header, footer { width: min(94%, 640px); }
++    .grid { grid-template-columns: minmax(0, 1fr); gap: 16px; margin: 18px 0; }
++    .hero { padding: 20px 0; position: relative; }
++    .hero > svg { position: absolute; right: 0; width: min(36%, 152px); top: 22px; }
++    h1 { margin-bottom: 16px; }
++    .summary { font-size: 16px; }
++    .brand { gap: 8px; }
++    .brand small { padding-left: 9px; }
++    .search { gap: 9px; padding-inline: 14px; }
++    .search input { font-size: 16px; }
++    kbd { display: none; }
++    section { padding: 16px 16px 4px; border-radius: 14px; }
++    header { padding: 12px 0; }
++    h2 { font-size: 19px; }
++    summary { gap: 10px; }
++  }
++  @media (max-width: 420px) {
++    .hero > svg { width: 30%; top: 41px; }
++    .brand small { font-size: 12px; }
++    .brand strong { font-size: 22px; }
++    header button { padding: 8px 11px; }
++    .work summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px; }
++    .work .badge { grid-area: 2 / 1; justify-self: start; }
++    .work summary::after { grid-area: 1 / 2 / 3 / 3; }
++  }
++</style>
++</head>
++<body>
++<header>
++  <div class="brand">
++    <svg width="35" height="35" viewBox="0 0 40 40" aria-hidden="true">
++      <path fill="var(--sun)" d="M4 27C4 13 14 5 27 5q9 0 9 9c0 14-10 22-23 22q-9 0-9-9Z"/>
++      <g fill="none" stroke="#173931" stroke-width="2.5" stroke-linecap="round">
++        <path d="M12 28 28 12M20 20l-1-7m1 7 7 1"/><circle cx="12" cy="28" r="1.5"/><circle cx="28" cy="12" r="1.5"/>
++      </g>
++    </svg>
++    <strong>Beyin</strong><small>Örnek kasa</small>
++  </div>
++  <button id="theme" type="button">
++    <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 2a8 8 0 0 1 0 16Z" fill="currentColor"/></svg>
++    <span id="theme-name">Koyu tema</span>
++  </button>
++</header>
++<main>
++  <div class="hero">
++    <div>
++      <p class="day"><time datetime="2026-12-25">25 Aralık 2026, Cuma</time></p>
++      <h1>Bugün</h1>
++      <p class="summary"><b>2 iş</b> bugün bitiyor. <b>1 iş</b> dünden kaldı.</p>
++    </div>
++    <svg viewBox="0 0 340 135" aria-hidden="true">
++      <circle cx="200" cy="67" r="49" fill="var(--sun)"/>
++      <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round">
++        <path d="M0 92C65 91 88 42 133 65s55 23 85 13 52-37 117 9V134H0Z" fill="var(--paper)" stroke="none"/>
++        <path d="M6 92C65 91 88 42 133 65s55 23 85 13 52-37 117 9M29 94c39-7 59-31 88-26 19 3 46 26 74 23 46-4 60-36 109-15M52 97c38-13 44-31 83-12s82 15 108-3q21-14 60 2M74 98c22-10 28-20 64-3s74 10 96 1 35-21 76-4M95 100c11-7 25-2 38 3M226 108q36-22 70-10M243 111q17-9 37-8M155 113q24 6 48-1M171 122l21-1"/>
++        <path d="M68 29q6 0 10 5 5-7 12-7M102 43q5 0 7 4 4-6 9-6M273 27l5-5m6 19 8-3M136 31l-6-6"/>
++      </g>
++    </svg>
++  </div>
++  <div role="search">
++    <label class="search">
++      <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
++      <input id="query" type="search" aria-label="Örnek kayıtlarda ara" placeholder="Not, karar veya görev ara…" autocomplete="off" spellcheck="false">
++      <kbd aria-hidden="true">/</kbd>
++    </label>
++    <p id="found" role="status" class="hint"></p>
++  </div>
++
++  <div class="grid">
++    <section class="work">
++      <div class="top">
++        <span class="icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8" aria-hidden="true"><path d="M3 17h18M6 21h12M5 17a7 7 0 1 1 14 0M12 3v3M3 8l2 2M21 8l-2 2"/></svg></span>
++        <h2>Sıradaki işler</h2>
++      </div>
++      <details>
++        <summary><span class="title">Bültenin son okumasını yap<span class="meta">Kıyı Bülteni · 10.30</span></span><span class="badge">Bugün</span></summary>
++        <div class="body"><p><strong>İlk adım</strong> · Editörün işaretlediği üç bağlantıyı dene. Gönderimden önce mobil görünümü kontrol et.</p><code>tasks/bulten-son-okuma.md</code></div>
++      </details>
++      <details>
++        <summary><span class="title">Atölye afişini matbaaya ilet<span class="meta">Kış Atölyesi · 16.00</span></span><span class="badge">Bugün</span></summary>
++        <div class="body"><p>Yalnızca A3 baskı dosyasını gönder. Küçük boyutlu dosya sosyal medya için.</p><code>tasks/afis-baski.md</code></div>
++      </details>
++      <details>
++        <summary><span class="title">Mekânı kesinleştir<span class="meta">Kış Atölyesi · Yanıt bekliyor</span></span><span class="badge late">1 gün gecikti</span></summary>
++        <div class="body"><p>24 Aralık için planlandı. Salonun erişilebilir girişini teyit etmek için kültür merkezini ara.</p><code>tasks/salon.md</code></div>
++      </details>
++    </section>
++
++    <section>
++      <div class="top">
++        <span class="icon"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.8" aria-hidden="true"><path d="M5 3h14v18l-7-5-7 5Z"/><path d="m9 9 2 2 4-4"/></svg></span>
++        <h2>Geçen haftanın kararları</h2>
++      </div>
++      <p class="sub">14–20 Aralık’ta güncellenen karar notları</p>
++      <details>
++        <summary><span class="when">18 Ara</span><span class="title">Bülten salı sabahları çıkacak<span class="meta">Kıyı Bülteni</span></span></summary>
++        <div class="body"><p><strong>Neden?</strong> Pazartesi akşamını son okumaya ayırmak için gönderimi salı 10.00’a taşıdık. İlk sayı 29 Aralık’ta.</p><code>notes/yayin-gunu.md</code></div>
++      </details>
++      <details>
++        <summary><span class="when">16 Ara</span><span class="title">Atölye 12 kişiyle sınırlı<span class="meta">Kış Atölyesi</span></span></summary>
++        <div class="body"><p><strong>Neden?</strong> Altı tezgâh var. Her iki katılımcıya bir tezgâh ayırıp kalan başvuruları bekleme listesine alacağız.</p><code>notes/atolye-kontenjan.md</code></div>
++      </details>
++    </section>
++
++    <section>
++      <div class="top">
++        <span class="icon"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8" aria-hidden="true"><circle cx="5" cy="12" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8 11 7-5m-7 7 7 5"/></svg></span>
++        <h2>Dün ajana ne gönderildi?</h2>
++      </div>
++      <p class="sub">24 Aralık · Bir notun gönderilmesi, yanıtta kullanıldığını göstermez.</p>
++      <details open>
++        <summary><span class="when">14.32</span><span class="title">Atölye kontenjanı<span class="meta">Ajanın iş kaydında da geçiyor</span></span></summary>
++        <div class="body"><p><strong>Seçim nedeni</strong> · Notun başlığı “atölye kontenjanı” ile eşleşti.</p><p><strong>Ajanın iş kaydı</strong> · “Kayıt formunu 12 kişiyle sınırladım.”</p><code>notes/atolye-kontenjan.md</code></div>
++      </details>
++      <details>
++        <summary><span class="when">09.18</span><span class="title">Yayın günü<span class="meta">Gönderildi · Seçim nedeni kaydedilmedi</span></span></summary>
++        <div class="body"><p>Bu not ajanın bağlamına eklendi. Dünkü iş kayıtlarında bu kaynağa atıf yok.</p><code>notes/yayin-gunu.md</code></div>
++      </details>
++    </section>
++
++    <section class="gap">
++      <div class="top">
++        <span class="icon"><svg width="22" height="22" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9M12 8v5m0 3v.1M18 4h3m-1.5-1.5v3"/></svg></span>
++        <h2>Ne eksik?</h2>
++      </div>
++      <details>
++        <summary><span class="title">Bir görevin bitiş tarihi yok<span class="meta">Okur anketini hazırla</span></span></summary>
++        <div class="body"><p>Bir teslim günü varsa görev notuna <strong>due_at</strong> alanını ekle. Tarihsiz işler gecikmiş sayılmaz.</p><code>tasks/okur-anketi.md</code></div>
++      </details>
++      <details>
++        <summary><span class="title">Bir kaynak artık bulunamıyor<span class="meta">İş kaydı · 24 Aralık, 11.05</span></span></summary>
++        <div class="body"><p>Kaynak taşınmış veya silinmiş olabilir. Gizlilik için yolu ve iş özetini göstermiyoruz. Klasörü eşitledikten sonra iş kayıtlarını yeniden kontrol et.</p></div>
++      </details>
++    </section>
++  </div>
++</main>
++<footer>
++  <span><span class="dot"></span>Çevrimdışı örnek · Gerçek kasanı okumaz</span>
++  <span>Notlar, saatler ve seçim gerekçeleri kurgusaldır.</span>
++</footer>
++<script>
++  const root = document.documentElement;
++  const query = document.getElementById('query');
++  function theme(dark) {
++    root.dataset.theme = dark ? 'dark' : 'light';
++    document.getElementById('theme-name').textContent = dark ? 'Açık tema' : 'Koyu tema';
++  }
++  theme(matchMedia('(prefers-color-scheme: dark)').matches);
++  document.getElementById('theme').addEventListener('click', () => theme(root.dataset.theme !== 'dark'));
++
++  const fold = text => text.toLocaleLowerCase('tr-TR').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ı/g, 'i');
++  const groups = [...document.querySelectorAll('section')].map(section => ({
++    section, rows: [...section.querySelectorAll('details')].map(row => ({
++      row, text: fold(section.querySelector('h2').textContent + ' ' + row.textContent),
++      summary: fold(row.querySelector('summary').textContent)
++    }))
++  }));
++  function search() {
++    const terms = fold(query.value.trim()).split(/\s+/).filter(Boolean);
++    let count = 0;
++    for (const {section, rows} of groups) {
++      let visible = 0;
++      for (const item of rows) {
++        const row = item.row;
++        if (terms.length && item.before === undefined) item.before = row.open;
++        row.hidden = !terms.every(term => item.text.includes(term));
++        if (!row.hidden) visible++;
++        if (terms.length && !row.hidden) row.open = item.before || terms.some(term => !item.summary.includes(term));
++        if (!terms.length && item.before !== undefined) { row.open = item.before; delete item.before; }
++      }
++      section.hidden = !visible;
++      count += visible;
++    }
++    document.getElementById('found').textContent = !terms.length ? '' : count
++      ? count + ' örnek kayıt eşleşti.' : 'Eşleşme yok. “bülten” veya “atölye” ile dene.';
++  }
++  query.addEventListener('input', search);
++  document.addEventListener('keydown', event => {
++    if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
++    if (event.key === '/' && event.target !== query) { event.preventDefault(); query.focus(); }
++    if (event.key === 'Escape' && query.value) { query.value = ''; search(); query.focus(); }
++  });
++</script>
++</body>
++</html>
+diff --git a/template/.claude/scripts/beyin_v3_web.py b/template/.claude/scripts/beyin_v3_web.py
+index a476dc6da..b8a7691cb 100644
+--- a/template/.claude/scripts/beyin_v3_web.py
++++ b/template/.claude/scripts/beyin_v3_web.py
+@@ -42,6 +42,7 @@ if __name__ == '__main__' and sys.path and not getattr(sys.flags, 'safe_path', F
+     del _guarded, _folder, _first
+ import argparse
+ from collections import Counter
++from datetime import date, datetime, timedelta
+ import errno
+ import hashlib
+ import hmac
+@@ -57,6 +58,7 @@ import re
+ import secrets
+ import socket
+ import socketserver
++import sqlite3
+ import sys
+ import tempfile
+ import threading
+@@ -192,6 +194,69 @@ def _is_open_task(record):
+     return _status_word(record) not in CLOSED_TASK_STATUSES | RETIRED_STATUSES
+ 
+ 
++def _open_counts(tasks):
++    from beyin_v3 import _status_word
++    counts = Counter(_status_word(r) for r in tasks if _is_open_task(r))
++    return {'toplam': counts.total(), 'aktif': counts['active'], 'engellenmis': counts['blocked']}
++
++
++def _web_eligible(store, records):
++    """A folder can be excluded after sync without changing any indexed file's hash."""
++    from beyin_v3_index import exclusions, path_excluded, root_keys
++
++    try:
++        keys, report = exclusions(store.state_dir, store.vault_root)
++    except (ValueError, RecursionError) as exc:
++        raise WebError(503, 'Dizin gizlilik ayarları okunamadı.') from exc
++    if report and report.get('error'):
++        raise WebError(503, 'Dizin gizlilik ayarları okunamadı.')
++    roots = root_keys(report)
++    if not keys and not roots:
++        return store._eligible('internal', records=records)
++
++    def excluded(record):
++        return path_excluded(record['source'], keys, roots)
++
++    eligible, stale = store._eligible('internal', records=[r for r in records if not excluded(r)])
++    # Only projected pages have a dependency list verified by the live gate.
++    if store._homepage_dependent(eligible):
++        from beyin_v3_homepages import is_projection
++        eligible = [r for r in eligible if not is_projection(r) or not any(map(excluded, r['homepage_dependencies']))]
++    return eligible, stale
++
++
++def _yesterday(state, store, records, superseded, day):
++    """Examples from the last feedback target per session, never inferred from lifetime counts."""
++    from beyin_v3 import _status_allowed
++
++    # Two local midnights, even on a 23- or 25-hour day. No session ID, prompt or path in the result.
++    bounds = [datetime.combine(d, datetime.min.time()).timestamp() for d in (day - timedelta(days=1), day)]
++    try:
++        from beyin_v3_usage import _connect, _trackable, _version
++        with _connect(state, mode='ro') as db:
++            rows = db.execute("""
++                SELECT j.key, j.value, max(t.at)
++                FROM turns t JOIN turn_versions v USING(session), json_each(v.versions) j
++                WHERE t.at >= ? AND t.at < ? AND j.type = 'text'
++                GROUP BY j.key, j.value
++            """, bounds)
++            stamps = {}
++            for ident, version, at in rows:
++                stamps.setdefault(ident, {})[version] = at
++    except (ImportError, OSError, sqlite3.Error, ValueError):
++        return []  # Optional counters may be absent, busy or older than version bindings.
++    if not stamps:
++        return []
++    # _version binds ID, source, revision and content hash. The live gate also checks unsynced edits.
++    matches = [r for r in records if r['id'] in stamps and r['id'] not in superseded
++               and _status_allowed(r, None) and _trackable(r) and _version(r) in stamps[r['id']]]
++    visible, _ = _web_eligible(store, matches)
++    deliveries = [(stamps[r['id']][_version(r)], r) for r in visible]
++    deliveries.sort(key=lambda pair: pair[0], reverse=True)
++    return [{'id': r['id'], 'baslik': _title(r), 'saat': datetime.fromtimestamp(at).strftime('%H:%M')}
++            for at, r in deliveries[:3]]
++
++
+ def task_view(record):
+     # Read the status as the core does (`durum` alias, case and Turkish letters folded): a hand-written
+     # `Active` sits in its column, and `acik` counts an unknown word (`todo`) as open like triage does.
+@@ -293,7 +358,7 @@ class Core:
+         record = self._row(store, ident) if isinstance(ident, str) else None
+         if not record or record.get('kind') != 'task':
+             return None
+-        eligible, _ = store._eligible('internal', records=[record])
++        eligible, _ = _web_eligible(store, [record])
+         return eligible[0] if eligible and record['id'] not in store._superseded_ids() else None
+ 
+     def tasks(self):
+@@ -301,24 +366,78 @@ class Core:
+         records = store._records()
+         superseded = store._superseded_ids(records)
+         tasks = [record for record in records if record.get('kind') == 'task' and record['id'] not in superseded]
+-        eligible, stale = store._eligible('internal', records=tasks)
++        eligible, stale = _web_eligible(store, tasks)
+         from beyin_v3 import _status_word
+         from beyin_v3_index import turkish_order
+         order = {status: index for index, status in enumerate(self.statuses)}
+         # Cut closed tasks before open ones, including open tasks with a custom status.
+         eligible.sort(key=lambda r: (not _is_open_task(r), order.get(_status_word(r), len(order)),
+                                      str(r.get('due_at') or '9999'), turkish_order(_title(r))))
+-        open_counts = Counter(_status_word(r) for r in eligible if _is_open_task(r))
+         return {'gorevler': [task_view(r) for r in eligible[:MAX_TASKS]], 'toplam': len(eligible),
+-                'acik_sayilari': {'toplam': open_counts.total(), 'aktif': open_counts['active'],
+-                                 'engellenmis': open_counts['blocked']},
++                'acik_sayilari': _open_counts(eligible),
+                 'kisaltildi': len(eligible) > MAX_TASKS, 'eski': stale, 'durumlar': list(self.statuses)}
+ 
++    def today(self, day=None):
++        """One index snapshot. Check live files only for records that can enter the morning view."""
++        from beyin_v3 import _status_allowed, _status_word
++        from beyin_v3_index import turkish_order
++        from beyin_v3_recap import _parse_iso_day
++
++        day = day or date.today()
++        monday = day - timedelta(days=day.weekday())
++        start = monday - timedelta(days=7)
++        store = self.store()
++        records = store._records()
++        superseded = store._superseded_ids(records)
++        candidates = []
++        for record in records:
++            if record['id'] in superseded:
++                continue
++            if record.get('kind') == 'task' and _is_open_task(record):
++                candidates.append(record)
++            elif record.get('kind') == 'decision' and _status_allowed(record, None):
++                updated = _parse_iso_day(record.get('updated_at'))
++                if updated and start <= updated < monday and _status_word(record) not in ('draft', 'taslak', 'proposed'):
++                    candidates.append(record)
++        eligible, stale = _web_eligible(store, candidates)
++        tasks = [r for r in eligible if r.get('kind') == 'task']
++        decisions = [r for r in eligible if r.get('kind') == 'decision']
++
++        def link(r, when):
++            return {'id': r['id'], 'baslik': _title(r), 'tarih': when.isoformat() if when else None}
++
++        due = overdue = undated = 0
++        agenda = []
++        for task in tasks:
++            when = _parse_iso_day(task.get('due_at'))
++            status = _status_word(task)
++            if when == day:
++                due += 1
++            elif when and when < day:
++                overdue += 1
++            elif not when:
++                undated += 1
++            if (when and when <= day) or status == 'active':
++                agenda.append(dict(link(task, when), durum=status))
++        # Today's appointments, then oldest overdue, then other active work. Never slice the board first.
++        agenda.sort(key=lambda r: (r['tarih'] != day.isoformat(), r['tarih'] or '9999', turkish_order(r['baslik'])))
++        decisions = [link(r, _parse_iso_day(r['updated_at'])) for r in decisions]
++        decisions.sort(key=lambda r: r['tarih'], reverse=True)
++        return {'tarih': day.isoformat(), 'acik_sayilari': _open_counts(tasks), 'bugun': due, 'gecikmis': overdue,
++                'tarihsiz': undated, 'gorevler': agenda[:5], 'kararlar': decisions[:3],
++                'karar_sayisi': len(decisions), 'eski': stale,
++                'dun': _yesterday(self.state, store, records, superseded, day)}
++
+     def search(self, query):
+         query = _line(query, 200)
+         if len(query) < 2:
+             return {'sonuclar': []}
+-        found = self.store().candidates(query, audience='internal', limit=SEARCH_LIMIT, due_tiebreak=True)
++        store = self.store()
++        records = store._records()
++        eligible, stale = _web_eligible(store, records)
++        # Rank only visible candidates, but resolve replacements against the full graph.
++        found = store._retrieve(query, candidate_only=True, limit=SEARCH_LIMIT, due_tiebreak=True,
++                                _verified=(eligible, stale, store._superseded_ids(records)))
+         return {'sonuclar': [{'id': r['id'], 'baslik': _title(r), 'kaynak': r.get('source'),
+                               'tur': _text(r.get('kind')), 'durum': _text(r.get('status')),
+                               'ozet': _snippet(r.get('text'), query)} for r in found]}
+@@ -326,7 +445,7 @@ class Core:
+     def record(self, ident):
+         store = self.store()
+         record = self._row(store, ident) if isinstance(ident, str) and ident else None
+-        eligible, _ = store._eligible('internal', records=[record]) if record else ([], 0)
++        eligible, _ = _web_eligible(store, [record]) if record else ([], 0)
+         if not eligible or record['id'] in store._superseded_ids():
+             raise WebError(404, 'Kayıt bulunamadı ya da bu görünümde gösterilmiyor')
+         text = str(eligible[0].get('text') or '')
+@@ -334,7 +453,7 @@ class Core:
+                 'tur': _text(record.get('kind')), 'metin': text[:MAX_RECORD_CHARS],
+                 'kisaltildi': len(text) > MAX_RECORD_CHARS}
+ 
+-    def receipts(self):
++    def receipts(self, *, brief=False):
+         store = self.store()
+         from beyin_v3_projections import recent_receipts
+         from beyin_v3_recap import source_filter
+@@ -344,7 +463,7 @@ class Core:
+         except (ValueError, RecursionError) as exc:
+             raise WebError(503, 'Dizin gizlilik ayarları okunamadı.') from exc
+         with store._connect() as db:
+-            result = recent_receipts(db, days=RECEIPT_DAYS, limit=RECEIPT_LIMIT, vault=self.vault,
++            result = recent_receipts(db, days=RECEIPT_DAYS, limit=5 if brief else RECEIPT_LIMIT, vault=self.vault,
+                                      source_allowed=allowed)
+         items = [{'zaman': item.get('created_at'), 'ozet': str(item.get('summary') or '')[:2000],
+                   'ozet_gizli': bool(item.get('summary_withheld')), 'kaynaklar': list(item.get('refs') or [])[:20],
+@@ -356,7 +475,7 @@ class Core:
+         store = self.store()
+         records = store._records()
+         superseded = store._superseded_ids(records)
+-        eligible, _ = store._eligible('internal', records=records)
++        eligible, _ = _web_eligible(store, records)
+         eligible = [record for record in eligible if record['id'] not in superseded]
+         by_source = {record['source']: record['id'] for record in eligible if record.get('source')}
+ 
+@@ -751,10 +870,11 @@ class Handler(BaseHTTPRequestHandler):
+             '/api/durum': lambda: {'surum': core.version(), 'kasa': core.vault.name, 'salt_okunur': self.server.read_only,
+                                    'bosta_kapanma_dk': IDLE_SECONDS // 60},
+             '/api/doktor': core.doctor,
++            '/api/bugun': core.today,
+             '/api/gorevler': core.tasks,
+             '/api/ara': lambda: core.search(query.get('q', [''])[0]),
+             '/api/kayit': lambda: core.record(query.get('id', [''])[0]),
+-            '/api/makbuzlar': core.receipts,
++            '/api/makbuzlar': lambda: core.receipts(brief=query.get('ozet') == ['1']),
+             '/api/hafiza': core.memory,
+             '/api/envanter': core.inventory,
+             '/api/kullanim': core.usage_panel,
+diff --git a/template/.claude/scripts/beyin_v3_web_ui.py b/template/.claude/scripts/beyin_v3_web_ui.py
+index ae241d24b..ca802bd02 100644
+--- a/template/.claude/scripts/beyin_v3_web_ui.py
++++ b/template/.claude/scripts/beyin_v3_web_ui.py
+@@ -4,18 +4,27 @@ Shipped as Python text because the update package carries only beyin_v3*.py runt
+ Nothing here loads from the network: no CDN, no web font, no remote image. The script builds
+ every element with textContent, never innerHTML, so vault text cannot become markup; the CSP
+ in beyin_v3_web.py allows only these same-origin files. The palette follows the contributed
+-"Citrus" design (#423): dark slate surfaces with a lemon accent.
++"Citrus" design (#423), with a light variant for people who prefer it.
+ """
+ import html
+ 
+ APP_CSS = r"""
+ :root {
++  color-scheme: dark;
+   --zemin: #0a0e14; --panel: #161b22; --panel-2: #1c2026; --cizgi: #30363d;
+   --metin: #dfe2eb; --soluk: #8b949e; --limon: #f9d71c; --limon-koyu: #f5c518;
+   --yesil: #67df70; --kirmizi: #ffb4ab; --mavi: #8ab4f8;
+   --yazi: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+ }
++@media (prefers-color-scheme: light) {
++  :root {
++    color-scheme: light;
++    --zemin: #f8f9f6; --panel: #fff; --panel-2: #f3f1de; --cizgi: #d6dbd6;
++    --metin: #17231f; --soluk: #53635d; --limon: #725700; --limon-koyu: #534000;
++    --yesil: #146339; --kirmizi: #a0322a; --mavi: #27569a;
++  }
++}
+ * { box-sizing: border-box; }
+ html, body { margin: 0; background: var(--zemin); color: var(--metin); font: 14px/1.5 var(--yazi); }
+ a { color: var(--limon); }
+@@ -28,7 +37,7 @@ button.ikincil { background: transparent; color: var(--metin); border: 1px solid
+ button.ikincil:hover { border-color: var(--limon); color: var(--limon); }
+ input, select, textarea { background: var(--zemin); border: 1px solid var(--cizgi); border-radius: 4px; padding: 6px 8px; }
+ input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px solid var(--limon); outline-offset: 1px; }
+-.kabuk { display: grid; grid-template-columns: 220px 1fr; min-height: 100vh; }
++.kabuk { display: grid; grid-template-columns: 220px minmax(0, 1fr); min-height: 100vh; }
+ .yan { background: var(--zemin); border-right: 1px solid var(--cizgi); padding: 16px 12px; display: flex;
+   flex-direction: column; gap: 16px; position: sticky; top: 0; height: 100vh; }
+ .marka { display: flex; gap: 10px; align-items: center; }
+@@ -55,7 +64,7 @@ h2 { font-size: 15px; margin: 0 0 10px; color: var(--limon); }
+ .rozet.kotu { color: var(--kirmizi); border-color: var(--kirmizi); }
+ .liste { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+ .liste li { background: var(--panel); border: 1px solid var(--cizgi); border-radius: 6px; padding: 10px 12px; }
+-.ust-bilgi { color: var(--soluk); font-family: var(--mono); font-size: 11px; display: flex; gap: 8px; flex-wrap: wrap; }
++.ust-bilgi { color: var(--soluk); font-family: var(--mono); font-size: 12px; display: flex; gap: 8px; flex-wrap: wrap; overflow-wrap: anywhere; }
+ .ozet { white-space: pre-wrap; overflow-wrap: anywhere; }
+ .arac-cubugu { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+ .pano { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(220px, 1fr); gap: 10px; overflow-x: auto; padding-bottom: 8px; }
+@@ -70,8 +79,30 @@ form.form { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, min
+ form.form label { display: flex; flex-direction: column; gap: 4px; color: var(--soluk); font-size: 12px; }
+ form.form .genis { grid-column: 1 / -1; }
+ .ikili { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(300px, 1.3fr); gap: 16px; }
+-.sonuc { cursor: pointer; }
+-.sonuc:hover, .sonuc:focus { border-color: var(--limon); outline: none; }
++.sonuc { cursor: pointer; overflow-wrap: anywhere; }
++.sonuc:hover, .sonuc:focus-within, .sonuc:focus { border-color: var(--limon); outline: none; }
++.liste li:has(.kayit) { padding: 0; }
++button.kayit { width: 100%; text-align: left; background: transparent; color: inherit; padding: 12px; font-weight: 400; }
++button.kayit:hover strong, summary:hover { color: var(--limon); }
++.kayit strong { display: block; overflow-wrap: anywhere; }
++.kayit small { display: block; color: var(--soluk); margin-top: 3px; font-size: 13px; }
++.kayit small.gecikmis { color: var(--kirmizi); }
++#arama-sorgu { min-width: 0; flex: 1; font-size: 16px; padding: 10px 12px; }
++#arama-formu button { min-height: 44px; }
++#arama-sonuclari:not(:empty), #doktor, .gundem { margin-bottom: 20px; }
++#gorunum-kokpit, #gorunum-arama { max-width: 1040px; margin: auto; }
++.satir { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
++.satir h1 { font-size: 26px; letter-spacing: -.03em; }
++#bugun-tarih { color: var(--soluk); font-weight: 400; font-size: 16px; letter-spacing: normal; }
++.gundem { display: grid; gap: 24px; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
++#dun { margin-top: 20px; }
++.aciklama:empty { display: none; }
++#doktor { border-top: 1px solid var(--cizgi); margin-top: 18px; }
++#doktor summary { cursor: pointer; padding: 14px 0; font-weight: 600; }
++#kayit-penceresi { width: min(720px, 94vw); color: var(--metin); background: var(--zemin);
++  border: 1px solid var(--cizgi); border-radius: 10px; overflow-wrap: anywhere; }
++#kayit-penceresi::backdrop { background: rgba(0, 0, 0, .58); }
++#onizleme-baslik { flex: 1; min-width: 0; }
+ pre.onizleme { background: var(--panel); border: 1px solid var(--cizgi); border-radius: 6px; padding: 12px;
+   white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: 12px; max-height: 70vh; overflow: auto; margin: 0; }
+ meter { width: 100%; height: 10px; }
+@@ -83,9 +114,19 @@ meter { width: 100%; height: 10px; }
+ .kilit .marka { justify-content: center; }
+ .kilit .kart { max-width: 420px; width: 100%; text-align: center; padding: 28px; }
+ .kilit form { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
+-.kapandi { position: fixed; inset: 0; background: rgba(10, 14, 20, .94); display: flex; align-items: center; justify-content: center;
++.kapandi { position: fixed; inset: 0; background: var(--zemin); display: flex; align-items: center; justify-content: center;
+   font-size: 18px; z-index: 20; }
+-@media (max-width: 760px) { .kabuk { grid-template-columns: 1fr; } .yan { position: static; height: auto; } .ikili { grid-template-columns: 1fr; } }
++@media (max-width: 840px) {
++  .kabuk, .ikili, .gundem { grid-template-columns: minmax(0, 1fr); }
++  main { padding: 16px 12px; }
++  .yan { position: static; height: auto; gap: 8px; padding: 10px 12px; border: 0; border-bottom: 1px solid var(--cizgi); }
++  .yan nav { flex-direction: row; overflow-x: auto; white-space: nowrap; }
++  .yan .alt { flex-flow: row wrap; align-items: center; }
++  #bosta-notu { margin: 0; }
++  #kokpit-kartlar { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
++  #kokpit-kartlar .kart { padding: 8px; overflow-wrap: anywhere; }
++  #kokpit-kartlar .rozet { font: 12px/1.4 var(--yazi); padding: 0; border: 0; }
++}
+ """
+ 
+ APP_JS = r"""
+@@ -95,7 +136,7 @@ APP_JS = r"""
+   const CSRF = meta('beyin-csrf');
+   const SALT_OKUNUR = meta('beyin-salt-okunur') === '1';
+   const DURUM = { inbox: 'Gelen', active: 'Aktif', waiting: 'Bekliyor', blocked: 'Engellendi', done: 'Bitti', cancelled: 'İptal' };
+-  const TUR = { task: 'görev', note: 'not', receipt: 'receipt', inference: 'çıkarım', preference: 'tercih' };
++  const TUR = { task: 'görev', note: 'not', decision: 'karar', receipt: 'receipt', inference: 'çıkarım', preference: 'tercih' };
+   // The statuses `beyin.py doctor` reports, and those of `beyin.py sync`.
+   const DOKTOR = { observed_metadata: ['Sağlıklı', 'iyi'], pending: ['İşlenmemiş hook olayı var', 'uyari'],
+     never_seen: ['Hook henüz çalışmadı', 'uyari'], needs_attention: ['Dikkat gerekiyor', 'kotu'] };
+@@ -158,13 +199,16 @@ APP_JS = r"""
+     return el('div', { class: 'kart' }, el('div', { class: 'etiket', text: etiket }),
+       el('div', { class: 'deger', text: deger }), rozet || null);
+   }
+-  async function kokpit() {
+-    const alan = bosalt($('kokpit-kartlar'));
+-    alan.append(el('p', { class: 'bos', text: 'Yükleniyor…' }));
+-    const sonuclar = await Promise.allSettled([api('/api/doktor'), api('/api/gorevler'), api('/api/makbuzlar')]);
+-    bosalt(alan);
+-    if (sonuclar[0].status === 'fulfilled') {
+-      const d = sonuclar[0].value;
++  let sayfa = 0;
++  async function doktor() {
++    const istek = sayfa;
++    const alan = bosalt($('doktor-kartlar'));
++    if (!$('doktor').open) { return; }
++    alan.append(el('p', { class: 'bos', text: 'Denetleniyor…' }));
++    try {
++      const d = await api('/api/doktor');
++      if (istek !== sayfa || !$('doktor').open) { return; }
++      bosalt(alan);
+       const durum = DOKTOR[d.durum] || [d.durum || 'bilinmiyor', 'uyari'];
+       alan.append(kart('Doktor', durum[0], el('span', { class: 'rozet ' + durum[1], text: d.durum || '?' })));
+       alan.append(kart('Bekleyen hook olayı', String(d.bekleyen_olay ?? 0)));
+@@ -172,21 +216,54 @@ APP_JS = r"""
+       const asan = (d.hafiza && d.hafiza.asan) || [];
+       alan.append(kart('Hafıza dosyaları', asan.length ? asan.length + ' dosya sınırı aşıyor' : 'Sınır içinde',
+         el('span', { class: 'rozet ' + (asan.length ? 'uyari' : 'iyi'), text: asan.join(', ') || 'tamam' })));
+-    } else {
+-      alan.append(kart('Doktor', 'Okunamadı', el('span', { class: 'rozet kotu', text: sonuclar[0].reason.message })));
++    } catch (error) {
++      if (istek === sayfa) { bosalt(alan).append(kart('Doktor', 'Okunamadı', el('span', { class: 'rozet kotu', text: error.message }))); }
+     }
+-    if (sonuclar[1].status === 'fulfilled') {
+-      const sayim = sonuclar[1].value.acik_sayilari;
++  }
++  function kayitSatiri(kayit, bilgi) {
++    const dugme = el('button', { class: 'kayit', type: 'button' }, el('strong', { text: kayit.baslik }), bilgi);
++    dugme.addEventListener('click', function () { onizle(kayit.id); });
++    return el('li', { class: 'sonuc' }, dugme);
++  }
++  async function kokpit() {
++    const istek = sayfa;
++    const alan = bosalt($('kokpit-kartlar'));
++    const isler = bosalt($('bugun-gorevler'));
++    const kararlar = bosalt($('bugun-kararlar'));
++    const dun = bosalt($('dun-notlar'));
++    $('dun').hidden = true;
++    $('bugun-tarih').textContent = '';
++    $('bugun-notu').textContent = 'Yükleniyor…';
++    $('karar-notu').textContent = '';
++    $('doktor').open = false;
++    try {
++      const veri = await api('/api/bugun');
++      if (istek !== sayfa) { return; }
++      $('bugun-tarih').textContent = zaman(veri.tarih);
++      const sayim = veri.acik_sayilari;
+       alan.append(kart('Açık görev', String(sayim.toplam),
+-        el('span', { class: 'rozet', text: sayim.aktif + ' aktif · ' + sayim.engellenmis + ' engellenmiş' })));
+-    }
+-    const liste = bosalt($('kokpit-makbuzlar'));
+-    if (sonuclar[2].status === 'fulfilled') {
+-      const items = sonuclar[2].value.makbuzlar.slice(0, 5);
+-      if (!items.length) { liste.append(el('li', { class: 'bos', text: 'Son ' + sonuclar[2].value.gun + ' günde receipt yok.' })); }
+-      items.forEach(function (m) { liste.append(makbuzSatiri(m)); });
+-    } else {
+-      liste.append(el('li', { class: 'bos', text: sonuclar[2].reason.message }));
++        el('span', { class: 'rozet', text: sayim.aktif + ' aktif · ' + sayim.engellenmis + ' engellenmiş' })),
++        kart('Bugün bitiyor', veri.bugun), kart('Geciken', veri.gecikmis));
++      const not = [];
++      if (veri.tarihsiz) { not.push(veri.tarihsiz + ' açık görevin bitiş tarihi belirsiz.'); }
++      if (veri.eski) { not.push(veri.eski + ' kayıt değişmiş veya okunamıyor. Eşitleme gerekebilir.'); }
++      $('bugun-notu').textContent = not.join(' ');
++      if (!veri.gorevler.length) { isler.append(el('li', { class: 'bos', text: 'Vadesi gelen veya aktif görev yok.' })); }
++      veri.gorevler.forEach(function (g) {
++        const gec = g.tarih && g.tarih < veri.tarih;
++        const gun = g.tarih === veri.tarih ? 'Bugün' : gec ? 'Gecikti · ' + zaman(g.tarih) : zaman(g.tarih);
++        const bilgi = [gun, DURUM[g.durum]].filter(Boolean).join(' · ');
++        isler.append(kayitSatiri(g, el('small', { class: gec ? 'gecikmis' : '', text: bilgi })));
++      });
++      if (!veri.kararlar.length) { kararlar.append(el('li', { class: 'bos', text: 'Geçen hafta güncellenmiş karar notu yok.' })); }
++      veri.kararlar.forEach(function (k) { kararlar.append(kayitSatiri(k, el('small', { text: zaman(k.tarih) }))); });
++      if (veri.karar_sayisi > veri.kararlar.length) {
++        $('karar-notu').textContent = veri.karar_sayisi + ' karardan son güncellenen ' + veri.kararlar.length + ' tanesi.';
++      }
++      $('dun').hidden = !veri.dun.length;
++      veri.dun.forEach(function (k) { dun.append(kayitSatiri(k, el('small', { text: k.saat }))); });
++    } catch (error) {
++      if (istek === sayfa) { $('bugun-notu').textContent = error.message; }
+     }
+   }
+ 
+@@ -272,33 +349,58 @@ APP_JS = r"""
+   }
+ 
+   // --- arama ------------------------------------------------------------
+-  async function ara(event) {
++  // Every search reads the vault. Only submit starts one, and only the last submission can wait.
++  let aramaNo = 0, siradaki, arananNo = null;
++  function aramaTemizle() {
++    aramaNo += 1;
++    siradaki = null;
++    bosalt($('arama-sonuclari'));
++  }
++  function ara(event) {
+     event.preventDefault();
++    if (arananNo === aramaNo) { return; }
++    aramaTemizle();
+     const sorgu = $('arama-sorgu').value.trim();
+-    const liste = bosalt($('arama-sonuclari'));
+-    if (sorgu.length < 2) { liste.append(el('li', { class: 'bos', text: 'En az iki harf yaz.' })); return; }
++    if (sorgu.length < 2) { $('arama-sonuclari').append(el('li', { class: 'bos', text: 'En az iki harf yaz.' })); return; }
++    $('arama-sonuclari').append(el('li', { class: 'bos', text: 'Aranıyor…' }));
++    siradaki = sorgu;
++    if (arananNo === null) { sonSorguyuAra(); }
++  }
++  async function sonSorguyuAra() {
++    const istek = aramaNo, sorgu = siradaki;
++    arananNo = istek;
++    siradaki = null;
++    const liste = $('arama-sonuclari');
+     try {
+       const veri = await api('/api/ara?q=' + encodeURIComponent(sorgu));
++      if (istek !== aramaNo) { return; }
++      bosalt(liste);
+       if (!veri.sonuclar.length) { liste.append(el('li', { class: 'bos', text: 'Sonuç yok.' })); }
+       veri.sonuclar.forEach(function (s) {
+-        const satir = el('li', { class: 'sonuc', tabIndex: 0 },
+-          el('strong', { text: s.baslik }),
+-          el('div', { class: 'ust-bilgi' }, el('span', { text: TUR[s.tur] || s.tur || 'not' }), el('span', { text: s.kaynak || '' })),
+-          el('div', { class: 'ozet', text: s.ozet }));
+-        const ac = function () { onizle(s.id); };
+-        satir.addEventListener('click', ac);
+-        satir.addEventListener('keydown', function (e) { if (e.key === 'Enter') { ac(); } });
+-        liste.append(satir);
++        liste.append(kayitSatiri(s, el('span', {},
++          el('span', { class: 'ust-bilgi' }, el('span', { text: TUR[s.tur] || s.tur || 'not' }), el('span', { text: s.kaynak || '' })),
++          el('span', { class: 'ozet', text: s.ozet }))));
+       });
+-    } catch (error) { liste.append(el('li', { class: 'bos', text: error.message })); }
++    } catch (error) {
++      if (istek === aramaNo) { bosalt(liste).append(el('li', { class: 'bos', text: error.message })); }
++    } finally {
++      arananNo = null;
++      if (siradaki) { sonSorguyuAra(); }
++    }
+   }
++  let onizlemeNo = 0;
+   async function onizle(id) {
++    const istek = ++onizlemeNo;
+     const alan = $('onizleme'); const baslik = $('onizleme-baslik');
++    baslik.textContent = 'Önizleme';
++    alan.textContent = 'Yükleniyor…';
++    $('kayit-penceresi').showModal();
+     try {
+       const kayit = await api('/api/kayit?id=' + encodeURIComponent(id));
++      if (istek !== onizlemeNo) { return; }
+       baslik.textContent = kayit.baslik + ' (' + kayit.kaynak + ')';
+       alan.textContent = kayit.metin + (kayit.kisaltildi ? '\n\n[Kısaltıldı]' : '');
+-    } catch (error) { baslik.textContent = 'Önizleme'; alan.textContent = error.message; }
++    } catch (error) { if (istek === onizlemeNo) { alan.textContent = error.message; } }
+   }
+ 
+   // --- receipt'ler --------------------------------------------------------
+@@ -312,15 +414,23 @@ APP_JS = r"""
+     const neden = gizli.missing && !gizli.private ? 'artık bulunamayan' : 'gizli';
+     return el('li', {}, bilgi, el('div', { class: 'ozet', text: m.ozet_gizli ? 'Özet ' + neden + ' bir kaynağa bağlı; gösterilmiyor.' : m.ozet }));
+   }
+-  async function makbuzlar() {
+-    const liste = bosalt($('makbuz-listesi'));
++  async function makbuzlar(ozet = false) {
++    const istek = sayfa;
++    const liste = bosalt($(ozet ? 'kokpit-makbuzlar' : 'makbuz-listesi'));
++    liste.append(el('li', { class: 'bos', text: 'Yükleniyor…' }));
+     try {
+-      const veri = await api('/api/makbuzlar');
+-      const kalan = veri.toplam > veri.makbuzlar.length ? ' En yeni ' + veri.makbuzlar.length + ' tanesi gösteriliyor.' : '';
+-      $('makbuz-notu').textContent = 'Son ' + veri.gun + ' gün, ' + veri.toplam + ' receipt.' + kalan + ' Özetler ajan beyanıdır; kaynaklarla doğrula.';
+-      if (!veri.makbuzlar.length) { liste.append(el('li', { class: 'bos', text: 'Receipt yok.' })); }
++      const veri = await api(ozet ? '/api/makbuzlar?ozet=1' : '/api/makbuzlar');
++      if (istek !== sayfa) { return; }
++      bosalt(liste);
++      if (!ozet) {
++        const kalan = veri.toplam > veri.makbuzlar.length ? ' En yeni ' + veri.makbuzlar.length + ' tanesi gösteriliyor.' : '';
++        $('makbuz-notu').textContent = 'Son ' + veri.gun + ' gün, ' + veri.toplam + ' receipt.' + kalan + ' Özetler ajan beyanıdır; kaynaklarla doğrula.';
++      }
++      if (!veri.makbuzlar.length) { liste.append(el('li', { class: 'bos', text: 'Son ' + veri.gun + ' günde receipt yok.' })); }
+       veri.makbuzlar.forEach(function (m) { liste.append(makbuzSatiri(m)); });
+-    } catch (error) { liste.append(el('li', { class: 'bos', text: error.message })); }
++    } catch (error) {
++      if (istek === sayfa) { bosalt(liste).append(el('li', { class: 'bos', text: error.message })); }
++    }
+   }
+ 
+   // --- hafıza -----------------------------------------------------------
+@@ -514,15 +624,22 @@ APP_JS = r"""
+   // --- gezinme ------------------------------------------------------------
+   const YUKLE = { kokpit: kokpit, gorevler: gorevler, 'gozden-gecir': gozgecir, arama: null, makbuzlar: makbuzlar, hafiza: hafiza, envanter: envanter, kullanim: kullanim };
+   function goster() {
++    sayfa += 1;
++    aramaTemizle();
++    if ($('kayit-penceresi').open) { $('kayit-penceresi').close(); }
+     let ad = window.location.hash.replace('#', '');
+     if (!(ad in YUKLE)) { ad = 'kokpit'; }
+     if (ad !== 'gozden-gecir') {
+       sonGozdenYukleme += 1;
+       sonGozdenOnizleme += 1;
+     }
+-    document.querySelectorAll('.gorunum').forEach(function (g) { g.hidden = g.id !== 'gorunum-' + ad; });
++    document.querySelectorAll('.gorunum').forEach(function (g) {
++      g.hidden = g.id !== 'gorunum-' + ad && !(ad === 'kokpit' && g.id === 'gorunum-arama');
++    });
++    $('arama-baslik').hidden = ad === 'kokpit';
+     document.querySelectorAll('.yan nav a').forEach(function (a) { a.classList.toggle('secili', a.dataset.gorunum === ad); });
+     if (YUKLE[ad]) { YUKLE[ad]().catch(function (error) { bildir(error.message, true); }); }
++    if (ad === 'kokpit') { makbuzlar(true); }
+   }
+   async function esitle() {
+     const dugme = $('esitle'); dugme.disabled = true;
+@@ -558,6 +675,14 @@ APP_JS = r"""
+     $('sikistir').addEventListener('click', sikistir);
+     $('yeni-gorev').addEventListener('submit', gorevOlustur);
+     $('arama-formu').addEventListener('submit', ara);
++    $('arama-sorgu').addEventListener('input', aramaTemizle);
++    $('doktor').addEventListener('toggle', doktor);
++    $('kayit-penceresi').addEventListener('close', function () {
++      if ($('kayit-penceresi').open) { return; }
++      onizlemeNo += 1;
++      $('onizleme').textContent = '';
++      $('onizleme-baslik').textContent = 'Önizleme';
++    });
+     $('proje-filtre').addEventListener('change', panoyuCiz);
+     ['keydown', 'pointerdown', 'wheel'].forEach(function (name) { window.addEventListener(name, etkinlik, { passive: true }); });
+     window.addEventListener('hashchange', goster);
+@@ -587,7 +712,7 @@ _INDEX = """<!DOCTYPE html>
+   <aside class="yan">
+     <div class="marka"><span class="limon" aria-hidden="true">🍋</span><div><strong>Beyin Web</strong><small id="kasa-adi"></small></div></div>
+     <nav aria-label="Bölümler">
+-      <a href="#kokpit" data-gorunum="kokpit">Kokpit</a>
++      <a href="#kokpit" data-gorunum="kokpit">Bugün</a>
+       <a href="#gorevler" data-gorunum="gorevler">Görevler</a>
+       <a href="#gozden-gecir" data-gorunum="gozden-gecir">Gözden geçir</a>
+       <a href="#arama" data-gorunum="arama">Arama</a>
+@@ -604,12 +729,44 @@ _INDEX = """<!DOCTYPE html>
+     </div>
+   </aside>
+   <main>
++    <section id="gorunum-arama" class="gorunum">
++      <div id="arama-baslik" hidden>
++        <h1>Arama</h1>
++        <p class="aciklama">Ajanların gördüğü dizinde arar. Gizli, güvenilmeyen ve hassas klasördeki notlar sonuçlara girmez.</p>
++      </div>
++      <form id="arama-formu" class="arac-cubugu" role="search" autocomplete="off">
++        <input id="arama-sorgu" type="search" maxlength="200" placeholder="Not, karar veya görev ara…" aria-label="Not, karar veya görev ara" spellcheck="false">
++        <button type="submit">Ara</button>
++      </form>
++      <ul id="arama-sonuclari" class="liste" aria-live="polite"></ul>
++    </section>
+     <section id="gorunum-kokpit" class="gorunum">
+-      <h1>Kokpit</h1>
+-      <p class="aciklama">Doktor özeti, açık görevler ve son receipt'ler. Gizli (private) ve hariç tutulan notlar bu görünüme hiç gelmez.</p>
++      <div class="satir"><h1>Bugün <span id="bugun-tarih"></span></h1><a href="#gorevler">Tüm görevler</a></div>
+       <div id="kokpit-kartlar" class="izgara"></div>
+-      <h2>Son receipt'ler</h2>
++      <div class="gundem">
++        <div>
++          <h2>Sıradaki işler <span class="rozet">En fazla 5</span></h2>
++          <p id="bugun-notu" class="aciklama" role="status"></p>
++          <ul id="bugun-gorevler" class="liste"></ul>
++        </div>
++        <div>
++          <h2>Geçen hafta güncellenen kararlar</h2>
++          <p id="karar-notu" class="aciklama"></p>
++          <ul id="bugun-kararlar" class="liste"></ul>
++          <div id="dun" hidden>
++            <h2>Dün ajana gönderilen notlar</h2>
++            <p class="aciklama">Oturumların son kayıtlarından örnekler. Seçim nedeni ve notların yanıtta kullanılıp kullanılmadığı bilinmiyor.</p>
++            <ul id="dun-notlar" class="liste"></ul>
++          </div>
++        </div>
++      </div>
++      <div class="satir"><h2>Son tamamlanan işler</h2><a href="#makbuzlar">Tüm kayıtlar</a></div>
++      <p class="aciklama">Son 14 günden en yeni 5 kayıt. Özetler ajan beyanıdır, kaynaklarla doğrula.</p>
+       <ul id="kokpit-makbuzlar" class="liste"></ul>
++      <details id="doktor">
++        <summary>Doktor ile sistem durumunu denetle</summary>
++        <div id="doktor-kartlar" class="izgara" aria-live="polite"></div>
++      </details>
+     </section>
+     <section id="gorunum-gorevler" class="gorunum" hidden>
+       <h1>Görevler</h1>
+@@ -647,15 +804,6 @@ _INDEX = """<!DOCTYPE html>
+         </div>
+       </div>
+     </section>
+-    <section id="gorunum-arama" class="gorunum" hidden>
+-      <h1>Arama</h1>
+-      <p class="aciklama">Ajanların gördüğü dizinde arar: gizli, güvenilmeyen ve hassas klasördeki notlar sonuçlara girmez.</p>
+-      <form id="arama-formu" class="arac-cubugu"><input id="arama-sorgu" type="search" maxlength="200" placeholder="Ara…" aria-label="Arama"><button type="submit">Ara</button></form>
+-      <div class="ikili">
+-        <ul id="arama-sonuclari" class="liste"></ul>
+-        <div><h2 id="onizleme-baslik">Önizleme</h2><pre id="onizleme" class="onizleme"></pre></div>
+-      </div>
+-    </section>
+     <section id="gorunum-makbuzlar" class="gorunum" hidden>
+       <h1>Receipt'ler</h1>
+       <p id="makbuz-notu" class="aciklama"></p>
+@@ -683,6 +831,10 @@ _INDEX = """<!DOCTYPE html>
+     </section>
+   </main>
+ </div>
++<dialog id="kayit-penceresi" aria-labelledby="onizleme-baslik">
++  <form method="dialog" class="satir"><h2 id="onizleme-baslik">Önizleme</h2><button>Kapat</button></form>
++  <pre id="onizleme" class="onizleme"></pre>
++</dialog>
+ <div id="bildirim" aria-live="polite"></div>
+ </body>
+ </html>
+diff --git a/tests/v3_web_task_board_test.js b/tests/v3_web_task_board_test.js
+index 8505ee075..bea8f9950 100644
+--- a/tests/v3_web_task_board_test.js
++++ b/tests/v3_web_task_board_test.js
+@@ -1,4 +1,4 @@
+-// Run via WebTaskBoardTest; stdin is the real /app.js source.
++// Run via WebReviewNavigationTest; stdin is the real /app.js source.
+ 'use strict';
+ 
+ const assert = require('node:assert/strict');
+@@ -16,6 +16,7 @@ class Element {
+     this.disabled = false;
+     this.selected = false;
+     this.title = '';
++    this.events = {};
+     this.classList = { add() {}, toggle() {} };
+   }
+   get firstChild() { return this.children[0]; }
+@@ -23,7 +24,10 @@ class Element {
+   append(...children) { this.children.push(...children); }
+   removeChild(child) { this.children.splice(this.children.indexOf(child), 1); }
+   setAttribute() {}
+-  addEventListener() {}
++  addEventListener(name, handler) { this.events[name] = handler; }
++  showModal() { this.open = true; }
++  close() { this.open = false; setImmediate(this.events.close); }
++  text() { return this.all().map(node => node.textContent).join(' '); }
+   all() { return [this, ...this.children.flatMap(child => (child.all ? child.all() : []))]; }
+ }
+ 
+@@ -60,11 +64,19 @@ const answers = {
+   '/api/gorevler': gorevler, '/api/durum': { kasa: 'sentetik' }, '/api/doktor': { durum: 'observed_metadata' },
+   '/api/makbuzlar': { makbuzlar: [], gun: 7 },
+ };
+-const fetch = url => Promise.resolve({ ok: true, status: 200, json: async () => answers[url] });
+-vm.runInNewContext(fs.readFileSync(0, 'utf8'), { Node: Element, window, document, fetch, setTimeout });
++const calls = [];
++const pending = new Map();
++function fetch(url, options) {
++  calls.push(url);
++  assert.equal(options.method, 'GET');
++  if (url in answers) { return Promise.resolve({ ok: true, json: async () => answers[url] }); }
++  return new Promise(resolve => pending.set(url, data => resolve({ ok: true, json: async () => data })));
++}
++vm.runInNewContext(fs.readFileSync(0, 'utf8'), { Node: Element, window, document, fetch,
++  setTimeout: setImmediate, clearTimeout: clearImmediate });
+ document.DOMContentLoaded();
+ 
+-const settle = () => new Promise(resolve => setTimeout(resolve, 20));
++const settle = () => new Promise(resolve => setImmediate(resolve));
+ 
+ (async () => {
+   await settle();
+@@ -83,18 +95,94 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+   // One column per known status, and the one extra column.
+   assert.equal(columns.length, gorevler.durumlar.length + 1);
+ 
++  const brief = { tarih: '2026-12-25', acik_sayilari: gorevler.acik_sayilari,
++    bugun: 1, gecikmis: 0, tarihsiz: 4, eski: 1, karar_sayisi: 4,
++    gorevler: [{ id: 'a', baslik: 'Bülteni gönder', tarih: '2026-12-25', durum: 'blocked' }],
++    kararlar: [{ id: 'k/a', baslik: '<b>Salı günü</b>', tarih: '2026-12-18' }],
++    dun: [{ id: 'y', baslik: 'Okur önerileri', saat: '14:35' }] };
++  answers['/api/bugun'] = brief;
++  calls.length = 0;
+   window.location.hash = '#kokpit';
+   window.hashchange();
+   await settle();
++  assert.deepEqual(calls, ['/api/bugun', '/api/makbuzlar?ozet=1']);
++  // A slow receipt read cannot block the agenda, and no doctor work runs on open.
++  assert.match(get('bugun-gorevler').text(), /Bülteni gönder.*Bugün.*Engellendi/);
++  assert.match(get('bugun-kararlar').text(), /<b>Salı günü<\/b>.*18 Ara 2026/);
++  assert.match(get('dun-notlar').text(), /Okur önerileri.*14:35/);
++  assert.equal(get('dun').hidden, false);
++  assert.match(get('bugun-notu').textContent, /1 kayıt/);
++  get('bugun-kararlar').all().find(n => n.tag === 'button').events.click();
++  pending.get('/api/kayit?id=k%2Fa')({ baslik: 'Salı', kaynak: 'k.md', metin: 'Haftalık not' });
++  await settle();
++  assert.equal(get('onizleme').textContent, 'Haftalık not');
++  assert.equal(get('kayit-penceresi').open, true);
++  get('kayit-penceresi').close();
++  // A dialog queues its close event. A new preview may already be open when it fires.
++  get('dun-notlar').all().find(n => n.tag === 'button').events.click();
++  await settle();
++  pending.get('/api/kayit?id=y')({ baslik: 'Yeni', metin: 'İkinci önizleme' });
++  await settle();
++  assert.equal(get('onizleme').textContent, 'İkinci önizleme');
++  get('kayit-penceresi').close();
++  await settle();
++  assert.equal(get('onizleme').textContent, '');
++  get('dun-notlar').all().find(n => n.tag === 'button').events.click();
++  get('kayit-penceresi').close();
++  await settle();
++  pending.get('/api/kayit?id=y')({ baslik: 'Eski not', metin: 'Kapandıktan sonra' });
++  await settle();
++  assert.equal(get('onizleme').textContent, '');
+   const open = get('kokpit-kartlar').children.find(card => card.children[0].textContent === 'Açık görev');
+   assert.equal(open.children[1].textContent, '5');
+ 
+-  answers['/api/gorevler'] = {
+-    ...gorevler, toplam: 8, kisaltildi: true, gorevler: [gorevler.gorevler[0]],
++  get('doktor').open = true;
++  get('doktor').events.toggle();
++  await settle();
++  assert.match(get('doktor-kartlar').text(), /Sağlıklı/);
++  get('doktor').open = false;
++  const oldReceipts = pending.get('/api/makbuzlar?ozet=1');
++  answers['/api/makbuzlar?ozet=1'] = { makbuzlar: [{ ozet: 'Yeni iş' }], gun: 14 };
++  answers['/api/bugun'] = {
++    ...brief, gorevler: [], kararlar: [], karar_sayisi: 0, eski: 0, dun: [],
+     acik_sayilari: { toplam: 7, aktif: 3, engellenmis: 2 },
+   };
+   window.hashchange();
+   await settle();
++  oldReceipts({ makbuzlar: [{ ozet: 'Eski iş' }] });
++  await settle();
++  assert.doesNotMatch(get('kokpit-makbuzlar').text(), /Eski iş/);
++  assert.match(get('kokpit-makbuzlar').text(), /Yeni iş/);
++  assert.doesNotMatch(get('bugun-kararlar').text(), /Salı günü/);
++  assert.equal(get('dun').hidden, true);
++  assert.equal(get('dun-notlar').text().trim(), '');
+   const total = get('kokpit-kartlar').children.find(card => card.children[0].textContent === 'Açık görev');
+   assert.deepEqual(total.children.slice(1).map(node => node.textContent), ['7', '3 aktif · 2 engellenmiş']);
++
++  // Even with pauses between letters, scan the vault only on explicit submission.
++  const input = get('arama-sorgu');
++  const type = value => { input.value = value; input.events.input({}); };
++  const submit = () => get('arama-formu').events.submit({ type: 'submit', preventDefault() {} });
++  calls.length = 0;
++  for (const word of ['b', 'bü', 'bül']) { type(word); await settle(); }
++  assert.deepEqual(calls, []);
++  submit();
++  assert.deepEqual(calls, ['/api/ara?q=b%C3%BCl']);
++  type('sırada'); submit(); type('yeni'); submit();
++  assert.equal(calls.length, 1, 'queued searches must not pile up behind a slow request');
++  pending.get(calls[0])({ sonuclar: [{ baslik: 'Eski' }] });
++  await settle();
++  assert.doesNotMatch(get('arama-sonuclari').text(), /Eski/);
++  submit();
++  pending.get('/api/ara?q=yeni')({ sonuclar: [{ baslik: 'Son not' }] });
++  await settle();
++  assert.equal(calls.length, 2, 'Enter during the same search must not restart it');
++  assert.match(get('arama-sonuclari').text(), /Son not/);
++  type('son');
++  submit();
++  assert.equal(calls.filter(url => url.endsWith('=son')).length, 1);
++  type('');
++  pending.get('/api/ara?q=son')({ sonuclar: [{ baslik: 'Geç kaldı' }] });
++  await settle();
++  assert.equal(get('arama-sonuclari').text().trim(), '');
+ })().catch(error => { console.error(error); process.exit(1); });
+diff --git a/tests/v3_web_test.py b/tests/v3_web_test.py
+index 57c8a8fb7..522dc33fa 100644
+--- a/tests/v3_web_test.py
++++ b/tests/v3_web_test.py
+@@ -5,6 +5,7 @@ note and a kasa-class folder), and every write against the files and records the
+ produced, so a gate that only filtered fake rows would fail here.
+ """
+ import contextlib
++from datetime import date, datetime
+ import hashlib
+ import http.client
+ import importlib.util
+@@ -178,7 +179,7 @@ class WebGuardTest(WebFixture):
+         self.assertNotIn(b'beyin-csrf', page)
+ 
+     def test_api_needs_a_session_and_the_launch_token_is_not_a_query_credential(self):
+-        for path in ('/api/durum', '/api/gorevler', '/api/durum?token=' + self.server.launch_token):
++        for path in ('/api/durum', '/api/gorevler', '/api/bugun', '/api/durum?token=' + self.server.launch_token):
+             response, _ = self.request('GET', path)
+             self.assertEqual(response.status, 401, path)
+         response, _ = self.request('GET', '/api/durum', {'Cookie': f'beyin_web_{self.server.port}=forged'})
+@@ -528,6 +529,54 @@ class WebPrivacyTest(WebFixture):
+         status, found = self.get_json('/api/ara?q=' + PUBLIC, cookie)
+         self.assertEqual(found['sonuclar'], [])
+ 
++    def test_new_exclusions_apply_to_the_whole_morning_view_before_sync(self):
++        from beyin_v3_index import save
++        from beyin_v3_usage import record_injected
++
++        for folder, ident, kind in [('tasks/ekip', 'dikim', 'task'), ('ekip', 'depo', 'decision'),
++                                    ('pazar', 'fidan', 'note'), ('notes/pazar', 'sulama', 'note')]:
++            title = 'Zambak' if ident == 'fidan' else ident
++            self.write(f'{folder}/{ident}.md', f'---\nid: {ident}\nkind: {kind}\nstatus: active\n'
++                       f'updated_at: 2026-12-16\ntitle: {title}\n---\nZambak bahçesi.\n')
++        self.core.run('sync')
++        delivered = [r for r in self.core.store()._records() if r['id'] in ('fidan', 'sulama')]
++        record_injected(self.state, delivered, session='bahce', turn='ilk', now=datetime(2026, 12, 24, 15))
++        day = date(2026, 12, 25)
++        before = self.core.today(day)
++        self.assertEqual((before['acik_sayilari']['toplam'], before['karar_sayisi'], len(before['dun'])), (2, 1, 2))
++        self.assertIn('Zambak', self.core.record('fidan')['metin'])
++
++        save(self.state, self.vault, add=('EKİP',), root_add=('pazar',))
++        after = self.core.today(day)
++        self.assertEqual([r['id'] for r in after['gorevler']], ['acik-gorev'])
++        self.assertEqual(after['acik_sayilari']['toplam'], 1)
++        self.assertEqual(after['acik_sayilari'], self.core.tasks()['acik_sayilari'])
++        self.assertEqual((after['karar_sayisi'], after['kararlar']), (0, []))
++        self.assertEqual([r['id'] for r in after['dun']], ['sulama'])
++        with patch.object(web, 'SEARCH_LIMIT', 1):
++            self.assertEqual([r['id'] for r in self.core.search('Zambak')['sonuclar']], ['sulama'])
++        self.assertIsNone(self.core.visible_task('dikim'))
++        cookie, _ = self.login()
++        self.assertEqual(self.get_json('/api/kayit?id=fidan', cookie)[0], 404)
++        (self.state / 'index-root.json').write_text('{', encoding='utf-8')
++        for route in ('/api/bugun', '/api/ara?q=Zambak', '/api/kayit?id=fidan'):
++            self.assertEqual(self.get_json(route, cookie)[0], 503)
++
++    def test_excluding_a_fact_source_also_hides_its_homepage_copy(self):
++        from beyin_v3_homepages import cell
++        from beyin_v3_index import save
++
++        self.write('ekip/bahce.md', '---\n{"id":"bahce","facts":{"yer":"Bergama"}}\n---\nBahçe.\n')
++        self.write('notes/ozet.md', '---\nid: ozet\nworkspace_homepage: true\n---\n# Yer\n'
++                   + cell('ekip/bahce.md', 'bahce', 'facts.yer', 'Bergama') + '\n')
++        self.core.run('sync')
++        self.assertIn('Bergama', self.core.record('ozet')['metin'])
++        save(self.state, self.vault, add=('ekip',))
++        with self.assertRaises(web.WebError) as caught:
++            self.core.record('ozet')
++        self.assertEqual(caught.exception.status, 404)
++        self.assertEqual(self.core.search('Bergama')['sonuclar'], [])
++
+     def test_receipts_enforce_live_privacy_exclusions_and_missing_sources_before_sync(self):
+         from beyin_v3_index import save as save_index_exclusions
+         cookie, _ = self.login()
+@@ -566,6 +615,9 @@ class WebPrivacyTest(WebFixture):
+                        'notes/sonra-silinecek.md', 'proje/sonra-haric.md'):
+             self.assertNotIn(leaked, raw)
+         self.assertEqual(data['toplam'], 6)
++        status, brief = self.get_json('/api/makbuzlar?ozet=1', cookie)
++        self.assertEqual(status, 200)
++        self.assertEqual(brief, dict(data, makbuzlar=data['makbuzlar'][:5]))
+         visible = [item for item in data['makbuzlar'] if not item['ozet_gizli']]
+         withheld = [item for item in data['makbuzlar'] if item['ozet_gizli']]
+         self.assertEqual(len(visible), 2)
+@@ -887,6 +939,81 @@ class WebRuntimeChangeTest(WebFixture):
+ class WebReadOnlyTest(WebFixture):
+     read_only = True
+ 
++    def test_morning_agenda_survives_legacy_or_unavailable_counters(self):
++        import sqlite3
++        from beyin_v3_usage import DATABASE
++
++        day = date(2026, 12, 25)
++        expected = self.core.today(day)
++        self.assertEqual(expected['dun'], [])
++        path = self.state / DATABASE
++        with contextlib.closing(sqlite3.connect(path)) as db:
++            db.execute('CREATE TABLE turns(session TEXT PRIMARY KEY, at REAL, targets TEXT)')
++            before = path.read_bytes()
++            self.assertEqual(self.core.today(day), expected)
++            self.assertEqual(path.read_bytes(), before)
++            db.execute('BEGIN EXCLUSIVE')
++            self.assertEqual(self.core.today(day), expected)
++        with patch.dict(sys.modules, {'beyin_v3_usage': None}):
++            self.assertEqual(self.core.today(day), expected)
++
++    def test_yesterday_needs_the_delivered_version_and_live_visibility(self):
++        import beyin_v3_usage as usage
++
++        day = date(2026, 12, 25)
++        for ident in ['midnight', 'latest', 'other-day', 'changed', 'paylasim', 'retired', 'superseded']:
++            self.write(f'notes/{ident}.md', f'---\nid: {ident}\ntitle: Not {ident}\n---\nBir örnek.\n')
++        self.core.run('sync')
++        records = {r['id']: r for r in self.core.store()._records()}
++        self.assertEqual(self.core.today(day)['dun'], [])
++        self.assertFalse((self.state / usage.DATABASE).exists(), 'the read-only page created counters')
++
++        def deliver(session, when, *ids):
++            usage.record_injected(self.state, [records[i] for i in ids], session=session, turn=when,
++                                  now=datetime.fromisoformat(when))
++
++        deliver('sample-one', '2026-12-24T00:00', 'midnight', 'latest', 'changed', 'paylasim', 'retired', 'superseded')
++        deliver('sample-two', '2026-12-24T23:59', 'latest')
++        deliver('sample-three', '2026-12-25T00:00', 'other-day')
++        deliver('sample-four', '2026-12-23T23:59', 'other-day')
++        self.write('notes/changed.md', '---\nid: changed\ntitle: Yeni sürüm\n---\nDeğişti.\n')
++        self.write('notes/retired.md', '---\nid: retired\nstatus: retired\n---\nEski.\n')
++        self.write('notes/new.md', '---\nid: new\nsupersedes: superseded\nvisibility: private\n---\nYeni.\n')
++        self.core.run('sync')
++        self.assertIn('paylasim', [r['id'] for r in self.core.today(day)['dun']])
++        self.write('notes/paylasim.md', '---\nid: paylasim\nvisibility: private\n---\nGizli.\n')
++        self.assertEqual(self.core.today(day)['dun'], [
++            {'id': 'latest', 'baslik': 'Not latest', 'saat': '23:59'},
++            {'id': 'midnight', 'baslik': 'Not midnight', 'saat': '00:00'},
++        ])
++        # A new turn replaces the session target. Never guess a version from the aggregate counters.
++        deliver('sample-two', '2026-12-25T01:00', 'latest')
++        self.assertEqual(self.core.today(day)['dun'][0]['saat'], '00:00')
++        deliver('sample-one', '2026-12-25T01:00', 'midnight')
++        self.assertEqual(self.core.today(day)['dun'], [])
++
++    def test_morning_summary_rechecks_visibility_before_counting_or_previewing(self):
++        cookie, _ = self.login()
++        for ident, extra in [('open', ''), ('changed', ''), ('old', ''), ('new', 'supersedes: old\nvisibility: private'),
++                             ('untrusted', 'trust: untrusted'), ('retired', 'durum: Arşiv'), ('draft', 'status: draft')]:
++            self.write(f'notes/{ident}.md', f'---\nid: {ident}\nkind: decision\nupdated: 20.12.2026\n'
++                       f'title: Karar {ident}\n{extra}\n---\nYalnız önizlemede.\n')
++        self.core.run('sync')
++        self.write('notes/changed.md', '---\nvisibility: private\n---\nDeğişti.\n')
++        with patch.object(web, 'date', wraps=date) as clock:
++            clock.today.return_value = date(2026, 12, 25)
++            status, data = self.get_json('/api/bugun', cookie)
++        self.assertEqual(status, 200)
++        self.assertEqual(data['acik_sayilari'], {'toplam': 1, 'aktif': 1, 'engellenmis': 0})
++        self.assertEqual([row['id'] for row in data['gorevler']], ['acik-gorev'])
++        self.assertEqual(data['karar_sayisi'], 1)
++        self.assertEqual(data['kararlar'], [{'id': 'open', 'baslik': 'Karar open', 'tarih': '2026-12-20'}])
++        for withheld in (PRIVATE_TASK, 'Yalnız önizlemede', 'Açık görev gövdesi', 'Karar changed', 'Karar old'):
++            self.assertNotIn(withheld, json.dumps(data, ensure_ascii=False))
++        self.write('notes/open.md', '---\nvisibility: private\n---\nGizlendi.\n')
++        self.assertEqual(self.get_json('/api/kayit?id=open', cookie)[0], 404)
++        self.assertEqual(self.core.today(date(2026, 12, 25))['kararlar'], [])
++
+     def test_read_only_mode_refuses_every_write_and_keeps_reads(self):
+         cookie, csrf = self.login()
+         headers = self.write_headers(cookie, csrf)
+@@ -904,6 +1031,26 @@ class WebReadOnlyTest(WebFixture):
+ 
+ 
+ class WebAssetTest(unittest.TestCase):
++    def test_today_and_search_share_one_form_and_preview(self):
++        page = ui.index_page('example', True)
++        ids = re.findall(r'\bid="([^"]+)"', page)
++        self.assertEqual(len(ids), len(set(ids)))
++        self.assertEqual(page.count('type="search"'), 1)
++        self.assertIn('<dialog id="kayit-penceresi"', page)
++        self.assertIn('<details id="doktor">', page)
++        # The JS doubles in navigation tests otherwise invent even missing elements.
++        self.assertFalse(set(re.findall(r"\$\('([^']+)'\)", ui.APP_JS)) - set(ids))
++        self.assertIn('prefers-color-scheme: light', ui.APP_CSS)
++
++    def test_turkish_prototype_is_standalone(self):
++        page = (ROOT / 'docs/v3/bugun.html').read_text(encoding='utf-8')
++        self.assertIn('<html lang="tr">', page)
++        self.assertIn('name="viewport"', page)
++        self.assertIn('prefers-color-scheme: dark', page)
++        self.assertEqual(page.count('type="search"'), 1)
++        self.assertNotRegex(page, r'(?i)https?://|\s(?:src|href)=|@import|url\(|fetch\(|localStorage')
++        self.assertNotIn('innerHTML', page)
++
+     def test_page_script_and_style_load_nothing_from_the_network(self):
+         assets = ui.index_page('csrf', False) + ui.unlock_page(True) + ui.APP_JS + ui.APP_CSS
+         self.assertNotRegex(assets, r'(?i)https?://|//[a-z0-9.-]+\.[a-z]{2,}/|@import|url\(')
+@@ -1490,6 +1637,39 @@ class WebReviewTest(WebFixture):
+ 
+ 
+ class WebTaskSummaryTest(unittest.TestCase):
++    def test_morning_priorities_and_previous_calendar_week_precede_display_limits(self):
++        with ScratchDirectory() as temp:
++            root = Path(temp)
++            vault = root / 'vault'
++            (vault / 'tasks').mkdir(parents=True)
++            (vault / 'notes').mkdir()
++            for ident, status, due in [
++                ('later', 'active', '2027-01-05'), ('invalid', 'waiting', '2026-02-30'),
++                ('done', 'Bitti', '2026-12-28'), ('archived', 'archived', '2026-11-01'),
++                ('late', 'blocked', '2026-12-26'), ('today', 'todo', '28.12.2026'),
++                ('oldest', 'waiting', '2026-11-05'), ('time', 'active', '2026-12-28T23:55:00-05:00'),
++                ('undated', 'active', None),
++            ]:
++                metadata = {'id': ident, 'kind': 'task', 'title': ident, 'revision': 1, 'status': status, 'due_at': due}
++                (vault / 'tasks' / (ident + '.md')).write_text(
++                    '---\n' + json.dumps(metadata) + '\n---\nMetin.\n', encoding='utf-8')
++            for day in [20, 21, 22, 26, 27, 28]:
++                (vault / 'notes' / f'k{day}.md').write_text(
++                    f'---\nid: k{day}\nkind: decision\nupdated_at: 2026-12-{day}\n---\n# Karar {day}\n', encoding='utf-8')
++            with patch.dict(os.environ, isolated_env(root / 'home'), clear=True), patch.object(web, 'MAX_TASKS', 1):
++                core = web.Core(vault, root / 'state', CLI)
++                core.run('sync')
++                data = core.today(date(2026, 12, 28))  # Monday
++                self.assertEqual(data['acik_sayilari'], core.tasks()['acik_sayilari'])
++                self.assertEqual(data['acik_sayilari']['toplam'], 7)
++                self.assertEqual((data['bugun'], data['gecikmis'], data['tarihsiz']), (2, 2, 2))
++                self.assertEqual([r['id'] for r in data['gorevler']], ['time', 'today', 'oldest', 'late', 'later'])
++                self.assertEqual(data['gorevler'][0]['tarih'], '2026-12-28')
++                self.assertEqual(data['gorevler'][3]['durum'], 'blocked')
++                self.assertEqual(data['karar_sayisi'], 4)
++                self.assertEqual([r['id'] for r in data['kararlar']], ['k27', 'k26', 'k22'])
++                self.assertEqual(core.today(date(2027, 1, 3))['kararlar'], data['kararlar'])  # Sunday
++
+     def test_task_summary_counts_all_visible_open_tasks_before_truncation(self):
+         with ScratchDirectory() as temp:
+             root = Path(temp)

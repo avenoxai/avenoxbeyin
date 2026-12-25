@@ -1,0 +1,788 @@
+diff --git a/bench/mutate_core.py b/bench/mutate_core.py
+new file mode 100644
+index 00000000..d16c9c06
+--- /dev/null
++++ b/bench/mutate_core.py
+@@ -0,0 +1,223 @@
++#!/usr/bin/env python3
++"""Run first-order mutations against focused V3 tests in disposable checkouts.
++
++python bench/mutate_core.py [--only _rollback_restore] [-j 4] [--list]
++Each output line identifies the original site, the edit and the first failing
++test (or all the suites that passed). A survivor is local to that test map.
++"""
++import argparse
++import ast
++import compileall
++from collections import Counter
++from concurrent.futures import ThreadPoolExecutor
++from dataclasses import dataclass
++import os
++import py_compile
++from pathlib import Path
++import re
++import shutil
++import subprocess
++import sys
++import tempfile
++import threading
++import time
++
++ROOT = Path(__file__).resolve().parents[1]
++SCRIPTS = Path('template/.claude/scripts')
++sys.path.insert(0, str(ROOT / 'tests'))
++from v3_package_helpers import isolated_env
++
++# Module stems omit v3_ and _test.py. Optional words select unittest -k
++# substrings in long modules. Cheap behavioural tests first, one process each.
++TARGETS = [
++    ('beyin_v3', '_is_privacy_truthy _privacy_alias_match _privacy_tag_match normalize_privacy_metadata effective_visibility',
++     ['privacy_frontmatter PrivacyNormalizationInvariantTest', 'speed_equal_answer RememberedGateTest',
++      'privacy_frontmatter', 'parser_properties']),
++    ('beyin_v3_sync', '_header_says_private _note_says_private _marks_private',
++     ['privacy_frontmatter history_of a_private_note_sync yakala_agrees', 'privacy_frontmatter', 'parser_properties']),
++    ('beyin_v3_note_metadata', 'publish_new create_note staged_note',
++     ['note_publish', 'note_edit staging staged metadata sharing permission group_must acl attribute '
++      'darwin_exfat windows read_only special_bits directory_owned',
++      'note_metadata_android', 'file_writes EditDuringWaitTest.test_an_edit']),
++    ('beyin_v3_notes', '_apply _anchor_matches _replace_anchor',
++     ['note_policy', 'note_edit crlf backup external_write symlink index_excluded stale_hash unchanged invalid_requests '
++      'missing_read create managed_frontmatter link anchor edit_grid rule_change secret record_id_in_use',
++      'note_publish',
++      'note_review view secret parent_fsync after_replace', 'write_field_errors note_edit null_alias',
++      'sync_source_boundary note_edit', 'note_create_invalid_name note_edit']),
++    ('beyin_v3_projections', 'protected_receipt_refs private_ref_marker _published_identity _sync_private_refs',
++     ['receipt_ref_identity', 'receipt_head', 'receipt_private_summary']),
++    ('beyin_v3_sync', '_protect_receipt_refs',
++     ['receipt_ref_identity', 'receipt_excluded_markdown', 'receipt_unreadable_source']),
++    ('beyin_v3_sync', '_receipt_event _check_stored_receipt_refs',
++     ['sync receipt', 'receipt_projection_conflict receipt_refuses pending_receipt oversized',
++      'receipt_newline_identity trailing_cr', 'pi_receipt_compat', 'sync_source_boundary receipt_bytes',
++      'secret_stored_values receipt', 'receipt_ref_identity']),
++    ('beyin_v3_writelog', '_rollback_restore _move_without_replace',
++     ['missing_os_link', 'cloud_vault ReplacementTest', 'file_writes EditDuringWaitTest.test_an_edit',
++      'session_undo_recovery', 'write_log rollback second_write interrupted_restore reviewed_plan_restores']),
++    ('beyin_v3_update', '_bound_homepage _homepage_rollback_guard',
++     ['homepage_rollback', 'update_homepage_guard']),
++    ('beyin_v3_update', '_router_restore', ['update router']),
++    ('beyin_v3_update', 'rollback',
++     ['homepage_rollback', 'update_recovery_exits rollback_finishes rollback_cancels rollback_of_a_finished',
++      'update rollback_keeps_a_table rollback_keeps_new_mtime rollback_preserves_original_file_mtime',
++      'hook_ownership rollback']),
++]
++COMPARE = {ast.Eq: ast.NotEq, ast.NotEq: ast.Eq, ast.Is: ast.IsNot, ast.IsNot: ast.Is,
++           ast.In: ast.NotIn, ast.NotIn: ast.In, ast.Lt: ast.LtE, ast.LtE: ast.Lt,
++           ast.Gt: ast.GtE, ast.GtE: ast.Gt}
++
++
++def changes(function):
++    for node in ast.walk(function):
++        if isinstance(node, (ast.If, ast.IfExp)):
++            test = node.test
++            # For a simple equality, flipping its operator already inverts the condition.
++            if not (isinstance(test, ast.Compare) and len(test.ops) == 1 and
++                    isinstance(test.ops[0], (ast.Eq, ast.NotEq, ast.Is, ast.IsNot, ast.In, ast.NotIn))):
++                yield test, 'invert', 'not (' + ast.unparse(test) + ')'
++            if isinstance(test, ast.Call):
++                yield test, 'drop', 'False'
++        elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
++            yield node, 'drop', 'pass'
++        elif isinstance(node, ast.Constant):
++            value = node.value
++            if isinstance(value, bool):
++                yield node, 'const', repr(not value)
++            elif isinstance(value, int):
++                yield node, 'const', repr(value + 1)
++            elif value in ('private', 'internal', 'public'):
++                yield node, 'const', repr('public' if value == 'private' else 'private')
++        elif isinstance(node, ast.Compare):
++            for i, op in enumerate(node.ops):
++                ops = node.ops.copy()
++                ops[i] = COMPARE[type(op)]()
++                yield node, f'compare{i}', ast.unparse(ast.Compare(node.left, ops, node.comparators))
++
++
++@dataclass(frozen=True)
++class Edit:
++    site: str
++    start: int
++    end: int
++    replacement: str
++
++    def apply(self, source):
++        return source[:self.start] + self.replacement.encode() + source[self.end:]
++
++
++def edits(source, names):
++    # AST columns are UTF-8 byte offsets. Leave everything else byte-identical.
++    lines = [0] + [m.end() for m in re.finditer(b'\n', source)]
++    tree = ast.parse(source)
++    missing = set(names)
++    for fn in ast.walk(tree):
++        if isinstance(fn, ast.FunctionDef) and fn.name in names:
++            missing.discard(fn.name)
++            for node, op, replacement in changes(fn):
++                site = f'{fn.name}:{node.lineno}:{node.col_offset}:{op}'
++                yield Edit(site, lines[node.lineno - 1] + node.col_offset,
++                           lines[node.end_lineno - 1] + node.end_col_offset, replacement)
++    if missing:
++        raise ValueError(f'missing functions: {sorted(missing)}')
++
++
++def prepare(root):
++    for folder in ('template', 'scripts', 'tests'):
++        shutil.copytree(ROOT / folder, root / folder, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
++    for name in ('VERSION', 'after-update.json'):
++        shutil.copy(ROOT / name, root)
++    # The many CLI subprocesses can read these caches, even under -B. A
++    # same-second edit of the same length must invalidate its original pyc.
++    for folder in (SCRIPTS, 'scripts'):
++        compileall.compile_dir(root / folder, maxlevels=0, quiet=1,
++                               invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
++
++
++def check(root, suite, timeout):
++    module, *filters = suite.split()
++    command = [sys.executable, '-B', '-m', 'unittest', 'discover', '-f', '-s', 'tests',
++               '-p', f'v3_{module}_test.py']
++    for word in filters:
++        command.extend(['-k', word])
++    with tempfile.TemporaryDirectory(dir=root) as home:
++        try:
++            result = subprocess.run(command, cwd=root, env=isolated_env(home), timeout=timeout,
++                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
++        except subprocess.TimeoutExpired:
++            return 'timeout', suite
++    output = result.stdout.decode('utf-8', 'replace')
++    failure = re.search(r'^(?:FAIL|ERROR): (test\w+)', output, re.M)
++    if result.returncode == 1 and failure:
++        return 'killed', module + '.' + failure[1]
++    if result.returncode or not re.search(r'Ran [1-9]\d* tests?', output):
++        raise RuntimeError(f'{suite} did not run cleanly:\n{output[-2000:]}')
++    return 'passed', suite
++
++
++worker = threading.local()
++
++
++def run(root, job, timeout):
++    file, source, edit, suites = job
++    if not hasattr(worker, 'copy'):
++        worker.copy = root / threading.current_thread().name
++        shutil.copytree(root / 'clean', worker.copy)
++    target = worker.copy / file
++    mutant = edit.apply(source)
++    target.write_bytes(mutant)
++    try:
++        py_compile.compile(str(target), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
++        for suite in suites:
++            status, detail = check(worker.copy, suite, timeout)
++            if status != 'passed':
++                return status, detail
++        return 'survived', ','.join(suites)
++    finally:
++        target.write_bytes(source)
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--only', action='append', default=[], help='site substring, repeat for a union')
++    parser.add_argument('--suite', action='append', help='override the map, e.g. "update rollback" (repeatable)')
++    parser.add_argument('--list', action='store_true')
++    parser.add_argument('-j', '--jobs', type=int, default=getattr(os, 'process_cpu_count', os.cpu_count)() or 1)
++    parser.add_argument('--timeout', type=int, default=120, help='seconds per test module')
++    args = parser.parse_args()
++    jobs = {}
++    for module, names, suites in TARGETS:
++        file = SCRIPTS / (module + '.py')
++        source = (ROOT / file).read_bytes()
++        for edit in edits(source, names.split()):
++            name = f'{module}:{edit.site}'
++            if not args.only or any(key in name for key in args.only):
++                jobs[name] = file, source, edit, args.suite or suites
++    if not jobs:
++        parser.error('no matching sites')
++    if args.list:
++        for name, (_, _, edit, suites) in jobs.items():
++            print(name, ascii(edit.replacement), suites)
++        return 0
++    start = time.monotonic()
++    counts = Counter()
++    with tempfile.TemporaryDirectory(prefix='v3-mutants-') as folder, ThreadPoolExecutor(args.jobs) as pool:
++        root = Path(folder)
++        clean = root / 'clean'
++        prepare(clean)
++        controls = dict.fromkeys(suite for *_, suites in jobs.values() for suite in suites)
++        for status, suite in pool.map(lambda s: check(clean, s, args.timeout), controls):
++            if status != 'passed':
++                raise RuntimeError(f'baseline {status}: {suite}')
++        print(f'{len(controls)} controls passed, {len(jobs)} mutants, {args.jobs} workers', flush=True)
++        results = pool.map(lambda j: run(root, j, args.timeout), jobs.values())
++        for name, (status, detail) in zip(jobs, results):
++            print(status, name, detail, flush=True)
++            counts[status] += 1
++    print(dict(counts), f'{time.monotonic() - start:.1f}s')
++    return int(counts['timeout'] > 0)
++
++
++if __name__ == '__main__':
++    sys.exit(main())
+diff --git a/template/.claude/scripts/beyin_v3_sync.py b/template/.claude/scripts/beyin_v3_sync.py
+index 59bb8d48..be39af12 100644
+--- a/template/.claude/scripts/beyin_v3_sync.py
++++ b/template/.claude/scripts/beyin_v3_sync.py
+@@ -2249,10 +2249,7 @@ class SyncEngine:
+         # Forgetting can validate the originally captured bytes after an interrupted rename;
+         # those bytes obey the same cap as a file read here.
+         _check_source_size(len(raw))
+-        text = raw.decode('utf-8')
+-        if _has_conflict_markers(text):
+-            raise ValueError('unresolved git conflict markers; resolve the merge before sync')
+-        metadata, body = parse(text)
++        metadata, body = parse(raw.decode('utf-8'))
+         event_id, harness, refs = metadata.get('event_id'), metadata.get('harness', 'manual'), metadata.get('refs')
+         if metadata.get('kind') != 'receipt' or not isinstance(event_id, str) or not event_id.strip():
+             raise ValueError('missing kind receipt or event_id')
+diff --git a/tests/v3_homepage_rollback_test.py b/tests/v3_homepage_rollback_test.py
+index 7dfde040..85e9b66c 100644
+--- a/tests/v3_homepage_rollback_test.py
++++ b/tests/v3_homepage_rollback_test.py
+@@ -32,6 +32,8 @@ class HomepageRollbackTest(unittest.TestCase):
+ 
+     def test_bound_or_malformed_projection_blocks_before_any_restore(self):
+         for marker in ('<!-- beyin-field:{broken', '<!-- beyin-homepage-create:broken',
++                       '---\n---\n<!-- beyin-field:{bound}\n---\n',
++                       '---\n{"workspace_homepage": true,}\n---\nOld copied value',
+                        '---\n{"workspace_homepage": true}\n---\nOld copied value'):
+             with self.subTest(marker=marker):
+                 self.note.write_text(marker)
+@@ -91,7 +93,7 @@ class HomepageRollbackTest(unittest.TestCase):
+                 raise PermissionError('synthetic unreadable note')
+             return original(path, *args, **kwargs)
+         with patch.object(os, 'open', fail):
+-            with self.assertRaisesRegex(ValueError, 'cannot verify homepage safety'):
++            with self.assertRaisesRegex(ValueError, r'cannot verify homepage safety.*notes/Page\.md'):
+                 self.updater.rollback(self.vault, self.state)
+         self.assertTrue(self.module.exists())
+         self.assertFalse((self.state / 'update-journal.json').exists())
+diff --git a/tests/v3_hook_ownership_test.py b/tests/v3_hook_ownership_test.py
+index f532b567..8998ff83 100644
+--- a/tests/v3_hook_ownership_test.py
++++ b/tests/v3_hook_ownership_test.py
+@@ -338,6 +338,9 @@ class OwnershipTest(unittest.TestCase):
+         package = build_package(self.base / 'next.zip', '9.9.9', self.env)
+         self.cli('update', '--package', package, installed=True)
+         self.assertEqual(self.cli('rollback', installed=True)['status'], 'rolled_back')
++        record = json.loads((self.state / 'v3-install.json').read_bytes())
++        self.assertNotIn(CODEX, record['files'])
++        self.assertIn(CODEX, record['retained_hooks'])
+         self.assertTrue(product(self.vault / CODEX))
+         self.switches('on', 'off')
+         self.assertIn(CODEX, self.cli()['removed'])
+@@ -451,9 +454,17 @@ class InterruptedOwnershipTest(unittest.TestCase):
+             if phase == 'after_replace' and index == 0:
+                 raise OSError('Synthetic interruption after the first restored file')
+ 
++        planned = {'hooks/codex': 'replaced'}
++        self.parts.write_bytes(json.dumps({'parts': planned}).encode())
+         with mock.patch.object(updater, 'transaction_hook', side_effect=crash), self.assertRaises(OSError):
+             updater.rollback(self.vault, self.state)
++        pending = self.state / 'update-journal.json'
++        self.assertEqual(json.loads(pending.read_bytes())['hook_ownership'], planned)
+         self.parts.write_bytes(json.dumps({'parts': {'hooks/claude': 'replaced'}}).encode())
++        # Another interruption before the first write must leave no plan to replace this file.
++        with mock.patch.object(updater, '_apply', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
++            updater.rollback(self.vault, self.state)
++        self.assertNotIn(CLAUDE, [op['name'] for op in json.loads(pending.read_bytes())['operations']])
+         self.assertEqual(updater.rollback(self.vault, self.state)['status'], 'rolled_back')
+         self.assertEqual(path.read_bytes(), updated)
+ 
+diff --git a/tests/v3_mutate_core_test.py b/tests/v3_mutate_core_test.py
+new file mode 100644
+index 00000000..020e01c8
+--- /dev/null
++++ b/tests/v3_mutate_core_test.py
+@@ -0,0 +1,66 @@
++"""Exercise the mutation runner on a miniature checkout, including a same-size change."""
++from contextlib import redirect_stdout
++import io
++from pathlib import Path
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bench'))
++import mutate_core as runner
++
++
++class MutateCoreTest(unittest.TestCase):
++    def setUp(self):
++        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
++        for directory in (runner.SCRIPTS, 'tests', 'scripts'):
++            (root / directory).mkdir(parents=True)
++        for name in ('VERSION', 'after-update.json'):
++            (root / name).touch()
++        self.source = root / runner.SCRIPTS / 'example.py'
++        self.original = """def save(out, value):
++    if value and value != '📋':
++        out.append('İş'); out.append(1)
++    return 2
++""".encode()
++        self.source.write_bytes(self.original)
++        self.test = root / 'tests/v3_sample_test.py'
++        self.test.write_text("""import sys, unittest
++sys.path.insert(0, 'template/.claude/scripts')
++import example
++
++class Example(unittest.TestCase):
++    def test_saved(self):
++        out = []
++        example.save(out, 'ok')
++        self.assertEqual(out, ['İş', 1])
++""", encoding='utf-8')
++        self.enterContext(patch.object(runner, 'ROOT', root))
++        self.enterContext(patch.object(runner, 'TARGETS', [('example', 'save', ['sample'])]))
++        self.enterContext(patch.object(sys, 'argv', ['mutate_core', '-j', '2']))
++
++    def test_only_the_unchecked_return_survives(self):
++        with redirect_stdout(io.StringIO()) as log:
++            self.assertEqual(runner.main(), 0)
++        lines = log.getvalue().splitlines()
++        self.assertEqual([line for line in lines if line.startswith('survived ')],
++                         ['survived example:save:4:11:const sample'])
++        killed = [line.split()[1].split(':')[-1] for line in lines if line.startswith('killed ')]
++        self.assertCountEqual(killed, ['compare0', 'invert', 'drop', 'drop', 'const'])
++        self.assertEqual(self.source.read_bytes(), self.original)
++
++    def test_listing_with_a_custom_test_map_on_an_ascii_pipe(self):
++        sys.argv.extend(['--list', '--only', ':compare', '--suite', 'sample saved'])
++        with io.TextIOWrapper(io.BytesIO(), encoding='ascii') as pipe, redirect_stdout(pipe):
++            self.assertEqual(runner.main(), 0)
++            pipe.flush()
++            lines = pipe.buffer.getvalue().splitlines()
++        self.assertEqual(len(lines), 1)
++        self.assertIn(b"['sample saved']", lines[0])
++
++    def test_bad_control_aborts_before_scoring(self):
++        self.test.write_text(self.test.read_text(encoding='utf-8').replace("'ok'", "'📋'"), encoding='utf-8')
++        with self.assertRaisesRegex(RuntimeError, 'baseline killed'):
++            runner.main()
++        self.assertEqual(self.source.read_bytes(), self.original)
+diff --git a/tests/v3_note_edit_test.py b/tests/v3_note_edit_test.py
+index b12b1551..f31d696a 100644
+--- a/tests/v3_note_edit_test.py
++++ b/tests/v3_note_edit_test.py
+@@ -1012,6 +1012,38 @@ class NoteEditTest(unittest.TestCase):
+             record = json.loads(db.execute('SELECT payload FROM records').fetchone()[0])
+         self.assertEqual(record['source_sha256'], result['sha256'])
+ 
++    @unittest.skipUnless(os.name == 'posix', 'POSIX permissions')
++    def test_private_backup_directory_with_an_interactive_umask(self):
++        self.addCleanup(os.umask, os.umask(0o022))
++        self.write(raw=b'---\nvisibility: private\n---\nalpha\n')
++        result = self.engine.note_edit(self.request())
++        backup = self.vault / result['backup']
++        self.assertEqual(stat.S_IMODE(backup.parent.stat().st_mode) & 0o077, 0)
++
++    def test_staged_note_and_backup_are_flushed_before_replacement(self):
++        raw = 'ilk satır\r\n'.encode()
++        path = self.write('notes/karar.md', raw)
++        request = self.request('ilk', 'ikinci', 'notes/karar.md')
++        backups = self.vault / LOCAL_DIRECTORY / 'backups'
++        fsync, sizes = os.fsync, []
++
++        def full_at_backup(fd):
++            # A full disk can be reported only when the backup reaches the filesystem.
++            info = os.fstat(fd)
++            if stat.S_ISREG(info.st_mode):
++                for backup in backups.glob('*.json'):
++                    self.assertEqual(base64.b64decode(json.loads(backup.read_bytes())['bytes_base64']), raw)
++                    raise OSError(errno.ENOSPC, 'backup full')
++                sizes.append(info.st_size)
++            return fsync(fd)
++
++        with patch.object(os, 'fsync', side_effect=full_at_backup), self.assertRaises(OSError) as caught:
++            self.engine.note_edit(request)
++        self.assertEqual(caught.exception.errno, errno.ENOSPC)
++        self.assertIn(len('ikinci satır\r\n'.encode()), sizes)
++        self.assertEqual(path.read_bytes(), raw)
++        self.assertEqual(list(path.parent.iterdir()), [path])
++
+     def test_stale_hash_and_unique_anchor_leave_bytes_untouched(self):
+         path = self.write(raw=b'alpha alpha\nbeta\n')
+         request = self.request()
+@@ -1099,6 +1131,10 @@ class NoteEditTest(unittest.TestCase):
+                     self.engine.note_edit({'source': 'Threads.md',
+                                           'expected_sha256': hashlib.sha256(raw).hexdigest(),
+                                           'edits': [{'old': 'alpha', 'new': 'changed'}]})
++                # Removing the marker in the edit must not turn a managed file into a human note.
++                with self.assertRaises(ValueError):
++                    self.engine.note_edit({'source': 'Threads.md', 'expected_sha256': hashlib.sha256(raw).hexdigest(),
++                                           'edits': [{'old': header, 'new': 'title: Günlük'}]})
+                 with self.assertRaises(ValueError):
+                     self.engine.note_edit({'source': 'new.md', 'expected_sha256': None,
+                                           'content': raw.decode('utf-8')})
+diff --git a/tests/v3_note_publish_test.py b/tests/v3_note_publish_test.py
+index 7f226014..c7ac8060 100644
+--- a/tests/v3_note_publish_test.py
++++ b/tests/v3_note_publish_test.py
+@@ -107,6 +107,19 @@ class CreateNeverReplacesTest(_Case):
+                     note_metadata.publish_new(staged, path)
+                 self.assertEqual((path.read_bytes(), staged.read_bytes()), (b'whole', b'late'))
+ 
++    def test_failed_fsync_never_publishes_a_new_note(self):
++        text = 'Karar değişti.\r\n'
++        path = self.vault / 'karar.md'
++
++        def full(fd):
++            self.assertEqual(os.fstat(fd).st_size, len(text.encode()))
++            raise OSError('disk full')
++
++        with patch.object(os, 'fsync', side_effect=full), self.assertRaisesRegex(OSError, 'disk full'):
++            note_metadata.create_note(path, text)
++        self.assertFalse(path.exists())
++        self.assertEqual(self.stages(), [])
++
+     def test_a_failed_publication_leaves_no_empty_note(self):
+         with without_hard_links(), patch.object(note_metadata.os, 'replace', side_effect=OSError(5, 'I/O error')), \
+                 patch.object(note_metadata.os, 'rename', side_effect=OSError(5, 'I/O error')):
+diff --git a/tests/v3_privacy_frontmatter_test.py b/tests/v3_privacy_frontmatter_test.py
+index 5e30cf77..2d5d7d2a 100644
+--- a/tests/v3_privacy_frontmatter_test.py
++++ b/tests/v3_privacy_frontmatter_test.py
+@@ -107,6 +107,31 @@ class PrivacyFrontmatterTest(unittest.TestCase):
+                 self.assertEqual(self.records(), [])
+                 self.assertEqual('HISTORY_CANARY' in json.dumps(self.engine.store.history('dava')), shown)
+ 
++    def test_history_of_refused_notes_and_their_filenames(self):
++        # A sync while typing can see an unfinished list beside the only privacy mark.
++        for text, shown in (('---\nkişiye özel:\n etiket: [ev,\n izin: yok\n---\n', False),
++                            ('---\nek:\n  kişiye özel: evet\n  tags: [ev,\n---\n', False),
++                            ('---\nkişiye özel:\n  - evet\n  - [\n---\n', False),
++                            (unicodedata.normalize('NFD', '---\nözet: x\nkilitli: evet\ntags: [ev,\n---\n'), False),
++                            ('---\ntags: [work\n---\n', True),
++                            ('---\nvisibility: public\nproject: [a, b]\n---\nZirkon.\n', True),
++                            ('<<<<<<< HEAD\na\n=======\nb\n>>>>>>> other\n', True)):
++            with self.subTest(text=text):
++                self.write_note('notes/Dava.md', '---\nid: dava\n---\nZirkon HISTORY_CANARY.\n')
++                self.engine.sync()
++                self.assertTrue(self.engine.store.history('dava'))
++                self.write_note('notes/Dava.md', text)
++                warnings = self.engine.sync()['warnings']
++                self.assertIn('notes/Dava.md', [w['source'] for w in warnings])
++                agent, _ = beyin_v3.agent_sync_warnings(warnings)
++                self.assertEqual('Dava.md' in json.dumps(agent), shown)
++                self.assertEqual('HISTORY_CANARY' in json.dumps(self.engine.store.history('dava')), shown)
++
++    def test_an_unfinished_header_at_the_read_limit_is_not_named(self):
++        self.write_note('notes/Dava.md', '---\n'.ljust(beyin_v3_sync.FRONT_LIMIT, '#'))
++        warnings, _ = beyin_v3.agent_sync_warnings(self.engine.sync()['warnings'])
++        self.assertEqual([w.get('source') for w in warnings], [None])
++
+     def test_a_private_note_sync_reads_no_text_from_is_not_named_or_served(self):
+         forms = {'utf-16': lambda text: text.encode('utf-16'),
+                  'latin-5': lambda text: text.encode('iso-8859-9'), 'too large': lambda text: text.encode() + b'x' * (16 * 1024 * 1024)}
+@@ -263,6 +288,7 @@ class PrivacyFrontmatterTest(unittest.TestCase):
+             ('notes/conflict-yaml.md', '---\nvisibility: internal\nVisibility: private\n---\nZirkon CONFLICT_YAML_CANARY.\n'),
+             ('notes/conflict-pub-int.md', '---\nvisibility: public\nVISIBILITY: internal\n---\nZirkon CONFLICT_PI_CANARY.\n'),
+             ('notes/conflict-invalid.md', '---\nvisibility: internal\nVisibility: secret\n---\nZirkon CONFLICT_INV_CANARY.\n'),
++            ('notes/conflict-alias.md', '---\nvisibility: internal\nVisibility: private\nözel: true\n---\nZirkon.\n'),
+             ('notes/conflict-json-case.md', '---\n{"visibility": "internal", "Visibility": "private"}\n---\nZirkon CONFLICT_JC_CANARY.\n'),
+             ('notes/conflict-json-dup.md', '---\n{"visibility": "private", "visibility": "internal"}\n---\nZirkon CONFLICT_JD_CANARY.\n'),
+         ]
+@@ -716,6 +742,15 @@ class PrivacyNormalizationInvariantTest(unittest.TestCase):
+         metadata, _ = beyin_v3_sync.parse('---\ntitle: X\nVisibility: Private\nstatus: active\n---\nb\n')
+         self.assertEqual(list(metadata.items()), [('title', 'X'), ('visibility', 'private'), ('status', 'active')])
+ 
++    def test_agreeing_visibility_keys_keep_the_value_and_first_position(self):
++        for value in ('private', 'public'):
++            text = f'---\ntitle: A\nVisibility: {value.upper()}\nproject: X\nvisibility: {value}\n---\nZirkon.\n'
++            metadata, _, warnings, conflict = beyin_v3_sync._parse_frontmatter(text)
++            self.assertFalse(conflict)
++            self.assertEqual(list(metadata.items()), [('title', 'A'), ('visibility', value), ('project', 'X')])
++            self.assertEqual(len(warnings), 1)
++            self.assertIn('duplicate visibility', warnings[0])
++
+     def test_any_privacy_signal_makes_the_note_private_with_a_warning(self):
+         count = 0
+         for neutral in self.neutral_grid():
+diff --git a/tests/v3_receipt_ref_identity_test.py b/tests/v3_receipt_ref_identity_test.py
+index 2b4d677f..95994f9c 100644
+--- a/tests/v3_receipt_ref_identity_test.py
++++ b/tests/v3_receipt_ref_identity_test.py
+@@ -46,12 +46,16 @@ class ReceiptIdentityTest(unittest.TestCase):
+     def submit(self):
+         return self.engine.receipt(IDENT, SUMMARY, [OTHER, REF], 'codex', session='synthetic', links=[LINK])
+ 
++    def settle_receipts(self):
++        # Move beyond the two-second window so the next sync can reuse the directory scan.
++        os.utime(self.vault / 'receipts', (1_600_000_000,) * 2)
++
+     def views(self):
+         paths = [*self.vault.glob('daily/v3/*.md'), self.vault / 'knowledge/v3/outcomes.md']
+         self.assertGreater(len(paths), 1)
+         return '\n'.join(path.read_text(encoding='utf-8') for path in paths)
+ 
+-    def assert_hidden(self, engine=None):
++    def assert_hidden(self, engine=None, *, visible_refs=(OTHER,)):
+         from beyin_v3_projections import latest_receipts, recent_receipts
+         engine = engine or self.engine
+         with engine.store._connect() as db:
+@@ -62,7 +66,7 @@ class ReceiptIdentityTest(unittest.TestCase):
+         self.assertNotIn(LINK, json.dumps(items))
+         item = next(row for row in items if DIGEST in row['source'])
+         self.assertTrue(item['summary_withheld'])
+-        self.assertEqual(item['refs'], [OTHER])
++        self.assertEqual(item['refs'], list(visible_refs))
+         self.assertEqual(item['refs_withheld'], {'private': 1, 'missing': 0})
+         for marker in (SUMMARY, IDENT):
+             self.assertNotIn(marker, self.views())
+@@ -180,6 +184,23 @@ class ReceiptIdentityTest(unittest.TestCase):
+         with self.engine.store._connect() as db:
+             self.assertIsNone(db.execute('SELECT 1 FROM receipts WHERE id=?', (IDENT,)).fetchone())
+ 
++    def test_receipt_waits_for_the_marker_and_its_directory_to_be_durable(self):
++        import beyin_v3_notes as notes
++        self.write()
++        receipts = self.vault / 'receipts'
++        for directory in (receipts, self.vault):
++            def full(path):
++                if path.parent == directory:
++                    raise OSError('directory full')
++
++            with self.subTest(directory=directory), patch.object(notes, '_fsync_parent', side_effect=full):
++                with self.assertRaisesRegex(OSError, 'directory full'):
++                    self.submit()
++                self.assertFalse((receipts / (DIGEST + '.md')).exists())
++                self.assertFalse(list(self.engine.journal.glob('*.json')))
++                marker, = receipts.glob(DIGEST + '.md.private-*.json')
++                marker.unlink()
++
+     def test_damaged_marker_blocks_only_its_receipt_on_a_new_device(self):
+         self.write(identity='stable')
+         self.submit()
+@@ -197,6 +218,74 @@ class ReceiptIdentityTest(unittest.TestCase):
+         self.assertIn(CONTROL, self.views())
+         self.assertEqual(marker.read_text(encoding='utf-8'), '[' * 1200)
+ 
++    def test_first_receipt_in_second_query_batch_still_hides_its_claim(self):
++        from beyin_v3_projections import _receipt_view_contents
++        self.write()
++        self.submit()
++        self.write('public', body='New owner.')
++        self.engine.sync()
++        with self.engine.store._connect() as db:
++            # The renderer orders by id. Put exactly 500 ordinary claims before the protected one.
++            for index in range(500):
++                ident = f'earlier-{index}'
++                ordinary = dict(event_id=ident, refs=[OTHER], summary=CONTROL, harness='manual',
++                                created_at='2025-01-01T00:00:00+00:00')
++                db.execute('INSERT INTO receipts VALUES (?,?)', (ident, json.dumps(ordinary)))
++            text = '\n'.join(_receipt_view_contents(self.engine, db).values())
++        self.assertIn(CONTROL, text)
++        self.assertIn(DIGEST, text)
++        self.assertNotIn(SUMMARY, text)
++
++    def test_conflicting_device_marker_cannot_publish_a_different_private_version(self):
++        self.write(identity='stable')
++        self.submit()
++        # The second device receives the receipt before its marker and sees a different note.
++        marker, = (self.vault / 'receipts').glob(DIGEST + '.md.private-*.json')
++        original = marker.read_bytes()
++        marker.unlink()
++        self.write(identity='stable', body='Other version.')
++        other = self.subject.SyncEngine(self.vault, self.state.with_name('other'))
++        self.addCleanup(other.store.close)
++        other.sync(full=True)
++        self.assertNotEqual(marker.read_bytes(), original)
++        self.write('public', 'stable', 'Other version.')
++        self.engine.sync(full=True)
++        self.assert_hidden()
++
++    def test_receipt_indexed_during_rollback_still_needs_its_private_marker(self):
++        self.write(identity='original')
++        self.submit()
++        self.write('public', identity='replacement')
++        self.settle_receipts()
++        other = self.subject.SyncEngine(self.vault, self.state.with_name('other'))
++        self.addCleanup(other.store.close)
++        other.sync(full=True)
++        # A prior release indexed the receipt and directory signature without its marker.
++        with other.store._connect() as db:
++            db.execute('DELETE FROM receipt_private_refs')
++            db.execute('DELETE FROM receipt_ref_origins')
++        other.sync()
++        self.assert_hidden(other)
++
++    def test_shorter_receipt_from_another_device_cannot_escape_a_private_marker(self):
++        self.write()
++        source = self.vault / self.submit()['source']
++        # A sync conflict kept only the first ref, but the second ref's marker survived.
++        header, body = self.subject.parse(source.read_text(encoding='utf-8'))
++        source.write_text(self.subject.render(dict(header, refs=[OTHER]), body), encoding='utf-8')
++        other = self.subject.SyncEngine(self.vault, self.state.with_name('other'))
++        self.addCleanup(other.store.close)
++        other.sync(full=True)
++        self.assert_hidden(other, visible_refs=())
++
++    def test_oversize_note_cannot_authorize_a_receipt_after_path_reuse(self):
++        self.write('public', body='x' * 4097)
++        with patch.object(self.subject, 'SOURCE_MAX_BYTES', 4096):
++            self.submit()
++        self.write('public', body='New owner.')
++        self.engine.sync()
++        self.assert_hidden()
++
+     def test_ordinary_edit_does_not_pin_or_suppress_a_public_claim(self):
+         self.write('internal')
+         self.submit()
+@@ -243,6 +332,7 @@ class ReceiptIdentityTest(unittest.TestCase):
+     def test_index_only_observation_does_not_write_the_vault(self):
+         self.write('public')
+         self.submit()
++        self.settle_receipts()
+         self.write('private')
+         before = {file: file.read_bytes() for file in self.vault.rglob('*') if file.is_file()}
+         self.engine.sync(index_only=True)
+@@ -251,6 +341,10 @@ class ReceiptIdentityTest(unittest.TestCase):
+         self.engine.sync()
+         self.assert_hidden()
+         self.assertTrue(list((self.vault / 'receipts').glob('*.private-*.json')))
++        other = self.subject.SyncEngine(self.vault, self.state.with_name('other'))
++        self.addCleanup(other.store.close)
++        other.sync()
++        self.assert_hidden(other)
+ 
+     def drop_provenance(self):
+         with self.engine.store._connect() as db:
+@@ -357,9 +451,13 @@ class ReceiptIdentityTest(unittest.TestCase):
+                 raise PermissionError('unavailable marker')
+             return original(file, *args, **kwargs)
+ 
++        self.settle_receipts()
+         with patch.object(Path, 'open', denied):
+             self.assertEqual(self.engine.sync(full=True)['status'], 'degraded')
+             self.assert_hidden()
++            self.assertEqual(self.engine.sync()['status'], 'degraded')
++            self.assert_hidden()
++        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+         self.assertEqual(self.engine.sync(full=True)['status'], 'succeeded')
+         self.assertIn(SUMMARY, self.views())
+         self.assertEqual(marker.read_bytes(), data)
+diff --git a/tests/v3_session_undo_recovery_test.py b/tests/v3_session_undo_recovery_test.py
+index bb99decd..f4707cb0 100644
+--- a/tests/v3_session_undo_recovery_test.py
++++ b/tests/v3_session_undo_recovery_test.py
+@@ -83,6 +83,66 @@ class SessionUndoRecoveryTest(unittest.TestCase):
+                               cwd=self.vault, env=inherited_env(), capture_output=True, timeout=120)
+         self.assertEqual(done.returncode, 71, done.stderr)
+ 
++    def interrupted_archive(self, *, linked=False):
++        """Stop after the undo journal is durable. Each test leaves the move at a different step."""
++        import beyin_v3_writelog as log
++        self.create('notes/new.md', 'günlük', 'cut')
++        token = self.ok('session-undo', '--session', 'cut')['plan_id']
++        engine = SyncEngine(self.vault, self.state)
++        self.addCleanup(engine.store.close)
++
++        def apply():
++            return log.apply_restore(engine, session_key('cut'), 'claude', 'internal', None, token)
++
++        with patch.object(log, '_move_without_replace', side_effect=KeyboardInterrupt) as move:
++            with self.assertRaises(KeyboardInterrupt):
++                apply()
++        path, archive, _ = move.call_args.args
++        if linked:
++            try:
++                os.link(path, archive)
++            except (AttributeError, OSError) as exc:
++                self.skipTest(f'hard links unavailable on this volume: {exc}')
++        return path, archive, engine, apply
++
++    def test_archive_recovery_before_move_keeps_a_later_edit_pending(self):
++        path, archive, _, retry = self.interrupted_archive()
++        path.write_bytes(b'later edit')
++        with self.assertRaisesRegex(ValueError, 'rollback preserved'):
++            retry()
++        self.assertEqual(path.read_bytes(), b'later edit')
++        self.assertFalse(archive.exists())
++
++    def test_archive_recovery_between_link_and_unlink_checks_both_names(self):
++        path, archive, _, retry = self.interrupted_archive(linked=True)
++        original = path.read_bytes()
++        path.write_bytes(b'later edit')
++        with self.assertRaisesRegex(ValueError, 'rollback preserved'):
++            retry()
++        self.assertEqual(path.read_bytes(), b'later edit')
++        self.assertTrue(path.samefile(archive))
++        path.write_bytes(original)
++        self.assertEqual(retry()['status'], 'rolled_back')
++        self.assertFalse(archive.exists())
++        self.assertEqual(path.read_bytes(), original)
++
++    def test_archive_recovery_after_move_publishes_only_verified_bytes_and_reindexes(self):
++        path, archive, engine, retry = self.interrupted_archive(linked=True)
++        original = path.read_bytes()
++        path.unlink()
++        engine.sync()
++        archive.write_bytes(b'changed archive')
++        with self.assertRaisesRegex(ValueError, 'rollback preserved'):
++            retry()
++        self.assertFalse(path.exists())
++        self.assertEqual(archive.read_bytes(), b'changed archive')
++        archive.write_bytes(original)
++        self.assertEqual(retry()['status'], 'rolled_back')
++        self.assertFalse(archive.exists())
++        self.assertEqual(path.read_bytes(), original)
++        with engine.store._connect() as db:
++            self.assertEqual(db.execute('SELECT source FROM markdown_sources').fetchall(), [('notes/new.md',)])
++
+     def test_the_documented_rerun_after_an_interrupted_apply_commits_the_reviewed_plan(self):
+         notes = [f'notes/n{index}.md' for index in range(4)]
+         for source in notes:
+diff --git a/tests/v3_sync_test.py b/tests/v3_sync_test.py
+index e98bfe13..e2e6a246 100644
+--- a/tests/v3_sync_test.py
++++ b/tests/v3_sync_test.py
+@@ -217,6 +217,24 @@ class SourceSyncTest(unittest.TestCase):
+                 self.assertEqual([w['source'] for w in report['warnings']], ['notes/task.md'])
+                 self.assertEqual(self.records(), [])
+ 
++    def test_oversized_receipt_is_rejected_before_reading_the_body(self):
++        source = 'receipts/' + self.module._hash('large') + '.md'
++        self.write(source, kind='receipt', event_id='large')
++        with patch.object(self.module, 'SOURCE_MAX_BYTES', 64), patch.object(Path, 'read_bytes') as read:
++            with self.assertRaisesRegex(ValueError, 'source too large'):
++                self.engine._receipt_event(source)
++            read.assert_not_called()
++
++    def test_receipt_scans_the_whole_text_for_merge_markers_once(self):
++        event = dict(event_id='shared', harness='codex', refs=['notes/task.md'], summary='Özet\n' * 80)
++        source = 'receipts/' + self.module._hash('shared') + '.md'
++        text = self.module.render_receipt(event)
++        with patch.object(self.module, '_has_conflict_markers', wraps=self.module._has_conflict_markers) as scan:
++            self.assertEqual(self.engine._receipt_event(source, raw=text.encode()), event)
++            scan.assert_called_once_with(text)
++        with self.assertRaisesRegex(ValueError, 'unresolved git conflict'):
++            self.engine._receipt_event(source, raw=(text + '<<<<<<< A\nx\n=======\ny\n>>>>>>> B\n').encode())
++
+     def test_receipt_with_conflict_markers_is_not_indexed(self):
+         # A device that first sees a receipt after an unresolved add/add merge must not index the markers.
+         self.write()
+diff --git a/tests/v3_update_recovery_exits_test.py b/tests/v3_update_recovery_exits_test.py
+index 0c8d52d5..890f23bc 100644
+--- a/tests/v3_update_recovery_exits_test.py
++++ b/tests/v3_update_recovery_exits_test.py
+@@ -457,6 +457,11 @@ class RecoveryExitsTest(unittest.TestCase):
+         path = self.vault / target
+         # git core.autocrlf or an editor on a synced device: line endings only, which is no edit.
+         path.write_bytes(path.read_bytes().replace(b'\n', b'\r\n'))
++        # A second stop before writing must leave a journal that accepts the actual CRLF bytes.
++        with patch.object(self.module, '_apply', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
++            self.module.rollback(self.vault, self.state)
++        saved = next(item for item in self.journal()['operations'] if item['name'] == target)
++        self.assertEqual(base64.b64decode(saved['old']), path.read_bytes())
+         result = run_python(self.vault / 'beyin.py', ['--json', 'rollback'], self.vault, self.env)
+         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+         result = json.loads(result.stdout)

@@ -1,0 +1,1057 @@
+diff --git a/HAKEM.md b/HAKEM.md
+new file mode 100644
+index 000000000..7f311cd06
+--- /dev/null
++++ b/HAKEM.md
+@@ -0,0 +1,51 @@
++MERGE
++
++This verdict covers the repaired worktree. Compared with the original, an audit of 1,320 similar notes
++saved 669 ms. On 147 varied notes it took 4 ms longer, too little to notice.
++
++## Independent measurements
++
++I compared b29a5981a (original), 45d2a2a72 (lane) and the repaired auditor in the same synthetic vaults.
++Each cell gives median seconds / maximum child RSS in decimal MB for fresh `beyin.py audit --json` processes.
++RAPOR used Python 3.14 and seven runs. I used macOS Python 3.11.14 and three interleaved runs per version, five at 147.
++
++| Fixture | Original | Lane | Repaired |
++| --- | ---: | ---: | ---: |
++| RAPOR, 1,500 mixed | 1.660 / 218.1 | 0.499 / 83.1 | — |
++| Review, 1,320 garden logs | 0.987 / 195.9 | 0.309 / 74.2 | 0.318 / 74.7 |
++| Review, 147 varied | 0.179 / 67.8 | 0.185 / 67.3 | 0.183 / 68.8 |
++| Review, 1,160 varied | 0.374 / 72.5 | 0.291 / 72.5 | 0.289 / 72.6 |
++| RAPOR, 20,000 mixed | — | 12.285 / 174.7 | — |
++| Review, 20,047 garden logs | — | 3.131 / 226.1 | 3.085 / 227.0 |
++
++My seed was 492813. Logs share a Turkish planting sentence, add 12–38 crop tags and repeat every 41st body.
++The varied notes use rotating subjects. All fixtures include a private decoy, and public notes use BOM and CRLF.
++At 1,320 the repaired audit used 62% less peak memory and ran 3.10× faster, close to RAPOR's 62% and 3.33×.
++At 20,047 it counted 200,931,081 pairs and 488 findings. I avoided the original's unbounded pair set at this size.
++The larger vocabulary makes the 227 MB peak worth flagging. The author's 174.7 MB is specific to that fixture.
++Runtime varied across batches. The earlier 1,320-note comparison was 1.373 s original and 0.399 s lane.
++
++## What I repaired
++
++- Sparse indexes for timestamps and layouts replace a full-width bitset per rare key. With 24,000 distinct
++  status dates, peak traced allocations inside the pair rules fell from 42.0 to 6.1 MB, excluding note storage.
++- Distinct Yakala pages count as skips only after eligibility. A date bound orders ties when every partner is older.
++- A supersedes reference needs a surviving path or stem to force checks. Ambiguous filenames still get individual checks.
++
++| Repair fixture | Full evaluations at limit 5, lane → repaired | Default CLI median seconds, lane → repaired |
++| --- | ---: | ---: |
++| 320 distinct saved pages | 51,040 → 0 | 0.462 → 0.245 |
++| 360 dated revisions with reversed filenames | 32,407 → 17 | 0.392 → 0.178 |
++| 300 stale supersedes references | 44,850 → 7 | 0.409 → 0.174 |
++
++## Verification and limits
++
++RAPOR reported 400 matching reports. Its checked-in oracle shares the changed evaluator, so I also ran the original
++module directly. Both versions matched it on 300 more reports from 60 library vaults, including targets and zero limits.
++CLI output matched byte for byte across versions tested, even on switching back. Private decoys stayed hidden and note bytes stayed intact.
++All four new regression tests failed on the lane. All 80 focused tests passed on Python 3.11.14 and 3.14.10.
++I did not run Windows, an installer upgrade, or the full suite. Large limits and mixed layouts can still cost quadratic work.
++On 2,740 identical layouts the repaired median rose from 0.420 to 0.444 s. Two layouts differing by one heading
++still required 40,000 individual evaluations for 400 cards, although all 79,800 pairs were suppressed.
++
++**Best next step** Group those cross-layout comparisons by shared headings and fields, using the 400 cards as the acceptance test.
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..484957ca3
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,81 @@
++# Verdict
++For people auditing large vaults, `beyin.py audit` now returns the same ranked findings without storing every qualifying pair.
++On 20,000 synthetic notes, the final seven runs had a median of 12.285 seconds and peaked at 174.7 MB, though one earlier run took 22.051 seconds.
++I recommend merging now because all 400 reports from 200 random vaults matched the original, including counts and ordering.
++
++## Measurements
++I used Python 3.14.10 on shared macOS hardware. Each row covers seven fresh `beyin.py audit --json` processes with default flags.
++Times include startup, Markdown reads and JSON output. They exclude fixture creation. RSS is the largest child peak in decimal MB.
++The mixed fixture uses six ubiquitous Turkish terms, 24 sampled words and a near-copy every hundredth note.
++Every pair clears the five-word minimum. The mixed fixture produces one finding per hundred notes.
++
++| Fixture | Version | Median s | Peak MB | Pairs counted | Findings |
++| --- | --- | ---: | ---: | ---: | ---: |
++| 1,500 mixed | original | 1.660 | 218.1 | 1,124,250 | 15 |
++| 1,500 mixed | changed | 0.499 | 83.1 | 1,124,250 | 15 |
++| 20,000 mixed | changed | 12.285 | 174.7 | 199,990,000 | 200 |
++| 20,000 cards | changed | 5.063 | 230.7 | 199,990,000 | 0 |
++
++On the same 1,500 notes this was a 3.33× speedup and a 62% reduction in peak RSS.
++Cards share one form but carry distinct titles and field values. All 199,990,000 pairs were counted as template skips.
++Both 20,000-note rows used batches of three and four to stay below the command time budget.
++The seven mixed wall times in seconds were 10.750, 12.733, 17.253, 9.047, 5.159, 12.285 and 12.498.
++I interrupted an earlier batch before two minutes. Its five finished runs took 15.232, 17.079, 14.567, 19.880 and 22.051 seconds.
++Across all twelve completed runs the median was 13.650 seconds. The 20-second goal holds for the median, with one slower run.
++
++On 100 mutually overlapping notes with `--limit 5`, full pair evaluations fell from 4,950 to 7.
++The two reports were identical, including all 4,950 counted findings. The old join kept 4,950 index pairs and all findings.
++The new join keeps at most five findings for that query and no set of evaluated pairs.
++The reported 8,000-note failure came from the task description. I did not attempt a large original run that could exhaust the host.
++
++### Reproduce from this worktree
++```sh
++export TMPDIR="$(mktemp -d /tmp/beyin-audit.XXXXXXXX)"
++export HOME="$TMPDIR" PYTHONDONTWRITEBYTECODE=1
++git show b29a5981a:template/.claude/scripts/beyin_v3_audit.py > "$TMPDIR/before.py"
++python3.14 bench/audit_speed.py 1500 --audit "$TMPDIR/before.py"
++python3.14 bench/audit_speed.py 1500
++python3.14 bench/audit_speed.py 20000 --runs 3
++python3.14 bench/audit_speed.py 20000 --runs 4
++python3.14 bench/audit_speed.py 20000 --cards --runs 3
++python3.14 bench/audit_speed.py 20000 --cards --runs 4
++python3.14 -m unittest tests.v3_audit_differential_test
++python3.14 -m unittest tests.v3_audit_test
++python3.14 tests/v3_audit_read_errors_test.py
++PYTHONPATH="$TMPDIR" python3.14 - <<'PY'
++from tests import v3_audit_differential_test as t
++import before
++current = t.audit.audit_memory
++def compare(*args, **kwargs):
++    actual = current(*args, **kwargs)
++    assert actual == before.audit_memory(*args, **kwargs)
++    return actual
++t.audit.audit_memory = compare
++t.AuditDifferentialTest('test_random_vaults_match_exhaustive_join').debug()
++PY
++```
++
++## Implementation and review
++- `template/.claude/scripts/beyin_v3_audit.py` replaces the per-word walk of every matching note and the redundant pair set.
++  Sparse postings store IDs. Frequent terms use Python integer bitsets. Binary addition counts shared stems for many notes at once.
++  Ordering by decreasing vocabulary size fixes the containment denominator for each row. Each unordered pair appears once.
++- The lower `min_shared` gate still counts comparisons. The overlap gate narrows candidates. A bounded heap keeps the best findings.
++  Review the upper bound on partner size, status chronology, rounded-score ties and the path ordering used to stop early.
++- The same bitsets handle repeated card layouts. Cards with different layouts, captures, explicit links and supersedes can still require individual checks.
++  Review that template suppression follows eligibility, including asymmetric status flips. Scanning, trust and privacy filters are unchanged.
++- `tests/v3_audit_differential_test.py` checks each of 200 seeded vaults at full and restricted limits against exhaustive combinations.
++  All 78 tests in the three modules passed. I also compared those reports directly with the original module from Git. Work-count tests cover dense ties, status flips, links and repeated cards.
++- `bench/audit_speed.py` builds isolated vaults and runs the installed entry point with no external dependencies.
++
++## Next steps by value
++1. **M** Avoid up to one full evaluation per pair of distinct captured pages. Group Yakala cards by canonical URL, then count cross-page skips after the eligibility gate.
++2. **S** Avoid parsing Markdown links in bodies that have no opening bracket. Measure calls on the mixed fixture, then compare the shortcut with the core link reader on the existing link cases.
++
++## Rejected
++- Dropping frequent words or sampling could lose containment matches and change the comparison count.
++- Growing dense bitsets on every insert used much more peak memory in profiling. Building them once from posting lists worked better.
++- Indexing every small card family bypassed the pair rule used by the existing template tests. Small families now use the direct evaluator.
++
++## Not checked
++I did not run the full suite, use real vaults or test Windows or Linux. I used Python 3.14 and did not run 3.11–3.13.
++These figures apply to the stated fixtures. Large requested limits, very long unique vocabularies or many exceptional pairs can still exceed the targets.
+diff --git a/bench/audit_speed.py b/bench/audit_speed.py
+new file mode 100644
+index 000000000..e7b61d7b1
+--- /dev/null
++++ b/bench/audit_speed.py
+@@ -0,0 +1,87 @@
++"""Time fresh beyin.py audit processes on synthetic Markdown, including the scan.
++
++python3 bench/audit_speed.py 20000
++Use --audit FILE to benchmark another revision of beyin_v3_audit.py.
++"""
++import argparse
++import json
++from pathlib import Path
++import random
++import shutil
++from statistics import median
++import subprocess
++import sys
++import tempfile
++import time
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT))
++from tests.v3_package_helpers import isolated_env
++
++
++def populate(vault, size, dense, cards=False):
++    rng = random.Random(372)
++    vocab = [f'konu{i}' for i in range(8000)]
++    notes = vault / 'notes'
++    notes.mkdir()
++    for i in range(size):
++        # Six ubiquitous terms alone pass --min-shared. Add topical vocabulary
++        # and a near-copy every 100th note, or stress the all-findings case.
++        if i % 100 != 99:
++            words = '' if dense else ' '.join(rng.sample(vocab, 24))
++        body = (f'---\ntitle: Not{i}\nupdated: 2026-01-{1 + i % 28:02d}\n---\n'
++                f'Köprü yolcu tren liman yelken rüzgar {words}\n')
++        if cards:
++            body = (f'# Company{i}\n## Summary\nOffice location: branch{i}\n'
++                    f'Contact address: route{i}\n## Review\nNext action: plan{i}\n')
++        (notes / f'n{i:05d}.md').write_text(body, encoding='utf-8')
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('size', type=int)
++    parser.add_argument('--audit', type=Path)
++    profile = parser.add_mutually_exclusive_group()
++    profile.add_argument('--dense', action='store_true')
++    profile.add_argument('--cards', action='store_true')
++    parser.add_argument('--runs', type=int, default=7)
++    args = parser.parse_args()
++    with tempfile.TemporaryDirectory(prefix='beyin-audit-') as tmp:
++        base = Path(tmp).resolve()
++        vault, state = base / 'vault', base / 'state'
++        state.mkdir()
++        runtime = vault / '.claude/scripts'
++        runtime.mkdir(parents=True)
++        for path in (ROOT / 'template/.claude/scripts').glob('*.py'):
++            shutil.copyfile(path, runtime / path.name)
++        if args.audit:
++            shutil.copyfile(args.audit, runtime / 'beyin_v3_audit.py')
++        shutil.copyfile(ROOT / 'scripts/beyin_v3.py', runtime / 'beyin_v3_cli.py')
++        shutil.copyfile(ROOT / 'scripts/beyin_entry.py', vault / 'beyin.py')
++        (vault / '.beyin-runtime.json').write_text(json.dumps(dict(state=str(state), schema=1)), encoding='utf-8')
++        (vault / '.beyin-version').write_text((ROOT / 'VERSION').read_text(encoding='utf-8'), encoding='utf-8')
++        populate(vault, args.size, args.dense, args.cards)
++        env = isolated_env(base / 'home')
++        env.update(BEYIN_UPDATES_OFF='1', BEYIN_JEV_DISABLE='1')
++        times = []
++        for _ in range(args.runs):
++            start = time.perf_counter()
++            out = subprocess.check_output([sys.executable, 'beyin.py', 'audit', '--json'],
++                                          cwd=vault, env=env, timeout=90)
++            times.append(time.perf_counter() - start)
++            report = json.loads(out)
++            assert report['notes_scanned'] == args.size
++            assert report['pairs_compared'] == args.size * (args.size - 1) // 2
++            print(f'{times[-1]:.3f}s', flush=True)
++        print('notes', args.size, 'pairs', report['pairs_compared'],
++              'findings', report.get('findings_total', len(report['findings'])),
++              'templates', report['template_pairs_skipped'],
++              'median seconds', round(median(times), 3))
++        if sys.platform in ('linux', 'darwin'):
++            import resource
++            peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
++            print('peak child MB', round(peak * (1 if sys.platform == 'darwin' else 1024) / 1e6, 1))
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/template/.claude/scripts/beyin_v3_audit.py b/template/.claude/scripts/beyin_v3_audit.py
+index 4882faf50..b83e2e1c7 100644
+--- a/template/.claude/scripts/beyin_v3_audit.py
++++ b/template/.claude/scripts/beyin_v3_audit.py
+@@ -10,9 +10,10 @@ Local-first, deterministic, and strictly read-only:
+ """
+ from __future__ import annotations
+ 
+-from collections import Counter
++from bisect import bisect_left, bisect_right
+ from datetime import datetime, timezone
+ import functools
++import heapq
+ import os
+ from pathlib import Path
+ import re
+@@ -474,53 +475,46 @@ def scan_audit_candidates(vault: Path, state: Path | None = None, *, strict: boo
+     return candidates
+ 
+ 
++def _status_signs(note, allow_body=True):
++    """Explicit declarations first, then declarations plus body. Opposites have opposite signs."""
++    status = _tokens(note['status']) if note.get('status') else set()
++    for body in range(1 + allow_body):
++        terms = note['tokens'] | status if body else status
++        for axis, (positive, negative) in enumerate(_STATUS_STEMS, 1):
++            # A note naming both sides ("12 passed, 0 failed") states no single status.
++            pos = terms & positive.keys()
++            neg = terms & negative.keys()
++            if pos and not neg:
++                yield (body, axis), positive[min(pos)]
++            elif neg and not pos:
++                yield (body, -axis), negative[min(neg)]
++
++
+ def _detect_status_conflict(older: dict, newer: dict, allow_body: bool = True) -> dict | None:
+-    """Detect status or outcome contradiction between an older note and a newer note."""
+-    older_status_tokens = _tokens(older.get('status', ''))
+-    newer_status_tokens = _tokens(newer.get('status', ''))
+-
+-    # Check explicit frontmatter status first (authoritative declaration)
+-    for positive, negative in _STATUS_STEMS:
+-        old_pos, old_neg = older_status_tokens & positive.keys(), older_status_tokens & negative.keys()
+-        new_pos, new_neg = newer_status_tokens & positive.keys(), newer_status_tokens & negative.keys()
+-        if old_pos and new_neg and not old_neg and not new_pos:
+-            return {
+-                'older_term': positive[min(old_pos)],
+-                'newer_term': negative[min(new_neg)],
+-                'direction': 'positive_to_negative',
+-            }
+-        if old_neg and new_pos and not old_pos and not new_neg:
++    newer_signs = dict(_status_signs(newer, allow_body))
++    for (body, sign), term in _status_signs(older, allow_body):
++        if (body, -sign) in newer_signs:
+             return {
+-                'older_term': negative[min(old_neg)],
+-                'newer_term': positive[min(new_pos)],
+-                'direction': 'negative_to_positive',
++                'older_term': term,
++                'newer_term': newer_signs[body, -sign],
++                'direction': 'positive_to_negative' if sign > 0 else 'negative_to_positive',
+             }
++    return None
+ 
+-    if not allow_body:
+-        return None
+ 
+-    older_tokens = older['tokens'] | older_status_tokens
+-    newer_tokens = newer['tokens'] | newer_status_tokens
++def _max_partner_size(size, shared, ratio=4):
++    # Jaccard >= 0.20 means shared / (size + partner - shared) >= 1/5.
++    return min(ratio * size, 6 * shared - size)
+ 
+-    for positive, negative in _STATUS_STEMS:
+-        old_pos, old_neg = older_tokens & positive.keys(), older_tokens & negative.keys()
+-        new_pos, new_neg = newer_tokens & positive.keys(), newer_tokens & negative.keys()
+-        # Only a flip counts: a note that names both sides ("12 passed, 0 failed") states no
+-        # single status, so it neither starts nor ends a contradiction.
+-        if old_pos and new_neg and not old_neg and not new_pos:
+-            return {
+-                'older_term': positive[min(old_pos)],
+-                'newer_term': negative[min(new_neg)],
+-                'direction': 'positive_to_negative',
+-            }
+-        if old_neg and new_pos and not old_pos and not new_neg:
+-            return {
+-                'older_term': negative[min(old_neg)],
+-                'newer_term': positive[min(new_pos)],
+-                'direction': 'negative_to_positive',
+-            }
+ 
+-    return None
++def _overlap_type(overlap, jaccard, vocab_ratio):
++    if overlap >= 0.80 and jaccard >= 0.30 and vocab_ratio <= 3.0:
++        return 'near_duplicate'
++    return 'substantial_overlap'
++
++
++def _note_time(note):
++    return note.get('updated_ts') or note.get('created_ts') or 0.0
+ 
+ 
+ def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict | None:
+@@ -544,17 +538,15 @@ def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict
+     if overlap < threshold:
+         return None
+ 
+-    union_count = len(tokens_a | tokens_b)
+-    jaccard = (shared_count / union_count) if union_count else 0.0
++    jaccard = shared_count / (min_vocab + max_vocab - shared_count)
+     vocab_ratio = max_vocab / min_vocab
+ 
+     # An asymmetric pair (e.g. giant note containing words of a tiny note)
+     # is neither a true near duplicate nor a valid context for body-level status conflict (#466).
+-    symmetric_pair = vocab_ratio <= 3.0 and jaccard >= 0.20
++    symmetric_pair = max_vocab <= _max_partner_size(min_vocab, shared_count, ratio=3)
+ 
+     # Determine temporal order
+-    time_a = a.get('updated_ts') or a.get('created_ts') or 0.0
+-    time_b = b.get('updated_ts') or b.get('created_ts') or 0.0
++    time_a, time_b = _note_time(a), _note_time(b)
+     if time_a < time_b:
+         older, newer = a, b
+     elif time_b < time_a:
+@@ -580,24 +572,24 @@ def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict
+     # Context bloat heuristic
+     context_bloat = older['words_count'] >= 500 and newer['words_count'] >= 500 and overlap >= 0.70
+ 
++    if not conflict and max_vocab > _max_partner_size(min_vocab, shared_count):
++        return None
++    finding_type = 'status_contradiction' if conflict else _overlap_type(overlap, jaccard, vocab_ratio)
+     if conflict:
+-        finding_type = 'status_contradiction'
+         severity = 'warning'
+         recom = (
+             f"Eski kayittaki durum ('{conflict['older_term']}') yeni kayitta ('{conflict['newer_term']}') "
+             f"olarak degismis gorunuyor. Eski kaydi tarihsel (supersedes veya status: archived) olarak "
+             f"isaretlemeyi ya da guncel durumu tek kaynakta toplamayi degerlendir."
+         )
+-    elif overlap >= 0.80 and jaccard >= 0.30 and vocab_ratio <= 3.0:
+-        finding_type = 'near_duplicate'
++    elif finding_type == 'near_duplicate':
+         severity = 'warning' if overlap >= 0.85 else 'info'
+         pct = int(round(overlap * 100))
+         recom = (
+             f"Iki kayit buyuk olcude ortusuyor (%{pct}). Ayri not acmak yerine '{older['path']}' "
+             f"kaydini guncellemek veya yeni bulgulari mevcut nota eklemek baglam yukunu azaltabilir."
+         )
+-    elif jaccard >= 0.20 and vocab_ratio <= 4.0:
+-        finding_type = 'substantial_overlap'
++    else:
+         severity = 'info'
+         pct = int(round(overlap * 100))
+         novel_str = ', '.join(f"'{w}'" for w in novel_sample[:4]) if novel_sample else 'ek kavramlar'
+@@ -606,8 +598,6 @@ def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict
+             f"iceriyor; bagimsiz bir dogrulama veya ayri bir deneme amaci tasimiyorsa iki notu birbirine "
+             f"baglamayi ([[link]]) veya tek kaynakta birlestirmeyi degerlendir."
+         )
+-    else:
+-        return None
+     if a.get('capture_url') and b.get('capture_url') and a['capture_url'] != b['capture_url']:
+         # Two Yakala cards record two sources; what they share is the card's own form.
+         return _TEMPLATE_PAIR
+@@ -643,6 +633,328 @@ def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict
+     return finding
+ 
+ 
++_DENSE_POSTING = 16
++
++
++def _postings(rows):
++    """Keep rare words sparse. A single bit at position 20,000 takes ~2.7 KB."""
++    index = {}
++    for i, terms in enumerate(rows):
++        for term in terms:
++            index.setdefault(term, []).append(i)
++    for term, ids in index.items():
++        if len(ids) >= _DENSE_POSTING:
++            mask = 0
++            for i in ids:
++                mask |= 1 << i
++            index[term] = mask
++    return index
++
++
++def _group_lookup(keys):
++    """Look up earlier notes with the same nonempty key.
++
++    Keep rare groups sparse. A separate growing bitset per distinct timestamp
++    or layout would use quadratic space even when every group is a singleton.
++    """
++    groups = _postings((key,) if key else () for key in keys)
++
++    def earlier(key, i):
++        ids = groups[key]
++        if isinstance(ids, int):
++            return ids & ((1 << i) - 1)
++        return sum(1 << j for j in ids if j < i)
++
++    return earlier
++
++
++def _shared_counts(tokens, postings, index):
++    """Add the posting lists as binary counters, one counter per earlier note.
++
++    Bit j of planes[k] is bit k of the number of stems shared with note j.
++    XOR adds without carry, AND carries to the next plane. A common stem thus
++    costs a few integer operations instead of a Python loop over the vault.
++    """
++    earlier = (1 << index) - 1
++    planes = []
++    for token in tokens:
++        ids = postings[token]
++        if isinstance(ids, int):
++            mask = ids & earlier
++        else:
++            mask = 0
++            for j in ids:
++                if j >= index:
++                    break
++                mask |= 1 << j
++        k = 0
++        while mask and k < len(planes):
++            planes[k], mask = planes[k] ^ mask, planes[k] & mask
++            k += 1
++        if mask:
++            planes.append(mask)
++    return planes
++
++
++def _at_least(planes, minimum):
++    """Mask of counters >= minimum (positive), comparing from low bits up."""
++    if minimum.bit_length() > len(planes):
++        return 0
++    matches = -1
++    for k, plane in enumerate(planes):
++        # A higher unequal bit decides the comparison, an equal bit preserves it.
++        matches = matches & plane if minimum & (1 << k) else matches | plane
++    return matches
++
++
++def _by_count(planes, matches):
++    """Partition only passing notes by their exact shared-term count."""
++    groups = [(0, matches)]
++    for k, plane in enumerate(planes):
++        split = []
++        for count, group in groups:
++            if ones := group & plane:
++                split.append((count + (1 << k), ones))
++            if zeros := group ^ ones:
++                split.append((count, zeros))
++        groups = split
++    return groups
++
++
++_PRIORITY = {'status_contradiction': 0, 'near_duplicate': 1, 'substantial_overlap': 2}
++
++
++class _Ranked:
++    """Reverse the ordering so the heap evicts the worst finding first."""
++    def __init__(self, finding):
++        self.finding = finding
++        self.key = (_PRIORITY[finding['type']], -finding['overlap'], -finding['jaccard'],
++                    finding['older_note'], finding['newer_note'])
++
++    def __lt__(self, other):
++        return self.key > other.key
++
++
++class _Results:
++    def __init__(self, threshold, min_shared, limit):
++        self.threshold, self.min_shared, self.limit = threshold, min_shared, limit
++        self.compared = self.linked = self.templates = self.total = 0
++        self.kept = []
++
++    def evaluate(self, a, b):
++        finding = _evaluate_pair(a, b, threshold=self.threshold, min_shared=self.min_shared)
++        if finding is _LINKED_PAIR:
++            self.linked += 1
++        elif finding is _TEMPLATE_PAIR:
++            self.templates += 1
++        elif finding:
++            self.total += 1
++            if len(self.kept) < self.limit:
++                heapq.heappush(self.kept, _Ranked(finding))
++            elif self.limit:
++                heapq.heappushpop(self.kept, _Ranked(finding))
++
++    def overlaps(self, note, notes, sizes, latest, shared, group, conflict=False):
++        """Pairs with the same type, sizes and intersection tie until the paths.
++
++        Count the whole tie, but stop building reports once even the best
++        possible ordering of the two paths cannot enter the requested top K.
++        """
++        size = len(note['tokens'])
++        overlap = shared / size
++        while group and self.limit:
++            # Smallest partner first. Larger partners can only worsen Jaccard and type.
++            other_size = -sizes[group.bit_length() - 1]
++            jaccard = shared / (size + other_size - shared)
++            kind = 'status_contradiction' if conflict else _overlap_type(overlap, jaccard, other_size / size)
++            rank = (_PRIORITY[kind], -round(overlap, 3), -round(jaccard, 3))
++            if len(self.kept) == self.limit and rank > self.kept[0].key[:3]:
++                break
++            tied = group & (-1 << bisect_left(sizes, -other_size))
++            group ^= tied
++            # When every partner predates this note, the partner path comes
++            # first even if a newer revision has an earlier file name.
++            partners_older = latest[other_size] < _note_time(note)
++            while tied:
++                bit = tied & -tied
++                other = notes[bit.bit_length() - 1]
++                if len(self.kept) == self.limit:
++                    paths = (other['path'], note['path'])
++                    best = rank + (paths if partners_older else tuple(sorted(paths)))
++                    if best >= self.kept[0].key:
++                        break
++                self.evaluate(note, other)
++                tied ^= bit
++            self.total += tied.bit_count()
++        self.total += group.bit_count()
++
++
++def _slots(note):
++    if template := note['template']:
++        for kind in ('headings', 'fields'):
++            for label in template[kind]:
++                yield kind, label
++
++
++def _required(size, threshold):
++    # Use the evaluator's floating division even at boundaries such as 7/25.
++    return bisect_left(range(size + 1), threshold, key=lambda n: n / size) if size else 0
++
++
++def _contained(rows, threshold):
++    """Masks for containment in either direction, including empty sets.
++
++    Unlike the main join, template values and titles aren't ordered by size.
++    Either row meeting its own required count suffices.
++    """
++    postings = _postings(rows)
++    required = [_required(len(row), threshold) for row in rows]
++    by_minimum = {0: 0}
++    for i, minimum in enumerate(required):
++        by_minimum[minimum] = by_minimum.get(minimum, 0) | (1 << i)
++    levels = sorted(by_minimum)
++    for low, high in zip(levels, levels[1:]):
++        by_minimum[high] |= by_minimum[low]
++    for i, row in enumerate(rows):
++        if not required[i]:
++            yield -1
++            continue
++        planes = _shared_counts(row, postings, i)
++        matches = 0
++        for count, group in _by_count(planes, (1 << i) - 1):
++            if count < required[i]:
++                group &= by_minimum[levels[bisect_right(levels, count) - 1]]
++            matches |= group
++        yield matches
++
++
++def _template_pairs(notes, threshold):
++    """Return pairs to check individually and pairs known to share only a form.
++
++    Slots unique to one note can never be shared. For cards with identical
++    remaining slots, the same scaffold comes off every pair, so index the
++    values and record names once. Different layouts still use the pair rule.
++    """
++    # A handful of cards is cheaper to check directly than to index three ways.
++    if sum(bool(note['template']) for note in notes) < _DENSE_POSTING:
++        earlier = 0
++        for i, note in enumerate(notes):
++            yield (earlier if note['template'] else 0), 0
++            if note['template']:
++                earlier |= 1 << i
++        return
++    slots = _postings(_slots(note) for note in notes)
++    layouts, words, values = [], [], []
++    repeated = {key for key, ids in slots.items() if isinstance(ids, int) or len(ids) > 1}
++    for note in notes:
++        layout = frozenset(_slots(note)) & repeated
++        layouts.append(layout)
++        if len(layout) >= _MIN_SHARED_TEMPLATE_SLOTS:
++            headings = {label for kind, label in layout if kind == 'headings'}
++            fields = {label for kind, label in layout if kind == 'fields'}
++            values.append(_non_scaffold_tokens(note, headings, fields))
++            words.append(note['template']['record_words'])
++        else:
++            values.append(())
++            words.append(())
++    same_layout = _group_lookup(layouts)
++    for i, (same_name, same_values) in enumerate(zip(_contained(words, 1), _contained(values, threshold))):
++        layout = layouts[i]
++        if len(layout) < _MIN_SHARED_TEMPLATE_SLOTS:
++            yield 0, 0
++            continue
++        possible = _at_least(_shared_counts(layout, slots, i), _MIN_SHARED_TEMPLATE_SLOTS)
++        same = same_layout(layout, i)
++        yield possible ^ same, same & ~(same_name | same_values)
++
++
++def _pair_rules(notes, threshold):
++    """Masks for pairwise exceptions, explicit status flips and possible body flips."""
++    by_path = {note['path']: i for i, note in enumerate(notes)}
++    # Resolved supersedes targets are already gone. Only an exact surviving
++    # path or stem (e.g. an ambiguous name) can still affect _evaluate_pair.
++    stems = {Path(p).stem for p in by_path} if any(n['supersedes'] for n in notes) else set()
++    links = {}
++    for i, note in enumerate(notes):
++        for path in note['linked']:
++            if path in by_path:
++                j = by_path[path]
++                links.setdefault(max(i, j), []).append(min(i, j))
++    same_page = _group_lookup(n['capture_url'] for n in notes)
++    same_date = _group_lookup(_note_time(n) for n in notes)
++    supersedes = captures = 0
++    polarities = {}
++    for i, (individual, skipped) in enumerate(_template_pairs(notes, threshold)):
++        note = notes[i]
++        bit = 1 << i
++        if url := note['capture_url']:
++            # Different pages always count as template skips *after* eligibility.
++            # Same-page captures still follow the ordinary layout and link rules.
++            different = captures & ~same_page(url, i)
++            skipped |= different
++            individual &= ~different
++            captures |= bit
++        individual |= supersedes
++        if note['supersedes'] and any(ref in by_path or ref in stems for ref in note['supersedes']):
++            individual = bit - 1
++            supersedes |= bit
++        for j in links.get(i, ()):
++            individual |= 1 << j
++        flips = [0, 0]
++        stamp = _note_time(note)
++        if stamp > 0:
++            same_time = same_date(stamp, i)
++            for (body, sign), _ in _status_signs(note):
++                flips[body] |= polarities.get((body, -sign), 0) & ~same_time
++                key = (body, sign)
++                polarities[key] = polarities.get(key, 0) | bit
++        yield individual, skipped, flips[0], flips[1]
++
++
++def _compare_all(candidates, results):
++    # Each note sees only earlier, at least as large vocabularies. Its own
++    # size is therefore the denominator of every containment comparison.
++    notes = sorted((c for c in candidates if len(c['tokens']) >= results.min_shared),
++                   key=lambda c: (-len(c['tokens']), c['path']))
++    sizes, latest = [], {}
++    for note in notes:
++        size = len(note['tokens'])
++        sizes.append(-size)
++        latest[size] = max(latest.get(size, 0.0), _note_time(note))
++    postings = _postings(c['tokens'] for c in notes)
++    for i, (individual, skipped, explicit, body) in enumerate(_pair_rules(notes, results.threshold)):
++        note = notes[i]
++        tokens = note['tokens']
++        planes = _shared_counts(tokens, postings, i)
++        compared = _at_least(planes, results.min_shared)
++        results.compared += compared.bit_count()
++        size = len(tokens)
++        needed = _required(size, results.threshold)
++        matches = compared if needed <= results.min_shared else _at_least(planes, needed)
++
++        separate = matches & individual
++        while separate:
++            j = separate.bit_length() - 1
++            results.evaluate(note, notes[j])
++            separate ^= 1 << j
++        if remaining := matches & ~individual:
++            for count, group in _by_count(planes, remaining):
++                # Explicit flips survive asymmetric sizes. Body flips require symmetry.
++                flips = group & explicit
++                if group & body:
++                    end = _max_partner_size(size, count, ratio=3)
++                    flips |= group & body & (-1 << bisect_left(sizes, -end))
++                allowed = -1 << bisect_left(sizes, -_max_partner_size(size, count))
++                group &= allowed | flips
++                results.templates += (group & skipped).bit_count()
++                group &= ~skipped
++                flips &= group
++                if flips:
++                    results.overlaps(note, notes, sizes, latest, count, flips, conflict=True)
++                if group != flips:
++                    results.overlaps(note, notes, sizes, latest, count, group ^ flips)
++
++
+ def audit_memory(
+     vault: Path | str,
+     state: Path | str | None = None,
+@@ -706,79 +1018,31 @@ def audit_memory(
+         raise ValueError("audit target is retired by supersedes")
+     _resolve_links(pool)
+ 
+-    findings = []
+-    pairs_compared = 0
+-    linked_pairs_skipped = 0
+-    template_pairs_skipped = 0
+-
++    results = _Results(threshold, min_shared, limit)
+     if target_candidate:
+         for c in candidates:
+-            if c['path'] == target_candidate['path']:
+-                continue
+-            pairs_compared += 1
+-            f = _evaluate_pair(target_candidate, c, threshold=threshold, min_shared=min_shared)
+-            if f is _LINKED_PAIR:
+-                linked_pairs_skipped += 1
+-            elif f is _TEMPLATE_PAIR:
+-                template_pairs_skipped += 1
+-            elif f:
+-                findings.append(f)
++            if c['path'] != target_candidate['path']:
++                results.compared += 1
++                results.evaluate(target_candidate, c)
+     else:
+-        # Inverted index for fast candidate selection
+-        token_to_cand = {}
+-        for idx, c in enumerate(candidates):
+-            for t in c['tokens']:
+-                token_to_cand.setdefault(t, []).append(idx)
+-
+-        evaluated_pairs = set()
+-        for i, c in enumerate(candidates):
+-            shared_with = Counter()
+-            for t in c['tokens']:
+-                for j in token_to_cand.get(t, []):
+-                    if j > i:
+-                        shared_with[j] += 1
+-            for j, count in shared_with.items():
+-                if count >= min_shared:
+-                    pair_key = (i, j)
+-                    if pair_key not in evaluated_pairs:
+-                        evaluated_pairs.add(pair_key)
+-                        pairs_compared += 1
+-                        # `count` is already the shared-term count, so the overlap gate of
+-                        # _evaluate_pair is decided here without building the set again.
+-                        if count / min(len(c['tokens']), len(candidates[j]['tokens'])) < threshold:
+-                            continue
+-                        f = _evaluate_pair(candidates[i], candidates[j], threshold=threshold, min_shared=min_shared)
+-                        if f is _LINKED_PAIR:
+-                            linked_pairs_skipped += 1
+-                        elif f is _TEMPLATE_PAIR:
+-                            template_pairs_skipped += 1
+-                        elif f:
+-                            findings.append(f)
+-
+-    # Sort findings: status contradictions first, then highest overlap. A short note inside
+-    # a long one also overlaps fully, so jaccard puts real copies ahead of it. Pairs come out of set
+-    # order, which changes between runs, so equal findings go by path: the limit keeps the same ones.
+-    type_priority = {'status_contradiction': 0, 'near_duplicate': 1, 'substantial_overlap': 2}
+-    findings.sort(key=lambda item: (type_priority.get(item['type'], 3), -item['overlap'], -item['jaccard'],
+-                                    item['older_note'], item['newer_note']))
+-    findings_total = len(findings)
+-    findings = findings[:limit]
++        _compare_all(candidates, results)
++    findings = [entry.finding for entry in sorted(results.kept, reverse=True)]
+ 
+     return {
+         'schema': 1,
+         'vault': str(vault),
+         'target': target_rel,
+         'notes_scanned': len(candidates),
+-        'pairs_compared': pairs_compared,
++        'pairs_compared': results.compared,
+         # Overlaps not reported because one note already links the other (summary <-> detail).
+-        'linked_pairs_skipped': linked_pairs_skipped,
++        'linked_pairs_skipped': results.linked,
+         # Overlaps not reported because the notes only share template headings/field labels (#953).
+-        'template_pairs_skipped': template_pairs_skipped,
++        'template_pairs_skipped': results.templates,
+         'threshold': threshold,
+         'min_shared': min_shared,
+         'findings': findings,
+         # Present only when --limit cut the list: how many findings there were.
+-        **({'findings_total': findings_total} if findings_total > len(findings) else {}),
++        **({'findings_total': results.total} if results.total > len(findings) else {}),
+     }
+ 
+ 
+diff --git a/tests/v3_audit_differential_test.py b/tests/v3_audit_differential_test.py
+new file mode 100644
+index 000000000..97d7ea443
+--- /dev/null
++++ b/tests/v3_audit_differential_test.py
+@@ -0,0 +1,232 @@
++"""Compare the full audit report with an exhaustive join on 200 synthetic Markdown vaults."""
++import itertools
++import json
++from pathlib import Path
++import random
++import sys
++import tempfile
++import tracemalloc
++import unittest
++from unittest.mock import patch
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
++import beyin_v3_audit as audit
++
++
++def _write_vault(vault, rng):
++    common = 'deniz rüzgar gökyüzü köprü yolcu tren liman yelken'.split()[:rng.randrange(9)]
++    terms = [f'konu{i}' for i in range(rng.choice((8, 24, 120)))]
++    bodies, notes = [], []
++    retire_first = rng.choice((True, False))
++    for i in range(rng.randint(2, 22)):
++        path = vault / f'n{i}.md'
++        meta = {'id': f'id{i}', 'title': rng.choice(('Gezi', 've', f'Rota{i}')),
++                'status': rng.choice(('', 'passed', 'failed', 'çalışıyor', 'çalışmıyor')),
++                'created': rng.choice(('', '2026-01-01', '2026-01-02'))}
++        if i == 1 and retire_first:
++            meta['supersedes'] = ['id0']
++        if i > 1 and rng.random() < 0.1:
++            meta['visibility'] = 'private'
++        body = ' '.join(common + rng.sample(terms, rng.randint(0, min(len(terms), 30))))
++        if rng.random() < 0.25:
++            body = f'## Gezi planı\nBaşlangıç noktası: durak{i}\nVarış noktası: iskele{i}\n{body}'
++        if i and rng.random() < 0.3:
++            body = rng.choice(bodies)
++        if i and rng.random() < 0.25:
++            body += f' [[n{rng.randrange(i)}]]'
++        bodies.append(body)
++        path.write_text(f'---\n{json.dumps(meta)}\n---\n{body}\n', encoding='utf-8')
++        if 'visibility' not in meta:
++            notes.append(audit._candidate(path, path.name, meta, body.strip()))
++    audit._resolve_links(notes)
++    return notes[1:] if retire_first else notes
++
++
++def _exhaustive(notes, threshold, min_shared):
++    findings = []
++    compared = linked = templates = 0
++    for a, b in itertools.combinations(notes, 2):
++        # The original report counted the min_shared gate even below the overlap threshold.
++        compared += len(a['tokens'] & b['tokens']) >= min_shared
++        finding = audit._evaluate_pair(a, b, threshold=threshold, min_shared=min_shared)
++        if finding is audit._LINKED_PAIR:
++            linked += 1
++        elif finding is audit._TEMPLATE_PAIR:
++            templates += 1
++        elif finding:
++            findings.append(finding)
++    priority = {'status_contradiction': 0, 'near_duplicate': 1, 'substantial_overlap': 2}
++    findings.sort(key=lambda f: (priority[f['type']], -f['overlap'], -f['jaccard'],
++                                 f['older_note'], f['newer_note']))
++    return findings, compared, linked, templates
++
++
++class AuditDifferentialTest(unittest.TestCase):
++    def test_unique_status_dates_do_not_retain_a_vault_sized_mask_each(self):
++        if tracemalloc.is_tracing():
++            self.skipTest('leave the existing allocation tracer alone')
++
++        def peak(count):
++            notes = [dict(path=f'n{i}.md', updated_ts=i + 1, status='passed', tokens=set(),
++                          template=None, capture_url=None, supersedes=[], linked=()) for i in range(count)]
++            # Measure the rule index alone, excluding construction of the input.
++            tracemalloc.start()
++            try:
++                for _ in audit._pair_rules(notes, 0.60):
++                    pass
++                return tracemalloc.get_traced_memory()[1]
++            finally:
++                tracemalloc.stop()
++
++        # Four times the notes should be much closer to 4x space than 16x.
++        small = peak(3000)
++        self.assertLess(peak(12000), 8 * small)
++
++    def test_retired_sources_do_not_force_comparisons_between_revisions(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            vault = Path(tmp)
++            body = 'Toprak analizi çiçek bakımı tohum seçimi gübre takvimi\n'
++            for i in range(40):
++                (vault / f'old{i}.md').write_text(f'---\nid: source{i}\n---\n{body}', encoding='utf-8')
++                (vault / f'new{i}.md').write_text(
++                    f'---\nsupersedes: source{i}\ncreated: 2025-01-01T10:00:{i:02}\nstatus: passed\n---\n{body}',
++                    encoding='utf-8')
++            with patch.object(audit, '_evaluate_pair', wraps=audit._evaluate_pair) as evaluate:
++                report = audit.audit_memory(vault, limit=3)
++            self.assertEqual(report['notes_scanned'], 40)
++            self.assertEqual(report['findings_total'], 780)
++            self.assertLess(evaluate.call_count, 80)
++
++            # An ambiguous stem retires neither source. The pair rule still
++            # suppresses just the two matches with the newer note.
++            for folder in ('bir', 'iki'):
++                (vault / folder).mkdir()
++                (vault / folder / 'taslak.md').write_text(body, encoding='utf-8')
++            (vault / 'son.md').write_text(
++                f'---\nsupersedes: taslak\ncreated: 2025-02-01\n---\n{body}', encoding='utf-8')
++            report = audit.audit_memory(vault, limit=0)
++            self.assertEqual(report['notes_scanned'], 43)
++            self.assertEqual(report['findings_total'], 43 * 42 // 2 - 2)
++
++    def test_newer_short_notes_sort_before_older_conflicting_notes(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            vault = Path(tmp)
++            for prefix, day, status, extra in [('z', 1, 'passed', ' fideler'), ('a', 2, 'failed', '')]:
++                for i in range(40):
++                    (vault / f'{prefix}{i:02}.md').write_text(
++                        f'---\ntitle: Hasat\ncreated: 2025-06-0{day}\nstatus: {status}\n---\n'
++                        f'Mahalle bostanı bahar ekimi gübre miktarı sulama çizelgesi{extra}\n', encoding='utf-8')
++            with patch.object(audit, '_evaluate_pair', wraps=audit._evaluate_pair) as evaluate:
++                report = audit.audit_memory(vault, limit=5)
++            self.assertEqual(report['findings_total'], 3160)
++            self.assertEqual([(f['type'], f['older_note'], f['newer_note']) for f in report['findings']],
++                             [('status_contradiction', 'z00.md', f'a{i:02}.md') for i in range(5)])
++            self.assertLess(evaluate.call_count, 100)
++
++    def test_captures_count_only_eligible_different_pages(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            vault = Path(tmp)
++            for i in range(48):
++                # The first two are the same page. The last note is too large for
++                # ordinary overlap, but explicitly contradicts the first note.
++                url = 'http://www.example.org/0?utm_source=kitap' if i == 1 else f'https://example.org/{i}'
++                status = {0: 'passed', 1: 'failed', 47: 'failed'}.get(i, '')
++                created = '2025-03-01' if i == 0 else '2025-03-02'
++                extra = ' '.join(f'tohum{j}' for j in range(100)) if i == 47 else ''
++                (vault / f'page{i}.md').write_text(
++                    f'---\ntur: yakala\nurl: {url}\nstatus: {status}\ncreated: {created}\n---\n'
++                    f'Mutfak defteri barbunya tarifi pişirme süresi zeytinyağı {extra}\n', encoding='utf-8')
++            with patch.object(audit, '_evaluate_pair', wraps=audit._evaluate_pair) as evaluate:
++                report = audit.audit_memory(vault)
++            self.assertEqual(report['pairs_compared'], 1128)
++            self.assertEqual(report['template_pairs_skipped'], 47 * 46 // 2)
++            self.assertEqual([(f['type'], f['older_note'], f['newer_note']) for f in report['findings']],
++                             [('status_contradiction', 'page0.md', 'page1.md')])
++            self.assertLess(evaluate.call_count, 48)
++
++    def test_common_words_do_not_materialize_every_finding(self):
++        # All pairs pass both gates, but only the top five need recommendations.
++        with tempfile.TemporaryDirectory() as tmp:
++            vault = Path(tmp)
++            for i in range(100):
++                (vault / f'n{i:03}.md').write_text(
++                    f'# Rota{i}\nKöprü yolcu tren liman yelken rüzgar\n', encoding='utf-8')
++            with patch.object(audit, '_evaluate_pair', wraps=audit._evaluate_pair) as evaluate:
++                report = audit.audit_memory(vault, limit=5)
++            self.assertEqual(report['pairs_compared'], 4950)
++            self.assertEqual(report['findings_total'], 4950)
++            self.assertEqual([(f['older_note'], f['newer_note']) for f in report['findings']],
++                             [('n000.md', f'n{i:03}.md') for i in range(1, 6)])
++            self.assertLess(evaluate.call_count, 100)
++
++    def test_status_and_link_work_tracks_links_not_all_possible_pairs(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            vault = Path(tmp)
++            for i in range(80):
++                status = 'passed' if i % 2 else 'failed'
++                link = f'[[n{i - 2:03}]]' if i >= 2 else ''
++                (vault / f'n{i:03}.md').write_text(
++                    f'---\nstatus: {status}\ncreated: 2026-01-0{1 + i % 2}\n---\n'
++                    f'# Rota{i}\n## Gezi\n## Ziyaret\nKöprü yolcu tren liman yelken rüzgar {link}\n',
++                    encoding='utf-8')
++            notes = audit.scan_audit_candidates(vault)
++            audit._resolve_links(notes)
++            expected, compared, linked, templates = _exhaustive(notes, 0.60, 5)
++            with patch.object(audit, '_evaluate_pair', wraps=audit._evaluate_pair) as evaluate:
++                report = audit.audit_memory(vault, limit=5)
++            self.assertEqual((compared, linked, templates), (3160, 78, 0))
++            self.assertEqual(report['linked_pairs_skipped'], linked)
++            self.assertEqual(report['findings_total'], len(expected))
++            self.assertEqual(report['findings'], expected[:5])
++            self.assertLess(evaluate.call_count, 180)
++
++    def test_shared_card_layout_counts_siblings_and_keeps_revisions(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            vault = Path(tmp)
++            for i in range(80):
++                # Two revisions share their title, a different pair share their values.
++                title = 0 if i == 1 else i
++                value = 2 if i == 3 else i
++                (vault / f'card{i}.md').write_text(
++                    f'# Company{title}\n## Summary\nOffice location: branch{value}\n'
++                    f'Contact address: route{value}\n## Review\nNext action: plan{value}\n',
++                    encoding='utf-8')
++            notes = audit.scan_audit_candidates(vault)
++            expected, compared, _, templates = _exhaustive(notes, 0.60, 5)
++            with patch.object(audit, '_evaluate_pair', wraps=audit._evaluate_pair) as evaluate:
++                report = audit.audit_memory(vault)
++            self.assertEqual((compared, templates), (3160, 3158))
++            self.assertEqual(report['template_pairs_skipped'], templates)
++            self.assertEqual(report['findings'], expected)
++            self.assertLess(evaluate.call_count, 200)
++
++    def test_random_vaults_match_exhaustive_join(self):
++        kinds = set()
++        total_linked = total_templates = 0
++        for seed in range(200):
++            with self.subTest(seed=seed), tempfile.TemporaryDirectory() as tmp:
++                vault = Path(tmp).resolve()
++                rng = random.Random(seed)
++                notes = _write_vault(vault, rng)
++                threshold = rng.choice((0.0, 0.28, 0.5, 0.6, 2 / 3, 0.8, 1.0, rng.random()))
++                min_shared = rng.choice((1, 2, 5, 7, 12, 40))
++                findings, pairs, linked, templates = _exhaustive(notes, threshold, min_shared)
++                kinds.update(f['type'] for f in findings)
++                total_linked += linked
++                total_templates += templates
++                for limit in (len(findings), rng.randrange(5)):
++                    expected = dict(schema=1, vault=str(vault), target=None, notes_scanned=len(notes),
++                                    pairs_compared=pairs, linked_pairs_skipped=linked,
++                                    template_pairs_skipped=templates, threshold=threshold,
++                                    min_shared=min_shared, findings=findings[:limit])
++                    if len(findings) > limit:
++                        expected['findings_total'] = len(findings)
++                    actual = audit.audit_memory(vault, threshold=threshold, min_shared=min_shared, limit=limit)
++                    self.assertEqual(actual, expected)
++        self.assertEqual(kinds, {'status_contradiction', 'near_duplicate', 'substantial_overlap'})
++        self.assertGreater(total_linked, 0)
++        self.assertGreater(total_templates, 0)
++
++
++if __name__ == '__main__':
++    unittest.main()

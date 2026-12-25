@@ -1,0 +1,1232 @@
+diff --git a/HAKEM.md b/HAKEM.md
+new file mode 100644
+index 000000000..dfd0f9b7b
+--- /dev/null
++++ b/HAKEM.md
+@@ -0,0 +1,54 @@
++MERGE
++
++This verdict covers the repaired worktree. At a968a071d, approving one stale path
++could overwrite a working command, and undo ignored later changes in hook ownership.
++
++## Five findings together
++
++| Median | Author, 100 notes | My first run, 37 notes | My final run, 241 notes |
++| --- | ---: | ---: | ---: |
++| Doctor + three moves + hook-reconcile | 738.64 ms | 317.54 ms | 228.15 ms |
++| onar --yes | 51.50 ms | 53.23 ms | 35.59 ms |
++| Reduction | 93% | 83% | 84% |
++| Successful Path reads, old → new | 214 → 20 | 227 → 20 | 295 → 20 |
++| onar with simulated approval | unmeasured | 91.11 ms | 71.31 ms |
++
++I used Python 3.11, one warm-up and five alternating trials per path, in process.
++The baseline used the pre-lane CLI from HEAD~2. I mixed public and private Turkish
++gardening notes, broke three reports differently, removed Claude registrations
++and gave Codex a stale state path. A fresh doctor cleared all five findings.
++Undo restored all five files byte for byte. The private marker stayed out of repair output.
++
++## What a user would feel
++
++Once doctor had run, the old steps took 90.85 ms against 71.31 ms with immediate
++approval on 241 notes. Avoiding three manual moves is the meaningful saving.
++On 11 choir notes with one stale Codex path, I timed seven installed CLI runs
++per path including Python startup. Hook-reconcile took 174 ms, onar --yes 182 ms,
++and onar --plan followed by --yes 367 ms. Human output fell from 425 to 136
++characters for the direct repair. I found no speed advantage for that single fault.
++
++## Repairs in this worktree
++
++- Match stale commands individually. Keep a valid sibling interpreter and leave
++  custom launchers or ambiguous wrappers for manual review, even on the same event.
++- Preserve explicit false values at both hook levels instead of adding registrations.
++- Respect later ownership and receipt-gate changes during undo. Keep skipped backups.
++- Skip the second hook scan for report-only writes while rechecking report policy.
++  With one damaged report and eight sewing notes, seven paired trials went from
++  66.00 to 53.41 ms and 23 to 14 reads, halving bytes read from 14 MB to 7 MB.
++
++All 21 repair tests passed on Python 3.11 and 3.14. The 18 doctor language tests
++and a reconciliation no-op passed on 3.11. A synthetic pre-lane install, upgrade,
++repair and version rollback preserved the private note, custom hook and user field.
++The old CLI lacks onar, so the surviving journal needs a newer CLI for undo.
++
++## Open
++
++A shared Windows command survived on macOS. Native Windows, live clients and
++fault frequency remain untested. External editors can still race the final write.
++
++## Best next step
++
++Run the installed single-fault repair and undo on Windows with a Turkish path
++and both command fields present, checking that the other platform's command survives.
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..495ac292e
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,70 @@
++# Verdict
++
++Claude Code and Codex users can fix five kinds of doctor findings with `beyin.py onar`, approve hook changes once and undo with `beyin.py onar --undo`.
++Across seven synthetic trials, median repair time fell 93% from 739 ms to 52 ms, and file reads fell from 214 to 20.
++I recommend merging now, with the five findings chosen from test coverage because real-world frequency is unknown.
++
++## Measurements
++
++Run `python3.14 -B bench/onar.py` from the checkout. It uses only disposable installations and a synthetic home.
++Each fixture has 100 private Markdown notes, three damaged reports, one stale Claude Code command and missing Codex registrations.
++The baseline runs doctor, moves the three bad reports aside and runs hook-reconcile.
++The new path runs `onar --yes`. Both paths must clear the five findings in a fresh doctor result.
++The benchmark checks undo separately. Setup, verification, Python startup and time spent reading or answering prompts are excluded.
++One warm-up pair precedes seven pairs in alternating order. These are in-process medians on this shared machine.
++
++| Work | Before | After |
++| --- | ---: | ---: |
++| CLI calls plus manual moves | 2 + 3 | 1 + 0 |
++| Elapsed milliseconds | 738.64 | 51.50 |
++| File read calls | 214 | 20 |
++| Bytes read | 40,430,264 | 7,137,616 |
++| SQLite statements | 77 | 3 |
++
++Read counts cover successful Path.read_bytes and Path.read_text calls under the fixture, with text counted as UTF-8.
++Statements come from SQLite trace callbacks. Neither counter measures OS-level disk traffic.
++
++## What ships
++
++- `scripts/beyin_v3.py` shares doctor's JSON reader, hook path and registration checks, installer ownership checks and the hook merge with hook-reconcile.
++- `template/.claude/scripts/beyin_v3_onar.py` uses the updater lock, private state backups and checked atomic file writes. A no-op keeps the last undo available.
++- `scripts/beyin_entry.py` adds the Turkish prompt, three-line result, help and a doctor hint. `docs/v3/KOMUTLAR.md` covers use and undo.
++- `onar --plan` previews. Without asking, onar sets aside malformed hook-health.json, hook-error.json and receipt-gaps.json. The last follows the receipt gate.
++- One yes covers stale paths and missing registrations for local Claude Code and Codex hooks. Only a previously observed client gets missing entries back. Pipes and JSON never imply approval.
++- Everything else stays manual, including valid errors, notes, preferences, privacy rules, conflicts, global hooks, changed runners, queues and SQLite rebuilds.
++- `onar --undo` restores original bytes or absence. Newer edits survive, and the backup remains under state/onar with a .kept suffix. A changed hook makes undo partial with exit 1.
++- Review the two settings-file merges and the write order. The journal precedes the first change. A failed batch can require undo. The updater lock cannot exclude arbitrary external editors.
++
++Selection used repository coverage as a proxy. Of 651 pre-existing tests/v3*.py files, 140 mention doctor.
++Among those, 17 mention hook-health.json, 15 hook-error.json, 7 receipt-gaps.json, 12 hook_paths and 9 hook-reconcile.
++These overlapping counts indicate relevant code paths. They cannot establish a field-frequency ranking.
++
++## Verification
++
++All 15 onar tests passed on Python 3.11 and 3.14. They include an installed CLI round trip, byte-for-byte recovery, denied consent, a write failure, a changed runner and later edits.
++The focused doctor language (18), help (2) and hook reconciliation (2) tests also passed on Python 3.14.
++
++```sh
++python3.11 -B tests/v3_onar_test.py -q
++python3.14 -B tests/v3_onar_test.py -q
++python3.14 -B tests/v3_doctor_human_language_test.py DoctorHumanLanguageUnitTest -q
++python3.14 -B tests/v3_ilk_kullanim_mesaj_test.py HelpTest.test_the_listed_commands_are_the_ones_the_parser_has HelpTest.test_help_is_a_short_turkish_list_and_the_full_one_stays_reachable -q
++python3.14 -B tests/v3_hook_reconcile_test.py HookReconcileTest.test_hook_reconcile_noop_when_valid HookReconcileTest.test_reconcile_writes_a_deleted_hook_file_again_with_beyins_entries_only -q
++```
++
++## Next steps by value
++
++1. Validate prioritization (S). Improve coverage of real support cases by classifying a maintainer-supplied, anonymized sample by doctor finding code.
++2. Handle missing indexes (M). Save one manual sync for new installs. First isolate index-only builds in a temporary state with identical exclusions, then prove undo cannot discard later SQLite writes.
++3. Reduce repeat reads after interactive approval (M). Save one install-record parse per accepted prompt. First measure that path separately and test replacing the manifest during consent.
++
++## Rejected approaches
++
++Calling hook-reconcile wholesale can also rewrite launchers, adapters, state pins and the install record. Those changes exceed the single hook approval.
++Full sync can replay pending source writes, refresh views and drain events. Restoring five files cannot undo that work.
++Resetting damaged preferences can re-enable automatic context. A valid hook failure must remain visible.
++
++## Unchecked
++
++No full suite, live clients, personal vaults, network, native Windows or Linux runs, or power-loss testing.
++The benchmark measures the combined five-finding scenario. It does not predict savings for a single problem or measure how often each occurs.
+diff --git a/bench/onar.py b/bench/onar.py
+new file mode 100644
+index 000000000..de80faaba
+--- /dev/null
++++ b/bench/onar.py
+@@ -0,0 +1,93 @@
++"""Offline paired benchmark. From the checkout run python3 -B bench/onar.py."""
++import json
++import os
++from pathlib import Path
++import sqlite3
++from statistics import median
++import sys
++import tempfile
++import time
++from unittest.mock import patch
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
++from v3_onar_test import REPORTS, break_five, cli, installer, isolated_env
++
++
++def measure(root, repair):
++    vault, state = root / 'Beynim', root / 'state'
++    vault.mkdir(parents=True)
++
++    def call(*args):
++        value, code = cli.main(['--vault', str(vault), '--state', str(state), *args], return_result=True)
++        assert code == 0
++        return value
++
++    installer.install(vault, state)
++    notes = vault / 'notes'
++    notes.mkdir()
++    for i in range(100):
++        (notes / f'{i}.md').write_text(f'---\nvisibility: private\n---\nSynthetic note {i}.\n', encoding='utf-8')
++    call('sync')
++    break_five(vault, state)
++    work = dict(read_calls=0, read_bytes=0, statements=0, commands=0, moves=0)
++
++    def count_reads(read):
++        def counted(path, *args, **kwargs):
++            data = read(path, *args, **kwargs)
++            if path.is_relative_to(root):
++                work['read_calls'] += 1
++                work['read_bytes'] += len(data if isinstance(data, bytes) else data.encode())
++            return data
++        return counted
++
++    def count_sql(_):
++        work['statements'] += 1
++
++    connect = sqlite3.connect
++    def monitored(*args, **kwargs):
++        db = connect(*args, **kwargs)
++        db.set_trace_callback(count_sql)
++        return db
++
++    with (patch.object(Path, 'read_bytes', count_reads(Path.read_bytes)),
++          patch.object(Path, 'read_text', count_reads(Path.read_text)),
++          patch.object(sqlite3, 'connect', monitored)):
++        start = time.perf_counter()
++        if repair:
++            result = call('onar', '--yes')
++            assert len(result['changed']) == 5
++            work['commands'] = 1
++        else:
++            before = call('doctor')
++            assert len(before['damaged_files']) == 3 and before['hook_paths']['missing']
++            for name in REPORTS:
++                (state / name).rename(state / (name + '.old'))
++                work['moves'] += 1
++            call('hook-reconcile')
++            work['commands'] = 2
++        work['ms'] = (time.perf_counter() - start) * 1000
++    after = call('doctor')
++    assert not after.get('damaged_files') and after['hook_paths']['status'] == 'ok'
++    if repair:
++        assert call('onar', '--undo')['status'] == 'undone'
++        assert len(call('doctor')['damaged_files']) == 3
++    return work
++
++
++def main():
++    samples = {'before': [], 'after': []}
++    with tempfile.TemporaryDirectory(prefix='beyin-onar-') as tmp:
++        root = Path(tmp).resolve()
++        with patch.dict(os.environ, isolated_env(root / 'home'), clear=True):
++            for pair in range(8):  # one warm-up pair, seven alternating pairs
++                order = ('before', 'after')
++                for name in order if pair % 2 else reversed(order):
++                    work = measure(root / (name + str(pair)), name == 'after')
++                    if pair:
++                        samples[name].append(work)
++    for name, rows in samples.items():
++        print(name, json.dumps({key: round(median(row[key] for row in rows), 2) for key in rows[0]}))
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/docs/v3/KOMUTLAR.md b/docs/v3/KOMUTLAR.md
+index c18b46df3..0c0c96677 100644
+--- a/docs/v3/KOMUTLAR.md
++++ b/docs/v3/KOMUTLAR.md
+@@ -5,6 +5,7 @@ Bu işlerin çoğunu ajanına söyleyerek de yaptırabilirsin. Terminalde komutl
+ | Ne istiyorsun? | Komut |
+ | --- | --- |
+ | Beyin çalışıyor mu? | `python3 beyin.py doctor` |
++| Bozuk raporları ve kancaları onar | `python3 beyin.py onar` · [Geri alma](#onarım) |
+ | Bugün ne yaptık, ne bekliyor? | `python3 beyin.py recap` |
+ | Notlarımda ara | `python3 beyin.py context "örnek projede hangi dil"` |
+ | Yeni ya da değişen notları hemen tanıt | `python3 beyin.py sync` |
+@@ -33,6 +34,16 @@ Hiç güncelleme yapmadıysan `rollback` ilk kurulumu geri alır, yani Beyin'i k
+ 2. Not `Müşteriler`, `Finans`, `Özel` gibi bir klasördeyse ya da `visibility: private` taşıyorsa bilerek aranmaz. [Gizlilik](../../README.md#gizlilik)
+ 3. Notta geçen bir sözcükle yeniden ara. Arama anlamı değil sözcükleri eşleştirir.
+ 
++## Onarım
++
++Not klasöründe `python3 beyin.py onar` çalıştır. Önce neyin değişeceğini görmek istersen `python3 beyin.py onar --plan` yaz.
++
++- **Sormadan** bozuk kanca durum raporunu, kanca hata raporunu ve eksik kayıt raporunu yedekleyip kenara alır. Sonraki kanca veya eşitleme bu raporları gerektiğinde yeniden üretir. Okunabilen hata kaydı yerinde kalır.
++- **Bir kez onay verirsen** bu kurulumun Claude Code ve Codex kancalarındaki eski yolları düzeltir, burada daha önce çalışan istemcinin eksik kayıtlarını geri ekler. İstemcinin kendi güven onayı yine gerekebilir. JSON çıktısında ve giriş bir terminal değilse soru sormaz. Kancalara da izin vermek için `python3 beyin.py onar --yes` çalıştır.
++- Notlar, oturum kayıtları, gizlilik ve paylaşım tercihleri, sana ait komutlar, kapatılan kancalar ve çakışmalar **olduğu gibi kalır**. Diğer sorunları `python3 beyin.py doctor` gösterir.
++
++Son onarımı geri almak için **`python3 beyin.py onar --undo`** yaz. Yedekler bu bilgisayarın kayıt klasöründe `onar/` altındadır. Sonradan değiştirdiğin kanca ayarları ve yeniden üretilen raporlar korunur. Geri alma, kapattığın veya yönetimini devraldığın bileşenlerin dosyalarına da dokunmaz. Diğer dosyalar eski haline döner, korunanların yedeği `.kept` uzantısıyla saklanır. Sürüm güncellemelerinin geri alma komutu `rollback` ayrı çalışır.
++
+ ## Bir şey ters giderse
+ 
+ - **Kasanın klasör adını değiştirdiysen** eski adını geri ver. Yeni ad kalacaksa `python3 beyin.py update --rebind-state` çalıştır ([ayrıntı](MULTI-MACHINE.md#vaultu-başka-klasöre-ya-da-hesaba-taşımak)).
+diff --git a/scripts/beyin_entry.py b/scripts/beyin_entry.py
+index af829805e..d78551ca9 100644
+--- a/scripts/beyin_entry.py
++++ b/scripts/beyin_entry.py
+@@ -1633,8 +1633,58 @@ def learning_review_line(review):
+             f"Kavram notuna bağlanmamış {review['pending']} farklı öğrenim beyanı var.")
+ 
+ 
++def _repair_names(items):
++    names = {'hook-health.json': 'kanca durum raporu', 'hook-error.json': 'kanca hata raporu',
++             'receipt-gaps.json': 'eksik kayıt raporu', 'hooks': 'kanca ayarları',
++             'claude.paths': 'Claude Code kanca yolu', 'codex.paths': 'Codex kanca yolu',
++             'claude.missing': 'Claude Code kanca kaydı', 'codex.missing': 'Codex kanca kaydı',
++             '.claude/settings.local.json': 'Claude Code ayarları', '.codex/hooks.json': 'Codex ayarları'}
++    return ', '.join(names.get(item, 'ayar') for item in items) or 'yok'
++
++
++def _confirm_repair(items):
++    if not (sys.stdin and sys.stdin.isatty() and sys.stderr.isatty()):
++        return False
++    print_human('Otomatik hafıza için şu öğeler onarılsın mı? ' + _repair_names(items) + ' [e/H]', sys.stderr)
++    try:
++        return input().strip().lower() in ('e', 'evet', 'y', 'yes')
++    except (EOFError, KeyboardInterrupt):
++        return False
++
++
++def _repair_summary(result):
++    cmd = python_command() + ' beyin.py '
++    status, changed = result['status'], result['changed']
++    if status == 'planned':
++        return '\n'.join(['Kendiliğinden onarılacaklar: ' + _repair_names(result['automatic']),
++                          'Onay gerektirenler: ' + _repair_names(result['confirmation']),
++                          'Değişiklik yapılmadı. Elle kontrol: ' + _repair_names(result['manual'])])
++    first = {'undone': 'Son onarım geri alındı.', 'nothing_to_undo': 'Geri alınacak onarım yok.',
++             'failed': 'Onarım tamamlanamadı.', 'undo_failed': 'Geri alma tamamlanamadı.',
++             'partial': 'Bazı ayarlar değiştiği için geri alma eksik kaldı.',
++             'conflict': 'Dosyalar değişmiş. Yeni içerik korundu.',
++             'recovery_required': 'Yarım kalan bir güncelleme var.'}.get(status)
++    first = first or ('Onarıldı: ' + _repair_names(changed) if changed else 'Değişiklik yapılmadı.')
++    second = 'Diğer sorunları görmek için ' + cmd + 'doctor'
++    if result.get('preserved'):
++        second = 'Yeni içerik korundu: ' + _repair_names(result['preserved'])
++    elif status in ('failed', 'undo_failed') and changed:
++        second = 'Değişenler: ' + _repair_names(changed)
++    elif status == 'recovery_required':
++        second = 'Önce çalıştırın: ' + cmd + 'recover'
++    elif result['confirmation']:
++        second = 'Onay bekliyor: ' + _repair_names(result['confirmation']) + '. Onaylamak için ' + cmd + 'onar --yes'
++    elif result['manual']:
++        second = 'Elle kontrol: ' + _repair_names(result['manual']) + '. Ayrıntılar için ' + cmd + 'doctor'
++    third = ('Son onarımı geri almak için ' + cmd + 'onar --undo' if result['undo_available'] and status not in ('conflict', 'partial')
++             else 'Notlarınıza dokunulmadı.')
++    return '\n'.join([first, second, third])
++
++
+ def human_result(result, command, installed_version=None):
+     status = result.get('status', '')
++    if command == 'onar' and 'undo_available' in result:
++        return _repair_summary(result)
+     if command == 'scheduled-check' and 'status' in result:
+         # Exit 4 (needs attention) prints here like a finished check: the check ran and found something.
+         texts = {'ok': 'Zamanlanmis denetim: saglikli.',
+@@ -2089,6 +2139,12 @@ def human_result(result, command, installed_version=None):
+             labels.get(status, 'Sağlık kontrolü tamamlandı.'),
+             'Bekleyen iş: ' + str(result.get('pending_events', 0)),
+         ]
++        paths = result.get('hook_paths') or {}
++        if (paths.get('missing') or any(row.get('file') in ('.claude/settings.local.json', '.codex/hooks.json')
++                                       and row.get('reason') != 'unreadable' for row in paths.get('stale') or [])
++                or any(item.get('file') in ('hook-health.json', 'hook-error.json', 'receipt-gaps.json')
++                       for item in result.get('damaged_files') or [])):
++            lines.append('Geri alınabilir onarımları görmek için ' + py_cmd + ' beyin.py onar --plan')
+         lines += damaged_file_lines(result)
+         lines += parts_held_lines(result)
+         for name, policy in result.get('hook_ownership', {}).items():
+@@ -2552,7 +2608,6 @@ def human_result(result, command, installed_version=None):
+         elif backup:
+             lines.append('Yedek (bilgi): Bu kasanın ikinci kopyası doğrulanamadı; başka yolla aldığınız yedek burada görünmez. Disk arızasına karşı ayrı bir kopya tutun. Nasıl yapılır: ' + DOCS_URL + 'BACKUP.md')
+ 
+-        paths = result.get('hook_paths') or {}
+         for row in paths.get('missing') or []:
+             part = 'hooks/' + _HOOK_FILE_CLIENTS.get(row['file'], '')
+             lines.append("Beyin'in kanca (hook) kaydı silinmiş: " + plain_text(row['file']) + ' (' +
+@@ -3184,6 +3239,7 @@ def _known_command(cli, name):
+ # `--help`: what a person uses from day to day. `--help --tum` lists every command.
+ _EVERYDAY = (
+     ('doctor', 'doctor', 'Bir sorun var mı, sıradaki adım ne?'),
++    ('onar', 'onar', 'Bozuk raporları ve onayla kancaları onar'),
+     ('sync', 'sync', 'Notları yeniden oku'),
+     ('context', 'context "aradığım konu"', 'Notlarda ara'),
+     ('recap', 'recap', 'Bugün ne yapıldığını özetle'),
+@@ -3211,7 +3267,7 @@ _CLI_COMMANDS = frozenset((
+     'audit', 'bridge', 'chat-trace', 'checkpoint', 'companion-compact', 'context', 'devices', 'doctor', 'feedback', 'goal',
+     'history', 'homepage-create', 'hook', 'hook-reconcile', 'ingest', 'ingest-server', 'init', 'jev', 'jev-answer', 'jev-audit',
+     'jev-memory', 'jev-review', 'journey', 'learn', 'lint', 'moc', 'mutation-queue', 'note-create', 'note-edit', 'note-read',
+-    'observation', 'parts', 'preferences', 'project-scope', 'recap', 'receipt', 'receipt-forget', 'receipt-forget-preview',
++    'observation', 'onar', 'parts', 'preferences', 'project-scope', 'recap', 'receipt', 'receipt-forget', 'receipt-forget-preview',
+     'recover-views', 'rehber', 'scheduled-check', 'selftest', 'session-undo', 'session-writes', 'skill-import', 'skill-sync',
+     'state-compact', 'sync', 'task-create', 'task-update', 'triage', 'workspace'))
+ # Words people try first, for the suggestion only.
+@@ -3534,7 +3590,8 @@ def main(argv=None):
+         if not human:
+             return cli.main(cli_args)
+         if hasattr(cli, 'main') and 'return_result' in getattr(getattr(cli, 'main'), '__code__', {}).co_varnames:
+-            result, code = cli.main(cli_args, return_result=True)
++            options = {'confirm_repair': _confirm_repair} if command == 'onar' else {}
++            result, code = cli.main(cli_args, return_result=True, **options)
+             try:
+                 message = human_result(result, command, installed_version)
+             except (ValueError, TypeError, AttributeError):
+diff --git a/scripts/beyin_v3.py b/scripts/beyin_v3.py
+index f254e09ef..10e26ef99 100644
+--- a/scripts/beyin_v3.py
++++ b/scripts/beyin_v3.py
+@@ -1169,15 +1169,19 @@ def damaged_entry(name, location, exc, path=None):
+     return {'file': name, 'location': location, 'reason': reason[:240], 'repair': repair}
+ 
+ 
++def _state_object(raw):
++    value = json.loads(raw.decode('utf-8-sig'))
++    if not isinstance(value, dict):
++        raise ValueError('expected a JSON object, found ' + type(value).__name__)
++    return value
++
++
+ def doctor_state_json(path, damaged):
+     """A state JSON object for doctor, or None when absent. A damaged one is added to damaged."""
+     try:
+         if not os.path.lexists(path):
+             return None
+-        value = json.loads(Path(path).read_bytes().decode('utf-8-sig'))
+-        if not isinstance(value, dict):
+-            raise ValueError('expected a JSON object, found ' + type(value).__name__)
+-        return value
++        return _state_object(Path(path).read_bytes())
+     except (OSError, ValueError, RecursionError) as exc:
+         damaged.append(damaged_entry(Path(path).name, 'state', exc))
+         return None
+@@ -1338,8 +1342,8 @@ def jev_audit_config(state: Path, mode: str, include_scores: bool, no_include_sc
+     return {"audit": cfg, "path": str(jev._audit_config_path(state)), "log_path": str(jev._audit_log_path(state))}
+ 
+ 
+-HOOK_FILES = (".claude/settings.local.json", ".codex/hooks.json", ".agents/hooks.json",
+-              ".kiro/hooks/beyin-v3.json")
++CLIENT_HOOK_FILES = (".claude/settings.local.json", ".codex/hooks.json")
++HOOK_FILES = (*CLIENT_HOOK_FILES, ".agents/hooks.json", ".kiro/hooks/beyin-v3.json")
+ ADAPTER_FILES = (
+     (".claude/hermes-plugin/__init__.py", "beyin_v3_hermes.py"),
+     (".opencode/plugins/beyin-v3.js", "beyin_v3_opencode.py"),
+@@ -1469,7 +1473,7 @@ def _windows_side_hook(command) -> bool:
+         for argument in _hook_arguments(command))
+ 
+ 
+-def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20) -> dict:
++def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20, repair_commands=None) -> dict:
+     """Read-only (#204): hook commands that still name another install location.
+ 
+     A vault moved to another account or machine together with its hook files keeps commands
+@@ -1485,7 +1489,8 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
+         here = vault
+     from beyin_v3_parts import unmanaged_hooks
+     skipped = unmanaged_hooks(vault)
+-    for name in HOOK_FILES:
++    clients_only = repair_commands is not None
++    for name in CLIENT_HOOK_FILES if clients_only else HOOK_FILES:
+         if name in skipped:
+             continue
+         path = vault / name
+@@ -1553,12 +1558,15 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
+                     reasons.append(("other_state", bound))
+             if arguments and Path(arguments[0]).is_absolute() and not Path(arguments[0]).exists():
+                 reasons.append(("python_missing", arguments[0]))
++            if reasons and clients_only:
++                # Collect before deduplication. Keep full commands out of doctor's public report.
++                repair_commands.setdefault(name, set()).add((event, command))
+             for reason, value in reasons:
+                 entry = {"file": name, "event": event, "reason": reason, "path": value}
+                 if entry not in stale:
+                     stale.append(entry)
+     adapters_checked = 0
+-    for name, _ in ADAPTER_FILES:
++    for name, _ in () if clients_only else ADAPTER_FILES:
+         path = vault / name
+         if not path.is_file() or path.is_symlink():
+             continue
+@@ -1710,7 +1718,7 @@ def _hook_json(data):
+     return (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+ 
+ 
+-def lost_hook_entries(vault: Path, state: Path, lifecycle: dict) -> dict:
++def lost_hook_entries(vault: Path, state: Path, lifecycle=None, record=None) -> dict:
+     """beyin_v3_managed.lost_registrations_in with this machine's install record and .beyin-parts.json.
+ 
+     Only for a client that ran here: whoever never opened Codex does not miss its hooks."""
+@@ -1720,37 +1728,45 @@ def lost_hook_entries(vault: Path, state: Path, lifecycle: dict) -> dict:
+         from beyin_v3_parts import unmanaged_hooks
+     except ImportError:  # an interrupted update can leave an older module beside this CLI
+         return {}
+-    try:
+-        record = json.loads((state / "v3-install.json").read_text(encoding="utf-8-sig"))
+-    except (OSError, ValueError):
+-        return {}
++    if record is None:
++        try:
++            record = json.loads((state / "v3-install.json").read_text(encoding="utf-8-sig"))
++        except (OSError, ValueError):
++            return {}
+     lost = lost_registrations_in(vault, record, unmanaged_hooks(vault)) if isinstance(record, dict) else {}
++    if lost and lifecycle is None:  # no need to read the entire acknowledgement history on a healthy vault
++        from beyin_v3_hook_done import summary
++        try:
++            lifecycle = summary(state, ("codex", "claude"))["lifecycle"]
++        except sqlite3.DatabaseError:
++            return {}  # doctor names the damaged index; hook-reconcile still renews old paths
+     return {name: events for name, events in lost.items()
+             if lifecycle.get("codex" if name.startswith(".codex/") else "claude", {}).get("events")}
+ 
+ 
++def _add_lost_entries(data, lost):
++    if isinstance(data, dict) and data.get("hooks") in (None, []):
++        data["hooks"] = {}  # null or an empty list holds nothing of the user's
++    hooks = data.get("hooks") if isinstance(data, dict) else None
++    if not isinstance(hooks, dict) or any(hooks.get(event) is not None and not isinstance(hooks[event], list)
++                                          for event in lost):
++        return False
++    for event, groups in lost.items():
++        hooks[event] = (hooks.get(event) or []) + groups
++    return True
++
++
+ def _restore_hook_entries(vault: Path, state: Path) -> tuple:
+     """Put the hook entries a file lost back beside what the user keeps there; the same rows as hook_reconcile's
+     files, and the names of files whose `hooks` has a shape no client reads: those stay as they are."""
+     rows, refused = [], []
+-    _ensure_scripts_path()
+-    from beyin_v3_hook_done import summary
+-    try:
+-        lifecycle = summary(state, ("codex", "claude"))["lifecycle"]
+-    except sqlite3.DatabaseError:
+-        lifecycle = {}  # doctor names the damaged index; old paths are still renewed below
+-    for name, lost in lost_hook_entries(vault, state, lifecycle).items():
++    for name, lost in lost_hook_entries(vault, state).items():
+         path = _local_hook_file(vault, vault / name)
+         original = path.read_bytes() if path.is_file() else None
+         data = json.loads(original.decode("utf-8-sig")) if original is not None else {}
+-        if isinstance(data, dict) and not data.get("hooks"):
+-            data["hooks"] = {}  # null or an empty list holds nothing of the user's
+-        hooks = data["hooks"] if isinstance(data, dict) else None
+-        if not isinstance(hooks, dict) or not all(isinstance(hooks.get(event) or [], list) for event in lost):
++        if not _add_lost_entries(data, lost):
+             refused.append(name)
+             continue
+-        for event, groups in lost.items():
+-            hooks[event] = (hooks.get(event) or []) + groups
+         path.parent.mkdir(exist_ok=True)
+         backup = _backup_hook_file(path, original).relative_to(vault).as_posix() if original is not None else None
+         if (path.read_bytes() if path.is_file() else None) != original:
+@@ -1761,6 +1777,83 @@ def _restore_hook_entries(vault: Path, state: Path) -> tuple:
+     return rows, refused
+ 
+ 
++def _onar_hooks(vault, state, originals):
++    """Narrower than hook-reconcile. Only restore commands already installed for this machine.
++
++    A new interpreter, custom wrapper, adapter, install record or pin needs explicit reconciliation.
++    Never replay arbitrary commands from a saved settings file.
++    """
++    from beyin_v3_managed import _hook_entries, changed_files
++    from beyin_v3_parts import _no_duplicates
++
++    record = doctor_state_json(state / 'v3-install.json', [])
++    commands = {}
++    stale = hook_paths(vault, state, repair_commands=commands).get('stale_files', [])
++    lost = lost_hook_entries(vault, state, record=record) if record else {}
++    if not stale and not lost:
++        return
++    runners = ('.claude/scripts/beyin_v3_hook.py', '.claude/scripts/beyin_v3_hook_main.py')
++    installed = (record or {}).get('files', {})
++    trusted = all(key in installed for key in runners) and not changed_files(
++        vault, {key: installed[key] for key in runners}, ())
++    for name, original in originals.items():
++        paths = commands.get(name, set())
++        if name in stale and not paths:  # Unreadable settings, no command we can fix.
++            yield name, [name], None
++            continue
++        missing = lost.get(name, {})
++        if not paths and not missing:
++            continue
++        client = 'codex' if name.startswith('.codex/') else 'claude'
++        kinds = [client + '.' + kind for kind, found in (('paths', paths), ('missing', missing)) if found]
++        posix, windows = _hook_commands([sys.executable, vault / runners[0], '--vault', vault, '--state', state,
++                                         '--harness', client], guard=client == 'claude')
++        target = windows if os.name == 'nt' else posix
++        if not trusted or name not in installed or target not in record.get('commands', ()):
++            yield name, kinds, None
++            continue
++        try:
++            data = json.loads(original.decode('utf-8-sig'), object_pairs_hook=_no_duplicates) if original is not None else {}
++            # Installed settings can include groups the user supplied. Only a stock
++            # registration can come back after a reset of the client's permissions.
++            if any(set(group) - {'matcher', 'hooks'} for groups in missing.values() for group in groups):
++                raise ValueError
++            if any(handler.get('type') != 'command'
++                   or set(handler) - {'type', 'command', 'commandWindows', 'timeout', 'additionalContextLimit'}
++                   or handler.get('command') != target or handler.get('commandWindows', windows) != windows
++                   for _, _, handler in _hook_entries(name, {'hooks': missing})):
++                raise ValueError
++            if not _add_lost_entries(data, missing):
++                raise ValueError
++            # Require the exact installer command shape. Do not replace user shell text, or
++            # the other OS's Windows command in shared vaults.
++            fixed = set()
++            for _, event, handler in _hook_entries(name, data):
++                for field, wanted in (('command', target), ('commandWindows', windows)):
++                    old = handler.get(field)
++                    if (not isinstance(old, str) or (event, old) not in paths
++                            or (field == 'commandWindows' and _windows_side_hook(old))):
++                        continue
++                    words = _hook_arguments(old)
++                    if (handler.get('type') != 'command' or 'args' in handler or len(words) != 8
++                            or not words[1].replace('\\', '/').endswith('/.claude/scripts/beyin_v3_hook.py')
++                            or words[2::2] != ['--vault', '--state', '--harness']
++                            or words[-1] != client or old not in _hook_commands(words, guard=client == 'claude')):
++                        raise ValueError
++                    # An existing alternative launcher is a user choice, even on a stale path.
++                    launcher = Path(words[0])
++                    if not launcher.is_absolute() or (launcher != Path(sys.executable) and launcher.exists()):
++                        raise ValueError
++                    if wanted != old:
++                        handler[field] = wanted
++                        fixed.add((event, old))
++            if fixed != paths:
++                raise ValueError
++            yield name, kinds, _hook_json(data)
++        except (ValueError, RecursionError):
++            yield name, kinds, None
++
++
+ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
+     """Explicitly reconcile hook commands pointing to another install location (#205).
+ 
+@@ -2653,6 +2746,12 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
+                                help="Target client for read-only --query project-rule diagnosis")
+     doctor_parser.add_argument("--query", default=None,
+                                help="Sample prompt to diagnose project-rule matching and budget fit without saving or calling any model")
++    repair = sub.add_parser("onar", allow_abbrev=False, help="Bozuk yerel raporları ve onayla kancaları onar",
++                            description="Bozuk yerel raporları yedekle. Claude Code ve Codex kancaları için bir kez onay iste.")
++    action = repair.add_mutually_exclusive_group()
++    action.add_argument("--plan", action="store_true", help="Değişiklikleri yazmadan göster")
++    action.add_argument("--yes", action="store_true", help="Eksik kanca kayıtlarını ve eski yolları da onar")
++    action.add_argument("--undo", "--geri-al", action="store_true", help="Son onarımı geri al")
+     sub.add_parser("parts", help="Read-only list of the parts Beyin writes into this vault and their on/off state")
+     sub.add_parser("rehber", help="Print the beyin skill's steps for a job: beyin.py rehber <name>; no name lists them")
+     scheduled = sub.add_parser("scheduled-check", help="Sync then doctor for an OS scheduler you set up; no model call, no service")
+@@ -3073,7 +3172,7 @@ def print_error(error, stream, embedded=False):
+         print(json.dumps(error, ensure_ascii=True), file=stream)
+ 
+ 
+-def main(argv=None, return_result=False, outside_check=True):
++def main(argv=None, return_result=False, outside_check=True, confirm_repair=None):
+     started = time.monotonic()
+     if hasattr(sys.stdin, "reconfigure"):
+         sys.stdin.reconfigure(encoding="utf-8-sig")
+@@ -3151,6 +3250,15 @@ def main(argv=None, return_result=False, outside_check=True):
+         state = (args.state.expanduser() if args.state else default_state(vault)).resolve()
+         if state_inside_vault(state, vault):
+             raise ValueError("--state must be outside the vault")
++        if args.command == "onar":
++            sys.dont_write_bytecode = True
++            _ensure_scripts_path()
++            import beyin_v3_onar as repair
++            result, code = repair.run(vault, state, args, _state_object, _onar_hooks, confirm_repair)
++            if return_result:
++                return result, code
++            print(json.dumps(result, ensure_ascii=True, indent=2))
++            return code
+         if args.command == "rehber":  # listed for --help; beyin.py answers it before it loads this CLI
+             raise ValueError("use beyin.py rehber <name>")
+         if args.command == "hook":
+diff --git a/template/.claude/scripts/beyin_v3_onar.py b/template/.claude/scripts/beyin_v3_onar.py
+new file mode 100644
+index 000000000..1602d6539
+--- /dev/null
++++ b/template/.claude/scripts/beyin_v3_onar.py
+@@ -0,0 +1,202 @@
++"""Reversible, local repairs for five doctor findings. Never open a writable MemoryStore."""
++from contextlib import ExitStack
++import json
++import os
++import stat
++import time
++
++from beyin_v3_files import remove_file, write_file
++from beyin_v3_parts import unmanaged_hooks
++from beyin_v3_preferences import receipt_gate_enabled
++from beyin_v3_update import (_is_link, _require_bound_vault, _this_vault, decode, digest,
++                             encode, locked)
++
++REPORTS = ('hook-health.json', 'hook-error.json', 'receipt-gaps.json')
++HOOKS = ('.claude/settings.local.json', '.codex/hooks.json')
++
++
++def _read(path):
++    """A fixed, local file or absence. An unreadable file is never a damaged report."""
++    try:
++        if _is_link(path.parent):
++            raise ValueError
++        info = path.lstat()
++    except FileNotFoundError:
++        return None
++    if not stat.S_ISREG(info.st_mode) or getattr(info, 'st_reparse_tag', 0):
++        raise ValueError
++    return path.read_bytes()
++
++
++def _plan(vault, state, state_object, hook_plan):
++    changes, manual = {}, []
++    for name in REPORTS:
++        if name == 'receipt-gaps.json' and not receipt_gate_enabled(vault):
++            continue
++        try:
++            raw = _read(state / name)
++        except (OSError, ValueError):
++            manual.append(name)
++            continue
++        if raw is not None:
++            try:
++                report = state_object(raw)
++                if name == 'hook-error.json' and report:
++                    manual.append(name)  # a real failure stays visible until a successful hook
++            except (ValueError, RecursionError):
++                changes[name] = ([name], raw, None)
++    if hook_plan is not None:
++        try:
++            originals = {name: _read(vault / name) for name in HOOKS}
++            for name, findings, new in hook_plan(vault, state, originals):
++                if new is None or not (vault / name).parent.is_dir():
++                    manual.extend(findings)
++                else:
++                    changes[name] = (findings, originals[name], new)
++        except (OSError, ValueError, TypeError, AttributeError, RecursionError):
++            manual.append('hooks')
++    if changes:
++        # A settings file can also hold the user's environment. Never put recognized secrets
++        # in a repair backup, even if the user has switched off filtering for note writes.
++        from beyin_v3_secrets import redact
++        for name, (findings, old, new) in list(changes.items()):
++            if any(data and redact(data.decode('utf-8-sig', errors='replace'), state)[1] for data in (old, new)):
++                manual.extend(findings)
++                del changes[name]
++    return changes, manual
++
++
++def _hash(data):
++    return digest(data) if data is not None else None
++
++
++def _write(path, before, after):
++    def check(_=None):
++        if _read(path) != before:
++            raise ValueError('changed')
++    if after is None:
++        check()
++        remove_file(path, recheck=check)
++    else:
++        write_file(path, after, before_replace=check)
++
++
++def _latest(folder):
++    if not os.path.lexists(folder):
++        return None
++    if _is_link(folder):
++        raise ValueError
++    return max(folder.glob('*.json'), default=None)
++
++
++def _undo(vault, state, path, result):
++    raw = _read(path)
++    if not path.stem.endswith('-' + digest(raw)):
++        raise ValueError
++    journal = json.loads(raw)
++    if not _this_vault(journal['vault'], vault):
++        raise ValueError
++    # Validate the entire batch before the first write. A stopped repair or undo can leave
++    # any prefix already in its original state. A third version belongs to the user.
++    skipped = unmanaged_hooks(vault)
++    if not receipt_gate_enabled(vault):
++        skipped.add('receipt-gaps.json')
++    restore, preserved = [], []
++    for name, item in journal['files'].items():
++        if name not in REPORTS + HOOKS:
++            raise ValueError
++        original = decode(item['old'])
++        if _hash(original) != item['before']:
++            raise ValueError
++        if name in skipped:  # Ownership may have changed even if the file has not.
++            preserved.append(name)
++            continue
++        target = (vault if name in HOOKS else state) / name
++        current = _read(target)
++        if original == current:
++            continue
++        if _hash(current) != item['after']:
++            # A healthy hook can repopulate the reports, or an editor may have saved
++            # mid-repair. Keep that version without blocking undo for all the other files.
++            preserved.append(name)
++            continue
++        restore.append((target, current, original, name))
++    for target, current, original, name in restore:
++        _write(target, current, original)
++        result['changed'].append(name)
++    if preserved:
++        kept = path.with_suffix('.kept')
++        if _read(kept) != raw:
++            _write(kept, None, raw)
++        result['preserved'] = preserved
++    _write(path, raw, None)
++    result.update(status='partial' if any(name in HOOKS for name in preserved) else 'undone',
++                  undo_available=_latest(path.parent) is not None)
++
++
++def run(vault, state, args, state_object, hook_plan, confirm=None):
++    folder = state / 'onar'
++    result = dict(status='unchanged', automatic=[], confirmation=[], manual=[], changed=[], undo_available=False)
++    locks = ExitStack()
++    journaled = False
++    try:
++        # With explicit approval we can decide and apply under the same lock, reading the
++        # multi-megabyte install record only once. Never create state for a no-op or preview.
++        immediate = args.yes and (state / 'update-lock.sqlite3').is_file()
++        if immediate:
++            locks.enter_context(locked(vault, state))
++        if os.path.lexists(state / 'update-journal.json'):
++            return dict(result, status='recovery_required'), 1
++        _require_bound_vault(vault, state)
++        latest = _latest(folder)
++        result['undo_available'] = latest is not None
++        if args.undo:
++            if latest is None:
++                return dict(result, status='nothing_to_undo'), 0
++            with locked(vault, state):
++                if _latest(folder) != latest or os.path.lexists(state / 'update-journal.json'):
++                    raise ValueError
++                _undo(vault, state, latest, result)
++            return result, int(result['status'] == 'partial')
++        changes, result['manual'] = _plan(vault, state, state_object, hook_plan)
++        for name, (findings, _, _) in changes.items():
++            result['confirmation' if name in HOOKS else 'automatic'].extend(findings)
++        if args.plan:
++            return dict(result, status='planned'), 0
++        if result['confirmation'] and not (args.yes or confirm and confirm(result['confirmation'])):
++            changes = {name: edit for name, edit in changes.items() if name in REPORTS}
++            result['status'] = 'needs_confirmation'
++        else:
++            result['confirmation'] = []
++        if not changes:
++            return result, 0
++        # Never keep the updater or index writer lock while a person reads the question.
++        if not immediate:
++            locks.enter_context(locked(vault, state))
++            _require_bound_vault(vault, state)
++            if os.path.lexists(state / 'update-journal.json') or _latest(folder) != latest:
++                raise ValueError
++            # Recheck the reports and their policy, but only re-read hook settings for an approved edit.
++            recheck_hooks = None if changes.keys().isdisjoint(HOOKS) else hook_plan
++            current, _ = _plan(vault, state, state_object, recheck_hooks)
++            if any(current.get(name) != edit for name, edit in changes.items()):
++                return dict(result, status='conflict'), 1
++        # Durable before the first replacement, separate from update/rollback. A healthy
++        # rerun leaves the previous undo intact. No file names come from the vault.
++        folder.mkdir(mode=0o700, exist_ok=True)
++        journal = {name: dict(old=encode(old), before=_hash(old), after=_hash(new))
++                   for name, (_, old, new) in changes.items()}
++        raw = json.dumps(dict(vault=str(vault), files=journal)).encode()
++        path = folder / f'{time.time_ns():020d}-{digest(raw)}.json'
++        _write(path, None, raw)
++        journaled = result['undo_available'] = True
++        for name, (kinds, old, new) in changes.items():
++            _write((vault if name in HOOKS else state) / name, old, new)
++            result['changed'].extend(kinds)
++        result['status'] = 'repaired'
++        return result, 0
++    except Exception:
++        # Never echo a path, exception or settings text. Only offer undo for this batch.
++        return dict(result, status='undo_failed' if args.undo else 'failed', undo_available=journaled), 1
++    finally:
++        locks.close()
+diff --git a/tests/v3_onar_test.py b/tests/v3_onar_test.py
+new file mode 100644
+index 000000000..8e8256e93
+--- /dev/null
++++ b/tests/v3_onar_test.py
+@@ -0,0 +1,374 @@
++"""Local, reversible repairs. All files, including the client home, are synthetic."""
++import importlib.util
++import json
++import os
++from pathlib import Path
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++
++from v3_package_helpers import ROOT, isolated_env, run_python, snapshot
++
++
++def source(name):
++    spec = importlib.util.spec_from_file_location('onar_' + name, ROOT / 'scripts' / (name + '.py'))
++    module = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(module)
++    return module
++
++
++cli = source('beyin_v3')
++entry = source('beyin_entry')
++installer = source('install_v3')
++REPORTS = ('hook-health.json', 'hook-error.json', 'receipt-gaps.json')
++CLAUDE, CODEX = '.claude/settings.local.json', '.codex/hooks.json'
++MARKER = 'Mahrem-Örnek-174'
++
++
++def break_five(vault, state):
++    for name, bad in zip(REPORTS, (b'[]', b'{', b'\xff')):
++        (state / name).write_bytes(bad)
++    done = state / 'hook-done'
++    done.mkdir(exist_ok=True)
++    (done / 'test.json').write_text('{"harness":"codex","event":"SessionStart"}', encoding='utf-8')
++    (vault / CODEX).write_bytes(b'\xef\xbb\xbf{"custom": "benim", "hooks": {}}\r\n')
++    path = vault / CLAUDE
++    data = json.loads(path.read_bytes())
++    data['permissions'] = {'allow': ['Bash(ls:*)']}
++    old = vault.parent / 'old vault'
++    command = installer.commands([sys.executable, old / '.claude/scripts/beyin_v3_hook.py', '--vault',
++                                  old, '--state', state, '--harness', 'claude'], guard=True)
++    data['hooks']['Stop'][0]['hooks'][0]['command'] = command[int(os.name == 'nt')]
++    data['hooks']['Stop'].append({'hooks': [{'type': 'command', 'command': 'echo benim'}]})
++    path.write_text(json.dumps(data), encoding='utf-8')
++
++
++class RepairTest(unittest.TestCase):
++    def setUp(self):
++        temp = tempfile.TemporaryDirectory(prefix='v3-onar-')
++        self.addCleanup(temp.cleanup)
++        self.root = Path(temp.name).resolve()
++        self.vault, self.state = self.root / 'Beynim örnek', self.root / 'state'
++        self.vault.mkdir()
++        self.env = isolated_env(self.root / 'home')
++        self.enterContext(patch.dict(os.environ, self.env, clear=True))
++        self.enterContext(patch.object(sys, 'path', sys.path.copy()))
++        self.enterContext(patch.object(sys, 'dont_write_bytecode', True))
++        installer.install(self.vault, self.state)
++        (self.vault / (MARKER + '.md')).write_text('---\nvisibility: private\n---\n' + MARKER, encoding='utf-8')
++        self.args = ['--vault', str(self.vault), '--state', str(self.state)]
++
++    def call(self, *args, code=0, confirm=None):
++        out, rc = cli.main(self.args + ['onar', *args], return_result=True, confirm_repair=confirm)
++        self.assertEqual(rc, code, out)
++        self.assertNotIn(MARKER, json.dumps(out, ensure_ascii=False))
++        self.assertEqual(len(entry.human_result(out, 'onar').splitlines()), 3)
++        return out
++
++    def doctor(self):
++        report, code = cli.main(self.args + ['doctor'], return_result=True)
++        self.assertEqual(code, 0)
++        return report
++
++    def test_installed_command_repairs_all_five_and_restores_exact_bytes(self):
++        break_five(self.vault, self.state)
++        before = self.doctor()
++        self.assertEqual({item['file'] for item in before['damaged_files']}, set(REPORTS))
++        self.assertEqual(before['hook_paths']['stale_files'], [CLAUDE])
++        self.assertEqual(before['hook_paths']['missing'][0]['file'], CODEX)
++        self.assertIn('beyin.py onar --plan', entry.human_result(before, 'doctor'))
++        original, state = snapshot(self.vault), snapshot(self.state)
++        plan = self.call('--plan')
++        self.assertEqual(plan['automatic'], list(REPORTS))
++        self.assertEqual(plan['confirmation'], ['claude.paths', 'codex.missing'])
++        self.assertEqual((snapshot(self.vault), snapshot(self.state)), (original, state))
++        proc = run_python(self.vault / 'beyin.py', ['onar', '--yes', '--human'], self.vault, self.env, timeout=20)
++        self.assertEqual(proc.returncode, 0, proc.stderr)
++        lines = proc.stdout.decode().splitlines()
++        self.assertEqual(len(lines), 3, lines)
++        self.assertIn('onar --undo', lines[-1])
++        self.assertNotIn(MARKER, proc.stdout.decode())
++        after = self.doctor()
++        self.assertNotIn('damaged_files', after)
++        self.assertEqual(after['hook_paths']['status'], 'ok')
++        self.assertNotIn('beyin.py onar --plan', entry.human_result(after, 'doctor'))
++        self.assertIn('echo benim', (self.vault / CLAUDE).read_text(encoding='utf-8'))
++        self.assertIn('Bash(ls:*)', (self.vault / CLAUDE).read_text(encoding='utf-8'))
++        self.assertEqual(json.loads((self.vault / CODEX).read_bytes())['custom'], 'benim')
++        self.assertEqual(self.call('--yes')['status'], 'unchanged')
++        self.assertEqual(self.call('--undo')['status'], 'undone')
++        self.assertEqual(snapshot(self.vault), original)
++        self.assertEqual(snapshot(self.state), state)
++        self.assertEqual(self.call('--undo')['status'], 'nothing_to_undo')
++
++    def test_one_consent_no_implicit_yes_and_two_real_undos(self):
++        break_five(self.vault, self.state)
++        original = snapshot(self.vault)
++        proc = run_python(self.vault / 'beyin.py', ['onar', '--json'], self.vault, self.env,
++                          payload='yes', timeout=20)
++        self.assertEqual(proc.returncode, 0, proc.stderr)
++        result = json.loads(proc.stdout)
++        self.assertEqual(result['changed'], list(REPORTS))
++        self.assertEqual(len(result['confirmation']), 2)
++        self.assertEqual(snapshot(self.vault), original)
++        calls = []
++        self.assertEqual(self.call(confirm=lambda items: calls.append(items) or False)['status'], 'needs_confirmation')
++        self.assertEqual(calls, [['claude.paths', 'codex.missing']])
++        self.assertEqual(self.call(confirm=lambda items: calls.append(items) or True)['changed'], calls[0])
++        self.assertEqual(len(calls), 2)
++        self.assertTrue(self.call('--geri-al')['undo_available'])
++        self.assertEqual(snapshot(self.vault), original)
++        self.assertFalse((self.state / REPORTS[0]).exists())
++        self.call('--undo')
++        self.assertEqual((self.state / REPORTS[0]).read_bytes(), b'[]')
++
++    def test_real_error_policy_parts_and_private_notes_are_never_fixed(self):
++        break_five(self.vault, self.state)
++        (self.vault / '.beyin-parts.json').write_text(json.dumps({'parts': {
++            'hooks/claude': 'replaced', 'hooks/codex': 'off', 'jobs/receipt-gate': 'off'}}), encoding='utf-8')
++        (self.vault / '.beyin-preferences.json').write_bytes(b'{')
++        (self.state / 'hook-error.json').write_text(json.dumps({'error': MARKER}), encoding='utf-8')
++        original = snapshot(self.vault)
++        result = self.call('--yes')
++        self.assertEqual(result['changed'], ['hook-health.json'])
++        self.assertEqual(result['manual'], ['hook-error.json'])
++        self.assertEqual(snapshot(self.vault), original)
++        self.assertEqual((self.state / REPORTS[2]).read_bytes(), b'\xff')
++        self.assertEqual(json.loads((self.state / REPORTS[1]).read_bytes())['error'], MARKER)
++        self.assertFalse((self.state / 'memory.sqlite3').exists())
++
++    def test_edits_during_consent_and_before_undo_win(self):
++        break_five(self.vault, self.state)
++        path = self.vault / CODEX
++        def edit(_):
++            path.write_bytes(b'{"user":1}')
++            return True
++        self.assertEqual(self.call(confirm=edit, code=1)['status'], 'conflict')
++        self.assertEqual(path.read_bytes(), b'{"user":1}')
++        self.assertEqual((self.state / REPORTS[0]).read_bytes(), b'[]')
++        self.call('--yes')
++        path.write_bytes(b'{"user":2}')
++        undo = self.call('--undo', code=1)
++        self.assertEqual(undo['status'], 'partial')
++        self.assertEqual(undo['preserved'], [CODEX])
++        self.assertEqual(path.read_bytes(), b'{"user":2}')
++        self.assertEqual((self.state / REPORTS[0]).read_bytes(), b'[]')
++
++    def test_interrupted_repair_still_has_one_complete_undo(self):
++        break_five(self.vault, self.state)
++        cli._ensure_scripts_path()
++        import beyin_v3_onar as repair
++        write = repair._write
++        def fail(path, before, after):
++            if path.name == REPORTS[1]:
++                raise OSError('simulated full disk')
++            write(path, before, after)
++        with patch.object(repair, '_write', fail):
++            result = self.call('--yes', code=1)
++        self.assertTrue(result['undo_available'])
++        self.assertEqual(result['changed'], [REPORTS[0]])
++        self.call('--undo')
++        self.assertEqual((self.state / REPORTS[0]).read_bytes(), b'[]')
++
++    def test_failed_new_journal_never_suggests_reverting_an_older_repair(self):
++        break_five(self.vault, self.state)
++        self.call()
++        import beyin_v3_onar as repair
++        with patch.object(repair, 'write_file', side_effect=OSError('full disk')):
++            result = self.call('--yes', code=1)
++        self.assertNotIn('onar --undo', entry.human_result(result, 'onar'))
++        self.assertEqual(self.call('--undo')['changed'], list(REPORTS))
++
++    def test_interactive_question_accepts_one_yes_and_defaults_to_no(self):
++        with patch.object(sys.stdin, 'isatty', return_value=True), patch.object(sys.stderr, 'isatty', return_value=True), \
++                patch.object(entry, 'print_human') as prompt, patch('builtins.input', side_effect=['Evet', '']):
++            self.assertTrue(entry._confirm_repair(['claude.missing', 'codex.paths']))
++            prompt.assert_called_once()
++            self.assertIn('Claude Code', prompt.call_args.args[0])
++            self.assertIn('Codex', prompt.call_args.args[0])
++            self.assertFalse(entry._confirm_repair(['claude.missing']))
++
++    def test_regenerated_cache_does_not_prevent_undo_of_hooks(self):
++        break_five(self.vault, self.state)
++        original = snapshot(self.vault)
++        self.call('--yes')
++        active = self.state / REPORTS[0]
++        active.write_bytes(b'{"new":true}')
++        out = self.call('--undo')
++        self.assertEqual(out['preserved'], [REPORTS[0]])
++        self.assertEqual(active.read_bytes(), b'{"new":true}')
++        self.assertEqual(snapshot(self.vault), original)
++        self.assertEqual(len(list((self.state / 'onar').glob('*.kept'))), 1)
++
++    def test_undo_respects_ownership_changed_since_repair(self):
++        break_five(self.vault, self.state)
++        self.call('--yes')
++        settings = {name: (self.vault / name).read_bytes() for name in (CLAUDE, CODEX)}
++        (self.vault / '.beyin-parts.json').write_bytes(
++            b'{"parts":{"hooks/claude":"replaced","hooks/codex":"off","jobs/receipt-gate":"off"}}')
++        result = self.call('--undo', code=1)
++        self.assertEqual(result['status'], 'partial')
++        self.assertCountEqual(result['preserved'], [CLAUDE, CODEX, 'receipt-gaps.json'])
++        for name, original in settings.items():
++            self.assertEqual((self.vault / name).read_bytes(), original)
++        self.assertFalse((self.state / 'receipt-gaps.json').exists())
++        self.assertEqual((self.state / REPORTS[0]).read_bytes(), b'[]')
++
++    def test_restore_absence_and_preserve_a_custom_wrapper(self):
++        break_five(self.vault, self.state)
++        codex, claude = self.vault / CODEX, self.vault / CLAUDE
++        codex.rename(self.root / 'old')
++        data = json.loads(claude.read_bytes())
++        handler = data['hooks']['Stop'][0]['hooks'][0]
++        handler['command'] = 'echo benim && ' + handler['command']
++        wrapper = json.dumps(data).encode()
++        claude.write_bytes(wrapper)
++        result = self.call('--yes')
++        self.assertIn('claude.paths', result['manual'])
++        self.assertEqual(claude.read_bytes(), wrapper)
++        self.assertIn('SessionStart', json.loads(codex.read_bytes())['hooks'])
++        self.call('--undo')
++        self.assertFalse(codex.exists())
++
++    def test_stale_handler_does_not_replace_a_valid_sibling_interpreter(self):
++        break_five(self.vault, self.state)
++        path = self.vault / CLAUDE
++        data = json.loads(path.read_bytes())
++        other = self.root / 'özel python'
++        other.touch()
++        command = installer.commands([other, self.vault / '.claude/scripts/beyin_v3_hook.py',
++                                      '--vault', self.vault, '--state', self.state, '--harness', 'claude'],
++                                     guard=True)[int(os.name == 'nt')]
++        data['hooks']['Stop'].append({'hooks': [{'type': 'command', 'command': command}]})
++        path.write_bytes(json.dumps(data).encode())
++        self.assertIn('claude.paths', self.call('--yes')['changed'])
++        self.assertEqual(json.loads(path.read_bytes())['hooks']['Stop'][-1]['hooks'][0]['command'], command)
++        self.assertEqual(self.doctor()['hook_paths']['status'], 'ok')
++
++    def test_stale_wrapper_next_to_a_stale_stock_command_requires_manual_review(self):
++        break_five(self.vault, self.state)
++        path = self.vault / CLAUDE
++        data = json.loads(path.read_bytes())
++        stop = data['hooks']['Stop']
++        stop.append({'hooks': [{'type': 'command', 'command': 'echo özel && ' + stop[0]['hooks'][0]['command']}]})
++        original = json.dumps(data).encode()
++        path.write_bytes(original)
++        result = self.call('--yes')
++        self.assertIn('claude.paths', result['manual'])
++        self.assertNotIn('claude.paths', result['changed'])
++        self.assertEqual(path.read_bytes(), original)
++
++    def test_stale_state_cannot_replace_a_custom_launcher(self):
++        path = self.vault / CODEX
++        other = self.root / 'özel başlatıcı'
++        other.touch()
++        data = json.loads(path.read_bytes())
++        data['hooks']['Stop'][0]['hooks'][0]['command'] = installer.commands(
++            [other, self.vault / '.claude/scripts/beyin_v3_hook.py', '--vault', self.vault,
++             '--state', self.root / 'eski', '--harness', 'codex'])[int(os.name == 'nt')]
++        original = json.dumps(data).encode()
++        path.write_bytes(original)
++        self.assertIn('codex.paths', self.call('--yes')['manual'])
++        self.assertEqual(path.read_bytes(), original)
++
++    def test_false_hook_settings_are_not_empty_registrations(self):
++        break_five(self.vault, self.state)
++        path = self.vault / CODEX
++        for hooks in (False, {'Stop': False}):
++            with self.subTest(hooks=hooks):
++                original = json.dumps({'hooks': hooks}).encode()
++                path.write_bytes(original)
++                self.assertIn('codex.missing', self.call('--yes')['manual'])
++                self.assertEqual(path.read_bytes(), original)
++
++    def test_backup_filter_and_tampered_journal(self):
++        break_five(self.vault, self.state)
++        (self.state / 'secret-patterns.txt').write_bytes(b'benim')
++        original = snapshot(self.vault)
++        out = self.call('--yes')
++        self.assertEqual(out['changed'], list(REPORTS))
++        self.assertEqual(out['manual'], ['claude.paths', 'codex.missing'])
++        self.assertEqual(snapshot(self.vault), original)
++        journal, = (self.state / 'onar').glob('*.json')
++        self.assertEqual(set(json.loads(journal.read_bytes())['files']), set(REPORTS))
++        if os.name != 'nt':
++            self.assertEqual(journal.stat().st_mode & 0o077, 0)
++        journal.write_bytes(journal.read_bytes() + b' ')
++        self.assertEqual(self.call('--undo', code=1)['status'], 'undo_failed')
++        self.assertFalse((self.state / REPORTS[0]).exists())
++
++    def test_no_changes_on_pending_update_or_different_vault(self):
++        break_five(self.vault, self.state)
++        other = self.root / 'other'
++        other.mkdir()
++        original = snapshot(self.state)
++        with patch.object(self, 'args', ['--vault', str(other), '--state', str(self.state)]):
++            self.call('--yes', code=1)
++        self.assertEqual(snapshot(self.state), original)
++        (self.state / 'update-journal.json').write_bytes(b'{}')
++        self.assertEqual(self.call('--yes', code=1)['status'], 'recovery_required')
++        self.assertEqual((self.state / REPORTS[0]).read_bytes(), b'[]')
++
++    def test_linked_reports_and_user_settings_stay_in_place(self):
++        break_five(self.vault, self.state)
++        for source in (self.state / REPORTS[0], self.vault / CODEX):
++            target = self.root / source.name
++            source.rename(target)
++            try:
++                source.symlink_to(target)
++            except OSError:
++                self.skipTest('cannot create symlinks here')
++        before = snapshot(self.vault)
++        result = self.call('--yes')
++        self.assertEqual(result['changed'], list(REPORTS[1:]))
++        self.assertEqual(snapshot(self.vault), before)
++        self.assertTrue((self.state / REPORTS[0]).is_symlink())
++        self.assertEqual((self.root / REPORTS[0]).read_bytes(), b'[]')
++
++    def test_missing_registration_cannot_restore_extra_handler_fields(self):
++        import base64
++        break_five(self.vault, self.state)
++        path = self.state / 'v3-install.json'
++        record = json.loads(path.read_bytes())
++        saved = record['files'][CODEX]
++        data = json.loads(base64.b64decode(saved['installed_content']))
++        data['hooks']['Stop'][0]['hooks'][0]['args'] = ['user-owned']
++        saved['installed_content'] = base64.b64encode(json.dumps(data).encode()).decode()
++        path.write_text(json.dumps(record), encoding='utf-8')
++        before = (self.vault / CODEX).read_bytes()
++        self.assertIn('codex.missing', self.call('--yes')['manual'])
++        self.assertEqual((self.vault / CODEX).read_bytes(), before)
++
++    def test_changed_runner_is_not_reactivated_even_with_yes(self):
++        break_five(self.vault, self.state)
++        runner = self.vault / '.claude/scripts/beyin_v3_hook_main.py'
++        runner.write_bytes(runner.read_bytes() + b'\n# local edit\n')
++        before = snapshot(self.vault)
++        result = self.call('--yes')
++        self.assertEqual(result['manual'], ['claude.paths', 'codex.missing'])
++        self.assertEqual(result['changed'], list(REPORTS))
++        self.assertEqual(snapshot(self.vault), before)
++
++    def test_no_ledger_scan_on_a_healthy_install_or_report_only_repair(self):
++        cli._ensure_scripts_path()
++        import beyin_v3_hook_done
++        with patch.object(beyin_v3_hook_done, 'summary', side_effect=AssertionError):
++            self.assertEqual(self.call('--plan')['automatic'], [])
++            (self.state / REPORTS[0]).write_bytes(b'{')
++            with patch.object(cli, '_onar_hooks', wraps=cli._onar_hooks) as hooks:
++                self.assertEqual(self.call()['changed'], [REPORTS[0]])
++                self.assertLessEqual(hooks.call_count, 1)
++
++    def test_declined_hooks_still_recheck_receipt_gate_before_moving_reports(self):
++        break_five(self.vault, self.state)
++        def decline(_):
++            (self.vault / '.beyin-parts.json').write_bytes(b'{"parts":{"jobs/receipt-gate":"off"}}')
++            return False
++        self.assertEqual(self.call(confirm=decline, code=1)['status'], 'conflict')
++        self.assertEqual((self.state / 'receipt-gaps.json').read_bytes(), b'\xff')
++        self.assertFalse((self.state / 'onar').exists())
++
++
++if __name__ == '__main__':
++    unittest.main()

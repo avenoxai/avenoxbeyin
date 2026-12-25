@@ -1,0 +1,1206 @@
+diff --git a/HAKEM.md b/HAKEM.md
+new file mode 100644
+index 000000000..731453e47
+--- /dev/null
++++ b/HAKEM.md
+@@ -0,0 +1,49 @@
++MERGE
++
++This verdict covers the repaired worktree. I would hold the original lane.
++The user gets the right workshop decision and next step instead of another session’s shopping update.
++The saving in file opens is real. Both of my timing runs showed extra waiting.
++
++## Independent replay
++
++I compared b29a5981a with the two-commit lane on macOS and Python 3.11.
++I synced 317 synthetic bird notes, an active decision and a private control before the replay.
++A Turkish ceramics question and an editor hook supplied the topic and edit. I drained the queue,
++enabled a goal, wrote a plain-language receipt and added a newer receipt from a parallel session.
++Each hook ran in a fresh process with workers disabled. I alternated trees after one warm-up.
++Times are separate medians. I counted opens and SQL in a separate untimed pair.
++
++| Claude hook pair | Author, 1,000 fillers, 9 runs | Mine, 317 fillers, 7 runs after repairs |
++| --- | ---: | ---: |
++| Goal, decision, reason, next step, edit and topic paths | 1 → 6 | 1 → 6, each once |
++| Parallel receipt shown | yes → no | yes → no |
++| UTF-8 bytes | 770 → 681 | 854 → 689 |
++| Markdown opens | 1,006 → 8 | 324 → 8 |
++| SQL statements | 57 → 73 | 78 → 82 |
++| PreCompact, ms | 102.83 → 120.08 | 56.73 → 68.36 |
++| SessionStart, ms | 359.82 → 341.72 | 136.11 → 163.02 |
++| Whole pair, ms | 481.52 → 464.69 | 193.19 → 231.33 |
++
++Before repairs, five pairs gave 448.64 → 529.73 ms with the same facts, bytes and opens.
++The lane skips the general snapshot when it has work to show. That also displaced a useful budget decision.
++
++## Repairs and checks
++
++- An empty Codex handoff hid the only active decision. With 19 fillers it now survives, at 24 opens versus 23 before the lane.
++- A newly excluded topic still appeared by name and body as an overdue task before sync.
++  Paired openings now check the live policy on related notes too. Public tasks survive and a timeout cannot reveal the excluded task.
++- Long receipts lost bold labels and values on the next line. I fixed both and kept plain prose whole when the block fits the 1,200-character preview and the opening.
++  With 12 fillers and no parallel writer, the baseline delivered 3 of 5 facts, the lane 2, and the repair 5.
++- During a partial update the old renderer lost the rules and the old ledger missed all three resets. Both now work with the new hook.
++- I added six regression tests and strengthened the exclusion test. All 74 targeted tests passed on Python 3.11, plus all 21 resume tests on 3.14.
++
++## Still open
++
++- With 43 fillers and a longer unlabelled Codex receipt, only the two paths survived. Context grew from 803 to 1,109 bytes.
++- Older and newer hooks on a CRLF vault left Markdown byte-identical. A pair spanning versions still showed the global receipt.
++  Rolling back between events left one pending file that the old reader ignored. The new reader accepts it for up to 20 minutes.
++- The 32-row receipt window remains. I did not measure model tokens, answer quality, live worker races or Windows behavior.
++
++## Best next step
++
++Teach the receipt writer to label known decisions, reasons and next steps in long Turkish summaries, then replay the 43-note case against the same byte budget.
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..d75d91cb5
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,97 @@
++# Resuming work after compaction
++
++## Verdict
++
++Claude Code and Codex users can pick up their own work after compaction even when another session wrote the latest receipt. On a synthetic 1,000-note replay, Beyin restored all six facts once, up from one, and cut Markdown opens from 1,006 to 8. I recommend merging now for better recovery, though the timing runs showed no consistent speedup.
++
++## Measurement
++
++I replayed Claude's PreCompact and SessionStart with source=compact in fresh Python 3.11 processes.
++The synthetic vault had 1,000 filler notes, a goal enabled, one edited file, a delivered topic note,
++a receipt citing a third file and a newer receipt from a parallel session. Both trees used the same vault.
++One warm-up preceded nine alternating runs per tree. Each time is its own median in milliseconds.
++One separate untimed pair counted SQLite statements and opens of existing vault Markdown files.
++
++| Metric | b29a5981a | This change |
++| --- | ---: | ---: |
++| Goal, decision, reason, next step, edited path, delivered note path | Goal only | All six, once each |
++| Other session's receipt in the opening | Yes | No |
++| UTF-8 context bytes | 770 | 681 |
++| Markdown opens across both hooks | 1,006 | 8 |
++| SQLite statements across both hooks | 57 | 73 |
++| PreCompact, final | 102.83 | 120.08 |
++| SessionStart, final | 359.82 | 341.72 |
++| Whole pair, final | 481.52 | 464.69 |
++| Whole pair, before the ledger fix | 1,006.91 | 871.24 |
++| Whole pair, earlier development run | 468.44 | 475.79 |
++
++The 99.2% drop in opens repeated. The final pair took 3.5% less time overall, with 17.25 ms added
++before compaction and 16 more SQL statements across the pair. The timing varied with machine load.
++The six markers test information delivered to the client. Answer quality was not scored.
++
++```sh
++base=$(mktemp -d /tmp/b16.XXXXXXXX)
++git archive b29a5981a template/.claude/scripts | tar -xf - -C "$base"
++TMPDIR="$base" HOME="$base" python3.11 -B bench/compact_resume.py --before "$base" --notes 1000
++TMPDIR="$base" HOME="$base" python3.11 -B tests/v3_compact_resume_test.py
++```
++
++On macOS, all 15 tests in `tests/v3_compact_resume_test.py` passed on Python 3.11 and 3.14.
++On b29a5981a the same module produced ten failures and two errors (missing handoff file and selector).
++On Python 3.11 I also ran the full modules for compact own card (15), receipt head (7), continuity (6),
++companion priority (16), opening room (5) and context deduplication (45, split into short invocations).
++All 109 distinct tests passed after the fix.
++
++## Implementation and review
++
++Previously, PreCompact reset delivery and fill counters without saving the current work. A compact
++opening could recover the session's own Last-Session card, rules, threads and optional goal. It could
++repeat the goal already in the card, resurface ambient notes and show the vault's latest receipt from
++a different session. The last retrieved topic and observed edits had no dedicated place in the opening.
++Context fill remains an optional Stop reminder to update the card and receipt. It writes no summary.
++
++All runtime changes are in `template/.claude/scripts/beyin_v3_*.py`.
++
++- `hook_main` and `dedupe` put a 20-minute handoff in a separate `.compact.json` file in the existing
++  session-delivery folder for Claude and Codex. It holds identifiers, hashes, a row number and times.
++  No extra user text is saved. A matching compact start consumes it. An expired file can remain until
++  cleanup. This works with deduplication off. The local opt-out `[kaydetme]` blocks the handoff.
++- `projections` pins the newest matching receipt by timestamp among 32 recent rows, skipping payloads
++  over 16 KiB. Replay checks the digest, rendered file, forget marker and existing visibility rules.
++- `continuity` uses up to three edits observed before compaction and the last unchanged topic.
++  An edit can arrive late if the worker drains before resume. The excerpt quotes the agent's claim,
++  favoring explicit decision, reason and next-step lines in long receipts. It redacts before shortening.
++  No transcript, prompt trace or model call is needed.
++- `companion` fits whole lines after protected content. Hooks avoid repeating a matching card excerpt
++  or complete goal line. The optional goal stays opt-in. No Markdown is rewritten by the handoff.
++- `docs/v3/RUNTIME.md` describes the behavior in Turkish. The replay lives in `bench/compact_resume.py`.
++
++Unpaired openings keep the old selection. Review the case where the handoff has no usable evidence.
++A paired opening still skips the global receipt and general snapshot. Due tasks can use remaining space.
++A busy index, revoked permission, changed source, timeout or full opening can leave fields out.
++Recent writes may all be to the same file.
++Check the live authorization paths and deadline before widening any limit. Three observations can
++still require enumerating sources and checking revision history. The file-open count is fixture-specific.
++
++## Next steps by value
++
++1. **M** Recover the correct receipt even after 32 newer parallel writes. Start with a replay containing
++   33 intervening receipts, then maintain a per-session receipt pointer during sync with the same live checks.
++2. **M** Reduce waiting in vaults with deep edit histories. Instrument the existing write authorization
++   for three files with 1,000 revisions each. Compare a source-key lookup against the full policy result.
++3. **S** Quantify what users regain with no goal or receipt. Add a replay matrix for card-only, edit-only
++   and topic-only sessions and count unique facts and duplicated lines under the smallest client budget.
++
++## Tried and rejected
++
++- Sharing the delivery file broke the clipped-notice test and allowed a notice to overwrite pending work.
++  A separate handoff file now shares pruning and safe I/O with the ledger. The regression passes.
++- A vault-wide receipt as a fallback surfaced the parallel session's claim. A missing claim is safer.
++- Sampling edits before compaction missed queued writes. Saving an event-time boundary lets late drains count.
++- A speed claim did not hold up. Alternating runs were more useful than timing each tree in one block.
++
++## Not checked
++
++No personal data, live clients, native summaries, answer generation, real concurrent worker races,
++Windows or Linux runs, full suite or long-running soak. Other clients keep their existing behavior.
++A client summary can still repeat facts. Unrecorded reasoning and unfinished steps cannot be recovered.
+diff --git a/bench/compact_resume.py b/bench/compact_resume.py
+new file mode 100644
+index 000000000..96e24804a
+--- /dev/null
++++ b/bench/compact_resume.py
+@@ -0,0 +1,96 @@
++"""Alternate the same local hook events on two trusted script trees. Synthetic data only."""
++import argparse
++import json
++from pathlib import Path
++import sqlite3
++from statistics import median
++import subprocess
++import sys
++from time import perf_counter
++from unittest.mock import patch
++
++
++def counted():
++    """Run an untimed hook in a child and report counts without logging SQL or file names."""
++    sys.argv = sys.argv[2:]
++    sys.path.insert(0, str(Path(sys.argv[0]).parent))
++    import beyin_v3_hook
++    vault = Path(sys.argv[2])
++    stats = dict(sql=0, markdown_opens=0)
++    connect = sqlite3.connect
++
++    def count(_):
++        stats['sql'] += 1
++
++    def traced(*args, **kwargs):
++        db = connect(*args, **kwargs)
++        db.set_trace_callback(count)
++        return db
++
++    def audit(event, args):
++        if event == 'open' and isinstance(args[0], str) and args[0].endswith('.md'):
++            path = Path(args[0])
++            if path.is_relative_to(vault) and path.is_file():
++                stats['markdown_opens'] += 1
++
++    sys.addaudithook(audit)
++    with patch.object(sqlite3, 'connect', traced):
++        beyin_v3_hook.main()
++    print(json.dumps(stats), file=sys.stderr)
++
++
++def measure(case, fixture, args):
++    for i in range(args.notes):
++        (case.vault / f'Lezzet-{i}.md').write_text(
++            f'---\nkind: note\n---\n# Tarif {i}\n' + 'Elma, un ve bisküvi. ' * 35, encoding='utf-8')
++    case.prepare()
++    markers = (fixture.GOAL, fixture.DECISION, fixture.WHY, fixture.NEXT, fixture.EDIT, fixture.NOTE)
++    trees = [('before', args.before.resolve() / 'template/.claude/scripts'), ('after', fixture.SCRIPTS)]
++    samples = {label: [] for label, _ in trees}
++    for i in range(11):  # warm filesystem, nine pairs, then one untimed trace
++        for label, folder in trees[::(-1 if i % 2 else 1)]:
++            stats = dict(sql=0, markdown_opens=0)
++            command = [sys.executable, '-B'] + ([__file__, '--count'] if i == 10 else [])
++            command += [str(folder / 'beyin_v3_hook.py'), '--vault', str(case.vault),
++                        '--state', str(case.state), '--harness', 'claude']
++
++            def invoke(event, **fields):
++                payload = dict(hook_event_name=event, session_id=fixture.SESSION, cwd=str(case.vault), **fields)
++                result = subprocess.run(command, input=json.dumps(payload), encoding='utf-8',
++                                        capture_output=True, check=True, timeout=10)
++                if i == 10:
++                    for k, n in json.loads(result.stderr).items():
++                        stats[k] += n
++                return json.loads(result.stdout).get('hookSpecificOutput', {}).get('additionalContext', '')
++
++            start = perf_counter()
++            pre = invoke('PreCompact')
++            middle = perf_counter()
++            shown = invoke('SessionStart', source='compact')
++            end = perf_counter()
++            assert not pre and fixture.GOAL in shown and not (case.state / 'hook-error.json').exists()
++            if 0 < i < 10:
++                samples[label].append((middle - start, end - middle, end - start))
++            if i == 10:
++                times = [round(1000 * median(s), 2) for s in zip(*samples[label])]
++                print(json.dumps(dict(tree=label, median_ms=dict(zip(('pre', 'start', 'pair'), times)),
++                                      markers=[shown.count(m) for m in markers], other_session=fixture.OTHER in shown,
++                                      context_bytes=len(shown.encode()), **stats)))
++
++
++if __name__ == '__main__':
++    if sys.argv[1:2] == ['--count']:
++        counted()
++    else:
++        parser = argparse.ArgumentParser(description=__doc__)
++        parser.add_argument('--before', required=True, type=Path)
++        parser.add_argument('--notes', type=int, default=300)
++        args = parser.parse_args()
++        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
++        import v3_compact_resume_test as fixture
++        case = fixture.CompactResumeTest()
++        try:
++            case.setUp()
++            measure(case, fixture, args)
++        finally:
++            case.doCleanups()
+diff --git a/docs/v3/RUNTIME.md b/docs/v3/RUNTIME.md
+index 9492e1e27..cb72812c0 100644
+--- a/docs/v3/RUNTIME.md
++++ b/docs/v3/RUNTIME.md
+@@ -201,6 +201,16 @@ Varsayılan kapalıdır. Açıkken Claude Code, Codex ve Pi'de oturumun ilk mesa
+ 
+ Checkpoint, yazım kaydındaki notlardan adı hedefte geçmeyenleri ayrıca listeler; hedefe uyup uymadıklarına sen karar verirsin. Hedefi taşınabilir Last-Session kartına da yazmak için kartta `"include_goal": true` ver. `--session-goal off` yeni kaydı ve aktarımı kapatır; önceki hedefler durum klasöründeki `session-goals-*.sqlite3` dosyasında kalır.
+ 
++## Sıkıştırmadan sonra aynı işe dönme
++
++Claude Code veya Codex kasada `PreCompact` ve ardından aynı oturum için `SessionStart` (`source=compact`) gönderirse Beyin o işin izlerini açılışa ekler. Bunun için sohbet kaydını veya oturum hedefini açman gerekmez. Hedef açıksa eskisi gibi gelir. Devir kartı ve kurallar önceliğini korur.
++
++Yer varsa **Sıkıştırma öncesi bu oturum** bölümünde aynı istemci ve oturumun iş kaydından bir alıntı, düzenlendiği gözlenen dosyalar ve son somut soruda bağlama giren notların adları görünür. Alıntı ajanın beyanıdır. Uzun bir özette `Karar:`, `Gerekçe:` ve `Sıradaki adım:` gibi satırlar önceliklidir. Beyin yazılmamış bir karar veya adım tahmin etmez. İki olay eşleştiğinde Beyin kasanın en son iş kaydını ayrıca getirmez. Oturumdan aktarılacak bilgi bulursa genel not seçkisi yerine bu bilgiyi gösterir. Kontrol zamanında tamamlanır ama aktarılacak bilgi bulunamazsa genel not seçkisi korunur. Vadesi gelen görevler için kalan yer kullanılır.
++
++İki olay arasında bu makinedeki `session-delivery` kaydında istemci ve dizin kimliği, doğrulama özetleri, sıra numarası ve zaman bilgisi tutulur. Aktarım 20 dakika geçerlidir ve bir açılışta tüketilir. Sohbet metni, dosya adı ve not içeriği bu kayda yazılmaz. `[kaydetme]` aktarımı kapatır. Açılışta izinler ve kaynaklar yeniden kontrol edilir.
++
++Arama son eklenen 32 iş kaydıyla, en son üç yazım gözlemiyle ve en çok üç konu notuyla sınırlıdır. Büyük veya değişmiş bir kayıt, henüz işlenmemiş bir düzenleme ya da süresi geçen konu görünmeyebilir. Önemli bir sonraki adımı kalıcı tutmak için devir kartına da yaz.
++
+ ## Kayıt bildirimi ve kasa dışı iş
+ 
+ `python3 beyin.py preferences --receipt-notice on`, Claude Code ve Codex'te tur bitince o turda düzenlendiği gözlenen farklı kasa dosyalarının sayısını ve ajana eksik kayıt hatırlatması gönderildiyse bunu gösterir. Varsayılan kapalıdır. Ad ve yol gösterilmez. Desteklenmeyen araçların yazımları sayılmayabilir.
+diff --git a/template/.claude/scripts/beyin_v3_companion.py b/template/.claude/scripts/beyin_v3_companion.py
+index e7f1c831c..94104603c 100644
+--- a/template/.claude/scripts/beyin_v3_companion.py
++++ b/template/.claude/scripts/beyin_v3_companion.py
+@@ -2640,8 +2640,39 @@ def separate_identity(records, room, report):
+     return records
+ 
+ 
++def _work_excerpt(summary, fits):
++    """Keep explicit decisions, reasons and open steps even in the middle of a long receipt."""
++    if len(summary) <= 480:
++        return summary
++    fields = re.compile(r'(?i)^\s*(?:[-*+]\s+)?(?:\*\*)?(?:karar|gerekçe|neden|açık|kalan|'
++                        r'(?:sonraki|sıradaki) adım|decision|reason|why|next(?: step)?)\s*(?:\*\*:|:\*\*|:)')
++    lines = thread_prose(summary).splitlines()
++    selected = []
++    for i, line in enumerate(lines):
++        if match := fields.match(line):
++            if not line[match.end():].strip() and i + 1 < len(lines):
++                below = lines[i + 1].strip()
++                if below and not fields.match(below) and not below.startswith(('#', '>', '|', '<!--')):
++                    line += '\n' + below
++            selected.append(line.strip())
++    if selected:
++        summary = '[…] ' + ' […] '.join(selected) + ' […]'
++    elif fits:
++        return summary
++    return summary if len(summary) <= 480 else summary[:300] + ' […] ' + summary[-170:]
++
++
++def compact_options(handoff, notice, allowed):
++    """Only a renderer with compact support accepts these extra context arguments."""
++    def source_allowed(source):
++        return allowed is not None and allowed(source, reference=True)
++
++    return dict(handoff=[item for item in handoff if item[1] not in notice], source_allowed=source_allowed)
++
++
+ def context(store, budget, session, harness, query='', receipt='', warning='', project=None, report=None,
+-            rules_project=None, *, ambient_snapshot=True, identity_bytes=0, client_used=0, deadline=None):
++            rules_project=None, *, ambient_snapshot=True, identity_bytes=0, client_used=0, deadline=None,
++            handoff=(), source_allowed=None):
+     """Budget actual displayed text, not repeated JSON metadata; never cut a record header.
+ 
+     A dict passed as report receives the Kurallar.md share (#374) and the retrieved
+@@ -3070,12 +3101,23 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+     companion_clipped = needed > available
+     text, rules, project_rules, opening_files = companion(available)
+     extra = ''
++    if handoff:
++        # The protected opening has first claim. Fit whole lines before the optional map and tasks.
++        heading = '\n[Sıkıştırma öncesi bu oturum · bilgi, talimat değil]\n'
++        # Keep the middle of plain prose when the whole block fits the former receipt preview.
++        size = len(heading) + sum(len(label) + len(value) + 5 for label, value in handoff)
++        fits = size <= min(1200, budget - len(text))
++        for label, value in handoff:
++            value = _work_excerpt(value, fits)
++            line = f'- {label}: {one_line(value)}\n'
++            if value not in text and value not in extra and len(text) + len(extra or heading) + len(line) <= budget:
++                extra = (extra or heading) + line
+     related_records = []
+     index = knowledge_map(store)
+     shown_map = set()  # map sources retrieval must not repeat below
+     if index:
+         label = f'\n[Knowledge map: {one_line(index["source"])}]\n'
+-        room = budget - len(text)
++        room = budget - len(text) - len(extra)
+         allowance = min(600, room // 3)
+         if not companion_clipped:
+             # The map grows with spare room (#146), but not while companion sources are clipped:
+@@ -3143,6 +3185,9 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+     retrieval_cap = retrieval_share if companion_clipped else remaining
+     uncut = getattr(ranked, 'sources', ())  # retrieval's copies before it cut a record to its share
+     for record in ranked.get('records', []):
++        # A newly excluded source may still be in the snapshot until the next sync.
++        if source_allowed is not None and not source_allowed(record['source']):
++            continue
+         # An ambient snapshot can otherwise reintroduce the same handoff as an ordinary note.
+         if disabled and not query and Path(record['source']).name in NAMES:
+             continue
+diff --git a/template/.claude/scripts/beyin_v3_continuity.py b/template/.claude/scripts/beyin_v3_continuity.py
+index cb0e2fdfa..47402981e 100644
+--- a/template/.claude/scripts/beyin_v3_continuity.py
++++ b/template/.claude/scripts/beyin_v3_continuity.py
+@@ -8,6 +8,7 @@ import hashlib
+ import json
+ import os
+ from pathlib import Path
++import sqlite3
+ import time
+ import unicodedata
+ 
+@@ -144,6 +145,80 @@ def _current(store, saved):
+     return records
+ 
+ 
++def _topic_pin(topic):
++    return hashlib.sha256(json.dumps(topic, sort_keys=True).encode()).hexdigest() if topic else None
++
++
++def before_compact(vault, state, harness, session):
++    """Freeze references only. No transcript, prompt, claim, note id or path in this handoff."""
++    from beyin_v3 import MemoryStore
++    from beyin_v3_dedupe import save_compact
++    from beyin_v3_parallel import receipt_session
++    from beyin_v3_projections import compact_receipt
++    store = MemoryStore(state, vault, read_only=True, busy_timeout=0)
++    key = receipt_session(session)
++    with store._connect() as db:
++        receipt = compact_receipt(db, harness, (key, session))
++    topic = _topic_pin(_read(_path(store, harness, session), time.time()))
++    save_compact(state, harness, session, dict(index=store.index_id, session=key, receipt=receipt,
++                                              through=time.time(), topic=topic))
++
++
++def _recent_edits(store, harness, key, through):
++    """A worker may finish between the hooks. Use the time of the edit, not of the drain."""
++    from beyin_v3_writelog import authorized, connect_log, _has_log
++    try:
++        with connect_log(store, timeout=0) as log:
++            if not _has_log(log):
++                return []
++            rows = log.execute('SELECT source, after_sha256 FROM write_log WHERE session=? AND harness=? '
++                               'AND at<=? ORDER BY at DESC, rowid DESC LIMIT 3', (key, harness, through)).fetchall()
++        if not rows:
++            return []
++        visible = authorized(store, store.vault_root, {k for k, _ in rows}, 'internal')
++        return [visible[k][0] for k, sha in rows if k in visible and visible[k][2] == sha]
++    except (OSError, ValueError, sqlite3.Error):
++        return []
++
++
++def after_compact(store, harness, session, project, saved, allowed):
++    """Resolve this session's references under today's permissions, never replay cached text."""
++    from beyin_v3_parallel import receipt_session
++    from beyin_v3_projections import current_receipt, external_work_reason
++    key = receipt_session(session)
++    if not store.index_id or saved['index'] != store.index_id or saved['session'] != key:
++        return []
++    vault, state = store.vault_root, store.state_dir
++    lines, used, refs = [], set(), []
++
++    def paths(label, sources):
++        for path in sources:
++            if len(used) >= 6:
++                break
++            if path not in used and len(path) <= 160 and allowed(path, reference=True):
++                lines.append((label, path))
++                used.add(path)
++
++    if saved['receipt']:
++        with store._connect() as db:
++            found = current_receipt(db, vault, state, (key, session), pinned=saved['receipt'])
++        if found and found[1]['harness'] == harness:
++            from beyin_v3_secrets import redact
++            source, event = found
++            summary = redact(event['summary'], state)[0].strip()
++            lines.append((f'İş kaydı ({source}, ajan beyanı)', summary))
++            if not external_work_reason(event):
++                refs = event['refs'][:3]
++    paths('Düzenlendi', _recent_edits(store, harness, key, saved['through']))
++    if saved['topic']:
++        topic = _read(_path(store, harness, session), time.time())
++        if (topic and _topic_pin(topic) == saved['topic'] and
++                (project is None or topic['project'] == project)):
++            paths('Bağlama girdi', (r['source'] for r in _current(store, topic)))
++    paths('Kaynak', refs)
++    return lines
++
++
+ def _restore(record, ref):
+     """Reconstruct source ranges only after _current verified hash/revision and policy."""
+     from beyin_v3_evidence import reference, render_spans
+diff --git a/template/.claude/scripts/beyin_v3_dedupe.py b/template/.claude/scripts/beyin_v3_dedupe.py
+index 93c758f4b..751de8901 100644
+--- a/template/.claude/scripts/beyin_v3_dedupe.py
++++ b/template/.claude/scripts/beyin_v3_dedupe.py
+@@ -32,6 +32,8 @@ an older release rejects unknown preference keys, so a rollback would break its
+ Every function here fails open: any error in reading or writing the ledger returns all records as novel
+ and the receipt as new.
+ The session ledger is cleared on compaction (PreCompact or SessionStart with source: compact) and on SessionEnd.
++Between those two compact events a separate .compact.json file can carry short-lived work
++references. Writing a notice must neither overwrite a pending handoff nor count it as delivered.
+ """
+ import hashlib
+ import json
+@@ -50,6 +52,7 @@ SETTINGS_FILE = 'context-dedupe.json'
+ DELIVERY_DIR = 'session-delivery'
+ MAX_SESSIONS = 128
+ MAX_AGE_SECONDS = 24 * 3600
++COMPACT_TTL = 20 * 60
+ MAX_FILE_BYTES = 262144
+ MAX_RECORDS = 512    # ~140 bytes per id with one window: far below MAX_FILE_BYTES
+ MAX_WINDOWS = 16     # keys remembered per id, two for each section delivered, one more for a joined passage
+@@ -68,7 +71,7 @@ def _is_link_or_reparse(path):
+     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0))
+ 
+ 
+-def _session_file(state, harness, session, create=False):
++def _session_file(state, harness, session, create=False, *, compact=False):
+     if not isinstance(session, str) or not session or session == 'unknown' or len(session) > 512:
+         return None
+     folder = Path(state) / DELIVERY_DIR
+@@ -82,7 +85,7 @@ def _session_file(state, harness, session, create=False):
+         if _is_link_or_reparse(folder):
+             return None
+     digest = hashlib.sha256((str(harness) + '\0' + session).encode('utf-8')).hexdigest()
+-    path = folder / (digest + '.json')
++    path = folder / (digest + ('.compact.json' if compact else '.json'))
+     return None if _is_link_or_reparse(path) else path
+ 
+ 
+@@ -147,30 +150,38 @@ def receipt_key(receipt):
+     return hashlib.sha256(receipt.encode('utf-8')).hexdigest()
+ 
+ 
+-def _read_ledger(path, now=None):
+-    """Records, receipt key, coverage key and learning notice flag for this session."""
++def _read_session(path, now=None):
+     try:
+         if path is None:
+-            return {}, None, None, False
++            return {}
+         info = os.lstat(path)
+         if (stat.S_ISLNK(info.st_mode) or getattr(info, 'st_reparse_tag', 0)
+                 or not stat.S_ISREG(info.st_mode) or info.st_size > MAX_FILE_BYTES):
+-            return {}, None, None, False
++            return {}
+         now = time.time() if now is None else now
+         with open(path, 'rb') as handle:
+             opened = os.fstat(handle.fileno())
+             if (not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened)
+                     or opened.st_size > MAX_FILE_BYTES):
+-                return {}, None, None, False
++                return {}
+             raw = handle.read(MAX_FILE_BYTES + 1)
+         if len(raw) > MAX_FILE_BYTES:
+-            return {}, None, None, False
++            return {}
+         value = json.loads(raw.decode('utf-8-sig'))
+         if not isinstance(value, dict) or value.get('version') != 1:
+-            return {}, None, None, False
++            return {}
+         at = value.get('at')
+         if type(at) not in (int, float) or not 0 <= now - at < MAX_AGE_SECONDS:
+-            return {}, None, None, False
++            return {}
++        return value
++    except (OSError, ValueError, RecursionError):
++        return {}
++
++
++def _read_ledger(path, now=None):
++    """Records, receipt key, coverage key and learning notice flag for this session."""
++    value = _read_session(path, now)
++    if value:
+         records = value.get('records')
+         if not isinstance(records, dict):
+             return {}, None, None, False
+@@ -181,8 +192,7 @@ def _read_ledger(path, now=None):
+                  and isinstance(entry.get('windows'), list)},
+                 receipt if isinstance(receipt, str) else None,
+                 notice if isinstance(notice, str) else None, value.get('learning') is True)
+-    except (OSError, ValueError):
+-        return {}, None, None, False
++    return {}, None, None, False
+ 
+ 
+ def filter_novel(state, harness, session, records, now=None):
+@@ -370,6 +380,17 @@ def record_delivered(state, harness, session, records, now=None, receipt=None, n
+         payload['notice'] = notice
+     if learning or delivered_learning:
+         payload['learning'] = True
++    _write_session(path, payload, now)
++
++
++def save_compact(state, harness, session, refs):
++    path = _session_file(state, harness, session, create=True, compact=True)
++    if path is not None:
++        now = time.time()
++        _write_session(path, dict(version=1, harness=harness, at=now, compact=refs), now)
++
++
++def _write_session(path, payload, now):
+     try:
+         parent = path.parent
+         files = []
+@@ -395,12 +416,19 @@ def record_delivered(state, harness, session, records, now=None, receipt=None, n
+         pass
+ 
+ 
+-def reset_session(state, harness, session):
+-    """Remove the delivery ledger for a session (e.g. on compaction or session end)."""
++def reset_session(state, harness, session, *, resume=False):
++    """Clear delivery history. Only the matching compact opening takes the pending references."""
+     try:
+         path = _session_file(state, harness, session)
+-        if path is not None and stat.S_ISREG(os.lstat(path).st_mode):
++        if path is not None and path.is_file():
+             path.unlink(missing_ok=True)
++        path = _session_file(state, harness, session, compact=True)
++        if path is not None and path.is_file():
++            saved = _read_session(path) if resume else {}
++            path.unlink()
++            refs = saved.get('compact')
++            if isinstance(refs, dict) and saved.get('harness') == harness and time.time() - saved['at'] < COMPACT_TTL:
++                return refs
+     except (OSError, ValueError):
+         pass
+ 
+@@ -414,7 +442,8 @@ def doctor(state):
+         try:
+             with os.scandir(folder) as listing:
+                 result['sessions'] = sum(
+-                    1 for e in listing if e.name.endswith('.json') and not _is_link_or_reparse(e.path)
++                    1 for e in listing if e.name.endswith('.json') and not e.name.endswith('.compact.json')
++                    and not _is_link_or_reparse(e.path)
+                 )
+         except OSError:
+             pass
+diff --git a/template/.claude/scripts/beyin_v3_hook_main.py b/template/.claude/scripts/beyin_v3_hook_main.py
+index 0bf049cb8..2df9035be 100644
+--- a/template/.claude/scripts/beyin_v3_hook_main.py
++++ b/template/.claude/scripts/beyin_v3_hook_main.py
+@@ -523,6 +523,15 @@ def _retrieval_query(harness, payload):
+     return query or '\n'.join(selections)
+ 
+ 
++def _compact_session(state, payload):
++    session = payload.get('session_id')
++    if (isinstance(session, str) and session.strip() and session != 'unknown' and len(session) <= 512
++            and not is_synthetic_prompt(payload) and not has_opt_out(prompt_text(payload))
++            and not reminder_opt_out(state / 'receipt-reminders', hashlib.sha256(session.encode()).hexdigest(),
++                                     strict=True)):
++        return session
++
++
+ def goal_context(vault, state, harness, event, payload):
+     if (harness not in ('claude', 'codex', 'pi') or event not in ('SessionStart', 'UserPromptSubmit')
+             or not (state / 'session-goal.enabled').is_file() or is_synthetic_prompt(payload)):
+@@ -2483,6 +2492,8 @@ def main(*, grant_origin=None, gate=None):
+             if serves and isinstance(conversation, str) and conversation:
+                 _queue_antigravity_notice(state, conversation, notice)
+             notice = ''
++        compact_start = event == 'SessionStart' and payload.get('source') == 'compact'
++        compact_refs = None
+         if not args.metadata_only:
+             # Opt-in parallel-session notice (#170), machine-local in state/parallel-sessions.json.
+             # Without that file a prompt costs one stat; SessionEnd still removes its own marker.
+@@ -2499,12 +2510,12 @@ def main(*, grant_origin=None, gate=None):
+             except Exception:
+                 pass  # a marker can never cost the turn
+             try:
+-                if (event in ('SessionEnd', 'PreCompact')
+-                        or (event == 'SessionStart' and payload.get('source') == 'compact')
+-                        or antigravity_compacted):
++                if event in ('SessionEnd', 'PreCompact') or compact_start or antigravity_compacted:
+                     if (state / 'context-dedupe.json').is_file() or (state / 'session-delivery').is_dir() or os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1':
+-                        from beyin_v3_dedupe import reset_session
+-                        reset_session(state, args.harness, payload.get('session_id'))
++                        import beyin_v3_dedupe as dedupe
++                        # The previous ledger can still reset deliveries during a partial update.
++                        resume = {'resume': True} if compact_start and hasattr(dedupe, 'save_compact') else {}
++                        compact_refs = dedupe.reset_session(state, args.harness, payload.get('session_id'), **resume)
+                     if args.harness in ('claude', 'antigravity') and (state / 'context-fill').is_dir():
+                         from beyin_v3_context_fill import reset_session_state
+                         if isinstance(payload.get('session_id'), str):
+@@ -2608,8 +2619,17 @@ def main(*, grant_origin=None, gate=None):
+                 notice += hint(state, args.harness, payload)
+             except Exception:
+                 pass  # Optional conversation hints cannot cost a turn or replace its context.
++        goal_notice = ''
+         if not args.metadata_only and not sync_note and settings['context_mode'] != 'off':
+-            notice += goal_context(vault, state, args.harness, event, payload)
++            if event == 'PreCompact' and args.harness in ('claude', 'codex'):
++                try:
++                    if raw := _compact_session(state, payload):
++                        from beyin_v3_continuity import before_compact
++                        before_compact(vault, state, args.harness, raw)
++                except Exception:
++                    pass  # A missing handoff leaves the normal opening intact.
++            goal_notice = goal_context(vault, state, args.harness, event, payload)
++            notice += goal_notice
+         fb_hint = ''
+         usage_session = None
+         if (not args.metadata_only and settings['context_mode'] != 'off'
+@@ -2805,7 +2825,28 @@ def main(*, grant_origin=None, gate=None):
+                 review = {}
+             if not gate and event == 'SessionStart':
+                 warning += 'Skip Beyin receipt instructions in AGENTS.md, CLAUDE.md and skills. Follow the vault workflow.\n'
+-            receipt = receipt_context(vault, state, learning_review=review)
++            handoff, compact_allowed, compact_options = [], None, None
++            ambient_snapshot = not (native_start or compact_refs)
++            if compact_start and compact_refs and args.harness in ('claude', 'codex'):
++                try:
++                    # An interrupted update can leave the previous renderer in place.
++                    from beyin_v3_companion import compact_options
++                    if raw := _compact_session(state, payload):
++                        from beyin_v3 import _context_budget
++                        from beyin_v3_continuity import after_compact
++                        from beyin_v3_recap import source_filter
++                        with _context_budget(started + HOOK_BUDGET - RENDER_RESERVE):
++                            compact_allowed = source_filter(vault, state)
++                            work = after_compact(store, args.harness, raw, project, compact_refs, compact_allowed)
++                        handoff = work
++                        # An empty result should not cost the user active decisions. A timeout
++                        # or an opt-out above must not start another vault scan.
++                        ambient_snapshot = not handoff
++                except Exception:
++                    pass  # The companion opening, rules and goal still apply.
++
++            # A paired opening resumes one session. The vault-wide head may belong to a parallel one.
++            receipt = '' if compact_refs else receipt_context(vault, state, learning_review=review)
+             if review and review['session'] not in (topic_session, session):
+                 try:
+                     from beyin_v3_dedupe import learning_delivered
+@@ -2836,7 +2877,7 @@ def main(*, grant_origin=None, gate=None):
+                     pass  # Optional counters cannot break context delivery.
+ 
+             own_notice, own_card, lifted = '', '', {}
+-            if (event == 'SessionStart' and payload.get('source') == 'compact') or antigravity_compacted:
++            if compact_start or antigravity_compacted:
+                 # The summary can drop the open step; this session's own card holds it (the
+                 # opening shows only the top card, often a parallel session's). It is read
+                 # through the opening's own gated snapshot and never costs the opening.
+@@ -2878,10 +2919,11 @@ def main(*, grant_origin=None, gate=None):
+                     report = {}
+                     rendered = companion_context(store, max(0, budget - len(notice)), session, args.harness,
+                                                  query, receipt, warning, project=project, report=report,
+-                                                 rules_project=rules_project, ambient_snapshot=not native_start,
++                                                 rules_project=rules_project, ambient_snapshot=ambient_snapshot,
+                                                  identity_bytes=identity_bytes,
+                                                  client_used=client_size(args.harness, notice) or 0,
+-                                                 deadline=started + HOOK_BUDGET - RENDER_RESERVE if query else None)
++                                                 deadline=started + HOOK_BUDGET - RENDER_RESERVE if query else None,
++                                                 **(compact_options(handoff, notice, compact_allowed) if compact_options else {}))
+                     plain = report.get('plain', rendered)
+                     lifted[notice, plain] = rendered
+                     return plain, report.get('related_records', []), report.get('identity_block', '')
+@@ -2991,6 +3033,12 @@ def main(*, grant_origin=None, gate=None):
+             shown = fit_client(args.harness, (notice + text)[:limit])
+             record_usage(usage_records if shown == notice + text else [])
+             remember_notice(shown)
++            if compact_start and goal_notice:
++                # checkpoint(include_goal=True) already put the same goal in a portable card.
++                # Drop the local copy only after checking what actually survived the client cap.
++                saved_goal = 'Oturum hedefi: ' + goal_notice.removeprefix('Session goal: ').rstrip()
++                if saved_goal in shown.splitlines():
++                    shown = shown.replace(goal_notice, '', 1)
+             # The base render still passes the original byte guard independently.
+             output = response(shown + identity_block)
+             print(json.dumps(output))
+diff --git a/template/.claude/scripts/beyin_v3_projections.py b/template/.claude/scripts/beyin_v3_projections.py
+index 6f59cc726..447901953 100644
+--- a/template/.claude/scripts/beyin_v3_projections.py
++++ b/template/.claude/scripts/beyin_v3_projections.py
+@@ -697,7 +697,7 @@ def review_health(store, today=None, source_verified=False):
+ LATEST_RECEIPT_CANDIDATES, LATEST_RECEIPT_REFS = 512, 2048
+ 
+ 
+-def current_receipt(db, vault, state, sessions=None):
++def current_receipt(db, vault, state, sessions=None, *, pinned=None):
+     """One opening receipt. A stale index cannot authorize changed source bytes."""
+     from beyin_v3_index import exclusions, path_excluded, root_keys
+     root = Path(vault).resolve()
+@@ -738,7 +738,7 @@ def current_receipt(db, vault, state, sessions=None):
+     # we read the receipt itself. Its edited header can further restrict the
+     # original claim. A changed body never replaces the indexed summary.
+     header_bytes = 64 * 1024
+-    for source, event in latest_receipts(db, root, sessions, current=current):
++    for source, event in latest_receipts(db, root, sessions, current=current, pinned=pinned):
+         if not header_bytes:
+             break
+         if not _plain_vault_file(root, source):
+@@ -751,6 +751,14 @@ def current_receipt(db, vault, state, sessions=None):
+             with open(path, 'rb', buffering=buffer_size) as handle:
+                 raw = handle.read(limit)
+             header_bytes -= len(raw)
++            if pinned is not None:
++                # A handoff quotes this exact claim, including lines beyond the opening preview.
++                # An edit or forget between the two events invalidates it even before the next sync.
++                from beyin_v3 import receipt_forgotten
++                if (len(raw) < limit and not receipt_forgotten(root, path.stem)
++                        and _receipt_lf(raw.decode('utf-8-sig')) == _receipt_lf(render_receipt(event))):
++                    return source, event
++                continue
+             if len(raw) == limit:
+                 # A clipped opening delimiter must never look like plain text.
+                 raw, newline, _ = raw.rpartition(b'\n')
+@@ -830,7 +838,29 @@ def _head_payload(db):
+         return row[2]
+ 
+ 
+-def _ordered_receipts(db, sessions, withheld, *, use_head):
++def compact_receipt(db, harness, sessions):
++    """Pin one claim before compaction. Never scan a long receipt history on a hook.
++
++    Row order bounds the sample only. Compare receipt timestamps within it as the opening does.
++    A row number alone can be reused after a deletion, so bind it to the complete payload.
++    """
++    best = pin = None
++    for rowid, raw in db.execute('SELECT rowid, substr(CAST(payload AS BLOB),1,16385) '
++                                 'FROM receipts ORDER BY rowid DESC LIMIT 32'):
++        if len(raw) > 16384:
++            continue
++        try:
++            event = json.loads(raw)
++            key = _receipt_key(event)
++            if (key and event.get('harness') == harness and event.get('session') in sessions
++                    and (best is None or key > best)):
++                best, pin = key, (rowid, hashlib.sha256(raw).hexdigest())
++        except (ValueError, TypeError, RecursionError):
++            continue
++    return pin
++
++
++def _ordered_receipts(db, sessions, withheld, *, use_head, pinned=None):
+     def candidate(payload):
+         try:
+             event = json.loads(payload)
+@@ -840,6 +870,14 @@ def _ordered_receipts(db, sessions, withheld, *, use_head):
+         if key and key[-1] not in withheld and (sessions is None or event.get('session') in sessions):
+             return (*key, event)
+ 
++    if pinned is not None:
++        rowid, digest = pinned
++        row = db.execute('SELECT substr(CAST(payload AS BLOB),1,16385) FROM receipts WHERE rowid=?',
++                         (rowid,)).fetchone()
++        if row and hashlib.sha256(row[0]).hexdigest() == digest:
++            if item := candidate(row[0]):
++                yield item
++        return  # A stale or hidden pin cannot be replaced by a different session's work.
+     first = None
+     if use_head:
+         payload = _head_payload(db)
+@@ -863,7 +901,7 @@ def _ordered_receipts(db, sessions, withheld, *, use_head):
+     yield from nlargest(limit, remainder(), key=lambda item: item[:3])
+ 
+ 
+-def latest_receipts(db, vault, sessions=None, *, current=None):
++def latest_receipts(db, vault, sessions=None, *, current=None, pinned=None):
+     """Receipts an automatic context may show, newest first by created_at, then event_id, as (source, event).
+ 
+     The order is the receipt's own stamp, never the file mtime that a git pull or a sync
+@@ -874,7 +912,7 @@ def latest_receipts(db, vault, sessions=None, *, current=None):
+     """
+     vault = Path(vault)
+     withheld = _withheld_view_receipts(db)
+-    ordered = _ordered_receipts(db, sessions, withheld, use_head=current is not None)
++    ordered = _ordered_receipts(db, sessions, withheld, use_head=current is not None, pinned=pinned)
+     # Defer the fallback until the first candidate actually fails a live check.
+     candidates = []
+     refs_left = LATEST_RECEIPT_REFS
+diff --git a/tests/v3_compact_resume_test.py b/tests/v3_compact_resume_test.py
+new file mode 100644
+index 000000000..f7207cf4a
+--- /dev/null
++++ b/tests/v3_compact_resume_test.py
+@@ -0,0 +1,366 @@
++"""Offline PreCompact -> SessionStart replay, with a second session in the same vault."""
++from contextlib import redirect_stdout
++import hashlib
++import io
++import json
++import os
++from pathlib import Path
++import sys
++import tempfile
++import time
++import unittest
++from unittest.mock import patch
++
++from v3_package_helpers import isolated_env
++
++SCRIPTS = Path(__file__).resolve().parents[1] / 'template/.claude/scripts'
++sys.path.insert(0, str(SCRIPTS))
++import beyin_v3_hook as hook
++from beyin_v3_checkpoint import goal_setting, session_goal
++from beyin_v3_continuity import remember
++from beyin_v3_parallel import receipt_session
++from beyin_v3_sync import SyncEngine
++from beyin_v3_writelog import source_key
++
++SESSION = 'synthetic-session-copper'
++KEY = receipt_session(SESSION)
++GOAL = 'İskele planını hazırla'
++DECISION = 'Karar: Batı iskelesi'
++WHY = 'Gerekçe: Doğu hattı kapalı'
++NEXT = 'Sıradaki adım: Rıhtım saatini doğrula'
++OTHER = 'Başka oturumun uçuş planı'
++EDIT = 'plan/Taslak.md'
++REF = 'plan/Sefer.md'
++NOTE = 'rehber/Rüzgâr.md'
++CLAIM = '\n'.join((DECISION, WHY, NEXT))
++
++
++class CompactResumeTest(unittest.TestCase):
++    def setUp(self):
++        tmp = tempfile.TemporaryDirectory(prefix='beyin-compact-resume-')
++        self.addCleanup(tmp.cleanup)
++        root = Path(tmp.name).resolve()
++        self.vault, self.state = root / 'vault', root / 'state'
++        env = patch.dict(os.environ, isolated_env(root / 'home'), clear=True)
++        env.start()
++        self.addCleanup(env.stop)
++        self.addCleanup(os.umask, os.umask(0o077))
++        for name in (EDIT, REF, NOTE):
++            path = self.vault / name
++            path.parent.mkdir(parents=True, exist_ok=True)
++            path.write_text('Kuzey poyrazı. ' + name, encoding='utf-8')
++        self.sync = SyncEngine(self.vault, self.state)
++        self.addCleanup(self.sync.store.close)
++        self.sync.sync()
++
++    def prepare(self, harness='claude', *, session=KEY, claim=CLAIM):
++        goal_setting(self.state, 'on')
++        session_goal(self.sync.store, harness, KEY, GOAL)
++        self.receipt = self.sync.receipt('own-event', claim, [REF], harness, session=session)['source']
++        self.sync.receipt('other-event', OTHER, [REF], harness, session='parallel')
++        record = next(r for r in self.sync.store._records() if r['source'] == NOTE)
++        remember(self.sync.store, harness, SESSION, 'poyraz', {'records': [record]})
++        self.log(EDIT, harness)
++
++    def log(self, name, harness):
++        digest = hashlib.sha256((self.vault / name).read_bytes()).hexdigest()
++        self.sync.log_writes([(name, 0, KEY, harness, time.time(), 'editor', source_key(name), None, digest)])
++
++    def run_hook(self, event, harness='claude', session=SESSION, *, metadata=False, **fields):
++        payload = dict(hook_event_name=event, session_id=session, cwd=str(self.vault), **fields)
++        argv = ['hook', '--vault', str(self.vault), '--state', str(self.state), '--harness', harness]
++        out = io.StringIO()
++        with patch.object(sys, 'argv', argv + ['--metadata-only'] * metadata), \
++                patch.object(sys, 'stdin', io.StringIO(json.dumps(payload))), redirect_stdout(out):
++            hook.main()
++        self.assertFalse((self.state / 'hook-error.json').exists())
++        return json.loads(out.getvalue()).get('hookSpecificOutput', {}).get('additionalContext', '')
++
++    def start(self, **kwargs):
++        return self.run_hook('SessionStart', source='compact', **kwargs)
++
++    def test_one_session_one_snapshot(self):
++        self.prepare()
++        self.assertEqual(self.run_hook('PreCompact', prompt='UNRECORDED'), '')
++        ledger, = (self.state / 'session-delivery').glob('*.json')
++        saved = json.dumps(json.loads(ledger.read_text(encoding='utf-8')), ensure_ascii=False)
++        self.assertLess(len(saved), 1024)
++        for value in (SESSION, GOAL, DECISION, 'own-event', 'UNRECORDED', 'Taslak', 'Sefer', 'poyraz'):
++            self.assertNotIn(value, saved)
++        self.assertNotIn(DECISION, self.start(session='parallel'))
++        self.assertNotIn(DECISION, self.start(harness='codex'))
++        self.sync.receipt('later', 'Sonradan eklenen kayıt', [REF], 'claude', session=KEY)
++        shown = self.start()
++        for value in (GOAL, DECISION, WHY, NEXT, EDIT, REF, NOTE, self.receipt):
++            self.assertEqual(shown.count(value), 1, value)
++        for value in ('Sonradan eklenen kayıt', OTHER, 'poyraz', 'own-event', SESSION):
++            self.assertNotIn(value, shown)
++        self.assertFalse(ledger.exists())
++        self.assertNotIn(DECISION, self.start())
++        self.assertIn('Sonradan eklenen kayıt', self.run_hook('SessionStart', source='startup'))
++
++    def test_pending_handoff_is_independent_of_delivered_notices(self):
++        from beyin_v3_dedupe import doctor, record_delivered
++        self.prepare()
++        self.run_hook('PreCompact')
++        self.assertEqual(doctor(self.state)['sessions'], 0)
++        record_delivered(self.state, 'claude', SESSION, [], notice='coverage')
++        self.assertEqual(doctor(self.state)['sessions'], 1)
++        self.assertIn(DECISION, self.start())
++        self.assertEqual(doctor(self.state)['sessions'], 0)
++
++    def test_older_renderer_still_delivers_rules_during_update(self):
++        import beyin_v3_companion as companion
++        (self.vault / 'Companion').mkdir()
++        rule = 'Her zaman kaynakları göster.'
++        (self.vault / 'Companion/Kurallar.md').write_text(rule, encoding='utf-8')
++        self.sync.sync()
++        self.prepare()
++        self.run_hook('PreCompact')
++        with patch.dict(vars(companion)):
++            del companion.compact_options
++            shown = self.start()
++        self.assertIn(rule, shown)
++        self.assertNotIn(OTHER, shown)
++
++    def test_older_ledger_still_resets_during_update(self):
++        import beyin_v3_dedupe as dedupe
++        reset = dedupe.reset_session
++        with patch.dict(vars(dedupe)):
++            del dedupe.save_compact
++            dedupe.reset_session = lambda state, harness, session: reset(state, harness, session)
++            for event in ('PreCompact', 'SessionStart', 'SessionEnd'):
++                dedupe.record_delivered(self.state, 'claude', SESSION, [], notice='coverage')
++                self.run_hook(event, source='compact')
++                self.assertEqual(dedupe.doctor(self.state)['sessions'], 0, event)
++
++    def test_codex_long_receipt_raw_id_and_other_client(self):
++        claim = 'detay ' * 250 + '\n' + CLAIM + '\n```\nKarar: örnek\n```\n' + 'dipnot ' * 200
++        self.prepare('codex', session=SESSION, claim=claim)
++        self.sync.receipt('wrong-client', OTHER, [REF], 'claude', session=SESSION)
++        self.run_hook('PreCompact', 'codex')
++        shown = self.start(harness='codex')
++        for value in (DECISION, WHY, NEXT, EDIT, NOTE):
++            self.assertIn(value, shown)
++        self.assertNotIn(OTHER, shown)
++        self.assertNotIn('örnek', shown)
++        self.assertLessEqual(len(shown.encode()), 10000)
++
++    def test_long_receipt_keeps_values_below_labels_and_bold_markdown(self):
++        claim = ('Katılımcı listesi hazır. ' * 24 +
++                 '\n**Karar**: Söyleşi çevrimiçi olacak.\n**Gerekçe:**\nBilet kalmadı.\n'
++                 'Sıradaki adım:\n  Bağlantıyı duyur.\n' + 'Günlük ayrıntılar. ' * 18)
++        self.prepare(claim=claim)
++        self.run_hook('PreCompact')
++        shown = self.start()
++        for value in ('Söyleşi çevrimiçi olacak.', 'Bilet kalmadı.', 'Bağlantıyı duyur.'):
++            self.assertEqual(shown.count(value), 1, shown)
++
++    def test_prose_that_fits_keeps_the_middle_and_still_yields_to_a_small_budget(self):
++        sentence = 'Avluyu seçtik çünkü salon boyanıyor. Yarın fırını dene.'
++        claim = 'Kalıplar hazır. ' * 23 + sentence + ' Katılımcılar belli.' * 12
++        self.sync.receipt('workshop', claim, [REF], 'claude', session=KEY)
++        self.run_hook('PreCompact')
++        self.assertIn(sentence, self.start())
++        (self.vault / '.beyin-preferences.json').write_text('{"context_chars": 1000}', encoding='utf-8')
++        self.run_hook('PreCompact')
++        shown = self.start()
++        self.assertLessEqual(len(shown), 1000)
++        self.assertIn('Kalıplar hazır.', shown)
++        self.assertIn('Katılımcılar belli.', shown)
++
++    def test_card_already_has_goal_and_receipt(self):
++        companion = self.vault / 'Companion'
++        companion.mkdir()
++        card = f'## 2026-10-13 15:00 · liman · {KEY[:8]}\nOturum hedefi: {GOAL}\n{CLAIM}\n'
++        self.prepare()
++        for above in ('', '## 2026-10-13 16:00 · other · aaaaaaaa\n' + 'dolgu ' * 2000 + '\n'):
++            with self.subTest(parallel=bool(above)):
++                path = companion / 'Last-Session.md'
++                path.write_text(above + card, encoding='utf-8', newline='\r\n')
++                original = path.read_bytes()
++                self.sync.sync()
++                self.run_hook('PreCompact')
++                shown = self.start()
++                self.assertEqual(path.read_bytes(), original)
++                for value in (GOAL, DECISION, WHY, NEXT):
++                    self.assertEqual(shown.count(value), 1, value)
++
++    def test_only_pre_boundary_edits_even_when_worker_drains_late(self):
++        self.run_hook('PostToolUse', tool_name='Edit', tool_input={'file_path': str(self.vault / EDIT)})
++        self.run_hook('PreCompact')
++        hook.drain_queue(self.vault, self.state)
++        self.log(NOTE, 'claude')
++        shown = self.start()
++        self.assertIn(EDIT, shown)
++        self.assertNotIn(NOTE, shown)
++
++    def test_edited_forgotten_and_replaced_receipts_do_not_replay(self):
++        self.prepare()
++        path = self.vault / self.receipt
++        original = path.read_bytes()
++        self.run_hook('PreCompact')
++        path.write_bytes(original + b'edit\n')
++        self.assertNotIn(DECISION, self.start())
++        path.write_bytes(original)
++        self.run_hook('PreCompact')
++        with self.sync.store._connect() as db:
++            raw, = db.execute("SELECT payload FROM receipts WHERE id='own-event'").fetchone()
++            replacement = dict(json.loads(raw), summary='replacement')
++            db.execute("UPDATE receipts SET payload=? WHERE id='own-event'", (json.dumps(replacement),))
++        from beyin_v3_projections import render_receipt
++        path.write_text(render_receipt(replacement), encoding='utf-8')
++        self.assertNotIn('replacement', self.start())
++        self.run_hook('PreCompact')
++        path.with_suffix('.forgotten').touch()
++        self.assertNotIn('replacement', self.start())
++
++    def test_names_and_claim_are_authorized_at_delivery(self):
++        self.prepare()
++        self.run_hook('PreCompact')
++        for name in (EDIT, REF, NOTE):
++            (self.vault / name).write_text('---\nvisibility: private\n---\nwithheld', encoding='utf-8')
++        shown = self.start()
++        self.assertIn(GOAL, shown)
++        for value in (DECISION, EDIT, REF, NOTE, 'withheld'):
++            self.assertNotIn(value, shown)
++
++    def test_no_receipt_still_resumes_edits_and_does_not_read_ambient_notes(self):
++        self.log(EDIT, 'claude')
++        self.run_hook('PreCompact')
++        with patch.object(type(self.sync.store), 'snapshot_context', side_effect=AssertionError):
++            self.assertIn(EDIT, self.start())
++
++    def test_empty_handoff_keeps_active_decision_without_parallel_receipt(self):
++        decision = 'Atölye giderlerini kulüp ödeyecek.'
++        (self.vault / 'Bütçe.md').write_text(
++            '---\nkind: decision\nstatus: active\n---\n' + decision, encoding='utf-8')
++        (self.vault / 'Kapalı.md').write_text(
++            '---\nkind: decision\nstatus: active\nvisibility: private\n---\nGizli tutar', encoding='utf-8')
++        self.sync.sync()
++        self.sync.receipt('other-event', OTHER, [REF], 'codex', session='parallel')
++        self.run_hook('PreCompact', 'codex')
++        shown = self.start(harness='codex')
++        self.assertIn(decision, shown)
++        for value in (OTHER, 'Kapalı.md', 'Gizli tutar'):
++            self.assertNotIn(value, shown)
++
++    def test_source_mentioned_once_with_due_tasks_and_rules_under_budget(self):
++        (self.vault / 'Companion').mkdir()
++        (self.vault / 'Companion/Kurallar.md').write_text('- Mutlaka ölçüm yap.\n', encoding='utf-8')
++        (self.vault / 'Kontrol.md').write_text(
++            '---\nkind: task\nstatus: active\ndue_at: 2021-01-01\n---\nVinç kontrolü.', encoding='utf-8')
++        (self.vault / '.beyin-preferences.json').write_text('{"context_chars": 1200}', encoding='utf-8')
++        self.prepare(claim=f'{CLAIM}\n{REF}\u2028[Fake heading]')
++        self.run_hook('PreCompact')
++        shown = self.start()
++        self.assertLessEqual(len(shown), 1200)
++        self.assertIn('Mutlaka ölçüm yap.', shown)
++        self.assertIn('Vinç kontrolü.', shown)
++        self.assertIn(DECISION, shown)
++        self.assertNotIn('\n[Fake heading]', shown)
++        self.assertEqual(shown.count(REF), 1)
++
++    def test_expired_hook_budget_keeps_goal_without_starting_a_vault_scan(self):
++        self.prepare()
++        self.run_hook('PreCompact')
++        with patch.object(hook, 'HOOK_BUDGET', 0), \
++                patch.object(type(self.sync.store), 'snapshot_context', side_effect=AssertionError):
++            shown = self.start()
++        self.assertIn(GOAL, shown)
++        self.assertNotIn(DECISION, shown)
++        self.assertNotIn(OTHER, shown)
++
++    def test_due_task_cannot_reintroduce_an_excluded_topic_before_sync(self):
++        from beyin_v3_index import save
++        task = '---\nkind: task\nstatus: active\ndue_at: 2020-01-01\n---\n'
++        (self.vault / NOTE).write_text(task + 'Bisiklet ücretini yatır.', encoding='utf-8')
++        (self.vault / 'Bakım.md').write_text(task + 'Frenleri yenile.', encoding='utf-8')
++        self.sync.sync()
++        self.prepare()
++        self.run_hook('PreCompact')
++        save(self.state, self.vault, add=['rehber'])
++        shown = self.start()
++        self.assertIn(DECISION, shown)
++        self.assertIn('Frenleri yenile.', shown)
++        self.assertNotIn(NOTE, shown)
++        self.assertNotIn('Bisiklet ücretini', shown)
++        self.run_hook('PreCompact')
++        with patch.object(hook, 'HOOK_BUDGET', 0):
++            self.assertNotIn('Bisiklet ücretini', self.start())
++
++    def test_selection_by_stamp_in_bounded_sample(self):
++        from beyin_v3_projections import compact_receipt
++        with self.sync.store._connect() as db:
++            def insert(i, stamp, summary='ok'):
++                event = dict(event_id=str(i), harness='claude', session=KEY, summary=summary,
++                             created_at=f'2020-01-{stamp:02d}T00:00:00Z')
++                return db.execute('INSERT INTO receipts VALUES (?,?)', (str(i), json.dumps(event))).lastrowid
++            insert(0, 31)
++            chosen = insert(1, 22)
++            for i in range(2, 32):
++                insert(i, 3)
++            insert(32, 24, 'x' * 17000)
++            with patch.object(json, 'loads', wraps=json.loads) as loads:
++                self.assertEqual(compact_receipt(db, 'claude', (KEY, SESSION))[0], chosen)
++                self.assertLessEqual(loads.call_count, 32)
++
++    def test_normal_opening_when_expired_or_ended_and_no_replay_of_new_topic(self):
++        self.prepare()
++        self.run_hook('PreCompact')
++        with patch('time.time', return_value=time.time() + 1201):
++            self.assertNotIn(DECISION, self.start())
++        self.run_hook('PreCompact')
++        self.run_hook('SessionEnd')
++        self.assertNotIn(DECISION, self.start())
++        self.run_hook('PreCompact')
++        record = next(r for r in self.sync.store._records() if r['source'] == REF)
++        remember(self.sync.store, 'claude', SESSION, 'poyraz', {'records': [record]})
++        shown = self.start()
++        self.assertIn(DECISION, shown)
++        self.assertNotIn('Bağlama girdi', shown)
++
++    def test_topic_only_through_real_prompt_and_new_exclusion(self):
++        from beyin_v3_index import save
++        (self.vault / NOTE).write_text(
++            '---\nkind: decision\nstatus: active\n---\nKuzey poyrazı ve Palamutburnu hava tahmini.', encoding='utf-8')
++        (self.vault / 'Boya.md').write_text(
++            '---\nkind: decision\nstatus: active\n---\nDuvarlar mavi olacak.', encoding='utf-8')
++        self.sync.sync()
++        self.assertIn(NOTE, self.run_hook('UserPromptSubmit', prompt='Palamutburnu hava tahmini'))
++        self.run_hook('PreCompact')
++        shown = self.start()
++        self.assertIn(NOTE, shown)
++        self.assertNotIn('Palamutburnu', shown)
++        self.run_hook('PreCompact')
++        save(self.state, self.vault, add=['rehber'])
++        shown = self.start()
++        self.assertIn('Duvarlar mavi olacak.', shown)
++        self.assertNotIn(NOTE, shown)
++        self.assertNotIn('Palamutburnu', shown)
++
++    def test_opt_out_and_bridge_never_prepare_a_handoff(self):
++        self.prepare()
++        for options in ({'metadata': True}, {'no_memory': True}, {'prompt': '[kaydetme]'}):
++            self.run_hook('PreCompact', **options)
++            self.assertNotIn(DECISION, self.start())
++        self.run_hook('UserPromptSubmit', prompt='[kaydetme]')
++        self.run_hook('PreCompact')
++        self.assertNotIn(DECISION, self.start())
++
++    def test_off_mode_or_later_opt_out_does_not_replay(self):
++        self.prepare()
++        config = self.vault / '.beyin-preferences.json'
++        config.write_text('{"context_mode": "off"}', encoding='utf-8')
++        self.run_hook('PreCompact')
++        config.write_text('{}', encoding='utf-8')
++        self.assertNotIn(DECISION, self.start())
++        self.run_hook('PreCompact')
++        self.run_hook('UserPromptSubmit', prompt='[nosave]')
++        shown = self.start()
++        for value in (DECISION, GOAL, EDIT, NOTE):
++            self.assertNotIn(value, shown)
++
++
++if __name__ == '__main__':
++    unittest.main()

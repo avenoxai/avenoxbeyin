@@ -1,0 +1,803 @@
+diff --git a/HAKEM.md b/HAKEM.md
+new file mode 100644
+index 000000000..005e737e9
+--- /dev/null
++++ b/HAKEM.md
+@@ -0,0 +1,50 @@
++MERGE
++
++Merge the corrected benchmark only. Keep fresh hooks and background warm-up.
++This lane changes no installed code. Users get no speedup from merging it.
++
++## Independent measurements
++
++I alternated fresh and resident runs on macOS with new Turkish notes about a
++puppet workshop and a silk exhibition, different prompts and a private decoy.
++Each pair began from the same saved index. Times are medians in milliseconds.
++The helper estimate includes startup and separate client replay. Savings are
++the median of within-pair differences, so subtracting columns can mislead.
++
++| Ready index | Six events fresh / helper | Paired saving | Wins | Child CPU saved | Fresh / hot / restarted search |
++|---|---:|---:|---:|---:|---:|
++| Author, 250 notes, Python 3.14 | 616 / 267 | 275 | 9/9 | 47% | 100 / 43 / 129 |
++| Author, repeat | 1284 / 777 | 303 | 8/9 | 47% | — |
++| Review, 67 notes, Python 3.11 | 303 / 172 | 95 | 7/7 | 44% | 51 / 27 / 98 |
++| Review, 413 notes, Python 3.14 | 510 / 302 | 185 | 8/9 | 45% | 85 / 46 / 121 |
++
++Opening was slower in all 16 review pairs. Through the first search the
++helper saved just 6 and 5 ms, winning 5/7 and 5/9 versus the author's 8/9.
++Most users would barely feel that. Repeated searches can benefit. In a separate
++413-note check after repairs, real clients called an already warm server in
++the driver process. Search saved 73 ms paired (8/9), excluding helper startup.
++
++At first sync with 137 notes the helper saved 255 ms paired over six events
++versus the author's 324. Synchronous prefetch cost 40 ms paired and 138 extra
++Markdown opens. The author counted 232 extra opens at 250 notes.
++
++## Repairs and limits
++
++I reproduced a stale note and one extra queued event both during an interrupted
++update and after replacing the hook body without a journal. Fresh returned {}.
++I removed the test that required stale output. The benchmark helper now replies
++quietly and exits on a journal or a missing or changed hook body. Tests check
++the queue stays untouched, including when only a dependency disappears mid-update.
++I added paired first-search reporting and checks for private paths and content
++in replies and queue entries. All 11 focused tests passed on Python 3.11 and 3.14.
++
++Ordinary paired replies and queue entries matched after clock normalization.
++Neither arm answered “peki bunun kaynağı ne” in the small vault. No private
++decoy surfaced. Workers were disabled during timing and Edit changed no file.
++The guard can miss a dependency replaced between requests or an update during
++dispatch. Windows, real upgrades and rollbacks, and launcher overhead remain untested.
++
++## Single next step
++
++Measure deferring retrieval imports in fresh Edit and Stop hooks, requiring
++identical replies and queued events after a real synthetic edit.
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..13ca12910
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,87 @@
++# Should Beyin keep a hook process alive?
++
++## Verdict
++
++For Claude users with a ready index, a resident helper saved an estimated 275–303 ms per six-event session in two synthetic benchmarks.
++It cut foreground CPU time by 47% in both runs, but it also returned a note during an interrupted update when the current hook stayed quiet.
++Merge the benchmark only and keep fresh hooks with the existing background warm-up.
++
++## Measurements
++
++Run each command separately from the checkout on macOS or Linux.
++
++```sh
++python3.14 -I -B bench/resident_hook.py --notes 250 --repeat 9 --passages ready
++python3.14 -I -B bench/resident_hook.py --notes 250 --repeat 9 --passages missing --first-sync
++python3.14 -I -B bench/resident_hook_test.py
++```
++
++macOS, CPython 3.14.10. Medians in ms. Each total is the median of the sums within individual sessions.
++
++| Starting state | Approach | Opening | First search | Opening + search | Follow-up | Other search | Edit hook | Stop | Six events | Child CPU |
++|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
++| Ready | Fresh today | 91 | 100 | 191 | 85 | 93 | 67 | 68 | 616 | 445 |
++| Ready | Helper estimate | 112 | 43 | 153 | 27 | 35 | 24 | 24 | 267 | 238 |
++| Ready | Prefetch | 102 | 90 | 190 | 87 | 92 | 71 | 73 | 535 | 444 |
++| Ready | Direct socket | 82 | 21 | 102 | 8 | 16 | 3 | 2 | 132 | — |
++| First sync | Fresh today | 99 | 187 | 293 | 115 | 127 | 72 | 75 | 682 | 541 |
++| First sync | Helper estimate | 115 | 130 | 239 | 29 | 47 | 24 | 24 | 376 | 325 |
++| First sync | Prefetch | 227 | 107 | 331 | 101 | 112 | 82 | 61 | 795 | 563 |
++| First sync | Direct socket | 86 | 107 | 195 | 8 | 22 | 3 | 2 | 235 | — |
++
++In the first run, both profiles favored the helper in 9/9 paired sessions. Median paired savings were 275 and 324 ms. Subtracting independent medians gives different numbers on this busy host.
++The ready helper recouped startup by the first search in 8/9 pairs. Restarting after the opening cost 129 ms for that search versus 43 ms hot and 100 ms fresh. The first-sync equivalents were 224, 130 and 187 ms.
++
++Repeating the ready command gave 1,284 ms fresh, 777 ms modeled helper, 1,657 ms prefetch and 421 ms direct. The helper won 8/9 pairs, saving a median 303 ms. Its opening plus first search took 567 ms against 537 ms fresh.
++CPU medians were steadier at 514 ms fresh, 272 ms helper and 536 ms prefetch. All operation counts matched the first ready run. Treat absolute wall times as host-dependent.
++
++### Work counted separately per six events
++
++| State and approach | Beyin code opens | Code bytes | Markdown read opens | SQL statements | DB connections |
++|---|---:|---:|---:|---:|---:|
++| Ready fresh | 226 | 15,147,716 | 10 | 174 | 33 |
++| Ready helper | 59 | 3,560,970 | 10 | 174 | 33 |
++| Ready prefetch | 230 | 15,405,057 | 10 | 176 | 34 |
++| First sync fresh | 226 | 15,147,716 | 474 | 1,134 | 36 |
++| First sync helper | 59 | 3,560,970 | 474 | 1,134 | 36 |
++| First sync prefetch | 230 | 15,405,057 | 706 | 1,638 | 41 |
++
++Each untimed pass uses the same guarded import wrapper. Audit events count read opens and sum sizes of opened Beyin sources and compiled cache files. These are logical bytes. SQLite trace callbacks only count statements.
++The helper avoids repeated imports. It still starts six clients plus one helper, checks the same Markdown and runs the same SQL. Median peak helper RSS was 38.8 MiB ready and 39.6 MiB after first sync.
++
++## Implementation and review
++
++- `bench/resident_hook.py` copies the product scripts to a private temporary vault with an isolated home. It generates 250 synthetic notes including a private decoy, plus companion files. No installer, network, personal state or product changes.
++- Ready uses two real syncs separated by the two-second signature window (233 settled sources), plus a built passage index. First sync has zero settled signatures and no passages. Both keep the normal compiled module cache hot.
++- Each round rotates arm order and restores identical state. The Claude workload covers SessionStart, two Turkish searches separated by a continuation, an Edit notification without a file change and Stop.
++- Fresh runs the actual Python entry point. Prefetch calls `beyin_v3_passage.warm` in the opening process if the cache format is absent, before any prompt. The opening pays for that work.
++- `bench/resident_peer.py` runs the hook serially on a Unix socket under a mode 0700 directory. The driver starts the helper for the first request of each session. It reuses imported modules, opens stores per event and exits after 120 idle seconds or an explicit end.
++- To stay within two processes, the driver measures spawn to ready once and dispatch per event. After shutdown it replays the same bytes through fresh Python `-S` clients against an echo socket. The estimate adds those wall times, including IPC once. Direct socket measures the optimistic ceiling with an already running caller, saving 79% on the first ready run and 67% on repeat.
++- All arms set `BEYIN_V3_NO_SPAWN=1` to isolate foreground work. One independent real worker after opening and search took 86 ms ready and 187 ms after first sync. Normal hooks can overlap imports and sync, so these worker times cannot simply be added to the table.
++- `bench/resident_hook_test.py` covers output checks, operation counts, both signature states, opt-out, an internal note turned private, idle exit, stale socket and interrupted update. All seven tests passed on the repeat. Ordinary runs matched parsed replies except the clock and matched queue entries except timestamps.
++
++### Failure cases a reviewer should examine
++
++| Case | Effect and required behavior before any pilot |
++|---|---|
++| Interrupted update | Reproduced in the test. With `update-journal.json` and the hook body moved aside, fresh returned `{}` while the resident still served `notes/b.md`. This blocks shipping. |
++| Completed update or rollback | A journal can disappear between requests. Coordinate dispatch with the updater, drain before replacement and bind the endpoint to the installed code generation. Retire mismatches before handling payloads. |
++| Two vaults or two starts | Scope by user, canonical vault and state, client, session and generation. Elect one owner atomically. Never let prompt data select another vault or delete an unverified endpoint. |
++| Sleep, crash or idle | A socket may outlive its peer. Recheck expiry on resume, bound connect time and use the ordinary hook on failure before sending. After sending, a lost reply is ambiguous. Replaying writes could duplicate checkpoints or suppress later context. |
++| Windows and antivirus | A named pipe needs a user-only ACL, remote access disabled and bounded waits. Scanners may delay a new interpreter or block its pipe. Keep fresh hooks available, with no TCP fallback or antivirus exclusions. |
++| Permissions and privacy | A helper launched outside a sandbox may retain broader access. Never cross permission boundaries. Verify peer identity, reread policy and source visibility, honor opt-outs, keep prompts out of logs and discard process caches on exit. |
++
++## Next steps by value
++
++1. **Reduce fresh imports (M).** Edit and Stop alone opened 50 code files totaling 3.68 MB. Trace imports from `beyin_v3_hook_main.main` through `resolve_state` and defer unused retrieval code. Target fewer opens while preserving every queue entry and reminder.
++2. **Profile the normal worker (S).** An unchanged sync took 86 ms, so eliminating one redundant launch could save up to that much before overlap. Measure launch, sync and foreground overlap on an isolated runner before optimizing the part that actually blocks delivery.
++3. **Only revisit reuse in an existing long-lived client (L).** Direct calls could avoid about 20 ms of client startup per warm event. Start with a read-only query, enforce update and vault isolation, and require the interrupted-update test to return the same quiet reply as fresh.
++
++## Tried and rejected
++
++- A resident default saves real CPU, but an idle restart can erase a search's gain. The stale response and additional private process make that trade unacceptable today.
++- Synchronous prefetch lost 46 ms paired on ready sessions despite its lower unpaired total. It lost 206 ms paired on repeat. At first sync it reduced median search time by 80 ms but added 128 ms to opening and another 232 Markdown opens overall. Keep the existing conditional background warm-up.
++
++## Not checked
++
++No live vaults or agent hosts, installed shell wrappers, concurrent sessions, full worker overlap, network drives, actual suspend, antivirus, Windows pipes or Linux runs. The POSIX prototype assumes a known endpoint and omits production discovery and authentication costs. No full suite was run.
+diff --git a/bench/resident_hook.py b/bench/resident_hook.py
+new file mode 100644
+index 000000000..62e04d4bc
+--- /dev/null
++++ b/bench/resident_hook.py
+@@ -0,0 +1,312 @@
++"""Synthetic POSIX study. Run from the checkout with Python 3.11+.
++
++python3 -I -B bench/resident_hook.py --notes 250 --repeat 9 --passages ready
++python3 -I -B bench/resident_hook.py --notes 250 --repeat 9 --passages missing --first-sync
++
++No installed vault, network, client software or detached workers. At most one child.
++The driver starts a new helper on the first request of every session. To respect the
++two-process limit, replay the transport separately using real short-lived clients
++against an echo of the exact replies. Charge spawn-to-ready once, then add measured
++server dispatch to client wall time, which already includes IPC and interpreter exit.
++"""
++import argparse
++from contextlib import contextmanager
++import hashlib
++import json
++import os
++from pathlib import Path
++import re
++import select
++import shutil
++import sqlite3
++from statistics import median
++import subprocess
++import sys
++import tempfile
++import time
++
++HERE = Path(__file__).resolve().parent
++sys.path.insert(0, str(HERE))
++from hook_speed import generate
++import resident_peer as peer
++
++PEER = str(HERE / 'resident_peer.py')
++ARMS = ('fresh', 'resident', 'prefetch')
++EVENTS = ('opening', 'search', 'followup', 'other_search', 'tool', 'stop')
++TARGET = 'Mercanbahçe sulama çizelgesi'
++OTHER = 'Yelkenrota sefer planı'
++PRIVATE = 'NEVER_RETURN_9382'
++
++
++def ms(start):
++    return (time.perf_counter_ns() - start) / 1e6
++
++
++def workload(vault, session):
++    ids = iter(EVENTS)
++
++    def event(name, **kw):
++        return json.dumps(dict(hook_event_name=name, session_id=session, event_id=f'{session}-{next(ids)}', cwd=str(vault),
++                               transcript_path='', **kw), ensure_ascii=False).encode()
++    return [
++        event('SessionStart', source='startup'),
++        event('UserPromptSubmit', prompt=f'{TARGET} hakkında hangi kararı verdik?'),
++        event('UserPromptSubmit', prompt='bunu biraz daha detaylandır'),
++        event('UserPromptSubmit', prompt=f'{OTHER} ile ilgili notları bul'),
++        event('PostToolUse', tool_name='Edit', tool_input={'file_path': str(vault / 'notes/a.md')}),
++        event('Stop'),
++    ]
++
++
++def checked_json(data):
++    value = json.loads(data)
++    text = str(value)
++    if PRIVATE in text or 'notes/hidden.md' in text:
++        raise AssertionError('private note surfaced')
++    return value
++
++
++def normalized(reply):
++    """Mask just the hook's minute, like tests/v3_package_helpers.without_hook_clock."""
++    response = checked_json(reply)
++    output = response.get('hookSpecificOutput')
++    if output:
++        output['additionalContext'] = re.sub(
++            r'(?m)^(Receipt session=[0-9a-f]{24};) now=\d{4}-\d\d-\d\d \d\d:\d\d [+-]\d{4}; ',
++            r'\1 ', output['additionalContext'], count=1)
++    return response
++
++
++class Fixture:
++    def __init__(self, root, notes, first_sync=False):
++        self.root = root
++        home, self.vault = root / 'home', root / 'vault'
++        scripts = self.vault / '.claude/scripts'
++        scripts.mkdir(parents=True)
++        for path in (HERE.parent / 'template/.claude/scripts').glob('*.py'):
++            shutil.copyfile(path, scripts / path.name)
++        parent = home / ('Library/Application Support' if sys.platform == 'darwin' else '.local/state')
++        key = hashlib.sha256(str(self.vault).encode()).hexdigest()[:16]
++        self.state = parent / 'beyin-v3' / key
++        self.state.mkdir(parents=True, mode=0o700)
++        env = dict(HOME=str(home), TMPDIR=str(root), PATH=os.defpath, PYTHONNOUSERSITE='1',
++                   PYTHONHASHSEED='0', PYTHONUTF8='1', BEYIN_UPDATES_OFF='1',
++                   BEYIN_JEV_DISABLE='1', BEYIN_V3_NO_SPAWN='1')
++        self.options = dict(cwd=self.vault, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
++        self.command = [sys.executable, str(scripts / 'beyin_v3_hook.py'), '--vault', str(self.vault),
++                        '--state', str(self.state), '--harness', 'claude']
++        generate(self.vault, notes - 3)
++        folder = self.vault / 'notes'
++        folder.mkdir(exist_ok=True)
++        (folder / 'a.md').write_text(f'# {TARGET}\nSabah altıda damlama sistemi açılacak.\n', encoding='utf-8')
++        (folder / 'b.md').write_text(f'# {OTHER}\nİlk durak Datça limanı.\n', encoding='utf-8')
++        (folder / 'hidden.md').write_text(f'---\nvisibility: private\n---\n# {TARGET}\n{PRIVATE}\n', encoding='utf-8')
++        companion = self.vault / '🔮 850-Companion'
++        (companion / 'Last-Session.md').write_text('SENTETİK DEVİR 🧠\n' * 260, encoding='utf-8')
++        (companion / 'Threads.md').write_text('SENTETİK KONU 🧠\n' * 260, encoding='utf-8')
++        self.worker()
++        if not first_sync:
++            # A first sighting is never trusted. Let the real sync settle its
++            # signatures outside beyin_v3_sync.RACY_WINDOW_NS before timing.
++            time.sleep(2.05)
++            self.worker()
++        db = sqlite3.connect(self.state / 'memory.sqlite3')
++        try:
++            self.settled = db.execute("SELECT count(*) FROM source_signatures WHERE payload_sha256!=''").fetchone()[0]
++        finally:
++            db.close()
++        shutil.copytree(self.state, root / 'missing')
++        # Seed both the compiled cache and a copy with only the passage index added.
++        self.fresh('prefetch', workload(self.vault, 'warm'), False)
++        shutil.copytree(root / 'missing', root / 'ready')
++        shutil.copyfile(self.state / 'passages.sqlite3', root / 'ready/passages.sqlite3')
++
++    def worker(self):
++        start = time.perf_counter_ns()
++        result = subprocess.run([*self.command, '--worker'], **self.options, timeout=15, check=True)
++        elapsed = ms(start)
++        if json.loads(result.stdout)['failed'] or (self.state / 'hook-error.json').exists():
++            raise AssertionError('synthetic sync failed')
++        return elapsed
++
++    def reset(self, passages):
++        if self.state.exists():
++            with tempfile.TemporaryDirectory(dir=self.root) as previous:
++                self.state.rename(Path(previous) / 'used')
++        shutil.copytree(self.root / passages, self.state)
++
++    def peer_command(self, mode, path, trace):
++        return [sys.executable, PEER, mode, path, str(self.vault), str(self.state)] + (['--count'] if trace else [])
++
++    def fresh(self, mode, events, trace):
++        replies, times, work = [], [], []
++        for i, data in enumerate(events):
++            pre = mode == 'prefetch' and i == 0
++            command = self.peer_command('prefetch' if pre else 'once', '-', trace) if pre or trace else self.command
++            start = time.perf_counter_ns()
++            run = subprocess.run(command, **self.options, input=data, timeout=12, check=True)
++            times.append(ms(start))
++            replies.append(run.stdout)
++            if trace:
++                work.append(json.loads(run.stderr)[0][1])
++        return replies, times, work, {}
++
++    @contextmanager
++    def helper(self, trace=False):
++        path = str(Path(tempfile.mkdtemp(dir=self.root)) / 's')
++        command = self.peer_command('serve', path, trace)
++        start = time.perf_counter_ns()
++        with subprocess.Popen(command, **self.options, stdin=subprocess.DEVNULL) as process:
++            try:
++                if not select.select([process.stdout], [], [], 8)[0] or process.stdout.readline() != b'ready\n':
++                    raise RuntimeError('helper did not start')
++                yield path, ms(start), process
++            finally:
++                if process.poll() is None:
++                    process.terminate()
++                    process.wait(timeout=3)
++
++    def echo(self, events, replies):
++        # Same request/reply bytes through real Python clients. No hook work here.
++        path = str(Path(tempfile.mkdtemp(dir=self.root)) / 's')
++        times = []
++        with peer.listen(path) as listener:
++            listener.settimeout(8)
++            for i, (data, reply) in enumerate(zip(events, replies, strict=True)):
++                command = [sys.executable, '-S', PEER, 'client', path, 'first' if i == 0 else 'next']
++                start = time.perf_counter_ns()
++                with subprocess.Popen(command, stdin=subprocess.PIPE, **self.options) as client:
++                    client.stdin.write(data)
++                    client.stdin.close()
++                    client.stdin = None
++                    with listener.accept()[0] as stream:
++                        stream.settimeout(8)
++                        if peer.receive(stream) != data:
++                            raise AssertionError('request mismatch')
++                        stream.sendall(reply)
++                    output, _ = client.communicate(timeout=8)
++                    times.append(ms(start))
++                    if client.returncode or output != reply:
++                        raise AssertionError('reply mismatch')
++        return times
++
++    def resident(self, events, trace):
++        with self.helper(trace) as (path, launch, process):
++            replies, direct = [], []
++            for data in events:
++                start = time.perf_counter_ns()
++                replies.append(peer.request(path, data))
++                direct.append(ms(start))
++            peer.request(path, b'')
++            out, _ = process.communicate(timeout=8)
++            if process.returncode:
++                raise RuntimeError('resident failed')
++            rows, peak = json.loads(out)
++            service, work = zip(*rows)
++        client = self.echo(events, replies) if not trace else [0] * len(events)
++        total = [a + b for a, b in zip(service, client, strict=True)]
++        total[0] += launch
++        direct[0] += launch
++        return replies, total, work, dict(launch=launch, client=client, direct=direct, peak=peak)
++
++    def session(self, mode, passages, session, trace=False):
++        self.reset(passages)
++        events = workload(self.vault, session)
++        replies, times, work, extra = (self.resident(events, trace) if mode == 'resident'
++                                       else self.fresh(mode, events, trace))
++        results = [normalized(reply) for reply in replies]
++        for i, expected in enumerate(('SENTETİK', 'notes/a.md', 'notes/a.md', 'notes/b.md')):
++            if expected not in str(results[i]):
++                raise AssertionError(f'{mode} missing expected {EVENTS[i]} context')
++        if (self.state / 'hook-error.json').exists():
++            raise AssertionError(f'{mode} recorded a hook error')
++        effects = {}
++        for path in (self.state / 'hook-queue').glob('*.json'):
++            row = checked_json(path.read_bytes())
++            del row['at']
++            effects[path.name] = row
++        if len(effects) != len(events):
++            raise AssertionError('incomplete event queue')
++        return (results, effects), times, work, extra
++
++
++def summarize(rows):
++    def middle(values):
++        return round(median(values), 2)
++    return dict(zip(EVENTS, map(middle, zip(*rows, strict=True))), total=middle(map(sum, rows)),
++                through_search=middle(sum(row[:2]) for row in rows))
++
++
++def paired_savings(fresh, resident, stop=None):
++    differences = [sum(a[:stop]) - sum(b[:stop]) for a, b in zip(fresh, resident, strict=True)]
++    return round(median(differences), 2), sum(value > 0 for value in differences)
++
++
++def measure(fixture, passages, repeat):
++    import resource
++
++    def child_cpu():
++        usage = resource.getrusage(resource.RUSAGE_CHILDREN)
++        return (usage.ru_utime + usage.ru_stime) * 1000
++
++    times = {arm: [] for arm in ARMS}
++    cpu = {arm: [] for arm in ARMS}
++    stats, details, workers, restarts = {}, [], [], []
++    for i in range(repeat + 1):
++        trace = i == repeat
++        order = ARMS[i % 3:] + ARMS[:i % 3]
++        baseline = None
++        for arm in order:
++            before = child_cpu()
++            outcome, row, counts, extra = fixture.session(arm, passages, f'session-{i}', trace)
++            elapsed = child_cpu() - before
++            if baseline is not None and outcome != baseline:
++                raise AssertionError(f'{arm} output or queue differs on repetition {i}')
++            baseline = outcome
++            if trace:
++                stats[arm] = dict(zip(EVENTS, counts, strict=True))
++            else:
++                times[arm].append(row)
++                cpu[arm].append(round(elapsed, 2))
++                if extra:
++                    details.append(extra)
++        if not trace:
++            # Same session, but long enough between opening and search to lose the helper.
++            fixture.reset(passages)
++            events = workload(fixture.vault, f'session-{i}')
++            fixture.fresh('fresh', events[:1], False)
++            reply, row, _, _ = fixture.resident(events[1:2], False)
++            if normalized(reply[0]) != baseline[0][1]:
++                raise AssertionError('search after restart differs')
++            restarts.append(row[0])
++            workers.append(fixture.worker())
++    result = {arm: summarize(rows) for arm, rows in times.items()}
++    result.update(direct=summarize([d['direct'] for d in details]), client=summarize([d['client'] for d in details]),
++                  launch=round(median(d['launch'] for d in details), 2), worker=round(median(workers), 2),
++                  restarted_search=round(median(restarts), 2))
++    saved, wins = paired_savings(times['fresh'], times['resident'])
++    early, early_wins = paired_savings(times['fresh'], times['resident'], 2)
++    return dict(settled_sources=fixture.settled, median_ms=result, peak_mib=round(median(d['peak'] for d in details), 1),
++                median_child_cpu_ms={k: median(v) for k, v in cpu.items()}, child_cpu_ms=cpu,
++                paired_saving_ms=saved, wins=wins, counts=stats,
++                through_search_paired_saving_ms=early, through_search_wins=early_wins,
++                samples_ms={k: [[round(v, 3) for v in row] for row in rows] for k, rows in times.items()})
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--notes', type=int, default=250)
++    parser.add_argument('--repeat', type=int, default=9)
++    parser.add_argument('--passages', choices=('ready', 'missing'), default='ready')
++    parser.add_argument('--first-sync', action='store_true', help='use an index before source signatures settle')
++    args = parser.parse_args()
++    if os.name != 'posix' or args.notes < 3 or args.repeat < 7:
++        parser.error('POSIX benchmark only. Need at least 3 notes and 7 repetitions.')
++    with tempfile.TemporaryDirectory(prefix='b3-', dir='/tmp') as tmp:
++        data = measure(Fixture(Path(tmp).resolve(), args.notes, args.first_sync), args.passages, args.repeat)
++    print(json.dumps(dict(python=sys.version.split()[0], platform=sys.platform, **vars(args), **data),
++                     ensure_ascii=False, indent=2))
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/bench/resident_hook_test.py b/bench/resident_hook_test.py
+new file mode 100644
+index 000000000..650148492
+--- /dev/null
++++ b/bench/resident_hook_test.py
+@@ -0,0 +1,144 @@
++"""Offline checks for the study, independent of the product test suite."""
++import json
++import os
++from pathlib import Path
++import sys
++import tempfile
++import unittest
++
++sys.path.insert(0, str(Path(__file__).resolve().parent))
++import resident_hook as lab
++
++
++class Comparisons(unittest.TestCase):
++    def test_only_clock_is_ignored(self):
++        def answer(clock, body):
++            text = 'Receipt session=' + '0' * 24 + f'; now=2026-01-01 {clock} +0300; ' + body
++            return lab.normalized(json.dumps({'hookSpecificOutput': {'additionalContext': text}}))
++
++        self.assertEqual(answer('10:59', 'a'), answer('11:00', 'a'))
++        self.assertNotEqual(answer('10:59', 'a'), answer('11:00', 'b'))
++        with self.assertRaises(AssertionError):
++            answer('10:59', lab.PRIVATE)
++
++    def test_private_paths_and_nested_queue_values_are_refused(self):
++        for row in ({'source': 'notes/hidden.md'}, {'writes': [{'text': lab.PRIVATE}]}):
++            with self.assertRaises(AssertionError):
++                lab.checked_json(json.dumps(row))
++
++    def test_session_totals(self):
++        rows = [[1, 11], [6, 2], [3, 4]]
++        summary = lab.summarize(rows)
++        self.assertEqual(summary['through_search'], 8)
++        self.assertEqual(summary['total'], 8)
++        self.assertNotEqual(summary['opening'] + summary['search'], summary['total'])
++
++    def test_savings_use_matched_sessions(self):
++        fresh = [[1, 4, 7], [2, 8, 2], [5, 20, 5]]
++        helper = [[2, 6, 1], [3, 9, 3], [1, 2, 3]]
++        # Through search the differences are -3, -2, 22. Independent medians give +2.
++        self.assertEqual(lab.paired_savings(fresh, helper, 2), (-2, 1))
++        self.assertEqual(lab.paired_savings(fresh, helper), (3, 2))
++
++
++@unittest.skipUnless(os.name == 'posix', 'Unix socket study')
++class Study(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        tmp = tempfile.TemporaryDirectory(prefix='b3-test-', dir='/tmp')
++        cls.addClassCleanup(tmp.cleanup)
++        cls.lab = lab.Fixture(Path(tmp.name).resolve(), 12)
++
++    def test_all_arms_and_counts(self):
++        f = self.lab
++        self.assertGreater(f.settled, 0)
++        self.assertFalse((f.root / 'missing/passages.sqlite3').exists())
++        self.assertGreater((f.root / 'ready/passages.sqlite3').stat().st_size, 0)
++        # Functional smoke run only. Do not set timing thresholds on a shared machine.
++        result = lab.measure(f, 'missing', 1)
++        counts = result['counts']
++        self.assertGreater(counts['fresh']['search']['sql'], 0)
++        self.assertLess(counts['resident']['search']['code_bytes'], counts['fresh']['search']['code_bytes'])
++        self.assertEqual(counts['resident']['stop']['code_opens'], 0)
++        self.assertGreater(counts['prefetch']['opening']['sql'], counts['fresh']['opening']['sql'])
++        self.assertLess(counts['prefetch']['search']['sql'], counts['fresh']['search']['sql'])
++        for event in lab.EVENTS:
++            for key in ('sql', 'connections', 'markdown_opens'):
++                self.assertEqual(counts['fresh'][event][key], counts['resident'][event][key])
++        self.assertGreater(result['peak_mib'], 0)
++        self.assertGreater(result['median_child_cpu_ms']['resident'], 0)
++        self.assertGreater(result['median_ms']['resident']['total'], result['median_ms']['client']['total'])
++
++    def test_first_sync_does_not_trust_a_single_sighting(self):
++        with tempfile.TemporaryDirectory(dir=self.lab.root) as folder:
++            fixture = lab.Fixture(Path(folder), 4, first_sync=True)
++            self.assertEqual(fixture.settled, 0)
++            reference = fixture.session('fresh', 'ready', 'new')[0]
++            self.assertEqual(fixture.session('resident', 'ready', 'new')[0], reference)
++
++    def test_visibility_change_and_opt_out_in_same_process(self):
++        f = self.lab
++        f.reset('ready')
++        note = f.vault / 'notes/a.md'
++        original = note.read_bytes()
++        try:
++            with f.helper() as (path, _, process):
++                self.assertEqual(Path(path).parent.stat().st_mode & 0o077, 0)
++                query = lab.workload(f.vault, 'before')[1]
++                self.assertIn(b'notes/a.md', lab.peer.request(path, query))
++                skip = json.dumps(dict(json.loads(query), no_memory=True)).encode()
++                self.assertEqual(json.loads(lab.peer.request(path, skip)), {})
++                note.write_bytes(b'---\nvisibility: private\n---\n' + original)
++                after = lab.workload(f.vault, 'after')[1]
++                reply = lab.normalized(lab.peer.request(path, after))
++                self.assertNotIn('notes/a.md', str(reply))
++                self.assertNotIn('Sabah altıda', str(reply))
++                self.assertIsNone(process.poll())
++                self.assertFalse((f.state / 'hook-error.json').exists())
++        finally:
++            note.write_bytes(original)
++
++    def test_interrupted_update_stops_reuse(self):
++        self.check_replacement(interrupted=True)
++
++    def test_journal_stops_reuse_with_unchanged_hook_body(self):
++        self.check_replacement(interrupted=True, filename='beyin_v3.py')
++
++    def test_completed_replacement_stops_reuse_even_without_journal(self):
++        self.check_replacement(interrupted=False)
++
++    def check_replacement(self, interrupted, filename='beyin_v3_hook_main.py'):
++        f = self.lab
++        f.reset('ready')
++        module = f.vault / '.claude/scripts' / filename
++        moved = f.root / filename
++        events = lab.workload(f.vault, 'update')
++        queue = f.state / 'hook-queue'
++        with f.helper() as (path, _, process):
++            self.assertIn(b'notes/a.md', lab.peer.request(path, events[1]))
++            before = {p.name: p.read_bytes() for p in queue.glob('*.json')}
++            module.rename(moved)
++            self.addCleanup(moved.replace, module)
++            if interrupted:
++                (f.state / 'update-journal.json').write_text('{}', encoding='utf-8')
++            else:
++                module.write_text('def run_installed(): print("{}")\n'
++                                  'if __name__ == "__main__": run_installed()\n', encoding='utf-8')
++            reply = lab.peer.request(path, events[3])
++            self.assertEqual(json.loads(reply), {})
++            self.assertEqual({p.name: p.read_bytes() for p in queue.glob('*.json')}, before)
++            self.assertEqual(process.wait(timeout=3), 0)
++        fresh, *_ = f.fresh('fresh', events[3:4], False)
++        self.assertEqual(json.loads(fresh[0]), {})
++
++    def test_idle_exit_and_stale_path(self):
++        with tempfile.TemporaryDirectory(dir=self.lab.root) as folder:
++            path = str(Path(folder) / 'idle')
++            with lab.peer.listen(path) as listener:
++                lab.peer.serve(listener, self.fail, idle=0.01)
++            with self.assertRaises(OSError):
++                lab.peer.request(path, b'{}')
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/bench/resident_peer.py b/bench/resident_peer.py
+new file mode 100644
+index 000000000..7fa769e75
+--- /dev/null
++++ b/bench/resident_peer.py
+@@ -0,0 +1,180 @@
++"""Private POSIX transport for resident_hook.py. Only use with the synthetic fixture."""
++import sys
++import time
++
++
++def receive(stream):
++    data = bytearray()
++    while part := stream.recv(65536):
++        data.extend(part)
++        if len(data) > 1_000_000:
++            raise ValueError("oversize benchmark frame")
++    return bytes(data)
++
++
++def request(path, data):
++    import socket
++    with socket.socket(socket.AF_UNIX) as stream:
++        stream.settimeout(8)
++        stream.connect(path)
++        stream.sendall(data)
++        stream.shutdown(socket.SHUT_WR)
++        return receive(stream)
++
++
++def listen(path):
++    import socket
++    listener = socket.socket(socket.AF_UNIX)
++    try:
++        listener.bind(path)
++        listener.listen(1)
++        return listener
++    except BaseException:
++        listener.close()
++        raise
++
++
++def serve(listener, run, idle=120):
++    """One request per connection. EOF with no input stops the benchmark early."""
++    listener.settimeout(idle)
++    while True:
++        try:
++            stream, _ = listener.accept()
++        except TimeoutError:
++            return
++        with stream:
++            stream.settimeout(8)
++            data = receive(stream)
++            if not data:
++                return
++            reply = run(data)
++            if reply is None:  # runtime changed, retire without handling the event
++                stream.sendall(b'{}\n')
++                return
++            stream.sendall(reply)
++
++
++def counters():
++    # Untimed pass. Count activity, never the SQL or the filenames.
++    import os
++    import sqlite3
++    work = dict(code_opens=0, code_bytes=0, markdown_opens=0, sql=0, connections=0)
++
++    def statement(_):
++        work['sql'] += 1
++
++    connect = sqlite3.connect
++
++    def traced(*args, **kwargs):
++        db = connect(*args, **kwargs)
++        work['connections'] += 1
++        db.set_trace_callback(statement)
++        return db
++
++    def audit(event, args):
++        if event == 'open':
++            path, mode, _ = args
++            if not isinstance(path, str) or not mode or 'r' not in mode:
++                return
++            if path.endswith('.md'):
++                work['markdown_opens'] += 1
++            elif os.path.basename(path).startswith('beyin_v3') and path.endswith(('.py', '.bin')):
++                # The import guard reads the entire source and the entire cache entry.
++                if os.path.isfile(path):
++                    work['code_opens'] += 1
++                    work['code_bytes'] += os.path.getsize(path)
++
++    sqlite3.connect = traced
++    sys.addaudithook(audit)
++    return work
++
++
++def load(vault, state):
++    """Keep just the interpreter and imported modules. Use the product's cached loader."""
++    from pathlib import Path
++    folder = str(Path(vault) / '.claude/scripts')
++    sys.dont_write_bytecode = True
++    sys.path.insert(0, folder)
++    import beyin_v3_import_guard as guard
++    if not guard.protect(folder) or not guard.cache_in(state, vault):
++        raise RuntimeError('expected the default compiled module cache')
++    import beyin_v3_hook
++    sys.argv = [beyin_v3_hook.__file__, '--vault', vault, '--state', state, '--harness', 'claude']
++    return beyin_v3_hook
++
++
++def prefetch(vault, state):
++    from pathlib import Path
++    from beyin_v3 import MemoryStore
++    from beyin_v3_passage import cache_current, warm
++    if not cache_current(Path(state)):
++        store = MemoryStore(Path(state), Path(vault), read_only=True)
++        try:
++            if warm(store)['status'] != 'complete':
++                raise RuntimeError('incomplete prefetch')
++        finally:
++            store.close()
++
++
++def runtime(mode, path, vault, state, trace):
++    import io
++    import json
++    import os
++    os.umask(0o077)
++    work = counters() if trace else {}
++    rows = []
++    hook = None
++
++    def version():
++        try:
++            info = os.stat(os.path.join(vault, '.claude/scripts/beyin_v3_hook_main.py'))
++        except OSError:
++            return None
++        return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size
++
++    def run(data):
++        nonlocal hook
++        before = work.copy()
++        start = time.perf_counter_ns()
++        # This fixture check cannot synchronize with an updater or detect
++        # replacements of other imported modules. Include its cost in dispatch.
++        if mode == 'serve' and (original is None or os.path.lexists(journal) or version() != original):
++            return None
++        if hook is None:
++            hook = load(vault, state)
++        old = sys.stdin, sys.stdout
++        sys.stdin, sys.stdout = io.StringIO(data.decode()), io.StringIO()
++        try:
++            hook.run_installed()
++            response = sys.stdout.getvalue().encode()
++        finally:
++            sys.stdin, sys.stdout = old
++        if mode == 'prefetch':
++            prefetch(vault, state)
++        elapsed = (time.perf_counter_ns() - start) / 1e6
++        rows.append((elapsed, {key: work[key] - before[key] for key in work}))
++        return response
++
++    if mode == 'serve':
++        journal = os.path.join(state, 'update-journal.json')
++        original = version()
++        with listen(path) as listener:
++            print('ready', flush=True)
++            serve(listener, run)
++        import resource
++        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
++        print(json.dumps([rows, peak / (1024 ** 2 if sys.platform == 'darwin' else 1024)]))
++    else:
++        sys.stdout.buffer.write(run(sys.stdin.buffer.read()))
++        if trace:
++            print(json.dumps(rows), file=sys.stderr)
++
++
++if __name__ == '__main__':
++    if sys.argv[1] == 'client':
++        if sys.argv[3] == 'first':
++            import select
++            import subprocess  # pay the launcher's imports on the first request
++        sys.stdout.buffer.write(request(sys.argv[2], sys.stdin.buffer.read()))
++    else:
++        runtime(*sys.argv[1:5], trace='--count' in sys.argv[5:])

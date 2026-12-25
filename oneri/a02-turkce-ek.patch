@@ -1,0 +1,1026 @@
+diff --git a/HAKEM.md b/HAKEM.md
+new file mode 100644
+index 000000000..f8d7bc346
+--- /dev/null
++++ b/HAKEM.md
+@@ -0,0 +1,45 @@
++MERGE
++
++This verdict covers the repaired worktree. The submitted lane alone more than doubled unwanted answers on my controls.
++Against the baseline, the repair found eight more answers and lost one. A user asking about “Sahil kiramı” now finds “Sahil kira”, and “Kontrol ettim” no longer brings back “Kontrol etmedim”.
++
++## Measurements
++
++I reran the author's labels and wrote a separate synthetic set. Columns compare b29a5981a, a7453c331 and the reviewed tree on CPython 3.11.14.
++
++| Strict search | Baseline | Submitted | Repaired |
++| --- | --- | --- | --- |
++| Author, passage first hits | 19/38 | 38/38 | 37/38 |
++| Mine, passage first hits | 23/32 | 26/32 | 30/32 |
++| Author, whole-note first hits | 18/38 | 37/38 | 36/38 |
++| Mine, whole-note first hits | 21/32 | 24/32 | 28/32 |
++| Author, unwanted answers on either path | 2/21 | 0/21 | 0/21 |
++| Mine, unwanted answers on either path | 4/24 | 9/24 | 0/24 |
++| Author, equal positive term sets | 1,987/2,517 | 2,269/2,517 | 2,197/2,517 |
++| Mine, equal positive term sets | 72/128 | 118/128 | 122/128 |
++| Author, false joins | 29/490 | 7/490 | 7/490 |
++| Mine, false joins | 9/38 | 9/38 | 3/38 |
++| Mine, passage records / text characters | 32 / 986 | 41 / 1,270 | 31 / 990 |
++
++My 82-note vault had 32 target/sibling pairs, 16 extra distractors and two private notes. Adding 118 unrelated notes left the results unchanged.
++Questions covered home, travel, chores, coding and adjacent versions. Controls stressed negation and unrelated actions. These targeted rates cannot predict everyday frequency or model token cost.
++
++On 18 prompts returning identical records, median warm passage batches took 98.8 / 95.3 / 91.7 ms across six runs in both orders. Order mattered more than the apparent speedup.
++RAPOR reports 415 → 494 SQL statements on 59 prompts. Its baseline omits adjacent `beyin_v3_sync.py`, skipping one metadata check per prompt. Including that file in all three runs gave 474 / 494 / 493.
++
++## Repairs and checks
++
++- Removed the broad auxiliary rewrite. It broke “Kararı verdik mi?” against “Karar verdik” and made unrelated actions share a vote. Strict search now ignores “etmek” only with at least two other terms. A short “test etmek” still needs both words.
++- Separated “denge” from “denk” while keeping “dengi” with “denk”. Updated the passage cache probe.
++- Replaced tests that required the rewrite or copied implementation details with retrieval regressions and a stale-index rebuild test. The cache fixture now keeps the Unicode version constant.
++- The tradeoff is 72 fewer exact compound pairs on the author's set and one missed question, “Ödeme yapmak gerekiyor mu?”.
++- All 169 focused tests passed. Upgrade, rollback and re-upgrade preserved Markdown bytes, including CRLF, decomposed Turkish and emoji. No private text appeared, including after a visibility change. I did not run Windows or the full suite.
++
++## Open
++
++“Mercan resmimi” lost a baseline hit on “Mercan resmi” because “resmi” can also mean official. “Python 3.13” missed 3.13.2.
++In extra probes “Sonnet 4.2 maliyeti” returned a 4.1 note on the two shared words. Likewise, two matching nouns can still outweigh a negated verb.
++
++## Best next step
++
++Test a rule that excludes conflicting versions of the same named model, using neighboring versions with identical descriptions and explicit expectations for patch releases.
+diff --git a/RAPOR.md b/RAPOR.md
+new file mode 100644
+index 000000000..dfafbc66b
+--- /dev/null
++++ b/RAPOR.md
+@@ -0,0 +1,83 @@
++# Verdict
++
++For Turkish users searching inflected nouns, model versions and coding verbs, strict passage search ranked the right note first on 38 of 38 synthetic questions, up from 19.
++On 3,007 synthetic pairs, strict search terms matched 90.1% of positives, up from 78.9%, and false joins fell from 29 to 7.
++I recommend merging for accuracy, with no claim of faster searches.
++
++## Measurements
++
++I compared release candidate `b29a5981a` with the finished worktree on macOS using CPython 3.11.
++The generator inflects 147 nouns forward and supplies separate name, verb and contrast groups.
++I inspected samples across every family, including başlığımda, şehrimi, renkleriyle, Codex’in, kontrol ettiğimiz and sorunlardan versus soru.
++These are targeted examples used during development. They give no estimate of how often each form occurs in real prompts.
++
++| Measure | Before | After |
++| --- | ---: | ---: |
++| Equal raw token sets, 2,517 positives | 1,870 (74.29%) | 2,269 (90.15%) |
++| Equal raw token sets, 490 negatives | 7 | 7 |
++| Equal nonempty strict query term sets, positives | 1,987 | 2,269 |
++| Equal nonempty strict query term sets, negatives | 29 | 7 |
++| Softening, vowel loss, first-person forms | 138/168, 112/154, 182/294 | 167/168, 152/154, 248/294 |
++| Plural chains, vowel buffers | 588/588, 89/102 | 588/588, 89/102 |
++| Code loans, compound verbs | 0/60, 0/72 | 60/60, 72/72 |
++| Passage top one, unwanted deliveries on silent controls | 19/38, 2/21 | 38/38, 0/21 |
++| Whole-note fallback, same metrics | 18/38, 2/21 | 37/38, 0/21 |
++| Stem calls, suffix comparisons per pair batch | 6,785, 37,201 | 6,339, 9,399 |
++| Passage SQL statements, delivered records per vault batch | 415, 23 | 494, 38 |
++| Fallback SQL statements, delivered records | 59, 22 | 59, 37 |
++
++The existing strict path already handled 95/95 names. All 22 avoided strict false joins involved model versions.
++The pair metric tests equality in isolation. Actual retrieval can also use second stems, frequency and ranking.
++The vault held 38 targets, 38 distractors and one private note with overlapping terms. Neither path delivered private text.
++The fallback still missed the aquarium question about camının. Both versions preserved the distinction between requests and completed actions, missing all 57 bare infinitive stress pairs.
++
++Each timing is the median of seven batches in milliseconds. Each pair batch starts with an empty stem cache.
++Each vault batch runs all 59 prompts with a warm index. SQL tracing and suffix counting run outside the timers.
++
++| Batch | Baseline first | Candidate second | Candidate first | Baseline second |
++| --- | ---: | ---: | ---: | ---: |
++| 3,007 pairs | 11.26 | 16.67 | 17.58 | 19.81 |
++| Passage search | 307.4 | 698.8 | 1,326.7 | 1,549.2 |
++| Whole-note search | 358.4 | 841.2 | 1,164.8 | 1,262.4 |
++
++The timing winner flipped when I reversed the order. The shared machine was noisy.
++Suffix comparisons fell 75%, but serving more answers used 79 additional SQL statements per passage batch. A latency gain is unproven.
++
++### Reproduce from the repository root
++
++```sh
++d=$(mktemp -d /tmp/beyin-tr.XXXXXXXX)
++export TMPDIR="$d" HOME="$d"
++git show b29a5981a:template/.claude/scripts/beyin_v3.py > "$d/beyin_v3.py"
++git show b29a5981a:template/.claude/scripts/beyin_v3_passage.py > "$d/beyin_v3_passage.py"
++python3.11 -I -B bench/turkish_morphology.py --runtime "$d"
++python3.11 -I -B bench/turkish_morphology.py
++python3.11 -I -B tests/v3_turkish_test.py
++python3.11 -I -B -c 'import sys, unittest; sys.path[:0]=[".", "tests"]; unittest.main(module=None, argv=["test", "tests.v3_passage_test"])'
++```
++
++Repeat the two benchmark commands in reverse order for the last two columns. Add `--detail` to show missed pairs and questions.
++The baseline loads both old modules with the unchanged adjacent helpers.
++All 77 Turkish tests and 54 passage tests passed, as did the focused explicit-query, particle, identifier and short-digit modules.
++
++## Implementation and review
++
++- `template/.claude/scripts/beyin_v3.py` keeps the existing Unicode fold and one-stem scoring. Two-letter suffix buckets preserve rule order. Rounded possessives use the last vowel. A small table restores harmonic inner forms before generic stripping can misread kilide as kili + de.
++- The search tokenizer recognizes attached cases, version numbers after listed names, coding loans and positive compound auxiliaries. Coverage uses the same normalization. Review the vocabulary choices and the treatment of shared etmek, especially when the remaining noun is generic.
++- `template/.claude/scripts/beyin_v3_passage.py` changes the tokenizer probe so a stale passage index rebuilds. Whole-note counts already depend on the core file hash. The ordinary SQLite postings tables do not use FTS5. No Markdown, record schema, eligibility or visibility rules changed.
++- `tests/v3_turkish_test.py` covers the changed behavior. `bench/turkish_pairs.py` and `bench/turkish_morphology.py` contain the reproducible labels, vault and counters.
++
++## Next steps by value
++
++1. **Short roots (M).** Recover part of the 84 remaining case misses. First compare cam, ses and yol against ambiguous forms in both directions using only eligible records for frequency evidence.
++2. **Accent collisions (M).** Reduce the seven remaining false joins. First test a marked-spelling tie-break for göl/gol and yaş/yas while retaining ASCII keyboard recall.
++3. **Latency (S).** Determine how much extra work comes from serving more answers. First time the unchanged-hit subset separately and count passage posting reads per query.
++
++## Tried and rejected
++
++Counting etmek as independent evidence returned a package inspection for a delivery question. The final tokenizer removes that vote after a recognized head.
++Unrestricted consonant changes and shorter stem floors risk merging card/cart, kod/kot or göl/Golden. I kept the restricted alternations and existing short-root fallback.
++
++## Not checked
++
++No real vaults, network, models, full suite, Windows or Linux runs. I did not measure large-vault rebuild time, cold hook startup or generated answer quality. The lists cover common examples and leave unseen loans, models and ambiguous forms unresolved.
+diff --git a/bench/turkish_morphology.py b/bench/turkish_morphology.py
+new file mode 100644
+index 000000000..87b202ecb
+--- /dev/null
++++ b/bench/turkish_morphology.py
+@@ -0,0 +1,181 @@
++"""Offline morphology benchmark. Run with python -I -B bench/turkish_morphology.py."""
++from collections import Counter
++from pathlib import Path
++from statistics import median
++from time import perf_counter
++import argparse
++import sqlite3
++import sys
++import tempfile
++from unittest.mock import patch
++
++HERE = Path(__file__).resolve().parent
++SCRIPTS = HERE.parent / 'template/.claude/scripts'
++sys.path.insert(0, str(HERE))
++from turkish_pairs import pairs
++
++
++# Opaque filenames, same recency. A sibling shares a topic but answers a different question.
++# Each row gives the full note, a competing note, and the gold question. Both directions
++# occur, and the vault questions are independent of the forward inflector.
++QUESTIONS = (
++    ('Afiş rengi turuncu olarak seçildi.', 'Afiş ölçüsü A4 olacak.', 'Afiş için hangi renk?'),
++    ('Amblem için renk seçimini Oya yaptı.', 'Amblem fontu değişti.', 'Amblemin rengini kim seçti?'),
++    ('Kemanın ahengi bu akortta bozuluyor.', 'Keman tamiri bitti.', 'Keman ahenk sorunu ne?'),
++    ('Planör kanat ölçümünde lazer kullandık.', 'Planör gövdesi hafif.', 'Planörün kanadını nasıl ölçtük?'),
++    ('Depo kilidini çilingir açtı.', 'Depo yolu kapandı.', 'Depo kilit sorunu nasıl çözüldü?'),
++    ('Matbaa kâğıt için krem tonunu önerdi.', 'Matbaa boyası çok pahalı.', 'Matbaa kâğıda hangi tonu önerdi?'),
++    ('Turnuva ödülü olan kitap setini Oya aldı.', 'Turnuva pazar günü.', 'Turnuva kitabını kim aldı?'),
++    ('Gezi rotası şehir dışında.', 'Gezi teknesi hazır.', 'Gezi şehrimizde mi?'),
++    ('Başvuru için ismimden bir harf silinmiş.', 'Başvuru zamanı geçti.', 'Başvuru isim hatası ne?'),
++    ('Antrenman sonrası omzumuz çok kötü ağrıdı.', 'Antrenman iptal oldu.', 'Antrenman omuz ağrısı nasıldı?'),
++    ('Fotoğrafta ufuk çizgisini iki derece döndürdük.', 'Fotoğraf net çıktı.', 'Fotoğraftaki ufku nasıl düzelttik?'),
++    ('Bahçede zehir kullanmıyoruz.', 'Bahçe duvarı bitti.', 'Bahçede zehri kullanıyor muyuz?'),
++    ('Katalog dizgisindeki gecikmeler sabır gerektirdi.', 'Katalog yaz aylarında basılır.', 'Katalog sabrımızı nasıl sınadı?'),
++    ('Fuar ekipman listesi depoda asılı.', 'Fuar bahçede olacak.', 'Fuar ekipmanının listesi nerede?'),
++    ('Rüzgâr deneyi başarısız oldu.', 'Rüzgâr sesi kesildi.', 'Rüzgâr deney sonucu ne?'),
++    ('Arşiv klasörlerimizdeki eski planı mavi etiketten tanıyabilirsin.', 'Arşiv binası bakımsız.', 'Arşiv klasörü nasıl işaretli?'),
++    ('İhale belgelerimizden biri eksik.', 'İhale iptal edildi.', 'İhale belgesi eksik mi?'),
++    ('Bilet ofisi Ankara merkezinde.', 'Bilet makinesi bozuldu.', "Ankara’daki bilet satış noktası nerede?"),
++    ('İzmir rehberi vapur saatlerini içerir.', 'Rehber eksik.', "İzmir’in rehberi neler içeriyor?"),
++    ('Codex ayarı olarak koyu tema seçildi.', 'Ayar menüsü sağda.', "Codex'e hangi ayarı yaptık?"),
++    ('Opus 5.6 uzun metinlerde iyi.', 'Opus 5.7 kısa yanıtlarda iyi.', "Opus 5.6'nın güçlü yanı ne?"),
++    ('Gemini 2.5 görüntüleri sınıflandırıyor.', 'Gemini 2.9 çevrimdışı.', 'Gemini 2.5’te ne yapıyoruz?'),
++    ('Dal için commit yetkisi gerekli.', 'Dal koruması açık.', "Dalı commit'lemek için ne lazım?"),
++    ('Sunum dosyasını cuma sabahı pushladık.', 'Sunum iptal oldu.', 'Sunum push işlemi ne zaman?'),
++    ('Yama için build salı akşamı tamamlandı.', 'Yama bekliyor.', 'Yamayı buildlediğimiz gün hangisi?'),
++    ('Kuyruk için deploy işlemini pazartesi tamamladık.', 'Kuyruk testi geçmedi.', 'Kuyruğu deploy ettiğimiz gün?'),
++    ('Paket teslim edilmiş.', 'Paketi kontrol ettim.', 'Paket teslim etmek hâlâ gerekiyor mu?'),
++    ('Ödeme yapıyoruz, taksitler sabit.', 'Arama yapıyoruz.', 'Ödeme yapmak gerekiyor mu?'),
++    ('Risk aldım ve takvimi değiştirdim.', 'Önlem aldım.', 'Risk almak neyi değiştirdi?'),
++    ('Yanıt vermek için belirlenen tarih cuma günüydü.', 'Karar vermek zor.', 'Yanıt verdiğimiz tarih ne?'),
++    ('Mimari dosyamdaki çizim güncel.', 'Mimari karar değişti.', 'Mimari dosya güncel mi?'),
++    ('Robot proje süresi altı ay.', 'Robot ucuzladı.', 'Robot projemin süresi ne?'),
++    ('Seyahat bütçesi sekiz bin liraydı.', 'Seyahat iptal edildi.', 'Seyahat bütçemle kaç lira ayırdım?'),
++    ('Balkon masasını cumartesi aldık.', 'Balkon yenilendi.', 'Balkon masamı ne zaman aldık?'),
++    ('Tatil belgemde adres yanlış.', 'Tatil yeri İzmir.', 'Tatil belge sorunu ne?'),
++    ('Oyun konsolu kırmızı odada.', 'Oyun bugün başlıyor.', 'Oyun konsolunu hangi odaya koyduk?'),
++    ('Film müziklerini salı günü dinleyeceğiz.', 'Film için bilet aldım.', 'Film müzikleri ne zamandı?'),
++    ('Akvaryum camı altı milimetre.', 'Akvaryum motoru bozuk.', 'Akvaryum camının kalınlığı ne?'),
++)
++SILENT = (
++    'Afiş ahengi', 'Keman kanadı', 'Planör rengi', 'Katalog ismi', 'Antrenman zehri',
++    "Bursa'nın bileti", "Oslo'daki bilet", 'Opus 5.9', 'Gemini 2.8',
++    "Araç commit'lemek", 'Bahçe deploy ettiğimiz', 'Matbaa kilidi', 'Turnuva ufku',
++    'Ödeme yapmadık', 'Yanıt vermedik', 'Risk almadık', 'Mahrem rengimiz',
++    'Balkon projem', 'Seyahat belgemde', 'Akvaryum rengi', 'Film şehrimizde mi?',
++)
++
++
++def measure_pairs(core, detail):
++    rows = list(pairs())
++    assert len(rows) == len({tuple(sorted((a, b))) for _, a, b, _ in rows}) >= 1500
++    from beyin_v3_passage import _query_terms
++    total, joined, strict = Counter(), Counter(), Counter()
++    for family, a, b, positive in rows:
++        match = core._tokens(a) == core._tokens(b)
++        left, right = (_query_terms(w, core.STOPWORDS)[0] for w in (a, b))
++        for key in (family, 'recall' if positive else 'false_join'):
++            total[key] += 1
++            joined[key] += match
++            strict[key] += bool(left) and left == right
++        if detail and match != positive:
++            print(family, a, b)
++    for key, n in total.items():
++        print(f'{key} joined {joined[key]}/{n} ({joined[key]/n:.2%}), strict {strict[key]}/{n}')
++
++    # Cold stem cache each round. Include folding and tokenization on both sides.
++    times = []
++    for _ in range(7):
++        core._stem.cache_clear()
++        start = perf_counter()
++        tokens = sum(len(core._tokens(text)) for _, a, b, _ in rows for text in (a, b))
++        times.append(perf_counter() - start)
++    cache = core._stem.cache_info()
++    checks = 0
++    stem_code = core._stem.__wrapped__.__code__
++
++    def count(frame, event, fn):
++        nonlocal checks
++        if event == 'c_call' and frame.f_code is stem_code and fn.__name__ == 'endswith':
++            checks += 1
++
++    core._stem.cache_clear()
++    sys.setprofile(count)
++    try:
++        for _, a, b, _ in rows:
++            core._tokens(a)
++            core._tokens(b)
++    finally:
++        sys.setprofile(None)
++    print(f'pairs median {1000*median(times):.2f} ms, {cache.hits+cache.misses} stem calls, '
++          f'{cache.misses} misses, {tokens} emitted terms, {checks} suffix checks')
++
++
++def measure_vault(core, root, detail):
++    vault = root / 'vault'
++    (vault / 'notes').mkdir(parents=True)
++    store = core.MemoryStore(root / 'runtime', vault)
++    notes = [text for row in QUESTIONS for text in row[:2]]
++    for i, text in enumerate(notes + ['Mahrem renk. Afiş rengi ve Opus 5.6.']):
++        source = f'notes/n{i}.md'
++        (vault / source).write_text(text, encoding='utf-8')
++        store.ingest(dict(id=f'n{i}', source=source, text=text, facts={}, kind='note',
++                          visibility='internal' if i < len(notes) else 'private',
++                          status='active', updated_at='2026-10-01T00:00:00Z'))
++    prompts = [(q, f'n{i*2}') for i, (_, _, q) in enumerate(QUESTIONS)] + [(q, None) for q in SILENT]
++
++    def run():
++        result = []
++        for query, _ in prompts:
++            hits = store.context_for('claude', query, strict=True)['records']
++            assert all(r['visibility'] != 'private' and 'Mahrem' not in r['text'] for r in hits)
++            result.append([r['id'] for r in hits])
++        return result
++
++    connect = sqlite3.connect
++    statements = 0
++
++    def count(_sql):
++        nonlocal statements
++        statements += 1
++
++    def traced(*args, **kwargs):
++        db = connect(*args, **kwargs)
++        db.set_trace_callback(count)
++        return db
++
++    for passages in (True, False):
++        store.STRICT_PASSAGES = passages
++        results = run()  # warm disposable indexes outside timing
++        with patch.object(sqlite3, 'connect', traced):
++            statements = 0
++            assert run() == results
++        times = []
++        for _ in range(7):
++            start = perf_counter()
++            measured = run()
++            times.append(perf_counter() - start)
++            assert measured == results
++        top = false = 0
++        for (query, expected), ids in zip(prompts, results):
++            top += expected is not None and ids[:1] == [expected]
++            false += expected is None and bool(ids)
++            if detail and ids[:1] != ([expected] if expected else []):
++                print(query, 'wanted', expected, 'got', ids)
++        print(f'passages={passages} top1 {top}/{len(QUESTIONS)}, false delivery {false}/{len(SILENT)}, '
++              f'{sum(map(len, results))} delivered, {statements} SQL, {1000*median(times):.1f} ms/batch')
++    store.close()
++
++
++if __name__ == '__main__':
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--runtime', type=Path, default=SCRIPTS, help='directory with baseline core and passage')
++    parser.add_argument('--detail', action='store_true')
++    args = parser.parse_args()
++    sys.path[:0] = [str(args.runtime.resolve()), str(SCRIPTS)]
++    import beyin_v3
++
++    measure_pairs(beyin_v3, args.detail)
++    with tempfile.TemporaryDirectory(prefix='beyin-morph-') as tmp:
++        measure_vault(beyin_v3, Path(tmp), args.detail)
+diff --git a/bench/turkish_pairs.py b/bench/turkish_pairs.py
+new file mode 100644
+index 000000000..146af1daf
+--- /dev/null
++++ b/bench/turkish_pairs.py
+@@ -0,0 +1,189 @@
++"""Synthetic search judgements. Inflect explicit lexemes forward, independently of search.
++
++Each row is (family, left, right, same search concept). Version numbers matter.
++The negatives use different dictionary words, including some ASCII-fold collisions.
++This is a contrast set, not a representative sample of the distribution of queries.
++"""
++
++VOWELS = "aıoueiöü"
++HIGH = "ııuuiiüü"
++VOICELESS = "fstkçşhp"
++
++
++def harmony(word):
++    v = next(c for c in reversed(word) if c in VOWELS)
++    return ("a" if v in "aıou" else "e"), HIGH[VOWELS.index(v)]
++
++
++# Nominative, followed by the stem before a vowel where it differs.
++REGULAR = """
++yazılım donanım sorun kaynakça kullanıcı veri dosya tablo belge bilgi sayfa
++görev sürüm bölüm çözüm sunum yorum durum konu adım oyun
++giriş çıkış dönüş gelişim seçim erişim işlem düzen sistem işlemci dizin ekran
++değer ortam kurulum ayar komut alan rapor karar
++tasarım ürün proje öneri liste yedekleme kural
++şema firma ekipman bağlantı parça kutu soru süre görevli başarı duyuru
++yöntem deneyim önerge makine klasör yazı
++kapsam bedel model deney bildirim kullanım sürücü eşya oda ses taş süt
++masa okul plan yol göl gün söz göz yüz yük hız dal gövde sıra dalga köy
++""".split()
++SOFTEN = """
++kitap:kitab cevap:cevab hesap:hesab sebep:sebeb talep:taleb dolap:dolab
++renk:reng ahenk:aheng sonuç:sonuc araç:arac amaç:amac süreç:sürec ağaç:ağac
++kanat:kanad kâğıt:kâğıd umut:umud
++örnek:örneğ yedek:yedeğ çocuk:çocuğ sözcük:sözcüğ günlük:günlüğ kaynak:kaynağ
++kulak:kulağ sokak:sokağ durak:durağ istek:isteğ içerik:içeriğ başlık:başlığ
++""".split()
++DROP = """
++şehir:şehr isim:ism fikir:fikr metin:metn emir:emr resim:resm şekil:şekl
++akıl:akl karın:karn burun:burn ağız:ağz omuz:omz beyin:beyn oğul:oğl
++gönül:gönl ömür:ömr zehir:zehr nehir:nehr devir:devr sabır:sabr alın:aln
++göğüs:göğs vakit:vakt kayıt:kayd ufuk:ufk kayıp:kayb
++""".split()
++
++
++def nouns():
++    for change, words in (("", REGULAR), ("softening", SOFTEN), ("vowel_drop", DROP)):
++        for entry in words:
++            base, _, stem = entry.partition(":")
++            stem = stem or base
++            a, i = harmony(base)
++            d = "t" if base[-1] in VOICELESS else "d"
++            vowel = base[-1] in VOWELS
++            y, n, s, link = ("y", "n", "s", "") if vowel else ("", "", "", i)
++            family = change or ("buffer" if vowel else "case")
++            for ending in (y + i, y + a, n + i + "n"):
++                word = stem + ending
++                # Existing search contract favors the adjective and the name.
++                if word in {"resmi", "emre"}:
++                    yield "homograph", base, word, False
++                else:
++                    yield family, base, word, True
++            for ending in (d + a, d + a + "n", y + "l" + a):
++                yield "case", base, base + ending, True
++            for ending in (link + "m" + i + "z", link + "n" + i + "z", s + i + "nd" + a):
++                yield change or "possessive", base, stem + ending, True
++            # Personal notes often name "my file" or "in my book". Keep the
++            # ambiguous readings (verim, konum, devrim) in the recall denominator.
++            for ending in (link + "md" + a, link + "m" + i):
++                yield "personal", base, stem + ending, True
++            pl = base + "l" + a + "r"
++            j = "ı" if a == "a" else "i"
++            for ending in (j + "m" + j + "zd" + a + "n", j + "n" + j + "zd" + a,
++                           j + "nd" + a + "ki", j + "yl" + a):
++                yield "chain", base, pl + ending, True
++
++
++# Suffix choice follows pronunciation, not necessarily the final written letter.
++NAMES = (
++    ("Ankara Bursa Ada Asya", "nın ya yı da dan"),
++    ("İzmir Eskişehir Mersin Deniz Selin", "in e i de den"),
++    ("Ahmet Mehmet Codex Git İpek", "in e i te ten"),
++    ("Bolu Ordu", "nun ya yu da dan"),
++    ("İstanbul Samsun Bodrum", "un a u da dan"),
++)
++MODELS = (
++    ("Opus 5.6", "nın ya yı da dan"),
++    ("GPT-5.2", "nin ye yi de den"),
++    ("Llama 3.1", "in e i de den"),
++    ("Gemini 2.5", "in e i te ten"),
++    ("GPT 5.4", "ün e ü te ten"),
++    ("Python 3.11", "in e i de den"),
++)
++
++
++def pairs():
++    yield from nouns()
++    for names, endings in NAMES:
++        for name in names.split():
++            for mark, suffix in zip("’''’'", endings.split()):
++                yield "name", name, name + mark + suffix, True
++    for name, endings in MODELS:
++        for mark, suffix in zip("'’'’'", endings.split()):
++            yield "model", name, name + mark + suffix, True
++            yield "model_neighbor", name[:-1] + "9", name + mark + suffix, False
++    for roots, endings in (
++        ("commit test merge build cache link patch reset", "'lemek ’ledik lediğimiz lemek"),
++        ("push deploy fork log debug pull refactor", "'lamak ’ladık ladığımız lamak"),
++    ):
++        for root in roots.split():
++            for ending in endings.split():
++                yield "loan", root, root + ending, True
++    for heads, infinitive, forms, negative in (
++        ("deploy test kontrol takip analiz teslim kabul", "etmek", "ettiğimiz ettim ediyoruz edilmiş", "etmedik"),
++        ("giriş çıkış arama ödeme yayın", "yapmak", "yaptığımız yaptım yapıyoruz yapılmış", "yapmadık"),
++        ("not risk önlem", "almak", "aldığımız aldım alıyoruz alınmış", "almadık"),
++        ("izin karar yanıt", "vermek", "verdiğimiz verdim veriyoruz verilmiş", "vermedik"),
++    ):
++        terms = heads.split()
++        for k, head in enumerate(terms):
++            yield "compound_polarity", head + " " + infinitive, head + " " + negative, False
++            for form in forms.split():
++                query = head + " " + form
++                yield "compound", head + " " + infinitive, query, True
++                yield "compound_neighbor", terms[k - 1] + " " + infinitive, query, False
++    for verb in "yaz yap çiz sil kur bul çöz gör seç aç çalış kullan oluştur bildir güncelle ekle yükle başla ara".split():
++        a, i = harmony(verb)
++        d = "t" if verb[-1] in VOICELESS else "d"
++        root = verb.rstrip("ae")
++        progressive = root + harmony(root)[1] + "yoruz"
++        yield "verb_polarity", verb + d + i + "m", verb + "m" + a + "d" + ("ı" if a == "a" else "i") + "m", False
++        # Linguistic stress group. Search intentionally separates bare infinitives
++        # (requests) from completed actions, unlike a compound with a shared head.
++        for finite in (verb + d + i + "m", verb + d + i + "ğ" + i + "m" + i + "z", progressive):
++            yield "verb", verb + "m" + a + "k", finite, True
++
++    # Deliberately confusable nouns, both bare and inflected with the same tasks.
++    for entry in """
++    yazılım:yayılım sürüm:sunum bölüm:ölüm sorun:yorum veri:deri kayıt:kayık
++    kitap:hitap isim:cisim şehir:zehir fikir:şekil belge:bilge model:modem
++    işlem:izlem durum:kurum seçim:geçim duyuru:buyuru dosya:boya
++    oda:ada göl:gül göz:söz masa:kasa taş:kaş süt:süs ses:sel okul:okur
++    kural:kurul yorum:yolcu ekran:akran oran:orman ürün:tütün isim:resim
++    konu:kutu yer:yol yazı:yapı zaman:taban kalem:kalıp oyun:boyun
++    alan:yalan rapor:radar karar:zarar öneri:önerge araç:amaç
++    ayar:pazar yol:kol renk:denk beyin:zihin komut:konut sınıf:sınır
++    örnek:ördek bilgi:çizgi başlık:boşluk cevap:sevap dal:bal
++    dalga:damga parça:bahçe soru:sürü işlemci:izleyici üretim:yönetim
++    deney:denge süre:sıra çay:yay hız:kız emek:yemek
++    """.split():
++        left, right = entry.split(":")
++        a, b = harmony(left)[0], harmony(right)[0]
++        lpl, rpl = left + "l" + a + "r", right + "l" + b + "r"
++        yield "neighbor", left, right, False
++        yield "neighbor", left, rpl, False
++        yield "neighbor", lpl, right, False
++        yield "neighbor", lpl + "d" + a, rpl + "d" + b, False
++    for entry in """
++    masa:masal bel:belge kan:kanat çay:çayır baş:başak taş:taşıt
++    kaz:kazak kal:kalem taban:tabak
++    yüz:yüzük çam:çamur kum:kumar ara:araç
++    kar:kart kuru:kurul dil:dilek tür:türkü
++    """.split():
++        left, right = entry.split(":")
++        yield "false_friend", left, right, False
++    # The outer plural disambiguates noun stems that resemble a possessed noun
++    # or a case ending. "Sorunlar" means problems, never "your question" + plural.
++    for entry in """
++    soru:sorun kale:kalem veri:verim konu:konum dizi:dizin yazı:yazım
++    saha:sahan hava:havan kar:kara kaz:kaza sal:salı kol:koli kan:kanı yel:yele
++    """.split():
++        left, right = entry.split(":")
++        a = harmony(right)[0]
++        plural = right + "l" + a + "r"
++        for suffix in ("", "d" + a, "d" + a + "n"):
++            yield "suffix_order", left, plural + suffix, False
++    for entry in "göl:gol kul:kül şiş:sis yaş:yas şal:sal düş:duş kor:kör".split():
++        left, right = entry.split(":")
++        yield "fold_collision", left, right, False
++    for entry in "commit:comment push:pull git:get merge:message deploy:debug cache:catch build:bind test:text log:login".split():
++        left, right = entry.split(":")
++        yield "loan_neighbor", left, right, False
++    for entry in """
++    kale:kalem site:sitem konu:konum veri:verim yazı:yazım ale:alem
++    soru:sorun liste:listen göz:Gözde'nin köy:koyun kanat:Kanada'da
++    devri:devrim devreye:devir burun:burn kol:koli karın:karne
++    kod:kot card:cart plan:planlamak al:alın at:atım altı:altın
++    """.split():
++        left, right = entry.split(":")
++        yield "ambiguous", left, right, False
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 5cd474920..15a47ab47 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -1335,37 +1335,51 @@ _SUFFIXES = (
+     ("ir", 5, "ln"), ("ur", 5, "ln"), ("ar", 5, "ln"), ("er", 5, "ln"),
+     ("i", 4, "consonant"), ("u", 4, "consonant"), ("e", 4, "consonant"), ("a", 4, "consonant"),
+ )
+-# Keep the larger suffix table off the hot path without changing rule precedence.
+-_SUFFIXES_BY_LAST = {
+-    last: tuple(rule for rule in _SUFFIXES if rule[0][-1] == last)
+-    for last in {suffix[-1] for suffix, _, _ in _SUFFIXES}
++# Only try endings that can match. A two-letter bucket still includes the
++# single-vowel fallback, in the same order as the full rule table.
++_SUFFIXES_BY_END = {
++    end: tuple(rule for rule in _SUFFIXES if rule[0][-2:] == end or rule[0] == end[-1])
++    for end in {suffix[-2:] for suffix, _, _ in _SUFFIXES}
+ }
+ 
+ 
+-# Vowel loss (#430): a few roots drop their last vowel before a vowel suffix, so peeling
+-# "metni" stops at "metn" while "metin" stays whole. The peeled short form is mapped back
+-# to the root, on both sides. Forms that are often another word stay out: resmi (official)
+-# for resim, emre (the name Emre) for emir, and al-in (take) for alin.
+-_VOWEL_LOSS = {
+-    "sehr": "sehir", "fikr": "fikir", "beyn": "beyin", "metn": "metin", "kism": "kisim",
+-    "hukm": "hukum", "nehr": "nehir", "zihn": "zihin", "vakt": "vakit", "nesl": "nesil",
+-    "seyr": "seyir", "haps": "hapis", "keyf": "keyif", "kayb": "kayip", "kayd": "kayit",
+-    "nakd": "nakit", "cism": "cisim", "zulm": "zulum", "kahr": "kahir", "sekl": "sekil",
+-    "gonl": "gonul", "gogs": "gogus",
+-    # A three-letter loss stops above the stem floor, so each surviving form is listed.
+-    "ismi": "isim", "ismin": "isim", "isme": "isim", "akli": "akil", "aklin": "akil",
+-    "akla": "akil", "agzi": "agiz", "agzin": "agiz", "agza": "agiz", "oglu": "ogul",
+-    "oglun": "ogul", "omru": "omur", "omrun": "omur", "emri": "emir", "emrin": "emir",
+-}
+-# These short forms are also another word, which the suffix that reached them tells apart:
+-# devri and devrinde come from devir, devre and devreye (circuit, activation) end in e and
+-# devrim (revolution) in im; burnu and burnundan come from burun, while English burn takes
+-# no suffix; karni comes from karin, karne (report card) ends in e.
+-_VOWEL_LOSS_AFTER = {
+-    "devr": ("devir", frozenset(("i", "in", "iniz"))),
+-    "burn": ("burun", frozenset(("u", "un", "um", "umuz", "unuz"))),
+-    "karn": ("karin", frozenset(("i", "in", "im", "imiz", "iniz"))),
+-}
++# Recognize the *inner* inflection before the generic peeler can split it again.
++# E.g. kilide is kilid+e, not kili+de. Vowel loss can also leave fewer than four
++# letters (ism+im). Only restore a listed alternation with its own harmonic vowel:
++# blindly changing d/ng to t/nk would damage card, build and string.
++def _noun_forms():
++    forms = {}
++    for low, high, roots in (
++        ("e", "i", "sehr:sehir fikr:fikir beyn:beyin metn:metin nehr:nehir zihn:zihin "
++                   "vakt:vakit nakd:nakit nesl:nesil seyr:seyir haps:hapis keyf:keyif cism:cisim "
++                   "sekl:sekil ism:isim resm:resim zehr:zehir izn:izin reng:renk aheng:ahenk "
++                   "celeng:celenk kilid:kilit gecid:gecit"),
++        ("a", "i", "kism:kisim kayb:kayip kayd:kayit kahr:kahir akl:akil "
++                   "agz:agiz sabr:sabir aln:alin karn:karin kagid:kagit kanid:kanit"),
++        ("e", "u", "hukm:hukum zulm:zulum gonl:gonul gogs:gogus omr:omur"),
++        ("a", "u", "ogl:ogul omz:omuz ufk:ufuk burn:burun umud:umut "
++                   "yurd:yurt armud:armut"),
++        # No dative for these. Emre, devre (circuit), denge (balance) and Kanada are separate
++        # words. Likewise devrim (revolution) and resmi (official) below.
++        ("", "i", "emr:emir devr:devir deng:denk kanad:kanat"),
++    ):
++        for entry in roots.split():
++            changed, root = entry.split(":")
++            if low:
++                forms[changed + low] = root
++            for ending in ("", "m", "n", "m" + high + "z", "n" + high + "z"):
++                forms[changed + high + ending] = root
++    del forms["devrim"], forms["resmi"]
++    # A bare -m on a vowel is ambiguous (site/sitem, kale/kalem, konu/konum).
++    # Only read it as "my" for common personal subjects, also under case + ki.
++    for noun in ("aile araba banka belge butce dosya esya fatura firma foto imza kira kutu "
++                 "kutuphane liste makine masa oda odeme proje randevu sayfa sema sira soru "
++                 "tablo uygulama yedekleme").split():
++        forms[noun + "m"] = noun
++    return forms
++
++
++_NOUN_FORMS = _noun_forms()
+ 
+ 
+ _O_ROOTS = frozenset(("video radyo studyo tablo banyo metro kargo kadro bordro senaryo portfolyo piyano palto manto lavabo "
+@@ -1406,46 +1420,59 @@ def _attaches(stem, gate):
+     return True
+ 
+ 
++# Folding loses front/back for i/ı, o/ö and u/ü, but preserves rounding.
++# Compute the vowel once per suffix, not once per candidate split.
++_TONE = {s: next(c for c in s if c in _VOWELS) for s, _, _ in _SUFFIXES}
++
++
+ def _harmonizes(stem, suffix):
+-    """Weak vowel harmony: only an unambiguous last vowel (a/e) can decide."""
+-    tone = next((c for c in suffix if c in _VOWELS), "")
+-    if tone not in ("a", "e"):
++    tone = _TONE[suffix]
++    rounded = suffix in ("im", "um", "in", "un", "imiz", "umuz", "iniz", "unuz")
++    if not rounded and tone not in "ae":
+         return True
+     for character in reversed(stem):
+         if character in _VOWELS:
+-            return character not in ("a", "e") or character == tone
++            if rounded:
++                return (character in "ou") == (tone == "u")
++            return character not in "ae" or character == tone
+     return True
+ 
+ 
+ @functools.lru_cache(maxsize=16384)
+ def _stem(word):
+-    last = ""
+-    # Words under 5 characters are already stems; peeling them merges unrelated roots.
+-    while len(word) >= 5:
++    if "l" in word and (action := _LOAN_ACTION.fullmatch(word)):
++        word = action[1]
++    if ("ett" in word or "edi" in word) and (action := _JOINED_ET.fullmatch(word)):
++        return action[1] + "ett"  # same past stem as kaydetti and kaydetmiş
++    while True:
++        word = _NOUN_FORMS.get(word, word)
++        if len(word) < 5:
++            break
+         # Claude ends in the spelling of a Turkish locative suffix. Preserve the
+         # name after peeling a real suffix, without scanning past folded vowels
+         # (tarihte, hakime and kabulde need the existing weak harmony rule).
+         if word == "claude":
+             break
+-        for suffix, floor, gate in _SUFFIXES_BY_LAST.get(word[-1], ()):
++        rules = _SUFFIXES_BY_END.get(word[-2:]) or _SUFFIXES_BY_END.get(word[-1], ())
++        for suffix, floor, gate in rules:
+             if not word.endswith(suffix):
+                 continue
+             stem = word[:-len(suffix)]
+             if len(stem) < floor or not _attaches(stem, gate) or not _harmonizes(stem, suffix):
+                 continue
++            # The apparent buffer belongs to the root: deney+i, ekipman+da.
++            if suffix[0] in "yn" and stem + suffix[0] in ("deney", "birey", "yuzey", "ekipman"):
++                continue
+             if gate in ("verb", "aorist"):
+                 # The past tense stem: t after a voiceless consonant, d otherwise. A d before
+                 # a vowel suffix is a softened t (kaydediyor, kaydetti).
+                 if stem[-1] == "d" and suffix[0] in _VOWELS:
+                     stem = stem[:-1] + "t"
+                 return stem + ("t" if stem[-1] in _VOICELESS else "d")
+-            word, last = stem, suffix
++            word = stem
+             break
+         else:
+             break
+-    word = _VOWEL_LOSS.get(word, word)
+-    if word in _VOWEL_LOSS_AFTER and last in _VOWEL_LOSS_AFTER[word][1]:
+-        word = _VOWEL_LOSS_AFTER[word][0]
+     # Consonant softening: kitap/kitabi and ornek/ornegi (soft g is already folded to g).
+     # A b or g after a vowel goes back to p or k on every stem, peeled or not, so both
+     # sides agree. d is left alone: past tense stems like "dened" would land on "denet".
+@@ -1603,11 +1630,54 @@ def _compound_spans(text):
+         compound = _COMPOUND.match(text, word.start())
+         end = compound.end()
+         parts = compound.group().replace("\u2010", "-").split("-")
++        if (text[end:end + 1] == "." and parts[-1].isdigit() and parts[-2] in _MODEL_NAMES
++                and _MODEL_NUMBER.match(text, end - len(parts[-1]))):
++            continue  # GPT-5.2 has a version, not a separate GPT-5 compound.
+         joined = "".join(parts)
+         if len(joined) <= 64 and not joined.isdigit():
+             yield compound.start(), end, joined, parts
+ 
+ 
++# An apostrophe makes the join explicit, even after the last digit of a model.
++# Do not count a case or a positive loan-verb ending as evidence for a second topic.
++_PAST = r"i(?:[mnk]|niz|l[ae]r|gi(?:[mn](?:iz)?|n[iae])?)?"
++_PROGRESSIVE = r"[iu]yor(?:um|sun|uz|sunuz|lar|du[kmn]?)?"
++_JOINED_ET = _pattern(rf"(kayd|hiss|kayb|redd|aff|seyr)(?:ett{_PAST}|ed{_PROGRESSIVE})")
++_LOAN_ENDING = rf"l(?:[ae](?:m[ae]k|d{_PAST}|mis)|{_PROGRESSIVE})"
++_CASE = r"(?:[dt][ae]n?|y?[aeiu]|n?[iu]n|y?l[ae])"
++_ENDING = rf"['’](?:{_CASE}|[dt][ae]ki(?:ler)?n?{_CASE}?|{_LOAN_ENDING})\b(?![.-][a-z0-9])"
++_ATTACHED_CASE = _pattern(r"(?<=[a-z0-9])" + _ENDING)
++_LONG_NAME_CASE = _pattern(r"(?=['’])(?:(?<=[a-z0-9]{3})|(?<=[0-9]))" + _ENDING)  # not A'la, Ta'un
++
++
++def drop_name_endings(folded):
++    """Remove attached endings on both sides of search, retaining independent words."""
++    if "'" not in folded and "’" not in folded:
++        return folded
++    return _LONG_NAME_CASE.sub(" ", folded)
++
++
++# Without an apostrophe, -la/-le is productive Turkish word formation too.
++# Restrict that reading to code vocabulary, so planlamak never becomes plan.
++_LOANS = ("commit merge push pull deploy build test cache link patch reset fork log debug "
++          "refactor rebase clone check review release update export import tag stash revert").split()
++_LOAN_ACTION = _pattern("(" + "|".join(_LOANS) + ")" + _LOAN_ENDING)
++
++
++# Keep a model's short version together. Neither digit alone is a strict term.
++# Plain short numbers, dates, prices and IP addresses retain their old boundaries.
++_MODEL_NAMES = "opus sonnet haiku claude codex gpt gemini llama grok qwen deepseek python".split()
++_MODEL_PREFIX = "|".join(rf"(?<=\b{name}[ \u2010-])" for name in _MODEL_NAMES)
++_MODEL_NUMBER = _pattern(r"[1-9][0-9]?\.[0-9]{1,2}(?!\w|\.[0-9])")
++_VERSION_WORDS = _pattern(rf"(?=[1-9])(?:{_MODEL_PREFIX}){_MODEL_NUMBER.pattern}|[a-z0-9]+")
++_DECIMAL = _pattern(r"[0-9]\.[0-9]")
++_WORDS = _pattern(r"[a-z0-9]+")
++
++
++def _search_words(text):
++    return _VERSION_WORDS if "." in text and _DECIMAL.search(text) else _WORDS
++
++
+ def _token_counts(text):
+     """Stem -> occurrence count; the keys are exactly _tokens(text)."""
+     return _folded_counts(_fold(text))
+@@ -1615,7 +1685,8 @@ def _token_counts(text):
+ 
+ def _folded_counts(text):
+     """_token_counts of a text that _fold has already been through."""
+-    counts = Counter(map(_stem, re.findall(r"[a-z0-9]+", text)))
++    text = drop_name_endings(text)
++    counts = Counter(map(_stem, _search_words(text).findall(text)))
+     for joined, _parts in _compounds(text):
+         counts[_stem(joined)] += 1
+     return counts
+@@ -1762,6 +1833,15 @@ def _strict_terms(terms):
+     return {t for t in terms if len(t) >= 2 and not (t.isdigit() and len(t) < 3)}
+ 
+ 
++def _strict_topics(terms):
++    # "Paket teslim etmek" needs paket + teslim, not paket + etmek.
++    # Keep both words in "test etmek" so "test etmedik" cannot pass on test alone.
++    topics = _strict_terms(terms)
++    if len(topics) > 2:
++        topics.discard("etmek")
++    return topics
++
++
+ def _delivered_text(value):
+     if isinstance(value, str):
+         return value
+@@ -1960,17 +2040,6 @@ def _link_topic(query, terms=frozenset()):
+     return query, frozenset()
+ 
+ 
+-_ATTACHED_CASE = _pattern(r"(?<=[a-z0-9])['’](?:[dt][ae]n?|y?[aeiu]|n?[iu]n|y?l[ae])\b(?![.-][a-z0-9])")
+-
+-
+-_LONG_NAME_CASE = re.compile(r"(?<=[a-z0-9]{3})" + _ATTACHED_CASE.pattern.partition(")")[2])  # not A'la, Ta'un
+-
+-
+-def drop_name_endings(folded):
+-    """A folded prompt without the case ending of "Mustafa'nın": "nin" would match any other name's."""
+-    return _LONG_NAME_CASE.sub(" ", folded)
+-
+-
+ def _explicit_query_tokens(query):
+     """Do not count an attached case ending as a second word, even for min_shared.
+ 
+@@ -1981,10 +2050,10 @@ def _explicit_query_tokens(query):
+     if "'" not in query and "’" not in query:
+         return terms
+     folded = _fold(_WEB_LINK.sub(" ", query))
+-    stripped = _ATTACHED_CASE.sub(" ", folded)
+-    if stripped == folded:
++    endings = {_stem(m[0][1:]) for m in _ATTACHED_CASE.finditer(folded)}
++    if endings.isdisjoint(terms):
+         return terms
+-    return terms - (_tokens(folded) - _tokens(stripped))
++    return terms - (endings - _tokens(_ATTACHED_CASE.sub(" ", folded)))
+ 
+ 
+ def _guess_weights(typo_fixes, fixes):
+@@ -2062,15 +2131,12 @@ def query_term_coverage(query, records):
+         texts.append(' '.join(pieces))
+         covered.update(_tokens(texts[-1]))
+ 
+-    folded = _fold(query or '')
+-    endings = _tokens(folded) - _tokens(drop_name_endings(folded))
+-
+     def is_term(stem):
+-        return stem not in STOPWORDS and stem not in _COVERAGE_FILLERS | endings and _strict_terms({stem})
++        return stem not in STOPWORDS and stem not in _COVERAGE_FILLERS and _strict_terms({stem})
+ 
+     # Repeated host/path words on unrelated links must not satisfy a topical question.
+     prose, _ = _link_topic(query or '')
+-    text = _fold(strip_query_fillers(prose))
++    text = drop_name_endings(_fold(strip_query_fillers(prose)))
+     # As in retrieval, a second stem counts only where the delivered text writes the question's own word.
+     try:
+         from beyin_v3_passage import second_stems
+@@ -2084,7 +2150,7 @@ def query_term_coverage(query, records):
+     same = {stem: second for stem, (second, _) in _case_roots(prose).items()}  # sitesi and sitesini are one term
+     spans = list(_compound_spans(text))
+     terms, unmatched, seen, at = [], [], set(), 0
+-    for match in re.finditer(r'[a-z0-9]+', text):
++    for match in _search_words(text).finditer(text):
+         while at < len(spans) and spans[at][1] <= match.start():
+             at += 1
+         if at < len(spans) and spans[at][0] < match.end():
+@@ -2114,6 +2180,10 @@ def query_term_coverage(query, records):
+         terms.append(word)
+         if not found:
+             unmatched.append(word)
++    if "etmek" in terms and "etmek" not in _strict_topics(terms):
++        terms.remove("etmek")
++        if "etmek" in unmatched:
++            unmatched.remove("etmek")
+     return terms, unmatched
+ 
+ 
+@@ -3612,7 +3682,7 @@ class MemoryStore:
+         terms = query_tokens - STOPWORDS - project_tokens
+         scoped_listing = project is not None and bool(query_tokens & project_tokens) and not (query_tokens - STOPWORDS - project_tokens)
+         if strict:
+-            terms, compounds = _query_compounds(query, _strict_terms(_strict_query_tokens(query) - STOPWORDS - project_tokens))
++            terms, compounds = _query_compounds(query, _strict_topics(_strict_query_tokens(query) - STOPWORDS - project_tokens))
+             if not terms and not scoped_listing and not snapshot:
+                 return [], terms, count_cache, None
+         else:
+diff --git a/template/.claude/scripts/beyin_v3_passage.py b/template/.claude/scripts/beyin_v3_passage.py
+index 4aefff3b9..267c60054 100644
+--- a/template/.claude/scripts/beyin_v3_passage.py
++++ b/template/.claude/scripts/beyin_v3_passage.py
+@@ -40,6 +40,11 @@ from beyin_v3 import (
+ )
+ import beyin_v3_passage_store as index_store
+ 
++try:
++    from beyin_v3 import _strict_topics
++except ImportError:  # An interrupted update may still have the older core.
++    _strict_topics = _strict_terms
++
+ try:
+     from beyin_v3 import _check_deadline, _context_deadline
+ except ImportError:  # Older cores have no hook deadline.
+@@ -332,7 +337,7 @@ def _query_terms(query, ignored):
+     if empty_question(query):
+         return set(), {}
+     topic = _particle_stripped_tokens(strip_query_fillers(query) if asks_about_topic(query) else query)
+-    terms, compounds = _query_compounds(query, _strict_terms(topic - ignored))
++    terms, compounds = _query_compounds(query, _strict_topics(topic - ignored))
+     owner = {value: key for key, value in compounds.items()}
+     for identifier in sorted(_identifier_tokens(query)):
+         if "-" not in identifier:
+@@ -862,7 +867,8 @@ def _passages(record):
+ # Turkish letter needs GÖREV-42, one after a date 2026-12-01-ADR-42.
+ # The rules for -ki and what follows it need kutudakini.
+ _PROBE = ("Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude"
+-          " çalışıyor devri claude-mem məktəb GÖREV-42 2026-12-01-ADR-42")
++          " çalışıyor devri claude-mem məktəb GÖREV-42 2026-12-01-ADR-42"
++          " rengimizden ismim kâğıda deneyle denge raporim Opus 5.6'nın commit'lemek pushladık deploy etmek kontrol ettim")
+ _PARAMS = [BLOCK_TARGET, BLOCK_OVERLAP, hashlib.sha256(" ".join(sorted(_passage_tokens(_PROBE + " D-68"))).encode()).hexdigest()[:16]]
+ 
+ 
+diff --git a/tests/v3_passage_test.py b/tests/v3_passage_test.py
+index 4e8e14258..7184d56c2 100644
+--- a/tests/v3_passage_test.py
++++ b/tests/v3_passage_test.py
+@@ -600,7 +600,10 @@ class ConfigAndCacheTest(Vault):
+ 
+         def older(record):
+             return [[head, start, end, change(tokens), only] for head, start, end, tokens, only in real(record)]
+-        with patch.object(passage, '_FORMAT', json.dumps([*json.loads(passage._FORMAT)[:3], params], separators=(',', ':'))), \
++        # Keep the Unicode version so only the tokenizer can invalidate this index.
++        old_format = json.loads(passage._FORMAT)
++        old_format[3] = params
++        with patch.object(passage, '_FORMAT', json.dumps(old_format, separators=(',', ':'))), \
+                 patch.object(passage, '_passages', older):
+             self.assertTrue(passage.build(self.store.state_dir, self.store._records()).saved)
+ 
+@@ -647,6 +650,13 @@ class ConfigAndCacheTest(Vault):
+         self.old_index(passage._passage_tokens(probe), lambda tokens: tokens.replace('kutu', 'kutudak'))
+         self.assertEqual(self.sources('kutudaki Selin'), ['knowledge/kutu.md'])
+ 
++    def test_cache_from_before_noun_restoration_is_rebuilt(self):
++        probe = ('Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude'
++                 ' çalışıyor devri claude-mem məktəb GÖREV-42 2026-12-01-ADR-42 D-68')
++        self.ingest('bow', 'Kurdele rengi mor.', 'knowledge/bow.md')
++        self.old_index(passage._passage_tokens(probe), lambda tokens: tokens.replace('renk', 'reng'))
++        self.assertEqual(self.sources('Kurdele renk'), ['knowledge/bow.md'])
++
+     def test_changed_record_is_reindexed(self):
+         self.ingest('a', 'Zirkon kovası için karar.', 'knowledge/a.md')
+         self.assertEqual(self.sources('kobalt deposu'), [])
+diff --git a/tests/v3_turkish_test.py b/tests/v3_turkish_test.py
+index c1b786835..70aa35e66 100644
+--- a/tests/v3_turkish_test.py
++++ b/tests/v3_turkish_test.py
+@@ -297,6 +297,118 @@ class TurkishRetrievalMatrixTest(VaultTestCase):
+         self.matrix(written=1, asked=0)
+ 
+ 
++class TurkishMorphologyTest(VaultTestCase):
++    def test_restore_the_inner_noun_before_peeling_a_false_locative(self):
++        for root, forms in (
++            ('renk', 'rengi rengimizde renginizden renginin'),
++            ('ahenk', 'ahengini ahenge'), ('kilit', 'kilidinden kilide'),
++            ('kâğıt', 'kâğıdı kâğıda kâğıdımızdaki'), ('umut', 'umuduna umudu'),
++            ('kayıt', 'kayda kaydımızı'), ('vakit', 'vakte vaktimizde'),
++            ('isim', 'ismimden ismimizle'), ('şehir', 'şehrimizin şehrimizdekilerden'),
++            ('omuz', 'omzumuza omzunda'), ('ufuk', 'ufka ufkumuzdaki'),
++            ('sabır', 'sabrımızı sabrına'), ('zehir', 'zehri zehrinden'),
++            ('resim', 'resmimi resme resmimizden'), ('nakit', 'nakde nakdi'),
++            ('deney', 'deneyin deneyi deneyle'), ('ekipman', 'ekipmanında ekipmandan'),
++            ('denk', 'dengi dengini'), ('denge', 'dengeyi dengeye dengenin'),
++            ('kitap', 'kitabımızdakilerden kitaplarınızla'),
++        ):
++            for form in forms.split():
++                with self.subTest(form=form):
++                    self.assertEqual(self.module._tokens(form), self.module._tokens(root))
++
++    def test_ambiguous_endings_and_wrong_harmony_do_not_join(self):
++        for a, b in (('trend', 'trent'), ('card', 'cart'), ('kod', 'kot'), ('string', 'strink'),
++                     ('kalemler', 'kale'), ('sorunlar', 'soru'), ('raporim', 'rapor'),
++                     ('defterum', 'defter'), ('dizin', 'dizi'), ('resmi', 'resim'),
++                     ('emre', 'emir'), ('devrim', 'devir'), ('denge', 'denk')):
++            with self.subTest(pair=(a, b)):
++                self.assertNotEqual(self.module._tokens(a), self.module._tokens(b))
++
++    def test_personal_nouns_keep_the_root_under_case_and_ki(self):
++        for root, asked in (('dosya', 'dosyamdakilerden'), ('proje', 'projemin'),
++                            ('bütçe', 'bütçemle'), ('araba', 'arabamı'), ('tablo', 'tablomuzdan'),
++                            ('ödeme', 'ödememden'), ('belge', 'belgemde'), ('kütüphane', 'kütüphanem')):
++            with self.subTest(asked=asked):
++                self.assertEqual(self.module._tokens(root), self.module._tokens(asked))
++        for root, other in (('site', 'sitem'), ('konu', 'konum'), ('veri', 'verim'), ('kale', 'kalem')):
++            self.assertNotEqual(self.module._tokens(root), self.module._tokens(other))
++
++    def test_attached_endings_have_no_independent_vote(self):
++        for bare, marked in (('Codex', "Codex'e"), ('İzmir', 'İzmir’dekilerden'), ('Opus 5.6', "Opus 5.6'nın"),
++                             ('GPT-5.2', 'GPT-5.2’ye'), ('commit', "commit'lemek"), ('push', 'push’ladık'),
++                             ('merge', 'mergelediğimiz'), ('build', 'buildlemek'), ('deploy', 'deployladık'),
++                             ('commit', 'commitliyoruz'), ('push', 'pushluyoruz')):
++            with self.subTest(word=marked):
++                self.assertEqual(self.module._token_counts(bare), self.module._token_counts(marked))
++                self.assertEqual(self.module.query_term_coverage(marked, [{'text': bare}])[1], [])
++        self.assertEqual(self.module._tokens("O'Neill D’Arcy A'la alpha'de.py"), self.module._tokens('O Neill D Arcy A la alpha de py'))
++        self.assertEqual(self.module._token_counts("Ada'da da"), self.module._token_counts('Ada da'))
++        self.assertNotEqual(self.module._tokens('planlamak'), self.module._tokens('plan'))
++        self.assertEqual(self.module.query_term_coverage("GPT-5.2'ye", [{'text': 'GPT-5.3'}])[1], ['5.2'])
++        self.assertEqual(self.module._tokens("GPT-4."), self.module._tokens("GPT-4"))
++        self.assertEqual(self.module._tokens('Oran 5.6, tutar 18.500'), {'oran', '5', '6', 'tutar', '18', '500'})
++
++    def test_joined_verbs_preserve_polarity_and_standalone_commands(self):
++        self.assertNotEqual(self.module._tokens('yapmak'), self.module._tokens('yaptım'))
++        self.assertNotEqual(self.module._tokens('izin almak'), self.module._tokens('izin vermek'))
++        for root in ('kayd', 'hiss', 'kayb', 'redd', 'aff'):
++            past = root + 'etti'
++            for ending in ('ettik', 'ettiğimiz', 'ediyoruz', 'etmiş'):
++                with self.subTest(verb=root + ending):
++                    self.assertEqual(self.module._tokens(root + ending), self.module._tokens(past))
++            for ending in ('et', 'etmek', 'etmedik'):
++                self.assertNotEqual(self.module._tokens(root + ending), self.module._tokens(past))
++
++    def test_case_on_the_noun_does_not_change_the_verb_or_admit_unrelated_notes(self):
++        self.ingest('answer', 'Cevap verdik, salı uygunuz.', 'notes/a.md')
++        self.ingest('decision', 'Karar verdik, taşınıyoruz.', 'notes/b.md')
++        self.ingest('search', 'Kuzey arama yaptık.', 'notes/c.md')
++        self.ingest('negative', 'Kontrol etmedim.', 'notes/d.md')
++        self.ingest('balance', 'Denge testi yarın.', 'notes/e.md')
++        for passages in (True, False):
++            self.store.STRICT_PASSAGES = passages
++            for query, expected in (('Cevabı verdik mi?', ['answer']), ('Kararı verdik mi?', ['decision']),
++                                    ('Kuzey ödeme yapmak', []), ('Kontrol ettim', []), ('Denk testi', [])):
++                with self.subTest(query=query, passages=passages):
++                    rows = self.store.context_for('claude', query, strict=True)['records']
++                    self.assertEqual([r['id'] for r in rows], expected)
++
++    def test_auxiliary_alone_cannot_admit_an_unrelated_action(self):
++        self.ingest('send', 'Paket teslim edilmiş.', 'notes/first.md')
++        self.ingest('check', 'Paketi kontrol etmek için açtım.', 'notes/second.md')
++        self.ingest('negative', 'Mavi test etmedik.', 'notes/third.md')
++        self.ingest('positive', 'Arşivi deploy etmek için salı uygun.', 'notes/fourth.md')
++        for passages in (True, False):
++            self.store.STRICT_PASSAGES = passages
++            for query, expected in (('Paket teslim etmek hâlâ gerekiyor mu?', ['send']),
++                                    ('test etmek', []), ('deploy etmek', ['positive'])):
++                with self.subTest(query=query, passages=passages):
++                    rows = self.store.context_for('claude', query, strict=True)['records']
++                    self.assertEqual([r['id'] for r in rows], expected)
++        coverage = self.module.query_term_coverage
++        self.assertEqual(coverage('paket teslim etmek', [{'text': 'Paket teslim edilmiş.'}])[1], [])
++        self.assertEqual(coverage('test etmek', [{'text': 'Test etmedik.'}])[1], ['etmek'])
++
++    def test_both_indexes_find_the_right_version_and_keep_the_original_text(self):
++        for ident, text in (('first', 'Opus 5.6 uzun raporlar için uygun.'),
++                            ('second', 'Opus 5.7 kısa komutlarda başarılı.'),
++                            ('paint', 'Başlık rengimizde mavi kullanıldı.'),
++                            ('push', "Sunum dosyasını push'ladık."),
++                            ('release', 'Arşivi deploy etmek için cuma gününü seçtik.')):
++            self.ingest(ident, text, f'notes/{ident}.md')
++        for passages in (True, False):
++            self.store.STRICT_PASSAGES = passages
++            for query, expected in (("Opus 5.6'nın", ['first']), ('Opus 5.9', []),
++                                    ('başlık renk', ['paint']), ('sunum push', ['push']),
++                                    ('arşivi deploy ettiğimiz gün', ['release']), ('kapak rengimiz', []),
++                                    ('bahçe deploy ettiğimiz', []), ('sunum deploy etmek', [])):
++                with self.subTest(query=query, passages=passages):
++                    rows = self.store.context_for('claude', query, strict=True)['records']
++                    self.assertEqual([r['id'] for r in rows], expected)
++                    for row in rows:
++                        self.assertEqual(row['text'], (self.vault / row['source']).read_text(encoding='utf-8'))
++
++
+ class TurkishIssueCaseTest(VaultTestCase):
+     """The two cases reported in issue #48, including the newer irrelevant report."""
+ 
