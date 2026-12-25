@@ -320,9 +320,9 @@ def format_human(result):
         lines.append(PARTS_FILE + ' içinde yok sayılanlar: ' + '; '.join(
             _shown(entry['name']) + ' (' + reasons.get(entry['reason'], entry['reason']) + ')'
             for entry in ignored[:SHOWN_NAMES]) + (' ve ' + str(more) + ' tane daha' if more > 0 else '') + '.')
-    lines.append('Bu liste salt okunurdur ve kurulu hali değil ayarı gösterir: bir hariç tutma bir sonraki '
-                 'kurulum ya da güncellemede uygulanır, o zamana kadar bekleyen farkı beyin.py doctor '
-                 'pending_exclusions alanında gösterir. ' + PARTS_FILE + ' kararı kurulumda ve bir sonraki '
+    lines.append('Bu liste salt okunurdur ve kurulu hali değil ayarı gösterir: bir hariç tutma daha yeni '
+                 'bir sürüme güncellenince ya da kurucu yeniden çalıştırılınca uygulanır, o zamana kadar '
+                 'bekleyen farkı beyin.py doctor pending_exclusions alanında gösterir. ' + PARTS_FILE + ' kararı kurulumda ve bir sonraki '
                  'kanca işçisi turunda uygulanır. Receipt kapısı bir sonraki kancada ayarı okur. '
                  'Kapatmak dosya silmez. Yollar --json çıktısında.')
     return '\n'.join(lines)

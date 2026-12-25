@@ -3094,7 +3094,8 @@ def main(argv=None, return_result=False, outside_check=True):
                 current_excluded = set(exclusions.read_exclusions(vault))
                 current_excluded.update(exclude_args)
                 current_excluded.difference_update(include_args)
-                exclusion_notice = 'Haric tutma tercihleri kaydedildi; bir sonraki kurulum ya da guncellemede uygulanir.'
+                exclusion_notice = ('Haric tutma tercihleri kaydedildi; daha yeni bir surume guncellenince ya da '
+                                    'kurucu (scripts/install_v3.py) yeniden calistirilinca uygulanir.')
             else:
                 # A hand-edited typo must not block unrelated preference changes.
                 try:

@@ -55,6 +55,25 @@ class ComponentExclusionTest(unittest.TestCase):
         self.assertNotIn(".claude/skills/beyin-guncelle/SKILL.md", manifest["files"])
         self.assertEqual(manifest.get("excluded_components"), ["skills/beyin-guncelle"])
 
+    def test_doctor_names_the_step_that_applies_a_waiting_exclusion(self):
+        self.assertEqual(self.cli().returncode, 0)
+        def beyin(*args):
+            result = subprocess.run([sys.executable, str(self.vault / "beyin.py"), *map(str, args)], cwd=self.vault,
+                                    env=self.env, capture_output=True, text=True, encoding="utf-8", timeout=300)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+        saved = json.loads(beyin("preferences", "--exclude-component", "launchers", "--json"))
+        self.assertIn("install_v3.py", saved["exclusion_notice"])
+        def waiting():
+            return [line for line in beyin("doctor", "--human").splitlines() if "(launchers)" in line]
+        package = build_package(self.base / "same.zip", self.manifest()["version"], self.env)
+        self.assertEqual(json.loads(beyin("update", "--package", package, "--json"))["status"], "noop")
+        (line,) = waiting()  # an update to the same release applies nothing
+        self.assertIn("aynı sürümde beyin.py update bunu uygulamaz", line)
+        self.assertIn("scripts/install_v3.py", line)
+        self.assertEqual(self.cli().returncode, 0)  # the step it names does
+        self.assertEqual(waiting(), [])
+
     def test_taking_back_an_edited_excluded_skill_names_the_way_out(self):
         self.assertEqual(self.cli().returncode, 0)
         name = ".agents/skills/beyin/SKILL.md"

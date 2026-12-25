@@ -1745,7 +1745,8 @@ def human_result(result, command, installed_version=None):
         for row in result.get('hook_registrations_left', []):
             lines.append(f"Bilgi: {row['file']} hala Beyin kancasını çağırıyor ({', '.join(row['events'])}); "
                          'kendi dağıtıcınız da çalışıyorsa iki motor birlikte çalışır. Girdiyi kaldırın '
-                         'ya da kaydı off yapıp güncelleyin.')
+                         'ya da kaydı off yapıp resmi paketin kurucusunu (scripts/install_v3.py) aynı --vault '
+                         've --state ile çalıştırın.')
         if 'jobs/receipt-gate' in result.get('parts_off', ()):
             lines.append('Bilgi: jobs/receipt-gate kapalı. Eksik receipt sayılmıyor.')
         if result.get('note_language'):
@@ -1930,7 +1931,9 @@ def human_result(result, command, installed_version=None):
             lines.append('Hariç tutulan bileşenler: ' + ', '.join(plain_text(x) for x in result['excluded_components']) + '.')
         if result.get('pending_exclusions') or result.get('exclusions_pending'):
             lines.append('Hariç tutma değişikliği bekliyor (' + ', '.join(plain_text(x) for x in result.get('pending_exclusions', [])) +
-                         '): bir sonraki kurulum ya da güncellemede uygulanır.')
+                         '): daha yeni bir sürüme güncellenince uygulanır; aynı sürümde beyin.py update bunu uygulamaz. '
+                         'Hemen uygulamak için resmi paketin kurucusunu (scripts/install_v3.py) aynı --vault ve --state '
+                         'ile çalıştırın.')
         if result.get('exclusions_error'):
             lines.append('.beyin-exclusions.json geçersiz; düzeltilene kadar güncelleme durur: ' + plain_text(result['exclusions_error']))
         hygiene = result.get('companion_hygiene') or {}
