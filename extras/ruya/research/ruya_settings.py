@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import stat
 
 ROOT = Path(__file__).resolve().parent
 CONFIG = Path(os.environ.get("RUYA_CONFIG", Path.home()/".ruya/settings.json"))
@@ -11,10 +12,17 @@ GRANTS = frozenset(("astra", "research", "continuous", "weekly", "monthly", "cen
 
 
 def read():
-    if not CONFIG.is_file():
+    if not os.path.lexists(CONFIG):
         return {}
-    if (not CONFIG.is_absolute() or CONFIG.resolve() != CONFIG or
-            CONFIG.stat().st_nlink != 1 or CONFIG.stat().st_size > 32768):
+    if not CONFIG.is_absolute() or CONFIG.resolve() != CONFIG:
+        raise ValueError("unsafe settings")
+    try:
+        info = CONFIG.lstat()
+    except OSError as exc:
+        raise ValueError("unsafe settings") from exc
+    if (not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode) or
+            getattr(info, "st_reparse_tag", 0) or
+            info.st_nlink != 1 or info.st_size > 32768):
         raise ValueError("unsafe settings")
     cfg = json.loads(CONFIG.read_text("utf-8-sig"))
     if cfg.get("version") != VERSION or Path(cfg.get("research_dir","")) != ROOT:
@@ -58,7 +66,7 @@ def allowed(key):
 
 def permitted(*keys, stops=()):
     """The live grants and stop files of one send or edit."""
-    return all(allowed(key) for key in keys) and not any((Path(folder)/"DUR").exists() for folder in stops)
+    return all(allowed(key) for key in keys) and not any(os.path.lexists(Path(folder)/"DUR") for folder in stops)
 
 
 def cleared(source, permission):
