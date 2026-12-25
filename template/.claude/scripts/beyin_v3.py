@@ -2589,6 +2589,9 @@ class MemoryStore:
         # trail. Later clean notes at a retired path have sequences past the cutoff.
         if rows[-1][0] <= quarantined.get(boundary.get("source"), 0):
             return []
+        # Old indexes or delete events can still carry sensitive folders. Never expose them.
+        if sensitive_source(boundary.get("source")):
+            return []
         if effective_visibility(boundary) not in allowed or _untrusted(boundary):
             return []
         if current:
@@ -2611,7 +2614,8 @@ class MemoryStore:
         local_only = normalize_privacy_metadata(boundary)[0].get('remote_allowed') is False
         return [{"sequence": row[0], "event_type": row[1], "record_id": row[2], "revision": row[3],
                  "record": dict(record, remote_allowed=False) if local_only else record}
-                for row in rows if effective_visibility(record := json.loads(row[4])) in allowed and
+                for row in rows if not sensitive_source((record := json.loads(row[4])).get("source")) and
+                effective_visibility(record) in allowed and
                 row[0] > quarantined.get(record.get("source"), 0) and not _untrusted(record)]
 
     def submit_receipt(self, event_id, summary, refs, harness, links=None):
