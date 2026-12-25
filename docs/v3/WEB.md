@@ -28,6 +28,7 @@ güncellenir ya da geri alınırsa sunucu bir sonraki istekte kapanır; yeniden 
 
 | Bölüm | Kaynak | Yazma |
 | --- | --- | --- |
+| Bugün | açılış sayfası: arama kutusu, sıradaki 5 açık görev, son 3 çalışma özeti | yok |
 | Kokpit | `doctor` özeti, açık görev sayıları, son receipt'ler | yok |
 | Görevler | `kind: task` kayıtları, en çok 500 | yeni görev (`task-create`), durum değişikliği (`task-update`) |
 | Gözden geçir | Gelen Kutusu klasör sayıları, bayat ve tarihsiz konular/görevler, taslaklar | yok |
@@ -37,6 +38,8 @@ güncellenir ya da geri alınırsa sunucu bir sonraki istekte kapanır; yeniden 
 | Envanter | kurallar, skill'ler, hook'lar, MCP, zamanlanmış işler | yok |
 | Kullanım | bağımsız kullanım panelini açma komutu | yok |
 
+- **Bugün** sayfasında yazdıkça arar. `/` arama kutusuna gider, ok tuşları sonuçlarda gezer, `Enter` açar,
+  `Esc` kapatır. Önce bugün biten, sonra geciken, sonra tarihi yaklaşan görevler gelir.
 - **Eşitle** düğmesi `beyin.py sync` ile aynıdır.
 - Her yazma, CLI komutunun kendisi çalıştırılarak yapılır; revizyon denetimi, kilitler ve sır süzgeci
   aynıdır.

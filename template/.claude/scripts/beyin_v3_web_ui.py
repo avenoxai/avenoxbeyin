@@ -74,6 +74,25 @@ form.form .genis { grid-column: 1 / -1; }
 .sonuc:hover, .sonuc:focus { border-color: var(--limon); outline: none; }
 pre.onizleme { background: var(--panel); border: 1px solid var(--cizgi); border-radius: 6px; padding: 12px;
   white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: 12px; max-height: 70vh; overflow: auto; margin: 0; }
+.bugun { max-width: 720px; }
+.bugun h1 { font-size: 24px; }
+.bugun h2 { margin-top: 24px; }
+.bugun .aciklama { margin: 8px 0; }
+#bugun-sorgu { margin-top: 12px; }
+#bugun-sorgu { width: 100%; font-size: 16px; padding: 10px 12px; }
+.liste li.acilir { padding: 0; }
+.acilir button { width: 100%; padding: 10px 12px; text-align: left; font-weight: 400; background: transparent; color: var(--metin); }
+.acilir button:hover { background: var(--panel-2); }
+.acilir strong { overflow-wrap: anywhere; }
+.acilir .ozet, #bugun-makbuzlar .ozet { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+#bugun-makbuzlar .ust-bilgi span + span { display: none; }
+.gecikti { color: var(--kirmizi); }
+.bugunluk { color: var(--limon); }
+dialog { width: min(720px, calc(100vw - 24px)); background: var(--zemin); color: var(--metin);
+  border: 1px solid var(--cizgi); border-radius: 8px; padding: 16px; }
+dialog::backdrop { background: rgba(10, 14, 20, .7); }
+dialog h2 { overflow-wrap: anywhere; }
+dialog button { margin-top: 12px; }
 meter { width: 100%; height: 10px; }
 .bos { color: var(--soluk); font-style: italic; }
 #bildirim { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 6px; z-index: 10; }
@@ -85,7 +104,14 @@ meter { width: 100%; height: 10px; }
 .kilit form { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
 .kapandi { position: fixed; inset: 0; background: rgba(10, 14, 20, .94); display: flex; align-items: center; justify-content: center;
   font-size: 18px; z-index: 20; }
-@media (max-width: 760px) { .kabuk { grid-template-columns: 1fr; } .yan { position: static; height: auto; } .ikili { grid-template-columns: 1fr; } }
+@media (max-width: 760px) { .kabuk { grid-template-columns: 1fr; } .yan { position: static; height: auto; } .ikili { grid-template-columns: 1fr; }
+  .kabuk { grid-template-rows: auto 1fr; } main { padding: 16px; }
+  .yan { flex-flow: row wrap; gap: 10px; padding: 10px 16px 0; border-right: 0; border-bottom: 1px solid var(--cizgi); min-width: 0; }
+  .yan .marka small, .yan .alt .rozet, .yan .alt small { display: none; }
+  .yan .alt { flex-direction: row; margin: 0 0 0 auto; }
+  .yan nav { order: 1; width: 100%; flex-direction: row; overflow-x: auto; }
+  .yan nav a { white-space: nowrap; }
+  .yan nav a.secili { box-shadow: inset 0 -2px 0 var(--limon); } }
 """
 
 APP_JS = r"""
@@ -95,7 +121,7 @@ APP_JS = r"""
   const CSRF = meta('beyin-csrf');
   const SALT_OKUNUR = meta('beyin-salt-okunur') === '1';
   const DURUM = { inbox: 'Gelen', active: 'Aktif', waiting: 'Bekliyor', blocked: 'Engellendi', done: 'Bitti', cancelled: 'İptal' };
-  const TUR = { task: 'görev', note: 'not', receipt: 'receipt', inference: 'çıkarım', preference: 'tercih' };
+  const TUR = { task: 'görev', note: 'not', decision: 'karar', receipt: 'receipt', inference: 'çıkarım', preference: 'tercih' };
   // The statuses `beyin.py doctor` reports, and those of `beyin.py sync`.
   const DOKTOR = { observed_metadata: ['Sağlıklı', 'iyi'], pending: ['İşlenmemiş hook olayı var', 'uyari'],
     never_seen: ['Hook henüz çalışmadı', 'uyari'], needs_attention: ['Dikkat gerekiyor', 'kotu'] };
@@ -151,6 +177,119 @@ APP_JS = r"""
     if (response.status === 401) { window.location.replace('/'); }
     if (!response.ok) { throw new Error((data && data.mesaj) || ('HTTP ' + response.status)); }
     return data;
+  }
+
+  // --- bugün ------------------------------------------------------------
+  let sonKutu = 0;
+  async function kutuAc(id) {
+    const istek = ++sonKutu;
+    $('kutu-baslik').textContent = 'Yükleniyor…'; $('kutu-kaynak').textContent = ''; $('kutu-metin').textContent = '';
+    if (!$('kutu').open) { $('kutu').showModal(); }
+    try {
+      const kayit = await api('/api/kayit?id=' + encodeURIComponent(id));
+      if (istek !== sonKutu) { return; }
+      $('kutu-baslik').textContent = kayit.baslik; $('kutu-kaynak').textContent = kayit.kaynak;
+      $('kutu-metin').textContent = kayit.metin + (kayit.kisaltildi ? '\n\n[Kısaltıldı]' : '');
+    } catch (error) {
+      if (istek === sonKutu) { $('kutu-baslik').textContent = 'Açılamadı'; $('kutu-metin').textContent = error.message; }
+    }
+  }
+  function acilirSatir(id, baslik, bilgi, ozet) {
+    const dugme = el('button', { type: 'button' }, el('strong', { text: baslik }), bilgi,
+      ozet ? el('span', { class: 'ozet', text: ozet }) : null);
+    dugme.addEventListener('click', function () { kutuAc(id); });
+    return el('li', { class: 'acilir' }, dugme);
+  }
+  // The days from today to a due date; null when it is not written as YYYY-MM-DD, because guessing would swap day and month.
+  function kalanGun(bitis) {
+    const parca = /^(\d{4})-(\d{2})-(\d{2})(?!\d)/.exec(bitis || '');
+    if (!parca) { return null; }
+    const simdi = new Date();
+    const gun = Date.UTC(+parca[1], parca[2] - 1, +parca[3]);
+    if (new Date(gun).toISOString().slice(0, 10) !== parca[0]) { return null; }
+    return Math.round((gun - Date.UTC(simdi.getFullYear(), simdi.getMonth(), simdi.getDate())) / 86400000);
+  }
+  function bitisYazisi(g) {
+    const kalan = kalanGun(g.bitis);
+    if (kalan === null) { return g.bitis ? el('span', { text: 'bitiş ' + g.bitis }) : null; }
+    if (kalan < 0) { return el('span', { class: 'gecikti', text: -kalan + ' gün gecikti' }); }
+    if (kalan === 0) { return el('span', { class: 'bugunluk', text: 'Bugün' }); }
+    return el('span', { text: kalan === 1 ? 'Yarın' : zaman(g.bitis.slice(0, 10)) });
+  }
+  // Today first, so that old overdue tasks cannot push it off the short list; then the latest overdue, the next, the undated.
+  function siradaki(liste) {
+    const sira = function (g) {
+      const kalan = kalanGun(g.bitis);
+      return kalan === null ? [3, 0] : kalan === 0 ? [0, 0] : kalan < 0 ? [1, -kalan] : [2, kalan];
+    };
+    return liste.filter(function (g) { return g.acik; })
+      .map(function (g) { return { g: g, s: sira(g) }; })
+      .sort(function (a, b) { return a.s[0] - b.s[0] || a.s[1] - b.s[1]; })
+      .map(function (x) { return x.g; });
+  }
+  async function bugunIsler() {
+    const liste = $('bugun-gorevler');
+    try {
+      const veri = await api('/api/gorevler');
+      const acik = siradaki(veri.gorevler);
+      bosalt(liste);
+      if (!acik.length && !veri.acik_sayilari.toplam) { liste.append(el('li', { class: 'bos', text: 'Açık görev yok. Ajanına "bunu görev olarak ekle" diyebilirsin.' })); }
+      acik.slice(0, 5).forEach(function (g) {
+        const bilgi = el('span', { class: 'ust-bilgi' }, bitisYazisi(g), el('span', { text: DURUM[g.durum] || g.durum }),
+          g.proje ? el('span', { text: g.proje }) : null);
+        liste.append(acilirSatir(g.id, g.baslik, bilgi));
+      });
+      const not = [];
+      if (veri.acik_sayilari.toplam > 5) { not.push('Toplam ' + veri.acik_sayilari.toplam + ' açık görev var.'); }
+      if (veri.kisaltildi) { not.push('Sıralama ilk ' + veri.gorevler.length + ' görev içinden.'); }
+      if (veri.eski) { not.push(veri.eski + ' görev dosyası dizinden sonra değişti; Eşitle ile güncelle.'); }
+      $('bugun-gorev-notu').textContent = not.join(' ');
+    } catch (error) { bosalt(liste).append(el('li', { class: 'bos', text: error.message })); }
+  }
+  async function bugunMakbuzlar() {
+    const liste = $('bugun-makbuzlar');
+    try {
+      const veri = await api('/api/makbuzlar');
+      bosalt(liste);
+      if (!veri.makbuzlar.length) { liste.append(el('li', { class: 'bos', text: 'Son ' + veri.gun + ' günde kayıtlı çalışma yok.' })); }
+      veri.makbuzlar.slice(0, 3).forEach(function (m) { liste.append(makbuzSatiri(m)); });
+    } catch (error) { bosalt(liste).append(el('li', { class: 'bos', text: error.message })); }
+  }
+  async function bugun() {
+    $('bugun-tarih').textContent = new Date().toLocaleDateString('tr-TR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    await Promise.all([bugunIsler(), bugunMakbuzlar()]);
+  }
+  let sonArama = 0;
+  let aramaSayaci = null;
+  async function bugunAra() {
+    clearTimeout(aramaSayaci);
+    const istek = ++sonArama;
+    const sorgu = $('bugun-sorgu').value.trim();
+    const liste = $('bugun-sonuclar');
+    $('bugun-isler').hidden = sorgu.length > 1;
+    if (sorgu.length < 2) { bosalt(liste); $('bugun-sonuc-notu').textContent = ''; return; }
+    let veri = null, hata = '';
+    try { veri = await api('/api/ara?q=' + encodeURIComponent(sorgu)); } catch (error) { hata = error.message; }
+    if (istek !== sonArama) { return; }  // a later key was typed; its answer counts
+    bosalt(liste);
+    $('bugun-sonuc-notu').textContent = hata || (veri.sonuclar.length ? veri.sonuclar.length + ' sonuç' : 'Sonuç yok.');
+    if (hata) { return; }
+    veri.sonuclar.forEach(function (s) {
+      liste.append(acilirSatir(s.id, s.baslik, el('span', { class: 'ust-bilgi' },
+        el('span', { text: TUR[s.tur] || s.tur || 'not' }), el('span', { text: s.kaynak || '' })), s.ozet));
+    });
+  }
+  function bugunTus(event) {
+    const kutu = $('bugun-sorgu');
+    if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey || $('kutu').open || $('gorunum-bugun').hidden) { return; }
+    if (event.key === '/' && !/^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName)) { event.preventDefault(); kutu.focus(); return; }
+    const satirlar = Array.from($('bugun-sonuclar').querySelectorAll('button'));
+    const yer = satirlar.indexOf(event.target);
+    if (event.target !== kutu && yer < 0) { return; }
+    if (event.key === 'Escape') { event.preventDefault(); kutu.value = ''; bugunAra(); kutu.focus(); }
+    else if (event.key === 'Enter' && event.target === kutu) { bugunAra(); }
+    else if (event.key === 'ArrowDown' && satirlar[yer + 1]) { event.preventDefault(); satirlar[yer + 1].focus(); }
+    else if (event.key === 'ArrowUp' && yer >= 0) { event.preventDefault(); (satirlar[yer - 1] || kutu).focus(); }
   }
 
   // --- kokpit -----------------------------------------------------------
@@ -512,10 +651,11 @@ APP_JS = r"""
   }
 
   // --- gezinme ------------------------------------------------------------
-  const YUKLE = { kokpit: kokpit, gorevler: gorevler, 'gozden-gecir': gozgecir, arama: null, makbuzlar: makbuzlar, hafiza: hafiza, envanter: envanter, kullanim: kullanim };
+  const YUKLE = { bugun: bugun, kokpit: kokpit, gorevler: gorevler, 'gozden-gecir': gozgecir, arama: null, makbuzlar: makbuzlar, hafiza: hafiza, envanter: envanter, kullanim: kullanim };
   function goster() {
     let ad = window.location.hash.replace('#', '');
-    if (!(ad in YUKLE)) { ad = 'kokpit'; }
+    if (!(ad in YUKLE)) { ad = 'bugun'; }
+    if ($('kutu').open) { $('kutu').close(); }
     if (ad !== 'gozden-gecir') {
       sonGozdenYukleme += 1;
       sonGozdenOnizleme += 1;
@@ -559,6 +699,9 @@ APP_JS = r"""
     $('yeni-gorev').addEventListener('submit', gorevOlustur);
     $('arama-formu').addEventListener('submit', ara);
     $('proje-filtre').addEventListener('change', panoyuCiz);
+    $('bugun-sorgu').addEventListener('input', function () { clearTimeout(aramaSayaci); aramaSayaci = setTimeout(bugunAra, 200); });
+    $('kutu-kapat').addEventListener('click', function () { $('kutu').close(); });
+    window.addEventListener('keydown', bugunTus);
     ['keydown', 'pointerdown', 'wheel'].forEach(function (name) { window.addEventListener(name, etkinlik, { passive: true }); });
     window.addEventListener('hashchange', goster);
     api('/api/durum').then(function (d) {
@@ -587,6 +730,7 @@ _INDEX = """<!DOCTYPE html>
   <aside class="yan">
     <div class="marka"><span class="limon" aria-hidden="true">🍋</span><div><strong>Beyin Web</strong><small id="kasa-adi"></small></div></div>
     <nav aria-label="Bölümler">
+      <a href="#bugun" data-gorunum="bugun">Bugün</a>
       <a href="#kokpit" data-gorunum="kokpit">Kokpit</a>
       <a href="#gorevler" data-gorunum="gorevler">Görevler</a>
       <a href="#gozden-gecir" data-gorunum="gozden-gecir">Gözden geçir</a>
@@ -604,7 +748,22 @@ _INDEX = """<!DOCTYPE html>
     </div>
   </aside>
   <main>
-    <section id="gorunum-kokpit" class="gorunum">
+    <section id="gorunum-bugun" class="gorunum bugun">
+      <h1>Bugün</h1>
+      <p id="bugun-tarih" class="aciklama"></p>
+      <input id="bugun-sorgu" type="search" maxlength="200" autocomplete="off" placeholder="Notlarında ara" aria-label="Notlarında ara" aria-keyshortcuts="/">
+      <p id="bugun-sonuc-notu" class="aciklama" aria-live="polite"></p>
+      <ul id="bugun-sonuclar" class="liste"></ul>
+      <div id="bugun-isler">
+        <h2>Sıradaki işler</h2>
+        <ul id="bugun-gorevler" class="liste"><li class="bos">Yükleniyor…</li></ul>
+        <p class="aciklama"><span id="bugun-gorev-notu"></span> <a href="#gorevler">Tüm görevler</a></p>
+        <h2>Son çalışmalar</h2>
+        <ul id="bugun-makbuzlar" class="liste"><li class="bos">Yükleniyor…</li></ul>
+        <p class="aciklama">Özetleri ajanlar yazdı. <a href="#makbuzlar">Tümü</a></p>
+      </div>
+    </section>
+    <section id="gorunum-kokpit" class="gorunum" hidden>
       <h1>Kokpit</h1>
       <p class="aciklama">Doktor özeti, açık görevler ve son receipt'ler. Gizli (private) ve hariç tutulan notlar bu görünüme hiç gelmez.</p>
       <div id="kokpit-kartlar" class="izgara"></div>
@@ -683,6 +842,12 @@ _INDEX = """<!DOCTYPE html>
     </section>
   </main>
 </div>
+<dialog id="kutu" aria-labelledby="kutu-baslik">
+  <h2 id="kutu-baslik"></h2>
+  <p id="kutu-kaynak" class="aciklama"></p>
+  <pre id="kutu-metin" class="onizleme" tabindex="0"></pre>
+  <button id="kutu-kapat" type="button">Kapat</button>
+</dialog>
 <div id="bildirim" aria-live="polite"></div>
 </body>
 </html>
