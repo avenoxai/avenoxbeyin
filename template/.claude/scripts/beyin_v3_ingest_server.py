@@ -852,6 +852,8 @@ def create_server(vault: Path, host: str = "127.0.0.1", port: int = 8484, token:
 
 
 def run_server(vault: Path, host: str = "127.0.0.1", port: int = 8484, token: str | None = None):
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
     server = create_server(vault, host=host, port=port, token=token)
     auth_msg = " (Bearer token aktif)" if (token or os.environ.get("BEYIN_INGEST_TOKEN")) else " (Token korumasi yok - yerel ag)"
     warnings = token_warnings(server.RequestHandlerClass.token, host in LOOPBACK_HOSTS)
