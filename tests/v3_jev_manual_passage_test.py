@@ -98,6 +98,22 @@ class JevManualPassageTest(unittest.TestCase):
         self.assertTrue(out.startswith('Minutes > Depot'), out[:80])
         self.assertIn('The rent is 42.500 TL.', out)
 
+    def test_a_passing_mention_does_not_hide_the_sections_that_answer_together(self):
+        # The agenda has two of the three words; "Depo" and "Para" hold all three side by side.
+        text = ('# Kurul\n\n## Gündem\n\nDepo kirası toplantının sonunda konuşulacak.\n\n## Bahçe\n\n' +
+                'Ağaçlar budandı, çitler boyandı. ' * 30 + '\n\n## Depo\n\nDepo bizde kalıyor.\n\n## Para\n\n'
+                'Kirası Ocak ayından itibaren 42.500 TL oldu.\n\n## Diğer\n\n' + 'Yeni sandalyeler geldi. ' * 10)
+        self.record('kurul', text)
+        result = self.run_query('ocak depo kirası ne kadar')
+        self.assertIn('42.500 TL', self.sent())
+        self.assertEqual([r['id'] for r in result['records']], ['kurul'])
+
+    def test_a_heading_that_names_the_question_wins_over_an_equal_passing_mention(self):
+        text = ('# Kurul\n\n## Gündem\n\nDepo kirası toplantının sonunda konuşulacak.\n\n## Bahçe\n\n' +
+                'Ağaçlar budandı, çitler boyandı. ' * 30 + '\n\n## Depo kirası\n\nAylık 42.500 TL ödenecek.\n')
+        out = advisor.card_excerpt(dict(text=text), 'depo kirası ne kadar', 'demo', advisor.MANUAL_EXCERPT, fill=True)
+        self.assertTrue(out.startswith('Kurul > Depo kirası\n\nAylık 42.500 TL'), out[:80])
+
     def test_secret_in_matching_window_blocks_remote_send(self):
         secret = 'sk-' + 'A1b2C3d4' * 5
         self.record('leaky', '# Log\n\n' + 'Filler line.\n' * 120 +
