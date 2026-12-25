@@ -78,8 +78,8 @@ def evaluate(fixture_path, variants_path, modes=MODES, limit=5):
         raise ValueError("limit must be 5 for comparable manual and context arms")
     if not modes or any(mode not in MODES for mode in modes):
         raise ValueError("modes must be non_strict and/or context")
-    fixture, digest = search.read_fixture(fixture_path)
-    data = Path(variants_path).read_bytes()
+    fixture, digest = search.read_fixture(Path(fixture_path).expanduser())
+    data = Path(variants_path).expanduser().read_bytes()
     variants = json.loads(data.decode("utf-8-sig"))
     rewritten = paired_cases(fixture, variants)
     runtime = search.load_runtime()
