@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Run the Fener file-edit experiment. Offline by default. See bench/agent_tasks.md."""
+"""Does the brain help an agent that edits files? 60 small tasks, three arms. See bench/agent_tasks.md."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
 from pathlib import Path
+import random
 import re
 import shutil
-from statistics import median
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,7 @@ sys.path.insert(0, str(ROOT / 'tests'))
 from v3_package_helpers import isolated_env, run_python
 
 ARMS = ('none', 'hooks', 'search')
+SOURCES = ('note', 'project', 'outdated')
 SEARCH = 'Önce kasa/notes/ altındaki Markdown notlarında konuyu ara.'
 README = """# Fener Kitabevi
 
@@ -28,6 +30,7 @@ sureler.json değerleri tam saniyedir.
 akislar.json dizilerinde ilk öğe en önce gelir.
 tarifeler.json içinde ilk_kurus ilk birimin bedeli, ek_kurus sonraki her birimin ek bedelidir.
 Ödenecek tutar = ilk_kurus + (adet - 1) * ek_kurus. Bir lira yüz kuruştur.
+kararlar.md ekibin tarihli karar listesidir.
 """
 PROJECT = {}
 for case in TASKS:
@@ -35,7 +38,8 @@ for case in TASKS:
 
 
 def checkout(work, arm):
-    files = {'README.md': README}
+    decisions = sorted(task.decision for task in TASKS if task.decision)
+    files = {'README.md': README, 'kararlar.md': '# Kararlar\n\n' + ''.join(f'- {line}\n' for line in decisions)}
     for name, data in PROJECT.items():
         files[name] = json.dumps(data, ensure_ascii=False, indent=2) + '\n'
     if arm != 'none':
@@ -75,8 +79,8 @@ def grade(work, files, task):
     return 'pass' if actual == json.dumps(expected, sort_keys=True) else 'wrong'
 
 
-def replay(work, task, harness):
-    """Replay only the production prompt event, against a freshly indexed synthetic vault."""
+def replay(work, prompt, harness):
+    """What the production prompt hook adds to this prompt, against a freshly indexed vault."""
     root = work.parent
     state = root / 'state'
     env = dict(isolated_env(root / 'hook-home'), BEYIN_UPDATES_OFF='1', BEYIN_JEV_DISABLE='1')
@@ -86,27 +90,19 @@ def replay(work, task, harness):
     if json.loads(sync.stdout)['status'] != 'succeeded':
         raise RuntimeError('sync failed')
     payload = dict(hook_event_name='UserPromptSubmit', session_id='fener', event_id='turn-1',
-                   prompt=task.prompt, cwd=str(work))
-    start = time.perf_counter()
+                   prompt=prompt, cwd=str(work))
     hook = run_python(ROOT / 'template/.claude/scripts/beyin_v3_hook.py',
                       [*args, '--harness', harness], work, env, payload)
-    elapsed = time.perf_counter() - start
     hook.check_returncode()
     if (state / 'hook-error.json').exists():
         raise RuntimeError('hook failed')
-    context = json.loads(hook.stdout).get('hookSpecificOutput', {}).get('additionalContext', '')
-    return context, elapsed
+    return json.loads(hook.stdout).get('hookSpecificOutput', {}).get('additionalContext', '')
 
 
-def client_env(home, agent):
-    env = dict(isolated_env(home), BEYIN_V3_SKIP='1', BEYIN_UPDATES_OFF='1')
-    if agent != 'fake':
-        for key, value in os.environ.items():
-            if key.upper() in ('PATH', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS'):
-                env[key] = value
-        config = 'CODEX_HOME' if agent == 'codex' else 'CLAUDE_CONFIG_DIR'
-        env[config] = str(Path(os.environ.get(config, Path.home() / ('.' + agent))).resolve())
-    return env
+def client_env():
+    """The client keeps its own login; a brain installed on this computer stays out of the experiment."""
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith('BEYIN_')}
+    return dict(env, BEYIN_V3_SKIP='1')
 
 
 def command(agent, model):
@@ -115,8 +111,8 @@ def command(agent, model):
     binary = shutil.which(agent)
     if not binary:
         raise SystemExit(f'{agent} not found on PATH')
-    if agent == 'claude':
-        return [binary, '-p', '--model', model, '--restricted', '--strict-mcp-config',
+    if agent == 'claude':  # no CLAUDE.md, skills, hooks or MCP of this computer; file tools stay in the project
+        return [binary, '-p', '--model', model, '--safe-mode', '--restricted', '--strict-mcp-config',
                 '--no-session-persistence', '--tools', 'Read,Glob,Grep,Edit,Write',
                 '--permission-mode', 'acceptEdits', '--output-format', 'json']
     return [binary, 'exec', '--model', model, '--json', '--ephemeral', '--skip-git-repo-check',
@@ -129,104 +125,127 @@ def command(agent, model):
 
 
 def completed(agent, output):
+    """Raise on an incomplete turn; else what the client says the turn cost."""
     if agent == 'codex':
         events = [json.loads(line).get('type') for line in output.splitlines() if line.strip()]
-        return events.count('turn.completed') == 1 and 'turn.failed' not in events
+        if events.count('turn.completed') != 1 or 'turn.failed' in events:
+            raise RuntimeError('incomplete turn')
     if agent == 'claude':
         result = json.loads(output)
-        return result.get('subtype') == 'success' and not result.get('is_error')
-    return True
+        if result.get('subtype') != 'success' or result.get('is_error'):
+            raise RuntimeError('incomplete turn')
+        return {name: result[key] for name, key in (('turns', 'num_turns'), ('usd', 'total_cost_usd')) if key in result}
+    return {}
 
 
 def trial(task, arm, repeat, agent, cmd, timeout):
-    row = dict(task=task.key, kind=task.kind, named=task.topic in task.prompt, arm=arm, repeat=repeat, grade='error')
+    row = dict(task=task.key, source=task.source, arm=arm, repeat=repeat, grade='error')
     with tempfile.TemporaryDirectory(prefix='fener-') as tmp:
-        root = Path(tmp).resolve()
-        work = root / 'kitabevi'
+        work = Path(tmp).resolve() / 'kitabevi'
         files = checkout(work, arm)
         extra = SEARCH if arm == 'search' else ''
-        hook_seconds = 0
         stage = 'hook'
         try:
             if arm == 'hooks':
-                extra, hook_seconds = replay(work, task, 'claude' if agent == 'claude' else 'codex')
-                row.update(delivered=task.body in extra, hook_ms=round(hook_seconds * 1000, 1))
+                extra = replay(work, task.prompt, 'codex' if agent == 'codex' else 'claude')
+                row['delivered'] = json.dumps(task.body, ensure_ascii=False)[1:-1] in extra
             prompt = task.prompt + ('\n\n' + extra if extra else '')
             stage = 'client'
-            env = client_env(root / 'client-home', agent)
             start = time.perf_counter()
             done = subprocess.run(cmd, input=prompt.encode(), cwd=work, capture_output=True,
-                                  timeout=timeout, env=env, check=True)
-            row['ms'] = round((time.perf_counter() - start + hook_seconds) * 1000, 1)
-            if not completed(agent, done.stdout):
-                return dict(row, error='incomplete turn')
+                                  timeout=timeout, env=client_env(), check=True)
+            row['seconds'] = round(time.perf_counter() - start, 1)
+            row.update(completed(agent, done.stdout))
             stage = 'files'
             row['grade'] = grade(work, files, task)
-        except subprocess.CalledProcessError as exc:
-            # Keep the status code, never the provider's message or the agent transcript.
-            status = re.search(rb'\b(?:status|HTTP)[: ]+([45]\d\d)\b', (exc.stdout or b'') + (exc.stderr or b''), re.I)
-            row['error'] = f'{stage} HTTP {status[1].decode()}' if status else f'{stage} exit {exc.returncode}'
+            if row['grade'] == 'wrong':
+                row['got'] = json.loads((work / task.file).read_text(encoding='utf-8-sig')).get(task.key)
+        except subprocess.CalledProcessError as exc:  # the code only, never the client's text
+            row['error'] = f'{stage} exit {exc.returncode}'
         except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
             row['error'] = f'{stage} {type(exc).__name__}'
     return row
 
 
-def scores(triples):
-    return dict(complete=len(triples), delivered=sum(g['hooks']['delivered'] for g in triples),
-                passes={a: sum(g[a]['grade'] == 'pass' for g in triples) for a in ARMS})
+def interval(values):
+    """Mean of per-task numbers in percent with a 95% interval: the tasks are resampled, not the
+    repeats, because three runs of one task are not three independent observations."""
+    pick = random.Random(1)
+    means = sorted(sum(pick.choices(values, k=len(values))) / len(values) for _ in range(4000))
+    return [round(100 * x, 1) for x in (sum(values) / len(values), means[99], means[3899])]
 
 
 def summary(rows):
-    # Never compare a completed task to an unavailable client.
+    """Percent right [mean, low, high] per arm, and the paired differences. Only complete triples count."""
     groups = {}
     for row in rows:
         if row['grade'] != 'error':
             groups.setdefault((row['task'], row['repeat']), {})[row['arm']] = row
     triples = [group for group in groups.values() if len(group) == len(ARMS)]
-    result = dict(scores(triples), errors=sum(r['grade'] == 'error' for r in rows))
-    if triples:
-        for named, label in [(True, 'named'), (False, 'described')]:
-            result[label] = scores([g for g in triples if g['hooks']['named'] == named])
-        passed = {arm: {i for i, g in enumerate(triples) if g[arm]['grade'] == 'pass'} for arm in ARMS}
-        result['median_ms'] = {arm: round(median(g[arm]['ms'] for g in triples), 2) for arm in ARMS}
-        for other in ('none', 'search'):
-            wins = len(passed['hooks'] - passed[other])
-            losses = len(passed[other] - passed['hooks'])
-            result['hooks_vs_' + other] = dict(wins=wins, losses=losses, ties=len(triples) - wins - losses)
+    result = dict(complete=len(triples), errors=sum(r['grade'] == 'error' for r in rows))
+    for source in ('all', *SOURCES):
+        part = [g for g in triples if source in ('all', g['none']['source'])]
+        if not part:
+            continue
+        tasks = {}
+        for group in part:
+            tasks.setdefault(group['none']['task'], []).append({arm: group[arm]['grade'] == 'pass' for arm in ARMS})
+        share = {arm: [sum(g[arm] for g in runs) / len(runs) for runs in tasks.values()] for arm in ARMS}
+        result[source] = dict(
+            tasks=len(tasks), **{arm: interval(share[arm]) for arm in ARMS},
+            hooks_minus_none=interval([a - b for a, b in zip(share['hooks'], share['none'])]),
+            hooks_minus_search=interval([a - b for a, b in zip(share['hooks'], share['search'])]),
+            delivered=round(100 * sum(g['hooks'].get('delivered', False) for g in part) / len(part), 1))
+        for field in ('seconds', 'turns', 'usd'):
+            if all(field in g[arm] for g in part for arm in ARMS):
+                result[source][field] = {arm: round(sum(g[arm][field] for g in part) / len(part), 3) for arm in ARMS}
     return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--agent', choices=('fake', 'claude', 'codex'), default='fake')
-    parser.add_argument('--model', help='required for live agents')
-    parser.add_argument('--task', nargs='+', choices=[t.key for t in TASKS], help='default: all 40')
-    parser.add_argument('--repeat', type=int, default=1)
-    parser.add_argument('--timeout', type=int, default=180, help='seconds per agent call')
+    parser.add_argument('--agent', choices=('claude', 'codex', 'fake'), required=True)
+    parser.add_argument('--model', help='required for claude and codex')
+    parser.add_argument('--task', nargs='+', choices=[t.key for t in TASKS], help='default: all 60')
+    parser.add_argument('--repeat', type=int, default=3)
+    parser.add_argument('--jobs', type=int, default=4, help='agents at the same time')
+    parser.add_argument('--timeout', type=int, default=240, help='seconds per agent call')
+    parser.add_argument('--out', type=Path, help='JSON lines file; a second run with the same file goes on where it stopped')
     args = parser.parse_args()
-    if args.repeat < 1 or args.timeout < 1:
-        parser.error('repeat and timeout must be positive')
+    if min(args.repeat, args.jobs, args.timeout) < 1:
+        parser.error('repeat, jobs and timeout must be positive')
     if args.agent != 'fake' and not re.fullmatch(r'[a-zA-Z0-9][\w.:-]*', args.model or ''):
-        parser.error('specify --model for a live run')
+        parser.error('specify --model')
     cmd = command(args.agent, args.model)
-    tasks = [t for t in TASKS if not args.task or t.key in args.task]
-    fixture = [README, SEARCH, TASKS, [(t.prompt, t.note) for t in TASKS]]
-    print(json.dumps(dict(**vars(args), version=(ROOT / 'VERSION').read_text().strip(),
-                          python=sys.version.split()[0], platform=sys.platform,
-                          fixture=hashlib.sha256(json.dumps(fixture).encode()).hexdigest())), flush=True)
+    fixture = hashlib.sha256(json.dumps([README, SEARCH, [(*t, t.prompt, t.note) for t in TASKS]]).encode()).hexdigest()[:16]
+    setup = dict(agent=args.agent, model=args.model, version=(ROOT / 'VERSION').read_text().strip(), fixture=fixture)
     rows = []
-    for repeat in range(1, args.repeat + 1):
-        for index, task in enumerate(tasks):
-            offset = (index + repeat - 1) % len(ARMS)
-            for arm in ARMS[offset:] + ARMS[:offset]:
-                row = trial(task, arm, repeat, args.agent, cmd, args.timeout)
-                rows.append(row)
-                print(json.dumps(row), flush=True)
-                if row['grade'] == 'error':
-                    print(json.dumps(summary(rows)))
-                    return 1
-    print(json.dumps(summary(rows)))
-    return 0
+    if args.out and args.out.exists():
+        saved, *rows = map(json.loads, args.out.read_text(encoding='utf-8').splitlines())
+        if saved != setup:
+            parser.error(f'{args.out} holds another experiment')
+        rows = [row for row in rows if row['grade'] != 'error']
+    out = args.out.open('w', encoding='utf-8') if args.out else sys.stdout
+    print(*map(json.dumps, [setup, *rows]), sep='\n', file=out, flush=True)
+    done = {(row['task'], row['arm'], row['repeat']) for row in rows}
+    todo = [(task, arm, repeat) for repeat in range(1, args.repeat + 1) for task in TASKS for arm in ARMS
+            if (not args.task or task.key in args.task) and (task.key, arm, repeat) not in done]
+    fresh = []
+
+    def one(item):
+        failed = sum(row['grade'] == 'error' for row in fresh)
+        if failed > 5 and failed > len(fresh) / 2:
+            return  # no login or no quota: do not ask hundreds of times
+        row = trial(*item, args.agent, cmd, args.timeout)
+        fresh.append(row)
+        print(json.dumps(row), file=out, flush=True)
+
+    with ThreadPoolExecutor(args.jobs) as pool:
+        list(pool.map(one, todo))
+    report = summary(rows + fresh)
+    for name, value in report.items():
+        print(json.dumps({name: value}))
+    return int(bool(report['errors']))
 
 
 if __name__ == '__main__':
