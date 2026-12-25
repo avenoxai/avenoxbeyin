@@ -475,7 +475,7 @@ def _prepare_threads(content, threads, session):
                 # A step that was done and removed, or reworded since, is not added back. The caller
                 # hears of it, unless this very request reworded it. The same step may stand in another topic.
                 topic = "".join(content[match.end():min((pos for pos in starts if pos >= match.end()), default=None)]
-                                for match in matches) or content
+                                for match in matches) if matches else content
                 if (f"- {next_step}" not in topic.splitlines()
                         and not any(next_step in (other.get("old") or "") for other in threads)):
                     not_written.append(next_step)

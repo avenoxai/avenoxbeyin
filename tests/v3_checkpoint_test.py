@@ -1241,6 +1241,7 @@ class CheckpointTest(unittest.TestCase):
             ("two edits of one line", chain, a.format("bekliyor"), None, 0),
             ("a step left in another topic only", step, a.format("açık") + b.format("açık") + "- Rapor yaz\n",
              a.format("açık") + b.format("açık") + "- Rapor yaz\n", 1),
+            ("the topic is empty again", step, "### A\n### B\n- Rapor yaz\n", "### A\n### B\n- Rapor yaz\n", 1),
         )
         for newline in ("\n", "\r\n"):
             for number, (name, edits, start, since, missing) in enumerate(cases):
