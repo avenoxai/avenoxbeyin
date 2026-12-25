@@ -646,7 +646,10 @@ def git(args, d, giris):
         # git checkout dal -- yol başka bir daldan dosya alır; HEAD ya da dalsız biçim yerel değişikliği atar
         yollar = sonrasi if son is not None else adlar[1:] if adlar and YEREL_KAYNAK.match(adlar[0]) else []
         kaynak_yerel = not adlar or YEREL_KAYNAK.match(adlar[0])
-        if zorla or adlar and posixpath.normpath(adlar[0]) in ('.', ':/', ':') or kaynak_yerel and (yollar or son is not None):
+        # git checkout a.py de dalsız biçimdir. Klasör adı dal adı olabilir; yalnız / ile bitiyorsa yol sayılır. --ours çakışma çözer
+        dosya = adlar and not d.uzak and not uzun & {'--ours', '--theirs'} and all(
+            os.path.isdir(y) if a.endswith('/') else os.path.isfile(y) for a in adlar for y in [tam_yol(a, d.taban) or ''])
+        if zorla or dosya or adlar and posixpath.normpath(adlar[0]) in ('.', ':/', ':') or kaynak_yerel and (yollar or son is not None):
             islem = 'git değişiklik atma'
     elif alt == 'switch' and (zorla or '--discard-changes' in uzun):
         islem = 'git değişiklik atma'
