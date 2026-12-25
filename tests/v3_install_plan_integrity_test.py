@@ -551,6 +551,19 @@ class DeletedManagedFilesTest(InstallerCase):
                 self.assertEqual({name: back.get(name) for name in managed}, {name: whole[name] for name in managed})
                 self.assertEqual(back['not.md'], whole['not.md'])
 
+    def test_settings_the_user_deleted_alone_stay_deleted_and_do_not_block_uninstall(self):
+        vault, state = self.fresh()
+        settings = vault / '.claude/settings.json'
+        settings.parent.mkdir()
+        settings.write_text('{"permissions": {"allow": ["Bash(ls)"]}}', encoding='utf-8')
+        self.installed(vault, state)
+        settings.unlink()
+        self.assertNotIn('restored_deleted', self.installed(vault, state, '--plan'))
+        self.assertNotIn('restored_deleted', self.installed(vault, state))
+        self.assertFalse(settings.exists())
+        self.installed(vault, state, '--uninstall')
+        self.assertFalse(settings.exists())
+
     def test_a_damaged_machine_file_is_named_and_comes_back_after_it_is_deleted(self):
         vault, state = self.fresh()
         self.installed(vault, state)

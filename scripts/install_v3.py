@@ -1656,8 +1656,13 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     # without the user's part and the record, its last copy, was replaced; and a backup that says "absent"
     # makes a later rollback take the runtime away again.
     deleted = {}
+    # Deleted alone, with Beyin's own settings.local.json still beside it, the user took this file out: its
+    # permissions stay out, and so does its record, which would refuse every uninstall.
+    taken_out = (not os.path.lexists(vault / ".claude/settings.json")
+                 and (vault / ".claude/settings.local.json").exists())
     if restore_deleted:
         for name, item in manifest["files"].items():
+            if taken_out and name == ".claude/settings.json": continue
             content = base64.b64decode(item["installed_content"]) if item.get("installed_content") else None
             if content is not None and digest(content) == item["installed_hash"] and not os.path.lexists(vault / name):
                 deleted[(vault / name).resolve()] = content
@@ -2074,6 +2079,8 @@ On an empty local context search, use a configured note-language hint to retry w
     # or back to the user's original when it replaced one: the existing encode(None) path,
     # which installed 3.3/3.4 updaters already apply. An edited file stays and is the user's.
     next_manifest = deepcopy(manifest)
+    if taken_out:
+        next_manifest["files"].pop(".claude/settings.json", None)
     # A hook file the vault keeps for itself (`replaced`, or an `off` Beyin could not verify) is never
     # compared or written, but a registration an earlier install left in it still runs. Its record
     # stays here, passively, so a later `off` (or uninstall from `off`) can still retire it. A client
