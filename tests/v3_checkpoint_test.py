@@ -353,6 +353,24 @@ class CheckpointTest(unittest.TestCase):
         self.assertEqual(result["steps"]["card"], "unchanged")
         self.assertEqual(card.read_text(encoding="utf-8"), content)
 
+    def test_misspelled_field_is_refused_before_any_write(self):
+        card = self.comp / "Last-Session.md"
+        session = "alan1234"
+        run_checkpoint(self.sync, self.vault, self.state, {"card": {"label": "iş", "body": "Devir notu."}},
+                       session=session)
+        threads = self.comp / "Threads.md"
+        before = card.read_bytes(), threads.read_bytes()
+        for request, name in (
+            ({"card": {"label": "iş", "text": "Güncel durum."}}, "text"),
+            ({"card": {"label": "iş", "body": "x"}, "receipts": {"event_id": "a"}}, "receipts"),
+            ({"card": {"label": "iş", "body": "x"}, "threads": [{"title": "Aktif İşler", "next_step": "y"}]}, "title"),
+        ):
+            for dry_run in (True, False):
+                with self.subTest(name=name, dry_run=dry_run):
+                    with self.assertRaisesRegex(ValueError, f"unknown field: {name} "):
+                        run_checkpoint(self.sync, self.vault, self.state, request, session=session, dry_run=dry_run)
+                    self.assertEqual((card.read_bytes(), threads.read_bytes()), before)
+
     def test_card_heading_uses_local_wall_time(self):
         # Hand-written cards and the hook's now= use local time; a card stamped with an
         # aware time in another offset (or the UTC default) must not read hours behind them.
