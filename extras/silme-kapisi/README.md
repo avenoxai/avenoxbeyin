@@ -48,7 +48,7 @@ boşluk farkı önemsizdir (I, İ, ı ve i aynı sayılır), alıntıda en az 4 
 
 ```json
 {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "timeout": 5,
-  "command": "python3 /tam/yol/extras/silme-kapisi/kapi.py"}]}]}}
+  "command": "python3 \"/tam/yol/extras/silme-kapisi/kapi.py\""}]}]}}
 ```
 
 Dosyada `PreToolUse` listesi zaten varsa yalnız `{"matcher": "Bash", ...}` öğesini o listeye ekleyin; aynı adlı ikinci bir

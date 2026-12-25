@@ -55,7 +55,7 @@ erişilemeyen kutuyu söylememiştir.
 
    ```json
    {"hooks": {"Stop": [{"hooks": [{"type": "command", "timeout": 5,
-     "command": "python3 /tam/yol/extras/kanit-denetcisi/kanit.py stop --durum /home/kullanici/.local/state/kanit --kurallar /tam/yol/kurallar.json"}]}]}}
+     "command": "python3 \"/tam/yol/extras/kanit-denetcisi/kanit.py\" stop --durum \"/home/kullanici/.local/state/kanit\" --kurallar \"/tam/yol/kurallar.json\""}]}]}}
    ```
 
 4. Bir süre `rapor` modunda kullanın, sonra sayıma bakın:
