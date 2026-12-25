@@ -414,8 +414,8 @@ _XML_SECRET_NAME = (
     r"|(?<=[_.-])pass|" + _TURKISH_NAME + ")"
 )
 _XML_SECRET = re.compile(
-    r"(?i)<(?P<xmltag>" + _XML_SECRET_NAME + r")(?:[ \t][^<>\r\n]{0,256})?(?<!/)>"
-    r"[ \t]*(?P<redact>[^<>\s]{8,})[ \t]*</(?P=xmltag)[ \t]*>"
+    r"(?i)<(?P<xmltag>" + _XML_SECRET_NAME + r")(?:" + _SPACE + r"[^<>\r\n]{0,256})?(?<!/)>"
+    r"" + _SPACE + r"*(?P<redact>[^<>\s]{8,})" + _SPACE + r"*</(?P=xmltag)" + _SPACE + r"*>"
 )
 
 # Blanks between two arguments of a command, also over a backslash at the end of a line.
@@ -555,7 +555,7 @@ def _prefixed(prefix, rest):
     return re.compile(prefix + r"(?<![A-Za-z0-9_]" + prefix + ")" + rest)
 
 
-_PRIVATE_KEY_LABEL = r"[A-Z0-9 ]*(?:PRIVATE KEY(?: BLOCK)?|SECRET KEY BLOCK)"
+_PRIVATE_KEY_LABEL = r"(?:[A-Z0-9]|" + _SPACE + r")*(?:PRIVATE" + _SPACE + r"KEY(?:" + _SPACE + r"BLOCK)?|SECRET" + _SPACE + r"KEY" + _SPACE + r"BLOCK)"
 # One character of a URL password that may hold @, #, ? or /: no space, no
 # quote, no /@ path segment and no start of a following NAME= or scheme: field.
 _URL_PASSWORD_RUN = r"(?:(?!/@|[;,][A-Za-z_][A-Za-z0-9_.+-]*[=:])[^\s\x22\x27])"
@@ -767,19 +767,19 @@ BUILTIN_PATTERNS = (
     # Stop at the next PEM boundary, so missing trailers cannot cause repeated rescans.
     # OpenPGP armor names a secret key PGP PRIVATE KEY BLOCK (older tools:
     # PGP SECRET KEY BLOCK); public keys, signatures and messages stay text.
-    re.compile(r"-----BEGIN (?P<keytype>" + _PRIVATE_KEY_LABEL + r")-----"
-               r"(?:(?!-----(?:BEGIN|END) )[\s\S])*"
-               r"-----END (?P=keytype)-----"),
+    re.compile(r"-----BEGIN" + _SPACE + r"+(?P<keytype>" + _PRIVATE_KEY_LABEL + r")-----"
+               r"(?:(?!-----(?:BEGIN|END)" + _SPACE + r"+)[\s\S])*"
+               r"-----END" + _SPACE + r"+(?P=keytype)-----"),
     # Match PEM body lines locally, independent of whether the trailer is present.
     # A second header or a prose line cannot pull the scan into the next block.
     # OpenPGP adds armor headers (Version:, Comment:) and a =CRC line.
-    re.compile(r"-----BEGIN " + _PRIVATE_KEY_LABEL + r"-----"
-               r"(?:[ \t]*\r?\n[ \t]*(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset"
+    re.compile(r"-----BEGIN" + _SPACE + r"+" + _PRIVATE_KEY_LABEL + r"-----"
+               r"(?:" + _SPACE + r"*\r?\n" + _SPACE + r"*(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset"
                r"|MessageID):[^\r\n]*){0,8}"
-               r"(?:[ \t]*\r?\n(?=[ \t]*\r?\n))?"
-               r"(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9+/]{4,}={0,2}(?=[ \t]*(?:\r?\n|\Z)))*"
-               r"(?:[ \t]*\r?\n[ \t]*=[A-Za-z0-9+/]{4}(?=[ \t]*(?:\r?\n|\Z)))?"
-               r"(?:[ \t]*\r?\n[ \t]*-----END " + _PRIVATE_KEY_LABEL + r"-----)?"),
+               r"(?:" + _SPACE + r"*\r?\n(?=" + _SPACE + r"*\r?\n))?"
+               r"(?:" + _SPACE + r"*\r?\n" + _SPACE + r"*[A-Za-z0-9+/]{4,}={0,2}(?=" + _SPACE + r"*(?:\r?\n|\Z)))*"
+               r"(?:" + _SPACE + r"*\r?\n" + _SPACE + r"*=[A-Za-z0-9+/]{4}(?=" + _SPACE + r"*(?:\r?\n|\Z)))?"
+               r"(?:" + _SPACE + r"*\r?\n" + _SPACE + r"*-----END" + _SPACE + r"+" + _PRIVATE_KEY_LABEL + r"-----)?"),
     re.compile(r"(?i)(?<=[?&])" + _SECRET_NAME + r"=[^&\s]{8,}"),
     # An Azure SAS URL carries its HMAC as sig=; a signature is at least 16
     # characters, so a short query value such as sig=short stays text. Stop
@@ -797,9 +797,9 @@ BUILTIN_PATTERNS = (
     # Windows setx and [Environment]::SetEnvironmentVariable, fish set -x. A
     # space also separates prose words, so an unquoted value needs a digit:
     # "setx TYPESAFE_API_KEY komutunu kullan" stays text.
-    re.compile(r"""(?i)(?a:(?<![a-z0-9_-]))(?:(?:setx(?:[ \t]+/m)?|set[ \t]+-[a-z]{0,3}x[a-z]{0,3})"""
-               r"""[ \t]+["\']?""" + _SECRET_NAME + r"""["\']?[ \t]+|setenvironmentvariable\([ \t]*["\']"""
-               + _SECRET_NAME + r"""["\'][ \t]*,[ \t]*)"""
+    re.compile(r"""(?i)(?a:(?<![a-z0-9_-]))(?:(?:setx(?:""" + _SPACE + r"""+/m)?|set""" + _SPACE + r"""+-[a-z]{0,3}x[a-z]{0,3})"""
+               r"""""" + _SPACE + r"""+["\']?""" + _SECRET_NAME + r"""["\']?""" + _SPACE + r"""+|setenvironmentvariable\(""" + _SPACE + r"""*["\']"""
+               + _SECRET_NAME + r"""["\']""" + _SPACE + r"""*,""" + _SPACE + r"""*)"""
                + "(?:" + _QUOTED_VALUE + r"|(?=\S{0,%d}?\d)" % _SETX_DIGIT_REACH + _backtick_span() + "|"
                + _unquoted_value(start=r"(?=[^\s,;]*\d)", head_runs=True, suffix=False)
                + "|" + _SETX_FALLBACK + ")"),
@@ -810,7 +810,7 @@ BUILTIN_PATTERNS = (
     # a value. An unquoted value needs a digit, as after setx, so prose such as
     # "the --password flag" stays text.
     re.compile(r"(?i)(?a:(?<![a-z0-9_-]))--(?!no-)(?a:(?:[a-z][a-z0-9]*-){0,3})" + _SECRET_NAME
-               + r"(?a:(?![a-z0-9_-]))[ \t]+(?!-)(?:" + _QUOTED_VALUE + r"|(?=\S*\d)" + _backtick_span()
+               + r"(?a:(?![a-z0-9_-]))" + _SPACE + r"+(?!-)(?:" + _QUOTED_VALUE + r"|(?=\S*\d)" + _backtick_span()
                + "|" + _unquoted_value(start=r"(?=[^\s,;]*\d)") + ")"),
     # URL userinfo. A pasted connection string often holds a raw @, #, ? or /
     # in the password (P@ss#2024); those branches read on to an @ that a host
@@ -855,13 +855,13 @@ BUILTIN_PATTERNS = (
     re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
     # A PuTTY .ppk file holds its private key as the base64 lines after
     # Private-Lines: N; the public lines and the MAC line stay.
-    _prefixed(r"Private-Lines:", r"[ \t]*[0-9]{1,4}"
-              r"(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9+/]{4,}={0,2}(?=[ \t]*(?:\r?\n|\Z)))+"),
+    _prefixed(r"Private-Lines:", _SPACE + r"*[0-9]{1,4}"
+              r"(?:" + _SPACE + r"*\r?\n" + _SPACE + r"*[A-Za-z0-9+/]{4,}={0,2}(?=" + _SPACE + r"*(?:\r?\n|\Z)))+"),
     # A copied API-key header ends at the line or its shell/Markdown quote. The secret after a
     # colon (Frappe's token key:secret) goes with the key.
-    re.compile(r"(?i)\bauthorization[ \t]*:[ \t]*(?:token[ \t]+[A-Za-z0-9._~+/=-]{8,}" + _KEY_SECRET +
-               r"|api-?key[ \t]+[A-Za-z0-9._~+/=-]{8,}" + _KEY_SECRET +
-               r"""(?=[ \t]*(?:\r?\n|\Z|\\{0,8}["'\x60])))"""),
+    re.compile(r"(?i)\bauthorization" + _SPACE + r"*:" + _SPACE + r"*(?:token" + _SPACE + r"+[A-Za-z0-9._~+/=-]{8,}" + _KEY_SECRET +
+               r"|api-?key" + _SPACE + r"+[A-Za-z0-9._~+/=-]{8,}" + _KEY_SECRET +
+               r"""(?=""" + _SPACE + r"""*(?:\r?\n|\Z|\\{0,8}["'\x60])))"""),
     _QUOTED_AUTHORIZATION,
     re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"),
     re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{20,}"),
