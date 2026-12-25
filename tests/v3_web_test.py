@@ -367,6 +367,24 @@ class WebPrivacyTest(WebFixture):
         self.assertNotIn('gizli-blok', json.dumps(result))
         self.assertEqual(texts, {**{name: f'# Gövde {name}\n' for name in listed}, **dict.fromkeys(withheld)})
 
+    def test_inventory_withholds_a_kasa_class_folder_not_a_file_name_and_counts_a_file_once(self):
+        from beyin_v3_web_inventory import inventory
+        listed = {'Alt ajanlar': 'agents/fatura-takip.md', 'Komutlar': 'commands/sifre-yenile.md', 'Kurallar': 'rules/musteri.md'}
+        for path in listed.values():
+            self.write('.claude/' + path, '# Gövde\n')
+        self.write('.claude/skills/fatura-takip/SKILL.md', '# Gövde\n')
+        self.write('🔮 850-Companion/Kurallar.md', '---\nvisibility: private\n---\nGizli\n')  # memory layer and rule
+        client = self.vault.parent / 'client'
+        client.mkdir()
+        with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(client)}):
+            result = inventory(self.vault.resolve(), self.state)
+        names = {category: [row['ad'] for row in result['kategoriler'][category]] for category in (*listed, 'Skill’ler')}
+        self.assertEqual(names, {**{category: [Path(path).name] for category, path in listed.items()}, 'Skill’ler': []})
+        self.assertEqual(result['gizlenen'], 2)
+        # The page and the guide say the same: the folder's name counts.
+        self.assertIn('adı kasa sınıfı (fatura, şifre, müşteri gibi) bir klasörde', ui.APP_JS)
+        self.assertIn('`.claude/agents/fatura-takip.md` listelenir', (ROOT / 'docs/v3/WEB.md').read_text(encoding='utf-8'))
+
     def test_private_untrusted_and_kasa_class_content_is_never_served(self):
         cookie, csrf = self.login()
         self.assertIn('notes/gizli.md', self.ids)  # the private rows really are in the index

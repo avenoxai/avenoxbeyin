@@ -171,10 +171,10 @@ def inventory(vault, state):
     def add(category, group, name, path, detail):
         categories[category].append({'grup': group, 'ad': name, 'yol': str(path), 'bilgi': detail})
 
-    withheld = sum(1 for _ in markdown_paths(vault, state))
+    withheld = {path for _, _, _, _, path, _ in markdown_paths(vault, state)}  # Kurallar.md stands in two categories
     for _, category, label, name, path, detail in markdown_items(vault, state):
         add(category, label, name, path, detail)
-        withheld -= 1
+        withheld.discard(path)
 
     for label, root, config in (('Kasa', vault, vault / '.claude'), ('Claude Code', client, client)):
         for path in (config / 'settings.json', config / 'settings.local.json', root / '.mcp.json'):
@@ -222,7 +222,7 @@ def inventory(vault, state):
     status = scheduled.doctor(state)
     add('Zamanlanmış işler', 'Beyin', 'scheduled-check', Path(state) / scheduled.RECORD_FILE,
         status.get('finished_at', 'Henüz koşu kaydı yok') + ' · ' + status['status'])
-    return {'kategoriler': categories, 'gizlenen': withheld}
+    return {'kategoriler': categories, 'gizlenen': len(withheld)}
 
 
 def preview(vault, state, selected):

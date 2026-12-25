@@ -123,8 +123,9 @@ gösterilir. Bir tanım dosyasının varlığı görevin etkin olduğunu kanıtl
 Hafıza katmanlarında açılış zamanı ve yapılandırılmış dosya sınırı yer alır. Kırık
 bağlantı denetimi düğmesine basıldığında kasa için mevcut lint taraması çalışır.
 Özel olarak işaretlenmiş, bağlantılı, okunamayan veya 64 KiB üzerindeki Markdown
-dosyaları kategorilerde listelenmez. Klasör ya da dosya adında kasa sınıfı bir söz (fatura, şifre,
-müşteri...) taşıyanlar da listelenmez: `fatura-takip` adlı bir skill kurulu olsa bile görünmez.
+dosyaları kategorilerde listelenmez. Adında kasa sınıfı bir söz (fatura, şifre, müşteri...)
+geçen bir klasörün içindekiler de listelenmez: her skill kendi klasöründe durduğu için `fatura-takip`
+adlı bir skill kurulu olsa bile görünmez. Dosyanın kendi adına bakılmaz: `.claude/agents/fatura-takip.md` listelenir.
 Bağlantılar dışında kalanların yalnız sayısı en altta yazar. İzin verilen dosyanın metin önizlemesi öğeye tıklanınca açılır. Özel notlar, ayar değerleri, hook komutları ve sağlayıcı kimlikleri gösterilmez.
 Token ve gecikme ölçümü için bağımsız `extras/kullanim-paneli` kullanılır.
 
