@@ -9,7 +9,7 @@
 
 ## Testler
 - Tam koşu (531 modül, belgeler yazılırken): 529 geçti, 2 kaldı. İkisi değişmemiş taban kopyasında da kalıyor (hata 1 ve 2).
-- Son hâlde belgelerle ilgili 30 modül: hepsi geçti. Tam koşu son hâlde tekrarlanmadı.
+- Son halde belgelerle ilgili 30 modül: hepsi geçti. Tam koşu son halde tekrarlanmadı.
 - Bağlantı denetimi: bu işten gelen kırık yok; kalan 5 sonuç örnek yol ya da eski sürüm notu.
 
 ## Bulunan hatalar (düzeltilmedi)
