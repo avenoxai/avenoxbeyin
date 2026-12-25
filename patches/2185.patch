@@ -1,0 +1,93 @@
+Problem: the BOM fixes of #2169 and #2185 repeat the same "no link, then utf-8-sig, then json" lines, and beyin_v3_parallel.py still reads the presence identity as plain utf-8, so with a BOM the queue keeps the device id while the parallel-session notice goes quiet.
+Fix: one read_json(path) beside _unlinked in beyin_v3_notes.py, used by the mutation, receipt-forget and presence readers. New code that reads a JSON file should call it.
+Untested: real Windows; an update interrupted between the new readers and an old beyin_v3_notes.py (the import fails until the update is resumed).
+--- a/template/.claude/scripts/beyin_v3_notes.py
++++ b/template/.claude/scripts/beyin_v3_notes.py
+@@ -172,6 +172,12 @@
+         raise ValueError('symlink or junction path rejected')
+ 
+ 
++def read_json(path):
++    """JSON from a file somebody may have saved with a BOM (Notepad, PowerShell 5.1); never through a link."""
++    _unlinked(path)
++    return json.loads(path.read_text(encoding='utf-8-sig'))
++
++
+ # A new note or task name must be one that Windows, macOS and Linux can all store, so the vault
+ # stays movable between them. 255 UTF-8 bytes is the smallest common per-name limit (ext4);
+ # the whole source stays under half of macOS' 1024-byte path limit, leaving room for the vault
+--- a/template/.claude/scripts/beyin_v3_mutation.py
++++ b/template/.claude/scripts/beyin_v3_mutation.py
+@@ -92,9 +92,8 @@
+ 
+ def _read_device(path):
+     try:
+-        from beyin_v3_notes import _unlinked
+-        _unlinked(path)
+-        data = json.loads(path.read_text(encoding="utf-8-sig"))
++        from beyin_v3_notes import read_json
++        data = read_json(path)
+     except (OSError, ValueError):
+         return None
+     dev = data.get("device") if isinstance(data, dict) else None
+@@ -427,11 +426,12 @@
+ 
+ 
+ def _read_tombstones(state):
++    from beyin_v3_notes import read_json
+     path = _tombstone_path(state)
+     if not path.is_file():
+         return []
+     try:
+-        items = json.loads(path.read_text(encoding="utf-8-sig"))
++        items = read_json(path)
+     except ValueError as exc:
+         raise ValueError("invalid " + TOMBSTONE_FILE + "; preserve and repair it") from exc
+     if not isinstance(items, list) or not all(isinstance(i, dict) and isinstance(i.get("mutation_id"), str)
+--- a/template/.claude/scripts/beyin_v3_receipt_forget.py
++++ b/template/.claude/scripts/beyin_v3_receipt_forget.py
+@@ -92,11 +92,11 @@
+ def _record_local(state, digest):
+     """Remember that this device forgot the hash, so its sync never reports its own marker."""
+     from beyin_v3_sync import atomic
+-    from beyin_v3_notes import _unlinked
++    from beyin_v3_notes import _unlinked, read_json
+     path = Path(state) / LOCAL_RECORD
+-    _unlinked(path)
++    _unlinked(path)  # a link stops the record; only a missing or damaged file starts a new one
+     try:
+-        data = json.loads(path.read_text(encoding='utf-8-sig'))
++        data = read_json(path)
+         digests = [item for item in data['digests'] if isinstance(item, str) and item != digest]
+     except (OSError, ValueError, TypeError, KeyError, RecursionError):
+         digests = []
+--- a/template/.claude/scripts/beyin_v3_parallel.py
++++ b/template/.claude/scripts/beyin_v3_parallel.py
+@@ -161,7 +161,8 @@
+     if path.is_symlink():
+         return None
+     try:
+-        value = json.loads(path.read_text(encoding='utf-8'))
++        from beyin_v3_notes import read_json
++        value = read_json(path)
+         key = value.get('device') if isinstance(value, dict) else None
+         return key if isinstance(key, str) and re.fullmatch(r'[0-9a-f]{32}', key) else None
+     except FileNotFoundError:
+--- a/tests/v3_mutation_bom_test.py
++++ b/tests/v3_mutation_bom_test.py
+@@ -28,6 +28,15 @@
+         self.assertEqual(mutation.get_machine_id(self.state, create=False), device_id)
+         self.assertEqual(mutation.get_machine_id(self.state, create=True), device_id)
+ 
++    def test_presence_and_queue_read_the_same_bom_identity(self):
++        import beyin_v3_parallel as parallel
++        device_id = "b" * 32
++        (self.state / mutation.PRESENCE_DEVICE_FILE).write_bytes(
++            b"\xef\xbb\xbf" + json.dumps({"schema": 1, "device": device_id}).encode("utf-8")
++        )
++        self.assertEqual(parallel._state_key(self.state), device_id)
++        self.assertEqual(mutation.get_machine_id(self.state, create=False), device_id)
++
+     def test_queue_jsonl_with_utf8_bom_lists_and_reports_status(self):
+         row = {
+             "schema": 1,
