@@ -381,6 +381,15 @@ class TableTextTest(unittest.TestCase):
             self.assertIsNone(yakala.via_stdlib('https://kaynak.example/sayfa'))
 
 
+    def test_code_keeps_its_indentation_in_the_plain_fallback(self):
+        code = 'def f(x):\n    if x:\n        return 1\n\treturn  0'
+        page = f'<html><body><p>{"Uzun makale   metni. " * 15}</p>\n<pre><code>{code}</code></pre>\n<p>son    söz</p></body></html>'
+        with patch.object(yakala, '_fetch_html', return_value=page):
+            text = yakala.via_stdlib('https://kaynak.example/sayfa')
+        self.assertIn(code, text)
+        self.assertIn('Uzun makale metni.', text)  # prose still folds its runs of blanks
+        self.assertTrue(text.endswith('son söz'), text[-40:])
+
 
 class SourceCharsetTest(unittest.TestCase):
     def fetch(self, body, content_type):
