@@ -1,5 +1,5 @@
 """Local review and explicit feedback. No write access to source notes."""
-import argparse,hashlib,html,json,os,re,sqlite3,time,uuid
+import argparse,hashlib,html,json,os,re,sqlite3,sys,time,uuid
 from pathlib import Path
 from contextlib import closing
 from delivery import _ruya3_guard,_ruya3_inventory,_ruya3_policy,_ruya3_read,_ruya3_words
@@ -20,7 +20,7 @@ def init(c):
 
 def bounds(c,vault,home):
     m=meta(c)
-    vault=Path(vault).resolve(); home=Path(home).resolve()
+    vault=Path(vault).expanduser().resolve(); home=Path(home).expanduser().resolve()
     if m.get('version')!='0.3.0' or not home.is_dir() or vault==home or vault in home.parents:
         raise ValueError('unsafe trial directory or version')
     if m['bind'][0]!=str(vault) or not Path(m['bind'][1]).is_absolute():raise ValueError('vault binding')
@@ -392,6 +392,9 @@ def respond(c,vault,home,command,key,choice,note='',hours=None,*,aliases=()):
     return dict(id=k,state=status,source_modified=False)
 
 if __name__=='__main__':
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     ap=argparse.ArgumentParser()
     ap.add_argument('--vault',type=Path,required=True)
     ap.add_argument('--home',type=Path,required=True)
@@ -401,6 +404,8 @@ if __name__=='__main__':
     ap.add_argument('--hours',type=int)
     ap.add_argument('--note',default='')
     a=ap.parse_args()
+    a.vault=a.vault.expanduser()
+    a.home=a.home.expanduser()
     db=a.home.resolve()/'trial.db'
     if db.is_symlink():raise ValueError('database path')
     with closing(sqlite3.connect(db.as_uri()+'?mode=rw',uri=True)) as c,c:
