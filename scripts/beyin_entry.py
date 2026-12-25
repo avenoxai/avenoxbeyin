@@ -1403,10 +1403,14 @@ def human_result(result, command, installed_version=None):
             'Kasayi iki isletim sistemi kullaniyorsa bu makinede komutlara --state "' + plain_text(kept.get('hooks_state')) +
             '" ver. Kasa artik yalniz bu makinedeyse yolu da yenilemek icin: beyin.py --state "' +
             plain_text(kept.get('hooks_state')) + '" hook-reconcile --force']
+        kept_lines += ['Dosya okunamadi ya da hooks alaninin bicimi bozuk, dokunulmadi: ' + plain_text(name) +
+                       '. Dosyayi duzeltin ya da hooks alanini silin, sonra komutu yeniden calistirin.'
+                       for name in result.get('unreadable_files') or []]
         if status == 'pin_kept':
             return '\n'.join(['Hicbir dosya degistirilmedi; .beyin-runtime.json hala baska bir isletim sistemini gosteriyor.'] + kept_lines)
         if status in ('ok', 'noop'):
-            return '\n'.join(['Hook yollari zaten guncel; hicbir dosya degistirilmedi.'] + kept_lines)
+            return '\n'.join(([] if result.get('unreadable_files') else ['Hook yollari zaten guncel; hicbir dosya degistirilmedi.']) +
+                             kept_lines)
         if status == 'not_installed':
             return 'Bu vault\'ta kurulu hook dosyasi bulunamadi.'
         lines = ['Hook mutabakati tamamlandi: ' + str(len(result.get('files', []))) + ' dosya guncellendi (' +

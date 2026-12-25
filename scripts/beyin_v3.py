@@ -1427,8 +1427,10 @@ def _write_hook_json(path, data):
             os.unlink(temporary)
 
 
-def lost_hook_entries(vault: Path, state: Path) -> dict:
-    """beyin_v3_managed.lost_registrations_in with this machine's install record and .beyin-parts.json."""
+def lost_hook_entries(vault: Path, state: Path, lifecycle: dict) -> dict:
+    """beyin_v3_managed.lost_registrations_in with this machine's install record and .beyin-parts.json.
+
+    Only for a client that ran here: whoever never opened Codex does not miss its hooks."""
     _ensure_scripts_path()
     try:
         from beyin_v3_managed import lost_registrations_in
@@ -1439,13 +1441,22 @@ def lost_hook_entries(vault: Path, state: Path) -> dict:
         record = json.loads((state / "v3-install.json").read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return {}
-    return lost_registrations_in(vault, record, unmanaged_hooks(vault)) if isinstance(record, dict) else {}
+    lost = lost_registrations_in(vault, record, unmanaged_hooks(vault)) if isinstance(record, dict) else {}
+    return {name: events for name, events in lost.items()
+            if lifecycle.get("codex" if name.startswith(".codex/") else "claude", {}).get("events")}
 
 
-def _restore_hook_entries(vault: Path, state: Path) -> list:
-    """Put the hook entries a file lost back beside what the user keeps there; the same rows as hook_reconcile's files."""
-    rows = []
-    for name, lost in lost_hook_entries(vault, state).items():
+def _restore_hook_entries(vault: Path, state: Path) -> tuple:
+    """Put the hook entries a file lost back beside what the user keeps there; the same rows as hook_reconcile's
+    files, and the names of files whose `hooks` has a shape no client reads: those stay as they are."""
+    rows, refused = [], []
+    _ensure_scripts_path()
+    from beyin_v3_hook_done import summary
+    try:
+        lifecycle = summary(state, ("codex", "claude"))["lifecycle"]
+    except sqlite3.DatabaseError:
+        lifecycle = {}  # doctor names the damaged index; old paths are still renewed below
+    for name, lost in lost_hook_entries(vault, state, lifecycle).items():
         path = _local_hook_file(vault, vault / name)
         original = path.read_bytes() if path.is_file() else None
         data = json.loads(original.decode("utf-8-sig")) if original is not None else {}
@@ -1453,7 +1464,8 @@ def _restore_hook_entries(vault: Path, state: Path) -> list:
             data["hooks"] = {}  # null or an empty list holds nothing of the user's
         hooks = data["hooks"] if isinstance(data, dict) else None
         if not isinstance(hooks, dict) or not all(isinstance(hooks.get(event) or [], list) for event in lost):
-            raise ValueError(f'{name}: "hooks" is not an object of event lists; correct or remove it, then run hook-reconcile again')
+            refused.append(name)
+            continue
         for event, groups in lost.items():
             hooks[event] = (hooks.get(event) or []) + groups
         path.parent.mkdir(exist_ok=True)
@@ -1463,7 +1475,7 @@ def _restore_hook_entries(vault: Path, state: Path) -> list:
         _write_hook_json(path, data)
         rows.append({"file": name, "backup": backup, "added": list(lost),
                      "reconciled": sum(len(group["hooks"]) for groups in lost.values() for group in groups), "changes": []})
-    return rows
+    return rows, refused
 
 
 def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
@@ -1495,7 +1507,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
         if name not in skipped:
             _local_hook_file(vault, vault / name)
     _local_hook_file(state, state / "v3-install.json")
-    restored = _restore_hook_entries(vault, state)  # first, so an old path in the record is renewed below
+    restored, refused = _restore_hook_entries(vault, state)  # first, so an old path in the record is renewed below
     paths_report = hook_paths(vault, state, limit=None)
     if paths_report.get("status") == "not_installed":
         return {
@@ -1579,10 +1591,11 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
         except Exception:
             pass
 
+    unread = {"unreadable_files": refused} if refused else {}
     if paths_report.get("status") != "stale" and not force and not runtime_stale and not launchers_stale and not adapters_stale:
         if restored:
             return {"status": "reconciled", "checked": paths_report.get("checked", 0),
-                    "reconciled_count": sum(row["reconciled"] for row in restored), "files": restored, **kept_pin}
+                    "reconciled_count": sum(row["reconciled"] for row in restored), "files": restored, **kept_pin, **unread}
         return {
             "status": "pin_kept" if kept_pin else "ok",
             "checked": paths_report.get("checked", 0),
@@ -1591,7 +1604,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
             "message": ("Hook paths are valid, but .beyin-runtime.json still names another operating system's state "
                         "folder. If only this machine uses the vault, run hook-reconcile --force."
                         if kept_pin else "Hook paths are already valid; no reconciliation needed."),
-            **kept_pin,
+            **kept_pin, **unread,
         }
 
     stale_files = set(paths_report.get("stale_files", ())) if not force else set(HOOK_FILES)
@@ -1914,8 +1927,8 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
         "files": restored + reconciled_files,
         **kept_pin,
     }
-    if unreadable_files:
-        result["unreadable_files"] = unreadable_files
+    if refused or unreadable_files:
+        result["unreadable_files"] = refused + [name for name in unreadable_files if name not in refused]
     return result
 
 
@@ -3480,9 +3493,8 @@ def main(argv=None, return_result=False, outside_check=True):
                 result['scheduled_check'] = {'status': 'unavailable', 'error': type(exc).__name__}
             try:  # information only: a stale-path report must never hide the rest of doctor
                 result['hook_paths'] = hook_paths(vault, state)
-                # Only for a client that ran here: whoever never opened Codex does not miss its hooks.
-                missing = [{'file': name, 'events': list(lost)} for name, lost in lost_hook_entries(vault, state).items()
-                           if done['lifecycle'].get('codex' if name.startswith('.codex/') else 'claude', {}).get('events')]
+                missing = [{'file': name, 'events': list(lost)}
+                           for name, lost in lost_hook_entries(vault, state, done['lifecycle']).items()]
                 if missing:
                     result['hook_paths'].update(status='stale', missing=missing)
             except Exception as exc:

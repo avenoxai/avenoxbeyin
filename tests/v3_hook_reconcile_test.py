@@ -177,9 +177,28 @@ class HookReconcileTest(unittest.TestCase):
                 self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"hooks": expected})
                 self.assertEqual(self.doctor_report()["hook_paths"]["status"], "ok")
         path.write_text('{"hooks": "kapalı"}', encoding="utf-8")  # the user's own text: say so, change nothing
-        with self.assertRaisesRegex(AssertionError, r"settings\.local\.json"):
-            self.cli("hook-reconcile")
+        self.seen("codex")
+        codex = self.vault / ".codex/hooks.json"
+        codex.unlink()
+        result = self.cli("hook-reconcile")
+        self.assertEqual(result["unreadable_files"], [".claude/settings.local.json"])
+        self.assertEqual([row["file"] for row in result["files"]], [".codex/hooks.json"])  # one file does not stop the other
         self.assertEqual(path.read_text(encoding="utf-8"), '{"hooks": "kapalı"}')
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        from beyin_entry import human_result
+        text = human_result(self.cli("hook-reconcile"), "hook-reconcile")
+        self.assertIn(".claude/settings.local.json", text)
+        self.assertNotIn("zaten guncel", text)
+
+    def test_reconcile_leaves_a_client_that_never_ran_here_alone(self):
+        self.install()
+        self.seen("claude")
+        codex = self.vault / ".codex/hooks.json"
+        codex.unlink()  # never opened Codex: doctor does not miss it
+        (self.vault / ".claude/settings.local.json").write_text("{}", encoding="utf-8")
+        self.assertEqual([row["file"] for row in self.cli("hook-reconcile")["files"]], [".claude/settings.local.json"])
+        self.assertFalse(codex.exists())
 
     def test_entries_switched_off_or_kept_in_the_shared_settings_are_not_missing(self):
         self.install()
