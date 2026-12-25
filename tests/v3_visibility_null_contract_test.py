@@ -20,7 +20,7 @@ import beyin_v3_triage as triage
 class VisibilityNullContractTests(unittest.TestCase):
     def test_explicit_null_visibility_matches_core_across_triage_and_readers(self):
         with tempfile.TemporaryDirectory() as tmp:
-            vault = Path(tmp)
+            vault = Path(tmp).resolve()
             note = vault / "tasks" / "secret-null.md"
             note.parent.mkdir()
             note.write_text(
@@ -42,7 +42,7 @@ class VisibilityNullContractTests(unittest.TestCase):
 
     def test_missing_visibility_still_defaults_to_internal(self):
         with tempfile.TemporaryDirectory() as tmp:
-            vault = Path(tmp)
+            vault = Path(tmp).resolve()
             note = vault / "tasks" / "normal.md"
             note.parent.mkdir()
             note.write_text(
@@ -57,7 +57,7 @@ class VisibilityNullContractTests(unittest.TestCase):
         for raw_visibility in ("null", '""', "restricted"):
             with self.subTest(visibility=raw_visibility):
                 with tempfile.TemporaryDirectory() as tmp:
-                    vault = Path(tmp)
+                    vault = Path(tmp).resolve()
                     comp_dir = vault / "companion"
                     comp_dir.mkdir()
                     (comp_dir / "Threads.md").write_text(
