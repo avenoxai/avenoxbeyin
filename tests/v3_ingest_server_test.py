@@ -1,4 +1,5 @@
 """Unit tests for mobile / external ingest server (Issue #288 Item 4)."""
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import json
 import os
@@ -42,6 +43,15 @@ class IngestServerTest(unittest.TestCase):
         self.assertIn("untrusted: true", content)
         self.assertIn('url: "https://example.com/sqlite-locks"', content)
         self.assertIn("Windows üzerinde dosya kilitleme", content)
+
+    def test_capture_file_name_carries_the_local_day_across_new_year(self):
+        class Istanbul(datetime):  # UTC+3 whatever zone the test machine is in
+            def astimezone(self, tz=None):
+                return super().astimezone(tz or timezone(timedelta(hours=3)))
+
+        target, _ = ingest_server.save_capture(self.vault, "Yeni yil notu", Istanbul(2026, 12, 31, 22, tzinfo=timezone.utc))
+        self.assertEqual(target.name, "20270101-010000-yeni-yil-notu.md")
+        self.assertIn("created_at: 2026-12-31T22:00:00+00:00", target.read_text(encoding="utf-8"))
 
     def test_save_capture_resolves_existing_custom_inbox(self):
         custom_inbox = (self.vault / "📥 000-Inbox").resolve()

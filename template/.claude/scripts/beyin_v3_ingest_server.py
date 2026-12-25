@@ -96,7 +96,8 @@ def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> 
     inbox_dir = _find_inbox_dir(vault)
 
     now = now or datetime.now(timezone.utc)
-    stamp = now.strftime("%Y%m%d-%H%M%S")
+    # A person reads the file name: the local day (#149). created_at below keeps the exact instant.
+    stamp = (now.astimezone() if now.tzinfo else now).strftime("%Y%m%d-%H%M%S")
 
     if isinstance(data, str):
         text = data.strip()
