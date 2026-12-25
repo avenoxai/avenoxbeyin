@@ -32,6 +32,8 @@ reddeder ve kapanır; yeni sürümle `beyin.py web ac` ile yeniden açılır.
 | Hafıza | `companion-compact --dry-run` planı | `companion-compact` (eski girdileri arşive aynen taşır, silmez) |
 
 Görevler panosu, standart sütunlara uymayan durumları **Diğer** sütununda gösterir.
+Aynı durumdaki görevler son tarihe göre sıralanır. Aynı güne düşen görevlerde saat ve
+saat dilimi farkı dikkate alınmaz, başlıklar `recap` özetindeki gibi Türk alfabesine göre sıralanır.
 Pano 500 görevle sınırlansa da Kokpit, görünmeye uygun açık görevlerin tamamını sayar.
 
 Üst köşedeki **Eşitle** düğmesi `beyin.py sync` ile aynı işi yapar. Web görünümü vault'a kendi

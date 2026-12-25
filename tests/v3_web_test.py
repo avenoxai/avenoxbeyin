@@ -1531,6 +1531,26 @@ class WebTaskSummaryTest(unittest.TestCase):
                 core.run('sync')
                 self.assertEqual([row['baslik'] for row in core.tasks()['gorevler']], words)
 
+    def test_task_board_orders_timestamped_deadlines_by_written_day_then_turkish_title(self):
+        tasks = [('Zeytin', '2020-01-15'), ('Demir', '2020-01-15T00:30:00+03:00'),
+                 ('Çilek', '2020-01-15T23:30:00-03:00'), ('Ada', '2020-01-16')]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            vault = root / 'vault'
+            (vault / 'tasks').mkdir(parents=True)
+            for number, (title, due) in enumerate(tasks):
+                (vault / 'tasks' / f'g{number}.md').write_text(
+                    f'---\nid: g{number}\nkind: task\ntitle: {title}\nstatus: active\ndue_at: {due}\n---\nİş.\n',
+                    encoding='utf-8')
+            with patch.dict(os.environ, isolated_env(root / 'home'), clear=True):
+                core = web.Core(vault, root / 'state', CLI)
+                summary = core.run('recap', '--human')['daily_summary']
+                board = core.tasks()['gorevler']
+            expected = ['Çilek', 'Demir', 'Zeytin', 'Ada']
+            self.assertEqual([row['title'] for row in summary['overdue_tasks']], expected)
+            self.assertEqual([row['baslik'] for row in board], expected)
+            self.assertEqual({row['baslik']: row['bitis'] for row in board}, dict(tasks))
+
 
 class WebTitleTest(unittest.TestCase):
     def test_a_tag_line_is_not_the_title(self):

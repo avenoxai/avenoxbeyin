@@ -306,8 +306,9 @@ class Core:
         from beyin_v3_index import turkish_order
         order = {status: index for index, status in enumerate(self.statuses)}
         # Cut closed tasks before open ones, including open tasks with a custom status.
+        # Like recap, compare the written calendar day shown on the card, ignoring time and offset.
         eligible.sort(key=lambda r: (not _is_open_task(r), order.get(_status_word(r), len(order)),
-                                     str(r.get('due_at') or '9999'), turkish_order(_title(r))))
+                                     str(r.get('due_at') or '9999')[:10], turkish_order(_title(r))))
         open_counts = Counter(_status_word(r) for r in eligible if _is_open_task(r))
         return {'gorevler': [task_view(r) for r in eligible[:MAX_TASKS]], 'toplam': len(eligible),
                 'acik_sayilari': {'toplam': open_counts.total(), 'aktif': open_counts['active'],
