@@ -18,8 +18,8 @@ aşağıdaki Antigravity farklarını kullan.
 4. macOS, Linux veya WSL'de `SETUP.md` MODE A akışını uygula. PHASE 2'de hem
    `render_codex_hooks.py` hem `render_antigravity_hooks.py` çalışmalı.
 5. macOS, Linux veya WSL'deki mevcut v1, v2.0, v2.1 veya v2.2 vault için `scripts/upgrade.sh` v2.3
-   yükseltmesini kullan. Yerel Windows'ta mevcut vault yükseltmesi hâlâ destek dışıdır; sıfırdan
-   `install.ps1 -Harness Antigravity` kurulumu desteklenir.
+   yükseltmesini kullan. Yerel Windows'ta mevcut vault V2 içinde yükseltilmez,
+   doğrudan V3'e geçer ([SETUP-WINDOWS.md](SETUP-WINDOWS.md)); `install.ps1 -Harness Antigravity` yalnız sıfırdan kurar.
 6. Final raporunda `.agents/hooks.json` içindeki `avenox-beyin` kaydını, mutlak komutları ve
    `.beyin-version = 2.3.0` değerini doğrula.
 
