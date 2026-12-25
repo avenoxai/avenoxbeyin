@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
@@ -27,7 +28,7 @@ DAILY_TIMEOUT_SECONDS = 5.0
 
 def _link_key(value):
     raw = str(value).split("|", 1)[0].split("#", 1)[0].strip().removeprefix("[[").removesuffix("]]")
-    return PurePosixPath(raw.replace("\\", "/")).stem.casefold() if raw else ""
+    return unicodedata.normalize("NFC", PurePosixPath(raw.replace("\\", "/")).stem).casefold() if raw else ""
 
 
 def _query(chunk):
