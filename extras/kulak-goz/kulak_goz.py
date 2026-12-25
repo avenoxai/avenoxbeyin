@@ -311,12 +311,42 @@ def cocuk_ortami():
     return ortam
 
 
+MEDYA_ORTAM_IZNI = frozenset({
+    "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "SYSTEMDRIVE", "OS",
+    "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA",
+    "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TERM", "FONTCONFIG_FILE", "FONTCONFIG_PATH",
+})
+
+
+def medya_ortami():
+    """ffmpeg/ffprobe gibi medya araçları için süzülmüş ortam: API anahtarı, belirteç ve yükleyici
+    enjeksiyon değişkenleri geçirilmez; PATH'ten göreli girdiler çıkarılır."""
+    ortam = {}
+    for anahtar, deger in os.environ.items():
+        if anahtar.upper() in MEDYA_ORTAM_IZNI:
+            ortam[anahtar] = deger
+    for anahtar in list(ortam):
+        if anahtar.upper() == "PATH":
+            ortam[anahtar] = os.pathsep.join(g for g in ortam[anahtar].split(os.pathsep) if mutlak_girdi(g))
+    if os.name == "nt":
+        ortam["NoDefaultCurrentDirectoryInExePath"] = "1"
+    return ortam
+
+
+def _medya_komutu_mu(komut):
+    if not komut:
+        return False
+    ad = os.path.splitext(os.path.basename(str(komut[0])))[0].lower()
+    return ad in ("ffmpeg", "ffprobe")
+
+
 def calistir(komut, zaman_asimi=60):
     """(kod, stdout+stderr). Araç yoksa ya da zaman aşılırsa kod None."""
+    ortam = medya_ortami() if _medya_komutu_mu(komut) else cocuk_ortami()
     try:
         sonuc = subprocess.run(komut, capture_output=True, text=True, timeout=zaman_asimi,
                                check=False, stdin=subprocess.DEVNULL, encoding="utf-8",
-                               errors="replace", env=cocuk_ortami())
+                               errors="replace", env=ortam)
     except (OSError, subprocess.TimeoutExpired):
         return None, ""
     return sonuc.returncode, (sonuc.stdout or "") + (sonuc.stderr or "")
@@ -412,7 +442,7 @@ def ffmpeg_boru(komut, kareler, gunluk, zaman_asimi=600):
     ffmpeg takılırsa (yazma ya da bekleme) zaman aşımında durdurulur ve None döner."""
     with open(gunluk, "wb") as hata_dosyasi:
         surec = subprocess.Popen(komut, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                 stderr=hata_dosyasi)
+                                 stderr=hata_dosyasi, env=medya_ortami())
 
         def yaz():
             try:
@@ -522,7 +552,8 @@ def _ffmpeg(komut, gunluk, zaman_asimi):
         with open(gunluk, "ab") as hata_dosyasi:
             try:
                 return subprocess.run(k, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                      stderr=hata_dosyasi, timeout=zaman_asimi, check=False).returncode
+                                      stderr=hata_dosyasi, timeout=zaman_asimi, check=False,
+                                      env=medya_ortami()).returncode
             except subprocess.TimeoutExpired:
                 return None
             except OSError as hata:
@@ -563,7 +594,8 @@ def _kaynakta_paket_var(ffprobe, kaynak, bicim, akis, esik, zaman_asimi=120):
              "-show_entries", "packet=pts_time,dts_time", "-of", "csv=p=0", *kaynak_girdisi(kaynak, bicim)]
     try:
         surec = subprocess.Popen(komut, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                 stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace")
+                                 stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+                                 env=medya_ortami())
     except OSError:
         return None
     zamanlayici = threading.Timer(zaman_asimi, surec.kill)
@@ -801,7 +833,8 @@ def sureci_bitir(surec):
             if os.name == "nt":
                 # Tam yol: çıplak ad önce bulunduğun klasörde (not kasası) aranır.
                 taskkill = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "taskkill.exe")
-                subprocess.run([taskkill, "/F", "/T", "/PID", str(surec.pid)], capture_output=True, check=False)
+                subprocess.run([taskkill, "/F", "/T", "/PID", str(surec.pid)], capture_output=True, check=False,
+                               env=medya_ortami())
             else:
                 surec.terminate()
             surec.wait(5)
