@@ -255,6 +255,18 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         self.assertEqual({name: (self.vault / name).stat().st_mode & 0o777 for name in files}, files)
         self.assertEqual(runner.stat().st_mode & 0o777, 0o755)
 
+    def test_a_hook_entry_of_an_unknown_shape_is_not_dropped(self):
+        path = self.vault / '.claude/settings.local.json'
+        path.parent.mkdir()
+        flat = {'matcher': 'x', 'type': 'command', 'command': '/benim.sh'}
+        path.write_text(json.dumps({'hooks': {'Stop': [flat]}}), encoding='utf-8')
+        self.install()
+        data = json.loads(path.read_text(encoding='utf-8'))
+        data['hooks']['Stop'].append({'hooks': [{'type': 'command', 'command': 'echo benim'}]})
+        path.write_text(json.dumps(data), encoding='utf-8')
+        self.assertIn(CONFLICT, self.uninstall_conflict())
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8')), data)
+
     def test_an_edited_settings_file_keeps_its_key_order(self):
         mine = {'hooks': [{'type': 'command', 'command': 'echo benim'}]}
         path = self.vault / '.claude/settings.json'
@@ -287,6 +299,15 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
                 path.write_bytes(edited)
                 self.uninstall()
                 self.assertEqual(path.read_bytes(), edited)
+        # Rewritten in the plain form since, the line is still the user's.
+        self.fresh()
+        path = self.vault / '.codex/config.toml'
+        path.parent.mkdir()
+        path.write_text('features = { hooks = true }\n', encoding='utf-8')
+        self.install()
+        path.write_bytes(b'[features]\nhooks = true\n')
+        self.uninstall()
+        self.assertEqual(path.read_bytes(), b'[features]\nhooks = true\n')
 
     def test_codex_config_keeps_user_tables(self):
         profile = '\n[profiles.kendi]\nmodel = "x"\n'
@@ -299,15 +320,6 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         # An existing [features] table gets its own hooks value back; untouched files come back byte for byte.
         self.fresh()
         original = self.seed('.codex/config.toml', '[features]\nhooks = false\nweb_search = true\n')
-        # Rewritten in the plain form since, the line is still the user's.
-        self.fresh()
-        path = self.vault / '.codex/config.toml'
-        path.parent.mkdir()
-        path.write_text('features = { hooks = true }\n', encoding='utf-8')
-        self.install()
-        path.write_bytes(b'[features]\nhooks = true\n')
-        self.uninstall()
-        self.assertEqual(path.read_bytes(), b'[features]\nhooks = true\n')
         self.install()
         self.assertIn('hooks = true', self.path('.codex/config.toml').read_text(encoding='utf-8'))
         self.append('.codex/config.toml', profile)

@@ -1164,7 +1164,9 @@ def uninstalled_content(name, item, current, previous, kept, vault=None):
             return updater._merge_json(jbytes(before), jbytes(rest), original)
         except ValueError:
             if retired or any(managed_handler(h, previous, kept, vault, resolve=False)
-                              for h in _hook_handlers(original) if isinstance(h, dict)):
+                              for h in _hook_handlers(original) if isinstance(h, dict)) or not all(
+                    group.get("hooks") or group.keys() <= {"hooks", "matcher"}
+                    for groups in json.loads(original).get("hooks", {}).values() for group in groups):
                 raise
             return jbytes(rest)  # only an empty "hooks" or event of the original overlaps: nothing to put back
     except (ValueError, UnicodeError, TypeError, AttributeError):
