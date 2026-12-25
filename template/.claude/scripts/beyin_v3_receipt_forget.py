@@ -160,6 +160,25 @@ def _remove_checked(path, expected, pending):
     pending.rmdir()
 
 
+def _scrub_write_log(store, payload):
+    """Best-effort removal of the forgotten receipt's write-log context and evidence snapshot."""
+    if payload is None:
+        return
+    try:
+        from beyin_v3 import _json
+        from beyin_v3_writelog import connect_log, log_path
+        if not log_path(store.state_dir, store.write_log_generation).exists():
+            return
+        fingerprint = hashlib.sha256(_json(payload).encode('utf-8')).hexdigest()
+        with connect_log(store, write=True) as log:
+            log.execute('PRAGMA secure_delete=ON')
+            for table in ('receipt_write_context', 'receipt_evidence_snapshot'):
+                if log.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                    log.execute(f'DELETE FROM {table} WHERE fingerprint=?', (fingerprint,))
+    except Exception:
+        pass
+
+
 def apply(engine, event_id, digest):
     from beyin_v3_notes import _fsync_parent, vault_locked
     digest = _digest(event_id) if event_id is not None else digest.lower()
@@ -193,6 +212,10 @@ def apply(engine, event_id, digest):
         _remove_checked(path, expected, pending)
         _fsync_parent(path)
         db.execute('DELETE FROM receipts WHERE id=?', (event_id,))
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_private_refs'").fetchone():
+            db.execute('DELETE FROM receipt_private_refs WHERE digest=?', (digest,))
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_ref_origins'").fetchone():
+            db.execute('DELETE FROM receipt_ref_origins WHERE digest=?', (digest,))
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_view_receipts'").fetchone():
             # The view quarantine keys rows by the exact event id, even after the receipt row is gone.
             for ident, in db.execute('SELECT id FROM receipt_view_receipts').fetchall():
@@ -201,6 +224,7 @@ def apply(engine, event_id, digest):
         db.execute("DELETE FROM metadata WHERE key='receipt_scan_signature'")
     # The offline queue holds whole payloads; its own lock comes after the vault lock is released,
     # the order replay takes them in. A replay in between is refused by the marker.
+    _scrub_write_log(engine.store, payload)
     scrubbed = _queue(engine.state, digest, scrub=True)
     # Regenerate owned projections, retaining human edits and reporting conflicts.
     refreshed = engine.sync()

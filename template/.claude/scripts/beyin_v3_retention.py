@@ -281,11 +281,14 @@ def _write_log_retention(store, now, limit=None, dry_run=False):
             if dry_run:
                 return prunable_write_log(log, now)
             removed = prune_write_log(log, now, limit)
-            # Receipt contexts age out with the rows they point to, also when no receipt arrives.
-            if log.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_write_context'").fetchone():
-                removed += log.execute('DELETE FROM receipt_write_context WHERE rowid IN (SELECT rowid FROM '
-                                       'receipt_write_context WHERE cutoff < ? LIMIT ?)',
-                                       (now - EVENT_RETENTION_DAYS * 86400, -1 if limit is None else int(limit))).rowcount
+            # Receipt contexts and evidence snapshots age out with the rows they point to, also when no receipt arrives.
+            cutoff = now - EVENT_RETENTION_DAYS * 86400
+            row_limit = -1 if limit is None else int(limit)
+            for table in ('receipt_write_context', 'receipt_evidence_snapshot'):
+                if log.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                    removed += log.execute(f'DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM '
+                                           f'{table} WHERE cutoff < ? LIMIT ?)',
+                                           (cutoff, row_limit)).rowcount
             return removed
     except (sqlite3.Error, OSError, ValueError):
         return 0
@@ -298,6 +301,8 @@ def prunable_write_log(db, now):
     rows = db.execute('SELECT COUNT(*) FROM write_log WHERE at < ?', (cutoff,)).fetchone()[0] if 'write_log' in tables else 0
     if 'receipt_write_context' in tables:
         rows += db.execute('SELECT COUNT(*) FROM receipt_write_context WHERE cutoff < ?', (cutoff,)).fetchone()[0]
+    if 'receipt_evidence_snapshot' in tables:
+        rows += db.execute('SELECT COUNT(*) FROM receipt_evidence_snapshot WHERE cutoff < ?', (cutoff,)).fetchone()[0]
     return rows
 
 
