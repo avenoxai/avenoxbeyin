@@ -1403,9 +1403,47 @@ def _write_hook_json(path, data):
             os.unlink(temporary)
 
 
+def lost_hook_entries(vault: Path, state: Path) -> dict:
+    """beyin_v3_managed.lost_registrations_in with this machine's install record and .beyin-parts.json."""
+    _ensure_scripts_path()
+    try:
+        from beyin_v3_managed import lost_registrations_in
+        from beyin_v3_parts import unmanaged_hooks
+    except ImportError:  # an interrupted update can leave an older module beside this CLI
+        return {}
+    try:
+        record = json.loads((state / "v3-install.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    return lost_registrations_in(vault, record, unmanaged_hooks(vault)) if isinstance(record, dict) else {}
+
+
+def _restore_hook_entries(vault: Path, state: Path) -> list:
+    """Put the hook entries a file lost back beside what the user keeps there; the same rows as hook_reconcile's files."""
+    rows = []
+    for name, lost in lost_hook_entries(vault, state).items():
+        path = _local_hook_file(vault, vault / name)
+        original = path.read_bytes() if path.is_file() else None
+        data = json.loads(original.decode("utf-8-sig")) if original is not None else {}
+        hooks = data.setdefault("hooks", {}) if isinstance(data, dict) else None
+        if not isinstance(hooks, dict) or not all(isinstance(hooks.get(event, []), list) for event in lost):
+            continue  # not a shape a client reads; doctor keeps naming it
+        for event, groups in lost.items():
+            hooks.setdefault(event, []).extend(groups)
+        path.parent.mkdir(exist_ok=True)
+        backup = _backup_hook_file(path, original).relative_to(vault).as_posix() if original is not None else None
+        if (path.read_bytes() if path.is_file() else None) != original:
+            raise RuntimeError("Hook configuration changed during reconciliation; preserved")
+        _write_hook_json(path, data)
+        rows.append({"file": name, "backup": backup, "added": list(lost),
+                     "reconciled": sum(len(group["hooks"]) for groups in lost.values() for group in groups), "changes": []})
+    return rows
+
+
 def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     """Explicitly reconcile hook commands pointing to another install location (#205).
 
+    Puts back the Claude Code and Codex entries this machine's install wrote and the file has lost.
     Creates a .bak backup of each modified hook file before changing it.
     Replaces stale Python and vault paths with current local interpreter and vault paths.
     A custom state pin and a commandWindows that only the other OS of a shared vault can use
@@ -1431,6 +1469,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
         if name not in skipped:
             _local_hook_file(vault, vault / name)
     _local_hook_file(state, state / "v3-install.json")
+    restored = _restore_hook_entries(vault, state)  # first, so an old path in the record is renewed below
     paths_report = hook_paths(vault, state, limit=None)
     if paths_report.get("status") == "not_installed":
         return {
@@ -1515,6 +1554,9 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
             pass
 
     if paths_report.get("status") != "stale" and not force and not runtime_stale and not launchers_stale and not adapters_stale:
+        if restored:
+            return {"status": "reconciled", "checked": paths_report.get("checked", 0),
+                    "reconciled_count": sum(row["reconciled"] for row in restored), "files": restored, **kept_pin}
         return {
             "status": "pin_kept" if kept_pin else "ok",
             "checked": paths_report.get("checked", 0),
@@ -1840,10 +1882,10 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
             pass
 
     result = {
-        "status": "reconciled" if total_reconciled > 0 else "pin_kept" if kept_pin else "noop",
+        "status": "reconciled" if total_reconciled > 0 or restored else "pin_kept" if kept_pin else "noop",
         "checked": paths_report.get("checked", 0),
-        "reconciled_count": total_reconciled,
-        "files": reconciled_files,
+        "reconciled_count": total_reconciled + sum(row["reconciled"] for row in restored),
+        "files": restored + reconciled_files,
         **kept_pin,
     }
     if unreadable_files:
@@ -3385,6 +3427,11 @@ def main(argv=None, return_result=False, outside_check=True):
                 result['scheduled_check'] = {'status': 'unavailable', 'error': type(exc).__name__}
             try:  # information only: a stale-path report must never hide the rest of doctor
                 result['hook_paths'] = hook_paths(vault, state)
+                # Only for a client that ran here: whoever never opened Codex does not miss its hooks.
+                missing = [{'file': name, 'events': list(lost)} for name, lost in lost_hook_entries(vault, state).items()
+                           if done['lifecycle'].get('codex' if name.startswith('.codex/') else 'claude', {}).get('events')]
+                if missing:
+                    result['hook_paths'].update(status='stale', missing=missing)
             except Exception as exc:
                 result['hook_paths'] = {'status': 'unavailable', 'error': type(exc).__name__}
             try:  # optional global bridge belongs to the user, never reconcile it automatically

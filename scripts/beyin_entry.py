@@ -932,6 +932,8 @@ def _client_doctor_issues(result):
                     client = _HOOK_FILE_CLIENTS.get(row.get('file'))
                     if client:
                         add(client, 'kanca dosyası okunamadı' if row.get('reason') == 'unreadable' else 'kanca yolu eski')
+        for row in paths.get('missing') or []:
+            add(_HOOK_FILE_CLIENTS.get(row.get('file')), 'kanca kaydı eksik')
 
     bridges = result.get('global_bridge_paths')
     if isinstance(bridges, dict) and bridges.get('status') == 'stale':
@@ -1325,13 +1327,18 @@ def human_result(result, command, installed_version=None):
         lines = ['Hook mutabakati tamamlandi: ' + str(len(result.get('files', []))) + ' dosya guncellendi (' +
                  str(result.get('reconciled_count', 0)) + ' hook komutu bu makineye uyarlandi).']
         for entry in result.get('files', []):
+            if entry.get('added'):
+                lines.append('- ' + entry['file'] + ': eksik Beyin hook kayitlari geri eklendi (' + ', '.join(entry['added']) + ')' +
+                             (', yedek: ' + entry['backup'] if entry.get('backup') else '') + '. Istemcide yeni oturum acin.')
+                continue
             lines.append('- ' + entry['file'] + ' (yedek: ' + entry.get('backup', '') + ', ' +
                          str(entry.get('reconciled', 0)) + ' hook yenilendi)')
             for change in entry.get('changes', []):
                 lines.append('  * ' + change['event'] + ':')
                 lines.append('    Eski: ' + plain_text(change.get('old_summary', change.get('old_command', ''))[:80]))
                 lines.append('    Yeni: ' + plain_text(change.get('new_summary', change.get('new_command', ''))[:80]))
-        lines.append('Eski komutlar bu makinenin Python ve vault yollariyla degistirildi.')
+        if any(entry.get('changes') for entry in result.get('files', [])):
+            lines.append('Eski komutlar bu makinenin Python ve vault yollariyla degistirildi.')
         return '\n'.join(lines + kept_lines)
     if command == 'triage':
         try:
@@ -2136,7 +2143,13 @@ def human_result(result, command, installed_version=None):
             lines.append('Yedek (bilgi): Bu kasanın ikinci kopyası doğrulanamadı; başka yolla aldığınız yedek burada görünmez. Disk arızasına karşı ayrı bir kopya tutun. docs/v3/BACKUP.md')
 
         paths = result.get('hook_paths') or {}
-        if paths.get('status') == 'stale':
+        for row in paths.get('missing') or []:
+            part = 'hooks/' + _HOOK_FILE_CLIENTS.get(row['file'], '')
+            lines.append("Beyin'in kanca (hook) kaydı silinmiş: " + plain_text(row['file']) + ' (' +
+                         plain_text(', '.join(row['events'])) + '). Hafıza bu istemcide o olaylarda çalışmaz. Geri eklemek için: ' +
+                         py_cmd + ' beyin.py hook-reconcile. Bilerek kaldırdıysanız kasadaki .beyin-parts.json dosyasında ' +
+                         part + ' için "off", kendi kancanız Beyin\'i çağırıyorsa "replaced" yazın.')
+        if paths.get('status') == 'stale' and (paths.get('stale') or not paths.get('missing')):
             lines.append('Kanca (hook) yolları başka bir kuruluma işaret ediyor (' + str(len(paths.get('stale', []))) + ' eski yol). ' +
                          'Güncellemek için: ' + py_cmd + ' beyin.py hook-reconcile' +
                          ('. Aynı kasa klasörünü iki işletim sistemi kullanıyorsa önce okuyun: '

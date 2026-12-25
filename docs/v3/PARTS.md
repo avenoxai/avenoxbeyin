@@ -326,6 +326,10 @@ bu alanı gösteremez. Karar bir sonraki kurulum veya güncellemede uygulanır.
   (`enable`). Güncelleme kayıtlı komutun grup ve grup içindeki yerini, pozitif tam sayı
   zaman aşımını korur. Komutu sarmak, silmek veya eşleştiriciyi değiştirmek sahipliği belirsiz
   kılar. Açıkken çakışmada yazmadan durulur. Kendi komutunuz için `replaced` seçin.
+  Girdi dosyadan silindiyse (örneğin izinleri sıfırlamak için dosya silindiğinde) `doctor`, o
+  istemcide daha önce olay gözlendiyse bunu `hook_paths.missing` altında dosya ve olaylarla
+  gösterir. `python3 beyin.py hook-reconcile` kurulumun yazdığı girdileri geri ekler; dosyadaki
+  öteki ayarlarınız kalır, önceki hali `.bak` olarak saklanır.
 
 Doctor kapalı ve devralınmış kayıtları bilgi olarak gösterir. Bu ayarlar çalışan bir betiği
 durdurmaz. Kanca işleri, diğer istemciler ve sistem genelindeki kayıtlar ayrıdır.

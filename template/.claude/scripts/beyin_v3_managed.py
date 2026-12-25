@@ -504,3 +504,38 @@ def beyin_registrations_in(vault, names, record):
             continue  # an unreadable hook file is hook_paths' finding
     commands = record.get("commands") if isinstance(record, dict) and isinstance(record.get("commands"), list) else []
     return beyin_registrations(files, commands)
+
+
+def lost_registrations_in(vault, record, skipped=()):
+    """Beyin's groups the install wrote for Claude Code and Codex on events where that client has no
+    Beyin handler any more: {file: {event: [group, ...]}}.
+
+    These files hold the user's settings too, so changed_files leaves them out, and a file without
+    our entries has no path that hook_paths could find stale. The person may have deleted the file
+    to reset permissions, or another tool rewrote it. An event registered in another settings file
+    of the same client is not lost. skipped names the files .beyin-parts.json leaves to the user."""
+    commands = record.get("commands") if isinstance(record.get("commands"), list) else []
+    commands = [command for command in commands if isinstance(command, str)]
+    found = {}
+    for name in (".claude/settings.local.json", ".codex/hooks.json"):
+        item = record.get("files", {}).get(name)
+        if name in skipped or not isinstance(item, dict) or not item.get("installed_content"):
+            continue
+        try:
+            installed = json.loads(base64.b64decode(item["installed_content"]))
+            if (vault / name).is_file():
+                json.loads((vault / name).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, UnicodeError):
+            continue  # an unreadable hook file is hook_paths' finding
+        same_client = [other for other, client in OTHER_HOOK_FILES.items() if client == OTHER_HOOK_FILES[name]]
+        present = {event for row in beyin_registrations_in(vault, same_client, record) for event in row["events"]}
+        lost = {}
+        for event, groups in (installed.get("hooks") or {}).items():
+            for group in groups if event not in present else ():
+                handlers = [handler for handler in (group.get("hooks") if isinstance(group, dict) else None) or ()
+                            if isinstance(handler, dict) and _beyin_handler(handler, commands, ())]
+                if handlers:
+                    lost.setdefault(event, []).append(dict(group, hooks=handlers))
+        if lost:
+            found[name] = lost
+    return found

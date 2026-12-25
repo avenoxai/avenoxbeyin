@@ -91,6 +91,8 @@ ATTENTION_GRID = (
     ('hook error', {'hook-error.json': {'at': 1.0, 'error': 'OSError'}}, 1),
     ('pending events', {'status': 'pending', 'pending_events': 2}, 1),
     ('stale hook paths', {'hook_paths': {'status': 'stale', 'stale': [{'file': '.codex/hooks.json', 'reason': 'unreadable'}]}}, 1),
+    ('lost hook entries', {'hook_paths': {'status': 'stale', 'checked': 20, 'missing': [
+        {'file': '.claude/settings.local.json', 'events': ['Stop']}]}}, 1),
     ('stale bridges', {'global_bridge_paths': {'status': 'stale', 'stale': [{'harness': 'codex'}]}}, 1),
     ('stale omp copy', {'omp_global_hook': {'path': '/home/u/.omp/agent/hooks/pre/beyin-v3.ts', 'stale': True}}, 1),
     ('skill conflict', {'skill_conflicts': ['beyin']}, 1),
