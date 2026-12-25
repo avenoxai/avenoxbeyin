@@ -194,9 +194,49 @@ def check(vault, state=None):
     return compare(installed_version(vault), metadata)
 
 
+def _is_linked(path):
+    import stat
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return bool(
+        stat.S_ISLNK(info.st_mode)
+        or (getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400))
+    )
+
+
+def _check_state_file(path):
+    import stat
+    path = Path(path)
+    if _is_linked(path) or _is_linked(path.parent):
+        raise ReleaseError('unsafe_state_file')
+    if os.path.lexists(path):
+        try:
+            info = os.lstat(path)
+        except OSError as exc:
+            raise ReleaseError('unsafe_state_file') from exc
+        if not stat.S_ISREG(info.st_mode):
+            raise ReleaseError('unsafe_state_file')
+
+
+def _check_state_dir(state):
+    import stat
+    state = Path(state)
+    if _is_linked(state):
+        raise ReleaseError('unsafe_state_file')
+    if os.path.lexists(state):
+        try:
+            info = os.lstat(state)
+        except OSError as exc:
+            raise ReleaseError('unsafe_state_file') from exc
+        if not stat.S_ISDIR(info.st_mode):
+            raise ReleaseError('unsafe_state_file')
+
+
 def read_json(path):
     path = Path(path)
-    if path.is_symlink(): raise ReleaseError('unsafe_state_file')
+    _check_state_file(path)
     if not path.exists(): return None
     with path.open('rb') as stream:
         data = stream.read(16385)
@@ -206,7 +246,7 @@ def read_json(path):
 
 def atomic_json(path, value):
     path = Path(path)
-    if path.is_symlink(): raise ReleaseError('unsafe_state_file')
+    _check_state_file(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, name = tempfile.mkstemp(dir=path.parent, prefix='.release-')
     try:
@@ -300,9 +340,10 @@ def status(vault, state, now=None):
 @contextmanager
 def coordination(state):
     state = Path(state)
+    _check_state_dir(state)
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = state / 'release-notices.sqlite3'
-    if path.is_symlink(): raise ReleaseError('unsafe_state_file')
+    _check_state_file(path)
     db = sqlite3.connect(path, timeout=0.1)
     try:
         with db:
@@ -392,13 +433,17 @@ def notification(vault, state, now=None):
 def session_start(vault, state):
     """No network on the hook path; an independent short-lived process handles discovery."""
     try:
+        _check_state_dir(state)
         text = notification(vault, state)
         if os.environ.get('BEYIN_V3_NO_SPAWN') != '1' and claim_worker(state, vault=vault):
+            script = Path(__file__).resolve()
+            if _is_linked(Path(__file__)):
+                return text
             options = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL,
                        'stderr': subprocess.DEVNULL, 'close_fds': True}
             if os.name == 'nt': options['creationflags'] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
             else: options['start_new_session'] = True
-            subprocess.Popen([sys.executable, '-B', str(Path(__file__).resolve()), '--worker', str(state)], **options)
+            subprocess.Popen([sys.executable, '-B', str(script), '--worker', str(state)], **options)
         return text
     except Exception:
         return locals().get('text', '')
