@@ -963,6 +963,7 @@ class ShellEditUnitTest(unittest.TestCase):
                 st_dev = real_lstat.st_dev
                 st_size = real_lstat.st_size
                 st_file_attributes = stat.FILE_ATTRIBUTE_REPARSE_POINT
+                st_reparse_tag = 0xA000000C
 
             with patch.object(Path, 'lstat', return_value=FakeReparse()):
                 self.assertIsNone(self.module._tail(str(log)))

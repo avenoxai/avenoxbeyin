@@ -96,7 +96,7 @@ def _read(state, key):
         meta = path.lstat()
     except FileNotFoundError:
         return None, [], set()
-    if meta.st_nlink != 1 or not ozet._duz_dosya(path):
+    if meta.st_nlink > 1 or not ozet._duz_dosya(path):
         raise ozet.DosyaHatasi(f"{path} okunmadı: {ozet.dosya_nedeni(path)}. {IZ_ADIMI}")
     try:
         data = ozet.iz_oku(state, key)
@@ -126,7 +126,7 @@ def reviewed(project, state, *, enabled=False):
 
 def _records(path):
     before = path.lstat()
-    if not stat.S_ISREG(before.st_mode) or getattr(before, "st_reparse_tag", 0) or before.st_nlink != 1:
+    if not stat.S_ISREG(before.st_mode) or getattr(before, "st_reparse_tag", 0) or before.st_nlink > 1:
         raise ValueError("Döküm dosyası değişti.")
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
@@ -196,7 +196,7 @@ def _scan(project, key, start, now, seen, allow_large, deferred):
     messages, chars, private = [], 0, 0
     fresh, retained = set(), {}
     for file in paths:
-        if file.lstat().st_nlink != 1:
+        if file.lstat().st_nlink > 1:
             links += 1
             continue
         session = _digest(key, file.name)[:20]

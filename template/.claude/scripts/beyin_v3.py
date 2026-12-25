@@ -2287,7 +2287,7 @@ def receipt_forgotten(vault, digest):
     except FileNotFoundError:
         return False
     if (not stat.S_ISREG(marker.st_mode) or getattr(marker, 'st_reparse_tag', 0)
-            or marker.st_size or marker.st_nlink != 1):
+            or marker.st_size or marker.st_nlink > 1):
         raise ValueError('Invalid receipt deletion marker')
     return True
 

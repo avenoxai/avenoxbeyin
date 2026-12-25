@@ -65,7 +65,7 @@ def load(path, *, expected=None):
     weekly._directory(p.parent)
     try:
         if (p.suffix.lower() != ".json" or p.is_symlink() or p.resolve(strict=True) != p
-                or not p.is_file() or p.stat().st_nlink != 1):
+                or not p.is_file() or p.stat().st_nlink > 1):
             raise ozet.DosyaHatasi(f"{p} okunmadı: {_reason(p)}. Bağlantısız, düz bir .json dosyası verin.")
         if p.stat().st_size > 4_000_000:
             raise ozet.DosyaHatasi(f"{p} çok büyük, en çok 4 MB olabilir. Dosyayı küçültün.")
@@ -106,7 +106,7 @@ def _adapter(cfg):
     auto = weekly._directory(cfg["auto_dir"])
     sys.path.append(str(research))
     path = auto / "notes_auto.py"
-    if not path.is_file() or path.resolve(strict=True) != path or path.stat().st_nlink != 1:
+    if not path.is_file() or path.resolve(strict=True) != path or path.stat().st_nlink > 1:
         raise ValueError("Invalid note validator")
     spec = spec_from_file_location("ruya_note_check", path)
     validator = module_from_spec(spec)

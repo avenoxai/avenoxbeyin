@@ -46,13 +46,12 @@ def _checked_path(path: Path, *, directory=False) -> Path:
             info = item.lstat()
         except FileNotFoundError:
             continue
-        if (stat.S_ISLNK(info.st_mode) or
-                getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0):
             raise ValueError("Linked OpenBot paths are unsupported")
         if item != path or directory:
             if not stat.S_ISDIR(info.st_mode):
                 raise ValueError("An OpenBot path component is not a directory")
-        elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        elif not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
             raise ValueError("Expected a regular, unshared OpenBot file")
     return path
 

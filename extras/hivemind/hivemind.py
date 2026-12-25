@@ -1611,7 +1611,7 @@ def duz_dosya(yol):
         bilgi = os.lstat(yol)
     except OSError:
         return False
-    if getattr(bilgi, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
+    if getattr(bilgi, "st_reparse_tag", 0):
         return False
     return stat.S_ISREG(bilgi.st_mode)
 

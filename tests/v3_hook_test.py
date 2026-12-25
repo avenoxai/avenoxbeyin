@@ -1853,7 +1853,7 @@ class HookInstallerTest(unittest.TestCase):
                     dict(payload, transcriptPath=via_junction), 'PreInvocation'))
                 self.assertIsNone(self.hook._antigravity_transcript_steps(via_junction))
 
-        # Simulated Windows reparse point attribute on >2 MB regular file must be rejected before open.
+        # Simulated Windows link tag on >2 MB regular file must be rejected before open.
         real_lstat = Path.lstat
         class FakeStat:
             def __init__(self, inner):
@@ -1861,6 +1861,7 @@ class HookInstallerTest(unittest.TestCase):
                 self.st_mode = inner.st_mode
                 self.st_size = inner.st_size
                 self.st_file_attributes = getattr(inner, 'st_file_attributes', 0) | stat.FILE_ATTRIBUTE_REPARSE_POINT
+                self.st_reparse_tag = 0xA000000C
         with patch.object(Path, 'lstat', autospec=True,
                           side_effect=lambda p: FakeStat(real_lstat(p)) if p == transcript else real_lstat(p)), \
                 patch.object(os, 'open', side_effect=AssertionError('reparse point must not be opened')):
@@ -2592,6 +2593,7 @@ class HookInstallerTest(unittest.TestCase):
                 st_mode = stat_mod.S_IFREG | 0o600
                 st_size = 64
                 st_file_attributes = getattr(stat_mod, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
+                st_reparse_tag = 0xA000000C
             notice_file.write_text(json.dumps({'at': time.time(), 'text': 'reparse\n'}), encoding='utf-8')
             def fake_lstat(p):
                 if p == notice_file:
@@ -2606,6 +2608,7 @@ class HookInstallerTest(unittest.TestCase):
                 st_mode = stat_mod.S_IFDIR | 0o700
                 st_size = 0
                 st_file_attributes = getattr(stat_mod, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
+                st_reparse_tag = 0xA0000003
             def fake_dir_lstat(p):
                 if p == notice_dir:
                     return FakeDirReparse()

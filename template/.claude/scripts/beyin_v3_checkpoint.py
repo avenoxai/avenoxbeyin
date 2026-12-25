@@ -186,9 +186,7 @@ def _read_plain_note(path, vault, max_bytes=_MAX_PREVIEW_BYTES):
         except FileNotFoundError:
             cursor = cursor.parent
             continue
-        if (stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0)
-                or (getattr(info, "st_file_attributes", 0)
-                    & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))):
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0):
             raise ValueError("reparse point in companion path")
         cursor = cursor.parent
     if not path.resolve().is_relative_to(vault):

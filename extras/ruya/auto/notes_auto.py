@@ -70,7 +70,7 @@ CHAT_RISK = re.compile(
 
 def _plain_file(path):
     info = path.lstat()
-    if is_alias(info) or info.st_nlink != 1 or not stat.S_ISREG(info.st_mode):
+    if is_alias(info) or info.st_nlink > 1 or not stat.S_ISREG(info.st_mode):
         raise ValueError("unsafe source file")
 
 

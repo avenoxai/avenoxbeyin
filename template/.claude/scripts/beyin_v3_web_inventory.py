@@ -36,7 +36,7 @@ def safe_entry(root, path, directory=False):
             info = current.lstat()
             if _is_link_or_reparse(info):
                 return False
-        return stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+        return stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink < 2
     except (ValueError, OSError):
         return False
 
@@ -48,7 +48,7 @@ def bounded_read(root, path, limit):
     flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
     try:
         initial = path.lstat()
-        if initial.st_nlink != 1 or not stat.S_ISREG(initial.st_mode) or initial.st_size > limit:
+        if initial.st_nlink > 1 or not stat.S_ISREG(initial.st_mode) or initial.st_size > limit:
             return None
         stamp = _global_json_stamp(initial)
         with os.fdopen(os.open(path, flags), 'rb') as stream:

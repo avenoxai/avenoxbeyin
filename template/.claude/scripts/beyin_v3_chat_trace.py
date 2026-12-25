@@ -111,10 +111,8 @@ def _antigravity_human_transcript(value):
         return False
     try:
         info = path.lstat()
-        reparse = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
         if (not stat.S_ISREG(info.st_mode)
                 or getattr(info, 'st_reparse_tag', 0)
-                or getattr(info, 'st_file_attributes', 0) & reparse
                 or path.resolve(strict=True) != path):
             return False
         flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)

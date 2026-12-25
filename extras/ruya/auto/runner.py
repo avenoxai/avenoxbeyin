@@ -74,7 +74,7 @@ def atom(p, obj):
 
 def load(p):
     try:
-        if p.is_symlink() or not p.is_file() or p.stat().st_nlink!=1: raise ValueError("invalid state")
+        if p.is_symlink() or not p.is_file() or p.stat().st_nlink>1: raise ValueError("invalid state")
         data=json.loads(p.read_text("utf-8-sig"))
         if not isinstance(data,dict): raise ValueError("invalid state")
         return data
@@ -94,7 +94,7 @@ def problem(exc):
 @contextmanager
 def lock(folder):
     path = folder / "runner.lock"
-    if path.is_symlink() or (path.exists() and path.stat().st_nlink!=1): raise ValueError("lock")
+    if path.is_symlink() or (path.exists() and path.stat().st_nlink>1): raise ValueError("lock")
     with path.open("a+b") as f:
         f.seek(0)
         if os.name=="nt":

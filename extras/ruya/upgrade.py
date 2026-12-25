@@ -80,7 +80,7 @@ def files(folder, *, normalize=True):
             for name, digest in files(p,normalize=normalize).items():
                 result[p.name+"/"+name] = digest
             continue
-        if not p.exists() or p.resolve(strict=True) != p or not p.is_file() or p.stat().st_nlink != 1:
+        if not p.exists() or p.resolve(strict=True) != p or not p.is_file() or p.stat().st_nlink > 1:
             raise ValueError(f"unexpected entry: {p} düz bir dosya değil. {ELLE}")
         try:
             data = p.read_bytes()

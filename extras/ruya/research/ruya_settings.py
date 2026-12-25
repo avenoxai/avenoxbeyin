@@ -55,7 +55,7 @@ def _read():
     if not CONFIG.is_file():
         return {}
     if (not CONFIG.is_absolute() or CONFIG.resolve() != CONFIG or
-            CONFIG.stat().st_nlink != 1 or CONFIG.stat().st_size > 32768):
+            CONFIG.stat().st_nlink > 1 or CONFIG.stat().st_size > 32768):
         raise ValueError("bağlantısız, en çok 32 KB bir dosya olmalı")
     cfg = json.loads(CONFIG.read_text("utf-8-sig"))
     if cfg.get("version") != VERSION or Path(cfg.get("research_dir","")) != ROOT:

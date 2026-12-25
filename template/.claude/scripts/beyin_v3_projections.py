@@ -745,7 +745,7 @@ def current_receipt(db, vault, state, sessions=None):
             continue
         path = root / source
         try:
-            if path.stat().st_nlink != 1:
+            if path.stat().st_nlink > 1:
                 continue
             limit = min(header_bytes, 16 * 1024)
             with open(path, 'rb', buffering=buffer_size) as handle:

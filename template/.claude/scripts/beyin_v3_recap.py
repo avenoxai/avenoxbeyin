@@ -91,12 +91,9 @@ def write_human_output(text: str, stream=None) -> None:
 
 
 def _is_link_or_reparse(info) -> bool:
-    """True for symlinks, Windows directory junctions, or any other reparse point."""
-    return (
-        stat.S_ISLNK(info.st_mode)
-        or bool(getattr(info, 'st_reparse_tag', 0))
-        or bool(getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0))
-    )
+    """True for symlinks and Windows junctions. os.lstat gives a tag for those only; a file that OneDrive
+    manages can carry the reparse attribute as well and is no link."""
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0))
 
 
 def _safe_regular_file(path: Path, vault: Path, *, max_bytes: int = MAX_READ_BYTES) -> bool:

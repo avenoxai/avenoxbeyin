@@ -1407,8 +1407,7 @@ def _antigravity_transcript_steps(value):
         return None
     try:
         info = path.lstat()
-        reparse = stat.FILE_ATTRIBUTE_REPARSE_POINT
-        if (not stat.S_ISREG(info.st_mode) or getattr(info, 'st_file_attributes', 0) & reparse
+        if (not stat.S_ISREG(info.st_mode) or _is_link_or_reparse(info)
                 or path.resolve(strict=True) != path):
             return None
         flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
@@ -1459,8 +1458,7 @@ def _antigravity_tail(value):
         return None
     try:
         info = path.lstat()
-        reparse = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
-        if (not stat.S_ISREG(info.st_mode) or getattr(info, 'st_file_attributes', 0) & reparse
+        if (not stat.S_ISREG(info.st_mode) or _is_link_or_reparse(info)
                 or path.resolve(strict=True) != path):
             return None
         flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
@@ -1580,8 +1578,7 @@ ANTIGRAVITY_NOTICE_MAX_AGE = 3600
 
 
 def _is_link_or_reparse(info):
-    reparse = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
-    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_file_attributes', 0) & reparse)
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0))
 
 
 def _antigravity_notice_path(state, conversation):

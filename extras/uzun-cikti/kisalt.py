@@ -42,8 +42,7 @@ def _baglanti_mi(yol):
     except OSError:
         return False
     return (stat.S_ISLNK(bilgi.st_mode)
-            or bool(getattr(bilgi, 'st_reparse_tag', 0))
-            or bool(getattr(bilgi, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)))
+            or bool(getattr(bilgi, 'st_reparse_tag', 0)))
 
 
 def temizle(klasor, yer=0, hepsi=False):

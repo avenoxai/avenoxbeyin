@@ -41,7 +41,7 @@ def _plain_file(path):
     try:
         meta = path.lstat()
         return (stat.S_ISREG(meta.st_mode) and not getattr(meta, "st_reparse_tag", 0)
-                and meta.st_nlink == 1 and path.resolve(strict=True) == path)
+                and meta.st_nlink < 2 and path.resolve(strict=True) == path)
     except OSError:
         return False
 
