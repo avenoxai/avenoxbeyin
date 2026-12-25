@@ -383,6 +383,8 @@ def _archive_history(target, name, vault, now=None, backup=None, locations=None,
     restore = None if now is None else () if backup is None else (_hash(backup),)
     moves, versions = {}, {}
     for path, content in _archive_files(target, name, vault, now, current):
+        if now is not None and _archive_in_conflict(content):
+            continue  # one side of that merge may be dropped yet: a copy there is not counted on
         relative = path.relative_to(vault).as_posix()
         found_moves, found_versions, _, gaps = _records(content, source, restore)
         for identity, payload in found_moves.items():
@@ -1304,7 +1306,7 @@ def _archive_in_conflict(text):
     inside = record = False
     for line in text.splitlines():
         if line.startswith('<<<<<<<'):
-            inside, record = True, False
+            inside, record = True, inside and record  # one quoted inside a record closes nothing
         elif inside and line.startswith(RECORD_START):
             record = True
         elif inside and line.startswith('>>>>>>>'):
