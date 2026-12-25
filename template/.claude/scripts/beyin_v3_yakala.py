@@ -1332,11 +1332,11 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
                         if not values:  # a hand-edited list that held only local or broken values
                             if key in card['meta']:
                                 card['meta'].pop(key)
-                                body = re.sub(r'^## ' + name + r'\s*$.*?(?=^## |\Z)', '', body, count=1, flags=re.M | re.S).rstrip()
+                                body = _update_links(body, name, values, kept[0] + kept[1]).rstrip()
                             continue
                         card['meta'][key] = values
                         if _section(body, name):
-                            body = _without_section(body, name, links)
+                            body = _update_links(body, name, values, kept[0] + kept[1])
                         else:
                             addition += '\n\n## ' + name + '\n\n' + links
                 copied = _capture_files(vault, folder, files)
@@ -2675,8 +2675,20 @@ def _clipper_text(vault, card, clipped):
     return intro + '\n\n' + rest, _CLIPPER_LEGACY_NOTE
 
 
-def _without_section(body, name, replacement):
-    return re.sub(r'^## ' + name + r'\s*$.*?(?=^## |\Z)', '## ' + name + '\n\n' + replacement + '\n\n', body, count=1, flags=re.M | re.S)
+def _update_links(body, name, links, old):
+    """Bring a card's link section to `links`; every other line in it is the person's and stays."""
+    def section(match):
+        lines = [line for line in match[1].strip().split('\n')
+                 if line[2:] not in old or line[:2] != '- ' or line[2:] in links]
+        if not links:
+            lines = [line for line in lines if line != LOCAL_LINKS_NOTE]
+        # `- https://... (bunu oku)` already holds its link.
+        held = {line[2:].split(' ', 1)[0] for line in lines if line.startswith('- ')}
+        after = max((i + 1 for i, line in enumerate(lines) if line.startswith('- http')), default=len(lines))
+        lines[after:after] = ['- ' + link for link in links if link not in held]
+        text = '\n'.join(lines).strip()
+        return '## ' + name + '\n\n' + text + '\n\n' if text else ''
+    return re.sub(r'^## ' + name + r'\s*$(.*?)(?=^## |\Z)', section, body, count=1, flags=re.M | re.S)
 
 
 def _without_clipper_section(body, replacement):
