@@ -500,7 +500,22 @@ class _EgressGuard:
     def _open(self, head):
         """(socket to the checked public address, bytes that start the stream there or None for a
         tunnel, bytes for the helper after the tunnel answer)."""
+        stripped_head = head.replace('\r\n', '')
+        if '\r' in stripped_head or '\n' in stripped_head:
+            raise ValueError('Yakala proxy istegi gecersiz satir sonu iceriyor.')
         lines = head.split('\r\n')
+        cl_count = 0
+        has_te = False
+        for header_line in lines[1:]:
+            if not header_line:
+                continue
+            header_name = header_line.split(':', 1)[0].strip().lower()
+            if header_name == 'content-length':
+                cl_count += 1
+            elif header_name == 'transfer-encoding':
+                has_te = True
+        if cl_count > 1 or (cl_count and has_te):
+            raise ValueError('Yakala proxy istegi belirsiz govde uzunlugu iceriyor.')
         request = lines[0].split(' ')
         if len(request) != 3 or not request[2].startswith('HTTP/1.'):
             raise ValueError('Yakala proxy istegi gecersiz.')
@@ -13496,10 +13511,12 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
                     continue
                 if not 200 <= response.status < 300:
                     raise ValueError('Source returned HTTP ' + str(response.status) + '; no login/cookies are used.')
-                if response.getheader('Content-Encoding', 'identity').strip().lower() not in ('', 'identity'):
+                encodings = response.headers.get_all('Content-Encoding') or []
+                if any(value.strip().lower() not in ('', 'identity') for value in encodings):
                     raise ValueError('Compressed source bodies are not accepted by the background downloader.')
-                size = response.getheader('Content-Length')
-                if size and (not size.isdecimal() or int(size) > byte_limit):
+                sizes = response.headers.get_all('Content-Length') or []
+                if len(sizes) > 1 or (sizes and (not sizes[0].isascii() or not sizes[0].isdigit()
+                                                 or int(sizes[0]) > byte_limit)):
                     raise ValueError('Source exceeds the background transfer limit.')
                 pieces, total, digest = [], 0, hashlib.sha256()
                 while True:
@@ -14173,10 +14190,12 @@ def _agent_music_http(url, *, deadline, limit, platform=None, body=None, content
                 continue
             if not 200 <= response.status < 300:
                 raise ValueError('Muzik kaynagi HTTP ' + str(response.status) + ' dondurdu; cookie/giris kullanilmaz.')
-            if response.getheader('Content-Encoding', 'identity').strip().lower() not in ('', 'identity'):
+            encodings = response.headers.get_all('Content-Encoding') or []
+            if any(value.strip().lower() not in ('', 'identity') for value in encodings):
                 raise ValueError('Muzik kaynaginin sikistirilmis aktarimi desteklenmiyor.')
-            length = response.getheader('Content-Length')
-            if length and (not length.isdecimal() or int(length) > limit):
+            lengths = response.headers.get_all('Content-Length') or []
+            if len(lengths) > 1 or (lengths and (not lengths[0].isascii() or not lengths[0].isdigit()
+                                                 or int(lengths[0]) > limit)):
                 raise ValueError('Muzik aktarim boyut siniri asildi.')
             output, count = [], 0
             while True:
