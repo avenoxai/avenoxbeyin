@@ -128,6 +128,30 @@ class VaultRebindTest(unittest.TestCase):
         self.assertNotIn('rebound', second)
         self.assertFalse((self.state / 'memory-before-rebind.1.sqlite3').exists())
 
+    def test_a_rollback_never_leads_back_to_the_folder_a_move_left(self):
+        def refused(vault, state, left):
+            before = self.snapshot(vault, state)
+            result = self.run_python(vault / 'beyin.py', 'rollback', '--json')
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn(str(left), json.loads(result.stderr)['message'].replace('/', os.sep))
+            self.assertEqual({name: data for name, data in self.snapshot(vault, state).items()
+                              if data != before.get(name)}, {})
+            self.assertFalse(left.exists())
+            self.ok(vault / 'beyin.py', 'sync', '--json')
+            self.assertFalse(left.exists())
+
+        state = self.base / 'yeni state'
+        os.rename(self.state, state)
+        self.ok(INSTALLER, '--vault', self.old, '--state', state)
+        refused(self.old, state, self.state)
+        self.move()
+        self.ok(INSTALLER, '--vault', self.new, '--state', state, '--rebind-state')
+        refused(self.new, state, self.old)
+        # A run after the move is backed up for the folders in use now.
+        self.ok(INSTALLER, '--vault', self.new, '--state', state)
+        self.assertEqual(self.ok(self.new / 'beyin.py', 'rollback', '--json')['status'], 'rolled_back')
+        self.assertEqual(json.loads((self.new / '.beyin-runtime.json').read_text(encoding='utf-8'))['state'], str(state))
+
     def test_rebind_keeps_the_session_goals(self):
         self.ok(CLI, '--vault', self.old, '--state', self.state, 'preferences', '--session-goal', 'on')
         goal = ('goal', '--session', 's1', '--harness', 'claude')
