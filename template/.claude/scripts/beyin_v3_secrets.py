@@ -1074,7 +1074,7 @@ def _without_format(text, positions=None):
     its base letter) only when the probe differs from text. Linear in the text length.
     """
     if text.isascii():
-        if '\\' not in text and '&#' not in text:
+        if '\\' not in text and '&#' not in text and '%' not in text:
             return text
         visible, index = text, range(len(text))
     elif _INVISIBLE.search(text) or any(unicodedata.category(c) == 'Cf' for c in text):
@@ -1101,6 +1101,7 @@ def _without_format(text, positions=None):
             parts.append(visible[end:])
             mapped.extend(index[end:])
             visible, index = ''.join(parts), mapped
+    visible, index = _decode_percent_or_hex(visible, index)
     marks = [match.end() - 1 for match in _DECOMPOSED.finditer(visible)]
     if marks:
         mapped, end = [], 0
@@ -1114,6 +1115,40 @@ def _without_format(text, positions=None):
     if positions is not None:
         positions.extend(index)
     return visible
+
+
+_PERCENT_OR_HEX_ESCAPE = re.compile(r"(?:%|\\{1,2}x)([0-9A-Fa-f]{2})")
+
+
+def _decode_percent_or_hex(visible, index):
+    """Decode ASCII printable/whitespace URL %xx and \\xNN escapes for the redaction probe."""
+    if '%' not in visible and '\\x' not in visible:
+        return visible, index
+    parts, mapped, end = [], [], 0
+    for match in _PERCENT_OR_HEX_ESCAPE.finditer(visible):
+        code = int(match[1], 16)
+        if code >= 0x80:
+            continue
+        char = chr(code)
+        if char == '\t':
+            value = char
+        elif char.isspace():
+            value = ' '
+        elif char.isprintable():
+            value = char
+        else:
+            continue
+        start = match.start()
+        parts.append(visible[end:start])
+        mapped.extend(index[end:start])
+        parts.append(value)
+        mapped.append(index[start])
+        end = match.end()
+    if not parts:
+        return visible, index
+    parts.append(visible[end:])
+    mapped.extend(index[end:])
+    return ''.join(parts), mapped
 
 
 _STATUS_LABEL = re.compile(_TURKISH_NAME, re.IGNORECASE)
