@@ -51,6 +51,17 @@ class ContinuityTest(unittest.TestCase):
         return dict(project=project, refs=[{k: row[k] for k in ('id', 'revision', 'source_sha256')}
                                          for row in records])
 
+    def test_a_short_hold_replaces_the_previous_anchor(self):
+        from v3_file_writes_test import held
+        delivered = runtime.pack_context([self.note('target')], 3, 4000)
+        path = continuity._path(self.store, 'claude', 'session', create=True)
+        path.write_bytes(b'{"version":2,"at":1,"project":"demo","refs":[]}')
+        with held(1) as (calls, _):
+            continuity.remember(self.store, 'claude', 'session', 'Quartz deployment', delivered, now=1000)
+        self.assertEqual(len(calls), 2)
+        saved = json.loads(path.read_bytes())
+        self.assertEqual((saved['at'], saved['project'], saved['refs'][0]['id']), (1000, 'demo', 'target'))
+
     def test_rendered_turn_anchors_the_topic_although_the_envelope_is_slim(self):
         # The hook remembers the delivered projection of render_context, not the envelope text:
         # the envelope leaves revision and source_sha256 out, the projection must keep them.
