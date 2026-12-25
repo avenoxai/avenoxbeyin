@@ -740,7 +740,9 @@ class InstalledOpeningTest(unittest.TestCase):
         # under the cap no --human line reports a cut.
         self.assertEqual((report['project_rules_checked'], report['project_rules_total']), (1, 1))
         self.assertNotIn('Proje Kurallar.md ölçümü', human)
-        self.assertNotIn('gizli', raw)
+        # doctor names the sensitive folder it leaves out (boundary), never the rules file in it.
+        self.assertNotIn('gizli', json.dumps(json.loads(raw)['companion_rules_opening']))
+        self.assertNotIn('projects/gizli/', raw)
         self.assertIn('projects/alpha/Kurallar.md', human)
         self.assertIn('Proje Kurallar.md açılışta kırpılıyor', human)
 
