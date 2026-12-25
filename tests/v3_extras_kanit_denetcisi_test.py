@@ -158,6 +158,39 @@ class KanitDenetcisiTest(unittest.TestCase):
         self.kanit_yaz(self.istek_zamani + timedelta(seconds=7), {'Gmail': 'tamam', 'Outlook': 'hata'})
         self.assertEqual(self.calistir(self.dokum(yanit="Gmail boş; outlook'a ulaşılamadı.")), {})
 
+    def kuyruk(self, yazi, saniye, koken='human', **ek):
+        """Ajan çalışırken yazılan mesaj: Claude Code bunu user satırı değil, queued_command eki olarak yazar."""
+        return {'type': 'attachment', 'timestamp': iso(self.istek_zamani + timedelta(seconds=saniye)), **ek,
+                'attachment': {'type': 'queued_command', 'prompt': yazi, 'origin': {'kind': koken}}}
+
+    def test_ajan_calisirken_yazilan_istek_denetlenir(self):
+        self.yaz_kurallar('engelle')
+        for yazi in ('yeni mail var mı kontrol et', [{'type': 'text', 'text': 'yeni mail var mı kontrol et'}]):
+            olay = self.dokum(istek='README dosyasını düzelt', ek=[self.kuyruk(yazi, 20)])
+            self.assertEqual(self.calistir(olay).get('decision'), 'block')
+        self.kanit_yaz(self.istek_zamani + timedelta(seconds=10))  # kuyruktaki istekten önceki kanıt onu karşılamaz
+        self.assertEqual(self.calistir(olay).get('decision'), 'block')
+        self.kanit_yaz(self.istek_zamani + timedelta(seconds=30))
+        self.assertEqual(self.calistir(olay), {})
+        self.assertEqual([o['sonuc'] for o in self.olaylar()], ['eksik', 'eksik', 'eksik', 'tamam'])
+
+    def test_araya_yazilan_baska_mesaj_ilk_istegi_dusurmez(self):
+        self.yaz_kurallar('engelle')
+        olay = self.dokum(ek=[self.kuyruk('hızlı ol', 20)])
+        self.assertEqual(self.calistir(olay)['decision'], 'block')
+        self.kanit_yaz(self.istek_zamani + timedelta(seconds=7))
+        self.assertEqual(self.calistir(olay), {})
+
+    def test_kuyrukta_kullanicinin_yazmadigi_ve_onceki_turda_kalan_mesaj_sayilmaz(self):
+        self.yaz_kurallar('engelle')
+        yazi = 'yeni mail var mı kontrol et'
+        for ek in (self.kuyruk(yazi, 20, 'task-notification'), self.kuyruk(yazi, 20, None), self.kuyruk(yazi, 20, isMeta=True),
+                   self.kuyruk('<task-notification>' + yazi + '</task-notification>', 20), self.kuyruk(yazi, -30),
+                   {'type': 'attachment', 'timestamp': iso(self.istek_zamani + timedelta(seconds=20)), 'attachment': yazi}):
+            with self.subTest(ek=ek):
+                self.assertEqual(self.calistir(self.dokum(istek='README dosyasını düzelt', ek=[ek])), {})
+        self.assertEqual(self.olaylar(), [])
+
     def test_haric_deseni_niyeti_iptal_eder(self):
         self.yaz_kurallar('engelle')
         self.assertEqual(self.calistir(self.dokum(istek='şu mail var mı diye bakıp cevabı gönder')), {})
