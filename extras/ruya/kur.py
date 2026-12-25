@@ -5,6 +5,7 @@ import hashlib
 import os
 import json
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -18,13 +19,25 @@ FLAGS = ("astra", "research", "continuous", "weekly", "monthly", "center",
          "research_jev", "weekly_jev", "expanded_astra", "chat")
 
 
+def _plain_file(path):
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return (
+        stat.S_ISREG(info.st_mode)
+        and not stat.S_ISLNK(info.st_mode)
+        and not getattr(info, "st_reparse_tag", 0)
+    )
+
+
 def install(vault, apply):
     vault = vault.resolve(strict=True)
     targets = [vault/root/"skills/ruya" for root in (".agents", ".claude", ".kiro")]
     target = targets[0]
     if sys.version_info < (3,11):
         raise ValueError("Python 3.11+")
-    if not (vault/"beyin.py").is_file() or not (vault/".beyin-runtime.json").is_file():
+    if not _plain_file(vault/"beyin.py") or not _plain_file(vault/".beyin-runtime.json"):
         raise ValueError("V3 kasası gerekli")
     sys.path.insert(0, str(HERE))
     import upgrade
@@ -38,7 +51,7 @@ def install(vault, apply):
         else:
             print(upgrade.apply(vault, write=apply))
     else:
-        args = [sys.executable, "-B", "-X", "utf8", str(vault/"beyin.py"),
+        args = [sys.executable, "-E", "-s", "-B", "-X", "utf8", str(vault/"beyin.py"),
                 "skill-import", "--source", str(HERE)]
         subprocess.run(args + ["--plan"], cwd=vault, check=True)
         if apply:
@@ -114,8 +127,9 @@ def check(vault, cfg, *, encode=False):
         if not project.is_dir() or project.resolve().parent != Path.home()/".claude/projects":
             raise ValueError("Tek bir Claude proje dizini seçin")
     for key in ("trial", "private"):
-        if not Path(cfg[key]).is_dir() or (Path(cfg[key])/"DUR").exists():
-            raise ValueError(key + ": dizin eksik veya DUR etkin")
+        p = Path(cfg[key])
+        if not p.is_dir() or p.resolve() != p or os.path.lexists(p/"DUR"):
+            raise ValueError(key + ": dizin eksik, yönlendirilmiş veya DUR etkin")
     if cfg["astra"]:
         exe = Path(cfg["cli"])
         if not exe.is_absolute() or not exe.is_file():
@@ -130,7 +144,9 @@ def check(vault, cfg, *, encode=False):
         if not all(isinstance(names.get(k), list) for k in ("hard","aliases")):
             raise ValueError("hard / aliases")
     if cfg["weekly_jev"] or cfg["research_jev"]:
-        out = subprocess.check_output([sys.executable,"-B",str(vault/"beyin.py"),"jev","status"],cwd=vault)
+        if not _plain_file(vault/"beyin.py"):
+            raise ValueError("V3 kasası gerekli")
+        out = subprocess.check_output([sys.executable,"-E","-s","-B","-X","utf8",str(vault/"beyin.py"),"jev","status"],cwd=vault)
         j = json.loads(out)
         if not (j.get("configured") and j.get("provider")=="typesafe" and
                 j.get("mode") in ("on","shadow") and j.get("features",{}).get("context") is True and
