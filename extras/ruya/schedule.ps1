@@ -10,14 +10,18 @@ $jobs = @(
     @{Name='Monthly'; Script='auto\runner.py'; Args='run monthly'; When='12:30'}
 )
 foreach ($job in $jobs) {
-    $script = Join-Path $root $job.Script
-    $job.Arguments = '-E -s -B -X utf8 "' + $script + '" ' + $job.Args
+    $job.Path = Join-Path $root $job.Script
+    $job.Arguments = '-E -s -B -X utf8 "' + $job.Path + '" ' + $job.Args
 }
 
 function Get-RuyaTask($job) {
     $task = Get-ScheduledTask -TaskName ('Beyin-Ruya-' + $job.Name) -TaskPath '\' -ErrorAction SilentlyContinue
     if (!$task) { return }
-    if ($task.Actions.Count -ne 1 -or $task.Actions[0].Arguments -cne $job.Arguments -or
+    # Windows paths ignore case, Python options do not: respell only the path as this run spells it.
+    $found = "$($task.Actions[0].Arguments)"
+    $at = $found.IndexOf($job.Path, [StringComparison]::OrdinalIgnoreCase)
+    if ($at -ge 0) { $found = $found.Remove($at, $job.Path.Length).Insert($at, $job.Path) }
+    if ($task.Actions.Count -ne 1 -or $found -cne $job.Arguments -or
         $task.Actions[0].WorkingDirectory -ne $root) { throw 'Different installation' }
     return $task
 }
@@ -28,7 +32,8 @@ if ($Disable) {
     foreach ($job in $jobs) {
         $task = Get-ScheduledTask -TaskName ('Beyin-Ruya-' + $job.Name) -TaskPath '\' -ErrorAction SilentlyContinue
         if (!$task) { continue }
-        $ours = @($task.Actions | Where-Object { "$($_.Arguments)".Contains('"' + $root + '\') })
+        $ours = @($task.Actions | Where-Object {
+            "$($_.Arguments)".IndexOf('"' + $root + '\', [StringComparison]::OrdinalIgnoreCase) -ge 0 })
         if (!$ours.Count) { $other += $task.TaskName; continue }
         $task.TaskName
         if ($Apply) { Disable-ScheduledTask -InputObject $task }
