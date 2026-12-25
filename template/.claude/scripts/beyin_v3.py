@@ -1970,8 +1970,10 @@ def query_term_coverage(query, records):
         cases = {}  # a core without the passage search tries no second stem
     else:
         delivered = '\n'.join(texts)
-        cases = {stem: second for stem, (second, test) in
-                 second_stems(prose, _question_roots(prose).keys(), frozenset()).items() if test(delivered)}
+        wanted = {stem for stem, (second, _) in _question_roots(prose).items() if stem not in covered and second in covered}
+        cases = {stem: second for stem, (second, test) in second_stems(prose, wanted, frozenset()).items()
+                 if test(delivered)} if wanted else {}
+    same = {stem: second for stem, (second, _) in _case_roots(prose).items()}  # sitesi and sitesini are one term
     spans = list(_compound_spans(text))
     terms, unmatched, seen, at = [], [], set(), 0
     for match in re.finditer(r'[a-z0-9]+', text):
@@ -1996,8 +1998,8 @@ def query_term_coverage(query, records):
             root = None if stem in _WHOLE_WORDS else _short_root(stem)
             if root in _PRONOUN_ROOTS or root in STOPWORDS:
                 root = None
-            keys = own = {stem, root, cases.get(stem)} - {None}
-            found = not keys.isdisjoint(covered)
+            keys = own = {stem, root, same.get(stem)} - {None}
+            found = not covered.isdisjoint((stem, root, cases.get(stem)))
         if not own.isdisjoint(seen):
             continue
         seen.update(keys)

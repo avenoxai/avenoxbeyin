@@ -528,6 +528,12 @@ class TurkishRootInSTest(VaultTestCase):
     def test_coverage_counts_the_word_as_found(self):
         runtime = evaluator.load_runtime()
         self.assertEqual(runtime.query_term_coverage('depo adresi', [{'text': 'Depo adres: Rıhtım'}])[1], [])
+        # Two forms of one word in a question: both are found, or the word is missing once.
+        for query, text, missing in (('Elif bütçesi ne, bütçesini kim onayladı', 'Elif bütçesi 3 bin.', ['onayladi']),
+                                     ('depo adresi neydi, adresini yaz', 'Depo adresi: Rıhtım', ['yaz']),
+                                     ('Elif bütçesi ne, bütçesini yaz', 'Elif geldi.', ['butcesi', 'yaz'])):
+            with self.subTest(query):
+                self.assertEqual(runtime.query_term_coverage(query, [{'text': text}])[1], missing)
         # A stem alone holds other words too: kuru beside kuruş, elma beside elmas.
         for query, text, missing in (('depo kuruş hesabı', 'Depo kuru temizleme hesabı', ['kurus']),
                                      ('elmas yüzük', 'Elma ve yüzük masada', ['elmas'])):
