@@ -1645,13 +1645,11 @@ def recovery_phrase_spans(value, sequences=(list, tuple), prose=False):
     # marks: numbers met so far in document order (number values, number-only strings, keys
     # with a number); each leaf keeps the count met up to it.
     leaves, stack, marks = [], [((), value, False, False, False, False)], 0
-    places = set()
+    numbers = []  # the place each number names, None when it names none
 
     def counts(number):
-        place = re.search(r'\d+', str(number))
-        if prose and (place is None or len(place[0]) > 2 or not 0 < int(place[0]) <= 24 or int(place[0]) in places):
-            return 0
-        places.add(int(place[0]) if prose else 0)
+        place = re.search(r'\d+', unicodedata.normalize('NFKC', str(number))) if prose else None
+        numbers.append(int(place[0]) if place and len(place[0]) <= 3 and 0 < int(place[0]) <= 24 else None)
         return 1
 
     while stack:
@@ -1718,7 +1716,8 @@ def recovery_phrase_spans(value, sequences=(list, tuple), prose=False):
             last = index
         # A number between the first and the last string of the run.
         return entries >= _PHRASE_MIN_WORDS or (
-            first is not None and leaves[last][4] - leaves[first][4] > (4 if prose else 0))
+            first is not None and (len(set(numbers[leaves[first][4]:leaves[last][4]]) - {None}) > 4 if prose
+                                  else leaves[last][4] > leaves[first][4]))
 
     return [[(leaves[index][0], low, high) for index, low, high in touched(*match.span())]
             for match in _RECOVERY_PHRASE.finditer(probe, whole)]

@@ -1495,7 +1495,7 @@ class SecretFilterTest(unittest.TestCase):
         save(self.vault, {'secret_filter': True})
         words = 'abandon ability able about above absent absorb abstract absurd abuse access accident'.split()
         rows = [{'no': no + 1, 'kelime': words[no]} for half in range(6) for no in (half, half + 6)]
-        self.engine.note_create('notes/kart.md', 'Gövde.', metadata={'kart': rows})
+        self.engine.note_create('notes/kart.md', 'Gövde.', metadata={'puanlar': list(range(1, 13)), 'kart': rows})
         content = (self.vault / 'notes/kart.md').read_text(encoding='utf-8')
         self.assertEqual([word for word in words if f'"{word}"' in content], [])
 
