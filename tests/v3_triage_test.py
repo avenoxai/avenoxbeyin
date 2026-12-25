@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 _TEMPLATE_SCRIPTS = str(ROOT / 'template/.claude/scripts')
@@ -700,6 +701,40 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertIn('SQLite Onbellek', titles)
         self.assertIn('Kazanimlar ve Sonuclar', titles)
         self.assertNotIn('Eski DB', titles)
+
+    def test_knowledge_junction_to_another_disk_does_not_stop_the_report(self):
+        other = self.vault.resolve().parent / 'other-disk'
+        other.mkdir()
+        (other / 'Fikir.md').write_text('---\ntitle: Disarida\n---\n', encoding='utf-8')
+        knowledge = self.vault / '500-Knowledge'
+        try:
+            knowledge.symlink_to(other, target_is_directory=True)
+        except OSError:
+            self.skipTest('symlinks unavailable on host')
+        # A junction looks like a plain folder to lstat and is_symlink; only its resolved path shows it.
+        with patch.object(Path, 'lstat', lambda path: path.stat()), \
+                patch.object(Path, 'is_symlink', lambda path: False):
+            report = triage_module.scan_knowledge_digest(self.vault, self.now, digest_days=7)
+        self.assertEqual(report['count'], 0)
+        self.assertNotIn('status', report)
+
+    def test_junction_inside_knowledge_or_tasks_is_not_entered(self):
+        # os.walk enters a junction. lstat shows it as a folder with a reparse tag.
+        import beyin_v3
+        private = self.vault / '900-Kasa'
+        private.mkdir()
+        (private / 'maas.md').write_text('---\nkind: task\nstatus: active\ntitle: Gizli\n---\n', encoding='utf-8')
+        links = set()
+        for name in ('500-Knowledge', 'tasks'):
+            folder = self.vault / name / 'ev'
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / 'maas.md').write_bytes((private / 'maas.md').read_bytes())
+            links.add(folder)
+        redirected = beyin_v3._path_redirected
+        with patch.object(beyin_v3, '_path_redirected', lambda path: Path(path) in links or redirected(path)):
+            digest = triage_module.scan_knowledge_digest(self.vault, self.now, digest_days=7)
+            tasks = triage_module.scan_stale_tasks(self.vault, self.now)
+        self.assertNotIn('Gizli', json.dumps([digest, tasks]))
 
     def test_knowledge_digest_excludes_receipt_view_and_index_seeds(self):
         from beyin_v3_projections import knowledge_freshness

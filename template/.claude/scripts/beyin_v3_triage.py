@@ -372,7 +372,7 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
     undated (age_days: None) rather than inventing an age from file mtime.
     Open tasks include active, waiting, and blocked tasks.
     """
-    from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _status_word
+    from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _path_redirected, _status_word
     from beyin_v3_index import dir_key
     from beyin_v3_sync import parse
     not_open = CLOSED_TASK_STATUSES | RETIRED_STATUSES  # as in recap
@@ -432,7 +432,7 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
                         or dir_key(name) in excluded):
                     continue
                 try:
-                    if stat.S_ISDIR((Path(root) / name).lstat().st_mode):
+                    if stat.S_ISDIR((Path(root) / name).lstat().st_mode) and not _path_redirected(Path(root) / name):
                         readable_dirs.append(name)
                 except OSError as exc:
                     scan_error(exc)
@@ -784,6 +784,7 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
         def is_distillation_path_excluded(relative):
             folded = relative.casefold()
             return folded.startswith('knowledge/v3/') or folded in ('knowledge/index.md', 'knowledge/log.md')
+    from beyin_v3 import _path_redirected
     from beyin_v3_compact import _frontmatter_end
     from beyin_v3_index import dir_key
 
@@ -829,11 +830,13 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
                 pass
 
     for folder in knowledge_folders:
+        if not folder.is_relative_to(vault):
+            continue  # a junction to another disk: not indexed either
         if dir_key(folder.name) in excluded or dir_key(folder.name) in root_excluded:
             continue
         for root, dirs, files in os.walk(folder, onerror=scan_error):
             dirs[:] = [d for d in dirs if not d.startswith('.') and d not in CODE_DIRS
-                       and not sensitive_excluded(d) and dir_key(d) not in excluded and not (Path(root) / d).is_symlink()]
+                       and not sensitive_excluded(d) and dir_key(d) not in excluded and not _path_redirected(Path(root) / d)]
             for f in files:
                 file_path = Path(root) / f
                 rel = file_path.relative_to(vault).as_posix()
