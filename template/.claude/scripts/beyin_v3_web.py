@@ -592,11 +592,11 @@ class Handler(BaseHTTPRequestHandler):
     def _buffer_body(self):
         """A body _read_body will accept is read now, within the request deadline; one it rejects
         is left unread, as before."""
-        length = self.headers.get('Content-Length')
-        if (self.headers.get('Transfer-Encoding') or length is None or not length.isdecimal()
-                or int(length) > MAX_BODY):
+        lengths = self.headers.get_all('Content-Length') or []
+        if (self.headers.get_all('Transfer-Encoding') or len(lengths) != 1
+                or not lengths[0].isascii() or not lengths[0].isdigit() or int(lengths[0]) > MAX_BODY):
             return
-        stream, self.rfile = self.rfile, io.BytesIO(self.rfile.read(int(length)))
+        stream, self.rfile = self.rfile, io.BytesIO(self.rfile.read(int(lengths[0])))
         stream.close()
 
     def handle(self):
@@ -681,22 +681,27 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def _bearer(self):
-        value = self.headers.get('Authorization', '')
+        values = self.headers.get_all('Authorization') or []
+        if len(values) != 1:
+            return False
+        value = values[0]
         return value.startswith('Bearer ') and hmac.compare_digest(value[7:].encode(), self.server.token.encode())
 
     def _read_body(self):
         """A bounded body, read before any rejection: a Windows socket closed with unread bytes resets."""
-        length = self.headers.get('Content-Length')
-        if self.headers.get('Transfer-Encoding') or length is None or not length.isdecimal():
+        lengths = self.headers.get_all('Content-Length') or []
+        if (self.headers.get_all('Transfer-Encoding') or len(lengths) != 1
+                or not lengths[0].isascii() or not lengths[0].isdigit()):
             self.close_connection = True
-            self._fail(411 if length is None else 400, 'Geçersiz istek gövdesi')
+            self._fail(411 if not lengths else 400, 'Geçersiz istek gövdesi')
             return None
-        if int(length) > MAX_BODY:
+        length = int(lengths[0])
+        if length > MAX_BODY:
             self.close_connection = True
             self._fail(413, 'İstek gövdesi çok büyük')
             return None
-        body = self.rfile.read(int(length)) if int(length) else b''
-        if len(body) != int(length):
+        body = self.rfile.read(length) if length else b''
+        if len(body) != length:
             self.close_connection = True
             self._fail(400, 'Eksik istek gövdesi')
             return None
@@ -813,10 +818,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get('Origin') is None:
             self._fail(403, 'Yazma isteği kaynak (Origin) başlığı taşımalı')
             return
-        if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
+        content_types = self.headers.get_all('Content-Type') or []
+        if len(content_types) != 1 or content_types[0].split(';')[0].strip().lower() != 'application/json':
             self._fail(415, 'Yazma isteği JSON olmalı')
             return
-        if not hmac.compare_digest(self.headers.get('X-Beyin-CSRF', '').encode(), self.server.sessions[session].encode()):
+        csrf_headers = self.headers.get_all('X-Beyin-CSRF') or []
+        if (len(csrf_headers) != 1
+                or not hmac.compare_digest(csrf_headers[0].encode(), self.server.sessions[session].encode())):
             self._fail(403, 'CSRF belirteci geçersiz; sayfayı yenile')
             return
         try:
