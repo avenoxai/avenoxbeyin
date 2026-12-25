@@ -129,6 +129,14 @@ class PromptSignatureTest(unittest.TestCase):
         self.assertEqual(len(everything), 14)
         self.assertEqual(json.dumps(result, sort_keys=True), json.dumps(full, sort_keys=True))
 
+    def test_one_odd_row_does_not_cost_the_opening(self):
+        shown = self.ids(self.opening()[0])
+        for payload in (b'{"id":"odd","source":"gone.md","visibility":"internal"}', '{"source":"gone.md"}'):
+            with self.subTest(payload):
+                with self.store._connect() as db:
+                    db.execute("INSERT OR REPLACE INTO records VALUES ('odd',?)", (payload,))
+                self.assertEqual(self.ids(self.opening()[0]), shown)
+
     def test_an_opening_shows_no_note_that_changed_or_became_private(self):
         shown = sorted(self.ids(self.opening()[0]))
         first, second = (self.vault / f'{id}.md' for id in shown)

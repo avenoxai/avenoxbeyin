@@ -2895,7 +2895,10 @@ class MemoryStore:
         Every opening asks this, so like the prompt search it reads from disk only what it delivers.
         If one of those changed since the last sync, it reads every note, as an unsigned index does.
         """
-        records, unchanged = self._signed_records()
+        try:
+            records, unchanged = self._signed_records()
+        except (AttributeError, KeyError, TypeError):  # one odd old row must not cost the whole opening
+            records, unchanged = self._records(), None
         superseded = self._superseded_ids(records)
         for trusted in (unchanged, None):
             eligible, stale_count = self._eligible(audience, project, records=records, unchanged=trusted)
