@@ -342,6 +342,24 @@ class TaskDuePriorityTest(unittest.TestCase):
                 self.assertEqual(companion_mod._task_line({'kind': 'task', 'source': 'tasks/a.md', 'title': 'Kasko',
                                                            'due_at': '2026-10-20', 'status': status}), expected)
 
+    def test_the_task_line_masks_secrets_when_the_filter_is_on(self):
+        key = 'sk-ant-api03-' + 'Ab3dE5fG7h' * 4
+        self.record('panel', source='tasks/panel.md', text='Panel notu.', kind='task', title='Panel ' + key,
+                    due_at='2026-10-20', next_action=key + ' ile gir')
+        prefs = self.vault / '.beyin-preferences.json'
+        for text, shown in (('{"secret_filter": true}', '[REDACTED]'), ('{broken', 'Task: due 2026-10-20\n')):
+            with self.subTest(text):
+                prefs.write_text(text, encoding='utf-8')
+                output = companion_mod.context(self.store, 9000, 'session-12345678', 'claude')
+                self.assertIn('Panel notu.', output)
+                self.assertNotIn(key[:20], output)
+                self.assertIn(shown, output)
+
+    def test_the_task_line_repeats_no_title_and_prints_only_a_date(self):
+        task = {'kind': 'task', 'source': 'tasks/a.md', 'title': 'Kasko', 'text': '# Kasko\r\n\r\nPoliçe.', 'due_at': '2026-10-20'}
+        self.assertEqual(companion_mod._task_line(task), 'Task: due 2026-10-20\n')
+        self.assertEqual(companion_mod._task_line(dict(task, text='Poliçe.', due_at='yarın')), 'Task: Kasko\n')
+
     def test_a_long_next_step_leaves_the_task_line_bounded(self):
         line = companion_mod._task_line({'kind': 'task', 'source': 'tasks/a.md', 'title': 'b' * 500,
                                          'due_at': '2026-10-20', 'next_action': 'a' * 500})

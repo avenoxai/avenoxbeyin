@@ -2078,19 +2078,35 @@ def one_line(text):
     return text.translate(_ONE_LINE)
 
 
-def _task_line(record):
+def _task_line(record, store=None):
     """A task's title, due date and next step on one line; its body alone does not say that it is due."""
     from beyin_v3 import _is_closed_task, _is_task
     if not _is_task(record) or _is_closed_task(record):  # a finished task would read as an overdue one
         return ''
 
+    redact = None
+    if store is not None:  # hand-written fields are not screened in the index, as in the explicit search
+        try:
+            from beyin_v3_preferences import read
+            if read(store.vault_root)['secret_filter']:
+                from beyin_v3_secrets import redact
+        except (ImportError, OSError, ValueError):
+            record = {'due_at': record.get('due_at')}
+
     def field(name, limit):
         value = record.get(name)
-        value = ' '.join(one_line(value).split()) if isinstance(value, str) else ''
+        if not isinstance(value, str):
+            return ''
+        if redact:
+            value = redact(value, store.state_dir, preserve_status=True)[0]
+        value = ' '.join(one_line(value).split())
         return value if len(value) <= limit else value[:limit - 1] + '…'
 
-    due, action = field('due_at', 40)[:10], field('next_action', 200)
-    parts = (field('title', 160), due and 'due ' + due, action and 'next: ' + action)
+    title, action = field('title', 160), field('next_action', 200)
+    if title and title == str(record.get('text', '')).lstrip().partition('\n')[0].strip('# \t\r'):
+        title = ''  # the body opens with it
+    due = re.match(r'\d{4}-\d{2}-\d{2}', str(record.get('due_at')))
+    parts = (title, due and 'due ' + due[0], action and 'next: ' + action)
     line = ' · '.join(filter(None, parts))
     return f'Task: {line}\n' if line else ''
 
@@ -3173,7 +3189,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         label = f'\n[Related source: {one_line(record["source"])}]\n'
         room = min(budget - len(text) - len(extra) - len(label), retrieval_cap - retrieval_used - len(label))
         if room > 40:
-            task = _task_line(record)
+            task = _task_line(record, store)
             addition = label + clip(task + inert_retrieved(record, uncut), room)
             extra += addition
             related_records.append(record)
