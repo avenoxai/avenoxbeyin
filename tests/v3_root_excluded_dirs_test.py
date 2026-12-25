@@ -620,7 +620,7 @@ class WarmSyncRootExclusionTest(unittest.TestCase):
 
         fast_engine = SyncEngine(self.vault, self.state)
         self.addCleanup(lambda: getattr(fast_engine.store, 'close', lambda: None)())
-        with patch.object(fast_engine, '_scan_path', wraps=fast_engine._scan_path) as checked:
+        with patch.object(fast_engine, '_settled_id', wraps=fast_engine._settled_id) as checked:
             fast = fast_engine.sync()
             checked.assert_not_called()
 
@@ -639,9 +639,9 @@ class WarmSyncRootExclusionTest(unittest.TestCase):
         index_settings.save(self.state, self.vault, root_add=('bos',))
         transition_engine = SyncEngine(self.vault, self.state)
         self.addCleanup(lambda: getattr(transition_engine.store, 'close', lambda: None)())
-        with patch.object(transition_engine, '_scan_path', wraps=transition_engine._scan_path) as checked:
+        with patch.object(transition_engine, '_settled_id', wraps=transition_engine._settled_id) as checked:
             transition = transition_engine.sync()
-            checked.assert_any_call('notlar/gercek.md')
+            self.assertIn('notlar/gercek.md', [call.args[1] for call in checked.call_args_list])
         self.assertEqual(transition['index_exclusions']['pruned_dirs'], ['bos', 'tmp'])
         self.assertEqual(index_settings.last_applied_root(self.state), frozenset({'bos', 'tmp'}))
 
@@ -649,9 +649,9 @@ class WarmSyncRootExclusionTest(unittest.TestCase):
         index_settings.save(self.state, self.vault, add=('bos',), root_remove=('bos',))
         engine.sync()
         index_settings.save(self.state, self.vault, remove=('bos',))
-        with patch.object(engine, '_scan_path', wraps=engine._scan_path) as checked:
+        with patch.object(engine, '_settled_id', wraps=engine._settled_id) as checked:
             engine.sync()
-            checked.assert_any_call('notlar/gercek.md')
+            self.assertIn('notlar/gercek.md', [call.args[1] for call in checked.call_args_list])
         self.assertEqual(index_settings.last_applied(self.state), frozenset())
 
     def test_an_abandoned_fast_walk_does_not_count_the_root_folder_twice(self):
