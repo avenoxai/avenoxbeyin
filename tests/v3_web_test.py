@@ -349,6 +349,7 @@ class WebPrivacyTest(WebFixture):
                     'ozel-bayrak': 'description: |\n  Metin.\nPrivate: true',
                     'guvensiz': 'trust: untrusted\ndescription: Metin\n  devam',
                     'ic-gizli': 'description:\n  visibility: private',
+                    'ic-guvensiz': 'description: >\n  Metin.\n  untrusted: true',
                     'girintili-cizgi': 'description: |\n  Metin\n  ---\nvisibility: private',
                     'bilinmeyen': 'description: >\n  Metin.\nnot: >\n  gizli', 'kapanmamis': None, 'fatura-takip': 'description: x'}
         for name, header in {**listed, **withheld}.items():
