@@ -1,0 +1,33 @@
+Sorun: rehber, companion-compact çıktısını eski harflerle alıntılıyor (tam metin arsive yedeklendi); komut artık arşive yazıyor.
+Düzeltme: alıntı çıktıyla aynı yazılır, bir test ikisini birlikte tutar.
+Denenmeyen: bir ajanın rehberi okuyup çıktıyı eşlemesi; yalnız metin karşılaştırıldı.
+
+diff --git a/template/.claude/scripts/beyin_v3_rehber.py b/template/.claude/scripts/beyin_v3_rehber.py
+index ab88c75..99e4b75 100644
+--- a/template/.claude/scripts/beyin_v3_rehber.py
++++ b/template/.claude/scripts/beyin_v3_rehber.py
+@@ -137,7 +137,7 @@ Sonuç hiçbir zaman kayıt onayı veya görev tamamlandığının kanıtı değ
+     'kural': ('kullanıcının düzeltmesi ya da kalıcı kuralı (Kurallar.md, kapsam etiketi)', r"""- Kurallar.md: kullanıcı açıkça düzelttiğinde kuralı beklemeden, bir iki satırda ve tarihiyle kaydet; ama önce hedefini seç. Düzeltme tek bir projeye ya da alana aitse kuralı `mevcut-proje-klasörü/Kurallar.md` (resmî şablonda `🏰 300-Projects/<proje>/Kurallar.md`, eski kasalarda `projects/<proje>/Kurallar.md`; aynı proje için ikinci klasör açma) dosyasına yaz; Kurallar.md'de yalnız `[kapsam: <proje>]` etiketli tek satır kalsın (ör. `- [kapsam: <proje>] <proje> işinde önce mevcut-proje-klasörü/Kurallar.md dosyasını oku.`). Kurallar.md'ye tam metin yalnız her işte geçerli kural girer. Bu dosya her oturum başında karakter bütçesiyle yüklenir; uzun dosyada önce gerekçeler, sonra ortadaki kurallar kırpılır. Ayrıntı gerekiyorsa eski maddenin tam metnini aynı klasördeki `Kurallar-Detay.md` notuna tarihiyle aynen kopyala ve kısa kuraldan oraya bağlantı ver. Kaynağın görünürlüğünü ve proje kapsamını koru. Tek seferlik biçim isteğini evrensel kişilik kuralı yapma. Eklemeden önce aynı kapsamdaki kurallara bak: benzerini birleştir, çelişeni açıklayarak düzelt; kısaltırken ve birleştirirken koşulu ve istisnayı koru.
+ - Kapsam etiketi: `[kapsam: <proje>]` ya da `[scope: <proje>]`, satır başında `-`, `*`, `+` veya `1.` ile açılan bir liste maddesinin içinde durur (madde boş satıra ya da başlığa kadar sürer); virgülle birden çok proje ya da alan adı verilir, `genel` ve `global` etiketsiz kuralla aynıdır. Hook etkin projeyi istemci etiketinden, çalışma dizininden veya sorguda geçen tek bir bilinen projeden çözer; belirsiz eşleşmede proje seçmez. Etkin proje çözülürse bu etiketle başka projelerin maddelerini eler; o zaman vault kökündeki resmî `🏰 300-Projects/` veya keşfedilen numaralı proje klasörlerinde, eski `projects/`, `Projeler/` ya da `projeler/` altında o adı birebir taşıyan klasörün `Kurallar.md` dosyasını da ekler. Claude Code proje adı göndermese de hook çalışma dizini ve sorgudan yerel çözümleme yapar; proje çözülemezse etiketli kurallar korunur, işaretçiyi görünce dosyayı kendin aç. Bu seçim yalnız proje kurallarını etkiler, arama kapsamını değiştirmez.
+ """, ''),
+-    'arsiv': ('`Memory hygiene:` uyarısı, `companion-compact`', r"""Hook bağlamının başında `Memory hygiene:` uyarısı varsa dosyaya özel yönlendirmeyi izle ve yalnız ilgili bölümü oku. Paralel oturum uyarısında yalnız kendi devir kartını düzenle ve arşivlemeyi diğer oturumlar bitene kadar ertele. `python3 beyin.py companion-compact` komutunu yalnız ana companion dosyası için uyarı açıkça önerirse çalıştır (Windows'ta `py -3 beyin.py companion-compact`; önizleme için `--dry-run`). Komut ana companion klasöründeki sınırı aşan Last-Session.md ve Threads.md dosyalarında `## Previous`/`## Önceki` ve `## Closed`/`## Kapanan` bölümlerini, ardından en eski tarihli kayıtları kelimesi kelimesine companion klasöründeki `Arşiv/` altına, aylık ve `visibility: private` bir dosyaya taşır. `## Beklemede` bölümü taşınmaz ve sınıra sayılmaz. Devir kartının ve her konunun en yeni tarihli kaydı yerinde kalır; hiçbir metin silinmez, özetlenmez, model çağrılmaz. Taşımadan sonra hala sınırı aşan dosyanın kalan tam metnini de aynı arşive kelimesi kelimesine yedekler; `--dry-run` hiçbir şey yazmaz. Çıktı `needs_rewrite` derse önce yedeği doğrula (`tam metin arsive yedeklendi`, JSON'da `backup: written` veya `exists`), sonra dosyayı sınır içinde kendin yeniden yaz ve çıkardığın ayrıntı için arşiv dosyasına bağlantı bırak. Yedek yoksa yeniden yazma. Arşivi bağlama yükleme; eski bir ayrıntı gerekirse yalnız ilgili arşiv dosyasını aç.
++    'arsiv': ('`Memory hygiene:` uyarısı, `companion-compact`', r"""Hook bağlamının başında `Memory hygiene:` uyarısı varsa dosyaya özel yönlendirmeyi izle ve yalnız ilgili bölümü oku. Paralel oturum uyarısında yalnız kendi devir kartını düzenle ve arşivlemeyi diğer oturumlar bitene kadar ertele. `python3 beyin.py companion-compact` komutunu yalnız ana companion dosyası için uyarı açıkça önerirse çalıştır (Windows'ta `py -3 beyin.py companion-compact`; önizleme için `--dry-run`). Komut ana companion klasöründeki sınırı aşan Last-Session.md ve Threads.md dosyalarında `## Previous`/`## Önceki` ve `## Closed`/`## Kapanan` bölümlerini, ardından en eski tarihli kayıtları kelimesi kelimesine companion klasöründeki `Arşiv/` altına, aylık ve `visibility: private` bir dosyaya taşır. `## Beklemede` bölümü taşınmaz ve sınıra sayılmaz. Devir kartının ve her konunun en yeni tarihli kaydı yerinde kalır; hiçbir metin silinmez, özetlenmez, model çağrılmaz. Taşımadan sonra hala sınırı aşan dosyanın kalan tam metnini de aynı arşive kelimesi kelimesine yedekler; `--dry-run` hiçbir şey yazmaz. Çıktı `needs_rewrite` derse önce yedeği doğrula (`tam metin arşive yedeklendi`, JSON'da `backup: written` veya `exists`), sonra dosyayı sınır içinde kendin yeniden yaz ve çıkardığın ayrıntı için arşiv dosyasına bağlantı bırak. Yedek yoksa yeniden yazma. Arşivi bağlama yükleme; eski bir ayrıntı gerekirse yalnız ilgili arşiv dosyasını aç.
+ """, ''),
+ }
+ 
+diff --git a/tests/v3_plain_words_test.py b/tests/v3_plain_words_test.py
+index dbf7869..b6faa6c 100644
+--- a/tests/v3_plain_words_test.py
++++ b/tests/v3_plain_words_test.py
+@@ -52,6 +52,11 @@ class PlainWordsTest(unittest.TestCase):
+         self.assertEqual(re.findall(r'^(?:created|modified): (.*)$', text, re.M), ['"{{date:YYYY-MM-DD}}"'] * 2)
+         self.assertNotRegex(text, r'\{\{[A-Z]')
+ 
++    def test_the_guide_quotes_the_archive_message_as_it_is_printed(self):
++        quoted = 'tam metin arşive yedeklendi'
++        for path in ('scripts/beyin_entry.py', 'template/.claude/scripts/beyin_v3_rehber.py'):
++            self.assertIn(quoted, (ROOT / path).read_text(encoding='utf-8'), path)
++
+ 
+ if __name__ == '__main__':
+     unittest.main()
