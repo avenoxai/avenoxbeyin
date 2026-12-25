@@ -282,6 +282,29 @@ class TriageTest(unittest.TestCase):
         self.thread_source('# Threads\n## Aktif Konular\n### Topic\n# 🔒 Kapalı Konular\n### Done\n', marker=True)
         self.assertEqual(triage_module.scan_stale_threads(self.vault, self.now, state=self.state)['open_count'], 1)
 
+    def _open_counts(self, text):
+        self.thread_source(text, marker=True)
+        return (triage_module.scan_stale_threads(self.vault, self.now, state=self.state)['open_count'],
+                triage_module.scan_companion(self.vault, self.state, self.now)['active_threads'])
+
+    def test_both_counts_of_a_report_close_at_a_decorated_closed_heading(self):
+        for active in ('Aktif Konular', '🟢 Aktif Konular', '1. Açık Konular', 'Open'):
+            for closed in ('Kapalı Konular', '🔒 Kapalı Konular', '2. Kapalı', '**Closed**', '📦 Arşiv', '🔒 KAPALI'):
+                for topic in ('### ', '- '):
+                    with self.subTest(active=active, closed=closed, topic=topic):
+                        open_part = f'## {active}\n{topic}One\n{topic}Two\n'
+                        closed_part = f'## {closed}\n{topic}Old\n{topic}Older\n{topic}Oldest\n'
+                        self.assertEqual(self._open_counts('# Threads\n' + open_part + closed_part), (2, 2))
+                        self.assertEqual(self._open_counts('# Threads\n' + closed_part + open_part), (2, 2))
+
+    def test_a_section_named_not_active_or_crossed_out_is_not_open(self):
+        for name in ('Aktif olmayan konular', '🔒 Aktif olmayan konular', '**Aktif** olmayan', 'Açık değil',
+                     '~~Aktif Konular~~'):
+            for topic in ('### ', '- '):
+                with self.subTest(name=name, topic=topic):
+                    self.assertEqual(self._open_counts(f'# Threads\n## {name}\n{topic}Old\n'), (0, 0))
+        self.assertEqual(self._open_counts('## Aktif konular (aktif olmayanlar aşağıda)\n### One\n'), (1, 1))
+
     def test_companion_legacy_status_records_take_precedence_over_action_bullets(self):
         self.thread_source(
             '# Threads\n## Active Threads\n**First topic**\n**Status:** active\n'
