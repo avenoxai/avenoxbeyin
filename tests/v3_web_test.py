@@ -1107,7 +1107,7 @@ class WebInstalledEntryTest(unittest.TestCase):
             self.assertEqual(json.loads(run.stdout), {'durum': 'calismiyor', 'eski_kayit': False})
 
     def test_installed_web_commands_work_through_a_legacy_code_page_pipe(self):
-        # The entry leaves a piped stdout alone; on Windows it is cp1252 there, which has no ı or ş.
+        # A piped stdout is cp1252 on an English Windows, which has no ı or ş: the entry writes UTF-8 there.
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             vault, state = root / 'vault', root / 'state'
@@ -1121,21 +1121,21 @@ class WebInstalledEntryTest(unittest.TestCase):
 
             def run(*argv):
                 done = subprocess.run(command + list(argv), cwd=vault, env=env, capture_output=True, timeout=60)
-                return done.returncode, done.stdout.decode('cp1252'), done.stderr.decode('cp1252', 'replace')
+                return done.returncode, done.stdout.decode('utf-8'), done.stderr.decode('utf-8')
 
-            self.assertEqual(run('durum')[:2], (0, 'Web görünümü çal??m?yor.' + os.linesep))
+            self.assertEqual(run('durum')[:2], (0, 'Web görünümü çalışmıyor.' + os.linesep))
             server = subprocess.Popen(command + ['ac', '--no-browser'], cwd=vault, env=env,
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             self.addCleanup(lambda: server.poll() is None and server.kill())
             deadline = time.monotonic() + 30
             while not (web.read_running(state) and web.alive(web.read_running(state))):
                 if server.poll() is not None:
-                    self.fail(server.communicate()[1].decode('cp1252', 'replace'))
+                    self.fail(server.communicate()[1].decode('utf-8', 'replace'))
                 self.assertLess(time.monotonic(), deadline)
                 time.sleep(0.1)
             code, output, error = run('durum')
             self.assertEqual(code, 0, error)
-            self.assertTrue(output.startswith('Web görünümü çal???yor: http://127.0.0.1:'), output)
+            self.assertTrue(output.startswith('Web görünümü çalışıyor: http://127.0.0.1:'), output)
             # Explicit JSON is the opt-in manual bootstrap. It must remain usable and one-use.
             code, manual, error = run('ac', '--no-browser', '--json')
             self.assertEqual(code, 0, error)
@@ -1156,15 +1156,15 @@ class WebInstalledEntryTest(unittest.TestCase):
             self.assertNotIn('token=', manual_help)
             self.assertEqual(run('durdur')[:2], (0, 'Web görünümü durduruldu.' + os.linesep))
             output, error = server.communicate(timeout=30)
-            self.assertEqual(server.returncode, 0, error.decode('cp1252', 'replace'))
-            lines = output.decode('cp1252', 'replace').splitlines()
-            self.assertEqual(lines[0], 'Beyin web görünümü aç?ld? (yaln?z bu bilgisayar).')
+            self.assertEqual(server.returncode, 0, error.decode('utf-8', 'replace'))
+            lines = output.decode('utf-8').splitlines()
+            self.assertEqual(lines[0], 'Beyin web görünümü açıldı (yalnız bu bilgisayar).')
             # Line 1 should mention the URL but NOT the launch token (single-use, not shown in terminal)
             self.assertIn('http://127.0.0.1:', lines[1])
             self.assertNotIn('token=', lines[1])
-            self.assertNotIn('Taray?c?da aç?l?yor', lines[1])
-            self.assertIn('beyin.py web ac --no-browser --json', output.decode('cp1252', 'replace'))
-            self.assertEqual(lines[-1], 'Web görünümü kapand?.')
+            self.assertNotIn('Tarayıcıda açılıyor', lines[1])
+            self.assertIn('beyin.py web ac --no-browser --json', output.decode('utf-8'))
+            self.assertEqual(lines[-1], 'Web görünümü kapandı.')
             self.assertIsNone(web.read_running(state))
             # JSON stays ASCII under the legacy code page, Turkish messages included.
             with contextlib.closing(socket.socket()) as taken:
