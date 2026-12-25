@@ -828,8 +828,9 @@ def _human(result):
 
 def _human_ozet(usage_data, jev_data):
     t = usage_data['toplam']
+    donem = f"son {usage_data['gun']} gün" if usage_data.get('gun') else 'tüm kayıtlar'
     lines = [
-        f"Token özeti (son {usage_data.get('gun') or 'tüm'} kayıtlar):",
+        f"Token özeti ({donem}):",
         f"  Taze: {t.get('taze', 0)} · Toplam: {t.get('toplam', 0)} · Output: {t.get('out', 0)} · İstek: {t.get('istek', 0)}",
         f"  Oturum: {usage_data.get('oturum_sayisi', 0)}",
     ]

@@ -449,6 +449,12 @@ class JevStatsTest(unittest.TestCase):
             json.dumps({'mode': 'on', 'provider': 'typesafe', 'features': ['context', 'review']}),
             encoding='utf-8')
 
+    def test_status_reads_a_config_saved_with_a_utf8_bom(self):
+        path = self.state / 'jev.json'
+        path.write_bytes(b'\xef\xbb\xbf' + path.read_bytes())
+        status = jev.summary(self.state, now=self.now)['durum']
+        self.assertEqual((status['mod'], status['saglayici']), ('on', 'typesafe'))
+
     def test_latency_errors_cache_and_optional_pricing(self):
         s = jev.summary(self.state, now=self.now)
         self.assertEqual(s['toplam_kayit'], 4)
@@ -540,7 +546,7 @@ class PanelServerAndCliTest(unittest.TestCase):
         done = subprocess.run([*cmd, 'ozet', '--days', '0', '--state', str(self.state), '--projects-dir', str(self.projects)],
                               capture_output=True, env=env, timeout=30)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn('Token özeti (son tüm kayıtlar)', done.stdout.decode('utf-8'))
+        self.assertIn('Token özeti (tüm kayıtlar)', done.stdout.decode('utf-8'))
         wrong = subprocess.run([*cmd, 'ac', '--port', '1'], capture_output=True, env=env, timeout=30)
         self.assertEqual(wrong.returncode, 2)
         self.assertIn('arasında olmalı', wrong.stderr.decode('utf-8'))
@@ -554,6 +560,11 @@ class PanelServerAndCliTest(unittest.TestCase):
                                  str(self.state), '--json'], cwd=self.vault, capture_output=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)['durum'], 'calismiyor')
+
+    def test_ozet_text_names_the_window_in_days(self):
+        data = {'toplam': {}, 'oturumlar': []}
+        self.assertIn('Token özeti (son 7 gün):', panel._human_ozet({**data, 'gun': 7}, {}))
+        self.assertIn('Token özeti (tüm kayıtlar):', panel._human_ozet({**data, 'gun': None}, {}))
 
     def test_state_inside_vault_is_refused(self):
         with self.assertRaises(panel.PanelError) as ctx:

@@ -831,7 +831,7 @@ def _variables(config, names):
         path = Path(config['env_file'])
         if not path.is_absolute() or not path.is_file():
             raise ValueError('env_file_invalid')
-        for line in path.read_text(encoding='utf-8').splitlines():
+        for line in path.read_text(encoding='utf-8-sig').splitlines():
             match = re.fullmatch(r'\s*(?:export\s+)?(' + '|'.join(names) + r')\s*=\s*(.*?)\s*',line)
             if match:
                 value = match[2]

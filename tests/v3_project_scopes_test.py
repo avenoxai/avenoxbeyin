@@ -533,6 +533,19 @@ class ProjectScopesTest(unittest.TestCase):
         self.assertEqual(removed['status'], 'saved')
         self.assertEqual(removed['folders'], {})
 
+    def test_add_and_remove_match_a_stored_folder_with_a_trailing_slash(self):
+        import beyin_v3_projects as projects
+        (self.vault / 'projects/elle').mkdir(parents=True)
+        for stored in ('projects/elle/', 'projects\\elle\\'):
+            with self.subTest(stored=stored):
+                self.scopes({'folders': {stored: 'eski'}})
+                added = projects.manage(self.vault, 'add', folder='projects/elle', project='yeni')
+                self.assertEqual(added['folders'], {'projects/elle': 'yeni'})
+                self.assertEqual(projects.check_project_scopes(self.vault)['duplicate_folders'], [])
+                self.scopes({'folders': {stored: 'eski'}})
+                removed = projects.manage(self.vault, 'remove', folder='projects/elle')
+                self.assertEqual(removed['folders'], {})
+
     def test_utf8_bom_project_scopes_resilience(self):
         """Scope files and JSON files starting with UTF-8 BOM are loaded cleanly without JSONDecodeError."""
         import importlib.util
