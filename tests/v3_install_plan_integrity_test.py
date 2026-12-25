@@ -511,6 +511,22 @@ class DeletedManagedFilesTest(InstallerCase):
                 self.assertEqual({name: back.get(name) for name in managed}, {name: whole[name] for name in managed})
                 self.assertEqual(back['not.md'], whole['not.md'])
 
+    def test_a_deleted_file_comes_back_with_the_part_the_user_wrote(self):
+        own = {'CLAUDE.md': '# Kurallarım\n\nBunu asla silme.\n', 'AGENTS.md': PROSE,
+               '.codex/config.toml': 'model = "x"\napproval_policy = "never"\n',
+               '.claude/settings.json': '{"permissions": {"allow": ["Bash(ls)"]}}'}
+        vault, state = self.fresh()
+        for name, text in own.items():
+            (vault / name).parent.mkdir(exist_ok=True)
+            (vault / name).write_bytes(text.encode('utf-8'))
+        self.installed(vault, state)
+        whole = tree(vault)
+        self.lose(vault, *own)
+        self.assertEqual(self.installed(vault, state)['restored_deleted'], sorted(own))
+        self.assertEqual({name: tree(vault)[name] for name in own}, {name: whole[name] for name in own})
+        self.installed(vault, state, '--uninstall')
+        self.assertEqual({name: (vault / name).read_bytes().decode('utf-8') for name in own}, own)
+
     def test_an_edited_file_still_stops_the_installer_beside_a_deleted_one(self):
         vault, state = self.fresh()
         self.installed(vault, state)

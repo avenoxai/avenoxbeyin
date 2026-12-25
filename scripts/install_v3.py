@@ -1705,9 +1705,17 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     # same input we merged, or the stale plan would silently discard that edit.
     merge_inputs = {}
 
+    def recorded_content(path):
+        item = manifest.get("files", {}).get(path.relative_to(vault).as_posix()) if restore_deleted else None
+        content = item and (item.get("installed_content") or item.get("original"))
+        return base64.b64decode(content) if content and not path.exists() else None
+
     def read_for_merge(path, encoding="utf-8", missing=""):
         raw = path.read_bytes() if path.exists() else None
         merge_inputs.setdefault(path.resolve(), raw)
+        if raw is None:
+            # A deleted file comes back with the user's own part, which the record holds beside Beyin's.
+            raw = recorded_content(path)
         if raw is None:
             return missing
         # Preserve read_text's universal newlines while comparing the original bytes.
@@ -1779,7 +1787,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     add(".kiro/hooks/beyin-v3.json", jbytes({"version": "v1", "hooks": kiro_hooks}))
     # Claude merges checked-in and local settings; retire only recognized legacy adapters.
     path = vault / ".claude/settings.json"
-    if ".claude/settings.json" not in inactive and path.exists():
+    if ".claude/settings.json" not in inactive and (path.exists() or recorded_content(path) is not None):
         data = json.loads(read_for_merge(path, "utf-8-sig"))
         for event, groups in data.get("hooks", {}).items():
             data["hooks"][event] = [dict(group, hooks=remaining) for group in groups
@@ -1907,7 +1915,7 @@ On an empty local context search, use a configured note-language hint to retry w
                 item = manifest["files"].get(name)
                 outside = re.sub(r"\n*" + AGENTS_BLOCK.pattern, "", text, flags=re.S | re.M)
                 # Absent, or the block-only file an earlier install created (an edited block still conflicts below).
-                if not path.exists() or (item is not None and item["original"] is None and not outside.strip()):
+                if (not path.exists() and not text) or (item is not None and item["original"] is None and not outside.strip()):
                     add(name, CLAUDE_IMPORT)
                     continue
                 if AGENTS_IMPORT.search(outside):
@@ -1938,7 +1946,7 @@ On an empty local context search, use a configured note-language hint to retry w
         # Any other byte, BOM or whitespace included, still goes through the conflict check.
         already = planned[name] is not None and line_endings_only(planned[name], current)
         if item and current is None and restore_deleted and planned[name] is not None:
-            restored.append(name)  # a deleted file holds nothing of the user's to lose
+            restored.append(name)  # planned from the record where a user's own part can be in it
         elif item and not already and (current is None or current_hash != item["installed_hash"]):
             baseline = base64.b64decode(item["installed_content"]) if item.get("installed_content") else None
             if not semantic_unchanged(name, baseline, current, manifest.get("commands", []), user_owned, user_excluded, vault):
