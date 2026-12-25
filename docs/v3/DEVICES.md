@@ -92,7 +92,7 @@ Git yoksa, dal bir uzak dalı izlemiyorsa ya da ağ hatası olursa komut çıkı
 | --- | --- |
 | `link`, `submodule` | Sembolik bağ ya da Git alt modülü |
 | `yakala_local` | Yakala'nın bu makinede kalması gereken `.ham/` ve `Yakala/dosyalar/` içeriği |
-| `launch_file` | Yeni bir kök Python modülü (`beyin.py` dahil), `__pycache__/`, `*.pyc`, `node_modules/` ya da kökte `package.json`, `.npmrc`, `yt-dlp.conf` |
+| `launch_file` | Yeni bir kök Python modülü (`beyin.py` dahil), içinde `__init__.py` olan kök klasör, `__pycache__/`, `*.pyc`, `node_modules/` ya da kökte `package.json`, `.npmrc`, `yt-dlp.conf` |
 | `ignored_here` | Bu makinenin `.gitignore` ile dışladığı ve izlemediği bir dosya, örneğin kurulum dosyaları |
 
 `git log --stat HEAD..@{u}` ile gelen commit'lere bak ve dosyaları gönderen makinede
