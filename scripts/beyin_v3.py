@@ -4487,6 +4487,8 @@ def main(argv=None, return_result=False, outside_check=True):
             from datetime import date
             from beyin_v3_recap import collect_week, source_filter
             refreshed = sync.sync(index_only=True)
+            if refreshed.get('status') == 'conflict':
+                raise sync_blocked('Hafta blocked: source sync conflict. Run sync to inspect sources.')
             with store._connect() as db:
                 result = collect_week(vault, state, store, db, source_filter(vault, state), date.today())
             result["partial"] = refreshed.get("status") != "succeeded"

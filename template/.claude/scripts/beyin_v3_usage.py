@@ -372,13 +372,13 @@ def summarize_usage(state, *, window_days=30, now=None):
 
 
 @_names_database
-def shown_since(state, start):
-    """IDs of the notes this device has put before an agent since the local day `start`."""
+def shown_between(state, start, through):
+    """IDs of notes shown on this device during the inclusive range of local days."""
     if not (state / DATABASE).is_file():
         return set()
     with _connect(state, mode="ro") as db:
         return {ident for ident, recent in db.execute("SELECT id, recent FROM notes")
-                if any(datetime.fromtimestamp(at).date() >= start for at in json.loads(recent))}
+                if any(start <= datetime.fromtimestamp(at).date() <= through for at in json.loads(recent))}
 
 
 # SessionStart budget for the flagged-note hint, as for the learning candidate scan (#1126).

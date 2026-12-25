@@ -954,7 +954,7 @@ def collect_week(vault: Path, state: Path, store, db, allowed, today: date) -> d
     from beyin_v3_journey import _companion_dirs, _is_companion_structural, _verifiable_date
     from beyin_v3_learning import receipt_learning
     from beyin_v3_projections import recent_receipts
-    from beyin_v3_usage import shown_since
+    from beyin_v3_usage import shown_between
 
     start = today - timedelta(days=6)
     found = recent_receipts(db, limit=None, vault=vault, since=start, until=today, source_allowed=allowed)
@@ -975,7 +975,7 @@ def collect_week(vault: Path, state: Path, store, db, allowed, today: date) -> d
     notes = {record['source']: record for record in store._eligible(records=records)[0] if allowed(record['source'], reference=True)}
     cited = Counter(ref for item in receipts for ref in set(item['refs']) if ref in notes)
     try:
-        shown = len(shown_since(state, start))
+        shown = len(shown_between(state, start, today))
     except (sqlite3.Error, OSError, TypeError, ValueError, OverflowError):
         shown = None  # locked or damaged: doctor names it, the week does not guess
     open_tasks, overdue, incomplete = _collect_tasks(store, db, today, allowed)

@@ -99,6 +99,22 @@ class WeekTest(unittest.TestCase):
         for hidden in ('Eski karar', 'Dışarıda', '—', '–'):
             self.assertNotIn(hidden, text)
 
+    def test_a_delivery_after_midnight_belongs_to_the_next_day(self):
+        self.write('notes/a.md', '# Akşam\n')
+        self.write('notes/b.md', '# Sabah\n')
+        self.core.run('sync')
+        store = self.core.store()
+        notes = {r['source']: r for r in store._records()}
+        midnight = datetime.combine(self.today, datetime.min.time())
+        for name, at in [('a', midnight - timedelta(seconds=1)), ('b', midnight)]:
+            usage.record_injected(self.state, [notes[f'notes/{name}.md']], session='s', turn=name, now=at)
+        # The report started yesterday. Another agent's delivery has since landed.
+        with store._connect() as db:
+            week = recap.collect_week(self.vault, self.state, store, db, recap.source_filter(self.vault, self.state),
+                                      self.today - timedelta(days=1))
+        self.assertEqual(week['notes_shown'], 1)
+        self.assertEqual(self.week()['notes_shown'], 2)
+
     def test_a_note_made_private_takes_its_receipt_with_it(self):
         self.write('notes/a.md', '# Terapi\n')
         self.receipt('a', ['notes/a.md'], summary='Terapi günü değişti.\nÖğrenilen: Terapi salı.')
@@ -107,6 +123,16 @@ class WeekTest(unittest.TestCase):
         text = self.text()
         self.assertNotIn('Terapi', text)
         self.assertIn('1 kayıt sayılmadı', text)
+
+    def test_a_conflicting_receipt_cannot_repeat_the_old_lesson(self):
+        self.write('notes/a.md', '# Bülten\n')
+        self.receipt('ortak', ['notes/a.md'], summary='Öğrenilen: Salı yayımla.')
+        self.assertEqual(self.week()['learned'], ['Salı yayımla.'])
+        # Another device synced a different outcome under the same event id.
+        self.receipt('ortak', ['notes/a.md'], summary='Öğrenilen: Cuma yayımla.')
+        self.assertEqual(self.core.run('sync', '--full')['status'], 'conflict')
+        with self.assertRaisesRegex(web.WebError, 'sync'):
+            self.week()
 
     def test_the_session_card_is_no_note_of_the_week(self):
         card = '🔮 850-Companion/Last-Session.md'

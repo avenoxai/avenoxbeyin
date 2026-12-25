@@ -787,7 +787,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     for name, items, fields in (("card", [card], ("label" if card.get("label") else "title", "body")),
                                 ("threads item", request.get("threads") or [], ("heading", "next_step"))):
         for field in fields:
-            if any(item.get(field) and not isinstance(item[field], str) for item in items):
+            if any(item.get(field) is not None and not isinstance(item[field], str) for item in items):
                 raise ValueError(f"checkpoint {name} {field} must be a text; nothing was written")
 
     steps = {}

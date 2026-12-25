@@ -132,6 +132,20 @@ class CheckpointTest(unittest.TestCase):
         threads_text = (self.comp / "Threads.md").read_text(encoding="utf-8")
         self.assertIn("yeni adım", threads_text)
 
+    def test_non_text_body_cannot_erase_an_existing_handoff(self):
+        def save(body):
+            return run_checkpoint(self.sync, self.vault, self.state,
+                                  {"card": {"label": "Bülten", "body": body}}, session="bulten")
+
+        self.assertEqual(save("Yarın onay al.")["status"], "succeeded")
+        path = self.comp / "Last-Session.md"
+        before = path.read_bytes()
+        for body in (0, False, []):
+            with self.subTest(body=body):
+                with self.assertRaisesRegex(ValueError, "card body"):
+                    save(body)
+                self.assertEqual(path.read_bytes(), before)
+
     def test_a_checkpoint_that_saves_nothing_does_not_say_it_succeeded(self):
         session = "123456789012345678901234"
         run_checkpoint(self.sync, self.vault, self.state,
