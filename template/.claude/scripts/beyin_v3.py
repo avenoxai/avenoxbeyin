@@ -2457,7 +2457,7 @@ def source_stat(path, follow_symlinks=True):
         changed = _windows_change_time()(path, follow_symlinks)
     except (ImportError, OSError, AttributeError, ValueError):
         changed = 0
-    return SimpleNamespace(st_mode=st.st_mode, st_size=st.st_size, st_mtime_ns=st.st_mtime_ns, st_ino=st.st_ino,
+    return SimpleNamespace(st_mode=st.st_mode, st_size=st.st_size, st_mtime_ns=st.st_mtime_ns, st_ino=st.st_ino, st_dev=st.st_dev,
                            st_ctime_ns=changed or st.st_ctime_ns, st_reparse_tag=getattr(st, 'st_reparse_tag', 0),
                            change_time=bool(changed))
 

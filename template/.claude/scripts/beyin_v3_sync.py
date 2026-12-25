@@ -24,7 +24,7 @@ if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 
 from beyin_v3 import (MAX_RECORD_DEPTH, MAX_REVISION, _check_record_depth,  # the bounds MemoryStore._validate applies
-                      _stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json, effective_visibility,
+                      _has_change_time, _stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json, effective_visibility,
                       _near_visibility, _status_word, _untrusted, unread_due_date, PRIVACY_TAG_KEYS,
                       _receipt_lf, _receipt_same_summary, inside_nested_checkout, sensitive_fold,
                       _marker, _path_redirected, _plain_link, _rejection_kind, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
@@ -1177,8 +1177,9 @@ def numbered_copy_of(name, siblings):
 
 # Warm syncs skip reading a source whose bytes were already indexed (#233). The signature is
 # size, mtime, change time and file id: the change time moves with every content or utime
-# change (on Windows source_stat reads it, as st_ctime is the creation time there). FAT and exFAT have no change time (st_ctime follows mtime there) and
-# FAT keeps 2 s timestamps, HFS+ and some cloud drives 1 s: a second write in the same tick
+# change (on Windows source_stat reads it, as st_ctime is the creation time there).
+# Without change time (FAT or exFAT), lookup always requires a read. On filesystems
+# with coarse timestamps (HFS+ and some cloud drives) a second write in the same tick
 # can leave the whole signature as it was. So, as in git's racy-clean rule, a signature is trusted
 # only for bytes read RACY_WINDOW_NS after the source last changed, and that is established
 # twice: by the file's own timestamps against this machine's clock, and by a second read of
@@ -1191,6 +1192,15 @@ RACY_WINDOW_NS = 2_000_000_000
 def _signature_epoch():
     """Identify the code that turns bytes into a record; an install, update or rollback rewrites it."""
     return signature_epoch(__file__, sys.modules[MemoryStore.__module__].__file__)
+
+
+def _map_kind(db):
+    """Which source map the last sync certified, if its invalidation triggers still agree."""
+    try:
+        from beyin_v3_learning import _verified_map
+        return _verified_map(db)
+    except (ImportError, sqlite3.Error):
+        return None
 
 
 class _SignatureCache:
@@ -1218,8 +1228,9 @@ class _SignatureCache:
     def __init__(self, db, sources, payloads, full=False):
         self.db, self.sources, self.payloads = db, sources, payloads
         self.started = time.time_ns()
-        self.rows, self.kept, self.pending = {}, {}, {}
-        self.reasons, self.found = {}, {}  # as stored, and of the sources read now
+        self.map_kind = None
+        self.rows, self.kept, self.pending = {}, set(), {}
+        self.reasons = {}
         self.full = full
         try:
             epoch = _signature_epoch()
@@ -1235,6 +1246,8 @@ class _SignatureCache:
             try:
                 self.reasons = json.loads(stored.get(self.REASONS, '{}'))
                 self.rows = {row[0]: tuple(row[1:]) for row in db.execute(f'SELECT {self.COLUMNS} FROM source_signatures')}
+                if not full:
+                    self.map_kind = _map_kind(db)
                 return
             except (sqlite3.OperationalError, ValueError):
                 self.reasons = {}
@@ -1252,20 +1265,20 @@ class _SignatureCache:
     def lookup(self, relative, st):
         """The indexed id when the source need not be read, else None."""
         row = self.rows.get(relative)
-        if self.full or row is None or not row[5] or row[1:5] != _stat_signature(st):
+        # Use the same freshness rule as retrieval. Creation time or another copy
+        # of mtime cannot reveal a same-size edit whose mtime was restored.
+        if self.full or row is None or not row[5] or not _has_change_time(st) or row[1:5] != _stat_signature(st):
             return None
         id, payload = row[0], self.payloads.get(row[0])
         if payload is None or self.sources.get(id) != relative or _hash(payload) != row[5]:
             return None
-        self.kept[relative] = row
+        self.kept.add(relative)
         return id
 
     def read(self, relative, st, id, reasons=()):
         """Note a source that was just read into a record; `st` was taken before its bytes."""
         if not self.enabled:
             return
-        if reasons:
-            self.found[relative] = list(reasons)
         signature, now, row = _stat_signature(st), time.time_ns(), self.rows.get(relative)
         # When this signature was first seen. A time ahead of the clock (it was set back) starts over.
         seen = row[6] if row is not None and row[1:5] == signature and row[6] <= now else now
@@ -1273,24 +1286,29 @@ class _SignatureCache:
         # row only remembers the sighting and the source is read again next time.
         settled = (seen <= self.started - RACY_WINDOW_NS
                    and max(st.st_mtime_ns, st.st_ctime_ns) < self.started - RACY_WINDOW_NS)
-        self.pending[relative] = (id, signature, seen, settled)
+        self.pending[relative] = (id, signature, seen, settled, reasons)
 
     def save(self, indexed):
         """Record a signature for each read source whose payload is now indexed and owned by it.
 
         One statement per kind of change, so the SQL of a sync does not grow with the vault.
         """
-        rows = dict(self.kept)
-        for source, (id, signature, seen, settled) in self.pending.items():
-            if id in indexed:
-                rows[source] = (id, *signature, _hash(indexed[id]) if settled else '', seen)
-        reasons = {source: said for source, said in {**{source: self.reasons[source] for source in self.kept
-                                                        if source in self.reasons}, **self.found}.items() if source in rows}
+        # Hits already have the right row. Only compare signatures of sources just read.
+        reasons = {source: said for source, said in self.reasons.items() if source in self.kept}
+        changed = []
+        for source, (id, signature, seen, settled, said) in self.pending.items():
+            if id not in indexed:
+                continue
+            self.kept.add(source)
+            if said:
+                reasons[source] = list(said)
+            row = (id, *signature, _hash(indexed[id]) if settled else '', seen)
+            if self.rows.get(source) != row:
+                changed.append([source, *row])
         if reasons != self.reasons:
             self.db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',
                             (self.REASONS, json.dumps(reasons, ensure_ascii=False, sort_keys=True)))
-        stale = sorted(self.rows.keys() - rows.keys())
-        changed = [[source, *row] for source, row in sorted(rows.items()) if self.rows.get(source) != row]
+        stale = sorted(self.rows.keys() - self.kept)
         try:
             if stale:
                 self.db.execute('DELETE FROM source_signatures WHERE source IN (SELECT value FROM json_each(?))',
@@ -1816,109 +1834,35 @@ class SyncEngine:
             raise ValueError('task has embedded frontmatter; reconcile metadata and body explicitly')
         return raw, metadata, body, privacy_warnings
 
-    def _skipped_unindexed(self, path, relative, st):
-        """True when the ordinary scan reads this source and leaves it out without a warning."""
-        try:
-            _raw, metadata, _body, _warnings = self._read_source(path, st)
-        except (ValueError, OSError, UnicodeError, RecursionError):
-            return False
-        if metadata.get('kind') != 'receipt' and metadata.get('generated') is not True:
-            return False
-        # A receipt view found for the first time is registered by the ordinary scan.
-        return not (metadata.get('generated') is True and metadata.get('kind') == 'receipt-index'
-                    and is_receipt_view_source(relative, proven=True))
-
     def _fast_unchanged_scan(self, cache, view_paths, view_identities):
-        """Prove every indexed source is still present and settled, or request a normal scan.
+        """A one-stat lookup for an already certified source map, or None.
 
-        One os.scandir walk replaces the per-file realpath proof of the ordinary scan: each
-        directory is checked once for a symlink or reparse point, every source must be a plain
-        file whose stat signature and payload hash match its settled row, and the source map
-        must carry sync's current learning_map_epoch generation. Anything else returns None.
+        The walk still visits every file. Only an unchanged, plain file may skip
+        individual path validation. All misses go to the same reader in walk order.
         """
-        if cache is None or cache.full or not cache.rows or len(cache.rows) != len(cache.sources):
+        if cache is None or not cache.map_kind or not cache.rows:
             return None
-        if any(not row[5] for row in cache.rows.values()):
-            return None
-        try:
-            from beyin_v3_learning import _verified_map
-            if not _verified_map(cache.db):
-                return None
-        except (ImportError, sqlite3.Error):
+        if cache.excluded != (_names_value(self.excluded_dir_keys), _names_value(self.excluded_root_dir_keys)):
             return None
 
-        # The map only certifies ownership. Keep the usual payload hash and stat
-        # checks, and leave all visibility decisions to the normal readers.
-        if any(_path_redirected(path) for path in (self.root, *self.root.parents)):
-            return None
-        excluded = self.excluded_dir_keys
-        root_excluded = self.excluded_root_dir_keys
-        if cache.excluded != (_names_value(excluded), _names_value(root_excluded)):
-            return None  # a list changed since the last sync
-        report = dict(self.index_exclusions, pruned_dirs=[]) if (excluded or root_excluded) else self.index_exclusions
-        sources = {}
-        stack = [(str(self.root), '')]
-        try:
-            while stack:
-                directory, prefix = stack.pop()
-                if _path_redirected(directory):
-                    return None
-                with os.scandir(directory) as listing:
-                    entries = sorted(listing, key=lambda entry: entry.name)
-                if prefix and any(entry.name == '.git' for entry in entries):
-                    continue
-                dirs = []
-                siblings = {entry.name.casefold(): entry.name for entry in entries if not entry.is_dir()}
-                for entry in entries:
-                    name = entry.name
-                    if entry.is_dir(follow_symlinks=False):
-                        if not scan_skips_dir(name, sensitive_excluded):
-                            if not _utf8_name(name):
-                                return None
-                            dirs.append(name)
-                        continue
-                    if scan_skips_file(name):
-                        continue
-                    # Names the ordinary scan warns about or lists as a possible copy.
-                    if not _utf8_name(name) or stamped_copy(name) or numbered_copy_of(name, siblings) is not None:
-                        return None
-                    relative = prefix + name
-                    if entry.is_symlink():
-                        return None
-                    if relative in view_paths:
-                        st = os.stat(entry.path, follow_symlinks=False)
-                        if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
-                            return None
-                        continue
-                    # Same order as the ordinary scan: the alias check first, then the stat
-                    # whose signature is looked up, so a replacement during the alias check
-                    # shows up as a changed signature.
-                    if view_identities and self._source_identity(entry.path) in view_identities:
-                        return None
-                    st = source_stat(entry.path, follow_symlinks=False)
-                    if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
-                        return None
-                    key = cache.lookup(relative, st)
-                    if key is None:
-                        # Generated notes and receipts are read and left out on every
-                        # ordinary scan, so they never have a signature row. Read them
-                        # the same way here; anything else is a change.
-                        if not self._skipped_unindexed(Path(entry.path), relative, st):
-                            return None
-                        continue
-                    sources[relative] = key
-                if excluded or root_excluded:
-                    dirs = prune_excluded(self.root, directory, dirs, excluded, report, root_excluded)
-                for name in reversed(dirs):
-                    stack.append((os.path.join(directory, name), prefix + name + '/'))
-        except OSError:
-            return None
-        if len(sources) != len(cache.sources):
-            return None
-        self.index_exclusions = report
-        self.source_ids = sources
-        return dict.fromkeys(sources.values()), [self._frontmatter_warning(relative, reason) for relative in sources
-                                                 for reason in cache.reasons.get(relative, ())], []
+        def lookup(directory, name, relative):
+            row = cache.rows.get(relative)
+            if row is None or not row[5] or relative in view_paths:
+                return None
+            # A DirEntry can cache older metadata from before a file was replaced.
+            # Compare the alias and the signature from one fresh, non-following stat.
+            try:
+                st = source_stat(os.path.join(directory, name), follow_symlinks=False)
+            except OSError:
+                return None
+            if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
+                return None
+            if view_identities and (not st.st_ino or not hasattr(st, 'st_dev')
+                                    or (st.st_dev, st.st_ino) in view_identities):
+                return None  # path-based identities and aliases need the full check
+            return cache.lookup(relative, st)
+
+        return lookup
 
     @staticmethod
     def _frontmatter_warning(relative, reason):
@@ -1954,14 +1898,9 @@ class SyncEngine:
         excluded = self.excluded_dir_keys = applied_keys(excluded, EXCLUDED_DIRS)
         root_excluded = self.excluded_root_dir_keys = root_applied_keys(
             root_keys(self.index_exclusions), EXCLUDED_DIRS)
-        # os.walk passes over a directory it cannot list; sync decides what that means (#1367).
+        # os.walk uses scandir. Keep a single ordered walk for hits, edits and diagnostics.
         unreadable_dirs = self.unreadable_dirs = []
-
         fast = self._fast_unchanged_scan(cache, view_paths, view_identities)
-        if fast is not None:
-            return fast
-        if cache is not None:
-            cache.kept.clear()  # discard partial hits before the normal scan
 
         def unlisted(error):
             try:
@@ -2018,7 +1957,12 @@ class SyncEngine:
                             warning['hidden'] = True  # the copy's name is the private note's name
                         warnings.append(warning)
                 try:
-                    id = self._settled_id(cache, relative, view_paths, view_identities) if plain_folder else None
+                    id = None
+                    if plain_folder:
+                        if fast and original is None:
+                            id = fast(directory, name, relative)
+                        else:
+                            id = self._settled_id(cache, relative, view_paths, view_identities)
                     if id is None:
                         # Path proof first: an outside-vault or symlinked source keeps its rejection reason.
                         path, resolved = self._scan_path(relative)
@@ -2495,14 +2439,8 @@ class SyncEngine:
     @staticmethod
     def _supersedes_issues(db):
         """Return diagnostics and whether exact ids suffice for topic lookup."""
-        try:
-            # An earlier sync certified aligned ids and no edge, and triggers end the certificate with
-            # any later write to either table: then every payload would be decoded to find that again.
-            from beyin_v3_learning import _verified_map
-            if _verified_map(db) == 'independent':
-                return [], True
-        except (ImportError, sqlite3.Error):
-            pass
+        if _map_kind(db) == 'independent':
+            return [], True
         # Preserve full decoding and diagnostic order. An empty string is
         # itself a broken reference in legacy data, unlike an empty list.
         rows, aligned = [], True
@@ -2746,7 +2684,14 @@ class SyncEngine:
                     conflicts.append(issue)
             # A supersedes value that retires nothing is reported, not a degraded scan: no
             # source was excluded and the hook must not warn on every turn about it.
-            dead_supersedes, independent = self._supersedes_issues(db)
+            # Under BEGIN IMMEDIATE the old, certified rows cannot acquire a supersedes
+            # edge except through a record we just indexed. Deletions add no edges.
+            # Check the actual new rows, including homepage projections, before renewing.
+            if cache.map_kind == 'independent' and all(
+                    records[key].get('id') == key and records[key].get('supersedes', []) == [] for key in indexed):
+                dead_supersedes, independent = [], True
+            else:
+                dead_supersedes, independent = self._supersedes_issues(db)
             self._settle_receipt_scan(db, conflicts, view_issues)
             # Numbered copy, missing-receipt-source, and privacy-frontmatter normalization warnings are
             # informational (the source is safely indexed as private); they don't degrade the sync status.

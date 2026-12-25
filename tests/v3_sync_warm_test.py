@@ -450,10 +450,13 @@ class WarmSyncTest(unittest.TestCase):
             result = self.engine.sync()
             self.assertEqual((result['status'], result['indexed']), ('succeeded', 2))
             checked.assert_not_called()
-            # The same file stops being generated: only the full scan may index it.
+            # When the file becomes a note, prove its path and parse it once in place.
             generated.write_text(subject.render({'id': 'list', 'kind': 'note'}, 'Now a note.\n'), encoding='utf-8')
-            self.assertEqual(self.engine.sync()['indexed'], 3)
-            self.assertIn('catalog/list.md', [call.args[1] for call in checked.call_args_list])
+            with patch.object(self.engine, '_scan_path', wraps=self.engine._scan_path) as proven, \
+                    patch.object(self.engine, '_read_source', wraps=self.engine._read_source) as read:
+                self.assertEqual(self.engine.sync()['indexed'], 3)
+                proven.assert_any_call('catalog/list.md')
+                self.assertEqual([call.args[0] for call in read.call_args_list], [generated])
             # A numbered copy beside its original is listed by the full scan.
             self.write('notes/Sezon.md', id='season-original')
             checked.reset_mock()
