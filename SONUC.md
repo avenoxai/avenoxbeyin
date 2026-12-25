@@ -15,8 +15,7 @@ risks are in `TEST-SPEED.md`.
 - Three full runs on 3.11 and three on 3.13, alternating, on 0d6ebb3d: all green, 528 modules, 8,717
   tests, 208 skips each. Later commits only add the two report files.
 - Test ids: 8,720 before and after, identical on both versions. The base also has 208 skips.
-- Planted faults: 22 of 22 caught on the base and on 89b6e742, by the same tests. Repeated on 0d6ebb3d: 18
-  caught so far, the last four still running.
+- Planted faults: 22 of 22 caught on the base and on 0d6ebb3d, by exactly the same tests.
 - Seven more faults I tried were missed by the base tests and by the new ones, so they prove nothing about
   this branch. They were one line each in update (downgrade, package schema), yakala, skills, parts,
   mutation and hatirla. They may be equivalent changes or gaps in the tests; I did not look further.
@@ -26,6 +25,8 @@ risks are in `TEST-SPEED.md`.
   hold every module exactly once. The first CI run is the real test of the shards and the lower limits.
 - Python compiles the main script again on every command (50-80 ms). A fix changes how scripts start.
 - Compiling the secret patterns costs about 70 ms in commands that load them. Left alone: sensitive code.
+- Process counts for the whole suite before the change: not counted. A nearly final version started 11,507
+  processes, 895 of them installer runs.
 - Windows TEMP on the faster `D:` disk may help, but would lose the coverage of short folder names.
 
 ## Left for the maintainer
