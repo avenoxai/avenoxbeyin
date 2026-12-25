@@ -3915,7 +3915,7 @@ def _locate_matching_passage(text, query, project=None, reach=0):
         if not terms:
             return None
         blocks = split_blocks(text)
-        if not blocks or not any(head for head, _, _ in blocks):
+        if not blocks:
             return None
         vocabulary = _tokens(text)
         roots = _query_roots(terms, lambda token: int(token in vocabulary), ignored)
@@ -3939,11 +3939,18 @@ def _locate_matching_passage(text, query, project=None, reach=0):
                      if (matched := _tokens(word.group()) & wanted)]
             hit, best_count = (start + end) // 2, 0
             reach = max(reach, MIN_CONTEXT_TEXT // 2)
-            for position, (low, high, _) in enumerate(found):
-                near = [item for item in found[position:] if item[1] - low <= reach]
-                count = len(set().union(*(item[2] for item in near))) if near else 0
-                if count > best_count:
-                    hit, best_count = (low + near[-1][1]) // 2, count
+            counts = Counter()
+            left = 0
+            for right, (_rlow, rhigh, rmatched) in enumerate(found):
+                counts.update(rmatched)
+                while left < right and rhigh - found[left][0] > reach:
+                    for term in found[left][2]:
+                        counts[term] -= 1
+                        if counts[term] == 0:
+                            del counts[term]
+                    left += 1
+                if rhigh - found[left][0] <= reach and len(counts) > best_count:
+                    hit, best_count = (found[left][0] + rhigh) // 2, len(counts)
             return start, end, hit
     except Exception:
         pass
@@ -4513,6 +4520,10 @@ def render_context(context, budget_chars, prefix="", suffix=""):
             delivered.scores = packed.scores
             delivered.evidence = {r['id']: getattr(context, 'evidence', {})[r['id']]
                                   for r in delivered['records'] if r['id'] in getattr(context, 'evidence', {})}
+            if local_feedback:
+                kept_ids = {r['id'] for r in delivered['records']}
+                delivered.local_feedback = {key: verdict for key, verdict in local_feedback.items()
+                                            if key in kept_ids}
             return prefix + text + tail, delivered
         if payload_budget == 0:
             # A nonsensically small budget cannot carry even an empty envelope.

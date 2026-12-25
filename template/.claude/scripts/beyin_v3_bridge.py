@@ -104,9 +104,9 @@ def event_arguments(events):
 
 
 def handled_events(harness, events):
-    """Selected lifecycle events, plus edit observation whenever Stop can remind (Claude, Codex, Antigravity)."""
+    """Selected lifecycle events, plus edit observation whenever Stop can remind."""
     events = list(events)
-    if harness in ('claude', 'codex', 'antigravity') and 'Stop' in events:
+    if harness in ('claude', 'codex', 'pi', 'antigravity') and 'Stop' in events:
         events.append(EDIT_EVENT)
     return events
 

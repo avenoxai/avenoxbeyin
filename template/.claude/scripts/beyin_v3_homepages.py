@@ -603,12 +603,15 @@ def _create_locked(engine, request):
     previous = _select(engine, page, cells)
     try:
         return engine.note_edit(write)
-    except BaseException:
-        # A failed write selects nothing; replaying the same request records it again.
-        try:
-            _select(engine, page, previous)
-        except OSError:
-            pass  # The selection is still the user's own; keep the write's error.
+    except BaseException as exc:
+        # A write that never replaced the file selects nothing; replaying records it again.
+        # When replacement already occurred (NotePartialWrite), keep the selection so the
+        # homepage on disk does not silently degrade to read-only.
+        if not getattr(exc, 'write_occurred', False):
+            try:
+                _select(engine, page, previous)
+            except OSError:
+                pass  # The selection is still the user's own; keep the write's error.
         raise
 
 

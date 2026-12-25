@@ -1364,6 +1364,8 @@ def birlestir(bulgular, pay=3.0):
             sonuc.append(dict(b))
             continue
         es["dilim"] = sorted(set(es["dilim"]) | set(b["dilim"]))
+        if b.get("ihlal"):
+            es["ihlal"] = True
         if GUVEN_SIRA[b["guven"]] > GUVEN_SIRA[es["guven"]]:
             es["guven"] = b["guven"]
         farkli = (bool(b.get("alinti") and es.get("alinti") and b["alinti"] != es["alinti"])

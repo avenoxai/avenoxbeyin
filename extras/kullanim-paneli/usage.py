@@ -551,7 +551,7 @@ def _where(days, project, a='', extra=None, day=None, hour=None, now=None):
     return (' WHERE ' + ' AND '.join(clauses)) if clauses else '', args
 
 
-def _jumps(con, where, args):
+def _jumps(con, where, args, table='ureq'):
     """Bağlamı önceki iki istekten JUMP_TOKENS'tan fazla büyüyen istekler, projeye göre, ölçülen usage'dan.
 
     Önceki iki isteğin büyüğüyle karşılaştırılır: araya giren küçük bir yan istekten sonra aynı
@@ -560,7 +560,7 @@ def _jumps(con, where, args):
         'SELECT project, COUNT(*) kez, SUM(buyume) token, MAX(buyume) en_buyuk FROM ('
         'SELECT day, ts, project, baglam - MAX(baglam) OVER (PARTITION BY file ORDER BY ctx_idx '
         'ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING) buyume FROM ('
-        'SELECT *, inp + cc5 + cc1h + cr baglam FROM ureq WHERE inp + cc5 + cc1h + cr > 0))' + where + (' AND' if where else ' WHERE') +
+        f'SELECT *, inp + cc5 + cc1h + cr baglam FROM {table} WHERE inp + cc5 + cc1h + cr > 0))' + where + (' AND' if where else ' WHERE') +
         ' buyume > ? GROUP BY project ORDER BY token DESC', [*args, JUMP_TOKENS]))
 
 
@@ -570,6 +570,10 @@ def summary(state, days=30, project=None, day=None, hour=None, projects_dir=None
     root = projects_root(projects_dir)
     con = connect(state)
     try:
+        # Materialize the deduplicated request view once per summary call instead of running
+        # the full ROW_NUMBER() window sort across every aggregation below.
+        con.execute('CREATE TEMP TABLE _ureq_once AS SELECT * FROM ureq')
+        req = '_ureq_once'
         base, bargs = _where(days, project, now=now)
         where, args = _where(days, project, day=day, hour=hour, now=now)
         dwhere, dargs = _where(days, project, day=day, now=now)
@@ -577,16 +581,16 @@ def summary(state, days=30, project=None, day=None, hour=None, projects_dir=None
         out.update({'kaynak': str(root), 'ambar': str(db_path(state)), 'oran_karakter_token': CHARS_PER_TOKEN})
         meta = {r['key']: r['value'] for r in con.execute('SELECT key, value FROM meta')}
         out['son_okuma'] = meta.get('last_ingest')
-        out['projeler'] = [r[0] for r in con.execute('SELECT DISTINCT project FROM ureq ORDER BY project')]
-        out['ilk_gun'] = con.execute('SELECT MIN(day) FROM ureq').fetchone()[0]
-        out['toplam'] = dict(con.execute('SELECT ' + SUMS + ' FROM ureq' + where, args).fetchone())
-        out['gunluk'] = _rows(con.execute('SELECT day, ' + SUMS + ' FROM ureq' + base + ' GROUP BY day ORDER BY day', bargs))
+        out['projeler'] = [r[0] for r in con.execute(f'SELECT DISTINCT project FROM {req} ORDER BY project')]
+        out['ilk_gun'] = con.execute(f'SELECT MIN(day) FROM {req}').fetchone()[0]
+        out['toplam'] = dict(con.execute('SELECT ' + SUMS + f' FROM {req}' + where, args).fetchone())
+        out['gunluk'] = _rows(con.execute('SELECT day, ' + SUMS + f' FROM {req}' + base + ' GROUP BY day ORDER BY day', bargs))
         out['saatlik'] = _rows(con.execute("SELECT CAST(strftime('%H', ts, 'localtime') AS INTEGER) saat, " + SUMS +
-                                           ' FROM ureq' + base + ' GROUP BY saat ORDER BY saat', bargs))
-        out['gun_sayisi'] = con.execute('SELECT COUNT(DISTINCT day) FROM ureq' + base, bargs).fetchone()[0]
-        out['model'] = _rows(con.execute('SELECT model, ' + SUMS + ' FROM ureq' + where + ' GROUP BY model ORDER BY toplam DESC', args))
-        out['proje'] = _rows(con.execute('SELECT project, ' + SUMS + ' FROM ureq' + where + ' GROUP BY project ORDER BY toplam DESC', args))
-        out['ajan'] = _rows(con.execute("SELECT COALESCE(agent_type, 'ana oturum') ajan, " + SUMS + ' FROM ureq' + where +
+                                           f' FROM {req}' + base + ' GROUP BY saat ORDER BY saat', bargs))
+        out['gun_sayisi'] = con.execute(f'SELECT COUNT(DISTINCT day) FROM {req}' + base, bargs).fetchone()[0]
+        out['model'] = _rows(con.execute('SELECT model, ' + SUMS + f' FROM {req}' + where + ' GROUP BY model ORDER BY toplam DESC', args))
+        out['proje'] = _rows(con.execute('SELECT project, ' + SUMS + f' FROM {req}' + where + ' GROUP BY project ORDER BY toplam DESC', args))
+        out['ajan'] = _rows(con.execute("SELECT COALESCE(agent_type, 'ana oturum') ajan, " + SUMS + f' FROM {req}' + where +
                                         ' GROUP BY ajan ORDER BY toplam DESC', args))
         rw, rargs = _where(days, project, 'r.', day=day, hour=hour, now=now)
         out['oturumlar'] = _rows(con.execute(
@@ -595,28 +599,28 @@ def summary(state, days=30, project=None, day=None, hour=None, projects_dir=None
             'COUNT(DISTINCT CASE WHEN r.agent_type IS NULL THEN r.prompt_idx END) tur, '
             'MAX(CASE WHEN r.agent_type IS NULL THEN r.inp + r.cc5 + r.cc1h + r.cr END) en_buyuk_baglam, '
             'GROUP_CONCAT(DISTINCT r.model) modeller, ' + _sums('r.') +
-            ' FROM ureq r' + rw +
+            f' FROM {req} r' + rw +
             ' GROUP BY r.session ORDER BY toplam DESC LIMIT 200', rargs))
         # The list above stops at 200; the total does not.
-        out['oturum_sayisi'] = con.execute('SELECT COUNT(DISTINCT session) FROM ureq' + where, args).fetchone()[0]
+        out['oturum_sayisi'] = con.execute(f'SELECT COUNT(DISTINCT session) FROM {req}' + where, args).fetchone()[0]
         mw, margs = _where(days, project, 'r.', 'r.agent_type IS NULL', day, hour, now=now)
         out['top_tur'] = _rows(con.execute(
             'SELECT r.session, r.project, r.prompt_idx, MIN(r.ts) ts, ' + _sums('r.') +
-            ' FROM ureq r' + mw +
+            f' FROM {req} r' + mw +
             ' GROUP BY r.session, r.prompt_idx ORDER BY toplam DESC LIMIT 10', margs))
         aw, aargs = _where(days, project, 'r.', 'r.agent_type IS NOT NULL', day, hour, now=now)
         out['top_ajan'] = _rows(con.execute(
             'SELECT r.session, r.project, r.agent_type, ' + _sums('r.') +
-            ' FROM ureq r' + aw +
+            f' FROM {req} r' + aw +
             ' GROUP BY r.file ORDER BY toplam DESC LIMIT 10', aargs))
         out['araclar'] = _rows(con.execute(
             'SELECT tool, COUNT(*) cagri, SUM(chars) karakter FROM utools' + dwhere +
             ' GROUP BY tool ORDER BY karakter DESC LIMIT 25', dargs))
         out['hooklar'] = _rows(con.execute(
             'SELECT hook, COUNT(*) adet, SUM(chars) karakter FROM uhooks' + dwhere + ' GROUP BY hook ORDER BY karakter DESC', dargs))
-        out['sicrama'] = _jumps(con, where, args)
+        out['sicrama'] = _jumps(con, where, args, table=req)
         # Açılış: yalnız ilk API cevabı kendine ait olan ana oturumlar.
-        startup_clauses = ["session IN (SELECT session FROM ureq WHERE ctx_idx = 1 AND agent_type IS NULL)"]
+        startup_clauses = [f"session IN (SELECT session FROM {req} WHERE ctx_idx = 1 AND agent_type IS NULL)"]
         startup_args = []
         if project:
             startup_clauses.append('project = ?')
@@ -655,7 +659,7 @@ def summary(state, days=30, project=None, day=None, hour=None, projects_dir=None
             out['acilis']['olculmeyen_kalan'] = max(round(out['acilis']['ortalama_baglam'] - estimated), 0)
         t = out['toplam']
         t['taze'] = (t.get('inp') or 0) + (t.get('out') or 0) + (t.get('cc5') or 0) + (t.get('cc1h') or 0)
-        out['ajan_bekleme'] = _agent_waits(con, where, args)
+        out['ajan_bekleme'] = _agent_waits(con, where, args, table=req)
         out['ipuclari'] = _tips(out)
         return out
     finally:
@@ -667,7 +671,7 @@ def summary(state, days=30, project=None, day=None, hour=None, projects_dir=None
 WAIT_SHARE = 0.4
 
 
-def _agent_waits(con, where, args):
+def _agent_waits(con, where, args, table='ureq'):
     """Beş dakikalık cache süresi dolduktan sonra bağlamını yeniden yazan subagent istekleri.
 
     Ölçülen usage sayılarından: önceki istekten beş dakika ile bir saat arası sonra, önceki bağlamın
@@ -679,7 +683,7 @@ def _agent_waits(con, where, args):
         'AND (julianday(ts) - julianday(onceki_ts)) * 1440 BETWEEN 5 AND 60 bekledi FROM ('
         'SELECT day, project, ts, agent_type, cc5, cr, cc5 + cc1h cc, '
         'LAG(inp + cc5 + cc1h + cr) OVER sira onceki, LAG(ts) OVER sira onceki_ts '
-        'FROM ureq WHERE agent_type IS NOT NULL WINDOW sira AS (PARTITION BY file ORDER BY ctx_idx)))' + where, args)
+        f'FROM {table} WHERE agent_type IS NOT NULL WINDOW sira AS (PARTITION BY file ORDER BY ctx_idx)))' + where, args)
     return dict(row.fetchone())
 
 
