@@ -75,7 +75,7 @@ def update_lines(result):
         lines = [messages.get(status, 'Sürüm bilgisi alınamadı.')]
     if result.get('checked_at'):
         from datetime import datetime, timezone
-        lines.append('Son kontrol: ' + datetime.fromtimestamp(result['checked_at'], timezone.utc).isoformat())
+        lines.append('Son kontrol: ' + datetime.fromtimestamp(result['checked_at'], timezone.utc).astimezone().strftime('%Y-%m-%d %H:%M'))
     return lines
 
 
