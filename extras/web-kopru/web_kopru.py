@@ -910,6 +910,7 @@ def parse_beyin_notu_blocks(
     source_name: str,
     secrets_mod: ModuleType | None = None,
     state_dir: Path | None = None,
+    skipped: list[dict[str, str]] | None = None,
 ) -> tuple[list[dict[str, object]], int]:
     norm = raw_text.replace("\r\n", "\n").replace("\r", "\n")
     block_re = re.compile(r"\\?\[BEYIN-NOTU\\?\](.*?)\\?\[/BEYIN-NOTU\\?\]", re.DOTALL | re.IGNORECASE)
@@ -925,11 +926,11 @@ def parse_beyin_notu_blocks(
             redacted_total += c
 
         parsed, status = _parse_multiline_block(block)
-        if status == "duplicate_field":
-            continue
-        if parsed is None:
+        if parsed is None and status != "duplicate_field":
             parsed = _parse_singleline_docs_block(block)
         if parsed is None:
+            if skipped is not None:  # a note that is left out is named, never dropped in silence
+                skipped.append({"file": source_name, "reason": status if status == "duplicate_field" else "unreadable_block"})
             continue
         parsed["kaynak"] = source_name
         parsed["trust"] = "untrusted"
@@ -941,6 +942,7 @@ def parse_beyin_notu_blocks(
 def cmd_ayristir(args: argparse.Namespace) -> int:
     targets: list[Path] = []
     skipped_files: list[dict[str, str]] = []
+    skipped_blocks: list[dict[str, str]] = []
 
     if args.file:
         p = Path(args.file)
@@ -997,7 +999,7 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
             total_bytes += len(raw_bytes)
             text = raw_bytes.decode("utf-8-sig", errors="replace")
             parsed, red_c = parse_beyin_notu_blocks(
-                text, source_name=p.name, secrets_mod=secrets_mod, state_dir=state_dir
+                text, source_name=p.name, secrets_mod=secrets_mod, state_dir=state_dir, skipped=skipped_blocks
             )
             redacted_total += red_c
             all_notes.extend(parsed)
@@ -1012,10 +1014,13 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
         "secrets_redacted": redacted_total,
         "notes": all_notes,
         "skipped_files": skipped_files,
+        "skipped_blocks": skipped_blocks,
     }
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
+        for item in skipped_blocks:
+            print(f"Atlanan not: {item['file']} ({item['reason']})")
         print(f"OK: {result['count']} not ayrıştırıldı ({result['files_scanned']} dosya, {redacted_total} maskeleme)")
     return 0
 
