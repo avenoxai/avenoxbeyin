@@ -1,74 +1,46 @@
 # Kurulum, güncelleme ve geri alma
 
-Vault içindeki `beyin.py` tek giriş noktasıdır. Komutları vault klasöründe çalıştır. Aşağıdaki örneklerde macOS/Linux için `python3` kullanılır; Windows'ta bunun yerine `py -3` yazılır. Python 3.11+ gerekir.
+Komutları vault klasöründe çalıştır. Örneklerdeki `python3` yerine Windows'ta `py -3` yaz. Python 3.11+ gerekir.
 
-## Git kullanmadan ilk kurulum
+| İstediğin | Komut |
+| --- | --- |
+| Durumu görmek | `python3 beyin.py doctor` |
+| Yeni sürüm var mı bakmak | `python3 beyin.py update --check` |
+| Hangi dosyaların değişeceğini görmek | `python3 beyin.py update --plan` |
+| Güncellemek | `python3 beyin.py update` |
+| Yarım kalan işlemi tamamlamak | `python3 beyin.py recover` |
+| Son güncellemeyi geri almak | `python3 beyin.py rollback` |
+| Tamamen kaldırmak | [Tam kaldırma](#tam-kaldırma-kalan-bileşenleri-kontrol-et) |
+| State klasörünü taşımak | [State dizinini taşımak](#state-dizinini-taşımak) |
 
-[Son kararlı release sayfasından](https://github.com/avenoxai/avenoxbeyin/releases/latest) `beyin-v3-X.Y.Z.zip` paketini indirip aç (`X.Y.Z` sayfadaki sürüm numarasıdır). Paket ve minimum gereksinimler sürüm sayfasında belirtilir. GitHub'ın otomatik kaynak arşivi ile ürün paketi farklıdır.
-
-Bir vault klasörü seç veya oluştur. Açılan paketin içinde:
-
-```sh
-python3 scripts/install_v3.py --vault "/tam/yol/Beynim"
-```
-
-Windows örneği:
-
-```powershell
-py -3 scripts/install_v3.py --vault "C:\Notlar\Beynim"
-```
-
-Windows'ta kurulumu normal bir terminalde çalıştır. Yönetici olarak açılmış pencerede oluşturulan klasörlere normal penceredeki istemciler erişemeyebilir (`WinError 5`). Kurucu bu durumda durmaz, sonuca `elevated_shell_warning` uyarısını ekler.
-
-Runtime varsayılan olarak işletim sisteminin yerel uygulama verisi alanına, vault dışında kurulur. İstersen kurulumda `--state "/ayri/yerel/dizin"` verebilirsin; yalnız bu uygulama için ayrılmış bir dizin seç. Kurulu giriş ve başlatıcılar bu seçimi hatırlar. Yeni hesap, Git, pip veya servis kurulmaz.
-
-İlk bağlantı için AI istemcisinde vault'u açıp yeni oturum başlat. Hook tanımları değiştiğinde istemcinin gerekli güven incelemesini tamamla; updater güven kaydı üretmez. `update` sonucu `trust_review_required: true` olduğunda `trust_review_files` hangi hook dosyalarının değiştiğini söyler; insan çıktısı yalnız o istemcilerin adımını gösterir (`.codex/hooks.json` → Codex `/hooks`, `.kiro/hooks/beyin-v3.json` → Kiro Agent Hooks paneli veya CLI `/hooks`, `.agents/hooks.json` → Antigravity klasör güveni, `.claude/settings.local.json` → Claude Code'da yeni oturum).
+Bu komutlar vault'un içindeki kodu çalıştırır; yalnız bu makinede kendin kurduğun vault'ta kullan. Başka cihazdan, paylaşımdan ya da klondan gelen vault'ta [paketin kurucusunu](#paketin-kurucusuyla-güncelleme-ve-onarım) çalıştır.
 
 ## Kontrol ve güncelleme
 
-```sh
-python3 beyin.py doctor
-python3 beyin.py update --check
-python3 beyin.py update
-```
+- **`update --check`** son kararlı sürümü indirir ve geçici bir klasörde dener. Vault'a dokunmaz. Yönetilen dosyalardaki çakışmaları göstermez, onları `--plan` bulur.
+- **`update --check --metadata-only`** yalnız sürüm bilgisini okur, paket indirmez. Paketin kurulabildiğini kanıtlamaz.
+- **`update --plan`** değişecek, eklenecek ve kaldırılacak dosyaları listeler; hiçbir şey yazmaz. Çakışan dosyaların tümünü tek seferde söyler. `--json` çıktısında `files`, `trust_review_files` ve `excluded_components` alanları vardır.
+- **`update`** aynı denetimlerden sonra yeni sürümü kurar. Zaten o sürümdeysen `noop` döner ve bekleyen bileşen ya da `.beyin-parts.json` kararlarını da uygulamaz; onlar için paketin kurucusunu aynı sürümle çalıştır. Eski paketle sürüm düşürülmez (`downgrade requires rollback`).
 
-`doctor` yerel kayıtları, bekleyen işleri ve sorunları gösterir. Bir metadata raporu gerçek istemci teslimi veya her notun doğru yorumlandığı kanıtı değildir.
+Paket yalnız `avenoxai/avenoxbeyin` deposunun kararlı GitHub sürümünden iner. Paket kodu çalışmadan önce GitHub'ın SHA-256 özeti ve varsa resmi checksum dosyası karşılaştırılır. Checksum bozulmayı yakalar, bağımsız bir imza değildir. Ağ hatası "güncelsin" demek değildir.
 
-Resmi becerilere (`beyin`, `beyin-doktor`, `beyin-guncelle`, `beyin-kontrol`, `veri-cek`) kasana özel kural eklemek için `.agents/skills-local/<beceri-adı>.md` dosyasına yaz. Örneğin `.agents/skills-local/beyin-doktor.md` aynı becerinin tüm istemcilerdeki kopyaları için geçerlidir. Ajan beceriyi okurken bu eki de okur. Güvenlik ve onay kuralları dışında çelişkide eke öncelik verir. `beyin.py doctor --human` ekleri ve değişen yönetilen dosyaları gösterir. Daha önce bir `SKILL.md` dosyasına paragraf eklediysen önce paragrafı ek dosyasına al, ardından değişen her kopyayı kurulu sürümün temiz içeriğine döndür. Güncelleme ve geri alma ek dosyanı korur. Eski sürüme dönersen o sürümün becerileri eki kendiliğinden okumaz.
+### İnternetsiz güncelleme
 
-`beyin` becerisinin iş adımlarını `python3 beyin.py rehber <ad>` gösterir; adsız çağrı bölümleri listeler. Komut yalnız kurulu metni yazar: not, indeks ya da state açmaz.
-
-Tamamlanmamış bir güncelleme veya geri alma varsa `doctor`, `update --check` ve `update --check --metadata-only` kurtarma gerektiğini bildirir. Önce devam eden bir güncellemenin bitmesini bekle. İşlem kesildiyse `python3 beyin.py recover` çalıştır, ardından `doctor` ile kontrol et. Açık web görünümü işlem sürerken kapanır.
-
-`update --check` resmi stable release'i inceler ve paketi geçici alanda doğrular. Vault ve mevcut runtime dosyalarını değiştirmez. Paket verilmezse ağ erişimi gerekir. `update` aynı doğrulamadan sonra yeni sürümü uygular. Aynı sürüme ikinci güncelleme no-op'tur; sayısal sürüm sırası kullanılır. Eski bir paketi yükleyerek downgrade yapılmaz; geri dönüş için `rollback` kullanılır.
-
-Beyin eklentisi etkin bir Hermes profili kullanıyorsan, başarılı güncellemeden sonra ilgili gateway veya Desktop arka ucunu yeniden başlat. [Hermes için güncelleme sonrası adımlar](HERMES.md#güncellemeden-sonra-yerel-oturumlar-ve-kanallar).
-
-Açılmış paketten `scripts/install_v3.py` ile aynı sürümü aynı kasa yoluna yeniden
-kurarsan son sürüm yükseltmesinin geri dönüş yedeği korunur. Kurucunun `--plan`
-çıktısında `preserved_rollback_version` hangi sürüme dönebileceğini gösterir.
-Bileşen seçimini değiştirsen de `rollback` önceki sürüme döner. Yönetilen
-dosyalardaki kullanıcı değişiklikleri için mevcut çakışma denetimleri geçerlidir.
-Taşınan kasanın eski yoluna bağlı yedek bu kapsama girmez.
-
-`python3 beyin.py update --plan` kurulu dosyalarla hedef paketi karşılaştırır. `--json` çıktısındaki `files` her planlanan kasa yolunu ve işlemini, `trust_review_files` onay gerektiren kancaları, `excluded_components` kurulumdan hariç tutulan bileşenleri gösterir. Paket şeması ve paketin beyan ettiği geçişler de çıktıya eklenir. Aynı sürümde sonuç `noop` olur. Kurucu çakışan dosyaların tümünü tek seferde gösterir ve güncellemeyi durdurur. Önizleme kasa ve state üzerinde yazma veya kilitleme yapmaz. Dosya çakışmaları kurucunun yönetilen dosya denetimine aittir. Gerçek güncelleme ayrıca eski sürümün etkin kilitlerini ve geçiş koşullarını denetler. Çevrimdışı kullanım için `--package` ile resmi ZIP’i ver.
-
-Varsayılan indirme kaynağı `avenoxai/avenoxbeyin` deposunun resmi GitHub stable release'idir. Preview, hareket eden geliştirme dalı veya üçüncü taraf paket kaynağı otomatik seçilmez. Stable release ya da beklenen ZIP yoksa bunu hata olarak bildirir; yayın varmış gibi sonuç vermez.
-
-Yerel, önceden indirilmiş ZIP ile ağ gerekmez:
+Önceden indirdiğin resmi ZIP'i ver. Bu, `--check` ve `--plan` ile de çalışır:
 
 ```sh
-python3 beyin.py update --check --package "/indirilen/beyin-v3-X.Y.Z.zip"
 python3 beyin.py update --package "/indirilen/beyin-v3-X.Y.Z.zip"
 ```
 
-Yerel paketi yalnız güvendiğin kaynaktan al: checksum bütünlüğü kontrol eder; bağımsız bir imza veya kaynak güveninin yerine geçmez.
+### Güncellemeden sonra
 
-Bu komutlar vault'taki kodla çalışır; bu makinede kendin kurduğun vault içindir. Başka bir cihazdan, paylaşılan bir kasadan veya klondan gelen bir vault'ta `beyin.py`'yi çalıştırma, içindeki kod doğrulanmamıştır. Açtığın resmi paketin kurucusunu kullan: `python3 scripts/install_v3.py --vault "<vault>" --plan`. Kurucu bu makinede kaydı olmayan kurulum dosyalarını `Unmanaged file conflict` ile korur ve durur. Eski kayda ulaşılamıyorsa izlenecek adımlar: [Eski state'e artık ulaşılamıyorsa](MULTI-MACHINE.md#eski-statee-artık-ulaşılamıyorsa).
+- Sonuçta "Guncelleme sonrasi adimlar" varsa onları uygula.
+- `trust_review_required: true` ise kanca tanımları değişmiştir. `trust_review_files` hangileri olduğunu söyler: `.codex/hooks.json` için Codex'te `/hooks`, `.kiro/hooks/beyin-v3.json` için Kiro Agent Hooks paneli veya CLI `/hooks`, `.agents/hooks.json` için Antigravity klasör güveni, `.claude/settings.local.json` için Claude Code'da yeni oturum. Beyin güven kaydını senin yerine yazmaz.
+- Hermes kullanıyorsan gateway'i veya Desktop arka ucunu yeniden başlat ([Hermes adımları](HERMES.md#güncellemeden-sonra-yerel-oturumlar-ve-kanallar)).
 
-## Tıklanabilir başlatıcılar
+### Tıklanabilir başlatıcılar
 
-Kurucu vault'a yalnız ilgili platformun başlatıcısını koyar:
+Kurucu vault'a platformuna uygun başlatıcıyı koyar; hepsi `beyin.py update` çalıştırır.
 
 | Platform | Başlatıcı |
 | --- | --- |
@@ -76,315 +48,226 @@ Kurucu vault'a yalnız ilgili platformun başlatıcısını koyar:
 | Windows | `Beyni Guncelle.cmd` |
 | Linux | `Beyni Güncelle.desktop` ve `Beyni Güncelle.sh` |
 
-Hepsi kurulu `beyin.py update` komutunu çağırır, ayrı güncelleme mantığı içermez. İşletim sistemi dosyanın açılması/çalıştırılması için izin isteyebilir. Özel Python/runtime yolu kurulumda kaydedilir; Python'u sonradan taşıdıysan kurulumu yeniden değerlendirmek gerekir.
+İşletim sistemi açmak için izin isteyebilir. Python'un yolu kurulumda kaydedilir; Python'u taşıdıysan kurucuyu yeniden çalıştır.
+
+## Neler değişir?
+
+Güncelleme yalnız Beyin'in yönettiği dosyaları yazar: motor betikleri, `beyin.py`, başlatıcılar, beş resmi beceri (`beyin`, `beyin-doktor`, `beyin-guncelle`, `beyin-kontrol`, `veri-cek`) ve istemci bağlantıları. Notların, companion dosyaların ve ilgisiz istemci ayarların değişmez.
+
+Değiştirdiğin yönetilen bir dosya ezilmez: güncelleme hiçbir şey yazmadan durur ve dosyaları sayar. `content differs` düzenlenmiş, `deleted` silinmiş demektir. Yalnız satır sonu (CRLF) farkı değişiklik sayılmaz.
+
+**Becerilere kendi kuralını ekle:** `.agents/skills-local/<beceri-adı>.md` dosyasına yaz, örneğin `.agents/skills-local/beyin-doktor.md`. Bu ek bütün istemcilerde geçerlidir; güncelleme ve geri alma ona dokunmaz. Güvenlik ve onay kuralları dışında çelişkide ek önceliklidir. Eki daha önce `SKILL.md` içine yazdıysan metni bu dosyaya taşı ve `SKILL.md` dosyasını kurulu haline döndür; `python3 beyin.py doctor --human` ekleri ve değişmiş dosyaları gösterir. Ekleri tanımayan eski bir sürüme dönersen beceriler eki okumaz.
+
+**Bileşen hariç tutma:** `beyin.py preferences --exclude-component <ad>` seçimi yeni sürüme güncellerken ya da kurucu çalışınca uygulanır. Değiştirmediğin dosyalar kaldırılır, değiştirdiklerin korunur ve sonuçta bildirilir. Adlar: [bileşen hariç tutma](PREFERENCES.md#bileşen-ve-skill-hariç-tutma-susturma).
+
+V2'den geçiş: [geçiş rehberi](MIGRATION.md).
 
 ## Kesinti veya sorun
 
+### Güncelleme yarıda kaldıysa
+
 ```sh
 python3 beyin.py recover
+```
+
+Önce başka bir güncellemenin sürmediğinden emin ol. `recover` planlanan işlemi tamamlar; sonra `doctor` ile kontrol et. Yarım işlem varken `doctor` ve `update --check` bunu söyler. Hata mesajı işlemin iptal edildiği anlamına gelmez, bazı dosyalar yazılmış olabilir.
+
+`recover`, sonradan değişmiş bir dosyayla karşılaşırsa onu ezmez ve durur. O zaman `python3 beyin.py rollback` yarım işlemi iptal eder:
+
+- geri alınabilen dosyalar önceki haline döner,
+- sonradan değişenlere dokunulmaz, adları `kept_conflicts` altında listelenir,
+- işlemin kaydı state klasöründe `update-journal.abandoned-<zaman>.json` olarak kalır,
+- önceki başarılı güncellemenin yedeği silinmez.
+
+Kaldırma (`--uninstall`) yarıda kaldıysa `rollback` onu iptal edemez; aynı `--uninstall` komutunu yeniden çalıştır.
+
+### "runtime/updater busy"
+
+Başka bir güncelleyici ya da yazıcı çalışıyor. Komut güncelleme kilidini en fazla 30, veritabanını 5 saniye bekler. İş bitince tekrar dene; kilit dosyalarını silme.
+
+### Son güncellemeyi geri alma
+
+```sh
 python3 beyin.py rollback
 ```
 
-`recover`, yarım kalan işlemin journal'ını okuyup planlanan işlemi tamamlar. Bir hata mesajı işlemin iptal edildiği anlamına gelmez; bazı sistem dosyaları yazılmış, başarılı sürüm damgası henüz yazılmamış olabilir.
+Yalnız son sistem işlemini geri alır, bir adım geriye gider; ikinci kez çalıştırınca `no update backup available` der. Notların silinmez, vault geçmişi geri sarılmaz. Temiz bir ilk kurulumdan sonra `rollback` kurulumu kaldırır ve `uninstalled` döner. Aynı sürümü kurucuyla yeniden kurmak yedeği korur; kurucunun `--plan` çıktısındaki `preserved_rollback_version` hangi sürüme dönebileceğini gösterir.
 
-`rollback`, son sistem işleminin yedeğini geri getirir. [Opsiyonel global köprüyü](GLOBAL-BRIDGE.md) kendin eklediysen, köprüyü içermeyen eski bir sürüme (V3.1.0 ve öncesi) `rollback` veya `uninstall` yapmadan önce global ayardaki köprü handler'larını kaldır; olmayan bir scripti global hook'ta bırakmak istemci hatası üretir. Antigravity köprüsünü eklediysen aynısı 3.9.0 ve öncesine dönerken geçerlidir: o sürümlerin köprüsü `--harness antigravity` tanımaz, önce `~/.gemini/config/hooks.json` içindeki `beyin-v3-bridge` anahtarını kaldır. [Pi](PI.md) kullandıysan Pi desteği içermeyen bir sürüme (3.12.0 ve öncesi) dönerken: `rollback` ve `uninstall` `.pi/extensions/beyin-v3.ts` dosyasını kaldırır, kişisel Pi ayarına veya `pi -e ... --beyin-project-root ...` takma adına eklediğin yolu önce kaldır, yoksa Pi `Unknown option: --beyin-project-root` hatasıyla açılmaz. `--harness pi` receipt'leri kaynakta `harness: manual` ve eski sürümlerin yok saydığı `client: pi` alanıyla yazılır; eski sürüm bunları manual receipt olarak okur ve `sync` sağlıklı kalır, yeniden güncelleme Pi atfını korur. Pi için ayrı bir hariç tutma adı yoktur; extension `adapters` grubuyla hariç tutulur, eski sürümler bu adı tanır. Vault kökündeki [`.beyin-remote.json`](JEV.md#klasörle-yerelde-tutma-isteğe-bağlı) 3.24.0 ve öncesinde tanınmaz ve sessizce yok sayılır: dönüşten sonra Jev açıksa listelenen klasörlerdeki notlar yeniden gönderilebilir; dönmeden önce `jev off` çalıştırın ya da bu notlara `remote_allowed: false` yazın. İlk V2 geçişinde önceki sürüm ve tanınan eski runner'lar da geri yüklenir. Temiz V3 kurulumunu geri almak `uninstalled` olarak raporlanır; olmayan bir eski sürüm uydurulmaz. Sonradan eklediğin kullanıcı notları silinmez. Bu komut bütün vault geçmişini geri alan bir işlem değildir.
+Güncellemeden sonra değiştirdiğin yönetilen bir dosya varsa `rollback conflict` ile durur ve dosyanın adını verir. JSON istemci ayarlarındaki ilgisiz değişiklikler korunur.
 
-Yönetilen dosyada araya giren kullanıcı değişikliği varsa işlem bunu ezmek yerine conflict ile durur. Desteklenen JSON ayarlarında ilgisiz değişiklikler korunur; çakışan yönetilen bölüm için inceleme gerekir. Başka bir güncelleyici çalışıyorsa işlem güncelleme kilidini en fazla 30 saniye bekler. Çalışma zamanı veritabanındaki yazıcı için bekleme sınırı 5 saniyedir. Kilit bu süre içinde açılmazsa etkin işlem tamamlandıktan sonra tekrar dene. Kaybolmuş bir işin kilit/sentinel dosyasını gelişigüzel silme.
+**Çok eski bir sürüme dönmeden önce:**
 
-Yarım kalan bir güncellemenin veya geri almanın hedef dosyalarından biri sonradan değiştiyse (elle düzenleme, başka cihazdan gelen senkron) `recover` o dosyayı ezmez ve conflict ile durur. Bu durumda `rollback` yarım kalan işlemi iptal eder: geri alınabilen dosyaları önceki haline döndürür, sonradan değişen dosyalara dokunmaz ve adlarını `kept_conflicts` altında listeler. Yarım kalan işlemin kaydı silinmez, state klasöründe `update-journal.abandoned-<zaman>.json` olarak saklanır. Yarım kalan bir güncellemeyi `rollback` ile iptal etmek, önceki başarılı güncellemenin yedeğini silmez. Kesilen bir yazmanın vault'ta bıraktığı `.beyin-update-*` geçici kopyalarını `recover`, `rollback` ve sonraki `update` temizler.
+| Dönülen sürüm | Önce yap |
+| --- | --- |
+| 3.24.0 ve öncesi | [`.beyin-remote.json`](JEV.md#klasörle-yerelde-tutma-isteğe-bağlı) yok sayılır, listelediğin klasörlerdeki notlar Jev açıksa gönderilebilir. `jev off` çalıştır ya da notlara `remote_allowed: false` yaz. |
+| 3.12.0 ve öncesi | [Pi](PI.md) ayarına veya `pi -e` takma adına eklediğin Beyin yolunu kaldır, yoksa Pi açılmaz. |
+| 3.9.0 ve öncesi | Antigravity köprüsü kurduysan `~/.gemini/config/hooks.json` içindeki `beyin-v3-bridge` anahtarını kaldır. |
+| 3.1.0 ve öncesi | [Genel köprüyü](GLOBAL-BRIDGE.md#kapatma-ve-geri-alma) kaldır. |
+| Kapı veya OpenBot'u tanımayan sürüm | [Kapı](KAPI.md#eski-sürüme-dönmek) ve [OpenBot](OPENBOT.md) adımlarına bak. |
 
-Yalnız satır sonu farkı değişiklik sayılmaz: `core.autocrlf` ya da bir editör yönetilen dosyayı CRLF'e çevirmişse güncelleme, kaldırma ve rollback durmaz, dosya yeniden yazılırken stok LF biçimine döner. Conflict mesajı sebebi söyler: `content differs` gerçek bir düzenleme, `deleted` silinmiş dosya demektir.
+<a id="bağlı-ana-sayfalardan-eski-sürüme-dönüş"></a>
 
-Yönetilen dosyalar silindiyse (gizli dosyalar olmadan kopyalanmış bir kasa, elle silinmiş bir `.claude` klasörü, eksik `.beyin-runtime.json`) resmi paketi aç ve kurucuyu aynı kasa ve aynı state ile çalıştır: `python3 scripts/install_v3.py --vault "<vault>"` (state'i kurulumda kendin seçtiysen `--state "<state>"` ekle). Kurucu eksik dosyaları yeniden yazar, adlarını `restored_deleted` altında listeler, notlara ve değiştirdiğin dosyalara dokunmaz. `beyin.py update` silinmiş dosyayı kendiliğinden geri koymaz, adını söyleyip durur.
+#### Bağlı ana sayfa yüzünden duran rollback
 
-## Tam kaldırma: kalan bileşenleri kontrol et
+`homepage-create` ile yapılan sayfalar kaynak notların güncel gizliliğine bağlıdır. Bu bağı bilmeyen bir sürüm (3.12.0 dahil) sayfayı sıradan not sayardı. Bu yüzden `rollback`, vault'ta bağlı sayfa varken böyle bir sürüme dönmez: hiçbir sistem dosyasını değiştirmeden durur ve sayfaları adıyla sayar. `recover` da aynı denetimi yapar. Okunamayan bir Markdown dosyası da işlemi durdurur.
 
-`python3 beyin.py rollback` ya da kurucunun `--uninstall` seçeneği vault içindeki
-yönetilen dosyaları geri alır. Bilerek **notları, receipt'leri ve vault dışındaki state
-klasörünü silmez**. Ek olarak açılmış isteğe bağlı bileşenleri şu sırayla kapat:
+Mevcut sürümde kal ya da bu sayfaları vault dışına alıp tekrar dene. Yalnız bağlama işaretlerini silmek yetmez, kopyalanmış değerler sayfada kalır. Dosyaları elle eski sürümle değiştirmek veya eski kurucuyu çalıştırmak bu korumayı atlar.
 
-1. Önce `python3 beyin.py doctor` veya `.beyin-runtime.json` üzerinden state
-   klasörünün tam yolunu kaydet; saklamak istediğin verileri yedekle. Vault kaldırılınca
-   bu CLI ve runtime dosyası artık bulunmayabilir.
-2. [Kapı](KAPI.md) kurduysan (`kapi kur`) `python3 beyin.py kapi kaldir` çalıştır. Kapı
-   istemcilere genel köprü kancaları ve `beyin-bagla` skill'leri yazar; vault kaldırıldıktan
-   sonra bu komut artık çalışmaz ve skill'ler silinmiş bir CLI'yı göstermeye devam eder.
-   Bunun dışında kendi proje kökleriyle kurduğun her global köprü için, vault içindeki güncel
-   CLI ile örneğin `python3 beyin.py bridge --harness codex --uninstall` çalıştır (etkin her
-   harness adı için tekrarla). Bu adımı vault adaptörünü kaldırmadan önce yap. 3.25.1'den
-   sonraki bir sürümle kurulan ya da `kapi kur` / `bridge --install` ile yenilenen köprü
-   kancası betiği bulamazsa sessizce geçer; daha eski bir kurulumdan kalan kanca, olmayan vault
-   betiğini çalıştırırken her oturumda istemci hatası verir.
-3. Yakala kuruluysa `python3 beyin.py yakala kaldir` çalıştır. Bu; kısayol, başlangıç
-   entegrasyonu ve Yakala skill'ini kaldırır; kartlar, indirilen dosyalar ve tanı kayıtları
-   yerinde kalır.
-4. Sonra vault kurulumunu `python3 scripts/install_v3.py --vault "<vault>" --uninstall`
-   ile kaldır veya önceki sürüme dönüyorsan `python3 beyin.py rollback` çalıştır.
-5. En son, saklamak istemediğin makine-yerel indeks/geçmiş varsa önceden kaydettiğin
-   state yolunu ve yedeğini doğrula; state klasörünü **ayrı, açık bir karar** olarak
-   sil. Bu işlem geri alınamaz; varsayılan kaldırmanın parçası değildir. Varsayılan kurulumda
-   `beyin-v3/` yanındaki `beyin-v3-modules/` klasörü de kalır: yalnız derlenmiş modüller tutar,
-   silinebilir, başka bir kasan kullanıyorsa sonraki istemde yeniden kurulur.
+## Paketin kurucusuyla güncelleme ve onarım
 
-Birden çok harness veya Yakala kurulumu varsa 2. ve 3. adımları her etkin bileşen için tekrarla.
-Kapı, köprü ya da Yakala hiç kurulmadıysa o adımı geç. Kaldırmadan önce `beyin.py doctor`, işlem
-sonrasında `git status --short` ile kalan dosyaları incele; kullanıcıya ait ayarları topluca silme.
+Bu yolu şu durumlarda kullan:
 
+- Yönetilen dosyalar silindi (gizli klasörler olmadan kopyalanmış vault, silinmiş `.claude`, eksik `.beyin-runtime.json`). `update` silinen dosyayı geri koymaz, adını söyleyip durur.
+- `update` ve `recover` kendi eski koduna takılıyor (aşağıdaki iki hata).
+- Vault başka bir yerden geldi.
 
-## Bağlı ana sayfalardan eski sürüme dönüş
-
-Seçilmiş bilgileri kopyalayan `homepage-create` sayfaları kaynaklarının güncel izinlerine
-bağlıdır. Bu bağı bilmeyen eski bir okuyucu (3.12.0 dahil), `sync` sırasında kopyayı
-bağımsız not sayabilir. Bu nedenle `rollback`, hedef okuyucu güvenli ana sayfa geri
-dönüş sözleşmesini taşımıyorsa ve vault içinde bağlı sayfa işaretleri bulunuyorsa,
-**sistem dosyalarını değiştirmeden durur**. Yarım kalmış rollback'in yeniden denenmesi
-ve `recover` yolu da denetimi tekrar yapar.
-
-Mevcut sürümde kalın veya türetilmiş kopyaları bilinçli olarak vault dışına aldıktan
-sonra tekrar deneyin. Yalnız bağlama işaretlerini silmek yeterli değildir: kopyalanmış
-hassas değerler kalırsa eski okuyucu bunları sıradan not olarak okuyabilir. Komut
-kullanıcı notlarını silmez, gizlilik metadata'sını değiştirmez veya bağı kendiliğinden
-koparmaz. Okunamayan Markdown varsa güvenlik doğrulanamadığı için işlem durur.
-Durduğunda hata mesajı ilgili sayfaları vault içindeki yollarıyla sayar. Bağlı sayfa,
-frontmatter'ında `workspace_homepage: true` taşıyan ya da gövdesinde bağlama işareti olan
-nottur; bu kelimeleri yalnız alıntılayan bir yakala kartı veya not rollback'i durdurmaz.
-Bağlı kopyası olmayan vault'larda rollback normal çalışır. Bu koruma desteklenen
-`rollback`/`recover` akışı içindir; runtime dosyalarını elle eski sürümle değiştirmek
-veya eski bir kurucuyla yeniden kurmak güvenli geri dönüş sayılmaz.
-
-## State dizinini taşımak
-
-State dizini vault'un dışında, yerel hesap altındadır ve varsayılan yeri işletim
-sisteminin uygulama verisi alanıdır (Windows'ta `%LOCALAPPDATA%`). Bazı durumlarda bu
-varsayılanı bırakıp state'i başka bir yere almak gerekir:
-
-- İstemci **MSIX paketi** olarak kuruluysa Windows `%LOCALAPPDATA%` yolunu paketin
-  kapsayıcısına yönlendirir (`...\Packages\<paket-kimliği>\LocalCache\Local\...`).
-  Paket içinden ve paket dışından çalışan süreçler aynı dizeyi okuyup farklı dizine
-  gidebilir; o zaman hafızanın yarısı bir tarafta, yarısı diğerinde kalır.
-- Kapsayıcı yolu paket kimliğini içerir. Uygulama farklı bir kimlikle yeniden kurulursa
-  ya da kapsayıcı sıfırlanırsa sabitlenmiş yol geçersiz kalır.
-- `%LOCALAPPDATA%` bulut ile eşitlenen bir klasöre yönlendirilmişse state eşitlenmemelidir.
-
-Taşıma desteklenen bir işlemdir: `install_v3.py --state` yeni yolu sabitler. Veritabanı
-**vault kök yoluna** bağlıdır, state yoluna değil; bu yüzden aynı vault için state'i taşımak
-veritabanını geçersizleştirmez. Vault'u taşımak ayrı bir konudur: kurucu eski state ve
-`--rebind-state` ile bağı yeni yola açıkça çeker (taşınan vault'ta `beyin.py update` bu adım
-yapılana kadar durur); ayrıntı için [MULTI-MACHINE](MULTI-MACHINE.md#vaultu-başka-klasöre-ya-da-hesaba-taşımak).
-
-### Adımlar
-
-1. **Ajan oturumlarını kapat.** Çalışan bir worker state'e yazıyor olabilir.
-
-2. **Mevcut yolu oku.** Vault kökündeki `.beyin-runtime.json` dosyasındaki `state`
-   alanı sabitlenmiş yoldur. Bu dosyayı elle değiştirme; kurucu yazar.
-
-3. **Hedefi seç.** Vault'un dışında, yalnız bu uygulamaya ayrılmış, yerel sabit bir
-   diskte ve bulut eşitlemesi olmayan bir dizin. Örnek: `F:\beyin-v3-state`.
-
-4. **Dizini kopyala.** Tüm içerik taşınır: `memory.sqlite3`, `v3-install.json`,
-   `hook-queue/`, `hook-done/`, `markdown-journal/`, tercih ve cache dosyaları.
-   Kopya sonrası dosya hash'lerini karşılaştır.
-
-5. **`update-journal.json` dosyasını kopyalama.** Yarıda kalmış bir güncellemeden
-   kalan journal varsa yeni konuma taşınmamalıdır. `install_v3.py` hedef state'te
-   bekleyen bir journal görürse taze kurulum yapmaz; `recover` çağırıp **eski işlemi
-   sürdürür** ve eski sabitlemeyi hedefler. Sonuç `install_resumed: true` döner ve
-   `.beyin-runtime.json` yeni yolu göstermez. Eski dizinde journal varsa önce orada
-   `beyin.py recover` ile işlemi tamamla, sonra kopyala.
-
-6. **Kurucuyu yeni yolla çalıştır.** Önce planı incele:
-
-   ```powershell
-   py -3 scripts/install_v3.py --vault "C:\Notlar\Beynim" --state "F:\beyin-v3-state" --plan
-   ```
-
-   Plan temizse aynı komutu `--plan` olmadan çalıştır. Kurucu dizini oluşturduktan
-   **sonra** yeniden çözümleyip kanonik yolu sabitler.
-
-7. **İki taraftan doğrula.** `py -3 beyin.py doctor --json` komutunu hem ajan kabuğundan
-   (paket içi) hem de normal bir PowerShell penceresinden (paket dışı) çalıştır; aynı
-   sonucu vermeli. `state_location` alanı `warnings` listesini boş, `sibling_state_roots`
-   listesini de tek girdili (ya da boş) göstermeli. `--json` olmadan çalışan insan okunur
-   çıktıda her uyarı `State konumu (bilgi):` ile başlayan bir satırdır; hiç olmamalı.
-
-8. **Eski dizini ancak bundan sonra sil.** Doğrulama geçene kadar dur.
-
-
-### Bölünmüş state'i tanımak
-
-Bölünme kendini bozuk bir kurulum gibi göstermez: iki dizin de gerçekten vardır ve
-ikisinde de `v3-install.json` bulunur, çünkü biri paket içinden biri paket dışından
-kurulmuştur. Tek başına bakıldığında ikisi de sağlıklı görünür; fark, oturumun hangi
-yarıyı okuduğunun sürecin paket içinde olup olmamasına bağlı olmasıdır.
-
-`doctor` bunu `state_location` altında raporlar:
-
-- `sibling_state_roots`: aynı vault anahtarı için kurulu bulunan bütün state kökleri,
-  dizin kimliğine göre bir kez sayılır. Birden fazlaysa `state_split` uyarısı verilir.
-  Paket içinde düz yazım da kapsayıcıya yönlendirildiği için gerçek bir bölünme en
-  güvenilir biçimde **paket dışından** görünür.
-- `pinned_in_package_container`: sabitlenmiş yol `Packages\...\LocalCache` içinden geçiyor.
-- `pin_resolves_elsewhere`: bu süreç sabitlenmiş dizeyi başka bir dizine çözümlüyor. Alan
-  her platformda doldurulur, uyarı yalnız Windows'ta verilir; macOS ve Linux'ta bir
-  symlink her süreç için aynı yere gider, bölünme doğurmaz.
-- `pinned_state_not_absolute`: sabitlenen yol bu makinede mutlak değil. Yol çalışma dizinine
-  göre çözümlenmez ve sabitlenen kökte kurulum aranmaz.
-- `foreign_default_state`: sabitlenen yol başka bir kullanıcının ya da bilgisayarın varsayılan
-  state klasörü. Bu makinenin varsayılan klasörü kullanılır.
-- `pinned_state_empty`: sabitlenmiş kökte kurulum bulunamadı.
-- `note_folder_refused`: bu süreç kasadaki `.beyin-note-write` klasörünü açamıyor; not yazma
-  komutları burada çalışmaz (aşağıdaki sandbox notu).
-- `journal_folder_refused`: bu süreç state içindeki `markdown-journal` klasörünü açamıyor; `note-create`,
-  `task-create`, `task-update`, `receipt`, `observation approve` ve `checkpoint` içindeki makbuz burada
-  yazılamaz. `sync` çalışır ama yarım kalmış yazmayı tamamlayamaz (aynı not).
-- `effective_state_differs`: bu çalışma sabitlenmiş kök yerine başka bir state okuyor
-  (örneğin kaynak CLI farklı bir `--state` ile çağrıldı).
-
-`state_location` uyarıları JSON sağlık durumunu değiştirmez. İnsan çıktısındaki özet,
-gösterilen yerel state uyarılarını tek bir dikkat maddesi olarak sayar. Başka makineden gelen
-sabitlenmiş yol (`pinned_state_not_absolute`, `foreign_default_state`) bu makinenin state klasöründe
-kurulum varsa bu sayıya girmez; kurulum yoksa girer.
-Bölünme görürsen hangi yarının
-güncel olduğuna karar ver (`memory.sqlite3` tarihleri ve makbuz sayısı yardımcı olur),
-onu yukarıdaki adımlarla taşı; diğerini ancak adım 7 doğrulaması geçtikten sonra sil.
-
-### Sandbox içindeki istemci state klasörünü listeleyemiyorsa (#1680)
-
-Beyin kişisel veri taşıyan klasörlerini (`state`, altındaki `markdown-journal`, kasadaki
-`.beyin-note-write`) yalnız sahibine açık oluşturur. Windows'ta Python 3.12.4 ve sonrası bu
-isteği gerçek bir erişim kuralına çevirir: klasör üst dizinin izinlerini devralmaz, yalnız
-sahibine, yöneticilere ve SYSTEM'e açıktır. Kısıtlı yetkiyle çalışan bir istemci (örneğin Codex'in
-Windows `workspace-write` ortamı) klasör yazılabilir kök olarak verilse bile içini
-listeleyemeyebilir. Bu, bozuk kurulum değildir.
-
-- `state` kapalıysa `doctor` sağlık raporu üretmez; reddedilen klasörü ve ne yapılacağını yazar.
-  Yalnız `.beyin-note-write` ya da `markdown-journal` kapalıysa rapor çıkar, klasör `state_location`
-  altında uyarı olarak görünür.
-- `note-read`, `.beyin-note-write` ya da `markdown-journal` kapalıyken çalışır; `state` kapalıysa çalışmaz.
-- Yeniden kurma, state dosyası silme ya da klasörün izinlerini genişletme. Komutu istemcinin
-  sandbox dışında çalıştırma onayıyla ya da normal bir terminalde çalıştır.
-
-### Yönlendirme öncesi yolla sabitlenmiş eski kurulumlar
-
-3.4.0 ve öncesiyle (#114 düzeltmesinden önce) yapılmış bir MSIX kurulumunda sabitlenmiş
-yol yönlendirme uygulanmadan yazılmış olabilir. Bu kendiliğinden düzelmez. Düzeltmek için
-#114'ü içeren kurucuyu **paket içinden** (ajan kabuğundan) mevcut `--state` değeriyle
-yeniden çalıştır; sabitleme yönlendirilmiş kanonik yola döner. Bu durumda kopyalama
-gerekmez, ama adım 5'teki kural geçerlidir: bekleyen bir `update-journal.json` varsa önce
-`beyin.py recover` çalıştır, sonra adım 6'daki gibi önce `--plan` ile incele.
-
-#### `update` ve `recover` ikisi de `transaction target escapes root` veriyorsa (#139)
-
-Paket içinden bakıldığında state kökü eski yazımında kalıp içindeki dosyalar
-`Packages\<paket>\LocalCache\...` altına çözümlenebilir. Bu, kökün kendisi paket dışında da
-var olduğunda olur. Bu sürümden önceki güncelleyici iki yazımı farklı dizin sayıp işlemi
-durduruyordu; `recover` ve bekleyen journal'ı `recover`'a devreden kurucu da aynı kontrolden
-geçtiği için üçü de takılı kalıyordu. Artık hedef kökün altında adıyla duruyor ve arada kök
-dışına götüren bir link (symlink, junction) yoksa yazılıyor; kök dışına çıkan link hala
-reddedilir.
-
-Takılı bir vault kendi kurulu `recover`'ıyla bu duvarı aşamaz, çünkü kurulu güncelleyici
-eski kontrolü taşır. Düzeltmeyi içeren sürümün paketini indirip aç, sonra **paket içinden**
-(ajan kabuğundan) `.beyin-runtime.json`'daki `state` değeriyle kurucuyu çalıştır:
-
-```powershell
-py -3 scripts/install_v3.py --vault "C:\Notlar\Beynim" --state "<.beyin-runtime.json'daki state>"
-```
-
-İlk çalıştırma bekleyen işlemi tamamlar (`install_resumed: true`). Aynı komutu bir kez daha
-çalıştır; bu sefer yeni sürüm kurulur ve vault düzeltilmiş güncelleyiciyi alır. Sonra
-`beyin.py doctor` ile doğrula. Sabitleme dosyasını elle değiştirme.
-
-## `invalid legacy skill hashes` (#73)
-
-17–19 Eylül 2026 arasında `cad7953` (#35) sonrası `main` üzerinden kurulan
-bazı vault'lar `3.0.2` damgası taşısa da resmi V3.0.2 etiketinden farklı bir
-paket doğrulayıcı kullanır. Bu doğrulayıcı V3.1.0/V3.2.0 manifestindeki yeni
-skill yollarını reddeder; `update --check` de aynı hatayı verir. Resmi V3.0.2
-paketinden yapılan geçiş bu özel durumu temsil etmez.
-
-V3.2.1 için hazırlanan paket biçimi bu eski doğrulayıcıyla uyumludur; stable
-olarak yayımlandıktan sonra normal `update` yeterlidir. Henüz yayımlanmamış
-bir düzeltmenin kurulu olduğunu varsayma. Mevcut V3.2.0'a hemen geçmek için:
-
-1. [Resmi V3.2.0 sayfasından](https://github.com/avenoxai/avenoxbeyin/releases/tag/v3.2.0)
-   `beyin-v3-3.2.0.zip` ve yanındaki `.sha256` dosyasını indir. ZIP'i açmadan
-   ve içindeki kodu çalıştırmadan önce SHA-256 değerini karşılaştır. macOS/Linux
-   için `shasum -a 256 beyin-v3-3.2.0.zip`, Windows için
-   `Get-FileHash beyin-v3-3.2.0.zip -Algorithm SHA256` kullan; sonuç resmi
-   `.sha256` dosyasının ilk alanıyla aynı olmalı.
-2. Ajan oturumlarını kapat. ZIP'i vault dışında ayrı bir klasöre aç. Mevcut
-   vault'un `.beyin-runtime.json` dosyasındaki `state` yolunu oku; özel state
-   kullandıysan varsayılan yeni bir state yaratma. Bu dosyayı değiştirme.
-3. Açılan paket klasöründe, gerçek vault ve mevcut state yollarıyla planı incele:
+1. [Son kararlı sürüm sayfasından](https://github.com/avenoxai/avenoxbeyin/releases/latest) `beyin-v3-X.Y.Z.zip` ve `.sha256` dosyasını indir. Açmadan önce özeti karşılaştır: macOS `shasum -a 256 DOSYA`, Linux `sha256sum DOSYA`, Windows `Get-FileHash DOSYA -Algorithm SHA256`.
+2. Ajan oturumlarını kapat. ZIP'i vault dışında yeni, boş bir klasöre aç.
+3. `.beyin-runtime.json` dosyasındaki `state` yolunu oku ve önce planı gör:
 
    ```sh
    python3 scripts/install_v3.py --vault "/tam/yol/Beynim" --state "/mevcut/state" --plan
    ```
 
-4. Plan başarılıysa aynı komutu `--plan` olmadan çalıştır. Installer paket
-   hashlerini doğrular, mevcut kullanıcı düzenlemelerinde conflict ile durur
-   ve güncelleme journal'ı/yedeği oluşturur. Conflict varsa dosyaları ezme,
-   önce değişikliği incele. `.beyin-version` veya kurulu Python dosyalarını
-   elle değiştirme.
-5. Vault içinde `python3 beyin.py doctor` ile sonucu kontrol et. Hook
-   tanımları değiştiyse Codex `/hooks`, Kiro Agent Hooks paneli veya CLI `/hooks`
-   incelemesini tamamla ve yeni oturum aç.
-   Sonraki güncellemeler yine normal `update` komutunu kullanır; gerekirse
-   `rollback` önceki kurulumu geri getirir.
+4. Plan temizse aynı komutu `--plan` olmadan çalıştır, sonra vault'ta `python3 beyin.py doctor`.
 
-Windows'ta Python komutları için `py -3` kullan. Bu yol kurulu eski
-paket doğrulayıcısını çağırmak yerine doğrulanmış resmi paketin installer'ını
-kullanır; kullanıcı notları ve mevcut state dizini korunur.
+State'i kurulumda kendin seçtiysen `--state` zorunludur; vermezsen kurucu varsayılan yere bakar, kaydı bulamaz ve `Unmanaged file conflict` ile durur. Eski state'e ulaşamıyorsan: [Eski state'e artık ulaşılamıyorsa](MULTI-MACHINE.md#eski-statee-artık-ulaşılamıyorsa).
 
-## Neler değişir?
+Kurucu silinmiş dosyaları yeniden yazar ve `restored_deleted` altında listeler. Değiştirilmiş bir yönetilen dosya da varsa önce onun için durur ve hiçbir dosyayı geri koymaz: kendi metnini kenara al, dosyayı kurulu haline döndür, yeniden çalıştır.
 
-Paket yalnız yönetilen motor dosyaları, kurulu giriş/başlatıcılar, beş resmi beceri (`beyin`, `beyin-doktor`, `beyin-guncelle`, `beyin-kontrol`, `veri-cek`) ve istemci bağlantılarını günceller. Aynı adlı özel skill veya değiştirilmiş yönetilen script sessizce ezilmez. İlgisiz kullanıcı ayarları desteklenen birleştirme kurallarıyla korunur. Markdown notlar, Companion metinleri ve eski günlük/bilgi kaynakları paket içeriğiyle değiştirilmez.
+<a id="invalid-legacy-skill-hashes-73"></a>
 
-V2 geçişinde hash ile tanınan stok writer'lar geri alınabilir, etkisiz girişlerle değiştirilir. Böylece önceden açılmış istemcide kalan eski komut da model derleyicisini yeniden başlatmaz. Özelleştirilmiş runner'lar ve proje dışındaki zamanlayıcılar ayrıca değerlendirilir. [Geçiş rehberi](MIGRATION.md).
+### `invalid legacy skill hashes` (#73)
 
-## Uygulanan kontroller
+Eylül 2026'da `main` dalından kurulmuş, `3.0.2` damgası taşıyan bazı vault'ların paket doğrulayıcısı V3.1.0 ve V3.2.0 paketlerini reddeder. Güncel paket biçimi bu doğrulayıcıyla uyumludur, normal `update` ile son sürüme geç. Hata sürerse yukarıdaki kurucu adımlarını uygula. `.beyin-version` veya kurulu Python dosyalarını elle değiştirme.
 
-Arşiv izin listesi, dosya SHA256, sürüm ve runtime şeması doğrulanır. Paket Python dosyaları derlenir; yeni kod ayrı sentetik vault'ta init, sync, kaynak arama ve receipt testinden geçer. Gerçek vault notları bu test için kullanılmaz. Uygulamada yerel kilit, önceki/yeni dosya içerikleri ve modlarıyla kalıcı journal, yönetilen dosya hash kontrolleri ve sürümden önce runtime veritabanı kontrolü vardır. Sürüm damgası en son yazılır.
+### `transaction target escapes root` (#139)
 
-Bu kontroller dağıtık cloud kilidi veya bütün harici uygulamalar için atomik transaction değildir. Başka bir editörün görülen değişiklikleri korunur; gerçek istemci davranışı ayrı doğrulanır. [Platform raporu](PLATFORM-TESTS.md).
+3.5.1 ve öncesinin güncelleyicisi, Windows'ta MSIX paketi olarak kurulu bir istemcide (örneğin Claude masaüstü) bu hatayla takılır; kendi `recover` komutu da aynı yerde durur. Yukarıdaki kurucu komutunu **paket içinden** (ajan kabuğundan) mevcut `--state` ile iki kez çalıştır: ilki yarım işlemi tamamlar (`install_resumed: true`), ikincisi yeni sürümü kurar. Kök dışına çıkan gerçek bir bağlantı (symlink, junction) hala reddedilir.
 
-## Bileşen hariç tutma ve güncellemeler
+## Tam kaldırma: kalan bileşenleri kontrol et
 
-Kullanıcı gereksinim duymadığı bileşenleri (`skills/<ad>`, `adapters/<ad>`, `launchers`, `agents_block`, `harnesses/antigravity`) kurulumda `--exclude-component` ile veya çalışma zamanında `beyin.py preferences --exclude-component <ad>` ile hariç tutabilir (`--include-component` ile geri açabilir).
+Kaldırma için kurucunun `--uninstall` seçeneğini kullan; `rollback` daha önce güncellenmiş bir vault'ta yalnız önceki sürüme döner. Sırayla, kurmadıklarını atlayarak:
 
-- `update` ve `install` sırasında hariç tutulan bileşenlere ait yönetilen ve değiştirilmemiş dosyalar diskten temizlenir ve manifestten düşürülür.
-- Kullanıcı tarafından değiştirilmiş dosyalar asla silinmez, üzerine yazılmaz; korunur ve işlem özetinde bildirilir.
-- Kullanıcı ortak dosyalardaki (`AGENTS.md` veya `.agents/hooks.json`) V3 bölgelerini elle kaldırmışsa çakışma üretilmez.
-- Rollback yapıldığında önceki durum geri yüklenir; `.beyin-exclusions.json` dosyasındaki hariç tutma tercihleri korunur.
-  BOM desteği olmayan eski sürümler dosyayı BOM'suz UTF-8 olarak bekler.
-- Hariç tutma dosyası okunamıyorsa işletim sistemi hatası korunur; geçersiz JSON veya UTF-8 hatası dosya adını belirtir. Okuma hataları dosyayı değiştirmez.
+1. **State yolunu kaydet.** `.beyin-runtime.json` içindeki `state` değerini not et, saklamak istediğini yedekle. Bu dosya kaldırmada silinir.
+2. **Kapı ve köprüler.** [Kapı](KAPI.md) kurduysan `python3 beyin.py kapi kaldir`. Ayrıca kurduğun her genel köprü için `python3 beyin.py bridge --harness codex --uninstall` (her istemci adıyla tekrarla; OpenBot için `--project-root` da ver). Vault kalkınca bu komutlar kalmaz. 3.25.1 ve öncesinden kalan köprü kancası, betik silinince her oturumda istemci hatası verir.
+3. **Yakala ve `beyin` komutu.** `python3 beyin.py yakala kaldir` kısayolu, başlangıç kaydını ve beceriyi kaldırır; kartlar ve indirilen dosyalar kalır. Terminalde `beyin` komutunu kurduysan `python3 beyin.py launcher uninstall`. Hermes'e bağladığın eklentiyi [elle ayır](HERMES.md).
+4. **Vault kurulumunu kaldır.** Açılmış resmi paketin içinde:
+
+   ```sh
+   python3 scripts/install_v3.py --vault "/tam/yol/Beynim" --state "/1. adımdaki/state" --uninstall
+   ```
+
+   Sonuçtaki `restored` sıfırdan büyük olmalı. `"restored": 0`, verilen state'te kurulum kaydı bulunmadığı ve **hiçbir şeyin kaldırılmadığı** anlamına gelir; `--state` yolunu düzelt. Değiştirdiğin bir yönetilen dosya varsa `Uninstall conflict` adını söyler ve hiçbir şeyi silmez.
+5. **State'i silmek ayrı bir karardır.** Yerel indeks, geçmiş ve tercihler oradadır; silince geri gelmez. Varsayılan konumda `beyin-v3/` yanındaki `beyin-v3-modules/` yalnız derlenmiş modül taşır, silinebilir.
+
+Geride kalanlar: notların, companion dosyaları, `receipts/`, `📋 Templates/`, `.agents/skills-local/`, kendi becerilerin, `.beyin-exclusions.json`, `.beyin-note-write/`, boş istemci klasörleri ve `AGENTS.md` gibi ortak dosyalara eklediğin metin (`kept_user_text`).
+
+## Git kullanmadan ilk kurulum
+
+1. [Son kararlı sürüm sayfasından](https://github.com/avenoxai/avenoxbeyin/releases/latest) `beyin-v3-X.Y.Z.zip` paketini indir ve yeni, boş bir klasöre aç. GitHub'ın otomatik "Source code" arşivi bu paket değildir.
+2. Vault olacak klasörü seç veya oluştur. Klasör önceden var olmalıdır.
+3. Açtığın paketin içinde çalıştır:
+
+   ```sh
+   python3 scripts/install_v3.py --vault "/tam/yol/Beynim"
+   ```
+
+   ```powershell
+   py -3 scripts/install_v3.py --vault "C:\Notlar\Beynim"
+   ```
+
+4. Vault'u istemcinde aç, istenirse [kanca güvenini](#güncellemeden-sonra) onayla ve yeni oturum başlat.
+
+State (yerel veritabanı) vault dışında, işletim sisteminin uygulama verisi alanında tutulur. Başka yer istersen `--state "/ayrı/yerel/dizin"` ver; yalnız Beyin'e ayrılmış bir klasör olsun. `beyin.py` ve başlatıcılar bu seçimi hatırlar, paketin kurucusu hatırlamaz.
+
+Windows'ta normal bir terminal kullan. Yönetici penceresinde oluşturulan klasörlere istemciler erişemeyebilir (`WinError 5`); kurucu bu durumda durmaz, sonuca `elevated_shell_warning` ekler.
+
+## Sürüm bildirimleri
+
+Varsayılan açıktır. Oturum açılınca kısa ömürlü bir süreç GitHub'dan günde en fazla bir kez sürüm bilgisini okur. Not veya istem gönderilmez, model çağrılmaz, kendiliğinden kurulum yapılmaz. Sonuç sonraki oturumda veya `doctor` çıktısında görünür; aynı sürüm 24 saatte en fazla bir kez hatırlatılır.
+
+```sh
+python3 beyin.py preferences --update-notifications off
+python3 beyin.py update --dismiss X.Y.Z
+```
+
+İlki bildirimi ve otomatik ağ erişimini kapatır (`on` açar). İkincisi yalnız o sürümün oturum hatırlatmasını susturur, `doctor` göstermeye devam eder. `BEYIN_UPDATES_OFF=1` ortam değişkeni tercihten önce gelir.
+
+GitHub hesabınla da izleyebilirsin: depo sayfasında **Watch > Custom > Releases** ya da [Announcements kategorisi](https://github.com/avenoxai/avenoxbeyin/discussions/categories/announcements).
+
+## State dizinini taşımak
+
+Şu durumlarda state'i varsayılan yerden almak gerekir:
+
+- `doctor` bölünmüş state (`state_split`) ya da MSIX kapsayıcısı (`pinned_in_package_container`) uyarısı veriyor. MSIX paketi olarak kurulu istemcide Windows `%LOCALAPPDATA%` yolunu `...\Packages\<paket>\LocalCache\Local\...` altına yönlendirir. Paket içi ve dışı süreçler farklı klasöre gidebilir; paket sıfırlanırsa klasör kaybolur.
+- `%LOCALAPPDATA%` bulutla eşitleniyor. State eşitlenmemelidir.
+
+Bu bölüm vault yerinde dururken state'i taşımak içindir. Vault'un kendisini taşıdıysan: [vault'u taşımak](MULTI-MACHINE.md#vaultu-başka-klasöre-ya-da-hesaba-taşımak).
+
+### Adımlar
+
+1. **Ajan oturumlarını kapat.**
+2. **Mevcut yolu oku.** Vault kökündeki `.beyin-runtime.json` dosyasının `state` alanı. Dosyayı elle değiştirme.
+3. **Yarım işlem bırakma.** State klasöründe `update-journal.json` varsa önce `python3 beyin.py recover` çalıştır. Journal'ı yeni yere kopyalama; kopyalarsan kurucu önce eski işlemi tamamlar ve eski yolu sabitler (`install_resumed: true`), komutu bir kez daha çalıştırman gerekir.
+4. **Hedefi seç.** Vault dışında, yalnız Beyin'e ayrılmış, yerel ve buluta eşitlenmeyen bir klasör. Örnek: `F:\beyin-v3-state`.
+5. **Klasörün tamamını kopyala** ve kopyayı doğrula. Eskisini henüz silme.
+6. **Kurucuyu yeni yolla çalıştır.** Açılmış resmi pakette önce plan:
+
+   ```powershell
+   py -3 scripts/install_v3.py --vault "C:\Notlar\Beynim" --state "F:\beyin-v3-state" --plan
+   ```
+
+   Plan temizse `--plan` olmadan tekrarla. Kurucu yeni yolu kaydeder.
+7. **İki taraftan doğrula.** `py -3 beyin.py doctor --json` komutunu hem ajan kabuğundan (paket içi) hem normal PowerShell'den (paket dışı) çalıştır. İkisinde de `state_location` altında `warnings` boş, `sibling_state_roots` boş ya da tek girdili olmalı. İnsan çıktısında (`doctor --human`) her uyarı `State konumu (bilgi):` ile başlar; hiç olmamalı.
+8. **Eski klasörü ancak 7. adım geçtikten sonra sil.**
+
+### Bölünmüş state'i tanımak
+
+İki klasör de sağlıklı bir kurulum gibi görünür; oturumun hangisini okuduğu paket içinde çalışıp çalışmadığına bağlıdır. Hangisinin güncel olduğuna `memory.sqlite3` tarihine ve receipt sayısına bakarak karar ver, onu yukarıdaki adımlarla taşı. Gerçek bölünme en güvenilir biçimde **paket dışından** görünür.
+
+`doctor` uyarıları `state_location.warnings` altında:
+
+| Kod | Anlamı |
+| --- | --- |
+| `state_split` | Aynı vault için birden çok kurulu state var (`sibling_state_roots`). |
+| `pinned_in_package_container` | Kayıtlı yol MSIX kapsayıcısının içinde. |
+| `pin_resolves_elsewhere` | Bu süreç kayıtlı yolu başka klasöre çözüyor. Uyarı yalnız Windows'ta verilir. |
+| `pinned_state_empty` | Kayıtlı klasörde kurulum yok. Klasörü taşıdıysan 6. adımı uygula. |
+| `effective_state_differs` | Bu çalışma kayıtlı yer yerine başka state okuyor (örneğin farklı `--state`). |
+| `invalid_state_path` | Kayıtlı yol bu makinede çözülemiyor; varsayılan kullanılıyor. |
+| `pinned_state_not_absolute`, `foreign_default_state` | Yol başka makineden ya da hesaptan gelmiş; varsayılan kullanılıyor. Bkz. [Birden çok makine](MULTI-MACHINE.md). |
+| `note_folder_refused`, `journal_folder_refused` | Bu istemci klasörü açamıyor (sonraki bölüm). |
+
+Bu uyarılar JSON sağlık durumunu değiştirmez.
+
+### Sandbox içindeki istemci state klasörünü listeleyemiyorsa (#1680)
+
+Beyin `state`, içindeki `markdown-journal` ve vault'taki `.beyin-note-write` klasörlerini yalnız sahibine açık oluşturur. Kısıtlı yetkiyle çalışan bir istemci (örneğin Codex'in Windows `workspace-write` ortamı) bunları açamayabilir. Bu bozuk kurulum değildir. **Komutu sandbox dışında ya da normal bir terminalde çalıştır.** Yeniden kurma, state silme, klasör izinlerini genişletme.
+
+- `state` kapalıysa `doctor` rapor üretmez, reddedilen klasörü söyler; `note-read` de çalışmaz.
+- `.beyin-note-write` kapalıysa not yazma komutları çalışmaz.
+- `markdown-journal` kapalıysa `note-create`, `task-create`, `task-update`, `receipt`, `observation approve` ve `checkpoint` içindeki receipt yazılamaz. `sync` çalışır ama yarım kalmış bir yazmayı tamamlayamaz.
+- Son iki durumda `note-read` çalışır.
+
+### Yönlendirme öncesi yolla sabitlenmiş eski kurulumlar
+
+3.4.0 ve öncesiyle MSIX içinden kurulmuş vault'ta kayıtlı yol yönlendirilmemiş olabilir. Kopyalama gerekmez: güncel paketin kurucusunu **paket içinden** (ajan kabuğundan) mevcut `--state` değeriyle, önce `--plan` ile çalıştır. Bekleyen `update-journal.json` varsa önce `beyin.py recover`.
+
+## Güvenlik ve sınırlar
+
+Her paketin dosya listesi, SHA-256 özetleri, sürümü ve şeması denetlenir; yeni kod önce geçici, sentetik bir vault'ta denenir, senin notların kullanılmaz. Değişecek dosyaların önceki hali state'te saklanır ve sürüm damgası en son yazılır. Bu koruma başka cihazlardaki eşitlemeyi veya açık editörleri kilitlemez.
 
 ## Geliştiriciler için paket üretimi
 
-Repo kökünde:
-
 ```sh
-python3 scripts/build_v3_release.py --output "/tmp/beyin-v3-3.33.0.zip" --version 3.33.0
+python3 scripts/build_v3_release.py --output "/tmp/beyin-v3.zip"
 ```
 
-Bu komut yalnız yerel ZIP oluşturur, GitHub'a yayınlamaz. `--version` verilmezse sürüm depo kökündeki `VERSION` dosyasından okunur. Paket `manifest.json`, izin verilen installer/giriş dosyaları, runtime modülleri ve üç dosya tabanlı skill'i (`beyin`, `beyin-doktor`, `beyin-guncelle`) içerir; `beyin-kontrol` ve `veri-cek` ise kurucu (`scripts/install_v3.py`) içine gömülüdür. Manifest sürüm, schema/runtime schema, minimum Python, dosya hashleri ve tanınan legacy hashlerini taşır. Release yayınlama ve final platform CI ayrı işlemlerdir.
-
-## V3.1 sürüm bildirimleri
-
-V3.0.2 kurulumunu bir kere `python3 beyin.py update` ile güncelle. Yeni bildirim kodu bu ilk geçişten sonra çalışır. Windows'ta `py -3` kullan. Oturum açılışı ağ beklemez; kısa ömürlü worker yalnız resmi GitHub metadata'sını günde en fazla bir kez kontrol eder. İlk kontrolün sonucu sonraki oturum veya `doctor` çağrısında görünür. Aynı yerel durum dizinini paylaşan istemcilerde oturum bildirimi kasa ve sürüm başına 24 saatte en fazla bir kez gösterilir. Hedef sürümü veya daha yenisini kurduğunda ya da `update --dismiss X.Y.Z` ile o sürümü ertelediğinde hatırlatmalar durur. Eski sürümlerin gösterim ve erteleme kayıtları ayırt edilemediği için bu kayıtlardaki sürümler sessiz kalır. Notlar ve prompt'lar bu kontrol için gönderilmez, model çağrısı veya otomatik kurulum yapılmaz.
-
-`update --check --metadata-only` yalnız sürüm bilgisini okur: ZIP indirmez, paket kodu çalıştırmaz ve vault/runtime/cache yazmaz. Tam `update --check` mevcut paket doğrulamasını ve geçici sentetik kurulumu çalıştırmaya devam eder. Metadata sonucu paketin kurulabilirlik kanıtı değildir. Ağ hatası “güncelsin” anlamına gelmez; doctor son başarılı kontrol tarihini ve durumu gösterir.
-
-`preferences --update-notifications off/on` bildirimleri ve otomatik sürüm ağı erişimini yönetir; hafıza senkronizasyon tercihini değiştirmez. `BEYIN_UPDATES_OFF=1` bu tercihten önce gelir. `update --dismiss X.Y.Z` yalnız o sürümün oturum bildirimini susturur; doctor sürümü göstermeye devam eder. Tercih ve cache vault dışında state dizinindedir; eski preference şemasına alan eklenmediğinden eski sürüme rollback güvenlidir. İnternet erişimi kapalıyken `update --package /yol/paket.zip` kullanılabilir.
-
-Online ZIP indirmesinde GitHub asset SHA-256 ve varsa resmi checksum dosyası, herhangi bir paket kodu çalıştırılmadan önce doğrulanır. Cache kurulacak paketin kaynağı değildir; kurulum yeniden resmi metadata okur. Checksum bağımsız yayımlayıcı imzası değildir. `context --no-sync` sürüm kontrolü, worker veya bildirim kaydı oluşturmaz.
-
-GitHub tarafında iki yol daha var; ikisi de GitHub hesabına bağlıdır, Beyin'in kendisi bir şey göndermez. Depo sayfasında **Watch > Custom > Releases** seçersen her yeni sürümde GitHub bildirim gönderir. Her sürüm için [Discussions altındaki Announcements kategorisinde](https://github.com/avenoxai/avenoxbeyin/discussions/categories/announcements) sürüme bağlı bir duyuru açılır; duyuruları da bildirim olarak almak için aynı menüde Discussions'ı işaretle.
+Yalnız yerel ZIP ve yanına `.sha256` dosyası üretir, yayınlamaz. Sürümü `VERSION` dosyasından okur; `--version X.Y.Z` ile değiştirilir. `beyin-kontrol` ve `veri-cek` becerileri ayrı dosya olarak değil, kurucunun içinde gömülüdür.
 
 ## Bakımcı için yayın
 
-`VERSION` ve `docs/v3/releases/X.Y.Z.md` aynı sürümü tanımlar. `Verified V3 release package` workflow'u ZIP'i bir kez build eder; altı OS/Python kombinasyonu bu aynı ZIP'i temiz kurulum, yayınlanmış gerçek V3.0.2 ve V3.1.0 paketlerinden ve `cad7953` ara kurulumundan geçiş, no-op, rollback ve kesinti/recover ile doğrular. PR çalışmaları yayın yapmaz.
+`VERSION` ve `docs/v3/releases/X.Y.Z.md` aynı sürümü taşımalıdır. [Release workflow](../../.github/workflows/release.yml) paketi bir kez üretir; aynı ZIP'i Ubuntu, macOS ve Windows'ta temiz kurulum, eski sürümlerden geçiş, rollback ve recover ile dener. PR çalışması yayın yapmaz.
 
-Main üzerinde manuel `workflow_dispatch` ve `publish=true`, testler yeşilse aynı bytes'ı önce draft olarak yükler, sonra stable/latest yayınlar ve yayınlanmış asset'i tekrar indirip doğrular. Var olan release'in üzerine yazılmaz; yeni sürüm numarası gerekir. Bu doğrulamadan sonra iş akışı, Discussions altındaki Announcements kategorisinde sürüme bağlı bir duyuru açar. Duyuru açılamazsa yayın geri alınmaz: adım uyarı verir, duyuru release sayfasından elle bağlanır. Opsiyonel global köprü (#41) V3.2.0 ile pakete girdi; kurulum ve güncelleme global ayarları değiştirmez ([GLOBAL-BRIDGE.md](GLOBAL-BRIDGE.md)).
+Yayın, main üzerinde elle `workflow_dispatch` ve `publish=true` ile yapılır: önce draft, sonra stable; ardından yayınlanan dosya tekrar indirilip doğrulanır. Var olan sürümün üzerine yazılmaz. Sonra Announcements duyurusu açılır; açılamazsa yayın geri alınmaz, duyuru release sayfasından elle bağlanır.
