@@ -128,7 +128,7 @@ class OpeningPriorityTest(unittest.TestCase):
 
     def test_latest_card_ignores_fenced_headings(self):
         card = '# Handoff\n## 2026-10-01\nLatest.\n```md\n## Example\n```\n'
-        self.assertEqual(companion.latest_handoff(card + '\n## 2026-09-30\nOld.'), card)
+        self.assertEqual(companion.handoff_card(card + '\n## 2026-09-30\nOld.'), card)
 
     def test_legacy_overview_keeps_pending_sentence_without_inventing_fields(self):
         text = ('## Açık konular\n### Bir\n**Durum (2026-10-01):** Deneme bitti. '
@@ -309,7 +309,7 @@ class OpeningPriorityTest(unittest.TestCase):
             elif path.name == 'Threads.md':
                 required += len(companion.thread_overview(body))
             elif path.name == 'Last-Session.md':
-                required += len(companion.latest_handoff(body))
+                required += len(companion.handoff_card(body))
             else:
                 required += min(40, len(body))
         budget = len(header) + required

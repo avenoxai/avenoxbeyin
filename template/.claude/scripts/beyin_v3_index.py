@@ -267,11 +267,6 @@ def last_applied(state):
     return _last_applied_rows(state)[0]
 
 
-def last_applied_root(state):
-    """Root-only directory keys the last committed sync kept out of the index, or none."""
-    return _last_applied_rows(state)[1]
-
-
 def _kept(state, keys, root_dir_keys, error, root_error):
     """(kept, root_kept): the names the last sync kept out that a damaged file may no longer list.
 

@@ -312,7 +312,7 @@ class RootExclusionTest(unittest.TestCase):
 
 
 class ResilienceAndFallbackTest(unittest.TestCase):
-    """Invalid root config never drops excluded_dirs, and last_applied_root preserves root scope."""
+    """Invalid root config never drops excluded_dirs, and the last applied root names preserve root scope."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='beyin-root-resilience-')
@@ -379,7 +379,7 @@ class ResilienceAndFallbackTest(unittest.TestCase):
         first = self.engine.sync()
         self.assertEqual(first['status'], 'succeeded')
         self.assertEqual(self.sources(), ['notlar/gercek.md', 'proje/tmp/derin.md'])
-        self.assertEqual(index_settings.last_applied_root(self.state), frozenset({'tmp', 'wallet'}))
+        self.assertEqual(index_settings._last_applied_rows(self.state)[1], frozenset({'tmp', 'wallet'}))
 
         for damaged in (
             b'{not json',
@@ -404,7 +404,7 @@ class ResilienceAndFallbackTest(unittest.TestCase):
                 self.assertEqual(doc['root_kept'], ['tmp', 'wallet'])
                 self.assertNotIn('sensitive_review', doc, 'Wallet in root_kept must stay omitted from sensitive_review')
 
-        # Partially valid file keeps readable entry AND falls back to last_applied_root for dropped entry.
+        # Partially valid file keeps readable entry AND falls back to the last applied root names for dropped entry.
         (self.state / 'index-root.json').write_text(
             json.dumps({'schema': 1, 'root_excluded_dirs': ['tmp', 'bad/entry']}), encoding='utf-8')
         partial = self.engine.sync()
@@ -643,7 +643,7 @@ class WarmSyncRootExclusionTest(unittest.TestCase):
             transition = transition_engine.sync()
             checked.assert_any_call('notlar/gercek.md')
         self.assertEqual(transition['index_exclusions']['pruned_dirs'], ['bos', 'tmp'])
-        self.assertEqual(index_settings.last_applied_root(self.state), frozenset({'bos', 'tmp'}))
+        self.assertEqual(index_settings._last_applied_rows(self.state)[1], frozenset({'bos', 'tmp'}))
 
         # A change to the depth list alone is noticed the same way.
         index_settings.save(self.state, self.vault, add=('bos',), root_remove=('bos',))

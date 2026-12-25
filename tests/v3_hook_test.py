@@ -1003,7 +1003,7 @@ class HookInstallerTest(unittest.TestCase):
                     self.assertEqual(response, {})
 
     def test_learning_declaration_reads_only_the_label_line(self):
-        declared = self.hook._has_declared_learning
+        from beyin_v3_learning import receipt_learning
         cases = {
             # Declared learnings the first regex missed.
             'Learned: WAL needs a 5 second busy timeout': True,
@@ -1029,7 +1029,7 @@ class HookInstallerTest(unittest.TestCase):
         }
         for summary, expected in cases.items():
             with self.subTest(summary=summary):
-                self.assertIs(declared(summary), expected)
+                self.assertIs(receipt_learning(summary)[0] == 'declared', expected)
 
     def test_stop_knowledge_reminder_accepts_human_knowledge_root(self):
         # The official template keeps human-curated knowledge in 🧠 500-Knowledge/ (or 500-Knowledge/).

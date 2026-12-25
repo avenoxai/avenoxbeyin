@@ -60,12 +60,12 @@ class LearningReviewTest(unittest.TestCase):
                         'Öğrenilen: HİÇBİRİ', 'Öğrenilen: yok (rutin)', 'Machine learning: examples',
                         'Learned: <one sentence>', 'Öğrenilen: <tek cümle>'):
             with self.subTest(summary=summary):
-                self.assertFalse(hook._has_declared_learning(summary))
-        self.assertFalse(hook._is_bare_no_learning('~~~\nÖĞRENİLEN: yok\n~~~'))
+                self.assertNotEqual(learning.receipt_learning(summary)[0], 'declared')
+        self.assertNotEqual(learning.receipt_learning('~~~\nÖĞRENİLEN: yok\n~~~')[0], 'bare_none')
         for summary in ('## ÖĞRENİLEN: Kayıt denetlendi', '- **Ders:** Sıralama değişti',
                         'KALICI ÖĞRENİM: yoklama tamamlanır', 'Learned: retry once'):
             with self.subTest(summary=summary):
-                self.assertTrue(hook._has_declared_learning(summary))
+                self.assertEqual(learning.receipt_learning(summary)[0], 'declared')
 
     def test_only_meaningful_label_content_can_trigger_learning(self):
         for text, kind in (
