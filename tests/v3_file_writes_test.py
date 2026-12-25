@@ -571,6 +571,16 @@ def hook_edit_window(state, vault, busy):
 
 
 @place()
+def lint_moc(state, vault, busy):
+    import beyin_v3_lint as module
+    path = vault / 'MOC.md'
+    path.write_bytes(b'eski')
+    busy()
+    module._replace_if_unchanged(path, b'yeni', module._snapshot(path)[1])
+    return path
+
+
+@place()
 def note_rewrite(state, vault, busy):
     import beyin_v3_note_metadata as module
     path = vault / 'not.md'
