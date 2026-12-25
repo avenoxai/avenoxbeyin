@@ -61,6 +61,15 @@ class ItemCodeTest(unittest.TestCase):
         self.assertNotIn('kira', live)
         self.assertIn('kira faturası ödenecek', (self.directory / 'Threads.md').read_text(encoding='utf-8'))
 
+    def test_a_heading_about_work_that_must_be_closed_is_open_work(self):
+        for heading in ('Kapanması gereken işler', 'Kapanmayanlar', 'Kapanacak işler'):
+            with self.subTest(heading):
+                section = f'## {heading}\n\n### Vergi\n- 31 Aralık beyanı\n\n'
+                text = self.threads('').replace('### Tez', section + '### Tez')
+                self.assertIn('31 Aralık beyanı', companion.excerpt('Threads.md', text))
+                _, live = self.compact('Threads.md', text)
+                self.assertIn('31 Aralık beyanı', live)
+
 
 if __name__ == '__main__':
     unittest.main()
