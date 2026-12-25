@@ -1729,7 +1729,7 @@ def lost_hook_entries(vault: Path, state: Path, lifecycle: dict) -> dict:
             if lifecycle.get("codex" if name.startswith(".codex/") else "claude", {}).get("events")}
 
 
-def _restore_hook_entries(vault: Path, state: Path) -> tuple:
+def _restore_hook_entries(vault: Path, state: Path, originals: dict | None = None) -> tuple:
     """Put the hook entries a file lost back beside what the user keeps there; the same rows as hook_reconcile's
     files, and the names of files whose `hooks` has a shape no client reads: those stay as they are."""
     rows, refused = [], []
@@ -1756,6 +1756,8 @@ def _restore_hook_entries(vault: Path, state: Path) -> tuple:
         if (path.read_bytes() if path.is_file() else None) != original:
             raise RuntimeError("Hook configuration changed during reconciliation; preserved")
         _write_hook_json(path, data)
+        if originals is not None:
+            originals.setdefault(name, original)
         rows.append({"file": name, "backup": backup, "added": list(lost),
                      "reconciled": sum(len(group["hooks"]) for groups in lost.values() for group in groups), "changes": []})
     return rows, refused
@@ -1793,7 +1795,8 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
         if name not in skipped:
             _local_hook_file(vault, vault / name)
     _local_hook_file(state, state / "v3-install.json")
-    restored, refused = _restore_hook_entries(vault, state)  # first, so an old path in the record is renewed below
+    reconciled_originals = {}
+    restored, refused = _restore_hook_entries(vault, state, originals=reconciled_originals)  # first, so an old path in the record is renewed below
     paths_report = hook_paths(vault, state, limit=None)
     if paths_report.get("status") == "not_installed":
         return {
@@ -1900,7 +1903,6 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     unreadable_files = []
     total_reconciled = 0
     all_new_commands = []
-    reconciled_originals = {}
     kept_windows = {}  # (event, managed handler number): commandWindows left for the other OS, for the recorded baseline too
 
     def rewrite(name, data):
@@ -2039,7 +2041,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
             backup_path = _backup_hook_file(path, original_bytes)
             _local_hook_file(vault, path)
             _write_unchanged(path, original_bytes, _hook_json(data), "Hook configuration changed after backup; preserved")
-            reconciled_originals[name] = original_bytes
+            reconciled_originals.setdefault(name, original_bytes)
             reconciled_files.append({
                 "file": name,
                 "backup": str(backup_path.relative_to(vault).as_posix()),
@@ -2125,7 +2127,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                 if name in files and isinstance(files[name], dict):
                     file_path = vault / name
                     baseline = base64.b64decode(files[name].get("installed_content") or "")
-                    original = reconciled_originals.get(name, b"")
+                    original = reconciled_originals.get(name) or b""
                     if not baseline and original and hashlib.sha256(original).hexdigest() == files[name].get("installed_hash"):
                         baseline = original  # an older record keeps only the hash: the bytes it names
                     # Never adopt user edits as installer-owned content.
@@ -2160,7 +2162,10 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                 kept = []
                 for name, data in reconciled_originals.items():
                     try:
-                        _files().write_file(vault / name, data)
+                        if data is None:
+                            (vault / name).unlink(missing_ok=True)
+                        else:
+                            _files().write_file(vault / name, data)
                     except OSError:
                         kept.append(name)
                 raise RuntimeError("v3-install.json could not be updated (" + str(exc) + "); " +
