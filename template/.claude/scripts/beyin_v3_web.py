@@ -287,20 +287,45 @@ class Core:
             row = db.execute('SELECT payload FROM records WHERE id=?', (ident,)).fetchone()
         return json.loads(row[0]) if row else None
 
+    def _excluded_source_checker(self):
+        """Live excluded_dirs predicate matching recap/triage; fails closed with 503."""
+        from beyin_v3_index import dir_key, exclusions
+        from beyin_v3_source_paths import EXCLUDED_DIRS
+        try:
+            excluded, report = exclusions(self.state, self.vault)
+        except (ValueError, RecursionError) as exc:
+            raise WebError(503, 'Dizin gizlilik ayarları okunamadı.') from exc
+        if report and report.get('error'):
+            raise WebError(503, 'Dizin gizlilik ayarları okunamadı.')
+        if not excluded:
+            return lambda source: False
+
+        def is_excluded(source):
+            if not isinstance(source, str) or not source:
+                return False
+            parts = Path(source).parts[:-1]
+            return any(dir_key(part) in excluded and part.casefold() not in EXCLUDED_DIRS for part in parts)
+
+        return is_excluded
+
     def visible_task(self, ident):
-        """A task only when retrieval itself would deliver it: never a private or stale one."""
+        """A task only when retrieval itself would deliver it: never a private, excluded or stale one."""
         store = self.store()
+        excluded = self._excluded_source_checker()
         record = self._row(store, ident) if isinstance(ident, str) else None
-        if not record or record.get('kind') != 'task':
+        if not record or record.get('kind') != 'task' or excluded(record.get('source')):
             return None
         eligible, _ = store._eligible('internal', records=[record])
         return eligible[0] if eligible and record['id'] not in store._superseded_ids() else None
 
     def tasks(self):
         store = self.store()
+        excluded = self._excluded_source_checker()
         records = store._records()
         superseded = store._superseded_ids(records)
-        tasks = [record for record in records if record.get('kind') == 'task' and record['id'] not in superseded]
+        tasks = [record for record in records
+                 if record.get('kind') == 'task' and record['id'] not in superseded
+                 and not excluded(record.get('source'))]
         eligible, stale = store._eligible('internal', records=tasks)
         from beyin_v3 import _status_word
         from beyin_v3_index import turkish_order
@@ -318,14 +343,19 @@ class Core:
         query = _line(query, 200)
         if len(query) < 2:
             return {'sonuclar': []}
+        excluded = self._excluded_source_checker()
         found = self.store().candidates(query, audience='internal', limit=SEARCH_LIMIT, due_tiebreak=True)
+        found = [r for r in found if not excluded(r.get('source'))]
         return {'sonuclar': [{'id': r['id'], 'baslik': _title(r), 'kaynak': r.get('source'),
                               'tur': _text(r.get('kind')), 'durum': _text(r.get('status')),
                               'ozet': _snippet(r.get('text'), query)} for r in found]}
 
     def record(self, ident):
         store = self.store()
+        excluded = self._excluded_source_checker()
         record = self._row(store, ident) if isinstance(ident, str) and ident else None
+        if record and excluded(record.get('source')):
+            raise WebError(404, 'Kayıt bulunamadı ya da bu görünümde gösterilmiyor')
         eligible, _ = store._eligible('internal', records=[record]) if record else ([], 0)
         if not eligible or record['id'] in store._superseded_ids():
             raise WebError(404, 'Kayıt bulunamadı ya da bu görünümde gösterilmiyor')
@@ -352,12 +382,14 @@ class Core:
         return {'makbuzlar': items, 'toplam': result.get('total', 0), 'gun': RECEIPT_DAYS}
 
     def review(self):
+        excluded = self._excluded_source_checker()
         triage_res = self.run('triage')
         store = self.store()
         records = store._records()
         superseded = store._superseded_ids(records)
         eligible, _ = store._eligible('internal', records=records)
-        eligible = [record for record in eligible if record['id'] not in superseded]
+        eligible = [record for record in eligible
+                    if record['id'] not in superseded and not excluded(record.get('source'))]
         by_source = {record['source']: record['id'] for record in eligible if record.get('source')}
 
         def with_preview(rows):
