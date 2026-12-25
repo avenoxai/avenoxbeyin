@@ -698,7 +698,9 @@ class WebWriteTest(WebFixture):
                 self.assertEqual((self.vault / source).read_bytes(), before)
         # A real conflict keeps the core's own message.
         response, body = self.request('POST', '/api/gorev/durum', headers, {'id': 'acik-gorev', 'revizyon': 7, 'durum': 'done'})
-        self.assertEqual((response.status, json.loads(body)['mesaj']), (409, 'revision conflict'))
+        self.assertEqual((response.status, json.loads(body)['mesaj']), (
+            409, 'revision conflict: the current revision is 1. Reread the task, then use the current revision as '
+                 'expected_revision'))
 
     def test_a_write_from_the_page_is_not_the_launching_agent_sessions_edit(self):
         # Started from a Claude Code Bash tool, the server inherits that session's id (#212).

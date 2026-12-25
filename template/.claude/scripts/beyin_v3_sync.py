@@ -613,7 +613,7 @@ def header_hides(text, allowed=('public', 'internal'), trust=False):
         return bool(found)
     lines = text.lstrip('\ufeff').splitlines()[1:]
     # Without a closing --- the rest of the note would count as header: a thousand lines of it are enough.
-    lines = lines[:next((i for i, line in enumerate(lines) if line.strip() == '---'), 1000)]
+    lines = lines[:next((i for i, line in enumerate(lines) if line.rstrip() == '---'), 1000)]
     # Each property on its own, with its list: `tags:` and `- gizli` say it together.
     if any(hides(f'---\n{part}\n---\n') for part in re.split(r'\n(?=[^\s-])', '\n'.join(lines))):
         return True
@@ -703,6 +703,10 @@ def _parse_header(text):
     header_lines = header.splitlines()
     offset = 1 + next((i for i in range(1, end) if lines[i].strip()), 1)  # blank lines were stripped
     metadata, properties = _yaml_header(header_lines, offset)
+    if lines[end][0] in ' \t' and properties and _BLOCK_START.fullmatch(
+            header_lines[properties[-1][4] - offset].partition(':')[2].strip()):
+        # Text of the block to every other reader: a `visibility: private` below it must not be lost.
+        raise ValueError(f'unsupported YAML metadata: line {end + 1}; write the closing --- at the start of its line')
     metadata, changed = _typed_fields(metadata)
     if changed:
         properties = [(key, spaced, fresh or key in changed, block, number)

@@ -532,6 +532,17 @@ class PrivacyFrontmatterTest(unittest.TestCase):
             plain.write_bytes('---\nbaşlık: Gizli Bahçe\n---\nAçık '.encode() + tail)
             self.assertEqual(_withheld_refs(self.vault, self.state, ['knowledge/b.md']), [])
 
+    def test_an_indented_rule_inside_a_text_block_does_not_end_the_header(self):
+        for block in ('|', '>', '|-'):
+            for line in ('  Metin\n  ---', '  ---'):
+                with self.subTest(block=block, line=line):
+                    text = f'---\ndescription: {block}\n{line}\nvisibility: private\n---\nZirkon GIZLI.\n'
+                    note = self.write_note('knowledge/blok.md', text)
+                    self.engine.sync()
+                    self.assertEqual(self.records(), [])
+                    self.assertTrue(beyin_v3_sync.header_hides(text))
+                    self.assertFalse(beyin_v3_triage._scan_allowed(note, self.vault, frozenset()))
+
     def test_doctor_and_audit_do_not_name_a_private_note_in_another_encoding(self):
         import os
         from beyin_v3_hygiene import cap_scan, closed_tasks
