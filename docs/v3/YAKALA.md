@@ -573,7 +573,7 @@ Pencere tkinter ister. tkinter olmayan ya da Tk'si başlamayan Python'da (bazı 
 Tk'siz Windows) Hatırla yarım bir pencere açmaz, "burada kullanılamıyor" der. Pencereden açıldıysa
 bunu sistem iletişim kutusuyla söyler; Linux'ta bunun için kdialog ya da zenity gerekir, ikisi de
 yoksa hiçbir şey görünmez ve nedeni görmek için terminalde `beyin.py yakala hatirla` çalıştırmak
-gerekir. Terminalden aynı aramayı `beyin.py context --no-sync "iki kelime"` ile
+gerekir. Terminalden aynı aramayı `beyin.py context "iki kelime"` ile
 yapabilirsin, orada gizli notlar çıkmaz. Kısayol başka bir uygulamada kayıtlıysa ya da dinleyici
 kurulu değilse `beyin.py yakala hatirla` komutu yine çalışır. Windows'ta Hatırla penceresi Yakala
 gibi yönetilen çerçevesiz pencere olarak açılır; üstteki özel başlık satırından sürüklenip
