@@ -147,12 +147,26 @@ class FirstAnswerTest(Case):
         record = next(item for item in found['records'] if item['source'] == 'notes/ornek-piknik.md')
         self.assertIn('g\u00f6lgelik masalar\u0131', record['text'])
 
-    def test_a_new_identity_folder_brings_one_first_message(self):
+    def test_only_a_new_identity_gets_the_first_message(self):
         installer = load(INSTALLER, 'ilk_mesaj_kurucu')
-        for status, expected in (('initialized', 1), ('existing', 0), ('needs_attention', 0)):
-            with self.subTest(status=status):
-                lines = installer.install_lines({'companion': {'status': status}}, self.old)
-                self.assertEqual(sum('Beni tan\u0131mak' in line for line in lines), expected)
+
+        def suggestions(vault, state):
+            with installer.runtime_modules():
+                companion = installer._seed_companion(vault, state)
+            lines = installer.install_lines({'companion': companion}, vault)
+            return sum('Beni tan\u0131mak' in line for line in lines)
+
+        self.assertEqual(suggestions(self.old, self.state), 1)
+        self.assertEqual(suggestions(self.old, self.state), 0)
+        (self.old / 'Echo').mkdir()  # two possible identity folders
+        self.assertEqual(suggestions(self.old, self.base / 'ambiguous'), 0)
+        # On another computer the notes arrive without the local state folder.
+        for identity in ('Core.md', 'Soul.md'):
+            with self.subTest(identity=identity):
+                vault = self.base / identity / 'Kasa'
+                (vault / 'Companion').mkdir(parents=True)
+                (vault / 'Companion' / identity).write_text('Bana Ece de.\n', encoding='utf-8')
+                self.assertEqual(suggestions(vault, vault.parent / 'state'), 0)
 
 
 class HookAfterRenameTest(Case):
