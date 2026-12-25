@@ -1,5 +1,6 @@
 """Unit tests for advisory memory auditor (Issue #372 & RFC #368)."""
 from datetime import datetime, timezone
+import itertools
 import json
 import os
 from pathlib import Path
@@ -1352,6 +1353,27 @@ class TemplatePairInvariantTest(unittest.TestCase):
         self.assertEqual(len(runs[0]), 20)
         self.assertEqual(runs[0], sorted(runs[0]))
         self.assertEqual(runs[1:], [runs[0]] * 2)
+
+    def test_limit_keeps_a_copy_before_notes_contained_in_a_larger_one(self):
+        # Six short notes sit inside one large note and two notes are near copies: every pair has
+        # overlap 1.0, only jaccard tells them apart, and the copies come last by path.
+        tmp = tempfile.TemporaryDirectory(prefix='v3-audit-copy-')
+        self.addCleanup(tmp.cleanup)
+        vault = Path(tmp.name).resolve()
+        (vault / 'knowledge').mkdir()
+        blocks = [[f'k{b}{i}x' for i in range(10)] for b in range(4)]
+        copy = [f'z{i}y' for i in range(30)]
+        notes = {'a-buyuk': sum(blocks, []), 'z-kopya1': copy, 'z-kopya2': copy + ['z30y', 'z31y']}
+        for i, (one, two) in enumerate(itertools.combinations(blocks, 2)):
+            notes[f'b-kucuk{i}'] = one + two
+        for name, words in notes.items():
+            (vault / 'knowledge' / f'{name}.md').write_text(
+                f'---\ntitle: {words[0]}\ncreated: 2026-01-01\n---\n{" ".join(words)}\n', encoding='utf-8')
+        every = audit_module.audit_memory(vault)['findings']
+        self.assertEqual([f['overlap'] for f in every], [1.0] * 7)
+        kept = audit_module.audit_memory(vault, limit=5)['findings']
+        self.assertEqual((kept[0]['older_note'], kept[0]['newer_note']),
+                         ('knowledge/z-kopya1.md', 'knowledge/z-kopya2.md'))
 
 
 if __name__ == '__main__':
