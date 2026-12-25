@@ -553,7 +553,28 @@ WINDOW_TITLE = 'Beyin: klasörü bağla'
 NO, YES = 'Vazgeç', 'Bağla'
 
 
+_DIALOG_ENV_ALLOW = frozenset({
+    'PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE',
+    'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TMPDIR', 'TEMP', 'TMP',
+    'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ',
+    'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR',
+    'DBUS_SESSION_BUS_ADDRESS', 'XDG_SESSION_TYPE', 'XDG_CURRENT_DESKTOP',
+    'DESKTOP_SESSION', 'GNOME_DESKTOP_SESSION_ID', 'KDE_FULL_SESSION', 'KDE_SESSION_VERSION',
+    'TCL_LIBRARY', 'TK_LIBRARY', 'FONTCONFIG_PATH', 'FONTCONFIG_FILE',
+    'GDK_SCALE', 'QT_QPA_PLATFORM',
+})
+
+
+def _dialog_env():
+    """Minimal environment for GUI confirmation dialogs; never leak secrets or loaders."""
+    env = {k: v for k, v in os.environ.items() if k.upper() in _DIALOG_ENV_ALLOW}
+    if os.name == 'nt':
+        env['NoDefaultCurrentDirectoryInExePath'] = '1'
+    return env
+
+
 def _run(argv, **options):
+    options.setdefault('env', _dialog_env())
     if os.name == 'nt':  # pragma: no cover - Windows only
         options['creationflags'] = 0x08000000  # CREATE_NO_WINDOW: no console flash, Tk still shows
     return subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, timeout=600, **options)
