@@ -60,9 +60,10 @@ def read_calls(state):
 
 def _read_status(state_path):
     """Salt okunur Jev durum özeti; env_file veya ortam değişkeni kimliklerine asla bakmaz."""
-    disabled = (state_path / 'jev.disabled').exists() or os.environ.get('BEYIN_JEV_DISABLE') == '1'
+    kill_marker = state_path / 'jev.disabled'
+    disabled = kill_marker.exists() or kill_marker.is_symlink() or os.environ.get('BEYIN_JEV_DISABLE') == '1'
     cfg_path = state_path / 'jev.json'
-    if not cfg_path.exists():
+    if not cfg_path.exists() and not cfg_path.is_symlink():
         return {'mode': 'off', 'saved_mode': 'off', 'configured': False, 'kill_switch': disabled}
     raw = None
     if not cfg_path.is_symlink():
