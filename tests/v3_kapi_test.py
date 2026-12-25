@@ -1449,6 +1449,21 @@ class BridgeKapiTest(Base):
         self.assertEqual(kapi.unlink(self.state, nfc)['status'], 'unlinked')
 
 
+class PipedOutputTest(Base):
+    def test_piped_text_is_utf8_whatever_the_code_page(self):
+        vault = self.root / 'Beyin'
+        vault.mkdir()
+        installed = install(vault, self.root / 'state', self.env)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        env = dict(self.env, PYTHONIOENCODING='cp1252')
+        for arguments, stream in ((['durum'], 'stdout'), (['bagla', str(self.root / 'ışık yok')], 'stderr')):
+            with self.subTest(command=arguments[0]):
+                result = subprocess.run([sys.executable, str(vault / 'beyin.py'), *arguments], env=env,
+                                        capture_output=True, cwd=str(vault), timeout=120, stdin=subprocess.DEVNULL)
+                text = getattr(result, stream).decode('utf-8')
+                self.assertIn('Kapı' if stream == 'stdout' else 'ışık yok', text)
+
+
 class KurHumanErrorTest(unittest.TestCase):
     def lines(self, error):
         result = {'clients': [{'harness': 'claude', 'hooks': 'error', 'error': error}]}

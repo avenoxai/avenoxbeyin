@@ -1283,6 +1283,11 @@ def _print(text, stream):
 
 
 def main(argv, vault, state, as_json=False):
+    # A pipe on Windows takes the ANSI code page: an agent reading `kapi baglam` or `durum` got
+    # mojibake, or "?" for ı and ş. Redirected output is UTF-8, as for other commands (#594).
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure') and not stream.isatty():
+            stream.reconfigure(encoding='utf-8', errors='replace')
     parser = argparse.ArgumentParser(prog='beyin.py', description='Kapı: proje klasörünü Beyin\'e bağla')
     sub = parser.add_subparsers(dest='command', required=True)
     add = sub.add_parser('bagla', help='Bu klasörü (ya da içinde olduğu git deposunu) bağla; onay penceresi açar')
