@@ -1687,7 +1687,7 @@ browser cookie alma veya protokol izni genisletme onerilmez.
 | X, Reddit, GitHub, makale | Defuddle; yoksa düz HTTP ile metin |
 | Mail | Seçili metin ya da Web Clipper metni; tamamı için ajanın Gmail/Outlook bağlantısı |
 | PDF, metin dosyası | `pdftotext` ya da doğrudan okuma; görselleri ajan açar |
-| PDF gibi bir dosyaya giden bağlantı | İndirilmez; kart `hata` olur ve dosyayı indirip dosya olarak yakalamanı söyler |
+| PDF gibi bir dosyaya giden bağlantı | İndirilmez; kart `hata` olur (kısa Web Clipper metni varsa o kullanılır) ve dosyayı indirip dosya olarak yakalamanı söyler |
 | DOCX dosyası | Metin ve tablo hücreleri yerel olarak okunur; görsel, ek içerik veya metinsiz belge ajan incelemesine bırakılır, eksik kalan kısım kartın `uyari` alanında yazar |
 
 Yalnızca boşluk, sekme, sayfa sonu veya satır sonu içeren DOCX paragrafları yok sayılır. Kartın tek eki metin çıkarılamayan bir DOCX ise Yakala kartı `ajan-okusun` olarak işaretler.

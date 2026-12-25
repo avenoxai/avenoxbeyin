@@ -2647,7 +2647,8 @@ def _table_text(parts):
 
 # What a text box that asks who you are is called: ASP.NET writes most of them as type=text.
 _IDENTITY_FIELD = re.compile(r'mail|e-?posta|phone|telefon|gsm|sms|user.?name|login|kullan[ıi]c[ıi]|kimlik|tckn|one-time|\botp|verif|'
-                             r'do[ğg]rulama|onay.?kod|captcha|g[üu]venlik', re.I)
+                             r'do[ğg]rulama|onay.?kod|captcha|g[üu]venlik|[şs]ifre|parola|password|[üu]ye.?no|tc.?(?:no|kimlik)|'
+                             r'txt(?:tc|user|pin)', re.I)
 _NEWSLETTER_FIELD = re.compile(r'b[üu]lten|newsletter|footer', re.I)  # an e-mail box that any page can carry
 _NO_TEXT_BOX = {'hidden', 'submit', 'button', 'image', 'reset', 'checkbox', 'radio', 'search', 'file'}
 
@@ -2968,6 +2969,7 @@ def _fit_text(text, budget):
 # Goes into the card's `uyari`, which is how a later run knows the card.
 _PAGE_MISSING = 'Sayfa alinamadi; karttaki kisa Web Clipper metni kullanildi.'
 _PAGE_RETRY = ' Sayfayi yeniden denemek icin: yakala isle --tekrar'
+_FILE_LINK = 'Bu baglanti bir sayfa degil, dosya (PDF gibi); dosyayi indirip dosya olarak yakala.'
 
 
 def _page_missing(meta):
@@ -2976,8 +2978,11 @@ def _page_missing(meta):
 
 
 def _other_warning(meta):
-    """The card's `uyari` without the text above: what the user or another tool wrote there stays."""
-    return str(meta.get('uyari') or '').replace(_PAGE_MISSING + _PAGE_RETRY, '').replace(_PAGE_MISSING, '').strip() or None
+    """The card's `uyari` without the texts above: what the user or another tool wrote there stays."""
+    text = str(meta.get('uyari') or '')
+    for own in (_PAGE_MISSING + _PAGE_RETRY, _PAGE_MISSING, _FILE_LINK):
+        text = text.replace(own, '')
+    return text.strip() or None
 
 
 def _with_clip(clipped, text):
@@ -3152,13 +3157,15 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
             text, note = _with_clip(clipped, text)
             return text, 'http', note
         if clip:
+            if kind == 'pdf' or info.get('dosya'):  # trying again would only find the file again
+                warning, clip = _FILE_LINK, (clipped, 'web-clipper', ' '.join(filter(None, (legacy, _FILE_LINK))))
             info.clear()  # nothing of the failed attempts describes the clip
             info['uyari'] = ' '.join(filter(None, (_other_warning(meta), warning)))
             return clip
         if info.get('ag_engeli'):
             return None, None, 'Sayfa yerel veya ozel bir ag adresine yonlendirdi; Yakala o adrese baglanmadi.'
         if kind == 'pdf' or info.get('dosya'):
-            return None, None, 'Bu baglanti bir sayfa degil, dosya (PDF gibi); dosyayi indirip dosya olarak yakala.'
+            return None, None, _FILE_LINK
         return None, None, 'Sayfa alinamadi (giris gerekebilir); Web Clipper ile sayfa acikken yakala.'
     return _section(body, 'Secim') or None, 'metin', None
 

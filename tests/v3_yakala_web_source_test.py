@@ -221,7 +221,8 @@ class PageShapeTest(WebSourceCase):
         # None of these has a password field, and each has more text than the 200 characters a page needs.
         login = '<h1>Devam etmek için giriş yap</h1>%s' + self.PRIVACY + '<button>Kod gönder</button>'
         fields = ('<input type="email" name="u">', '<input type=TEL>', '<input name="email">', '<input autocomplete="one-time-code">',
-                  '<input type="text" name="ctl00$Icerik$txtGiris" placeholder="Kullanıcı adı">', '<div data-sitekey="x"></div>')
+                  '<input type="text" name="ctl00$Icerik$txtGiris" placeholder="Kullanıcı adı">', '<input type="text" name="ctl00$txtTCNo">',
+                  '<input type="text" name="txtSifre">', '<input type="text" name="uyeNo">', '<div data-sitekey="x"></div>')
         shapes = [(field + tail, '<form action="/giris">' + state + login % field + tail)
                   for field in fields for state, tail in (('', '</form>'), (self.STATE, '</form>'), ('', ''))]
         shapes += [('consent', '<form class="consent"><h1>Devam etmeden önce</h1><p>Çerez kullanıyoruz.</p>' + self.PRIVACY
@@ -308,8 +309,7 @@ class ShortClipTest(WebSourceCase):
 
     def test_the_clip_is_used_when_the_page_cannot_be_fetched(self):
         self.page('/ornek/status/1', '<html><div id="react-root"></div></html>')
-        self.page('/rapor.pdf', b'%PDF-1.4 fixture', 'application/pdf')
-        for name, url in (('tweet', 'http://x.example/ornek/status/1'), ('yok', SITE + '/yok'), ('pdf', SITE + '/rapor.pdf')):
+        for name, url in (('tweet', 'http://x.example/ornek/status/1'), ('yok', SITE + '/yok')):
             with self.subTest(name=name):
                 path = self.clip(name, url, self.TWEET)
                 entry, text = self.process(name)
@@ -321,6 +321,16 @@ class ShortClipTest(WebSourceCase):
                 before = path.read_bytes()
                 again, text = self.process(name)  # a second run tries again and keeps card and record
                 self.assertEqual((again, text, path.read_bytes()), (entry, self.TWEET, before))
+
+    def test_a_clip_of_a_file_link_says_to_capture_the_file(self):
+        self.page('/rapor.pdf', b'%PDF-1.4 fixture', 'application/pdf')
+        path = self.clip('pdf', SITE + '/rapor.pdf', self.TWEET)
+        for _ in range(2):  # the second run adds nothing
+            entry, text = self.process('pdf')
+            self.assertEqual((entry['durum'], text), ('cikarildi', self.TWEET))
+            self.assertEqual(entry['not'].count('dosyayi indirip dosya olarak yakala'), 1)
+            self.assertNotIn('--tekrar', path.read_text(encoding='utf-8'))
+        self.assertEqual(yakala.process(self.vault, retry=True, state=self.state)['kartlar'], [])  # a file stays a file
 
     def test_the_page_is_fetched_once_the_site_is_back(self):
         page = '<html><article><h1>Uzun yazı</h1><p>Ajana iş verirken önce bitiş ölçütünü yaz, sonra işi anlat; tersi hep ' \
@@ -387,16 +397,6 @@ class ShortClipTest(WebSourceCase):
         entry, text = self.process('mail')
         self.assertEqual((entry['durum'], entry.get('yontem'), text), ('cikarildi', 'web-clipper', mail))
         self.assertNotIn('uyari', yakala.find_card(self.vault, 'mail', self.state)['meta'])  # there is no page to miss
-        self.clip('bos', 'https://mail.google.com/mail/u/0/#inbox/y', '')
-        self.assertEqual(self.process('bos')[0]['durum'], 'hata')
-        self.assertEqual(self.asked, [])
-
-    def test_a_fetched_page_without_the_clip_does_not_replace_it(self):
-        self.page('/uye', self.LOGIN)
-        self.clip('uye', SITE + '/uye', self.TWEET)
-        entry, text = self.process('uye')
-        self.assertEqual((entry['durum'], entry.get('yontem')), ('cikarildi', 'http'))
-        self.assertLess(text.index(self.TWEET), text.index('hesabınla giriş yap'))
         # Text selected in the same mail later is read together with the clip.
         url = 'https://mail.google.com/mail/u/0/#inbox/x'
         self.assertEqual(yakala.capture(self.vault, url=url, text='Saat değişti: 15:00', state=self.state)['id'], 'mail')
@@ -404,10 +404,10 @@ class ShortClipTest(WebSourceCase):
             entry, text = self.process('mail')
             self.assertIn(mail, text)
             self.assertIn('Saat değişti: 15:00', text)
-        self.assertIn('giris sayfasi olabilir', entry['not'])
+        self.clip('bos', 'https://mail.google.com/mail/u/0/#inbox/y', '')
+        self.assertEqual(self.process('bos')[0]['durum'], 'hata')
+        self.assertEqual(self.asked, [])
 
-    def test_a_fetched_page_that_holds_the_clip_is_the_text(self):
-        self.page('/acik', '<html><p>Ajana iş verirken önce <b>bitiş ölçütünü</b> yaz, sonra <a href="/is">işi anlat</a>; '
     def test_an_older_card_that_may_hold_several_mails_says_so(self):
         first = 'https://mail.yandex.com.tr/?uid=1#message/12'
         card = yakala.capture(self.vault, url=first, text='Birinci mail', state=self.state)
@@ -418,6 +418,16 @@ class ShortClipTest(WebSourceCase):
         self.assertIn('Ikinci mail', text)
         self.assertIn('baska bir maile ait olabilir', entry['not'])
 
+    def test_a_fetched_page_without_the_clip_does_not_replace_it(self):
+        self.page('/uye', self.LOGIN)
+        self.clip('uye', SITE + '/uye', self.TWEET)
+        entry, text = self.process('uye')
+        self.assertEqual((entry['durum'], entry.get('yontem')), ('cikarildi', 'http'))
+        self.assertLess(text.index(self.TWEET), text.index('hesabınla giriş yap'))
+        self.assertIn('giris sayfasi olabilir', entry['not'])
+
+    def test_a_fetched_page_that_holds_the_clip_is_the_text(self):
+        self.page('/acik', '<html><p>Ajana iş verirken önce <b>bitiş ölçütünü</b> yaz, sonra <a href="/is">işi anlat</a>; '
                            'tersi hep dağılıyor.</p>' + BODY + '</html>')
         self.clip('acik', SITE + '/acik', self.TWEET)
         entry, text = self.process('acik')
