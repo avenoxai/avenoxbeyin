@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -184,6 +185,18 @@ class ContextListModeTest(unittest.TestCase):
         self.assertTrue(tr_rec['text_truncated'])
         self.assertIn('budama', tr_rec['text'].lower())
         self.assertTrue(tr_rec['text'].startswith('...'), tr_rec['text'])
+
+    def test_snippet_finds_words_in_a_decomposed_note(self):
+        """A note saved in NFD must center on the match like its NFC twin, not show its opening."""
+        import beyin_v3 as runtime
+        filler = "Genel dolgu cümlesi burada duruyor. " * 20
+        for form in ("NFC", "NFD"):
+            with self.subTest(form):
+                text = unicodedata.normalize(form, filler + "\nZümrüt küpe vitrinde.\n" + filler)
+                snippet, truncated = runtime._list_snippet(text, query="zümrüt küpe", max_chars=150)
+                self.assertTrue(truncated)
+                self.assertIn("Zümrüt küpe", unicodedata.normalize("NFC", snippet))
+                self.assertLessEqual(len(snippet), 150)
 
     def test_short_note_is_not_marked_truncated_and_title_fallback_uses_h1(self):
         (self.vault / 'notes/short-h1.md').write_text(

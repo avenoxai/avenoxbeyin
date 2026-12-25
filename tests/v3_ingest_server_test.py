@@ -185,6 +185,29 @@ class IngestServerTest(unittest.TestCase):
         with self.assertRaisesRegex(OSError, 'unrelated I/O failure'):
             handler._send_json(200, {'status': 'ok'})
 
+    def test_utf8_bom_is_not_part_of_the_capture(self):
+        server = ingest_server.create_server(self.vault, port=0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f'http://127.0.0.1:{server.server_address[1]}/ingest'
+        note = '{"title":"Liste","text":"süt al"}'
+        for media_type, sent, heading in (('application/json', note, '# Liste'),
+                                          ('text/plain', note, '# Liste'),
+                                          ('text/plain', '# Toplantı notu\r\nsüt al', '# Toplantı notu'),
+                                          ('text/plain', 'süt \ufeff al', '# süt \ufeff al')):
+            with self.subTest(media_type=media_type, sent=sent):
+                request = urllib.request.Request(url, data=('\ufeff' + sent).encode('utf-8'),
+                                                 headers={'Content-Type': media_type})
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    saved = (self.vault / json.load(response)['file']).read_text(encoding='utf-8')
+                body = saved.split('---\n', 2)[2].strip()
+                self.assertEqual(body.splitlines()[0], heading)
+                self.assertIn('süt', body)
+                # Only the leading mark goes; one inside the text stays (title line and body).
+                self.assertEqual(body.count('\ufeff'), 2 * sent.count('\ufeff'))
+
     def test_symlink_default_inbox_cannot_create_external_file(self):
         outside = Path(self.tmp.name) / 'outside'
         outside.mkdir()

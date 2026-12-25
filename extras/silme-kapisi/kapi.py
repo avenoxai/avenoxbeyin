@@ -31,6 +31,7 @@ EV = os.path.expanduser('~').replace('\\', '/')
 SOZ = re.compile(r"""^\s*KULLANICI_SOZU=(?:'((?:[^']|'\\'')*)'|"([^"$`\\]*)")\s+""")
 ATAMA = re.compile(r'([A-Za-z_]\w*)(?:\[[^\]]*\])?(\+?)=')
 SQL = re.compile(r'\b(?:DROP\s+(?:TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE)\b', re.IGNORECASE)
+BITISIK_SQL = re.compile(r'^-[A-Za-z\d]*?[ce](?=\s*(?:DROP|DELETE|TRUNCATE)\b)', re.IGNORECASE)  # mysql -e"DROP TABLE x"
 # Ayrıştırmaya değer metin; hiçbiri yoksa yazının içinde komut aranmaz
 IPUCU = re.compile(r'\b(?:rm|shred|git|find|fd|fdfind|systemctl|crontab)\b|[$`]')
 KABA = re.compile(r"""(?:^|[\s;&|('"`/])(?:rm|shred)\s|\s-delete\b|\breset\s+--hard|\bpush\s[^\n]*(?:--force|\s-f)""")
@@ -494,9 +495,15 @@ def kap(args, d, giris):
     kalan = ayir(args[yer + 1:], KAP_DEGERLI)[1][1:]
     ayrac = next((i for i, s in enumerate(kalan) if s.yazi == '--'), None)
     kalan = kalan[ayrac + 1:] if ayrac is not None else kalan
-    if kalan:
-        komutu_denetle(list(kalan), d.kopya(uzak=True), giris)
-    return None
+    # Çıktısı da geçer: docker exec web echo "rm x" | bash
+    return komutu_denetle(list(kalan), d.kopya(uzak=True), giris) if kalan else None
+
+
+def compose(args, d, giris):
+    """docker-compose, podman-compose: exec docker'daki gibidir; exec yoksa girdisi yine denetlenir."""
+    if not any(s.yazi == 'exec' for s in args[:12]):
+        giris.calissin(d, govde=False)
+    return kap(args, d, giris)
 
 
 def rm(args, d, giris):
@@ -608,6 +615,11 @@ def git(args, d, giris):
     argumanlari_denetle(kalan, d)  # git submodule foreach 'rm x'
 
 
+def sql_argumani(yazilar):
+    """Argümanlarda silen SQL var mı; seçeneğe bitişik yazılan ifade (psql -c"...") seçeneksiz okunur."""
+    return SQL.search(' '.join(BITISIK_SQL.sub('', y) for y in yazilar))
+
+
 def veritabani(args, d, giris):
     """Geçici sqlite dosyasında SQL serbesttir; başka veritabanı açan ya da kabuğa çıkan ifade değildir."""
     yazilar = [s.yazi for s in args]
@@ -615,7 +627,7 @@ def veritabani(args, d, giris):
     dosyalar = [s.yazi for s in ayir(args, {'-cmd', '-separator', '-init'})[1]]
     if dosyalar and silinebilir(dosyalar[0], d) and not re.search(r'attach|\.(?:sh|sys|open)', ifade, re.IGNORECASE):
         return
-    if SQL.search(' '.join(yazilar)):
+    if sql_argumani(yazilar):
         raise Durdu('veritabanı silme')
     argumanlari_denetle(args, d)
     giris.calissin(d)
@@ -627,7 +639,7 @@ def sqlite(args, d, giris):
 
 
 def sunucu_veritabani(args, d, giris):
-    if SQL.search(' '.join(s.yazi for s in args)):
+    if sql_argumani(s.yazi for s in args):
         raise Durdu('veritabanı silme')
     argumanlari_denetle(args, d)
     giris.calissin(d)
@@ -700,7 +712,7 @@ KOMUTLAR = {'rm': rm, 'shred': shred, 'find': find, 'fd': fd, 'fdfind': fd, 'git
             'touch': touch, 'cp': cp, 'for': dongu, 'select': dongu, 'case': lambda *_: None, 'read': oku, 'mapfile': oku, 'unset': oku,
             'sqlite3': sqlite, 'at': kabuk, 'batch': kabuk,
             **dict.fromkeys(('export', 'declare', 'local', 'readonly', 'typeset'), bildir), **dict.fromkeys(KABUKLAR, kabuk),
-            **dict.fromkeys(('docker', 'podman', 'kubectl'), kap), **dict.fromkeys(VERITABANI - {'sqlite3'}, sunucu_veritabani)}
+            **dict.fromkeys(('docker', 'podman', 'kubectl'), kap), **dict.fromkeys(('docker-compose', 'podman-compose'), compose), **dict.fromkeys(VERITABANI - {'sqlite3'}, sunucu_veritabani)}
 
 
 def neden(komut, cwd=None):

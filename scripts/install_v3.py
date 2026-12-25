@@ -637,6 +637,18 @@ def encoded_script(command):
         return ""
 
 
+def _replace(source, destination):
+    """os.replace; a target another program holds open for a moment on Windows gets the updater's short retries."""
+    try:
+        os.replace(source, destination)
+    except PermissionError as exc:
+        if getattr(exc, "winerror", None) not in (5, 32, 33):
+            raise
+        spec = importlib.util.spec_from_file_location("beyin_install_replace", ROOT / "template/.claude/scripts/beyin_v3_update.py")
+        updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
+        updater._safe_replace(source, destination)
+
+
 def atomic(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=".beyin-install-")
@@ -645,7 +657,7 @@ def atomic(path, data):
             out.write(data)
             out.flush()
             os.fsync(out.fileno())
-        os.replace(name, path)
+        _replace(name, path)
     finally:
         if os.path.exists(name):
             os.unlink(name)
@@ -1801,23 +1813,32 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     # same input we merged, or the stale plan would silently discard that edit.
     merge_inputs = {}
 
+    # "This file" and no more: a recovered earlier update or an index option may already have written.
+    def merge_text(path, raw, encoding="utf-8"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeError as exc:
+            raise ValueError(path.relative_to(vault).as_posix() + " is not UTF-8; save it as UTF-8, then run "
+                             "the install or update again. This file was not changed.") from exc
+
     def read_for_merge(path, encoding="utf-8", missing=""):
         raw = held(path)
         merge_inputs.setdefault(path.resolve(), raw)
         if raw is None:
             return missing
         # Preserve read_text's universal newlines while comparing the original bytes.
-        return io.StringIO(raw.decode(encoding), newline=None).read()
+        return io.StringIO(merge_text(path, raw, encoding), newline=None).read()
 
-    def json_for_merge(path, missing=""):
-        """A client's hook file as an object. A slip in a hand edit is reported with the file it is in."""
+    def read_json_for_merge(path, missing=""):
+        text = read_for_merge(path, "utf-8-sig", missing)
         try:
-            data = json.loads(read_for_merge(path, "utf-8-sig", missing))
-            if not isinstance(data, dict):
-                raise ValueError("expected an object")
-        except ValueError as exc:
-            raise ValueError(path.relative_to(vault).as_posix() + " is not valid JSON (" + str(exc) +
-                             "). Nothing was changed: correct that file, then run this again") from exc
+            data = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(path.relative_to(vault).as_posix() + " is not valid JSON: " + str(exc) +
+                             "; fix the file, then run the install or update again. This file was not changed.") from exc
+        if not isinstance(data, dict):
+            raise ValueError(path.relative_to(vault).as_posix() + " is not a JSON object ({...}); fix the file, "
+                             "then run the install or update again. This file was not changed.")
         return data
 
     # The hook files are the user's, and Windows PowerShell 5.1 (Set-Content -Encoding UTF8) and
@@ -1828,7 +1849,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         slots = {}
         previous = manifest.get("commands", [])
         path = vault / name
-        data = json_for_merge(path, "{}")
+        data = read_json_for_merge(path, "{}")
         hooks = data.setdefault("hooks", {})
         # A local opt-in belongs to this exact runner, never a foreign vault or user hook.
         posix, windows = commands([sys.executable, hook, "--vault", vault, "--state", state, "--harness", harness])
@@ -1887,14 +1908,14 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     # Claude merges checked-in and local settings; retire only recognized legacy adapters.
     path = vault / ".claude/settings.json"
     if ".claude/settings.json" not in inactive and held(path) is not None:
-        data = json_for_merge(path)
+        data = read_json_for_merge(path)
         for event, groups in data.get("hooks", {}).items():
             data["hooks"][event] = [dict(group, hooks=remaining) for group in groups
                                      if (remaining := [h for h in group.get("hooks", []) if not managed_handler(h, manifest.get("commands", []), kept, vault, foreign(".claude/settings.json", event))])]
         add(".claude/settings.json", jbytes(data))
         hook_views[".claude/settings.json"] = data
     path = vault / ".agents/hooks.json"
-    data = json_for_merge(path, "{}")
+    data = read_json_for_merge(path, "{}")
     legacy = data.pop("avenox-beyin", None)
     if "harnesses/antigravity" in user_excluded:
         product = data.pop("beyin-v3", None)
@@ -1976,7 +1997,7 @@ On an empty local context search, use a configured note-language hint to retry w
             if name == "CLAUDE.md" and path.resolve() == (vault / "AGENTS.md").resolve():
                 continue
             merge_inputs[path.resolve()] = current_bytes
-            text = current_bytes.decode("utf-8")
+            text = merge_text(path, current_bytes)
             item = manifest.get("files", {}).get(name)
             if item is None and unpaired_marker_line(text) is not None:
                 continue  # not V3's file, and which of its lines a block would hold is unclear: left as it is

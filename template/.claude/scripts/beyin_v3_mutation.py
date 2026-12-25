@@ -63,7 +63,7 @@ def read_settings(state):
         _unlinked(path)
         if not path.exists():
             return {"enabled": False}, True
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(path.read_text(encoding="utf-8-sig"))
         if (not isinstance(value, dict) or set(value) - {"schema", "enabled"} or
                 value.get("schema", 1) != 1 or type(value.get("enabled")) is not bool):
             raise ValueError("invalid mutation queue settings")
@@ -597,8 +597,23 @@ def _created_note(engine, payload):
     return render(metadata, text + '\n').encode('utf-8')
 
 
+def _kept_frontmatter(engine, raw, payload):
+    """An update that carries no metadata changes the body only: the note's own frontmatter stays as
+    written (comments, quoting, order, line ends) and a plain note gets no `{}` block. None: not such."""
+    from beyin_v3_sync import parse
+    header = raw[:len(raw) - len(parse(raw)[1])]
+    text = engine._protect(payload.get('text', ''))[0].rstrip('\n') + '\n'
+    # The reader takes `---` behind a BOM for frontmatter too: such a text must stay text.
+    if payload.get('metadata') or not header and re.match(r'[\ufeff\s]*---', text):
+        return None
+    return header + ('' if not header or header.endswith('\n') else '\n') + text
+
+
 def _updated_note(engine, raw, payload):
     """The content a note_update produces from the current source text `raw`."""
+    kept = _kept_frontmatter(engine, raw, payload)
+    if kept is not None:
+        return kept
     from beyin_v3_sync import parse, render
     meta, _ = parse(raw)
     # Only what this update brings is masked. A secret the person wrote into the note stays theirs:

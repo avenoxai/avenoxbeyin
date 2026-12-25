@@ -424,7 +424,7 @@ def _supplied(vault):
     path = Path(vault) / 'jev.json'
     if not path.exists(): return {}
     if path.is_symlink() or path.stat().st_size > 16000: raise ValueError('config_invalid')
-    try: supplied = json.loads(path.read_text(encoding='utf-8'))
+    try: supplied = json.loads(path.read_text(encoding='utf-8-sig'))
     except (json.JSONDecodeError, UnicodeDecodeError): raise ValueError('config_invalid') from None
     if not isinstance(supplied, dict) or set(supplied) - set(DEFAULTS) - {'env_file', 'laya', 'vercel'} - {p.name for p in PROVIDER_SPECS.values() if p.default_model or p.custom_base}:
         raise ValueError('config_invalid')
@@ -831,7 +831,7 @@ def _variables(config, names):
         path = Path(config['env_file'])
         if not path.is_absolute() or not path.is_file():
             raise ValueError('env_file_invalid')
-        for line in path.read_text(encoding='utf-8').splitlines():
+        for line in path.read_text(encoding='utf-8-sig').splitlines():
             match = re.fullmatch(r'\s*(?:export\s+)?(' + '|'.join(names) + r')\s*=\s*(.*?)\s*',line)
             if match:
                 value = match[2]

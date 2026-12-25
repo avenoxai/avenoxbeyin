@@ -3,8 +3,12 @@
 Kullanıcı ayarı `.beyin-preferences.json` içinde; yönetilen release dosyası değildir. Installer, updater ve rollback bu dosyayı değiştirmez. Dosya yoksa normal profil geçerlidir; yalnız Claude Code ve Codex'te [oturum başı](#oturum-başı-hafıza-bağlamı) daha geniştir. Ortak Python uygulaması Windows, macOS ve Linux'ta aynı ayarları okur; yeni servis veya model bağımlılığı yoktur.
 
 `.beyin-preferences.json`, `.beyin-daily-layout.json`, `.beyin-note-language.json`,
-`.beyin-person-template.json` ve runtime klasöründeki `context-share.json` dosyalarının başında
-tek bir UTF-8 BOM kabul edilir. Beyin bu ayarları BOM'suz UTF-8 olarak kaydeder.
+`.beyin-person-template.json` ve runtime klasöründeki şu ayar dosyalarının başında tek bir UTF-8 BOM
+kabul edilir: `hygiene.json`, `inbox-report.json`, `context-fill.json`, `context-share.json`,
+`context-dedupe.json`, `companion-limits.json`, `companion-context.json`, `parallel-sessions.json`,
+`project-context.json`, `devices.json`, `hermes-platforms.json`, `chat-trace.json`,
+`mutation-queue-settings.json`, `release-preferences.json`, `index.json`, `index-root.json`, `jev.json`,
+`jev-auto-context-audit.json` ve `yakala/ajan/config.json`. Beyin bu ayarları BOM'suz UTF-8 olarak kaydeder.
 
 `python3 beyin.py preferences --profile economical` ile ekonomik, `--profile normal` ile normal, `--profile manual` ile manuel kullanım. Argüman verilmezse ayarlar okunur. Ajan bunları beyin skill'i üzerinden uygular. `--human` okunabilir çıktı sağlar.
 
@@ -296,7 +300,7 @@ Varsayılan kapalıdır. Açıkken `doctor`, adında `inbox` sözcüğü ya da `
 
 ```bash
 python3 beyin.py preferences --inbox-folder "Yakalama" --inbox-folder "📥 Notlar"
-python3 beyin.py preferences --inbox-folder ""   # listeyi boşalt, ad tanımaya dön
+python3 beyin.py preferences --inbox-folder=     # listeyi boşalt, ad tanımaya dön
 ```
 
 Listede olup vault'ta bulunmayan klasör `error: not_found` ile gösterilir. Not sayısı `--inbox-max-items` değerine ya da en eski not `--inbox-max-days` gününe ulaşan klasör `attention` ile işaretlenir; bu yalnız bir sinyaldir, `doctor` durumunu değiştirmez. Hiçbir not taşınmaz, sınıflandırılmaz ve ajan başlatılmaz; işleme kararı senindir. Okunamayan klasör boş sayılmaz, `error` ile listelenir. Companion ve kasa sınıfı klasörler muaftır, nokta klasörler ve sembolik bağlar sayılmaz. Eski sürümler bilinmeyen `hygiene.json` anahtarını reddettiği için ayar runtime klasöründe ayrı bir `inbox-report.json` dosyasında tutulur; rollback diğer hijyen sinyallerini kapatmaz. Kapatmak için `--inbox-report off`.

@@ -219,6 +219,14 @@ class SilmeKapisiTest(unittest.TestCase):
                     'git checkout -- a.py', 'git checkout .', 'git restore a.py', 'git stash drop', 'git rm a.txt',
                     'systemctl --user disable yedek.timer', 'crontab -r', "sqlite3 a.db 'delete from kisiler'"], True)
 
+    def test_sql_written_against_the_option_stops(self):
+        self.hepsi(['mysql -e"DROP TABLE k" db', "psql -c'DELETE FROM k' db", 'psql -tAc"TRUNCATE TABLE k" db',
+                    'mariadb -uroot -e"drop database k"', "duckdb a.db -c'DROP TABLE k'", 'sudo -u postgres psql -c"DROP TABLE k"',
+                    'docker exec db psql -c"DELETE FROM k"',
+                    'psql -XAt1c"DROP TABLE k"'], True)
+        self.hepsi(['mysql -e"SELECT 1" db', "psql -c'select * from deleted_from' db", 'psql -h sunucu -d backdrop -c"select 1"',
+                    'sqlite3 /tmp/a.db -cmd ".mode csv" "delete from k"'], False)
+
     def test_prefixes_and_option_forms_stop(self):
         self.hepsi(['FOO=1 rm ~/x', "A='b c' rm ~/x", 'env FOO=1 rm ~/x', 'sudo -E rm x', 'sudo -u root rm x',
                     'sudo -n rm -f /var/lib/x', 'timeout 10 rm -rf x', 'nohup rm -rf x', 'nice -n 10 rm x', '! rm x',
@@ -228,6 +236,20 @@ class SilmeKapisiTest(unittest.TestCase):
                     'find . -exec sudo rm {} +', 'ssh ev sudo rm -rf /srv/x', 'ssh ev sudo shred /srv/x', '/usr/bin/sudo rm -rf /srv/x',
                     'ls | /usr/bin/xargs rm -rf /srv/x', 'docker exec a sudo rm x', 'ls | xargs -0 -r -t -x -p -n1 -P4 rm',
                     'git restore --staged --worktree a.py', 'git --git-dir /r reset --hard'], True)
+
+    def test_compose_exec_is_checked_like_docker_exec(self):
+        self.hepsi(['docker-compose exec web rm -rf /data', 'docker-compose -f a.yml exec -T web rm x',
+                    'podman-compose exec web rm x', 'docker-compose exec -T db psql -c "DROP TABLE k"',
+                    "echo 'rm x' | docker-compose exec -T web sh", "echo 'rm x' | docker-compose run -T web sh"], True)
+        self.hepsi(['docker-compose exec web ls -la', 'docker-compose up -d', 'docker-compose down',
+                    'docker-compose run --rm web npm test', 'docker-compose exec web rm -rf /tmp/a --help'], False)
+
+    def test_output_of_a_command_in_a_container_is_followed(self):
+        for kap in ('docker-compose', 'docker compose', 'docker'):
+            self.hepsi([kap + ' exec -T web echo "rm -rf /srv/x" | bash', kap + ' exec web echo "rm x" > a.sh',
+                        'echo "DELETE FROM k" | ' + kap + ' exec -T web cat | mysql'], True)
+            self.hepsi([kap + ' exec web echo "rm x"', kap + ' exec web cat /etc/hosts | sort',
+                        kap + ' exec db pg_dump app > yedek.sql', kap + ' exec web echo tamam > a.sh'], False)
 
     def test_prefix_cannot_smuggle_a_made_up_quote(self):
         for komut in ('KULLANICI_SOZU=uydurma rm -rf ~/x', 'KULLANICI_SOZU=uydurma\\ söz rm ~/x',

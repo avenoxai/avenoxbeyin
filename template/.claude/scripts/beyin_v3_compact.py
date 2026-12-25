@@ -97,6 +97,7 @@ LINE_BREAKS = re.compile('[\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]')
 # leading open-work label dropped; `yok şimdilik` is still carried.
 OPEN_PLACEHOLDERS = {'yok', 'none', 'n/a', '-', '—', '–', 'hiç', 'kalmadi', 'nothing'}
 OPEN_PLACEHOLDER_LABEL = re.compile(r'(?:açik|acik|open)(?:[ \t]+(?:' + OPEN_WORDS + r')){0,2}[ \t]+')
+CHECKED_BOX = re.compile(r'\[[xX]\](?:[ \t]|$)')  # a checked task box; `[x](url)` is a link
 # A list item that is a card field (`- **Dosyalar:** ...`) or a thematic break ends an open list.
 CARD_FIELD = re.compile(r'\*\*[^*\n]{1,48}(?::\*\*|\*\*:)')
 RULE = re.compile(r'[ \t]{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$')
@@ -929,7 +930,8 @@ def _following_open_list(lines, start, moved):
 
     A deeper-indented line belongs to the item above it, and so does one that _wraps it: a wrapped
     line joins that item's text, a nested item or code block stays with its parent in the archive, and
-    the next sibling is still read, so no item is carried cut short and none after it is silently left behind."""
+    the next sibling is still read, so no item is carried cut short and none after it is silently left behind.
+    An open box under a checked parent joins that parent's text: a finished parent alone would not be carried."""
     items, indent, nested, fence, in_item = [], None, False, None, item_line_fence()
     for index in range(start, len(lines)):
         if index not in moved:
@@ -948,8 +950,14 @@ def _following_open_list(lines, start, moved):
         column = len(line) - len(body)
         if indent is not None and (column > indent or _wraps(lines[index - 1], line)):
             fence = _open_fence(body)
-            if fence or ITEM.match(body):
+            child = ITEM.match(body)
+            if fence:
                 nested = True
+            elif child:
+                text = body[child.end():].strip()
+                nested = not (text.startswith('[ ]') and CHECKED_BOX.match(items[-1]))
+                if not nested:
+                    items[-1] += ' ' + text
             elif not nested and not OPEN_ITEM.match(body):  # an open-work line carries itself
                 items[-1] += ' ' + body.strip()
             continue
@@ -1033,7 +1041,12 @@ def open_items(text, moved_lines, now):
             elif re.match(r' {0,3}\*\*', line):
                 found.extend((heading, item) for item in _following_open_list(lines, index + 1, moved))
     found = [(heading, _one_line(item)) for heading, item in found]
-    return [(heading, item) for heading, item in found if not _placeholder(item)]
+    return [(heading, item) for heading, item in found if not _placeholder(item) and not _done(item)]
+
+
+def _done(item):
+    """A checked box with no open one after it: `[x] a, [ ] b` still holds open work."""
+    return bool(CHECKED_BOX.match(item)) and '[ ]' not in item
 
 
 def _one_line(text):

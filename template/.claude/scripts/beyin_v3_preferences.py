@@ -21,6 +21,17 @@ _CONTEXT_SHARE_MAX_BYTES = 4096
 _PERSON_TEMPLATE_MAX_BYTES = 1024
 
 
+def replace_file(source, destination):
+    """os.replace; a target another program holds open for a moment on Windows gets the core's short retries."""
+    try:
+        os.replace(source, destination)
+    except PermissionError as exc:
+        if getattr(exc, 'winerror', None) not in (5, 32, 33):
+            raise
+        from beyin_v3_sync import _safe_replace  # only then: this module loads without the engine
+        _safe_replace(source, destination)
+
+
 def validate(value):
     if not isinstance(value, dict) or set(value) - set(PROFILES['normal']):
         raise ValueError('Unsupported .beyin-preferences.json; fix the file or replace it with '
@@ -145,7 +156,7 @@ def save_daily_layout(vault, layout):
         with os.fdopen(fd, 'w', encoding='utf-8') as out:
             json.dump({'schema': 1, 'daily_layout': layout}, out, indent=2)
             out.write('\n'); out.flush(); os.fsync(out.fileno())
-        os.replace(temporary, path)
+        replace_file(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
@@ -193,7 +204,7 @@ def save_person_template(vault, mode):
         with os.fdopen(fd, 'w', encoding='utf-8') as out:
             json.dump({'schema': 1, 'person_template': mode}, out, indent=2)
             out.write('\n'); out.flush(); os.fsync(out.fileno())
-        os.replace(temporary, path)
+        replace_file(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
@@ -299,7 +310,7 @@ def save_context_share(state, mode):
         with os.fdopen(fd, 'w', encoding='utf-8') as out:
             json.dump({'schema': 1, 'context_share': mode}, out)
             out.write('\n'); out.flush(); os.fsync(out.fileno())
-        os.replace(temporary, path)
+        replace_file(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
@@ -404,7 +415,7 @@ def replace_invalid(vault, changes, profile):
             out.write('\n'); out.flush(); os.fsync(out.fileno())
         kept = _keep_beside(path)
         try:
-            os.replace(temporary, path)
+            replace_file(temporary, path)
         except BaseException:
             os.unlink(kept)  # the damaged file is still in place; drop the extra name
             raise
@@ -427,7 +438,7 @@ def save(vault, changes, profile=None):
         with os.fdopen(fd, 'w', encoding='utf-8') as out:
             json.dump(result, out, ensure_ascii=False, indent=2)
             out.write('\n'); out.flush(); os.fsync(out.fileno())
-        os.replace(temporary, path)
+        replace_file(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)

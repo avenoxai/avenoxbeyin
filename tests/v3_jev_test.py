@@ -283,6 +283,13 @@ class InstalledAdvisorTest(unittest.TestCase):
             self.assertTrue(checked['claims'][0]['mechanical_verified'])
             self.assertFalse(checked['memory_written'])
             self.assertEqual(source.read_bytes(), before)
+            # Set-Content -Encoding UTF8 in Windows PowerShell 5.1 starts the file with a BOM.
+            for path in (proposal, claims):
+                path.write_bytes(b'\xef\xbb\xbf' + path.read_bytes())
+            self.assertEqual(run('jev-review', '--project', 'demo', '--file', str(proposal), '--json')['status'],
+                             'advisory_only')
+            self.assertTrue(run('jev-memory', '--project', 'demo', '--file', str(proposal), '--json')['mechanical_verified'])
+            self.assertTrue(run('jev-answer', '--project', 'demo', '--file', str(claims), '--json')['claims'][0]['mechanical_verified'])
 
 
 if __name__ == '__main__':
