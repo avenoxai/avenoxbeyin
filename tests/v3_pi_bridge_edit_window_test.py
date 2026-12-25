@@ -82,6 +82,17 @@ class PiBridgeEditWindowTest(unittest.TestCase):
         self.assertEqual(body.get('decision'), 'block', f'expected Stop receipt reminder, got: {body!r}')
         self.assertIn('receipt', body.get('reason', '').lower())
 
+    def test_kaydetme_in_an_external_project_asks_for_no_receipt(self):
+        base = {'session_id': 'pi-ext-optout-1', 'cwd': str(self.project)}
+        for payload in ({'hook_event_name': 'SessionStart'},
+                        {'hook_event_name': 'UserPromptSubmit', 'prompt': '[kaydetme] fix app.py'},
+                        {'hook_event_name': 'PostToolUse', 'tool_name': 'edit',
+                         'tool_input': {'path': str(self.project / 'app.py')}},
+                        {'hook_event_name': 'Stop'}):
+            result = self._run_bridge('pi', dict(base, **payload))
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {})
+
     def test_pi_external_bridge_ignores_post_tool_use_without_stop_event(self):
         edited_file = str(self.project / 'app.py')
         session_id = 'pi-ext-no-stop-1'

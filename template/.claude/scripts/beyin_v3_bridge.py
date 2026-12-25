@@ -2149,7 +2149,8 @@ def _main(argv=None):
             payload.update(hook_event_name=ANTIGRAVITY_NATIVE[native], session_id=conversation)
         event = payload.get('hook_event_name')
         # The installed command line does not name NEXT_PROMPT_EVENT; receiving it means it was installed.
-        prompt_hook = event == NEXT_PROMPT_EVENT and args.harness == 'claude' and 'Stop' in events
+        # Pi sends every prompt: only its [kaydetme] is kept, so that Stop asks for no receipt.
+        prompt_hook = event == NEXT_PROMPT_EVENT and args.harness in ('claude', 'pi') and 'Stop' in events
         if not (prompt_hook or event in handled_events(args.harness, events)) or payload.get('no_memory') is True or os.environ.get('BEYIN_V3_INTERNAL') or os.environ.get('BEYIN_V3_SKIP') == '1':
             print(quiet); return 0
         # The OpenCode service runs in its own directory (home on 2.x) for every session: only the
