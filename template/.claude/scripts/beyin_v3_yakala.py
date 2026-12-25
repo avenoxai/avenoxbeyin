@@ -3024,10 +3024,10 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
         selected = '\n\n'.join(dict.fromkeys(filter(None, [_section(body, 'Secim'), *later])))
         if selected:
             note = 'Mailin tamami icin ajan, varsa Gmail/Outlook baglantisiyla thread\'i okusun.'
-            if later and canonical(url).startswith('mail.google.com/'):
-                # Until 3.35.0 every Gmail message of an account was added to one card.
+            if later and (canonical(url).startswith('mail.google.com/') or '#' in (url or '')):
+                # Until 3.35.0 all messages that differ only after the `#` were added to one card.
                 note += ' Sonradan eklenen secim baska bir maile ait olabilir; ayni mail oldugunu dogrula.'
-            return selected, 'secim', note
+            return '\n\n'.join(filter(None, (clipped, selected))), 'secim', note
         if clipped:
             return clipped, 'web-clipper', legacy
         return None, None, 'Mail icerigi giris gerektiriyor; Web Clipper ile mail acikken yakala ya da metni secip yakala.'
@@ -3252,9 +3252,9 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
                            '## Kaynak içeriği\n\n' + opening + '\n')
                 raw_write = (raw, '\n'.join(header) + '\n\n' + warning + text.strip() + '\n' + closing + '\n')
                 if method == 'web-clipper':
-                    # Without its page the clip stays in the card: a later run that gets the page replaces the raw file.
-                    missing = _PAGE_MISSING in (info.get('uyari') or '')
-                    body = _without_clipper_section(body, text.strip() if missing else
+                    # A short clip stays in the card: a later run that gets the page, or a mail with a new
+                    # selection, replaces the raw file.
+                    body = _without_clipper_section(body, text.strip() if len(text.strip()) <= 200 else
                                                     'Tam metin ham dosyaya tasindi: `' + raw.relative_to(vault).as_posix() + '`')
                 meta.update(durum='cikarildi', yontem=method, ham=raw.relative_to(vault).as_posix())
                 meta.pop('hata', None)

@@ -397,10 +397,27 @@ class ShortClipTest(WebSourceCase):
         entry, text = self.process('uye')
         self.assertEqual((entry['durum'], entry.get('yontem')), ('cikarildi', 'http'))
         self.assertLess(text.index(self.TWEET), text.index('hesabınla giriş yap'))
+        # Text selected in the same mail later is read together with the clip.
+        url = 'https://mail.google.com/mail/u/0/#inbox/x'
+        self.assertEqual(yakala.capture(self.vault, url=url, text='Saat değişti: 15:00', state=self.state)['id'], 'mail')
+        for _ in range(2):
+            entry, text = self.process('mail')
+            self.assertIn(mail, text)
+            self.assertIn('Saat değişti: 15:00', text)
         self.assertIn('giris sayfasi olabilir', entry['not'])
 
     def test_a_fetched_page_that_holds_the_clip_is_the_text(self):
         self.page('/acik', '<html><p>Ajana iş verirken önce <b>bitiş ölçütünü</b> yaz, sonra <a href="/is">işi anlat</a>; '
+    def test_an_older_card_that_may_hold_several_mails_says_so(self):
+        first = 'https://mail.yandex.com.tr/?uid=1#message/12'
+        card = yakala.capture(self.vault, url=first, text='Birinci mail', state=self.state)
+        path = self.vault / card['path']
+        path.write_text(path.read_text(encoding='utf-8') + '\n## Yeniden yakalandi (2026-12-01 10:00)\n\n> Ikinci mail\n',
+                        encoding='utf-8', newline='\n')  # what a release before 3.35.0 did with `#message/13`
+        entry, text = self.process(card['id'])
+        self.assertIn('Ikinci mail', text)
+        self.assertIn('baska bir maile ait olabilir', entry['not'])
+
                            'tersi hep dağılıyor.</p>' + BODY + '</html>')
         self.clip('acik', SITE + '/acik', self.TWEET)
         entry, text = self.process('acik')
