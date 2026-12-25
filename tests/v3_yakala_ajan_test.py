@@ -2641,6 +2641,20 @@ class AgentBridgeFilesTest(unittest.TestCase):
         matches = self.call('search_notes', query=canary)['matches']
         self.assertEqual(sorted(item['path'] for item in matches), sorted(expected))
 
+    def test_a_private_tag_list_with_a_bracket_in_its_comment_stays_private(self):
+        for index, (tags, allowed) in enumerate((
+                ('[private] # bkz [[Aile]]', False), ('[aile, gizli] # [taslak]', False), ('[aile, #gizli]', False),
+                ('["gizli"]#[x]', False), ('[ev, "a]b", gizli] # [x]', False), ('[ev, aile] # [[gizli]]', True))):
+            path = 'knowledge/tag-%d.md' % index
+            self.note(path, '---\ntags: ' + tags + '\n---\nyorumlu-etiket-kanarya')
+            with self.subTest(tags=tags):
+                if allowed:
+                    self.assertIn('kanarya', self.call('read_note', path=path)['text'])
+                else:
+                    with self.assertRaises(ValueError):
+                        self.call('read_note', path=path)
+        self.assertEqual([m['path'] for m in self.call('search_notes', query='yorumlu-etiket')['matches']], ['knowledge/tag-5.md'])
+
     def test_ambiguous_or_malformed_metadata_is_never_returned_as_plain_note_text(self):
         canary = 'rejected-metadata-canary'
         cases = (

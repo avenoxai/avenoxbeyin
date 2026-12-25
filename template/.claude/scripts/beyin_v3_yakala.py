@@ -13232,7 +13232,8 @@ def _agent_alias_private(text):
     else:
         def scalar(raw):
             raw = raw.strip()
-            listed = re.match(r'\[.*\]', raw)  # `[ev, #gizli]`: that # is a tag here, not a comment
+            # `[ev, #gizli]`: that # is a tag here. After the list's own bracket it starts a comment, which may hold a ].
+            listed = re.match(r'\[.*?\](?=\s*$|\s*#)', raw)
             raw = listed[0] if listed else re.split(r'\s+#', raw, maxsplit=1)[0].strip()
             if len(raw) > 1 and raw[0] == raw[-1] and raw[0] in '"\'':
                 return raw[1:-1]
