@@ -1444,6 +1444,18 @@ def backed_up_record(vault, state):
         return None
 
 
+def recorded_here(manifest, vault):
+    """Whether the install record was written for this vault: its hook commands name the folder."""
+    for command in manifest.get("commands", []):
+        try:
+            words = shlex.split(command)
+        except ValueError:
+            continue
+        if any(word == "--vault" and _same_spelling(str(Path(value)), vault) for word, value in zip(words, words[1:])):
+            return True
+    return False
+
+
 def _reject_windows_drive_state(state):
     # A drive, a \\server share or %LOCALAPPDATA% is a relative folder name on POSIX: it would be made in the
     # working directory. Path("C:/") is spelled "C:" there.
@@ -1570,6 +1582,11 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     # Before any write and in plan mode too, so `beyin.py update` in a moved vault stops here
     # instead of reporting success over an index that still names the old folder (#593).
     rebind = vault_rebind(vault, state, manifest, rebind_state)
+    # The record of another vault, reached by a wrong --state, reads as "every file was deleted": putting
+    # them back would copy that vault's rules here. An index bound to this vault, or the record itself, tells.
+    unproven_state = (restore_deleted and bool(manifest["files"]) and rebind is None and recorded_vault(state) is None
+                      and not recorded_here(manifest, vault))
+    restore_deleted = restore_deleted and not unproven_state
     planned = {}
     modes = {}
     if legacy_hashes is None:
@@ -2031,6 +2048,8 @@ On an empty local context search, use a configured note-language hint to retry w
         if any(c.startswith("Reinstall conflict") and c.endswith(" (deleted)") for c in conflicts):
             steps.append("the install record holds no usable copy of a deleted file you share with Beyin, and "
                          "without it your own part would be lost; restore that file from a backup" if restore_deleted else
+                         "nothing shows that this --state folder belongs to this vault, so no file is put back from "
+                         "its install record; pass the state folder of this vault, or a new one" if unproven_state else
                          "run scripts/install_v3.py from the release package with this --vault and --state "
                          "to put deleted files back")
         if any(c.startswith("Reinstall conflict") and c.endswith("/SKILL.md (content differs)") for c in conflicts):

@@ -605,6 +605,15 @@ class DeletedManagedFilesTest(InstallerCase):
                 self.assertIn('restore that file from a backup', message)
                 self.assertEqual((tree(vault), tree(state)), before)
 
+    def test_the_record_of_another_vault_is_not_a_list_of_deleted_files(self):
+        vault, state, _ = self.shared()
+        other, _ = self.fresh()
+        before = tree(other), tree(vault), tree(state)
+        message = self.refused(other, state)
+        self.assertIn('this --state folder', message)
+        self.assertIn('AGENTS.md (deleted)', message)
+        self.assertEqual((tree(other), tree(vault), tree(state)), before)
+
     def test_a_lost_exclusion_list_does_not_bring_the_excluded_parts_back(self):
         vault, state = self.fresh()
         self.installed(vault, state, '--exclude-component', 'adapters', '--exclude-component', 'harnesses/antigravity')
