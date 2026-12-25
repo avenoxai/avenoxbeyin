@@ -103,6 +103,29 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
                           if (self.vault / name).exists()], [])
         self.assertFalse((self.state / 'update-journal.json').exists())
 
+    @unittest.skipIf(os.name == 'nt', 'POSIX permission bits')
+    def test_a_mode_changed_after_a_stopped_uninstall_is_kept(self):
+        self.env.update(isolated_env(self.base / 'home'))
+        config = self.vault / '.codex/config.toml'
+        config.parent.mkdir()
+        config.write_text('# benim\n', encoding='utf-8')
+        config.chmod(0o644)
+        self.install()
+        script = self.base / 'stop.py'
+        script.write_text("import pathlib, runpy, sys\nreal = pathlib.Path.unlink\n"
+                          "def unlink(path, *args, **kwargs):\n"
+                          "    if path.name == 'v3-install.json': raise PermissionError('in use')\n"
+                          "    return real(path, *args, **kwargs)\n"
+                          "pathlib.Path.unlink = unlink\nsys.argv = sys.argv[1:]\n"
+                          "sys.path.insert(0, str(pathlib.Path(sys.argv[0]).parent))\n"
+                          "runpy.run_path(sys.argv[0], run_name='__main__')\n", encoding='utf-8')
+        installer = (ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--uninstall')
+        self.assertEqual(self.run_cli(script, *installer).returncode, 1)
+        self.assertEqual(config.read_text(encoding='utf-8'), '# benim\n')
+        config.chmod(0o600)  # it may hold a key: the user closes it before the uninstall is finished
+        self.assertTrue(self.ok(*installer).get('resumed'))
+        self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+
     def test_uninstalling_a_copy_keeps_the_record_of_the_original(self):
         self.env.update(isolated_env(self.base / 'home'))
         self.install()
