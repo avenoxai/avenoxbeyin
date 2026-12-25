@@ -15,7 +15,8 @@ class PortTest(unittest.TestCase):
         path = ROOT / relative
         spec = importlib.util.spec_from_file_location('port_' + path.stem, path)
         module = importlib.util.module_from_spec(spec)
-        with patch.object(sys, 'path', [str(path.parent), *sys.path]):
+        # No __pycache__ in the package folders: other tests compare them file by file.
+        with patch.object(sys, 'path', [str(path.parent), *sys.path]), patch.object(sys, 'dont_write_bytecode', True):
             spec.loader.exec_module(module)
         source = path.read_text(encoding='utf-8')
         # Evaluate the class attribute as each system would see it, without starting a Windows server.

@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 CHILD = 'import time; time.sleep(15)'
-PARENT = f'import subprocess, sys, time; subprocess.Popen([sys.executable, "-c", {CHILD!r}]); time.sleep(15)'
+PARENT = f'import subprocess, sys, time; subprocess.Popen([sys.executable, "-c", {CHILD!r}], stdout=sys.stdout, stderr=sys.stderr); time.sleep(15)'
 
 
 def windows_run(*args, input=None, capture_output=False, timeout=None, check=False, **options):
@@ -37,7 +37,8 @@ def load(relative):
     spec = importlib.util.spec_from_file_location('timeout_' + Path(relative).stem, ROOT / relative)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
+    with patch.object(sys, 'dont_write_bytecode', True):  # no __pycache__ in the package folders
+        spec.loader.exec_module(module)
     return module
 
 

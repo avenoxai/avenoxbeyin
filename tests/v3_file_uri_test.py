@@ -57,7 +57,8 @@ class FileUriTest(unittest.TestCase):
 
     def test_every_database_uri_goes_through_the_shared_rule(self):
         for path in [*SCRIPTS.glob('beyin_v3*.py'), ROOT / 'scripts/install_v3.py', ROOT / 'scripts/beyin_v3.py']:
-            if path.name in ('beyin_v3_file_uri.py', 'beyin_v3_update.py'):
+            # The updater and the runtime also work alone, so they carry the rule themselves.
+            if path in (SCRIPTS / 'beyin_v3_file_uri.py', SCRIPTS / 'beyin_v3_update.py', SCRIPTS / 'beyin_v3.py'):
                 continue
             for number, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
                 self.assertFalse(re.search(r'\.as_uri\(\).*mode=', line), f'{path.name}:{number}')
