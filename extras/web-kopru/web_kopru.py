@@ -763,7 +763,8 @@ def _collect_open_tasks(
             continue
         status_word = core["beyin_v3"]._status_word(rec)
         if (status_word in core["beyin_v3"].CLOSED_TASK_STATUSES | core["beyin_v3"].RETIRED_STATUSES
-                or p.relative_to(vault).as_posix() in retired):
+                or p.relative_to(vault).as_posix() in retired
+                or p.name.lower() == "moc.md" and rec.get("kind") != "task"):  # the map `moc` writes is no task
             included.pop()
             continue
         # An explicit title wins; else the first H1 outside fenced code (a `# comment` in a

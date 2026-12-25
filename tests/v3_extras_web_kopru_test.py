@@ -284,6 +284,7 @@ class WebKopruPackTest(unittest.TestCase):
             (tasks / name).parent.mkdir(parents=True, exist_ok=True)
             (tasks / f"{name}.md").write_text(
                 f"---\nkind: task\nstatus: active\ntitle: {title}\n{extra}---\nGovde.\n", encoding="utf-8")
+        (tasks / "MOC.md").write_text("# HARITA_KANARYA\n", encoding="utf-8")  # `moc --folder tasks` writes it
         state = self.base / "state"
         out = self.base / "out" / "BEYIN-OZET.md"
 
