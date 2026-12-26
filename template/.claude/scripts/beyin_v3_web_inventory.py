@@ -24,7 +24,11 @@ LAYERS = {
 # that the strict note parser refuses (`description: >`), and none of these fields says who may see the file.
 CLIENT_FIELD = re.compile(r'(?:description|when_to_use|argument-hint|compatibility|allowed-tools|tools|paths|globs|'
                           r'hooks|mcpServers):')
-NESTED_GATE = re.compile(r'[\s-]*["\']?(?:visibility|trust|trusted|untrusted|remote[_-]?allowed|private|gizli|gizlilik|[öo]zel|g[öo]r[üu]n[üu]rl[üu]k)["\']?\s*:', re.IGNORECASE)
+NESTED_GATE = re.compile(
+    r'[\s-]*["\']?(?:visibility|trust|trusted|untrusted|remote[_-]?allowed|private|gizli|gizlilik|'
+    r'[öo]zel|g[öo]r[üu]n[üu]rl[üu]k|tags?|status|durum|kind)["\']?\s*:',
+    re.IGNORECASE,
+)
 
 
 def safe_entry(root, path, directory=False):
