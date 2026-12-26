@@ -350,7 +350,8 @@ def _decisions(view, decisions, note_ids):
         if old:
             refs.update({i: view["pending_sources"][i] for i in old["source_ids"] if i in view["pending_sources"]})
             ids = old["source_ids"] + ids
-        if not set(ids) <= refs.keys() | notes:
+        allowed = refs.keys() | notes | (set(old["source_ids"]) if old and choice == "reject" else set())
+        if not set(ids) <= allowed:
             raise ValueError("Kanıt değişti veya bu incelemeye ait değil.")
         human = {refs[i]["session"] for i in ids if i in refs and refs[i]["role"] == "user"}
         docs = notes.intersection(ids)
