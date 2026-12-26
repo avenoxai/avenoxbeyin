@@ -4,6 +4,7 @@ from pathlib import Path
 import stat
 import sys
 import tempfile
+import time
 import unicodedata
 import unittest
 from unittest.mock import patch
@@ -62,6 +63,27 @@ class SmallWinsPerfTest(unittest.TestCase):
                 projections.refresh_gaps(eng, db)
             st2 = gaps_path.stat()
             self.assertEqual((st1.st_ino, st1.st_mtime_ns), (st2.st_ino, st2.st_mtime_ns))
+
+    def test_the_gaps_file_and_its_counts_come_from_one_reading(self):
+        with tempfile.TemporaryDirectory() as td:
+            engine, path = self.synced(td)
+            now = time.time()
+            with engine.store._connect() as db:
+                projections._checkpoint_schema(db, state=engine.state)
+                for name, harness, edit, prompt in (("edited", "claude", now - 5, now - 9), ("read-only", "claude", 0, now - 9),
+                                                    ("no-prompt", "claude", 0, 0)):
+                    db.execute("INSERT INTO receipt_checkpoints(harness,session,at,turn_at,project,project_id,edit_at,prompt_at) "
+                               "VALUES(?,?,?,?,'P','p1',?,?)", (harness, name, now, now - 9 if prompt else 0, edit, prompt))
+                with patch.object(projections, "_latest_receipts", wraps=projections._latest_receipts) as scan:
+                    projections.refresh_gaps(engine, db)
+                self.assertEqual(scan.call_count, 1)
+            found = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual({item["session"]: item.get("no_observed_edit", False) for item in found["checkpoints"]},
+                             {"edited": False, "read-only": True})
+            self.assertEqual((found["potential_missing_receipts"], found["no_observed_edit"]), (2, 1))
+            self.assertEqual(found["checkpoints"][0], {
+                "harness": "claude", "session": "edited", "checkpoint_at": now, "turn_at": now - 9,
+                "scope": "turn", "project": "P", "project_id": "p1"})
 
     def synced(self, folder):
         vault, state = Path(folder) / "vault", Path(folder) / "state"

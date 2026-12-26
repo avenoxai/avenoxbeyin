@@ -118,7 +118,8 @@ def _connect(state, *, mode="rw", timeout=0):
     path = state / DATABASE
     if path.is_symlink():
         raise ValueError("Usage database must not be a symlink")
-    uri = path.absolute().as_uri() + "?mode=" + mode
+    from beyin_v3_files import sqlite_uri
+    uri = sqlite_uri(path.absolute(), mode)
     db = closing(sqlite3.connect(uri, uri=True, timeout=timeout))
     if mode != "ro":
         try:

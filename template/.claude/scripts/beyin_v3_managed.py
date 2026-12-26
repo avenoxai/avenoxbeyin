@@ -452,15 +452,15 @@ def without_block(text, name="AGENTS.md"):
 
 # The root [features] header in each legal spelling (spaces in the brackets, a quoted key, a
 # trailing comment), any table header, and the dotted form of the switch.
-FEATURES_HEADER = re.compile(r"""(?m)^[ \t]*\[[ \t]*(?:features|"features"|'features')[ \t]*\][ \t]*(?:#[^\r\n]*)?\r?$""")
-TABLE_HEADER = re.compile(r"""(?m)^[ \t]*\[\[?[ \t]*[\w"'-][^\r\n\]]*\]\]?[ \t]*(?:#[^\r\n]*)?\r?$""")
-DOTTED_HOOKS = re.compile(r"""(?m)^[ \t]*(?:features|"features")[ \t]*\.[ \t]*hooks[ \t]*=[^\r\n]*(?:\r?\n|$)""")
-DOTTED_HOOKS_ON = re.compile(r"""(?m)^[ \t]*(?:features|"features")[ \t]*\.[ \t]*hooks[ \t]*=[ \t]*true[ \t]*(?:\r?\n|$)""")
+FEATURES_HEADER = _pattern(r"""(?m)^[ \t]*\[[ \t]*(?:features|"features"|'features')[ \t]*\][ \t]*(?:#[^\r\n]*)?\r?$""")
+TABLE_HEADER = _pattern(r"""(?m)^[ \t]*\[\[?[ \t]*[\w"'-][^\r\n\]]*\]\]?[ \t]*(?:#[^\r\n]*)?\r?$""")
+DOTTED_HOOKS = _pattern(r"""(?m)^[ \t]*(?:features|"features")[ \t]*\.[ \t]*hooks[ \t]*=[^\r\n]*(?:\r?\n|$)""")
+DOTTED_HOOKS_ON = _pattern(r"""(?m)^[ \t]*(?:features|"features")[ \t]*\.[ \t]*hooks[ \t]*=[ \t]*true[ \t]*(?:\r?\n|$)""")
 
 
 FEATURES_ADDED = "\n[features]\nhooks = true\n"
 # The same lines in a file saved since, with nothing but comments or other tables after them.
-ADDED_TABLE = re.compile(r"\r?\n\[features\]\r?\nhooks = true(?:\r?\n|\Z)"
+ADDED_TABLE = _pattern(r"\r?\n\[features\]\r?\nhooks = true(?:\r?\n|\Z)"
                          r"(?=(?:[ \t]*(?:#[^\r\n]*)?\r?\n)*[ \t]*(?:\[|(?:#[^\r\n]*)?\Z))")
 
 

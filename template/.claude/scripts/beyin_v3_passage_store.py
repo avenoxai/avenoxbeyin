@@ -181,7 +181,8 @@ class Snapshot:
 def _reading(path, read_only, wait=None):
     wait = WAIT if wait is None else wait
     if read_only:
-        db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=wait, isolation_level=None)
+        from beyin_v3_files import sqlite_uri
+        db = sqlite3.connect(sqlite_uri(path.resolve()), uri=True, timeout=wait, isolation_level=None)
     else:  # may have to roll back what a killed writer left
         db = sqlite3.connect(path, timeout=wait, isolation_level=None)
     with closing(db):

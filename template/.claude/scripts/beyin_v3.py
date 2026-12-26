@@ -1384,7 +1384,7 @@ _CASE_AFTER_POSSESSIVE = _pattern(
 # The genitive of a four-letter vowel root is one letter short of the "nin" floor: kiranın -> "kiran",
 # beside kira. Folded it also reads as a consonant stem (balonun, balon+un), so the passage search
 # tries the root only where more passages use it than the inflected stem (as _query_roots does).
-_GENITIVE_ON_FOUR = re.compile("(?<![\\w\u2010-])([^\\W\\d_]{3}[aeıioöuü])n[ıiuü]n(?!\\w)")
+_GENITIVE_ON_FOUR = _pattern("(?<![\\w\u2010-])([^\\W\\d_]{3}[aeıioöuü])n[ıiuü]n(?!\\w)")
 # Here the root itself ends in n (gold, not six; novel, not Rome), however often the vault writes the other.
 _ROOTS_IN_N = frozenset(("altın altin kadın kadin yarın yarin yakın yakin insan zaman roman koyun neden düzen "
                          "duzen kalan gelen bayan aslan yılan yilan yasin selin baran turan").split())
@@ -1408,7 +1408,7 @@ def _case_roots(query):
 
 # A root that ends in a vowel and s or ş meets its own possessive on another stem: _stem reads
 # adresi as adre+si, like kapısı, while adres and adresini stay "adres". Only a question tries both.
-_ROOT_IN_S = re.compile("(?<![\\w\u2010-])([^\\W\\d_]{2,60}[aeıioöuü][sş])([^\\W\\d_]{0,12})(?!\\w)")
+_ROOT_IN_S = _pattern("(?<![\\w\u2010-])([^\\W\\d_]{2,60}[aeıioöuü][sş])([^\\W\\d_]{0,12})(?!\\w)")
 
 
 # Spelled with a plain s, these are other words with -su/-si (kurusu, yarısı, karısı, kendisi, birisi, başkası),
@@ -1433,7 +1433,7 @@ def _s_roots(query):
 # A note writes 18.500 and is read as 18 and 500; the question says 18500. Its last group stands in,
 # where the text spells the whole number.
 # A year is not grouped; 2000 may also be a price, but not in "2000 yılı" or "2000 model".
-_PLAIN_NUMBER = re.compile("(?<![\\w.,/:-])(?!(?:19[0-9]{2}|20(?:0[1-9]|[1-9][0-9]))(?![0-9]))(?!2000[ \\t]+(?:[yY][ıiIİ]l|[mM]odel))[1-9][0-9]{3,8}(?![\\w/:-]|[.,][0-9])")
+_PLAIN_NUMBER = _pattern("(?<![\\w.,/:-])(?!(?:19[0-9]{2}|20(?:0[1-9]|[1-9][0-9]))(?![0-9]))(?!2000[ \\t]+(?:[yY][ıiIİ]l|[mM]odel))[1-9][0-9]{3,8}(?![\\w/:-]|[.,][0-9])")
 
 
 def _grouped_numbers(query):
@@ -1866,10 +1866,11 @@ def _link_topic(query, terms=frozenset()):
     return query, frozenset()
 
 
-_ATTACHED_CASE = _pattern(r"(?<=[a-z0-9])['’](?:[dt][ae]n?|y?[aeiu]|n?[iu]n|y?l[ae])\b(?![.-][a-z0-9])")
+_CASE_ENDING = r"['’](?:[dt][ae]n?|y?[aeiu]|n?[iu]n|y?l[ae])\b(?![.-][a-z0-9])"
+_ATTACHED_CASE = _pattern(r"(?<=[a-z0-9])" + _CASE_ENDING)
 
 
-_LONG_NAME_CASE = re.compile(r"(?<=[a-z0-9]{3})" + _ATTACHED_CASE.pattern.partition(")")[2])  # not A'la, Ta'un
+_LONG_NAME_CASE = _pattern(r"(?<=[a-z0-9]{3})" + _CASE_ENDING)  # not A'la, Ta'un
 
 
 def drop_name_endings(folded):
@@ -2492,7 +2493,8 @@ class MemoryStore:
         if deadline is not None:
             timeout = min(timeout, max(0, deadline - time.monotonic()))
         if self.read_only:
-            db = sqlite3.connect(self.database.resolve().as_uri() + "?mode=ro", uri=True, timeout=timeout)
+            from beyin_v3_files import sqlite_uri
+            db = sqlite3.connect(sqlite_uri(self.database.resolve()), uri=True, timeout=timeout)
             db.execute("PRAGMA query_only=ON")
         else:
             db = sqlite3.connect(self.database, timeout=timeout)
@@ -2776,9 +2778,29 @@ class MemoryStore:
 
     def retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, strict=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False, term_dictionary=False):
         # explicit=True is the `beyin.py context` command: see the unscoped explicit rules below.
-        return self._retrieve(query, project, audience, statuses, limit, budget_chars, strict=strict, today=today,
-                              explicit=explicit, share=share, list_mode=list_mode, also=also, near_name=near_name,
-                              term_dictionary=term_dictionary)
+        return self._checked(query, project, audience, statuses=statuses, limit=limit, budget_chars=budget_chars,
+                             strict=strict, today=today, explicit=explicit, share=share, list_mode=list_mode,
+                             also=also, near_name=near_name, term_dictionary=term_dictionary)
+
+    def _checked(self, query, project, audience, **options):
+        """_retrieve without reading every note: rank with the signatures sync settled, then read what is
+        about to be delivered, as passage search does. If one of those changed, read them all."""
+        try:
+            records, unchanged = self._signed_records()
+        except (AttributeError, KeyError, TypeError):  # one odd old row must not cost the whole opening
+            records, unchanged = self._records(), None
+        superseded = self._superseded_ids(records)
+        for trusted in (unchanged, None):
+            eligible, stale_count = self._eligible(audience, project, records=records, unchanged=trusted)
+            result = self._retrieve(query, project, audience, **options, _verified=(eligible, stale_count, superseded))
+            if trusted is None:
+                return result
+            used = {r["id"] for r in result["records"]}
+            if options.get("term_dictionary"):  # it widens the question without being among the results
+                used |= {r["id"] for r in eligible if r["source"] == TERM_DICTIONARY_SOURCE}
+            current, _stale = self._eligible(audience, project, records=[r for r in records if r["id"] in used])
+            if {r["id"] for r in current} == used:
+                return result
 
     def candidates(self, query, project=None, audience="internal", statuses=None, limit=32, strict=False, today=None,
                    *, due_tiebreak=False):
@@ -2800,24 +2822,9 @@ class MemoryStore:
 
         plain_notes=False leaves out notes with neither a date, a status nor a kind. Nothing orders
         those but their id, the hash of the path: every session would open with the same few old ones.
-
-        Every opening asks this, so like the prompt search it reads from disk only what it delivers.
-        If one of those changed since the last sync, it reads every note, as an unsigned index does.
         """
-        try:
-            records, unchanged = self._signed_records()
-        except (AttributeError, KeyError, TypeError):  # one odd old row must not cost the whole opening
-            records, unchanged = self._records(), None
-        superseded = self._superseded_ids(records)
-        for trusted in (unchanged, None):
-            eligible, stale_count = self._eligible(audience, project, records=records, unchanged=trusted)
-            result = self._retrieve("", project=project, audience=audience, statuses=("active", "waiting", "inbox"),
-                                    limit=limit, budget_chars=budget_chars, snapshot=True if plain_notes else "marked",
-                                    today=today, _verified=(eligible, stale_count, superseded))
-            delivered = {record["id"] for record in result["records"]}
-            if trusted is None or len(self._eligible(
-                    audience, project, records=[r for r in records if r["id"] in delivered])[0]) == len(delivered):
-                return result
+        return self._checked("", project, audience, statuses=("active", "waiting", "inbox"), limit=limit,
+                             budget_chars=budget_chars, snapshot=True if plain_notes else "marked", today=today)
 
     def due_tasks_context(self, audience="internal", budget_chars=1500, limit=5, project=None, today=None):
         """Bounded due task snapshot when ambient snapshot is skipped."""

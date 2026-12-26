@@ -315,7 +315,7 @@ Copilot oturum açılırken ilk mesajını da gönderirse Beyin o mesajla ilgili
 
 ### Kaynak tazeliği
 
-Dizin her kaynağın SHA-256 özetini tutar; değişmiş veya silinmiş kaynak getirilmez ve `stale_count` içinde sayılır. İstem araması boyutu, zamanları ve dosya kimliği değişmeyen kaynağı yeniden okumaz, ama getireceği her notu okur; biri değiştiyse aramayı bütün kaynakları okuyarak yineler. Değişiklik zamanı tutmayan dosya sisteminde (FAT, exFAT) hep hepsini okur. Değişiklik zamanını da geri alan bir araç fark edilmez: o not getirilmez, ama sayıma girmeyebilir ve sıralamada başka bir notun yerini alabilir. Yolu özel veya dışlanmış bir klasöre giden bağlantıya dönüşen kaynak değişmiş sayılır.
+Dizin her kaynağın SHA-256 özetini tutar; değişmiş veya silinmiş kaynak getirilmez ve `stale_count` içinde sayılır. İstem araması, `context` araması ve oturum açılışı boyutu, zamanları ve dosya kimliği değişmeyen kaynağı yeniden okumaz, ama getireceği her notu okur; biri değiştiyse aramayı bütün kaynakları okuyarak yineler. Değişiklik zamanı tutmayan dosya sisteminde (FAT, exFAT) hep hepsini okur. Değişiklik zamanını da geri alan bir araç fark edilmez: o not getirilmez, ama sayıma girmeyebilir ve sıralamada başka bir notun yerini alabilir. Yolu özel veya dışlanmış bir klasöre giden bağlantıya dönüşen kaynak değişmiş sayılır.
 
 ## Kaydedilmemiş düzeltme sinyali
 
