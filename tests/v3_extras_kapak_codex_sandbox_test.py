@@ -772,6 +772,39 @@ class StopLandingTest(Base):
         self.assertEqual(len(unraisable), 1, "the stop was not swallowed: the test no longer shows the case")
         self.assertEqual(code, 128 + signal.SIGTERM)
 
+    def test_a_stop_as_a_check_starts_leaves_no_child_behind(self):
+        # The child of kos_agac runs in its own session. A stop between its start and its registration was
+        # raised before the run knew the child, so nothing stopped it (seen on a busy macOS runner).
+        def reset():
+            uret.KESILDI.clear()
+            uret.DURDURMA.update(basladi=False, ertele=False, sinyal=None)
+        reset()
+        self.addCleanup(reset)
+        started, popen = [], subprocess.Popen
+
+        def start_and_stop(*args, **kwargs):
+            process = popen(*args, **kwargs)
+            if not started:  # the check itself; on Windows the stop then starts taskkill
+                started.append(process)
+                handler(signal.SIGTERM, None)  # what the main thread would run before Popen returns
+            return process
+        old = uret._sonlandirmayi_yakala()
+        self.addCleanup(uret._isleyicileri_geri_koy, old)
+        handler = next((h for h in map(signal.getsignal, STOP_SIGNALS)
+                        if callable(h) and "isleyici" in getattr(h, "__qualname__", "")), None)
+        if handler is None:
+            self.skipTest("every stop signal is ignored in this process")
+        with mock.patch.object(uret.subprocess, "Popen", start_and_stop), self.assertRaises(uret.Sonlandirildi):
+            uret.kos_agac([sys.executable, "-c", f"import time; time.sleep({AGENT_SECONDS})"], 60)
+        child, = started
+        self.addCleanup(child.stdout.close)
+        self.addCleanup(lambda: child.poll() is None and (child.kill(), child.wait()))
+        try:
+            child.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            self.fail("the child kept running after the run was stopped")
+        self.assertFalse(uret.DURDURMA["ertele"], "a later stop would not be raised")
+
 
 class ImmediateExitTest(Base):
     def test_the_immediate_exit_removes_the_reference_copies(self):
