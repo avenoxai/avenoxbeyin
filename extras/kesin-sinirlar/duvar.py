@@ -270,8 +270,21 @@ def kasada_kod(yol, kasa, serbest=()):
 
 
 def yazma_hedefleri(ad, argumanlar):
-    if ad in ('tee', 'touch'):
+    if ad == 'tee':
         return [a for a in argumanlar if not a.startswith('-')]
+    if ad == 'touch':
+        hedefler, i = [], 0
+        while i < len(argumanlar):
+            a = argumanlar[i]
+            if a == '--':
+                hedefler.extend(argumanlar[i + 1:])
+                break
+            if a in ('--reference', '--date') or re.fullmatch(r'-[acfmh]*[rdt]', a):
+                i += 1
+            elif a and not a.startswith('-'):
+                hedefler.append(a)
+            i += 1
+        return hedefler
     if ad == 'dd':
         return [a[3:] for a in argumanlar if a.startswith('of=') and a[3:]]
     if ad == 'sed':

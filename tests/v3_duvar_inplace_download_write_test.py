@@ -37,6 +37,12 @@ class InplaceDownloadWriteTest(unittest.TestCase):
             f"wget -qO {self.kasa}/app.py https://example.com/a.py",
             f"wget --output-document={self.kasa}/app.py https://example.com/a.py",
             f"touch {self.kasa}/app.py",
+            f"touch -r {self.kasa}/ref.py {self.kasa}/app.py",
+            f"touch --reference {self.kasa}/ref.py {self.kasa}/app.py",
+            f"touch -r {self.kasa}/ref.py -- {self.kasa}/app.py",
+            f"touch -d '2025-01-01' {self.kasa}/app.py",
+            f"touch -t 202501010000 {self.kasa}/app.py",
+            f"touch -- {self.kasa}/app.py",
         ]
         for komut in komutlar:
             with self.subTest(komut=komut):
@@ -55,6 +61,16 @@ class InplaceDownloadWriteTest(unittest.TestCase):
             f"wget -O {self.kasa}/not.md https://example.com/a.md",
             f"touch {self.kasa}/not.md",
             f"touch {self.dis}/app.py",
+            f"touch -r {self.kasa}/ref.py {self.kasa}/not.md",
+            f"touch --reference {self.kasa}/ref.py {self.kasa}/not.md",
+            f"touch --reference={self.kasa}/ref.py {self.kasa}/not.md",
+            f"touch -r{self.kasa}/ref.py {self.kasa}/not.md",
+            f"touch -cr {self.kasa}/ref.py {self.kasa}/not.md",
+            f"touch -d {self.kasa}/ref.py {self.kasa}/not.md",
+            f"touch --date {self.kasa}/ref.py {self.kasa}/not.md",
+            f"touch -t {self.kasa}/ref.py {self.kasa}/not.md",
+            f"touch -d2025-01-01 {self.kasa}/not.md",
+            f"touch -t202501010000 {self.kasa}/not.md",
         ]
         for komut in komutlar:
             with self.subTest(komut=komut):
