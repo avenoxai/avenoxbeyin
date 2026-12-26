@@ -958,6 +958,25 @@ class Delivery(unittest.TestCase):
     def test_stale(self):
         (self.dir/'s.md').write_text('revoked')
         self.assertFalse(self.call())
+
+    def test_display_restores_ready_after_transient_stale(self):
+        def check_case(important, related, shown, due, expected):
+            with self.c:
+                body=json.loads(self.c.execute("SELECT body FROM cards WHERE id=?",(self.k,)).fetchone()[0])
+                body['important']=important
+                if related:body['related']='0123456789abcdef'
+                else:body.pop('related',None)
+                self.c.execute("UPDATE cards SET state='stale',body=?,shown=?,due=? WHERE id=?",
+                               (q.enc(body),shown,due,self.k))
+                q.display(self.c,self.v,self.h)
+            return self.c.execute("SELECT state FROM cards WHERE id=?",(self.k,)).fetchone()[0]
+        now=time.time()
+        self.assertEqual(check_case(True,False,None,None,'ready'),'ready')
+        self.assertEqual(check_case(True,True,None,None,'small'),'small')
+        self.assertEqual(check_case(False,False,None,None,'small'),'small')
+        self.assertEqual(check_case(True,False,now,None,'offered'),'offered')
+        self.assertEqual(check_case(True,False,None,now+3600,'hold'),'hold')
+        self.assertEqual(check_case(True,False,now,now+3600,'hold'),'hold')
     def outcome(self,choice):
         with self.c:
             return q.respond(self.c,self.v,self.h,'outcome',self.k[:8],choice,'Deneme kaydı')

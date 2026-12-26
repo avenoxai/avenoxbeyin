@@ -300,7 +300,7 @@ def display(c,vault,home):
             continue
         if status=='stale':
             shown=c.execute("SELECT shown FROM cards WHERE id=?",(k,)).fetchone()[0]
-            status='hold' if due else ('offered' if shown else 'small')
+            status='hold' if due else ('offered' if shown else ('ready' if item.get('important') and not item.get('related') else 'small'))
             c.execute("UPDATE cards SET state=? WHERE id=?",(status,k))
         visible.append(dict(id=k,state=status,body=item))
         links=[]
