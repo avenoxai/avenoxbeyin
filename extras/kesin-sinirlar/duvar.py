@@ -188,6 +188,14 @@ def program(sozcuk):
     return re.split(r'[\\/]', sozcuk)[-1].lower().removesuffix('.exe')
 
 
+def _env_split(metin):
+    """env -S / --split-string metnini sözcüklere böler (kapi.py ile aynı)."""
+    try:
+        return shlex.split(metin)
+    except ValueError:
+        return metin.split()
+
+
 def soy(sozcukler, powershell=False):
     """Baştaki değişken atamalarını, sudo, env, then gibi sarmalayıcıları ve env $(cat .env) git ... içindeki $(...)'ı atar."""
     if powershell and sozcukler and sozcukler[0][:1] in ('$', '['):  # $x = git push, [string[]]$x+=git push, $a, $b = git push
@@ -198,6 +206,16 @@ def soy(sozcukler, powershell=False):
     i, sarmal = 0, None
     while i < len(sozcukler):
         sozcuk = sozcukler[i]
+        if sarmal == 'env' and sozcuk.startswith('-'):
+            m = re.match(r'(?:-[^-uC]*S|--split-string(?:=|$))', sozcuk)
+            if m:
+                metin = sozcuk[m.end():]
+                kalan = sozcukler[i + 1:]
+                if not metin and kalan:
+                    metin, kalan = kalan[0], kalan[1:]
+                sozcukler = [*_env_split(metin), *kalan]
+                i, sarmal = 0, 'env'
+                continue
         if program(sozcuk) in SARMAL:
             sarmal = program(sozcuk)
         elif sarmal and sozcuk.startswith('-'):
@@ -335,8 +353,26 @@ def yazma_hedefleri(ad, argumanlar):
     return []
 
 
+def _find_exec_komutlari(argumanlar):
+    """find -exec / -execdir / -ok / -okdir alt komutları (her biri shlex.join metni)."""
+    komutlar, i = [], 0
+    while i < len(argumanlar):
+        if argumanlar[i] in ('-exec', '-execdir', '-ok', '-okdir'):
+            i += 1
+            kalan = []
+            while i < len(argumanlar) and argumanlar[i] not in (';', '+'):
+                kalan.append(argumanlar[i])
+                i += 1
+            if kalan:
+                komutlar.append(shlex.join(kalan))
+        i += 1
+    return komutlar
+
+
 def ic_komut(ad, argumanlar):
-    """Başka bir komutu çalıştıran git submodule foreach ve cmd /c için (iç komut, powershell değeri), yoksa None."""
+    """Başka bir komutu çalıştıran eval, git submodule foreach ve cmd /c için (iç komut, powershell değeri), yoksa None."""
+    if ad == 'eval':
+        return ' '.join(argumanlar), False
     if ad == 'git':
         i = 0
         while i < len(argumanlar) and argumanlar[i].startswith('-'):
@@ -408,9 +444,14 @@ def kabuk_nedeni(komut, cwd, acik, kasa, serbest=(), powershell=False, derinlik=
             ic = ic_komut(ad, argumanlar) if derinlik < 3 else None
             if ic:
                 # foreach her alt modülün kendi klasöründe çalışır; hangisi olduğu bilinmez
-                neden = kabuk_nedeni(ic[0], cwd if ad == 'cmd' else None, acik, kasa, serbest, ic[1], derinlik + 1)
+                neden = kabuk_nedeni(ic[0], cwd if ad in ('cmd', 'eval') else None, acik, kasa, serbest, ic[1], derinlik + 1)
                 if neden:
                     return neden
+            if ad == 'find' and derinlik < 3:
+                for alt_komut in _find_exec_komutlari(argumanlar):
+                    neden = kabuk_nedeni(alt_komut, cwd, acik, kasa, serbest, False, derinlik + 1)
+                    if neden:
+                        return neden
             if ad in KABUK and derinlik < 3:
                 ps = ad in ('pwsh', 'powershell')  # -Command kalan bütün sözcükleri alır
                 for i, a in enumerate(argumanlar[:-1]):
