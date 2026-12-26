@@ -2197,6 +2197,14 @@ def _fold_query_roots(term_counts, terms, ignored, compounds=None, *, related_co
 _NAME_SEPARATORS = str.maketrans({c: " " for c in "-_\u2010\u2011\u2012\u2013\u2014\u2015\ufe63\uff0d"})
 
 
+def _alias_list(record):
+    """Return a record's aliases as a list, accepting a single string written without a list."""
+    aliases = record.get("aliases")
+    if isinstance(aliases, str):
+        return [aliases.strip()] if aliases.strip() else []
+    return aliases if isinstance(aliases, list) else []
+
+
 def _name_candidates(record):
     """Candidate names for title-salience matching (#354): title, stem, stripped stem, aliases."""
     candidates = []
@@ -2211,11 +2219,9 @@ def _name_candidates(record):
             stripped = re.sub(r"^[0-9]+[ \t\-_]+", "", stem).strip()
             if stripped and stripped != stem:
                 candidates.append(stripped[:160])
-    aliases = record.get("aliases", [])
-    if isinstance(aliases, list):
-        for a in aliases[:32]:
-            if isinstance(a, str) and a.strip():
-                candidates.append(a.strip()[:160])
+    for a in _alias_list(record)[:32]:
+        if isinstance(a, str) and a.strip():
+            candidates.append(a.strip()[:160])
     return candidates
 
 
@@ -2230,7 +2236,7 @@ def blank_person_form(record):
     """True for the seeded person form while nothing is written in it.
 
     A user who fills in the form itself instead of a copy still finds what they wrote."""
-    if record.get("source") != MemoryStore.PERSON_TEMPLATE or record.get("title") or record.get("aliases"):
+    if record.get("source") != MemoryStore.PERSON_TEMPLATE or record.get("title") or _alias_list(record):
         return False
     text, facts = str(record.get("text") or ""), record.get("facts")
     return (len(text) < 4096 and not _FORM_GUIDE.sub("", text).strip()
@@ -2673,6 +2679,8 @@ class MemoryStore:
             record["updated_at"] = written  # `20.12.2026` as text sorts before every ISO date
         if (due := iso_date_text(record.get("due_at"))) is not None:
             record["due_at"] = due  # every reader of the index compares ISO text; the note keeps its own
+        if isinstance(record.get("aliases"), str):
+            record["aliases"] = _alias_list(record)
         for field in ("project", "kind", "status", "updated_at"):
             # Obsidian writes a property nobody filled in as "project:": unset, not a wrong type.
             if field in record and record[field] is None:
@@ -3592,8 +3600,7 @@ class MemoryStore:
         names = set()
         if explicit and (near_name or dictation):
             for record in scanned:
-                aliases = record.get('aliases', [])
-                aliases = aliases[:32] if isinstance(aliases, list) else []
+                aliases = _alias_list(record)[:32]
                 parts = [_list_title(record), *(a[:160] for a in aliases if isinstance(a, str))]
                 names.update(re.findall(r'[a-z]+', _fold(' '.join(parts))))
         mapped = {}
@@ -3630,8 +3637,7 @@ class MemoryStore:
         for record in scanned:
             _check_deadline()
             # Aliases are source metadata, never a shortcut around eligibility gates.
-            aliases = record.get("aliases", [])
-            aliases = aliases if isinstance(aliases, list) else []
+            aliases = _alias_list(record)
             alias_text = " ".join(a[:160] for a in aliases[:32] if isinstance(a, str))
             name_score = self._name_match_score(record, terms)
             # A filename is a salience signal only for an actual topical name match.
