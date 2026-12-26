@@ -994,14 +994,15 @@ def decisions(text, moved_lines, pattern=DECISION, checkpoint_cards=False):
             for index, heading, line in rows if pattern.match(lines[index])]
 
 
-def _following_open_list(lines, start, moved):
+def _following_open_list(lines, start, moved, above=-1):
     """Sibling list items below an empty open-work label, blank lines between skipped, each whole.
 
     A deeper-indented line belongs to the item above it, and so does one that _wraps it: a wrapped
     line joins that item's text, a nested item or code block stays with its parent in the archive, and
     the next sibling is still read, so no item is carried cut short and none after it is silently left
     behind. An open box under a checked parent joins that parent's text: a finished parent alone would
-    not be carried. A boxed item with its own label (`- [ ] **Açık:** ...`) carries itself: it is stepped over."""
+    not be carried. A boxed item with its own label (`- [ ] **Açık:** ...`) carries itself: it is stepped over.
+    A label that is a list item itself has its list deeper than its own column, `above`."""
     items, indent, nested, labelled, fence, in_item = [], None, False, False, None, item_line_fence(lines)
     for index in range(start, len(lines)):
         if index not in moved:
@@ -1034,7 +1035,7 @@ def _following_open_list(lines, start, moved):
                 items[-1] += ' ' + body.strip()
             continue
         bullet = ITEM.match(body)
-        if not bullet or column > 3 or (indent is not None and indent != column) or RULE.match(line):
+        if not bullet or column <= above or above < 0 and column > 3 or indent not in (None, column) or RULE.match(line):
             break
         item = body[bullet.end():].strip()
         labelled = item.startswith('[ ]') and OPEN_ITEM.match(body) is not None
@@ -1124,17 +1125,17 @@ def open_items(text, moved_lines, now):
             continue
         moment = stamp(heading, heading=True) if heading else None
         if moment and moment[0] >= first:
-            item = match[1]
+            item, above = match[1], -1 if re.match(r' {0,3}\*\*', line) else _column(line)
             if item is not None:
                 item = _open_text(lines, index, item, moved)
                 found.append((heading, item))
-                if _done(item) and re.match(r' {0,3}\*\*', line):  # the list below a finished value can still be open
+                if _done(item):  # the list below a finished value can still be open
                     start = index + 1
                     while start < len(lines) and _wraps(lines[start - 1], lines[start].rstrip('\r\n')):
                         start += 1
-                    found.extend((heading, below) for below in _following_open_list(lines, start, moved) if '[ ]' in below)
-            elif re.match(r' {0,3}\*\*', line):
-                found.extend((heading, item) for item in _following_open_list(lines, index + 1, moved))
+                    found.extend((heading, below) for below in _following_open_list(lines, start, moved, above) if '[ ]' in below)
+            else:
+                found.extend((heading, item) for item in _following_open_list(lines, index + 1, moved, above))
     found = [(heading, _one_line(item)) for heading, item in found]
     return [(heading, item) for heading, item in found if not _placeholder(item) and not _done(item)]
 

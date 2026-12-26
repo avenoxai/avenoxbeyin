@@ -259,6 +259,23 @@ class OpenItemCarryTest(unittest.TestCase):
         self.assertIn(listed, self.archive.read_text(encoding='utf-8'))
         self.assertEqual(self.threads.read_bytes(), THREADS.encode('utf-8'))
 
+    def test_the_list_nested_below_a_listed_open_label_is_carried(self):
+        for lines, expected in (
+                (('- **Açık:**', '  - Teklifi gönder', '  - [ ] Faturayı kes', '- **Sonuç:** Kardeş madde'),
+                 ['Teklifi gönder', '[ ] Faturayı kes']),
+                (('* **Açık:**', '\t- Teklifi gönder', '- [ ] Kardeş madde'), ['Teklifi gönder']),
+                (('- [ ] **Açık:**', '  1. Teklifi gönder', '- Kardeş madde'), ['Teklifi gönder']),
+                (('- **Açık:** [x] Bitti', '  - [ ] Faturayı kes', '  - [x] Teklif gitti', '- [ ] Kardeş madde'),
+                 ['[ ] Faturayı kes']),
+                (('- **Açık:**', '  - yok', '- Kardeş madde'), [])):
+            with self.subTest(lines=lines):
+                self.write(self.last, '# Son oturum\n\n' + card(24, 18, 'a0000001') + card(23, 10, 'b0000002', *lines))
+                self.write(self.threads, THREADS)
+                report = self.compact()['files']['Last-Session.md']
+                self.assertEqual(report['status'], 'compacted')
+                carried = [line for line in self.threads.read_text(encoding='utf-8').splitlines() if line.startswith('- Açık: ')]
+                self.assertEqual([line[len('- Açık: '):].partition(' (kart:')[0] for line in carried], expected)
+
     def test_items_already_in_threads_and_retries_add_nothing(self):
         self.write(self.last, self.cards())
         self.write(self.threads, THREADS.replace('**Durum:** sürüyor.',
