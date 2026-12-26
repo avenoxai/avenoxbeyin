@@ -578,8 +578,13 @@ class Cikti:
         if path.exists():
             try:
                 old = json.loads(path.read_text(encoding='utf-8-sig'))
-                self.rows = {r['id']: r for r in old.get('isler', []) if isinstance(r, dict) and r.get('id')}
-                self.runs = list(old.get('kosular', []))
+                if not isinstance(old, dict):
+                    raise TypeError('manifest nesne değil')
+                isler = old.get('isler', [])
+                kosular = old.get('kosular', [])
+                self.rows = {r['id']: r for r in (isler if isinstance(isler, list) else [])
+                             if isinstance(r, dict) and isinstance(r.get('id'), str) and r['id']}
+                self.runs = list(kosular) if isinstance(kosular, list) else []
             except RecursionError:  # yenisi yazılsaydı biten işlerin kaydı silinirdi
                 raise SystemExit(f'uret: {path} okunamadı (geçerli JSON değil, çok derin iç içe); üzerine yazılmadı. '
                                  'Dosyayı başka yere taşı ya da yeni bir --out ver') from None
@@ -675,8 +680,28 @@ class Cikti:
             row.pop('onizleme', None)
             row.setdefault('notlar', []).append('önizleme yok: ' + why)
 
+    def _galeri_yolu(self, value, root=None):
+        """Galeri HTML'inde kullanılacak göreli yol; şema, mutlak yol veya self.out dışı kaçışta None."""
+        if not isinstance(value, str) or not value:
+            return None
+        if value.startswith('/') or any(ch in value for ch in (':', '\\', '?', '#')):
+            return None
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            return None
+        if '..' in value.split('/'):
+            return None
+        base = self.out.resolve() if root is None else root
+        try:
+            target = (self.out / value).resolve()
+        except (OSError, ValueError):
+            return None
+        if not target.is_relative_to(base):
+            return None
+        return value
+
     def galeri(self):
         cards = []
+        root = self.out.resolve()
         for rid in sorted(self.rows):
             row = self.rows[rid]
             label = html.escape(rid + (' · ' + row['varyasyon'] if row.get('varyasyon') else ''))
@@ -684,10 +709,13 @@ class Cikti:
             meta = html.escape(' · '.join(x for x in (
                 row.get('yol', ''), row.get('durum', ''),
                 f'{size[0]}x{size[1]}' if size else '', row.get('hata', '')) if x))
-            png = self.out / row.get('dosya', f'{rid}.png')
-            if png.is_file() and row.get('durum') != 'hata':
-                src = html.escape(row.get('onizleme') or row.get('dosya', f'{rid}.png'))
-                href = html.escape(row.get('dosya', f'{rid}.png'))
+            raw_dosya = f'{rid}.png' if 'dosya' not in row else row.get('dosya')
+            dosya = self._galeri_yolu(raw_dosya, root)
+            png = (self.out / dosya) if dosya else None
+            if png is not None and png.is_file() and row.get('durum') != 'hata':
+                onizleme = self._galeri_yolu(row.get('onizleme'), root)
+                src = html.escape(onizleme or dosya)
+                href = html.escape(dosya)
                 body = f'<a href="{href}"><img loading="lazy" src="{src}" alt="{html.escape(rid)}"></a>'
             else:
                 body = '<div class="yok">görsel yok</div>'
