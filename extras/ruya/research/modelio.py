@@ -14,6 +14,36 @@ CLI = settings.path("cli")
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
+def _kill_process(proc):
+    try:
+        if proc.poll() is None:
+            proc.kill()
+    except (OSError, ProcessLookupError):
+        pass
+
+
+def _stop_process(proc, wait_timeout=10):
+    if proc is None:
+        return
+    _kill_process(proc)
+    try:
+        proc.wait(timeout=wait_timeout)
+    except subprocess.TimeoutExpired:
+        _kill_process(proc)
+        try:
+            proc.wait(timeout=min(wait_timeout, 5))
+        except (OSError, subprocess.SubprocessError):
+            pass
+    except (OSError, subprocess.SubprocessError):
+        pass
+    for stream in (getattr(proc, "stdin", None), getattr(proc, "stdout", None)):
+        if stream is not None:
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
+
+
 def _limits():
     requests = [
         dict(id=1,method="initialize",params=dict(clientInfo=dict(name="ruya",version=settings.VERSION))),
@@ -21,23 +51,23 @@ def _limits():
         dict(id=2,method="account/rateLimits/read"),
     ]
     with tempfile.TemporaryDirectory(prefix="ruya_quota_") as temp:
-        with subprocess.Popen(_command(), cwd=temp, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
-                              creationflags=FLAGS) as proc:
-            timer = threading.Timer(30, proc.kill)
-            timer.start()
-            try:
-                for request in requests:
-                    proc.stdin.write(json.dumps(request)+"\n")
-                proc.stdin.flush()
-                for line in proc.stdout:
-                    response = json.loads(line)
-                    if response.get("id") == 2:
-                        return response["result"]
-                raise RuntimeError("quota unavailable")
-            finally:
-                timer.cancel()
-                proc.kill()
+        proc = subprocess.Popen(_command(), cwd=temp, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
+                                creationflags=FLAGS)
+        timer = threading.Timer(30, _kill_process, args=(proc,))
+        timer.start()
+        try:
+            for request in requests:
+                proc.stdin.write(json.dumps(request)+"\n")
+            proc.stdin.flush()
+            for line in proc.stdout:
+                response = json.loads(line)
+                if response.get("id") == 2:
+                    return response["result"]
+            raise RuntimeError("quota unavailable")
+        finally:
+            timer.cancel()
+            _stop_process(proc, wait_timeout=5)
 
 
 def remaining() -> float | None:
@@ -179,7 +209,7 @@ class Session:
             self.__exit__(None,None,None)
             raise
     def _bounded(self,fn,*args):
-        timer=threading.Timer(180,self.p.kill)
+        timer=threading.Timer(180,_kill_process,args=(self.p,))
         timer.start()
         try:return fn(*args)
         finally:timer.cancel()
@@ -199,9 +229,5 @@ class Session:
         return result
     def __exit__(self,*_):
         try:
-            if self.p:
-                if self.p.poll() is None:self.p.kill()
-                self.p.wait(timeout=10)
-                self.p.stdin.close()
-                self.p.stdout.close()
+            _stop_process(self.p,wait_timeout=10)
         finally:self.tmp.cleanup()
