@@ -1,0 +1,239 @@
+What: one reader for hook files, one for recorded commands, one for shell words (code only)
+Safe: same rows and refusals for 2,300+ inputs per function; the module still loads alone, as the installer needs
+Untested: Windows, macOS
+
+diff --git a/template/.claude/scripts/beyin_v3_managed.py b/template/.claude/scripts/beyin_v3_managed.py
+index 01b8fac0cc7dc8cc9f901003d34a050a3c29c537..8b590d484ed2e6ecbb1fd727563af4df15edd8b8 100644
+--- a/template/.claude/scripts/beyin_v3_managed.py
++++ b/template/.claude/scripts/beyin_v3_managed.py
+@@ -212,9 +212,8 @@ def is_component_excluded(target, excluded):
+             skill = name.split("/", 1)[1]
+             prefixes = tuple(f"{root}/skills/{skill}/" for root in SKILL_ROOTS)
+         elif name == "adapters":
+-            prefixes = (COMPONENT_PATHS["adapters/hermes"] + COMPONENT_PATHS["adapters/opencode"] +
+-                        COMPONENT_PATHS["adapters/omp"] + COMPONENT_PATHS["adapters/kiro"] +
+-                        COMPONENT_PATHS["adapters/pi"])
++            prefixes = tuple(path for part, paths in COMPONENT_PATHS.items() if part.startswith("adapters/")
++                             for path in paths)
+         else:
+             prefixes = COMPONENT_PATHS.get(name, ())
+         if prefixes and target.startswith(prefixes):
+@@ -276,19 +275,15 @@ def owned_text_unchanged(name, baseline, current, user_excluded):
+                     return True
+             except (RuntimeError, ValueError):
+                 return False
+-            def _is_default_layout(s):
+-                portable = str(s).replace("\\", "/").rstrip("/")
+-                return bool(re.search(r"/beyin-v3/[0-9a-fA-F]{16}$", portable))
+-            if _is_default_layout(cur_state) and _is_default_layout(bef_state):
++            if all(re.search(r"/beyin-v3/[0-9a-fA-F]{16}$", value.replace("\\", "/").rstrip("/"))
++                   for value in (cur_state, bef_state)):
+                 return True
+             try:
+                 p_cur = Path(cur_state).expanduser().resolve()
+                 p_bef = Path(bef_state).expanduser().resolve()
+-                if p_cur == p_bef or (p_cur.exists() and p_bef.exists() and os.path.samefile(p_cur, p_bef)):
+-                    return True
+-            except (RuntimeError, ValueError, OSError):
+-                pass
+-            return False
++                return p_cur == p_bef or same_directory(p_cur, p_bef)
++            except (RuntimeError, OSError):
++                return False
+     except (ValueError, UnicodeError, TypeError):
+         pass
+     return False
+@@ -617,10 +612,14 @@ def reverted_text(name, installed, current, target):
+     return AGENTS_BLOCK.sub(lambda _: block, text).encode("utf-8")
+ 
+ 
++# The per-client hook files Beyin shares with the user, and the part that switches each off. A file that is
++# Beyin's alone (.kiro/hooks, the adapters) is changed_files' finding when it goes missing.
++_CLIENT_HOOKS = (("claude", (".claude/settings.local.json", ".claude/settings.json"), "hooks/claude"),
++                 ("codex", (".codex/hooks.json",), "hooks/codex"),
++                 ("antigravity", (".agents/hooks.json",), "harnesses/antigravity"))
+ # Hook files whose handlers run beside Beyin's on the same events, with the client that reads them.
+ # Claude Code merges the checked-in settings.json with settings.local.json, where Beyin writes.
+-OTHER_HOOK_FILES = {".claude/settings.local.json": "claude", ".claude/settings.json": "claude",
+-                    ".codex/hooks.json": "codex", ".agents/hooks.json": "antigravity"}
++OTHER_HOOK_FILES = {name: client for client, names, _part in _CLIENT_HOOKS for name in names}
+ # Antigravity keys whose handlers are Beyin's: the current one and the one install retires.
+ BEYIN_HOOK_KEYS = ("beyin-v3", "avenox-beyin")
+ _V3_RUNNERS = (".claude/scripts/beyin_v3_hook.py", ".claude/scripts/beyin_v3_kiro.py")
+@@ -636,19 +635,20 @@ OTHER_HOOKS_NOTE = (
+     "Beyin'in kancasını harnesses/antigravity bileşenini hariç tutarak kapatmak.")
+ 
+ 
+-def hook_words(text):
+-    """The words of a hook command, slashes normalized; a quoted shell snippet adds its own words."""
++def _shell_words(text):
+     text = str(text).replace("\\", "/")
+     try:
+-        words = shlex.split(text)
++        return shlex.split(text)
+     except ValueError:
+-        words = text.split()
++        return text.split()
++
++
++def hook_words(text):
++    """The words of a hook command, slashes normalized; a quoted shell snippet adds its own words."""
++    words = _shell_words(text)
+     for word in list(words):
+         if any(character.isspace() for character in word):
+-            try:
+-                words.extend(shlex.split(word))
+-            except ValueError:
+-                words.extend(word.split())
++            words.extend(_shell_words(word))
+     return words
+ 
+ 
+@@ -751,13 +751,6 @@ def hook_label(handler):
+     wrappers = {"env", "exec", "command", "nohup", "time"}
+     guards = {"test", "[", "true", ":", "cd", "exit", "set"}
+ 
+-    def words_of(text):
+-        text = str(text).replace("\\", "/")
+-        try:
+-            return shlex.split(text)
+-        except ValueError:
+-            return text.split()
+-
+     def base(word):
+         return word.rstrip("/").rsplit("/", 1)[-1]
+ 
+@@ -794,7 +787,7 @@ def hook_label(handler):
+                         rest[index + 1].casefold() in policies:
+                     index += 2
+                 elif name in shells and word == "-c":
+-                    return label(words_of(rest[index + 1]), depth + 1) if depth < 2 and index + 1 < len(rest) else program
++                    return label(_shell_words(rest[index + 1]), depth + 1) if depth < 2 and index + 1 < len(rest) else program
+                 elif ((python and word == "-m") or (powershell and folded == "-file")) and index + 1 < len(rest):
+                     return base(rest[index + 1])
+                 elif word.startswith("-"):
+@@ -804,7 +797,7 @@ def hook_label(handler):
+             return program
+         return None
+ 
+-    result = label(words_of(texts[0]), 0) if texts else None
++    result = label(_shell_words(texts[0]), 0) if texts else None
+     return result if result and _LABEL.fullmatch(result) else "komut"
+ 
+ 
+@@ -824,12 +817,28 @@ def _hook_entries(name, data):
+                         yield key in BEYIN_HOOK_KEYS, event, handler
+ 
+ 
++def _recorded_commands(record):
++    commands = record.get("commands") if isinstance(record, dict) else None
++    return commands if isinstance(commands, list) else []
++
++
++def _read_hook_files(vault, names):
++    files = {}
++    for name in names:
++        path = Path(vault) / name
++        try:
++            if path.is_file():
++                files[name] = json.loads(path.read_text(encoding="utf-8-sig"))
++        except (OSError, ValueError):
++            continue  # an unreadable hook file is hook_paths' finding
++    return files
++
++
+ def other_hooks(files, commands=(), kept=()):
+     """Handlers of other tools registered on an event where Beyin's own handler runs too, in the
+     same client. files maps a hook file name (OTHER_HOOK_FILES) to its parsed JSON. Each row names
+     the file, the event and a shortened handler name (hook_label); never the command line, which
+     can carry tokens in its arguments or environment. Information only: nothing is changed."""
+-    commands = [command for command in commands if isinstance(command, str)]
+     kept = [path for path in kept if isinstance(path, str)]
+     beyin_events, found = {}, []
+     for name, data in files.items():
+@@ -851,17 +860,8 @@ def other_hooks(files, commands=(), kept=()):
+ 
+ def other_hooks_in(vault, record):
+     """other_hooks for an installed vault: reads its hook files and this machine's install record."""
+-    files = {}
+-    for name in OTHER_HOOK_FILES:
+-        path = vault / name
+-        try:
+-            if path.is_file():
+-                files[name] = json.loads(path.read_text(encoding="utf-8-sig"))
+-        except (OSError, ValueError, UnicodeError):
+-            continue  # an unreadable hook file is hook_paths' finding
+-    commands = record.get("commands") if isinstance(record.get("commands"), list) else []
+     kept = record.get("kept_legacy") if isinstance(record.get("kept_legacy"), list) else []
+-    return other_hooks(files, commands, kept)
++    return other_hooks(_read_hook_files(vault, OTHER_HOOK_FILES), _recorded_commands(record), kept)
+ 
+ 
+ def beyin_registrations(files, commands=()):
+@@ -885,23 +885,7 @@ def beyin_registrations(files, commands=()):
+ 
+ def beyin_registrations_in(vault, names, record):
+     """beyin_registrations for the named hook files of a vault, with this machine's record."""
+-    files = {}
+-    for name in names:
+-        path = Path(vault) / name
+-        try:
+-            if path.is_file():
+-                files[name] = json.loads(path.read_text(encoding="utf-8-sig"))
+-        except (OSError, ValueError, UnicodeError):
+-            continue  # an unreadable hook file is hook_paths' finding
+-    commands = record.get("commands") if isinstance(record, dict) and isinstance(record.get("commands"), list) else []
+-    return beyin_registrations(files, commands)
+-
+-
+-# The per-client hook files Beyin shares with the user, and the part that switches each off. A file that is
+-# Beyin's alone (.kiro/hooks, the adapters) is changed_files' finding when it goes missing.
+-_CLIENT_HOOKS = (("claude", (".claude/settings.local.json", ".claude/settings.json"), "hooks/claude"),
+-                 ("codex", (".codex/hooks.json",), "hooks/codex"),
+-                 ("antigravity", (".agents/hooks.json",), "harnesses/antigravity"))
++    return beyin_registrations(_read_hook_files(vault, names), _recorded_commands(record))
+ 
+ 
+ def _globally_registered(client, vault, unreadable=True):
+@@ -927,7 +911,7 @@ def _globally_registered(client, vault, unreadable=True):
+ def registered_elsewhere(vault, record):
+     """Deleted hook files whose client another settings file still starts Beyin for: nothing is missing."""
+     vault, found = Path(vault).resolve(), set()
+-    commands = record.get("commands") if isinstance(record.get("commands"), list) else []
++    commands = _recorded_commands(record)
+     for client, names, _part in _CLIENT_HOOKS:
+         if os.path.lexists(vault / names[0]):
+             continue
+@@ -952,7 +936,7 @@ def missing_registrations(vault, record, lifecycle, excluded):
+     An unreadable hook file is hook_paths' finding."""
+     from beyin_v3_parts import unmanaged_hooks
+     vault = Path(vault).resolve()
+-    commands = record.get("commands") if isinstance(record.get("commands"), list) else []
++    commands = _recorded_commands(record)
+     installed = record.get("files") if isinstance(record.get("files"), dict) else {}
+     skipped, rows = unmanaged_hooks(vault), []
+     for client, names, part in _CLIENT_HOOKS:
+@@ -981,10 +965,9 @@ def lost_registrations_in(vault, record, skipped=()):
+     our entries has no path that hook_paths could find stale. The person may have deleted the file
+     to reset permissions, or another tool rewrote it. An event registered in another settings file
+     of the same client is not lost. skipped names the files .beyin-parts.json leaves to the user."""
+-    commands = record.get("commands") if isinstance(record.get("commands"), list) else []
+-    commands = [command for command in commands if isinstance(command, str)]
+-    found = {}
+-    for name in (".claude/settings.local.json", ".codex/hooks.json"):
++    commands, found = _recorded_commands(record), {}
++    for _client, names, _part in _CLIENT_HOOKS[:2]:
++        name = names[0]
+         item = record.get("files", {}).get(name)
+         if name in skipped or not isinstance(item, dict) or not item.get("installed_content"):
+             continue
+@@ -994,8 +977,7 @@ def lost_registrations_in(vault, record, skipped=()):
+                 json.loads((vault / name).read_text(encoding="utf-8-sig"))
+         except (OSError, ValueError, UnicodeError):
+             continue  # an unreadable hook file is hook_paths' finding
+-        same_client = [other for other, client in OTHER_HOOK_FILES.items() if client == OTHER_HOOK_FILES[name]]
+-        present = {event for row in beyin_registrations_in(vault, same_client, record) for event in row["events"]}
++        present = {event for row in beyin_registrations_in(vault, names, record) for event in row["events"]}
+         lost = {}
+         for event, groups in (installed.get("hooks") or {}).items():
+             for group in groups if event not in present else ():

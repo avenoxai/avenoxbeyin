@@ -1,0 +1,2941 @@
+What: comments and docstrings of the nine modules say why, not the history; no code
+Safe: the syntax trees without docstrings are equal before and after (nothing prints these docstrings)
+Untested: nothing known
+
+diff --git a/template/.claude/scripts/beyin_v3_checkpoint.py b/template/.claude/scripts/beyin_v3_checkpoint.py
+index 9f5f2721a509886328317577daa3f3cb2f93a682..3c1829baabd91d38b9720873421dbfcc943349de 100644
+--- a/template/.claude/scripts/beyin_v3_checkpoint.py
++++ b/template/.claude/scripts/beyin_v3_checkpoint.py
+@@ -1,9 +1,5 @@
+-"""Unified session checkpoint handoff CLI command (Issue #767).
+-
+-Orchestrates companion compaction, Last-Session card update, Threads update,
+-learning candidate staging, receipt submission, and optional chat-trace.
+-Standard library only.
+-"""
++"""The `checkpoint` command: one request writes the Last-Session card, Threads steps, a receipt,
++learning candidates and a chat trace, and compacts the handoff files."""
+ from datetime import datetime, timezone
+ import hashlib
+ import json
+@@ -62,9 +58,8 @@ def session_goal(store, harness, key, text=None, *, replace=False, history=False
+     if not key or not harness or not goal_setting(store.state_dir):
+         return None
+     suppressed = has_opt_out(text)
+-    # The hook already caps its entire JSON payload at one million characters.
+-    # Keep the explicit update limit; filter complete automatic input before cutting
+-    # so clipping cannot turn a recognized secret into an unrecognized fragment.
++    # The hook caps its JSON payload at one million characters. The secret filter reads all of it before
++    # the cut to 240 below: a clipped secret would no longer be recognized.
+     if text is not None and not suppressed and (not isinstance(text, str) or len(text) > (12000 if replace else 1000000)):
+         return None
+     if not re.fullmatch('[0-9a-f]{32}', store.index_id or ''):
+@@ -349,8 +344,7 @@ def _update_card(sync, source, card, session, now, seen):
+     span = _card_span(content, owner, session)
+     seen.append(span and content[span[0]:span[1]])
+     if mode == "replayed":
+-        # A retry after an interrupted or needs_rewrite run finds its card live. While no newer
+-        # card sits above it, it is still the handoff this call wrote: protect it again so the
++        # A retry finds its card live. While no newer card sits above it, protect it again, so the
+         # retry neither archives it nor plans a different archive move than the first run.
+         status = _confirm_replayed_note(sync, source, previous)
+         return status, owner if _leads_file(content, owner) else None, False
+@@ -362,8 +356,7 @@ def _update_card(sync, source, card, session, now, seen):
+             moves, _ = _archive_history(note.parent, note.name, sync.root, now=now)
+             if any(marker in moved and end in moved for moved, _ in moves.values()):
+                 return _confirm_replayed_note(sync, source, previous), None, False
+-            # The existing replay lookup verifies move records. Share only one bit
+-            # about this owner's prior card, without exposing the private archive.
++            # Report only that this owner's earlier card is archived, nothing from the private archive.
+             previous_card_archived = bool(
+                 session and _has_archived_card_owner(moves, owner, end) and _can_report_previous_card(content))
+     _unchanged_since(seen, "This session's card in Last-Session")
+@@ -447,9 +440,8 @@ def _prepare_threads(content, threads, session):
+             new = new.replace("\r\n", "\n").replace("\r", "\n")
+             key = _step_key(session, "thread-replace", old, new)
+             anchor, result = old.replace("\n", newline), new.replace("\n", newline)
+-            # The mark says this session made this edit once. The same request is a retry while its
+-            # result is in the file; with the old text back and the result gone it is a new edit. That needs
+-            # the topic's heading in the old text: without it the text may be another topic's by now.
++            # The mark says this session made this edit once. It is a new edit only with the old text back and
++            # the result gone, and with the topic's heading in the old text: else it may be another topic's.
+             # An edit that only adds keeps its old text, so that text proves nothing: always a retry.
+             adds = old in new or _keeps_lines(old, new)
+             if key in applied and (adds or content.count(anchor) != 1 or result in content
+@@ -559,9 +551,8 @@ def _prepare_threads(content, threads, session):
+ 
+     if not markers:
+         return None if content == original else content, replayed, not_written
+-    # Commit the keys and their edits together. A crash after replacement can be
+-    # recognized without a second file or a state directory shared across clients.
+-    # Keep the keys in the preamble so archiving a closed thread cannot move them.
++    # The keys go in with their edits, so a retry after a crash is recognized; in the preamble,
++    # where archiving a closed thread cannot move them.
+     _, body = parse(content)
+     start = len(content) - len(body)
+     title = re.match(r"\ufeff?# [^\r\n]*\r?\n", body)
+@@ -622,8 +613,7 @@ _THREAD_FIELDS = ("heading", "old", "new", "next_step")
+ 
+ 
+ def _known_fields(value, known, where, state):
+-    # A misspelled field used to be skipped: `card.text` wrote an empty card over this
+-    # session's previous one and `receipts` recorded nothing, both reported as succeeded.
++    # A misspelled field must not pass in silence: `card.text` would write an empty card over the last one.
+     unknown = sorted(str(key) for key in value if key not in known) if isinstance(value, dict) else []
+     if unknown:
+         # A name that does not look like a field may be a value in the wrong place: only counted (#1741).
+@@ -718,15 +708,14 @@ def _private_text(kind, refs, seen="opens in every session"):
+ 
+ 
+ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_run=False, *, write_session=...):
+-    """Execute a unified session checkpoint handoff.
++    """Run the steps the request names; every key is optional.
+ 
+-    Accepts a request dict with optional keys:
+-      - card: {"label": str, "body": str} or {"title": str}
+-      - threads: list of {"heading": str, "old": str, "new": str} or {"heading": str, "next_step": str}
++      - card: {"label" or "title": str, "body": str, "include_goal": bool}
++      - threads: list of {"old": str, "new": str} or {"heading": str, "next_step": str}
+       - learn: list of {"candidate": str, "source": str, "scope": str}
+       - receipt: {"event_id": str, "summary": str, "refs": [...], "links": [...]}
+       - chat_trace: str <= 450 chars
+-      - now: ISO timestamp override for tests or current UTC time
++      - now: ISO time instead of the current one
+     """
+     vault = Path(vault).resolve()
+     state = Path(state).resolve()
+@@ -749,8 +738,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
+             log_key = session_key(log_key, vault)
+     except Exception:
+         log_key = None  # the write log is optional: no key gives unknown evidence, never a failed checkpoint
+-    # A wrong JSON type failed inside its step with a Python message ("'str' object has no
+-    # attribute 'get'") and exit 0. Refuse it before anything is written; an empty value skips the step.
++    # Refuse a wrong JSON type before anything is written; an empty value skips the step.
+     for name, kind, expected in (("card", dict, "an object"), ("threads", list, "a list of objects"),
+                                  ("learn", list, "a list of objects"), ("receipt", dict, "an object"),
+                                  ("chat_trace", str, "a text")):
+@@ -898,9 +886,8 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
+     except Exception as exc:
+         steps["compact"] = {"status": "error", "message": str(exc)}
+ 
+-    # 4. Receipt submission — runs before staging new learn candidates so this
+-    # checkpoint's receipt resolves only previously staged candidates for its
+-    # refs instead of immediately marking its own freshly staged ones distilled.
++    # 4. Receipt submission — before the new learn candidates: a receipt marks the staged candidates
++    # of its refs distilled, and this request's own ones are not distilled yet.
+     receipt_data = request.get("receipt")
+     if receipt_data:
+         if dry_run:
+diff --git a/template/.claude/scripts/beyin_v3_devices.py b/template/.claude/scripts/beyin_v3_devices.py
+index d4606db577a116ff3715b394636ffb5470aa2861..ee939212732a969cbcfd20b0d08d38a264c6fb65 100644
+--- a/template/.claude/scripts/beyin_v3_devices.py
++++ b/template/.claude/scripts/beyin_v3_devices.py
+@@ -1,16 +1,10 @@
+ """devices: opt-in, staged multi-device layout for one vault. Off by default.
+ 
+-Beyin stays local-first: nothing here runs unless the user asks for it, and the default
+-installation is unchanged. Three staged levels are supported without a central server or
+-background daemon:
+-
+ - `solo`       one computer. The default; nothing is configured.
+-- `phone`      one computer plus phones/tablets through a file sync service the user already
+-               has (iCloud Drive, Obsidian Sync, or another service).
+-- `computers`  multiple computers sharing one Git remote; bounded `--sync-once` runs one
+-               fetch/rebase + local index sync turn without silently committing dirty files,
+-               overwriting rebase conflicts or landing links, launch files and local-only paths
+-               from the remote.
++- `phone`      one computer plus phones/tablets through a file sync service the user already has.
++- `computers`  multiple computers sharing one Git remote; `--sync-once` runs one fetch/rebase +
++               local index sync turn. It never commits dirty files, overwrites rebase conflicts or
++               lands links, launch files and local-only paths from the remote.
+ 
+ Rules this module keeps:
+ 
+@@ -19,9 +13,7 @@ Rules this module keeps:
+ - Git is taken from absolute PATH entries only, never from the vault or the current folder. The
+   `--detect`/`--plan` probes read refs, config and the index without refreshing it, so they run
+   no program the repository's own configuration names (fsmonitor, filters).
+-- Settings live in the runtime state, never in the vault, so they are not synchronised to a
+-  device they do not describe and a rollback to an older engine ignores them.
+-- Standard library only.
++- Settings live in the runtime state, so they are not synchronised to a device they do not describe.
+ """
+ from contextlib import contextmanager
+ from datetime import datetime, timezone
+@@ -241,9 +233,8 @@ _GIT_REPO_ENV = frozenset({
+ })
+ 
+ 
+-# Repository settings that make an index read start a program or keep a cache the read would
+-# rewrite. Every probe passes these; a probe that must not run filters also avoids commands that
+-# compare work tree content (status, diff against the work tree), since filter names are open-ended.
++# These repository settings start a program or rewrite a cache on an index read. A probe that must not
++# run filters also avoids commands that compare work tree content (status, diff): their names are open-ended.
+ HARDENED_GIT_CONFIG = ('-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false')
+ 
+ 
+@@ -833,9 +824,8 @@ def _incoming_unsafe(vault, target):
+         else:
+             landing.append(path)
+     if added and _git(vault, 'config', '--bool', 'core.ignorecase').stdout.strip() == 'true':
+-        # Two names that differ only in letter case are one file on this disk: the rebase would
+-        # write one note over the other and leave the work tree dirty.
+-        # Local commits count too: the rebase replays each one, also a name renamed away later.
++        # Two names that differ only in letter case are one file on this disk: the rebase would write one
++        # note over the other. It replays each local commit, so a name renamed away later counts too.
+         tracked = inspect('ls-files', '-z')
+         replayed = inspect('log', '--format=', '--name-only', '--no-renames', '-z', target + '..HEAD', '--')
+         names = (tracked + '\0' + replayed).split('\0')
+@@ -844,9 +834,8 @@ def _incoming_unsafe(vault, target):
+             if spelled.setdefault(path.lower(), path) != path:
+                 unsafe.setdefault(path, 'case_clash')
+     if landing:
+-        # A path this machine ignores and does not track (check-ignore skips tracked paths) would
+-        # replace or remove a local-only file, for example this machine's installation or its local
+-        # settings. That holds for a modified path too, when this machine stopped tracking it.
++        # A path this machine ignores and does not track (check-ignore skips tracked paths) would replace a
++        # local-only file, such as its installation; also a modified path that it stopped tracking.
+         ignored = inspect('check-ignore', '-z', '--stdin', stdin='\0'.join(landing) + '\0', no_match=1)
+         for path in ignored.split('\0'):
+             if path:
+diff --git a/template/.claude/scripts/beyin_v3_managed.py b/template/.claude/scripts/beyin_v3_managed.py
+index 8b590d484ed2e6ecbb1fd727563af4df15edd8b8..83079818417a5a269375c9e6688b7bfcfefd6560 100644
+--- a/template/.claude/scripts/beyin_v3_managed.py
++++ b/template/.claude/scripts/beyin_v3_managed.py
+@@ -16,14 +16,10 @@ except ImportError:  # this file alone, or an update that is not finished
+     _pattern = re.compile
+ 
+ START, END = "<!-- beyin-v3:start -->", "<!-- beyin-v3:end -->"
+-# The installer writes each marker on a line of its own, so only a start marker that begins a line
+-# and an end marker that ends one delimit the block: prose that names a marker inside a sentence
+-# stays the user's text, and so does a line that both begins with the start marker and ends with
+-# the end marker (Beyin never writes a one-line block). (A block re-wrapped by an editor can carry
+-# text after the start marker or before the end marker on the same line; it is still found.)
+-# A block runs from such a start marker to the first such end marker after it, so an end marker
+-# that closes no open block is never part of one. The installer, uninstall and the drift check
+-# share these, and trust them only when the start markers pair up (unpaired_marker_line).
++# A start marker counts only where it begins a line, an end marker only where it ends one: prose that
++# names a marker inside a sentence stays the user's text, and so does a line that holds both (Beyin
++# never writes a one-line block). Text after the start or before the end marker is allowed, as an
++# editor may re-wrap the block. Trust a found block only when unpaired_marker_line is None.
+ _START_MARKER = (r"(?:^|(?<=\A\ufeff))" + re.escape(START)
+                  + r"(?![^\n]*" + re.escape(END) + r"[ \t]*\r?$)")
+ _END_MARKER = re.escape(END) + r"[ \t]*(?=\r?$)"
+@@ -39,14 +35,9 @@ def unpaired_marker_line(text, appending=False):
+     """Line number (1-based) of a start marker that would make AGENTS_BLOCK take lines that are not
+     Beyin's; None when the block it finds can be trusted.
+ 
+-    A second start marker before the end marker means one of the two is someone's prose, and the
+-    block would run from the first one over every line between them. The line returned is that
+-    first one: whichever of the two is Beyin's, rewording or removing it can only leave lines
+-    outside a block, never put the lines above the second marker into one. With appending, the
+-    caller is about to put a new block after the text, so a start marker that no end marker
+-    follows would pair with the new block's end; without it, nothing can pair with that marker and
+-    it stays the user's text. An end marker that closes no open block is the user's text in every
+-    case (the matcher never starts a block there)."""
++    A second start marker before the end marker means one of the two is someone's prose. The first one
++    is named: whichever is Beyin's, rewording it can only leave lines outside a block. With appending,
++    a new block will follow the text, and a start marker still open would pair with that block's end."""
+     opened = None
+     for match in _MARKER_LINE.finditer(text):
+         if match.group(1) is None:
+@@ -63,10 +54,8 @@ def unpaired_marker_line(text, appending=False):
+ def within(path, root):
+     """Whether path is root or lies under it, by spelling or by file identity.
+ 
+-    On macOS resolve() keeps the caller's letter case and Unicode form, so on a case- or
+-    normalization-insensitive volume another spelling of the vault compares as a different path.
+-    Each existing ancestor of path is compared with root by device and file number; a lookup that
+-    fails proves nothing."""
++    On macOS resolve() keeps the caller's letter case and Unicode form, so another spelling of the
++    vault compares as a different path. A lookup that fails proves nothing."""
+     path, root = Path(path), Path(root)
+     if path == root or root in path.parents:
+         return True
+@@ -86,9 +75,7 @@ def within(path, root):
+ 
+ 
+ def recorded_vault(state):
+-    """The vault root this state's index is bound to (#593); None without an index or binding.
+-
+-    Read-only, like every check before the transaction: plan and update preflights call it too."""
++    """The vault root this state's index is bound to; None without an index or binding. Read-only."""
+     database = state / "memory.sqlite3"
+     try:
+         if database.is_symlink() or not database.is_file():
+@@ -176,7 +163,7 @@ def gone(path):
+     return False
+ 
+ 
+-# By default Claude Code skips AGENTS.md whenever a CLAUDE.md exists; an import keeps it loaded once (#84).
++# By default Claude Code skips AGENTS.md whenever a CLAUDE.md exists; an import keeps it loaded once.
+ AGENTS_IMPORT = _pattern(r"(?m)(?:\A\ufeff|^)@(?:\./)?AGENTS\.md\s*$")
+ CLAUDE_IMPORT = b"@AGENTS.md\n"
+ SKILL_ROOTS = (".agents", ".claude", ".kiro")
+@@ -189,10 +176,8 @@ USER_REGION_FILES = ("AGENTS.md", "CLAUDE.md", ".claude/settings.local.json", ".
+                      ".codex/hooks.json", ".agents/hooks.json", ".codex/config.toml")
+ 
+ 
+-# Vault paths of the file components. Names are validated against
+-# beyin_v3_exclusions.EXCLUDABLE_COMPONENTS; core files and the Claude/Codex hook entries are
+-# not excludable. agents_block and harnesses/antigravity edit shared files and are handled
+-# where those files are planned.
++# Vault paths of the file components; beyin_v3_exclusions.EXCLUDABLE_COMPONENTS validates the names.
++# agents_block and harnesses/antigravity edit shared files and are handled where those are planned.
+ COMPONENT_PATHS = {
+     "skills": (".agents/skills/", ".claude/skills/", ".kiro/skills/"),
+     "launchers": ("Beyni Guncelle", "Beyni Güncelle"),
+@@ -258,10 +243,9 @@ def owned_text_unchanged(name, baseline, current, user_excluded):
+                             and AGENTS_IMPORT.search(current_text.replace("\r", "\n")) is not None)
+             return baseline_blocks == blocks
+         if name == ".beyin-runtime.json":
+-            # The installer pins a resolved absolute path. A pin that is not absolute here was
+-            # written by another OS through a synced vault (#249); it cannot name this machine's
+-            # state, so the reinstall replaces it. Standard default state layouts (.../beyin-v3/<key>)
+-            # and package-redirected paths are also reconciled across moves without conflicting.
++            # The installer pins a resolved absolute path. One that is not absolute here was written by
++            # another OS through a synced vault and cannot name this machine's state: the reinstall
++            # replaces it, as it does one default layout (.../beyin-v3/<key>) with another.
+             data, before = json.loads(current), json.loads(baseline)
+             if not isinstance(data, dict) or not isinstance(before, dict) or not isinstance(data.get("state"), str) or not isinstance(before.get("state"), str):
+                 return False
+@@ -368,11 +352,8 @@ def changed_files(vault, files, excluded):
+         if is_component_excluded(name, excluded):
+             continue
+         try:
+-            # The installer plans writes at the resolved canonical skill, so the
+-            # old per-mirror baseline can lag after a physical mirror becomes a
+-            # symlink. Only a direct mirror of the same managed skill is an alias.
+-            # Compare it with the canonical baseline; leave copies and retargeted
+-            # links on their own baseline and never follow an external target.
++            # A skill mirror that became a link to its canonical skill is compared with that baseline, as
++            # its own can lag. Copies and links to anywhere else keep their own.
+             parts = Path(name).parts
+             if (len(parts) == 4 and parts[0] in (".claude", ".kiro")
+                     and parts[1] == "skills" and parts[3] == "SKILL.md"):
+@@ -423,8 +404,7 @@ def blank(text):
+ 
+ 
+ def unpaired_block_refusal(name, text, appending=False):
+-    """Refuse, before anything is written, a router where the block would take lines that are not
+-    Beyin's (see unpaired_marker_line); the message names the line to change."""
++    """Refuse a router where the block would take lines that are not Beyin's (unpaired_marker_line)."""
+     line = unpaired_marker_line(text, appending)
+     if line is not None:
+         raise ValueError(name + " line " + str(line) + ": this line begins with the Beyin block start marker, but "
+@@ -484,10 +464,9 @@ def hooks_already_on(config):
+ def without_bom(text):
+     """(BOM or "", config.toml text after it, whether a second [features] table was taken out).
+ 
+-    Codex reads past a BOM, but tomllib and the line patterns above do not. Installs that missed a
+-    table behind one, under a header or in dotted keys, appended a second [features], and Codex does
+-    not start on that file. The table goes only when the file does not parse with it and the rest
+-    parses to exactly the values the file has beside it, read with that one table renamed."""
++    Codex reads past a BOM, tomllib and the patterns above do not. Older installs therefore appended a
++    second [features], and Codex does not start on that file. The table goes only when the file does not
++    parse with it and the rest parses to exactly the values the file has beside it."""
+     if not text.startswith("\ufeff"):
+         return "", text, False
+     text = text[1:]
+@@ -670,24 +649,18 @@ def _command_words(text):
+ def hook_commands(argv, guard=False):
+     """The POSIX and Windows command of a hook, run by the client's shell.
+ 
+-    With guard it exits 0 and runs nothing when the script is gone, like the global bridge's command:
+-    Python exits 2 on a missing script, and Claude Code and Kiro block every prompt on that code, so a
+-    moved vault would refuse its own user. Codex keeps the plain command: a changed one is switched off
+-    until each user reviews it again. After a move it runs no hook either, unless the user approves the
+-    old commands once more in the new folder."""
++    With guard it exits 0 and runs nothing when the script is gone (beyin_v3_bridge.shell_command writes
++    the same shape): Python exits 2 on a missing script, and Claude Code and Kiro block every prompt on
++    that code, so a moved vault would refuse its own user. Codex keeps the plain command: it switches a
++    changed one off until each user reviews it again."""
+     if any(any(c in str(value) for c in "\n\r\x00") for value in argv):
+         raise ValueError("Newlines or NUL in command paths are unsupported")
+-    # The shape beyin_v3_bridge.shell_command writes: once the hook script is gone (a renamed, moved or
+-    # deleted vault) the command exits 0 and runs nothing. The interpreter would exit 2 on the missing
+-    # file, which a client reads as a hook that blocks the user's message.
+-    # Keep a direct form for POSIX shells and Codex's explicit fallback field.
+     portable_argv = [str(value).replace("\\", "/") if os.name == "nt" else str(value) for value in argv]
+     posix = shlex.join(portable_argv)
+     if guard:
+         posix = "test -f " + shlex.quote(portable_argv[1]) + " && exec " + posix + " ; exit 0"
+-    # Explicit PowerShell invocation with single-quoted literals inside encoded code.
+-    # EncodedCommand prevents cmd.exe metacharacters in paths being evaluated.
+-    # PowerShell recognizes typographic single quotes as delimiters too.
++    # EncodedCommand keeps cmd.exe from evaluating metacharacters in paths. PowerShell takes the
++    # typographic single quotes as delimiters too.
+     quote_map = str.maketrans({quote: quote * 2 for quote in "'‘’‚‛"})
+     script = "& " + " ".join("'" + str(value).translate(quote_map) + "'" for value in argv)
+     script += "; exit $LASTEXITCODE"
+@@ -699,10 +672,8 @@ def hook_commands(argv, guard=False):
+     if os.name == "nt":
+         import subprocess
+         windows_root = os.environ.get("SYSTEMROOT") or os.environ.get("WINDIR") or r"C:\Windows"
+-        # Claude Code dispatches native Windows hooks through Git Bash. Bash
+-        # consumes backslashes in an unquoted C:\... launcher, while the
+-        # forward-slash form works in Bash, cmd and PowerShell. User-controlled
+-        # Unicode paths stay inside EncodedCommand and never cross that shell.
++        # Claude Code runs Windows hooks through Git Bash, which eats the backslashes of an unquoted
++        # C:\... launcher; forward slashes work in Bash, cmd and PowerShell.
+         launcher_path = str(Path(windows_root) / "System32/WindowsPowerShell/v1.0/powershell.exe").replace("\\", "/")
+         launcher = subprocess.list2cmdline([launcher_path])
+     windows = launcher + " -NoProfile -NonInteractive -EncodedCommand " + encoded
+@@ -731,11 +702,10 @@ def _beyin_handler(handler, commands, kept):
+ def hook_label(handler):
+     """A short name for a hook handler that never carries its arguments or environment.
+ 
+-    Read only from positions that name what runs: the program, or the script (or `-m` module)
+-    an interpreter is told to run, or the program of a shell's `-c` snippet. An argument is never
+-    taken for the handler, even one that looks like a script (`othermem --token gizli.py` is
+-    `othermem`): a flag this function does not know may take the next word as its value, so the
+-    interpreter's own name is shown instead. "komut" when the name looks unsafe."""
++    Read only from positions that name what runs: the program, the script (or `-m` module) of an
++    interpreter, or the program of a shell's `-c` snippet. After a flag this function does not know, the
++    next word may be its (secret) value, so the interpreter's own name is shown. "komut" when the name
++    looks unsafe."""
+     kind = handler.get("type", "command")
+     if kind != "command":
+         return kind if isinstance(kind, str) and re.fullmatch(r"[A-Za-z][\w-]{0,19}", kind) else "hook"
+@@ -836,9 +806,8 @@ def _read_hook_files(vault, names):
+ 
+ def other_hooks(files, commands=(), kept=()):
+     """Handlers of other tools registered on an event where Beyin's own handler runs too, in the
+-    same client. files maps a hook file name (OTHER_HOOK_FILES) to its parsed JSON. Each row names
+-    the file, the event and a shortened handler name (hook_label); never the command line, which
+-    can carry tokens in its arguments or environment. Information only: nothing is changed."""
++    same client. files maps a hook file name (OTHER_HOOK_FILES) to its parsed JSON. A row never holds
++    the command line, which can carry tokens; only the name hook_label gives."""
+     kept = [path for path in kept if isinstance(path, str)]
+     beyin_events, found = {}, []
+     for name, data in files.items():
+diff --git a/template/.claude/scripts/beyin_v3_mutation.py b/template/.claude/scripts/beyin_v3_mutation.py
+index 36f109237729793cd9d0805fe2d6ecb2b7c6f57a..8ba0804d0b0e1fbf02099e958c9e0afd8a56e2c8 100644
+--- a/template/.claude/scripts/beyin_v3_mutation.py
++++ b/template/.claude/scripts/beyin_v3_mutation.py
+@@ -1,25 +1,16 @@
+-"""Offline mutation queue and multi-device local-first synchronization support (#205).
+-
+-Provides anonymous device/machine identity, append-only offline mutation queue
+-(state/mutation-queue.jsonl), idempotent replay against local sync engine, and
+-conflict isolation adhering to .sync-conflict-*.md file-sync semantics.
+-Standard library only; zero external dependencies.
+-
+-Opt-in and machine-local: the switch lives in <state>/mutation-queue-settings.json,
+-never in .beyin-preferences.json (an older release rejects unknown preference fields,
+-so a rollback would break). While it is off, enqueue and replay refuse and nothing is
+-written; doctor reports only {"enabled": false}.
+-
+-Crash consistency: every replayed mutation is acknowledged in the queue right after it
+-is applied. A process that dies between the apply and its acknowledgement leaves the
+-record pending; the next replay first checks whether the target already reflects the
+-mutation and then acknowledges it as applied (reconciled) instead of writing twice or
+-reporting a false conflict.
+-
+-Vault binding: enqueue applies the runtime binding check ordinary writes get from
+-MemoryStore, so a runtime bound to another vault is refused. Each record keeps a digest
+-of that binding (never the path), and replay refuses a record bound to another vault.
+-Records written before this field replay as before, against the runtime's own vault.
++"""Offline mutation queue (<state>/mutation-queue.jsonl): writes kept for later, replayed through the
++sync engine, a conflict set aside as a .sync-conflict-*.md copy. Standard library only.
++
++Opt-in and machine-local: the switch lives in the state folder, never in .beyin-preferences.json
++(an older release rejects unknown preference fields, so a rollback would break). While it is off,
++enqueue and replay refuse and nothing is written.
++
++Every replayed mutation is acknowledged in the queue right after it is applied. A process that dies
++in between leaves the record pending; the next replay first checks whether the target already
++reflects the mutation, instead of writing twice or reporting a false conflict.
++
++Each record keeps a digest of the vault it was queued for (never the path), and replay refuses it in
++another vault. Records written before this field replay against the runtime's own vault.
+ """
+ from __future__ import annotations
+ 
+@@ -111,13 +102,11 @@ def _read_device(path):
+ 
+ 
+ def get_machine_id(state: str | Path, *, create=True) -> str | None:
+-    """Return persistent, anonymous 32-hex machine identifier.
++    """The persistent, anonymous 32-hex id of this machine.
+ 
+-    Random (uuid4); never derived from user, host or path names. It is kept only in the
+-    machine-local state, which must stay outside the vault, and never written into a
+-    vault file. Order: the queue's own device.json, then the opt-in presence identity
+-    (pinned into device.json so it stays stable), then a new one. Writers call this
+-    while holding the queue lock; doctor passes create=False and never writes.
++    Random; never derived from user, host or path names, and never written into a vault file. Order: the
++    queue's own device.json, then the opt-in presence identity (pinned into device.json so it stays
++    stable), then a new one. Writers hold the queue lock; doctor passes create=False and never writes.
+     """
+     state_dir = Path(state)
+     device_file = state_dir / DEVICE_FILE
+@@ -141,7 +130,6 @@ def _queue_path(state: str | Path) -> Path:
+ 
+ 
+ def _queue_lock(state):
+-    # Reuse the cross-platform, process-aware cooperative writer lock in local state.
+     root = Path(state).resolve()
+     root.mkdir(parents=True, exist_ok=True)
+     return vault_locked(root)
+@@ -191,8 +179,8 @@ def _vault_binding(root):
+ 
+ 
+ def _bound_vault(state, vault):
+-    """The state/vault binding check of an ordinary write (MemoryStore): a runtime bound to
+-    another vault is refused, an unbound one is bound to this vault."""
++    """The check of an ordinary write: a runtime bound to another vault is refused, an unbound one is
++    bound to this vault."""
+     from beyin_v3_sync import MemoryStore
+     return _vault_binding(MemoryStore(state, vault).vault_root)
+ 
+@@ -207,8 +195,7 @@ def enqueue_mutation(state, action, source, payload, vault=None, mutation_id=Non
+     with _queue_lock(state):
+         privacy = None
+         if vault is not None:
+-            # First-use initializers can both observe no binding; only the committed
+-            # owner may enqueue after they contend for the queue lock.
++            # Two first uses can both see no binding; only the one that was committed may enqueue.
+             from beyin_v3_sync import MemoryStore
+             MemoryStore(state, vault, read_only=True)
+             privacy = _target_privacy(vault, action, source)
+@@ -236,11 +223,9 @@ def _fold_policy(value):
+ def _privacy_marks(metadata):
+     """The restrictive privacy fields of note metadata, in canonical form.
+ 
+-    A conflict copy carries the note's text but not its frontmatter, so these are the fields
+-    it must not lose: private (in any spelling), untrusted, remote_allowed not true, and a
+-    restricting sensitivity or kaynak_guveni value. Keys and values are read in every case
+-    spelling the Yakala agent gate folds (`Remote_Allowed`, a dotted capital I); a value the gate
+-    refuses as ambiguous (missing, a list or a map) counts as restricting.
++    A conflict copy carries the note's text but not its frontmatter, so these are the fields it must
++    not lose. Keys and values are read in every spelling the Yakala agent gate folds; a value the
++    gate refuses as ambiguous (missing, a list or a map) counts as restricting.
+     """
+     marks = {}
+     if not isinstance(metadata, dict):
+@@ -294,8 +279,7 @@ def _target_privacy(vault, action, source):
+ def _keep_privacy(metadata, sources, *, unknown):
+     """metadata narrowed by the most restrictive privacy marks of sources.
+ 
+-    unknown: neither the note nor its queue record says how private it was, so the copy
+-    fails closed. A conflict copy is a review artifact; private costs nothing there.
++    unknown: neither the note nor its queue record says how private it was, so the copy fails closed.
+     """
+     marks = {}
+     for item in sources:
+@@ -320,7 +304,6 @@ def _keep_privacy(metadata, sources, *, unknown):
+ 
+ 
+ def _enqueue_mutation(state, action, source, payload, binding, client_id, privacy) -> dict:
+-    """Enqueue an offline mutation to state/mutation-queue.jsonl."""
+     state_dir = Path(state)
+     if client_id is not None:
+         # A caller-chosen id makes a resend of the same mutation a no-op.
+@@ -381,7 +364,6 @@ def _enqueue_mutation(state, action, source, payload, binding, client_id, privac
+ 
+ 
+ def list_mutations(state: str | Path, status: str | None = None) -> list[dict]:
+-    """List queued mutations, optionally filtered by status."""
+     if status is not None and status not in VALID_STATUSES:
+         raise ValueError(f"invalid status filter: {status}; must be one of {VALID_STATUSES}")
+ 
+@@ -431,7 +413,6 @@ def _read_tombstones(state):
+ 
+ 
+ def _save_all_mutations(state: str | Path, mutations: list[dict]) -> None:
+-    """Atomically rewrite mutation-queue.jsonl with updated statuses."""
+     write_file(_queue_path(state), "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in mutations).encode("utf-8"))
+ 
+ 
+@@ -447,10 +428,7 @@ def _compact(result):
+ 
+ 
+ def isolate_conflict(vault, mutation: dict, engine) -> str:
+-    """Create a conflict copy matching the file-sync conflict pattern:
+-
+-    .*\\.sync-conflict-\\d{8}(?:-\\d{6})?-[0-9A-Za-z]+\\.md
+-    """
++    """Set the mutation's text aside beside its note, under a name file-sync tools use for conflicts."""
+     from beyin_v3_sync import _hash, render, parse
+     source = mutation['source']
+     if source.startswith('tasks/'):  # source_path refuses the managed folders
+@@ -472,7 +450,7 @@ def isolate_conflict(vault, mutation: dict, engine) -> str:
+                              unknown=current is None and recorded is None)
+     metadata, _ = engine._protect_metadata(metadata)
+     content = render(metadata, text.rstrip('\n') + '\n')
+-    # The queue file is local state, not trusted input: check the copy history before any file I/O.
++    # The queue file is not trusted input: check the copy history before any file I/O.
+     history = mutation.get('conflict_paths')
+     if history is None:
+         history = [mutation['conflict_path']] if mutation.get('conflict_path') is not None else []
+@@ -493,7 +471,6 @@ def isolate_conflict(vault, mutation: dict, engine) -> str:
+         except FileNotFoundError:
+             continue  # the person deleted that copy
+     stamp = datetime.datetime.now(datetime.timezone.utc).astimezone().strftime('%Y%m%d-%H%M%S')
+-    # An exclusive create plus a fresh suffix prevents same-second overwrites.
+     from beyin_v3_note_metadata import create_note
+     with vault_locked(engine.root):
+         for _ in range(10):
+@@ -525,7 +502,7 @@ def _created_note(engine, payload):
+     """The bytes SyncEngine.note_create writes for this payload, or None if it would refuse it."""
+     from beyin_v3_sync import render
+     metadata = dict(payload.get('metadata') or {})
+-    # As note_create: the retry key never reaches frontmatter and evidence is stored canonically.
++    # As note_create does with each of these fields.
+     metadata.pop('idempotency_key', None)
+     try:
+         refs = evidence_refs(engine, metadata.pop('evidence_refs', None), existing=False)
+@@ -536,7 +513,6 @@ def _created_note(engine, payload):
+     for field in ('project', 'kind', 'status', 'updated_at'):
+         if metadata.get(field) is None:
+             metadata.pop(field, None)
+-    # As note_create: `Visibility: Private` or `private: true` is written as `visibility: private`.
+     from beyin_v3 import normalize_privacy_metadata
+     metadata, _, conflict = normalize_privacy_metadata(metadata)
+     if conflict:
+@@ -631,11 +607,6 @@ def replay_mutations(vault, state, sync_engine=None, *, on_write=None):
+ 
+ 
+ def _replay_mutations(vault: str | Path, state: str | Path, sync_engine=None, *, on_write=None) -> dict:
+-    """Replay pending mutations against vault and sync engine.
+-
+-    Idempotent: matching content is marked applied without modification.
+-    Conflicts: isolated via .sync-conflict-*.md copies without overwriting original.
+-    """
+     state_dir = Path(state)
+     all_mutations = list_mutations(state_dir)
+     pending = [m for m in all_mutations if m.get("status") == "pending"]
+@@ -650,8 +621,8 @@ def _replay_mutations(vault: str | Path, state: str | Path, sync_engine=None, *,
+     total = len(all_mutations)
+     if on_write is None:
+         return _apply_pending(state_dir, sync_engine, pending, total)
+-    # Writers report the bytes they replaced, even if later verification or queue acknowledgement
+-    # fails. The receipt window follows just this attempt; its rows never enter the session log.
++    # Writers report the bytes they replaced, even if a later step fails. These rows only tell whether
++    # this attempt wrote; they never enter the session log.
+     previous = sync_engine.writes
+     observed = previous if previous is not None else []
+     first = len(observed)
+@@ -678,13 +649,12 @@ def _apply_pending(state_dir, sync_engine, pending, total):
+ 
+     for mut in pending:
+         try:
+-            # A record that names its vault replays only there; older records name none.
+             if "vault_binding" in mut and mut["vault_binding"] != binding:
+                 raise ValueError("queued mutation belongs to another vault")
+             action = mut["action"]
+             source = mut["source"]
+             payload = mut.get("payload", {})
+-            # Revalidate: the queue file is local state, but it is not trusted input.
++            # The queue file is not trusted input.
+             _check_payload(action, source, payload)
+             target_path = sync_engine._path(source)
+             if action in ('note_create', 'note_update'):
+@@ -788,8 +758,7 @@ def _apply_pending(state_dir, sync_engine, pending, total):
+         try:
+             SyncEngine._write_diagnostics(result, sync_engine.sync())
+         except Exception as exc:
+-            # The writes were acknowledged already. Report index failure without retrying
+-            # those writes or retaining whole-vault diagnostics in the mutation queue.
++            # The writes were acknowledged already: report the index failure, do not retry them.
+             result['source_sync'] = {
+                 'status': 'error', 'error': type(exc).__name__,
+                 'hint': 'Applied mutations remain applied; run beyin.py sync to diagnose and refresh the source index.',
+@@ -841,11 +810,8 @@ def receipt_records(state, digest):
+ 
+ 
+ def forget_receipt(state, digest):
+-    """receipt-forget: drop every queue record carrying this receipt, in any status.
+-
+-    Applied ones keep their own status in the tombstone, the rest are dismissed (the
+-    forgotten marker refuses them anyway), so a resend of the same id stays a no-op.
+-    """
++    """receipt-forget: drop every queue record carrying this receipt, in any status. A tombstone keeps
++    each id, so a resend stays a no-op."""
+     if not _queue_path(state).is_file():
+         return 0
+     with _queue_lock(state):
+diff --git a/template/.claude/scripts/beyin_v3_notes.py b/template/.claude/scripts/beyin_v3_notes.py
+index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6fc42f3ed 100644
+--- a/template/.claude/scripts/beyin_v3_notes.py
++++ b/template/.claude/scripts/beyin_v3_notes.py
+@@ -56,11 +56,7 @@ class NotePartialWrite(NoteConflict):
+ 
+ 
+ class Utf8InputError(UnicodeError):
+-    """Text that is not standard UTF-8; raised before any source write (#543).
+-
+-    Lone surrogates and CESU-8 encoded supplementary characters are rejected, never
+-    passed through or replaced. A UnicodeError, so also a ValueError for callers.
+-    """
++    """Text that is not standard UTF-8 (lone surrogates and CESU-8 included), refused before any write."""
+ 
+ 
+ _SURROGATE = _pattern('[\ud800-\udfff]')
+@@ -163,7 +159,7 @@ def require_utf8_values(value, what):
+ def _require_request_text(request):
+     require_utf8_text(request.get('content'), 'content')
+     require_utf8_text(request.get('text'), 'text')
+-    # Evidence paths are hashed into the retry identity and checked as vault paths (#443).
++    # Evidence paths are hashed into the retry identity and checked as vault paths.
+     require_utf8_values(request.get('evidence_refs'), 'evidence_refs')
+     edits = request.get('edits')
+     if isinstance(edits, list):
+@@ -196,26 +192,24 @@ def read_json(path):
+     return json.loads(path.read_text(encoding='utf-8-sig'))
+ 
+ 
+-# A new note or task name must be one that Windows, macOS and Linux can all store, so the vault
+-# stays movable between them. 255 UTF-8 bytes is the smallest common per-name limit (ext4);
+-# the whole source stays under half of macOS' 1024-byte path limit, leaving room for the vault
+-# folder. Windows' 260-character path limit still depends on where the vault lives.
++# A new name must be one that Windows, macOS and Linux can all store, so the vault can move between
++# them. 255 UTF-8 bytes is the smallest per-name limit (ext4); the whole source stays under half of
++# macOS' 1024-byte path limit, leaving room for the vault folder.
+ MAX_NAME_BYTES = 255
+ MAX_SOURCE_BYTES = 512
+ _RESERVED_CHARACTERS = '<>:"|?*'
+ 
+ 
+ def validate_source_name(source):
+-    """Reject nonportable names before note-create, task-create or a creating note-edit writes.
++    """Reject nonportable names before a new note or task is written.
+ 
+-    Reading or editing a file that already exists does not use this. An existing note
+-    whose name is legal on macOS or Linux, such as knowledge/Neden?.md, stays readable.
++    Not for a file that exists: knowledge/Neden?.md, legal on macOS and Linux, stays readable.
+     """
+     _source_name(source, creating=True)
+ 
+ 
+ def _source_name(source, *, creating, root=None):
+-    """creating adds the portability checks. Read and edit keep main's set.
++    """creating adds the portability checks.
+ 
+     A dot or space at the end of a name (`Örnek A.Ş./plan.md`) is refused unless that path is on
+     disk under root. Windows drops both, so there it could open another file and stays refused.
+@@ -277,9 +271,8 @@ def _nfc(name):
+ def refuse_unicode_alias(root, source, key=_nfc, form='in another Unicode form (NFC/NFD) of the same name'):
+     """Refuse a new source when a folder or file on its path already exists in another Unicode form.
+ 
+-    macOS treats NFC and NFD spellings as one name, Linux and Windows as two. A second
+-    spelling beside the first cannot move between them, and on macOS the write lands under
+-    a spelling the index readback does not know. Checked before anything is written.
++    macOS treats NFC and NFD spellings as one name, Linux and Windows as two: a second spelling
++    cannot move between them, and on macOS the index readback would not know the written one.
+     """
+     cursor, parts = Path(root), source.split('/')
+     for index, part in enumerate(parts):
+@@ -297,7 +290,7 @@ def refuse_unicode_alias(root, source, key=_nfc, form='in another Unicode form (
+         return
+ 
+ 
+-# What to run instead, by the kind of managed file (#1741). The text never names the file.
++# What to run instead, by the kind of managed file. The text never names the file.
+ _MANAGED = {
+     'task': 'task-create or task-update writes a task; no command reads one, so open the file itself',
+     'receipt': 'receipt writes a new one and an existing one is never edited; recap lists them, or open the file itself',
+@@ -335,11 +328,10 @@ def _checked_source(engine, source):
+ 
+ 
+ def source_path(engine, source):
+-    """Use the directory entry spelling, including case and Windows short aliases.
++    """The path under its stored spelling, whatever letter case or Windows short name was given.
+ 
+-    A casefolded SQL lookup would conflate distinct files on a case-sensitive
+-    volume. Match actual filesystem identity, preferring an exact entry name,
+-    and recheck the stored path so an 8.3 alias cannot bypass source exclusions.
++    Matched by file identity, not by folded names: a case-sensitive volume can hold both. The stored
++    path is checked again, so an 8.3 alias cannot bypass the source exclusions.
+     """
+     path = _checked_source(engine, source)
+     cursor = engine.root
+@@ -359,8 +351,7 @@ def source_path(engine, source):
+         if exact is not None:
+             cursor = cursor / exact.name
+             continue
+-        # DirEntry.stat reports zero st_ino/st_dev on Windows; use lstat for
+-        # both identities instead of its cached FindFirstFile attributes.
++        # Not DirEntry.stat: it reports zero st_ino/st_dev on Windows.
+         matches = [entry.name for entry in children
+                    if os.path.samestat(info, (cursor / entry.name).lstat())]
+         if len(matches) != 1:
+@@ -373,8 +364,7 @@ def source_path(engine, source):
+ 
+ 
+ def _fsync_parent(path):
+-    # Windows does not expose directory fsync through this API. On POSIX, a
+-    # failed fsync must report a committed but unverified write, not success.
++    # Windows has no directory fsync here. On POSIX a failed one is raised: the write is unverified.
+     if os.name != 'nt':
+         directory = os.open(path.parent, os.O_RDONLY)
+         try:
+@@ -393,12 +383,9 @@ def _human(text):
+ 
+ 
+ def _refuse_tracked_view(engine, source):
+-    # A generated flat daily can lose its frontmatter during an external edit.
+-    # Current ownership rows still make it a managed view. Use the canonical
+-    # source, not a filename pattern or historical provenance of a retired view.
++    # An external edit can take the frontmatter off a generated daily; its ownership row still makes it
++    # a managed view. Before the first projection the tables are missing.
+     with engine.store._connect() as db:
+-        # #411 keeps flat ownership outside the table understood by older engines.
+-        # Check both schemas so either PR can be installed independently.
+         for table in ('receipt_views', 'receipt_flat_views'):
+             exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+             if not exists:
+@@ -417,11 +404,8 @@ def _same_file(first, second):
+ 
+ 
+ def _bytes(path):
+-    """A note's bytes, or None when it is missing.
+-
+-    Only a regular file is read. A named pipe, socket or device named like a note would
+-    block or never end while the caller holds the vault-wide writer lock.
+-    """
++    """A note's bytes, or None when it is missing. Only a regular file is read: a pipe or device named
++    like a note would block or never end while the caller holds the vault-wide writer lock."""
+     try:
+         info = os.lstat(path)
+     except FileNotFoundError:
+@@ -475,8 +459,8 @@ def vault_locked(vault, timeout=15, *, shared=False):
+     if not math.isfinite(timeout) or timeout < 0:
+         raise ValueError('timeout must be finite and non-negative')
+     vault = Path(vault).resolve()
+-    # Recovery can run inside note-create/note-edit's sync. Reuse only this
+-    # thread's lock; a forked child and other threads still need their own OS lock.
++    # Recovery can run inside note-create/note-edit's sync, so this thread's own lock is reused;
++    # a forked child and other threads still need theirs.
+     held = getattr(_HELD_LOCKS, 'held', None)
+     if held is None:
+         held = _HELD_LOCKS.held = {}
+@@ -544,11 +528,10 @@ def vault_locked(vault, timeout=15, *, shared=False):
+ 
+ 
+ def _enter_read_lock(stack, engine):
+-    """Reading waits for a running writer but needs no right to write (#1679).
++    """Reading waits for a running writer but needs no right to write.
+ 
+-    A read-only sandbox refuses to create the lock or open it for writing; the existing lock is
+-    then held shared. Where it cannot be opened at all the note is read without it, and False is
+-    returned: a writer publishes whole files only and note-edit compares the SHA-256 again.
++    A read-only sandbox holds the existing lock shared. Where it cannot be opened at all, False: the
++    note is read without it, as a writer publishes whole files only and note-edit compares the SHA-256.
+     """
+     try:
+         stack.enter_context(locked(engine))
+@@ -577,8 +560,7 @@ def read(engine, source):
+         text = decode_utf8(raw) if raw is not None else None
+         if text is not None:
+             _human(text)
+-    # A missing note reads as nulls so the caller can create it; `exists` says so
+-    # without a null check (#587).
++    # A missing note reads as nulls so the caller can create it.
+     return {'source': source, 'exists': raw is not None,
+             'sha256': _hash(raw) if raw is not None else None, 'content': text}
+ 
+@@ -588,8 +570,7 @@ def apply(engine, request, *, finalize=None):
+     try:
+         return _apply(engine, request, committed, finalize)
+     except Exception as exc:
+-        # Includes cleanup, path checks, directory fsync, sync, DB readback,
+-        # diagnostics and lock release. Every exception after replace is explicit.
++        # Any failure after the replace, lock release included, must say that the note was written.
+         if committed:
+             raise NotePartialWrite(committed, exc) from exc
+         raise
+@@ -606,10 +587,8 @@ def check_idempotency_key(key):
+ def evidence_refs(engine, refs, own_source=None, existing=True):
+     """Note evidence follows the task contract: existing vault sources, stored as POSIX paths.
+ 
+-    Free-form session or candidate ids are not sources; cite the session's receipt
+-    source instead. Note metadata is delivered with the note, so a source under a
+-    sensitive folder is rejected rather than named. existing=False only canonicalizes,
+-    which lets a retry be matched before its evidence is checked again.
++    Metadata is delivered with the note, so a source under a sensitive folder is rejected rather than
++    named. existing=False only canonicalizes: a retry is matched before its evidence is checked again.
+     """
+     if refs is None:
+         return []
+@@ -650,8 +629,7 @@ def _idempotency_path(folder, key):
+     _unlinked(directory)
+     directory.mkdir(exist_ok=True, mode=0o700)
+     _unlinked(directory)
+-    # Case-insensitive volumes would merge keys that differ only in case; a digest keeps
+-    # every key distinct and keeps caller text out of file names.
++    # A digest: a case-insensitive volume would merge keys that differ only in case.
+     path = directory / (hashlib.sha256(key.encode('ascii')).hexdigest() + '.json')
+     _unlinked(path)
+     return path
+@@ -714,8 +692,8 @@ def _journal_idempotency(path, details, fingerprint, state):
+ 
+ 
+ def _seal_idempotency(path, details, fingerprint, output):
+-    # The source write is already verified, so a journal failure here must not turn it
+-    # into a conflict. The record stays pending, which still replays matching bytes.
++    # The write is verified: a journal failure must not turn it into a conflict. A record that stays
++    # pending still replays matching bytes.
+     try:
+         _save_idempotency(path, dict(details, state='committed'), fingerprint)
+     except (OSError, ValueError):
+@@ -727,8 +705,7 @@ def _finalize_write(finalize, details, path, fingerprint):
+         return
+ 
+     def checkpoint(written):
+-        # Only a verified write to this operation's source can advance its hash.
+-        # An interruption after cell refresh can then resume from pending bytes.
++        # The homepage refresh wrote this source again; an interruption after it can still be replayed.
+         if written['source'] == details['source']:
+             details['sha256'] = written['sha256']
+             if path:
+@@ -763,7 +740,6 @@ def _replay_idempotency(engine, path, source, fingerprint, source_path, refs=(),
+                            'note-read again')
+     answer = {k: v for k, v in saved.items() if k not in ('request_sha256', 'state')}
+     if saved.get('status') == 'unchanged':
+-        # The original answer wrote nothing and verified no projection; neither does its replay.
+         return dict(answer, **({'evidence_refs': list(refs)} if refs else {}), idempotent=True)
+     # Recover a write interrupted after source replacement but before final publication.
+     result = engine.sync()
+@@ -794,11 +770,8 @@ _RULE_CHANGE_CONTEXT_BUDGET = 2 * 1024 * 1024
+ def _anchor_matches(text, old, crlf):
+     """(start, end) of every occurrence of old in text, overlapping ones included.
+ 
+-    crlf says whether the note had CRLF endings before the request, decided once per request,
+-    so an edit that brings a CRLF into an LF note cannot change how later edits match. A note
+-    without CRLF keeps the exact byte search of 3.18.0. In a note with CRLF endings a line break
+-    in old matches either ending, so an agent's LF anchor finds CRLF and mixed lines, and every
+-    spelling counts towards 'exactly once' instead of the first one found winning (#951).
++    crlf: the note had CRLF endings before the request. A line break in old then matches either ending,
++    so an agent's LF anchor finds CRLF and mixed lines, and every spelling counts towards 'exactly once'.
+     """
+     if old == text:
+         # The whole note, the shape internal writers send, occurs once at 0 in either mode;
+@@ -845,8 +818,7 @@ def _replaced_rules(original, edits, removed, added, *, in_context=False):
+     """(old line, new line) pairs that one targeted edit replaced: the old line is in that edit's
+     matched lines and leaves the file, the new line is in what the same edit wrote.
+ 
+-    The response verifies unambiguous pairs against each edit's Markdown context.
+-    Repeat counts retain their original matching rules.
++    in_context: only unambiguous pairs that are rules in the Markdown around the edit.
+     """
+     crlf = '\r\n' in original
+     text = original
+@@ -902,11 +874,7 @@ def _replaced_rules(original, edits, removed, added, *, in_context=False):
+ 
+ 
+ def _rule_change(original, updated, edits):
+-    """Unambiguous rule replacements in Kurallar.md, as {'old', 'new'}, in file order.
+-
+-    Only informs: whether the new wording reverses the old one is not decided here, and nothing
+-    is rejected. Pairs come from the same edit and do not depend on similarity.
+-    """
++    """Unambiguous rule replacements in Kurallar.md, as {'old', 'new'}, in file order. Only informs."""
+     old = Counter(_rule_lines(original))
+     new = Counter(_rule_lines(updated))
+     added = new - old
+@@ -1067,7 +1035,7 @@ def _apply(engine, request, committed, finalize=None):
+         raise ValueError('note-edit request must be an object')
+     source = request.get('source')
+     source_path(engine, source)
+-    # expected_source_hash is an alias with the same meaning; both may be sent only if equal.
++    # expected_source_hash is an alias; both may be sent only if equal.
+     if 'expected_sha256' not in request and 'expected_source_hash' not in request:
+         raise ValueError('expected_sha256 is required; use note-read first')
+     if 'expected_sha256' in request and 'expected_source_hash' in request:
+@@ -1078,8 +1046,7 @@ def _apply(engine, request, committed, finalize=None):
+                                  not re.fullmatch('[0-9a-f]{64}', expected)):
+         raise ValueError('expected_sha256 must be a SHA-256 hex digest or null')
+     _require_request_text(request)  # Before the lock: invalid text writes nothing at all.
+-    # 'text' is an alias for 'content' on new-file creation; both may be sent only if equal.
+-    # A null 'text' counts as absent, so a request without the alias behaves as before it.
++    # 'text' is an alias for 'content' in a new note; both may be sent only if equal, null counts as absent.
+     has_content = 'content' in request
+     has_text = request.get('text') is not None
+     if has_content and has_text:
+@@ -1130,17 +1097,14 @@ def _apply(engine, request, committed, finalize=None):
+                 raise ValueError('existing source requires nonempty targeted edits')
+             original = text = decode_utf8(raw)
+             before = _human(text)
+-            # Like checkpoint: any CRLF makes new edit text CRLF, so a note mixed by an older
+-            # LF edit heals instead of mixing further. A note without CRLF keeps exact bytes.
+-            # The line endings are read once, from the note as it stood before this request:
+-            # both how anchors match and how new text is written follow that one reading.
++            # Any CRLF makes new edit text CRLF, so a mixed note heals instead of mixing further. Read once,
++            # before the first edit: an edit that brings a CRLF must not change how later ones match.
+             crlf = '\r\n' in text
+             for edit in request['edits']:
+                 if not isinstance(edit, dict):
+                     raise ValueError('each edit must be an object')
+                 old, new = edit.get('old'), edit.get('new')
+-                # The empty source has one unambiguous insertion point. The full
+-                # source hash was checked under the writer lock above.
++                # The empty source has one unambiguous insertion point.
+                 empty_source_edit = raw == b'' and len(request['edits']) == 1 and old == ''
+                 if not isinstance(old, str) or (not old and not empty_source_edit) or not isinstance(new, str):
+                     raise ValueError('each edit requires nonempty old and string new')
+@@ -1162,13 +1126,11 @@ def _apply(engine, request, committed, finalize=None):
+             if refs:
+                 res['evidence_refs'] = refs
+             return res
+-        # Check the actual replacement bytes before staging or backing up.
+-        # During a mixed-version update an older scanner has no size limit.
++        # hasattr: during a mixed-version update an older scanner has no size limit.
+         import beyin_v3_sync
+         if hasattr(beyin_v3_sync, '_check_source_size'):
+             beyin_v3_sync._check_source_size(len(updated))
+-        # Preserve the exact requested bytes. With the opt-in filter enabled,
+-        # reject a secret-bearing result instead of silently rewriting its anchors.
++        # A result that holds a secret is refused, not masked: only the exact requested bytes are written.
+         if engine._protect(text)[1] or _header_secret(engine, before, fields):
+             engine._refuse_or(text, text, 1)  # outside the vault: with that refusal's own words
+             raise ValueError('secret_filter rejected note-edit content; remove secrets before retrying')
+@@ -1210,8 +1172,7 @@ def _apply(engine, request, committed, finalize=None):
+         _fsync_parent(path)
+         if _bytes(source_path(engine, source)) != updated:
+             raise NoteConflict('external edit detected after replace; reread source')
+-        # Keep the lock through indexing so another participating writer cannot
+-        # change this source between the write and projection readback.
++        # Still under the lock: no other writer may change the source before the index readback.
+         result = engine.sync()
+         if not _index_excluded(engine, source):
+             with engine.store._connect() as db:
+@@ -1225,8 +1186,7 @@ def _apply(engine, request, committed, finalize=None):
+             if _bytes(source_path(engine, source)) != updated:
+                 raise NoteConflict('external edit detected after replace; reread source')
+         written_details = dict(journal)
+-        # Derived homepage cells may update this source again. Finish them under
+-        # the writer lock before publishing the keyed operation's final hash.
++        # The homepage refresh may write this source again: finish it before the final hash is journaled.
+         _finalize_write(finalize, written_details, idempotency_file, fingerprint)
+         change = None
+         if raw is not None and Path(source).name == 'Kurallar.md':
+diff --git a/template/.claude/scripts/beyin_v3_projections.py b/template/.claude/scripts/beyin_v3_projections.py
+index 6961fa8881866be7254020b19c313ebb7c4e04a3..8f94303aaffc8906459f716c0fd5048ccc6d43ae 100644
+--- a/template/.claude/scripts/beyin_v3_projections.py
++++ b/template/.claude/scripts/beyin_v3_projections.py
+@@ -54,13 +54,10 @@ RECEIPT_VIEW_RECEIPT_SUFFIX = '.md.view-provenance.json'
+ 
+ 
+ def _record_excluded_dirs(engine, db):
+-    """Store what this sync's scan excluded, inside the sync's own transaction.
++    """Store what this sync's scan excluded, in the transaction that drops those records.
+ 
+-    The receipt readers below have the database, not the state directory, and a hook reads it
+-    without syncing first. They must know which paths lost their record to the user's list,
+-    and index.json cannot tell them: it may have changed since the index was built. This row
+-    is committed together with the record deletions (or re-indexing) the list caused, so it
+-    always describes the records the same reader sees. A release without the row ignores it.
++    The receipt readers below often have only the database, and index.json may have changed since
++    the index was built. They need the list that belongs to the records they see.
+     """
+     _record_names(db, EXCLUDED_DIRS_ROW, getattr(engine, 'excluded_dir_keys', None))
+     _record_names(db, EXCLUDED_ROOT_DIRS_ROW, getattr(engine, 'excluded_root_dir_keys', None))
+@@ -69,9 +66,8 @@ def _record_excluded_dirs(engine, db):
+ def _record_unreadable_sources(engine, db):
+     """Store the sources this sync's scan could not read or parse, in the same transaction.
+ 
+-    Such a source has no record, so its last known visibility is gone with it: a private note
+-    whose frontmatter breaks loses its record on the next sync. The receipt readers withhold
+-    these paths like private ones until a sync indexes them again.
++    Such a source has no record, so nothing says it was private: a private note whose frontmatter
++    breaks must keep withholding its receipts until a sync indexes it again.
+     """
+     _record_names(db, UNREADABLE_SOURCES_ROW, getattr(engine, 'unreadable_sources', None))
+ 
+@@ -108,22 +104,15 @@ def _excluded_keys(db):
+ 
+ 
+ def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing=(), private=None, indexed_hashes=None):
+-    """Sources that default internal context never shows: indexed records behind the _eligible
+-    visibility/trust gate, every path under a directory the last sync kept out of the index, and
+-    every source the last sync could not read or parse.
+-
+-    A path under an excluded directory has no record, so nothing says whether it is private.
+-    Excluding a directory must not turn a withheld ref into a shown one, so such a path is
+-    withheld like a private one, whatever the file says. An unreadable source is the same:
+-    breaking a private note's metadata must not open the receipts that describe it.
+-
+-    With a vault, a ref that is neither a regular file inside it nor an indexed source is
+-    withheld too: renaming, moving or deleting a private note leaves its receipts pointing at
+-    a path with no record, and that must not open them either. A file reached only through a
+-    symlink or junction counts as unresolved: sync never indexes through one, so a folder moved
+-    with a link left at its old name has no record either. Refs in may_be_missing are exempt
+-    from this rule only (an external-work receipt's self-reference); a set passed as unresolved
+-    receives the refs withheld for this reason alone.
++    """Sources that default internal context never shows: private or untrusted records, every path under
++    a directory the last sync kept out of the index, and every source it could not read or parse.
++
++    The last two have no record, so nothing says whether they are private; excluding a directory or
++    breaking a private note's metadata must not open the receipts that describe it. With a vault, a
++    ref that is neither indexed nor a regular file inside it is withheld for the same reason: the note
++    may have been renamed, moved or deleted. A file behind a symlink or junction counts as such,
++    because sync never indexes through one. Refs in may_be_missing are exempt from this rule only (an
++    external-work receipt's self-reference); the set `unresolved` receives the refs withheld for it alone.
+     """
+     refs = sorted(set(refs))
+     from beyin_v3_hygiene import sensitive_source
+@@ -143,8 +132,7 @@ def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing
+                     hidden.add(ref)
+             except (OSError, RuntimeError, ValueError):
+                 hidden.add(ref)
+-    # View provenance survives removal of its indexed privacy/trust metadata.
+-    # All claimed paths and proven aliases are withheld, including in fresh state.
++    # Paths and aliases of receipt views are withheld also after their records are gone.
+     try:
+         row = db.execute('SELECT value FROM metadata WHERE key=?', (RECEIPT_VIEW_SOURCES_ROW,)).fetchone()
+         claimed = {ref_key(source) for source in (json.loads(row[0]) if row else [])}
+@@ -166,8 +154,7 @@ def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing
+                               ','.join('?' * len(chunk)) + ')', chunk).fetchall()
+         except sqlite3.OperationalError:  # a bare receipts-only database has no source index
+             break
+-        # Old receipts may spell the same file differently. Keep exact matches on the
+-        # existing SQL path; only unresolved refs need the Unicode casefold lookup.
++        # Old receipts may spell the same file differently; only refs without an exact match pay for the fold.
+         aliases = defaultdict(set)
+         for ref in set(chunk) - {source for source, _ in rows} - hidden:
+             aliases[ref_key(ref)].add(ref)
+@@ -256,13 +243,12 @@ def _past_private_refs(db, refs, *, bounded=False):
+         aliases[dir_key(ref.replace('\\', '/'))].add(ref)
+     if not aliases:
+         return {}
+-    # Moves with an explicit id are updates, not deletes. A path-derived id
+-    # alone cannot find either the old name of such a note or its last record.
++    # A move of a note with an explicit id is an update, not a delete.
+     where = (" FROM events e WHERE e.event_type='delete' OR EXISTS "
+              "(SELECT 1 FROM events n WHERE n.record_id=e.record_id AND n.sequence>e.sequence)")
+     if bounded:
+-        # The first opening can precede migration. Never let it decode unbounded
+-        # history. In doubt withhold this batch until sync verifies the identities.
++        # An opening may come before the migration: bound what it decodes, and in doubt
++        # withhold this batch until sync verifies the identities.
+         size = 'length(CAST(record AS BLOB))'
+         query = f'SELECT CASE WHEN {size}<=262144 THEN record END' + where + ' LIMIT 65'
+     else:
+@@ -306,8 +292,7 @@ def _index_private_refs(db, events, origins, *, upgrade=False, imported=(), mark
+     private = _past_private_refs(db, refs) if upgrade else {}
+     _hidden_ref_sources(db, refs, private=private)
+     if upgrade:
+-        # A legacy submission under a pruned directory has no note row or
+-        # history. Its last committed exclusion is still evidence to retain.
++        # A note under an excluded directory has no row or history; the exclusion is the evidence.
+         from beyin_v3_index import dir_key, path_excluded
+         excluded = _excluded_keys(db)
+         unreadable = {dir_key(path) for path in _stored_names(db, UNREADABLE_SOURCES_ROW)}
+@@ -330,8 +315,7 @@ def _index_private_refs(db, events, origins, *, upgrade=False, imported=(), mark
+         # public receipt. Only the original observed id and contents can.
+         original = json.loads(origins[digest]) if origins.get(digest) not in (None, '{}') else {}
+         for index, ref in enumerate(_event_refs(event)):
+-            # On a new machine the original marker outranks the current
+-            # occupant of the path. Never replace an existing local proof.
++            # On a new machine the original marker outranks the current occupant of the path.
+             if ref in private and not (digest in imported and (digest, index) in markers):
+                 rows.append((digest, index, original.get(str(index), private[ref])))
+     db.executemany('INSERT OR IGNORE INTO receipt_private_refs VALUES (?,?,?)', rows)
+@@ -544,10 +528,8 @@ def render(metadata, body):
+ def _receipt_harness(event):
+     """Receipt source fields naming the client; RECEIPT_CLIENTS persist as manual + client (#385).
+ 
+-    Released 3.12.0 and older reject an unknown `harness` in a receipt source, so a receipt
+-    written here would degrade their sync after a rollback or on another device that shares the
+-    vault. They ignore `client`. The runtime index keeps the client name as the harness, so the
+-    receipt still closes that client's checkpoint and Stop reminder.
++    3.12.0 and older reject an unknown `harness` in a receipt source but ignore `client`, so their sync
++    still works after a rollback or on another device of the vault. The index keeps the client as harness.
+     """
+     harness = event['harness']
+     if harness in RECEIPT_CLIENTS:
+@@ -639,12 +621,9 @@ def withhold_private_rows(sync, records):
+ def review_health(store, today=None, source_verified=False):
+     """Notes whose own `review_at` date has come: an idea to revisit, not a task to do.
+ 
+-    Only notes that set `review_at` are decoded (the payload is prefiltered in SQLite, so a
+-    vault without the field pays no whole-index read); a retired note (by status or by another
+-    note's supersedes) or a rejected one is not listed. A date in the rejected_at/due_at grammar
+-    (time and offset ignored) on or before today (local) is due, oldest first; any other value
+-    is listed apart instead of being guessed. An empty property (`review_at:` left by Obsidian)
+-    or a Templater placeholder is not a date yet and is skipped. Information only.
++    A retired, superseded or rejected note is not listed. A date in the rejected_at/due_at grammar (time
++    and offset ignored) on or before today (local) is due, oldest first; any other value is listed apart
++    instead of being guessed. An empty property or a Templater placeholder is not a date yet.
+     """
+     today = today or datetime.now().date()
+     with store._connect() as db:
+@@ -652,9 +631,8 @@ def review_health(store, today=None, source_verified=False):
+         # Written as in sync's index records_dates; any other spelling reads the whole table.
+         records = [json.loads(row[0]) for row in db.execute(
+             """SELECT payload FROM records WHERE instr(payload, '"review_at":') > 0 ORDER BY id""")]
+-    # Triage is a source-facing read without sync: never advertise stale/private
+-    # indexed metadata. Doctor retains its existing diagnostic index view, private
+-    # notes counted without their names.
++    # Triage reads without a sync first: never advertise stale or private indexed metadata.
++    # Doctor keeps the view of the index, with private notes counted but not named.
+     stale_count = 0
+     if source_verified:
+         records, stale_count = store._eligible(records=records)
+@@ -730,9 +708,8 @@ def current_receipt(db, vault, state, sessions=None):
+         except (OSError, ValueError):
+             return False
+ 
+-    # Only after the index, exclusions, markers and live references agree may
+-    # we read the receipt itself. Its edited header can further restrict the
+-    # original claim. A changed body never replaces the indexed summary.
++    # The receipt itself is read last: its edited header can restrict the claim further,
++    # but a changed body never replaces the indexed summary.
+     header_bytes = 64 * 1024
+     for source, event in latest_receipts(db, root, sessions, current=current):
+         if not header_bytes:
+@@ -788,8 +765,7 @@ def _receipt_key(event):
+ 
+ 
+ def _head_locator(rowid, payload, tail):
+-    # A different row after VACUUM or a locator restored from before an append
+-    # must not take precedence. The summary and ids remain in the source table.
++    # Another row after VACUUM, or a locator from before an append, must not match.
+     digest = hashlib.sha256(f'{rowid}:{tail}:'.encode())
+     digest.update(payload.encode())
+     return f'{rowid}:{digest.hexdigest()}'
+@@ -843,8 +819,7 @@ def _ordered_receipts(db, sessions, withheld, *, use_head):
+                 first = None  # saved while the clock was ahead
+             if first:
+                 yield first
+-    # Missing, filtered, or withheld at a later live check. Preserve the same
+-    # order and budget without retaining the entire decoded history in memory.
++    # The rest in the same order and budget, without the whole decoded history in memory.
+     from heapq import nlargest
+ 
+     def remainder():
+@@ -910,12 +885,11 @@ def latest_receipts(db, vault, sessions=None, *, current=None):
+             if event['event_id'] not in protected and not hidden.intersection(refs):
+                 position, batch_size = index + 1, 1
+                 yield source, event
+-                # A caller may change privacy/index/source state while the generator
+-                # is suspended. Never reuse this batch's decisions after a yield.
++                # The caller may change privacy, index or sources meanwhile:
++                # never reuse this batch's decisions after a yield.
+                 break
+         else:
+-            # Keep the newest-public fast path small; amortize alias scans only
+-            # after a withheld/missing candidate. No cache survives this invocation.
++            # The newest receipt is usually shown; larger batches only after one was withheld.
+             position, batch_size = end, 64
+ 
+ 
+@@ -939,14 +913,11 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
+     With a vault, receipts whose own source file is gone are omitted, and refs that no longer
+     exist or that point at private/untrusted records are withheld and only counted.
+ 
+-    Without since/until the window is the last `days` UTC calendar days ending today. Either
+-    bound replaces that window with an explicit range (#229). A date bound is a local calendar
+-    day, the day receipt_day gives and daily/v3 is named by: since keeps receipts whose local
+-    day is that day or later, until keeps them through the end of that day, so the same date in
+-    both returns that one day. A datetime bound is an exact instant, inclusive. Days are compared
+-    as dates and no midnight instant is computed, so a day with a clock change needs no special
+-    case. Without since there is no lower bound and 'from' is None; without until the range ends
+-    with today's local day. 'from' and 'through' stay dates: the local day of each bound.
++    Without since/until the window is the last `days` UTC calendar days ending today; either bound
++    replaces it (#229). A date bound is a local calendar day, as receipt_day names daily/v3, and
++    includes that whole day; a datetime bound is an exact instant, inclusive. No midnight instant is
++    computed, so a day with a clock change needs no special case. Without since there is no lower bound
++    ('from' is None); without until the range ends with today's local day.
+     """
+     if not 1 <= days <= 366 or not 1 <= limit <= 100:
+         raise ValueError('recap days must be 1..366 and limit must be 1..100')
+@@ -1121,8 +1092,7 @@ def record_checkpoints(engine, events):
+             if not event.get('session') or event.get('no_memory') or event.get('receipt_gate_off'):
+                 continue
+             if event.get('synthetic') and event.get('event') in ('UserPromptSubmit', 'SessionStart'):
+-                # A harness or app turn no person typed (task notification, Codex Desktop suggestion fork)
+-                # opens no checkpoint and moves no turn boundary, so it cannot reopen finished work (#373).
++                # A turn no person typed opens no checkpoint and cannot reopen finished work (#373).
+                 continue
+             values = (event['harness'], event['session'], event['at'])
+             if event.get('event') == 'UserPromptSubmit' or (event.get('event') == 'SessionStart' and event.get('prompted')):
+@@ -1173,10 +1143,8 @@ EDIT_OBSERVING_HARNESSES = frozenset({'antigravity', 'claude', 'codex', 'kiro',
+ def _coverage_threshold(at, turn_at, edit_at):
+     """Earliest receipt time that closes a checkpoint.
+ 
+-    A receipt must follow the start of the latest turn that edited a file, so a later
+-    "thanks" or status question does not reopen finished work (#212), while a later turn
+-    that edits again still needs its own receipt. Without an observed edit (other harnesses,
+-    rows from before edit_at existed) the latest prompt boundary applies as before.
++    The start of the latest turn that edited a file, so a later "thanks" does not reopen finished
++    work (#212). Without an observed edit the latest prompt boundary applies.
+     """
+     # A receipt is stamped in whole microseconds, an event finer: one of the same clock step follows it.
+     return (edit_at or turn_at or at) - 1e-6
+@@ -1204,8 +1172,7 @@ def receipt_coverage(db, now=None, state=None, *, read_only=False, gaps=None):
+     ahead = now + 86400  # a session recorded by a clock that ran ahead is not recent until its date
+     fields = ('harness', 'session', 'at', 'turn_at', 'project', 'project_id', 'prompt_at', 'edit_at')
+     if read_only:
+-        # An old index may still need a migration. Use the schema defaults for
+-        # absent observations until a writer performs it.
++        # An older index may lack columns; a reader takes their defaults and leaves the migration to a writer.
+         columns = {row[1] for row in db.execute('PRAGMA table_info(receipt_checkpoints)')}
+     else:
+         _checkpoint_schema(db, state=state)
+@@ -1221,11 +1188,8 @@ def receipt_coverage(db, now=None, state=None, *, read_only=False, gaps=None):
+         chk_at = row[2]
+         windows = [all_time, *(counts for days, counts in ((30, last_30d), (7, last_7d)) if now - days * 86400 <= chk_at <= ahead)]
+         if not row[6]:
+-            # Still kept out of the ratio, but counted, receipts included: an unexplained
+-            # small total reads as missing data. Any session without a prompt marker lands
+-            # here: every session outside the vault (the global bridge installs no
+-            # UserPromptSubmit), and vault sessions recorded before the marker existed or
+-            # closed before a prompt was observed.
++            # Out of the ratio, but counted: an unexplained small total reads as missing data.
++            # Sessions outside the vault land here, because the global bridge installs no UserPromptSubmit.
+             has_receipt = (row[0], row[1]) in latest
+             for counts in windows:
+                 counts['without_prompt'] += 1
+@@ -1391,9 +1355,8 @@ def _archive_receipt_view(engine, path, expected_hash, _hash):
+         out.write(raw)
+         out.flush()
+         os.fsync(out.fileno())
+-    # A recovered hard link retains the old view inode after the canonical
+-    # path is replaced. Keep its proven path beside the archive so a rebuilt
+-    # SQLite state can still recognize it. The archive bytes stay exact.
++    # A hard link keeps the old inode after the canonical path is replaced. Record its proven
++    # path beside the archive, so a rebuilt SQLite state still recognizes it as a view.
+     identity = engine._source_identity(path)
+     aliases = []
+     for source in sorted(getattr(engine, 'receipt_view_sources', ())):
+@@ -1417,9 +1380,7 @@ def _archive_receipt_view(engine, path, expected_hash, _hash):
+             out.write(provenance)
+             out.flush()
+             os.fsync(out.fileno())
+-    # The file fsync does not persist its name, or the newly created .archive
+-    # entry. Required POSIX directory barriers must succeed before destroying
+-    # the original. Windows does not expose directory fsync through this API.
++    # The names must be on disk as well before the original is destroyed.
+     from beyin_v3_notes import _fsync_parent
+     _fsync_parent(Path(filename))
+     _fsync_parent(path)
+@@ -1433,9 +1394,8 @@ def _archive_receipt_view(engine, path, expected_hash, _hash):
+ def archived_receipt_view_aliases(engine, warnings):
+     """Recover proven live alias paths from adjacent archive metadata after state loss.
+ 
+-    The sidecar's archive digest is checked before use. A copied vault may
+-    change inode numbers, so unchanged alias bytes at the recorded path are
+-    also accepted; unrelated equal-content files at other paths are not.
++    The archive must match its recorded digest, and an alias counts only at its recorded path with
++    unchanged bytes: inode numbers change in a copied vault and are recycled after an unlink.
+     """
+     aliases = set()
+     for root in (engine.root / 'knowledge/v3', engine.root / 'daily/v3', engine.root / 'daily'):
+@@ -1476,14 +1436,10 @@ def archived_receipt_view_aliases(engine, warnings):
+                     source = item['source']
+                     try:
+                         _, resolved = engine._scan_path(source)
+-                        # Inode numbers can be recycled after unlink. Even an
+-                        # identical recorded identity needs unchanged view bytes.
+                         if hashlib.sha256(resolved.read_bytes()).hexdigest() == data['sha256']:
+                             aliases.add(source)
+                     except (ValueError, OSError):
+-                        # One missing or unreadable alias must not discard other
+-                        # live aliases recorded beside the same archived view.
+-                        continue
++                        continue  # the other aliases of the same view still count
+             except (ValueError, OSError, UnicodeError, KeyError, TypeError) as exc:
+                 warnings.append({'source': relative, 'reason': 'receipt view provenance unreadable: ' + str(exc)})
+     return aliases
+@@ -1511,9 +1467,7 @@ def _receipt_alias(event_id):
+ def _receipt_link(source, event_id):
+     """Wikilink to a receipt, shown by its event_id instead of the hash file name (#514).
+ 
+-    Characters that would end or split an Obsidian link become spaces; an id with nothing
+-    readable left, or none given for a withheld receipt, keeps the bare link. Obsidian's
+-    graph still labels the node by the hash file name, which is the receipt's identity.
++    A withheld receipt, or an id with nothing readable left, keeps the bare link.
+     """
+     alias = _receipt_alias(event_id)
+     return f'[[{source}|{alias}]]' if alias else f'[[{source}]]'
+@@ -1531,9 +1485,8 @@ def _missing_receipt_link(source, event_id):
+ def _present_receipt_names(engine):
+     """Receipt file names on disk for live views; None when the directory cannot be listed.
+ 
+-    An absent or symlinked receipts/ (sync never reads one) has no sources. A transient
+-    listing error renders links unchecked instead of rewriting every view as missing;
+-    the receipt scan already reports that directory.
++    None renders links unchecked, so a transient error does not rewrite every view as missing.
++    An absent or symlinked receipts/ (sync never reads one) has no sources.
+     """
+     receipts_dir = engine.root / 'receipts'
+     try:
+@@ -1683,8 +1636,7 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
+             entries.append(f'## {at}\n\n{summary}\n\nSource: {link}\n')
+             outcomes.append(f'- {day}: {summary}\n  Source: {link}\n')
+         relative = f'daily/{day}.md' if layout == 'flat' else f'daily/v3/{day}.md'
+-        # Omit human notes before sync claims desired paths as view provenance.
+-        # A human daily must not affect which receipts qualify for the shared index.
++        # A person's own daily note is never claimed as a view; its receipts stay in the outcomes index.
+         if include_human_daily or layout != 'flat' or not _human_daily(engine, relative, tracked, warnings):
+             desired[relative] = render({'generated': True, 'kind': 'receipt-index'}, '# Recorded outcomes\n\nAgent-authored claims, not independently verified facts.\n\n'+'\n'.join(entries))
+     if outcomes:
+@@ -1703,8 +1655,7 @@ def _human_daily(engine, relative, tracked, warnings=None):
+     if not relative.startswith('daily/') or relative.startswith('daily/v3/'):
+         return False
+     try:
+-        # Path proof must happen even for tracked paths. A symlink or an
+-        # unreadable human daily is a skipped source, never a failed vault sync.
++        # Prove the path even of a tracked view: a symlink or unreadable daily is skipped, not a failed sync.
+         path = engine._path(relative)
+         if relative in tracked or not path.exists():
+             return False
+@@ -1734,8 +1685,7 @@ def _durable_receipt_quarantine(engine, db, sources, warnings, persist=True):
+         directory = engine._path('receipts')
+         names = set(os.listdir(directory)) if directory.exists() else set()
+     except (ValueError, OSError) as exc:
+-        # The first scan might have read all claims before the directory became
+-        # inaccessible. It is unsafe to expose them without the marker inventory.
++        # The claims may already be indexed; without the list of markers none may be shown.
+         _record_names(db, _PRIVACY_UNAVAILABLE, {'receipts'})
+         warnings.append({'source': 'receipts', 'reason': 'receipt quarantine provenance unavailable: ' + str(exc)})
+         return False
+@@ -1753,8 +1703,7 @@ def _durable_receipt_quarantine(engine, db, sources, warnings, persist=True):
+         name = digest + RECEIPT_VIEW_RECEIPT_SUFFIX
+         if not proven and ident not in withheld and name not in names:
+             continue
+-        # An unreadable marker remains fail-closed for this id alone. Its
+-        # warning also prevents destroying the remaining live view evidence.
++        # Also withheld when its marker is unreadable; `durable` then keeps the live view as evidence.
+         db.execute('INSERT OR IGNORE INTO receipt_view_receipts VALUES (?)', (ident,))
+         relative = 'receipts/' + name
+         expected = {'schema': 1, 'kind': 'receipt-view-quarantine', 'event_id_sha256': digest}
+@@ -1772,9 +1721,8 @@ def _durable_receipt_quarantine(engine, db, sources, warnings, persist=True):
+         except (ValueError, OSError, UnicodeError) as exc:
+             warnings.append({'source': relative, 'reason': 'receipt quarantine provenance unavailable: ' + str(exc)})
+             durable = False
+-    # atomic's best-effort directory barrier is insufficient before a view
+-    # can be unlinked. Batch the required barriers after all markers, including
+-    # receipts/ itself if created here. Windows has no directory fsync API.
++    # atomic only tries to flush the directory. Before a view may be removed it must have worked,
++    # also for receipts/ itself if created here.
+     if persist and checked_marker:
+         from beyin_v3_notes import _fsync_parent
+         try:
+@@ -1792,11 +1740,9 @@ def quarantine_receipt_view_history(engine, db, sources, warnings, *, persist=Tr
+     A per-source event cutoff survives view retirement, but does not ban a future
+     ordinary note reusing that source or id after projection provenance is gone.
+     """
+-    # Receipt summaries that referred to a claimed view must not become public
+-    # merely because that view is retired or an ordinary note reuses its path.
+-    # Canonical view paths are also recognizable from immutable receipt refs
+-    # after a database reset, when prior tracking rows no longer exist. Flat
+-    # paths require sources evidence; their names alone also fit human notes.
++    # A summary that referred to a view must not become public because the view is retired or a note
++    # reuses its path. After a database reset the refs still show canonical view paths; a flat path
++    # needs evidence in `sources`, because its name also fits a person's daily note.
+     db.execute('CREATE TABLE IF NOT EXISTS receipt_view_receipts(id TEXT PRIMARY KEY)')
+     durable = _durable_receipt_quarantine(engine, db, sources, warnings, persist)
+     if not sources:
+@@ -1815,9 +1761,7 @@ def _adopt_stale_receipt_views(engine, db, desired, _hash):
+     """Recover stale ownership without calling possibly edited bytes engine-authored."""
+     discovered = dict(getattr(engine, 'discovered_receipt_views', {}))
+     tracked = {row[0] for row in receipt_view_rows(db)}
+-    # A state built by the original flat-layout code may already have saved
+-    # its orphan as an alias. Such paths bypass _scan's metadata parsing; prove
+-    # the header here as well, without treating all alias paths as owned views.
++    # _scan does not parse a path already known as an alias, so its header is proved here.
+     for relative in getattr(engine, 'receipt_view_sources', ()):
+         if (relative in desired or relative in tracked or relative in discovered or
+                 not is_receipt_view_source(relative, proven=True)):
+@@ -1836,32 +1780,27 @@ def _adopt_stale_receipt_views(engine, db, desired, _hash):
+     for relative, observed_hash in discovered.items():
+         if relative in desired:
+             continue
+-        # Metadata proves an orphan belongs to receipt projections; it does
+-        # not prove its present bytes were never edited. Only an exact match
+-        # to the opposite layout's deterministic output permits clean removal.
++        # The header proves a view, not that nobody edited it. Only an exact match with the
++        # deterministic output of the other layout permits clean removal.
+         alternate = _other_layout(relative)
+         expected = desired.get(alternate)
+         if expected is None and alternate is not None and not layout_off:
+-            # A human-owned target is absent from the write plan, but its
+-            # deterministic receipt bytes can still prove the old view unchanged.
++            # A person's note at the target keeps it out of the plan; its receipts can still prove the old view.
+             if comparison_views is None:
+                 comparison_views = _receipt_view_contents(engine, db, include_human_daily=True)
+             expected = comparison_views.get(alternate)
+-        # Both the legacy raw render and the LF projection are deterministic.
+-        # Compare the observed raw hash; normalizing unknown bytes grants no ownership.
++        # Older releases wrote the render without LF normalization. The observed bytes are never normalized.
+         owned_hash = observed_hash if expected is not None and observed_hash in (
+             _hash(expected), _hash(_receipt_lf(expected))) else ''
+         db.execute(f'INSERT OR IGNORE INTO {_receipt_view_table(relative)} VALUES (?,?)', (relative, owned_hash))
+ 
+ 
+ def _receipt_view_matches(engine, db, relative, raw, tracked, _hash):
+-    """Prove newline-only drift against the last raw hash, including legacy mixed EOLs.
++    """Whether only line endings changed since this engine wrote the view.
+ 
+-    Links only select a candidate. Neither links nor generated metadata grant
+-    ownership: its complete deterministic bytes must still match the saved hash.
+-    A view saved by a released engine (V3.10-V3.12) is rebuilt in that format,
+-    then replaced with the current one. Missing receipts, changed timezone or
+-    another rendering, and unknown history fail closed.
++    The links in it only select receipts. Ownership needs the complete deterministic bytes of those
++    receipts, in today's format or that of V3.10-V3.12, to match the saved hash. Missing receipts,
++    a changed timezone or any other rendering fail closed.
+     """
+     if not tracked:
+         return False
+@@ -1912,8 +1851,7 @@ def project_receipts(engine, db, warnings=None, recover_views=False, recovered=N
+     _record_unreadable_sources(engine, db)
+     _prepare_receipt_views(db)
+     if not allow_view_writes:
+-        # Indexing and context gates can still commit. Keep the last live
+-        # provenance until the marker can be saved, then retry on the next sync.
++        # The live view is the last provenance until the marker can be saved; the next sync retries.
+         refresh_gaps(engine, db)
+         return []
+     if desired is None:
+@@ -1925,8 +1863,7 @@ def project_receipts(engine, db, warnings=None, recover_views=False, recovered=N
+         # A note may have appeared since the desired view plan was built.
+         if _human_daily(engine, relative, tracked_views, warnings):
+             continue
+-        # Keep the renderer's legacy bytes for exact provenance reconstruction;
+-        # only the generated output is canonicalized, never receipt sources or rows.
++        # Only the written file is normalized; the renderer's own bytes prove the views of older releases.
+         content = _receipt_lf(content)
+         path = engine._path(relative)
+         raw = path.read_bytes() if path.exists() else None
+@@ -2052,8 +1989,7 @@ def is_distillation_path_excluded(relative):
+ 
+ def is_distilled_note(relative):
+     relative = relative.replace('\\', '/')
+-    # A .MD note is read by sync (scan_skips_file folds the case), so it is distilled knowledge too;
+-    # an old INDEX.MD or LOG.MD seed stays a seed.
++    # sync reads a .MD note too, and an old INDEX.MD or LOG.MD seed stays a seed.
+     folded = relative.casefold()
+     return (relative.startswith(DISTILLATION_ROOTS) and folded.endswith('.md') and
+             not is_distillation_path_excluded(relative))
+diff --git a/template/.claude/scripts/beyin_v3_retention.py b/template/.claude/scripts/beyin_v3_retention.py
+index 7039ea7213c6d1ea4965e77bece54b9be08f781c..5d54b63677d458d7fe12cdf4a36e80d0929b2427 100644
+--- a/template/.claude/scripts/beyin_v3_retention.py
++++ b/template/.claude/scripts/beyin_v3_retention.py
+@@ -1,60 +1,29 @@
+ """Bounded local state growth (#585): event snapshots, stale temp files and free pages.
+ 
+-Every real record change appends a full snapshot to the `events` table, so a vault
+-that is edited daily, or reindexed by an upgrade, grows that table without bound.
+-Its readers need little of it: `history` reads one record's snapshots, the
+-receipt-view quarantine stores only MAX(sequence) as a cutoff, the updater checks
+-the table's columns, and sync, receipts, doctor and usage reports never read old
+-rows. Retention therefore keeps
+-
+-- the newest event of every record that still exists (exactly what a fresh sync
+-  of the same vault writes), so `history` of a current record is never empty,
+-- at most EVENTS_PER_RECORD newest events of each record, and only while they are
+-  younger than EVENT_RETENTION_DAYS; a deleted record keeps its trail, ending in
+-  the `delete` event, for that window,
++Every real record change appends a full snapshot to the `events` table. Its readers need little of it
++(`history` reads one record's snapshots, the receipt-view quarantine MAX(sequence)), so retention keeps
++
++- the newest event of every record that still exists, so `history` of a current record is never empty,
++- at most EVENTS_PER_RECORD newest events of each record, and only while they are younger than
++  EVENT_RETENTION_DAYS; a deleted record keeps its trail, ending in the `delete` event, for that window,
+ - the newest row of the table, so MAX(sequence) never moves back.
+ 
+-The table has no time column, and adding one would change the schema that an
+-older release reads after a rollback. Age comes from sequence marks instead: at
+-most once a day the current MAX(sequence) is saved with the time in `metadata`.
+-An event at or below a mark saved EVENT_RETENTION_DAYS ago is at least that old.
+-Events written before the first mark count as new for one full window.
+-
+-Pruning runs in bounded batches on the existing SQLite writer lock, from the
+-background queue worker after a successful drain (never from a worker the prompt
+-or session-start hook is waiting for), at most once a day once the backlog is
+-gone. It never reads the vault. VACUUM rewrites the whole file and needs an
+-exclusive lock, so it runs only from the explicit `beyin.py state-compact`
+-command, which also switches the file to incremental auto-vacuum; after that, and
+-for every index created by this release, the worker returns a bounded number of
+-free pages to the file system.
+-
+-Stale temp files are removed only in the state root and its own folders, only
+-when their names match a temp name this runtime itself writes there, and only when
+-they are older than TEMP_MAX_AGE_SECONDS.
+-
+-A vault write stages its bytes beside the target and renames them into place; a process
+-killed before the rename leaves that staging copy, a full copy of the note, in the vault.
+-Only `state-compact` removes them (the worker never reads the vault), under the vault writer
+-lock: only this engine's exact temp names, only in the folders it writes (fixed engine folders,
+-folders of indexed sources and receipt views, sources of pending journal entries; never a walk
+-of the vault), only regular entries of this user that are not links and are older than
+-VAULT_TEMP_MAX_AGE_SECONDS.
+-
+-Antigravity's once-per-conversation markers (`antigravity-sessions/<sha256>.json`, #903)
+-and deferred post-edit notices (`antigravity-notices/<sha256>.json`) are per-session state
+-like the dedupe, parallel-session and context-fill files, and go after the same day
+-(SESSION_MARKER_MAX_AGE_SECONDS, by modification time). A conversation idle longer than
+-that gets its opening once more, the behaviour before the marker existed.
+-The folder's `key.json` (the prompt digest key) is never removed.
+-
+-The receipt reminder keeps up to seven small files per session (`receipt-reminders/<sha256>.done`,
+-`.edited`, ...). They go after EVENT_RETENTION_DAYS without a change; the person's [kaydetme] never does.
+-
+-Expired Jev score entries (#772) go the same way: `<state>/.cache/jev/<sha256>.json`
+-is replaced only when the same request returns, so entries of requests that never
+-repeat stayed forever. `cache_ttl` is validated to at most JEV_CACHE_MAX_AGE_SECONDS,
+-so a file older than that can never be a cache hit under any accepted configuration.
++The table has no time column, and adding one would change the schema that an older release reads after
++a rollback. Age comes from sequence marks instead: at most once a day the current MAX(sequence) is
++saved with the time in `metadata`. An event at or below a mark saved EVENT_RETENTION_DAYS ago is at
++least that old. Events written before the first mark count as new for one full window.
++
++Pruning runs in bounded batches from the background queue worker, never from one that a prompt or
++session-start hook is waiting for, and never reads the vault. VACUUM rewrites the whole file under an
++exclusive lock, so it runs only from `beyin.py state-compact`, which also switches the file to
++incremental auto-vacuum; from then on the worker returns a bounded number of free pages.
++
++Temp files, markers and cache entries go only by exact name, in the folders this runtime writes, and by
++age. In the vault, `state-compact` alone removes the staging copy that a killed write left beside its
++target, under the vault writer lock and in the folders the engine writes; it never walks the vault.
++Never removed: `antigravity-sessions/key.json` (the prompt digest key) and a person's [kaydetme]. A
++conversation whose marker aged out gets its opening once more. A Jev score older than the largest
++accepted `cache_ttl` (JEV_CACHE_MAX_AGE_SECONDS) can never be a cache hit.
+ """
+ from contextlib import closing, contextmanager
+ import json
+@@ -86,10 +55,8 @@ CHECK_KEY = 'state_retention_last_check'
+ HOLD_KEY = 'event_retention_hold'
+ AUTO_VACUUM = {0: 'none', 1: 'full', 2: 'incremental'}
+ 
+-# Temp names this runtime writes into the state root: beyin_v3_hook.atomic's
+-# "<name>.<uuid4 hex>.tmp", and tempfile.mkstemp/NamedTemporaryFile names
+-# (prefix + 8 characters of [a-z0-9_]) of the writers whose targets live there. Every writer now goes
+-# through beyin_v3_files.write_file (`_WRITE_TEMP`); the other names are what older releases left.
++# Temp names in the state root. Every writer now goes through beyin_v3_files.write_file (`_WRITE_TEMP`);
++# the other names are what older releases left.
+ _WRITE_TEMP = re.compile(r'\.beyin-[a-z0-9_]{8}')
+ _ROOT_TEMP = re.compile(
+     r'(?:hook-(?:error|health)|passage-warm)\.json\.[0-9a-f]{32}\.tmp'
+@@ -111,11 +78,8 @@ _FOLDER_TEMP = {
+     'markdown-journal': re.compile(r'\.beyin-[a-z0-9_]{8}'),
+ }
+ 
+-# Temp names the engine's own vault writers stage beside their target:
+-# beyin_v3_sync.atomic (".beyin-" + 8), a new or Windows note from beyin_v3_note_metadata.staged_note
+-# (".beyin-note-" + 8 + ".tmp"), the lint MOC writer, the vault-root settings writers and yakala cards.
+-# A replacement on POSIX stages in a private ".beyin-note-" + 8 folder that holds one
+-# "[.]beyin-note-" + 8 + ".tmp" file. A process killed before its rename leaves these behind.
++# Temp names the engine's vault writers stage beside their target. A note replaced on POSIX is staged
++# in a private folder (_VAULT_STAGE_DIR) that holds one file (_VAULT_STAGE_FILE).
+ _VAULT_TEMP = re.compile(
+     r'\.beyin-[a-z0-9_]{8}'
+     r'|\.beyin-(?:note|moc)-[a-z0-9_]{8}\.tmp'
+@@ -321,9 +285,7 @@ def _incremental_vacuum(db):
+         return 0
+     free = db.execute('PRAGMA freelist_count').fetchone()[0]
+     count = min(int(free), INCREMENTAL_VACUUM_PAGES)
+-    # Python 3.11 steps a row-less PRAGMA once, and one step frees one page, so
+-    # incremental_vacuum(N) freed a single page there; 3.14 runs it to completion.
+-    # One page per statement frees exactly `count` on both.
++    # Python 3.11 steps a row-less PRAGMA once, so incremental_vacuum(N) would free a single page there.
+     for _ in range(count):
+         db.execute('PRAGMA incremental_vacuum(1)')
+     return count
+@@ -516,8 +478,7 @@ def _stale_vault_entries(store, now):
+ def stale_vault_temp_files(store, now=None):
+     """Staging copies a killed vault write left beside its target; a staging folder counts once.
+ 
+-    Only this engine's exact temp names, only in the folders it writes, only regular entries of
+-    this user that are not links and are older than VAULT_TEMP_MAX_AGE_SECONDS."""
++    Only regular entries of this user that are not links and are older than VAULT_TEMP_MAX_AGE_SECONDS."""
+     now = time.time() if now is None else now
+     return [path for path, _ in _stale_vault_entries(store, now)]
+ 
+@@ -569,8 +530,8 @@ def sweep_vault_temp_files(store, now=None, timeout=VAULT_SWEEP_LOCK_SECONDS):
+ def jev_cache_directory(state):
+     """Lock an anchored POSIX cache directory; unsupported platforms fail closed.
+ 
+-    Lock is shared with the Jev publisher. No lock file is created. Opening each
+-    child relative to its parent prevents a swapped directory redirecting deletes.
++    The lock is shared with the Jev publisher. Opening each child relative to its parent
++    keeps a swapped directory from redirecting deletes.
+     """
+     if os.name != 'posix' or not hasattr(os, 'O_NOFOLLOW'):
+         yield None
+@@ -604,8 +565,7 @@ def _expired_jev_names(fd, now):
+             info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+             if not stat.S_ISREG(info.st_mode) or now - info.st_mtime <= JEV_CACHE_MAX_AGE_SECONDS:
+                 continue
+-            # The client uses created_at, not mtime. Copies/restores may preserve
+-            # an old mtime; never remove an entry still usable by that client.
++            # The client goes by created_at; a copy or restore may keep an old mtime.
+             item = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+             with os.fdopen(item, 'rb') as stream:
+                 current = os.fstat(stream.fileno())
+diff --git a/template/.claude/scripts/beyin_v3_sync.py b/template/.claude/scripts/beyin_v3_sync.py
+index b1139e7bd9d6da12a6a428e7b7eef8019577e7ef..a2e7f26fbac7ad8bd670c4423573177b06b2e55f 100644
+--- a/template/.claude/scripts/beyin_v3_sync.py
++++ b/template/.claude/scripts/beyin_v3_sync.py
+@@ -75,8 +75,7 @@ try:
+ except ImportError:  # this file alone, or an update that is not finished
+     _pattern = re.compile
+ 
+-# One depth rule for frontmatter: the JSON decoder gives up (RecursionError) only far past
+-# MAX_RECORD_DEPTH, so a note it cannot decode gets the same reason as one _check_record_depth refuses.
++# Also the reason for a note the JSON decoder gives up on (RecursionError), far past MAX_RECORD_DEPTH.
+ FRONTMATTER_TOO_DEEP = 'frontmatter nested too deeply (at most %d levels)' % MAX_RECORD_DEPTH
+ 
+ 
+@@ -109,8 +108,7 @@ def _hash(data):
+     return hashlib.sha256(data if isinstance(data, bytes) else data.encode()).hexdigest()
+ 
+ 
+-# Receipt hashes this device forgot itself (receipt-forget --apply). Written by
+-# beyin_v3_receipt_forget under the same name; machine-local state, never a preference.
++# Receipt hashes this device forgot itself; beyin_v3_receipt_forget writes it under the same name.
+ RECEIPT_FORGET_RECORD = 'receipt-forget-local.json'
+ 
+ 
+@@ -149,8 +147,8 @@ def atomic(path, text, *, prepare_replace=None, before_replace=None):
+ 
+ 
+ class UnsupportedYaml(ValueError):
+-    """A header value sync does not read, with the form to write instead. The header reader adds the
+-    line number. `fix` is fixed text: the note may be private, so nothing of it is ever quoted."""
++    """A header value sync does not read. `fix` names the form to write instead and is fixed text: the
++    note may be private, so nothing of it is ever quoted."""
+ 
+     def __init__(self, fix):
+         super().__init__('unsupported YAML metadata; ' + fix)
+@@ -212,14 +210,12 @@ def _plain_scalar(value):
+ _LINK = r'\[\[[^\[\]\n]+\]\]'
+ _FLOW_ITEM = _pattern(r'''"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|''' + _LINK + '|[^,]+')
+ _SPACES = _pattern(r'\s*')
+-# What an Obsidian user writes without quotes: a link, and a tag with its #. YAML reads the first as a
+-# list in a list and the second as a comment.
++# An unquoted Obsidian link or #tag; YAML reads them as a list in a list and as a comment.
+ _BARE_ITEM = _pattern(_LINK + r'|#[^\s#,\[\]{}"\']+')
+ 
+ 
+ def _yaml_sequence(value, bare=False):
+-    """An inline `[a, "b", 'c']` list, walked by index so a long list costs linear time. `bare` also
+-    takes the items of _BARE_ITEM."""
++    """An inline `[a, "b", 'c']` list, in linear time. `bare` also takes the items of _BARE_ITEM."""
+     if not value.endswith(']'):
+         raise UnsupportedYaml(LIST_LINES)
+     text, items = value[1:-1].strip(), []
+@@ -250,8 +246,7 @@ def _finite_float(text):
+     return value if math.isfinite(value) else text
+ 
+ 
+-# NaN, Infinity and 1e999 stay the text the note holds, at any depth: JSON output could not hold
+-# them as numbers. One decoder for every value; json.loads would build a new one per call.
++# NaN, Infinity and 1e999 stay the text the note holds: JSON output could not hold them as numbers.
+ _FINITE_NUMBERS = {'parse_constant': str, 'parse_float': _finite_float}
+ _JSON_VALUE = json.JSONDecoder(**_FINITE_NUMBERS)
+ 
+@@ -349,20 +344,16 @@ def _block_text(header_lines, index, folded):
+     return text or None, lines, index
+ 
+ 
+-# Keys that narrow what context may show. Nested under another key they would be
+-# silently ignored (only top-level metadata reaches the gates), so such a source
+-# stays excluded with a warning, as before nested mappings were read (#179).
+-# Exact spelling only: the privacy aliases and case variants of #963 are read at the top
+-# level. Nested under another key, `private: true` (a GitHub repo, an account) says nothing
+-# about the note, so a nested mapping reads exactly as in 3.18.0.
++# Keys that narrow what context may show. Only top-level metadata reaches the gates, so a source with
++# one of these nested under another key stays excluded with a warning instead of silently open.
++# Exact spelling only: a nested `private: true` (a GitHub repo, an account) says nothing about the note.
+ GATE_KEYS = ('visibility', 'trust', 'trusted', 'remote_allowed')
+ COMMA_LIST_KEYS = ('tags', 'aliases')
+-# A property name starts with a letter. `\w` does not match the combining marks of a decomposed
+-# (NFD) `görev`, as text pasted from a macOS file name or a PDF holds it.
++# `\w` does not match the combining marks of a decomposed (NFD) `görev`, as macOS file names and PDFs hold it.
+ _KEY = r'[^\W\d][\w\u0300-\u036f-]*'
+ _MARK = _pattern(r'[\u0300-\u036f]')
+-# An Obsidian property name may hold spaces (`son tarih: 2027-01-15`). The colon must then end the
+-# line or precede whitespace, so prose such as `saat bilgisi 10:30` is not read as a property.
++# A name with spaces (`son tarih: 2027-01-15`). The colon must end the line or precede whitespace, so
++# prose such as `saat bilgisi 10:30` is no property.
+ _SPACED_PROPERTY = _pattern(r'(%s(?: +[\w\u0300-\u036f-]+)+):(?=[ \t]|$)[ \t]*(.*)' % _KEY)
+ # The same rows, at any depth, where the header as a whole cannot be read.
+ _PROPERTY = _pattern(r'[ \t]*(%s(?: +[\w\u0300-\u036f-]+)*):(?=[ \t]|$)[ \t]*(.*)' % _KEY)
+@@ -384,8 +375,7 @@ def _spaced_property(line):
+ 
+ 
+ def _odd_property(line):
+-    """Match a property whose name also holds an emoji, brackets or a slash, or None. What the name or
+-    the value says about privacy is judged with the rest of the header (_unclear_mark)."""
++    """Match a property whose name also holds an emoji, brackets or a slash, or None."""
+     match = _ODD_PROPERTY.fullmatch(line)
+     if match:
+         name = match[1]
+@@ -397,8 +387,8 @@ def _odd_property(line):
+     return None
+ 
+ 
+-# The same caution for the rest of the line and the lines below it. A folded name that starts a word
+-# with one of these speaks of privacy or trust, in any Turkish or English ending.
++# A folded name that starts a word with one of these speaks of privacy or trust, in any Turkish or
++# English ending.
+ _PRIVATE_NAME = _pattern(r'\b(?:privat|privac|gizl|visib|trust|untrust|confidential|secrets?\b|sensitiv|hassas'
+                            r'|guven(?:il|siz|\b)|remote ?allow)')
+ # These name many ordinary things (`özel gün: 2027-05-01`); only a yes or no makes them a mark.
+@@ -474,10 +464,9 @@ _NAMED_LINE = _pattern(r'\s*(?:[-*+>]\s+)?([^:]{1,60}):(?:\s+(.*))?')
+ def _unclear_mark(key, value, fresh, block=()):
+     """Whether a property of a header sync could not read before may be the user's way to hide the note.
+ 
+-    That note was out of the index, so an update must not open it over such a line. `fresh` is a
+-    property whose own form is new: it is judged like a spaced name (_says_private), and each line of
+-    its text block on its own too. The other lines could always be read; there a category
+-    (`tür: kişisel`), a title and `public: true` say nothing about privacy."""
++    That note was out of the index, so an update must not open it over such a line. A `fresh` property,
++    whose own form is new, is judged like a spaced name (_says_private), as is each line of its text
++    block. In the other lines a category (`tür: kişisel`), a title and `public: true` say nothing."""
+     name = _privacy_name(key)
+     folded = _plain(key)
+     items = value if isinstance(value, dict) or _ACCESS_NAME.search(folded) else [
+@@ -542,7 +531,7 @@ def _nested_gate(sub_key, value):
+ 
+ 
+ def _json_nested_gate_key(metadata):
+-    """The first exact gate key below the top level of JSON frontmatter, or None (#179 for JSON)."""
++    """The first gate key below the top level of JSON frontmatter, or None."""
+     stack = [value for value in metadata.values() if isinstance(value, (dict, list))]
+     while stack:
+         item = stack.pop()
+@@ -564,8 +553,8 @@ _ONE_VALUE_FIELDS = ('project', 'kind', 'status', 'updated_at')
+ def _typed_fields(metadata):
+     """(metadata, keys read anew): ids as text, and a one-item list in a text field as its item.
+ 
+-    `id: 202300005` is a number to YAML and JSON and a name to the person who numbers notes. It is read
+-    as its digits, in `supersedes` too, so the number and its quoted form name one note."""
++    `id: 202300005` is read as its digits, in `supersedes` too, so the number and its quoted form name
++    one note."""
+     changes = {}
+     if type(metadata.get('id')) is int:
+         changes['id'] = str(metadata['id'])
+@@ -833,12 +822,8 @@ def _yaml_header(header_lines, offset):
+ 
+ 
+ def parse(text):
+-    """Parse source text, rejecting an unresolved Git merge before ingest.
+-
+-    Frontmatter sync would refuse as nested too deeply is a ValueError here too, so every reader
+-    that parses notes itself (audit, lint, recap, note read, ...) skips the same notes, whatever
+-    its own stack depth or Python version.
+-    """
++    """(metadata, body) of a source, or the ValueError sync refuses it with, whatever the caller's own
++    stack depth or Python version, so every reader of notes skips the same ones."""
+     try:
+         metadata, body, _, _ = _parse_frontmatter(text)
+     except RecursionError:
+@@ -888,10 +873,9 @@ def _header_comments(text):
+ def rewrite_header(text, body, wanted):
+     """The front matter of `text` holding the fields `wanted`; `body` is what parse() returned for it.
+ 
+-    In a YAML header only the lines of changed and new fields move, so the person's comments, quotes
+-    and order stay. It is used only if sync reads it exactly as the whole JSON header, with no warning
+-    or conflict the note did not have; otherwise, and for a JSON header, that JSON is written. A change that
+-    would delete a comment, also the one of a field that goes, is refused."""
++    In a YAML header only the lines of changed and new fields move. It is used only if sync reads it
++    exactly as the whole JSON header, with no warning or conflict the note did not have; otherwise, and
++    for a JSON header, that JSON is written. A change that would delete a comment is refused."""
+     lines = text[:len(text) - len(body)].splitlines(keepends=True)
+     end = next((i for i, line in enumerate(lines) if i and line.strip() == '---'), None)
+     newline = '\r\n' if '\r\n' in (lines[0] if end else text) else '\n'
+@@ -951,16 +935,13 @@ def rewrite_header(text, body, wanted):
+ 
+ NOTE_CREATE_RESERVED_ROOTS = frozenset({'tasks', 'receipts', 'daily', 'raw'})
+ WORKSPACE_CONFIG_MAX_BYTES = 1024 * 1024
+-# A vault source above this size stays out of the index with a warning that names it, decided
+-# from its size before it is read. Read whole and escaped into a record, such a file could pass
+-# SQLite's value limit and fail every other source's sync, or exhaust memory. Far above any
+-# written note.
++# A larger source stays out of the index with a warning: read whole, it could exhaust memory or pass
++# SQLite's value limit and fail every other source's sync.
+ SOURCE_MAX_BYTES = 16 * 1024 * 1024
+ SOURCE_TOO_LARGE = 'source too large to index (over 16 MiB); split it or move it out of the vault'
+ # Scan refusals of a value meant to gate visibility or trust (`visibility: gizli`, a nested
+-# `visibility:`). The user most likely wanted the note hidden, and in Obsidian its path is its
+-# title: agent_sync_warnings keeps such a warning without its path, only `sync` names it. The same
+-# holds for a header that hides the note beside a line sync cannot read (header_hides).
++# `visibility:`). The user most likely wanted the note hidden, and its path is its title:
++# agent_sync_warnings withholds the path, only `sync` names it.
+ _PRIVACY_REFUSAL = _pattern(r'invalid visibility\b|nested \w+ is not applied\b'
+                               r'|unsupported YAML metadata: (?:line \d+|a field) may mean that this note is ')
+ # The word itself in a header sync cannot read, or a visibility that is neither public nor internal
+@@ -970,10 +951,9 @@ _PRIVACY_WORD = _pattern(r'(?<!\w)(?:private|gizli)(?!\w)|'
+ 
+ 
+ def _header_says_private(text):
+-    """True when a refused note's header holds the word itself: `visibility: private` above a line
+-    sync cannot read, or `tags:` with an unindented `- gizli`; or a visibility that is neither
+-    public nor internal (`visibility: hidden`); or a property sync refuses because it says so: a name
+-    with a space (`özel not: evet`) or any name beside a decomposed letter. Its path is withheld the same way."""
++    """True when a refused note's header holds the word itself, a visibility that is neither public nor
++    internal, or a property that says private under a name with a space (`özel not: evet`) or beside a
++    decomposed letter."""
+     lines = text.splitlines()
+     if not lines or lines[0].lstrip('\ufeff').strip() != '---':
+         return False
+@@ -1005,9 +985,8 @@ def _marks_private(text):
+         return _header_says_private(text)
+ 
+ 
+-# Two notes with one id (Obsidian's "Make a copy" keeps the frontmatter): no copy is picked, so all
+-# of them leave the index and the rest of the vault stays usable. One warning per copy.
+ DUE_DATE_REASON = 'due_at is not a date, so this task is never shown as due; write it as 2026-12-31 or 31.12.2026'
++# Two notes with one id (Obsidian's "Make a copy"): no copy is picked, all of them leave the index.
+ DUPLICATE_ID = 'duplicate_id'
+ DUPLICATE_ID_REASON = ('duplicate source id; every note that has it is out of the index - delete the extra copy '
+                        'or give it an id of its own')
+@@ -1069,9 +1048,8 @@ def _printable_name(name):
+ 
+ 
+ def _printable_source(relative_directory, name):
+-    """Vault-relative POSIX source for a warning about a name. Joined as text after escaping: a
+-    Path would read the escape's backslash as a separator on Windows ('caf\\xe9.md' became
+-    'caf/xe9.md', and a name starting with one dropped its folder)."""
++    """Vault-relative POSIX source for a warning about a name. Joined as text: a Path would read the
++    escape's backslash as a separator on Windows."""
+     folder = relative_directory.as_posix()
+     shown = _printable_name(name)
+     return shown if folder == '.' else folder + '/' + shown
+@@ -1098,9 +1076,7 @@ EVIDENCE_FUTURE_SLACK_SECONDS = 48 * 3600
+ 
+ 
+ def _refuse_configuration_source(source):
+-    """A new note or task never takes a name the scan skips as configuration: an agent instruction
+-    file, a setup file, or a path under a built-in excluded directory. Refused before anything is
+-    written, so the caller never gets a file on disk that the index cannot see."""
++    """Refuse a new note or task under a name the scan skips: it would be a file the index cannot see."""
+     folded = [part.casefold() for part in source.split('/')]
+     if (folded[-1] in EXCLUDED_FILES or folded[-1].startswith('setup-') or
+             any(part in EXCLUDED_DIRS for part in folded[:-1])):
+@@ -1118,12 +1094,8 @@ def _check_task_text_fields(fields, *, require_owner=False):
+ 
+ 
+ def _check_task_dates(fields):
+-    """Write-path check for due_at/updated_at/created_at given to task-create or task-update.
+-
+-    Sync does not apply it, so task files written before this check, or edited by
+-    hand, stay indexed. The explicit grammar (the one rejected_at uses) keeps
+-    acceptance the same on every Python version; a null due_at clears the date.
+-    """
++    """Dates given to task-create or task-update; sync does not ask this of a file. The explicit
++    grammar keeps acceptance the same on every Python version. A null due_at clears the date."""
+     for field in ('due_at', 'updated_at', 'created_at'):
+         if field not in fields or ((field == 'due_at' or field == 'created_at') and fields[field] is None):
+             continue
+@@ -1138,10 +1110,7 @@ def _check_task_dates(fields):
+ 
+ def _date_completion(metadata, old_status):
+     """Keep `completed_at`, the day journey counts a finished task under, in step with a status change.
+-
+-    A date already there under any name journey reads stays. A task that was finished before, by hand
+-    or by an older version, gets none: nobody can say when that was.
+-    """
++    A task that was finished before gets none: nobody can say when that was."""
+     from beyin_v3_journey import COMPLETED_TASK_STATUSES, _TASK_DATE_KEYS
+     was_completed = _status_word(dict(metadata, status=old_status)) in COMPLETED_TASK_STATUSES
+     if metadata['status'] != 'done':
+@@ -1161,11 +1130,8 @@ def _check_stored_receipt_refs(refs):
+ 
+ 
+ def _has_conflict_markers(text):
+-    """True when a merge left <<<<<<< / ======= / >>>>>>> in order (#205).
+-
+-    Code fences are not skipped: a real conflict inside a note's code block must not reach context,
+-    and a quoted example costs only a visible warning.
+-    """
++    """True when a merge left <<<<<<< / ======= / >>>>>>> in order. Code fences are not skipped: a real
++    conflict inside one must not reach context, and a quoted example costs only a visible warning."""
+     stage = 0
+     for line in text.splitlines():
+         if stage == 0 and line.startswith('<<<<<<<'):
+@@ -1187,32 +1153,26 @@ def _without_link_targets(summary):
+     return _NOTE_LINK_TARGET.sub('', _receipt_lf(summary + '\n'))
+ 
+ 
+-# iCloud ("Note 2.md") and Google Drive or Windows ("Note (1).md") number the copy instead. A
+-# person names notes like that too ("Sezon 2.md"), so such a file is indexed as usual and only
+-# listed, with its sibling and whether the two hold the same bytes. OneDrive adds the name of the
+-# computer ("Threads-DESKTOP-4F7K2QX.md"); only the names Windows gives by itself are known here.
++# Copies as iCloud ("Note 2.md"), Google Drive and Windows ("Note (1).md") and OneDrive
++# ("Threads-DESKTOP-4F7K2QX.md") name them. A person names notes like that too ("Sezon 2.md"), so such
++# a file is indexed as usual and only listed.
+ _NUMBERED_COPY = _pattern(r'(.+?)(?: (?:[2-9]|[1-9][0-9])| \((?:[1-9]|[1-9][0-9])\)'
+                           r'|-(?-i:DESKTOP|LAPTOP)-(?-i:[0-9A-Z]{7,8})(?:-[1-9][0-9]?)?)\.md', re.IGNORECASE)
+ 
+ 
+ def numbered_copy_of(name, siblings):
+-    """The sibling this file may be a numbered copy of, or None. `siblings` maps casefolded names
+-    in the same directory to their spelling, so a case-insensitive volume finds it too."""
++    """The sibling this file may be a numbered copy of, or None. `siblings` maps casefolded names in the
++    same directory to their spelling."""
+     match = _NUMBERED_COPY.fullmatch(name)
+     return siblings.get((match[1] + '.md').casefold()) if match else None
+ 
+ 
+-# Warm syncs skip reading a source whose bytes were already indexed (#233). The signature is
+-# size, mtime, change time and file id: the change time moves with every content or utime
+-# change (on Windows source_stat reads it, as st_ctime is the creation time there).
+-# Without change time (FAT or exFAT), lookup always requires a read. On filesystems
+-# with coarse timestamps (HFS+ and some cloud drives) a second write in the same tick
+-# can leave the whole signature as it was. So, as in git's racy-clean rule, a signature is trusted
+-# only for bytes read RACY_WINDOW_NS after the source last changed, and that is established
+-# twice: by the file's own timestamps against this machine's clock, and by a second read of
+-# the same signature RACY_WINDOW_NS after it was first seen. The second proof compares this
+-# clock only with itself, so it also holds where another clock stamps the files (a file
+-# server, a VM shared folder) and runs behind this one.
++# Warm syncs skip reading a source whose signature (size, mtime, change time, file id) was indexed; a
++# volume without change time (FAT, exFAT) is always read. With coarse timestamps a second write in the
++# same tick can leave the signature as it was. So, as in git's racy-clean rule, it is trusted only for
++# bytes read RACY_WINDOW_NS after the last change, by two proofs: the file's own timestamps, and a
++# second read of the same signature that much later. The second compares this clock only with itself,
++# so it holds where another clock (a file server, a VM shared folder) stamps the files.
+ RACY_WINDOW_NS = 2_000_000_000
+ 
+ 
+@@ -1233,20 +1193,14 @@ def _map_kind(db):
+ class _SignatureCache:
+     """Per-sync view of source_signatures, inside the sync's BEGIN IMMEDIATE transaction.
+ 
+-    A hit stands for the indexed payload itself, so it must be the record a full read would
+-    build: the stat signature matches the one taken before those bytes were read,
+-    markdown_sources still assigns the id to this source, and the payload is byte for byte
+-    the one written (or confirmed) from that read. The payload hash also catches any other
+-    writer of the row, e.g. a rolled back version without this table re-indexing the source.
+-
+-    A row with an empty payload_sha256 is a signature seen once (at seen_ns): it is never a
+-    hit, it only lets a later read of the same signature settle it. Rows of sources the walk
+-    did not reach (deleted, renamed, in a directory that became excluded) are removed, so a
+-    source that comes back is read.
++    A hit stands for the record a full read would build: the stat signature is the one taken before
++    those bytes were read, markdown_sources still assigns the id to this source, and the payload is byte
++    for byte the one from that read. The payload hash also catches another writer of the row, such as a
++    rolled back version without this table.
+ 
+-    What sync says about the frontmatter of an indexed source (`isPrivate: true` hides nothing) is
+-    kept beside its row, so a hit still says it: one such note must not make every sync read it
+-    again, and with it walk the whole vault the slow way.
++    A row with an empty payload_sha256 is a signature seen once (at seen_ns): never a hit, it only lets
++    a later read settle it. Rows of sources the walk did not reach are removed, so one that comes back is
++    read. What sync says about the frontmatter of an indexed source is kept too, so a hit still says it.
+     """
+ 
+     COLUMNS = 'source, id, size, mtime_ns, ctime_ns, ino, payload_sha256, seen_ns'
+@@ -1266,8 +1220,7 @@ class _SignatureCache:
+         self.enabled = epoch is not None
+         stored = dict(db.execute("SELECT key, value FROM metadata WHERE key IN ('source_signature_epoch',?,?,?)",
+                                  (EXCLUDED_DIRS_ROW, EXCLUDED_ROOT_DIRS_ROW, self.REASONS)))
+-        # What the last sync kept out of the index, read with the epoch so that the fast
+-        # walk compares it without a statement of its own.
++        # What the last sync kept out of the index; the fast walk compares it.
+         self.excluded = stored.get(EXCLUDED_DIRS_ROW), stored.get(EXCLUDED_ROOT_DIRS_ROW)
+         if epoch is not None and stored.get('source_signature_epoch') == epoch:
+             try:
+@@ -1292,8 +1245,7 @@ class _SignatureCache:
+     def lookup(self, relative, st):
+         """The indexed id when the source need not be read, else None."""
+         row = self.rows.get(relative)
+-        # Use the same freshness rule as retrieval. Creation time or another copy
+-        # of mtime cannot reveal a same-size edit whose mtime was restored.
++        # Without change time nothing reveals a same-size edit whose mtime was restored.
+         if self.full or row is None or not row[5] or not _has_change_time(st) or row[1:5] != _stat_signature(st):
+             return None
+         id, payload = row[0], self.payloads.get(row[0])
+@@ -1316,11 +1268,8 @@ class _SignatureCache:
+         self.pending[relative] = (id, signature, seen, settled, reasons)
+ 
+     def save(self, indexed):
+-        """Record a signature for each read source whose payload is now indexed and owned by it.
+-
+-        One statement per kind of change, so the SQL of a sync does not grow with the vault.
+-        """
+-        # Hits already have the right row. Only compare signatures of sources just read.
++        """Record a signature for each read source whose payload is now indexed and owned by it. One
++        statement per kind of change, so the SQL of a sync does not grow with the vault."""
+         reasons = {source: said for source, said in self.reasons.items() if source in self.kept}
+         changed = []
+         for source, (id, signature, seen, settled, said) in self.pending.items():
+@@ -1351,8 +1300,8 @@ class _SignatureCache:
+ 
+ 
+ # Frontmatter that names a record, links it or sets its policy. The secret filter leaves these as
+-# written: a masked id, project or reference would point somewhere else. A note's own `source` is
+-# not one of them: the index stores the file's path there, so the field holds text, often a URL.
++# written: a masked one would point somewhere else. A note's own `source` is not one: it holds text,
++# often a URL, and the index stores the file's path there.
+ STRUCTURAL_FIELDS = frozenset((
+     'id', 'kind', 'status', 'project', 'project_id', 'priority', 'revision', 'supersedes', 'evidence_refs', 'refs', 'source_sha256',
+     'workspace_readers', 'completion_contract', 'visibility', 'private', 'trust', 'sensitivity', 'remote_allowed', 'kaynak_guveni',
+@@ -1365,13 +1314,11 @@ class SyncEngine:
+     # Folded names that scan took out of the index; None until a scan has run on this engine.
+     excluded_dir_keys = None
+     excluded_root_dir_keys = None
+-    # Sources that scan could not read or parse, so it indexed no record and no visibility for
+-    # them; None until a scan has run on this engine.
++    # Sources that scan could not read or parse, so their visibility is unknown; None until a scan has run.
+     unreadable_sources = None
+     unreadable_dirs = ()
+-    # None: the secret_filter preference decides at each write (base). A CLI write run outside
+-    # the vault sets 'mask' or 'refuse' from one preference snapshot for that invocation; 'refuse'
+-    # runs the same detector on the same text and raises instead of masking (PREFERENCES.md).
++    # None: the secret_filter preference decides at each write. A CLI write run outside the vault sets
++    # 'mask' or 'refuse'; 'refuse' raises where the same detector would mask (PREFERENCES.md).
+     secret_policy = None
+ 
+     def projection_helpers(self):
+@@ -1385,7 +1332,7 @@ class SyncEngine:
+         self.journal = self.state / 'markdown-journal'
+         self.journal.mkdir(exist_ok=True, mode=0o700)
+         # (source, sha256 before, sha256 written, refresh) of each source this engine replaced, in order;
+-        # refresh is True for a homepage refresh write, not the write the caller asked for (#771 item 4).
++        # refresh is True for a homepage refresh write, not the write the caller asked for.
+         self.writes = None  # enabled only for the lifetime of an attributed CLI command
+         with self.store._connect() as db:
+             if not db.execute("SELECT 1 FROM sqlite_master WHERE name='markdown_task_revisions'").fetchone():
+@@ -1411,8 +1358,8 @@ class SyncEngine:
+         try:
+             return read_preferences(self.root)['secret_filter']
+         except (ValueError, OSError):
+-            # A damaged settings file must not stop receipts and note writes (doctor names it);
+-            # an unknown choice is read as on, the side that never stores an unscreened secret.
++            # A damaged settings file must not stop writes; an unknown choice is read as on, the side
++            # that never stores an unscreened secret.
+             return True
+ 
+     def _refuse_or(self, original, protected, count):
+@@ -1439,8 +1386,7 @@ class SyncEngine:
+                 total_redacted += count
+                 protected[field] = redacted_text
+ 
+-        # Every other field a writer fills (summary, tags, aliases, owner, a key of their own) is read
+-        # like facts. A structural field keeps its value: masking it would change which record it is.
++        # Every other field a writer fills, a key of their own too, is read like facts.
+         fields = [field for field in protected if field not in STRUCTURAL_FIELDS
+                   and field not in ('title', 'next_action', 'completion_criterion')
+                   and (field != 'facts' or isinstance(protected[field], dict))]
+@@ -1486,10 +1432,9 @@ class SyncEngine:
+ 
+             for field in fields:
+                 protected[field] = _walk(protected[field], field, prose=field != 'facts')
+-            # A recovery phrase split over the values (a list, a numbered map, one key per
+-            # word) is in no single string: the masked facts are read together once more, and
+-            # the part of every string a phrase covers is masked; the rest of a string stays.
+-            # The other fields are one map too (`kelime1: ...`, `kelime2: ...`); facts stay their own.
++            # A recovery phrase split over the values (a list, a numbered map, one key per word) is in
++            # no single string: the values are read together once more, facts apart from the other
++            # fields, and only the part of a string that a phrase covers is masked.
+             for group in ([field for field in fields if field != 'facts'], [field for field in fields if field == 'facts']):
+                 covered, readings, seen = {}, [], set()
+                 # One word of a list can pass for a secret of its own (`mnemonic: [..., acoustic, ...]`: eight letters
+@@ -1556,8 +1501,7 @@ class SyncEngine:
+     @staticmethod
+     def _created_report(result, source):
+         """What a new note or task says of the sync that indexed it: the warnings about itself, and the
+-        count and first few of the rest. In a vault with many old warnings the whole list was tens of
+-        kilobytes in answer to one small note; `sync` names every one."""
++        count and first few of the rest; `sync` names every one."""
+         warnings, withheld = agent_sync_warnings(result['warnings'])
+         own = [warning for warning in warnings if warning.get('source') == source]
+         rest = [warning for warning in warnings if warning.get('source') != source]
+@@ -1579,9 +1523,8 @@ class SyncEngine:
+ 
+     @staticmethod
+     def _write_blockers(result, source=None, record_ids=()):
+-        # Another receipt's divergence leaves this write's projection intact; it stays in every sync report (#210).
+-        # Receipt view conflicts preserve edited or untracked generated views without blocking source writes (#323).
+-        # A duplicate id is a warning that costs its own copies only; a write that touches one still stops.
++        # Another receipt's divergence and an edited receipt view leave this write intact; every sync
++        # reports them. A duplicate id is a warning, but a write that touches one still stops.
+         return [item for item in result.get('conflicts', [])
+                 if not (item.get('kind') == 'receipt_divergence' and item.get('source') != source)
+                 and not (source is not None and item.get('id') is not None and item['id'] not in record_ids)
+@@ -1624,8 +1567,7 @@ class SyncEngine:
+         path = self.root / relative
+         if os.name != 'posix' and not path.is_relative_to(self.root):
+             raise ValueError('source outside vault')
+-        # Check all parents. A rename followed by a symlink above the vault
+-        # may preserve the vault inode even though its real path has changed.
++        # All parents, also those above the vault: a link put there changes the real path.
+         cursor = str(path)
+         while True:
+             if os.name == 'posix':
+@@ -1722,12 +1664,11 @@ class SyncEngine:
+         return identities
+ 
+     def _completion_issue(self, metadata, task_source=None, linked=None):
+-        """Validate an opt-in task contract without changing its evidence sources.
++        """What breaks an opt-in task contract, or None.
+ 
+-        `linked` holds the identities of evidence a strict done task already had before this
+-        write; each other ref is newly linked and must name the task. None (doctor, or a write
+-        that links no evidence) skips that check, so evidence accepted when a task was closed
+-        is never re-judged and an upgrade cannot turn a completed task invalid."""
++        `linked` holds the identities of evidence a strict done task already had before this write; each
++        other ref is newly linked and must name the task. None (doctor, or a write that links no
++        evidence) skips that check, so an upgrade cannot turn a completed task invalid."""
+         contract = metadata.get('completion_contract')
+         if contract is not None and contract != 'strict':
+             return 'completion_contract must be strict when set'
+@@ -1848,11 +1789,8 @@ class SyncEngine:
+         return raw, metadata, body, privacy_warnings
+ 
+     def _fast_unchanged_scan(self, cache, view_paths, view_identities):
+-        """A one-stat lookup for an already certified source map, or None.
+-
+-        The walk still visits every file. Only an unchanged, plain file may skip
+-        individual path validation. All misses go to the same reader in walk order.
+-        """
++        """A one-stat lookup for an already certified source map, or None. Only an unchanged, plain file
++        may skip individual path validation."""
+         if cache is None or not cache.map_kind or not cache.rows:
+             return None
+         if cache.excluded != (_names_value(self.excluded_dir_keys), _names_value(self.excluded_root_dir_keys)):
+@@ -1887,11 +1825,9 @@ class SyncEngine:
+         records, warnings, conflicts = {}, [], []
+         duplicate = set()
+         source_ids = {}
+-        # Stored by project_receipts with this sync's record deletions, like excluded_dir_keys.
+         unreadable = self.unreadable_sources = set()
+-        # Provenance is independent of editable frontmatter. Prove paths before
+-        # taking their identities so aliases on case-insensitive volumes are also
+-        # excluded, without treating distinct case-sensitive files as the same note.
++        # A receipt view is known by its proven path or file identity, never by its editable frontmatter;
++        # the identity also finds it under another spelling on a case-insensitive volume.
+         view_paths = self.receipt_view_sources = set(receipt_views)
+         self.discovered_receipt_views = {}
+         view_identities = set(alias_identities)
+@@ -1905,13 +1841,11 @@ class SyncEngine:
+         self.copy_candidates = []
+         # Read once per sync, not per directory: the config cannot change mid-walk.
+         excluded, self.index_exclusions = index_exclusions(self.state, self.root)
+-        # A listed name the walk skips anyway is a no-op. One set prunes below and is stored by
+-        # project_receipts in this sync's transaction, so the receipt readers withhold exactly
+-        # what the list took out of the index.
++        # One set prunes below and is stored by project_receipts in this sync's transaction, so the
++        # receipt readers withhold exactly what the list took out of the index.
+         excluded = self.excluded_dir_keys = applied_keys(excluded, EXCLUDED_DIRS)
+         root_excluded = self.excluded_root_dir_keys = root_applied_keys(
+             root_keys(self.index_exclusions), EXCLUDED_DIRS)
+-        # os.walk uses scandir. Keep a single ordered walk for hits, edits and diagnostics.
+         unreadable_dirs = self.unreadable_dirs = []
+         fast = self._fast_unchanged_scan(cache, view_paths, view_identities)
+ 
+@@ -1938,8 +1872,7 @@ class SyncEngine:
+                 dirs[:] = prune_excluded(self.root, directory, dirs, excluded, self.index_exclusions, root_excluded)
+             siblings = {name.casefold(): name for name in files}
+             relative_directory = None
+-            # The parents are looked at once per folder, not once per note: one edited note brings the
+-            # whole vault through here while the prompt waits, and on Windows each look opens a folder (#1534).
++            # Once per folder, not once per note: the prompt waits, and on Windows each look opens a folder.
+             plain_folder = files and cache is not None and not cache.full and not any(
+                 _path_redirected(parent) for parent in (Path(directory), *Path(directory).parents))
+             for name in sorted(files):
+@@ -1982,12 +1915,11 @@ class SyncEngine:
+                         if (relative in view_paths or
+                                 (view_identities and self._source_identity(resolved) in view_identities)):
+                             view_paths.add(relative)  # retain proven aliases for historical cleanup
+-                            # Before cache lookup: prior versions may have indexed an
+-                            # edited view. Omitting it also retires its owned record and
+-                            # signature through sync's normal stale-source cleanup.
++                            # Before the cache lookup: a prior version may have indexed an edited view,
++                            # and leaving it out here retires that record.
+                             continue
+-                        # A note can change during the view identity check. Only a
+-                        # fresh stat after that check may authorize a cache hit.
++                        # The note can change during the view identity check: only a stat after it
++                        # may authorize a cache hit.
+                         st = source_stat(resolved, follow_symlinks=False)
+                         if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
+                             raise ValueError('source changed while scanning')
+@@ -2037,8 +1969,7 @@ class SyncEngine:
+                     if cache is not None and not undated:
+                         cache.read(relative, st, record['id'], privacy_warnings)
+                 except (ValueError, OSError, UnicodeError, RecursionError) as exc:
+-                    # Whatever this source's bytes cause stays this source's warning; deeply
+-                    # nested frontmatter JSON raises RecursionError, not ValueError.
++                    # Whatever this source's bytes cause stays this source's warning.
+                     reason = FRONTMATTER_TOO_DEEP if isinstance(exc, RecursionError) else str(exc)
+                     warnings.append(_source_warning(relative, reason, Path(directory) / name, refused=True))
+                     unreadable.add(relative)
+@@ -2050,9 +1981,8 @@ class SyncEngine:
+                     copies.setdefault(id, []).append(source)
+         for id, sources in sorted(copies.items()):
+             records.pop(id, None)
+-            # Every copy leaves the index, so none has a known visibility any more: like an
+-            # unreadable source, each keeps the receipts that cite it withheld. Otherwise a note
+-            # that copies a private note's id would open that note's receipts.
++            # Like an unreadable source, each copy keeps the receipts that cite it withheld. Otherwise a
++            # note that copies a private note's id would open that note's receipts.
+             unreadable.update(sources)
+             private = {source for source in sources if self._private_source(source)}
+             # `Terapi 1.md`, a copy of the private `Terapi.md` without its mark, still carries its name.
+@@ -2136,8 +2066,8 @@ class SyncEngine:
+                     try:
+                         metadata, _ = parse(intent['content'])
+                     except ValueError as exc:
+-                        # Earlier versions accepted a summary that quotes merge markers. These bytes never
+-                        # read back, and a pending journal is a conflict that blocks every other receipt.
++                        # Earlier versions accepted a summary that quotes merge markers. It never reads
++                        # back, and a pending journal blocks every other receipt.
+                         warnings.append({'source': intent['source'], 'kind': 'receipt_journal_unreadable',
+                                          'journal': self._set_aside(entry),
+                                          'reason': 'interrupted receipt of an earlier version cannot be read back '
+@@ -2145,17 +2075,15 @@ class SyncEngine:
+                         continue
+                     if metadata.get('refs') != event['refs']:
+                         raise ReceiptConflict('receipt journal refs differ from source')
+-                # Failed note-create operations can leave an intent behind. Its
+-                # replay is a note writer too. Never wait here while holding a DB
++                # The replay of a note intent is a note writer too. Never wait here while holding a DB
+                 # transaction: another writer may hold the note lock and need it.
+                 with ExitStack() as guard:
+                     if intent.get('kind') == 'note':
+                         try:
+                             guard.enter_context(note_locked(self, timeout=0))
+                         except NoteConflict:
+-                            # A live writer holds the lock (the OS releases it when a
+-                            # process dies). Its own sync, or a later one, replays this
+-                            # journal; a concurrent hook sync is not a source conflict.
++                            # A live writer holds the lock; its own sync, or a later one, replays this
++                            # journal.
+                             continue
+                     path = self._path(intent['source'])
+                     actual = _hash(path.read_bytes()) if path.exists() else None
+@@ -2205,8 +2133,6 @@ class SyncEngine:
+             _check_source_size(path.stat().st_size)
+             # Keep legacy bytes available for exact reconstruction of old generated views.
+             raw = path.read_bytes()
+-        # Forgetting can validate the originally captured bytes after an interrupted rename;
+-        # those bytes obey the same cap as a file read here.
+         _check_source_size(len(raw))
+         metadata, body = parse(raw.decode('utf-8'))  # refuses merge markers too
+         event_id, harness, refs = metadata.get('event_id'), metadata.get('harness', 'manual'), metadata.get('refs')
+@@ -2222,13 +2148,10 @@ class SyncEngine:
+         if harness == 'manual' and client in RECEIPT_CLIENTS:
+             harness = client  # the backward-readable form _receipt_harness writes (#385)
+         _check_stored_receipt_refs(refs)
+-        # The released reading, byte for byte: drop only the writer's final LF.
+-        # A CRLF checkout (core.autocrlf) keeps a trailing CR here, exactly as
+-        # V3.12 and older index it, so a row indexed by this engine still matches
+-        # their exact comparison after a rollback; replays tolerate that one CR.
++        # Drop only the writer's final LF. A CRLF checkout (core.autocrlf) keeps a trailing CR here, as in
++        # rows of V3.12 and older; replays tolerate that one CR.
+         summary = body[:-1] if body.endswith('\n') else body
+-        # A legacy summary ending in CR fused with the writer's final LF. An
+-        # existing row disambiguates it; never rewrite that immutable payload.
++        # A legacy summary ending in CR fused with the writer's final LF: the existing row decides.
+         if expected_summary is not None and _receipt_lf(body) == _receipt_lf(expected_summary + '\n'):
+             summary = expected_summary
+         if not summary.strip():
+@@ -2242,14 +2165,14 @@ class SyncEngine:
+         if links is not None:
+             if not isinstance(links, list) or not links:
+                 raise ValueError('invalid receipt links')
+-            # Synced/restored receipts obey the same unconditional secret gate, as far as 3.33.0 knew it: a receipt
+-            # is never edited, so one accepted with `?_csrfToken=...` would be refused at every sync from now on.
++            # The secret gate as far as 3.33.0 knew it: a receipt is never edited, so one accepted then with
++            # `?_csrfToken=...` would be refused at every sync from now on.
+             self._links(links, stored=True)
+             event['links'] = links
+         created_at, session = metadata.get('created_at'), metadata.get('session')
+         if created_at is not None:
+-            # The stamp stays as written: UTC up to 3.29.0, the writer's local time and offset since (#1546).
+-            # Projections name daily/v3 by its local day (#149).
++            # As written: UTC up to 3.29.0, the writer's local time and offset since. daily/v3 is named by
++            # its local day.
+             if not isinstance(created_at, str) or datetime.fromisoformat(created_at).date().isoformat() != created_at[:10]:
+                 raise ValueError('invalid receipt created_at')
+             event['created_at'] = created_at
+@@ -2266,9 +2189,8 @@ class SyncEngine:
+             receipts_dir = self._path('receipts')
+             if not receipts_dir.is_dir():
+                 return [], []
+-            # Every new source, local or synced from another device, is a new directory entry and
+-            # changes this signature; a fresh state has none stored. Warm syncs stop at one stat,
+-            # while --full rescans every file even when an in-place change left the directory mtime intact.
++            # Every new source is a new directory entry and changes this signature, so warm syncs stop at one
++            # stat; --full also finds an in-place change that left the directory mtime intact.
+             stat = receipts_dir.stat()
+             signature = f'{stat.st_dev}:{stat.st_ino}:{stat.st_mtime_ns}'
+             if not full and db.execute("SELECT 1 FROM metadata WHERE key='receipt_scan_signature' AND value=?", (signature,)).fetchone():
+@@ -2297,8 +2219,7 @@ class SyncEngine:
+                 db.execute('PRAGMA secure_delete=ON')
+                 db.execute('DELETE FROM receipts WHERE id=?', (event['event_id'],))
+                 if filename[:-3] not in local:
+-                    # Never silent: the marker came from another device, another tool or a file nobody
+-                    # meant to create. Reported once, by hash, in the sync that removes the row.
++                    # Never silent: nobody may have meant to create this marker. Reported once, by hash.
+                     warnings.append({'source': 'receipts/' + filename[:-3] + '.forgotten',
+                                      'kind': 'receipt_forgotten_by_marker',
+                                      'reason': 'a deletion marker this device did not create removed this receipt '
+@@ -2316,9 +2237,7 @@ class SyncEngine:
+                     db.execute('DELETE FROM receipt_view_receipts WHERE id=?', (ident,))
+         for name in names:
+             if not re.fullmatch(r'[0-9a-f]{64}\.md', name):
+-                # receipt() writes only <hash>.md; that name with anything more is a sync service's
+-                # copy of an append-only receipt, never indexed, always shown. Other names were
+-                # never written by receipt().
++                # receipt() writes only <hash>.md; that name with anything more is a sync service's copy.
+                 if re.fullmatch(r'[0-9a-f]{64}.+\.md', name, re.IGNORECASE):
+                     warnings.append({'source': 'receipts/' + _printable_name(name), 'reason': 'file sync copy of a receipt; '
+                                      'receipts are append-only, compare it with the original and delete the copy'})
+@@ -2416,11 +2335,10 @@ class SyncEngine:
+     def _settle_receipt_scan(self, db, conflicts, view_issues):
+         """Decide whether the next sync has to rescan receipts/ in full.
+ 
+-        A receipt hidden by a directory mtime that did not move surfaces as a view conflict, so a
+-        new one asks for a rescan. A conflict that a full rescan already left in place, with the
+-        same bytes on disk, asks for no other: one kept manual edit would otherwise make every
+-        later sync read every receipt again. Receipt conflicts are only seen by the full scan
+-        and keep asking for it.
++        A receipt hidden by a directory mtime that did not move surfaces as a view conflict, so a new one
++        asks for a rescan. One that a full rescan already left in place, with the same bytes on disk, does
++        not: a kept manual edit would make every later sync read every receipt again. Receipt conflicts
++        are only seen by the full scan and keep asking for it.
+         """
+         seen = self._view_issue_state(view_issues) if view_issues and not conflicts else None
+         if seen is not None:
+@@ -2446,8 +2364,7 @@ class SyncEngine:
+         """Return diagnostics and whether exact ids suffice for topic lookup."""
+         if _map_kind(db) == 'independent':
+             return [], True
+-        # Preserve full decoding and diagnostic order. An empty string is
+-        # itself a broken reference in legacy data, unlike an empty list.
++        # Unlike an empty list, an empty string is itself a broken reference in legacy data.
+         rows, aligned = [], True
+         for key, payload in db.execute('SELECT id,payload FROM records ORDER BY id'):
+             row = json.loads(payload)
+@@ -2486,9 +2403,8 @@ class SyncEngine:
+             completed, recovery_conflicts = ([], []) if index_only else self._recover(db, note_locks, recovery_warnings)
+             # Recovery replaces the views, the only trace of a receipt the directory mtime hides.
+             receipt_warnings, receipt_conflicts = self._scan_receipts(db, full=full or recover_views)
+-            # The layout file is shared through git and can arrive malformed (for
+-            # example with merge markers). Indexing, receipts and hooks keep working;
+-            # receipt views stay exactly as they are until the file is valid again.
++            # The layout file is shared through git and can arrive malformed. Everything else keeps
++            # working; receipt views stay as they are until it is valid again.
+             layout_issue = None
+             try:
+                 from beyin_v3_preferences import read_daily_layout
+@@ -2507,15 +2423,13 @@ class SyncEngine:
+                 gate = receipt_gate_enabled(self.root)
+             desired_views = {} if not gate or layout_issue else projections.receipt_view_plan(self, db, receipt_warnings)
+             view_paths = set(desired_views)
+-            # First sync has no tracking table. Keep edited stale views excluded
+-            # even when no receipt currently produces them; unexpected tracking
+-            # paths are source conflicts, never authority to hide ordinary notes.
++            # Edited stale views stay excluded even when no receipt produces them now; an unexpected
++            # tracking path is never authority to hide an ordinary note.
+             view_paths.update(path for path, _ in receipt_view_rows(db)
+                               if is_receipt_view_source(path, proven=True))
+             canonical_view_paths = set(view_paths)
+-            # A hard link to an edited view keeps the old inode when recovery
+-            # atomically replaces the canonical path. Retain only identities
+-            # previously proved while that canonical view still existed.
++            # A hard link to an edited view keeps the old inode when recovery replaces the canonical path.
++            # Only identities proved while that view still existed count.
+             db.execute('CREATE TABLE IF NOT EXISTS receipt_view_aliases('
+                        'source TEXT PRIMARY KEY, identity TEXT NOT NULL)')
+             previous_aliases = dict(db.execute('SELECT source,identity FROM receipt_view_aliases'))
+@@ -2524,9 +2438,7 @@ class SyncEngine:
+                 try:
+                     evidence = json.loads(encoded)
+                     if not isinstance(evidence, dict):
+-                        # Legacy inode-only rows are not proof after inode reuse;
+-                        # live canonical paths and validated archives still apply.
+-                        continue
++                        continue  # a legacy inode-only row is no proof after inode reuse
+                     identity = evidence.get('identity')
+                     _, resolved = self._scan_path(source)
+                     if (_json(self._source_identity(resolved)) == _json(identity) and
+@@ -2540,7 +2452,6 @@ class SyncEngine:
+             old_payloads = dict(db.execute('SELECT id, payload FROM records'))
+             cache = _SignatureCache(db, old_sources, old_payloads, full=full)
+             # The few records an opening and the homepage check look for, found without reading every note.
+-            # SQLite keeps both up to date for an older release too.
+             db.execute("""CREATE INDEX IF NOT EXISTS records_dates ON records(id)
+                           WHERE instr(payload, '"due_at"') > 0 OR instr(payload, '"review_at":') > 0""")
+             db.execute(r"""CREATE INDEX IF NOT EXISTS records_homepages ON records(id)
+@@ -2548,10 +2459,9 @@ class SyncEngine:
+                               OR instr(payload, '\u00')""")
+             records, warnings, conflicts = self._scan(cache, view_paths, alias_identities)
+             if self.unreadable_dirs:
+-                # A directory that cannot be listed hides its notes from the walk, so their records
+-                # are removed below as if the files were deleted (#1367). Say so, and keep them on
+-                # the unreadable list (carried over while the directory stays closed): otherwise a
+-                # private note there would stop withholding the receipts that describe it.
++                # Notes in a directory that cannot be listed are removed below as if deleted. Say so, and
++                # keep them on the unreadable list while it stays closed: otherwise a private note there
++                # would stop withholding the receipts that describe it.
+                 known = set(old_sources.values()) | _stored_names(db, UNREADABLE_SOURCES_ROW)
+                 for directory, error in self.unreadable_dirs:
+                     lost = {source for source in known if source.startswith(directory + '/' if directory else '')}
+@@ -2560,8 +2470,7 @@ class SyncEngine:
+                         warnings.append({'source': directory or '.', 'reason': (
+                             f'directory could not be read ({error}); its indexed notes are out of the '
+                             'index until it is readable again')})
+-            # A page's own signature cannot authorize copies from changed sources.
+-            # Recompute its effective policy even when its Markdown was a cache hit.
++            # A homepage copies from other sources: recompute its policy even when it was a cache hit itself.
+             from beyin_v3_homepages import is_projection, project_records
+             if any(is_projection(record) if record is not None else
+                    ('"workspace_homepage"' in old_payloads[id] or 'beyin-field:' in old_payloads[id]
+@@ -2600,8 +2509,7 @@ class SyncEngine:
+                     else:
+                         record['revision'] = max(record['revision'], previous['revision'])
+                 elif previous_payload is None and record.get('kind') == 'task':
+-                    # A temporarily unreadable or duplicate source loses its index row.
+-                    # Preserve optimistic concurrency even after maintenance prunes events.
++                    # A temporarily unreadable or duplicate source lost its index row; its revision goes on.
+                     key = _hash(id)
+                     high = db.execute('SELECT revision FROM markdown_task_revisions WHERE id_hash=?', (key,)).fetchone()
+                     if high is None:
+@@ -2622,10 +2530,9 @@ class SyncEngine:
+                         db.execute('INSERT OR REPLACE INTO records VALUES (?,?)', (id, payload))
+                         db.execute('INSERT INTO events(event_type,record_id,revision,record) VALUES (?,?,?,?)', (event_type, id, record['revision'], payload))
+                     except (sqlite3.DataError, OverflowError):
+-                        # SQLite refused one value of this record (its length or integer limit); a
+-                        # failed statement writes nothing. Retire the source like an unreadable one,
+-                        # including an older indexed copy whose privacy may have changed since, so
+-                        # it costs only itself instead of every source's sync.
++                        # SQLite refused one value of this record (its length or integer limit). Retire the
++                        # source like an unreadable one, with the older indexed copy, whose privacy may
++                        # have changed since, so it costs only itself instead of every source's sync.
+                         db.execute('DELETE FROM records WHERE id=?', (id,))
+                         old = json.loads(previous_payload) if previous_payload is not None else None
+                         if old is not None:
+@@ -2644,9 +2551,8 @@ class SyncEngine:
+                     db.execute('INSERT OR REPLACE INTO markdown_sources VALUES (?,?)', (id, record['source']))
+                 indexed[id] = payload
+             cache.save(indexed)
+-            # Rebind surviving aliases after a rename and retire a path once
+-            # it points at a genuinely different file. The canonical path is
+-            # governed by desired/tracked projection ownership instead.
++            # Only the aliases that survive, each bound to the file it names now; the canonical paths are
++            # governed by the projection's own ownership.
+             db.execute('DELETE FROM receipt_view_aliases')
+             for source in sorted(self.receipt_view_sources - canonical_view_paths):
+                 try:
+@@ -2656,16 +2562,14 @@ class SyncEngine:
+                                                'sha256': _hash(resolved.read_bytes())})))
+                 except (ValueError, OSError):
+                     continue
+-            # Include the deletion event just written, and already-deleted snapshots
+-            # at these proven paths. Audit payloads remain immutable.
++            # After the deletion events above, so that it finds those too.
+             provenance_durable = quarantine_receipt_view_history(self, db, self.receipt_view_sources, warnings, persist=not index_only)
+             if layout_issue:
+                 warnings.append(layout_issue)
+             db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',
+                        (RECEIPT_VIEW_SOURCES_ROW, _json(sorted(self.receipt_view_sources))))
+             recovered_views = [] if recover_views else None
+-            # The scan can remove a formerly private record. Record its current
+-            # exclusion/unreadable evidence before rendering from the new index.
++            # Before rendering: the scan can have removed a formerly private record from the index.
+             _record_excluded_dirs(self, db)
+             _record_unreadable_sources(self, db)
+             if gate and not index_only and not layout_issue:
+@@ -2683,19 +2587,15 @@ class SyncEngine:
+                     warnings.append(dict(issue, kind='receipt_view'))
+                 else:
+                     conflicts.append(issue)
+-            # A supersedes value that retires nothing is reported, not a degraded scan: no
+-            # source was excluded and the hook must not warn on every turn about it.
+-            # Under BEGIN IMMEDIATE the old, certified rows cannot acquire a supersedes
+-            # edge except through a record we just indexed. Deletions add no edges.
+-            # Check the actual new rows, including homepage projections, before renewing.
++            # A supersedes value that retires nothing is reported, not a degraded scan: the hook must not
++            # warn on every turn about it. In this transaction the certified rows can only have got a
++            # supersedes edge through a record just indexed.
+             if cache.map_kind == 'independent' and all(
+                     records[key].get('id') == key and records[key].get('supersedes', []) == [] for key in indexed):
+                 dead_supersedes, independent = [], True
+             else:
+                 dead_supersedes, independent = self._supersedes_issues(db)
+             self._settle_receipt_scan(db, conflicts, view_issues)
+-            # Numbered copy, missing-receipt-source, and privacy-frontmatter normalization warnings are
+-            # informational (the source is safely indexed as private); they don't degrade the sync status.
+             degraded_warnings = [w for w in warnings if not is_informational_sync_warning(w)]
+             sync_status = 'conflict' if conflicts else 'degraded' if degraded_warnings else 'succeeded'
+             actionable_warnings = [w for w in degraded_warnings if is_actionable_sync_warning(w)]
+@@ -2710,8 +2610,7 @@ class SyncEngine:
+             if not index_only and provenance_durable and not layout_issue:
+                 sync_health['receipt_view_conflicts'] = [w for w in warnings if is_receipt_view_conflict(w)]
+             else:
+-                # An index-only scan (or a deferred projection) did not check
+-                # the view files. Carry forward the last known view diagnosis.
++                # The view files were not checked: carry the last known diagnosis forward.
+                 row = db.execute('SELECT value FROM metadata WHERE key = ?', (LAST_SYNC_WARNINGS_ROW,)).fetchone()
+                 try:
+                     previous = json.loads(row[0]) if row else None
+@@ -2759,11 +2658,10 @@ class SyncEngine:
+     def log_writes(self, rows):
+         """Add (operation, ordinal, session, harness, at, kind, source, before_sha256, after_sha256) rows to `write_log`.
+ 
+-        `operation` and `ordinal` name one write of one delivery, so a repeated delivery adds no
+-        second row (#771 item 4). The log is its own database (`writes.sqlite3`), created on first
+-        use, so it can never fail, lock or corrupt the memory index; a vault without session writes
+-        has none. Each append also prunes one bounded batch of expired rows, so a vault whose writes
+-        come only from the CLI, with no hook worker to run maintenance, still ages its rows out.
++        `operation` and `ordinal` name one write of one delivery, so a repeated delivery adds no second
++        row. The log is its own database (`writes.sqlite3`), created on first use, so it can never fail,
++        lock or corrupt the memory index. Each append also prunes one bounded batch of expired rows, for a
++        vault with no hook worker to run maintenance.
+         """
+         from beyin_v3_retention import PRUNE_BATCH, prune_write_log
+         from beyin_v3_writelog import connect_log
+@@ -2788,7 +2686,6 @@ class SyncEngine:
+         encoded = content.encode('utf-8')
+         if kind == 'task':  # Both task-create and task-update use this path.
+             _check_source_size(len(encoded))
+-            # Refuse Markdown that sync cannot parse before journaling or replacing a readable task.
+             parse(content)
+         with staged_note(path, encoded) as publish:
+             actual = _hash(path.read_bytes()) if path.exists() else None
+@@ -2798,8 +2695,7 @@ class SyncEngine:
+             try:
+                 publish()
+             except NoteReplacementRefused:
+-                # The destination changed after staging, but no rename was attempted.
+-                # A later sync must never revive this refused operation.
++                # No rename was attempted, and a later sync must never revive this refused operation.
+                 remove_file(entry)
+                 _fsync_parent(entry)
+                 raise
+@@ -2817,8 +2713,8 @@ class SyncEngine:
+         return entry
+ 
+     def _unsupported_fields(self, message, names):
+-        """The refusal with the field names, never a value (#1741). A name that does not look like a
+-        field, or that the secret filter matches, may be a value in the wrong place: only counted."""
++        """The refusal with the field names, never a value. A name that does not look like a field, or that
++        the secret filter matches, may be a value in the wrong place: only counted."""
+         shown = [name for name in sorted(map(str, names)) if re.fullmatch(r'[^\W\d][\w-]{0,39}', name)
+                  and not redact_secrets(name, self.state)[1]][:10]
+         if len(names) > len(shown):
+@@ -2882,15 +2778,13 @@ class SyncEngine:
+             if metadata.get('id', record['id']) != id or type(revision) is not int or revision > expected_revision:
+                 raise RevisionConflict('source revision conflict')
+             before = {field: metadata.get(field) for field in ('status', 'completion_contract', 'completion_criterion', 'evidence_refs')}
+-            # Evidence is judged when it is linked: every ref when this update closes a strict task
+-            # (or opts a closed one in), only added refs on a strict task that was already done.
+-            # Refs a closed task already had stay accepted, so no upgrade invalidates its completion.
++            # Evidence is judged when it is linked: every ref when this update closes a strict task or opts
++            # a closed one in, only the added refs on a strict task that was already done.
+             linked = set()
+             if before['status'] == 'done' and before['completion_contract'] == 'strict':
+                 linked = self._ref_identities(before['evidence_refs']) if 'evidence_refs' in changes else None
+             metadata.update(changes)
+-            # Triage and recency read this stamp, so a task that carries it must not keep its creation
+-            # day. A task without the key (hand-written, or dated by an Obsidian alias) gets none.
++            # Triage and recency read this stamp. A task without the key (hand-written) gets none.
+             if 'updated_at' in metadata and 'updated_at' not in changes:
+                 today = datetime.now(timezone.utc).astimezone().strftime('%Y-%m-%d')
+                 try:
+@@ -2970,7 +2864,7 @@ class SyncEngine:
+         return result
+ 
+     def _check_note_create_path(self, source):
+-        """Reject any symlink or Windows junction along the unresolved source, then resolve within vault."""
++        """_path, after rejecting any symlink or Windows junction along the unresolved source."""
+         if not isinstance(source, str) or Path(source).is_absolute() or '..' in Path(source).parts:
+             raise ValueError('relative source required')
+         cursor = self.root / source
+@@ -2980,12 +2874,11 @@ class SyncEngine:
+         return self._path(source)
+ 
+     def _refuse_note_create_alias(self, source):
+-        """A project or workspace path must use the spelling already on disk (#958).
++        """A project or workspace path must use the spelling already on disk.
+ 
+-        Those rules match folders regardless of letter case and Unicode form. On macOS and Windows
+-        a differently cased name writes into the existing folder under a spelling the index
+-        readback does not know (the note lands, then the command reports it missing); on Linux it
+-        opens a second folder for the same project. Refuse before writing, naming the entry.
++        Those rules match folders regardless of letter case and Unicode form. On macOS and Windows another
++        spelling writes into the existing folder under a name the index readback does not know; on Linux it
++        opens a second folder for the same project.
+         """
+         from beyin_v3_projects import _scope_key
+         # Links first: the listing below must never read a folder outside the vault.
+@@ -2993,10 +2886,8 @@ class SyncEngine:
+         refuse_unicode_alias(self.root, source, _scope_key, 'with another spelling (letter case or Unicode form)')
+ 
+     def _workspace_allows_note_create(self, source, parts):
+-        """True when a registered workspace or valid project scope owns source's folder (#958).
+-
+-        Fails closed on symlinks, junctions, oversized files, or malformed/invalid config.
+-        """
++        """True when a registered workspace or valid project scope owns source's folder. Fails closed on a
++        linked, oversized or malformed config file."""
+         from beyin_v3_projects import PROJECT_SCOPES_FILE, _scope_key, _scope_path, check_project_scopes
+         from beyin_v3_workspaces import WORKSPACES_FILE, _read_registry
+ 
+@@ -3025,7 +2916,7 @@ class SyncEngine:
+         return _scope_key(source) in map(key, files) or any(key(folder) in above for folder in folders)
+ 
+     def _check_note_create_source(self, source):
+-        """Allow notes/, knowledge/, <project_parent>/<project>/..., or registered workspace folders (#958)."""
++        """Allow notes/, knowledge/, <project_parent>/<project>/..., or registered workspace folders."""
+         parts = source.split('/')
+         folded = [part.casefold() for part in parts]
+         if not source.endswith('.md'):
+@@ -3071,8 +2962,7 @@ class SyncEngine:
+         row = db.execute('SELECT m.source FROM records r LEFT JOIN markdown_sources m ON m.id=r.id '
+                          'WHERE r.id=?', (record_id,)).fetchone()
+         # A row whose file is gone since the last sync does not hold its id.
+-        # shortcut: only the index is read, so an id in a file sync has not indexed (moved or added
+-        # outside) is not seen; look at the sources too if that comes up.
++        # Only the index is read: an id in a file sync has not indexed yet is not seen.
+         if row and (row[0] is None or (row[0] != source and (self.root / row[0]).is_file())):
+             raise ValueError('record id already in use; edit that note or choose another id '
+                              '(run sync first if its id was just changed)')
+@@ -3094,8 +2984,8 @@ class SyncEngine:
+         self._check_note_create_path(source)
+         metadata = dict(metadata or {})
+         from beyin_v3_notes import check_idempotency_key, evidence_refs as note_evidence_refs, source_path
+-        # On macOS and Windows another letter case of an existing folder opens that folder. Write and
+-        # read back under its stored spelling, as note-edit does; the index knows no other.
++        # On macOS and Windows another letter case opens the existing folder; the index knows only its
++        # stored spelling.
+         refuse_unicode_alias(self.root, source)
+         source = source_path(self, source).relative_to(self.root).as_posix()
+         # Still another case after that: this disk keeps the two apart. A registered folder gets no second one.
+@@ -3145,11 +3035,9 @@ class SyncEngine:
+         metadata, meta_redacted = self._protect_metadata(metadata)
+         redacted += meta_redacted
+         intended = render(metadata, text+'\n')
+-        # Scan measures the final bytes, including frontmatter, redaction and
+-        # the terminating newline. Refuse before creating an idempotency record.
++        # Of the final bytes, as the scan measures them, and before an idempotency record is made.
+         _check_source_size(len(intended.encode('utf-8')))
+-        # All participating note writers share this vault-local lock, even when
+-        # clients use different state roots. Acquire it before the DB transaction.
++        # Every note writer shares this vault-local lock; it comes before the DB transaction.
+         with note_locked(self) as folder:
+             self._refuse_excluded(source)
+             self._check_note_create_source(source)
+@@ -3260,10 +3148,9 @@ class SyncEngine:
+     def _links(self, links, stored=False):
+         """External results (a pull request, a published page) as plain http(s) URLs.
+ 
+-        Unlike refs they are not vault sources: nothing checks that they exist and they are never
+-        read. A URL with a user name, a password or a known secret pattern is refused, not rewritten,
+-        so the receipt never stores a half-hidden address. Unlike summaries this check does not wait
+-        for the opt-in secret filter: a token in a query string is the usual way a link leaks one.
++        They are never read or checked for existence. A URL with a user name, a password or a known secret
++        pattern is refused, not masked, and without waiting for the opt-in secret filter: a token in a
++        query string is the usual way a link leaks one.
+         """
+         if links is None:
+             return []
+@@ -3281,11 +3168,8 @@ class SyncEngine:
+         return kept
+ 
+     def _protect_receipt_refs(self, db, event):
+-        """Persist privacy before the receipt can be published or queued for recovery.
+-
+-        The last index may be stale, or absent at the very first submission. Inspect
+-        only scan-eligible notes cited by this event, never an excluded subtree.
+-        """
++        """Persist privacy before the receipt can be published or queued for recovery. The last index may be
++        stale or absent, so the cited notes are read here, never one in an excluded subtree."""
+         import beyin_v3_projections as projections
+         excluded_raw, report = index_exclusions(self.state, self.root)
+         excluded = applied_keys(excluded_raw, EXCLUDED_DIRS)
+@@ -3295,8 +3179,7 @@ class SyncEngine:
+         for index, ref in enumerate(refs):
+             if (path_excluded(ref, excluded, root_excluded)
+                     or projections.unindexed_receipt_note(ref)):
+-                # This receipt was submitted while reading this tree was forbidden.
+-                # A future owner of the path cannot authorize the old summary.
++                # Reading this tree was forbidden: a future owner of the path cannot authorize the summary.
+                 projections.private_ref_marker(self, _hash(event['event_id']), index, '-')
+                 continue
+             if not ref.casefold().endswith('.md'):
+@@ -3336,8 +3219,7 @@ class SyncEngine:
+         if evidence == 'none':
+             if refs or not isinstance(reason, str) or not reason.strip() or len(reason) > 500 or len(reason.splitlines()) != 1:
+                 raise ValueError('outside-vault work requires one short reason and no note refs')
+-            # Earlier releases require a nonempty list of existing paths when adopting receipts.
+-            # The self-link points to the declaration itself. It never attests to a changed note.
++            # Earlier releases require existing paths when adopting a receipt: it cites itself.
+             refs = [source]
+             summary = EXTERNAL_REASON_PREFIX + reason.strip() + '\n\n' + summary
+         elif evidence is not None or reason is not None:
+@@ -3351,8 +3233,7 @@ class SyncEngine:
+         given, given_links = _receipt_lf(summary), links
+         summary, redacted = self._protect(given)
+         links = self._links(links, stored=True)
+-        # Local wall time with its own offset (#1546): still one exact instant, and daily/v3 keeps showing
+-        # the hour it was where the work happened, whichever zone the vault is opened in later.
++        # Local wall time with its own offset: daily/v3 keeps showing the hour where the work happened.
+         created = datetime.now(timezone.utc).astimezone()
+         event = {'event_id': event_id, 'summary': summary, 'refs': refs, 'harness': harness, 'created_at': created.isoformat()}
+         if links:
+@@ -3410,8 +3291,7 @@ class SyncEngine:
+         result = self.sync()
+         referenced_ids = {self.source_ids.get(ref) for ref in refs}
+         if None in referenced_ids:
+-            # An unindexed ref can alias a quarantined source. Keep the old
+-            # conservative result when this scan cannot establish its ownership.
++            # An unindexed ref can alias a quarantined source: without its owner every conflict counts.
+             referenced_ids.update(item.get('id') for item in result.get('conflicts', []))
+             # Copies of a duplicate id are known by path: only a ref that opens one of them counts.
+             cited = self._ref_identities(refs)
+@@ -3422,13 +3302,11 @@ class SyncEngine:
+         if _receipt_lf(self._path(source, existing=True).read_bytes()) != _receipt_lf(content.encode('utf-8')):
+             raise ReceiptConflict('receipt source changed before readback')
+         self.store.submit_receipt(event_id, summary, refs, event['harness'], links=links)
+-        # The write-log key of the submitting session: a caller that knows the project passes it, and
+-        # None means the lookup failed, so no context is kept and evidence stays unknown. It never
+-        # falls back to the raw receipt session, which names another project's writes outside the vault.
++        # The write-log key: a caller that knows the project passes it. None means that lookup failed; the
++        # raw receipt session is no fallback, it can name another project's writes.
+         log_session = session if write_session is ... else write_session
+         if not row and log_session and harness != 'manual':
+             # Only the original local submission can attest to a cutoff and project.
+-            # An adopted file, older receipt or interrupted submission has no witness.
+             try:
+                 from beyin_v3_writelog import remember_receipt
+                 remember_receipt(self.store, event, log_session, created.timestamp())
+@@ -3438,7 +3316,6 @@ class SyncEngine:
+         receipt_res = {'id': event_id, 'event_id': event_id, 'status': 'succeeded', 'source': source,
+                        'redacted': redacted, 'secrets_redacted': redacted}
+         # A replay must not consume candidates staged after the original receipt.
+-        # An unrelated receipt is not evidence that every candidate was distilled.
+         if not row and event.get('session'):
+             try:
+                 from beyin_v3_learning import resolve_candidates
+@@ -3449,8 +3326,7 @@ class SyncEngine:
+             except Exception:
+                 pass
+         receipt_res = self._write_diagnostics(receipt_res, result)
+-        # Only a verified, committed receipt counts. Retry best-effort bookkeeping
+-        # on replay too: the usage transaction deduplicates by the receipt event ID.
++        # On a replay too: the usage transaction deduplicates by the receipt event id.
+         try:
+             from beyin_v3_usage import record_cited
+             record_cited(self.state, event_id, refs, self)
+diff --git a/template/.claude/scripts/beyin_v3_writelog.py b/template/.claude/scripts/beyin_v3_writelog.py
+index d77d383f37a10bb48441fbfb0c8114c55ba5615d..e81f78cfc88394b8f7db9ab5f89ffb5ceb5c6c01 100644
+--- a/template/.claude/scripts/beyin_v3_writelog.py
++++ b/template/.claude/scripts/beyin_v3_writelog.py
+@@ -1,16 +1,12 @@
+ """Read the session write log (#771 item 4): which sources a session wrote, which sessions wrote a source.
+ 
+ `write_log` rows are written by the CLI writers (kind `cli`, `refresh`) and the editor hook
+-worker (kind `editor`). A row holds hashes only. This reader names a source only when
+-`history` shows every retained revision of its record to the audience (current source,
+-visibility, trust, receipt-view quarantine, homepage policy), the source is not sensitive and
+-not a rejected inference, and the file is a regular file inside the vault. A row it cannot
+-authorize is left out whole, so a hidden source looks like an unknown one. It never writes.
+-
+-The log is its own database, `writes.sqlite3` in the state directory, apart from the memory
+-index: a damaged, locked or missing log can never fail, lock or corrupt the index whose writes it
+-observes, and releases that do not know it never open it. Like `context`, the readers serve the
+-`public` and `internal` audiences only.
++worker (kind `editor`). A row holds hashes only. A reader names a source only when `authorized`
++allows it; any other row is left out whole, so a hidden source looks like an unknown one.
++
++The log is its own database in the state directory: a damaged, locked or missing log can never
++fail, lock or corrupt the memory index whose writes it observes. The readers serve the `public`
++and `internal` audiences only.
+ """
+ import base64
+ from contextlib import closing, contextmanager
+@@ -62,10 +58,8 @@ def log_path(state, generation):
+ def connect_log(store, *, write=False, timeout=LOG_BUSY_TIMEOUT):
+     """A connection to the write log of `store`, or None when there is none yet and `write` is False.
+ 
+-    A writer creates the file (0600) on first use. A reader opens it read-only, so it never
+-    creates the file, its schema or a journal. The log belongs to the index identity and its
+-    current vault root. Reinstalling at the same path or forking the index elsewhere cannot
+-    adopt another vault’s observations."""
++    A writer creates the file (0600) on first use; a reader never creates anything. The log is bound
++    to the index and its vault root, so a reinstall or a forked index cannot adopt another vault's rows."""
+     path = log_path(store.state_dir, store.write_log_generation)
+     with connect_bound_database(store, path, write, timeout) as db:
+         yield db
+@@ -92,8 +86,7 @@ def connect_bound_database(store, path, write, timeout=LOG_BUSY_TIMEOUT):
+         with db:
+             # First writers must not race the binding check.
+             _first_lock(db, 'BEGIN IMMEDIATE' if write else 'SELECT 1 FROM sqlite_master LIMIT 1', timeout)
+-            # The index already proved its recorded spelling names this vault (one folder may
+-            # answer to several spellings); a log carries that same text, so it binds to it.
++            # One folder may answer to several spellings; the log carries the one the index recorded.
+             root = str(store.vault_root)
+             _bind(db, store.index_id, getattr(store, 'vault_binding', None) or root, write, root)
+             yield db
+@@ -102,8 +95,7 @@ def connect_bound_database(store, path, write, timeout=LOG_BUSY_TIMEOUT):
+ def _first_lock(db, statement, timeout):
+     """Run the statement that takes the first lock, waiting at most `timeout` seconds by the clock.
+ 
+-    SQLite's busy timeout adds up the sleeps it asked for, not the time that passed. Windows rounds
+-    each 1 ms sleep up to about 15 ms, so half a second took 1.1 s there, and longer on a busy machine."""
++    SQLite's busy timeout adds up the sleeps it asked for, and Windows rounds each one up: twice the time."""
+     until = time.monotonic() + timeout
+     while True:
+         try:
+@@ -252,13 +244,12 @@ def _sha(path):
+ def authorized(store, vault, keys, audience):
+     """{source key: (path, record, current sha256, revisions)} for the keys whose source the audience may see.
+ 
+-    `revisions` holds the byte hashes of the note's own retained revisions. A row is about this
+-    note only when its written bytes are one of them: a path that another note used before, or
+-    bytes the index never held for this note, are not this note's history.
++    `history` must show every retained revision of the record to the audience. `revisions` holds their
++    byte hashes: a row is about this note only when its written bytes are one of them, not when
++    another note used the path before.
+ 
+-    No index transaction stays open while history() verifies sources or files are hashed, so a
+-    slow disk under this reader never blocks a note write. After hashing the current file,
+-    compare the immutable event sequences. New, hidden or expired events leave the note out.
++    No index transaction stays open while files are read, so a slow disk never blocks a note write.
++    The event sequences are compared afterwards: new, hidden or expired events leave the note out.
+     """
+     from beyin_v3 import _rejected_inference, sensitive_source
+     with store._connect() as db:
+@@ -334,9 +325,8 @@ def report(store, vault, key=None, source=None, client=None, audience='internal'
+ def _regular_bytes(path, limit):
+     """The bytes of the regular file at `path`, at most `limit` of them; FileNotFoundError when it is missing.
+ 
+-    Restore journals and backups live in the vault, where a synced or unpacked folder can put a named pipe,
+-    socket or device under their names. Opening one must not wait (often under the vault-wide writer lock),
+-    so the entry is opened without blocking or following a final link and checked before anything is read."""
++    A synced or unpacked folder can put a named pipe or device under the name. Opening one must not wait,
++    often under the vault-wide writer lock, and a final link is not followed."""
+     if not stat.S_ISREG(os.lstat(path).st_mode):
+         raise ValueError('expected a regular file')
+     flags = (os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) |
+@@ -493,11 +483,9 @@ def remember_receipt(store, event, session, cutoff):
+ 
+     try:
+         keep('receipt_write_context', 'session', session, 'receipt_write_cutoff')
+-        # Save only the aggregate at submission. Opening context must never rescan
+-        # the history of every ref, and older readers insert three context columns.
++        # Save the verdict at submission: opening context must never rescan the history of every ref.
++        # A missing snapshot reads as unknown, and an external receipt carries its own declaration.
+         status = receipt_evidence(store, store.vault_root, event)['status']
+-        # Missing snapshots already read as unknown. External receipts carry
+-        # their own declaration, so neither verdict needs local snapshot data.
+         if status in ('verified', 'partial', 'claim_only'):
+             keep('receipt_evidence_snapshot', 'status', status, 'snapshot_cutoff')
+     except Exception:
+@@ -689,11 +677,10 @@ def turn_write_count(vault, state, client, event, payload, delivery, editor_keys
+ 
+ 
+ def restore_selection(store, plan, audience, note=None):
+-    """The digest pins the reviewed source hashes, archive choices, audience, session and index.
++    """What the plan_id pins: the reviewed source hashes, archive choices, audience, session and index.
+ 
+-    It pins the bytes to restore, not the backup file that holds them: any later write of the same bytes,
+-    such as the compensating write of a rolled back plan, adds another byte-identical backup. Apply picks
+-    a backup again and verifies its source and hash before it writes."""
++    It pins the bytes to restore, not the backup file: a later write of the same bytes adds another
++    identical backup. Apply picks one again and verifies its source and hash before it writes."""
+     entries = []
+     for row in plan['notes']:
+         source = row.get('source')
