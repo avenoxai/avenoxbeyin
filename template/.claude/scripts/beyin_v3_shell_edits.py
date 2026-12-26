@@ -455,8 +455,7 @@ class _Probe:
         try:
             if database.is_symlink() or not database.is_file():
                 return set()
-            from beyin_v3_files import sqlite_uri
-            db = sqlite3.connect(sqlite_uri(database.resolve()), uri=True, timeout=1)
+            db = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
             try:
                 return {path for path, _ in receipt_view_rows(db)}
             finally:

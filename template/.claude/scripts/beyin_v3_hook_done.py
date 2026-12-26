@@ -35,8 +35,7 @@ def recover_index(state):
     if database.is_symlink() or not database.is_file():
         return
     try:
-        from beyin_v3_files import sqlite_uri
-        with closing(sqlite3.connect(sqlite_uri(database.resolve(), 'rw'), uri=True, timeout=0)) as db:
+        with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=rw', uri=True, timeout=0)) as db:
             db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
     except sqlite3.Error:
         pass  # the read that follows reports what is wrong
@@ -51,7 +50,10 @@ def _reader(state):
     if not database.is_file():
         yield None
         return
-    from beyin_v3_files import sqlite_uri
+    try:
+        from beyin_v3_files import sqlite_uri
+    except ImportError:  # an older one or none beside this file (interrupted update, rollback)
+        sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
     with closing(sqlite3.connect(sqlite_uri(database.resolve()),
                                  uri=True, timeout=1)) as db:
         yield db

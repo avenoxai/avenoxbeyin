@@ -181,7 +181,10 @@ class Snapshot:
 def _reading(path, read_only, wait=None):
     wait = WAIT if wait is None else wait
     if read_only:
-        from beyin_v3_files import sqlite_uri
+        try:
+            from beyin_v3_files import sqlite_uri
+        except ImportError:  # an older one or none beside this file (interrupted update, rollback)
+            sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
         db = sqlite3.connect(sqlite_uri(path.resolve()), uri=True, timeout=wait, isolation_level=None)
     else:  # may have to roll back what a killed writer left
         db = sqlite3.connect(path, timeout=wait, isolation_level=None)

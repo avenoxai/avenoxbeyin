@@ -370,8 +370,7 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
     if database.is_symlink() or not database.is_file():
         return ''
     # Short read-only timeout: a busy worker must not push SessionStart past the host limit.
-    from beyin_v3_files import sqlite_uri
-    db = sqlite3.connect(sqlite_uri(database.resolve()), uri=True, timeout=1)
+    db = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
     try:
         db.execute('PRAGMA query_only=ON')
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}

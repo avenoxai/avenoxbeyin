@@ -15,6 +15,10 @@ import time
 from types import SimpleNamespace
 import uuid
 try:
+    from beyin_v3_files import sqlite_uri
+except ImportError:  # an older one or none beside this file (interrupted update, rollback)
+    sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
+try:
     from beyin_v3_files import remove_file, rename_file, replace_file, write_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
     from os import rename as rename_file, replace as replace_file
@@ -565,7 +569,6 @@ def receipt_context(vault, state, *, learning_review=None):
     if database.is_symlink() or not database.is_file():
         return ""
     # Short read-only timeout: a busy worker must not push SessionStart past the host limit.
-    from beyin_v3_files import sqlite_uri
     db = sqlite3.connect(sqlite_uri(database.resolve()), uri=True, timeout=1)
     try:
         found = current_receipt(db, vault, state)
@@ -643,7 +646,6 @@ def _get_session_receipts(database, harness, session, since, own_id=None):
         raise ValueError("database must not be a symlink")
     if not database.is_file():
         return []
-    from beyin_v3_files import sqlite_uri
     db = sqlite3.connect(sqlite_uri(database.resolve()), uri=True, timeout=1)
     try:
         names = tuple(name for name in (session, own_id) if name)

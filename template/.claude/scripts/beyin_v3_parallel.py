@@ -359,8 +359,7 @@ def _prompted_session_keys(state, now):
     database = Path(state) / 'memory.sqlite3'
     if database.is_symlink() or not database.is_file():
         return set()
-    from beyin_v3_files import sqlite_uri
-    db = sqlite3.connect(sqlite_uri(database.resolve()), uri=True, timeout=1)
+    db = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
     try:
         db.execute('PRAGMA query_only=ON')
         columns = {row[1] for row in db.execute('PRAGMA table_info(receipt_checkpoints)')}

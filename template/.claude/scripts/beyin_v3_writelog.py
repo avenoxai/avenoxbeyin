@@ -81,7 +81,10 @@ def connect_bound_database(store, path, write, timeout=LOG_BUSY_TIMEOUT):
             yield None
             return
         os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
-    from beyin_v3_files import sqlite_uri
+    try:
+        from beyin_v3_files import sqlite_uri
+    except ImportError:  # an older one or none beside this file (interrupted update, rollback)
+        sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
     uri = sqlite_uri(path.resolve(), 'rw' if write else 'ro')
     with closing(sqlite3.connect(uri, uri=True, timeout=0)) as db:
         if not write:

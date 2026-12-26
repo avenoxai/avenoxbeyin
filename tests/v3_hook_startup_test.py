@@ -3,6 +3,7 @@
 import json
 from pathlib import Path, PureWindowsPath
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -75,6 +76,29 @@ class HookStartupTest(unittest.TestCase):
                 self.assertFalse({'urllib.parse', 'urllib.request'} & loaded)
                 if event == 'PostToolUse':
                     self.assertNotIn('tempfile', loaded)
+
+    def test_hooks_work_beside_an_older_files_module(self):
+        """An update or rollback that stopped halfway can leave the module without the new function."""
+        scripts, vault, state = self.root / 'scripts', self.root / 'kasa', self.root / 'state'
+        shutil.copytree(SCRIPTS, scripts, ignore=shutil.ignore_patterns('__pycache__'))
+        with (scripts / 'beyin_v3_files.py').open('a', encoding='utf-8') as older:
+            older.write('\n\ndel sqlite_uri\n')
+        vault.mkdir()
+        (vault / 'fener.md').write_text('# Turnusol feneri\nMora boyanacak.\n', encoding='utf-8')
+        SyncEngine(vault, state).sync()
+        env = inherited_env(HOME=str(self.root), USERPROFILE=str(self.root), BEYIN_V3_NO_SPAWN='1',
+                            BEYIN_JEV_DISABLE='1', BEYIN_UPDATES_OFF='1', PYTHONIOENCODING='utf-8')
+        for event in ('UserPromptSubmit', 'SessionStart', 'PostToolUse', 'Stop'):
+            with self.subTest(event):
+                payload = dict(hook_event_name=event, session_id='s', cwd=str(vault), prompt='Turnusol feneri ne renk?',
+                               source='startup', tool_name='Edit', tool_input={'file_path': str(vault / 'fener.md')})
+                done = subprocess.run([sys.executable, str(scripts / 'beyin_v3_hook.py'), '--vault', str(vault),
+                                       '--state', str(state), '--harness', 'claude'], input=json.dumps(payload),
+                                      capture_output=True, encoding='utf-8', env=env, cwd=vault)
+                self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+                self.assertFalse((state / 'hook-error.json').exists())
+                if event == 'UserPromptSubmit':
+                    self.assertIn('Mora boyanacak', done.stdout)
 
     def test_patterns_wait_for_their_first_use(self):
         import beyin_v3, beyin_v3_companion, beyin_v3_managed, beyin_v3_passage, beyin_v3_sync

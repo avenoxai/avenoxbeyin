@@ -2493,7 +2493,10 @@ class MemoryStore:
         if deadline is not None:
             timeout = min(timeout, max(0, deadline - time.monotonic()))
         if self.read_only:
-            from beyin_v3_files import sqlite_uri
+            try:
+                from beyin_v3_files import sqlite_uri
+            except ImportError:  # an older one or none beside this file (interrupted update, rollback)
+                sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
             db = sqlite3.connect(sqlite_uri(self.database.resolve()), uri=True, timeout=timeout)
             db.execute("PRAGMA query_only=ON")
         else:
