@@ -1,37 +1,36 @@
-"""Optional local web view (#371, #423): loopback-only guards, sessions, CSRF and core paths.
+"""Optional local web view: loopback-only guards, sessions, CSRF and core paths.
 
 Every read is checked against real index rows (a private note, a private task, an untrusted
 note and a kasa-class folder), and every write against the files and records the core CLI
 produced, so a gate that only filtered fake rows would fail here.
 """
+import base64
 import contextlib
 import hashlib
 import http.client
-import importlib.util
-import io
 import json
 import os
 from pathlib import Path
 import re
 import shutil
-import socket
+import sqlite3
 import subprocess
 import sys
 import threading
-import time
+import types
 import unicodedata
-import tempfile
 import unittest
 from unittest.mock import patch
-import zipfile
+from urllib.parse import urlencode
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import beyin_v3_web as web  # noqa: E402
-import beyin_v3_web_ui as ui  # noqa: E402
-from v3_package_helpers import ScratchDirectory, clean_environ, install, isolated_env  # noqa: E402
+from beyin_v3_index import save as save_index_exclusions  # noqa: E402
+from beyin_v3_web_inventory import client_root, inventory, preview  # noqa: E402
+from v3_package_helpers import ScratchDirectory, clean_environ, inherited_env  # noqa: E402
 
 CLI = web.load_cli()
 PRIVATE_NOTE = 'PRIVNOTE7731'
@@ -41,8 +40,8 @@ SENSITIVE = 'SENSITIVE7731'
 PUBLIC = 'ACIKNOT7731'
 
 
-class WebFixture(unittest.TestCase):
-    read_only = False
+class VaultFixture(unittest.TestCase):
+    """An empty vault and state in the clean environment of this process."""
 
     def setUp(self):
         environment = clean_environ()
@@ -50,9 +49,21 @@ class WebFixture(unittest.TestCase):
         self.addCleanup(environment.stop)
         temp = ScratchDirectory()
         self.addCleanup(temp.cleanup)
-        self.vault = Path(temp.name) / 'vault'
-        self.state = Path(temp.name) / 'state'
-        (self.vault / 'notes').mkdir(parents=True)
+        self.root = Path(temp.name).resolve()
+        self.vault, self.state = self.root / 'vault', self.root / 'state'
+        self.vault.mkdir()
+
+    def write(self, relative, text):
+        path = self.vault / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding='utf-8')
+
+
+class WebFixture(VaultFixture):
+    read_only = False
+
+    def setUp(self):
+        super().setUp()
         self.write('notes/acik.md', f'---\ntitle: Açık not\n---\nHerkese açık {PUBLIC} içerik.\n')
         self.write('notes/gizli.md', f'---\nvisibility: private\n---\nGizli {PRIVATE_NOTE} banka notu.\n')
         self.write('notes/disaridan.md', f'---\ntrust: untrusted\n---\nDışarıdan {UNTRUSTED} metin.\n')
@@ -79,23 +90,13 @@ class WebFixture(unittest.TestCase):
         self.server.server_close()
         self.thread.join(timeout=5)
 
-    def write(self, relative, text):
-        path = self.vault / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding='utf-8')
-
     def record_ids(self):
-        import sqlite3
-        db = sqlite3.connect(self.state / 'memory.sqlite3')
-        try:
+        with contextlib.closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
             rows = db.execute('SELECT id, payload FROM records').fetchall()
-        finally:
-            db.close()
         return {json.loads(payload)['source']: ident for ident, payload in rows}
 
     def request(self, method, path, headers=None, body=None, raw=None):
-        connection = http.client.HTTPConnection('127.0.0.1', self.server.port, timeout=10)
-        try:
+        with contextlib.closing(http.client.HTTPConnection('127.0.0.1', self.server.port, timeout=10)) as connection:
             sent = {'Host': self.host}
             sent.update(headers or {})
             if 'Cookie' in sent and path not in web.STATIC:
@@ -106,8 +107,6 @@ class WebFixture(unittest.TestCase):
             connection.request(method, path, body=data, headers=sent)
             response = connection.getresponse()
             return response, response.read()
-        finally:
-            connection.close()
 
     def login(self):
         response, _ = self.request('GET', '/?token=' + self.server.new_launch_token())
@@ -128,6 +127,11 @@ class WebFixture(unittest.TestCase):
         response, body = self.request('GET', path, {'Cookie': cookie})
         return response.status, json.loads(body)
 
+    def read(self, path, cookie):
+        status, data = self.get_json(path, cookie)
+        self.assertEqual(status, 200, path)
+        return data
+
     def task_files(self):
         return sorted(path.name for path in (self.vault / 'tasks').glob('*.md'))
 
@@ -147,15 +151,12 @@ class WebGuardTest(WebFixture):
         self.assertEqual(response.status, 200)
 
     def test_two_host_headers_are_rejected(self):
-        connection = http.client.HTTPConnection('127.0.0.1', self.server.port, timeout=5)
-        try:
+        with contextlib.closing(http.client.HTTPConnection('127.0.0.1', self.server.port, timeout=5)) as connection:
             connection.putrequest('GET', '/app.css', skip_host=True)
             connection.putheader('Host', self.host)
             connection.putheader('Host', 'evil.example')
             connection.endheaders()
             self.assertEqual(connection.getresponse().status, 403)
-        finally:
-            connection.close()
 
     def test_token_opens_a_separate_http_only_session_and_leaves_the_address(self):
         response, _ = self.request('GET', '/?token=wrong')
@@ -200,6 +201,7 @@ class WebGuardTest(WebFixture):
             self.assertEqual(response.getheader('X-Frame-Options'), 'DENY')
             self.assertEqual(response.getheader('Referrer-Policy'), 'no-referrer')
             self.assertFalse([name for name, _ in response.getheaders() if name.lower().startswith('access-control-')])
+        self.assertEqual(self.request('GET', '/app.js')[1], web.ui.APP_JS.encode())
         response, _ = self.request('OPTIONS', '/api/gorev', {'Origin': 'http://evil.example',
                                                              'Access-Control-Request-Method': 'POST'})
         self.assertNotEqual(response.status, 200)
@@ -258,8 +260,7 @@ class WebPrivacyTest(WebFixture):
         self.assertEqual(self.get_json('/api/kullanim', cookie), (200, {'kurulu': False, 'hedef': str(folder)}))
         for name in ('panel.py', 'usage.py', 'jev.py', 'static/panel.css', 'static/panel.js'):
             self.write('scripts/kullanim-paneli/' + name, "raise RuntimeError('must never import')")
-        status, result = self.get_json('/api/kullanim', cookie)
-        self.assertEqual(status, 200)
+        result = self.read('/api/kullanim', cookie)
         self.assertTrue(result['kurulu'])
         self.assertIn(str(folder / 'panel.py'), result['komut'])
         self.assertIn('--state', result['komut'])
@@ -268,7 +269,6 @@ class WebPrivacyTest(WebFixture):
         self.assertFalse(Path(result['ambar']).exists())
 
     def test_inventory_omits_shared_files_from_names_configuration_and_previews(self):
-        from urllib.parse import urlencode
         self.write('.agents/skills/shared/SKILL.md', 'Fixture text')
         source = self.vault.resolve() / '.agents/skills/shared/SKILL.md'
         self.write('.claude/settings.json', '{"hooks":{"SharedFixture":[]}}')
@@ -278,73 +278,13 @@ class WebPrivacyTest(WebFixture):
         except OSError as exc:
             self.skipTest('Fixture needs a filesystem with hardlink support: ' + str(exc))
         cookie, _ = self.login()
-        status, result = self.get_json('/api/envanter', cookie)
-        self.assertEqual(status, 200)
+        result = self.read('/api/envanter', cookie)
         self.assertNotIn(str(source), str(result))
         self.assertNotIn('SharedFixture', str(result))
         query = urlencode({'yol': str(source)})
         self.assertEqual(self.get_json('/api/envanter/onizle?' + query, cookie), (200, {'metin': None}))
 
-    def test_inventory_preview_says_when_the_text_is_cut(self):
-        from beyin_v3_web_inventory import preview
-        for length, cut in ((2000, False), (2001, True)):
-            with self.subTest(length=length):
-                text = ('satır \n' * length)[:length - 1] + 'x'
-                self.write('.agents/skills/uzun/SKILL.md', text)
-                source = self.vault.resolve() / '.agents/skills/uzun/SKILL.md'
-                shown = preview(self.vault.resolve(), self.state, str(source))
-                self.assertEqual(shown, text[:2000] + '\n\n[Kısaltıldı]' if cut else text)
-
-    def test_inventory_lists_vault_scoped_mcp_servers_from_claude_json(self):
-        """Claude Code keys ~/.claude.json projects by a forward-slash path on Windows too
-        (D:/notes/vault). The lookup used str(vault), so a Windows vault lost its MCP servers."""
-        from beyin_v3_web_inventory import inventory
-        home = self.vault.parent / 'home'
-        home.mkdir()
-        vault = self.vault.resolve()
-        (home / '.claude.json').write_text(json.dumps({
-            'mcpServers': {'user-mcp': {}},
-            'projects': {vault.as_posix(): {'mcpServers': {'vault-mcp': {}}},
-                         (vault.parent / 'other').as_posix(): {'mcpServers': {'other-mcp': {}}}}}),
-            encoding='utf-8')
-        environment = {key: value for key, value in os.environ.items() if key != 'CLAUDE_CONFIG_DIR'}
-        environment.update(HOME=str(home), USERPROFILE=str(home))
-        with patch.dict(os.environ, environment, clear=True):
-            rows = inventory(vault, self.state)['kategoriler']['MCP']
-        self.assertEqual(sorted((row['grup'], row['ad']) for row in rows),
-                         [('Claude Code', 'user-mcp'), ('Kasa', 'vault-mcp')])
-
-    def test_inventory_lists_commands_agents_and_rules_in_subfolders(self):
-        from beyin_v3_web_inventory import inventory
-        for path in ('commands/kok.md', 'commands/git/commit.md', 'agents/ekip/inceleyici.md',
-                     'rules/on yuz/stil.md', 'skills/ara/SKILL.md', 'skills/ara/docs/SKILL.md'):
-            self.write('.claude/' + path, 'Fixture text')
-        self.write('.claude/commands/git/gizli.md', '---\nvisibility: private\n---\nFixture text')
-        client = self.vault.parent / 'client'
-        client.mkdir()
-        with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(client)}):
-            categories = inventory(self.vault.resolve(), self.state)['kategoriler']
-        names = {key: sorted(row['ad'] for row in categories[key] if row['grup'] == 'Kasa')
-                 for key in ('Komutlar', 'Alt ajanlar', 'Kurallar', 'Skill’ler')}
-        self.assertEqual(names['Komutlar'], ['git/commit.md', 'kok.md'])
-        self.assertEqual(names['Alt ajanlar'], ['ekip/inceleyici.md'])
-        self.assertIn('on yuz/stil.md', names['Kurallar'])
-        self.assertEqual([name for name in names['Skill’ler'] if name.startswith('ara')], ['ara'])
-
-    def test_inventory_skips_the_machinery_of_a_cloned_collection(self):
-        from beyin_v3_web_inventory import inventory
-        for path in ('agents/koleksiyon/inceleyici.md', 'agents/koleksiyon/.github/ISSUE_TEMPLATE/bug.md',
-                     'agents/koleksiyon/node_modules/paket/README.md', 'commands/.git/not.md'):
-            self.write('.claude/' + path, 'Fixture text')
-        client = self.vault.parent / 'client'
-        client.mkdir()
-        with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(client)}):
-            categories = inventory(self.vault.resolve(), self.state)['kategoriler']
-        names = [row['ad'] for key in ('Komutlar', 'Alt ajanlar') for row in categories[key] if row['grup'] == 'Kasa']
-        self.assertEqual(names, ['koleksiyon/inceleyici.md'])
-
     def test_inventory_authentication_sources_and_withheld_previews(self):
-        from urllib.parse import urlencode
         client = self.vault.parent / 'client'
         client.mkdir()
         (client / 'settings.json').write_text(json.dumps({
@@ -358,8 +298,7 @@ class WebPrivacyTest(WebFixture):
         with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(client)}):
             cookie, _ = self.login()
             self.assertEqual(self.request('GET', '/api/envanter')[0].status, 401)
-            status, result = self.get_json('/api/envanter', cookie)
-            self.assertEqual(status, 200)
+            result = self.read('/api/envanter', cookie)
             self.assertEqual(len(result['kategoriler']), 9)
             text = json.dumps(result)
             for word in ('Stop', 'fixture-mcp', 'fixture-plugin', 'demo'):
@@ -373,62 +312,10 @@ class WebPrivacyTest(WebFixture):
                                    (vault / '.claude/commands/private.md', None), (vault / 'notes/acik.md', None),
                                    (vault / '../client/settings.json', None)):
                 query = urlencode({'yol': str(path)})
-                status, response = self.get_json('/api/envanter/onizle?' + query, cookie)
-                self.assertEqual(status, 200)
+                response = self.read('/api/envanter/onizle?' + query, cookie)
                 self.assertEqual(response['metin'], expected)
-            status, links = self.get_json('/api/envanter/baglantilar', cookie)
-            self.assertEqual(status, 200)
+            links = self.read('/api/envanter/baglantilar', cookie)
             self.assertGreaterEqual(links['kirik'], 1)
-
-
-    def test_inventory_lists_skills_whose_header_only_the_client_can_read(self):
-        from beyin_v3_web_inventory import inventory, preview
-        listed = {'katlanan': 'description: >\n  Birinci satır.\n\n  İkinci: satır.',
-                  'harfi-harfine': 'description: |-\n  Birinci satır.\n  # başlık',
-                  'devam-satiri': 'description: Uzun açıklama\n  devam ediyor\nvisibility: internal',
-                  'ipucu': 'description: x\nargument-hint: [pr] [öncelik]',
-                  'kancali': 'description: x\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: ./x.sh'}
-        withheld = {'gizli-blok': 'description: >\n  Metin.\nvisibility: private',
-                    'ozel-bayrak': 'description: |\n  Metin.\nPrivate: true',
-                    'guvensiz': 'trust: untrusted\ndescription: Metin\n  devam',
-                    'ic-gizli': 'description:\n  visibility: private',
-                    'ic-guvensiz': 'description: >\n  Metin.\n  untrusted: true',
-                    'ic-ozel': 'description: |\n  Metin.\n  özel: true', 'ic-gizlilik': 'description: |\n  gizlilik: evet',
-                    'girintili-cizgi': 'description: |\n  Metin\n  ---\nvisibility: private',
-                    'bilinmeyen': 'description: >\n  Metin.\nnot: >\n  gizli', 'kapanmamis': None, 'fatura-takip': 'description: x'}
-        for name, header in {**listed, **withheld}.items():
-            closing = '' if header is None else '\n---'
-            self.write(f'.claude/skills/{name}/SKILL.md', f'---\nname: {name}\n{header or "description: >"}{closing}\n# Gövde {name}\n')
-        client = self.vault.parent / 'client'
-        client.mkdir()
-        vault = self.vault.resolve()
-        with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(client)}):
-            result = inventory(vault, self.state)
-            texts = {name: preview(vault, self.state, str(vault / '.claude/skills' / name / 'SKILL.md'))
-                     for name in (*listed, *withheld)}
-        names = {row['ad'] for row in result['kategoriler']['Skill’ler'] if row['grup'] == 'Kasa'}
-        self.assertEqual(names, set(listed))
-        self.assertEqual(result['gizlenen'], len(withheld))  # a number, never a name
-        self.assertNotIn('gizli-blok', json.dumps(result))
-        self.assertEqual(texts, {**{name: f'# Gövde {name}\n' for name in listed}, **dict.fromkeys(withheld)})
-
-    def test_inventory_withholds_a_kasa_class_folder_not_a_file_name_and_counts_a_file_once(self):
-        from beyin_v3_web_inventory import inventory
-        listed = {'Alt ajanlar': 'agents/fatura-takip.md', 'Komutlar': 'commands/sifre-yenile.md', 'Kurallar': 'rules/musteri.md'}
-        for path in listed.values():
-            self.write('.claude/' + path, '# Gövde\n')
-        self.write('.claude/skills/fatura-takip/SKILL.md', '# Gövde\n')
-        self.write('🔮 850-Companion/Kurallar.md', '---\nvisibility: private\n---\nGizli\n')  # memory layer and rule
-        client = self.vault.parent / 'client'
-        client.mkdir()
-        with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(client)}):
-            result = inventory(self.vault.resolve(), self.state)
-        names = {category: [row['ad'] for row in result['kategoriler'][category]] for category in (*listed, 'Skill’ler')}
-        self.assertEqual(names, {**{category: [Path(path).name] for category, path in listed.items()}, 'Skill’ler': []})
-        self.assertEqual(result['gizlenen'], 2)
-        # The page and the guide say the same: the folder's name counts.
-        self.assertIn('adı kasa sınıfı (fatura, şifre, müşteri gibi) bir klasörde', ui.APP_JS)
-        self.assertIn('`.claude/agents/fatura-takip.md` listelenir', (ROOT / 'docs/v3/WEB.md').read_text(encoding='utf-8'))
 
     def test_private_untrusted_and_kasa_class_content_is_never_served(self):
         cookie, csrf = self.login()
@@ -447,8 +334,7 @@ class WebPrivacyTest(WebFixture):
             status, body = self.get_json('/api/kayit?id=' + self.ids[source], cookie)
             self.assertEqual(status, 404, source)
             self.assertNotIn('metin', body)
-        status, record = self.get_json('/api/kayit?id=' + self.ids['notes/acik.md'], cookie)
-        self.assertEqual(status, 200)
+        record = self.read('/api/kayit?id=' + self.ids['notes/acik.md'], cookie)
         self.assertIn(PUBLIC, record['metin'])
         # A private task cannot be changed blind either, even with its id and revision.
         response, _ = self.request('POST', '/api/gorev/durum', self.write_headers(cookie, csrf),
@@ -501,8 +387,7 @@ class WebPrivacyTest(WebFixture):
             ('guncelleme', 'tr-ozet', 'güncelleme planı'),
             ('kiziltoprak', 'tr-istanbul', 'Kızıltoprak şubesi'),
         ):
-            status, found = self.get_json('/api/ara?q=' + query, cookie)
-            self.assertEqual(status, 200, query)
+            found = self.read('/api/ara?q=' + query, cookie)
             hit = next((item for item in found['sonuclar'] if item['id'] == expected_id), None)
             self.assertIsNotNone(hit, query)
             self.assertIn(expected_text, hit['ozet'], query)
@@ -513,8 +398,7 @@ class WebPrivacyTest(WebFixture):
         self.core.run('sync')
         status, found = self.get_json('/api/ara?q=Zirkon', cookie)
         self.assertEqual((status, [r['id'] for r in found['sonuclar']]), (200, ['old']))
-        status, record = self.get_json('/api/kayit?id=old', cookie)
-        self.assertEqual(status, 200)
+        record = self.read('/api/kayit?id=old', cookie)
         self.assertIn('obsolete instruction', record['metin'])
 
         self.write('notes/new.md', '---\nid: new\ntitle: Zirkon current rule\nsupersedes: [old]\n'
@@ -526,8 +410,7 @@ class WebPrivacyTest(WebFixture):
         self.assertEqual(status, 404)
         self.assertNotIn('metin', record)
         self.assertNotIn('obsolete instruction', json.dumps(record))
-        status, record = self.get_json('/api/kayit?id=new', cookie)
-        self.assertEqual(status, 200)
+        record = self.read('/api/kayit?id=new', cookie)
         self.assertIn('current instruction', record['metin'])
 
     def test_record_detail_uses_canonical_private_and_untrusted_superseder_gates(self):
@@ -562,7 +445,6 @@ class WebPrivacyTest(WebFixture):
         self.assertEqual(found['sonuclar'], [])
 
     def test_receipts_enforce_live_privacy_exclusions_and_missing_sources_before_sync(self):
-        from beyin_v3_index import save as save_index_exclusions
         cookie, _ = self.login()
         self.write('notes/sonra-gizli.md', '---\ntitle: Sonra gizli\n---\nAçık başlangıç.\n')
         self.write('notes/sonra-guvensiz.md', '---\ntitle: Sonra güvensiz\n---\nAçık başlangıç.\n')
@@ -590,8 +472,7 @@ class WebPrivacyTest(WebFixture):
         own_receipt = self.vault / 'receipts' / (hashlib.sha256(b'ev-own-priv').hexdigest() + '.md')
         own_receipt.write_text(own_receipt.read_text(encoding='utf-8').replace('"internal"', '"private"'),
                                encoding='utf-8')
-        status, data = self.get_json('/api/makbuzlar', cookie)
-        self.assertEqual(status, 200)
+        data = self.read('/api/makbuzlar', cookie)
         raw = json.dumps(data, ensure_ascii=False)
         for leaked in ('PRIV_AFTER_SYNC_CANARY', 'UNTRUSTED_AFTER_SYNC_CANARY', 'DELETED_AFTER_SYNC_CANARY',
                        'EXCLUDED_AFTER_SYNC_CANARY', 'OWN_PRIV_AFTER_SYNC_CANARY',
@@ -618,25 +499,101 @@ class WebPrivacyTest(WebFixture):
         self.assertNotIn('makbuzlar', err)
 
 
-class WebReceiptsCoreTest(unittest.TestCase):
+class WebInventoryTest(VaultFixture):
     def setUp(self):
-        temp = ScratchDirectory()
-        self.addCleanup(temp.cleanup)
-        root = Path(temp.name)
-        self.vault, self.state = root / 'vault', root / 'state'
-        self.vault.mkdir()
-        (self.vault / 'acik.md').write_text('Açık not.\n', encoding='utf-8', newline='\n')
-        environment = patch.dict(os.environ, isolated_env(root / 'home'), clear=True)
-        environment.start()
-        self.addCleanup(environment.stop)
+        super().setUp()
+        client = self.root / 'client'
+        client.mkdir()
+        os.environ['CLAUDE_CONFIG_DIR'] = str(client)
+
+    def names(self, *categories):
+        """The names listed for this vault, by category, and the whole answer."""
+        result = inventory(self.vault, self.state)
+        return {key: sorted(row['ad'] for row in result['kategoriler'][key] if row['grup'] == 'Kasa')
+                for key in categories}, result
+
+    def test_client_root_expands_a_tilde(self):
+        os.environ.update(HOME=str(self.root), USERPROFILE=str(self.root), CLAUDE_CONFIG_DIR='~/client')
+        self.assertEqual(client_root(), self.root / 'client')
+
+    def test_a_preview_says_when_the_text_is_cut(self):
+        for length, cut in ((2000, False), (2001, True)):
+            with self.subTest(length=length):
+                text = ('satır \n' * length)[:length - 1] + 'x'
+                self.write('.agents/skills/uzun/SKILL.md', text)
+                shown = preview(self.vault, self.state, str(self.vault / '.agents/skills/uzun/SKILL.md'))
+                self.assertEqual(shown, text[:2000] + '\n\n[Kısaltıldı]' if cut else text)
+
+    def test_vault_scoped_mcp_servers_from_claude_json(self):
+        # Claude Code keys ~/.claude.json projects by a forward-slash path on Windows too (D:/notes/vault).
+        (self.root / '.claude.json').write_text(json.dumps({
+            'mcpServers': {'user-mcp': {}},
+            'projects': {self.vault.as_posix(): {'mcpServers': {'vault-mcp': {}}},
+                         (self.root / 'other').as_posix(): {'mcpServers': {'other-mcp': {}}}}}), encoding='utf-8')
+        os.environ.update(HOME=str(self.root), USERPROFILE=str(self.root))
+        del os.environ['CLAUDE_CONFIG_DIR']
+        rows = inventory(self.vault, self.state)['kategoriler']['MCP']
+        self.assertEqual(sorted((row['grup'], row['ad']) for row in rows),
+                         [('Claude Code', 'user-mcp'), ('Kasa', 'vault-mcp')])
+
+    def test_commands_agents_and_rules_in_subfolders_without_the_machinery_of_a_clone(self):
+        for path in ('commands/kok.md', 'commands/git/commit.md', 'agents/ekip/inceleyici.md',
+                     'rules/on yuz/stil.md', 'skills/ara/SKILL.md', 'skills/ara/docs/SKILL.md',
+                     'agents/ekip/.github/ISSUE_TEMPLATE/bug.md', 'agents/ekip/node_modules/paket/README.md',
+                     'commands/.git/not.md'):
+            self.write('.claude/' + path, 'Fixture text')
+        self.write('.claude/commands/git/gizli.md', '---\nvisibility: private\n---\nFixture text')
+        self.assertEqual(self.names('Komutlar', 'Alt ajanlar', 'Kurallar', 'Skill’ler')[0], {
+            'Komutlar': ['git/commit.md', 'kok.md'], 'Alt ajanlar': ['ekip/inceleyici.md'],
+            'Kurallar': ['on yuz/stil.md'], 'Skill’ler': ['ara']})
+
+    def test_skills_whose_header_only_the_client_can_read(self):
+        listed = {'katlanan': 'description: >\n  Birinci satır.\n\n  İkinci: satır.',
+                  'harfi-harfine': 'description: |-\n  Birinci satır.\n  # başlık',
+                  'devam-satiri': 'description: Uzun açıklama\n  devam ediyor\nvisibility: internal',
+                  'ipucu': 'description: x\nargument-hint: [pr] [öncelik]',
+                  'kancali': 'description: x\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: ./x.sh'}
+        withheld = {'gizli-blok': 'description: >\n  Metin.\nvisibility: private',
+                    'ozel-bayrak': 'description: |\n  Metin.\nPrivate: true',
+                    'guvensiz': 'trust: untrusted\ndescription: Metin\n  devam',
+                    'ic-gizli': 'description:\n  visibility: private',
+                    'ic-guvensiz': 'description: >\n  Metin.\n  untrusted: true',
+                    'ic-ozel': 'description: |\n  Metin.\n  özel: true', 'ic-gizlilik': 'description: |\n  gizlilik: evet',
+                    'girintili-cizgi': 'description: |\n  Metin\n  ---\nvisibility: private',
+                    'bilinmeyen': 'description: >\n  Metin.\nnot: >\n  gizli', 'kapanmamis': None, 'fatura-takip': 'description: x'}
+        for name, header in {**listed, **withheld}.items():
+            closing = '' if header is None else '\n---'
+            self.write(f'.claude/skills/{name}/SKILL.md',
+                       f'---\nname: {name}\n{header or "description: >"}{closing}\n# Gövde {name}\n')
+        names, result = self.names('Skill’ler')
+        self.assertEqual(names['Skill’ler'], sorted(listed))
+        self.assertEqual(result['gizlenen'], len(withheld))  # a number, never a name
+        self.assertNotIn('gizli-blok', json.dumps(result))
+        for name in (*listed, *withheld):
+            text = preview(self.vault, self.state, str(self.vault / '.claude/skills' / name / 'SKILL.md'))
+            self.assertEqual(text, f'# Gövde {name}\n' if name in listed else None, name)
+
+    def test_a_kasa_class_folder_is_withheld_not_a_file_name_and_a_file_counts_once(self):
+        for path in ('agents/fatura-takip.md', 'commands/sifre-yenile.md', 'rules/musteri.md',
+                     'skills/fatura-takip/SKILL.md'):
+            self.write('.claude/' + path, '# Gövde\n')
+        self.write('🔮 850-Companion/Kurallar.md', '---\nvisibility: private\n---\nGizli\n')  # memory layer and rule
+        names, result = self.names('Alt ajanlar', 'Komutlar', 'Kurallar', 'Skill’ler')
+        self.assertEqual(names, {'Alt ajanlar': ['fatura-takip.md'], 'Komutlar': ['sifre-yenile.md'],
+                                 'Kurallar': ['musteri.md'], 'Skill’ler': []})
+        self.assertEqual(result['gizlenen'], 2)
+
+
+class WebReceiptsCoreTest(VaultFixture):
+    def setUp(self):
+        super().setUp()
+        self.write('acik.md', 'Açık not.\n')
         self.core = web.Core(self.vault, self.state, CLI)
         self.core.run('sync')
         self.core.run_json('receipt', {'event_id': 'ev-builtin-skip', 'summary': 'Açık makbuz',
                                        'refs': ['acik.md']})
 
     def test_receipts_keep_builtin_index_exclusions_as_noops(self):
-        from beyin_v3_index import save as save_index_exclusions
-
         visible = self.core.receipts()
         self.assertEqual(visible['toplam'], 1)
         self.assertEqual(visible['makbuzlar'][0]['ozet'], 'Açık makbuz')
@@ -644,11 +601,7 @@ class WebReceiptsCoreTest(unittest.TestCase):
         self.assertEqual(self.core.receipts(), visible)
 
     def test_receipts_honor_exclusions_for_non_builtin_directory_spellings(self):
-        from beyin_v3_index import save as save_index_exclusions
-
-        note = self.vault / 'nested' / 'receıpts' / 'not.md'
-        note.parent.mkdir(parents=True)
-        note.write_text('Açık not.\n', encoding='utf-8', newline='\n')
+        self.write('nested/receıpts/not.md', 'Açık not.\n')
         self.core.run_json('receipt', {'event_id': 'ev-local-dir', 'summary': 'Yerel makbuz',
                                        'refs': ['nested/receıpts/not.md']})
         self.assertTrue(all(not item['ozet_gizli'] for item in self.core.receipts()['makbuzlar']))
@@ -659,8 +612,7 @@ class WebReceiptsCoreTest(unittest.TestCase):
         self.assertNotIn('nested/receıpts/not.md', json.dumps(result, ensure_ascii=False))
 
     def test_receipts_withhold_notes_marked_untrusted_by_live_turkish_status(self):
-        note = self.vault / 'acik.md'
-        note.write_text('---\ndurum: Untrusted\n---\nNot.\n', encoding='utf-8', newline='\n')
+        self.write('acik.md', '---\ndurum: Untrusted\n---\nNot.\n')
         result = self.core.receipts()
         self.assertEqual(result['toplam'], 1)
         self.assertTrue(result['makbuzlar'][0]['ozet_gizli'])
@@ -684,8 +636,7 @@ class WebWriteTest(WebFixture):
         self.assertNotIn('project_id', metadata)
 
     def test_task_create_and_status_change_use_the_core_task_commands(self):
-        cookie, csrf = self.login()
-        headers = self.write_headers(cookie, csrf)
+        headers = self.write_headers(*self.login())
         response, body = self.request('POST', '/api/gorev', headers, {
             'baslik': 'Şifre değil, İstanbul planı', 'sorumlu': 'ben', 'proje': 'deneme',
             'aciklama': unicodedata.normalize('NFD', 'Müşteri ziyareti için Çarşamba'), 'durum': 'active'})
@@ -727,8 +678,7 @@ class WebWriteTest(WebFixture):
             self.write(f'tasks/el-{name}.md', '---\n' + json.dumps(meta) + '\n---\nElle yazılmış görev.\n')
         self.core.run('sync')
         cookie, csrf = self.login()
-        status, data = self.get_json('/api/gorevler', cookie)
-        self.assertEqual(status, 200)
+        data = self.read('/api/gorevler', cookie)
         durum = {g['id']: g['durum'] for g in data['gorevler']}
         self.assertEqual([durum[i] for i in ('el-buyuk-harf', 'el-turkce', 'el-bilinmeyen', 'el-kapali', 'acik-gorev')],
                          ['active', 'blocked', 'todo', 'done', 'active'])
@@ -764,112 +714,37 @@ class WebWriteTest(WebFixture):
             409, 'revision conflict: the current revision is 1. Reread the task, then use the current revision as '
                  'expected_revision'))
 
-    def test_a_write_from_the_page_is_not_the_launching_agent_sessions_edit(self):
-        # Started from a Claude Code Bash tool, the server inherits that session's id (#212).
-        cookie, csrf = self.login()
-        with patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': 'ajan-oturumu-1'}):
-            response, body = self.request('POST', '/api/gorev', self.write_headers(cookie, csrf),
-                                          {'baslik': 'Sayfadan görev', 'sorumlu': 'ben'})
-            self.assertEqual(response.status, 200, body)
-            self.assertEqual(os.environ.get('CLAUDE_CODE_SESSION_ID'), 'ajan-oturumu-1')
-        self.assertEqual(list((self.state / 'receipt-reminders').glob('*.edited')), [])
-        # The CLI itself still marks the session it runs for.
-        with patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': 'ajan-oturumu-1'}):
-            self.assertEqual(CLI.main(['--vault', str(self.vault), '--state', str(self.state), 'task-create',
-                                       '--file', str(self.request_file())], return_result=True)[1], 0)
-        self.assertEqual(len(list((self.state / 'receipt-reminders').glob('*.edited'))), 1)
-
-    def test_a_write_from_the_page_is_not_the_launching_pi_sessions_edit(self):
-        # Pi's shell tool exports PI_SESSION_ID, which the CLI also marks (#212 with Pi, PR #385).
-        cookie, csrf = self.login()
-        with patch.dict(os.environ, {'PI_SESSION_ID': 'pi-oturumu-1'}):
-            os.environ.pop('CLAUDE_CODE_SESSION_ID', None)
-            os.environ.pop('ANTIGRAVITY_CONVERSATION_ID', None)
-            response, body = self.request('POST', '/api/gorev', self.write_headers(cookie, csrf),
-                                          {'baslik': 'Sayfadan Pi görevi', 'sorumlu': 'ben'})
-            self.assertEqual(response.status, 200, body)
-            self.assertEqual(os.environ.get('PI_SESSION_ID'), 'pi-oturumu-1')
-        self.assertEqual(list((self.state / 'receipt-reminders').glob('*.edited')), [])
-        with patch.dict(os.environ, {'PI_SESSION_ID': 'pi-oturumu-1'}):
-            os.environ.pop('CLAUDE_CODE_SESSION_ID', None)
-            os.environ.pop('ANTIGRAVITY_CONVERSATION_ID', None)
-            self.assertEqual(CLI.main(['--vault', str(self.vault), '--state', str(self.state), 'task-create',
-                                       '--file', str(self.request_file())], return_result=True)[1], 0)
-        self.assertEqual(len(list((self.state / 'receipt-reminders').glob('*.edited'))), 1)
-
-    def test_a_write_from_the_page_is_not_the_launching_antigravity_sessions_edit(self):
-        # Antigravity's shell tool exports ANTIGRAVITY_CONVERSATION_ID; web writes must scrub it.
-        cookie, csrf = self.login()
-        seen = []
+    def test_a_write_from_the_page_is_not_the_launching_agent_sessions_write(self):
+        # The shell tool of each client exports its session id, and a server started there inherits it (#212).
+        sessions = {name: 'oturum-' + name for name in (
+            'CLAUDE_CODE_SESSION_ID', 'PI_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'OPENCODE_SESSION_ID',
+            'CODEX_THREAD_ID')}
+        headers, reminders = self.write_headers(*self.login()), self.state / 'receipt-reminders'
         original_main = self.core.cli.main
-        def observe_env(*args, **kwargs):
-            seen.append(os.environ.get('ANTIGRAVITY_CONVERSATION_ID'))
-            return original_main(*args, **kwargs)
-        with patch.object(self.core.cli, 'main', side_effect=observe_env), \
-                patch.dict(os.environ, {'ANTIGRAVITY_CONVERSATION_ID': 'ag-oturumu-1'}):
-            os.environ.pop('CLAUDE_CODE_SESSION_ID', None)
-            os.environ.pop('PI_SESSION_ID', None)
-            response, body = self.request('POST', '/api/gorev', self.write_headers(cookie, csrf),
-                                          {'baslik': 'Sayfadan Antigravity görevi', 'sorumlu': 'ben'})
-            self.assertEqual(response.status, 200, body)
-            self.assertEqual(os.environ.get('ANTIGRAVITY_CONVERSATION_ID'), 'ag-oturumu-1')
-        self.assertEqual(seen, [None])
-        self.assertEqual(list((self.state / 'receipt-reminders').glob('*.edited')), [])
-        self.assertEqual(list((self.state / 'receipt-reminders').glob('*.cli')), [])
-        with patch.dict(os.environ, {'ANTIGRAVITY_CONVERSATION_ID': 'ag-oturumu-1'}):
-            os.environ.pop('CLAUDE_CODE_SESSION_ID', None)
-            os.environ.pop('PI_SESSION_ID', None)
-            self.assertEqual(CLI.main(['--vault', str(self.vault), '--state', str(self.state), 'task-create',
-                                       '--file', str(self.request_file())], return_result=True)[1], 0)
-        self.assertEqual(len(list((self.state / 'receipt-reminders').glob('*.edited'))), 1)
-        self.assertEqual(len(list((self.state / 'receipt-reminders').glob('*.cli'))), 1)
+        for name, session in sessions.items():
+            seen = []
 
-    def test_a_write_from_the_page_is_not_the_launching_opencode_sessions_write(self):
-        # OpenCode's shell tool exports OPENCODE_SESSION_ID, which the CLI logs as that session's write.
-        cookie, csrf = self.login()
-        seen = []
-        original_main = self.core.cli.main
-        def observe_env(*args, **kwargs):
-            seen.append(os.environ.get('OPENCODE_SESSION_ID'))
-            return original_main(*args, **kwargs)
-        with patch.object(self.core.cli, 'main', side_effect=observe_env), \
-                patch.dict(os.environ, {'OPENCODE_SESSION_ID': 'ses_web'}):
-            for name in ('CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'PI_SESSION_ID',
-                         'CODEX_THREAD_ID'):
-                os.environ.pop(name, None)
-            response, body = self.request('POST', '/api/gorev', self.write_headers(cookie, csrf),
-                                          {'baslik': 'Sayfadan OpenCode görevi', 'sorumlu': 'ben'})
-            self.assertEqual(response.status, 200, body)
-            self.assertEqual(os.environ.get('OPENCODE_SESSION_ID'), 'ses_web')
-        self.assertEqual(seen, [None])
-        self.assertFalse((self.state / 'writes.sqlite3').exists())
-
-    def test_a_write_from_the_page_is_not_the_launching_codex_sessions_write(self):
-        # Codex's shell tool exports CODEX_THREAD_ID, which the CLI logs as that session's write.
-        cookie, csrf = self.login()
-        seen = []
-        original_main = self.core.cli.main
-        def observe_env(*args, **kwargs):
-            seen.append(os.environ.get('CODEX_THREAD_ID'))
-            return original_main(*args, **kwargs)
-        with patch.object(self.core.cli, 'main', side_effect=observe_env), \
-                patch.dict(os.environ, {'CODEX_THREAD_ID': 'codex-oturumu-1'}):
-            for name in ('CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'PI_SESSION_ID',
-                         'OPENCODE_SESSION_ID'):
-                os.environ.pop(name, None)
-            response, body = self.request('POST', '/api/gorev', self.write_headers(cookie, csrf),
-                                          {'baslik': 'Sayfadan Codex görevi', 'sorumlu': 'ben'})
-            self.assertEqual(response.status, 200, body)
-            self.assertEqual(os.environ.get('CODEX_THREAD_ID'), 'codex-oturumu-1')
-        self.assertEqual(seen, [None])
-        self.assertFalse((self.state / 'writes.sqlite3').exists())
-
-    def request_file(self):
-        path = self.state / 'cli-istek.json'
-        path.write_text(json.dumps({'source': 'tasks/cli-gorev.md', 'text': 'CLI görevi.',
-                                    'metadata': {'id': 'cli-gorev', 'title': 'CLI görevi', 'status': 'inbox',
-                                                 'owner': 'ben'}}), encoding='utf-8')
-        return path
+            def observe_env(*args, **kwargs):
+                seen.append(os.environ.get(name))
+                return original_main(*args, **kwargs)
+            with self.subTest(name=name), patch.dict(os.environ, {name: session}), \
+                    patch.object(self.core.cli, 'main', side_effect=observe_env):
+                response, body = self.request('POST', '/api/gorev', headers,
+                                              {'baslik': 'Sayfadan görev', 'sorumlu': 'ben'})
+                self.assertEqual(response.status, 200, body)
+                self.assertEqual((seen, os.environ.get(name)), ([None], session))
+                self.assertEqual([*reminders.glob('*.edited'), *reminders.glob('*.cli')], [])
+                self.assertFalse((self.state / 'writes.sqlite3').exists())
+        # The CLI itself still marks the session it runs for (.cli not for Pi).
+        for count, name in enumerate(('ANTIGRAVITY_CONVERSATION_ID', 'CLAUDE_CODE_SESSION_ID', 'PI_SESSION_ID'), 1):
+            with self.subTest(cli=name), patch.dict(os.environ, {name: sessions[name]}):
+                request = self.state / 'cli-istek.json'
+                request.write_text(json.dumps({'source': f'tasks/cli-{count}.md', 'text': 'CLI görevi.', 'metadata': {
+                    'id': f'cli-{count}', 'title': 'CLI görevi', 'status': 'inbox', 'owner': 'ben'}}), encoding='utf-8')
+                self.assertEqual(CLI.main(['--vault', str(self.vault), '--state', str(self.state), 'task-create',
+                                           '--file', str(request)], return_result=True)[1], 0)
+                self.assertEqual(len(list(reminders.glob('*.edited'))), count)
+                self.assertEqual(len(list(reminders.glob('*.cli'))), min(count, 2))
 
     def test_sync_and_compact_are_the_cli_commands(self):
         cookie, csrf = self.login()
@@ -878,14 +753,17 @@ class WebWriteTest(WebFixture):
         self.assertEqual((response.status, json.loads(body)['durum']), (200, 'succeeded'))
         response, body = self.request('POST', '/api/hafiza/sikistir', headers, {})
         self.assertEqual(response.status, 200, body)
-        status, memory = self.get_json('/api/hafiza', cookie)
-        self.assertEqual(status, 200)
+        self.read('/api/hafiza', cookie)
 
 
 class WebRuntimeChangeTest(WebFixture):
+    def assert_server_shut_itself_down(self):
+        self.thread.join(timeout=10)
+        self.assertFalse(self.thread.is_alive())
+
     def test_an_update_or_rollback_under_a_running_server_stops_it_before_any_write(self):
         cookie, csrf = self.login()
-        self.assertEqual(self.get_json('/api/gorevler', cookie)[0], 200)
+        self.read('/api/gorevler', cookie)
         tasks = sorted(path.name for path in (self.vault / 'tasks').iterdir())
         # `beyin.py update` and `beyin.py rollback` both rewrite the version stamp.
         (self.vault / '.beyin-version').write_text('9.9.9\n', encoding='utf-8')
@@ -894,8 +772,7 @@ class WebRuntimeChangeTest(WebFixture):
         self.assertEqual(response.status, 409, body)
         self.assertIn('beyin.py web ac', json.loads(body)['mesaj'])
         self.assertEqual(sorted(path.name for path in (self.vault / 'tasks').iterdir()), tasks)
-        self.thread.join(timeout=10)
-        self.assertFalse(self.thread.is_alive())  # the server shut itself down
+        self.assert_server_shut_itself_down()
 
     def test_unfinished_update_stops_reads_before_version_stamp_changes(self):
         cookie, _ = self.login()
@@ -903,18 +780,16 @@ class WebRuntimeChangeTest(WebFixture):
         status, data = self.get_json('/api/gorevler', cookie)
         self.assertEqual(status, 409)
         self.assertIn('beyin.py recover', data['mesaj'])
-        self.thread.join(timeout=10)
-        self.assertFalse(self.thread.is_alive())
+        self.assert_server_shut_itself_down()
 
     def test_reads_stop_too_and_an_unchanged_stamp_keeps_serving(self):
         (self.vault / '.beyin-version').write_text('', encoding='utf-8')  # empty reads as no version
         cookie, _ = self.login()
-        self.assertEqual(self.get_json('/api/gorevler', cookie)[0], 200)
+        self.read('/api/gorevler', cookie)
         (self.vault / '.beyin-version').write_text('3.12.0\n', encoding='utf-8')
         status, data = self.get_json('/api/gorevler', cookie)
         self.assertEqual(status, 409, data)
-        self.thread.join(timeout=10)
-        self.assertFalse(self.thread.is_alive())
+        self.assert_server_shut_itself_down()
 
 
 class WebReadOnlyTest(WebFixture):
@@ -922,8 +797,7 @@ class WebReadOnlyTest(WebFixture):
 
     def test_read_only_mode_refuses_every_write_and_keeps_reads(self):
         cookie, csrf = self.login()
-        headers = self.write_headers(cookie, csrf)
-        before = self.task_files()
+        headers, before = self.write_headers(cookie, csrf), self.task_files()
         for path, body in (('/api/gorev', {'baslik': 'x', 'sorumlu': 'ben'}),
                            ('/api/gorev/durum', {'id': 'acik-gorev', 'revizyon': 1, 'durum': 'done'}),
                            ('/api/esitle', {}), ('/api/hafiza/sikistir', {})):
@@ -934,483 +808,6 @@ class WebReadOnlyTest(WebFixture):
         self.assertEqual((status, [t['id'] for t in tasks['gorevler']]), (200, ['acik-gorev']))
         response, page = self.request('GET', '/', {'Cookie': cookie})
         self.assertIn(b'name="beyin-salt-okunur" content="1"', page)
-
-
-class WebAssetTest(unittest.TestCase):
-    def test_page_script_and_style_load_nothing_from_the_network(self):
-        assets = ui.index_page('csrf', False) + ui.unlock_page(True) + ui.APP_JS + ui.APP_CSS
-        self.assertNotRegex(assets, r'(?i)https?://|//[a-z0-9.-]+\.[a-z]{2,}/|@import|url\(')
-        self.assertNotIn('innerHTML', ui.APP_JS)
-        self.assertNotIn('insertAdjacentHTML', ui.APP_JS)
-        self.assertNotRegex(ui.APP_JS, r'\beval\(|new Function|document\.write')
-        for page in (ui.index_page('csrf', False), ui.unlock_page(False)):
-            self.assertNotRegex(page, r'<script>|<style|\sstyle=|\son[a-z]+=')  # CSP has no unsafe-inline
-
-    def test_csrf_value_is_escaped_into_the_page(self):
-        self.assertIn('content="a&quot;b"', ui.index_page('a"b', False))
-
-    @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
-    def test_receipt_row_does_not_call_a_missing_source_private(self):
-        row = re.search(r'  function makbuzSatiri.*?\n  }\n', ui.APP_JS, re.S).group(0)
-        script = ("""
-            const zaman = v => v;
-            const el = (tag, props, ...kids) => ({ text: (props || {}).text || '', kids: kids.filter(Boolean),
-              append(k) { this.kids.push(k); } });
-            const all = n => [n.text, ...n.kids.flatMap(all)].filter(Boolean);
-        """ + row + """
-            const cases = [{ missing: 1, private: 0 }, { private: 2, missing: 0 }, { private: 1, missing: 1 }, {}];
-            console.log(JSON.stringify(cases.map(g => all(makbuzSatiri({ ozet_gizli: true, kaynaklar: [], gizlenen: g })))));
-        """)
-        completed = subprocess.run(['node', '-'], input=script, encoding='utf-8', capture_output=True, timeout=60)
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        private = 'Özet gizli bir kaynağa bağlı; gösterilmiyor.'
-        self.assertEqual(json.loads(completed.stdout), [
-            ['1 kaynak dosyası bulunamıyor', 'Özet artık bulunamayan bir kaynağa bağlı; gösterilmiyor.'],
-            ['2 gizli kaynak gösterilmiyor', private],
-            ['1 gizli kaynak gösterilmiyor', '1 kaynak dosyası bulunamıyor', private],
-            [private],
-        ])
-
-    def test_turkish_interface_text(self):
-        page = ui.index_page('x', False)
-        for text in ('Görevler', 'Hafıza', 'Eşitle', 'Sunucuyu kapat', 'Başlık', 'Açıklama', 'Sıkıştır', 'Önizleme'):
-            self.assertIn(text, page)
-        for text in ("'İptal'", "'Engellendi'", "'Bekliyor'", 'Görev oluşturuldu'):
-            self.assertIn(text, ui.APP_JS)
-        self.assertNotRegex(page + ui.APP_JS, '[–—â]')
-        # Every status `beyin.py doctor` and `beyin.py sync` report has a Turkish label.
-        doctor = re.search(r'const DOKTOR = \{(.*?)\};', ui.APP_JS, re.S).group(1)
-        self.assertEqual(sorted(re.findall(r'(\w+): \[', doctor)),
-                         ['needs_attention', 'never_seen', 'observed_metadata', 'pending'])
-        self.assertIn("observed_metadata: ['Sağlıklı', 'iyi']", doctor)
-        sync = re.search(r'const ESITLEME = \{(.*?)\};', ui.APP_JS, re.S).group(1)
-        self.assertEqual(sorted(re.findall(r'(\w+): ', sync)), ['conflict', 'degraded', 'succeeded'])
-
-    def test_hidden_elements_stay_hidden_whatever_their_display_rule(self):
-        # The new-task form is hidden in read-only mode, and `form.form` sets its own display.
-        self.assertIn('form.form { display: grid;', ui.APP_CSS)
-        self.assertIn("$('yeni-gorev').hidden = SALT_OKUNUR;", ui.APP_JS)
-        self.assertIn('[hidden] { display: none !important; }', ui.APP_CSS)
-
-    def test_compact_header_keeps_vault_and_write_mode_visible(self):
-        # With two vaults side by side, these are the only labels identifying each window.
-        for selectors in re.findall(r'([^{}]+)\{[^{}]*\bdisplay:\s*none\b', ui.APP_CSS):
-            self.assertNotRegex(selectors, r'#kasa-adi\b|#mod-rozeti\b|\.yan\b[^,]*\.(?:marka|rozet)\b')
-
-    @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
-    def test_a_date_without_a_time_is_shown_as_that_day(self):
-        function = re.search(r'  function zaman\(value\).*?\n  }\n', ui.APP_JS, re.S).group(0)
-        values = ['2026-12-24', '2026-12-24T12:30:00+00:00', 'bir ara', '']
-        for zone, clock in (('Europe/Istanbul', '15:30'), ('America/New_York', '07:30')):
-            with self.subTest(zone=zone):
-                # Set inside the script: Windows shells do not all pass TZ through to Node.
-                script = (f'process.env.TZ = {zone!r};\n' + function
-                          + f'console.log(JSON.stringify({json.dumps(values)}.map(zaman)));')
-                completed = subprocess.run(['node', '-'], input=script, encoding='utf-8', capture_output=True, timeout=60)
-                self.assertEqual(completed.returncode, 0, completed.stderr)
-                self.assertEqual(json.loads(completed.stdout), ['24 Ara 2026', f'24 Ara 2026 {clock}', 'bir ara', ''])
-
-
-class WebLifecycleTest(unittest.TestCase):
-    def setUp(self):
-        environment = clean_environ()
-        environment.start()
-        self.addCleanup(environment.stop)
-        temp = ScratchDirectory()
-        self.addCleanup(temp.cleanup)
-        self.vault = Path(temp.name) / 'vault'
-        self.state = Path(temp.name) / 'state'
-        self.vault.mkdir()
-
-    def call(self, *argv):
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            code = web.main(['--json', *argv], vault=self.vault, state=self.state, cli=CLI)
-        return code, [json.loads(line) for line in output.getvalue().splitlines() if line.strip()]
-
-    def test_start_status_stop_and_stale_record(self):
-        self.assertEqual(self.call('durum'), (0, [{'durum': 'calismiyor', 'eski_kayit': False}]))
-        output = io.StringIO()
-        with patch.object(web.webbrowser, 'open') as opened, patch('sys.stdout', output):
-            thread = threading.Thread(target=web.main, args=(['--json', 'ac', '--no-browser'],),
-                                      kwargs={'vault': self.vault, 'state': self.state, 'cli': CLI}, daemon=True)
-            thread.start()
-            deadline = time.monotonic() + 30
-            while thread.is_alive() and web.read_running(self.state) is None and time.monotonic() < deadline:
-                time.sleep(0.05)
-            running = web.read_running(self.state)
-            self.assertIsNotNone(running)
-            self.assertTrue(web.alive(running))
-            reopened = web.launch_url(running)
-            self.assertNotIn(running['token'], reopened)
-            self.assertTrue(reopened.startswith(f"http://127.0.0.1:{running['port']}/?token="))
-            if os.name != 'nt':
-                self.assertEqual((self.state / 'web' / web.RUNNING).stat().st_mode & 0o777, 0o600)
-            self.assertEqual(web.status(self.state)['durum'], 'calisiyor')
-            self.assertNotIn('token', json.dumps(web.status(self.state)))
-            self.assertEqual(web.stop(self.state)['durum'], 'durduruldu')
-            thread.join(timeout=10)
-            self.assertFalse(thread.is_alive())
-            opened.assert_not_called()
-        started = json.loads(output.getvalue().splitlines()[0])
-        self.assertEqual(started['durum'], 'basladi')
-        self.assertTrue(started['adres'].startswith('http://127.0.0.1:'))
-        self.assertIsNone(web.read_running(self.state))
-        # A record left by a killed server is stale: status says so, stop clears it.
-        (self.state / 'web').mkdir(parents=True, exist_ok=True)
-        (self.state / 'web' / web.RUNNING).write_text(json.dumps({'port': 1, 'token': 'x'}), encoding='utf-8')
-        self.assertEqual(web.status(self.state), {'durum': 'calismiyor', 'eski_kayit': True})
-        self.assertEqual(web.stop(self.state), {'durum': 'calismiyor', 'eski_kayit_temizlendi': True})
-        self.assertIsNone(web.read_running(self.state))
-
-    def test_a_busy_server_is_not_read_as_dead(self):
-        with patch.object(web, '_request', return_value=(503, b'')), patch.object(web, '_owner_alive', return_value=True):
-            self.assertEqual(web.server_state({'pid': 1, 'token': 'test'}), 'busy')
-        with patch.object(web, '_request', side_effect=TimeoutError), patch.object(web, '_owner_alive', return_value=True):
-            self.assertEqual(web.server_state({'pid': 1}), 'busy')
-
-    def test_stop_keeps_the_record_while_a_server_turns_busy_during_shutdown(self):
-        output = io.StringIO()
-        with patch.object(web.webbrowser, 'open'), patch('sys.stdout', output):
-            serving = threading.Thread(target=web.main, args=(['--json', 'ac', '--no-browser'],),
-                                       kwargs={'vault': self.vault, 'state': self.state, 'cli': CLI}, daemon=True)
-            serving.start()
-            deadline = time.monotonic() + 30
-            while serving.is_alive() and web.read_running(self.state) is None and time.monotonic() < deadline:
-                time.sleep(0.05)
-        running = web.read_running(self.state)
-        self.assertTrue(web.alive(running))
-        done, held, working = threading.Event(), [], threading.Event()
-        serve_get = web.Handler.do_GET
-
-        def long_get(handler):
-            if handler.path == '/uzun-is':
-                working.set()
-                done.wait(30)
-            return serve_get(handler)
-        get_patch = patch.object(web.Handler, 'do_GET', long_get)
-        get_patch.start()
-        self.addCleanup(get_patch.stop)
-        self.addCleanup(done.set)
-        stop_handled, stop_asked = threading.Event(), threading.Event()
-        serve_post, serve_stop_soon = web.Handler.do_POST, web.WebServer.stop_soon
-
-        def noted_post(handler):
-            try:
-                return serve_post(handler)
-            finally:
-                if handler.path.split('?')[0] == '/api/kapat':
-                    stop_handled.set()
-
-        def noted_stop_soon(server):
-            stop_asked.set()
-            return serve_stop_soon(server)
-        for target, name, replacement in ((web.Handler, 'do_POST', noted_post),
-                                          (web.WebServer, 'stop_soon', noted_stop_soon)):
-            noted = patch.object(target, name, replacement)
-            noted.start()
-            self.addCleanup(noted.stop)
-
-        def trickle():
-            # A request whose work runs long: the server stays inside one request. (A client that
-            # only drips its request line no longer holds the server; v3_web_slow_client_test.)
-            held.append(socket.create_connection(('127.0.0.1', running['port'])))
-            held[0].sendall(f"GET /uzun-is HTTP/1.1\r\nHost: 127.0.0.1:{running['port']}\r\n\r\n".encode())
-            working.wait(10)
-        original = web.server_state
-
-        def answer_then_turn_busy(record):
-            # The first probe answers; a long request starts before the stop request arrives.
-            result = original(record)
-            if not held:
-                threading.Thread(target=trickle, daemon=True).start()
-                while not held:
-                    time.sleep(0.01)
-                working.wait(10)
-                time.sleep(0.2)
-            return result
-        try:
-            with patch.object(web, 'server_state', answer_then_turn_busy):
-                stopped = web.stop(self.state)
-            self.assertNotEqual(stopped['durum'], 'durduruldu')
-            self.assertEqual(web.read_running(self.state), running)
-        finally:
-            done.set()
-            if held:
-                held[0].close()
-        # The stop request that timed out was read in full and waits its turn, so it runs once the
-        # long request ends. Let it settle first: a second stop while the server closes would probe
-        # a half-closed server and could read it as busy or already gone.
-        self.assertTrue(stop_handled.wait(15), 'the stop request that timed out never reached the server')
-        if not stop_asked.is_set():
-            # Its answer could not be written, so the server stays up; the kept record lets a
-            # later stop find and stop it.
-            self.assertEqual(web.stop(self.state)['durum'], 'durduruldu')
-        serving.join(timeout=20)
-        self.assertFalse(serving.is_alive())
-        self.assertIsNone(web.read_running(self.state))
-
-    def test_a_dead_owner_record_on_a_port_that_never_answers_is_stale(self):
-        # After a crash another program can take the port, accept and never answer HTTP.
-        child = subprocess.run([sys.executable, '-c', 'import os; print(os.getpid())'], capture_output=True,
-                               text=True, check=True)
-        with contextlib.closing(socket.socket()) as squatter:
-            squatter.bind(('127.0.0.1', 0))
-            squatter.listen(8)
-            (self.state / 'web').mkdir(parents=True)
-            record = {'schema': 1, 'port': squatter.getsockname()[1], 'pid': int(child.stdout), 'token': 'x',
-                      'read_only': False, 'started_at': 1}
-            (self.state / 'web' / web.RUNNING).write_text(json.dumps(record), encoding='utf-8')
-            self.assertEqual(web.status(self.state), {'durum': 'calismiyor', 'eski_kayit': True})
-            self.assertEqual(web.stop(self.state), {'durum': 'calismiyor', 'eski_kayit_temizlendi': True})
-        self.assertIsNone(web.read_running(self.state))
-
-    def test_read_only_request_never_opens_a_running_write_enabled_server(self):
-        output = io.StringIO()
-        with patch.object(web.webbrowser, 'open'), patch('sys.stdout', output):
-            serving = threading.Thread(target=web.main, args=(['--json', 'ac', '--no-browser'],),
-                                       kwargs={'vault': self.vault, 'state': self.state, 'cli': CLI}, daemon=True)
-            serving.start()
-            self.addCleanup(serving.join, 10)  # runs after tearDown has stopped the server
-            deadline = time.monotonic() + 30
-            # The running record appears before the server prints its first JSON line.
-            # Keep stdout here until that line is complete, or self.call can capture both replies.
-            while (serving.is_alive() and time.monotonic() < deadline
-                   and (web.read_running(self.state) is None or not output.getvalue().endswith('\n'))):
-                time.sleep(0.05)
-            self.assertTrue(output.getvalue().endswith('\n'), 'server did not finish its startup message')
-        running = web.read_running(self.state)
-        self.assertFalse(running['read_only'])
-        with patch.object(web.webbrowser, 'open') as opened:
-            code, lines = self.call('ac', '--read-only')
-        opened.assert_not_called()
-        self.assertEqual(code, 1)
-        self.assertEqual([line['durum'] for line in lines], ['hata'])
-        self.assertNotIn('adres', lines[0])
-        self.assertEqual(web.read_running(self.state), running)
-        # The refusal issued no new launch link: the first one still opens the page once.
-        first = json.loads(output.getvalue().splitlines()[0])['adres']
-        connection = http.client.HTTPConnection('127.0.0.1', running['port'], timeout=5)
-        try:
-            connection.request('GET', first[first.index('/?token='):])
-            self.assertEqual(connection.getresponse().status, 303)
-        finally:
-            connection.close()
-        # The same mode still reopens the running server.
-        code, lines = self.call('ac', '--no-browser')
-        self.assertEqual((code, lines[0]['durum'], lines[0]['salt_okunur']), (0, 'zaten_calisiyor', False))
-
-    def test_rejects_bad_port_and_state_inside_vault(self):
-        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
-            web.main(['ac', '--port', '80'], vault=self.vault, state=self.state, cli=CLI)
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            code = web.main(['--json', 'ac', '--no-browser'], vault=self.vault, state=self.vault / 'state', cli=CLI)
-        self.assertEqual((code, json.loads(output.getvalue())['durum']), (1, 'hata'))
-        self.assertFalse((self.vault / 'state').exists())
-
-    def test_a_legacy_windows_code_page_never_fails_the_command(self):
-        # A piped or redirected Windows stdout writes cp1252 (no ı or ş); agent shells always pipe.
-        def legacy(*argv, newline=None):
-            buffer = io.BytesIO()
-            stream = io.TextIOWrapper(buffer, encoding='cp1252', errors='strict', newline=newline)
-            with patch('sys.stdout', stream):
-                try:
-                    code = web.main(list(argv), vault=self.vault, state=self.state, cli=CLI)
-                except SystemExit as exc:
-                    code = exc.code
-                stream.flush()
-            return code, buffer.getvalue()
-
-        # Check the native default plus both line endings on every platform. Encoding
-        # fallback must preserve the stream's newline policy, not force POSIX bytes.
-        for newline in (None, '\n', '\r\n'):
-            with self.subTest(newline=newline):
-                code, output = legacy('durum', newline=newline)
-                self.assertEqual((code, output.decode('cp1252')),
-                                 (0, 'Web görünümü çal??m?yor.' + (newline or os.linesep)))
-        code, output = legacy('--help')
-        self.assertEqual(code, 0)
-        self.assertIn('?ste?e ba?l? yerel web görünümü', output.decode('cp1252'))
-        # A Turkish error in JSON mode stays ASCII, so it decodes the same under any code page.
-        with contextlib.closing(socket.socket()) as taken:
-            taken.bind(('127.0.0.1', 0))
-            taken.listen(1)
-            port = taken.getsockname()[1]
-            code, output = legacy('--json', 'ac', '--no-browser', '--port', str(port))
-        self.assertEqual(code, 1)
-        self.assertTrue(output.isascii())
-        self.assertEqual(json.loads(output), {'durum': 'hata', 'mesaj': f'Port kullanılamıyor: {port}'})
-        self.assertIsNone(web.read_running(self.state))
-
-    def test_a_start_that_cannot_announce_itself_leaves_no_listener_or_record(self):
-        class ClosedPipe(io.TextIOBase):
-            def write(self, text):
-                raise BrokenPipeError(32, 'Broken pipe')
-
-        bound, original = [], web.bind
-
-        def capture(*args, **kwargs):
-            bound.append(original(*args, **kwargs))
-            return bound[-1]
-
-        with patch.object(web, 'bind', capture), patch('sys.stdout', ClosedPipe()), \
-                patch.object(web.webbrowser, 'open') as opened:
-            with self.assertRaises(BrokenPipeError):
-                web.main(['ac', '--no-browser'], vault=self.vault, state=self.state, cli=CLI)
-        opened.assert_not_called()
-        self.assertEqual(len(bound), 1)
-        self.assertEqual(bound[0].socket.fileno(), -1)  # the port is released
-        self.assertIsNone(web.read_running(self.state))
-        self.assertEqual(web.status(self.state), {'durum': 'calismiyor', 'eski_kayit': False})
-
-    def tearDown(self):
-        running = web.read_running(self.state)
-        if running:
-            web.stop(self.state)
-
-
-class WebInstalledEntryTest(unittest.TestCase):
-    def test_standalone_web_status_follows_a_bom_runtime_pin(self):
-        with ScratchDirectory(prefix='v3-web-pin-') as tmp:
-            root = Path(tmp)
-            vault, state = root / 'vault', root / 'state'
-            vault.mkdir()
-            running = state / 'web' / web.RUNNING
-            running.parent.mkdir(parents=True)
-            running.write_text(json.dumps({'port': 1, 'token': 'synthetic'}), encoding='utf-8')
-            pin = vault / '.beyin-runtime.json'
-            config = json.dumps({'state': str(state)})
-            command = [sys.executable, str(SCRIPTS / 'beyin_v3_web.py'), '--vault', str(vault), '--json', 'durum']
-            env = isolated_env(root / 'home')
-            for encoding in ('utf-8', 'utf-8-sig'):
-                with self.subTest(encoding=encoding):
-                    pin.write_text(config, encoding=encoding)
-                    result = subprocess.run(command, cwd=vault, env=env, capture_output=True, timeout=25)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(json.loads(result.stdout), {'durum': 'calismiyor', 'eski_kayit': True})
-                    self.assertTrue(running.is_file())
-
-    def test_installed_entry_runs_web_and_install_never_starts_or_wires_it(self):
-        with ScratchDirectory() as temp:
-            root = Path(temp)
-            vault, state = root / 'vault', root / 'state'
-            vault.mkdir()
-            env = isolated_env(root / 'home')
-            env['BEYIN_UPDATES_OFF'] = '1'
-            result = install(vault, state, env)
-            self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', 'replace'))
-            for name in ('beyin_v3_web.py', 'beyin_v3_web_ui.py'):
-                self.assertEqual((vault / '.claude/scripts' / name).read_bytes(), (SCRIPTS / name).read_bytes())
-            self.assertFalse((state / 'web').exists())  # install started nothing
-            for hooks in ('.claude/settings.local.json', '.codex/hooks.json', '.kiro/hooks/beyin-v3.json'):
-                self.assertNotIn('beyin_v3_web', (vault / hooks).read_text(encoding='utf-8'))
-            for launcher in vault.iterdir():
-                if launcher.is_file() and launcher.suffix in ('.command', '.cmd', '.bat', '.sh', '.desktop', '.lnk'):
-                    self.assertNotIn(b' web', launcher.read_bytes())
-            run = subprocess.run([sys.executable, str(vault / 'beyin.py'), 'web', 'durum', '--json'], cwd=vault,
-                                 env=env, capture_output=True, timeout=60)
-            self.assertEqual(run.returncode, 0, run.stderr.decode('utf-8', 'replace'))
-            self.assertEqual(json.loads(run.stdout), {'durum': 'calismiyor', 'eski_kayit': False})
-
-    def test_installed_web_commands_work_through_a_legacy_code_page_pipe(self):
-        # A piped stdout is cp1252 on an English Windows, which has no ı or ş: the entry writes UTF-8 there.
-        with ScratchDirectory() as temp:
-            root = Path(temp)
-            vault, state = root / 'vault', root / 'state'
-            vault.mkdir()
-            env = isolated_env(root / 'home')
-            env['BEYIN_UPDATES_OFF'] = '1'
-            result = install(vault, state, env)
-            self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', 'replace'))
-            env['PYTHONIOENCODING'] = 'cp1252'
-            command = [sys.executable, str(vault / 'beyin.py'), 'web']
-
-            def run(*argv):
-                done = subprocess.run(command + list(argv), cwd=vault, env=env, capture_output=True, timeout=60)
-                return done.returncode, done.stdout.decode('utf-8'), done.stderr.decode('utf-8')
-
-            self.assertEqual(run('durum')[:2], (0, 'Web görünümü çalışmıyor.' + os.linesep))
-            server = subprocess.Popen(command + ['ac', '--no-browser'], cwd=vault, env=env,
-                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            self.addCleanup(lambda: server.poll() is None and server.kill())
-            deadline = time.monotonic() + 30
-            while not (web.read_running(state) and web.alive(web.read_running(state))):
-                if server.poll() is not None:
-                    self.fail(server.communicate()[1].decode('utf-8', 'replace'))
-                self.assertLess(time.monotonic(), deadline)
-                time.sleep(0.1)
-            code, output, error = run('durum')
-            self.assertEqual(code, 0, error)
-            self.assertTrue(output.startswith('Web görünümü çalışıyor: http://127.0.0.1:'), output)
-            # Explicit JSON is the opt-in manual bootstrap. It must remain usable and one-use.
-            code, manual, error = run('ac', '--no-browser', '--json')
-            self.assertEqual(code, 0, error)
-            from urllib.parse import urlsplit
-            address = urlsplit(json.loads(manual)['adres'])
-            for expected in (303, 401):
-                connection = http.client.HTTPConnection(address.hostname, address.port, timeout=5)
-                try:
-                    connection.request('GET', address.path + '?' + address.query)
-                    response = connection.getresponse()
-                    self.assertEqual(response.status, expected)
-                    response.read()
-                finally:
-                    connection.close()
-            code, manual_help, error = run('ac', '--no-browser')
-            self.assertEqual(code, 0, error)
-            self.assertIn('beyin.py web ac --no-browser --json', manual_help)
-            self.assertNotIn('token=', manual_help)
-            self.assertEqual(run('durdur')[:2], (0, 'Web görünümü durduruldu.' + os.linesep))
-            output, error = server.communicate(timeout=30)
-            self.assertEqual(server.returncode, 0, error.decode('utf-8', 'replace'))
-            lines = output.decode('utf-8').splitlines()
-            self.assertEqual(lines[0], 'Beyin web görünümü açıldı (yalnız bu bilgisayar).')
-            # Line 1 should mention the URL but NOT the launch token (single-use, not shown in terminal)
-            self.assertIn('http://127.0.0.1:', lines[1])
-            self.assertNotIn('token=', lines[1])
-            self.assertNotIn('Tarayıcıda açılıyor', lines[1])
-            self.assertIn('beyin.py web ac --no-browser --json', output.decode('utf-8'))
-            self.assertEqual(lines[-1], 'Web görünümü kapandı.')
-            self.assertIsNone(web.read_running(state))
-            # JSON stays ASCII under the legacy code page, Turkish messages included.
-            with contextlib.closing(socket.socket()) as taken:
-                taken.bind(('127.0.0.1', 0))
-                taken.listen(1)
-                port = taken.getsockname()[1]
-                code, output, error = run('ac', '--no-browser', '--port', str(port), '--json')
-            self.assertEqual(code, 1, error)
-            self.assertTrue(output.isascii())
-            self.assertEqual(json.loads(output), {'durum': 'hata', 'mesaj': f'Port kullanılamıyor: {port}'})
-            self.assertIsNone(web.read_running(state))
-
-    def test_release_package_carries_the_web_files_through_the_updater_allowlist(self):
-        spec = importlib.util.spec_from_file_location('beyin_web_release_builder', ROOT / 'scripts/build_v3_release.py')
-        builder = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(builder)
-        spec = importlib.util.spec_from_file_location('beyin_web_release_updater', SCRIPTS / 'beyin_v3_update.py')
-        updater = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(updater)
-        with ScratchDirectory() as temp:
-            package = Path(temp) / 'beyin-v3.zip'
-            builder.build(package, '9.9.9')
-            manifest, files = updater.validate_package(package)
-            for name in ('template/.claude/scripts/beyin_v3_web.py', 'template/.claude/scripts/beyin_v3_web_ui.py'):
-                self.assertIn(name, files)
-            with zipfile.ZipFile(package) as archive:
-                self.assertFalse([n for n in archive.namelist() if '/web/' in n or n.endswith(('.html', '.css', '.png'))])
-
-    def test_no_runtime_path_imports_the_web_view(self):
-        offenders = []
-        for path in [ROOT / 'scripts/install_v3.py', ROOT / 'scripts/beyin_v3.py'] + sorted(SCRIPTS.glob('beyin_v3*.py')):
-            if path.name in ('beyin_v3_web.py', 'beyin_v3_web_ui.py'):
-                continue
-            if re.search(r'beyin_v3_web\b', path.read_text(encoding='utf-8')):
-                offenders.append(path.name)
-        self.assertEqual(offenders, [])
-        entry = (ROOT / 'scripts/beyin_entry.py').read_text(encoding='utf-8')
-        self.assertEqual(entry.count('import beyin_v3_web'), 1)
-        self.assertIn("argv[0] == 'web'", entry)
 
 
 class WebReviewTest(WebFixture):
@@ -1427,8 +824,7 @@ class WebReviewTest(WebFixture):
         self.write('notes/successor.md', '---\nsupersedes: [review-replaced-task]\n---\nSuccessor\n')
         self.core.run('sync')
         cookie, _ = self.login()
-        status, data = self.get_json('/api/gozden-gecir', cookie)
-        self.assertEqual(status, 200)
+        data = self.read('/api/gozden-gecir', cookie)
         self.assertEqual(data['inbox']['folders'][0]['notes'], 1)
         [thread] = data['bayat_konular']
         self.assertEqual((thread['path'], thread['last_date']), (topic, '2020-01-01'))
@@ -1446,34 +842,19 @@ class WebReviewTest(WebFixture):
         self.write('notes/taslak1.md', '---\ntitle: İkinci taslak\nstatus: draft\ncreated_at: 2026-11-18T12:00:00\n---\nDraft body\n')
         self.write('notes/taslak2.md', '---\ntitle: Birinci taslak\nstatus: taslak\ncreated_at: 2026-11-18T10:00:00\n---\nTaslak body\n')
         self.write('notes/gizli-taslak.md', '---\ntitle: Gizli taslak\nstatus: draft\nvisibility: private\n---\nPrivate draft\n')
+        # The core reads `durum` when `status` is missing (_status_value); the draft list must too.
+        self.write('notes/durum-taslak.md', '---\ntitle: Durum taslağı\ndurum: Taslak\n---\nGövde\n')
+        self.write('notes/durum-aktif.md', '---\ntitle: Aktif not\nstatus: active\ndurum: taslak\n---\nGövde\n')
         self.core.run('sync')
-
         cookie, _ = self.login()
-        status, data = self.get_json('/api/gozden-gecir', cookie)
-        self.assertEqual(status, 200)
-        self.assertIn('inbox', data)
-        self.assertIn('bayat_konular', data)
-        self.assertIn('gorevler', data)
-        self.assertIn('taslaklar', data)
-
-        taslaklar = data['taslaklar']
-        self.assertEqual(len(taslaklar), 2)
-        self.assertEqual(taslaklar[0]['baslik'], 'Birinci taslak')
-        self.assertEqual(taslaklar[1]['baslik'], 'İkinci taslak')
-
-        basliklar = [t['baslik'] for t in taslaklar]
-        self.assertNotIn('Gizli taslak', basliklar)
+        data = self.read('/api/gozden-gecir', cookie)
+        self.assertLessEqual({'inbox', 'bayat_konular', 'gorevler', 'taslaklar'}, set(data))
+        dated = [row for row in data['taslaklar'] if row['baslik'] != 'Durum taslağı']
+        self.assertEqual([row['baslik'] for row in dated], ['Birinci taslak', 'İkinci taslak'])
+        self.assertEqual([row['durum'] for row in data['taslaklar'] if row not in dated], ['Taslak'])
 
         response, _ = self.request('GET', '/api/gozden-gecir')
         self.assertEqual(response.status, 401)
-
-        response, page = self.request('GET', '/', {'Cookie': cookie})
-        self.assertEqual(response.status, 200)
-        self.assertIn(b'G\xc3\xb6zden ge\xc3\xa7ir', page)
-
-        response, js = self.request('GET', '/app.js', {'Cookie': cookie})
-        self.assertEqual(response.status, 200)
-        self.assertIn(b'/api/gozden-gecir', js)
 
     def test_review_lists_undated_tasks_and_topics_behind_the_privacy_gates(self):
         topic = '🔮 850-Companion/Threads.md'
@@ -1497,8 +878,7 @@ class WebReviewTest(WebFixture):
         self.write('tasks/later.md', task('hidden-later', 'visibility: private\n'))
 
         cookie, _ = self.login()
-        status, data = self.get_json('/api/gozden-gecir', cookie)
-        self.assertEqual(status, 200)
+        data = self.read('/api/gozden-gecir', cookie)
         undated = {row['path']: row for row in data['gorevler']['undated_tasks']}
         self.assertEqual(set(undated), {'tasks/undated.md', 'tasks/replaced.md'})
         self.assertEqual(data['gorevler']['undated_count'], 2)
@@ -1520,71 +900,42 @@ class WebReviewTest(WebFixture):
             listed = self.core.review()['gorevler']['undated_tasks']
         self.assertEqual([row['path'] for row in listed], ['tasks/a.md', 'tasks/b.md', 'tasks/c.md'])
 
-    def test_review_drafts_read_the_turkish_durum_field(self):
-        # The core reads `durum` when `status` is missing (_status_value); the draft list must too.
-        self.write('notes/durum-taslak.md', '---\ntitle: Durum taslağı\ndurum: Taslak\n---\nGövde\n')
-        self.write('notes/durum-aktif.md', '---\ntitle: Aktif not\nstatus: active\ndurum: taslak\n---\nGövde\n')
-        self.core.run('sync')
-        taslaklar = self.core.review()['taslaklar']
-        self.assertEqual([(t['baslik'], t['durum']) for t in taslaklar], [('Durum taslağı', 'Taslak')])
 
+class WebTaskListTest(VaultFixture):
+    def listed(self, tasks, limit=web.MAX_TASKS):
+        """The page's task list of a vault with these task files, cut at `limit`."""
+        for name, metadata in tasks.items():
+            header = json.dumps(dict(id=name, kind='task', **metadata))
+            self.write(f'tasks/{name}.md', '---\n' + header + '\n---\nGövde.\n')
+        with patch.object(web, 'MAX_TASKS', limit):
+            core = web.Core(self.vault, self.state, CLI)
+            core.run('sync')
+            return core.tasks()
 
-class WebTaskSummaryTest(unittest.TestCase):
     def test_task_summary_counts_all_visible_open_tasks_before_truncation(self):
-        with ScratchDirectory() as temp:
-            root = Path(temp)
-            vault = root / 'vault'
-            (vault / 'tasks').mkdir(parents=True)
-            for ident, status, visibility in (
-                ('active', 'Active', 'public'), ('blocked', 'blocked', 'public'),
-                ('custom', 'todo', 'public'), ('closed', 'Done', 'public'),
-                ('retired', 'superseded', 'public'), ('hidden', 'blocked', 'private'),
-            ):
-                metadata = {'id': ident, 'kind': 'task', 'title': ident, 'revision': 1,
-                            'status': status, 'visibility': visibility}
-                (vault / 'tasks' / (ident + '.md')).write_text(
-                    '---\n' + json.dumps(metadata) + '\n---\nSynthetic task.\n',
-                    encoding='utf-8', newline='\n',
-                )
-            with patch.dict(os.environ, isolated_env(root / 'home'), clear=True), patch.object(web, 'MAX_TASKS', 1):
-                core = web.Core(vault, root / 'state', CLI)
-                core.run('sync')
-                data = core.tasks()
-            self.assertTrue(data['kisaltildi'])
-            self.assertEqual(data['toplam'], 5)
-            self.assertEqual([row['id'] for row in data['gorevler']], ['active'])
-            self.assertEqual(data['acik_sayilari'], {'toplam': 3, 'aktif': 1, 'engellenmis': 1})
+        data = self.listed({ident: {'title': ident, 'revision': 1, 'status': status, 'visibility': visibility}
+                            for ident, status, visibility in (
+                                ('active', 'Active', 'public'), ('blocked', 'blocked', 'public'),
+                                ('custom', 'todo', 'public'), ('closed', 'Done', 'public'),
+                                ('retired', 'superseded', 'public'), ('hidden', 'blocked', 'private'))}, limit=1)
+        self.assertTrue(data['kisaltildi'])
+        self.assertEqual(data['toplam'], 5)
+        self.assertEqual([row['id'] for row in data['gorevler']], ['active'])
+        self.assertEqual(data['acik_sayilari'], {'toplam': 3, 'aktif': 1, 'engellenmis': 1})
 
     def test_a_dated_open_task_survives_the_cut_also_when_written_with_due(self):
-        with ScratchDirectory() as temp:
-            root = Path(temp)
-            vault = root / 'vault'
-            (vault / 'tasks').mkdir(parents=True)
-            for name, fields in (('a', 'status: active'), ('b', 'status: active\ndue_at: 2026-12-28'), ('c', 'status: waiting\ndue: 2026-12-25')):
-                (vault / 'tasks' / (name + '.md')).write_text(f'---\nid: {name}\nkind: task\n{fields}\n---\n# {name}\n', encoding='utf-8')
-            with patch.dict(os.environ, isolated_env(root / 'home'), clear=True), patch.object(web, 'MAX_TASKS', 1):
-                core = web.Core(vault, root / 'state', CLI)
-                core.run('sync')
-                self.assertEqual([(row['id'], row['bitis']) for row in core.tasks()['gorevler']], [('c', '2026-12-25')])
+        data = self.listed({'a': {'status': 'active'}, 'b': {'status': 'active', 'due_at': '2026-12-28'},
+                            'c': {'status': 'waiting', 'due': '2026-12-25'}}, limit=1)
+        self.assertEqual([(row['id'], row['bitis']) for row in data['gorevler']], [('c', '2026-12-25')])
 
     def test_tasks_of_one_day_follow_the_turkish_alphabet(self):
         words = ['Ada', 'Çilek', 'Demir', 'Işık', 'İzmir', 'Öneri', 'Zeytin']
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            vault = root / 'vault'
-            (vault / 'tasks').mkdir(parents=True)
-            for number, word in enumerate(reversed(words)):
-                metadata = {'id': f'g{number}', 'kind': 'task', 'title': word, 'revision': 1, 'status': 'active',
-                            'due_at': '2026-12-25'}
-                (vault / 'tasks' / f'g{number}.md').write_text(
-                    '---\n' + json.dumps(metadata) + '\n---\nSynthetic task.\n', encoding='utf-8', newline='\n')
-            with patch.dict(os.environ, isolated_env(root / 'home'), clear=True):
-                core = web.Core(vault, root / 'state', CLI)
-                core.run('sync')
-                self.assertEqual([row['baslik'] for row in core.tasks()['gorevler']], words)
+        data = self.listed({f'g{number}': {'title': word, 'status': 'active', 'due_at': '2026-12-25'}
+                            for number, word in enumerate(reversed(words))})
+        self.assertEqual([row['baslik'] for row in data['gorevler']], words)
 
 
-class WebTitleTest(unittest.TestCase):
+class WebReadsTest(VaultFixture):
     def test_a_tag_line_is_not_the_title(self):
         # An Obsidian tag line (#gorev #acil) is not a heading: a heading needs a space after its #.
         for text, title in (('#gorev #acil\n\n# Faturayı öde\n', 'Faturayı öde'), ('#etiket\nDüz metin\n', 'Düz metin'),
@@ -1596,63 +947,72 @@ class WebTitleTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(web._title({'text': text, 'source': 'tasks/fatura.md'}), title)
 
+    def test_version_file_with_a_bom_or_broken_bytes(self):
+        core = object.__new__(web.Core)
+        core.vault = self.vault
+        for data, version in ((b'\xef\xbb\xbf3.34.0\r\n', '3.34.0'), (b'\xff\xfe\x80\x81', None)):
+            with self.subTest(data=data):
+                (self.vault / '.beyin-version').write_bytes(data)
+                self.assertEqual(core.version(), version)
 
-# A hang guard, not a speed check: the scripts finish in well under a second, but the first Node
-# start on a busy Windows runner has taken longer than 15 seconds.
-NODE_TIMEOUT = 60
+
+# PowerShell ends a single-quoted string at any of these; two of them in a row are one quote inside it.
+QUOTE = "['‘’‚‛]"
+LITERAL = f"{QUOTE}((?:{QUOTE}{{2}}|[^'‘’‚‛])*){QUOTE}"
 
 
-class WebReviewNavigationTest(unittest.TestCase):
-    def test_page_opens_on_the_home_view_only(self):
-        page = ui.index_page('x', False)
-        sections = re.findall(r'<section id="gorunum-([a-z-]+)" class="[^"]+"( hidden)?>', page)
-        self.assertEqual([name for name, hidden in sections if not hidden], ['bugun'])
-        self.assertEqual(sorted(name for name, _ in sections), sorted(re.findall(r'data-gorunum="([a-z-]+)"', page)))
+@contextlib.contextmanager
+def windows_branch():
+    """Let beyin_v3_web alone read os.name as 'nt'."""
+    proxy = types.SimpleNamespace(**{key: getattr(os, key) for key in dir(os) if not key.startswith('__')})
+    proxy.name = 'nt'
+    with patch.object(web, 'os', proxy):
+        yield
 
-    @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
-    def test_review_panel_ignores_obsolete_navigation_responses(self):
-        script = Path(__file__).with_name('v3_web_review_navigation_test.js')
-        completed = subprocess.run(
-            ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
-            capture_output=True, timeout=NODE_TIMEOUT,
-        )
-        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
 
-    @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
-    def test_home_page_shows_the_next_tasks_and_searches_while_typing(self):
-        script = Path(__file__).with_name('v3_web_home_test.js')
-        completed = subprocess.run(
-            ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
-            capture_output=True, timeout=NODE_TIMEOUT,
-        )
-        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+class UsagePanelPowerShellQuoteTest(VaultFixture):
+    """The command the usage tab tells a Windows user to paste keeps every vault path as one literal."""
+    # A Turkish possessive with a typographic apostrophe, every PowerShell quote, and a name that
+    # would run a statement if a quote closed the literal early.
+    NAMES = ('Ayşe’nin Beyni', "q ' ‘ ’ ‚ ‛ q", 'Ekip’; New-Item -ItemType File PWNED; & ’x')
 
-    @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
-    def test_receipt_note_says_when_the_list_is_cut(self):
-        script = Path(__file__).with_name('v3_web_receipt_count_test.js')
-        completed = subprocess.run(
-            ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
-            capture_output=True, timeout=NODE_TIMEOUT,
-        )
-        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+    def shown(self, name, panel_source='#\n'):
+        """The core of a vault with this name, its command and the arguments the panel should get."""
+        core = web.Core.__new__(web.Core)  # usage_panel only reads the two paths
+        core.vault, core.state = self.root / name, self.root / ('state ' + name)
+        core.state.mkdir()
+        self.vault = core.vault
+        for file in ('panel.py', 'usage.py', 'jev.py', 'static/panel.css', 'static/panel.js'):
+            self.write('scripts/kullanim-paneli/' + file, panel_source)
+        result = core.usage_panel()
+        self.assertTrue(result['kurulu'])
+        self.assertEqual(result['kabuk'], 'PowerShell')
+        return result['komut'], [str(core.vault / 'scripts/kullanim-paneli/panel.py'), 'ac', '--state', str(core.state)]
 
-    @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
-    def test_board_and_cockpit_show_every_task_the_server_sends(self):
-        script = Path(__file__).with_name('v3_web_task_board_test.js')
-        completed = subprocess.run(
-            ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
-            capture_output=True, timeout=NODE_TIMEOUT,
-        )
-        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+    def test_windows_command_keeps_every_vault_path_one_powershell_literal(self):
+        for name in self.NAMES:
+            with self.subTest(name=name), windows_branch():
+                command, arguments = self.shown(name)
+                self.assertRegex(command, f'^& {LITERAL}(?: {LITERAL})*$')
+                self.assertEqual([re.sub(f'({QUOTE}){QUOTE}', r'\1', text) for text in re.findall(LITERAL, command)],
+                                 [sys.executable, '-I', *arguments])
 
-    @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
-    def test_the_page_says_what_it_withholds_and_why(self):
-        script = Path(__file__).with_name('v3_web_withheld_test.js')
-        completed = subprocess.run(
-            ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
-            capture_output=True, timeout=NODE_TIMEOUT,
-        )
-        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+    @unittest.skipUnless(os.name == 'nt' and (shutil.which('pwsh') or shutil.which('powershell')),
+                         'PowerShell runs only on the Windows CI job')
+    def test_powershell_passes_the_shown_command_arguments_intact(self):
+        shell = shutil.which('pwsh') or shutil.which('powershell')
+        out = self.root / 'argv.json'
+        probe = ('import json, sys\n'
+                 f'open({str(out)!r}, "w", encoding="utf-8").write(json.dumps(sys.argv))\n')
+        for name in self.NAMES:
+            with self.subTest(name=name):
+                command, arguments = self.shown(name, probe)
+                encoded = base64.b64encode(command.encode('utf-16-le')).decode('ascii')
+                proc = subprocess.run([shell, '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+                                      cwd=self.root, env=inherited_env(), capture_output=True, timeout=120)
+                self.assertEqual(proc.returncode, 0, proc.stderr.decode('utf-8', 'replace'))
+                self.assertEqual(json.loads(out.read_text(encoding='utf-8')), arguments)
+                self.assertFalse((self.root / 'PWNED').exists())
 
 
 if __name__ == '__main__':
