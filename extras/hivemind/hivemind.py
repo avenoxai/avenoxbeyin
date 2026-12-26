@@ -1942,7 +1942,8 @@ def taslak_gonder(kovan, ben, kimlik, kaynak, kayit_yolu):
     defter = tur_ == "defter"
     if defter:
         islem, metin, baslik = metin, baslik, None
-        gizli_tara(metin)
+        if islem != "sil":
+            gizli_tara(metin)
         ozet = hashlib.sha256(json.dumps(["defter", islem, metin, taban], ensure_ascii=False).encode("utf-8")).hexdigest()
         beklenen_yol = "%s/%s.md" % (DEFTER, ben)
     else:
