@@ -1608,7 +1608,7 @@ _STRICT_FILLER_SURFACES = frozenset((
     "notlarimizdaki", "notlardaki", "kayitlarda", "kayitlarimda",
 ))
 # Topics on their own ("var" is a keyword), wrappers only right after "ne"/"neler".
-_STRICT_QUESTION_ENDINGS = frozenset(("var", "yaziyor"))
+_STRICT_QUESTION_ENDINGS = frozenset("var yaziyor yazmisim yazmistim yazmistik yazdim yazdik biliyorsun".split())
 _NOTE_SURFACES = frozenset(word for word in _STRICT_FILLER_SURFACES if word.startswith(("notlar", "kayitlar")))
 _ABOUT_SURFACES = frozenset(("hakkinda", "hakkindaki", "konusunda", "konusundaki"))
 # bu, şu, o and their case forms, unfolded: "su" is water and Suna is a name.
