@@ -365,6 +365,7 @@ class DoctorMessageTest(InstalledCase):
         lines = self.beyin('doctor', '--human').splitlines()
         self.assertEqual(lines[0], 'Notlarınız henüz okunmadı. Okumak için: ' + PY + ' beyin.py sync')
         self.assertIn('/hooks', lines[1])
+        self.assertIn('Settings > Hooks', lines[1])
         report = self.data('doctor')
         self.assertIs(report['first_sync_done'], False)
         self.assertEqual((report['privacy']['private_notes'], report['privacy']['remote_only_notes']), (None, None))

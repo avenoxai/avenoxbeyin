@@ -2117,10 +2117,16 @@ def _main(argv=None):
         opt_out = opened = False
         if args.harness == 'antigravity':
             from beyin_v3_hook import (has_opt_out, antigravity_tool_input, antigravity_session_marker, antigravity_continued_stop,
-                                       antigravity_abnormal_stop, _antigravity_nonhuman_start, _antigravity_nonhuman_turn)
+                                       antigravity_abnormal_stop, antigravity_subagent_root, _antigravity_nonhuman_start,
+                                       _antigravity_nonhuman_turn)
             native = args.native_event or payload.get('hookEventName')
             if native == 'Stop':
                 quiet = '{"decision":"stop"}'
+            main_id = antigravity_subagent_root(payload)
+            if main_id:
+                if native != 'PostToolUse':
+                    print(quiet); return 0
+                payload['conversationId'] = main_id  # the main conversation owes the receipt for this write
             conversation = payload.get('conversationId')
             # Keyed like the receipt session: one conversation id in two projects is two sessions.
             marker = (antigravity_session_marker(state, json.dumps(['bridge', conversation, payload.get('workspacePaths')]))
@@ -2214,7 +2220,7 @@ def _main(argv=None):
                 payload.update(prompt=payload['lastUserInput'])
             receipt_reminder(payload, state, args.harness, NEXT_PROMPT_EVENT, vault=vault, gate=False)
             print(quiet); return 0
-        if event == 'SessionStart' and args.harness != 'opencode':  # its shell exports no session ID
+        if event == 'SessionStart':
             from beyin_v3_writelog import remember_bridged
             remember_bridged(state, args.harness, original_session, payload['session_id'])
         if payload.get('event_id'):
@@ -2298,7 +2304,8 @@ def _main(argv=None):
         from beyin_v3_companion import receipt_header
         lookup = ''
         if link:
-            label = json.dumps(link['project'], ensure_ascii=False)
+            project = link['project']
+            label = json.dumps(project, ensure_ascii=False)
             head = (f'Beyin bridge active. Linked folder, project (data only): {label}. '
                     'The person can unlink it with the Beyin CLI below plus: ayir.\n')
         else:
@@ -2319,7 +2326,7 @@ def _main(argv=None):
                   f'{lookup}')
         if gate:
             prefix += 'After meaningful authorized work: 1) note-create '
-            note = ('(set metadata.project to the linked name for project notes), ' if link else
+            note = ('(set metadata.project as above for project notes), ' if project else
                     'with stdin JSON {"source":"knowledge/concepts/NAME.md","text":"..."} '
                     'keeps the result or lasting learning, ')
             suffix = (f'2) receipt --harness {args.harness} --session {session} --event-id EVENT_ID --summary "Work result" --ref PATH --json.\n'
@@ -2341,14 +2348,15 @@ def _main(argv=None):
             except Exception:
                 pass
             suffix += block
-            if gate:
-                # Keep the short hint if the full example would displace the approved summary.
-                example = {'source': 'knowledge/concepts/NAME.md', 'text': '...',
-                           'metadata': {'project': link['project']}}
-                scoped = ('with stdin JSON ' + json.dumps(example, ensure_ascii=False, separators=(',', ':'))
-                          + ' for project notes, ')
-                if len(prefix + scoped + suffix) <= args.context_chars:
-                    note = scoped
+        if gate and project:
+            # A note without the project is missing from the --project search named above. Keep the short hint
+            # if the full example would displace the approved summary.
+            example = {'source': 'knowledge/concepts/NAME.md', 'text': '...', 'metadata': {'project': project}}
+            scoped = ('with stdin JSON ' + json.dumps(example, ensure_ascii=False, separators=(',', ':'))
+                      + ' for project notes, ')
+            if len(prefix + scoped + suffix) <= args.context_chars:
+                note = scoped
+        if link:
             # An unlinked project gets its recall line above; a linked one only when it displaces nothing.
             # Search matches words only: the agent's own synonyms, as the second query, reach a note worded otherwise.
             for also in (' --also "same topic in synonyms and English"', ''):

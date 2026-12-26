@@ -60,7 +60,7 @@ Ajan resmi paketi indirir, bozulmadan indiğini kontrol eder ve kurar. İndirme,
 
 **Oldu mu?** Aynı sohbette örnek sorunun cevabını ve altında dosyanın adını görürsün, örneğin `notes/ornek-piknik.md`. Görmezsen şunu yaz: “Beyin'i kontrol et. Örnek notu yeniden yazmadan ara, bulamazsan söyle.” Örnek dosyayı sonra silebilirsin.
 
-**Sonraki sohbetler:** Hep aynı klasörü aç, Beyin yeni sohbette ilgili notlarını kendisi getirir. Codex'te bunun için bir kez `/hooks` yaz ve listedeki Beyin komutlarını onayla.
+**Sonraki sohbetler:** Hep aynı klasörü aç, Beyin yeni sohbette ilgili notlarını kendisi getirir. Codex'te bunun için bir kez terminalde `/hooks` yaz ya da masaüstünde `Settings > Hooks` bölümünü aç ve listedeki Beyin komutlarını onayla.
 
 <details>
 <summary><strong>Terminalden kendim kurmak istiyorum</strong></summary>
@@ -133,7 +133,7 @@ Kendi skill'lerin sessizce ezilmez. **İsteğe bağlı paketleri** kurucu getirm
 | İstemci | Kurulum sonrası |
 | --- | --- |
 | **Claude Code** | Vault klasöründe yeni oturum aç. |
-| **Codex** | Yeni hook tanımlarını `/hooks` ile incele; yeni oturum aç. |
+| **Codex** | Yeni hook tanımlarını terminalde `/hooks`, masaüstünde `Settings > Hooks` ile incele; yeni oturum aç. |
 | **Cursor masaüstü** | Kasa klasörünü aç. Cursor, Claude ayarlarını kullanabilir. Notların sohbete otomatik geldiği henüz doğrulanmadı. [Ayarı kontrol et](docs/v3/PLATFORM-TESTS.md#cursor) |
 | **Google Antigravity** | Vault'u workspace olarak aç ve klasöre güven. [Kurulum](SETUP-V3.md) |
 | **Kiro** | Hook'ları incele; yeni oturum aç. [Rehber](docs/v3/KIRO.md) |

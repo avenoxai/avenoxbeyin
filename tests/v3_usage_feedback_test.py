@@ -352,6 +352,16 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
         self.assertEqual(self.cli("feedback", "quartz", "wrong", CLAUDE_CODE_SESSION_ID="topic").returncode, 0)
         self.assertNotIn("local_feedback", self.hook("topic", "next", prompt))
 
+    def test_the_session_in_the_hint_works_when_a_receipt_line_follows_it(self):
+        self.note("ev.md", "ev", "salon 270 e 340 olabilir ölçü fotosu sarı albüm")
+        self.assertEqual(self.cli("sync").returncode, 0)
+        self.assertIn("sarı albüm", self.hook("room", "ask", "salon ölçüsü neydi"))
+        reply = self.hook("room", "correct", "yanlış ya 370 e 340 salona düzelt")
+        self.assertIn("Receipt session=", reply)
+        session = reply.split("--session ")[1].split()[0]
+        result = self.cli("feedback", "ev", "wrong", "--session", session)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_hint_rechecks_current_visibility_and_context_preference(self):
         source = "knowledge/Calypso.md"
         query = "Calypso calibration owner"

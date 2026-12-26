@@ -10587,8 +10587,18 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         if info is not None and (_is_link(info) or not stat.S_ISREG(info.st_mode)):
             skipped.append(folder_skill.relative_to(vault).as_posix())
             continue
-        if info is not None and SKILL_MARK not in skill.read_text(encoding='utf-8', errors='ignore'):
+        current = b'' if info is None else skill.read_bytes()
+        if info is not None and SKILL_MARK.encode() not in current:
             continue  # the user's own skill with this name stays untouched
+        if current and current.replace(b'\r\n', b'\n') != text.encode('utf-8'):
+            try:  # the user's edits stay in the backup folder, beside the skills root
+                backups = _local_only(vault, skills.parent / '.skill-backups')
+            except _LinkedFolder:
+                skipped.append(folder_skill.relative_to(vault).as_posix())
+                continue
+            backup = Path(tempfile.mkdtemp(prefix='.v3-backup-beyin-yakala-', dir=backups)) / 'SKILL.md'
+            write_file(backup, current)
+            done.setdefault('skill_yedegi', []).append(backup.relative_to(vault).as_posix())
         _atomic_text(skill, text)
         ours = ours or root == '.agents'
         done['skill'].append(skill.relative_to(vault).as_posix())
@@ -16156,6 +16166,8 @@ def human(result, command):
         if result.get('skill_atlandi'):
             lines.append('UYARI: skill yazilmadi (sembolik bag ya da vault disina cikan yol, dokunulmadi): ' +
                          ', '.join(result['skill_atlandi']))
+        if result.get('skill_yedegi'):
+            lines.append('Skill yenilendi, onceki hali burada: ' + ', '.join(result['skill_yedegi']))
         if result.get('onceki_klasorde_kalan'):
             lines.append('UYARI: ' + str(result['onceki_klasorde_kalan']) + ' kart eski klasorde kaldi (' + result['onceki_klasor'] +
                          '); tasinmadi. Islenmeleri icin yeni klasore tasi: ' + result['klasor'])

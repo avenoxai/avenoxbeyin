@@ -111,6 +111,16 @@ class HomepageRollbackGuardTest(unittest.TestCase):
         self.assertEqual(sum(f'notes/Sayfa{index}.md' in message for index in range(7)), 5)
         self.assertIn('2 more', message)
 
+    def test_block_names_all_five_notes_whatever_marks_them(self):
+        # The first marker starts five bytes before the end of the first MiB the scan reads.
+        notes = {'split.md': 'x' * (1024 * 1024 - 5) + '<!-- beyin-field:{} -->',
+                 'damaged.md': '---\n{"workspace_homepage": true,}\n---\n',
+                 'case.MD': '---\nworkspace_homepage: true\n---\n',
+                 'one.md': '<!-- beyin-homepage-create:1 -->', 'two.md': '<!-- beyin-field:{} -->'}
+        for name, text in notes.items():
+            self.write(name, text)
+        self.assertNotIn(' more)', self.assert_blocked(*notes))
+
     @unittest.skipUnless(hasattr(os, 'mkfifo'), 'FIFOs are a POSIX file type')
     def test_fifo_named_markdown_does_not_hang_rollback(self):
         self.write('notes/Page.md', 'Human note.\n')

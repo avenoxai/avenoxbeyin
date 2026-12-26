@@ -58,6 +58,19 @@ class YakalaKiroUninstallTest(unittest.TestCase):
         self.assertNotIn('.kiro/skills/beyin-yakala', removed['kaldirilan'])
         self.assertEqual(kiro_skill.read_text(encoding='utf-8'), custom)
 
+    def test_kur_saves_an_edited_skill_before_replacing_it(self):
+        self.cli('yakala', 'kur', '--kisayol-yok')
+        skill = self.vault / '.agents/skills/beyin-yakala/SKILL.md'
+        stock = skill.read_bytes()
+        self.assertNotIn('skill_yedegi', self.cli('yakala', 'kur', '--kisayol-yok'))
+        edited = stock + '\nÖnce kitap notlarımı işle.\n'.encode()
+        skill.write_bytes(edited)
+        result = self.cli('yakala', 'kur', '--kisayol-yok')
+        self.assertEqual(skill.read_bytes(), stock)
+        backups = list(self.vault.glob('.agents/.skill-backups/*/SKILL.md'))
+        self.assertEqual([backup.read_bytes() for backup in backups], [edited])
+        self.assertEqual(result['skill_yedegi'], [backups[0].relative_to(self.vault).as_posix()])
+
 
 if __name__ == '__main__':
     unittest.main()

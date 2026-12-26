@@ -1073,7 +1073,8 @@ def doctor_opening_lines(result, attention_count, py_cmd):
         lines = ['Her şey yolunda; sırada ilk oturumu açmak var.' if unopened else 'Her şey yolunda; yapmanız gereken bir şey yok.']
     if unopened:
         lines.append('İlk adım: bu klasörü Claude Code ya da Codex ile açıp bir mesaj yazın. Codex kancalar için onay ister: '
-                     '/hooks yazıp Beyin kancalarını onaylayın, onaya kadar otomatik hafıza çalışmaz.')
+                     'terminalde /hooks yazıp, masaüstünde Settings > Hooks bölümünü açıp Beyin kancalarını onaylayın, '
+                     'onaya kadar otomatik hafıza çalışmaz.')
     return [line for line in lines if line]
 
 
@@ -2900,7 +2901,7 @@ def human_result(result, command, installed_version=None):
 
 # Hook definition file -> the step its client needs before the new hooks run (SETUP-V3.md step 5).
 TRUST_REVIEW = {
-    '.codex/hooks.json': 'Codex: /hooks güven incelemesi',
+    '.codex/hooks.json': 'Codex: /hooks (masaüstünde Settings > Hooks) güven incelemesi',
     '.kiro/hooks/beyin-v3.json': 'Kiro: Agent Hooks paneli veya CLI /hooks incelemesi',
     '.agents/hooks.json': 'Antigravity: vault klasörüne güven',
     '.claude/settings.local.json': 'Claude Code: ek inceleme yok',

@@ -18,7 +18,7 @@ Ajan işin sonunda kaydı `python3 beyin.py receipt --harness omp ...` ile yazar
 
 | OMP olayı | Beyin olayı |
 | --- | --- |
-| `session_start`, `reason: new` olan `session_switch` | `SessionStart`; açılış bağlamı ilk isteme kadar bekletilir |
+| `session_start`, `reason: new` olan `session_switch`, `/clear` sonrası `session_clear` | `SessionStart`; açılış bağlamı ilk isteme kadar bekletilir |
 | `before_agent_start` | `UserPromptSubmit`; bağlam bu istemle birlikte verilir |
 | `edit`, `write`, `ast_edit` için `tool_result` (hata verip dosya değiştirmeyen çağrı hariç) | `PostToolUse` |
 | `session_stop` | `Stop` |

@@ -5,13 +5,17 @@ hands the journal to recover(). The steps the first run would have taken after t
 the component exclusions to .beyin-exclusions.json and creating the companion notes) must still
 happen; otherwise the next update no longer knows a component was excluded and installs it.
 """
+import base64
+import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
+from v3_in_process import install_here
 from v3_package_helpers import ROOT, ScratchDirectory, build_package, isolated_env
 
 INSTALLER = ROOT / 'scripts/install_v3.py'
@@ -127,6 +131,33 @@ class ResumedInstallEpilogueTest(unittest.TestCase):
         again = self.run_installer()
         self.assertEqual(again['status'], 'installed')
         self.assertEqual(again['excluded_components'], ['launchers'])
+
+    def test_a_resumed_uninstall_saves_both_edits_made_in_the_same_second(self):
+        def encoded(data):
+            return base64.b64encode(data).decode('ascii')
+        self.state.mkdir()
+        original = b'<!-- beyin-v3:start -->\nstock\n<!-- beyin-v3:end -->\n'
+        item = dict(original=None, installed_content=encoded(original), installed_hash=hashlib.sha256(original).hexdigest())
+        (self.state / 'v3-install.json').write_bytes(json.dumps({'files': {'AGENTS.md': item}}).encode())
+        # The uninstall stopped after its journal was written, and the user edited the block meanwhile.
+        operation = dict(scope='vault', name='AGENTS.md', old=encoded(original), new=None)
+        journal = self.state / 'update-journal.json'
+        journal.write_text(json.dumps(dict(schema=1, vault=str(self.vault), direction='uninstall',
+                                           operations=[operation])), encoding='utf-8')
+        edited = original.replace(b'stock', b'Kendi metnim')
+        (self.vault / 'AGENTS.md').write_bytes(edited)
+        first = self.state / 'changed-files/20261225-120000/AGENTS.md'
+        first.parent.mkdir(parents=True)
+        first.write_bytes(b'first')
+        with patch('time.strftime', return_value=first.parent.name):
+            result = install_here(self.vault, self.state, self.env, '--uninstall', '--restore-changed')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        saved = json.loads(result.stdout)['restored_changed']
+        self.assertEqual(saved['files'], ['AGENTS.md'])
+        self.assertEqual((Path(saved['folder']) / 'AGENTS.md').read_bytes(), edited)
+        self.assertEqual(first.read_bytes(), b'first')
+        self.assertFalse(journal.exists())
+        self.assertFalse((self.vault / 'AGENTS.md').exists())
 
     def test_an_unknown_component_is_refused_before_the_journal_is_touched(self):
         self.interrupted()

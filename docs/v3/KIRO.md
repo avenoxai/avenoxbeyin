@@ -40,6 +40,7 @@ Hook model çağırmaz ve sohbeti arşivlemez. Hata olursa Kiro bağlamsız deva
 
 - Kabuk komutuyla değişen dosyada `PostToolUse` çalışmaz. Değişikliği sonraki mesaj veya `beyin.py sync` alır.
 - `SessionEnd` bağlı değildir: Kiro belgelerine göre yalnız CLI V3'te vardır. Kiro CLI 3.14.0 `PreCompact`, `PostCompact`, `SubagentStop` ve `PermissionRequest` olaylarını da tanır (25 Aralık 2026'da kurulu programda görüldü); IDE'nin bunları kabul edip etmediği bilinmediği için kurulum kullanmaz.
+- [Kiro CLI 3.6 ve sonrası](https://kiro.dev/changelog/cli/3-6/) 3.000 karakteri aşan hook çıktısını dosyaya taşır ve ajana yalnız başını gösterir; açılış tek parça gelsin istersen `python3 beyin.py preferences --companion-context-chars 2500` çalıştır (kasadaki bütün istemcilerin açılışı kısalır).
 - Eski IDE 0.x (`.kiro.hook`) ve CLI 2.x profil hook'ları desteklenmez.
 - Özel Kiro agent profili skill'leri kendiliğinden yüklemeyebilir. Profilin `resources` ayarına `skill://.kiro/skills/*/SKILL.md` ve gerekirse `file://AGENTS.md` ekle.
 - Testler kurulan dosyaları ve hook yanıtlarını denetler. Gerçek Kiro CLI 3.14.0 dört hook'u da yükledi, ama giriş yapılmadığı için hiçbiri çalışırken görülmedi: [canlı denemeler](LIVE-CLIENTS.md).

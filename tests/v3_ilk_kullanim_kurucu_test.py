@@ -861,7 +861,7 @@ class FirstMessagesTest(Case):
         code, said = terminal()
         self.assertEqual(code, 0, said)
         self.assertNotIn('{', said)
-        for part in ('Beyin kuruldu: ' + str(self.old), 'Aranmayan klas\u00f6rler: Finans', '/hooks', 'uygulamada a\u00e7'):
+        for part in ('Beyin kuruldu: ' + str(self.old), 'Aranmayan klas\u00f6rler: Finans', '/hooks', 'Settings > Hooks', 'uygulamada a\u00e7'):
             self.assertIn(part, said)
         code, said = terminal('--uninstall')
         self.assertEqual(code, 0, said)

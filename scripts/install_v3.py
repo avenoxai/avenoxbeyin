@@ -181,6 +181,7 @@ V2_STOCK_DOCTOR_HASHES = (
     "26aa6e9a473004dfaba981e1827deec7b99e92335423f9db9ccf1d90a51b85f7",  # Windows: an existing vault goes to V3
 )
 RETIRED_STUB = b"# BEYIN_V3_LEGACY_RETIRED: canonical source runtime owns new outcomes.\n"
+SHELL_HEADER = b"#!/bin/sh\n"  # comes before the stub in a retired .sh runner
 
 
 # User-owned starter embedded in an already-allowed package file. Old V3 updaters
@@ -875,7 +876,11 @@ def semantic_unchanged(name, baseline, current, previous, kept=(), user_excluded
         if name in (".claude/settings.local.json", ".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json"):
             def owned(raw):
                 data = json.loads(raw)
-                if name == ".agents/hooks.json": return data.get("beyin-v3")
+                if name == ".agents/hooks.json":
+                    group = data.get("beyin-v3")
+                    if isinstance(group, dict):
+                        group.pop("enabled", None)  # Antigravity's own on/off switch is the user's choice
+                    return group
                 if name == ".codex/hooks.json":
                     # Treat only the bounded opening opt-in as user configuration.
                     for group in data.get("hooks", {}).get("SessionStart", []):
@@ -1845,7 +1850,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         path = vault / name
         if path.exists() and name not in manifest['files']:
             stub = RETIRED_STUB + (b'raise SystemExit(0)\n' if name.endswith('.py') else b'exit 0\n')
-            if name.endswith('.sh'): stub = b'#!/bin/sh\n' + stub
+            if name.endswith('.sh'): stub = SHELL_HEADER + stub
             current = path.read_bytes()
             # The stub itself is no customization: another machine's install retired it and a
             # synced vault brought it here, where this machine has no record of it.
@@ -1995,8 +2000,8 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                     elif not (managed_handler(h, previous, kept, vault, foreign(name, event))
                               or encoded_beyin_hook(h, vault, foreign(name, event))):
                         remaining.append(h)
-                if remaining:
-                    cleaned.append(dict(group, hooks=remaining))
+                if remaining or not group.get("hooks"):  # a hook pasted without its inner list is the user's text
+                    cleaned.append(dict(group, hooks=remaining) if remaining else group)
             hooks[event] = cleaned
         for event in ("SessionStart", "UserPromptSubmit", "Stop", "PostToolUse", "PreCompact", "SessionEnd"):
             timeout = 3 if event == "SessionEnd" else (20 if os.name == "nt" else 5)
@@ -2036,10 +2041,13 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     path = vault / ".claude/settings.json"
     if ".claude/settings.json" not in inactive and held(path) is not None:
         data = read_hook_file(path)
+        before = jbytes(data)
         for event, groups in data.get("hooks", {}).items():
-            data["hooks"][event] = [dict(group, hooks=remaining) for group in groups
-                                     if (remaining := [h for h in group.get("hooks", []) if not managed_handler(h, manifest.get("commands", []), kept, vault, foreign(".claude/settings.json", event))])]
-        add(".claude/settings.json", jbytes(data))
+            data["hooks"][event] = [dict(group, hooks=remaining) if remaining else group for group in groups
+                                     if (remaining := [h for h in group.get("hooks", []) if not managed_handler(h, manifest.get("commands", []), kept, vault, foreign(".claude/settings.json", event))])
+                                     or not group.get("hooks")]
+        # Nothing to retire: the shared file keeps its bytes, formatting and line endings included.
+        add(".claude/settings.json", merge_inputs[path.resolve()] if jbytes(data) == before else jbytes(data))
         hook_views[".claude/settings.json"] = data
     path = vault / ".agents/hooks.json"
     data = read_json_for_merge(path, "{}")
@@ -2052,7 +2060,8 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                                        or ".agents/hooks.json" in manifest.get("files", {})):
             add(".agents/hooks.json", jbytes(data))
     else:
-        managed = {}
+        group = data.get("beyin-v3")
+        managed = {"enabled": group["enabled"]} if isinstance(group, dict) and "enabled" in group else {}
         # SessionStart runs once per conversation; PreInvocation's invocationNum restarts at 0 on every
         # user message, so it serves per-message retrieval (#903). PostToolUse is the one grouped event:
         # its handlers sit under a tool-name matcher (the hook's ANTIGRAVITY_EDIT_MATCHER).
@@ -2195,7 +2204,7 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
         # A managed file that already holds the planned bytes (line endings aside) has nothing to
         # lose: another machine synced it here (#112, #189), so this install's record differs.
         # Any other byte, BOM or whitespace included, still goes through the conflict check.
-        already = planned[name] is not None and line_endings_only(planned[name], current)
+        already = line_endings_only(planned[name], current)
         if path in deleted:
             if planned[name] is not None: restored.append(name)
         elif item and current is None and restore_deleted and name not in USER_REGION_FILES:
@@ -2211,7 +2220,7 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
             else:
                 conflicts.append("Reinstall conflict: managed file changed " + name +
                                  " (" + conflict_case(current) + ")")
-        elif not item and current is not None and not line_endings_only(planned[name], current):
+        elif not item and current is not None and not already:
             semantic = name in ("AGENTS.md", "CLAUDE.md", ".claude/settings.local.json", ".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json", ".codex/config.toml", ".beyin-version")
             legacy = (current_hash in legacy_skill_hashes.get(name, []) or
                       stock_legacy_runner(name, current_hash, legacy_hashes.get(name)))
@@ -2445,7 +2454,7 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
     # Bytecode is a disposable cache that Python rebuilds from the verified source, so it needs
     # no journal: removing it first means the next run cannot load anything but those bytes.
     for path in stale_bytecode:
-        path.unlink(missing_ok=True)
+        file_errors.remove_file(path)
     for folder in sorted({path.parent for path in stale_bytecode}):
         try:
             folder.rmdir()
@@ -2945,7 +2954,8 @@ def install_lines(result, vault):
     lines.append("Şimdi bu klasörü Claude Code, Codex ya da kullandığın uygulamada aç ve yeni bir sohbet başlat.")
     if "Core.md" in companion.get("created", ()):
         lines.append("İlk mesajın şu olabilir: Beni tanımak için birkaç kısa soru sor ve cevaplarımı Beyin'e kaydet.")
-    lines.append("Codex kullanıyorsan ilk sohbette /hooks yaz ve Beyin kancalarını onayla; onaya kadar hafıza kendiliğinden gelmez.")
+    lines.append("Codex kullanıyorsan ilk sohbette /hooks yaz, masaüstünde Settings > Hooks bölümünü aç ve Beyin kancalarını onayla; "
+                 "onaya kadar hafıza kendiliğinden gelmez.")
     if result.get("elevated_shell_warning"):
         lines.append("Dikkat: " + result["elevated_shell_warning"])
     rest = {key: value for key, value in result.items() if key not in SAID_IN_LINES and value}
@@ -2979,7 +2989,8 @@ def at_terminal(stream):
 
 
 def plan_report(plan):
-    retire = sorted(name for name, content in plan["planned"].items() if content is not None and content.startswith(RETIRED_STUB))
+    retire = sorted(name for name, content in plan["planned"].items()
+                    if content is not None and content.removeprefix(SHELL_HEADER).startswith(RETIRED_STUB))
     files = plan["manifest"]["files"]
     return {"status": "plan", "version": plan["manifest"]["version"],
             "hook_ownership": plan["hook_ownership"],

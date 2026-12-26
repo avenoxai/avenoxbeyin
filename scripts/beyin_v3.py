@@ -1011,6 +1011,8 @@ def unsearched_hint(folders, deeper):
 # How a state folder this client may not write to shows in a context answer (source_sync.reason).
 STATE_NOT_WRITABLE_CONTEXT = ("Bu ortamda Beyin'in kayıt klasörüne yazılamıyor (sandbox ya da izin). Arama son okunan "
                               "notlarla yapıldı; o zamandan beri değişen notlar eksik olabilir.")
+STATE_HELD_CONTEXT = ("Beyin'in bir kayıt dosyasını şu an başka bir program kullanıyor (virüs tarayıcı, OneDrive). Arama son "
+                      "okunan notlarla yapıldı; yeni değişiklikler için biraz sonra yeniden deneyin.")
 
 
 def state_writable(state):
@@ -4916,7 +4918,8 @@ def main(argv=None, return_result=False, outside_check=True):
                 return sorted(word for word in words
                               if engine._stem(word) not in engine.STOPWORDS | covered | written)
 
-            hints = [STATE_NOT_WRITABLE_CONTEXT] if context_refusal is not None else []
+            hints = [] if context_refusal is None else [
+                STATE_HELD_CONTEXT if getattr(context_refusal, "winerror", None) in (32, 33) else STATE_NOT_WRITABLE_CONTEXT]
             if not args.jev and also is None and result.get('abstained'):
                 import beyin_v3_preferences as preferences
                 try:

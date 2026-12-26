@@ -126,6 +126,8 @@ WORKER_SPAWN_REFUSED_NOTE = (
     "V3 could not start its sync worker in this client (sandbox or permissions); automatic sync cannot "
     "run here, so this context comes from the previous index. Refresh it by running `beyin.py sync` from "
     "a client that can write state.\n")
+FILE_HELD_NOTE = ("Another program (a virus scanner, OneDrive) holds a V3 file right now, so this context comes from the "
+                  "previous index. The next message tries again.\n")
 # Refusals that mean "this client may not write here", not "the sync failed": the existing index is
 # still readable afterwards. A full disk or an I/O error has its own failure path (#417).
 PERMISSION_REFUSALS = frozenset({errno.EPERM, errno.EACCES, errno.EROFS})
@@ -178,7 +180,8 @@ BRIDGE_RECEIPT_REMINDER = (
     "Beyin bridge: files were edited in this external project session but no receipt was written after "
     "the edits. Beyin CLI for this project: {cli}\n"
     "If the work is done: 1) keep its result or lasting learning in the vault with note-create "
-    '(stdin JSON {{"source": "knowledge/concepts/NAME.md", "text": "..."}}; a new concept also gets one line in '
+    '(stdin JSON {{"source": "knowledge/concepts/NAME.md", "text": "..."}}, plus "metadata": {{"project": "NAME"}} '
+    "if the session start named a project; a new concept also gets one line in "
     "knowledge/index.md through note-read and note-edit), 2) then receipt --harness {harness} --session {session} "
     '--event-id EVENT_ID --summary "Work result" --ref PATH --json, where PATH is that note or another existing '
     "vault-relative source. Receipt session={session}."
@@ -265,6 +268,11 @@ def permission_refused(exc):
     if getattr(exc, "winerror", None) in (5, 19):  # ERROR_ACCESS_DENIED, ERROR_WRITE_PROTECT
         return True
     return exc.errno in PERMISSION_REFUSALS
+
+
+def refusal_note(exc, note):
+    """`note`, unless Windows only said that another program holds the file (WinError 32 or 33, also EACCES)."""
+    return FILE_HELD_NOTE if getattr(exc, "winerror", None) in (32, 33) else note
 
 
 def record_error(state, exc):
@@ -1538,6 +1546,14 @@ def antigravity_latest_checkpoint(transcript_path):
     return latest
 
 
+def antigravity_subagent_root(payload):
+    """The main conversation of a sub-agent's event, or None. Antigravity names it in every event."""
+    root = payload.get('rootConversationId')
+    if (isinstance(root, str) and root and root != payload.get('conversationId')
+            and os.environ.get('BEYIN_V3_FILTER_HARNESS_TURNS') != '0'):
+        return root
+
+
 def _antigravity_nonhuman_turn(payload, event):
     if os.environ.get('BEYIN_V3_FILTER_HARNESS_TURNS') == '0':
         return False
@@ -2397,6 +2413,13 @@ def main(*, grant_origin=None, gate=None):
         antigravity_compacted = False
         native_start = False
         if args.harness == "antigravity":
+            # The bridge has already answered this for the session it forwards.
+            main_id = None if args.metadata_only else antigravity_subagent_root(payload)
+            if main_id:
+                if event != "PostToolUse":
+                    print(quiet(args.harness, event))
+                    return
+                payload["conversationId"] = main_id  # the main conversation owes the receipt for this write
             conversation = payload.get("conversationId")
             # The per-conversation marker is kept only for a conversation this hook serves: never
             # for the global bridge's forward (--metadata-only, the bridge keeps its own), a skipped
@@ -2569,7 +2592,7 @@ def main(*, grant_origin=None, gate=None):
                 pass  # a marker can never cost the turn
             try:
                 if (event in ('SessionEnd', 'PreCompact')
-                        or (event == 'SessionStart' and payload.get('source') == 'compact')
+                        or (event == 'SessionStart' and payload.get('source') in ('compact', 'clear'))  # context is gone
                         or antigravity_compacted):
                     if (state / 'context-dedupe.json').is_file() or (state / 'session-delivery').is_dir() or os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1':
                         from beyin_v3_dedupe import reset_session
@@ -2606,7 +2629,7 @@ def main(*, grant_origin=None, gate=None):
                 raise
             # The queued checkpoint is metadata; the turn's context is not. The vault stays readable
             # under the same sandbox, so only the write is lost here.
-            sync_note = STATE_WRITE_REFUSED_NOTE
+            sync_note = refusal_note(exc, STATE_WRITE_REFUSED_NOTE)
         command = [sys.executable, *no_bytecode, str(Path(__file__).resolve()), "--vault", str(vault),
                    "--state", str(state), "--harness", args.harness, "--worker"]
         if event not in ("SessionStart", "UserPromptSubmit"):
@@ -2629,7 +2652,7 @@ def main(*, grant_origin=None, gate=None):
             except OSError as exc:
                 if not permission_refused(exc):
                     raise
-                sync_note, due = WORKER_SPAWN_REFUSED_NOTE, False
+                sync_note, due = refusal_note(exc, WORKER_SPAWN_REFUSED_NOTE), False
         # After enqueue, so reminder bookkeeping can never cost the queued checkpoint.
         # The global bridge (--metadata-only) discards stdout; it asks receipt_reminder itself with
         # its own command line and external-project edit window (#500).
@@ -2689,7 +2712,7 @@ def main(*, grant_origin=None, gate=None):
                 if turn and event == 'UserPromptSubmit':
                     fb_hint = feedback_hint(state, prompt_text(payload), session=usage_session, vault=vault)
                 if fb_hint:
-                    notice = (notice + "\n" + fb_hint) if notice else fb_hint
+                    notice = (notice + "\n" if notice else "") + fb_hint + "\n"
             except Exception:
                 pass
         inject = settings['context_mode'] == 'turn' or (settings['context_mode'] == 'session' and (event == 'SessionStart' or antigravity_compacted))
@@ -2892,7 +2915,6 @@ def main(*, grant_origin=None, gate=None):
                         warning += learning_notice
                 except Exception:
                     pass
-            usage_records = []
 
             def record_usage(records):
                 if not records and fb_hint:
