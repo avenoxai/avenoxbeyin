@@ -617,21 +617,33 @@ def _measure(path):
     return count, {}
 
 
+def _read_project_exclusions(vault, state):
+    """Return (excluded_keys, root_excluded_keys), or None when exclusions cannot be verified."""
+    if state is None:
+        return frozenset(), frozenset()
+    try:
+        from beyin_v3_index import READ_BACK, ROOT_CONFIG_NAME, exclusions, root_keys
+        excluded_keys, report = exclusions(state, vault)
+        if report:
+            err = report.get('error')
+            rerr = report.get('root_error')
+            if (err and not str(err).startswith((READ_BACK, ROOT_CONFIG_NAME + ': ' + READ_BACK))) or (
+                    rerr and not str(rerr).startswith(READ_BACK)):
+                return None
+        return excluded_keys, root_keys(report)
+    except Exception:
+        return None
+
+
 def _project_companion_dirs(vault, state=None):
     """Find project directories that contain companion files (Threads.md, Last-Session.md, etc.)."""
     vault = Path(vault).resolve()
     dirs = []
     seen_parents = set()
-    excluded_keys = frozenset()
-    root_excluded_keys = frozenset()
-    if state is not None:
-        try:
-            from beyin_v3_index import exclusions, root_keys
-            excluded_keys, report = exclusions(state, vault)
-            root_excluded_keys = root_keys(report)
-        except Exception:
-            excluded_keys = frozenset()
-            root_excluded_keys = frozenset()
+    loaded = _read_project_exclusions(vault, state)
+    if loaded is None:
+        return []
+    excluded_keys, root_excluded_keys = loaded
     try:
         from beyin_v3_projects import candidate_project_folders
         from beyin_v3_hygiene import sensitive_source
@@ -3287,16 +3299,10 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
 
     The first max_projects found are returned; report, a dict, receives how many there are."""
     vault = Path(vault).resolve()
-    excluded_keys = frozenset()
-    root_excluded_keys = frozenset()
-    if state is not None:
-        try:
-            from beyin_v3_index import exclusions, root_keys
-            excluded_keys, excl_report = exclusions(state, vault)
-            root_excluded_keys = root_keys(excl_report)
-        except Exception:
-            excluded_keys = frozenset()
-            root_excluded_keys = frozenset()
+    loaded = _read_project_exclusions(vault, state)
+    if loaded is None:
+        return []
+    excluded_keys, root_excluded_keys = loaded
     from beyin_v3 import _path_redirected
     from beyin_v3_hygiene import sensitive_source
     from beyin_v3_index import dir_key
