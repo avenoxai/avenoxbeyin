@@ -1,9 +1,9 @@
-What: outcomes counted from the records, one body for a note update, the link walk of notes; needs 01 (code only)
+What: outcomes counted from the records, one body for a note update, one link walk (code only)
 Safe: queue file, conflict copies and answers equal in 1,320 replays and 4,000 enqueues, also after a kill before the acknowledgement
-Untested: Windows, macOS; while an update is half done (new mutation, old notes) the queue refuses until the update is finished
+Untested: Windows, macOS; an update from 3.12.0 or older that stopped between this file and beyin_v3_notes.py
 
 diff --git a/template/.claude/scripts/beyin_v3_mutation.py b/template/.claude/scripts/beyin_v3_mutation.py
-index bb319faa7c66468343d19f88cc3df1eb68b54127..36f109237729793cd9d0805fe2d6ecb2b7c6f57a 100644
+index bb319faa7c66468343d19f88cc3df1eb68b54127..def4abc81ba0aa95bf1ad8ccbffe277ecd1097b7 100644
 --- a/template/.claude/scripts/beyin_v3_mutation.py
 +++ b/template/.claude/scripts/beyin_v3_mutation.py
 @@ -23,8 +23,7 @@ Records written before this field replay as before, against the runtime's own va
@@ -16,17 +16,27 @@ index bb319faa7c66468343d19f88cc3df1eb68b54127..36f109237729793cd9d0805fe2d6ecb2
  import datetime
  import hashlib
  import json
-@@ -34,6 +33,9 @@ import re
+@@ -34,6 +33,8 @@ import re
  import time
  import unicodedata
  import uuid
 +
-+from beyin_v3_notes import (NoteConflict, _bytes, _unlinked, _unlinked_below, evidence_refs, read_json, source_path,
-+                            vault_locked)
++from beyin_v3_notes import NoteConflict, _bytes, _unlinked, evidence_refs, source_path, vault_locked
  try:
      from beyin_v3_files import about, names_file, write_file
  except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
-@@ -69,7 +71,6 @@ def read_settings(state):
+@@ -65,11 +66,17 @@ _RESULT_FIELDS = ("status", "id", "event_id", "source", "revision", "sha256", "s
+                   "secrets_redacted")
+ 
+ 
++def _unlinked_below(path, root):
++    """_unlinked for path and every folder between it and root."""
++    while path != root and path != path.parent:
++        _unlinked(path)
++        path = path.parent
++
++
+ def read_settings(state):
      """(settings, valid). A missing file means off; a damaged one reads as off and is never rewritten."""
      path = Path(state) / SETTINGS_FILE
      try:
@@ -34,15 +44,17 @@ index bb319faa7c66468343d19f88cc3df1eb68b54127..36f109237729793cd9d0805fe2d6ecb2
          _unlinked(path)
          if not path.exists():
              return {"enabled": False}, True
-@@ -102,7 +103,6 @@ def _require_enabled(state):
+@@ -101,8 +108,8 @@ def _require_enabled(state):
+ 
  
  def _read_device(path):
++    from beyin_v3_notes import read_json
      try:
 -        from beyin_v3_notes import read_json
          data = read_json(path)
      except (OSError, ValueError):
          return None
-@@ -135,20 +135,16 @@ def get_machine_id(state: str | Path, *, create=True) -> str | None:
+@@ -135,20 +142,16 @@ def get_machine_id(state: str | Path, *, create=True) -> str | None:
  
  
  def _queue_path(state: str | Path) -> Path:
@@ -64,7 +76,7 @@ index bb319faa7c66468343d19f88cc3df1eb68b54127..36f109237729793cd9d0805fe2d6ecb2
  
  
  def _check_payload(action, source, payload):
-@@ -284,15 +280,11 @@ def _target_privacy(vault, action, source):
+@@ -284,15 +287,11 @@ def _target_privacy(vault, action, source):
      """Privacy marks of the note a mutation may later copy, or None when it cannot be read."""
      if action not in ("note_create", "note_update", "task_create"):
          return None
@@ -81,7 +93,7 @@ index bb319faa7c66468343d19f88cc3df1eb68b54127..36f109237729793cd9d0805fe2d6ecb2
          raw = _bytes(path)
          return None if raw is None else _privacy_marks(parse(raw.decode("utf-8"))[0])
      except (OSError, ValueError):
-@@ -327,33 +319,22 @@ def _keep_privacy(metadata, sources, *, unknown):
+@@ -327,33 +326,22 @@ def _keep_privacy(metadata, sources, *, unknown):
      return metadata
  
  
@@ -127,7 +139,7 @@ index bb319faa7c66468343d19f88cc3df1eb68b54127..36f109237729793cd9d0805fe2d6ecb2
      machine_id = get_machine_id(state_dir)
  
      now = time.time()
-@@ -429,7 +410,6 @@ def _payload_digest(payload):
+@@ -429,7 +417,6 @@ def _payload_digest(payload):
  
  
  def _tombstone_path(state):
@@ -135,7 +147,7 @@ index bb319faa7c66468343d19f88cc3df1eb68b54127..36f109237729793cd9d0805fe2d6ecb2
      path = Path(state) / TOMBSTONE_FILE
      _unlinked(path)
      return path
-@@ -437,7 +417,6 @@ def _tombstone_path(state):
+@@ -437,10 +424,10 @@ def _tombstone_path(state):
  
  @names_file(TOMBSTONE_FILE)
  def _read_tombstones(state):
@@ -143,7 +155,11 @@ index bb319faa7c66468343d19f88cc3df1eb68b54127..36f109237729793cd9d0805fe2d6ecb2
      path = _tombstone_path(state)
      if not path.is_file():
          return []
-@@ -453,11 +432,7 @@ def _read_tombstones(state):
++    from beyin_v3_notes import read_json
+     try:
+         items = read_json(path)
+     except ValueError as exc:
+@@ -453,11 +440,7 @@ def _read_tombstones(state):
  
  def _save_all_mutations(state: str | Path, mutations: list[dict]) -> None:
      """Atomically rewrite mutation-queue.jsonl with updated statuses."""
@@ -156,7 +172,7 @@ index bb319faa7c66468343d19f88cc3df1eb68b54127..36f109237729793cd9d0805fe2d6ecb2
  
  
  def _ack(state_dir, mutation):
-@@ -471,29 +446,20 @@ def _compact(result):
+@@ -471,29 +454,20 @@ def _compact(result):
      return {key: result[key] for key in _RESULT_FIELDS if key in result} if isinstance(result, dict) else {}
  
  
@@ -189,7 +205,7 @@ index bb319faa7c66468343d19f88cc3df1eb68b54127..36f109237729793cd9d0805fe2d6ecb2
      raw = _bytes(original)  # a regular file only: a pipe here would hang the queue lock
      current = parse(raw.decode('utf-8'))[0] if raw is not None else None
      recorded = mutation.get('target_privacy')
-@@ -516,36 +482,27 @@ def isolate_conflict(vault: str | Path, mutation: dict, sync_engine=None) -> str
+@@ -516,36 +490,27 @@ def isolate_conflict(vault: str | Path, mutation: dict, sync_engine=None) -> str
              isinstance(item, str) and PurePosixPath(item).parent == folder and stamped.fullmatch(PurePosixPath(item).name)
              for item in history):
          raise ValueError('invalid conflict copy history; preserve and repair the queue record')
@@ -232,7 +248,7 @@ index bb319faa7c66468343d19f88cc3df1eb68b54127..36f109237729793cd9d0805fe2d6ecb2
              try:
                  create_note(target, content)
                  if engine.writes is not None:
-@@ -567,7 +524,6 @@ def _conflict_copy(mutation, relative):
+@@ -567,7 +532,6 @@ def _conflict_copy(mutation, relative):
  def _created_note(engine, payload):
      """The bytes SyncEngine.note_create writes for this payload, or None if it would refuse it."""
      from beyin_v3_sync import render
@@ -240,7 +256,7 @@ index bb319faa7c66468343d19f88cc3df1eb68b54127..36f109237729793cd9d0805fe2d6ecb2
      metadata = dict(payload.get('metadata') or {})
      # As note_create: the retry key never reaches frontmatter and evidence is stored canonically.
      metadata.pop('idempotency_key', None)
-@@ -596,36 +552,24 @@ def _note_newline(raw, body):
+@@ -596,36 +560,24 @@ def _note_newline(raw, body):
      return '\r\n' if '\r\n' in sample else '\n'
  
  
@@ -290,7 +306,7 @@ index bb319faa7c66468343d19f88cc3df1eb68b54127..36f109237729793cd9d0805fe2d6ecb2
  
  
  def _refuse_kept_secret(engine, content, payload):
-@@ -649,7 +593,6 @@ def _stored_task_fields(engine, fields):
+@@ -649,7 +601,6 @@ def _stored_task_fields(engine, fields):
          if _fold_privacy_token(fields['visibility']) in VALID_VISIBILITIES:
              fields['visibility'] = _fold_privacy_token(fields['visibility'])
      fields, _ = engine._protect_metadata(fields)
@@ -298,7 +314,7 @@ index bb319faa7c66468343d19f88cc3df1eb68b54127..36f109237729793cd9d0805fe2d6ecb2
      try:
          engine._canonical_refs(fields)  # evidence_refs as vault-relative POSIX paths
      except ValueError:
-@@ -673,11 +616,16 @@ def _task_reflects(engine, payload):
+@@ -673,11 +624,16 @@ def _task_reflects(engine, payload):
              all(record.get(key) == value for key, value in changes.items()))
  
  
@@ -317,7 +333,7 @@ index bb319faa7c66468343d19f88cc3df1eb68b54127..36f109237729793cd9d0805fe2d6ecb2
      with _queue_lock(state):
          return _replay_mutations(vault, state, sync_engine, on_write=on_write)
  
-@@ -688,29 +636,20 @@ def _replay_mutations(vault: str | Path, state: str | Path, sync_engine=None, *,
+@@ -688,29 +644,20 @@ def _replay_mutations(vault: str | Path, state: str | Path, sync_engine=None, *,
      Idempotent: matching content is marked applied without modification.
      Conflicts: isolated via .sync-conflict-*.md copies without overwriting original.
      """
@@ -350,7 +366,7 @@ index bb319faa7c66468343d19f88cc3df1eb68b54127..36f109237729793cd9d0805fe2d6ecb2
      # Writers report the bytes they replaced, even if later verification or queue acknowledgement
      # fails. The receipt window follows just this attempt; its rows never enter the session log.
      previous = sync_engine.writes
-@@ -718,7 +657,7 @@ def _replay_mutations(vault: str | Path, state: str | Path, sync_engine=None, *,
+@@ -718,7 +665,7 @@ def _replay_mutations(vault: str | Path, state: str | Path, sync_engine=None, *,
      first = len(observed)
      sync_engine.writes = observed
      try:
@@ -359,7 +375,7 @@ index bb319faa7c66468343d19f88cc3df1eb68b54127..36f109237729793cd9d0805fe2d6ecb2
      finally:
          sync_engine.writes = previous
          if any(before != after for _, before, after, _ in observed[first:]):
-@@ -727,23 +666,16 @@ def _replay_mutations(vault: str | Path, state: str | Path, sync_engine=None, *,
+@@ -727,23 +674,16 @@ def _replay_mutations(vault: str | Path, state: str | Path, sync_engine=None, *,
  
  def _present_bytes(path):
      """A target that is_file() reported: its bytes if it is still a regular file, else an error."""
@@ -384,7 +400,7 @@ index bb319faa7c66468343d19f88cc3df1eb68b54127..36f109237729793cd9d0805fe2d6ecb2
      for mut in pending:
          try:
              # A record that names its vault replays only there; older records name none.
-@@ -764,17 +696,12 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
+@@ -764,17 +704,12 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                      stored_bytes = _present_bytes(target_path)
                      if (expected_bytes is not None and
                              stored_bytes.replace(b"\r\n", b"\n") == expected_bytes.replace(b"\r\n", b"\n")):
@@ -405,7 +421,7 @@ index bb319faa7c66468343d19f88cc3df1eb68b54127..36f109237729793cd9d0805fe2d6ecb2
  
              elif action == "note_update":
                  expected = payload['expected_hash']
-@@ -785,13 +712,11 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
+@@ -785,13 +720,11 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                      try:
                          reflected = _updated_note(sync_engine, raw, payload) == raw
                      except ValueError:
@@ -421,7 +437,7 @@ index bb319faa7c66468343d19f88cc3df1eb68b54127..36f109237729793cd9d0805fe2d6ecb2
                  else:
                      desired = _updated_note(sync_engine, raw, payload)
                      if desired != raw:
-@@ -800,13 +725,11 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
+@@ -800,13 +733,11 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                          res = sync_engine.note_edit({'source': source, 'expected_sha256': expected,
                              'edits': [{'old': raw, 'new': desired}]})
                          mut.update(status='applied', result=_compact(res))
@@ -436,7 +452,7 @@ index bb319faa7c66468343d19f88cc3df1eb68b54127..36f109237729793cd9d0805fe2d6ecb2
  
              elif action == "task_create":
                  if target_path.is_file():
-@@ -818,15 +741,11 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
+@@ -818,15 +749,11 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                              all(stored_meta.get(k) == v for k, v in meta.items()) and
                              stored_text.replace('\r\n', '\n') == (text + '\n').replace('\r\n', '\n')):
                          mut.update(status='applied', idempotent=True)
@@ -454,7 +470,7 @@ index bb319faa7c66468343d19f88cc3df1eb68b54127..36f109237729793cd9d0805fe2d6ecb2
  
              elif action == "task_update":
                  try:
-@@ -835,18 +754,13 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
+@@ -835,18 +762,13 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                          payload["expected_revision"],
                          payload["changes"],
                      )
@@ -475,7 +491,7 @@ index bb319faa7c66468343d19f88cc3df1eb68b54127..36f109237729793cd9d0805fe2d6ecb2
  
              elif action == "receipt":
                  try:
-@@ -858,33 +772,19 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
+@@ -858,33 +780,19 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                          session=payload.get("session"),
                          links=payload.get("links"),
                      )
@@ -514,7 +530,7 @@ index bb319faa7c66468343d19f88cc3df1eb68b54127..36f109237729793cd9d0805fe2d6ecb2
          try:
              SyncEngine._write_diagnostics(result, sync_engine.sync())
          except Exception as exc:
-@@ -898,22 +798,17 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
+@@ -898,22 +806,17 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
  
  
  def clear_applied(state: str | Path) -> dict:

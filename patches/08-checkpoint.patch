@@ -3,10 +3,10 @@ Safe: reader texts unchanged; 3,000 real and 2,000 dry runs in 1,000 vaults equa
 Untested: Windows, macOS
 
 diff --git a/template/.claude/scripts/beyin_v3_checkpoint.py b/template/.claude/scripts/beyin_v3_checkpoint.py
-index 8a044b11a474caac13c5f12b134edc242c8108ff..9f5f2721a509886328317577daa3f3cb2f93a682 100644
+index 8a044b11a474caac13c5f12b134edc242c8108ff..aef336c57ccf652dd339de80e6251686f6cee917 100644
 --- a/template/.claude/scripts/beyin_v3_checkpoint.py
 +++ b/template/.claude/scripts/beyin_v3_checkpoint.py
-@@ -15,11 +15,11 @@ import unicodedata
+@@ -15,9 +15,9 @@ import unicodedata
  
  from beyin_v3 import _trusted_record
  from beyin_v3_companion import FENCE, directory as locate_companion, excerpt, headings, item_line_fence, thread_section
@@ -17,11 +17,8 @@ index 8a044b11a474caac13c5f12b134edc242c8108ff..9f5f2721a509886328317577daa3f3cb
 +                              _open_fence, archive_directory, blocks, compact as companion_compact)
 +from beyin_v3_notes import read as note_read, apply as note_apply, NoteConflict, locked, _index_excluded, _unlinked
  from beyin_v3_learning import stage_candidate
--from beyin_v3_writelog import receipt_evidence_for, session_key, touched
-+from beyin_v3_writelog import connect_bound_database, receipt_evidence_for, session_key, touched
+ from beyin_v3_writelog import receipt_evidence_for, session_key, touched
  from beyin_v3_parallel import receipt_session
- import beyin_v3_chat_trace
- try:
 @@ -58,7 +58,6 @@ def goal_setting(state, setting=None):
  def session_goal(store, harness, key, text=None, *, replace=False, history=False):
      """Keep short filtered goals in the machine-local, vault-bound session log."""
@@ -30,7 +27,15 @@ index 8a044b11a474caac13c5f12b134edc242c8108ff..9f5f2721a509886328317577daa3f3cb
      from beyin_v3_hook import has_opt_out
      if not key or not harness or not goal_setting(store.state_dir):
          return None
-@@ -177,17 +176,14 @@ def _confirm_replayed_note(sync, source, previous):
+@@ -71,6 +70,7 @@ def session_goal(store, harness, key, text=None, *, replace=False, history=False
+     if not re.fullmatch('[0-9a-f]{32}', store.index_id or ''):
+         return None
+     path = store.state_dir / ('session-goals-' + store.index_id + '.sqlite3')
++    from beyin_v3_writelog import connect_bound_database
+     with connect_bound_database(store, path, write=text is not None) as db:
+         if text is not None:
+             db.execute('CREATE TABLE IF NOT EXISTS session_goals '
+@@ -177,17 +177,14 @@ def _confirm_replayed_note(sync, source, previous):
      return "unchanged"
  
  
@@ -53,7 +58,7 @@ index 8a044b11a474caac13c5f12b134edc242c8108ff..9f5f2721a509886328317577daa3f3cb
          cursor = cursor.parent
      if not path.resolve().is_relative_to(vault):
          raise ValueError("companion path escapes vault")
-@@ -197,22 +193,17 @@ def _read_plain_note(path, vault, max_bytes=_MAX_PREVIEW_BYTES):
+@@ -197,22 +194,17 @@ def _read_plain_note(path, vault, max_bytes=_MAX_PREVIEW_BYTES):
          return ""
      if not stat.S_ISREG(info.st_mode):
          raise ValueError("companion path is not a regular file")
@@ -80,7 +85,7 @@ index 8a044b11a474caac13c5f12b134edc242c8108ff..9f5f2721a509886328317577daa3f3cb
  
  
  def _left_open(text):
-@@ -331,8 +322,6 @@ def _leads_file(content, owner):
+@@ -331,8 +323,6 @@ def _leads_file(content, owner):
  
  
  def _has_archived_card_owner(moves, owner, end):
@@ -89,7 +94,7 @@ index 8a044b11a474caac13c5f12b134edc242c8108ff..9f5f2721a509886328317577daa3f3cb
      for moved, _ in moves.values():
          if end not in moved:
              continue
-@@ -508,11 +497,11 @@ def _prepare_threads(content, threads, session):
+@@ -508,11 +498,11 @@ def _prepare_threads(content, threads, session):
              if len(matches) > 1:
                  raise NoteConflict("Threads heading must occur at most once")
              line = f"- {next_step}"
@@ -105,7 +110,7 @@ index 8a044b11a474caac13c5f12b134edc242c8108ff..9f5f2721a509886328317577daa3f3cb
                  shown = excerpt("Threads.md", body)
                  # A step outside what the opening shows, as under a closed or parked heading,
                  # would be reported written yet never seen. The user closed or parked that
-@@ -543,11 +532,6 @@ def _prepare_threads(content, threads, session):
+@@ -543,11 +533,6 @@ def _prepare_threads(content, threads, session):
                  content = prefix + separator + line + gap + content[step_end:]
              else:
                  block = f"### {heading}" + newline + line + newline
@@ -117,7 +122,7 @@ index 8a044b11a474caac13c5f12b134edc242c8108ff..9f5f2721a509886328317577daa3f3cb
                  body_start = len(content) - len(body)
                  # The section the opening shows (thread_section), so the new thread is seen.
                  opening, closed = thread_section(body)
-@@ -659,15 +643,12 @@ _STEP_NEEDS = {
+@@ -659,15 +644,12 @@ _STEP_NEEDS = {
  
  def _empty_step(name, data):
      """True when a step's data holds nothing its writer would save, as after a misspelled field:
@@ -135,7 +140,7 @@ index 8a044b11a474caac13c5f12b134edc242c8108ff..9f5f2721a509886328317577daa3f3cb
      if name == "learn":
          return not any(given(item, "candidate") for item in data)
      return not any((item.get("old") and item.get("new")) or given(item, "heading", "next_step") for item in data)
-@@ -675,10 +656,8 @@ def _empty_step(name, data):
+@@ -675,10 +657,8 @@ def _empty_step(name, data):
  
  def _cited_sources(request):
      """The vault paths the request names: the receipt's refs and the source of each learning."""
@@ -148,7 +153,7 @@ index 8a044b11a474caac13c5f12b134edc242c8108ff..9f5f2721a509886328317577daa3f3cb
      return list(dict.fromkeys(ref.strip() for ref in named if isinstance(ref, str) and ref.strip()))
  
  
-@@ -758,13 +737,9 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
+@@ -758,13 +738,9 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
      for item in request.get("threads") if isinstance(request.get("threads"), list) else ():
          _known_fields(item, _THREAD_FIELDS, "threads item", state)
  
@@ -165,7 +170,7 @@ index 8a044b11a474caac13c5f12b134edc242c8108ff..9f5f2721a509886328317577daa3f3cb
          now_dt = datetime.now(timezone.utc)
  
      # None from the caller is a failed project lookup: no key, so touched and evidence stay unknown.
-@@ -903,36 +878,23 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
+@@ -903,36 +879,23 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
              protected_owners=owners, overrides=(preview_overrides or None) if dry_run else None,
          )
          files_preview = preview["files"].values()
@@ -218,7 +223,7 @@ index 8a044b11a474caac13c5f12b134edc242c8108ff..9f5f2721a509886328317577daa3f3cb
      except Exception as exc:
          steps["compact"] = {"status": "error", "message": str(exc)}
  
-@@ -945,11 +907,6 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
+@@ -945,11 +908,6 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
              steps["receipt"] = "planned"
          else:
              try:
@@ -230,7 +235,7 @@ index 8a044b11a474caac13c5f12b134edc242c8108ff..9f5f2721a509886328317577daa3f3cb
                  sess_id = session or None
                  if isinstance(sess_id, str) and not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", sess_id):
                      # A raw ID the receipt cannot store (#1415) takes the card's key, the hook's
-@@ -957,13 +914,8 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
+@@ -957,13 +915,8 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
                      sess_id = receipt_session(sess_id)
  
                  receipt_res = sync.receipt(
@@ -246,7 +251,7 @@ index 8a044b11a474caac13c5f12b134edc242c8108ff..9f5f2721a509886328317577daa3f3cb
                  steps["receipt"] = receipt_res.get("status", "succeeded")
                  evidence = receipt_evidence_for(sync, vault, receipt_res.get("source"))
              except Exception as exc:
-@@ -978,15 +930,12 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
+@@ -978,15 +931,12 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
              try:
                  recorded = 0
                  for item in learn_data:

@@ -1,9 +1,9 @@
-What: one reader for indexed records, one folder rule for note-create, repeated guards gone; needs 01 (code only)
+What: one reader for indexed records, one folder rule for note-create, repeated guards gone (code only)
 Safe: each removed check is made by the only caller or by the next call; 380 vaults with 50 operations each and 2,000+ inputs per function equal
 Untested: Windows, macOS, volumes that ignore letter case
 
 diff --git a/template/.claude/scripts/beyin_v3_sync.py b/template/.claude/scripts/beyin_v3_sync.py
-index 0998ece1dcf41448ff858e3b05e715f087347d25..b1139e7bd9d6da12a6a428e7b7eef8019577e7ef 100644
+index 0998ece1dcf41448ff858e3b05e715f087347d25..5518e5bdd1aeca26e0b92e4fdd4b6a2e80ff89cb 100644
 --- a/template/.claude/scripts/beyin_v3_sync.py
 +++ b/template/.claude/scripts/beyin_v3_sync.py
 @@ -18,10 +18,16 @@ import sys
@@ -329,30 +329,7 @@ index 0998ece1dcf41448ff858e3b05e715f087347d25..b1139e7bd9d6da12a6a428e7b7eef801
          previous = getattr(self, '_homepage_busy', False)
          notice = ''
          def finish(result, checkpoint):
-@@ -3016,21 +2990,7 @@ class SyncEngine:
-         from beyin_v3_projects import _scope_key
-         # Links first: the listing below must never read a folder outside the vault.
-         self._check_note_create_path(source)
--        cursor, parts = self.root, source.split('/')
--        for index, part in enumerate(parts):
--            try:
--                with os.scandir(cursor) as entries:
--                    names = [entry.name for entry in entries]
--            except OSError:
--                return  # nothing below exists yet
--            if part in names:
--                cursor = cursor / part
--                continue
--            existing = next((name for name in names if _scope_key(name) == _scope_key(part)), None)
--            if existing is not None:
--                raise ValueError('%r already exists with another spelling (letter case or Unicode form); '
--                                 'use the existing spelling' % '/'.join(parts[:index] + [existing]))
--            return
-+        refuse_unicode_alias(self.root, source, _scope_key, 'with another spelling (letter case or Unicode form)')
- 
-     def _workspace_allows_note_create(self, source, parts):
-         """True when a registered workspace or valid project scope owns source's folder (#958).
-@@ -3040,49 +3000,29 @@ class SyncEngine:
+@@ -3040,49 +3014,29 @@ class SyncEngine:
          from beyin_v3_projects import PROJECT_SCOPES_FILE, _scope_key, _scope_path, check_project_scopes
          from beyin_v3_workspaces import WORKSPACES_FILE, _read_registry
  
@@ -421,7 +398,7 @@ index 0998ece1dcf41448ff858e3b05e715f087347d25..b1139e7bd9d6da12a6a428e7b7eef801
  
      def _check_note_create_source(self, source):
          """Allow notes/, knowledge/, <project_parent>/<project>/..., or registered workspace folders (#958)."""
-@@ -3138,8 +3078,7 @@ class SyncEngine:
+@@ -3138,8 +3092,7 @@ class SyncEngine:
                               '(run sync first if its id was just changed)')
  
      def note_create(self, source, text, metadata=None, idempotency_key=None, evidence_refs=None):
@@ -431,7 +408,7 @@ index 0998ece1dcf41448ff858e3b05e715f087347d25..b1139e7bd9d6da12a6a428e7b7eef801
          if not isinstance(text, str) or not text.strip() or (metadata is not None and not isinstance(metadata, dict)):
              raise ValueError('note text and metadata required')
          # Before the note lock and journal intent: invalid text writes nothing (#543).
-@@ -3236,11 +3175,9 @@ class SyncEngine:
+@@ -3236,11 +3189,9 @@ class SyncEngine:
              result = self.sync()
              if self._source_issues(result, source, record_id):
                  raise RevisionConflict('note requires projection review')
@@ -445,7 +422,7 @@ index 0998ece1dcf41448ff858e3b05e715f087347d25..b1139e7bd9d6da12a6a428e7b7eef801
              if record.get('source') != source or record.get('source_sha256') != _hash(intended) or path.read_bytes() != intended.encode('utf-8'):
                  raise RevisionConflict('created note source readback mismatch')
              self._record_redactions(redacted)
-@@ -3312,11 +3249,9 @@ class SyncEngine:
+@@ -3312,11 +3263,9 @@ class SyncEngine:
          result = self.sync()
          if self._source_issues(result, source, metadata['id']):
              raise RevisionConflict('task-create projection requires review')
@@ -459,7 +436,7 @@ index 0998ece1dcf41448ff858e3b05e715f087347d25..b1139e7bd9d6da12a6a428e7b7eef801
          if any(record.get(key) != value for key, value in metadata.items()) or record['source_sha256'] != _hash(intended) or path.read_bytes() != intended.encode('utf-8'):
              raise RevisionConflict('created task metadata or source readback mismatch')
          self._record_redactions(redacted)
-@@ -3352,7 +3287,6 @@ class SyncEngine:
+@@ -3352,7 +3301,6 @@ class SyncEngine:
          only scan-eligible notes cited by this event, never an excluded subtree.
          """
          import beyin_v3_projections as projections

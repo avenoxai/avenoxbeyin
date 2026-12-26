@@ -1,28 +1,12 @@
-What: one git probe, one way to end a sync turn, unlock and link test from the notes module (code only)
+What: one git probe, one way to end a sync turn, unused defaults gone (code only)
 Safe: every refusal before a rebase is kept; answers equal on real repositories and on 2,500+ inputs per function
-Untested: Windows, macOS; on Windows a .gitattributes swapped for a link at the moment of opening is followed (only its rule flags are shown)
+Untested: Windows, macOS
 
 diff --git a/template/.claude/scripts/beyin_v3_devices.py b/template/.claude/scripts/beyin_v3_devices.py
-index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb5470aa2861 100644
+index d16586875823092d5e83f5dae108b4075a146bb0..282a7622b64941d83b3c6a6b4a0c963a62417e05 100644
 --- a/template/.claude/scripts/beyin_v3_devices.py
 +++ b/template/.claude/scripts/beyin_v3_devices.py
-@@ -31,7 +31,6 @@ import os
- from pathlib import Path
- import re
- import shlex
--import stat
- import subprocess
- import sys
- try:
-@@ -93,6 +92,7 @@ def _atomic(path, text):
- @contextmanager
- def _sync_lock(state):
-     """Non-blocking machine-local lock for bounded `--sync-once` runs."""
-+    from beyin_v3_notes import _unlock
-     lock_path = Path(state) / SYNC_LOCK_FILE
-     lock_path.parent.mkdir(parents=True, exist_ok=True)
-     with lock_path.open('a+b') as handle:
-@@ -107,20 +107,14 @@ def _sync_lock(state):
+@@ -107,7 +107,7 @@ def _sync_lock(state):
                  import fcntl
                  fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
          except OSError as exc:
@@ -31,21 +15,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
                  raise _BusyLockError('another devices --sync-once is running on this machine') from exc
              raise
          try:
-             yield lock_path
-         finally:
--            handle.seek(0)
-             try:
--                if os.name == 'nt':
--                    import msvcrt
--                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
--                else:
--                    import fcntl
--                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-+                _unlock(handle)
-             except OSError:
-                 pass
- 
-@@ -169,7 +163,7 @@ def _read_last_sync(state):
+@@ -169,7 +169,7 @@ def _read_last_sync(state):
      path = Path(state) / LAST_SYNC_FILE
      try:
          data = json.loads(path.read_text(encoding='utf-8-sig'))
@@ -54,7 +24,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
          return None
      if not isinstance(data, dict) or 'status' not in data:
          return None
-@@ -181,6 +175,7 @@ def _read_last_sync(state):
+@@ -181,6 +181,7 @@ def _read_last_sync(state):
  
  
  def _write_last_sync(state, result):
@@ -62,7 +32,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
      summary = {
          'status': result.get('status'),
          'at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
-@@ -193,6 +188,7 @@ def _write_last_sync(state, result):
+@@ -193,6 +194,7 @@ def _write_last_sync(state, result):
      if result.get('error_type'):
          summary['error_type'] = result['error_type']
      _atomic(Path(state) / LAST_SYNC_FILE, json.dumps(summary, ensure_ascii=False, indent=2) + '\n')
@@ -70,7 +40,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
  
  
  def status(vault, state):
-@@ -251,13 +247,6 @@ _GIT_REPO_ENV = frozenset({
+@@ -251,13 +253,6 @@ _GIT_REPO_ENV = frozenset({
  HARDENED_GIT_CONFIG = ('-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false')
  
  
@@ -84,7 +54,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
  def find_executable(name, vault=None):
      """Absolute path of `name` from the absolute PATH entries only, or None.
  
-@@ -290,7 +279,7 @@ def find_executable(name, vault=None):
+@@ -290,7 +285,7 @@ def find_executable(name, vault=None):
                  folder = Path(entry).resolve()
              except (OSError, RuntimeError, ValueError):
                  continue
@@ -93,7 +63,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
                  continue
              return full
      return None
-@@ -320,6 +309,12 @@ def _git(vault, *args, timeout=GIT_TIMEOUT, local_only=False, stdin=None):
+@@ -320,6 +315,12 @@ def _git(vault, *args, timeout=GIT_TIMEOUT, local_only=False, stdin=None):
          return subprocess.CompletedProcess(args, TIMED_OUT, '', 'timeout after ' + str(timeout) + 's')
  
  
@@ -106,7 +76,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
  def _git_facts(vault, *, timeout=GIT_TIMEOUT):
      """Whether the vault is a git work tree and where its git directory lives. Local commands
      only; remotes are not read."""
-@@ -335,41 +330,26 @@ def _git_facts(vault, *, timeout=GIT_TIMEOUT):
+@@ -335,10 +336,9 @@ def _git_facts(vault, *, timeout=GIT_TIMEOUT):
      except OSError:
          return {'repository': False}
      vault = root  # the git directory below is spelled like this too
@@ -119,44 +89,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
              # `git init --separate-git-dir` leaves a .git file holding this machine's absolute path.
              'git_file_in_vault': (vault / '.git').is_file()}
  
- 
--def _gitattributes_text(path):
--    # Doctor also inspects repositories it did not create. Never follow a link or
--    # block on a pipe, even if the directory entry changes during the check.
--    info = path.lstat()
--    if (not stat.S_ISREG(info.st_mode) or info.st_size > MAX_GITATTRIBUTES_BYTES
--            or getattr(info, 'st_reparse_tag', 0)):
--        raise OSError('not a bounded regular file')
--    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
--    with os.fdopen(os.open(path, flags), 'rb') as handle:
--        opened = os.fstat(handle.fileno())
--        if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
--            raise OSError('file changed')
--        data = handle.read(MAX_GITATTRIBUTES_BYTES + 1)
--    if len(data) > MAX_GITATTRIBUTES_BYTES:
--        raise OSError('file grew')
--    return data.decode('utf-8-sig', errors='replace')
--
--
- def _gitattributes_summary(vault):
-+    from beyin_v3_notes import _unlinked
-+    from beyin_v3_writelog import _regular_bytes
-     path = Path(vault) / '.gitattributes'
-     unavailable = False
-     try:
--        text = _gitattributes_text(path)
-+        # Doctor also inspects repositories it did not create: never follow a link or block on a pipe.
-+        _unlinked(path)
-+        text = _regular_bytes(path, MAX_GITATTRIBUTES_BYTES).decode('utf-8-sig', errors='replace')
-         exists = True
-     except FileNotFoundError:
-         text, exists = '', False
--    except OSError:
-+    except (OSError, ValueError):
-         text, exists, unavailable = '', True, True
-     receipts_no_text = archive_no_text = archive_union_conflict = False
-     archive_pattern = '**/Arşiv/*.md'
-@@ -418,14 +398,18 @@ def _unmerged_files(vault):
+@@ -418,14 +418,18 @@ def _unmerged_files(vault):
      return list(dict.fromkeys(name for name in names if name))
  
  
@@ -182,7 +115,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
  
  
  _CONTINUE_REBASE = ('Run: git add <resolved-files> && git rebase --continue (a note saved since the stop has to be '
-@@ -436,17 +420,15 @@ _ABORT_REBASE = ('git rebase --abort to cancel the interrupted rebase. It also e
+@@ -436,17 +440,15 @@ _ABORT_REBASE = ('git rebase --abort to cancel the interrupted rebase. It also e
  
  def _conflict_steps(vault):
      """How to finish what is open. A merge (a plain `git pull`) has no rebase to continue."""
@@ -206,7 +139,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
      # Unmerged paths without either, for example after `git stash pop`.
      return ['Run: git add <resolved-files> && git commit -m "Resolve conflict" (there is no rebase or merge to continue).']
  
-@@ -461,14 +443,11 @@ def _stash_count(vault, *, known_repo=False):
+@@ -461,14 +463,11 @@ def _stash_count(vault, *, known_repo=False):
      try:
          if not known_repo and not _git_facts(vault, timeout=STASH_PROBE_TIMEOUT).get('repository'):
              return 0
@@ -223,7 +156,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
  
  
  def _computers_readiness(vault):
-@@ -488,12 +467,9 @@ def _computers_readiness(vault):
+@@ -488,12 +487,9 @@ def _computers_readiness(vault):
          }
      # No `git status` here: it compares work tree content and so runs the repository's filters.
      # Uncommitted changes are checked only by --sync-once, which the user asked to run Git.
@@ -239,7 +172,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
      in_progress = _in_progress_conflict(vault)
      return {
          'git_available': git_available,
-@@ -593,21 +569,20 @@ def _eligibility(found):
+@@ -593,21 +589,20 @@ def _eligibility(found):
          phone['obsidian-sync'].append('an Obsidian Sync subscription (the Sync core plugin is on; '
                                        'Beyin cannot see whether a subscription is active)')
  
@@ -272,7 +205,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
      return {
          'solo': {'needs': []},
          'phone': {'needs_per_option': phone},
-@@ -624,8 +599,7 @@ def _current_fit(found):
+@@ -624,8 +619,7 @@ def _current_fit(found):
               'other' if found['vault_sync_service'] or found['obsidian']['syncthing'] else None)
      if phone:
          return {'level': 'phone', 'phone_sync': phone}
@@ -282,7 +215,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
          return {'level': 'computers', 'phone_sync': None}
      return {'level': 'solo', 'phone_sync': None}
  
-@@ -830,17 +804,18 @@ def _incoming_unsafe(vault, target):
+@@ -830,17 +824,18 @@ def _incoming_unsafe(vault, target):
      """Paths the upstream commit `target` brings since the merge base that sync-once will not land.
  
      Reads only trees and this machine's ignore rules; nothing in the work tree changes."""
@@ -312,7 +245,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
      unsafe, landing, added, removed = {}, [], [], set()
      for header, path in zip(fields[0::2], fields[1::2]):
          meta = header.lstrip(':').split()
-@@ -861,13 +836,9 @@ def _incoming_unsafe(vault, target):
+@@ -861,13 +856,9 @@ def _incoming_unsafe(vault, target):
          # Two names that differ only in letter case are one file on this disk: the rebase would
          # write one note over the other and leave the work tree dirty.
          # Local commits count too: the rebase replays each one, also a name renamed away later.
@@ -329,7 +262,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
          spelled = {name.lower(): name for name in (item.lstrip('\n') for item in names) if name not in removed}
          for path in added:
              if spelled.setdefault(path.lower(), path) != path:
-@@ -876,11 +847,8 @@ def _incoming_unsafe(vault, target):
+@@ -876,11 +867,8 @@ def _incoming_unsafe(vault, target):
          # A path this machine ignores and does not track (check-ignore skips tracked paths) would
          # replace or remove a local-only file, for example this machine's installation or its local
          # settings. That holds for a modified path too, when this machine stopped tracking it.
@@ -343,7 +276,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
              if path:
                  unsafe.setdefault(path, 'ignored_here')
      return [{'path': path, 'reason': reason} for path, reason in sorted(unsafe.items())]
-@@ -913,7 +881,7 @@ def _dirty_result(vault, state):
+@@ -913,7 +901,7 @@ def _dirty_result(vault, state):
          raise DevicesError(_short_err(status_out))
      dirty_lines = [line.strip() for line in status_out.stdout.splitlines() if line.strip()]
      if dirty_lines:
@@ -352,7 +285,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
              'status': 'dirty_worktree',
              'dirty_files': dirty_lines[:30],
              'pushed': False,
-@@ -921,9 +889,7 @@ def _dirty_result(vault, state):
+@@ -921,9 +909,7 @@ def _dirty_result(vault, state):
              'recovery_steps': [
                  'Commit or stash local changes before running devices --sync-once.',
              ],
@@ -363,7 +296,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
      return None
  
  
-@@ -934,20 +900,17 @@ def _run_sync_once(vault, state, *, push, sync_callback):
+@@ -934,20 +920,17 @@ def _run_sync_once(vault, state, *, push, sync_callback):
      if not comp['repository']:
          raise DevicesError('vault is not a git repository')
      if comp['in_progress_conflict']:
@@ -387,7 +320,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
      if not comp['branch']:
          raise DevicesError('HEAD is detached; checkout a branch before running devices --sync-once')
      if not comp['upstream']:
-@@ -957,8 +920,8 @@ def _run_sync_once(vault, state, *, push, sync_callback):
+@@ -957,8 +940,8 @@ def _run_sync_once(vault, state, *, push, sync_callback):
      if dirty:
          return dirty
  
@@ -398,7 +331,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
      fetched = _git(vault, 'fetch', '--prune', '--', remote, timeout=TRANSFER_TIMEOUT)
      if fetched.returncode == TIMED_OUT:
          # Nothing of a cut fetch is kept, so repeating this command alone would start over each time.
-@@ -968,6 +931,7 @@ def _run_sync_once(vault, state, *, push, sync_callback):
+@@ -968,6 +951,7 @@ def _run_sync_once(vault, state, *, push, sync_callback):
          raise DevicesError('git fetch failed: ' + _short_err(fetched))
  
      ahead_before, behind_before = _rev_counts(vault)
@@ -406,7 +339,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
      rebased = False
      if behind_before > 0:
          # One resolved commit for the check and the rebase, so a fetch in between cannot slip past it.
-@@ -977,10 +941,9 @@ def _run_sync_once(vault, state, *, push, sync_callback):
+@@ -977,10 +961,9 @@ def _run_sync_once(vault, state, *, push, sync_callback):
              raise DevicesError('cannot resolve the upstream commit: ' + _short_err(target_proc))
          unsafe = _incoming_unsafe(vault, target)
          if unsafe:
@@ -419,7 +352,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
                  'unsafe_paths': unsafe[:UNSAFE_LIST_LIMIT],
                  'unsafe_count': len(unsafe),
                  'pushed': False,
-@@ -995,9 +958,7 @@ def _run_sync_once(vault, state, *, push, sync_callback):
+@@ -995,9 +978,7 @@ def _run_sync_once(vault, state, *, push, sync_callback):
                      ('Keep installation files, Python caches (__pycache__/, *.pyc) and Yakala .ham/ dosyalar/ '
                       'folders out of Git (docs/v3/MULTI-MACHINE.md).'),
                  ],
@@ -430,7 +363,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
          rebased_proc = _git(vault, 'rebase', target, timeout=SYNC_TIMEOUT)
          if rebased_proc.returncode != 0:
              conflicts = _unmerged_files(vault)
-@@ -1024,11 +985,10 @@ def _run_sync_once(vault, state, *, push, sync_callback):
+@@ -1024,11 +1005,10 @@ def _run_sync_once(vault, state, *, push, sync_callback):
                  if 'index.lock' in reason:
                      reason += ' Close other Git programs; if none is running, delete that file.'
                  raise DevicesError('git rebase did not start: ' + reason)
@@ -444,7 +377,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
                  'conflicts': conflicts,
                  'pushed': False,
                  'rebased': False,
-@@ -1038,42 +998,34 @@ def _run_sync_once(vault, state, *, push, sync_callback):
+@@ -1038,42 +1018,34 @@ def _run_sync_once(vault, state, *, push, sync_callback):
                      'Re-run: beyin.py devices --sync-once',
                      'Or run ' + _ABORT_REBASE,
                  ],
@@ -494,7 +427,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
  
      ahead_after, behind_after = _rev_counts(vault)
      pushed = False
-@@ -1086,10 +1038,9 @@ def _run_sync_once(vault, state, *, push, sync_callback):
+@@ -1086,10 +1058,9 @@ def _run_sync_once(vault, state, *, push, sync_callback):
          if pushed_proc.returncode != 0:
              # A push cut at the limit was not refused, and the transfer it started can still finish.
              timed_out = pushed_proc.returncode == TIMED_OUT
@@ -507,7 +440,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
                  'ahead_after': ahead_after,
                  'behind_after': behind_after,
                  'rebased': rebased,
-@@ -1103,19 +1054,15 @@ def _run_sync_once(vault, state, *, push, sync_callback):
+@@ -1103,19 +1074,15 @@ def _run_sync_once(vault, state, *, push, sync_callback):
                  ] if timed_out else [
                      'Re-run `beyin.py devices --sync-once --push` to fetch and rebase newer remote commits.',
                  ],
@@ -530,7 +463,7 @@ index d16586875823092d5e83f5dae108b4075a146bb0..d4606db577a116ff3715b394636ffb54
          'ahead_after': ahead_after,
          'behind_after': behind_after,
          'rebased': rebased,
-@@ -1123,5 +1070,4 @@ def _run_sync_once(vault, state, *, push, sync_callback):
+@@ -1123,5 +1090,4 @@ def _run_sync_once(vault, state, *, push, sync_callback):
      }
      if sync_summary is not None:
          result['sync'] = sync_summary

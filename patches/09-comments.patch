@@ -3,7 +3,7 @@ Safe: the syntax trees without docstrings are equal before and after (nothing pr
 Untested: nothing known
 
 diff --git a/template/.claude/scripts/beyin_v3_checkpoint.py b/template/.claude/scripts/beyin_v3_checkpoint.py
-index 9f5f2721a509886328317577daa3f3cb2f93a682..3c1829baabd91d38b9720873421dbfcc943349de 100644
+index aef336c57ccf652dd339de80e6251686f6cee917..7e7b7dd2f3c0a19e4bf7a5a283971075cfe85e14 100644
 --- a/template/.claude/scripts/beyin_v3_checkpoint.py
 +++ b/template/.claude/scripts/beyin_v3_checkpoint.py
 @@ -1,9 +1,5 @@
@@ -30,7 +30,7 @@ index 9f5f2721a509886328317577daa3f3cb2f93a682..3c1829baabd91d38b9720873421dbfcc
      if text is not None and not suppressed and (not isinstance(text, str) or len(text) > (12000 if replace else 1000000)):
          return None
      if not re.fullmatch('[0-9a-f]{32}', store.index_id or ''):
-@@ -349,8 +344,7 @@ def _update_card(sync, source, card, session, now, seen):
+@@ -350,8 +345,7 @@ def _update_card(sync, source, card, session, now, seen):
      span = _card_span(content, owner, session)
      seen.append(span and content[span[0]:span[1]])
      if mode == "replayed":
@@ -40,7 +40,7 @@ index 9f5f2721a509886328317577daa3f3cb2f93a682..3c1829baabd91d38b9720873421dbfcc
          # retry neither archives it nor plans a different archive move than the first run.
          status = _confirm_replayed_note(sync, source, previous)
          return status, owner if _leads_file(content, owner) else None, False
-@@ -362,8 +356,7 @@ def _update_card(sync, source, card, session, now, seen):
+@@ -363,8 +357,7 @@ def _update_card(sync, source, card, session, now, seen):
              moves, _ = _archive_history(note.parent, note.name, sync.root, now=now)
              if any(marker in moved and end in moved for moved, _ in moves.values()):
                  return _confirm_replayed_note(sync, source, previous), None, False
@@ -50,7 +50,7 @@ index 9f5f2721a509886328317577daa3f3cb2f93a682..3c1829baabd91d38b9720873421dbfcc
              previous_card_archived = bool(
                  session and _has_archived_card_owner(moves, owner, end) and _can_report_previous_card(content))
      _unchanged_since(seen, "This session's card in Last-Session")
-@@ -447,9 +440,8 @@ def _prepare_threads(content, threads, session):
+@@ -448,9 +441,8 @@ def _prepare_threads(content, threads, session):
              new = new.replace("\r\n", "\n").replace("\r", "\n")
              key = _step_key(session, "thread-replace", old, new)
              anchor, result = old.replace("\n", newline), new.replace("\n", newline)
@@ -62,7 +62,7 @@ index 9f5f2721a509886328317577daa3f3cb2f93a682..3c1829baabd91d38b9720873421dbfcc
              # An edit that only adds keeps its old text, so that text proves nothing: always a retry.
              adds = old in new or _keeps_lines(old, new)
              if key in applied and (adds or content.count(anchor) != 1 or result in content
-@@ -559,9 +551,8 @@ def _prepare_threads(content, threads, session):
+@@ -560,9 +552,8 @@ def _prepare_threads(content, threads, session):
  
      if not markers:
          return None if content == original else content, replayed, not_written
@@ -74,7 +74,7 @@ index 9f5f2721a509886328317577daa3f3cb2f93a682..3c1829baabd91d38b9720873421dbfcc
      _, body = parse(content)
      start = len(content) - len(body)
      title = re.match(r"\ufeff?# [^\r\n]*\r?\n", body)
-@@ -622,8 +613,7 @@ _THREAD_FIELDS = ("heading", "old", "new", "next_step")
+@@ -623,8 +614,7 @@ _THREAD_FIELDS = ("heading", "old", "new", "next_step")
  
  
  def _known_fields(value, known, where, state):
@@ -84,7 +84,7 @@ index 9f5f2721a509886328317577daa3f3cb2f93a682..3c1829baabd91d38b9720873421dbfcc
      unknown = sorted(str(key) for key in value if key not in known) if isinstance(value, dict) else []
      if unknown:
          # A name that does not look like a field may be a value in the wrong place: only counted (#1741).
-@@ -718,15 +708,14 @@ def _private_text(kind, refs, seen="opens in every session"):
+@@ -719,15 +709,14 @@ def _private_text(kind, refs, seen="opens in every session"):
  
  
  def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_run=False, *, write_session=...):
@@ -104,7 +104,7 @@ index 9f5f2721a509886328317577daa3f3cb2f93a682..3c1829baabd91d38b9720873421dbfcc
      """
      vault = Path(vault).resolve()
      state = Path(state).resolve()
-@@ -749,8 +738,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
+@@ -750,8 +739,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
              log_key = session_key(log_key, vault)
      except Exception:
          log_key = None  # the write log is optional: no key gives unknown evidence, never a failed checkpoint
@@ -114,7 +114,7 @@ index 9f5f2721a509886328317577daa3f3cb2f93a682..3c1829baabd91d38b9720873421dbfcc
      for name, kind, expected in (("card", dict, "an object"), ("threads", list, "a list of objects"),
                                   ("learn", list, "a list of objects"), ("receipt", dict, "an object"),
                                   ("chat_trace", str, "a text")):
-@@ -898,9 +886,8 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
+@@ -899,9 +887,8 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
      except Exception as exc:
          steps["compact"] = {"status": "error", "message": str(exc)}
  
@@ -127,7 +127,7 @@ index 9f5f2721a509886328317577daa3f3cb2f93a682..3c1829baabd91d38b9720873421dbfcc
      if receipt_data:
          if dry_run:
 diff --git a/template/.claude/scripts/beyin_v3_devices.py b/template/.claude/scripts/beyin_v3_devices.py
-index d4606db577a116ff3715b394636ffb5470aa2861..ee939212732a969cbcfd20b0d08d38a264c6fb65 100644
+index 282a7622b64941d83b3c6a6b4a0c963a62417e05..f12d78bfb1ee76b02a378883e832c10a16ecd99e 100644
 --- a/template/.claude/scripts/beyin_v3_devices.py
 +++ b/template/.claude/scripts/beyin_v3_devices.py
 @@ -1,16 +1,10 @@
@@ -162,7 +162,7 @@ index d4606db577a116ff3715b394636ffb5470aa2861..ee939212732a969cbcfd20b0d08d38a2
  """
  from contextlib import contextmanager
  from datetime import datetime, timezone
-@@ -241,9 +233,8 @@ _GIT_REPO_ENV = frozenset({
+@@ -247,9 +239,8 @@ _GIT_REPO_ENV = frozenset({
  })
  
  
@@ -174,7 +174,7 @@ index d4606db577a116ff3715b394636ffb5470aa2861..ee939212732a969cbcfd20b0d08d38a2
  HARDENED_GIT_CONFIG = ('-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false')
  
  
-@@ -833,9 +824,8 @@ def _incoming_unsafe(vault, target):
+@@ -853,9 +844,8 @@ def _incoming_unsafe(vault, target):
          else:
              landing.append(path)
      if added and _git(vault, 'config', '--bool', 'core.ignorecase').stdout.strip() == 'true':
@@ -186,7 +186,7 @@ index d4606db577a116ff3715b394636ffb5470aa2861..ee939212732a969cbcfd20b0d08d38a2
          tracked = inspect('ls-files', '-z')
          replayed = inspect('log', '--format=', '--name-only', '--no-renames', '-z', target + '..HEAD', '--')
          names = (tracked + '\0' + replayed).split('\0')
-@@ -844,9 +834,8 @@ def _incoming_unsafe(vault, target):
+@@ -864,9 +854,8 @@ def _incoming_unsafe(vault, target):
              if spelled.setdefault(path.lower(), path) != path:
                  unsafe.setdefault(path, 'case_clash')
      if landing:
@@ -410,7 +410,7 @@ index 8b590d484ed2e6ecbb1fd727563af4df15edd8b8..83079818417a5a269375c9e6688b7bfc
      beyin_events, found = {}, []
      for name, data in files.items():
 diff --git a/template/.claude/scripts/beyin_v3_mutation.py b/template/.claude/scripts/beyin_v3_mutation.py
-index 36f109237729793cd9d0805fe2d6ecb2b7c6f57a..8ba0804d0b0e1fbf02099e958c9e0afd8a56e2c8 100644
+index def4abc81ba0aa95bf1ad8ccbffe277ecd1097b7..f9645135a3117f21f5f7b59579345fdc38caeb48 100644
 --- a/template/.claude/scripts/beyin_v3_mutation.py
 +++ b/template/.claude/scripts/beyin_v3_mutation.py
 @@ -1,25 +1,16 @@
@@ -452,7 +452,7 @@ index 36f109237729793cd9d0805fe2d6ecb2b7c6f57a..8ba0804d0b0e1fbf02099e958c9e0afd
  """
  from __future__ import annotations
  
-@@ -111,13 +102,11 @@ def _read_device(path):
+@@ -118,13 +109,11 @@ def _read_device(path):
  
  
  def get_machine_id(state: str | Path, *, create=True) -> str | None:
@@ -470,7 +470,7 @@ index 36f109237729793cd9d0805fe2d6ecb2b7c6f57a..8ba0804d0b0e1fbf02099e958c9e0afd
      """
      state_dir = Path(state)
      device_file = state_dir / DEVICE_FILE
-@@ -141,7 +130,6 @@ def _queue_path(state: str | Path) -> Path:
+@@ -148,7 +137,6 @@ def _queue_path(state: str | Path) -> Path:
  
  
  def _queue_lock(state):
@@ -478,7 +478,7 @@ index 36f109237729793cd9d0805fe2d6ecb2b7c6f57a..8ba0804d0b0e1fbf02099e958c9e0afd
      root = Path(state).resolve()
      root.mkdir(parents=True, exist_ok=True)
      return vault_locked(root)
-@@ -191,8 +179,8 @@ def _vault_binding(root):
+@@ -198,8 +186,8 @@ def _vault_binding(root):
  
  
  def _bound_vault(state, vault):
@@ -489,7 +489,7 @@ index 36f109237729793cd9d0805fe2d6ecb2b7c6f57a..8ba0804d0b0e1fbf02099e958c9e0afd
      from beyin_v3_sync import MemoryStore
      return _vault_binding(MemoryStore(state, vault).vault_root)
  
-@@ -207,8 +195,7 @@ def enqueue_mutation(state, action, source, payload, vault=None, mutation_id=Non
+@@ -214,8 +202,7 @@ def enqueue_mutation(state, action, source, payload, vault=None, mutation_id=Non
      with _queue_lock(state):
          privacy = None
          if vault is not None:
@@ -499,7 +499,7 @@ index 36f109237729793cd9d0805fe2d6ecb2b7c6f57a..8ba0804d0b0e1fbf02099e958c9e0afd
              from beyin_v3_sync import MemoryStore
              MemoryStore(state, vault, read_only=True)
              privacy = _target_privacy(vault, action, source)
-@@ -236,11 +223,9 @@ def _fold_policy(value):
+@@ -243,11 +230,9 @@ def _fold_policy(value):
  def _privacy_marks(metadata):
      """The restrictive privacy fields of note metadata, in canonical form.
  
@@ -514,7 +514,7 @@ index 36f109237729793cd9d0805fe2d6ecb2b7c6f57a..8ba0804d0b0e1fbf02099e958c9e0afd
      """
      marks = {}
      if not isinstance(metadata, dict):
-@@ -294,8 +279,7 @@ def _target_privacy(vault, action, source):
+@@ -301,8 +286,7 @@ def _target_privacy(vault, action, source):
  def _keep_privacy(metadata, sources, *, unknown):
      """metadata narrowed by the most restrictive privacy marks of sources.
  
@@ -524,7 +524,7 @@ index 36f109237729793cd9d0805fe2d6ecb2b7c6f57a..8ba0804d0b0e1fbf02099e958c9e0afd
      """
      marks = {}
      for item in sources:
-@@ -320,7 +304,6 @@ def _keep_privacy(metadata, sources, *, unknown):
+@@ -327,7 +311,6 @@ def _keep_privacy(metadata, sources, *, unknown):
  
  
  def _enqueue_mutation(state, action, source, payload, binding, client_id, privacy) -> dict:
@@ -532,7 +532,7 @@ index 36f109237729793cd9d0805fe2d6ecb2b7c6f57a..8ba0804d0b0e1fbf02099e958c9e0afd
      state_dir = Path(state)
      if client_id is not None:
          # A caller-chosen id makes a resend of the same mutation a no-op.
-@@ -381,7 +364,6 @@ def _enqueue_mutation(state, action, source, payload, binding, client_id, privac
+@@ -388,7 +371,6 @@ def _enqueue_mutation(state, action, source, payload, binding, client_id, privac
  
  
  def list_mutations(state: str | Path, status: str | None = None) -> list[dict]:
@@ -540,7 +540,7 @@ index 36f109237729793cd9d0805fe2d6ecb2b7c6f57a..8ba0804d0b0e1fbf02099e958c9e0afd
      if status is not None and status not in VALID_STATUSES:
          raise ValueError(f"invalid status filter: {status}; must be one of {VALID_STATUSES}")
  
-@@ -431,7 +413,6 @@ def _read_tombstones(state):
+@@ -439,7 +421,6 @@ def _read_tombstones(state):
  
  
  def _save_all_mutations(state: str | Path, mutations: list[dict]) -> None:
@@ -548,7 +548,7 @@ index 36f109237729793cd9d0805fe2d6ecb2b7c6f57a..8ba0804d0b0e1fbf02099e958c9e0afd
      write_file(_queue_path(state), "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in mutations).encode("utf-8"))
  
  
-@@ -447,10 +428,7 @@ def _compact(result):
+@@ -455,10 +436,7 @@ def _compact(result):
  
  
  def isolate_conflict(vault, mutation: dict, engine) -> str:
@@ -560,7 +560,7 @@ index 36f109237729793cd9d0805fe2d6ecb2b7c6f57a..8ba0804d0b0e1fbf02099e958c9e0afd
      from beyin_v3_sync import _hash, render, parse
      source = mutation['source']
      if source.startswith('tasks/'):  # source_path refuses the managed folders
-@@ -472,7 +450,7 @@ def isolate_conflict(vault, mutation: dict, engine) -> str:
+@@ -480,7 +458,7 @@ def isolate_conflict(vault, mutation: dict, engine) -> str:
                               unknown=current is None and recorded is None)
      metadata, _ = engine._protect_metadata(metadata)
      content = render(metadata, text.rstrip('\n') + '\n')
@@ -569,7 +569,7 @@ index 36f109237729793cd9d0805fe2d6ecb2b7c6f57a..8ba0804d0b0e1fbf02099e958c9e0afd
      history = mutation.get('conflict_paths')
      if history is None:
          history = [mutation['conflict_path']] if mutation.get('conflict_path') is not None else []
-@@ -493,7 +471,6 @@ def isolate_conflict(vault, mutation: dict, engine) -> str:
+@@ -501,7 +479,6 @@ def isolate_conflict(vault, mutation: dict, engine) -> str:
          except FileNotFoundError:
              continue  # the person deleted that copy
      stamp = datetime.datetime.now(datetime.timezone.utc).astimezone().strftime('%Y%m%d-%H%M%S')
@@ -577,7 +577,7 @@ index 36f109237729793cd9d0805fe2d6ecb2b7c6f57a..8ba0804d0b0e1fbf02099e958c9e0afd
      from beyin_v3_note_metadata import create_note
      with vault_locked(engine.root):
          for _ in range(10):
-@@ -525,7 +502,7 @@ def _created_note(engine, payload):
+@@ -533,7 +510,7 @@ def _created_note(engine, payload):
      """The bytes SyncEngine.note_create writes for this payload, or None if it would refuse it."""
      from beyin_v3_sync import render
      metadata = dict(payload.get('metadata') or {})
@@ -586,7 +586,7 @@ index 36f109237729793cd9d0805fe2d6ecb2b7c6f57a..8ba0804d0b0e1fbf02099e958c9e0afd
      metadata.pop('idempotency_key', None)
      try:
          refs = evidence_refs(engine, metadata.pop('evidence_refs', None), existing=False)
-@@ -536,7 +513,6 @@ def _created_note(engine, payload):
+@@ -544,7 +521,6 @@ def _created_note(engine, payload):
      for field in ('project', 'kind', 'status', 'updated_at'):
          if metadata.get(field) is None:
              metadata.pop(field, None)
@@ -594,7 +594,7 @@ index 36f109237729793cd9d0805fe2d6ecb2b7c6f57a..8ba0804d0b0e1fbf02099e958c9e0afd
      from beyin_v3 import normalize_privacy_metadata
      metadata, _, conflict = normalize_privacy_metadata(metadata)
      if conflict:
-@@ -631,11 +607,6 @@ def replay_mutations(vault, state, sync_engine=None, *, on_write=None):
+@@ -639,11 +615,6 @@ def replay_mutations(vault, state, sync_engine=None, *, on_write=None):
  
  
  def _replay_mutations(vault: str | Path, state: str | Path, sync_engine=None, *, on_write=None) -> dict:
@@ -606,7 +606,7 @@ index 36f109237729793cd9d0805fe2d6ecb2b7c6f57a..8ba0804d0b0e1fbf02099e958c9e0afd
      state_dir = Path(state)
      all_mutations = list_mutations(state_dir)
      pending = [m for m in all_mutations if m.get("status") == "pending"]
-@@ -650,8 +621,8 @@ def _replay_mutations(vault: str | Path, state: str | Path, sync_engine=None, *,
+@@ -658,8 +629,8 @@ def _replay_mutations(vault: str | Path, state: str | Path, sync_engine=None, *,
      total = len(all_mutations)
      if on_write is None:
          return _apply_pending(state_dir, sync_engine, pending, total)
@@ -617,7 +617,7 @@ index 36f109237729793cd9d0805fe2d6ecb2b7c6f57a..8ba0804d0b0e1fbf02099e958c9e0afd
      previous = sync_engine.writes
      observed = previous if previous is not None else []
      first = len(observed)
-@@ -678,13 +649,12 @@ def _apply_pending(state_dir, sync_engine, pending, total):
+@@ -686,13 +657,12 @@ def _apply_pending(state_dir, sync_engine, pending, total):
  
      for mut in pending:
          try:
@@ -632,7 +632,7 @@ index 36f109237729793cd9d0805fe2d6ecb2b7c6f57a..8ba0804d0b0e1fbf02099e958c9e0afd
              _check_payload(action, source, payload)
              target_path = sync_engine._path(source)
              if action in ('note_create', 'note_update'):
-@@ -788,8 +758,7 @@ def _apply_pending(state_dir, sync_engine, pending, total):
+@@ -796,8 +766,7 @@ def _apply_pending(state_dir, sync_engine, pending, total):
          try:
              SyncEngine._write_diagnostics(result, sync_engine.sync())
          except Exception as exc:
@@ -642,7 +642,7 @@ index 36f109237729793cd9d0805fe2d6ecb2b7c6f57a..8ba0804d0b0e1fbf02099e958c9e0afd
              result['source_sync'] = {
                  'status': 'error', 'error': type(exc).__name__,
                  'hint': 'Applied mutations remain applied; run beyin.py sync to diagnose and refresh the source index.',
-@@ -841,11 +810,8 @@ def receipt_records(state, digest):
+@@ -849,11 +818,8 @@ def receipt_records(state, digest):
  
  
  def forget_receipt(state, digest):
@@ -657,7 +657,7 @@ index 36f109237729793cd9d0805fe2d6ecb2b7c6f57a..8ba0804d0b0e1fbf02099e958c9e0afd
          return 0
      with _queue_lock(state):
 diff --git a/template/.claude/scripts/beyin_v3_notes.py b/template/.claude/scripts/beyin_v3_notes.py
-index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6fc42f3ed 100644
+index c953cfdcdb835d3edc37b99096d96494047e064f..3a7662bc67400630353935f233f18f6a1ba258bf 100644
 --- a/template/.claude/scripts/beyin_v3_notes.py
 +++ b/template/.claude/scripts/beyin_v3_notes.py
 @@ -56,11 +56,7 @@ class NotePartialWrite(NoteConflict):
@@ -682,7 +682,7 @@ index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6
      require_utf8_values(request.get('evidence_refs'), 'evidence_refs')
      edits = request.get('edits')
      if isinstance(edits, list):
-@@ -196,26 +192,24 @@ def read_json(path):
+@@ -189,26 +185,24 @@ def read_json(path):
      return json.loads(path.read_text(encoding='utf-8-sig'))
  
  
@@ -715,19 +715,7 @@ index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6
  
      A dot or space at the end of a name (`Örnek A.Ş./plan.md`) is refused unless that path is on
      disk under root. Windows drops both, so there it could open another file and stays refused.
-@@ -277,9 +271,8 @@ def _nfc(name):
- def refuse_unicode_alias(root, source, key=_nfc, form='in another Unicode form (NFC/NFD) of the same name'):
-     """Refuse a new source when a folder or file on its path already exists in another Unicode form.
- 
--    macOS treats NFC and NFD spellings as one name, Linux and Windows as two. A second
--    spelling beside the first cannot move between them, and on macOS the write lands under
--    a spelling the index readback does not know. Checked before anything is written.
-+    macOS treats NFC and NFD spellings as one name, Linux and Windows as two: a second spelling
-+    cannot move between them, and on macOS the index readback would not know the written one.
-     """
-     cursor, parts = Path(root), source.split('/')
-     for index, part in enumerate(parts):
-@@ -297,7 +290,7 @@ def refuse_unicode_alias(root, source, key=_nfc, form='in another Unicode form (
+@@ -288,7 +282,7 @@ def refuse_unicode_alias(root, source):
          return
  
  
@@ -736,7 +724,7 @@ index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6
  _MANAGED = {
      'task': 'task-create or task-update writes a task; no command reads one, so open the file itself',
      'receipt': 'receipt writes a new one and an existing one is never edited; recap lists them, or open the file itself',
-@@ -335,11 +328,10 @@ def _checked_source(engine, source):
+@@ -329,11 +323,10 @@ def _checked_source(engine, source):
  
  
  def source_path(engine, source):
@@ -751,7 +739,7 @@ index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6
      """
      path = _checked_source(engine, source)
      cursor = engine.root
-@@ -359,8 +351,7 @@ def source_path(engine, source):
+@@ -353,8 +346,7 @@ def source_path(engine, source):
          if exact is not None:
              cursor = cursor / exact.name
              continue
@@ -761,7 +749,7 @@ index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6
          matches = [entry.name for entry in children
                     if os.path.samestat(info, (cursor / entry.name).lstat())]
          if len(matches) != 1:
-@@ -373,8 +364,7 @@ def source_path(engine, source):
+@@ -367,8 +359,7 @@ def source_path(engine, source):
  
  
  def _fsync_parent(path):
@@ -771,7 +759,7 @@ index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6
      if os.name != 'nt':
          directory = os.open(path.parent, os.O_RDONLY)
          try:
-@@ -393,12 +383,9 @@ def _human(text):
+@@ -387,12 +378,9 @@ def _human(text):
  
  
  def _refuse_tracked_view(engine, source):
@@ -786,7 +774,7 @@ index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6
          for table in ('receipt_views', 'receipt_flat_views'):
              exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
              if not exists:
-@@ -417,11 +404,8 @@ def _same_file(first, second):
+@@ -411,11 +399,8 @@ def _same_file(first, second):
  
  
  def _bytes(path):
@@ -800,7 +788,7 @@ index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6
      try:
          info = os.lstat(path)
      except FileNotFoundError:
-@@ -475,8 +459,8 @@ def vault_locked(vault, timeout=15, *, shared=False):
+@@ -469,8 +454,8 @@ def vault_locked(vault, timeout=15, *, shared=False):
      if not math.isfinite(timeout) or timeout < 0:
          raise ValueError('timeout must be finite and non-negative')
      vault = Path(vault).resolve()
@@ -811,7 +799,7 @@ index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6
      held = getattr(_HELD_LOCKS, 'held', None)
      if held is None:
          held = _HELD_LOCKS.held = {}
-@@ -544,11 +528,10 @@ def vault_locked(vault, timeout=15, *, shared=False):
+@@ -538,11 +523,10 @@ def vault_locked(vault, timeout=15, *, shared=False):
  
  
  def _enter_read_lock(stack, engine):
@@ -826,7 +814,7 @@ index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6
      """
      try:
          stack.enter_context(locked(engine))
-@@ -577,8 +560,7 @@ def read(engine, source):
+@@ -571,8 +555,7 @@ def read(engine, source):
          text = decode_utf8(raw) if raw is not None else None
          if text is not None:
              _human(text)
@@ -836,7 +824,7 @@ index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6
      return {'source': source, 'exists': raw is not None,
              'sha256': _hash(raw) if raw is not None else None, 'content': text}
  
-@@ -588,8 +570,7 @@ def apply(engine, request, *, finalize=None):
+@@ -582,8 +565,7 @@ def apply(engine, request, *, finalize=None):
      try:
          return _apply(engine, request, committed, finalize)
      except Exception as exc:
@@ -846,7 +834,7 @@ index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6
          if committed:
              raise NotePartialWrite(committed, exc) from exc
          raise
-@@ -606,10 +587,8 @@ def check_idempotency_key(key):
+@@ -600,10 +582,8 @@ def check_idempotency_key(key):
  def evidence_refs(engine, refs, own_source=None, existing=True):
      """Note evidence follows the task contract: existing vault sources, stored as POSIX paths.
  
@@ -859,7 +847,7 @@ index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6
      """
      if refs is None:
          return []
-@@ -650,8 +629,7 @@ def _idempotency_path(folder, key):
+@@ -644,8 +624,7 @@ def _idempotency_path(folder, key):
      _unlinked(directory)
      directory.mkdir(exist_ok=True, mode=0o700)
      _unlinked(directory)
@@ -869,7 +857,7 @@ index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6
      path = directory / (hashlib.sha256(key.encode('ascii')).hexdigest() + '.json')
      _unlinked(path)
      return path
-@@ -714,8 +692,8 @@ def _journal_idempotency(path, details, fingerprint, state):
+@@ -708,8 +687,8 @@ def _journal_idempotency(path, details, fingerprint, state):
  
  
  def _seal_idempotency(path, details, fingerprint, output):
@@ -880,7 +868,7 @@ index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6
      try:
          _save_idempotency(path, dict(details, state='committed'), fingerprint)
      except (OSError, ValueError):
-@@ -727,8 +705,7 @@ def _finalize_write(finalize, details, path, fingerprint):
+@@ -721,8 +700,7 @@ def _finalize_write(finalize, details, path, fingerprint):
          return
  
      def checkpoint(written):
@@ -890,7 +878,7 @@ index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6
          if written['source'] == details['source']:
              details['sha256'] = written['sha256']
              if path:
-@@ -763,7 +740,6 @@ def _replay_idempotency(engine, path, source, fingerprint, source_path, refs=(),
+@@ -757,7 +735,6 @@ def _replay_idempotency(engine, path, source, fingerprint, source_path, refs=(),
                             'note-read again')
      answer = {k: v for k, v in saved.items() if k not in ('request_sha256', 'state')}
      if saved.get('status') == 'unchanged':
@@ -898,7 +886,7 @@ index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6
          return dict(answer, **({'evidence_refs': list(refs)} if refs else {}), idempotent=True)
      # Recover a write interrupted after source replacement but before final publication.
      result = engine.sync()
-@@ -794,11 +770,8 @@ _RULE_CHANGE_CONTEXT_BUDGET = 2 * 1024 * 1024
+@@ -788,11 +765,8 @@ _RULE_CHANGE_CONTEXT_BUDGET = 2 * 1024 * 1024
  def _anchor_matches(text, old, crlf):
      """(start, end) of every occurrence of old in text, overlapping ones included.
  
@@ -912,7 +900,7 @@ index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6
      """
      if old == text:
          # The whole note, the shape internal writers send, occurs once at 0 in either mode;
-@@ -845,8 +818,7 @@ def _replaced_rules(original, edits, removed, added, *, in_context=False):
+@@ -839,8 +813,7 @@ def _replaced_rules(original, edits, removed, added, *, in_context=False):
      """(old line, new line) pairs that one targeted edit replaced: the old line is in that edit's
      matched lines and leaves the file, the new line is in what the same edit wrote.
  
@@ -922,7 +910,7 @@ index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6
      """
      crlf = '\r\n' in original
      text = original
-@@ -902,11 +874,7 @@ def _replaced_rules(original, edits, removed, added, *, in_context=False):
+@@ -896,11 +869,7 @@ def _replaced_rules(original, edits, removed, added, *, in_context=False):
  
  
  def _rule_change(original, updated, edits):
@@ -935,7 +923,7 @@ index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6
      old = Counter(_rule_lines(original))
      new = Counter(_rule_lines(updated))
      added = new - old
-@@ -1067,7 +1035,7 @@ def _apply(engine, request, committed, finalize=None):
+@@ -1061,7 +1030,7 @@ def _apply(engine, request, committed, finalize=None):
          raise ValueError('note-edit request must be an object')
      source = request.get('source')
      source_path(engine, source)
@@ -944,7 +932,7 @@ index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6
      if 'expected_sha256' not in request and 'expected_source_hash' not in request:
          raise ValueError('expected_sha256 is required; use note-read first')
      if 'expected_sha256' in request and 'expected_source_hash' in request:
-@@ -1078,8 +1046,7 @@ def _apply(engine, request, committed, finalize=None):
+@@ -1072,8 +1041,7 @@ def _apply(engine, request, committed, finalize=None):
                                   not re.fullmatch('[0-9a-f]{64}', expected)):
          raise ValueError('expected_sha256 must be a SHA-256 hex digest or null')
      _require_request_text(request)  # Before the lock: invalid text writes nothing at all.
@@ -954,7 +942,7 @@ index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6
      has_content = 'content' in request
      has_text = request.get('text') is not None
      if has_content and has_text:
-@@ -1130,17 +1097,14 @@ def _apply(engine, request, committed, finalize=None):
+@@ -1124,17 +1092,14 @@ def _apply(engine, request, committed, finalize=None):
                  raise ValueError('existing source requires nonempty targeted edits')
              original = text = decode_utf8(raw)
              before = _human(text)
@@ -975,7 +963,7 @@ index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6
                  empty_source_edit = raw == b'' and len(request['edits']) == 1 and old == ''
                  if not isinstance(old, str) or (not old and not empty_source_edit) or not isinstance(new, str):
                      raise ValueError('each edit requires nonempty old and string new')
-@@ -1162,13 +1126,11 @@ def _apply(engine, request, committed, finalize=None):
+@@ -1156,13 +1121,11 @@ def _apply(engine, request, committed, finalize=None):
              if refs:
                  res['evidence_refs'] = refs
              return res
@@ -991,7 +979,7 @@ index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6
          if engine._protect(text)[1] or _header_secret(engine, before, fields):
              engine._refuse_or(text, text, 1)  # outside the vault: with that refusal's own words
              raise ValueError('secret_filter rejected note-edit content; remove secrets before retrying')
-@@ -1210,8 +1172,7 @@ def _apply(engine, request, committed, finalize=None):
+@@ -1204,8 +1167,7 @@ def _apply(engine, request, committed, finalize=None):
          _fsync_parent(path)
          if _bytes(source_path(engine, source)) != updated:
              raise NoteConflict('external edit detected after replace; reread source')
@@ -1001,7 +989,7 @@ index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6
          result = engine.sync()
          if not _index_excluded(engine, source):
              with engine.store._connect() as db:
-@@ -1225,8 +1186,7 @@ def _apply(engine, request, committed, finalize=None):
+@@ -1219,8 +1181,7 @@ def _apply(engine, request, committed, finalize=None):
              if _bytes(source_path(engine, source)) != updated:
                  raise NoteConflict('external edit detected after replace; reread source')
          written_details = dict(journal)
@@ -1012,7 +1000,7 @@ index 92f751f843619a6c50b7f49d4b073446555548b8..75762d2b7e6f716f4a372e0910c845c6
          change = None
          if raw is not None and Path(source).name == 'Kurallar.md':
 diff --git a/template/.claude/scripts/beyin_v3_projections.py b/template/.claude/scripts/beyin_v3_projections.py
-index 6961fa8881866be7254020b19c313ebb7c4e04a3..8f94303aaffc8906459f716c0fd5048ccc6d43ae 100644
+index 6203d23aece5532f0c9bfb20125fbf81c4958db3..0d215d910fad8232cce7d13fef92c14e94c711ca 100644
 --- a/template/.claude/scripts/beyin_v3_projections.py
 +++ b/template/.claude/scripts/beyin_v3_projections.py
 @@ -54,13 +54,10 @@ RECEIPT_VIEW_RECEIPT_SUFFIX = '.md.view-provenance.json'
@@ -1289,7 +1277,7 @@ index 6961fa8881866be7254020b19c313ebb7c4e04a3..8f94303aaffc8906459f716c0fd5048c
              has_receipt = (row[0], row[1]) in latest
              for counts in windows:
                  counts['without_prompt'] += 1
-@@ -1391,9 +1355,8 @@ def _archive_receipt_view(engine, path, expected_hash, _hash):
+@@ -1397,9 +1361,8 @@ def _archive_receipt_view(engine, path, expected_hash, _hash):
          out.write(raw)
          out.flush()
          os.fsync(out.fileno())
@@ -1301,7 +1289,7 @@ index 6961fa8881866be7254020b19c313ebb7c4e04a3..8f94303aaffc8906459f716c0fd5048c
      identity = engine._source_identity(path)
      aliases = []
      for source in sorted(getattr(engine, 'receipt_view_sources', ())):
-@@ -1417,9 +1380,7 @@ def _archive_receipt_view(engine, path, expected_hash, _hash):
+@@ -1423,9 +1386,7 @@ def _archive_receipt_view(engine, path, expected_hash, _hash):
              out.write(provenance)
              out.flush()
              os.fsync(out.fileno())
@@ -1312,7 +1300,7 @@ index 6961fa8881866be7254020b19c313ebb7c4e04a3..8f94303aaffc8906459f716c0fd5048c
      from beyin_v3_notes import _fsync_parent
      _fsync_parent(Path(filename))
      _fsync_parent(path)
-@@ -1433,9 +1394,8 @@ def _archive_receipt_view(engine, path, expected_hash, _hash):
+@@ -1439,9 +1400,8 @@ def _archive_receipt_view(engine, path, expected_hash, _hash):
  def archived_receipt_view_aliases(engine, warnings):
      """Recover proven live alias paths from adjacent archive metadata after state loss.
  
@@ -1324,7 +1312,7 @@ index 6961fa8881866be7254020b19c313ebb7c4e04a3..8f94303aaffc8906459f716c0fd5048c
      """
      aliases = set()
      for root in (engine.root / 'knowledge/v3', engine.root / 'daily/v3', engine.root / 'daily'):
-@@ -1476,14 +1436,10 @@ def archived_receipt_view_aliases(engine, warnings):
+@@ -1482,14 +1442,10 @@ def archived_receipt_view_aliases(engine, warnings):
                      source = item['source']
                      try:
                          _, resolved = engine._scan_path(source)
@@ -1340,7 +1328,7 @@ index 6961fa8881866be7254020b19c313ebb7c4e04a3..8f94303aaffc8906459f716c0fd5048c
              except (ValueError, OSError, UnicodeError, KeyError, TypeError) as exc:
                  warnings.append({'source': relative, 'reason': 'receipt view provenance unreadable: ' + str(exc)})
      return aliases
-@@ -1511,9 +1467,7 @@ def _receipt_alias(event_id):
+@@ -1517,9 +1473,7 @@ def _receipt_alias(event_id):
  def _receipt_link(source, event_id):
      """Wikilink to a receipt, shown by its event_id instead of the hash file name (#514).
  
@@ -1351,7 +1339,7 @@ index 6961fa8881866be7254020b19c313ebb7c4e04a3..8f94303aaffc8906459f716c0fd5048c
      """
      alias = _receipt_alias(event_id)
      return f'[[{source}|{alias}]]' if alias else f'[[{source}]]'
-@@ -1531,9 +1485,8 @@ def _missing_receipt_link(source, event_id):
+@@ -1537,9 +1491,8 @@ def _missing_receipt_link(source, event_id):
  def _present_receipt_names(engine):
      """Receipt file names on disk for live views; None when the directory cannot be listed.
  
@@ -1363,7 +1351,7 @@ index 6961fa8881866be7254020b19c313ebb7c4e04a3..8f94303aaffc8906459f716c0fd5048c
      """
      receipts_dir = engine.root / 'receipts'
      try:
-@@ -1683,8 +1636,7 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
+@@ -1689,8 +1642,7 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
              entries.append(f'## {at}\n\n{summary}\n\nSource: {link}\n')
              outcomes.append(f'- {day}: {summary}\n  Source: {link}\n')
          relative = f'daily/{day}.md' if layout == 'flat' else f'daily/v3/{day}.md'
@@ -1373,7 +1361,7 @@ index 6961fa8881866be7254020b19c313ebb7c4e04a3..8f94303aaffc8906459f716c0fd5048c
          if include_human_daily or layout != 'flat' or not _human_daily(engine, relative, tracked, warnings):
              desired[relative] = render({'generated': True, 'kind': 'receipt-index'}, '# Recorded outcomes\n\nAgent-authored claims, not independently verified facts.\n\n'+'\n'.join(entries))
      if outcomes:
-@@ -1703,8 +1655,7 @@ def _human_daily(engine, relative, tracked, warnings=None):
+@@ -1709,8 +1661,7 @@ def _human_daily(engine, relative, tracked, warnings=None):
      if not relative.startswith('daily/') or relative.startswith('daily/v3/'):
          return False
      try:
@@ -1383,7 +1371,7 @@ index 6961fa8881866be7254020b19c313ebb7c4e04a3..8f94303aaffc8906459f716c0fd5048c
          path = engine._path(relative)
          if relative in tracked or not path.exists():
              return False
-@@ -1734,8 +1685,7 @@ def _durable_receipt_quarantine(engine, db, sources, warnings, persist=True):
+@@ -1740,8 +1691,7 @@ def _durable_receipt_quarantine(engine, db, sources, warnings, persist=True):
          directory = engine._path('receipts')
          names = set(os.listdir(directory)) if directory.exists() else set()
      except (ValueError, OSError) as exc:
@@ -1393,7 +1381,7 @@ index 6961fa8881866be7254020b19c313ebb7c4e04a3..8f94303aaffc8906459f716c0fd5048c
          _record_names(db, _PRIVACY_UNAVAILABLE, {'receipts'})
          warnings.append({'source': 'receipts', 'reason': 'receipt quarantine provenance unavailable: ' + str(exc)})
          return False
-@@ -1753,8 +1703,7 @@ def _durable_receipt_quarantine(engine, db, sources, warnings, persist=True):
+@@ -1759,8 +1709,7 @@ def _durable_receipt_quarantine(engine, db, sources, warnings, persist=True):
          name = digest + RECEIPT_VIEW_RECEIPT_SUFFIX
          if not proven and ident not in withheld and name not in names:
              continue
@@ -1403,7 +1391,7 @@ index 6961fa8881866be7254020b19c313ebb7c4e04a3..8f94303aaffc8906459f716c0fd5048c
          db.execute('INSERT OR IGNORE INTO receipt_view_receipts VALUES (?)', (ident,))
          relative = 'receipts/' + name
          expected = {'schema': 1, 'kind': 'receipt-view-quarantine', 'event_id_sha256': digest}
-@@ -1772,9 +1721,8 @@ def _durable_receipt_quarantine(engine, db, sources, warnings, persist=True):
+@@ -1778,9 +1727,8 @@ def _durable_receipt_quarantine(engine, db, sources, warnings, persist=True):
          except (ValueError, OSError, UnicodeError) as exc:
              warnings.append({'source': relative, 'reason': 'receipt quarantine provenance unavailable: ' + str(exc)})
              durable = False
@@ -1415,7 +1403,7 @@ index 6961fa8881866be7254020b19c313ebb7c4e04a3..8f94303aaffc8906459f716c0fd5048c
      if persist and checked_marker:
          from beyin_v3_notes import _fsync_parent
          try:
-@@ -1792,11 +1740,9 @@ def quarantine_receipt_view_history(engine, db, sources, warnings, *, persist=Tr
+@@ -1798,11 +1746,9 @@ def quarantine_receipt_view_history(engine, db, sources, warnings, *, persist=Tr
      A per-source event cutoff survives view retirement, but does not ban a future
      ordinary note reusing that source or id after projection provenance is gone.
      """
@@ -1430,7 +1418,7 @@ index 6961fa8881866be7254020b19c313ebb7c4e04a3..8f94303aaffc8906459f716c0fd5048c
      db.execute('CREATE TABLE IF NOT EXISTS receipt_view_receipts(id TEXT PRIMARY KEY)')
      durable = _durable_receipt_quarantine(engine, db, sources, warnings, persist)
      if not sources:
-@@ -1815,9 +1761,7 @@ def _adopt_stale_receipt_views(engine, db, desired, _hash):
+@@ -1821,9 +1767,7 @@ def _adopt_stale_receipt_views(engine, db, desired, _hash):
      """Recover stale ownership without calling possibly edited bytes engine-authored."""
      discovered = dict(getattr(engine, 'discovered_receipt_views', {}))
      tracked = {row[0] for row in receipt_view_rows(db)}
@@ -1441,7 +1429,7 @@ index 6961fa8881866be7254020b19c313ebb7c4e04a3..8f94303aaffc8906459f716c0fd5048c
      for relative in getattr(engine, 'receipt_view_sources', ()):
          if (relative in desired or relative in tracked or relative in discovered or
                  not is_receipt_view_source(relative, proven=True)):
-@@ -1836,32 +1780,27 @@ def _adopt_stale_receipt_views(engine, db, desired, _hash):
+@@ -1842,32 +1786,27 @@ def _adopt_stale_receipt_views(engine, db, desired, _hash):
      for relative, observed_hash in discovered.items():
          if relative in desired:
              continue
@@ -1482,7 +1470,7 @@ index 6961fa8881866be7254020b19c313ebb7c4e04a3..8f94303aaffc8906459f716c0fd5048c
      """
      if not tracked:
          return False
-@@ -1912,8 +1851,7 @@ def project_receipts(engine, db, warnings=None, recover_views=False, recovered=N
+@@ -1918,8 +1857,7 @@ def project_receipts(engine, db, warnings=None, recover_views=False, recovered=N
      _record_unreadable_sources(engine, db)
      _prepare_receipt_views(db)
      if not allow_view_writes:
@@ -1492,7 +1480,7 @@ index 6961fa8881866be7254020b19c313ebb7c4e04a3..8f94303aaffc8906459f716c0fd5048c
          refresh_gaps(engine, db)
          return []
      if desired is None:
-@@ -1925,8 +1863,7 @@ def project_receipts(engine, db, warnings=None, recover_views=False, recovered=N
+@@ -1931,8 +1869,7 @@ def project_receipts(engine, db, warnings=None, recover_views=False, recovered=N
          # A note may have appeared since the desired view plan was built.
          if _human_daily(engine, relative, tracked_views, warnings):
              continue
@@ -1502,7 +1490,7 @@ index 6961fa8881866be7254020b19c313ebb7c4e04a3..8f94303aaffc8906459f716c0fd5048c
          content = _receipt_lf(content)
          path = engine._path(relative)
          raw = path.read_bytes() if path.exists() else None
-@@ -2052,8 +1989,7 @@ def is_distillation_path_excluded(relative):
+@@ -2058,8 +1995,7 @@ def is_distillation_path_excluded(relative):
  
  def is_distilled_note(relative):
      relative = relative.replace('\\', '/')
@@ -1669,7 +1657,7 @@ index 7039ea7213c6d1ea4965e77bece54b9be08f781c..5d54b63677d458d7fe12cdf4a36e80d0
              with os.fdopen(item, 'rb') as stream:
                  current = os.fstat(stream.fileno())
 diff --git a/template/.claude/scripts/beyin_v3_sync.py b/template/.claude/scripts/beyin_v3_sync.py
-index b1139e7bd9d6da12a6a428e7b7eef8019577e7ef..a2e7f26fbac7ad8bd670c4423573177b06b2e55f 100644
+index 5518e5bdd1aeca26e0b92e4fdd4b6a2e80ff89cb..372f972771124b20b5a3dd4fee58e21dd7bffc1d 100644
 --- a/template/.claude/scripts/beyin_v3_sync.py
 +++ b/template/.claude/scripts/beyin_v3_sync.py
 @@ -75,8 +75,7 @@ try:
@@ -2660,8 +2648,8 @@ index b1139e7bd9d6da12a6a428e7b7eef8019577e7ef..a2e7f26fbac7ad8bd670c4423573177b
          """
          from beyin_v3_projects import _scope_key
          # Links first: the listing below must never read a folder outside the vault.
-@@ -2993,10 +2886,8 @@ class SyncEngine:
-         refuse_unicode_alias(self.root, source, _scope_key, 'with another spelling (letter case or Unicode form)')
+@@ -3007,10 +2900,8 @@ class SyncEngine:
+             return
  
      def _workspace_allows_note_create(self, source, parts):
 -        """True when a registered workspace or valid project scope owns source's folder (#958).
@@ -2673,7 +2661,7 @@ index b1139e7bd9d6da12a6a428e7b7eef8019577e7ef..a2e7f26fbac7ad8bd670c4423573177b
          from beyin_v3_projects import PROJECT_SCOPES_FILE, _scope_key, _scope_path, check_project_scopes
          from beyin_v3_workspaces import WORKSPACES_FILE, _read_registry
  
-@@ -3025,7 +2916,7 @@ class SyncEngine:
+@@ -3039,7 +2930,7 @@ class SyncEngine:
          return _scope_key(source) in map(key, files) or any(key(folder) in above for folder in folders)
  
      def _check_note_create_source(self, source):
@@ -2682,7 +2670,7 @@ index b1139e7bd9d6da12a6a428e7b7eef8019577e7ef..a2e7f26fbac7ad8bd670c4423573177b
          parts = source.split('/')
          folded = [part.casefold() for part in parts]
          if not source.endswith('.md'):
-@@ -3071,8 +2962,7 @@ class SyncEngine:
+@@ -3085,8 +2976,7 @@ class SyncEngine:
          row = db.execute('SELECT m.source FROM records r LEFT JOIN markdown_sources m ON m.id=r.id '
                           'WHERE r.id=?', (record_id,)).fetchone()
          # A row whose file is gone since the last sync does not hold its id.
@@ -2692,7 +2680,7 @@ index b1139e7bd9d6da12a6a428e7b7eef8019577e7ef..a2e7f26fbac7ad8bd670c4423573177b
          if row and (row[0] is None or (row[0] != source and (self.root / row[0]).is_file())):
              raise ValueError('record id already in use; edit that note or choose another id '
                               '(run sync first if its id was just changed)')
-@@ -3094,8 +2984,8 @@ class SyncEngine:
+@@ -3108,8 +2998,8 @@ class SyncEngine:
          self._check_note_create_path(source)
          metadata = dict(metadata or {})
          from beyin_v3_notes import check_idempotency_key, evidence_refs as note_evidence_refs, source_path
@@ -2703,7 +2691,7 @@ index b1139e7bd9d6da12a6a428e7b7eef8019577e7ef..a2e7f26fbac7ad8bd670c4423573177b
          refuse_unicode_alias(self.root, source)
          source = source_path(self, source).relative_to(self.root).as_posix()
          # Still another case after that: this disk keeps the two apart. A registered folder gets no second one.
-@@ -3145,11 +3035,9 @@ class SyncEngine:
+@@ -3159,11 +3049,9 @@ class SyncEngine:
          metadata, meta_redacted = self._protect_metadata(metadata)
          redacted += meta_redacted
          intended = render(metadata, text+'\n')
@@ -2717,7 +2705,7 @@ index b1139e7bd9d6da12a6a428e7b7eef8019577e7ef..a2e7f26fbac7ad8bd670c4423573177b
          with note_locked(self) as folder:
              self._refuse_excluded(source)
              self._check_note_create_source(source)
-@@ -3260,10 +3148,9 @@ class SyncEngine:
+@@ -3274,10 +3162,9 @@ class SyncEngine:
      def _links(self, links, stored=False):
          """External results (a pull request, a published page) as plain http(s) URLs.
  
@@ -2731,7 +2719,7 @@ index b1139e7bd9d6da12a6a428e7b7eef8019577e7ef..a2e7f26fbac7ad8bd670c4423573177b
          """
          if links is None:
              return []
-@@ -3281,11 +3168,8 @@ class SyncEngine:
+@@ -3295,11 +3182,8 @@ class SyncEngine:
          return kept
  
      def _protect_receipt_refs(self, db, event):
@@ -2745,7 +2733,7 @@ index b1139e7bd9d6da12a6a428e7b7eef8019577e7ef..a2e7f26fbac7ad8bd670c4423573177b
          import beyin_v3_projections as projections
          excluded_raw, report = index_exclusions(self.state, self.root)
          excluded = applied_keys(excluded_raw, EXCLUDED_DIRS)
-@@ -3295,8 +3179,7 @@ class SyncEngine:
+@@ -3309,8 +3193,7 @@ class SyncEngine:
          for index, ref in enumerate(refs):
              if (path_excluded(ref, excluded, root_excluded)
                      or projections.unindexed_receipt_note(ref)):
@@ -2755,7 +2743,7 @@ index b1139e7bd9d6da12a6a428e7b7eef8019577e7ef..a2e7f26fbac7ad8bd670c4423573177b
                  projections.private_ref_marker(self, _hash(event['event_id']), index, '-')
                  continue
              if not ref.casefold().endswith('.md'):
-@@ -3336,8 +3219,7 @@ class SyncEngine:
+@@ -3350,8 +3233,7 @@ class SyncEngine:
          if evidence == 'none':
              if refs or not isinstance(reason, str) or not reason.strip() or len(reason) > 500 or len(reason.splitlines()) != 1:
                  raise ValueError('outside-vault work requires one short reason and no note refs')
@@ -2765,7 +2753,7 @@ index b1139e7bd9d6da12a6a428e7b7eef8019577e7ef..a2e7f26fbac7ad8bd670c4423573177b
              refs = [source]
              summary = EXTERNAL_REASON_PREFIX + reason.strip() + '\n\n' + summary
          elif evidence is not None or reason is not None:
-@@ -3351,8 +3233,7 @@ class SyncEngine:
+@@ -3365,8 +3247,7 @@ class SyncEngine:
          given, given_links = _receipt_lf(summary), links
          summary, redacted = self._protect(given)
          links = self._links(links, stored=True)
@@ -2775,7 +2763,7 @@ index b1139e7bd9d6da12a6a428e7b7eef8019577e7ef..a2e7f26fbac7ad8bd670c4423573177b
          created = datetime.now(timezone.utc).astimezone()
          event = {'event_id': event_id, 'summary': summary, 'refs': refs, 'harness': harness, 'created_at': created.isoformat()}
          if links:
-@@ -3410,8 +3291,7 @@ class SyncEngine:
+@@ -3424,8 +3305,7 @@ class SyncEngine:
          result = self.sync()
          referenced_ids = {self.source_ids.get(ref) for ref in refs}
          if None in referenced_ids:
@@ -2785,7 +2773,7 @@ index b1139e7bd9d6da12a6a428e7b7eef8019577e7ef..a2e7f26fbac7ad8bd670c4423573177b
              referenced_ids.update(item.get('id') for item in result.get('conflicts', []))
              # Copies of a duplicate id are known by path: only a ref that opens one of them counts.
              cited = self._ref_identities(refs)
-@@ -3422,13 +3302,11 @@ class SyncEngine:
+@@ -3436,13 +3316,11 @@ class SyncEngine:
          if _receipt_lf(self._path(source, existing=True).read_bytes()) != _receipt_lf(content.encode('utf-8')):
              raise ReceiptConflict('receipt source changed before readback')
          self.store.submit_receipt(event_id, summary, refs, event['harness'], links=links)
@@ -2801,7 +2789,7 @@ index b1139e7bd9d6da12a6a428e7b7eef8019577e7ef..a2e7f26fbac7ad8bd670c4423573177b
              try:
                  from beyin_v3_writelog import remember_receipt
                  remember_receipt(self.store, event, log_session, created.timestamp())
-@@ -3438,7 +3316,6 @@ class SyncEngine:
+@@ -3452,7 +3330,6 @@ class SyncEngine:
          receipt_res = {'id': event_id, 'event_id': event_id, 'status': 'succeeded', 'source': source,
                         'redacted': redacted, 'secrets_redacted': redacted}
          # A replay must not consume candidates staged after the original receipt.
@@ -2809,7 +2797,7 @@ index b1139e7bd9d6da12a6a428e7b7eef8019577e7ef..a2e7f26fbac7ad8bd670c4423573177b
          if not row and event.get('session'):
              try:
                  from beyin_v3_learning import resolve_candidates
-@@ -3449,8 +3326,7 @@ class SyncEngine:
+@@ -3463,8 +3340,7 @@ class SyncEngine:
              except Exception:
                  pass
          receipt_res = self._write_diagnostics(receipt_res, result)

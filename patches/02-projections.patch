@@ -1,9 +1,9 @@
-What: the move of flat view rows gone, one table for receipt coverage, existing helpers instead of copies (code only)
-Safe: flat views and their own table both first came in 3.12.0, so no release left a flat row in receipt_views; 2,138 syncs with layout changes equal
-Untested: Windows, macOS; a vault written by a checkout of main from 19-20 October that never ran a later release
+What: one table for receipt coverage, one loop for new columns, existing helpers instead of copies (code only)
+Safe: SQL and order of writes unchanged; 2,200 random databases per function and 2,138 syncs with layout changes equal
+Untested: Windows, macOS
 
 diff --git a/template/.claude/scripts/beyin_v3_projections.py b/template/.claude/scripts/beyin_v3_projections.py
-index 353595f66df68a9f744279df34f18dab89d78dc1..6961fa8881866be7254020b19c313ebb7c4e04a3 100644
+index 353595f66df68a9f744279df34f18dab89d78dc1..6203d23aece5532f0c9bfb20125fbf81c4958db3 100644
 --- a/template/.claude/scripts/beyin_v3_projections.py
 +++ b/template/.claude/scripts/beyin_v3_projections.py
 @@ -102,12 +102,9 @@ def _stored_names(db, key):
@@ -363,20 +363,7 @@ index 353595f66df68a9f744279df34f18dab89d78dc1..6961fa8881866be7254020b19c313ebb
  def _receipt_view_table(relative):
      # Older engines reject flat paths in receipt_views during every sync.
      return ('receipt_flat_views' if re.fullmatch(r'daily/[0-9]{4}-[0-9]{2}-[0-9]{2}\.md', relative)
-@@ -1404,12 +1342,6 @@ def receipt_view_rows(db):
- def _prepare_receipt_views(db):
-     for table in ('receipt_views', 'receipt_flat_views'):
-         db.execute(f'CREATE TABLE IF NOT EXISTS {table}(path TEXT PRIMARY KEY, hash TEXT NOT NULL)')
--    # Preserve ownership from the initial flat-layout implementation, including
--    # edited views whose original hash is required for safe recovery.
--    for relative, digest in db.execute('SELECT path, hash FROM receipt_views').fetchall():
--        if _receipt_view_table(relative) == 'receipt_flat_views':
--            db.execute('INSERT OR IGNORE INTO receipt_flat_views VALUES (?,?)', (relative, digest))
--            db.execute('DELETE FROM receipt_views WHERE path=?', (relative,))
- 
- 
- def is_receipt_view_conflict(item):
-@@ -1488,13 +1420,9 @@ def _archive_receipt_view(engine, path, expected_hash, _hash):
+@@ -1488,13 +1426,9 @@ def _archive_receipt_view(engine, path, expected_hash, _hash):
      # The file fsync does not persist its name, or the newly created .archive
      # entry. Required POSIX directory barriers must succeed before destroying
      # the original. Windows does not expose directory fsync through this API.
@@ -393,7 +380,7 @@ index 353595f66df68a9f744279df34f18dab89d78dc1..6961fa8881866be7254020b19c313ebb
      # Preserve a concurrent user edit as a conflict; the first bytes remain archived.
      path = engine._path(relative, existing=True)
      if _hash(path.read_bytes()) != expected_hash:
-@@ -1819,9 +1747,8 @@ def _durable_receipt_quarantine(engine, db, sources, warnings, persist=True):
+@@ -1819,9 +1753,8 @@ def _durable_receipt_quarantine(engine, db, sources, warnings, persist=True):
      _remember_receipt_head(db, events, rescan=not getattr(engine, '_receipts_unchanged', False))
      _sync_private_refs(engine, db, events, names, warnings, persist)
      for event in events:
@@ -405,7 +392,7 @@ index 353595f66df68a9f744279df34f18dab89d78dc1..6961fa8881866be7254020b19c313ebb
          digest = _hash(ident)
          name = digest + RECEIPT_VIEW_RECEIPT_SUFFIX
          if not proven and ident not in withheld and name not in names:
-@@ -1848,14 +1775,11 @@ def _durable_receipt_quarantine(engine, db, sources, warnings, persist=True):
+@@ -1848,14 +1781,11 @@ def _durable_receipt_quarantine(engine, db, sources, warnings, persist=True):
      # atomic's best-effort directory barrier is insufficient before a view
      # can be unlinked. Batch the required barriers after all markers, including
      # receipts/ itself if created here. Windows has no directory fsync API.
@@ -424,7 +411,7 @@ index 353595f66df68a9f744279df34f18dab89d78dc1..6961fa8881866be7254020b19c313ebb
          except OSError as exc:
              warnings.append({'source': 'receipts', 'reason': 'receipt quarantine provenance not durable: ' + str(exc)})
              durable = False
-@@ -1915,8 +1839,7 @@ def _adopt_stale_receipt_views(engine, db, desired, _hash):
+@@ -1915,8 +1845,7 @@ def _adopt_stale_receipt_views(engine, db, desired, _hash):
          # Metadata proves an orphan belongs to receipt projections; it does
          # not prove its present bytes were never edited. Only an exact match
          # to the opposite layout's deterministic output permits clean removal.
@@ -434,7 +421,7 @@ index 353595f66df68a9f744279df34f18dab89d78dc1..6961fa8881866be7254020b19c313ebb
          expected = desired.get(alternate)
          if expected is None and alternate is not None and not layout_off:
              # A human-owned target is absent from the write plan, but its
-@@ -1949,16 +1872,10 @@ def _receipt_view_matches(engine, db, relative, raw, tracked, _hash):
+@@ -1949,16 +1878,10 @@ def _receipt_view_matches(engine, db, relative, raw, tracked, _hash):
          rb'\[\[(receipts/[0-9a-f]{64}\.md)(?:\||\]\])', raw)}
      if not sources:
          return False
@@ -452,7 +439,7 @@ index 353595f66df68a9f744279df34f18dab89d78dc1..6961fa8881866be7254020b19c313ebb
          if (candidate is not None and _hash(candidate) == tracked and
                  normalized == _receipt_lf(candidate.encode('utf-8'))):
              return True
-@@ -2182,10 +2099,7 @@ def knowledge_freshness(vault, db, now=None):
+@@ -2182,10 +2105,7 @@ def knowledge_freshness(vault, db, now=None):
          for path in sorted(knowledge_dir.rglob('*')):  # '*.md' is case-sensitive on Linux; is_distilled_note filters
              if path.is_symlink() or not path.is_file():
                  continue
@@ -464,7 +451,7 @@ index 353595f66df68a9f744279df34f18dab89d78dc1..6961fa8881866be7254020b19c313ebb
              if not is_distilled_note(relative):
                  continue
              try:
-@@ -2216,13 +2130,7 @@ def knowledge_freshness(vault, db, now=None):
+@@ -2216,13 +2136,7 @@ def knowledge_freshness(vault, db, now=None):
      total_receipts = 0
      receipts_since = 0
      # A store error propagates: doctor reports "unavailable" instead of a silent zero.
