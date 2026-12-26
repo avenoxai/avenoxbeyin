@@ -882,10 +882,10 @@ def _replaced_rules(original, edits, removed, added, *, in_context=False):
         before = {line.strip() for line in before_text.splitlines()}
         after = {line.strip() for line in after_text.splitlines()}
         gone, written = (before - after) & removed, (after - before) & added
+        if new == old:
+            continue
+        previous, text = text, _replace_anchor(text, start, end, new, crlf)
         if in_context:
-            if new == old:
-                continue
-            previous, text = text, _replace_anchor(text, start, end, new, crlf)
             if not gone or not written:
                 continue
             # Confirm the candidates as rules in context. A fenced copy can share their text.
