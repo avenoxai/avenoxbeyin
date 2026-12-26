@@ -35,7 +35,7 @@ def _scope_entry_label(value):
 def _skipped_scope_targets(vault_root, value):
     """Scope keys of the vault folders a skipped entry may have meant; empty outside the vault.
 
-    "" stands for the whole vault. A key only ever blocks records for every project (#419)
+    "" stands for the whole vault. A key only ever blocks records for every project
     and never grants a scope, so a generous guess cannot widen anything.
     """
     if not isinstance(value, str):
@@ -77,7 +77,7 @@ def _scope_warning(message):
 
 
 def _classify_scope_entries(vault_root, folders, warn):
-    """Split configured entries into usable mappings and skipped ones, without raising (#419).
+    """Split configured entries into usable mappings and skipped ones, without raising.
 
     A skipped entry (escaping or absolute path, empty project, folder assigned twice) blocks
     the vault folder it may name for every project; nothing it names becomes shared.
@@ -124,11 +124,9 @@ def read_project_scopes(vault_root):
 
     folders maps a vault-relative folder to a project; a record's own non-empty project
     field wins. shared_unscoped lets a project query also see records no folder or field
-    assigns to any project. Another project's records never enter a project's scope.
-    Missing folders are skipped with a warning so unrelated projects remain fully functional.
-    An invalid entry is skipped with a warning (#419): the folder it may name is blocked for
-    every project and shared_unscoped stays off until it is fixed. A malformed file still
-    fails closed.
+    assigns to any project. A missing folder only warns. An invalid entry is skipped with a
+    warning: the folder it may name is blocked for every project and shared_unscoped stays
+    off until it is fixed. A malformed file fails closed.
     """
     path = Path(vault_root) / PROJECT_SCOPES_FILE
     if path.is_symlink():
@@ -160,43 +158,33 @@ def read_project_scopes(vault_root):
 
 def check_project_scopes(vault_root):
     """Inspect .beyin-projects.json for doctor. Reads only local file and vault directory names."""
+    def refused(error, warning):
+        return {"status": "error", "error": error, "folders": {}, "shared_unscoped": False,
+                "missing_folders": [], "duplicate_folders": [], "invalid_entries": [], "warnings": [warning]}
+
     path = Path(vault_root) / PROJECT_SCOPES_FILE
-    if not path.exists() and not path.is_symlink():
+    if path.is_symlink():
+        return refused("project scopes must be a regular vault-local file", "symlink_not_allowed")
+    if not path.exists():
         return {"status": "absent", "folders": {}, "shared_unscoped": False,
                 "missing_folders": [], "duplicate_folders": [], "invalid_entries": [], "warnings": []}
-    if path.is_symlink():
-        return {"status": "error", "error": "project scopes must be a regular vault-local file",
-                "folders": {}, "shared_unscoped": False, "missing_folders": [],
-                "duplicate_folders": [], "invalid_entries": [], "warnings": ["symlink_not_allowed"]}
     try:
-        from beyin_v3 import load_json  # nested too deeply reads as the same JSONDecodeError
-    except ImportError:  # a 3.25.0 beyin_v3.py beside this file: the handler below takes any error
-        load_json = json.loads
-    try:
-        data = load_json(read_settings_bytes(path).decode("utf-8-sig"))
+        data = json.loads(read_settings_bytes(path).decode("utf-8-sig"))
+    except RecursionError:  # nested too deeply: malformed like any other
+        return refused("invalid JSON: JSONDecodeError", "invalid_json")
     except Exception as exc:
         if type(exc) is ValueError:  # a pipe, device or folder under this name: named, never waited on
-            return {"status": "error", "error": str(exc),
-                    "folders": {}, "shared_unscoped": False, "missing_folders": [],
-                    "duplicate_folders": [], "invalid_entries": [], "warnings": ["not_a_regular_file"]}
-        return {"status": "error", "error": f"invalid JSON: {type(exc).__name__}",
-                "folders": {}, "shared_unscoped": False, "missing_folders": [],
-                "duplicate_folders": [], "invalid_entries": [], "warnings": ["invalid_json"]}
+            return refused(str(exc), "not_a_regular_file")
+        return refused(f"invalid JSON: {type(exc).__name__}", "invalid_json")
     if not isinstance(data, dict):
-        return {"status": "error", "error": "expected JSON object",
-                "folders": {}, "shared_unscoped": False, "missing_folders": [],
-                "duplicate_folders": [], "invalid_entries": [], "warnings": ["not_an_object"]}
+        return refused("expected JSON object", "not_an_object")
     unknown_keys = sorted(set(data) - {"folders", "shared_unscoped"})
     if unknown_keys:
-        return {"status": "error", "error": "unsupported keys: " + ", ".join(unknown_keys),
-                "folders": {}, "shared_unscoped": False, "missing_folders": [],
-                "duplicate_folders": [], "invalid_entries": [], "warnings": ["unsupported_keys"]}
+        return refused("unsupported keys: " + ", ".join(unknown_keys), "unsupported_keys")
     folders = data.get("folders", {})
     shared = data.get("shared_unscoped", False)
     if not isinstance(folders, dict) or not isinstance(shared, bool):
-        return {"status": "error", "error": "folders must be an object and shared_unscoped a boolean",
-                "folders": {}, "shared_unscoped": False, "missing_folders": [],
-                "duplicate_folders": [], "invalid_entries": [], "warnings": ["invalid_types"]}
+        return refused("folders must be an object and shared_unscoped a boolean", "invalid_types")
 
     entries = _classify_scope_entries(vault_root, folders, warn=False)
     missing_folders = entries["missing_folders"]
@@ -220,7 +208,7 @@ def check_project_scopes(vault_root):
         "status": status,
         "folders": valid_folders,
         "shared_unscoped": shared,
-        # What explicit project reads actually apply while skipped entries remain (#419).
+        # What explicit project reads actually apply while skipped entries remain.
         "shared_unscoped_effective": shared and not skipped,
         "blocked_folders": sorted(key or "." for key in entries["blocked"]),
         "missing_folders": missing_folders,
@@ -238,8 +226,7 @@ def _save_project_scopes(vault_root, data):
 
 def manage(vault_root, action, folder=None, project=None, shared_unscoped=None):
     # Only real edits take the writer lock, which creates .beyin-note-write/ in the vault.
-    # Listing, an unknown action and --shared-unscoped outside add (#607) are refused or
-    # answered by _manage before any write, so they must leave the vault untouched.
+    # _manage answers or refuses everything else before any write.
     if action not in ('add', 'remove', 'prune') or (shared_unscoped is not None and action != 'add'):
         return _manage(vault_root, action, folder, project, shared_unscoped)
     from types import SimpleNamespace
@@ -248,42 +235,41 @@ def manage(vault_root, action, folder=None, project=None, shared_unscoped=None):
         return _manage(vault_root, action, folder, project, shared_unscoped)
 
 
+def _entry_problem(folder, project):
+    """Why the scope reader skips this configured entry, or None when it uses it."""
+    try:
+        _scope_path(folder)
+    except ValueError as exc:
+        return str(exc)
+    if not isinstance(project, str) or not project.strip():
+        return "project scope names must be non-empty strings"
+    return None
+
+
 @names_file(PROJECT_SCOPES_FILE)
-def _check_before_edit(vault_root, action):
-    """Never replace malformed user configuration with an empty object."""
+def _editable_scopes(vault_root, action):
+    """The scope file for an edit, None when absent. Refuses a malformed one: it is never replaced."""
     path = vault_root / PROJECT_SCOPES_FILE
     if path.is_symlink():
         raise ValueError('project scopes must be a regular vault-local file')
-    if path.exists():
-        # Never replace malformed user configuration with an empty object.
-        try:
-            data = json.loads(read_settings_bytes(path).decode('utf-8-sig'))
-        except (ValueError, RecursionError) as exc:
-            raise ValueError(f'invalid project scopes file; expected JSON in {PROJECT_SCOPES_FILE} '
-                             f'({exc}); preserve and repair it first') from None
-        if (not isinstance(data, dict) or set(data) - {'folders', 'shared_unscoped'} or
-                not isinstance(data.get('folders', {}), dict) or
-                not isinstance(data.get('shared_unscoped', False), bool)):
-            raise ValueError(f'invalid project scopes configuration in {PROJECT_SCOPES_FILE}; preserve and repair it first')
-        # prune is the repair: it removes the entries these checks refuse (#419).
-        for configured_folder, configured_project in (data.get('folders', {}).items() if action != "prune" else ()):
-            try:
-                _scope_path(configured_folder)
-            except ValueError as exc:
-                # Name the entry; prune or a manual edit repairs it (#419).
-                raise ValueError(f"{exc}: {_scope_entry_label(configured_folder)} in {PROJECT_SCOPES_FILE}; "
-                                 "fix it or run project-scope prune") from None
-            if not isinstance(configured_project, str) or not configured_project.strip():
-                raise ValueError(f"project scope names must be non-empty strings: "
-                                 f"{_scope_entry_label(configured_folder)} in {PROJECT_SCOPES_FILE}; "
-                                 "fix it or run project-scope prune")
-
-
-def _stored_scopes(path):
+    if not path.exists():
+        return None
     try:
-        return json.loads(read_settings_bytes(path).decode("utf-8-sig"))
-    except Exception as exc:
-        raise ValueError(f"existing {PROJECT_SCOPES_FILE} is invalid JSON: {exc}") from exc
+        data = json.loads(read_settings_bytes(path).decode('utf-8-sig'))
+    except (ValueError, RecursionError) as exc:
+        raise ValueError(f'invalid project scopes file; expected JSON in {PROJECT_SCOPES_FILE} '
+                         f'({exc}); preserve and repair it first') from None
+    if (not isinstance(data, dict) or set(data) - {'folders', 'shared_unscoped'} or
+            not isinstance(data.get('folders', {}), dict) or
+            not isinstance(data.get('shared_unscoped', False), bool)):
+        raise ValueError(f'invalid project scopes configuration in {PROJECT_SCOPES_FILE}; preserve and repair it first')
+    if action != "prune":  # prune is the repair: it removes the entries refused here
+        for folder, project in data.get('folders', {}).items():
+            problem = _entry_problem(folder, project)
+            if problem is not None:
+                raise ValueError(f"{problem}: {_scope_entry_label(folder)} in {PROJECT_SCOPES_FILE}; "
+                                 "fix it or run project-scope prune")
+    return data
 
 
 def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None):
@@ -293,14 +279,13 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
                          "use project-scope add --folder <existing-folder> --project <project> "
                          "--shared-unscoped on|off")
     vault_root = Path(vault_root)
-    path = vault_root / PROJECT_SCOPES_FILE
 
     if action == "list":
         report = check_project_scopes(vault_root)
         report["action"] = "list"
         return report
 
-    _check_before_edit(vault_root, action)
+    data = _editable_scopes(vault_root, action)
 
     if action == "add":
         if not folder or not isinstance(project, str) or not project.strip():
@@ -308,25 +293,18 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
         folder_norm = _scope_path(folder)
         if not _scope_folder_exists(vault_root, folder_norm):
             raise ValueError("project scope folder not found in the vault: " + folder_norm)
-        data = {}
-        if path.exists():
-            data = _stored_scopes(path)
-            if not isinstance(data, dict):
-                data = {}
-        folders = data.get("folders", {})
-        if not isinstance(folders, dict):
-            folders = {}
+        # Read again: an editor may have saved while the folder was looked up.
+        data = _editable_scopes(vault_root, action) or {}
+        folders = data.setdefault("folders", {})
         # An explicit add reassigns this folder's existing normalized spelling.
         # Normalize the stored entry too: "a/" and "a" are one folder to the reader.
         for existing in list(folders):
             if _scope_key(_scope_path(existing)) == _scope_key(folder_norm):
                 del folders[existing]
         folders[folder_norm] = project.strip()
-        data["folders"] = folders
         if shared_unscoped is not None:
             data["shared_unscoped"] = (shared_unscoped == "on")
-        elif "shared_unscoped" not in data:
-            data["shared_unscoped"] = False
+        data.setdefault("shared_unscoped", False)
         _save_project_scopes(vault_root, data)
         return {"status": "saved", "action": "add", "folder": folder_norm, "project": project.strip(),
                 "folders": folders, "shared_unscoped": data["shared_unscoped"]}
@@ -335,55 +313,36 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
         if not folder:
             raise ValueError("project-scope remove requires --folder")
         folder_norm = _scope_path(folder)
-        if not path.exists():
+        if data is None:
             raise ValueError(f"{PROJECT_SCOPES_FILE} does not exist")
-        data = _stored_scopes(path)
         folders = data.get("folders", {})
-        if not isinstance(folders, dict):
-            raise ValueError(f"{PROJECT_SCOPES_FILE} folders must be an object")
-
         target_key = _scope_key(folder_norm)
         matched = [f for f in folders if _scope_key(_scope_path(f)) == target_key]
         if not matched:
             raise ValueError(f"folder not found in project scopes: {folder_norm}")
-        matched_folder = matched[0]
         for stored in matched:
             del folders[stored]
-        data["folders"] = folders
         _save_project_scopes(vault_root, data)
-        return {"status": "saved", "action": "remove", "folder": matched_folder,
+        return {"status": "saved", "action": "remove", "folder": matched[0],
                 "folders": folders, "shared_unscoped": data.get("shared_unscoped", False)}
 
     if action == "prune":
-        if not path.exists():
+        if data is None:
             return {"status": "ok", "action": "prune", "pruned": [], "message": f"{PROJECT_SCOPES_FILE} absent", "folders": {}}
-        data = _stored_scopes(path)
         folders = data.get("folders", {})
-        if not isinstance(folders, dict):
-            raise ValueError(f"{PROJECT_SCOPES_FILE} folders must be an object")
-        # A missing folder, and an entry the scope reader skips as invalid (#419): a path that is
-        # not vault-relative, or an empty or non-string project. Every other entry stays as written.
+        # A missing folder and an entry the scope reader skips go; every other entry stays as written.
         pruned, invalid, missing = [], [], []
         for raw_folder, configured_project in list(folders.items()):
-            try:
-                norm = _scope_path(raw_folder)
-            except ValueError as exc:
-                reason = str(exc)
-            else:
-                if not isinstance(configured_project, str) or not configured_project.strip():
-                    reason = "project scope names must be non-empty strings"
-                elif not _scope_folder_exists(vault_root, norm):
-                    reason = None
-                else:
-                    continue
+            problem = _entry_problem(raw_folder, configured_project)
+            if problem is None and _scope_folder_exists(vault_root, _scope_path(raw_folder)):
+                continue
             pruned.append(raw_folder)
-            if reason:
-                invalid.append(f"{_scope_entry_label(raw_folder)}: {reason}")
-            else:
+            if problem is None:
                 missing.append(raw_folder)
+            else:
+                invalid.append(f"{_scope_entry_label(raw_folder)}: {problem}")
             del folders[raw_folder]
         if pruned:
-            data["folders"] = folders
             _save_project_scopes(vault_root, data)
             return {"status": "saved", "action": "prune", "pruned": pruned, "pruned_invalid": invalid,
                     "pruned_missing": missing, "folders": folders,
@@ -394,52 +353,29 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
     raise ValueError("unknown project-scope action: " + str(action))
 
 
-
-
-
-def _names_projects(name) -> bool:
+def is_project_parent_folder(name, vault_root=None) -> bool:
     """'Projeler', '🚀 Projeler', '01 Projects' and names ending in '-Projects' or '-Projeler' (the
     official template's '🏰 300-Projects'). An emoji and a number before the word say nothing."""
+    if not isinstance(name, str):
+        return False
     lower = name.lower()
     return (lower.endswith(('-projects', '-projeler', '_projects', '_projeler'))
             or not name.startswith('.') and re.sub(r'^[\W\d_]+', '', lower) in ('projects', 'projeler'))
 
 
 def candidate_project_folders(vault_root=None) -> list[str]:
-    """Candidate project parent folders for rule discovery and project resolution (#467).
-    Prioritizes standard conventions and discovers root directories by _names_projects.
-    """
-    seen = set()
-    result = []
-
-    def add(name: str):
-        if name and name not in seen:
-            seen.add(name)
-            result.append(name)
-
-    for folder in ('projects', 'Projeler', 'projeler', 'Projects', '🏰 300-Projects', '300-Projects'):
-        add(folder)
-
+    """Project parent folders for rule discovery: the standard names, then what the vault root holds."""
+    names = ['projects', 'Projeler', 'projeler', 'Projects', '🏰 300-Projects', '300-Projects']
     if vault_root is not None:
         try:
             root = Path(vault_root)
             if root.is_dir():
                 for entry in sorted(root.iterdir()):
-                    if entry.is_dir() and not entry.is_symlink():
-                        if _names_projects(entry.name):
-                            add(entry.name)
+                    if entry.is_dir() and not entry.is_symlink() and is_project_parent_folder(entry.name):
+                        names.append(entry.name)
         except OSError:
             pass
-
-    return result
-
-
-def is_project_parent_folder(name: str, vault_root=None) -> bool:
-    if not isinstance(name, str) or not name:
-        return False
-    if name in candidate_project_folders(vault_root):
-        return True
-    return _names_projects(name)
+    return list(dict.fromkeys(names))
 
 
 def _vault_spelling(parent, name):
@@ -458,10 +394,9 @@ def _vault_spelling(parent, name):
 
 
 def resolve_active_project(vault, cwd):
-    """Resolve the active project name from the current working directory.
-    Matches .beyin-projects.json rules and standard/discovered project folders.
-    Also handles sibling/external repositories outside the vault.
-    Returns None if unscoped or ambiguous.
+    """The project of the working directory: by .beyin-projects.json, then by the project folders.
+
+    A repository outside the vault is matched by its folder names. None when unscoped or ambiguous.
     """
     if vault is None or cwd is None:
         return None
@@ -478,15 +413,8 @@ def resolve_active_project(vault, cwd):
         scopes = None
 
     if not current.is_relative_to(vault_root):
-        cand_names = [current.name]
-        for p in current.parents:
-            if p == p.parent:
-                break
-            cand_names.append(p.name)
-            if len(cand_names) >= 4:
-                break
-        # Consider all discovery sources at each depth before walking outward.
-        for cand in cand_names:
+        # The folder and up to three above it, never the root; every source at each depth before going outward.
+        for cand in [current.name, *(parent.name for parent in current.parents[:-1][:3])]:
             cand_key = _scope_key(cand)
             mapped = {project for folder, project in (scopes or {}).get("folders", [])
                       if cand_key in (_scope_key(project), _scope_key(folder.split("/")[-1]))}
@@ -498,26 +426,21 @@ def resolve_active_project(vault, cwd):
                     return _vault_spelling(target.parent, cand)
         return None
 
-    try:
-        rel_path = current.relative_to(vault_root).as_posix()
-    except (ValueError, TypeError):
-        return None
-
-    if scopes and "folders" in scopes:
+    rel_path = current.relative_to(vault_root).as_posix()
+    if scopes:
         target = _scope_key(rel_path)
-        # A folder named only by a skipped entry never takes its parent's project (#419).
-        blocked = max((len(key) for key in scopes.get("blocked", ())
+        # A folder named only by a skipped entry never takes its parent's project.
+        blocked = max((len(key) for key in scopes["blocked"]
                        if key in ("", target) or target.startswith(key + "/")), default=-1)
-        for folder, project in scopes.get("folders", []):
+        for folder, project in scopes["folders"]:
             if target == folder or target.startswith(folder + "/"):
                 if len(folder) > blocked:
                     return project
                 break
 
     parts = rel_path.split("/")
-    if len(parts) >= 2 and is_project_parent_folder(parts[0], vault_root):
+    if len(parts) >= 2 and is_project_parent_folder(parts[0]):
         return parts[1]
-
     return None
 
 
@@ -584,13 +507,10 @@ def _collect_known_projects(vault_root):
 
     known = {}
     folders = {}
-    if scopes and "folders" in scopes:
-        for folder, proj in scopes.get("folders", []):
-            folders[_scope_key(folder)] = proj
-            known.setdefault(_scope_key(proj), set()).add(proj)
-            base = folder.split("/")[-1]
-            if base:
-                known.setdefault(_scope_key(base), set()).add(proj)
+    for folder, proj in scopes["folders"] if scopes else ():
+        folders[_scope_key(folder)] = proj
+        for name in (proj, folder.split("/")[-1]):
+            known.setdefault(_scope_key(name), set()).add(proj)
 
     for folder in candidate_project_folders(vault_root):
         p_dir = vault_root / folder
@@ -605,81 +525,49 @@ def _collect_known_projects(vault_root):
     return known, folders
 
 
-def resolve_project_from_query(vault, query, *, store=None, require_trigger=False):
-    """Detect if the query explicitly mentions a known project scope from the vault.
-    Returns the canonical project name if exactly one known project is mentioned,
-    or None if ambiguous (multiple mentioned) or none mentioned.
-    """
-    if not vault or not query or not isinstance(query, str) or not query.strip():
-        return None
+def _query_matches(vault, query, store, require_trigger=False):
+    """(projects whose rule trigger the query holds, projects it names)."""
+    nothing = set(), set()
+    if not vault or not isinstance(query, str) or not query.strip():
+        return nothing
     try:
         vault_root = Path(vault).resolve(strict=True)
     except (RuntimeError, OSError, TypeError, ValueError):
-        return None
+        return nothing
 
     q_folded = _scope_key(query)
     trigger_folders = _query_trigger_folders(store, q_folded)
     if require_trigger and not trigger_folders:
-        return None
-
+        return nothing  # most prompts: the project folders are not even listed
     known, folders = _collect_known_projects(vault_root)
-    if not known:
-        return None
-
     triggers = {folders[folder] for folder in trigger_folders if folder in folders}
-    matches = set(triggers)
-    for key, canon in known.items():
-        if _query_mentions(key, q_folded):
-            matches.update(canon)
+    named = {project for key, projects in known.items() if _query_mentions(key, q_folded) for project in projects}
+    return triggers, named
+
+
+def resolve_project_from_query(vault, query, *, store=None, require_trigger=False):
+    """The one known project the query names or triggers; None when there is none or more than one."""
+    triggers, named = _query_matches(vault, query, store, require_trigger)
+    matches = triggers | named
     if len(matches) == 1 and (triggers or not require_trigger):
         return next(iter(matches))
     return None
 
 
 def diagnose_project_query(vault, query, *, store=None):
-    """Read-only breakdown of resolve_project_from_query for one query (#1489).
+    """Read-only breakdown of resolve_project_from_query for one query.
 
     'mention' is the default lookup (project name or trigger), 'trigger' the require_trigger one.
     Which of them a prompt uses, and the working-directory check, is the caller's decision."""
-    empty = {'status': 'no_match', 'project': None}
-    if not vault or not query or not isinstance(query, str) or not query.strip():
-        return {'mention': dict(empty), 'trigger': dict(empty)}
-    try:
-        vault_root = Path(vault).resolve(strict=True)
-    except (RuntimeError, OSError, TypeError, ValueError):
-        return {'mention': dict(empty), 'trigger': dict(empty)}
-
-    q_folded = _scope_key(query)
-    trigger_folders = _query_trigger_folders(store, q_folded)
-    known, folders = _collect_known_projects(vault_root)
-    if not known:
-        return {'mention': dict(empty), 'trigger': dict(empty)}
-
-    triggers = {folders[folder] for folder in trigger_folders if folder in folders}
-    name_matches = set()
-    for key, canon in known.items():
-        if _query_mentions(key, q_folded):
-            name_matches.update(canon)
-    all_matches = triggers | name_matches
-
-    if not all_matches:
-        return {'mention': dict(empty), 'trigger': dict(empty)}
-
-    if len(all_matches) == 1:
-        proj = next(iter(all_matches))
-        via = ('name_and_trigger' if proj in name_matches and proj in triggers
-               else 'trigger' if proj in triggers else 'name')
-        mention = {'status': 'matched', 'project': proj, 'matched_via': via}
+    triggers, named = _query_matches(vault, query, store)
+    matches = triggers | named
+    if not matches:
+        return {kind: {'status': 'no_match', 'project': None} for kind in ('mention', 'trigger')}
+    if len(matches) == 1:
+        via = 'name' if not triggers else 'name_and_trigger' if named else 'trigger'
+        mention = {'status': 'matched', 'project': next(iter(matches)), 'matched_via': via}
     else:
-        mention = {'status': 'ambiguous', 'project': None, 'conflict_count': len(all_matches)}
-
-    if not triggers:
-        trigger = {'status': 'not_triggered', 'project': None, 'name_matched_count': len(name_matches)}
-    elif len(all_matches) == 1:
-        proj = next(iter(all_matches))
-        via = 'name_and_trigger' if proj in name_matches and proj in triggers else 'trigger'
-        trigger = {'status': 'matched', 'project': proj, 'matched_via': via}
-    else:
-        trigger = {'status': 'ambiguous', 'project': None, 'conflict_count': len(all_matches)}
-
+        mention = {'status': 'ambiguous', 'project': None, 'conflict_count': len(matches)}
+    trigger = (dict(mention) if triggers else
+               {'status': 'not_triggered', 'project': None, 'name_matched_count': len(named)})
     return {'mention': mention, 'trigger': trigger}
