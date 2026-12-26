@@ -708,7 +708,12 @@ def _withheld_refs(vault, state, refs):
     from beyin_v3_index import applied_keys, exclusions, path_excluded, root_applied_keys, root_keys
     from beyin_v3_source_paths import EXCLUDED_DIRS
     from beyin_v3_sync import raw_header_hides
-    names, report = exclusions(state, vault)
+    try:
+        names, report = exclusions(state, vault)
+    except (OSError, ValueError, RecursionError):
+        return list(refs)
+    if report and report.get("error"):
+        return list(refs)
     names, root_names = applied_keys(names, EXCLUDED_DIRS), root_applied_keys(root_keys(report), EXCLUDED_DIRS)
     withheld = []
     for ref in refs:
