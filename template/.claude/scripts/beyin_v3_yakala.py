@@ -905,6 +905,8 @@ def slug(text, limit=48):
 # Named one by one: `utm_zone` is a map coordinate. A `;` may hold a second parameter, so that part stays.
 _TRACKING = re.compile(r'(?:utm_(?:source|medium|campaign|term|content|id|source_platform|creative_format|'
                        r'marketing_tactic)|fbclid|gclid)(?:=[^;]*)?', re.I)
+# Servlet session identifiers in path parameters change per visit; other path parameters stay.
+_PATH_SESSION = re.compile(r';jsessionid=[^;/]*', re.I | re.ASCII)
 
 # Hosts that only show a signed-in mailbox. A card for one is private and `isle` never requests its address.
 MAIL_HOSTS = ('mail.google.com', 'outlook.live.com', 'outlook.office.com', 'outlook.office365.com',
@@ -956,7 +958,8 @@ def canonical(url):
         parts = urlsplit(url.strip())  # Keep path parameters such as /urun;id=42 in the page identity.
     except ValueError:
         return 'gecersiz:' + url.strip()
-    parts = parts._replace(path=_encoded(parts.path), query=_encoded(parts.query), fragment=_encoded(parts.fragment))
+    parts = parts._replace(path=_PATH_SESSION.sub('', _encoded(parts.path)),
+                           query=_encoded(parts.query), fragment=_encoded(parts.fragment))
     host = (parts.hostname or '').lower().rstrip('.').removeprefix('www.').removeprefix('m.')
     try:
         port = parts.port
