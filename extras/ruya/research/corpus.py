@@ -923,6 +923,8 @@ class Permissions:
     def excluded_folders(self):
         """V3's own folder exclusions as they are now, not as the last sync applied them."""
         keys, report = self.index.exclusions(self.state, self.vault)
+        if report and report.get("error"):
+            raise ValueError(f"invalid index exclusion policy: {report['error']}")
         return keys, self.index.root_keys(report)
 
     def policy_context(self):
