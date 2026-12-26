@@ -364,19 +364,23 @@ class Core:
             return [dict(row, record_id=by_source[row['path']]) if row.get('path') in by_source else row
                     for row in rows]
 
-        from beyin_v3 import _status_value  # `durum` stands in for a missing status, as in the core
+        from beyin_v3 import _status_value, iso_date_text  # `durum` stands in for a missing status, as in the core
+        def _draft_date(record):
+            raw = record.get('created_at') or record.get('updated_at')
+            return iso_date_text(raw) or raw if isinstance(raw, str) else raw
+
         drafts = []
         for r in eligible:
             status = str(_status_value(r) or '').strip().casefold()
             if status in ('taslak', 'draft', 'proposed'):
                 drafts.append(r)
-        drafts.sort(key=lambda r: str(r.get('created_at') or r.get('updated_at') or '9999'))
+        drafts.sort(key=lambda r: str(_draft_date(r) or '9999'))
         taslaklar = [{
             'id': r['id'],
             'baslik': _title(r),
             'kaynak': r.get('source'),
             'durum': _text(_status_value(r)),
-            'tarih': _text(r.get('created_at') or r.get('updated_at')),
+            'tarih': _text(_draft_date(r)),
         } for r in drafts]
         tasks = triage_res.get('tasks') or {}
         threads = triage_res.get('threads') or {}
