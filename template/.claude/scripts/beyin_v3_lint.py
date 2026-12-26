@@ -655,13 +655,15 @@ def lint_vault(vault_root, folder=None, *, state=None):
             if loose in entry[1]:
                 return True
             if '#' in heading:
-                if entry[4] is None:
-                    entry[4] = _heading_paths(entry[0])
-                *above, last = [part for part in map(_loose_heading, heading.split('#')) if part]
-                for titles in entry[4].get(last, ()):
-                    rest = iter(titles)
-                    if all(part in rest for part in above):
-                        return True
+                parts = [part for part in map(_loose_heading, heading.split('#')) if part]
+                if parts:
+                    if entry[4] is None:
+                        entry[4] = _heading_paths(entry[0])
+                    *above, last = parts
+                    for titles in entry[4].get(last, ()):
+                        rest = iter(titles)
+                        if all(part in rest for part in above):
+                            return True
         if heading.startswith('^'):
             return heading[1:].lower() in entry[3]
         if not markdown:

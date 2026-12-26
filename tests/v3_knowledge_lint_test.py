@@ -272,6 +272,31 @@ class KnowledgeLintTest(unittest.TestCase):
         (self.vault / 'a.md').write_text('[[b#Komut çalıştır]] [[b#Adım sonra]]', encoding='utf-8')
         self.assertEqual(linter.lint_vault(self.vault)['broken_links_count'], 2)
 
+    def test_multi_hash_heading_link_with_no_loose_parts_is_broken_not_a_crash(self):
+        (self.vault / 'b.md').write_text('# Ana\n\n## Alt\n\n## Komut: `lint` çalıştır\n', encoding='utf-8')
+        (self.vault / 'a.md').write_text(
+            '[[b#Ana#Alt]]\n'
+            '[[b#Komut `lint` çalıştır]]\n'
+            '[[b#`a`#`b`#`c`]]\n'
+            '[[b#(`a`)#(`b`)]]\n'
+            '[[b##   #]]\n'
+            '[x](b.md#%23%20%20%20%23)\n'
+            '[x](<b.md##   #>)\n',
+            encoding='utf-8',
+        )
+        result = linter.lint_vault(self.vault)
+        self.assertEqual(result['broken_links_count'], 5)
+        self.assertEqual(
+            [(link['line'], link['target'], link['type']) for link in result['broken_links']],
+            [
+                (3, 'b', 'wikilink'),
+                (4, 'b', 'wikilink'),
+                (5, 'b', 'wikilink'),
+                (6, 'b.md', 'markdown'),
+                (7, 'b.md', 'markdown'),
+            ],
+        )
+
     def test_table_row_escaped_alias_pipe_is_not_part_of_the_target(self):
         # Obsidian writes [[note#heading\|alias]] inside a table so the pipe does not split the cell.
         (self.vault / 'b.md').write_text('## Var Olan\n', encoding='utf-8')
