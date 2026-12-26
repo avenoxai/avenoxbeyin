@@ -2345,6 +2345,10 @@ class SyncEngine:
             rel = 'receipts/' + name
             try:
                 event = self._receipt_event(rel, known.get(name, {}).get('summary'))
+                if raw_header_hides(self._path(rel, existing=True).read_bytes(), trust=True):
+                    # A row holds no header and feeds the views and recap, so a private or untrusted receipt has none.
+                    db.execute('DELETE FROM receipts WHERE id=?', (event['event_id'],))
+                    continue
                 if name in known:
                     # Indexed receipts stay authoritative, but a source that no longer matches them means
                     # another device wrote the same event_id and a merge kept its file (#205).
