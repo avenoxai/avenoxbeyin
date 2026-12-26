@@ -302,6 +302,21 @@ class SilmeKapisiTest(unittest.TestCase):
                     'git commit -m "git reset --hard belgesi"', "grep -r 'DELETE FROM' .",
                     "cat > a.sh <<'E'\ngit reset --hard\nrm -rf x\nE\necho ok", "python3 - <<'E'\nprint('rm x')\nE"], False)
 
+    def test_for_arithmetic_header_command_substitution_stops(self):
+        self.hepsi([
+            'for ((i=$(rm -rf ~/yedek); i<1; i++)); do :; done',
+            'for ((i=`rm -rf ~/yedek`; i<1; i++)); do :; done',
+            'for ((i=(1+$(rm -rf ~/yedek)); i<1; i++)); do :; done',
+            'for ((i=((1+2)); i<$(rm -rf ~/yedek); i++)); do :; done',
+            'for ((i=0; i<1; i+=$(rm -rf ~/yedek))); do :; done',
+        ], True)
+        self.hepsi([
+            'for ((i=0; i<3; i++)); do ls; done',
+            'for ((i=((1+2)); i<3; i++)); do echo "$i"; done',
+            'for ((i=$(echo 0); i<1; i++)); do :; done',
+            'for ((i=`echo 0`; i<1; i++)); do :; done',
+        ], False)
+
     def test_every_deletion_stops_where_it_runs_and_passes_where_it_is_text(self):
         self.assertEqual(tablo_hatalari(kapi.neden, CWD), [])
 
