@@ -3950,16 +3950,13 @@ def _com_call(obj, index, *args, argtypes=(), restype=None):
 def _uia_types():
     """COM structures shared by the UIA and MSAA readers; ctypes stays unloaded until one of them runs."""
     import ctypes
-    import uuid
-
-    class GUID(ctypes.Structure):
-        _fields_ = [('a', ctypes.c_uint32), ('b', ctypes.c_uint16), ('c', ctypes.c_uint16), ('d', ctypes.c_ubyte * 8)]
+    GUID = _win_abi_types().GUID
 
     class VARIANT(ctypes.Structure):
         _fields_ = [('vt', ctypes.c_ushort), ('r1', ctypes.c_ushort), ('r2', ctypes.c_ushort), ('r3', ctypes.c_ushort),
                     ('v1', ctypes.c_void_p), ('v2', ctypes.c_void_p)]
 
-    return GUID, VARIANT, lambda text: GUID.from_buffer_copy(uuid.UUID(text).bytes_le)
+    return GUID, VARIANT, lambda text: _abi_guid(text, GUID)
 
 
 class _UIAutomation:
@@ -4998,9 +4995,20 @@ def _win_window_png(hwnd):
             user32.SetThreadDpiAwarenessContext(previous)
 
 
+def _temp_picture(name, png, width, height):
+    """A captured picture in a temp folder of its own; _drop_image removes both when it is not kept."""
+    folder = tempfile.mkdtemp(prefix='beyin-yakala-')
+    try:
+        path = Path(folder) / (name + datetime.now().strftime('%Y%m%d-%H%M%S') + '.png')
+        path.write_bytes(png)
+    except Exception:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    return {'path': str(path), 'folder': folder, 'width': width, 'height': height}
+
+
 def window_image(context, cancel=None):
     """WGC then PrintWindow, never a desktop rectangle. All native waits live in disposable children."""
-    folder = None
     try:
         hwnd = _win_foreground(context)
         if not hwnd:
@@ -5017,17 +5025,11 @@ def window_image(context, cancel=None):
                 continue
             if _win_foreground(context) != hwnd or (cancel and cancel.is_set()):
                 return None
-            folder = tempfile.mkdtemp(prefix='beyin-yakala-')
-            path = Path(folder) / ('pencere-' + datetime.now().strftime('%Y%m%d-%H%M%S') + '.png')
-            path.write_bytes(raw[:info[2]])
-            method = 'WGC' if kind == 'wgc' else 'PrintWindow'
-            return dict(path=str(path), folder=folder, width=info[0], height=info[1], age=None,
-                        stale=False, on=True, etiket='Pencere görüntüsü', method=method)
-        return None
+            return dict(_temp_picture('pencere-', raw[:info[2]], *info[:2]),
+                        method='WGC' if kind == 'wgc' else 'PrintWindow')
     except Exception:
-        if folder:
-            shutil.rmtree(folder, ignore_errors=True)
-        return None
+        pass
+    return None
 
 
 def _win_focus(hwnd):
@@ -6898,7 +6900,6 @@ def clipboard_image(clip, context, payload=None, offered=False):
     Unless `offered` beside other sources, only when nothing else would be saved: no page, file or text from
     the context, and the clipboard text is empty or just the screenshot's own temp path.
     """
-    folder = None
     try:
         own = snip_path(clip)
         if not offered and (context.get('url') or context.get('dosyalar') or context.get('metin') or (str(clip or '').strip() and not own)):
@@ -6918,13 +6919,8 @@ def clipboard_image(clip, context, payload=None, offered=False):
         if not info:
             return None
         width, height, end = info
-        folder = tempfile.mkdtemp(prefix='beyin-yakala-')
-        path = Path(folder) / ('pano-goruntusu-' + datetime.now().strftime('%Y%m%d-%H%M%S') + '.png')
-        path.write_bytes(png[:end])
-        return {'path': str(path), 'folder': folder, 'width': width, 'height': height}
+        return _temp_picture('pano-goruntusu-', png[:end], width, height)
     except Exception:
-        if folder:
-            shutil.rmtree(folder, ignore_errors=True)
         return None
 
 
@@ -10721,7 +10717,7 @@ def _agent_env(state, job_id=None):
     temp = _agent_private_dir(_agent_root(state) / 'tmp')
     env.update(TMP=str(temp), TEMP=str(temp), TMPDIR=str(temp))
     # A child of another Claude Code session would inherit its markers and save no transcript.
-    for name in ('CLAUDECODE', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_ENTRYPOINT', 'BEYIN_YAKALA_SNAPSHOT'):
+    for name in ('CLAUDECODE', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_ENTRYPOINT'):
         env.pop(name, None)
     if job_id:
         env['BEYIN_YAKALA_JOB'] = job_id
@@ -11605,7 +11601,7 @@ def _agent_worker(vault, state):
                 with _AgentFileLock(_agent_root(state) / 'queue.lock'):
                     jobs = _agent_jobs(vault, state)
                     for job in jobs:
-                        if job.get('card_reconcile'):
+                        if job.get('card_reconcile'):  # the loader refuses it for an active job
                             _agent_reconcile_card(vault, state, job)
                     stale = [item for item in jobs if item['state'] in ('running', 'preparing')]
                     for job in stale:
@@ -13359,7 +13355,7 @@ def _agent_music_connect(url, deadline, tls=True):
         if remaining <= 0:
             raise TimeoutError('Muzik isteginin sure siniri doldu.')
         channel = socket.socket(family, socket.SOCK_STREAM)
-        guard = threading.Timer(max(0.001, remaining), lambda: _agent_music_shutdown(channel))
+        guard = threading.Timer(max(0.001, remaining), lambda: _socket_end(channel))
         guard.daemon = True
         guard.start()
         try:
@@ -13379,13 +13375,6 @@ def _agent_music_connect(url, deadline, tls=True):
         finally:
             guard.cancel()
     raise OSError('Muzik kaynagina guvenli baglanti kurulamadi.')
-
-
-def _agent_music_shutdown(channel):
-    try:
-        channel.shutdown(socket.SHUT_RDWR)
-    except OSError:
-        pass
 
 
 def _agent_music_http(url, *, deadline, limit, platform=None, body=None, content_type=None):
@@ -13409,7 +13398,7 @@ def _agent_music_http(url, *, deadline, limit, platform=None, body=None, content
             # A socket timeout alone resets on each trickled header line. A hard watchdog shuts
             # down the connection at the absolute deadline, including getresponse()/TLS reads.
             guard = threading.Timer(max(0.001, deadline - time.monotonic()),
-                                    lambda: _agent_music_shutdown(transport))
+                                    lambda: _socket_end(transport))
             guard.daemon = True
             guard.start()
             target = quote(parsed.path or '/', safe="/%:@!$&'()*+,;=-._~")
@@ -14804,18 +14793,15 @@ def _agent_end_cancelled(vault, state, job, reason):
     if job['state'] == 'cancelled' and isinstance(named, str) and named and not _agent_owns_card(current, job):
         # The restore was applied, or the user or a later job took the card: clear only this job's flag.
         # A card that names no job (an unreadable header) keeps the flag.
-        job['card_reconcile'] = False
-        _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
+        _agent_save_job(vault, state, job, card_reconcile=False)
         return
     if current.get('ajan_isi') != job['id']:
         raise ValueError('Kart baska bir ise ait; iptal icin degistirilmedi.')
-    job.update(state='cancelled', result_summary=reason, card_reconcile=True)
     job.setdefault('ended', now().isoformat(timespec='seconds'))
-    _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
+    _agent_save_job(vault, state, job, state='cancelled', result_summary=reason, card_reconcile=True)
     try:
         _agent_update_card(vault, job, 'bekliyor', reason, ajan_asama='iptal')
-        job['card_reconcile'] = False
-        _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
+        _agent_save_job(vault, state, job, card_reconcile=False)
     except (OSError, ValueError) as exc:
         _agent_log(state, job['card_id'], 'Iptal kart guncellemesi bekliyor: ' + type(exc).__name__)
 
