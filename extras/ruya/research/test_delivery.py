@@ -788,6 +788,20 @@ class Delivery(unittest.TestCase):
         self.assertEqual(self.inspect()['reason'],'changed')
         self.assertFalse(self.call())
 
+    def test_review_blocks_approval_but_not_closing_without_application(self):
+        path=self.dir/'ledger.md'
+        path.write_text('Fener kontrolü için biletler artık ayrı sayılıyor.',encoding='utf8')
+        self.review('scope')
+        path.write_text('Biletler sayıldı.',encoding='utf8')
+        self.assertEqual(self.inspect()['reason'],'changed')
+        with self.assertRaisesRegex(ValueError,'stale'):
+            self.answer('uygula')
+        self.assertIsNone(self.c.execute("SELECT 1 FROM delivery_log WHERE kind='answer'").fetchone())
+        with self.c:
+            closed=q.respond(self.c,self.v,self.h,'close',self.k,'not','İnceleme bekliyor')
+        self.assertEqual(closed['state'],'closed')
+        self.assertFalse(closed['source_modified'])
+
     def test_review_is_not_a_decision_or_an_offer(self):
         from delivery import _ruya3_guard
         item,snap=self.c.execute("SELECT body,snapshot FROM cards").fetchone()

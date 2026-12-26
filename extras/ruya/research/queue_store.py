@@ -376,7 +376,10 @@ def respond(c,vault,home,command,key,choice,note='',hours=None,*,aliases=()):
         return dict(id=k,state='closed',choice=choice,source_modified=False)
     if command=='answer':
         if status not in OPEN:raise ValueError('already answered')
-        if not _ruya3_guard(c,vault,state)(json.loads(body),snap):raise ValueError('stale')
+        check=_ruya3_guard(c,vault,state)
+        item=json.loads(body)
+        if not check(item,snap) or check.inspect(k,item,snap)['reason']!='fresh':
+            raise ValueError('stale')
         status=ANSWER_STATES[choice]
         if status=='edited' and not note:raise ValueError('scope required')
         if hours is not None and (status!='hold' or not 1<=hours<=168):raise ValueError('hours')
