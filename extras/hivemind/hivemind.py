@@ -607,6 +607,14 @@ def git(kovan, *arg, izin=False, girdi=None, ortam=None, sure_dolunca_dur=True, 
     return sonuc
 
 
+def _sureci_oldur(surec):
+    try:
+        if surec.poll() is None:
+            surec.kill()
+    except (OSError, ProcessLookupError):
+        pass
+
+
 def git_oku(kovan, *arg, sinir):
     """Bir git komutunun çıktısından en çok `sinir` bayt; (veri, kesildi mi). Gerisi belleğe alınmaz."""
     try:
@@ -614,16 +622,28 @@ def git_oku(kovan, *arg, sinir):
                                  stdin=subprocess.DEVNULL, env=git_ortami())
     except FileNotFoundError:
         raise Hata("git bulunamadı")
-    bekci = threading.Timer(GIT_SURESI, surec.kill)
+    bekci = threading.Timer(GIT_SURESI, _sureci_oldur, args=(surec,))
     bekci.start()
     try:
         veri = surec.stdout.read(sinir + 1)
     finally:
         bekci.cancel()
-        surec.stdout.close()
-        if surec.poll() is None:
-            surec.kill()
-        surec.wait()
+        _sureci_oldur(surec)
+        try:
+            surec.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            _sureci_oldur(surec)
+            try:
+                surec.wait(timeout=2)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        except (OSError, subprocess.SubprocessError):
+            pass
+        if surec.stdout is not None:
+            try:
+                surec.stdout.close()
+            except (OSError, ValueError):
+                pass
     return veri[:sinir], len(veri) > sinir
 
 
