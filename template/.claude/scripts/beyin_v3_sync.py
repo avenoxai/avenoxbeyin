@@ -3378,13 +3378,20 @@ class SyncEngine:
         """
         import beyin_v3_projections as projections
         from beyin_v3 import _untrusted, effective_visibility
-        excluded_raw, report = index_exclusions(self.state, self.root)
+        exclusions_invalid = False
+        try:
+            excluded_raw, report = index_exclusions(self.state, self.root)
+        except (OSError, ValueError, RecursionError):
+            excluded_raw, report = frozenset(), None
+            exclusions_invalid = True
+        if report and report.get('error'):
+            exclusions_invalid = True
         excluded = applied_keys(excluded_raw, EXCLUDED_DIRS)
         root_excluded = root_applied_keys(root_keys(report), EXCLUDED_DIRS)
         origins = {}
         refs = () if external_work_reason(event) else event['refs']
         for index, ref in enumerate(refs):
-            if (path_excluded(ref, excluded, root_excluded)
+            if (exclusions_invalid or path_excluded(ref, excluded, root_excluded)
                     or projections.unindexed_receipt_note(ref)):
                 # This receipt was submitted while reading this tree was forbidden.
                 # A future owner of the path cannot authorize the old summary.
