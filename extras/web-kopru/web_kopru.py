@@ -392,7 +392,7 @@ def _resolve_state_dir(vault: Path, core: dict[str, ModuleType], explicit_state:
     return st_dir, None
 
 
-def _safe_rel_md_path(vault: Path, raw_rel: object) -> Path | None:
+def _safe_rel_path(vault: Path, raw_rel: object) -> Path | None:
     if not isinstance(raw_rel, str) or not raw_rel.strip():
         return None
     if "\x00" in raw_rel or any(ord(ch) < 32 for ch in raw_rel):
@@ -403,8 +403,6 @@ def _safe_rel_md_path(vault: Path, raw_rel: object) -> Path | None:
     parts = [p for p in norm.split("/") if p]
     if not parts or any(p in (".", "..") or ":" in p for p in parts):
         return None
-    if not parts[-1].lower().endswith(".md"):
-        return None
     candidate = vault.joinpath(*parts)
     if _has_link_in_chain(vault, candidate):
         return None
@@ -412,6 +410,13 @@ def _safe_rel_md_path(vault: Path, raw_rel: object) -> Path | None:
         if not candidate.resolve().is_relative_to(vault.resolve()):
             return None
     except OSError:
+        return None
+    return candidate
+
+
+def _safe_rel_md_path(vault: Path, raw_rel: object) -> Path | None:
+    candidate = _safe_rel_path(vault, raw_rel)
+    if candidate is None or not candidate.name.lower().endswith(".md"):
         return None
     return candidate
 
@@ -572,6 +577,44 @@ def _homepage_sources_allowed(
     return bool(pages)
 
 
+def _receipt_non_md_allowed(
+    vault: Path,
+    target: Path,
+    policy: dict[str, list[str]] | None,
+    core: dict[str, ModuleType],
+    state_dir: Path,
+) -> bool:
+    if _has_link_in_chain(vault, target):
+        return False
+    try:
+        st = os.lstat(target)
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode):
+        return False
+    try:
+        rel = target.relative_to(vault).as_posix()
+        resolved_rel = target.resolve().relative_to(vault.resolve()).as_posix()
+    except (OSError, ValueError):
+        return False
+    rels_to_check = [rel] if resolved_rel == rel else [rel, resolved_rel]
+    if any(core["beyin_v3"].sensitive_source(r) for r in rels_to_check):
+        return False
+    skip_dirs = core["beyin_v3_sync"].EXCLUDED_DIRS
+    for r in rels_to_check:
+        parts = r.split("/")
+        if any(p.startswith(".") for p in parts) or any(p.casefold() in skip_dirs for p in parts[:-1]):
+            return False
+    excluded_dirs, excluded_err = _load_excluded_dirs(vault, state_dir, core)
+    if excluded_err:
+        return False
+    if any(core["beyin_v3_index"].path_excluded(r, *excluded_dirs) for r in rels_to_check):
+        return False
+    if any(_is_local_only(r, policy, core["beyin_v3_jev"]) for r in rels_to_check):
+        return False
+    return True
+
+
 def _receipt_sources_allowed(
     vault: Path,
     record: dict[str, object],
@@ -587,9 +630,13 @@ def _receipt_sources_allowed(
         if ref == record.get("source"):  # work outside the vault cites the receipt itself
             continue
         source = _safe_rel_md_path(vault, ref)
-        if source is None and isinstance(ref, str) and not ref.lower().endswith(".md") and (vault / ref).is_file():
-            continue
-        if source is None or _read_vault_note(vault, source, policy, core, state_dir, [], [], [0])[1] is None:
+        if source is None:
+            if isinstance(ref, str) and not ref.strip().lower().endswith(".md"):
+                non_md = _safe_rel_path(vault, ref)
+                if non_md is not None and _receipt_non_md_allowed(vault, non_md, policy, core, state_dir):
+                    continue
+            return False
+        if _read_vault_note(vault, source, policy, core, state_dir, [], [], [0])[1] is None:
             return False
     return True
 
