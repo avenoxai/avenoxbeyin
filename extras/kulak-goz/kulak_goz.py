@@ -495,9 +495,11 @@ def ffmpeg_boru(komut, kareler, gunluk, zaman_asimi=600):
         try:
             return surec.wait(timeout=zaman_asimi)
         except subprocess.TimeoutExpired:
-            surec.kill()
-            surec.wait()
+            sureci_bitir(surec)
             return None
+        except BaseException:
+            sureci_bitir(surec)
+            raise
         finally:
             yazici.join(timeout=5)
 
@@ -635,6 +637,8 @@ def _kaynakta_paket_var(ffprobe, kaynak, bicim, akis, esik, zaman_asimi=120):
     zamanlayici.daemon = True
     zamanlayici.start()
     bulundu = False
+    tamam = False
+    kod = None
     try:
         for satir in surec.stdout:
             for alan in satir.strip().split(","):
@@ -647,12 +651,22 @@ def _kaynakta_paket_var(ffprobe, kaynak, bicim, akis, esik, zaman_asimi=120):
                     break
             if bulundu:
                 break
+        tamam = True
     finally:
         zamanlayici.cancel()
-        if bulundu:
-            surec.kill()
-        surec.stdout.close()
-        kod = surec.wait()
+        if bulundu or not tamam:
+            try:
+                surec.kill()
+            except OSError:
+                pass
+        try:
+            surec.stdout.close()
+        except OSError:
+            pass
+        try:
+            kod = surec.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            kod = None
     if bulundu:
         return True
     return False if kod == 0 else None
@@ -882,14 +896,22 @@ def sureci_bitir(surec):
             if os.name == "nt":
                 # Tam yol: çıplak ad önce bulunduğun klasörde (not kasası) aranır.
                 taskkill = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "taskkill.exe")
-                subprocess.run([taskkill, "/F", "/T", "/PID", str(surec.pid)], capture_output=True, check=False)
+                subprocess.run([taskkill, "/F", "/T", "/PID", str(surec.pid)],
+                               capture_output=True, check=False, timeout=5)
             else:
                 surec.terminate()
-            surec.wait(5)
+            surec.wait(timeout=5)
         except (OSError, subprocess.TimeoutExpired):
             pass
-    surec.kill()
-    surec.wait()
+    if surec.poll() is None:
+        try:
+            surec.kill()
+        except OSError:
+            pass
+    try:
+        surec.wait(timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
 
 
 def agy_cagir(komut, cwd, log, err, zaman_asimi, girdi=None):
