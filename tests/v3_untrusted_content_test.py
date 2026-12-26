@@ -210,7 +210,8 @@ class TerminalOutputTest(unittest.TestCase):
     def test_print_human_neutralizes_controls_and_keeps_lines(self):
         stream = io.StringIO()
         entry.print_human(f'baslik {OSC_TITLE}\nikinci\tsutun {RTL} \x9b2J\r\nson\rsatir', stream)
-        self.assertEqual(stream.getvalue().splitlines(), ['baslik ?]0;BEYIN-TITLE?', 'ikinci\tsutun ? ?2J', 'son?satir'])
+        self.assertEqual(stream.getvalue().splitlines(),
+                         ['baslik ?]0;BEYIN-TITLE?', 'ikinci\tsutun ? ?2J', 'son?satir'])
         self.assertNotIn('\r', stream.getvalue())
         self.assertEqual(entry.ascii_text('a\x1b]0;x\x07b\x9b'), 'a?]0;x?b?')
 
