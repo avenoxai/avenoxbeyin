@@ -118,6 +118,7 @@ function send(state, event, payload) {
 // session_switch with reason "new" instead of a second session_start):
 //   session_start          -> SessionStart (context pinned per session, injected on first prompt)
 //   session_switch (new)   -> SessionStart (context pinned for the newly started session)
+//   session_clear          -> SessionStart (/clear keeps the session ID, its context is gone)
 //   before_agent_start     -> UserPromptSubmit (first prompt carries the SessionStart context)
 //   tool_result (writes)   -> PostToolUse
 //   session_stop           -> Stop
@@ -139,14 +140,16 @@ export default function (pi) {
     return subagents.get(session) ? null : session
   }
 
-  const startSession = async (ctx) => {
+  const startSession = async (ctx, source) => {
     const session = inVaultOf(ctx)
-    if (session) pinned.set(session, await send(state, "SessionStart", { session_id: session }))
+    if (session) pinned.set(session, await send(state, "SessionStart", { session_id: session, source }))
   }
 
   pi.on("session_start", async (_event, ctx) => {
     await startSession(ctx)
   })
+
+  pi.on("session_clear", (_event, ctx) => startSession(ctx, "clear"))
 
   pi.on("session_switch", async (event, ctx) => {
     if (event?.reason === "new") await startSession(ctx)

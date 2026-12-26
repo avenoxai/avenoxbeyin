@@ -2591,7 +2591,7 @@ def main(*, grant_origin=None, gate=None):
                 pass  # a marker can never cost the turn
             try:
                 if (event in ('SessionEnd', 'PreCompact')
-                        or (event == 'SessionStart' and payload.get('source') == 'compact')
+                        or (event == 'SessionStart' and payload.get('source') in ('compact', 'clear'))  # context is gone
                         or antigravity_compacted):
                     if (state / 'context-dedupe.json').is_file() or (state / 'session-delivery').is_dir() or os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1':
                         from beyin_v3_dedupe import reset_session

@@ -2220,7 +2220,7 @@ def _main(argv=None):
                 payload.update(prompt=payload['lastUserInput'])
             receipt_reminder(payload, state, args.harness, NEXT_PROMPT_EVENT, vault=vault, gate=False)
             print(quiet); return 0
-        if event == 'SessionStart' and args.harness != 'opencode':  # its shell exports no session ID
+        if event == 'SessionStart':
             from beyin_v3_writelog import remember_bridged
             remember_bridged(state, args.harness, original_session, payload['session_id'])
         if payload.get('event_id'):
