@@ -31,7 +31,7 @@ CIT = re.compile(r'([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(?:\[[^\]]\][ \t]+)?(
 KOD = frozenset('.py .pyw .js .mjs .cjs .ts .tsx .jsx .ps1 .psm1 .sh .bash .bat .cmd .go .rs .java .kt .c .cc .cpp '
                 '.h .hpp .cs .rb .php .lua .swift .ipynb'.split())
 # Sarmalayıcı ve değerini ayrı sözcükte alan seçenekleri (sudo -u kişi, timeout -k 5, env -u AD)
-SARMAL = {'sudo': '-u -g -h -p -C -D -R -T -U', 'doas': '-u -C', 'env': '-u -C -S', 'timeout': '-k -s', 'nice': '-n',
+SARMAL = {'sudo': '-u -g -h -p -C -D -R -T -U', 'doas': '-u -C', 'env': '-u -C', 'timeout': '-k -s', 'nice': '-n',
           'ionice': '-c -n -p', 'stdbuf': '-i -o -e', 'xargs': '-I -n -P -L -s -d -E -a', 'exec': '-a',
           'runuser': '-u -g -G', 'flock': '-w -E', 'systemd-run': '-p -u -E -M -H --unit --property --setenv', 'busybox': '',
           **dict.fromkeys(('command', 'builtin', 'time', 'nohup', 'setsid', 'then', 'do', 'else', 'elif', 'if', 'while',
@@ -205,11 +205,24 @@ def soy(sozcukler, powershell=False):
         if k is not None:
             deger = sozcukler[k].split('=', 1)[1]
             sozcukler = ([deger] if deger else []) + sozcukler[k + 1:]
-    i, sarmal = 0, None
+    i, sarmal, splits = 0, None, 0
     while i < len(sozcukler):
         sozcuk = sozcukler[i]
         if program(sozcuk) in SARMAL:
             sarmal = program(sozcuk)
+        elif sarmal == 'env' and splits < 8 and re.match(r'-[^-uCPS]*S|--split-string(?:=|$)', sozcuk):
+            metin = re.sub(r'^(?:-[^-S]*S|--split-string=?)', '', sozcuk)
+            sonrasi = i + 1
+            if not metin and sonrasi < len(sozcukler):
+                metin = sozcukler[sonrasi]
+                sonrasi += 1
+            try:
+                parcalar = shlex.split(metin)
+            except ValueError:
+                parcalar = metin.split()
+            sozcukler = [*sozcukler[:i], *parcalar, *sozcukler[sonrasi:]]
+            splits += 1
+            continue
         elif sarmal and sozcuk.startswith('-'):
             i += sozcuk in SARMAL[sarmal].split()
         elif not (re.match(r'\w+=', sozcuk) or not sozcuk.strip('$') or sarmal == 'timeout' and re.fullmatch(r'[\d.]+[smhd]?', sozcuk)):
