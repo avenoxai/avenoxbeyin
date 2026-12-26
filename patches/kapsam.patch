@@ -1,12 +1,12 @@
 Sorun: .beyin-projects.json dosyasını okuyan kod iki modülde ayrı ayrı yazılıydı (motor ve beyin_v3_projects).
-Çözüm: Tek okuyucu kaldı; motor onu kullandığı yerde yükler, yarım kalan bir güncellemede arama çalışmaya devam eder. 153 satır eksildi.
-Denenmeyen: Windows ve macOS üzerinde çalıştırılmadı. Çok derin iç içe JSON için hatanın iç nedeni değişir, görünen metin aynıdır.
+Çözüm: Dosyayı beyin_v3_projects okur, motor onu kullandığı yerde yükler. Üç küçük yol kuralı motorda kaldı, çünkü her eski sürüm onları orada bulur; yarım kalan güncelleme ve geri alma bu yüzden aramayı bozmaz.
+Denenmeyen: Windows ve macOS üzerinde çalıştırılmadı. Yarım güncelleme dosyalar yan yana konarak denendi, gerçek süreç öldürülmedi. Çok derin iç içe JSON için hatanın iç nedeni değişir, görünen metin aynıdır.
 
 diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
-index 9a4dca92..0fe597f9 100644
+index 9a4dca92..5035a270 100644
 --- a/template/.claude/scripts/beyin_v3.py
 +++ b/template/.claude/scripts/beyin_v3.py
-@@ -1069,173 +1069,17 @@ def rejected_dependents(records):
+@@ -1069,7 +1069,7 @@ def rejected_dependents(records):
      return ([dependents[key] for key in sorted(dependents)], [ambiguous[key] for key in sorted(ambiguous)])
  
  
@@ -15,43 +15,10 @@ index 9a4dca92..0fe597f9 100644
  # project matches only a record's own project field, so a vault that never writes that
  # field has an empty scope for every explicit-project command.
  PROJECT_SCOPES_FILE = ".beyin-projects.json"
+@@ -1110,132 +1110,11 @@ def _scope_folder_exists(vault_root, folder, scope_key=_scope_key):
+     return True
  
  
--def _scope_path(value):
--    if not isinstance(value, str):
--        raise ValueError("project scope folder must be a string")
--    folder = unicodedata.normalize("NFC", value.replace("\\", "/")).strip().strip("/")
--    parts = folder.split("/")
--    if not folder or value.strip().startswith(("/", "\\")) or re.match(r"[A-Za-z]:", folder) or ".." in parts or "." in parts:
--        raise ValueError("project scope folder must be vault-relative")
--    return folder
--
--
--def _scope_key(value):
--    return unicodedata.normalize("NFC", value.replace("\\", "/")).casefold()
--
--
--def _scope_folder_exists(vault_root, folder, scope_key=_scope_key):
--    """Every configured folder must name a real vault folder under the matching rule.
--
--    A mistyped or renamed folder would otherwise match nothing, and with shared_unscoped
--    its notes would silently join every other project's scope. A caller with a wider
--    matching rule passes its own scope_key.
--    """
--    current = Path(vault_root)
--    for part in folder.split("/"):
--        key = scope_key(part)
--        try:
--            with os.scandir(current) as entries:
--                match = next((entry.name for entry in entries if entry.is_dir() and scope_key(entry.name) == key), None)
--        except OSError:
--            return False
--        if match is None:
--            return False
--        current = current / match
--    return True
--
--
 -def _scope_entry_label(value):
 -    """A bounded, quoted spelling of one configured entry for warnings."""
 -    text = value if isinstance(value, str) else repr(value)
@@ -185,64 +152,66 @@ index 9a4dca92..0fe597f9 100644
  
  
  # record_scope result for a folder named only by a skipped scope entry: equal to no project
-@@ -1252,6 +1096,7 @@ def record_scope(record, scopes):
-     project = record.get("project")
-     if isinstance(project, str) and project.strip():
-         return project
-+    from beyin_v3_projects import _scope_key
-     source = _scope_key(str(record.get("source", "")))
-     blocked = max((len(key) for key in scopes.get("blocked", ())
-                    if key == "" or source.startswith(key + "/")), default=-1)
-diff --git a/template/.claude/scripts/beyin_v3_jev.py b/template/.claude/scripts/beyin_v3_jev.py
-index 4747f3b9..ed47864f 100644
---- a/template/.claude/scripts/beyin_v3_jev.py
-+++ b/template/.claude/scripts/beyin_v3_jev.py
-@@ -21,8 +21,9 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
-         return lambda read: read
- import beyin_v3_jev_client as client
- from beyin_v3_secrets import redact
--from beyin_v3 import (MemoryStore, PackedContext, _scope_folder_exists, _scope_key, _scope_path, _status_allowed,
-+from beyin_v3 import (MemoryStore, PackedContext, _status_allowed,
-                       effective_visibility, normalize_privacy_metadata, pack_context, pack_widened)
-+from beyin_v3_projects import _scope_folder_exists, _scope_key, _scope_path
- 
- 
- AUTO_CONTEXT_AUDIT_FILE = 'jev-auto-context-audit.json'
 diff --git a/template/.claude/scripts/beyin_v3_projects.py b/template/.claude/scripts/beyin_v3_projects.py
-index 0897dc5a..c08a14cf 100644
+index 0897dc5a..17ede4a8 100644
 --- a/template/.claude/scripts/beyin_v3_projects.py
 +++ b/template/.claude/scripts/beyin_v3_projects.py
-@@ -39,18 +39,19 @@ def _scope_key(value):
-     return unicodedata.normalize("NFC", value.replace("\\", "/")).casefold()
+@@ -7,6 +7,7 @@ import re
+ import sys
+ import unicodedata
+ 
++from beyin_v3 import _scope_folder_exists, _scope_key, _scope_path  # every release has them there
+ try:
+     from beyin_v3_preferences import read_settings_bytes
+ except ImportError:  # a 3.25.1 beyin_v3_preferences.py beside this file (interrupted update, rollback)
+@@ -25,40 +26,6 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
+ PROJECT_SCOPES_FILE = ".beyin-projects.json"
  
  
+-def _scope_path(value):
+-    if not isinstance(value, str):
+-        raise ValueError("project scope folder must be a string")
+-    folder = unicodedata.normalize("NFC", value.replace("\\", "/")).strip().strip("/")
+-    parts = folder.split("/")
+-    if not folder or value.strip().startswith(("/", "\\")) or re.match(r"[A-Za-z]:", folder) or ".." in parts or "." in parts:
+-        raise ValueError("project scope folder must be vault-relative")
+-    return folder
+-
+-
+-def _scope_key(value):
+-    return unicodedata.normalize("NFC", value.replace("\\", "/")).casefold()
+-
+-
 -def _scope_folder_exists(vault_root, folder):
-+def _scope_folder_exists(vault_root, folder, scope_key=_scope_key):
-     """Every configured folder must name a real vault folder under the matching rule.
- 
-     A mistyped or renamed folder would otherwise match nothing, and with shared_unscoped
+-    """Every configured folder must name a real vault folder under the matching rule.
+-
+-    A mistyped or renamed folder would otherwise match nothing, and with shared_unscoped
 -    its notes would silently join every other project's scope.
-+    its notes would silently join every other project's scope. A caller with a wider
-+    matching rule passes its own scope_key.
-     """
-     current = Path(vault_root)
-     for part in folder.split("/"):
+-    """
+-    current = Path(vault_root)
+-    for part in folder.split("/"):
 -        key = _scope_key(part)
-+        key = scope_key(part)
-         try:
-             with os.scandir(current) as entries:
+-        try:
+-            with os.scandir(current) as entries:
 -                match = next((entry.name for entry in entries if entry.is_dir() and _scope_key(entry.name) == key), None)
-+                match = next((entry.name for entry in entries if entry.is_dir() and scope_key(entry.name) == key), None)
-         except OSError:
-             return False
-         if match is None:
+-        except OSError:
+-            return False
+-        if match is None:
+-            return False
+-        current = current / match
+-    return True
+-
+-
+ def _scope_entry_label(value):
+     """A bounded, quoted spelling of one configured entry for warnings."""
+     text = value if isinstance(value, str) else repr(value)
 diff --git a/tests/v3_one_scope_reader_test.py b/tests/v3_one_scope_reader_test.py
 new file mode 100644
-index 00000000..a587b3c7
+index 00000000..59f397ab
 --- /dev/null
 +++ b/tests/v3_one_scope_reader_test.py
-@@ -0,0 +1,47 @@
-+"""One reader for .beyin-projects.json: beyin_v3_projects.py; the engine and Jev borrow it."""
+@@ -0,0 +1,54 @@
++"""One reader for .beyin-projects.json: beyin_v3_projects.py; the engine borrows it."""
 +import json
 +from pathlib import Path
 +import shutil
@@ -275,6 +244,13 @@ index 00000000..a587b3c7
 +        self.assertEqual(beyin_v3.record_scope({'source': 'işler/not.md'.replace('i', 'İ', 1)}, scopes), 'iş')
 +        self.assertIsNone(beyin_v3.record_scope({'source': 'başka/not.md'}, scopes))
 +
++    def test_the_path_rules_live_once_where_every_release_has_them(self):
++        # An update writes beyin_v3.py first: the old Jev and projects modules beside it, and the new ones
++        # beside an old engine after a stopped rollback, take these names from the engine.
++        for name in ('_scope_folder_exists', '_scope_key', '_scope_path'):
++            self.assertEqual(getattr(beyin_v3, name).__module__, 'beyin_v3')
++            self.assertIs(getattr(projects, name), getattr(beyin_v3, name))
++
 +    def test_an_update_stopped_before_the_projects_module_keeps_search_working(self):
 +        scripts, vault = self.base / 'scripts', self.base / 'kasa'
 +        shutil.copytree(SCRIPTS, scripts, ignore=shutil.ignore_patterns('beyin_v3_projects.py', '__pycache__'))
@@ -289,16 +265,3 @@ index 00000000..a587b3c7
 +
 +if __name__ == '__main__':
 +    unittest.main()
-diff --git a/tests/v3_project_scopes_test.py b/tests/v3_project_scopes_test.py
-index 8abbed23..e33b4f96 100644
---- a/tests/v3_project_scopes_test.py
-+++ b/tests/v3_project_scopes_test.py
-@@ -148,7 +148,7 @@ class ProjectScopesTest(unittest.TestCase):
-         # Exercise actual persisted rows with the deleted folder, as --no-sync does.
-         self.assertEqual(self.ids('oyun'), ['game'])
-         import beyin_v3_projects as projects
--        self.assertIn((runtime._scope_key(ARCHIVE), 'arsiv'), projects.read_project_scopes(self.vault)['folders'])
-+        self.assertIn((projects._scope_key(ARCHIVE), 'arsiv'), projects.read_project_scopes(self.vault)['folders'])
- 
-     def test_management_preserves_invalid_or_symlinked_user_configuration(self):
-         import beyin_v3_projects as projects

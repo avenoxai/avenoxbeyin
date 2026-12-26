@@ -1,9 +1,9 @@
 Sorun: Hook komutunu ve komutun sözcüklerini kuran kod kurucuda, CLI içinde ve beyin_v3_managed içinde tekrar ediyordu.
 Çözüm: Metin tek yerde: beyin_v3_managed.hook_commands ve hook_words. 20.000 komut ve 60.000 sözcük denemesinde çıktı aynı. 29 satır eksildi.
-Denenmeyen: Gerçek Windows denenmedi (os.name taklit edildi). Yarım güncellemede yeni CLI eski modülle kalırsa hook-reconcile durur; güncelleme yeniden çalışınca düzelir.
+Denenmeyen: Gerçek Windows denenmedi (os.name taklit edildi). Geri alma tam bu iki dosyanın arasında durursa hook-reconcile hata verir; "beyin.py recover" geri almayı bitirince düzelir.
 
 diff --git a/scripts/beyin_v3.py b/scripts/beyin_v3.py
-index 335e3788..5026a6dd 100644
+index 62b1b84b..b7035b90 100644
 --- a/scripts/beyin_v3.py
 +++ b/scripts/beyin_v3.py
 @@ -1639,29 +1639,9 @@ def antigravity_pointer(state: Path, vault: Path | None = None) -> dict | None:
