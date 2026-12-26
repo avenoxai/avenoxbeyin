@@ -305,6 +305,25 @@ class SilmeKapisiTest(unittest.TestCase):
     def test_every_deletion_stops_where_it_runs_and_passes_where_it_is_text(self):
         self.assertEqual(tablo_hatalari(kapi.neden, CWD), [])
 
+    def test_single_quote_with_double_quote_or_brace_inside_param_expansion(self):
+        self.hepsi([
+            "echo ${x:-'a\"b'}; rm -rf ~/yedek",
+            "echo ${x:-'a\"'}; rm -rf ~/yedek",
+            "echo ${x:-'a}b'}; rm -rf ~/yedek",
+            "echo ${x:-'a\"b\"c'}; rm -rf ~/yedek",
+            "echo ${x:-'a\\'}; rm -rf ~/yedek",
+            "echo \"${x:-'a\"b'}\"; rm -rf ~/yedek",
+            "echo \"${x:-'a$(rm -rf ~/yedek)'}\"",
+            "echo \"${x:-'a\"b$(rm -rf ~/yedek)'}\"",
+            "echo \"${x:-'a\"b}$(rm -rf ~/yedek)'}\"",
+            "echo ${x:-\"a'b\"}; rm -rf ~/yedek",
+            "echo \"${x%\"}\"}\"; rm x",
+        ], True)
+        self.hepsi([
+            "echo ${x:-'a$(rm -rf ~/yedek)'}",
+            "echo ${x:-'a\"b'}; echo ok",
+        ], False)
+
     def test_temporary_and_just_created_files_pass(self):
         self.hepsi(['rm -rf /tmp/is/a', 'cd /tmp/is && rm -rf b', 'D=$(mktemp -d); cp -r ~/a $D/a; rm -rf $D',
                     'S=/tmp/is; mkdir -p $S; rm -f ${S}/x-*.txt', 'touch .kilit; make; rm -f .kilit',
