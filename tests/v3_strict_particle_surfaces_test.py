@@ -66,6 +66,11 @@ class StrictParticlesTest(unittest.TestCase):
         self.assertEqual(self.ids("İstanbul'daki bütçe"), [])
         self.assertEqual(self.ids("İzmir'deki bütçe"), ["butce"])
 
+    def test_a_dictated_bi_is_no_shared_word(self):
+        self.add(vapur="bi gün vapurda, ilk ses korna.", rapor="Power BI ekranı yavaş açılıyor.")
+        self.assertEqual(self.ids("kaskı verdim, bi de ilk linki sordu"), [])
+        self.assertEqual(self.ids("BI ekranı"), ["rapor"])
+
     def test_topic_words_still_find_the_note(self):
         self.assertEqual(self.ids("kuvars gözlemevi"), ["target"])
         self.assertEqual(self.ids("yeni kuvars gözlemevi da"), ["target"])

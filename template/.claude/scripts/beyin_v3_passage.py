@@ -166,6 +166,7 @@ _STRICT_PARTICLE_SURFACES = frozenset((
 
 def _particle_stripped_tokens(query):
     """_tokens(query) without the particle surfaces (removed before stemming; punctuation is kept)."""
+    query = re.sub(r"\bbi\b", " ", query)  # a dictated "bir"; BI is a topic
     return _tokens(re.sub(r"[a-z0-9]+", lambda m: " " if m.group() in _STRICT_PARTICLE_SURFACES else m.group(),
                           drop_name_endings(_fold(query))))
 
