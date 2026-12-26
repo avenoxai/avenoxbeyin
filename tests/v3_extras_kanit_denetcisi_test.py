@@ -375,6 +375,8 @@ class KanitDenetcisiTest(unittest.TestCase):
                             (b'{"kurallar": ["gizli-metin"]}', 'beklenen biçimde değil'),
                             (b'{"kurallar": [{"ad": "gizli metin"}]}', "'kanit' alanı eksik"),
                             (b'{"kurallar": [{"ad": "a", "kanit": "b", "niyet": ["("]}]}', 'deseni'),
+                            (b'{"kurallar": [{"ad": "a", "kanit": "b", "niyet": "gizli"}]}', "a: 'niyet' ve 'haric' desen listesi"),
+                            (b'{"kurallar": [{"ad": "a", "kanit": "b", "niyet": ["x"], "haric": "gizli"}]}', "a: 'niyet' ve 'haric' desen listesi"),
                             (b'{"a":' * 60000 + b'1' + b'}' * 60000, 'çok derin'), (None, 'klasör')):
             with self.subTest(neden):
                 if veri is None:
