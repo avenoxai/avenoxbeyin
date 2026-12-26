@@ -96,6 +96,21 @@ class Review(unittest.TestCase):
         self.item.update(action="file:///deneme")
         self.assertTrue(review.prepare(self.view,self.packet)[0]["excluded"])
 
+    def test_safe_notes_allows_markdown_indentation_tabs_and_blank_lines(self):
+        notes = {"n": "\n  - [ ] Alt görev\n\t- [ ] Sekmeli görev\n\n"}
+        tasks = task_audit.inventory(notes)
+        self.assertEqual([t["line"] for t in tasks], [2, 3])
+        packet = dict(self.packet, notes=notes,
+                      candidates=[dict(self.item, kind="open", topic="Açık görevler", source_ids=["n"])],
+                      audit=[dict(id=t["id"], disposition="missing", source_ids=["n"], topic="Açık görevler")
+                             for t in tasks])
+        result, rows, _ = review.prepare(self.view, packet)
+        self.assertEqual(len(result["open"]), 1)
+        self.assertEqual(result["audit"]["missing"], 2)
+        self.assertEqual(len(rows), 1)
+        with self.assertRaises(ValueError):
+            review.safe_notes(dict(notes={"a": "Satır 1\x0bSatır 2"}))
+
     def test_changed_packet_or_answer(self):
         result,rows,_ = review.prepare(self.view,self.packet)
         choice = dict(topic="Kol rengi",decision="accept",reason="İki düzeltme")
