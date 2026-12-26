@@ -1863,8 +1863,16 @@ class _HelperGroup:
         try:
             leader.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            leader.kill()
-            leader.wait()
+            try:
+                leader.kill()
+            except (OSError, ProcessLookupError):
+                pass
+            try:
+                leader.wait(timeout=2)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        except (OSError, subprocess.SubprocessError):
+            pass
 
 
 def _posix_run_bounded(command, timeout, cwd, env, limit, **group):
@@ -7441,10 +7449,20 @@ def _linux_image_payload(limit=IMAGE_LIMIT):
         return None
     finally:
         if process is not None:
-            if process.poll() is None:
-                process.kill()
-            process.wait()
-            process.stdout.close()
+            try:
+                if process.poll() is None:
+                    process.kill()
+            except (OSError, ProcessLookupError):
+                pass
+            try:
+                process.wait(timeout=2)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            if process.stdout is not None:
+                try:
+                    process.stdout.close()
+                except (OSError, ValueError):
+                    pass
 
 
 def _clipboard_payload():
@@ -8904,9 +8922,15 @@ class _OwnedProcess:
             self.job = None
         child = self.process
         if child is not None:
-            if child.poll() is None:
-                child.kill()
-            child.wait(timeout=2)
+            try:
+                if child.poll() is None:
+                    child.kill()
+            except (OSError, ProcessLookupError):
+                pass
+            try:
+                child.wait(timeout=2)
+            except (OSError, subprocess.SubprocessError):
+                pass
 
 
 def _read_packet(value):
@@ -8979,7 +9003,10 @@ def _process_packet(command, request, timeout, cancel=None):
         return {'error': 'reader-failed'}
     finally:
         if owned:
-            owned.close()
+            try:
+                owned.close()
+            except (OSError, subprocess.SubprocessError):
+                pass
             # The child has no surviving descendants. Drain only with another explicit deadline.
             try:
                 owned.process.communicate(timeout=0.3)
@@ -8987,7 +9014,10 @@ def _process_packet(command, request, timeout, cancel=None):
                 pass
             for stream in (owned.process.stdin, owned.process.stdout):
                 if stream is not None:
-                    stream.close()
+                    try:
+                        stream.close()
+                    except (OSError, ValueError):
+                        pass
 
 
 def _windows_read(kind, request, timeout, cancel=None):
@@ -10971,14 +11001,33 @@ class _AgentPosixProcess:
 
     def close(self):
         if self.control is not None:
-            os.close(self.control)
+            try:
+                os.close(self.control)
+            except OSError:
+                pass
             self.control = None
         try:
             if self.process is not None:
-                self.process.wait(timeout=3)
+                try:
+                    self.process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    try:
+                        if self.process.poll() is None:
+                            self.process.kill()
+                    except (OSError, ProcessLookupError):
+                        pass
+                    try:
+                        self.process.wait(timeout=2)
+                    except (OSError, subprocess.SubprocessError):
+                        pass
+                except (OSError, subprocess.SubprocessError):
+                    pass
         finally:
             if self.result is not None:
-                os.close(self.result)
+                try:
+                    os.close(self.result)
+                except OSError:
+                    pass
                 self.result = None
 
 
