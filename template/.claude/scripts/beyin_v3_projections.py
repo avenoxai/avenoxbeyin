@@ -2171,7 +2171,9 @@ def knowledge_freshness(vault, db, now=None):
     if now is None:
         now = time.time()
     from beyin_v3_hygiene import sensitive_source
+    from beyin_v3_index import path_excluded
     vault = Path(vault)
+    excluded = (_excluded_dir_keys(db), _excluded_root_dir_keys(db)) if db is not None else (frozenset(), frozenset())
     latest_mtime = None
     latest_source = latest_header = None
 
@@ -2186,7 +2188,7 @@ def knowledge_freshness(vault, db, now=None):
                 relative = path.relative_to(vault).as_posix()
             except ValueError:
                 continue
-            if not is_distilled_note(relative):
+            if not is_distilled_note(relative) or path_excluded(relative, *excluded):
                 continue
             try:
                 mtime = path.stat().st_mtime

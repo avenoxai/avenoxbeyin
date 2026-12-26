@@ -152,6 +152,22 @@ class KnowledgeDistillationTest(unittest.TestCase):
             freshness = knowledge_freshness(self.vault, db)
         self.assertEqual((freshness['latest_source'], freshness['days_ago']), (None, 0))
 
+    def test_knowledge_freshness_skips_index_excluded_dirs(self):
+        from beyin_v3_projections import EXCLUDED_DIRS_ROW, EXCLUDED_ROOT_DIRS_ROW
+        engine = SyncEngine(self.vault, self.state)
+        now = time.time()
+        for relative, days in (('knowledge/client-x/plan.md', 1), ('knowledge/concepts/public.md', 5)):
+            note = self.vault / relative
+            note.parent.mkdir(parents=True)
+            note.write_text('# Note\n', encoding='utf-8')
+            os.utime(note, (now - days * 86400,) * 2)
+        for row, names, expected in ((EXCLUDED_DIRS_ROW, ['client-x'], ('knowledge/concepts/public.md', 5)),
+                                     (EXCLUDED_ROOT_DIRS_ROW, ['knowledge'], (None, None))):
+            with engine.store._connect() as db:
+                db.execute('INSERT OR REPLACE INTO metadata VALUES (?, ?)', (row, json.dumps(names)))
+                freshness = knowledge_freshness(self.vault, db, now=now)
+            self.assertEqual((freshness['latest_source'], freshness['days_ago']), expected)
+
     def test_a_map_written_by_moc_is_not_a_distillation(self):
         import beyin_v3_lint
         engine = SyncEngine(self.vault, self.state)
