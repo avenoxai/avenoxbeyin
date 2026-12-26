@@ -993,6 +993,23 @@ class TestResolveActiveProject(unittest.TestCase):
         self.assertIsNone(beyin_v3_projects.resolve_project_from_query(self.vault, "genel bir soru bu"))
         self.assertIsNone(beyin_v3_projects.resolve_project_from_query(self.vault, ""))
 
+    def test_query_alias_conflict_with_unmapped_candidate_folder(self):
+        from beyin_v3_projects import diagnose_project_query, resolve_project_from_query
+        (self.vault / 'clients/web').mkdir(parents=True)
+        (self.vault / 'projects/Web').mkdir(parents=True)
+        (self.vault / '.beyin-projects.json').write_text(
+            json.dumps({'folders': {'clients/web': 'Acme'}}), encoding='utf-8'
+        )
+        self.assertIsNone(resolve_project_from_query(self.vault, 'Web projesinde ne var?'))
+        diag = diagnose_project_query(self.vault, 'Web projesinde ne var?')
+        self.assertEqual(diag['mention']['status'], 'ambiguous')
+        self.assertIsNone(diag['mention']['project'])
+        # Control: an explicitly mapped candidate folder must not conflict with itself.
+        (self.vault / '.beyin-projects.json').write_text(
+            json.dumps({'folders': {'clients/web': 'Acme', 'projects/Web': 'Acme'}}), encoding='utf-8'
+        )
+        self.assertEqual(resolve_project_from_query(self.vault, 'Web projesinde ne var?'), 'Acme')
+
 
 if __name__ == '__main__':
     unittest.main()

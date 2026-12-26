@@ -633,8 +633,10 @@ def _collect_known_projects(vault_root):
             try:
                 for cand in p_dir.iterdir():
                     if cand.is_dir() and not cand.is_symlink():
-                        folders.setdefault(_scope_key(cand.relative_to(vault_root).as_posix()), cand.name)
-                        known.setdefault(_scope_key(cand.name), {cand.name})
+                        rel_key = _scope_key(cand.relative_to(vault_root).as_posix())
+                        if rel_key not in folders:
+                            folders[rel_key] = cand.name
+                            known.setdefault(_scope_key(cand.name), set()).add(cand.name)
             except OSError:
                 pass
     return known, folders
