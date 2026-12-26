@@ -699,6 +699,16 @@ class BackfillTest(unittest.TestCase):
         ok = 'Toplantı 2026-09-05 12:30, bütçe 4.500.000 TL, sürüm 3.12.0, #599 ve 1500 karakter sınırı.'
         self.assertEqual(self.backfill.write(self.vault, self.state, self.s1, ok)['backfill'], 'written')
 
+    def test_summary_with_whitespace_split_phone_or_secret_is_rejected_before_any_write(self):
+        self.enable()
+        for text in ('Iletisim: 0532\n123 45 67',
+                     'Iletisim: +90\t532\t123 45 67',
+                     'Iletisim: 0532  123 45 67',
+                     'Destek hatti: +44\n20\t7946  0958'):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, 'secret-like value, an e-mail address or a phone'):
+                self.backfill.write(self.vault, self.state, self.s1, text)
+        self.assertFalse((self.vault / 'knowledge').exists())
+
     def test_digest_masks_phone_numbers(self):
         calls = Transcript('e1e1e1e1-aaaa-4aaa-8aaa-0000000000e1', self.vault, '2026-09-13')
         calls.user('Ada Hanım 0532 123 45 67, ofis (0212) 555 12 34, yurt dışı +1 (415) 555-0100. Fiyat 4.500 TL.')
