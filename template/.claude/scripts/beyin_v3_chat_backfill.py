@@ -660,7 +660,10 @@ def write(vault, state, session, text, projects_dir=None):
     _require_enabled(state)
     if not isinstance(text, str):
         raise ValueError('supply a short nonempty summary, never a transcript')
-    if redact(text, state)[1] or EMAIL.search(text) or PRIVATE_KEY.search(text) or _phones(text)[1]:
+    normalized = ' '.join(text.split())
+    candidates = (text, normalized) if normalized != text else (text,)
+    if any(redact(part, state)[1] or EMAIL.search(part) or PRIVATE_KEY.search(part) or _phones(part)[1]
+           for part in candidates):
         raise ValueError('summary contains a secret-like value, an e-mail address or a phone number; '
                          'remove it and retry')
     info = _locate(vault, state, session, projects_dir, collect=False)
