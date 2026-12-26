@@ -405,6 +405,31 @@ def _refuse_tracked_view(engine, source):
                     raise _managed_source('view')
 
 
+def _effective_note_id(source, metadata, hash_fn):
+    raw_id = metadata.get('id')
+    if isinstance(raw_id, str) and raw_id.strip():
+        return raw_id
+    if raw_id is None:
+        return 'md-' + hash_fn(source)[:24]
+    return None
+
+
+def _refuse_colliding_id(engine, source, raw, original, text, hash_fn):
+    """Refuse note-edit before disk mutation when the resulting id belongs to another live note."""
+    if not hasattr(engine, '_refuse_id_in_use') or _index_excluded(engine, source):
+        return
+    from beyin_v3_sync import parse
+    new_id = _effective_note_id(source, parse(text)[0], hash_fn)
+    if not isinstance(new_id, str):
+        return
+    if raw is not None:
+        old_id = _effective_note_id(source, parse(original)[0], hash_fn)
+        if new_id == old_id:
+            return
+    with engine.store._connect() as db:
+        engine._refuse_id_in_use(db, source, new_id)
+
+
 def _same_file(first, second):
     try:
         return os.path.samefile(first, second)
@@ -1198,6 +1223,7 @@ def _apply(engine, request, committed, finalize=None):
             if isinstance(record_id, str):
                 with engine.store._connect() as db:
                     engine._refuse_id_in_use(db, source, record_id)
+        _refuse_colliding_id(engine, source, raw, original if raw is not None else '', text, _hash)
         path.parent.mkdir(parents=True, exist_ok=True)
         path = source_path(engine, source)
         with staged_note(path, updated, expected_exists=raw is not None) as publish:
