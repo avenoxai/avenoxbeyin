@@ -897,13 +897,14 @@ def rewrite_header(text, body, wanted):
         return whole
     current, _, warnings, conflict = _parse_frontmatter(text)
     comments = Counter(_header_comments(text))
-    for key, value in wanted.items():
-        if key in current and _json(current[key]) == _json(value):
+    for key, value in {**current, **wanted}.items():
+        if key in wanted and key in current and _json(current[key]) == _json(value):
             continue
         end = next(i for i, line in enumerate(lines) if i and line.strip() == '---')
         at = next((i for i in range(1, end) if lines[i].startswith(key + ':')), None)
         if at is None:
-            lines.insert(end, key + ': ' + json.dumps(value, ensure_ascii=False) + newline)
+            if key in wanted:
+                lines.insert(end, key + ': ' + json.dumps(value, ensure_ascii=False) + newline)
             continue
         # A list may stand without indentation: `tags:`, then `- a`.
         inside = lambda i: i < end and re.match(r'[ \t]|-(?:\s|$)', lines[i])
@@ -914,6 +915,9 @@ def rewrite_header(text, body, wanted):
         else:
             while inside(after := _past_gap(lines, stop)):
                 stop = after + 1
+        if key not in wanted:
+            del lines[at:stop]
+            continue
         old, block = current.get(key), lines[at + 1:stop]
         if value and isinstance(value, dict) and isinstance(old, dict) and block:
             gap = [_past_gap([line], 0) for line in block]  # comments and blank lines stay where they are

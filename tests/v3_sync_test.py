@@ -1091,6 +1091,23 @@ class SourceSyncTest(unittest.TestCase):
         self.assertEqual(rewrite(tags=['yeni']),
                          text.replace('tags:\n  - iş\n\n  # eski\n  - teklif\n', 'tags: ["yeni"]\n  # eski\n'))
 
+    def test_a_field_that_goes_takes_only_its_own_lines(self):
+        note = "---\nid: %s\nkind: task\nstatus: %s\nowner: 'Ayla'  # ev\n%stags:\n- iş\n\n- ev\nrevision: %d\n---\nZirkon.\n"
+        for id, newline in (('fatura', '\n'), ('kira', '\r\n')):
+            source = self.vault / (id + '.md')
+            source.write_bytes((note % (id, 'done', 'completed_at: 2026-12-20\n', 1)).replace('\n', newline).encode('utf-8'))
+            self.engine.sync()
+            self.engine.update_task(id, 1, {'status': 'active'})
+            self.assertEqual(source.read_bytes().decode('utf-8'),
+                             (note % (id, '"active"', '', 2)).replace('\n', newline))
+        text = '---\ntitle: a\neski:\n- b\n\n- c\nharita:\n  d: 1\nözet: |\n  # e\n# not\nowner: f\n---\nmetin\n'
+        metadata, body = self.module.parse(text)
+        self.assertEqual(self.module.rewrite_header(text, body, {'title': 'a', 'owner': 'f'}),
+                         '---\ntitle: a\n# not\nowner: f\n---\n')
+        with self.assertRaisesRegex(ValueError, '# comments'):  # its own comment
+            text = text.replace('- c', '- c\n# g\n- h')
+            self.module.rewrite_header(text, body, {'title': 'a', 'owner': 'f'})
+
     def test_a_rewritten_header_never_reads_more_open(self):
         for lines, changes in (('Visibility: private\ntitle: Kira', {'visibility': 'internal'}),
                                ('gizli: evet\ntitle: Kira', {'title': 'Yeni'}),
