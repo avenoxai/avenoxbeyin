@@ -250,8 +250,8 @@ def _int(value, default, low, high):
 
 
 def _hour(value):
-    # isdecimal: '²' isdigit() içinde rakamdır ama int() onu okuyamaz. int() 4300 basamağı da aşamaz.
-    return int(value) if value.isdecimal() and len(value) < 19 and int(value) < 24 else None
+    # isascii + isdecimal: '²' isdigit() içinde, '١' isdecimal() içinde rakamdır ama ASCII saat değildir.
+    return int(value) if value.isascii() and value.isdecimal() and len(value) < 19 and int(value) < 24 else None
 
 
 class PanelCore:
@@ -267,8 +267,9 @@ class PanelCore:
         refresh = query.get('yenile', [''])[0] == '1'
         with self._ingest_lock:
             if refresh or (time.time() - self._last_ingest > INGEST_EVERY):
-                usage.ingest(self.state, projects_dir=self.projects_dir)
-                self._last_ingest = time.time()
+                result = usage.ingest(self.state, projects_dir=self.projects_dir)
+                if not isinstance(result, dict) or result.get('durum') != 'zaten_calisiyor':
+                    self._last_ingest = time.time()
         days = _int(query.get('gun', ['30'])[0], 30, 0, 3650)
         project = query.get('proje', [''])[0] or None
         day = query.get('tarih', [''])[0]
@@ -432,8 +433,13 @@ class PanelHandler(BaseHTTPRequestHandler):
         return value.startswith('Bearer ') and hmac.compare_digest(value[7:].encode(), self.server.token.encode())
 
     def _read_body(self):
-        length = self.headers.get('Content-Length')
-        if self.headers.get('Transfer-Encoding') or length is None or not length.isdecimal():
+        lengths = self.headers.get_all('Content-Length') or []
+        if len(lengths) > 1:
+            self.close_connection = True
+            self._fail(400, 'Geçersiz istek gövdesi')
+            return None
+        length = lengths[0] if lengths else None
+        if self.headers.get('Transfer-Encoding') or length is None or not (length.isascii() and length.isdecimal()):
             self.close_connection = True
             self._fail(411 if length is None else 400, 'Geçersiz istek gövdesi')
             return None
@@ -965,6 +971,8 @@ def _main(argv=None):
     if args.vault is not None and not Path(args.vault).expanduser().is_dir():
         parser.error('--vault mevcut bir klasör olmalı')
 
+    if getattr(args, 'days', None) is not None and args.days < 0:
+        parser.error('--days 0 veya pozitif bir tamsayı olmalı')
     vault_arg = args.vault if args.vault is not None else _detect_cwd_vault()
     # Explicit state needs no CLI, even if the terminal happens to be inside a vault.
     cli = load_cli(vault_arg) if args.state is None else None
