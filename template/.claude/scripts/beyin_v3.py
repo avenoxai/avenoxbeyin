@@ -1314,7 +1314,7 @@ _SUFFIXES = (
     ("masin", 4, "verb"), ("mesin", 4, "verb"), ("mali", 5, "verb"), ("meli", 5, "verb"),
     ("acak", 4, "verb"), ("ecek", 4, "verb"), ("acag", 4, "verb"), ("eceg", 4, "verb"),
     ("mis", 4, "verb"), ("mus", 4, "verb"),
-    ("ir", 5, "aorist"), ("ur", 5, "aorist"),
+    ("ir", 5, "aorist"), ("ur", 5, "aorist"), ("er", 5, "aorist_ed"),
     ("imiz", 4, "consonant"), ("umuz", 4, "consonant"), ("iniz", 4, "consonant"), ("unuz", 4, "consonant"),
     ("nden", 5, "vowel"), ("ndan", 5, "buffer"),
     ("ten", 4, "voiceless"), ("tan", 4, "voiceless"), ("den", 4, "voiced"), ("dan", 4, "voiced"),
@@ -1403,6 +1403,8 @@ def _attaches(stem, gate):
         return previous not in _VOWELS and previous not in "lnm"
     if gate == "aorist":
         return previous not in _VOWELS and previous not in "lnmd" and stem[-2] in _VOWELS
+    if gate == "aorist_ed":
+        return stem.endswith("ed")
     return True
 
 
@@ -1433,6 +1435,10 @@ def _stem(word):
             stem = word[:-len(suffix)]
             if len(stem) < floor or not _attaches(stem, gate) or not _harmonizes(stem, suffix):
                 continue
+            if gate == "aorist_ed":
+                # -etmek compound verbs soften t -> d before the aorist -er (kaydeder,
+                # bahseder, reddeder). Map them to the same past stem as kaydetti/kaydediyor.
+                return stem[:-1] + "tt"
             if gate in ("verb", "aorist"):
                 # The past tense stem: t after a voiceless consonant, d otherwise. A d before
                 # a vowel suffix is a softened t (kaydediyor, kaydetti).
