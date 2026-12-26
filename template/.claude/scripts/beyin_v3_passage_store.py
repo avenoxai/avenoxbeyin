@@ -298,7 +298,7 @@ def read(state_dir, format, words=(), read_only=False, wait=None, every=False):
                 for shard in range(SHARDS):
                     _slot(db, groups, group * SHARDS + shard)
             postings, shards = {}, {}
-            for word in words:
+            for word in dict.fromkeys(words):
                 shards.setdefault(_shard(word), []).append(word)
             for group in sorted(groups):
                 for shard in sorted(shards):
