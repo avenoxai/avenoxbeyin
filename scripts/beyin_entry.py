@@ -192,10 +192,8 @@ def ascii_text(value):
 def turkish_to_ascii(value):
     """Transliterate Turkish diacritics to ASCII equivalents without introducing '?'.
 
-    NFC first: a decomposed name (s + U+0327, as macOS file names often arrive) would keep
-    its combining mark and print as 's?'. A mark NFC cannot compose stays after an ASCII
-    letter ('İ'.lower() is i + U+0307) and is dropped, so it does not print as 'i?'.
-    """
+    NFC first: a decomposed name (as macOS file names often arrive) would keep its combining mark and
+    print as 's?'. A mark NFC cannot compose ('İ'.lower() is i + U+0307) is dropped after an ASCII letter."""
     text = unicodedata.normalize('NFC', str(value if value is not None else '?')).translate(_TURKISH_ASCII)
     if not any(unicodedata.combining(ch) for ch in text):
         return text
@@ -265,9 +263,8 @@ def terminal_text(value):
 def state_location_lines(location, *, include_foreign_pin=True):
     """Doctor lines for the state_location warnings (#113); information only, never a status.
 
-    include_foreign_pin=False is the attention count: a pin written on another machine is left out
-    while this machine has its own installation, and counted when it has none (a lost state).
-    """
+    include_foreign_pin=False is the attention count: a pin written on another machine counts only while this
+    machine has no installation of its own (a lost state)."""
     if not isinstance(location, dict):
         return []
     codes = {str(warning).split(':', 1)[0] for warning in location.get('warnings') or []}
@@ -332,10 +329,7 @@ def privacy_open_count(result):
 
 
 def privacy_spelling_count(result):
-    """How many notes the last stored sync kept private or read through a non-standard spelling (#963).
-
-    doctor carries only this count, never the paths; `sync` names the notes.
-    """
+    """How many notes the last stored sync read through a non-standard privacy spelling (#963); never the paths."""
     return max(_stored_sync_count(result, 'privacy_frontmatter_count') - privacy_open_count(result), 0)
 
 
@@ -607,11 +601,8 @@ def index_exclusion_lines(report, pruned=False):
 def index_exclude_arguments(names, windows=None):
     """`--index-exclude-dir=NAME` arguments that pass every name exactly as it is when pasted.
 
-    One quoted word per name, value attached with "=" so a leading dash is never an option:
-    POSIX shells get shlex quoting (no $, backtick, quote or glob expansion), PowerShell (Windows,
-    where doctor suggests `py -3`) single quotes with every kind of single quote doubled. A name
-    index.json cannot hold (a control character, a slash, `.`/`..`, surrounding spaces) is left
-    out: no command can list it."""
+    Shlex quoting for POSIX shells, single quotes with every kind of single quote doubled for PowerShell.
+    "=" keeps a leading dash from being an option. A name index.json cannot hold is left out."""
     import re
     import shlex
     windows = sys.platform == 'win32' if windows is None else windows
@@ -695,10 +686,8 @@ def clipped_rules_lines(entry, budget, source=''):
 
 
 def companion_opening_lines(opening):
-    """Doctor lines for the companion opening report (#916, #932).
-
-    A starved identity file is a warning the summary counts; a clipped Journal.md is information.
-    """
+    """Doctor lines for the companion opening report (#916, #932): a starved identity file is a warning the
+    summary counts, a clipped Journal.md is information."""
     opening = opening if isinstance(opening, dict) else {}
     files, name = _part(opening, 'files'), opening.get('identity') or 'Core.md'
     identity, threads, journal = (_part(files, file) for file in (name, 'Threads.md', 'Journal.md'))
@@ -850,10 +839,8 @@ def missing_registration_lines(result):
 def doctor_attention_count(result):
     """Count distinct actionable items needing user attention in a doctor report.
 
-    Every counted item prints its own line in doctor --human, and every problem line there is counted,
-    so the summary never says "nothing to do" above one. '(bilgi)' advice, an unused client and an
-    optional new release are not counted.
-    """
+    Every counted item prints its own line in doctor --human and every problem line there is counted, so the
+    summary never says "nothing to do" above one. '(bilgi)' advice is not counted."""
     if not isinstance(result, dict):
         return 0
 
@@ -1086,12 +1073,9 @@ def lifecycle_lines(result):
 def _companion_hygiene_entries(hygiene, sync_warnings=None):
     """(label, file name, size entry, is_project) for every over-limit companion file (#922).
 
-    over_limit names root files bare and project files as '<directory>/<name>'. Each listed
-    name gives exactly one entry, in that order, so the summary count and the printed lines
-    agree; a name without a size reading gets an empty entry instead of being dropped.
-    A file with open Git conflict markers is left out: companion-compact refuses it, and the
-    sync warning already names it.
-    """
+    over_limit names root files bare and project files as '<directory>/<name>'; a name without a size reading
+    gets an empty entry. A file with open Git conflict markers is left out: companion-compact refuses it,
+    and the sync warning already names it."""
     if not isinstance(hygiene, dict):
         return []
     sizes = {name: entry for name, entry in _part(hygiene, 'files').items() if '/' not in name}
@@ -1751,11 +1735,13 @@ def human_result(result, command, installed_version=None):
         return '\n'.join(lines + ['Hiçbir metin silinmedi; model çağrılmadı.'])
     if command == 'state-compact':
         if status == 'planned':
+            staged = result.get('stale_vault_temp_files')  # an older engine does not report them
             return ('Eski olay kaydı: ' + str(result.get('events_prunable', 0)) + ' (yaklaşık ' +
                     megabytes(result.get('event_bytes_prunable', 0)) + ' MB), eski geçici dosya: ' +
                     str(result.get('stale_temp_files', 0)) + ', süresi dolmuş Jev önbelleği: ' +
-                    str(result.get('expired_jev_cache', 0)) + ", vault'ta yarım kalmış yazım kopyası: " +
-                    str(result.get('stale_vault_temp_files', 0)) + '. Hiçbir şey değişmedi.')
+                    str(result.get('expired_jev_cache', 0)) +
+                    (", vault'ta yarım kalmış yazım kopyası: " + str(staged) if isinstance(staged, int) else '') +
+                    '. Hiçbir şey değişmedi.')
         if status == 'busy' and 'events_removed' not in result:
             return 'İndeks şu an kullanılıyor; hiçbir şey değişmedi. Açık oturumlar bitince tekrar dene.'
         lines = ['Silinen eski olay kaydı: ' + str(result.get('events_removed', 0)) + ', eski geçici dosya: ' +
@@ -2571,9 +2557,8 @@ def is_privacy_step(step):
 def with_recovery_hint(error):
     """An import failure while an update or rollback journal is pending names the recovery step.
 
-    Files are replaced one at a time, so until recover finishes, a module of one release can import
-    a name the other release's module lacks. The CLI adds this itself; here it covers the modules
-    this entry imports and an older CLI. The state is the absolute one the installer pins."""
+    Files are replaced one at a time: until recover finishes, a module of one release can import a name the
+    other release's module lacks. Here for the modules this entry imports and for an older CLI."""
     if (not isinstance(error, dict) or error.get('hint')
             or error.get('error') not in ('ImportError', 'ModuleNotFoundError', 'FileNotFoundError')):
         return error
@@ -2632,12 +2617,10 @@ RUNTIME_PIN_BYTES = 64 * 1024  # the installer writes about a hundred bytes
 
 
 def read_runtime_pin(vault):
-    """The parsed .beyin-runtime.json, read like every Beyin reader of it reads it.
+    """The parsed .beyin-runtime.json; a UTF-8 BOM (Notepad, PowerShell 5) is accepted.
 
-    Only a regular file of at most RUNTIME_PIN_BYTES is read, and a pipe or device never blocks
-    the reader. A UTF-8 BOM (Notepad, PowerShell 5) is accepted, as the installer accepts it.
-    Raises OSError or ValueError (a JSONDecodeError for nesting past the decoder limit too).
-    """
+    Only a regular file of at most RUNTIME_PIN_BYTES is read, and a pipe or device never blocks the reader.
+    Raises OSError or ValueError."""
     import os
     import stat
     path = os.path.join(vault, '.beyin-runtime.json')
@@ -2659,11 +2642,9 @@ def read_runtime_pin(vault):
 def _guard_scripts_folder(directory):
     """Put the vault's scripts folder first on sys.path, serving only Beyin's own modules.
 
-    A stray json.py or msvcrt.py there must not replace the standard library, and this vault's
-    runtime must win over a Beyin copy elsewhere on the path (a checkout on PYTHONPATH, another
-    vault). The import guard is read from the folder by path, so a copy elsewhere on sys.path
-    cannot stand in for it. Without the guard (an interrupted update, a rollback) the folder goes
-    after the standard library instead."""
+    A stray json.py there must not replace the standard library, and this vault's runtime must win over
+    a Beyin copy elsewhere on the path. The guard is therefore read from the folder by path. Without it
+    (an interrupted update, a rollback) the folder goes after the standard library instead."""
     folder = str(directory)
     path = Path(directory) / 'beyin_v3_import_guard.py'
     try:
@@ -2718,12 +2699,9 @@ _ALWAYS_JSON_COMMANDS = frozenset(('hook', 'note-read', 'note-edit', 'homepage-c
 
 
 def _scan_leading_argv(argv):
-    """Scan leading global options before the subcommand (#955).
+    """Scan leading global options before the subcommand (#955): (command_or_none, can_default_doctor).
 
-    Returns (command_or_none, can_default_doctor). can_default_doctor is True only
-    when no subcommand was given and argv had no help, terminator, unknown, or
-    dangling option that argparse should handle unchanged.
-    """
+    can_default_doctor is True only without a subcommand and without anything argparse should handle itself."""
     left, can_default = iter(argv), True
     for arg in left:
         if arg == '--':
@@ -2742,8 +2720,7 @@ def _scan_leading_argv(argv):
 def _leading_values(argv):
     """The --vault/--state values typed before the subcommand, and argv from the subcommand on (#1769).
 
-    Read as the installed CLI's argparse reads them: a unique prefix (--v, --st) names the flag, the
-    last value wins, and a separate value does not start with a dash."""
+    Read as argparse reads them: a unique prefix (--v, --st) names the flag and the last value wins."""
     values, short_json, i = {}, [], 0
     while i < len(argv):
         if argv[i] in ('--j', '--js', '--jso'):  # argparse reads these as --json; only the CLI takes them
@@ -2769,9 +2746,8 @@ def _leading_values(argv):
 def _refuse_other_vaults_state(cli, vault, state):
     """Stop before an entry command with leading flags writes to a state that serves another vault (#1769).
 
-    A pending update names its vault, and so does the last one; the engine is loaded only when neither
-    names this vault, because an interrupted or broken update can leave it unusable and recover and
-    rollback must still run. An empty or new folder is free."""
+    A pending update names its vault, and so does the last one; the engine is loaded only when neither does:
+    a broken update can leave it unusable, and recover and rollback must still run. An empty folder is free."""
     def recorded(name):
         try:
             owner = json.loads((state / name).read_text(encoding='utf-8-sig')).get('vault')
@@ -3113,7 +3089,7 @@ def main(argv=None):
         if own_command in ('bagla', 'ayir', 'durum', 'kapi'):
             import beyin_v3_kapi as kapi
             return kapi.main(argv, vault=vault, state=state, as_json=force_json)
-        if own_command == 'web':
+        if argv and argv[0] == 'web':
             import beyin_v3_web as web
             return web.main(own_args, vault=vault, state=state, cli=cli)
         if own_command in ('update', 'rollback', 'recover'):
