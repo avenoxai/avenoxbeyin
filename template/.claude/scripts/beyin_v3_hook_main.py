@@ -614,7 +614,12 @@ def receipt_context(vault, state, *, learning_review=None, own=None):
                         learning_review['session'] = indexed.get('session')
                 except Exception:
                     pass  # Optional, like the opening's other review hints.
-            content = inert_labels(content)
+            # The file's header alone could fill this room: a claim with many refs came without its text.
+            refs = indexed['refs'] if isinstance(indexed['refs'], list) else []
+            refs = [json.dumps(ref, ensure_ascii=False)[1:-1] for ref in refs if isinstance(ref, str)]
+            head = f"{indexed.get('created_at') or ''} · refs: {', '.join(refs[:5])}"
+            content = one_line(head + (f' (+{len(refs) - 5})' if len(refs) > 5 else '')) + '\n'
+            content += inert_labels(indexed['summary']) + '\n'
     if indexed.get('session'):
         from beyin_v3 import MemoryStore
         from beyin_v3_writelog import snapshot_status

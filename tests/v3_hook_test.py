@@ -389,8 +389,26 @@ class HookInstallerTest(unittest.TestCase):
             with self.subTest(case=case):
                 path.write_bytes(data)
                 context = self.hook.receipt_context(str(self.vault), str(self.state))
-                self.assertIn(original.decode('utf-8'), context)
+                self.assertIn(' · refs: notes/task.md\n' + summary + '\n', context)
                 self.assertNotIn('Receipt source', context)
+
+    def test_receipt_with_odd_refs_still_shows_its_text(self):
+        # An index edited by hand: one odd field must not cost the whole opening.
+        import beyin_v3_projections as projections
+        engine = self.seed()
+        engine.receipt('odd', 'The claim stays.', ['notes/task.md'], 'codex')
+        with sqlite3.connect(self.state / 'memory.sqlite3') as db:
+            source, indexed = projections.current_receipt(db, self.vault, self.state)
+        db.close()
+        for refs in (None, 5, 'plan.md', [7, 'a\x1bb.md']):
+            with self.subTest(refs=refs):
+                event = dict(indexed, refs=refs)
+                with patch.object(projections, 'current_receipt', return_value=(source, event)), \
+                        patch.object(projections, 'render_receipt', return_value=(self.vault / source).read_text(encoding='utf-8')):
+                    context = self.hook.receipt_context(str(self.vault), str(self.state))
+                self.assertIn('\nThe claim stays.\n', context)
+                self.assertNotIn('\x1b', context)
+                self.assertNotIn('refs: p, l', context)
 
     def test_receipt_read_failure_reports_unavailable_source(self):
         engine = self.seed()
@@ -406,15 +424,19 @@ class HookInstallerTest(unittest.TestCase):
         engine.receipt('short', 'Short summary.', ['notes/task.md'], 'codex')
         short = 'receipts/' + hashlib.sha256(b'short').hexdigest() + '.md'
         context = self.hook.receipt_context(str(self.vault), str(self.state))
-        self.assertIn((self.vault / short).read_text(encoding='utf-8'), context)
+        self.assertIn(' · refs: notes/task.md\nShort summary.\n', context)
         self.assertNotIn('[truncated:', context)
+        self.assertNotIn('event_id', context)
         self.assertIn(f'Latest receipt ({short}; ', context)
 
         refs = []
         for i in range(60):
             (self.vault / f'notes/ref_{i:03d}.md').write_text(f'Ref {i}.\n', encoding='utf-8')
             refs.append(f'notes/ref_{i:03d}.md')
-        engine.receipt('long', 'Long summary.', refs, 'codex')
+        engine.receipt('refs', 'Many notes, one claim.', refs, 'codex')
+        context = self.hook.receipt_context(str(self.vault), str(self.state))
+        self.assertIn('notes/ref_004.md (+55)\nMany notes, one claim.\n', context)
+        engine.receipt('long', 'Long summary. ' * 100, refs, 'codex')
         long = 'receipts/' + hashlib.sha256(b'long').hexdigest() + '.md'
         self.assertGreater(len((self.vault / long).read_text(encoding='utf-8')), 1200)
         context = self.hook.receipt_context(str(self.vault), str(self.state))
