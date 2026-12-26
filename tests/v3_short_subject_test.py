@@ -21,6 +21,8 @@ class ShortSubjectTest(v3_passage_test.Vault):
             ('station', 'İETT', 'İETT hakkında bilgi verir misin?'),
             ('config', '.gitignore', ".gitignore'u güncelle"),
             ('fmt', 'guide.md', 'guide.md dosyasını düzelt'),
+            ('chat', 'ChatGPT', "ChatGPT'yle ilgili bilgi ver"),
+            ('summary', 'KasaÖzeti', "KasaÖzeti'ni göster"),
         ):
             with self.subTest(query=query):
                 self.seed(key, name)

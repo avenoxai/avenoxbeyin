@@ -1360,7 +1360,8 @@ _REQUEST_WORDS = frozenset("""
     hakkında konusunda ilgili notu notunu dosyası dosyasını güncelle düzelt
     geç geçelim devam edelim tarafında ilerle dener dene neydi nedir durumdayız
 """.split())
-_CASE_SUFFIX = frozenset('i ı u ü yi yı yu yü a e ya ye da de ta te dan den tan ten ın in un ün nın nin nun nün'.split())
+_CASE_SUFFIX = frozenset('i ı u ü yi yı yu yü ni nı nu nü a e ya ye na ne da de ta te nda nde dan den tan ten ndan nden '
+                         'ın in un ün nın nin nun nün la le yla yle'.split())
 
 
 def _requested_name(query):
