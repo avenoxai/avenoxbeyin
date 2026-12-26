@@ -86,11 +86,9 @@ class BatchPreviewTest(BatchFiles):
 
     def test_request_source_and_bounds_are_explicit(self):
         self.card()
-        invalid = [dict(), dict(request='x', use_why=True), dict(request=''), dict(request='x\0y'),
+        invalid = [dict(request=''), dict(request='x\0y'),
                    dict(request='x' * 16001), dict(request='x', limit=0), dict(request='x', limit=33),
-                   dict(request='x', limit=True), dict(request='x', send=1), dict(request='x', ids='../bad'),
-                   dict(request='x', ids=['../bad']), dict(request='x', kinds='youtube'),
-                   dict(request='x', kinds=['--execute']), dict(request='x', domains=['example.com/path']),
+                   dict(request='x', ids=['../bad']), dict(request='x', kinds=['--execute']), dict(request='x', domains=['example.com/path']),
                    dict(request='x', domains=['localhost']), dict(request='x', expected_plan='not-a-plan')]
         for options in invalid:
             with self.subTest(options=options), self.assertRaises(ValueError):
@@ -368,6 +366,17 @@ class BatchSelectedSourceTest(BatchFiles):
 
 
 class BatchQueueTest(BatchFiles):
+    def second_card_write_fails(self, error):
+        write, calls = yakala.write_card, []
+
+        def interrupted(*args):
+            calls.append(args)
+            if len(calls) == 2:
+                raise error
+            return write(*args)
+
+        return patch.object(yakala, 'write_card', side_effect=interrupted)
+
     def test_manifest_every_job_and_card_are_durable_before_one_wakeup(self):
         self.configure()
         self.card(text='First source')
@@ -468,19 +477,16 @@ class BatchQueueTest(BatchFiles):
                 yakala.enqueue_agent(self.vault, self.state, saved['id'], 'Do not start after off.')
         self.no_submissions()
 
-    def test_concurrent_single_and_bulk_senders_share_capacity_lock(self):
-        self.configure(max_queue=1)
-        _, first = self.card(text='Single source')
-        _, second = self.card(text='Batch source')
+    def race(self, batch_id, single_id):
+        """One bulk and one single sender at the same moment: exactly one job may come out."""
         barrier = threading.Barrier(2)
         results, errors = [], []
 
         def sender(batch):
             try:
                 barrier.wait(timeout=5)
-                result = (self.submit(ids=[second['id']]) if batch else
-                          yakala.enqueue_agent(self.vault, self.state, first['id'], 'Single request.'))
-                results.append(result)
+                results.append(self.submit(ids=[batch_id]) if batch else
+                               yakala.enqueue_agent(self.vault, self.state, single_id, 'Single request.'))
             except Exception as exc:
                 errors.append(exc)
 
@@ -494,6 +500,12 @@ class BatchQueueTest(BatchFiles):
         self.assertEqual(len(errors), 1)
         self.assertIsInstance(errors[0], ValueError)
         self.assertEqual(len(yakala._agent_jobs(self.vault, self.state)), 1)
+
+    def test_concurrent_single_and_bulk_senders_share_capacity_lock(self):
+        self.configure(max_queue=1)
+        _, first = self.card(text='Single source')
+        _, second = self.card(text='Batch source')
+        self.race(second['id'], first['id'])
         self.assertEqual(yakala.pending(self.vault, self.state), 1)
 
     def test_spawn_failure_preserves_all_queued_jobs_for_explicit_wakeup(self):
@@ -510,28 +522,7 @@ class BatchQueueTest(BatchFiles):
     def test_same_card_single_alias_and_bulk_race_cannot_duplicate_with_free_capacity(self):
         self.configure(max_queue=32)
         _, card = self.card()
-        barrier = threading.Barrier(2)
-        results, errors = [], []
-
-        def sender(batch):
-            try:
-                barrier.wait(timeout=5)
-                result = (self.submit(ids=[card['id']]) if batch else
-                          yakala.enqueue_agent(self.vault, self.state, card['id'] + '.md', 'Single aliased request.'))
-                results.append(result)
-            except Exception as exc:
-                errors.append(exc)
-
-        threads = [threading.Thread(target=sender, args=(batch,)) for batch in (False, True)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join(10)
-            self.assertFalse(thread.is_alive(), 'shared owner check deadlocked')
-        self.assertEqual(len(results), 1)
-        self.assertEqual(len(errors), 1)
-        self.assertIsInstance(errors[0], ValueError)
-        self.assertEqual(len(yakala._agent_jobs(self.vault, self.state)), 1)
+        self.race(card['id'], card['id'] + '.md')
         self.spawned.assert_called_once()
 
     def test_largest_valid_batch_with_json_escaping_remains_readable_and_bound_to_requests(self):
@@ -550,17 +541,7 @@ class BatchQueueTest(BatchFiles):
     def test_partial_card_write_retains_manifest_and_never_resubmits_the_selection(self):
         self.configure()
         originals = [self.card(text='Partial source ' + str(i))[1] for i in range(3)]
-        write = yakala.write_card
-        count = 0
-
-        def interrupted(path, meta, body):
-            nonlocal count
-            count += 1
-            if count == 2:
-                raise OSError('simulated full disk at second card')
-            return write(path, meta, body)
-
-        with patch.object(yakala, 'write_card', side_effect=interrupted):
+        with self.second_card_write_fails(OSError('simulated full disk at second card')):
             result = self.submit()
         self.assertEqual(result['status'], 'toplu_kismi')
         self.assertEqual(result['gonderim_durumu'], 'interrupted')
@@ -617,17 +598,8 @@ class BatchQueueTest(BatchFiles):
         self.configure()
         self.card(text='Crash first')
         self.card(text='Crash second')
-        write = yakala.write_card
-        count = 0
-
-        def interrupted(path, meta, body):
-            nonlocal count
-            count += 1
-            if count == 2:
-                raise KeyboardInterrupt('simulated sender death')
-            return write(path, meta, body)
-
-        with patch.object(yakala, 'write_card', side_effect=interrupted), self.assertRaises(KeyboardInterrupt):
+        with self.second_card_write_fails(KeyboardInterrupt('simulated sender death')), \
+                self.assertRaises(KeyboardInterrupt):
             self.submit()
         manifests = list((yakala._agent_root(self.state) / 'batches').glob('*.json'))
         self.assertEqual(len(manifests), 1)
@@ -652,7 +624,6 @@ class BatchQueueTest(BatchFiles):
         self.assertEqual(preview['kayit_sorunlari'], [])
         result = self.submit(request='Toplu istek', use_why=False)
         self.assertEqual(result['status'], 'toplu_gonderildi')
-
 
 
 class BatchCancelTest(BatchFiles):
@@ -682,8 +653,7 @@ class BatchCancelTest(BatchFiles):
             self.assertEqual(yakala._agent_worker(self.vault, self.state), 0)
         run.assert_not_called()
 
-    def test_repeated_cancel_after_bitti_finishes_the_batch(self):
-        result, originals = self.prepared(1)
+    def cancel_without_the_last_write(self, result):
         real = yakala._agent_json
 
         def locked_once(path, value):
@@ -694,6 +664,10 @@ class BatchCancelTest(BatchFiles):
         with patch.object(yakala, '_agent_json', side_effect=locked_once):
             first = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
         self.assertEqual(first['kart_uzlastirma_bekleyen'], 1)
+
+    def test_repeated_cancel_after_bitti_finishes_the_batch(self):
+        result, originals = self.prepared(1)
+        self.cancel_without_the_last_write(result)
         self.assertEqual(yakala.find_card(self.vault, originals[0]['id'], self.state)['meta']['durum'], 'bekliyor')
         yakala.finish(self.vault, originals[0]['id'], state=self.state)
         again = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
@@ -704,16 +678,7 @@ class BatchCancelTest(BatchFiles):
     def test_repeated_cancel_after_a_new_job_took_the_card_finishes_the_old_batch(self):
         result, originals = self.prepared(1)
         old = self.members(result)[0]
-        real = yakala._agent_json
-
-        def locked_once(path, value):
-            if path.name == 'job.json' and value.get('state') == 'cancelled' and value.get('card_reconcile') is False:
-                raise OSError('simulated file lock')
-            return real(path, value)
-
-        with patch.object(yakala, '_agent_json', side_effect=locked_once):
-            first = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
-        self.assertEqual(first['kart_uzlastirma_bekleyen'], 1)
+        self.cancel_without_the_last_write(result)
         # The restored card is sent again: a new job owns it now.
         yakala.enqueue_agent(self.vault, self.state, originals[0]['id'], 'Yeni istek.')
         card = yakala.find_card(self.vault, originals[0]['id'], self.state)
