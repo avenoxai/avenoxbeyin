@@ -16,12 +16,7 @@ import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
 import beyin_v3_yakala as y
-
-
-def png_bytes(width, height):
-    rows = b''.join(b'\x00' + b'\x23\x55\xaa' * width for _ in range(height))
-    return (y.PNG_MAGIC + y._png_chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)) +
-            y._png_chunk(b'IDAT', zlib.compress(rows)) + y._png_chunk(b'IEND', b''))
+from v3_yakala_image_preview_test import png_bytes
 
 
 def declared_png(width, height):
@@ -93,17 +88,11 @@ class WindowsShrinkInMemoryTest(unittest.TestCase):
             return y._preview_photo(None, picture, scale)
 
     def gdi(self, result):
-        """A GDI+ stand-in. With a target path (the file hand-off) it writes `result` there, as a racer that
-        can write the temp root would leave it; in memory it returns `result`."""
+        """A GDI+ stand-in that returns `result` and records its input and target size."""
         seen = []
 
-        def resize(data, *rest):
-            seen.append((bytes(data), rest[-2:]))
-            if len(rest) == 3:
-                if result is None:
-                    return False
-                Path(rest[0]).write_bytes(result)
-                return True
+        def resize(data, *target):
+            seen.append((bytes(data), target))
             return result
         return resize, seen
 

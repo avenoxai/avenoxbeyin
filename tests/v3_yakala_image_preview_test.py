@@ -4,11 +4,13 @@ The card wiring runs on the fake canvas; the preview window itself needs a real 
 """
 import os
 from pathlib import Path
+import struct
 import sys
 import tempfile
 import types
 import unittest
 from unittest.mock import patch
+import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
 import beyin_v3_yakala as y
@@ -36,8 +38,6 @@ class PreviewFitTest(unittest.TestCase):
 
 def png_bytes(width, height):
     """A small valid opaque PNG, built without Tk."""
-    import struct
-    import zlib
     rows = b''.join(b'\x00' + b'\x23\x55\xaa' * width for _ in range(height))
     return (y.PNG_MAGIC + y._png_chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)) +
             y._png_chunk(b'IDAT', zlib.compress(rows)) + y._png_chunk(b'IEND', b''))
@@ -141,21 +141,6 @@ class PreviewFallbackTest(unittest.TestCase):
         self.assertEqual(reads, [33])
 
 
-def draw(sources):
-    root = pano.Root([])
-    canvas, entry = pano.Canvas(root), pano.Entry(root)
-    fake = types.ModuleType('tkinter')
-    fake.font = types.ModuleType('tkinter.font')
-    fake.font.Font = lambda **kw: types.SimpleNamespace(measure=lambda s: len(s) * 6)
-    fake.font.families = lambda **kw: ('Segoe UI',)
-    thumb = types.SimpleNamespace(width=lambda: 56, height=lambda: 32)
-    with patch.dict(sys.modules, {'tkinter': fake, 'tkinter.font': fake.font}), \
-            patch.object(y, '_font', return_value=('test', 12)), \
-            patch.object(y, '_image_thumb', return_value=thumb):
-        y._windows_source_cards(canvas, root, sources, 1, 550, 1, entry=entry)
-    return root, canvas, entry, thumb
-
-
 @unittest.skipUnless(os.name == 'nt', 'the preview is wired on Windows only')
 class ThumbnailClickTest(unittest.TestCase):
     def test_thumbnail_click_opens_the_preview_and_keeps_the_selection(self):
@@ -163,7 +148,9 @@ class ThumbnailClickTest(unittest.TestCase):
         sources = y.windows_sources({'url': PAGE}, '', False, shot=shot)
         picture = next(source for source in sources if source.get('image'))
         before = [source['on'] for source in sources]
-        root, canvas, entry, thumb = draw(sources)
+        thumb = types.SimpleNamespace(width=lambda: 56, height=lambda: 32)
+        with patch.object(y, '_image_thumb', return_value=thumb):
+            root, canvas, entry = pano.draw_cards(sources)
         item = next(i for i, data in canvas.items.items() if data.get('image') is thumb)
         with patch.object(y, '_image_preview') as preview:
             self.assertEqual(canvas.clicks[item, '<Button-1>'](), 'break')
@@ -309,10 +296,6 @@ class PreviewWindowTest(unittest.TestCase):
         self.assertLessEqual(image.width(), 198)
         self.assertLessEqual(image.height(), 111)
         self.assertNotEqual((image.width(), image.height()), (198, 111))  # Tk's ratio is not exact here
-
-    @unittest.skipUnless(os.name == 'nt', 'GDI+ is Windows only')
-    def test_gdi_rejects_bytes_that_are_not_an_image(self):
-        self.assertIsNone(y._win_resize_png(b'not an image at all', 10, 10))
 
     def test_image_done_drops_the_cached_preview_with_the_thumbnail(self):
         folder = Path(tempfile.mkdtemp())

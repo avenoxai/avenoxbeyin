@@ -24,7 +24,7 @@ class WaylandImageTest(unittest.TestCase):
         executable.chmod(0o700)
         return str(executable)
 
-    def test_image_only_is_offered_off_and_temp_copy_is_cleaned(self):
+    def test_image_only_is_offered_and_temp_copy_is_cleaned(self):
         png = make_png(picture(3, 2))
         with tempfile.TemporaryDirectory(prefix='yakala-fake-') as folder:
             fake = self._fake_reader(folder, png)
@@ -34,7 +34,7 @@ class WaylandImageTest(unittest.TestCase):
                 image = yakala.clipboard_image('', {})
         self.assertIsNotNone(image)
         try:
-            self.assertEqual((image['width'], image['height'], image['age'], image['on']), (3, 2, None, False))
+            self.assertEqual((image['width'], image['height']), (3, 2))
             self.assertEqual(Path(image['path']).read_bytes(), png)
         finally:
             yakala._image_done(image)

@@ -74,14 +74,8 @@ class SourcePolicyTest(unittest.TestCase):
             self.assertEqual(y._source_shortcut(types.SimpleNamespace(keysym=keysym, keycode=0, state=0)), 'i')
 
     def test_tiles_bind_the_note_field_and_the_whole_surface(self):
-        root, sources = pano.Root([]), y.windows_sources({'url': PAGE, 'url_alinti': QUOTE}, '', False)
-        canvas, entry = pano.Canvas(root), pano.Entry(root)
-        fake = types.ModuleType('tkinter')
-        fake.font = types.ModuleType('tkinter.font')
-        fake.font.Font = lambda **kw: types.SimpleNamespace(measure=lambda s: len(s) * 6)
-        with patch.dict(sys.modules, {'tkinter': fake, 'tkinter.font': fake.font}), \
-                patch.object(y, '_font', return_value=('test', 12)):
-            y._windows_source_cards(canvas, root, sources, 0, 550, 1, entry=entry)
+        sources = y.windows_sources({'url': PAGE, 'url_alinti': QUOTE}, '', False)
+        _root, canvas, entry = pano.draw_cards(sources)
         self.assertIn('<Alt-KeyPress>', entry.handlers)
         event = types.SimpleNamespace(keysym='a', keycode=0, state=0)
         self.assertEqual(entry.handlers['<Alt-KeyPress>'](event), 'break')

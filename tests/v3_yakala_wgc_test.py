@@ -375,11 +375,13 @@ class EscapeHookTest(unittest.TestCase):
             finally:
                 stop()
 
+    def press(self, user, key=27, code=0):
+        event = (C.c_uint32 * 6)(key)
+        return user.SetWindowsHookExW.call_args.args[1](code, 0x100, C.addressof(event))
+
     def test_escape_is_consumed_once_and_the_hook_is_released(self):
         with self.hooks() as (user, root, dismiss, stop):
-            callback = user.SetWindowsHookExW.call_args.args[1]
-            key = (C.c_uint32 * 6)(27, 0, 0, 0, 0, 0)
-            self.assertEqual(callback(0, 0x100, C.addressof(key)), 1)
+            self.assertEqual(self.press(user), 1)
             check = root.after.call_args.args[1]
             check()
             check()
@@ -388,29 +390,22 @@ class EscapeHookTest(unittest.TestCase):
 
     def test_escape_after_clicking_another_window_closes_and_passes_through(self):
         with self.hooks() as (user, root, dismiss, stop):
-            callback = user.SetWindowsHookExW.call_args.args[1]
             user.GetForegroundWindow.return_value = 77
-            key = (C.c_uint32 * 6)(27, 0, 0, 0, 0, 0)
-            self.assertEqual(callback(0, 0x100, C.addressof(key)), 7)
+            self.assertEqual(self.press(user), 7)
             root.after.call_args.args[1]()
             dismiss.assert_called_once_with()
 
     def test_escape_in_the_focused_popup_is_left_to_tk(self):
         with self.hooks() as (user, root, dismiss, stop):
-            callback = user.SetWindowsHookExW.call_args.args[1]
             user.GetForegroundWindow.return_value = 99
-            key = (C.c_uint32 * 6)(27, 0, 0, 0, 0, 0)
-            self.assertEqual(callback(0, 0x100, C.addressof(key)), 7)
+            self.assertEqual(self.press(user), 7)
             root.after.call_args.args[1]()
             dismiss.assert_not_called()
 
     def test_other_keys_and_negative_hook_codes_pass_through(self):
         with self.hooks() as (user, root, dismiss, stop):
-            callback = user.SetWindowsHookExW.call_args.args[1]
-            key = (C.c_uint32 * 6)(65, 0, 0, 0, 0, 0)
-            self.assertEqual(callback(0, 0x100, C.addressof(key)), 7)
-            key[0] = 27
-            self.assertEqual(callback(-1, 0x100, C.addressof(key)), 7)
+            self.assertEqual(self.press(user, key=65), 7)
+            self.assertEqual(self.press(user, code=-1), 7)
             dismiss.assert_not_called()
 
 

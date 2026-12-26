@@ -281,18 +281,13 @@ class SideBySidePopupTest(pano.ScreenshotFiles, unittest.TestCase):
         fake.Label, fake.StringVar = pano.Label, pano.StringVar
         fake.font = types.ModuleType('tkinter.font')
         fake.font.Font = lambda **_options: types.SimpleNamespace(measure=lambda text: len(text) * 6)
-        environment = {k: v for k, v in os.environ.items() if k != 'BEYIN_YAKALA_SNAPSHOT'}
-        if not windows and os.name == 'nt' and platform is None:
-            environment['BEYIN_YAKALA_SNAPSHOT'] = 'model'
-        name = 'posix' if platform in ('darwin', 'linux') else ('nt' if windows else os.name)
-        system = types.SimpleNamespace(**{**vars(os), 'name': name})
+        system = types.SimpleNamespace(**{**vars(os), 'name': 'nt' if windows else 'posix'})
         stack = contextlib.ExitStack()
         stack.enter_context(patch.object(sys, 'platform', platform or sys.platform))
         stack.enter_context(patch.object(yakala, '_style_mac'))
-        if platform in ('darwin', 'linux') and os.name == 'nt':
+        if not windows and os.name == 'nt':
             stack.enter_context(patch.object(yakala, '_WindowsCommitLock', lambda _v: contextlib.nullcontext()))
         with patch.dict(sys.modules, {'tkinter': fake, 'tkinter.font': fake.font}), \
-                patch.dict(os.environ, environment, clear=True), \
                 patch.object(yakala, 'os', system), \
                 stack, \
                 patch.object(yakala, '_clipboard', return_value='panodaki metin'), \

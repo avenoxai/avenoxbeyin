@@ -4,7 +4,6 @@ No desktop is needed: the list geometry is a pure helper, and the cards are draw
 """
 from pathlib import Path
 import sys
-import types
 import unittest
 from unittest.mock import patch
 
@@ -45,17 +44,8 @@ class CheckGlyphFontTest(unittest.TestCase):
 
 
 def draw(sources, icons):
-    root = pano.Root([])
-    canvas, entry = pano.Canvas(root), pano.Entry(root)
-    fake = types.ModuleType('tkinter')
-    fake.font = types.ModuleType('tkinter.font')
-    fake.font.Font = lambda **kw: types.SimpleNamespace(measure=lambda s: len(s) * 6)
-    fake.font.families = lambda **kw: ('Segoe UI', icons) if icons else ('Segoe UI',)
-    with patch.dict(sys.modules, {'tkinter': fake, 'tkinter.font': fake.font}), \
-            patch.object(y, '_font', return_value=('test', 12)), \
-            patch.object(y, '_check_glyph_font', side_effect=lambda families: icons if icons in families else None):
-        y._windows_source_cards(canvas, root, sources, 1, 550, 1, entry=entry)
-    return canvas
+    with patch.object(y, '_check_glyph_font', side_effect=lambda families: icons if icons in families else None):
+        return pano.draw_cards(sources, ('Segoe UI', icons) if icons else ('Segoe UI',))[1]
 
 
 class CheckBoxDrawingTest(unittest.TestCase):

@@ -133,9 +133,7 @@ class WarmPopupTeardownTest(unittest.TestCase):
             fake.font = types.ModuleType('tkinter.font')
             fake.font.Font = lambda **kw: types.SimpleNamespace(measure=lambda text: len(text) * 6)
             patches.enter_context(patch.dict(sys.modules, {'tkinter': fake, 'tkinter.font': fake.font}))
-            windows = types.SimpleNamespace(**{**vars(os), 'name': 'nt',
-                                               'environ': {k: v for k, v in os.environ.items()
-                                                           if k != 'BEYIN_YAKALA_SNAPSHOT'}})
+            windows = types.SimpleNamespace(**{**vars(os), 'name': 'nt'})
             streams = types.SimpleNamespace(**{**vars(sys), 'stdin': types.SimpleNamespace(buffer=incoming),
                                                'stdout': types.SimpleNamespace(buffer=output), 'platform': 'win32'})
             patches.enter_context(patch.object(yakala, 'os', windows))
@@ -162,7 +160,7 @@ class WarmPopupTeardownTest(unittest.TestCase):
             capture = patches.enter_context(patch.object(yakala, 'capture', return_value={'status': 'yakalandi'}))
             try:
                 try:
-                    result = yakala._windows_warm_popup(Path(temporary), Path(temporary), 'a' * 32)
+                    result = yakala.warm_popup(Path(temporary), Path(temporary), 'a' * 32)
                 except RuntimeError as exc:
                     result = exc
                 yield root, trace, output, capture, result

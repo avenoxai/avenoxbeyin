@@ -30,6 +30,7 @@ SCRIPTS = ROOT / 'template/.claude/scripts'
 sys.path.insert(0, str(SCRIPTS))
 import beyin_v3_yakala as yakala  # noqa: E402
 isolate_user_state(yakala)
+from v3_yakala_pano_test import FakeWin32  # noqa: E402
 
 SECRET = 'Pw-7fK2-GIZLI-hunter2-Q9'
 TOKEN_URL = 'https://ornek.com/sifre-sifirla?token=URLTOKEN-GIZLI-55aa'
@@ -202,74 +203,12 @@ class MacConcealedClipboardTest(unittest.TestCase):
         self.assertIn('public.utf8-plain-text', types)
 
 
-class FakeClipboard:
-    """user32 + kernel32 stand-in: {format code: bytes}, registered names map to fixed codes."""
-    NAMES = {'PNG': 0xC001, 'image/png': 0xC002, 'ExcludeClipboardContentFromMonitorProcessing': 0xC010,
-             'Clipboard Viewer Ignore': 0xC011, 'CanIncludeInClipboardHistory': 0xC012}
-
-    def __init__(self, formats):
-        self.formats, self.asked, self.is_open, self.locked, self.buffers = dict(formats), [], False, set(), {}
-
-    def OpenClipboard(self, _window):
-        self.is_open = True
-        return 1
-
-    def CloseClipboard(self):
-        assert not self.locked
-        self.is_open = False
-        return 1
-
-    def RegisterClipboardFormatW(self, name):
-        return self.NAMES[name]
-
-    def IsClipboardFormatAvailable(self, code):
-        assert self.is_open
-        return int(code in self.formats)
-
-    def GetClipboardData(self, code):
-        assert self.is_open
-        self.asked.append(code)
-        return 0x7FF000000000 + code
-
-    def GlobalSize(self, handle):
-        return len(self.formats[handle - 0x7FF000000000])
-
-    def GlobalLock(self, handle):
-        code = handle - 0x7FF000000000
-        self.locked.add(handle)
-        self.buffers[code] = ctypes.create_string_buffer(self.formats[code], len(self.formats[code]))
-        return ctypes.addressof(self.buffers[code])
-
-    def GlobalUnlock(self, handle):
-        self.locked.discard(handle)
-        return 0
-
-    def GetClipboardSequenceNumber(self):
-        return 101
-
-
-class _Function:
-    def __init__(self, function):
-        self.function = function
-
-    def __call__(self, *args):
-        return self.function(*args)
-
-
-class _Library:
-    def __init__(self, fake):
-        for name in ('OpenClipboard', 'CloseClipboard', 'RegisterClipboardFormatW', 'IsClipboardFormatAvailable',
-                     'GetClipboardData', 'GlobalSize', 'GlobalLock', 'GlobalUnlock', 'GetClipboardSequenceNumber'):
-            setattr(self, name, _Function(getattr(fake, name)))
-
-
 class WindowsConcealedClipboardTest(unittest.TestCase):
 
     def read(self, formats):
-        fake = FakeClipboard(formats)
-        library = _Library(fake)
-        with patch.object(ctypes, 'WinDLL', lambda _name: library, create=True):
-            payload = yakala._win_clipboard_payload(snapshot=True)
+        fake = FakeWin32(formats)
+        with patch.object(ctypes, 'WinDLL', lambda _name: fake, create=True):
+            payload = yakala._win_clipboard_payload()
         self.assertFalse(fake.is_open)
         return payload, fake
 
@@ -310,7 +249,7 @@ class WindowsConcealedClipboardTest(unittest.TestCase):
         self.addCleanup(hatirla._windows_set_clipboard, '')
         hatirla._windows_set_clipboard(SECRET)
         for _ in range(20):
-            payload = yakala._win_clipboard_payload(snapshot=True)
+            payload = yakala._win_clipboard_payload()
             if payload is not None:
                 break
             time.sleep(0.1)

@@ -6299,9 +6299,7 @@ KIND_LABEL = {'youtube': 'VİDEO', 'x': 'TWEET', 'mail': 'MAİL', 'github': 'REP
 def _aa_round_rect_rows(w, h, r, fill, outline, width, bg):
     """Rows of '#rrggbb' strings for an anti-aliased rounded rectangle, pre-blended over `bg`.
 
-    Tk on Windows draws polygons without anti-aliasing, so rounded corners come out stepped. Coverage
-    comes from each pixel centre's signed distance to the shape. Only the corner bands are computed;
-    straight edges and middle rows repeat, so a 560x300 card takes tens of milliseconds, not hundreds.
+    Only the corner bands are computed; straight edges and middle rows repeat.
     """
     hexrgb = lambda c: tuple(int(c.lstrip('#')[k:k + 2], 16) for k in (0, 2, 4))
     B, F, O = hexrgb(bg), hexrgb(fill), hexrgb(outline)
@@ -6345,11 +6343,7 @@ def _aa_round_rect(canvas, w, h, r, fill, outline, width, bg):
 
 
 def _win_dwm(hwnd):
-    """Windows 11: ask the compositor for rounded window corners and, in the dark theme, a dark caption.
-
-    Both attributes are drawn by DWM itself (anti-aliased). Older Windows ignores them and keeps square
-    corners; nothing else changes.
-    """
+    """Windows 11: ask the compositor for rounded window corners and, in the dark theme, a dark caption."""
     import ctypes as C
     try:
         dwm = C.WinDLL('dwmapi')
@@ -6365,121 +6359,70 @@ def _win_dwm(hwnd):
 def _win_resize_png(data, width, height):
     """PNG bytes scaled to width x height with GDI+ high-quality bicubic, as PNG bytes; None on any failure.
 
-    Tk can only shrink by dropping pixels, which leaves text in a window capture unreadable. GDI+ ships
-    with every Windows, so this adds no dependency. Both ends stay in memory: GDI+ reads `data` from one
-    stream and encodes into another, so no file is written and no path is read back. The caller still
-    checks the result before Tk decodes it.
+    Tk can only shrink by dropping pixels, which leaves text in a window capture unreadable. Both ends
+    stay in memory: no file is written and no path is read back.
     """
     import ctypes as C
-    import uuid
     try:
-        g = C.WinDLL('gdiplus')
-        shlwapi = C.WinDLL('shlwapi')
-        ole32 = C.WinDLL('ole32')
+        g, shlwapi, ole32 = C.WinDLL('gdiplus'), C.WinDLL('shlwapi'), C.WinDLL('ole32')
     except (AttributeError, OSError):
         return None
 
     class StartupInput(C.Structure):
         _fields_ = [('version', C.c_uint32), ('callback', C.c_void_p), ('no_thread', C.c_int), ('no_codecs', C.c_int)]
-
-    class GUID(C.Structure):
-        _fields_ = [('raw', C.c_ubyte * 16)]
     vp = C.c_void_p
-    g.GdiplusStartup.argtypes = [C.POINTER(C.c_size_t), C.POINTER(StartupInput), vp]
-    g.GdiplusShutdown.argtypes = [C.c_size_t]
-    shlwapi.SHCreateMemStream.argtypes = [C.c_char_p, C.c_uint]
+    # Every pointer below is a c_void_p or a byref and every other argument an int: ctypes passes both
+    # correctly without a prototype. Only a returned pointer needs one.
     shlwapi.SHCreateMemStream.restype = vp
-    g.GdipLoadImageFromStream.argtypes = [vp, C.POINTER(vp)]
-    g.GdipCreateBitmapFromScan0.argtypes = [C.c_int, C.c_int, C.c_int, C.c_int, vp, C.POINTER(vp)]
-    g.GdipGetImageGraphicsContext.argtypes = [vp, C.POINTER(vp)]
-    g.GdipSetInterpolationMode.argtypes = [vp, C.c_int]
-    g.GdipSetPixelOffsetMode.argtypes = [vp, C.c_int]
-    g.GdipSetCompositingQuality.argtypes = [vp, C.c_int]
-    g.GdipCreateImageAttributes.argtypes = [C.POINTER(vp)]
-    g.GdipSetImageAttributesWrapMode.argtypes = [vp, C.c_int, C.c_uint32, C.c_int]
-    g.GdipGetImageWidth.argtypes = [vp, C.POINTER(C.c_uint)]
-    g.GdipGetImageHeight.argtypes = [vp, C.POINTER(C.c_uint)]
-    g.GdipDrawImageRectRectI.argtypes = [vp, vp] + [C.c_int] * 9 + [vp, vp, vp]
-    g.GdipSaveImageToStream.argtypes = [vp, vp, C.POINTER(GUID), vp]
-    ole32.CreateStreamOnHGlobal.argtypes = [vp, C.c_int, C.POINTER(vp)]
-    for name in ('GdipDeleteGraphics', 'GdipDisposeImage', 'GdipDisposeImageAttributes'):
-        getattr(g, name).argtypes = [vp]
-
-    def method(pointer, slot, *argtypes):  # IStream vtable: 3 Read, 5 Seek
-        vtable = C.cast(pointer, C.POINTER(C.POINTER(C.c_void_p))).contents
-        return C.WINFUNCTYPE(C.c_long, C.c_void_p, *argtypes)(vtable[slot])
-    stream = shlwapi.SHCreateMemStream(bytes(data), len(data))  # a copy: the caller's bytes stay untouched
-    if not stream:
-        return None
-    out = vp()
-    if ole32.CreateStreamOnHGlobal(None, 1, C.byref(out)) or not out:  # grows in memory, freed on release
-        _com_release(stream)
-        return None
-    token = C.c_size_t()
-    if g.GdiplusStartup(C.byref(token), C.byref(StartupInput(1, None, 0, 0)), None):
-        _com_release(stream)
-        _com_release(out)
-        return None
-    image, bitmap, graphics, attrs = vp(), vp(), vp(), vp()
-    try:
-        if g.GdipLoadImageFromStream(stream, C.byref(image)):
+    with _ComScope() as streams:  # GDI+ reads the stream while the image lives: released only after it
+        stream, out = streams.own(vp(shlwapi.SHCreateMemStream(bytes(data), len(data)))), streams.out()
+        if not stream or ole32.CreateStreamOnHGlobal(None, 1, C.byref(out)) or not out:
             return None
-        sw, sh = C.c_uint(), C.c_uint()
-        g.GdipGetImageWidth(image, C.byref(sw))
-        g.GdipGetImageHeight(image, C.byref(sh))
-        if g.GdipCreateBitmapFromScan0(int(width), int(height), 0, 0x26200A, None, C.byref(bitmap)):  # 32bppARGB
+        token = C.c_size_t()
+        if g.GdiplusStartup(C.byref(token), C.byref(StartupInput(1, None, 0, 0)), None):
             return None
-        g.GdipGetImageGraphicsContext(bitmap, C.byref(graphics))
-        g.GdipSetInterpolationMode(graphics, 7)   # HighQualityBicubic
-        g.GdipSetPixelOffsetMode(graphics, 4)     # Half: no half-pixel shift at the edges
-        g.GdipSetCompositingQuality(graphics, 2)  # HighQuality
-        g.GdipCreateImageAttributes(C.byref(attrs))
-        g.GdipSetImageAttributesWrapMode(attrs, 3, 0, 0)  # TileFlipXY: edge pixels stay opaque
-        if g.GdipDrawImageRectRectI(graphics, image, 0, 0, int(width), int(height), 0, 0, sw.value, sh.value,
-                                    2, attrs, None, None):  # 2 = UnitPixel
+        image, bitmap, graphics, attrs = vp(), vp(), vp(), vp()
+        try:
+            if g.GdipLoadImageFromStream(stream, C.byref(image)):
+                return None
+            sw, sh = C.c_uint(), C.c_uint()
+            g.GdipGetImageWidth(image, C.byref(sw))
+            g.GdipGetImageHeight(image, C.byref(sh))
+            if g.GdipCreateBitmapFromScan0(int(width), int(height), 0, 0x26200A, None, C.byref(bitmap)):  # 32bppARGB
+                return None
+            g.GdipGetImageGraphicsContext(bitmap, C.byref(graphics))
+            g.GdipSetInterpolationMode(graphics, 7)   # HighQualityBicubic
+            g.GdipSetPixelOffsetMode(graphics, 4)     # Half: no half-pixel shift at the edges
+            g.GdipSetCompositingQuality(graphics, 2)  # HighQuality
+            g.GdipCreateImageAttributes(C.byref(attrs))
+            g.GdipSetImageAttributesWrapMode(attrs, 3, 0, 0)  # TileFlipXY: edge pixels stay opaque
+            if g.GdipDrawImageRectRectI(graphics, image, 0, 0, int(width), int(height), 0, 0, sw.value, sh.value,
+                                        2, attrs, None, None):  # 2 = UnitPixel
+                return None
+            encoder = _abi_guid('557cf406-1a04-11d3-9a73-0000f81ef32e')  # PNG
+            if g.GdipSaveImageToStream(bitmap, out, C.byref(encoder), None):
+                return None
+            size, seek = C.c_uint64(), (C.c_int64, C.c_uint32, C.POINTER(C.c_uint64))  # IStream: 5 Seek, 3 Read
+            if _abi_call(out, 5, seek, (0, 2, C.byref(size))) or not 0 < size.value <= IMAGE_LIMIT:  # 2 = from the end
+                return None
+            if _abi_call(out, 5, seek, (0, 0, None)):
+                return None
+            buffer, got = C.create_string_buffer(size.value), C.c_uint32()
+            _abi_call(out, 3, (vp, C.c_uint32, C.POINTER(C.c_uint32)), (buffer, size.value, C.byref(got)))
+            return buffer.raw if got.value == size.value else None
+        except (AttributeError, OSError, ValueError):
             return None
-        png = GUID()
-        C.memmove(png.raw, uuid.UUID('557cf406-1a04-11d3-9a73-0000f81ef32e').bytes_le, 16)
-        if g.GdipSaveImageToStream(bitmap, out, C.byref(png), None):
-            return None
-        seek = method(out, 5, C.c_int64, C.c_uint32, C.POINTER(C.c_uint64))
-        size = C.c_uint64()
-        if seek(out, 0, 2, C.byref(size)) or not 0 < size.value <= IMAGE_LIMIT:  # 2 = STREAM_SEEK_END
-            return None
-        if seek(out, 0, 0, None):  # 0 = STREAM_SEEK_SET
-            return None
-        buffer, got = C.create_string_buffer(size.value), C.c_uint32()
-        method(out, 3, C.c_void_p, C.c_uint32, C.POINTER(C.c_uint32))(out, buffer, size.value, C.byref(got))
-        return buffer.raw[:size.value] if got.value == size.value else None
-    except (AttributeError, OSError, ValueError):
-        return None
-    finally:
-        if attrs:
-            g.GdipDisposeImageAttributes(attrs)
-        if graphics:
-            g.GdipDeleteGraphics(graphics)
-        if bitmap:
-            g.GdipDisposeImage(bitmap)
-        if image:
-            g.GdipDisposeImage(image)
-        g.GdiplusShutdown(token)
-        _com_release(stream)  # GDI+ reads the stream while the image lives: released only after it
-        _com_release(out)
-
-
-def _com_release(pointer):
-    """IUnknown::Release on a raw COM pointer (vtable slot 2)."""
-    import ctypes as C
-    vtable = C.cast(pointer, C.POINTER(C.POINTER(C.c_void_p))).contents
-    C.WINFUNCTYPE(C.c_ulong, C.c_void_p)(vtable[2])(pointer)
+        finally:
+            for pointer, dispose in ((attrs, g.GdipDisposeImageAttributes), (graphics, g.GdipDeleteGraphics),
+                                     (bitmap, g.GdipDisposeImage), (image, g.GdipDisposeImage)):
+                if pointer:
+                    dispose(pointer)
+            g.GdiplusShutdown(token)
 
 
 def _checked_png(picture):
-    """The picture's PNG bytes, read once with the capture's limits, or None.
-
-    The preview decodes these bytes, never the path: the file is read at most IMAGE_LIMIT bytes, must be one
-    complete PNG within IMAGE_PIXEL_LIMIT (png_info) and must still have the size it had when captured.
-    """
+    """The picture's PNG bytes, read once, or None unless it is one complete PNG within the limits and
+    still has the size it had when captured. The preview decodes these bytes, never the path."""
     try:
         with open(picture['path'], 'rb') as stream:
             data = stream.read(IMAGE_LIMIT + 1)
@@ -6502,12 +6445,17 @@ def _preview_fit(width, height, room_w, room_h):
 def _preview_photo(root, picture, scale):
     """A PhotoImage of the picture at `scale`, or None; kept on the picture, so reopening it is instant.
 
-    Both decoders get bytes in memory, never a file: GDI+ gets the bytes `_checked_png` read and bounded, and
-    Tk gets GDI+'s PNG only when png_info finds exactly the size asked for. Shrinking uses GDI+ on Windows.
-    Elsewhere, and when GDI+ fails, Tk's integer zoom/subsample with the closest up/down ratio.
+    Both decoders get checked bytes in memory, never a file. Shrinking uses GDI+ on Windows; elsewhere, and
+    when GDI+ fails, Tk's integer zoom/subsample with the closest up/down ratio.
     """
     import base64
     import tkinter as tk
+
+    def photo(png):
+        try:
+            return tk.PhotoImage(master=root, data=base64.b64encode(png).decode('ascii'), format='png')
+        except tk.TclError:
+            return None
     cached = picture.get('preview')
     if cached and cached[0] == scale:
         return cached[1]
@@ -6520,21 +6468,15 @@ def _preview_photo(root, picture, scale):
         small = _win_resize_png(data, width, height)
         info = png_info(small)
         if info and info[:2] == (width, height):
-            try:
-                image = tk.PhotoImage(master=root, data=base64.b64encode(small[:info[2]]).decode('ascii'), format='png')
-            except tk.TclError:
-                image = None
+            image = photo(small[:info[2]])
     if image is None:
-        try:
-            full = tk.PhotoImage(master=root, data=base64.b64encode(data).decode('ascii'), format='png')
-        except tk.TclError:
+        image = photo(data)
+        if image is None:
             return None
-        fw, fh = full.width(), full.height()
+        fw, fh = image.width(), image.height()
         if scale >= 2:
-            image = full.zoom(2)
-        elif scale >= 1:
-            image = full
-        else:
+            image = image.zoom(2)
+        elif scale < 1:
             width, height = max(1, int(fw * scale)), max(1, int(fh * scale))
             best = (1, max(2, -(-fw // width), -(-fh // height)))
             for up in (2, 3):
@@ -6544,15 +6486,14 @@ def _preview_photo(root, picture, scale):
                 if up / down > best[0] / best[1]:
                     best = (up, down)
             up, down = best
-            image = (full.zoom(up) if up > 1 else full).subsample(down)
+            image = (image.zoom(up) if up > 1 else image).subsample(down)
     picture['preview'] = (scale, image)
     return image
 
 
 def _image_preview(root, picture, entry=None):
-    """Show a captured image large before it is saved: the screen dims, the image sits in the middle.
+    """Show a captured image large before it is saved; a click or Esc closes it.
 
-    A click or Esc closes it; the note draft, the selected sources and the keyboard focus stay as they were.
     The preview windows are listed on `root._preview_windows` so the global Esc guard leaves them alone.
     """
     import tkinter as tk
@@ -6562,7 +6503,7 @@ def _image_preview(root, picture, entry=None):
         try:
             work = _win_monitor(_win_hwnd(root))
         except (AttributeError, OSError, tk.TclError):
-            work = None
+            pass
     L, T, R, B = work or (0, 0, root.winfo_screenwidth(), root.winfo_screenheight())
     MW, MH = R - L, B - T
     width, height = picture.get('width') or 1, picture.get('height') or 1
@@ -6609,9 +6550,7 @@ def _image_preview(root, picture, entry=None):
         return 'break'
     for win in (dim, view):
         win.bind('<Escape>', close)
-        # Alt+F4 sends WM_CLOSE to the focused window; Tk's default would destroy only that one
-        # and leave the dimmed screen up.
-        win.protocol('WM_DELETE_WINDOW', close)
+        win.protocol('WM_DELETE_WINDOW', close)  # Alt+F4 must not leave the dimmed screen up
     dim.bind('<Button-1>', close)
     canvas.bind('<Button-1>', close)
     view.update_idletasks()
@@ -6712,11 +6651,9 @@ def _fit(canvas, text, font, width):
     return text[:low].rstrip() + '…'
 
 
-# Clipboard image (#274), Windows only for now. After Win+Shift+S the clipboard holds the picture and a
-# file-drop entry for a temp file that Windows deletes later. Tk hands that entry to clipboard_get() as
-# text, so the popup saved the path and lost the picture. Pure helpers first, then the reader and the card.
+# After Win+Shift+S the clipboard holds the picture and a file-drop entry for a temp file that Windows
+# deletes later: the picture is saved, never that path.
 
-IMAGE_FRESH = 600  # seconds; only a screenshot younger than this starts switched on, the rest waits for Tab
 IMAGE_PIXEL_LIMIT = 16_777_216  # decoded pixels, checked before any Tk decode
 IMAGE_LIMIT = 64 * 1024 * 1024  # bytes taken from the clipboard; two 4K screens side by side fit as a bitmap
 PNG_MAGIC = b'\x89PNG\r\n\x1a\n'
@@ -6763,10 +6700,8 @@ def _png_chunk(kind, body):
 def dib_to_png(data, level=2):
     """Packed DIB (CF_DIB: header, optional masks and colour table, pixels) -> (PNG bytes, width, height).
 
-    Covers what screens and screenshot tools produce: 24 and 32 bits per pixel, BI_RGB and byte-aligned
-    BI_BITFIELDS, bottom-up and top-down rows, padded rows. The PNG is always opaque: the fourth byte of a
-    32-bit DIB is unused far more often than it is alpha (all zero after a screen grab), and a source that
-    means transparency also offers a real PNG, which is taken first. None for any other layout.
+    24 and 32 bits per pixel, BI_RGB and byte-aligned BI_BITFIELDS; None for any other layout. The PNG is
+    always opaque: the fourth byte of a 32-bit DIB is all zero after a screen grab, not alpha.
     """
     import struct
     import zlib
@@ -6812,14 +6747,12 @@ def snip_path(text):
     return text if SNIP_TEMP.fullmatch(text.replace('\\', '/')) else None
 
 
-def _win_clipboard_payload(limit=IMAGE_LIMIT, tries=6, snapshot=False):
-    """Raw image bytes on the Windows clipboard: {'image': bool, 'png': bytes or None, 'dib': bytes or None}.
+def _win_clipboard_payload():
+    """Text, copied files and raw image bytes (`png`, `dib`) of one Windows clipboard generation.
 
-    None when the clipboard cannot be opened (another process holds it). Handles and pointers are declared
-    for 64-bit, each payload is copied out under its own lock, and the clipboard is closed before anything
-    is converted or written; a PNG is only checked first, to know whether the bitmap is needed at all.
-    CF_DIB is asked for instead of CF_DIBV5: Windows builds it from whichever bitmap format the source
-    gave, and its header has no V5 mask-offset ambiguity.
+    None when the clipboard cannot be opened (another process holds it) or changes meanwhile. It is closed
+    before anything is converted or written. CF_DIB is asked for instead of CF_DIBV5: Windows builds it from
+    whichever bitmap format the source gave, and its header has no V5 mask-offset ambiguity.
     """
     import ctypes
     from ctypes import wintypes
@@ -6832,23 +6765,23 @@ def _win_clipboard_payload(limit=IMAGE_LIMIT, tries=6, snapshot=False):
     kernel32.GlobalSize.argtypes, kernel32.GlobalSize.restype = [wintypes.HGLOBAL], ctypes.c_size_t
     kernel32.GlobalLock.argtypes, kernel32.GlobalLock.restype = [wintypes.HGLOBAL], wintypes.LPVOID
     kernel32.GlobalUnlock.argtypes, kernel32.GlobalUnlock.restype = [wintypes.HGLOBAL], wintypes.BOOL
-    for attempt in range(tries):
+    for attempt in range(1, 7):
         if user32.OpenClipboard(None):
             break
-        if attempt + 1 < tries:
-            time.sleep(0.02 * (attempt + 1))
+        if attempt < 6:
+            time.sleep(0.02 * attempt)
     else:
         return None
     found = {'image': False, 'png': None, 'dib': None}
 
-    def take(code):
-        if not code or not user32.IsClipboardFormatAvailable(code):
-            return None
-        if code != 13:  # CF_UNICODETEXT is part of a snapshot, not proof of an image
-            found['image'] = True
+    def offered(code):
+        return code and user32.IsClipboardFormatAvailable(code)
+
+    def read(code, least=1, most=IMAGE_LIMIT):
+        """A copy of one format's bytes; None when the owner gives nothing or a size outside the bounds."""
         handle = user32.GetClipboardData(code)
         size = kernel32.GlobalSize(handle) if handle else 0
-        pointer = kernel32.GlobalLock(handle) if 0 < size <= limit else None
+        pointer = kernel32.GlobalLock(handle) if least <= size <= most else None
         if not pointer:
             return None
         try:
@@ -6856,64 +6789,56 @@ def _win_clipboard_payload(limit=IMAGE_LIMIT, tries=6, snapshot=False):
         finally:
             kernel32.GlobalUnlock(handle)
 
+    def picture(code):
+        if offered(code):
+            found['image'] = True
+            return read(code)
+
     def concealed():
         """A password manager's (or Hatirla's) opt-out from clipboard monitors and history."""
-        for name in WIN_CONCEALED_FORMATS:
-            code = user32.RegisterClipboardFormatW(name)
-            if code and user32.IsClipboardFormatAvailable(code):
-                return True
+        if any(offered(user32.RegisterClipboardFormatW(name)) for name in WIN_CONCEALED_FORMATS):
+            return True
         code = user32.RegisterClipboardFormatW('CanIncludeInClipboardHistory')
-        if not code or not user32.IsClipboardFormatAvailable(code):
+        if not offered(code):
             return False
-        handle = user32.GetClipboardData(code)
-        size = kernel32.GlobalSize(handle) if handle else 0
-        pointer = kernel32.GlobalLock(handle) if 4 <= size <= 64 else None
-        if not pointer:
-            return True  # the marker is there but unreadable: treated as the opt-out it usually is
-        try:
-            return ctypes.string_at(pointer, 4) == bytes(4)  # DWORD 0: keep out
-        finally:
-            kernel32.GlobalUnlock(handle)
+        allowed = read(code, 4, 64)
+        # Unreadable: treated as the opt-out it usually is. DWORD 0: keep out.
+        return allowed is None or allowed[:4] == bytes(4)
     try:
         if concealed():
             # The marker covers every format on the clipboard: none of it is read or handed on.
-            found['gizli'] = True
-            if snapshot:
-                found.update(text='', sequence=_clipboard_sequence())
+            found.update(gizli=True, text='', sequence=_clipboard_sequence())
             return found
-        if snapshot:
-            before = _clipboard_sequence()
-            raw = take(13)
-            found['text'] = raw.decode('utf-16le', 'replace').split('\0', 1)[0] if raw else ''
-            if user32.IsClipboardFormatAvailable(15):  # CF_HDROP
-                handle = user32.GetClipboardData(15)
-                if handle:
-                    shell32 = ctypes.WinDLL('shell32')
-                    shell32.DragQueryFileW.argtypes = [wintypes.HANDLE, wintypes.UINT, wintypes.LPWSTR, wintypes.UINT]
-                    shell32.DragQueryFileW.restype = wintypes.UINT
-                    count = shell32.DragQueryFileW(handle, 0xFFFFFFFF, None, 0)
-                    files = []
-                    for i in range(min(count, SELECTED_FILES)):
-                        length = shell32.DragQueryFileW(handle, i, None, 0)
-                        buf = ctypes.create_unicode_buffer(length + 1)
-                        shell32.DragQueryFileW(handle, i, buf, length + 1)
-                        try:
-                            if buf.value and Path(buf.value).is_file():
-                                files.append(buf.value)
-                        except (OSError, ValueError):
-                            pass
-                    if files:
-                        found['dosyalar'] = files
-                        if count > SELECTED_FILES:
-                            found['dosyalar_disinda'] = count - SELECTED_FILES
+        before = _clipboard_sequence()
+        raw = read(13) if offered(13) else None  # CF_UNICODETEXT
+        found['text'] = raw.decode('utf-16le', 'replace').split('\0', 1)[0] if raw else ''
+        handle = user32.GetClipboardData(15) if offered(15) else None  # CF_HDROP
+        if handle:
+            shell32 = ctypes.WinDLL('shell32')
+            shell32.DragQueryFileW.argtypes = [wintypes.HANDLE, wintypes.UINT, wintypes.LPWSTR, wintypes.UINT]
+            shell32.DragQueryFileW.restype = wintypes.UINT
+            count = shell32.DragQueryFileW(handle, 0xFFFFFFFF, None, 0)
+            files = []
+            for i in range(min(count, SELECTED_FILES)):
+                length = shell32.DragQueryFileW(handle, i, None, 0)
+                buf = ctypes.create_unicode_buffer(length + 1)
+                shell32.DragQueryFileW(handle, i, buf, length + 1)
+                try:
+                    if buf.value and Path(buf.value).is_file():
+                        files.append(buf.value)
+                except (OSError, ValueError):
+                    pass
+            if files:
+                found['dosyalar'] = files
+                if count > SELECTED_FILES:
+                    found['dosyalar_disinda'] = count - SELECTED_FILES
         for name in ('PNG', 'image/png'):  # what the Snipping Tool, browsers and Office put next to the bitmap
-            found['png'] = found['png'] or take(user32.RegisterClipboardFormatW(name))
-        if not (found['png'] and png_info(found['png'])):
-            found['dib'] = take(8)  # CF_DIB
-        if snapshot:
-            found['sequence'] = _clipboard_sequence()
-            if before != found['sequence']:
-                return None  # a delayed renderer changed the data; do not mix generations
+            found['png'] = found['png'] or picture(user32.RegisterClipboardFormatW(name))
+        if not png_info(found['png']):
+            found['dib'] = picture(8)  # CF_DIB
+        found['sequence'] = _clipboard_sequence()
+        if before != found['sequence']:
+            return None  # a delayed renderer changed the data; do not mix generations
     finally:
         user32.CloseClipboard()
     return found
@@ -6959,28 +6884,19 @@ def _linux_image_payload(limit=IMAGE_LIMIT):
 
 
 def _clipboard_payload():
-    """Raw image bytes on the system clipboard; unsupported sessions change nothing.
-
-    Windows reads in an independent, killable owner process; Wayland reads a PNG through wl-paste.
-    """
-    if os.name == 'nt':
-        return _windows_read('clipboard', {'snapshot': False}, 1.0)
-    if sys.platform.startswith('linux'):
-        return _linux_image_payload()
-    return None
+    """Raw image bytes on the clipboard outside the Windows window, which reads its own snapshot."""
+    return _linux_image_payload() if sys.platform.startswith('linux') else None
 
 
 def _windows_clipboard(cancel=None):
-    return _windows_read('clipboard', {'snapshot': True}, 1.0, cancel)
+    return _windows_read('clipboard', {}, 1.0, cancel)
 
 
-def clipboard_image(clip, context, at=None, payload=None, offered=False):
-    """The image on the clipboard as a temp PNG the popup shows and can attach, or None to change nothing.
+def clipboard_image(clip, context, payload=None, offered=False):
+    """The image on the clipboard as a temp PNG the popup shows and can attach, or None (also on failure).
 
-    Offered only when nothing else would be saved: no page, file or text from the context, and the
-    clipboard text is empty or just the screenshot's own temp path. Real text or a link stays the capture
-    exactly as before. Only a provably fresh screenshot starts switched on: its temp file is still there
-    and younger than IMAGE_FRESH. Every other picture is shown and waits for Tab. Failure returns None.
+    Unless `offered` beside other sources, only when nothing else would be saved: no page, file or text from
+    the context, and the clipboard text is empty or just the screenshot's own temp path.
     """
     folder = None
     try:
@@ -6990,83 +6906,56 @@ def clipboard_image(clip, context, at=None, payload=None, offered=False):
         payload = payload if payload is not None else _clipboard_payload()
         if not payload or not payload.get('image'):
             return None
-        png = size = None
-        info = png_info(payload['png']) if payload.get('png') else None
-        if info:
-            png, size = bytes(payload['png'][:info[2]]), info[:2]
-        elif payload.get('dib'):
+        png, info = payload.get('png'), png_info(payload.get('png'))
+        if not info and payload.get('dib'):
             made = dib_to_png(payload['dib'])
             if made:
-                png, size = made[0], made[1:]
-        if png is None and own and os.path.isfile(own) and os.path.getsize(own) <= IMAGE_LIMIT:
-            raw = Path(own).read_bytes()  # a bitmap this reader cannot convert: the screenshot's file is the same picture
-            info = png_info(raw)
-            if info:
-                png, size = raw[:info[2]], info[:2]
-        if png is None:
+                png, info = made[0], (*made[1:], None)
+        if not info and own and os.path.isfile(own) and os.path.getsize(own) <= IMAGE_LIMIT:
+            # A bitmap this reader cannot convert: the screenshot's file is the same picture.
+            png = Path(own).read_bytes()
+            info = png_info(png)
+        if not info:
             return None
-        at = time.time() if at is None else at
-        try:
-            age = max(0.0, at - os.path.getmtime(own)) if own else None
-        except OSError:
-            age = None  # Windows already deleted the temp file: not a screenshot from a moment ago
-        fresh = age is not None and age <= IMAGE_FRESH  # an agent reads what is saved: no proof, no attachment
+        width, height, end = info
         folder = tempfile.mkdtemp(prefix='beyin-yakala-')
-        path = Path(folder) / ('pano-goruntusu-' + datetime.fromtimestamp(at).strftime('%Y%m%d-%H%M%S') + '.png')
-        path.write_bytes(png)
-        return {'path': str(path), 'folder': folder, 'width': size[0], 'height': size[1], 'age': age, 'stale': bool(own) and not fresh, 'on': fresh}
+        path = Path(folder) / ('pano-goruntusu-' + datetime.now().strftime('%Y%m%d-%H%M%S') + '.png')
+        path.write_bytes(png[:end])
+        return {'path': str(path), 'folder': folder, 'width': width, 'height': height}
     except Exception:
         if folder:
             shutil.rmtree(folder, ignore_errors=True)
         return None
 
 
-def _ago(seconds):
-    minutes = int(seconds // 60)
-    if minutes < 1:
-        return 'az önce'
-    if minutes < 60:
-        return str(minutes) + ' dk önce'
-    return str(minutes // 60) + ' saat önce' if minutes < 2880 else str(minutes // 1440) + ' gün önce'
-
-
-def image_lines(image, on):
-    """Headline and detail line of the clipboard image card for the current switch state."""
-    facts = ['%d×%d' % (image['width'], image['height'])]
-    if image['age'] is not None:
-        facts.append(_ago(image['age']))
-    elif image['stale']:
-        facts.append('eski, geçici dosyası silinmiş')
-    facts.append('Tab ile çıkar' if on else 'Tab ile ekle')
-    return 'Panodaki görüntü' if on else 'Panodaki görüntü eklenmeyecek', ' · '.join(facts)
-
-
 def _image_thumb(root, image, box=(112, 54)):
-    """Bound compressed and decoded size; validate the exact bytes passed to Tk."""
+    import tkinter as tk
+    if _checked_png(image) is None:
+        return None
     try:
-        import tkinter as tk
-        with open(image['path'], 'rb') as stream:
-            data = stream.read(IMAGE_LIMIT + 1)
-        if len(data) > IMAGE_LIMIT:
-            return None
-        info = png_info(data)
-        if not info or info[:2] != (image['width'], image['height']):
-            return None
         full = tk.PhotoImage(master=root, file=image['path'])  # our own temp copy, checked just above
         factor = max(1, -(-full.width() // box[0]), -(-full.height() // box[1]))
         return full.subsample(factor) if factor > 1 else full
-    except (OSError, ValueError, RuntimeError, ImportError):
+    except (OSError, ValueError, RuntimeError, tk.TclError):
         return None
-    except Exception as exc:
-        if isinstance(exc, tk.TclError):
-            return None
-        raise
+
+
+def _chip(canvas, root, x, y, text):
+    """A source kind such as VİDEO: its box, its label and the x where the text after it starts."""
+    import tkinter.font as tkfont
+    font = _font(10, 'bold')
+    width = tkfont.Font(root=root, font=font).measure(text) + 18
+    box = _round_rect(canvas, x, y - 11, x + width, y + 11, 8, fill=PALETTE['chip'], outline='')
+    label = canvas.create_text(x + width / 2, y, text=text, fill=PALETTE['chip_text'], font=font)
+    return box, label, x + width + 12
 
 
 def _image_card(canvas, root, image, y, width, pad, changed):
-    """Preview card for the clipboard image; Tab or a click switches it. Calls changed(on), returns the next y."""
-    import tkinter.font as tkfont
-    P, height, state = PALETTE, 78, {'on': bool(image['on'])}
+    """Preview card for the clipboard image; Tab or a click switches it. Calls changed(on), returns the next y.
+
+    It starts off: an agent reads what is saved, so the user decides about every picture.
+    """
+    P, height, state = PALETTE, 78, {'on': False}
     items = [_round_rect(canvas, pad, y, width - pad, y + height, 12, fill=P['card'], outline=P['card_line'])]
     right = width - pad - 16
     thumb = _image_thumb(root, image)
@@ -7074,17 +6963,14 @@ def _image_card(canvas, root, image, y, width, pad, changed):
         image['thumb'] = thumb  # Tk drops a picture nothing refers to
         items.append(canvas.create_image(right, y + height / 2, image=thumb, anchor='e'))
         right -= thumb.width() + 14
-    chip_font = _font(10, 'bold')
-    chip_w = tkfont.Font(root=root, font=chip_font).measure('GÖRSEL') + 18
-    chip_y, text_x = y + 28, pad + 16 + chip_w + 12
-    chip = _round_rect(canvas, pad + 16, chip_y - 11, pad + 16 + chip_w, chip_y + 11, 8, fill=P['chip'], outline='')
-    label = canvas.create_text(pad + 16 + chip_w / 2, chip_y, text='GÖRSEL', fill=P['chip_text'], font=chip_font)
-    headline = canvas.create_text(text_x, chip_y, anchor='w', fill=P['text'], font=_font(14, 'bold'))
+    chip, label, text_x = _chip(canvas, root, pad + 16, y + 28, 'GÖRSEL')
+    headline = canvas.create_text(text_x, y + 28, anchor='w', fill=P['text'], font=_font(14, 'bold'))
     detail = canvas.create_text(pad + 16, y + height - 20, anchor='w', fill=P['muted'], font=_font(12))
 
     def draw():
         on = state['on']
-        first, second = image_lines(image, on)
+        first = 'Panodaki görüntü' if on else 'Panodaki görüntü eklenmeyecek'
+        second = '%d×%d · Tab ile %s' % (image['width'], image['height'], 'çıkar' if on else 'ekle')
         canvas.itemconfigure(chip, fill=P['chip'] if on else P['key'], outline='' if on else P['key_line'])
         canvas.itemconfigure(label, fill=P['chip_text'] if on else P['muted'])
         canvas.itemconfigure(headline, text=_fit(canvas, first, _font(14, 'bold'), right - text_x), fill=P['text'] if on else P['muted'])
@@ -7130,11 +7016,7 @@ CLIP_CUT = '\n\n[Pano metni 1 MB sınırında kesildi.]'
 
 
 def _tool_text(command):
-    """Text printed by a clipboard helper; '' when it fails, is missing or hangs. Never raises.
-
-    The bytes are decoded as UTF-8 here. With `text=True` a Latin-5 locale garbles Turkish and
-    one stray byte raises UnicodeDecodeError, which closes the window before it opens.
-    """
+    """Text printed by a clipboard helper, read as UTF-8 in any locale; '' when it fails, is missing or hangs."""
     try:
         result = subprocess.run(command, capture_output=True, timeout=CLIP_TIMEOUT, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
@@ -7146,13 +7028,9 @@ def _tool_text(command):
 
 
 def _wl_paste():
-    """Wayland clipboard as text; None when this is not a Wayland session or wl-clipboard is missing.
-
-    Tk runs through XWayland and can fail there with "CLIPBOARD selection doesn't exist" (#278).
-    `--type text` matters: without it wl-paste hands over whatever is offered, image bytes
-    included. Nothing copied, or only an image, is a non-zero exit and reads as ''.
-    """
+    """Wayland clipboard as text; None when this is not a Wayland session or wl-clipboard is missing."""
     tool = _which('wl-paste') if os.environ.get('WAYLAND_DISPLAY') else None
+    # Without --type text wl-paste hands over whatever is offered, image bytes included.
     return _tool_text([tool, '--no-newline', '--type', 'text']) if tool else None
 
 
@@ -7170,7 +7048,7 @@ def _clipboard(root):
 
 
 def _clipboard_warning():
-    """Wayland's native clipboard needs wl-paste; Tk's XWayland fallback may be empty (#278)."""
+    """Wayland's native clipboard needs wl-paste; Tk's XWayland fallback may be empty."""
     if sys.platform.startswith('linux') and os.environ.get('WAYLAND_DISPLAY') and not _which('wl-paste'):
         return 'Wayland panosu icin wl-paste yok; baglanti/metin gelmeyebilir. wl-clipboard kur.'
     return None
@@ -7181,10 +7059,7 @@ def _empty_capture_hint(vault, state=None):
 
 
 def _hotkey_hint(vault, state=None):
-    try:
-        label = json.loads(_state_path(state or resolve_state(Path(vault))).read_text(encoding='utf-8')).get('kisayol')
-    except (OSError, ValueError, AttributeError):
-        label = None
+    label = _saved_setup(state or resolve_state(Path(vault))).get('kisayol')
     return (label + ' ile her yerden açılır') if label else 'İkinci beynine kaydedilir'
 
 
@@ -7202,9 +7077,8 @@ def popup(vault, context=None, state=None, root=None, session=None):
         import tkinter as tk
     except ImportError:
         return _popup_fallback(vault, context, state)
-    snapshot = os.environ.get('BEYIN_YAKALA_SNAPSHOT')
-    windows = os.name == 'nt' and not snapshot
-    sources, shot, sequence = None, None, None
+    windows = os.name == 'nt'
+    shot = sequence = None
     capture_id = session.capture_id if session else (secrets.token_hex(16) if windows else None)
     if root is None:
         if windows:
@@ -7213,9 +7087,8 @@ def popup(vault, context=None, state=None, root=None, session=None):
         root.withdraw()
 
     def leave_window():
-        if windows and session:
-            # The warm owner destroys the root once, after Tk returns from its callback.
-            root.quit()
+        if session:
+            root.quit()  # the warm owner destroys the root once, after Tk returns from its callback
         else:
             root.destroy()
 
@@ -7223,11 +7096,11 @@ def popup(vault, context=None, state=None, root=None, session=None):
         prepared = _windows_prepare(root, context, vault, state, session)
         if prepared is None:
             if not session:
-                root.destroy()  # the warm owner already gets control without another mainloop
+                root.destroy()
             return {'status': 'vazgecildi'}
-        context, clip, image, shot = (prepared[key] for key in ('context', 'clip', 'image', 'shot'))
-        sources, sequence = prepared['sources'], prepared['sequence']
-    if not windows:
+        context, clip, image, shot, sequence, sources = (
+            prepared[key] for key in ('context', 'clip', 'image', 'shot', 'sequence', 'sources'))
+    else:
         clip = _clipboard(root).strip()
         image = clipboard_image(clip, context)
         if image:
@@ -7361,14 +7234,8 @@ def popup(vault, context=None, state=None, root=None, session=None):
             kind, headline, detail = 'METİN', _first_line(clip_text, 200), ''
         card_h = 78 if detail and detail != headline else 56
         _round_rect(canvas, pad, y, W - pad, y + card_h, 12, fill=P['card'], outline=P['card_line'])
-        chip_font = _font(10, 'bold')
-        import tkinter.font as tkfont
-        chip_w = tkfont.Font(root=root, font=chip_font).measure(kind) + 18
-        chip_y = y + (20 if card_h > 56 else card_h / 2) + (8 if card_h > 56 else 0)
-        _round_rect(canvas, pad + 16, chip_y - 11, pad + 16 + chip_w, chip_y + 11, 8, fill=P['chip'], outline='')
-        canvas.create_text(pad + 16 + chip_w / 2, chip_y, text=kind, fill=P['chip_text'], font=chip_font)
-        text_x = pad + 16 + chip_w + 12
-        canvas.create_text(text_x, chip_y, text=_fit(canvas, headline, _font(14, 'bold'), W - pad - 16 - text_x),
+        text_x = _chip(canvas, root, pad + 16, y + 28, kind)[-1]
+        canvas.create_text(text_x, y + 28, text=_fit(canvas, headline, _font(14, 'bold'), W - pad - 16 - text_x),
                            anchor='w', fill=P['text'], font=_font(14, 'bold'))
         if card_h > 56:
             canvas.create_text(pad + 16, y + card_h - 20, text=_fit(canvas, detail, _font(12), W - 2 * pad - 32),
@@ -7393,8 +7260,7 @@ def popup(vault, context=None, state=None, root=None, session=None):
         root.bind('<Tab>', toggle)
         y += 30
 
-    # Clipboard image (#274): shown before it is attached; Tab or a click takes it off or puts it back.
-    if image and not windows and sources is None:
+    if image and not windows:
         def image_changed(on):
             files[:] = [image['path']] if on else []
             hint.configure(text='Neden kaydediyorsun?' if on else 'Aklındakini yaz…')
@@ -7443,19 +7309,17 @@ def popup(vault, context=None, state=None, root=None, session=None):
     stop_escape = lambda: None
 
     def close():
-        # Escape commits cancellation before another queued Return can run
-        # during the fade animation and save a card or enqueue an agent job.
-        saving['on'] = True
+        saving['on'] = True  # a Return queued during the fade must not save a card or start an agent job
+
         def fade(alpha):
-            if alpha <= 0:
-                leave_window()
-                return
             try:
-                root.attributes('-alpha', alpha)
+                if alpha > 0:
+                    root.attributes('-alpha', alpha)
+                    root.after(10, fade, round(alpha - 0.34, 2))
+                    return
             except tk.TclError:
-                leave_window()
-                return
-            root.after(10, fade, round(alpha - 0.34, 2))
+                pass
+            leave_window()
         fade(1.0)
 
     def save(_event=None, send_agent=False):
@@ -7529,19 +7393,16 @@ def popup(vault, context=None, state=None, root=None, session=None):
     root.bind('<Control-Return>', send_agent)
     root.bind('<Control-KP_Enter>', send_agent)
 
-    recall_activate_bound = {'on': False}
+    def restore_entry_focus(event):
+        if vars(root).get('_recall_side_active') and getattr(event, 'widget', None) is root:
+            try:
+                entry.focus_set()
+            except tk.TclError:
+                pass
 
     def enable_recall_side_focus():
-        vars(root)['_recall_side_active'] = True
-        if not recall_activate_bound['on']:
-            recall_activate_bound['on'] = True
-
-            def restore_entry_focus(event):
-                if vars(root).get('_recall_side_active') and getattr(event, 'widget', None) is root:
-                    try:
-                        entry.focus_set()
-                    except tk.TclError:
-                        pass
+        if not vars(root).get('_recall_side_active'):
+            vars(root)['_recall_side_active'] = True
             root.bind('<Activate>', restore_entry_focus, add='+')
 
     def watch_recall_window(proc, pid):
@@ -7583,14 +7444,13 @@ def popup(vault, context=None, state=None, root=None, session=None):
             # the old process ends on its own.
             for key in ('_recall_process', '_recall_pid', '_recall_seen', '_recall_started'):
                 vars(root).pop(key, None)
-        launch_env = _recall_side_env(root, tk.TclError) if side_by_side else None
+        options = {}
+        if side_by_side:
+            launch_env = _recall_side_env(root, tk.TclError)
+            options = dict({'env': launch_env} if launch_env else {}, return_process=True)
         try:
             import beyin_v3_hatirla as hatirla
-            if side_by_side:
-                opened = (hatirla.launch(vault, active_state, env=launch_env, return_process=True) if launch_env
-                          else hatirla.launch(vault, active_state, return_process=True))
-            else:
-                opened = hatirla.launch(vault, active_state)
+            opened = hatirla.launch(vault, active_state, **options)
         except ImportError:  # a listener copy without the vault's modules
             opened = False
         if not opened:
@@ -7672,12 +7532,11 @@ def popup(vault, context=None, state=None, root=None, session=None):
         pass
     root.deiconify()
     if sys.platform == 'darwin':
-        _style_mac(focus=not snapshot)
-    if not snapshot:
-        root.lift()
-        if not windows:
-            root.focus_force()
-        entry.focus_set()
+        _style_mac()
+    root.lift()
+    if not windows:
+        root.focus_force()
+    entry.focus_set()
     if windows:
         try:
             _win_managed_chrome(root)
@@ -7713,17 +7572,9 @@ def popup(vault, context=None, state=None, root=None, session=None):
         if alpha < 1.0:
             root.after(10, fade_in, alpha)
     fade_in()
-    if snapshot and sys.platform == 'darwin':
-        # Development aid: capture only this window's rectangle without taking focus, then close.
-        def shoot():
-            region = '%d,%d,%d,%d' % (root.winfo_rootx(), root.winfo_rooty(), root.winfo_width(), root.winfo_height())
-            subprocess.run(['screencapture', '-x', '-o', '-R', region, snapshot], capture_output=True)
-            root.destroy()
-        root.after(700, shoot)
     try:
-        # A native close can arrive while the window is being shown; mainloop
-        # resets quit(), so respect an already delivered warm cancellation first.
-        if not (windows and session and session.cancel.is_set()):
+        # A close can arrive while the window is being shown, and mainloop resets quit().
+        if not (session and session.cancel.is_set()):
             root.mainloop()
     finally:
         stop_escape()
@@ -7753,10 +7604,8 @@ def _linux_window():
 def _linux_described(url=None, files=(), text=''):
     """What the Linux dialog says will be saved: a kind and a size, never the value itself.
 
-    kdialog and zenity take their label only as an argument, and every local account can read another
-    process's argv while the dialog waits for up to five minutes. So the label names the page's host,
-    the number of files or the length of the text: never a copied password, a token in a URL's query
-    or a file name.
+    kdialog and zenity take their label only as an argument, which every local account can read while
+    the dialog waits: no copied password, no token in a URL's query and no file name may be in it.
     """
     if url:
         try:
@@ -7772,11 +7621,9 @@ def _linux_described(url=None, files=(), text=''):
 def _linux_ask(shown=''):
     """Reason typed in kdialog or zenity; None when cancelled. Neither tool: an error, nothing is saved unseen.
 
-    `shown` is the fixed description from _linux_described, never captured data (argv is public).
-    It is still never an argument of its own and never the start of one:
-    it follows the fixed question inside the value of --inputbox / --text. That fixed first line also
-    keeps Qt from reading the label as rich text. Both tools expand backslash escapes, and zenity
-    drops a single underscore as a mnemonic (--entry has no Pango markup), hence the doubling.
+    `shown` comes from _linux_described, never captured data (argv is public). It follows the fixed
+    question in one argument, so it cannot be read as an option, and Qt does not take it for rich text.
+    Both tools expand backslash escapes; zenity drops a single underscore as a mnemonic.
     """
     shown = re.sub(r'[\x00-\x1f\x7f]+', ' ', str(shown)).strip()[:120].replace('\\', '\\\\')
     kdialog, zenity = _which('kdialog'), _which('zenity')
@@ -7803,65 +7650,6 @@ def _window_chrome(root):
     else:
         root.resizable(False, False)
     root._chrome = True
-
-
-def warm_popup(vault, state=None, instance=None):
-    """Windows: pay for Python, this module, Tk and the frame before the key, then wait for the context line.
-
-    The listener keeps one of these ready and writes the context to its stdin when the key is
-    pressed; a closed pipe (the listener stopped) ends it without a window.
-    """
-    if os.name == 'nt' and instance is not None:
-        return _windows_warm_popup(vault, state, instance)
-    # No --instance: a listener from before the READY/ACTIVATE protocol started this window. The
-    # listener runs its state copy until `yakala kur`, but starts the vault's (updated) module here,
-    # so after an update it still writes one plain context line and closes stdin.
-    return _context_line_popup(vault, state)
-
-
-def _context_line_popup(vault, state=None):
-    import queue
-    import tkinter as tk
-    root = tk.Tk()
-    root.withdraw()
-    _window_chrome(root)
-    lines = queue.Queue()
-
-    def wait():
-        try:
-            lines.put(sys.stdin.buffer.readline() if sys.stdin else b'')
-        except Exception:
-            lines.put(b'')
-        try:  # wake the loop now; Tk runs a call from another thread on its own thread
-            root.event_generate('<<Uyan>>', when='tail')
-        except Exception:
-            pass  # the slow poll below still finds the line
-
-    def check(_event=None):
-        try:
-            got['line'] = lines.get_nowait()
-        except queue.Empty:
-            if _event is None:
-                root.after(500, check)
-            return
-        root.quit()
-    got = {}
-    # Windows marks a window that stops reading messages as hung after 5 s, and a hung top-level
-    # window can stall broadcasts and log-off: Tk's loop keeps running while it waits.
-    root.bind('<<Uyan>>', check)
-    root.after(500, check)
-    threading.Thread(target=wait, name='yakala-hazir', daemon=True).start()
-    root.mainloop()
-    line = got.get('line', b'')
-    if not line.strip():
-        root.destroy()
-        return {'status': 'vazgecildi'}
-    try:  # it waited at below-normal priority so it never slowed a window on screen; now it is that window
-        import ctypes
-        ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x20)  # NORMAL
-    except Exception:
-        pass
-    return popup(vault, json.loads(line.decode('utf-8')), state, root=root)
 
 
 _MAC_FALLBACK_SCRIPT = ('return text returned of (display dialog (item 1 of argv) default answer "" '
@@ -7916,7 +7704,7 @@ MAC_NAMED = {'space': 49, 'bosluk': 49, 'return': 36, 'enter': 36, 'tab': 48, 'e
              'f9': 101, 'f10': 109, 'f11': 103, 'f12': 111}
 # ANSI positions, used only when the live keyboard layout cannot be read.
 MAC_ANSI = dict(zip('asdfhgzxcv bqweryt123465=97-80]ou[ip lj\'k;\\,/nm.', range(50)))
-MAC_ANSI.pop(' ', None)
+del MAC_ANSI[' ']
 
 
 def parse_hotkey(spec):
@@ -7924,8 +7712,8 @@ def parse_hotkey(spec):
     text = str(spec or '').strip()
     if not text:
         raise ValueError('Kisayol bos olamaz; ornek: ctrl+alt+k')
-    for symbol in '⌘⌃⌥⇧':
-        text = text.replace(symbol, MAC_SYMBOL_REVERSE[symbol] + '+')
+    for name, symbol in MAC_SYMBOL.items():
+        text = text.replace(symbol, name + '+')
     parts = text.split('+')
     if text.endswith('++'):  # the key itself is '+'
         parts = parts[:-2] + ['+']
@@ -7950,7 +7738,6 @@ def parse_hotkey(spec):
 
 
 KEYPAD = {65, 67, 69, 71, 75, 76, 78, 81, 82, 83, 84, 85, 86, 87, 88, 89, 91, 92}
-MAC_SYMBOL_REVERSE = {'⌘': 'cmd', '⌃': 'ctrl', '⌥': 'alt', '⇧': 'shift'}
 
 
 def _mac_layout_keycode(char):
@@ -7989,7 +7776,6 @@ def mac_hotkey(spec):
     if key in MAC_NAMED:
         code = MAC_NAMED[key]
     else:
-        found = None
         try:
             found = _mac_layout_keycode(key)
         except (OSError, AttributeError, ValueError):
@@ -8029,27 +7815,23 @@ GNOME_MODS = {'ctrl': '<Control>', 'alt': '<Alt>', 'shift': '<Shift>', 'cmd': '<
 def linux_hotkey(spec):
     """-> (KDE text, Qt key int, GNOME accelerator, label); letter, digit, F1-F12 or space."""
     mods, key = parse_hotkey(spec)
-    key = {'bosluk': 'space'}.get(key.lower(), key)
-    if not (re.fullmatch(r'[A-Za-z0-9]', key) or key.lower() == 'space' or re.fullmatch(r'[fF]([1-9]|1[0-2])', key)):
+    if key in ('space', 'bosluk'):
+        name, code, accel = 'Space', 0x20, 'space'
+    elif re.fullmatch(r'[A-Za-z0-9]', key):
+        name, code, accel = key.upper(), ord(key.upper()), key.lower()
+    elif re.fullmatch(r'f([1-9]|1[0-2])', key):
+        name, code, accel = key.upper(), 0x01000030 + int(key[1:]) - 1, key.upper()
+    else:
         raise ValueError('Linux kisayolunda yalniz harf, rakam, bosluk ya da F1-F12 tusu olabilir')
     if not [m for m in mods if m in ('ctrl', 'alt', 'cmd')]:
         raise ValueError('Linux kisayolu Ctrl, Alt ya da Super icermeli')
-    if key.lower() == 'space':
-        name, code, accel = 'Space', 0x20, 'space'
-    elif len(key) == 1:
-        name, code, accel = key.upper(), ord(key.upper()), key.lower()
-    else:
-        name, code, accel = key.upper(), 0x01000030 + int(key[1:]) - 1, key.upper()
     qt = sum(QT_MODS[m] for m in mods) + code
     kde = '+'.join([KDE_MODS[m] for m in mods] + [name])
     return kde, qt, ''.join(GNOME_MODS[m] for m in mods) + accel, kde.replace('Meta', 'Super')
 
 
 def saved_hotkey(state):
-    try:
-        return json.loads(_state_path(state).read_text(encoding='utf-8')).get('tus') or DEFAULT_HOTKEY
-    except (OSError, ValueError, AttributeError):
-        return DEFAULT_HOTKEY
+    return _saved_setup(state).get('tus') or DEFAULT_HOTKEY
 
 
 # ---------------------------------------------------------------- hotkey listeners (macOS & Windows)
@@ -8116,9 +7898,8 @@ def listen_mac(vault, script, keycode=11, modifiers=0x1000 | 0x800):
             context = mac_context()
             # Prefer the vault copy so an update reaches the window without reinstalling the listener.
             current = Path(vault) / '.claude/scripts' / Path(script).name
-            # The page URL, title and Finder paths go over a pipe, never argv: any local account reads
-            # argv with ps while the window is open. The marker is in the environment, so a window from
-            # before the pipe (after a rollback) ignores it and reads the context itself.
+            # The page URL, title and Finder paths go over a pipe, never argv, which any local account can
+            # read. A window from before the pipe (after a rollback) ignores the marker and reads them itself.
             window = subprocess.Popen([sys.executable, str(current if current.is_file() else script), 'pencere', '--vault', str(vault)],
                                       stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                       start_new_session=True, env=dict(os.environ, **{WINDOW_CONTEXT_PIPE: '1'}))
@@ -8144,25 +7925,12 @@ def _windows_hotkey_vk(spec):
     mods, key = parse_hotkey(spec)
     if 'cmd' in mods:
         raise ValueError('Windows kisayolunda Win/Cmd tusu kullanilamaz; ctrl, alt ve shift kullan')
-    fs_modifiers = 0x4000  # MOD_NOREPEAT
-    if 'alt' in mods:
-        fs_modifiers |= 0x0001
-    if 'ctrl' in mods:
-        fs_modifiers |= 0x0002
-    if 'shift' in mods:
-        fs_modifiers |= 0x0004
-    key_lower = key.lower()
-    if re.fullmatch(r'f\d{1,2}', key_lower):
-        f_num = int(key_lower[1:])
-        if not (1 <= f_num <= 24):
-            raise ValueError('Gecersiz F tusu: ' + key)
-        vk = 0x70 + (f_num - 1)
-    elif re.fullmatch(r'[a-z0-9]', key_lower):
-        # ASCII only, as in windows_hotkey(): isalnum() also accepts 'ş', whose code point is no virtual key.
-        vk = ord(key.upper())
-    else:
-        raise ValueError('Windows kisayolunda yalniz harf, rakam ya da F tusu olabilir: ' + key)
-    return fs_modifiers, vk
+    fs_modifiers = 0x4000 + sum({'alt': 1, 'ctrl': 2, 'shift': 4}[m] for m in mods)  # MOD_NOREPEAT and the keys
+    if re.fullmatch(r'f\d{1,2}', key):
+        return fs_modifiers, 0x6F + int(key[1:])
+    if re.fullmatch(r'[a-z0-9]', key.lower()):  # ASCII only: the code point of 'ş' is no virtual key
+        return fs_modifiers, ord(key.upper())
+    raise ValueError('Windows kisayolunda yalniz harf, rakam ya da F tusu olabilir: ' + key)
 
 
 WIN_LISTENER = 'Beyne At Dinleyici'
@@ -8172,9 +7940,8 @@ _WIN32 = None
 def _win32():
     """(user32, kernel32) with declared prototypes.
 
-    A HANDLE is pointer-sized and the default int return type cuts it to 32 bits. The error
-    of a call is read with ctypes.get_last_error(): a later GetLastError() through ctypes may
-    already see another call's value. Private instances leave ctypes.windll as other code uses it.
+    A HANDLE is pointer-sized; the default int return type cuts it to 32 bits. use_last_error keeps
+    the error of this call for ctypes.get_last_error(), whatever ctypes calls after it.
     """
     global _WIN32
     if _WIN32 is None:
@@ -8210,8 +7977,7 @@ def _windows_digest(path):
 
 
 def _windows_mutex(vault):
-    """Held by this vault's listener for as long as its key is registered. Local\\ is this logon
-    session, where the hotkey lives too."""
+    """Held by this vault's listener while its key is registered; Local\\ is this logon session."""
     return 'Local\\AvenoxBeyinYakala_' + _windows_digest(vault)
 
 
@@ -8221,8 +7987,7 @@ def _windows_ready_event(vault):
 
 
 def _windows_stop_event():
-    """Shared by every vault: one listener per logon session and Startup folder, the one that
-    folder starts. A run with its own APPDATA (the tests) cannot reach the user's listener."""
+    """Shared by every vault: one listener per logon session and Startup folder."""
     return 'Local\\AvenoxBeyinYakalaDur_' + _windows_digest(_windows_dirs()[2])
 
 
@@ -8241,11 +8006,10 @@ WM_BROKER_FAILED = 0x8001  # WM_APP + 1, posted to the listener thread by the wi
 
 
 def listen_windows(vault, script, spec=None, state=None):
-    """Win32 RegisterHotKey: global, no external dependencies, standard library ctypes only.
+    """RegisterHotKey, one listener per logon session, like the single macOS LaunchAgent.
 
-    One listener per logon session, like the single macOS LaunchAgent. Returns 0 when it is
-    asked to stop or when this vault's listener already runs; exits 1 when the combination
-    cannot be registered. Nothing restarts the process, so a taken key is not retried in a loop.
+    Returns 0 when it is asked to stop or when this vault's listener already runs; exits 1 when the
+    combination cannot be registered.
     """
     import ctypes
     from ctypes import wintypes
@@ -8261,22 +8025,10 @@ def listen_windows(vault, script, spec=None, state=None):
         _listener_log(state, reason)
         raise SystemExit(reason)
 
-    broker = None
-
     def window_command(*extra):
         current = vault_path / '.claude/scripts' / Path(script).name
         target = current if current.is_file() else Path(script).resolve()
         return [_windows_python(), str(target), 'pencere', '--vault', str(vault_path)] + list(extra)
-
-    ready = None
-    listener_thread = kernel32.GetCurrentThreadId()
-
-    def prepare():
-        nonlocal broker
-        broker = _WindowsPopupBroker(window_command, user32.AllowSetForegroundWindow,
-                                     lambda reason: _listener_log(state, reason),
-                                     on_ready=lambda: kernel32.SetEvent(ready) if ready else None,
-                                     on_failure=lambda: user32.PostThreadMessageW(listener_thread, WM_BROKER_FAILED, 0, 0))
 
     def pressed():
         try:
@@ -8288,17 +8040,13 @@ def listen_windows(vault, script, spec=None, state=None):
         if not broker.press(context) and broker.error:
             leave(broker.error)
 
-    def dismiss():
-        if broker:
-            broker.close()
-
     # The stop event is also the session lock: the process that created it is the listener.
     ctypes.set_last_error(0)
     stop = kernel32.CreateEventW(None, True, False, _windows_stop_event())  # manual reset, not signalled
     error = ctypes.get_last_error()
     if not stop:
         leave('Kisayol dinleyicisi baslatilamadi (Windows hata %d)' % error)
-    mutex = None
+    broker = mutex = ready = None
     try:
         if error == 183:  # ERROR_ALREADY_EXISTS
             if _windows_listener_running(vault_path):
@@ -8311,7 +8059,11 @@ def listen_windows(vault, script, spec=None, state=None):
             # Created only now, so `durum` and `kur` never see a listener whose key was refused.
             mutex = kernel32.CreateMutexW(None, False, _windows_mutex(vault_path))
             ready = kernel32.CreateEventW(None, True, False, _windows_ready_event(vault_path))
-            prepare()
+            thread = kernel32.GetCurrentThreadId()
+            broker = _WindowsPopupBroker(window_command, user32.AllowSetForegroundWindow,
+                                         lambda reason: _listener_log(state, reason),
+                                         on_ready=lambda: kernel32.SetEvent(ready),
+                                         on_failure=lambda: user32.PostThreadMessageW(thread, WM_BROKER_FAILED, 0, 0))
             handles = (wintypes.HANDLE * 1)(stop)
             msg = wintypes.MSG()
             while True:
@@ -8327,10 +8079,11 @@ def listen_windows(vault, script, spec=None, state=None):
                         return 0
                     if msg.message == 0x0312:  # WM_HOTKEY
                         pressed()
-                    elif msg.message == WM_BROKER_FAILED and broker and broker.error:
+                    elif msg.message == WM_BROKER_FAILED and broker.error:
                         leave(broker.error)  # the window cannot open: give the key back so `kur` reports it
         finally:
-            dismiss()
+            if broker:
+                broker.close()
             user32.UnregisterHotKey(None, hotkey_id)
     finally:
         if ready:
@@ -8363,10 +8116,9 @@ def _windows_console(executable):
 def _windows_launch():
     """(interpreter, environment additions) for a Python helper child.
 
-    A Windows venv's python.exe is a redirector that runs the base interpreter as its own child,
-    so the started pid would not be the process running our code (the popup's READY check, the
-    foreground grant). Like multiprocessing (bpo-35797), start the base interpreter and name the
-    venv in __PYVENV_LAUNCHER__ so it still runs inside it. Elsewhere nothing changes.
+    A Windows venv's python.exe only starts the base interpreter as its own child, so its pid would not
+    be the process running our code (READY check, foreground grant). Like multiprocessing, start the
+    base interpreter and name the venv in __PYVENV_LAUNCHER__ so it still runs inside it.
     """
     current = _windows_console(sys.executable)
     base = getattr(sys, '_base_executable', None)
@@ -8397,7 +8149,7 @@ class _OwnedProcess:
         try:
             native = os.name == 'nt' and sys.platform == 'win32'
             if native:
-                self.kernel, self.job = _windows_job(allow_breakaway=True) if allow_breakaway else _windows_job()
+                self.kernel, self.job = _windows_job(allow_breakaway=allow_breakaway)
             flags = options.pop('creationflags', 0) | (NO_WINDOW | 4 if native else 0)
             self.process = subprocess.Popen(command, creationflags=flags, **options)
             if native:
@@ -8515,43 +8267,31 @@ def _windows_reader_main(kind):
         request = json.loads(raw)
         if not isinstance(request, dict) or os.name != 'nt':
             raise ValueError('request-platform')
+        hwnd, at = request.get('hwnd'), request.get('at')
+        if kind != 'clipboard' and (type(hwnd) is not int or hwnd <= 0):
+            raise ValueError('request-window')
+        if at is not None and not (isinstance(at, list) and len(at) == 2
+                                  and all(type(v) is int and -(2 ** 31) <= v < 2 ** 31 for v in at)):
+            raise ValueError('request-point')
         if kind == 'uia':
-            hwnd, name = request.get('hwnd'), request.get('class')
-            if type(hwnd) is not int or hwnd <= 0 or name not in set(WIN_CHROMIUM.values()):
+            if request.get('class') not in WIN_CHROMIUM.values():
                 raise ValueError('request-uia')
-            result = {'value': _chromium_committed_url(hwnd, name)}
+            result = {'value': _chromium_committed_url(hwnd, request['class'])}
         elif kind == 'opera':
-            hwnd, at = request.get('hwnd'), request.get('at')
-            if type(hwnd) is not int or hwnd <= 0:
-                raise ValueError('request-window')
-            if at is not None and not (isinstance(at, list) and len(at) == 2 and all(type(v) is int for v in at)):
-                raise ValueError('request-point')
             result = _opera_snapshot(hwnd, at)
         elif kind == 'browser_document':
-            hwnd, at, app = request.get('hwnd'), request.get('at'), request.get('app')
-            if type(hwnd) is not int or hwnd <= 0 or not isinstance(app, str) \
-                    or app not in WIN_GECKO | WIN_DOCUMENT_CHROMIUM:
+            app = request.get('app')
+            if not isinstance(app, str) or app not in WIN_GECKO | WIN_DOCUMENT_CHROMIUM:
                 raise ValueError('request-browser')
-            if at is not None and not (isinstance(at, list) and len(at) == 2
-                                      and all(type(v) is int and -(2 ** 31) <= v < 2 ** 31 for v in at)):
-                raise ValueError('request-point')
             result = _document_browser_snapshot(hwnd, app, at)
         elif kind == 'uia_link':
-            hwnd = request.get('hwnd')
-            if type(hwnd) is not int or hwnd <= 0:
-                raise ValueError('request-uia')
-            at, posts = request.get('at'), request.get('posts', False)
-            if at is not None and not (isinstance(at, list) and len(at) == 2 and all(type(v) is int for v in at)):
-                raise ValueError('request-point')
+            posts = request.get('posts', False)
             if type(posts) is not bool:
                 raise ValueError('request-posts')
             result = _uia_link_at_cursor(hwnd, at, posts=posts) or {}
         elif kind == 'clipboard':
-            result = _win_clipboard_payload(snapshot=bool(request.get('snapshot')))
+            result = _win_clipboard_payload()
         elif kind in ('wgc', 'printwindow'):
-            hwnd = request.get('hwnd')
-            if type(hwnd) is not int or hwnd <= 0:
-                raise ValueError('request-window')
             made = _win_wgc_png(hwnd, 1.5) if kind == 'wgc' else _win_window_png(hwnd)
             result = dict(png=made[0], width=made[1], height=made[2],
                           method='WGC' if kind == 'wgc' else 'PrintWindow') if made else {}
@@ -8668,13 +8408,11 @@ class _ComScope:
                 continue
             try:
                 if closable:
-                    closer = None
+                    closer = _abi_query(obj, WGC_IIDS['IClosable'])
                     try:
-                        closer = _abi_query(obj, WGC_IIDS['IClosable'])
                         _abi_call(closer, WGC_SLOTS['Close'])
                     finally:
-                        if closer:
-                            _abi_call(closer, 2, result='ulong')
+                        _abi_call(closer, 2, result='ulong')
             except OSError:
                 pass  # one failed Close must not skip any remaining Release
             finally:
@@ -8732,7 +8470,7 @@ class _WGCSession:
         import ctypes as C
         self.types = T = _win_abi_types()
         self.combase = B = C.WinDLL('combase')
-        self.d3d = D = C.WinDLL('d3d11')
+        D = C.WinDLL('d3d11')
         void, out = C.c_void_p, C.POINTER(C.c_void_p)
         for function, restype, types in (
                 (B.RoInitialize, C.c_int32, [C.c_uint32]), (B.RoUninitialize, None, []),
@@ -8874,21 +8612,11 @@ class _JsonPipe:
         self.write_thread.start()
 
     def _read(self):
-        import errno
         import queue
-        retries = 0
         try:
             while not self.stopping.is_set():
-                try:
-                    line = self.reader.readline(WIN_MESSAGE_LIMIT + 1)
-                except OSError as exc:
-                    if exc.errno not in (errno.EINTR, errno.EAGAIN, errno.EWOULDBLOCK) or retries >= 3:
-                        break
-                    retries += 1
-                    self.stopping.wait(0.01)
-                    continue
-                retries = 0
                 # A blocking pipe returns empty bytes only at EOF, never for a delayed packet.
+                line = self.reader.readline(WIN_MESSAGE_LIMIT + 1)
                 if not line or len(line) > WIN_MESSAGE_LIMIT or not line.endswith(b'\n'):
                     break
                 message = json.loads(line)
@@ -8943,26 +8671,19 @@ class _JsonPipe:
         # The owner kills/reaps its child first; EOF/broken pipe releases the native wait.
         for thread in (self.read_thread, self.write_thread):
             thread.join(timeout=0.2)
-        if not self.read_thread.is_alive():
-            try:
-                self.reader.close()
-            except (OSError, ValueError):
-                pass
-        if not self.write_thread.is_alive():
-            try:
-                self.writer.close()
-            except (OSError, ValueError):
-                pass
+        for thread, stream in ((self.read_thread, self.reader), (self.write_thread, self.writer)):
+            if not thread.is_alive():
+                try:
+                    stream.close()
+                except (OSError, ValueError):
+                    pass
 
 
 def _windows_window_owner(hwnd, pid):
     import ctypes as C
     user = C.WinDLL('user32')
-    user.IsWindow.argtypes, user.IsWindow.restype = [C.c_void_p], C.c_int32
     user.GetWindowThreadProcessId.argtypes = [C.c_void_p, C.POINTER(C.c_uint32)]
-    actual = C.c_uint32()
-    if not user.IsWindow(hwnd):
-        return False
+    actual = C.c_uint32()  # stays 0 for a window that is gone
     user.GetWindowThreadProcessId(hwnd, C.byref(actual))
     return actual.value == pid
 
@@ -9093,10 +8814,18 @@ class _WindowsPopupBroker:
             except Exception:
                 pass
 
+    def _hand_foreground(self, kind, latest, **fields):
+        """Let the popup take the foreground, then name the window it goes over; False when the pipe refused."""
+        try:
+            self.grant(self.owned.process.pid)
+        except OSError:
+            pass
+        return self.pipe.send(_protocol_message(kind, self.instance, source_hwnd=latest.get('hwnd', 0), **fields))
+
     def _run_popup(self):
         instance = self._spawn()
         stage, deadline, sent_focus, capture_id = 'warming', time.monotonic() + self.WARM_TIMEOUT, 0, None
-        done, exit_seen, pipe_deadline = False, False, None
+        exit_seen, pipe_deadline = False, None
         while not self.stopping.is_set():
             # Consume queued final packets before classifying pipe EOF/process exit.
             while True:
@@ -9126,7 +8855,7 @@ class _WindowsPopupBroker:
                 elif message['type'] == 'DONE':
                     if stage not in ('active', 'activating') or message.get('capture_id') != capture_id:
                         raise ValueError('Gecersiz DONE')
-                    stage, deadline, done = 'closing', time.monotonic() + 2, True
+                    stage, deadline = 'closing', time.monotonic() + 2
             child = self.owned.process
             if child.poll() is not None:
                 if not exit_seen:
@@ -9138,7 +8867,7 @@ class _WindowsPopupBroker:
                     continue
                 if stage in ('warming', 'ready'):
                     raise _WindowsPopupTransientError('Hazir pencere beklenmedik bicimde kapandi (asama: %s)' % stage)
-                if stage in ('activating', 'active') or (stage == 'closing' and not done):
+                if stage != 'closing':
                     # No DONE (a closed pipe is not one): the result is unknown, so say so and never retry it.
                     self.log('Yakalama penceresi DONE olmadan kapandi (cikis kodu %s); kaydin sonucu bilinmiyor.'
                              % child.returncode)
@@ -9155,7 +8884,7 @@ class _WindowsPopupBroker:
                     continue
             if ((stage in ('warming', 'activating', 'closing') and time.monotonic() >= deadline)
                     or (pipe_deadline is not None and stage != 'closing' and time.monotonic() >= pipe_deadline)):
-                if capture_id and not done:
+                if stage in ('activating', 'active'):
                     self.log('Yakalama penceresi DONE olmadan zaman asimina ugradi; kaydin sonucu bilinmiyor, '
                              'bu yakalama tekrar denenmeyecek.')
                 raise _WindowsPopupTransientError('Pencere el sikisma zaman asimi (asama: %s)' % stage)
@@ -9163,23 +8892,11 @@ class _WindowsPopupBroker:
                 request, number, latest = self.request, self.focus_number, self.latest_context
             if stage == 'ready' and request:
                 capture_id, context = request
-                try:
-                    granted = bool(self.grant(child.pid))
-                except OSError:
-                    granted = False
-                message = _protocol_message('ACTIVATE', instance, capture_id=capture_id, context=context,
-                                            source_hwnd=(latest or context).get('hwnd', 0), foreground_granted=granted)
-                if not self.pipe.send(message):
+                if not self._hand_foreground('ACTIVATE', latest, capture_id=capture_id, context=context):
                     raise _WindowsPopupTransientError('ACTIVATE iletilemedi')
                 stage, deadline, sent_focus = 'activating', time.monotonic() + self.ACTIVE_TIMEOUT, number
             elif stage == 'active' and number != sent_focus and not self.pipe.failed.is_set():
-                try:
-                    granted = bool(self.grant(child.pid))
-                except OSError:
-                    granted = False
-                if not self.pipe.send(_protocol_message('FOCUS', instance, capture_id=capture_id,
-                                                        source_hwnd=(latest or {}).get('hwnd', 0),
-                                                        foreground_granted=granted)):
+                if not self._hand_foreground('FOCUS', latest, capture_id=capture_id):
                     raise _WindowsPopupTransientError('FOCUS iletilemedi')
                 sent_focus = number
             self.wake.wait(0.015)
@@ -9205,9 +8922,8 @@ def _win_hwnd(root):
 def _win_dpi():
     """Set this GUI thread before Tk creates any HWND. Reader helpers set their own context.
 
-    The windows are laid out in 96-DPI pixels while Tk sizes fonts in points, so the thread stays
-    DPI-unaware: Windows scales the whole window and, with GDI scaling, still draws text and lines
-    at the display's DPI. A per-monitor-aware thread doubled the fonts at 200% inside unscaled cards.
+    The windows are laid out in 96-DPI pixels while Tk sizes fonts in points: on a DPI-aware thread the
+    fonts grow inside unscaled cards. So Windows scales the whole window.
     """
     try:
         import ctypes as C
@@ -9404,9 +9120,9 @@ def _windows_prepare(root, context, vault, state, session=None):
     return box.get('value')
 
 
-def _windows_warm_popup(vault, state, instance=None):
-    instance = instance or secrets.token_hex(16)
-    if not re.fullmatch(r'[a-f0-9]{32}', instance):
+def warm_popup(vault, state, instance):
+    """Windows: Python, this module, Tk and the frame are paid for before the key; then wait for ACTIVATE."""
+    if not re.fullmatch(r'[a-f0-9]{32}', instance or ''):
         raise ValueError('Gecersiz pencere instance kimligi')
     root = session = pipe = None
     result = {'status': 'vazgecildi'}
@@ -9425,7 +9141,7 @@ def _windows_warm_popup(vault, state, instance=None):
         return result
     except (ImportError, OSError, ValueError):
         if pipe:
-            pipe.send(_protocol_message('ERROR', instance, reason='Pencere baslatilamadi'))
+            pipe.send(_protocol_message('ERROR', instance))
         return result
     finally:
         try:
@@ -9576,6 +9292,15 @@ def _state_path(state):
     return Path(state) / STATE_FILE
 
 
+def _saved_setup(state):
+    """yakala.json as `kur` wrote it; {} when it is missing or damaged."""
+    try:
+        saved = json.loads(_state_path(state).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return saved if isinstance(saved, dict) else {}
+
+
 def _recall_side_path(state):
     return Path(state) / RECALL_SIDE_STATE_FILE
 
@@ -9589,14 +9314,11 @@ def read_recall_side(state):
         return False
     path = _recall_side_path(state)
     try:
-        info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+        if not stat.S_ISREG(path.lstat().st_mode):
             return False
         with path.open('rb') as handle:
             raw = handle.read(4097)
-        if len(raw) > 4096:
-            return False
-        data = json.loads(raw.decode('utf-8'))
+        data = json.loads(raw.decode('utf-8')) if len(raw) <= 4096 else None
     except (OSError, ValueError, RecursionError):
         return False
     return (isinstance(data, dict) and type(data.get('schema')) is int
@@ -9606,36 +9328,24 @@ def read_recall_side(state):
 def configure_recall_side(state, mode=None):
     """Show or update state/yakala-hatirla.json without touching yakala.json or the listener."""
     state = Path(state).resolve()
-    if mode is not None:
-        if mode not in ('acik', 'kapali'):
-            raise ValueError('Gecersiz deger: acik ya da kapali beklenir.')
-        enabled = mode == 'acik'
+    if mode not in ('acik', 'kapali', None):
+        raise ValueError('Gecersiz deger: acik ya da kapali beklenir.')
+    if mode:
         state.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps({'schema': RECALL_SIDE_SCHEMA, 'yaninda': enabled}, ensure_ascii=False) + '\n'
-        _atomic_text(_recall_side_path(state), payload)
-        return {'status': 'kaydedildi', 'schema': RECALL_SIDE_SCHEMA, 'yaninda': enabled, 'etkili': os.name == 'nt'}
-    return {'status': 'hatirla_yaninda', 'schema': RECALL_SIDE_SCHEMA, 'yaninda': read_recall_side(state),
-            'etkili': os.name == 'nt'}
+        _atomic_text(_recall_side_path(state),
+                     json.dumps({'schema': RECALL_SIDE_SCHEMA, 'yaninda': mode == 'acik'}) + '\n')
+    return {'status': 'kaydedildi' if mode else 'hatirla_yaninda', 'schema': RECALL_SIDE_SCHEMA,
+            'yaninda': mode == 'acik' if mode else read_recall_side(state), 'etkili': os.name == 'nt'}
 
 
 def _mac_path():
     """Predictable, sanitized PATH for LaunchAgent: active Python dir, Homebrew, and POSIX system bins."""
-    ordered = []
-    py_dir = str(Path(sys.executable).parent)
-    defaults = [py_dir, '/opt/homebrew/bin', '/opt/homebrew/sbin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin']
-    for p in defaults:
-        if p and p not in ordered:
-            ordered.append(p)
-    return ':'.join(ordered)
+    return ':'.join(dict.fromkeys([str(Path(sys.executable).parent), '/opt/homebrew/bin', '/opt/homebrew/sbin',
+                                   '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin']))
 
 
 def _bootstrap_with_retry(domain, agent, retries=5, delay=0.2):
-    """Call `launchctl bootstrap` with backoff retries when launchd returns EIO (5).
-
-    When a previously running LaunchAgent is booted out, launchd teardown can be
-    asynchronous. A rapid bootstrap call immediately afterwards may fail with
-    EIO (5) until the previous job completely unbinds.
-    """
+    """`launchctl bootstrap` answers EIO (5) until the job that was just booted out is completely gone."""
     for attempt in range(retries):
         proc = subprocess.run(['launchctl', 'bootstrap', domain, str(agent)], capture_output=True)
         if proc.returncode == 0:
@@ -9694,21 +9404,20 @@ def _windows_listener_running(vault):
     handle = kernel32.OpenMutexW(0x00100000, False, _windows_mutex(vault))  # SYNCHRONIZE
     if handle:
         kernel32.CloseHandle(handle)
-        return True
-    return False
+    return bool(handle)
 
 
 def _windows_listener_ok(vault, process, timeout=8.0):
-    """True once the listener holds this vault's mutex; False as soon as it has exited
-    (the key is taken) or when the wait runs out."""
+    """True once the key is held and the capture window answered READY; False as soon as the
+    listener has exited (the key is taken) or when the wait runs out."""
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if process.poll() is not None:
-            break
+    while process.poll() is None:
         if _windows_listener_running(vault) and _windows_listener_ready(vault):
-            return True  # the key is held and the capture window answered READY
+            return True
+        if time.monotonic() >= deadline:
+            break
         time.sleep(0.05)
-    return process.poll() is None and _windows_listener_running(vault) and _windows_listener_ready(vault)
+    return False
 
 
 def _windows_listener_ready(vault):
@@ -9723,11 +9432,9 @@ def _windows_listener_ready(vault):
 
 
 def _windows_stop_listener(vault=None, timeout=5.0):
-    """Ask the session's listener to leave through its named event.
+    """Ask the session's listener, or only `vault`'s, to leave through its named event.
 
-    No process id is involved, so nothing but a yakala listener can ever be stopped. With a
-    vault only that vault's listener is asked (uninstall leaves another vault's alone); without
-    one, whichever runs (`kur` moves the key to its vault, as the single LaunchAgent does).
+    No process id is involved, so nothing but a yakala listener can ever be stopped.
     """
     if vault is not None and not _windows_listener_running(vault):
         return
@@ -9765,21 +9472,6 @@ def _shell_arg(value):
     return value if re.fullmatch(r'[\w.-]+', value) else _ps_quote(value)
 
 
-def _windows_link_hotkey(spec):
-    """`CTRL+ALT+B` as the number a shell link stores: virtual key low, HOTKEYF_* flags high."""
-    flags, key = 0, 0
-    for part in str(spec).upper().split('+'):
-        if part in ('SHIFT', 'CTRL', 'ALT', 'EXT'):
-            flags |= {'SHIFT': 1, 'CTRL': 2, 'ALT': 4, 'EXT': 8}[part]
-        elif len(part) == 1 and part.isascii() and part.isalnum():
-            key = ord(part)
-        elif re.fullmatch(r'F([1-9]|1[0-9]|2[0-4])', part):
-            key = 0x6F + int(part[1:])
-        else:
-            raise ValueError('Kisayol tusu taninmadi: ' + str(spec))
-    return flags << 8 | key
-
-
 def _windows_powershell():
     """Windows PowerShell by its absolute System32 path. A bare `powershell.exe` is looked up in the
     current folder (usually the vault) before System32, so a file planted there would run instead."""
@@ -9787,47 +9479,32 @@ def _windows_powershell():
                         'v1.0', 'powershell.exe')
 
 
-def _windows_shortcut(path, target, arguments, hotkey=None):
-    """Write a .lnk through the shell's own link object, which keeps every character.
-
-    WScript.Shell turns each string into the ANSI code page first: on a cp1252 system a vault under
-    `Şifre 📥` was stored as `Sifre ??`, so the entry started a path that does not exist, and a link
-    whose own path had such a letter could not be saved at all (measured on the Windows runners).
-    """
+def _windows_shortcut(destination, target, arguments):
+    """Write a .lnk through the shell's own link object: WScript.Shell cuts every string to the ANSI
+    code page, so a vault under `Şifre 📥` was stored as `Sifre ??`."""
     import base64
-    import errno
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # The link object loads what the file holds: start from an empty file, so a property this call
-    # no longer sets (3.9.0 stored the key in the Start menu entry) cannot survive the rewrite.
-    destination = path
-    # Build the .lnk inside the OS temp directory: Windows Shell.Application.NameSpace().ParseName()
-    # returns null for newly created 0-byte files inside virtualized folders like Start Menu\Programs.
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    # Built in the OS temp directory: ParseName() returns null for a new 0-byte file inside a virtualized
+    # folder like Start Menu\Programs. From an empty file, because the link object keeps every property
+    # that is not set here (3.9.0 stored the key in the Start menu entry).
     fd, temporary = tempfile.mkstemp(prefix='.yakala-', suffix='.lnk')
     os.close(fd)
     path = Path(temporary)
-    lines = ["$ErrorActionPreference = 'Stop'",
-             '$l = (New-Object -ComObject Shell.Application).NameSpace(' + _ps_quote(path.parent) + ').ParseName(' +
-             _ps_quote(path.name) + ').GetLink',
-             '$l.Path = ' + _ps_quote(target), '$l.Arguments = ' + _ps_quote(arguments),
-             '$l.Description = ' + _ps_quote('Beyne at: ikinci beyne kaynak yakala'), '$l.ShowCommand = 7']
-    if hotkey:  # only to rebuild what 3.9.0 left; `kur` gives the key to the listener instead
-        lines.append('$l.Hotkey = ' + str(_windows_link_hotkey(hotkey)))
-    lines.append('$l.Save()')
-    encoded = base64.b64encode('\n'.join(lines).encode('utf-16le')).decode('ascii')
+    script = '\n'.join((
+        "$ErrorActionPreference = 'Stop'",
+        '$l = (New-Object -ComObject Shell.Application).NameSpace(' + _ps_quote(path.parent) + ').ParseName(' +
+        _ps_quote(path.name) + ').GetLink',
+        '$l.Path = ' + _ps_quote(target), '$l.Arguments = ' + _ps_quote(arguments),
+        '$l.Description = ' + _ps_quote('Beyne at: ikinci beyne kaynak yakala'), '$l.ShowCommand = 7', '$l.Save()'))
+    encoded = base64.b64encode(script.encode('utf-16le')).decode('ascii')
     try:
         subprocess.run([_windows_powershell(), '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
                        check=True, capture_output=True, timeout=60, creationflags=NO_WINDOW)
-        if not path.is_file() or not path.stat().st_size:
+        link = path.read_bytes()
+        if not link:
             raise OSError('Windows kisayol dosyasi olusturulamadi.')
-        try:
-            replace_file(path, destination)
-        except OSError as exc:
-            if exc.errno != errno.EXDEV and getattr(exc, 'winerror', None) != 17:
-                raise
-            # The shell created the link in OS temp, which may be on another drive.
-            # Stage its complete bytes in the destination directory, then rename there.
-            write_file(destination, path.read_bytes())
+        write_file(destination, link)
     finally:
         remove_file(path)
 
@@ -9920,12 +9597,8 @@ def _kde_active():
 
 
 def _linux_tk_python():
-    """Prefer the current Python unless its Tk sees no usable desktop fonts.
-
-    Some bundled Tk builds only expose `fixed`: their Canvas prints Unicode as
-    escape sequences even though the widget holds the right text. Probe the
-    distribution Python before using it; it may not have Tk installed at all.
-    """
+    """The current Python unless its Tk has no usable font: some bundled builds only know `fixed`
+    and draw Unicode as escape sequences. The distribution Python may have no Tk at all."""
     if not sys.platform.startswith('linux'):
         return sys.executable
     # The engine needs Python 3.11+: an older system Python (Ubuntu 22.04 ships 3.10) must not take
@@ -10005,13 +9678,7 @@ def _saved_hotkey_choice(vault, state):
     """Whether `kur` without a key flag sets up the hotkey: a fresh install does, and an earlier
     --kisayol-yok stays off. A saved null key with this vault's listener still in place (a Linux
     desktop that could not be bound, an older opt-out that left it running) keeps it refreshed."""
-    try:
-        saved = json.loads(_state_path(state).read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return True
-    if not isinstance(saved, dict) or 'kisayol' not in saved or saved['kisayol']:
-        return True
-    return _hotkey_registered(vault)
+    return bool(_saved_setup(state).get('kisayol', True)) or _hotkey_registered(vault)
 
 
 def install(vault, state, hotkey=True, spec=None, folder_spec=None):
@@ -10104,22 +9771,26 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         done['skill'].append(skill.relative_to(vault).as_posix())
     if skipped:
         done['skill_atlandi'] = skipped
-    if hotkey and sys.platform == 'darwin':
-        # The listener runs from a copy outside the vault: a synced folder may evict the original.
+
+    def copy_out():
+        """The key starts a copy outside the vault: a synced folder may evict the original."""
         runner = state / 'yakala' / script.name
         runner.parent.mkdir(parents=True, exist_ok=True)
         write_file(runner, script.read_bytes())
+        return runner
+
+    def moves_from(owner):
+        if owner and owner != str(vault):
+            done['onceki_vault'] = owner
+    if hotkey and sys.platform == 'darwin':
         import plistlib
         plist = {'Label': LAUNCH_LABEL, 'RunAtLoad': True, 'KeepAlive': True,
-                 'ProgramArguments': [sys.executable, str(runner), 'dinle', '--vault', str(vault),
+                 'ProgramArguments': [sys.executable, str(copy_out()), 'dinle', '--vault', str(vault),
                                       '--keycode', str(keycode), '--mods', str(modifiers)],
                  'ProcessType': 'Interactive', 'StandardErrorPath': str(_launch_log()),
-                 'EnvironmentVariables': {'PATH': _mac_path(),
-                                          'LANG': 'en_US.UTF-8'}}
+                 'EnvironmentVariables': {'PATH': _mac_path(), 'LANG': 'en_US.UTF-8'}}
         agent = _launch_agent()
-        previous = _agent_vault()
-        if previous and previous != str(vault):
-            done['onceki_vault'] = previous  # the hotkey moves to this vault
+        moves_from(_agent_vault())
         agent.parent.mkdir(parents=True, exist_ok=True)
         _launch_log().parent.mkdir(parents=True, exist_ok=True)
         domain = 'gui/' + str(os.getuid())
@@ -10129,14 +9800,9 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         done['kisayol'] = label
         done['kisayol_calisiyor'] = _listener_ok()
     elif hotkey and sys.platform.startswith('linux'):
-        runner = state / 'yakala' / script.name  # copy outside the vault, like the macOS listener
-        runner.parent.mkdir(parents=True, exist_ok=True)
-        write_file(runner, script.read_bytes())
-        argv = [sys.executable, str(runner), 'pencere', '--vault', str(vault)]
+        argv = [sys.executable, str(copy_out()), 'pencere', '--vault', str(vault)]
         entry = _desktop_file()
-        previous = _desktop_owner(entry)
-        if previous and previous != str(vault):
-            done['onceki_vault'] = previous  # the hotkey moves to this vault
+        moves_from(_desktop_owner(entry))
         entry.parent.mkdir(parents=True, exist_ok=True)
         write_file(entry.resolve(), _desktop_entry(argv, vault).encode('utf-8'))  # a link into dotfiles stays one
         import shlex
@@ -10154,21 +9820,19 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         pythonw = Path(sys.executable).with_name('pythonw.exe')
         target = pythonw if pythonw.is_file() else Path(sys.executable)
         programs, sendto, startup = _windows_dirs()
-        # No .Hotkey on the Start menu entry: the listener owns the combination. One combination has
-        # one owner, so with both either Explorer or the listener would fail after the next logon.
+        # No .Hotkey on the Start menu entry: one combination has one owner, and that is the listener.
         _windows_shortcut(programs / 'Beyne At.lnk', target, _argline([script, 'pencere', '--vault', vault]))
         _windows_shortcut(sendto / 'Beyne At.lnk', target, _argline([script, 'ekle', '--vault', vault, '--arac', 'gonder-menusu']))
         # One listener per logon session, like the single LaunchAgent: the key moves to this vault.
-        runner = state / 'yakala' / script.name
-        runner.parent.mkdir(parents=True, exist_ok=True)
-        write_file(runner, script.read_bytes())
+        runner = copy_out()
         command = [str(part) for part in (runner, 'dinle', '--vault', vault, '--tus', spec)]
-        _windows_shortcut(_windows_listener_link(vault), target, _argline(command))
+        own = _windows_listener_link(vault)
+        _windows_shortcut(own, target, _argline(command))
         for other in startup.glob(WIN_LISTENER + '*.lnk'):
-            if other != _windows_listener_link(vault):
+            if other != own:
                 remove_file(other)
-        # Null handles and a folder of its own: the listener outlives this command, and a process
-        # that kept the caller's pipes or stood inside the vault would block both (no rename, no move).
+        # Null handles and a folder of its own: the listener outlives this command and must hold
+        # neither the caller's pipes nor the vault folder.
         listener = subprocess.Popen([str(target)] + command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL, cwd=str(runner.parent), creationflags=NO_WINDOW)
         done.update(kisayol=label, gonder_menusu=True)
@@ -10186,14 +9850,14 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
 def uninstall(vault, state):
     if (_agent_root(state) / 'config.json').exists():
         configure_agent(vault, state, 'kapali')
-    state = Path(state).resolve()
+    vault_root, state = Path(vault).resolve(), Path(state).resolve()
     removed = []
-    if sys.platform == 'darwin' and _agent_vault() == str(Path(vault).resolve()):
-        # Only the listener this vault installed: one hotkey serves one vault at a time.
+    # Only the listener this vault installed: one hotkey serves one vault at a time.
+    if sys.platform == 'darwin' and _hotkey_registered(vault):
         subprocess.run(['launchctl', 'bootout', 'gui/' + str(os.getuid()) + '/' + LAUNCH_LABEL], capture_output=True)
         remove_file(_launch_agent())
         removed.append('LaunchAgent')
-    elif sys.platform.startswith('linux') and _desktop_owner(_desktop_file()) == str(Path(vault).resolve()):
+    elif sys.platform.startswith('linux') and _hotkey_registered(vault):
         remove_file(_desktop_file())
         removed.append(DESKTOP_NAME)
         desktop = _linux_desktop()
@@ -10209,8 +9873,8 @@ def uninstall(vault, state):
                 _gnome_set_list([p for p in paths if p != GNOME_PATH])
             _try(['gsettings', 'reset-recursively', _gnome_schema()])
     elif os.name == 'nt':
-        # Only this vault's listener and startup entry. When another vault's entry is there instead,
-        # its `kur` rewrote the Start menu and Send To shortcuts too: they are no longer this vault's.
+        # When another vault's startup entry is there instead, its `kur` rewrote the Start menu and
+        # Send To shortcuts too: they are no longer this vault's.
         _windows_stop_listener(vault)
         programs, sendto, startup = _windows_dirs()
         own = _windows_listener_link(vault)
@@ -10219,7 +9883,10 @@ def uninstall(vault, state):
             if link.exists():
                 remove_file(link)
                 removed.append(str(link.name))
-    vault_root = Path(vault).resolve()
+
+    def ours(skill):  # reached through no link, and written by `kur`
+        return skill.resolve() == skill and skill.is_file() and \
+            SKILL_MARK in skill.read_text(encoding='utf-8', errors='ignore')
     canonical = vault_root / '.agents/skills/beyin-yakala'
     for root in ('.claude', '.kiro', '.agents'):
         folder = vault_root / root / 'skills/beyin-yakala'
@@ -10227,14 +9894,12 @@ def uninstall(vault, state):
             continue
         if folder.is_symlink():
             # Only a link to Yakala's own skill: one to the user's unmarked skill of this name stays.
-            mark = canonical / 'SKILL.md'
-            if root != '.agents' and folder.resolve() == canonical and mark.resolve() == mark and mark.is_file() and \
-                    SKILL_MARK in mark.read_text(encoding='utf-8', errors='ignore'):
+            if root != '.agents' and folder.resolve() == canonical and ours(canonical / 'SKILL.md'):
                 remove_file(folder)
                 removed.append(root + '/skills/beyin-yakala')
             continue
         skill = folder / 'SKILL.md'
-        if skill.resolve() == skill and skill.is_file() and SKILL_MARK in skill.read_text(encoding='utf-8', errors='ignore'):
+        if ours(skill):
             remove_file(skill)
             try:
                 folder.rmdir()
@@ -10243,25 +9908,21 @@ def uninstall(vault, state):
             removed.append(root + '/skills/beyin-yakala')
     owns_state = True
     if os.name == 'nt' and sys.platform == 'win32':
-        try:
-            owner = json.loads(_state_path(state).read_text(encoding='utf-8')).get('vault')
-        except (OSError, ValueError, AttributeError):
-            owner = None
+        owner = _saved_setup(state).get('vault')
         if owner:
-            owns_state = _same_folder(Path(owner).resolve(), Path(vault).resolve())
+            owns_state = _same_folder(Path(owner).resolve(), vault_root)
         else:  # an install from before the owner field: its own default folder is certainly its own
-            owns_state = _same_folder(Path(state).resolve(), default_state(Path(vault).resolve()).resolve())
-    runner = state / 'yakala' / Path(__file__).name
-    if owns_state:
-        remove_file(runner)
-    if owns_state and _state_path(state).exists():
-        remove_file(_state_path(state))
-        removed.append(STATE_FILE)
+            owns_state = _same_folder(state, default_state(vault_root).resolve())
     recall_side = _recall_side_path(state)
-    if owns_state and (recall_side.is_symlink() or recall_side.is_file()):
-        remove_file(recall_side)
-        removed.append(RECALL_SIDE_STATE_FILE)
-    if not owns_state and (_state_path(state).exists() or recall_side.exists()):
+    if owns_state:
+        remove_file(state / 'yakala' / Path(__file__).name)
+        if _state_path(state).exists():
+            remove_file(_state_path(state))
+            removed.append(STATE_FILE)
+        if recall_side.is_symlink() or recall_side.is_file():
+            remove_file(recall_side)
+            removed.append(RECALL_SIDE_STATE_FILE)
+    elif _state_path(state).exists() or recall_side.exists():
         return {'status': 'kismen_kaldirildi', 'kaldirilan': removed, 'notlar_korundu': True,
                 'not': 'Paylasilan durum klasoru baska bir vault\'a ait olabilir; dinleyici kopyasi ve ayarlar korundu.'}
     result = {'status': 'kaldirildi', 'kaldirilan': removed, 'notlar_korundu': True}
@@ -10277,20 +9938,18 @@ def uninstall(vault, state):
 
 
 def status(vault, state):
-    installed = _state_path(state).is_file()
-    running = None
-    if sys.platform == 'darwin' and _agent_vault() == str(Path(vault).resolve()):
-        running = _listener_ok(wait=0)
-    elif os.name == 'nt' and _windows_listener_link(vault).exists():
-        # None without this vault's startup entry: a 3.9.0 install or --kisayol-yok has no listener.
-        running = _windows_listener_running(vault)
-    elif sys.platform.startswith('linux') and _desktop_owner(_desktop_file()) == str(Path(vault).resolve()):
+    running = None  # stays None without this vault's entry: a 3.9.0 install or --kisayol-yok has no listener
+    if _hotkey_registered(vault):
         desktop = _linux_desktop()
-        if desktop == 'kde':
+        if sys.platform == 'darwin':
+            running = _listener_ok(wait=0)
+        elif os.name == 'nt':
+            running = _windows_listener_running(vault)
+        elif desktop == 'kde':
             running = _kde_active()
         elif desktop == 'gnome':
             running = GNOME_PATH in (_gnome_list() or [])
-    return {'status': 'tamam', 'kurulu': installed, 'dinleyici_calisiyor': running,
+    return {'status': 'tamam', 'kurulu': _state_path(state).is_file(), 'dinleyici_calisiyor': running,
             'bekleyen': pending(vault, state), 'klasor': find_inbox(vault, state),
             'pano_uyarisi': _clipboard_warning(),
             'ajan': _agent_client_status(vault, state),

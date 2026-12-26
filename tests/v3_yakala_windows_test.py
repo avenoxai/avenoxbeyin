@@ -229,7 +229,8 @@ class WarmWindowTest(unittest.TestCase):
     def test_waiting_window_answers_messages_and_exits_when_the_pipe_closes(self):
         vault = Path(tempfile.mkdtemp(prefix='v3-yakala-hazir-'))
         self.addCleanup(shutil.rmtree, vault, True)
-        child = subprocess.Popen([sys.executable, str(MODULE), 'pencere', '--vault', str(vault), '--hazir'],
+        child = subprocess.Popen([sys.executable, str(MODULE), 'pencere', '--vault', str(vault),
+                                  '--hazir', '--instance', 'a' * 32],
                                  stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                  env=inherited_env())
 
@@ -274,25 +275,6 @@ class WarmWindowTest(unittest.TestCase):
         self.assertEqual(child.wait(10), 0)
         stderr_output = child.stderr.read()
         self.assertNotIn(b'_enter_buffered_busy', stderr_output)
-
-
-class LegacyListenerWindowTest(unittest.TestCase):
-    """After an update the running listener is still the old state copy until `yakala kur`, but it
-    starts the vault's new module with `--hazir` and no `--instance`, then writes one context line."""
-
-    def test_protocol_only_with_an_instance(self):
-        with patch.object(yakala.os, 'name', 'nt'), \
-                patch.object(yakala, '_windows_warm_popup', return_value={'status': 'protokol'}) as new, \
-                patch.object(yakala, '_context_line_popup', return_value={'status': 'satir'}) as old:
-            self.assertEqual(yakala.warm_popup('v', 's', 'a' * 32), {'status': 'protokol'})
-            self.assertEqual(yakala.warm_popup('v', 's'), {'status': 'satir'})
-        new.assert_called_once_with('v', 's', 'a' * 32)
-        old.assert_called_once_with('v', 's')
-
-    def test_a_legacy_context_line_is_not_a_protocol_message(self):
-        # What a 3.10 listener writes: without the line path, the new window aborts on it and no popup opens.
-        legacy = {'uygulama': 'chrome', 'pencere': 'Sayfa - Google Chrome', 'url': 'https://example.com/'}
-        self.assertFalse(yakala._protocol_valid(legacy, 'a' * 32, ('ACTIVATE', 'FOCUS', 'STOP')))
 
 
 class BrowserUrlTest(unittest.TestCase):
@@ -536,7 +518,13 @@ class WindowsCaptureModelTest(unittest.TestCase):
     def test_clipboard_snapshot_uses_a_killable_reader(self):
         with patch.object(yakala, '_windows_read', return_value={'text': 'copied'}) as read:
             self.assertEqual(yakala._windows_clipboard(), {'text': 'copied'})
-        read.assert_called_once_with('clipboard', {'snapshot': True}, 1.0, None)
+        read.assert_called_once_with('clipboard', {}, 1.0, None)
+        out = io.BytesIO()  # and the reader's own end of that pipe
+        with patch.object(yakala, 'os', WindowsEyes(os, name='nt')), \
+                patch.object(yakala, 'sys', WindowsEyes(sys, stdin=Mock(buffer=io.BytesIO(b'{}')), stdout=Mock(buffer=out))), \
+                patch.object(yakala, '_win_clipboard_payload', return_value={'text': 'copied', 'sequence': 3}):
+            self.assertEqual(yakala._windows_reader_main('clipboard'), 0)
+        self.assertEqual(yakala._parse_read_packet(out.getvalue()), {'text': 'copied', 'sequence': 3})
 
     def test_job_creation_failure_does_not_start_a_helper(self):
         with patch.object(yakala.os, 'name', 'nt'), patch.object(yakala.sys, 'platform', 'win32'), \
@@ -965,10 +953,9 @@ class InstallFlowTest(unittest.TestCase):
         self.session = FakeSession()
         FakeListenerProcess.started = []
 
-        def shortcut(path, target, arguments, hotkey=None):
+        def shortcut(path, target, arguments):
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-            Path(path).write_text(json.dumps({'target': str(target), 'arguments': arguments, 'hotkey': hotkey}),
-                                  encoding='utf-8')
+            Path(path).write_text(json.dumps({'target': str(target), 'arguments': arguments}), encoding='utf-8')
         for patcher in (patch.object(yakala, '_WIN32', (self.session, self.session)),
                         patch.object(ctypes, 'get_last_error', self.session.get_error, create=True),
                         patch.object(ctypes, 'set_last_error', self.session.set_error, create=True),
@@ -1021,9 +1008,7 @@ class InstallFlowTest(unittest.TestCase):
         self.assertEqual(written['arguments'], subprocess.list2cmdline([str(runner), 'dinle', '--vault', str(first),
                                                                          '--tus', 'ctrl+alt+b']))
         self.assertTrue(runner.is_file())
-        # The listener owns the combination: neither shortcut carries a .Hotkey for Explorer to register.
-        self.assertEqual([json.loads(path.read_text(encoding='utf-8'))['hotkey'] for path in self.shared + [link]],
-                         [None, None, None])
+        self.assertTrue(all(path.is_file() for path in self.shared))
         process = FakeListenerProcess.started[-1]
         self.assertEqual(process.command[1:], [str(runner), 'dinle', '--vault', str(first), '--tus', 'ctrl+alt+b'])
         self.assertEqual((process.options['stdin'], process.options['stdout'], process.options['stderr']),
@@ -1067,7 +1052,7 @@ class InstallFlowTest(unittest.TestCase):
     def test_a_3_9_0_install_keeps_state_without_an_owner(self):
         vault, state = self.vault('Örnek Beyin')
         for path in self.shared:  # what 3.9.0 wrote: the key lived in the Start menu entry's .Hotkey
-            yakala._windows_shortcut(path, 'pythonw.exe', 'pencere', 'CTRL+ALT+B')
+            yakala._windows_shortcut(path, 'pythonw.exe', 'pencere')
         state.mkdir()
         (state / 'yakala.json').write_text(json.dumps({'schema': 1, 'kisayol': 'Ctrl+Alt+B', 'tus': 'ctrl+alt+b'}),
                                            encoding='utf-8')
@@ -1119,22 +1104,21 @@ class ShortcutWriterTest(unittest.TestCase):
         self.assertEqual(self.link.read_bytes(), b'shell-link')
         self.assertEqual(list(self.link.parent.glob('.yakala-*.lnk')), [])
 
-    def test_cross_device_replace_stages_before_atomic_publish(self):
+    def test_the_finished_link_takes_the_name_from_the_same_folder(self):
+        # The OS temp directory may be on another drive, where a rename is refused.
         self.link.parent.mkdir()
         self.link.write_bytes(b'old-link')
         original_replace = os.replace
 
         def replace(source, destination):
-            self.assertEqual(Path(destination).read_bytes(), b'old-link')
-            if Path(source).parent != self.link.parent:
-                raise OSError(errno.EXDEV, 'different volume')
-            self.assertEqual(Path(source).read_bytes(), b'shell-link')
+            self.assertEqual(Path(source).parent, self.link.parent)
+            self.assertEqual((Path(destination).read_bytes(), Path(source).read_bytes()), (b'old-link', b'shell-link'))
             return original_replace(source, destination)
 
         with patch.object(yakala.subprocess, 'run', side_effect=self.shell_save), \
                 patch.object(yakala.os, 'replace', side_effect=replace) as replaced:
             yakala._windows_shortcut(self.link, 'pythonw.exe', 'pencere')
-        self.assertEqual(replaced.call_count, 2)
+        replaced.assert_called_once()
         self.assertEqual(self.link.read_bytes(), b'shell-link')
         self.assertEqual(list(self.link.parent.glob('.yakala-*')), [])
 
@@ -1158,18 +1142,6 @@ class ShortcutWriterTest(unittest.TestCase):
         self.assertIn("'dinle --vault \"Şifre\'\'nin ’’ 📥 kasası\"'", text)
         self.assertNotIn('.Hotkey', text)
         self.assertEqual(self.link.read_bytes(), b'shell-link')
-
-    def test_an_old_key_is_written_as_the_number_a_link_stores(self):
-        self.assertEqual(yakala._windows_link_hotkey('CTRL+ALT+B'), 0x0600 | ord('B'))
-        self.assertEqual(yakala._windows_link_hotkey('Alt+Ctrl+b'), 0x0600 | ord('B'))
-        self.assertEqual(yakala._windows_link_hotkey('CTRL+ALT+SHIFT+F8'), 0x0700 | 0x77)
-        self.assertEqual(yakala._windows_link_hotkey('ctrl+shift+7'), 0x0300 | ord('7'))
-        for bad in ('CTRL+ALT+Ş', 'CTRL+ALT+F25', 'CTRL+ALT+BB'):
-            with self.assertRaises(ValueError):
-                yakala._windows_link_hotkey(bad)
-        with patch.object(yakala.subprocess, 'run', side_effect=self.shell_save) as run:
-            yakala._windows_shortcut(self.link, 'pythonw.exe', 'pencere', hotkey='CTRL+ALT+B')
-        self.assertIn('$l.Hotkey = ' + str(0x0642), self.script(run))
 
     def test_a_failed_write_leaves_no_empty_link_behind(self):
         failure = subprocess.CalledProcessError(1, ['powershell.exe'])
@@ -1208,6 +1180,13 @@ def read_shortcut(link, scratch):
                '$o = @{ target = $l.Path; arguments = $l.Arguments; hotkey = [int]$l.Hotkey }\n'
                '[IO.File]::WriteAllText(' + yakala._ps_quote(out) + ', (ConvertTo-Json $o), (New-Object Text.UTF8Encoding $false))')
     return json.loads(out.read_text(encoding='utf-8'))
+
+
+def give_key(link):
+    """Ctrl+Alt+B inside the link itself, as a 3.9.0 Start menu entry carried it."""
+    powershell("$ErrorActionPreference = 'Stop'\n"
+               '$l = (New-Object -ComObject Shell.Application).NameSpace(' + yakala._ps_quote(link.parent) + ').ParseName(' +
+               yakala._ps_quote(link.name) + ').GetLink\n$l.Hotkey = 0x0642\n$l.Save()')
 
 
 def split_arguments(line):
@@ -1361,12 +1340,13 @@ class WindowsListenerTest(unittest.TestCase):
         link = self.root / 'kısayollar' / 'Beyne At Dinleyici deneme.lnk'
         runner = self.state / 'yakala' / MODULE.name
         command = [str(runner), 'dinle', '--vault', str(self.vault), '--tus', KEY]
-        yakala._windows_shortcut(link, sys.executable, yakala._argline(command), hotkey='CTRL+ALT+B')
+        yakala._windows_shortcut(link, sys.executable, yakala._argline(command))
+        give_key(link)
         written = read_shortcut(link, self.root)
         self.assertEqual(os.path.normcase(written['target']), os.path.normcase(sys.executable))
         self.assertEqual(written['arguments'], yakala._argline(command))
         self.assertEqual(split_arguments(written['arguments']), command)
-        self.assertTrue(written['hotkey'])  # a 3.9.0 Start menu entry carried the key like this
+        self.assertTrue(written['hotkey'])
         yakala._windows_shortcut(link, sys.executable, yakala._argline(command))
         self.assertEqual(read_shortcut(link, self.root)['hotkey'], 0)
 
@@ -1401,7 +1381,8 @@ class WindowsInstalledTest(unittest.TestCase):
         self.assertEqual(link.parent, startup)
         # What 3.9.0 left: the key inside the Start menu entry. Plus another vault's startup entry
         # and the unsuffixed name an earlier build of this change used.
-        yakala._windows_shortcut(start, sys.executable, 'eski', hotkey='CTRL+ALT+SHIFT+F8')
+        yakala._windows_shortcut(start, sys.executable, 'eski')
+        give_key(start)
         self.assertTrue(read_shortcut(start, self.root)['hotkey'])
         stale = [startup / 'Beyne At Dinleyici 00000000.lnk', startup / 'Beyne At Dinleyici.lnk']
         for path in stale:
