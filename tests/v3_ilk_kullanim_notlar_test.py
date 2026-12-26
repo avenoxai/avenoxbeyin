@@ -510,6 +510,14 @@ class TurkishDueDateTest(NotesCase):
                 self.assertIn('"Zirkon faturası" görevinin son tarihi 2020-12-20 idi', self.cli('recap', '--human').stdout)
                 self.assertEqual(note.read_bytes(), before)
 
+    def test_a_day_written_with_one_digit_comes_due(self):
+        for due, day in (('5.1.2021', '2021-01-05'), ('5/12/2020', '2020-12-05'), ('15-1-2021 10:30', '2021-01-15')):
+            with self.subTest(due=due):
+                self.write('tasks/fatura.md', self.task(due))
+                self.assertEqual(self.engine.sync()['warnings'], [])
+                self.assertEqual(self.records()['tasks/fatura.md']['due_at'][:10], day)
+                self.assertTrue(beyin_v3.is_due_task(self.records()['tasks/fatura.md']))
+
     def test_a_day_first_review_or_creation_date_is_read_too(self):
         from datetime import date
         from beyin_v3_projections import review_health

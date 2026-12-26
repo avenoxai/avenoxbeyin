@@ -1016,6 +1016,21 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertNotIn('Uretilen/guncellenen', human)
         self.assertEqual(report['recommendations'], [])
 
+    def test_a_day_written_with_one_digit_dates_a_task_and_a_note(self):
+        for raw in ('5.12.2026', '05.12.2026', '5/12/2026', '5-12-2026', '2026/12/05', '2026-12-05'):
+            with self.subTest(raw=raw):
+                self.assertEqual(triage_module._parse_timestamp(raw), datetime(2026, 12, 5).timestamp())
+        for raw in ('32.12.2026', '12/31/2026', '5.12.26'):
+            with self.subTest(raw=raw):
+                self.assertIsNone(triage_module._parse_timestamp(raw))
+        for folder, state in (('tasks', 'status: open\n'), ('knowledge', '')):
+            (self.vault / folder).mkdir(exist_ok=True)
+            (self.vault / folder / 'eski.md').write_text(f'---\n{state}created: 5.1.2026\n---\nMetin.\n', encoding='utf-8')
+        now = datetime.now(timezone.utc).timestamp()  # the files are new, only their dates are old
+        report = triage_module.scan_stale_tasks(self.vault, now, stale_days=14, state=self.state)
+        self.assertEqual((report['stale_count'], report['undated_count']), (1, 0))
+        self.assertEqual(triage_module.scan_knowledge_digest(self.vault, now, digest_days=7, state=self.state)['count'], 0)
+
     def test_the_heading_of_a_utf16_task_is_not_read(self):
         # Its `tags: [gizli]` cannot be read either, so the heading must not become text by dropping its NULs.
         (self.vault / 'tasks').mkdir(exist_ok=True)

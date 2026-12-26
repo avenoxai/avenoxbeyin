@@ -16,6 +16,7 @@ from beyin_v3_hygiene import (
     companion_names,
     CODE_DIRS,
     inbox_report,
+    iso_date_text,
     read_head,
     read_inbox_settings,
 )
@@ -74,7 +75,7 @@ def _parse_timestamp(val: str) -> float | None:
 
     Date-only strings (e.g. 2026-10-12) evaluate against the local calendar day,
     matching recap (#229). Timestamps with time use UTC unless offset specified.
-    Also accepts Turkish calendar formats (DD.MM.YYYY, DD/MM/YYYY, DD-MM-YYYY).
+    Also accepts Turkish calendar formats (D.M.YYYY, DD/MM/YYYY, DD-MM-YYYY).
     """
     if not val or not isinstance(val, str):
         return None
@@ -91,22 +92,8 @@ def _parse_timestamp(val: str) -> float | None:
             return dt.replace(tzinfo=timezone.utc).timestamp() if dt.tzinfo is None else dt.timestamp()
         except ValueError:
             return None
-    match = DATE_PATTERN.fullmatch(val_str)
+    match = DATE_PATTERN.match(iso_date_text(val_str) or '')  # 5.12.2026 too, as sync reads it
     if not match:
-        m_tr = re.search(r'(\d{2})[-/. ](\d{2})[-/. ](\d{4})', val_str)
-        if m_tr:
-            d, m, y = int(m_tr[1]), int(m_tr[2]), int(m_tr[3])
-            try:
-                return datetime(y, m, d).timestamp()
-            except (ValueError, OverflowError, OSError):
-                return None
-        m_slash = re.search(r'(\d{4})/(\d{2})/(\d{2})', val_str)
-        if m_slash:
-            y, m, d = int(m_slash[1]), int(m_slash[2]), int(m_slash[3])
-            try:
-                return datetime(y, m, d).timestamp()
-            except (ValueError, OverflowError, OSError):
-                return None
         return None
 
     year, month, day = int(match[1]), int(match[2]), int(match[3])

@@ -762,7 +762,7 @@ def _due_order(records):
 
 def iso_date_text(value):
     """A written date as text that starts YYYY-MM-DD, or None. Also reads YYYY/MM/DD and day-first
-    DD.MM.YYYY / DD-MM-YYYY / DD/MM/YYYY as Turkish templates write it. A converted value must be a
+    DD.MM.YYYY / DD-MM-YYYY / DD/MM/YYYY as Turkish templates write it, 5.1.2027 too. A converted value must be a
     real date: month-first text such as 12/31/2026 is None instead of becoming 2026-31-12."""
     if not isinstance(value, str):
         return None
@@ -770,14 +770,14 @@ def iso_date_text(value):
     match = re.match(r"^(\d{4})/(\d{2})/(\d{2})(.*)$", text)
     parts = (match[1], match[2], match[3], match[4]) if match else None
     if parts is None:
-        match = re.match(r"^(\d{2})([-/.])(\d{2})\2(\d{4})(.*)$", text)
+        match = re.match(r"^(\d{1,2})([-/.])(\d{1,2})\2(\d{4})(.*)$", text)
         parts = (match[4], match[3], match[1], match[5]) if match else None
     if parts is not None:
         try:
             datetime(int(parts[0]), int(parts[1]), int(parts[2]))
         except ValueError:
             return None
-        text = f"{parts[0]}-{parts[1]}-{parts[2]}{parts[3]}"
+        text = f"{parts[0]}-{parts[1]:0>2}-{parts[2]:0>2}{parts[3]}"
     return text if re.match(r"^\d{4}-\d{2}-\d{2}", text) else None
 
 
