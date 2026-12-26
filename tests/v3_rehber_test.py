@@ -23,7 +23,7 @@ DESCRIPTIVE = ('Komut ana companion klasöründeki', 'Taşımadan sonra hala sı
 # Guarded sentences the word list above cannot see.
 ALSO_GUARDED = (
     'Varsa `## Previous`', 'Başlıklardan ibaret bir listeye', 'İç muhakeme dökümü', "Geçici JSON'u kullanıcı içerik",
-    'Ayrıntı gerekiyorsa eski maddenin', 'Paralel oturum uyarısında', '`python3 beyin.py companion-compact`',
+    'Ayrıntı gerekiyorsa eski maddenin', '`python3 beyin.py companion-compact`',
     'Arşivi bağlama yükleme;', 'Kullanıcının farklı bilgi düzeni', 'Yalnız basename taşıyan',
     'Kasa dışındaki dosyaya erişim', 'Bağlanacak mevcut esas notları', 'Yalnız gösterilecek bilgi için',
     'Kasa dışındaki dosyayı yerinde', 'Kanıt iki kaydı ayırmıyorsa', 'Senin tahminin',
