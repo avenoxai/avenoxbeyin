@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Passage-level strict context (#83): synthetic local vaults only, no network, no model."""
+"""Passage-level strict context (#83): what a prompt gets. Synthetic local vaults only, no network, no model.
+
+The saved index behind it is tested in v3_passage_builds_test.py.
+"""
 from codecs import BOM_UTF8
-import hashlib
 import importlib.util
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import time
-import unicodedata
 import unittest
 from unittest.mock import patch
 
@@ -18,9 +18,13 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
 sys.path.insert(0, str(SCRIPTS))
 import beyin_v3 as runtime  # noqa: E402
+import beyin_v3_continuity as continuity  # noqa: E402
+import beyin_v3_dedupe as dedupe  # noqa: E402
 import beyin_v3_jev as advisor  # noqa: E402
 import beyin_v3_passage as passage  # noqa: E402
-import beyin_v3_passage_store as index_store  # noqa: E402
+from beyin_v3_evidence import card_excerpt, delivered_ranges  # noqa: E402
+from beyin_v3_sync import SyncEngine  # noqa: E402
+from v3_evidence_helpers import EvidenceFixture  # noqa: E402
 from v3_package_helpers import isolated_env  # noqa: E402
 
 FILLER = ' '.join(f'dolgu{i} kelime{i % 7} satir{i % 11}.' for i in range(60))
@@ -59,8 +63,20 @@ class Vault(unittest.TestCase):
     def sources(self, query, **kwargs):
         return [record['source'] for record in self.strict(query, **kwargs)['records']]
 
+    def ingest_plan(self, ident, index, repeat):
+        """A note whose first and last sections both match PLAN, with `repeat` lines between them."""
+        name = 'Zirkon Takvimi Kredi %d' % index
+        text = ('# %s\n\n## Özet\n\nZirkon takvimi kredi özeti %d.\n\n## Kayıtlar\n\n%s\n\n'
+                '## Amaç\n\nZirkon takvimi kredi planı: sınır %d.\n'
+                % (name, index, 'Satır satır kayıt tutulur, sütunlar sabit kalır. ' * repeat, index))
+        self.ingest(ident, text, 'notes/%s.md' % ident, title=name)
+        return text
+
     def configure(self, **values):
         (self.store.state_dir / passage.CONFIG_NAME).write_text(json.dumps(values), encoding='utf-8')
+
+
+PLAN = 'zirkon takvimi kredi planı'
 
 
 class SplitTest(unittest.TestCase):
@@ -96,8 +112,7 @@ class SplitTest(unittest.TestCase):
                 self.assertEqual(passage.split_blocks(line + '\n')[0][0], '')
 
     def test_heading_with_a_long_whitespace_run_is_linear(self):
-        # A heading line holding a long run of spaces or tabs used to backtrack quadratically in
-        # the heading pattern: about 2.5 s for 20,000 spaces, 10 s for 40,000, in one hook turn.
+
         for gap in (' ' * 40000, ' \t' * 20000):
             text = '# a' + gap + 'b\n\nmetin\n'
             started = time.perf_counter()
@@ -126,21 +141,19 @@ class SplitTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(passage.split_blocks(f'{line}\n\n## Sonra\n\nson\n')[-1][0], 'Sonra')
 
-    def test_an_unclosed_comment_does_not_end_on_a_mark_in_a_diagram(self):
+    def test_an_unclosed_comment_does_not_end_on_a_later_mark(self):
         for opener, mark in (('%% not: şemayı güncelle', '%% düğüm'), ('<!-- sonra bak', 'A-->B')):
             for diagram in (f'```mermaid\n{mark}\n```', f'- ```mermaid\n  {mark}\n  ```', f'> ```mermaid\n> {mark}\n> ```'):
                 with self.subTest(opener=opener, diagram=diagram):
                     text = f'{opener}\n## Kira\n\nEkim.\n\n{diagram}\n\n## Kararlar\n\nson'
                     self.assertEqual([head for head, _, _ in passage.split_blocks(text)], ['', 'Kira', 'Kira', 'Kararlar'])
-        # Outside code two such lines do make a comment, as in Obsidian.
-        self.assertEqual(passage.visible_lines(['%% a', '# b', '%% c', 'd']).__next__(), '\0' * 4)
-        self.assertEqual(passage.split_blocks('%% a\n# b\n%% c\n\nd')[-1][0], '')
-
-    def test_an_unclosed_comment_does_not_end_on_the_next_whole_comment(self):
         for opener, whole in (('%% yarın toparla', '%%özel: borç%%'), ('<!-- yarın toparla', '<!-- borç -->')):
             with self.subTest(opener=opener):
                 text = f'{opener}\n\n### Kira\n\nimza\n\n### Vergi\n\narandı {whole}\n\n### Okul\n\nson'
                 self.assertEqual([head for head, _, _ in passage.split_blocks(text)], ['', 'Kira', 'Vergi', 'Okul'])
+        # Outside code two such lines do make a comment, as in Obsidian.
+        self.assertEqual(next(passage.visible_lines(['%% a', '# b', '%% c', 'd'])), '\0' * 4)
+        self.assertEqual(passage.split_blocks('%% a\n# b\n%% c\n\nd')[-1][0], '')
 
     def test_a_byte_order_mark_does_not_hide_the_first_heading(self):
         text = '\ufeff# Bütçe\n\nKira.\n'
@@ -155,11 +168,6 @@ class SplitTest(unittest.TestCase):
                 passage.split_blocks(text)
                 self.assertLess(time.perf_counter() - started, 2.0)
 
-    def test_oversized_text_without_spaces_preserves_overlap_and_does_not_loop(self):
-        text = "a" * 49 + " " + "b" * 150
-        spans = passage._windows(text, 0, len(text), 100, 20)
-        self.assertLess(spans[1][0], spans[0][1], "Overlap was dropped!")
-
     def test_overlap_fallback_keeps_bounded_window_count(self):
         for text in ("a" * 49 + " " + "b" * 150, "a" * 1000, "a " + "b" * 1000):
             with self.subTest(length=len(text)):
@@ -172,6 +180,43 @@ class SplitTest(unittest.TestCase):
                     self.assertGreater(current[1], previous[1])
                     self.assertLess(current[0], previous[1])
                     self.assertLessEqual(previous[1] - current[0], 20)
+
+
+class ClipTest(unittest.TestCase):
+    """A note clipped to the budget is centered on the matching text, also without any heading."""
+
+    def pack(self, text, query, budget):
+        record = {'id': 'log', 'source': 'notes/log.md', 'kind': 'note', 'visibility': 'internal', 'revision': 1,
+                  'facts': {}, 'supersedes': [], 'text': text}
+        packed = runtime.pack_context([record], limit=1, budget_chars=budget, query=query)
+        self.assertLessEqual(packed['used_chars'], budget)
+        return packed
+
+    def test_the_answer_at_the_end_of_many_paragraphs_is_kept(self):
+        paragraphs = [f'Paragraph {i}: routine archival summary about seasonal scheduling and maintenance records.'
+                      for i in range(1, 90)]
+        paragraphs.append('Final decision: KUZEY_PUSULA_9418 parameter stays pinned to strict_mode until next audit.')
+        packed = self.pack('\n\n'.join(paragraphs), 'KUZEY_PUSULA_9418 strict_mode', 2400)
+        self.assertTrue(packed['records'][0].get('text_truncated'))
+        self.assertIn('KUZEY_PUSULA_9418', packed['records'][0]['text'])
+        rendered, _ = runtime.render_context(packed, 1800, prefix='CTX ')
+        self.assertIn('KUZEY_PUSULA_9418', rendered)
+        self.assertLessEqual(len(rendered), 1800)
+
+    def test_the_answer_inside_one_long_paragraph_is_kept(self):
+        text = ('ordinary background narrative without target keywords. ' * 120 +
+                'UNIQUE_TOKEN_7721 configured inside production pool. ' +
+                'trailing context after the actual answer sentence. ' * 60)
+        start, end, hit = runtime._locate_matching_passage(text, 'UNIQUE_TOKEN_7721 production pool', reach=300)
+        position = text.index('UNIQUE_TOKEN_7721')
+        self.assertLessEqual(start, position)
+        self.assertGreaterEqual(end, position)
+        self.assertLess(abs(hit - position), 200)
+        self.assertIn('UNIQUE_TOKEN_7721', self.pack(text, 'UNIQUE_TOKEN_7721', 1200)['records'][0]['text'])
+
+    def test_a_query_without_any_match_locates_nothing(self):
+        text = 'Routine archival notes.\n\nNothing relevant lives in this plain document.'
+        self.assertIsNone(runtime._locate_matching_passage(text, 'NONEXISTENT_XYZ_999'))
 
 
 class PassageContextTest(Vault):
@@ -205,19 +250,14 @@ class PassageContextTest(Vault):
         self.assertLessEqual(context['used_chars'], 5000)
 
     def test_a_second_passage_never_cuts_a_lower_source_short(self):
-        filler = 'Satır satır kayıt tutulur, sütunlar sabit kalır. ' * 12
         for index in range(5):
-            name = 'Zirkon Takvimi Kredi %d' % index
-            self.ingest('t%d' % index, '# %s\n\n## Özet\n\nZirkon takvimi kredi özeti %d.\n\n## Kayıtlar\n\n%s\n\n'
-                        '## Amaç\n\nZirkon takvimi kredi planı: sınır %d.\n' % (name, index, filler, index),
-                        'notes/t%d.md' % index, title=name)
-        query = 'zirkon takvimi kredi planı'
+            self.ingest_plan('t%d' % index, index, 12)
         for budget in (1500, 2500, 5000):
             with self.subTest(budget=budget):
                 with patch.object(passage, '_runner_up', lambda *args: None):
-                    alone = {r['id']: r['text'] for r in passage.context_for(self.store, 'claude', query,
+                    alone = {r['id']: r['text'] for r in passage.context_for(self.store, 'claude', PLAN,
                                                                              budget_chars=budget)['records']}
-                both = passage.context_for(self.store, 'claude', query, budget_chars=budget)
+                both = passage.context_for(self.store, 'claude', PLAN, budget_chars=budget)
                 self.assertLessEqual(both['used_chars'], budget)
                 self.assertEqual(sorted(alone), sorted(r['id'] for r in both['records']))
                 for record in both['records']:
@@ -226,13 +266,9 @@ class PassageContextTest(Vault):
                     self.assertGreaterEqual(len(record['text']), len(alone[record['id']]))
 
     def test_a_smaller_envelope_drops_second_passages_before_cutting_a_source(self):
-        filler = 'Satır satır kayıt tutulur, sütunlar sabit kalır. ' * 12
         for index in range(5):
-            name = 'Zirkon Takvimi Kredi %d' % index
-            self.ingest('t%d' % index, '# %s\n\n## Özet\n\nZirkon takvimi kredi özeti %d.\n\n## Kayıtlar\n\n%s\n\n'
-                        '## Amaç\n\nZirkon takvimi kredi planı: sınır %d.\n' % (name, index, filler, index),
-                        'notes/t%d.md' % index, title=name)
-        context = passage.context_for(self.store, 'claude', 'zirkon takvimi kredi planı', budget_chars=5000)
+            self.ingest_plan('t%d' % index, index, 12)
+        context = passage.context_for(self.store, 'claude', PLAN, budget_chars=5000)
         self.assertTrue(all('kredi özeti' in r['text'] and 'kredi planı' in r['text']
                             for r in context['records']))  # room for every second passage
         primary = {r['id']: r['text'] for r in context.sources}
@@ -278,13 +314,11 @@ class PassageContextTest(Vault):
         self.assertEqual(dead[0]['value'], 'route')
 
     def test_continuity_current_filters_out_archived_and_superseded_notes(self):
-        import beyin_v3_continuity as continuity
         self.ingest('archived-note', 'Archived content.', 'knowledge/archived.md', status='archived')
-        arch = [r for r in self.store._retrieve('', snapshot=True, statuses=['archived'], limit=10)['records'] if r['id'] == 'archived-note'][0]
-        saved = {
-            'version': 1, 'at': time.time(), 'project': None,
-            'refs': [{'id': arch['id'], 'revision': arch['revision'], 'source_sha256': arch['source_sha256']}]
-        }
+        [note] = self.store._retrieve('', snapshot=True, statuses=['archived'], limit=10)['records']
+        saved = {'version': 1, 'at': time.time(), 'project': None,
+                 'refs': [{key: note[key] for key in ('id', 'revision', 'source_sha256')}]}
+        self.assertEqual(note['id'], 'archived-note')
         self.assertEqual(continuity._current(self.store, saved), [])
 
     def test_delivers_the_matching_block_of_a_rich_note(self):
@@ -387,8 +421,7 @@ class PassageContextTest(Vault):
         self.assertLessEqual(len(ids), 5)
 
     def test_hook_render_at_2000_keeps_the_whole_matching_passage(self):
-        # #81 touches the same packer: at the economical budget the best passage must still
-        # reach the prompt whole, even when four more candidates compete for the budget.
+
         deep = '## Yedekleme\n\n' + 'Kova düzeni gece boyunca değişmeden çalışır. ' * 16 + ANSWER
         self.ingest('deep', '# Kuzey deposu\n\n' + FILLER + '\n\n' + deep + '\n\n## Son\n\n' + FILLER, 'projects/kuzey.md')
         for i in range(4):
@@ -419,7 +452,7 @@ class PassageContextTest(Vault):
         self.assertGreater(block_rank(by_id['b']), block_rank(by_id['a']))
 
     def test_frontmatter_is_metadata_never_passage_text(self):
-        from beyin_v3_sync import SyncEngine
+
         note = self.vault / 'knowledge/kuzey.md'
         note.parent.mkdir(parents=True, exist_ok=True)
         note.write_text('---\ntitle: Kuzey yedekleme\nowner: fm-sahip-degeri\n---\n# Kuzey\n\n' + FILLER +
@@ -440,27 +473,18 @@ class DedupeWiderTest(Vault):
 
     def setUp(self):
         super().setUp()
-        import beyin_v3_dedupe
-        self.dedupe = beyin_v3_dedupe
-        self.dedupe.save_settings(self.store.state_dir, True)
-        self.texts = {}
-        for index in range(2):
-            name = 'Zirkon Takvimi Kredi %d' % index
-            filler = 'Satır satır kayıt tutulur, sütunlar sabit kalır. ' * self.REPEAT
-            self.texts['wide%d' % index] = (
-                '# %s\n\n## Özet\n\nZirkon takvimi kredi özeti %d.\n\n## Kayıtlar\n\n%s\n\n'
-                '## Amaç\n\nZirkon takvimi kredi planı: sınır %d.\n' % (name, index, filler, index))
-            self.ingest('wide%d' % index, self.texts['wide%d' % index], 'notes/wide%d.md' % index, title=name)
-        self.context = self.strict('zirkon takvimi kredi planı', budget_chars=5000)
+        dedupe.save_settings(self.store.state_dir, True)
+        self.texts = {'wide%d' % index: self.ingest_plan('wide%d' % index, index, self.REPEAT) for index in range(2)}
+        self.context = self.strict(PLAN, budget_chars=5000)
         self.assertEqual(len(self.context['records']), 2)
         self.assertEqual(set(self.context.wider), {'wide0', 'wide1'})
         self.old, self.new = self.context['records']
-        self.dedupe.record_delivered(self.store.state_dir, 'claude', 'wider-session', [self.old])
-        self.assertTrue(self.dedupe._session_file(self.store.state_dir, 'claude', 'wider-session').is_file())
+        dedupe.record_delivered(self.store.state_dir, 'claude', 'wider-session', [self.old])
+        self.assertTrue(dedupe._session_file(self.store.state_dir, 'claude', 'wider-session').is_file())
 
     def filtered(self, context=None):
-        return self.dedupe.drop_delivered(self.store.state_dir, 'claude', 'wider-session',
-                                         self.context if context is None else context)
+        return dedupe.drop_delivered(self.store.state_dir, 'claude', 'wider-session',
+                                     self.context if context is None else context)
 
     def expected_view(self, kept):
         # Spare room takes the kept record's whole source: both passages, unclipped.
@@ -477,8 +501,8 @@ class DedupeWiderTest(Vault):
         self.assertEqual([r['id'] for r in shown['records']], [self.new['id']])
         self.assertEqual(shown['records'][0]['text'], self.expected_view(kept))
         index = self.new['id'][-1]
-        for passage in ('kredi özeti %s.' % index, 'kredi planı: sınır %s.' % index):
-            self.assertIn(passage, shown['records'][0]['text'])
+        for part in ('kredi özeti %s.' % index, 'kredi planı: sınır %s.' % index):
+            self.assertIn(part, shown['records'][0]['text'])
         self.assertEqual(delivered['records'][0]['text'], shown['records'][0]['text'])
         self.assertEqual(set(kept.wider), {self.new['id']})
         self.assertEqual(set(kept.evidence), {self.new['id']})
@@ -486,12 +510,11 @@ class DedupeWiderTest(Vault):
         self.assertEqual(set(delivered.evidence), {self.new['id']})
         self.assertIsNot(kept.wider, self.context.wider)
         serialized = json.loads(json.dumps(kept))
-        self.assertNotIn('wider', serialized)
-        self.assertNotIn('sources', serialized)
+        for printed in (serialized, shown):
+            self.assertNotIn('wider', printed)
+            self.assertNotIn('sources', printed)
         self.assertEqual([r['id'] for r in kept.sources], [self.new['id']])
         self.assertNotIn(self.old['source'], wire)
-        self.assertNotIn('wider', shown)
-        self.assertNotIn('sources', shown)
         self.assertNotIn('source_sha256', wire)
         for budget in (5000, 1800, 900, 100, 0):
             with self.subTest(budget=budget):
@@ -509,7 +532,7 @@ class DedupeWiderTest(Vault):
         self.assertIs(repeated, kept)
         self.assertEqual(duplicates, [])
         self.assertEqual(set(repeated.wider), {self.new['id']})
-        self.dedupe.record_delivered(self.store.state_dir, 'claude', 'wider-session', [self.new])
+        dedupe.record_delivered(self.store.state_dir, 'claude', 'wider-session', [self.new])
         empty, duplicates = self.filtered()
         self.assertEqual(len(duplicates), 2)
         self.assertEqual(empty.wider, {})
@@ -542,131 +565,92 @@ class DedupeWiderOnlyTest(DedupeWiderTest):
         return text
 
 
-class ConfigAndCacheTest(Vault):
-    def test_configured_floor_and_exclusions(self):
-        self.ingest('arch', 'Zirkon kovası yedekleme arşiv kaydı.', '📦 900-Archive/eski.md')
-        self.assertEqual(self.sources('zirkon kovası yedekleme'), ['📦 900-Archive/eski.md'])
-        self.configure(strict_exclude=['📦 900-Archive/'])
-        self.assertEqual(self.sources('zirkon kovası yedekleme'), [])
-        self.configure(strict_floor=1.9)
-        self.assertEqual(self.sources('zirkon kovası yedekleme'), [])
-        (self.store.state_dir / passage.CONFIG_NAME).write_text('{not json', encoding='utf-8')
-        self.assertEqual(self.sources('zirkon kovası yedekleme'), ['📦 900-Archive/eski.md'])  # invalid: defaults
-        self.configure(strict_exclude=['📦 900-ARCHIVE\\'], strict_floor='x')
-        # The list extends V3's own paths; it cannot drop them. Windows separators and case fold.
-        self.assertEqual(passage.settings(self.store.state_dir),
-                         {'floor': passage.FLOOR, 'exclude': ('daily/', 'receipts/', '📦 900-ARCHIVE/')})
-        self.assertEqual(self.sources('zirkon kovası yedekleme'), [])
-        self.configure(strict_exclude=[])
-        self.ingest('log', 'Zirkon kovası yedekleme günlük kaydı.', 'daily/2026-09-21.md')
-        self.assertEqual(self.sources('zirkon kovası yedekleme'), ['📦 900-Archive/eski.md'])
+class SpareRoomTest(EvidenceFixture):
+    """Room left in the budget takes the whole source of a record that is already chosen."""
 
-    def test_exclusion_matches_decomposed_unicode_paths(self):
-        decomposed = unicodedata.normalize('NFD', 'Arşiv Öğeleri/eski.md')
-        self.ingest('arch', 'Zirkon kovası yedekleme arşiv kaydı.', decomposed)
-        self.assertEqual(self.sources('zirkon kovası yedekleme'), [decomposed])
-        self.configure(strict_exclude=[unicodedata.normalize('NFC', 'arşiv öğeleri/')])
-        self.assertEqual(self.sources('zirkon kovası yedekleme'), [])
+    def guide(self):
+        return self.note('guide', '# Quartz Sapphire\n\n## Update\n\nTiny.\n\n'
+                         '## Conditions\n\nThe prototype remains private until review.\n')
 
-    def stored(self, format=None):
-        """The documents of the index file, or None."""
-        snapshot, _status = index_store.read(self.store.state_dir, format or passage._FORMAT)
-        return snapshot and snapshot.docs
+    def test_whole_source_fits_without_changing_the_card(self):
+        source = self.guide()
+        local = self.local('quartz sapphire')
+        self.assertEqual(len(local['records']), 1)
+        narrow = advisor._unclipped(local)[0]
+        excerpt = card_excerpt('quartz sapphire', narrow, local.wider.get('guide'), local.evidence['guide'])
+        self.assertNotIn('remains private', excerpt)
+        text, delivered = runtime.render_context(local, 5000)
+        self.assertIn('remains private until review', text)
+        record = delivered['records'][0]
+        self.assertEqual(record['text'], source['text'])
+        self.assertEqual(delivered_ranges(delivered.evidence['guide'], record), [[0, len(source['text'])]])
 
-    def test_index_is_private_and_rebuilt_when_damaged_or_foreign(self):
-        self.ingest('rich', RICH, 'projects/kuzey.md')
-        first = self.strict('yedekleme zirkon kovası hangisiydi')
-        path = self.store.state_dir / index_store.NAME
-        self.assertEqual(len(self.stored()), 1)
-        if os.name == 'posix':
-            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-        path.write_bytes(b'\x80\x04garbage')
-        self.assertEqual(self.strict('yedekleme zirkon kovası hangisiydi'), first)
-        self.assertEqual(len(self.stored()), 1)
-        # Another tokenizer's file is sound but says nothing about this one's words.
-        with patch.object(passage, '_FORMAT', 'another-tokenizer'), \
-                patch.object(passage, '_passages', return_value=[['sahte', 0, 5, 'zirkon kova yedekleme', '']]):
-            self.strict('yedekleme zirkon kovası hangisiydi')
-        self.assertEqual(len(self.stored('another-tokenizer')), 1)
-        self.assertEqual(self.strict('yedekleme zirkon kovası hangisiydi'), first)
-        self.assertEqual(len(self.stored()), 1)
+    def test_existing_second_passages_are_reserved_before_extensions(self):
+        base = [dict(id='a', source='a.md', text='A' * 100),
+                dict(id='b', source='b.md', text='B' * 100)]
+        wider = {'b': dict(base[1], text='B' * 600)}
+        # Enough for either a's large extension or b's second passage, but not both.
+        protected = runtime.pack_widened(base, wider, budget_chars=1300)
+        expanded = runtime.pack_widened(base, wider, budget_chars=1300,
+                                        extensions={'a': [dict(base[0], text='A' * 900)]})
+        self.assertEqual(expanded['records'], protected['records'])
+        self.assertEqual(expanded['records'][1]['text'], 'B' * 600)
 
-    def old_index(self, probe_tokens, change):
-        """The index as a release with other word rules would leave it: its stems, under its own probe."""
-        params = [passage.BLOCK_TARGET, passage.BLOCK_OVERLAP,
-                  hashlib.sha256(' '.join(sorted(probe_tokens)).encode()).hexdigest()[:16]]
-        self.assertNotEqual(params, passage._PARAMS)
-        real = passage._passages
+    def test_final_repack_reconsiders_the_complete_extension(self):
+        self.guide()
+        local = self.local('quartz sapphire')
+        text, full = runtime.render_context(local, 5000)
+        self.assertIn('remains private until review', text)
+        # Find a smaller real envelope that fits the original selected passage
+        # but not the full source. A re-render must not clip the full source.
+        for budget in range(200, len(text)):
+            shown, delivered = runtime.render_context(full, budget)
+            if delivered['records'] and 'Tiny.' in shown and 'remains private' not in shown:
+                self.assertLessEqual(len(shown), budget)
+                record = delivered['records'][0]
+                ranges = delivered_ranges(delivered.evidence['guide'], record)
+                self.assertTrue(ranges)
+                self.assertFalse(any(start == 0 for start, end in ranges))
+                break
+        else:
+            self.fail('no smaller envelope kept the original selected passage')
 
-        def older(record):
-            return [[head, start, end, change(tokens), only] for head, start, end, tokens, only in real(record)]
-        with patch.object(passage, '_FORMAT', json.dumps([*json.loads(passage._FORMAT)[:3], params], separators=(',', ':'))), \
-                patch.object(passage, '_passages', older):
-            self.assertTrue(passage.build(self.store.state_dir, self.store._records()).saved)
+    def test_jev_repack_preserves_extensions_and_unchanged_card_evidence(self):
+        self.guide()
+        self.note('other', 'Quartz sapphire unrelated pricing.')
+        result = self.judge('quartz sapphire', self.local('quartz sapphire'), 'Tiny.')
+        self.assertIn('guide', result.extensions)
+        self.assertIn('remains private until review', runtime.render_context(result, 5000)[0])
+        guide_card = next(c for c in self.calls[0]['state']['notes'].values() if c['title'] == 'guide')
+        self.assertNotIn('remains private', guide_card['excerpt'])
 
-    def test_cache_from_an_older_stemmer_is_rebuilt(self):
-        # 3.11.0 wrote its own stems ("kurulmas") under a probe the #430 rules leave intact.
-        probe = 'Kütüphanesindeki notlarımızı güncellediler; running tests quickly İstanbul ŞEHİR 2026'
-        self.ingest('mem0', 'Mem0 kurulmasın; yerel hafıza yeterli.', 'knowledge/mem0.md')
-        self.old_index(runtime._tokens(probe),
-                               lambda tokens: ' '.join('kurulmas' if t == 'kurul' else t for t in tokens.split()))
-        self.assertEqual(self.sources('Mem0 kurulmalı mı'), ['knowledge/mem0.md'])
+    def test_whole_sections_can_fit_when_the_full_source_cannot(self):
+        source = self.note('section', '# Quartz Sapphire\n\n## Update\n\nTiny.\n\n'
+                           'Private until review.\n\n## Appendix\n\n' + 'Unrelated background. ' * 400)
+        local = self.local('quartz sapphire')
+        text, delivered = runtime.render_context(local, 1800)
+        self.assertIn('Private until review.', text)
+        self.assertNotIn('Unrelated background.', text)
+        ranges = delivered_ranges(delivered.evidence['section'], delivered['records'][0])
+        self.assertTrue(any('Private until review.' in source['text'][s:e] for s, e in ranges))
 
-    def test_cache_from_the_3_12_stemmer_is_rebuilt(self):
-        # 3.12.0 kept "calisir" whole under a probe the active verb rule (#430) leaves intact.
-        probe = 'Kütüphanesindeki notlarımızı güncellediler; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude'
-        self.ingest('zirkon', 'Zirkon servisi her gece çalışır.', 'knowledge/zirkon.md')
-        self.old_index(runtime._tokens(probe),
-                       lambda tokens: ' '.join('calisir' if t == 'calist' else t for t in tokens.split()))
-        self.assertEqual(self.sources('zirkon çalışıyor mu'), ['knowledge/zirkon.md'])
+    def test_policy_exclusions_still_prevent_extensions(self):
+        self.guide()
+        (self.store.state_dir / passage.CONFIG_NAME).write_text('{"strict_exclude":["guide.md"]}', encoding='utf-8')
+        local = self.local('quartz sapphire')
+        self.assertFalse(local['records'])
+        self.assertFalse(local.extensions)
 
-    def test_cache_from_before_the_schwa_fold_is_rebuilt(self):
-        # 3.30.0 split "məktəb" at each ə under a probe that has no ə.
-        probe = ('Kütüphanesindeki notlarımızı güncellediler; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude'
-                 ' çalışıyor devri claude-mem D-68')
-        self.ingest('gezinti', 'Məktəb üçün şənbə günü seçildi.', 'knowledge/gezinti.md')
-        split = {'mektep': 'm kt b', 'senb': 's nb'}
-        self.old_index(passage._passage_tokens(probe),
-                       lambda tokens: ' '.join(split.get(t, t) for t in tokens.split()))
-        self.assertEqual(self.sources('mekteb senbe'), ['knowledge/gezinti.md'])
-
-    def test_cache_from_before_the_identifier_fold_is_rebuilt(self):
-        # 3.32.0 cut GÖREV-42 to rev-42 under a probe without such an identifier.
-        probe = ('Kütüphanesindeki notlarımızı güncellediler; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude'
-                 ' çalışıyor devri claude-mem məktəb D-68')
-        self.ingest('gorev', 'GÖREV-42 kaydı cuma günü kapandı.', 'knowledge/gorev.md')
-        cut = {'gorev-42': 'rev-42', 'gorev42': 'rev42'}
-        self.old_index(passage._passage_tokens(probe),
-                       lambda tokens: ' '.join(cut.get(t, t) for t in tokens.split()))
-        self.assertEqual(self.sources('GÖREV-42'), ['knowledge/gorev.md'])
-
-    def test_cache_from_before_the_ki_rule_is_rebuilt(self):
-        probe = ('Kütüphanesindeki notlarımızı güncellediler; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude'
-                 ' çalışıyor devri claude-mem məktəb GÖREV-42 2026-12-01-ADR-42 D-68')
-        self.ingest('kutu', 'Kutudakini Selin aldı.', 'knowledge/kutu.md')
-        self.old_index(passage._passage_tokens(probe), lambda tokens: tokens.replace('kutu', 'kutudak'))
-        self.assertEqual(self.sources('kutudaki Selin'), ['knowledge/kutu.md'])
-
-    def test_changed_record_is_reindexed(self):
-        self.ingest('a', 'Zirkon kovası için karar.', 'knowledge/a.md')
-        self.assertEqual(self.sources('kobalt deposu'), [])
-        self.store.update_task('a', 1, {'text': 'Kobalt deposu için karar.'})
-        self.assertEqual(self.sources('kobalt deposu'), ['knowledge/a.md'])
-
-    def test_cold_index_is_built_in_bounded_steps(self):
-        for i in range(3):
-            self.ingest(f'n{i}', f'# Not {i}\n\n' + FILLER + f'\n\n## Yedekleme\n\nZirkon kovası yedekleme ayarı {i}.',
-                        f'knowledge/n{i}.md')
-        note_level = self.store.retrieve('zirkon kovası yedekleme', strict=True)
-        with patch.object(passage, 'BUILD_SECONDS', -1.0):  # every call may tokenise one record only
-            for step in (1, 2):
-                self.assertEqual(self.strict('zirkon kovası yedekleme'), note_level)  # pending: old path
-                self.assertEqual(len(self.stored()), step)
-            finished = self.strict('zirkon kovası yedekleme')
-        self.assertEqual(len(self.stored()), 3)
-        self.assertNotEqual(finished, note_level)
-        self.assertEqual(finished, self.strict('zirkon kovası yedekleme'))
-        self.assertTrue(all(r['text'].lstrip('# ').startswith('Not ') for r in finished['records']))
+    def test_dedupe_keeps_only_surviving_source_extensions(self):
+        self.guide()
+        self.note('other', 'Quartz sapphire unrelated pricing.')
+        local = self.local('quartz sapphire')
+        guide = next(r for r in local['records'] if r['id'] == 'guide')
+        others = [r for r in local['records'] if r['id'] != 'guide']
+        with patch.object(dedupe, 'filter_novel', return_value=([guide], others)):
+            kept, _ = dedupe.drop_delivered(self.store.state_dir, 'claude', 'synthetic', local)
+        self.assertEqual(set(kept.extensions), {'guide'})
+        self.assertIn('remains private until review', runtime.render_context(kept, 5000)[0])
 
 
 class BenchmarkTest(unittest.TestCase):
