@@ -1,30 +1,28 @@
-"""Learning journeys across sessions in a fresh installation, one process per command. Synthetic user decisions only.
+"""Learning journeys across sessions, every command with fresh modules. Synthetic user decisions only.
 
 The person supplies the preference, confirms the change and writes the concept.
 This is not an evaluation of an agent's ability to infer those choices from chat.
 """
-import hashlib
 import json
-from pathlib import Path
 import unittest
 
-from v3_package_helpers import (ScratchDirectory, install, isolated_env, patient_hook, run_python, snapshot,
-                                 warm_installed_runtime)
+from v3_in_process import run_here
+from v3_learning_test import LearningCase, session_key
+from v3_package_helpers import patient_hook, run_python, snapshot
 
 
-class LearningJourneyTest(unittest.TestCase):
-    def setUp(self):
-        directory = ScratchDirectory(prefix='v3-learning-journey-')
-        self.addCleanup(directory.cleanup)
-        root = Path(directory.name).resolve()
-        self.vault, self.state = root / 'vault', root / 'state'
-        self.vault.mkdir()
-        self.env = dict(isolated_env(root / 'home'), BEYIN_UPDATES_OFF='1', BEYIN_JEV_DISABLE='1')
-        install(self.vault, self.state, self.env).check_returncode()
-        warm_installed_runtime(self.vault)
+class LearningJourneyTest(LearningCase):
+    installed = True
+    started = set()
+
+    def run_as_client(self, name, script, args, request=None):
+        """The first use of a command or hook event in this module is a process of its own, as a client starts it."""
+        run = run_here if name in self.started else run_python
+        self.started.add(name)
+        return run(script, args, self.vault, self.env, request)
 
     def cli(self, *args, request=None):
-        call = run_python(self.vault / 'beyin.py', [*args, '--json'], self.vault, self.env, request)
+        call = self.run_as_client(args[0], self.vault / 'beyin.py', args, request)
         self.assertEqual(call.returncode, 0, (args[0], call.stderr[:180], call.stdout[:180]))
         return json.loads(call.stdout)
 
@@ -34,22 +32,24 @@ class LearningJourneyTest(unittest.TestCase):
                         '--summary', summary, *options)
 
     def hook(self, session, **kwargs):
-        script = patient_hook(self.vault.parent, self.vault / '.claude/scripts/beyin_v3_hook.py')
+        script = patient_hook(self.root, self.vault / '.claude/scripts/beyin_v3_hook.py')
         event = dict(hook_event_name='UserPromptSubmit', session_id=session,
                      event_id='turn-' + session, cwd=str(self.vault)) | kwargs
-        call = run_python(script, ['--vault', self.vault, '--state', self.state, '--harness', 'codex'],
-                          self.vault, self.env, event)
-        call.check_returncode()
+        call = self.run_as_client(event['hook_event_name'], script,
+                                  ['--vault', self.vault, '--state', self.state, '--harness', 'codex'], event)
+        self.assertEqual(call.returncode, 0, call.stderr)
         self.assertFalse((self.state / 'hook-error.json').exists())
         return json.loads(call.stdout).get('hookSpecificOutput', {}).get('additionalContext', '')
+
+    def map_projects(self):
+        mapping = dict(folders={'projects/liman': 'liman', 'projects/park': 'park'}, shared_unscoped=True)
+        (self.vault / '.beyin-projects.json').write_text(json.dumps(mapping), encoding='utf-8')
 
     def test_repeat_correction_project_opt_out_and_fresh_recall(self):
         # Two wordings, deliberately recorded with the same declaration. Different
         # wording without that common label is not a machine-confirmed equivalence.
         evidence = 'notes/brief.md'
-        note = self.vault / evidence
-        note.parent.mkdir(parents=True, exist_ok=True)
-        note.write_text('Rapor biçimi için görüşme notu.\n', encoding='utf-8')
+        self.note(evidence, 'Rapor biçimi için görüşme notu.')
         lesson = 'Öğrenilen: Haftalık rapor biçimi CSV.'
         self.submit('first', 'Tablo gönder.\n' + lesson, evidence)
         self.submit('again', 'Aynı biçimi kullan.\n' + lesson, evidence)
@@ -62,24 +62,19 @@ class LearningJourneyTest(unittest.TestCase):
         # Explicit authoring: a concept closes this exact group. A change edits
         # that one concept, leaving the earlier evidence and its history intact.
         concept = 'knowledge/concepts/digest.md'
-        target = self.vault / concept
-        target.parent.mkdir(parents=True, exist_ok=True)
         prefix = '---\nid: digest-format\nkind: preference\n---\nHaftalık rapor biçimi '
-        target.write_text(prefix + 'CSV.\n', encoding='utf-8')
+        target = self.note(concept, prefix + 'CSV.')
         self.submit('distil', lesson, evidence, concept, session='again')
         self.assertEqual(self.cli('learn', '--review')['pending'], 0)
-        target.write_text(prefix + 'PDF.\n', encoding='utf-8')
+        self.note(concept, prefix + 'PDF.')
         self.submit('correction', 'Öğrenilen: Haftalık rapor biçimi PDF.', evidence, concept)
         self.assertEqual(self.cli('learn', '--review')['pending'], 0)
         self.assertEqual(list(target.parent.glob('digest*.md')), [target])
 
         # One shared evidence path must not let the receipt decide two scopes.
         rule = 'projects/liman/export.md'
-        project_note = self.vault / rule
-        project_note.parent.mkdir(parents=True, exist_ok=True)
-        project_note.write_text('Liman aktarım kodu PORTCONTROL.\n', encoding='utf-8')
-        mapping = dict(folders={'projects/liman': 'liman', 'projects/park': 'park'}, shared_unscoped=True)
-        (self.vault / '.beyin-projects.json').write_text(json.dumps(mapping), encoding='utf-8')
+        self.note(rule, 'Liman aktarım kodu PORTCONTROL.')
+        self.map_projects()
         self.cli('sync')
         for scope in ('global', 'liman'):
             self.cli('learn', '--candidate', 'İşaret ' + scope, '--scope', scope,
@@ -93,13 +88,12 @@ class LearningJourneyTest(unittest.TestCase):
 
         # Opting out delivers nothing and cannot add a candidate or a note.
         before = snapshot(self.vault)
-        ledger = self.state / 'learning-state.jsonl'
-        raw = ledger.read_bytes()
+        raw = self.ledger.read_bytes()
         self.assertFalse(self.hook('transient', prompt='Haftalık rapor biçimi UNUSED_CANARY', no_memory=True))
-        self.assertEqual(raw, ledger.read_bytes())
+        self.assertEqual(raw, self.ledger.read_bytes())
         self.assertEqual(snapshot(self.vault), before)
-        # Different client and new interpreter. Current knowledge and local scope
-        # must survive restart, while historical claims are not automatic evidence.
+        # Different client. Current knowledge and local scope must survive,
+        # while historical claims are not automatic evidence.
         fresh = self.hook('fresh', prompt='Haftalık rapor biçimi nedir?')
         self.assertIn('PDF', fresh)
         self.assertNotIn('CSV', fresh)
@@ -110,7 +104,7 @@ class LearningJourneyTest(unittest.TestCase):
         self.assertEqual(snapshot(self.vault), before)
 
     def refused(self, reason, *args, request=None):
-        call = run_python(self.vault / 'beyin.py', [*args, '--json'], self.vault, self.env, request)
+        call = run_here(self.vault / 'beyin.py', args, self.vault, self.env, request)
         self.assertEqual(call.returncode, 1, (args[0], call.stdout[:180]))
         self.assertIn(reason, json.loads(call.stderr)['message'])
 
@@ -138,7 +132,7 @@ class LearningJourneyTest(unittest.TestCase):
         self.cli('chat-trace', 'on')
         old, new = 'knowledge/concepts/rapor-bicimi.md', 'knowledge/concepts/rapor-bicimi-yeni.md'
         rule = 'projects/liman/Kurallar.md'
-        self.assertEqual(self.authored(), [])
+        self.assertEqual(self.authored(), ['notes/a.md', 'notes/b.md'])
 
         # 1: a preference becomes one note. The stored goal proves that the byte scan sees a prompt.
         self.hook('one', prompt='Haftalık rapor biçimi CSV olsun OPEN_CANARY')
@@ -157,7 +151,7 @@ class LearningJourneyTest(unittest.TestCase):
         self.cli('note-edit', '--file', '-', request=dict(
             source=old, expected_sha256=self.cli('note-read', old)['sha256'],
             edits=[dict(old='CSV.', new='CSV. İkinci oturumda yinelendi.')]))
-        self.assertEqual(self.authored(), [old])
+        self.assertEqual(self.authored(), [old, 'notes/a.md', 'notes/b.md'])
 
         # 3: the preference changes. A new note names the one it replaces; the old source stays.
         self.hook('three', prompt='Haftalık rapor biçimi artık PDF olsun')
@@ -168,8 +162,7 @@ class LearningJourneyTest(unittest.TestCase):
         # 4: a rule for one of two projects.
         for name in ('liman', 'park'):
             (self.vault / 'projects' / name).mkdir(parents=True, exist_ok=True)
-        mapping = dict(folders={'projects/liman': 'liman', 'projects/park': 'park'}, shared_unscoped=True)
-        (self.vault / '.beyin-projects.json').write_text(json.dumps(mapping), encoding='utf-8')
+        self.map_projects()
         self.hook('four', prompt='Bu projede aktarım kodu PORTCONTROL olsun', cwd=str(self.vault / 'projects/liman'))
         self.cli('note-create', request=dict(source=rule, text='# Kurallar\n\n- Aktarım kodu PORTCONTROL olsun.',
                                              metadata={}))
@@ -180,10 +173,10 @@ class LearningJourneyTest(unittest.TestCase):
         self.hook('five', prompt='[NoSave] Haftalık rapor biçimi XLSX SECRET_CANARY')
         self.hook('five', event_id='five-later', prompt='Haftalık rapor alıcısı SECRET_CANARY')
         self.refused('[kaydetme]', 'chat-trace', 'write', '--harness', 'codex', '--session',
-                     hashlib.sha256(b'five').hexdigest()[:24], '--text', 'SECRET_CANARY')
+                     session_key('five'), '--text', 'SECRET_CANARY')
 
-        # 6: new sessions, each command its own interpreter. The replacement is the only current
-        # answer; the first receipt may still say CSV, but only below its historical label.
+        # 6: new sessions. The replacement is the only current answer; the first receipt may
+        # still say CSV, but only below its historical label.
         fresh = self.hook('six', prompt='Haftalık rapor biçimi nedir?')
         current = self.delivered(fresh)
         self.assertIn('PDF', current.get(new, ''))
@@ -199,6 +192,73 @@ class LearningJourneyTest(unittest.TestCase):
                 opening = self.hook('open-' + (folder or 'root'), hook_event_name='SessionStart',
                                     cwd=str(self.vault / folder))
                 self.assertEqual('PORTCONTROL' in opening, expected)
-        self.assertEqual(self.authored(), sorted([old, new, rule]))
+        self.assertEqual(self.authored(), sorted([old, new, rule, 'notes/a.md', 'notes/b.md']))
         self.assertEqual(self.holding('SECRET_CANARY'), [])
         self.assertEqual(snapshot(self.vault), before)
+
+
+class FiveSessionsTest(LearningCase):
+    """RFC #368 P0-A definition of done: five sessions, then an accurate recall in a fresh sixth one."""
+
+    # note, its text, the lesson staged from it, its scope
+    SESSIONS = (
+        ('knowledge/architecture.md',
+         '---\nkind: knowledge\ntitle: Architecture Decisions\n---\n\n# Architecture Decisions\n\n'
+         '- Storage: SQLite WAL mode with synchronous=NORMAL is mandated for high concurrency.\n'
+         '- Initial Timeout: 5 seconds timeout for lock acquisition.',
+         'SQLite WAL mode with synchronous=NORMAL is mandated for high concurrency', 'global'),
+        ('🔮 850-Companion/Kurallar.md',
+         '# Kurallar ve Çalışma Prensipleri\n\n'
+         '- **kural:** Public API fonksiyonlarında daima açık keyword arguments ve tip doğrulaması kullan.',
+         'Public API fonksiyonlarında daima açık keyword arguments ve tip doğrulaması kullan', 'global'),
+        # The person corrects the first decision.
+        ('knowledge/architecture.md',
+         '---\nkind: knowledge\ntitle: Architecture Decisions\n---\n\n# Architecture Decisions\n\n'
+         '- Storage: SQLite WAL mode with synchronous=NORMAL is mandated for high concurrency.\n'
+         '- Corrected Timeout: Lock acquisition timeout increased to 15 seconds on Windows network shares '
+         '(supersedes 5s).',
+         'Lock acquisition timeout increased to 15 seconds on Windows network shares (supersedes 5s)', 'global'),
+        ('projects/sentinel/Kurallar.md',
+         '# Sentinel Proje Kuralları\n\n'
+         '- [scope: sentinel] Tüm telemetri uyarıları 60 saniye içinde tekilleştirilmelidir (deduplicated).',
+         'Sentinel projesinde tüm telemetri uyarıları 60 saniye içinde tekilleştirilmelidir', 'sentinel'),
+        ('tasks/db-migration.md',
+         '---\nid: task-db-migration\nstatus: done\nrevision: 2\n---\n\n# Database Connection Pool Migration\n\n'
+         'Status: done. Zero downtime verified on test cluster.',
+         'Database connection pool migration completed with zero downtime', 'global'))
+
+    def test_a_fresh_sixth_session_recalls_five_sessions(self):
+        for number, (source, text, lesson, scope) in enumerate(self.SESSIONS):
+            session = session_key(f'session-{number}')
+            self.note(source, text)
+            self.stage(session, lesson, source, scope=scope)
+            self.engine.sync()
+            done = self.receipt(f'rcpt-{number}', 'Finished.\nÖğrenilen: ' + lesson, source, session=session)
+            self.assertEqual((done['status'], done.get('candidates_resolved')), ('succeeded', 1))
+        (self.vault / '.beyin-projects.json').write_text(json.dumps({
+            'folders': {'projects/sentinel': 'sentinel'}, 'shared_unscoped': True}), encoding='utf-8')
+        self.note('notes/private-canary.md',
+                  '---\nvisibility: private\n---\n# PRIVATE_LIFECYCLE_CANARY SQLite WAL telemetri')
+        self.engine.sync()
+
+        def recall(query, source, *options):
+            """What the source says in the answer; None when the answer leaves it out."""
+            answer = self.cli('context', query, '--harness', 'codex', *options)
+            self.assertNotIn('PRIVATE_LIFECYCLE_CANARY', json.dumps(answer))
+            return next((row['text'] for row in answer['records'] if row['source'] == source), None)
+
+        architecture, preference, _, rule, task = [source for source, *_ in self.SESSIONS]
+        self.assertIn('SQLite WAL mode with synchronous=NORMAL', recall('SQLite WAL mode synchronous', architecture))
+        self.assertIn('keyword arguments', recall('keyword arguments tip doğrulaması', preference))
+        corrected = recall('timeout Windows network shares', architecture)
+        self.assertIn('15 seconds on Windows network shares', corrected)
+        self.assertNotIn('Initial Timeout: 5 seconds', corrected)
+        query = 'telemetri uyarıları tekilleştirilmelidir'
+        self.assertIn('60 saniye', recall(query, rule, '--project', 'sentinel'))
+        self.assertIsNone(recall(query, rule, '--project', 'unrelated'))
+        self.assertIn('done', recall('task-db-migration Connection Pool', task).lower())
+        self.assertEqual((len(self.texts(status='distilled')), self.texts(status='candidate')), (5, []))
+
+
+if __name__ == '__main__':
+    unittest.main()
