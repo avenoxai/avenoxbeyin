@@ -24,6 +24,12 @@ class KapiSqliteOptionBypassTest(unittest.TestCase):
             'sqlite3 -init /tmp/init.sql /home/user/app.db "TRUNCATE TABLE logs;"',
             'sqlite3 -cmd ".mode csv" -init /tmp/x prod.db "DROP TABLE users;"',
             'sqlite3 -cmd "ATTACH \'prod.db\' AS p;" /tmp/a.db "DROP TABLE p.users;"',
+            'sqlite3 -nullvalue /tmp/x prod.db "DROP TABLE users;"',
+            'sqlite3 -newline /tmp/x prod.db "DELETE FROM users;"',
+            'sqlite3 -vfs /tmp/x prod.db "DROP TABLE users;"',
+            'sqlite3 -lookaside 100 /tmp/x prod.db "DROP TABLE users;"',
+            'sqlite3 --init /tmp/init.sql prod.db "DROP TABLE users;"',
+            'sqlite3 --cmd "DROP TABLE users;" prod.db',
         )
         for komut in blocked:
             with self.subTest(komut=komut):
@@ -36,6 +42,7 @@ class KapiSqliteOptionBypassTest(unittest.TestCase):
             'sqlite3 -cmd "DROP TABLE users;" /tmp/a.db',
             'sqlite3 /tmp/a.db -cmd "SELECT 1;"',
             'sqlite3 -init /tmp/init.sql prod.db "SELECT * FROM users;"',
+            'sqlite3 -nullvalue /tmp/x /tmp/temp.db "DROP TABLE t;"',
         )
         for komut in allowed:
             with self.subTest(komut=komut):

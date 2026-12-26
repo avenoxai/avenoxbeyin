@@ -689,14 +689,26 @@ def veritabani(args, d, giris):
     giris.calissin(d)
 
 
+_SQLITE_DEGERLI = {'-cmd', '-separator', '-init', '-nullvalue', '-newline', '-nonce', '-vfs', '-maxsize', '-mmap'}
+_SQLITE_IKILI = {'-lookaside', '-pagecache', '-scratch'}
+
+
 def sqlite(args, d, giris):
-    # sqlite3 tek tireli uzun seçenek kullanır (-header -column); değer alan seçenekleri atlama.
+    # sqlite3 tek ya da çift tireli uzun seçenek kullanır (-header, --init); değer alan seçenekleri atlama.
     temiz, i = [], 0
     while i < len(args):
-        if args[i].yazi in ('-cmd', '-separator', '-init'):
-            temiz += args[i:i + 2]
+        a = args[i].yazi
+        if a == '--':
+            temiz += args[i:]
+            break
+        tek = '-' + a.lstrip('-') if a.startswith('-') and len(a) > 1 else a
+        if tek in _SQLITE_DEGERLI:
+            if tek in ('-cmd', '-separator', '-init'):
+                temiz += [Soz(tek, args[i].akis), *args[i + 1:i + 2]]
             i += 2
-        elif re.fullmatch(r'-[a-z]+', args[i].yazi):
+        elif tek in _SQLITE_IKILI:
+            i += 3
+        elif re.fullmatch(r'-[a-z0-9-]+', tek):
             i += 1
         else:
             temiz.append(args[i])
