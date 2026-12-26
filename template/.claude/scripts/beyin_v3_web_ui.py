@@ -907,5 +907,5 @@ def index_page(csrf, read_only):
 
 def unlock_page(failed):
     message = ('Belirteç geçersiz ya da bu sunucu yeniden başladı. ' if failed else '') + \
-        'Oturum açmak için terminalde beyin.py web ac çalıştır ya da yazdırdığı adresteki belirteci gir.'
+        'Oturum açmak için terminalde beyin.py web ac komutunu yeniden çalıştır ya da tek kullanımlık belirteci gir.'
     return _UNLOCK.format(message=html.escape(message))

@@ -87,6 +87,8 @@ class PackageContractTest(unittest.TestCase):
         for html_doc in (panel.index_page('tok'), panel.unlock_page(False)):
             self.assertNotIn('<style', html_doc.lower())
             self.assertIsNone(re.search(r'<script(?![^>]*\bsrc=)', html_doc, re.I))
+        self.assertIn('panel.py ac', html_doc)
+        self.assertNotIn('yazdırdığı', html_doc)  # the terminal hides the token on purpose
 
 
 class UsagePrivacyAndMetricsTest(unittest.TestCase):

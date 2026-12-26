@@ -946,6 +946,11 @@ class WebAssetTest(unittest.TestCase):
         for page in (ui.index_page('csrf', False), ui.unlock_page(False)):
             self.assertNotRegex(page, r'<script>|<style|\sstyle=|\son[a-z]+=')  # CSP has no unsafe-inline
 
+    def test_the_lock_page_does_not_promise_a_printed_token(self):
+        page = ui.unlock_page(True)
+        self.assertIn('beyin.py web ac', page)
+        self.assertNotIn('yazdırdığı', page)  # the terminal hides it on purpose
+
     def test_csrf_value_is_escaped_into_the_page(self):
         self.assertIn('content="a&quot;b"', ui.index_page('a"b', False))
 
