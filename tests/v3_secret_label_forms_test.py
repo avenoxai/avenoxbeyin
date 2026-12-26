@@ -7,6 +7,7 @@ Google app password, which has blanks inside. One label for a user name and a pa
 the user name was masked, the password stayed and the result said one secret was redacted. PHP's
 define() and SQL's CREATE USER have no separator at all. Only made-up values here.
 """
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -189,6 +190,18 @@ class SecretLabelFormsTest(unittest.TestCase):
         self.check_linear(('', 'password ('), ('', 'password (a) '), ('', 'password (a): '), ('', 'password:: '),
                           ('', '**password** [a'), ('password', ' '), ('password (', 'a'), ('password (a)', ' '),
                           ('password (a):', '\n'), ('Token (a): a', '"'), ('Token (a): a', '\\"'), ('user/pass: a, Gx', '"'), ('**şifre:** a', '\\"'), ('password (a)', '*'), ('password (a)', '\\'), ('password::', ' '))
+
+    def test_the_name_of_the_password_app_is_no_password(self):
+        for text in ('Şifre: 1Password', "Şifre: 1Password'de duruyor", 'Netflix şifresi: 1Password’de.', '**Şifre:** 1Password',
+                     "- **Parola**: `1Password`", '| Şifre | 1Password |', "| **Şifre** | 1Password'da |", 'şifre:: 1Password'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+                self.assertIsNone(secret_field({'note': text}, self.state, 'note'))
+                self.assertEqual(redact(json.dumps([text], ensure_ascii=False), self.state)[1], 0)  # as Jev's check reads it
+        for text in ('Şifre: 1Password{v}', "Şifre: 1Password'{v}", '**Şifre:** 1Password-{v}', '| Şifre | 1Password{v} |',
+                     'Şifre: {v} (1Password)'):
+            with self.subTest(text=text):
+                self.assertNotIn(V, redact(text.format(v=V), self.state)[0])
 
     def test_the_note_writer_masks_a_qualified_label(self):
         save(self.vault, {'secret_filter': True})

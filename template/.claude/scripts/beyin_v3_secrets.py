@@ -529,7 +529,7 @@ def _is_prose_token(match):
     if len(_composed(match.group("value"))) < 8:
         return _reads_as_prose(match.group("value"))
     if not _BARE_TOKEN_NAME.match(match.group("name").strip()):
-        return False
+        return _PASSWORD_APP.fullmatch(value.strip(_MASK_MARKS)) is not None
     return _is_token_count(match.group("name"), match.group("value")) or _reads_as_prose(match.group("value"))
 
 
@@ -1395,6 +1395,7 @@ def _is_flag_text(raw, attached):
 # A variable or a template beside a Markdown label. The shell expands $PASS and $pass, while
 # $ecretVal9 is a password that starts with a dollar sign.
 _SHELL_VARIABLE = _pattern(r"\$(?:[A-Z_][A-Z0-9_]*|[a-z_]+)")
+_PASSWORD_APP = _pattern(r"(?i)1password(?:['\u2019][a-zçğıöşü]{1,12})?")  # where it is kept: 1Password'de
 _WEB_ADDRESS = _pattern(r"(?i)<?[a-z][a-z0-9+.-]{1,20}://")
 _ALGORITHM_NAME = r"(?i:argon2(?:id|i|d)|base(?:32|58|64)url|[a-z]{2,8}[0-9]{1,4}with[a-z]{2,8})"
 # One piece of a table cell that explains a field: a word, a number, a word with a short
@@ -1406,7 +1407,7 @@ _TABLE_WORD = _pattern(
 def _is_template(text):
     if text.startswith('$') and text[1:2] not in ('{', '('):
         return _SHELL_VARIABLE.fullmatch(text) is not None
-    return _is_placeholder(text) or _FLAG_TEMPLATE.fullmatch(text) is not None
+    return _is_placeholder(text) or any(rule.fullmatch(text) for rule in (_FLAG_TEMPLATE, _PASSWORD_APP))
 
 
 def _is_marked_text(value, qualified=False):
@@ -1437,7 +1438,7 @@ def _is_marked_text(value, qualified=False):
 
 _DATE = r"[0-9]{1,4}([-./])[0-9]{1,2}\1[0-9]{1,4}"
 _DIGIT_TEXT = _pattern(
-    r"(?i)(?:1password|(?:[0-9]{1,2}:[0-9]{2}|20[0-9]{2}-Q[1-4])(?=['\u2019]|\Z)|" + _DATE
+    r"(?i)(?:(?:[0-9]{1,2}:[0-9]{2}|20[0-9]{2}-Q[1-4])(?=['\u2019]|\Z)|" + _DATE
     + r"(?:[-\u2013/]" + _DATE.replace(r"\1", r"\2") + r")?)(?:['\u2019t].{0,20})?")
 # Where a login or a key is kept, or the address it is for: a wikilink or a Markdown link, a path
 # from a root, a file by its ending, an IP address, a host with a common ending.
