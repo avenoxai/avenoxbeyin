@@ -591,6 +591,35 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertFalse(payload["pushed"])
         self.assertIn("unsaved local edit", (vault_a / "shared.md").read_text(encoding="utf-8"))
 
+    def test_sync_once_passes_a_file_that_differs_only_in_line_endings(self):
+        # core.autocrlf=true is the default of Git for Windows; an update writes AGENTS.md with LF.
+        _, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        git(vault, "config", "core.autocrlf", "true")
+        note, lf = vault / "note.md", b"# Note\n\nshared text\n"
+        note.write_bytes(lf)
+        git(vault, "add", "note.md")
+        git(vault, "commit", "-qm", "note")
+        note.unlink()
+        git(vault, "checkout", "-q", "--", "note.md")
+        text = note.read_bytes()
+        self.assertEqual(text, lf.replace(b"\n", b"\r\n"))
+        note.write_bytes(lf)
+        self.assertEqual(git(vault, "status", "--porcelain"), "M note.md")
+        head = git(vault, "rev-parse", "HEAD")
+
+        code, out, err = self.run_cli(vault, state, "devices", "--sync-once")
+        self.assertEqual(code, 0, err + out)
+        self.assertEqual((note.read_bytes(), git(vault, "rev-parse", "HEAD")), (lf, head))
+
+        # The same file with a real edit beside it: refused, and nothing is staged.
+        note.write_bytes(text)
+        (vault / "AGENTS.md").write_text("edited\n", encoding="utf-8")
+        git(vault, "add", "-N", "AGENTS.md")
+        code, out, err = self.run_cli(vault, state, "devices", "--sync-once")
+        self.assertEqual((code, json.loads(out)["status"]), (2, "dirty_worktree"), err)
+        self.assertEqual(git(vault, "diff", "--cached", "--name-only"), "")
+
     def test_two_machines_distinct_paths_offline_edits_receipts_and_union_merge(self):
         _, (vault_a, state_a), (vault_b, state_b) = self.setup_bare_pair()
         for v, s in ((vault_a, state_a), (vault_b, state_b)):
