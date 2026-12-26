@@ -52,6 +52,11 @@ class PlainWordsTest(unittest.TestCase):
         self.assertEqual(re.findall(r'^(?:created|modified): (.*)$', text, re.M), ['"{{date:YYYY-MM-DD}}"'] * 2)
         self.assertNotRegex(text, r'\{\{[A-Z]')
 
+    def test_the_guide_quotes_the_archive_message_as_it_is_printed(self):
+        quoted = 'tam metin arşive yedeklendi'
+        for path in ('scripts/beyin_entry.py', 'template/.claude/scripts/beyin_v3_rehber.py'):
+            self.assertIn(quoted, (ROOT / path).read_text(encoding='utf-8'), path)
+
 
 if __name__ == '__main__':
     unittest.main()
