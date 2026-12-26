@@ -25,6 +25,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from v3_package_helpers import isolated_env
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
 sys.path.insert(0, str(SCRIPTS))
@@ -228,6 +230,32 @@ class WriteFileTest(Folder):
 
 
 class RenameAndRemoveTest(Folder):
+    def test_context_names_the_program_that_holds_the_index_not_a_sandbox(self):
+        vault, state = self.folder / 'vault', self.folder / 'state'
+        vault.mkdir()
+        (vault / 'ornek.md').write_bytes(b'# Kahve tarifi\nKahve tarifi icin bir fincan su.\n')
+        args = ['--vault', str(vault), '--state', str(state)]
+        with patch.dict(os.environ, isolated_env(self.folder / 'home'), clear=True), loaded('scripts/beyin_v3.py') as cli:
+            self.assertEqual(cli.main(args + ['sync'], return_result=True)[1], 0)
+            for code in (32, 33):
+                with self.subTest(code=code), patch.object(cli, 'load_sync') as load:
+                    load.return_value.side_effect = refusal(code, state / 'hook-health.json')
+                    answer, status = cli.main(args + ['context', 'kahve tarifi'], return_result=True)
+                    self.assertEqual((status, [r['source'] for r in answer['records']]), (0, ['ornek.md']))
+                    self.assertIn('başka bir program', answer['hint'])
+                    self.assertNotIn('sandbox', answer['hint'])
+
+    def test_the_installer_waits_for_old_bytecode_a_scanner_holds(self):
+        vault = self.folder / 'vault'
+        cache = vault / '.claude/scripts/__pycache__' / f'beyin_v3.{sys.implementation.cache_tag}.pyc'
+        cache.parent.mkdir(parents=True)
+        cache.write_bytes(b'old')
+        with patch.dict(os.environ, isolated_env(self.folder / 'home'), clear=True), \
+                loaded('scripts/install_v3.py') as installer, \
+                held(2, 'unlink', module=installer.file_errors, name=cache.name) as (calls, _):
+            result = installer.install(vault, self.folder / 'state')
+        self.assertEqual((len(calls), result['status'], cache.exists()), (3, 'installed', False))
+
     def test_a_look_at_a_file_that_cannot_be_read_yet_is_part_of_the_wait(self):
         path, looks = self.folder / 'a.md', []
         path.write_bytes(b'old')

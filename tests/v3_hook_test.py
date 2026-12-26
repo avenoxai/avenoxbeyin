@@ -3860,8 +3860,8 @@ runpy.run_path({str(self.launcher)!r}, run_name='__main__')
         self.assertIn('could not start its sync worker', context)
         self.assertFalse((self.state / 'hook-error.json').exists())
 
-    def failed_enqueue_hook(self, code, label):
-        """The real hook where enqueueing fails with an error that is not a permission refusal."""
+    def failed_enqueue_hook(self, code, label, winerror=None):
+        """The real hook where enqueueing fails with this error."""
         wrapper = self.root / f'{label}_hook.py'
         wrapper.write_text(f'''import importlib.util, sys
 sys.path.insert(0, {str(SCRIPTS)!r})
@@ -3870,11 +3870,24 @@ spec = importlib.util.spec_from_file_location('hook_under_test', {str(HOOK)!r})
 hook = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hook)
 def refused(*args, **kwargs):
-    raise OSError({code}, {label!r})
+    error = OSError({code}, {label!r})
+    error.winerror = {winerror!r}
+    raise error
 hook.enqueue_event = refused
 hook.main()
 ''', encoding='utf-8')
         return wrapper
+
+    def test_a_file_another_program_holds_is_not_called_a_sandbox(self):
+        # Windows gives a sharing violation the errno of a refused permission.
+        self.seed()
+        context = self.context(self.run_hook({'hook_event_name': 'UserPromptSubmit', 'session_id': 'busy',
+                                              'event_id': 'busy-1', 'cwd': str(self.vault),
+                                              'prompt': 'Nebula calibration owner'},
+                                             script=self.failed_enqueue_hook(errno.EACCES, 'held', winerror=32)))
+        self.assertIn('Synthetic Reviewer', context)
+        self.assertIn('Another program', context)
+        self.assertNotIn('sandbox', context)
 
     def test_non_permission_write_failure_keeps_the_417_notice(self):
         # A full disk is a real sync failure, not a read-only client: it must not claim that a

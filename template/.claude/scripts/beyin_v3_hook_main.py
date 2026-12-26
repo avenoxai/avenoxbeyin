@@ -126,6 +126,8 @@ WORKER_SPAWN_REFUSED_NOTE = (
     "V3 could not start its sync worker in this client (sandbox or permissions); automatic sync cannot "
     "run here, so this context comes from the previous index. Refresh it by running `beyin.py sync` from "
     "a client that can write state.\n")
+FILE_HELD_NOTE = ("Another program (a virus scanner, OneDrive) holds a V3 file right now, so this context comes from the "
+                  "previous index. The next message tries again.\n")
 # Refusals that mean "this client may not write here", not "the sync failed": the existing index is
 # still readable afterwards. A full disk or an I/O error has its own failure path (#417).
 PERMISSION_REFUSALS = frozenset({errno.EPERM, errno.EACCES, errno.EROFS})
@@ -265,6 +267,11 @@ def permission_refused(exc):
     if getattr(exc, "winerror", None) in (5, 19):  # ERROR_ACCESS_DENIED, ERROR_WRITE_PROTECT
         return True
     return exc.errno in PERMISSION_REFUSALS
+
+
+def refusal_note(exc, note):
+    """`note`, unless Windows only said that another program holds the file (WinError 32 or 33, also EACCES)."""
+    return FILE_HELD_NOTE if getattr(exc, "winerror", None) in (32, 33) else note
 
 
 def record_error(state, exc):
@@ -2621,7 +2628,7 @@ def main(*, grant_origin=None, gate=None):
                 raise
             # The queued checkpoint is metadata; the turn's context is not. The vault stays readable
             # under the same sandbox, so only the write is lost here.
-            sync_note = STATE_WRITE_REFUSED_NOTE
+            sync_note = refusal_note(exc, STATE_WRITE_REFUSED_NOTE)
         command = [sys.executable, *no_bytecode, str(Path(__file__).resolve()), "--vault", str(vault),
                    "--state", str(state), "--harness", args.harness, "--worker"]
         if event not in ("SessionStart", "UserPromptSubmit"):
@@ -2644,7 +2651,7 @@ def main(*, grant_origin=None, gate=None):
             except OSError as exc:
                 if not permission_refused(exc):
                     raise
-                sync_note, due = WORKER_SPAWN_REFUSED_NOTE, False
+                sync_note, due = refusal_note(exc, WORKER_SPAWN_REFUSED_NOTE), False
         # After enqueue, so reminder bookkeeping can never cost the queued checkpoint.
         # The global bridge (--metadata-only) discards stdout; it asks receipt_reminder itself with
         # its own command line and external-project edit window (#500).

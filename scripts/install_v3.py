@@ -2454,7 +2454,7 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
     # Bytecode is a disposable cache that Python rebuilds from the verified source, so it needs
     # no journal: removing it first means the next run cannot load anything but those bytes.
     for path in stale_bytecode:
-        path.unlink(missing_ok=True)
+        file_errors.remove_file(path)
     for folder in sorted({path.parent for path in stale_bytecode}):
         try:
             folder.rmdir()
