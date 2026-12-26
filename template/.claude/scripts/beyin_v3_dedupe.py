@@ -216,7 +216,7 @@ def filter_novel(state, harness, session, records, now=None):
 def drop_delivered(state, harness, session, context, now=None):
     """Return (context without held-back records, duplicates).
 
-    The returned context keeps the same type, unclipped `sources`, and the `wider`, `extensions`
+    The returned context keeps the same type, unclipped `sources`, and the `wider`
     and `evidence` attributes of kept records (beyin_v3.PackedContext), so render_context repacks
     them from the originals and hands the budget of the held-back records to the new ones instead
     of re-clipping earlier clips.
@@ -253,9 +253,8 @@ def _swapped(context, replacements):
     swapped['records'] = [replacements.get(r.get('id'), r) if isinstance(r, dict) else r
                           for r in context['records']]
     swapped.sources = tuple(replacements.get(s['id'], s) for s in getattr(context, 'sources', ()))
-    for name in ('wider', 'extensions'):  # both lead with the passage the session already has
-        setattr(swapped, name, {key: value for key, value in getattr(context, name, {}).items()
-                                if key not in replacements})
+    # A wider version leads with the passage the session already has.
+    swapped.wider = {key: value for key, value in getattr(context, 'wider', {}).items() if key not in replacements}
     return swapped
 
 
@@ -281,8 +280,8 @@ def _without(context, duplicates):
     kept_ids = {r.get('id') for r in novel if isinstance(r, dict)}
     # Every per-record attribute travels with its kept record (#530, #574): the
     # final envelope repacks from these, so a dropped record must not take a
-    # retained record's second passage, extensions or evidence ranges with it.
-    for name in ('wider', 'seconds', 'extensions', 'evidence', 'local_feedback'):
+    # retained record's second passage or evidence ranges with it.
+    for name in ('wider', 'seconds', 'evidence', 'local_feedback'):
         value = getattr(context, name, None)
         if isinstance(value, dict):
             setattr(kept, name, {key: item for key, item in value.items() if key in kept_ids})

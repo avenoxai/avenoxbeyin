@@ -716,7 +716,6 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
 
     from beyin_v3_evidence import loose_passages, loose_delivery, card_excerpt as passage_card
     wider = dict(getattr(context, 'wider', {}))
-    extensions = dict(getattr(context, 'extensions', {}))
     evidence = dict(getattr(context, 'evidence', {}))
     whole = {r.get('id'): r for r in indexed}
     # Strict records have verified lexical matches and take precedence in the advisor pool.
@@ -916,13 +915,11 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     ranked_remote = sorted([r for r in keep if r['id'] in by_record],
                            key=lambda r: (-by_record[r['id']], r['id']))
     ranked_local = [r for r in keep if r['id'] not in by_record and r['id'] in known]
-    packed = pack_widened(_interleave([ranked_remote, ranked_local]), wider, AUTO_LIMIT, budget_chars,
-                          extensions=extensions)
+    packed = pack_widened(_interleave([ranked_remote, ranked_local]), wider, AUTO_LIMIT, budget_chars)
     selected_ids = {r['id'] for r in packed['records']}
     # Report delivered membership changes, not pre-budget model intentions.
     result = PackedContext(context, **packed)
     result.sources, result.wider = packed.sources, packed.wider  # the final envelope repacks from these
-    result.extensions = packed.extensions
     result.seconds = getattr(context, 'seconds', {})
     result.evidence = {ident: evidence[ident] for ident in selected_ids if ident in evidence}
     result['jev'] = dict(dropped=len(known - selected_ids), added=len(selected_ids - known))

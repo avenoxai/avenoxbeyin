@@ -28,7 +28,7 @@ import sqlite3
 import time
 import unicodedata
 
-from beyin_v3 import (CONTEXT_SHARE_MODES, HARNESSES, STOPWORDS, TERM_DICTIONARY_SOURCE, TASK_SEARCH_FIELDS, _allowed_statuses, _check_deadline,
+from beyin_v3 import (CONTEXT_MARKER, CONTEXT_SHARE_MODES, HARNESSES, STOPWORDS, TERM_DICTIONARY_SOURCE, TASK_SEARCH_FIELDS, _allowed_statuses, _check_deadline,
                       _context_deadline, _delivered_text, _dictation_aliases, _dictionary_expansion, _fold, _folded_counts, _is_closed_task,
                       _is_task, _link_topic, _name_candidates, _rejected_inference, _short_root, _status_allowed, _stem, _term_dictionary,
                       _tokens, _untrusted, asks_about_topic, blank_person_form, effective_visibility, is_due_task, pack_context,
@@ -100,6 +100,7 @@ UNASKED = 0.3  # more is needed when nothing says that the person asks about som
 CODED = 1.0  # and more again when such a prompt speaks of code, in two words or more
 LENGTHY = 0.2  # and for every time that a prompt is 2.7 times as long as one of 8 words: it meets more by chance
 WHOLE = 0.66  # "X hakkında ne var" asks for notes: one that holds this share of X is certain
+NAMED = 0.8  # and so is one that holds every word of a prompt that says nothing but names ("zirkon"), from this score on
 EVERYDAY_WEIGHT = 0.3
 SPELLED_WEIGHT = 0.6  # of a word one letter away from the one that was written
 WEAKER = 0.7  # an automatic turn leaves out notes below this share of the best one
@@ -239,7 +240,7 @@ def _step(db, seconds, rebuild=False):
 def _add(db, id, record, digest, rows):
     hidden = _untrusted(record) or _rejected_inference(record) or sensitive_source(record.get("source"))
     level = NOBODY if hidden else LEVELS.get(effective_visibility(record), NOBODY)
-    spans, counts, beside, name = passages(record), [], set(), set()
+    spans, counts, beside, name, fields = passages(record), [], set(), set(), {}
     if level != NOBODY:
         source = PurePosixPath(str(record.get("source", "")))
         # 2026-12-01-GÖREV-42 is named in the raw stem only
@@ -249,14 +250,15 @@ def _add(db, id, record, digest, rows):
         place = set(_counts(" ".join(shelf[-2:]) + " " + str(record.get("project") or ""))) - STOPWORDS - name
         beside = name | place
         counts = [_counts(record["text"][start:end]) for start, end in spans]
-        more = json.dumps(record["facts"], ensure_ascii=False)[:META_CHARS] if record.get("facts") else ""
-        if _is_task(record):
-            more += " " + " ".join(record[key] for key in TASK_SEARCH_FIELDS if isinstance(record.get(key), str))
-        for word, often in _counts(more).items() if more.strip() else ():
+        for word, often in _counts(json.dumps(record["facts"], ensure_ascii=False)[:META_CHARS]).items() if record.get("facts") else ():
             counts[0][word] = counts[0].get(word, 0) + often
+        if _is_task(record):
+            fields = _counts(" ".join(record[key] for key in TASK_SEARCH_FIELDS if isinstance(record.get(key), str)))
+            fields = fields.keys() - beside.union(*counts)
     note = db.execute("INSERT INTO notes(id, digest, level, replaces, updated, words) VALUES (?,?,?,?,?,?)", (
         id, digest, level, bool(record.get("supersedes")), str(record.get("updated_at") or ""),
-        " ".join([str(len(spans)), *sorted(beside.union(*counts))]))).lastrowid
+        " ".join([str(len(spans)), *sorted(beside.union(fields, *counts))]))).lastrowid
+    rows += [(word, note << BITS, 600) for word in fields]  # what a task is about says its text
     for number, found in enumerate(counts):
         length = 1.2 * (0.25 + 0.75 * sum(found.values()) / 100)
         for word in beside.union(found):
@@ -472,8 +474,9 @@ def _find(store, db, wordings, project, audience, statuses, automatic, wanted, g
         if automatic:
             fresh = pool(store, fresh, statuses, config["exclude"], superseded=(), strict_keep=config.get("strict_keep", ()))
         return {r["id"]: r for r in fresh if _status_allowed(r, allowed)}
-    # strict_floor of the user's settings moves the line in the same proportion
-    line = certain = _needed(query, words) * config["floor"] / FLOOR if automatic and words else 0
+    ratio = config["floor"] / FLOOR  # strict_floor of the user's settings moves the lines in the same proportion
+    line = certain = _needed(query, words) * ratio if automatic and words else 0
+    enough = WHOLE if about else 1 if words.keys().isdisjoint(_LIGHT | linked) else 9
     size, at = 24 if dotted else 8, 0
     while at < len(found) and len(chosen) < wanted:
         _check_deadline()
@@ -489,7 +492,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, wanted, g
             if id not in fresh:
                 continue
             # The best note a reader may get decides, not the best one there is.
-            if score < line and share < (WHOLE if about else 9) or chosen and score < WEAKER * chosen[0][0] and automatic:
+            if (score < line and share < 9 and (share < enough or score < NAMED * ratio)
+                    or automatic and chosen and score < WEAKER * chosen[0][0]):
                 at = len(found)
                 break
             line = 0
@@ -543,10 +547,23 @@ def search(store, query, project=None, audience="internal", statuses=None, limit
             return [], [], 0, partial
         gone = store._superseded_ids() if waiting else ()  # a waiting note may replace one that would still be delivered
         return *_find(store, db, wordings, project, audience, statuses, strict, limit if strict else 2 * limit, gone, today), partial
-    chosen, spelled, stale, partial = _ask(store, 1.0 if strict else 20.0, write, ask)
+    # A read-only store protects the notes, not this file: a prompt during a sync still keeps its progress. A search that
+    # promised to write nothing (--no-sync, the panel) takes the index as it is.
+    chosen, spelled, stale, partial = _ask(store, 1.0 if strict else 20.0, write and (strict or not store.read_only), ask)
     # A note can move or turn private while others were read: look once more before it leaves.
     still = {r["id"] for r in store._eligible(audience, project, records=[row[1] for row in chosen[:limit]])[0]}
-    return [row for row in chosen[:limit] if row[1]["id"] in still], spelled, stale, partial
+    chosen = [row for row in chosen[:limit] if row[1]["id"] in still]
+    if any(_is_task(row[1]) and not row[1].keys().isdisjoint(TASK_SEARCH_FIELDS) for row in chosen):
+        # Secrets in the fields of a task stay here, and a note that only they brought.
+        screen = store.task_screen()
+        for row in chosen[:]:
+            shown = screen(row[1])
+            if shown != row[1]:
+                asked = _question(row[4], project, strict)[0]
+                if asked and asked.keys().isdisjoint(_counts(_delivered_text([shown.get(key) for key in shown if key != "source_sha256"]))):
+                    chosen.remove(row)
+                row[1] = shown
+    return chosen, spelled, stale, partial
 
 
 def context_for(store, harness, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000,
@@ -563,9 +580,6 @@ def context_for(store, harness, query, project=None, audience="internal", status
                                            strict, today, also, write)
     if strict:
         return _strict_pack(chosen, limit, budget_chars, stale)
-    if explicit:
-        screen = store.task_screen()
-        chosen = [[row[0], screen(row[1]), *row[2:]] for row in chosen]
     wording, records = {row[1]["id"]: row[4] for row in chosen}, [row[1] for row in chosen]
     if list_mode:
         result = pack_list_context([dict(row[1], score=round(row[0], 3)) for row in chosen], limit, budget_chars, stale, wording, project)
@@ -583,13 +597,14 @@ def context_for(store, harness, query, project=None, audience="internal", status
 def _corrections(query, fixes, records):
     """{a word of the question: how the only word found for it is spelled in the text that is shown}"""
     shown, spelled = {}, {}
-    for word in re.findall(r"[a-z0-9]+", _fold(" ".join(_delivered_text([r.get(key) for key in ("text", "title", "facts", "aliases")])
-                                                        for r in records))):
+    texts = [_delivered_text([r["text"].removesuffix(CONTEXT_MARKER), *map(r.get, ("title", "facts", "aliases"))]) for r in records]
+    for word in re.findall(r"[a-z0-9]+", _fold(" ".join(texts))):
         shown.setdefault(_stem(word), set()).add(word)
     for word in re.findall(r"[a-z0-9]+", _fold(query)):
-        forms = {form for near in fixes.get(_stem(word), ()) for form in shown.get(near, ())}
+        near = fixes.get(_stem(word), ())
+        forms = shown.get(next(iter(near)), ()) if len(near) == 1 else ()
         if len(forms) == 1:
-            spelled[word] = forms.pop()
+            spelled[word], = forms
     return spelled
 
 

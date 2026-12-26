@@ -146,6 +146,20 @@ def _privacy_alias_match(entries):
     return None
 
 
+def _within_edits(left, right, limit):
+    if abs(len(left) - len(right)) > limit:
+        return False
+    previous = list(range(len(right) + 1))
+    for row, a in enumerate(left, 1):
+        current = [row]
+        for col, b in enumerate(right, 1):
+            current.append(min(previous[col] + 1, current[-1] + 1, previous[col - 1] + (a != b)))
+        if min(current) > limit:
+            return False
+        previous = current
+    return previous[-1] <= limit
+
+
 def _near_visibility(name):
     """`visibilty`, `visiblity`, `vizibility`: a typing mistake in the one name that hides a note."""
     return name != "visibility" and 8 <= len(name) <= 12 and _within_edits(name, "visibility", 2)
@@ -2956,7 +2970,6 @@ class PackedContext(dict):
     sources = ()
     wider = {}
     seconds = {}
-    extensions = {}
     evidence = {}
     query = None
     project = None
@@ -3392,7 +3405,7 @@ def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None,
     return packed
 
 
-def pack_widened(records, wider, limit=5, budget_chars=8000, stale_count=0, *, extensions=None,
+def pack_widened(records, wider, limit=5, budget_chars=8000, stale_count=0, *,
                  query=None, project=None, share="top", scores=None, list_mode=False):
     """pack_context, then each wholly delivered record may take its wider version (id -> record)
     from the room every record left over, in rank order.
@@ -3425,30 +3438,9 @@ def pack_widened(records, wider, limit=5, budget_chars=8000, stale_count=0, *, e
     if widened:
         packed = pack_context(chosen, limit, budget_chars, stale_count, query=query, project=project,
                               share=share, scores=scores)
-    # Optional source/section context spends only what the existing passage
-    # policy left over. Reserve every source's original second passage first;
-    # a rich first source must not displace a later source's answering passage.
-    if extensions:
-        spare = budget_chars - packed['used_chars']
-        chosen = list(packed['records'])
-        extended = False
-        for position, record in enumerate(chosen):
-            for alternative in extensions.get(record['id'], ()):
-                extra = len(_json(alternative)) - len(_json(record))
-                if extra <= spare:
-                    chosen[position], spare = alternative, spare - extra
-                    extended = True
-                    break
-        if extended:
-            prior = packed
-            packed = pack_context(chosen, len(chosen), budget_chars, stale_count, query=query, project=project,
-                                  share=prior.share, scores=prior.scores)
-            packed['omitted_count'] = prior['omitted_count']
-            packed['truncated'] = packed['truncated'] or bool(prior['omitted_count'])
     by_id = {r["id"]: r for r in records}
     packed.sources = tuple(by_id[s["id"]] for s in packed.sources)
     packed.wider = dict(wider)
-    packed.extensions = dict(extensions or {})
     return packed
 
 
@@ -3507,7 +3499,6 @@ def render_context(context, budget_chars, prefix="", suffix=""):
         records = list(sources)  # re-clip the envelope from the originals, not from a clip
     full = {r["id"]: r for r in records}
     wider = getattr(context, "wider", {})
-    extensions = getattr(context, "extensions", {})
 
     local_feedback = getattr(context, "local_feedback", {})
 
@@ -3522,7 +3513,6 @@ def render_context(context, budget_chars, prefix="", suffix=""):
     records = [delivery(r) for r in records]
     wider_views = {key: ([delivery(r) for r in record] if isinstance(record, (list, tuple))
                          else delivery(record)) for key, record in wider.items()}
-    extension_views = {key: [delivery(r) for r in choices] for key, choices in extensions.items()}
     extra = {k: v for k, v in context.items() if k not in
              {"records", "citations", "used_chars", "budget_chars", "omitted_count", "truncated", "abstained", "stale_count"}}
     ctx_share = getattr(context, "share", "top")
@@ -3535,7 +3525,7 @@ def render_context(context, budget_chars, prefix="", suffix=""):
     payload_budget = available
     while True:
         packed = pack_widened(records, wider_views, len(records), payload_budget, context.get("stale_count", 0),
-                              extensions=extension_views, query=getattr(context, "query", None),
+                              query=getattr(context, "query", None),
                               project=getattr(context, "project", None), share=ctx_share, scores=ctx_scores)
         packed["omitted_count"] += context.get("omitted_count", 0)
         packed["truncated"] = packed["truncated"] or bool(context.get("truncated"))
@@ -3553,7 +3543,6 @@ def render_context(context, budget_chars, prefix="", suffix=""):
                 for r in packed["records"]])
             delivered.sources = tuple(full[s["id"]] for s in packed.sources)  # a re-render keeps identities
             delivered.wider = dict(wider)
-            delivered.extensions = dict(extensions)
             delivered.query = getattr(context, "query", None)
             delivered.project = getattr(context, "project", None)
             delivered.share = packed.share
