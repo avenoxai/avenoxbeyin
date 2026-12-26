@@ -538,5 +538,30 @@ class SourceCharsetTest(unittest.TestCase):
         self.assertIn(line, self.fetch((page % ('<!-- <meta charset="iso-8859-1"> -->' + old)).encode('cp1254'), 'text/html'))
 
 
+class MetaPropertyTest(unittest.TestCase):
+    def fetch(self, page):
+        fetched = {'url': 'https://kaynak.example/sayfa', 'body': page.encode('utf-8'), 'bytes': len(page),
+                   'sha256': '0' * 64, 'content_type': 'text/html; charset=utf-8'}
+        with patch.object(yakala, '_agent_public_get', return_value=fetched):
+            return yakala._agent_fetch_source(fetched['url'])
+
+    def test_a_valueless_meta_property_does_not_fail_and_og_media_links_stay(self):
+        page = (
+            '<html><head><title>Ornek</title>'
+            '<meta property>'
+            '<meta property content="https://kaynak.example/yoksay.mp4">'
+            '<meta property="og:video" content="https://kaynak.example/video.mp4">'
+            '<meta property="og:audio" content="https://kaynak.example/ses.mp3">'
+            '</head><body><p>Govde metni.</p></body></html>'
+        )
+        result = self.fetch(page)
+        self.assertEqual(result['title'], 'Ornek')
+        self.assertIn('Govde metni.', result['text'])
+        self.assertEqual(
+            result['links'],
+            ['https://kaynak.example/video.mp4', 'https://kaynak.example/ses.mp3'],
+        )
+
+
 if __name__ == '__main__':
     unittest.main()

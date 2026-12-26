@@ -14013,7 +14013,7 @@ def _agent_fetch_source(url):
                 self.row_open = True
             attributes = dict(attrs)
             value = attributes.get('href') if tag == 'a' else attributes.get('src') if tag in ('audio', 'video', 'source') else None
-            if tag == 'meta' and attributes.get('property', '').startswith(('og:audio', 'og:video')):
+            if tag == 'meta' and (attributes.get('property') or '').startswith(('og:audio', 'og:video')):
                 value = attributes.get('content')
             if value and len(self.links) < 30:
                 try:
