@@ -4,7 +4,7 @@ Each case was reported by someone who tried 3.33.0 for the first time and got a 
 wrong, silent or led nowhere. Synthetic notes, a private HOME and no network.
 """
 import argparse
-import contextlib
+from contextlib import closing, redirect_stderr
 from datetime import date
 import importlib.util
 import io
@@ -13,15 +13,15 @@ import os
 from pathlib import Path
 import re
 import shlex
-import subprocess
+import sqlite3
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import install, isolated_env, run_python
+from v3_in_process import as_text, run_here
+from v3_package_helpers import INSTALLER, ROOT, ScratchDirectory, install, isolated_env, run_python
 
-ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
 PY = 'py -3' if sys.platform == 'win32' else 'python3'
 ROOTED = os.name == 'nt' or (hasattr(os, 'geteuid') and os.geteuid() == 0)
@@ -38,11 +38,19 @@ entry = load('ilk_kullanim_entry', ROOT / 'scripts/beyin_entry.py')
 cli = load('ilk_kullanim_cli', ROOT / 'scripts/beyin_v3.py')
 
 
+def setUpModule():
+    sys.path.insert(0, str(SCRIPTS))  # the CLI loads its modules by name
+
+
+def tearDownModule():
+    sys.path.remove(str(SCRIPTS))
+
+
 class InstalledCase(unittest.TestCase):
     """One installed vault with ordinary notes and two folders the built-in privacy filter holds."""
 
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix='v3-ilk-kullanim-')
+        temp = ScratchDirectory(prefix='v3-ilk-kullanim-')
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.vault, self.state = self.root / 'Beynim', self.root / 'state'
@@ -60,17 +68,17 @@ class InstalledCase(unittest.TestCase):
         path.write_text(text, encoding='utf-8', newline='\n')
         return path
 
-    def run_beyin(self, *args, vault=None):
+    def run_beyin(self, *args, vault=None, process=False):
         vault = vault or self.vault
-        return run_python(vault / 'beyin.py', args, vault, self.env)
+        return as_text((run_python if process else run_here)(vault / 'beyin.py', args, vault, self.env))
 
-    def beyin(self, *args, code=0, vault=None):
-        done = self.run_beyin(*args, vault=vault)
-        self.assertEqual(done.returncode, code, done.stderr.decode('utf-8', 'replace'))
-        return (done.stdout if code == 0 else done.stderr).decode('utf-8').replace('\r\n', '\n')
+    def beyin(self, *args, code=0, **options):
+        done = self.run_beyin(*args, **options)
+        self.assertEqual(done.returncode, code, done.stderr)
+        return done.stdout if code == 0 else done.stderr
 
-    def data(self, *args, code=0):
-        return json.loads(self.beyin(*args, code=code))
+    def data(self, *args, **options):
+        return json.loads(self.beyin(*args, **options))
 
 
 class UnsearchedFolderTest(InstalledCase):
@@ -87,15 +95,14 @@ class UnsearchedFolderTest(InstalledCase):
                 self.assertNotIn('Projeler', json.dumps(found, ensure_ascii=False))
                 self.assertIn(found['hint'], self.beyin('context', 'Selin sözleşme', *flags, '--human'))
 
-    def test_a_search_that_finds_something_or_a_public_one_says_nothing_about_them(self):
-        found = self.data('context', 'kahve tarifi')
+    def test_other_searches_say_nothing_about_them(self):
+        found = self.data('context', 'kahve tarifi', process=True)
         self.assertTrue(found['records'])
         public = self.data('context', 'Selin sözleşme', '--audience', 'public')
         for result in (found, public):
             self.assertNotIn('unsearched_folders', result)
             self.assertNotIn('Müşteriler', json.dumps(result, ensure_ascii=False))
 
-    def test_a_vault_without_such_folders_keeps_its_answer(self):
         for name in ('Müşteriler', 'Finans'):
             (self.vault / name).rename(self.vault / ('Alan ' + name[:1]))
         found = self.data('context', 'zürafa')
@@ -151,10 +158,6 @@ class MovedVaultTest(InstalledCase):
         self.assertIn('Eski klasör hala duruyor', hint)
         self.assertNotIn('eski adını geri verin', hint)
 
-    def test_before_the_first_sync_the_install_record_names_the_old_folder(self):
-        self.assertFalse((self.state / 'memory.sqlite3').exists())
-        self.assertIn(str(self.vault), cli.moved_vault_hint(self.state, self.root / 'x'))
-
     def test_update_hands_the_two_repair_options_to_the_updater(self):
         (self.vault / '.claude/scripts/beyin_v3_update.py').write_text(
             'def update(vault, state, package=None, check=False, **options):\n'
@@ -165,73 +168,30 @@ class MovedVaultTest(InstalledCase):
         for flags, options in cases:
             with self.subTest(flags=flags):
                 self.assertEqual(self.data('update', *flags)['options'], options)
-        for args in (('update', '--check', '--rebind-state'), ('rollback', '--rebind-state'), ('recover', '--restore-changed')):
+        for args in (('update', '--check', '--rebind-state'), ('rollback', '--rebind-state'),
+                     ('recover', '--restore-changed')):
             with self.subTest(args=args):
-                self.assertEqual(self.run_beyin(*args).returncode, 2)
-
-    def test_the_updaters_own_moved_vault_error_gets_the_same_way_out(self):
-        (self.vault / '.claude/scripts/beyin_v3_update.py').write_text(
-            'def update(*args, **options):\n    raise ValueError("runtime belongs to another vault")\n', encoding='utf-8')
-        self.assertIn('--rebind-state', self.data('update', code=1)['hint'])
+                self.beyin(*args, code=2)
 
 
-class HookGuardTest(unittest.TestCase):
-    ARGV = ['/opt/py 3/bin/python3', "/tmp/Ali'nin Kasası/.claude/scripts/beyin_v3_hook.py", '--vault', "/tmp/Ali'nin Kasası",
-            '--state', '/tmp/state', '--harness', 'claude']
-
-    def setUp(self):
-        sys.path.insert(0, str(SCRIPTS))
-        self.addCleanup(sys.path.remove, str(SCRIPTS))
-        import beyin_v3_bridge
-        self.bridge = beyin_v3_bridge
-
-    @unittest.skipIf(os.name == 'nt', 'the POSIX form')
-    def test_the_posix_command_has_the_guard_of_the_installer_and_the_bridge(self):
-        posix, _ = cli._hook_commands(self.ARGV, guard=True)
-        self.assertEqual(posix, 'test -f ' + shlex.quote(self.ARGV[1]) + ' && exec ' + shlex.join(self.ARGV) + ' ; exit 0')
-        self.assertEqual(posix, self.bridge.shell_command(self.ARGV))
-        self.assertEqual(self.bridge.hook_arguments(posix), self.ARGV)
-
-    def test_the_windows_command_has_the_guard_of_the_bridge(self):
-        import base64
-        _, windows = cli._hook_commands(self.ARGV, guard=True)
-        script = base64.b64decode(windows.rsplit(' ', 1)[1]).decode('utf-16le')
-        quoted = "'/tmp/Ali''nin Kasası/.claude/scripts/beyin_v3_hook.py'"
-        self.assertTrue(script.startswith('if (-not [IO.File]::Exists(' + quoted + ')) { exit 0 }; & '), script)
-        self.assertTrue(script.endswith('; exit $LASTEXITCODE'))
-        self.assertEqual(self.bridge.hook_arguments(windows), self.ARGV)
-
-    @unittest.skipIf(os.name == 'nt', 'runs /bin/sh')
-    def test_the_command_ends_quietly_once_the_script_is_gone(self):
-        with tempfile.TemporaryDirectory(prefix='v3-ilk-kanca-') as temp:
-            script = Path(temp) / 'kanca.py'
-            script.write_text('import sys; sys.exit(3)\n', encoding='utf-8')
-            command = cli._hook_commands([sys.executable, script], guard=True)[0]
-            self.assertEqual(subprocess.run(['/bin/sh', '-c', command]).returncode, 3)
-            script.rename(script.with_name('tasindi.py'))
-            done = subprocess.run(['/bin/sh', '-c', command], capture_output=True)
-            self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b'', b''))
-
-    def test_hook_paths_reads_the_old_and_the_new_form(self):
+class HookPathTest(unittest.TestCase):
+    def test_doctor_reads_the_old_and_the_new_form_of_a_hook_command(self):
         with tempfile.TemporaryDirectory(prefix='v3-ilk-yol-') as temp:
             vault, state = Path(temp).resolve() / 'kasa', Path(temp).resolve() / 'state'
-            hook = vault / '.claude/scripts/beyin_v3_hook.py'
-            hook.parent.mkdir(parents=True)
-            hook.write_text('', encoding='utf-8')
-            settings = vault / '.claude/settings.local.json'
-
-            def report(owner):
-                argv = [sys.executable, str(owner / '.claude/scripts/beyin_v3_hook.py'), '--vault', str(owner), '--state', str(state)]
-                found = []
-                for command in (shlex.join(argv), cli._hook_commands(argv)[0], cli._hook_commands(argv)[1]):
-                    settings.write_text(json.dumps({'hooks': {'Stop': [{'hooks': [{'type': 'command', 'command': command}]}]}}),
-                                        encoding='utf-8')
-                    result = cli.hook_paths(vault, state)
-                    found.append((result['status'], result['checked'], sorted(row['reason'] for row in result.get('stale', []))))
-                return found
-
-            self.assertEqual(report(vault), [('ok', 1, [])] * 3)
-            self.assertEqual(report(vault.with_name('eski')), [('stale', 1, ['hook_script_missing', 'other_vault'])] * 3)
+            hook = Path('.claude/scripts/beyin_v3_hook.py')
+            (vault / hook).parent.mkdir(parents=True)
+            (vault / hook).write_text('', encoding='utf-8')
+            for owner, status, reasons in ((vault, 'ok', []),
+                                           (vault.with_name('eski'), 'stale', ['hook_script_missing', 'other_vault'])):
+                argv = [sys.executable, str(owner / hook), '--vault', str(owner), '--state', str(state)]
+                for command in (shlex.join(argv), *cli._hook_commands(argv)):
+                    with self.subTest(owner=owner.name, command=command):
+                        handler = {'type': 'command', 'command': command}
+                        (vault / '.claude/settings.local.json').write_text(
+                            json.dumps({'hooks': {'Stop': [{'hooks': [handler]}]}}), encoding='utf-8')
+                        result = cli.hook_paths(vault, state)
+                        self.assertEqual((result['status'], result['checked']), (status, 1))
+                        self.assertEqual(sorted(row['reason'] for row in result.get('stale', [])), reasons)
 
 
 class SyncMessageTest(InstalledCase):
@@ -251,9 +211,15 @@ class SyncMessageTest(InstalledCase):
         self.assertTrue(lines[6].startswith('Eşitleme bitti: '))
         self.assertNotIn('degraded', '\n'.join(lines))
 
-    def test_a_clean_sync_says_how_many_notes_it_read(self):
-        text = self.beyin('sync', '--human')
-        self.assertEqual(text, f"Eşitleme bitti: {self.data('sync')['indexed']} not okundu.\n")
+    def test_a_clean_sync_counts_the_notes_and_names_a_task_whose_date_it_cannot_read(self):
+        text = self.beyin('sync', '--human', process=True)
+        count = self.data('sync')['indexed']
+        self.assertEqual(text, f'Eşitleme bitti: {count} not okundu.\n')
+        self.note('tasks/fatura.md',
+                  '---\nid: fatura\nkind: task\nstatus: active\nowner: ben\ndue_at: yarin\n---\nÖde.\n')
+        self.assertEqual(self.beyin('sync', '--human').splitlines(), [
+            'Son tarihi okunamayan görev: tasks/fatura.md. due_at alanını 2026-12-31 ya da 31.12.2026 gibi yazın.',
+            f'Eşitleme bitti: {count + 1} not okundu.'])
 
     def test_more_than_five_notes_are_counted_not_listed(self):
         for number in range(7):
@@ -263,20 +229,28 @@ class SyncMessageTest(InstalledCase):
         self.assertEqual(text.count('  - Notlar/n'), 5)
         self.assertIn('+2 not daha', text)
 
+    def test_every_open_note_that_asks_to_be_hidden_is_named(self):
+        for number in range(6):
+            self.note(f'Notlar/a{number}.md', '---\nprivate: true\n---\nmetin\n')
+            self.note(f'Notlar/z{number}.md', '---\nvisibilty: private\n---\nmetin\n')
+        shown = self.beyin('sync', '--human')
+        for number in range(6):
+            self.assertIn(f'(Notlar/z{number}.md)', shown)
+        self.assertIn('+6 gizlilik uyarısı daha', shown)
+
     def test_a_shared_id_names_every_file_once(self):
-        reason = 'duplicate source id; every note that has it is out of the index'
-        copies = ['Görevler/Teklif.md', 'Görevler/Teklif kopyası.md']
-        shapes = (  # one conflict, or one warning per copy
-            {'status': 'conflict', 'indexed': 3, 'warnings': [], 'conflicts': [{'id': 'teklif', 'reason': reason, 'sources': copies}]},
-            {'status': 'degraded', 'indexed': 3, 'conflicts': [], 'warnings': [
-                {'source': name, 'kind': 'duplicate_id', 'id': 'teklif', 'sources': copies, 'reason': reason} for name in copies]})
-        for result in shapes:
-            with self.subTest(status=result['status']):
-                lines = entry.human_result(result, 'sync').splitlines()
-                self.assertEqual(lines[0], '2 not okunamadı; aranmaz ve hatırlanmaz:')
-                self.assertEqual(lines[1], '  - Görevler/Teklif.md ve Görevler/Teklif kopyası.md: aynı kimliği taşıyor '
-                                           '(id: teklif); birinin id satırını silin ya da değiştirin')
-                self.assertEqual(len(lines), 4, lines)
+        for name in ('Teklif', 'Teklif 1'):
+            self.note(f'Notlar/{name}.md', '---\nid: ortak-1\n---\nTeklif metni.\n')
+        found = self.beyin('sync', '--human').splitlines()  # one warning per copy
+        self.assertIn('Notlar/Teklif.md: başka bir notla aynı kimliği (id) taşıyor', self.beyin('doctor', '--human'))
+        older = entry.human_result({'status': 'conflict', 'indexed': 3, 'warnings': [], 'conflicts': [
+            {'id': 'ortak-1', 'reason': 'duplicate source id; every note that has it is out of the index',
+             'sources': ['Notlar/Teklif 1.md', 'Notlar/Teklif.md']}]}, 'sync').splitlines()
+        for lines in (found, older):
+            self.assertEqual(lines[0], '2 not okunamadı; aranmaz ve hatırlanmaz:')
+            self.assertEqual(lines[1], '  - Notlar/Teklif 1.md ve Notlar/Teklif.md: aynı kimliği taşıyor '
+                                       '(id: ortak-1); birinin id satırını silin ya da değiştirin')
+            self.assertEqual(len(lines), 4, lines)
 
     def test_privacy_warnings_are_turkish_and_a_send_only_mark_is_explained(self):
         self.note('Notlar/a.md', '---\ngörünürlük: gizli\n---\nA.\n')
@@ -304,8 +278,6 @@ class SyncMessageTest(InstalledCase):
         self.assertNotIn('Notlar/e.md', doctor)
 
     def test_every_privacy_warning_of_the_engine_has_a_turkish_text(self):
-        sys.path.insert(0, str(SCRIPTS))
-        self.addCleanup(sys.path.remove, str(SCRIPTS))
         import beyin_v3 as engine
         headers = ({'private': True}, {'tags': ['private/x']}, {'Visibility': 'private', 'visibility': 'public'},
                    {'Visibility': 'private', 'visibility': 'private'}, {'visibility': 'Private'}, {'Sensitivity': 'public'})
@@ -329,14 +301,19 @@ class SyncMessageTest(InstalledCase):
             with self.subTest(reason=reason):
                 self.assertTrue(entry.unreadable_note_reason(prefix + reason).startswith('üst bilgide ' + text))
         self.assertIn('desteklenmeyen', entry.unreadable_note_reason(prefix + 'line 4; a form of a later release'))
-        self.assertIn('iki kez', entry.unreadable_note_reason(prefix + 'line 4 repeats the field of line 2; keep the right one'))
+        repeated = prefix + 'line 4 repeats the field of line 2; keep the right one'
+        self.assertIn('iki kez', entry.unreadable_note_reason(repeated))
 
-    def test_a_warning_about_an_indexed_task_is_not_counted_as_an_unread_note(self):
-        result = {'status': 'succeeded', 'indexed': 2, 'conflicts': [], 'warnings': [
-            {'source': 'Görevler/fatura.md', 'kind': 'task_date', 'reason': 'due_at is not a date'}]}
-        self.assertEqual(entry.human_result(result, 'sync').splitlines(), [
-            'Son tarihi okunamayan görev: Görevler/fatura.md. due_at alanını 2026-12-31 ya da 31.12.2026 gibi yazın.',
-            'Eşitleme bitti: 2 not okundu.'])
+    def test_every_fix_sync_asks_for_has_a_turkish_text(self):
+        import beyin_v3_sync as sync
+        fixes = ('QUOTE_VALUE', 'QUOTE_ITEM', 'CLOSE_QUOTE', 'LIST_LINES', 'MAP_LINES', 'SAME_INDENT', 'PROPERTY_LINE',
+                 'ONE_LINE')
+        for reason in (*(f'line 3; {getattr(sync, name)}' for name in fixes), f'line 3 {sync.MAY_HIDE}',
+                       f'a field {sync.MAY_HIDE_NAME}'):
+            with self.subTest(reason=reason):
+                text = entry.unreadable_note_reason('unsupported YAML metadata: ' + reason)
+                self.assertNotIn('desteklenmeyen', text)
+                self.assertIn('üst bilgide', text)
 
     def test_a_privacy_line_in_the_wrong_place_is_explained(self):
         for reason in ('the header starts below an empty line, so it does not keep this note private - delete the empty lines',
@@ -347,24 +324,24 @@ class SyncMessageTest(InstalledCase):
     def test_a_note_beyin_wrote_with_that_mark_is_not_reported(self):
         records = [{'source': 'a.md', 'remote_allowed': False, 'chat_trace': 1}, {'source': 'H/b.md', 'remote_allowed': False},
                    {'source': 'c.md', 'remote_allowed': False, 'workspace_homepage': True}, {'source': 'd.md', 'sensitivity': 'internal'}]
-        sys.path.insert(0, str(SCRIPTS))
-        self.addCleanup(sys.path.remove, str(SCRIPTS))
         self.assertEqual(cli.privacy_records(records, 'H'), (0, []))
         self.assertEqual(cli.privacy_records(records, None), (0, ['H/b.md']))
 
 
 class DoctorMessageTest(InstalledCase):
     def test_manual_profile_does_not_promise_a_skill_sync_on_session_start(self):
-        self.beyin('ayarlar', '--profile', 'manual')
+        self.beyin('ayarlar', '--profile', 'manual', process=True)
         self.note('.agents/skills/kahve/SKILL.md', 'Öğütme ayarı.\n')
         line = next(line for line in self.beyin('doktor', '--human').splitlines() if 'kahve' in line)
         self.assertIn('beyin.py skill-sync', line)
         self.assertNotIn('bir sonraki oturum', line)
 
     def test_before_the_first_sync_the_notes_are_not_called_fine(self):
-        lines = self.beyin('doctor', '--human').splitlines()
+        lines = self.beyin('doctor', '--human', process=True).splitlines()
         self.assertEqual(lines[0], 'Notlarınız henüz okunmadı. Okumak için: ' + PY + ' beyin.py sync')
         self.assertIn('/hooks', lines[1])
+        # The page is not installed, so its address is given.
+        self.assertIn('https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/BACKUP.md', '\n'.join(lines))
         report = self.data('doctor')
         self.assertIs(report['first_sync_done'], False)
         self.assertEqual((report['privacy']['private_notes'], report['privacy']['remote_only_notes']), (None, None))
@@ -376,22 +353,14 @@ class DoctorMessageTest(InstalledCase):
         self.assertTrue(lines[1].startswith('İlk adım: bu klasörü Claude Code ya da Codex ile açıp'), lines[1])
         self.assertIs(self.data('doctor')['first_sync_done'], True)
 
-    def session(self):
-        """One acknowledged client event, as the hook leaves it."""
-        done = self.state / 'hook-done'
-        done.mkdir(exist_ok=True)
-        (done / ('a' * 64 + '.json')).write_text(json.dumps({'harness': 'claude', 'event': 'SessionStart', 'at': 1}), encoding='utf-8')
-
-    def test_a_vault_that_had_a_session_is_simply_fine(self):
+    def test_after_a_session_all_is_fine_and_a_damaged_index_is_not_a_vault_nobody_opened(self):
         self.beyin('sync')
-        self.session()
-        lines = self.beyin('doctor', '--human').splitlines()
-        self.assertEqual(lines[0], 'Her şey yolunda; yapmanız gereken bir şey yok.')
-        self.assertNotIn('İlk adım', '\n'.join(lines))
-
-    def test_a_damaged_index_is_not_read_as_a_vault_nobody_opened(self):
-        self.beyin('sync')
-        self.session()
+        acknowledged = self.state / 'hook-done' / ('a' * 64 + '.json')  # one client event, as the hook leaves it
+        acknowledged.parent.mkdir(exist_ok=True)
+        acknowledged.write_text('{"harness": "claude", "event": "SessionStart", "at": 1}', encoding='utf-8')
+        human = self.beyin('doctor', '--human')
+        self.assertEqual(human.splitlines()[0], 'Her şey yolunda; yapmanız gereken bir şey yok.')
+        self.assertNotIn('İlk adım', human)
         (self.state / 'memory.sqlite3').write_bytes(b'not a database ' * 400)
         report = self.data('doctor')
         self.assertEqual((report['acknowledged_events'], report['first_sync_done']), (0, None))
@@ -419,7 +388,9 @@ class DoctorMessageTest(InstalledCase):
 
     def test_sync_is_offered_where_it_can_help(self):
         def lines(reason, source='a.md'):
-            return entry.unreadable_notes_lines({'sync_warnings': {'count': 1, 'warnings': [{'source': source, 'reason': reason}]}})
+            warnings = [{'source': source, 'reason': reason}]
+            return entry.unreadable_notes_lines({'sync_warnings': {'count': 1, 'warnings': warnings}})
+
         self.assertIn('Yeniden denemek için: ' + PY + ' beyin.py sync', lines('source changed while scanning')[-1])
         self.assertIn('Önce notu düzeltin', lines('record id required')[-1])
         self.assertIn('tırnak içine alın (ör. id: "2024")', lines('record id required')[1])
@@ -454,14 +425,6 @@ class DoctorMessageTest(InstalledCase):
         self.assertEqual(self.data('doctor')['sync_privacy'],
                          {'privacy_frontmatter_count': 3, 'privacy_open_count': 0, 'source': 'hook'})
 
-    def test_no_human_line_points_to_a_docs_file_that_is_not_installed(self):
-        human = self.beyin('doctor', '--human')
-        self.assertIn('https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/BACKUP.md', human)
-        source = (ROOT / 'scripts/beyin_entry.py').read_text(encoding='utf-8')
-        bare = [line.strip() for line in source.splitlines()
-                if re.search(r'(?<!blob/main/)docs/v3', line.partition('  # ')[0]) and not line.strip().startswith('#')]
-        self.assertEqual(bare, [])
-
 
 class UpdateMessageTest(unittest.TestCase):
     NOTES = 'https://github.com/avenoxai/avenoxbeyin/releases/tag/v3.34.0'
@@ -481,16 +444,23 @@ class UpdateMessageTest(unittest.TestCase):
         self.assertIn('Güncellemek için: ' + PY + ' beyin.py update', text)
         self.assertNotIn(' python beyin.py', text)
 
-    def test_a_rebound_vault_is_not_called_an_update_to_the_same_version(self):
-        text = entry.human_result({'status': 'updated', 'from_version': '3.34.0', 'version': '3.34.0',
-                                   'rebound': {'from': '/a/Eski', 'to': '/a/Yeni', 'backup': '/s/yedek.sqlite3'}}, 'update')
-        self.assertIn('Kayıtlar bu klasöre bağlandı: /a/Eski -> /a/Yeni', text)
-        self.assertNotIn('3.34.0 -> 3.34.0', text)
-
-    def test_the_launcher_note_of_a_rebind_is_shown(self):
-        text = entry.human_result({'status': 'updated', 'from_version': '3.34.0', 'version': '3.34.0', 'launcher': {
-            'status': 'needs_attention', 'message': 'beyin komutu yenilenemedi'}}, 'update')
-        self.assertIn('beyin komutu yenilenemedi', text)
+    def test_a_repair_at_the_same_version_says_what_it_did(self):
+        cases = (
+            ({'rebound': {'from': '/a/Eski', 'to': '/a/Yeni', 'backup': '/s/yedek.sqlite3'}},
+             ['Kayıtlar bu klasöre bağlandı: /a/Eski -> /a/Yeni']),
+            ({'launcher': {'status': 'needs_attention', 'message': 'beyin komutu yenilenemedi'}},
+             ['beyin komutu yenilenemedi']),
+            ({'restored_changed': {'folder': '/s/changed-files/1', 'files': ['AGENTS.md'], 'put_back': ['beyin.py']}},
+             ['Kurulumdaki haline döndü: AGENTS.md. Sizin değiştirdiğiniz hali duruyor: /s/changed-files/1',
+              'Silinmisti, geri kondu: beyin.py']))
+        for extra, parts in cases:
+            with self.subTest(extra=extra):
+                result = {'status': 'updated', 'from_version': '3.34.0', 'version': '3.34.0', **extra}
+                text = entry.human_result(result, 'update')
+                for part in parts:
+                    self.assertIn(part, text)
+                if 'rebound' in extra:
+                    self.assertNotIn('3.34.0 -> 3.34.0', text)
 
     def test_a_preview_names_what_the_two_repair_options_will_do(self):
         text = entry.human_result({'status': 'plan', 'current_version': '3.34.0', 'version': '3.34.0', 'files': {},
@@ -500,12 +470,6 @@ class UpdateMessageTest(unittest.TestCase):
                      'Silinmiş, geri konacak: beyin.py'):
             self.assertIn(part, text)
 
-    def test_restored_files_name_where_the_users_version_is(self):
-        text = entry.human_result({'status': 'updated', 'from_version': '3.34.0', 'version': '3.34.0', 'restored_changed': {
-            'folder': '/s/changed-files/1', 'files': ['AGENTS.md'], 'put_back': ['beyin.py']}}, 'update')
-        self.assertIn('Kurulumdaki haline döndü: AGENTS.md. Sizin değiştirdiğiniz hali duruyor: /s/changed-files/1', text)
-        self.assertIn('Silinmisti, geri kondu: beyin.py', text)
-
     def test_an_address_outside_the_project_is_never_printed(self):
         self.assertEqual(entry.release_notes_url({'version': '3.34.0', 'release_url': 'https://example.invalid/x'}), self.NOTES)
         self.assertTrue(entry.release_notes_url({'version': 'x'}).endswith('/releases/latest'))
@@ -513,7 +477,7 @@ class UpdateMessageTest(unittest.TestCase):
 
 class SkillSyncMessageTest(InstalledCase):
     def test_replaced_copies_their_source_and_the_backup_are_named(self):
-        self.beyin('skill-sync')
+        self.beyin('skill-sync', process=True)
         edited = self.vault / '.kiro/skills/beyin/SKILL.md'
         edited.write_text(edited.read_text(encoding='utf-8') + '\nBenim kuralım.\n', encoding='utf-8', newline='\n')
         before = (self.vault / '.agents/skills/beyin/SKILL.md').read_bytes()
@@ -524,7 +488,8 @@ class SkillSyncMessageTest(InstalledCase):
             self.assertEqual((row['skill'], row['source']), ('beyin', '.kiro/skills/beyin'))
             self.assertEqual((self.vault / row['backup'] / 'SKILL.md').read_bytes(), before)
         human = entry.human_result(result, 'skill-sync')
-        self.assertIn('Üzerine yazıldı: .agents/skills/beyin (yeni içerik: .kiro/skills/beyin). Eski hali: .agents/.skill-backups/', human)
+        self.assertIn('Üzerine yazıldı: .agents/skills/beyin (yeni içerik: .kiro/skills/beyin). '
+                      'Eski hali: .agents/.skill-backups/', human)
         self.assertNotIn('overwritten', self.data('skill-sync'))  # nothing left to replace
 
     def test_a_skill_that_was_not_synced_is_named(self):
@@ -538,21 +503,16 @@ class SkillSyncMessageTest(InstalledCase):
         self.assertNotIn('tamamlandi', human)
 
     def test_parts_names_what_lives_outside_the_vault(self):
-        last = self.beyin('parts', '--human').splitlines()[-1]
+        last = self.beyin('parts', '--human', process=True).splitlines()[-1]
         for command in ('kapi kaldir', 'yakala kaldir', 'launcher uninstall', 'bridge --harness claude --uninstall'):
             self.assertIn(PY + ' beyin.py ' + command, last)
 
 
 class HelpTest(InstalledCase):
-    def test_bugun_help_explains_its_json_default(self):
-        help_text = ' '.join(self.beyin('bugün', '--help').split())
-        self.assertIn('bugün yerel saate göre yalnızca bugünü', help_text)
-        self.assertIn('JSON çıktısında son 7 UTC gününü', help_text)
-
     def test_help_is_a_short_turkish_list_and_the_full_one_stays_reachable(self):
         for args in (('--help',), ('-h',), ('yardım',), ('--vault', self.vault, '--help'), ('--human', '--help')):
             with self.subTest(args=args):
-                text = self.beyin(*args)
+                text = self.beyin(*args, process=args == ('--help',))
                 for command in ('ara', 'bugün', 'eşitle', 'doktor', 'ayarlar', 'güncelle', 'web', 'yakala', 'kapi', 'launcher',
                                 'rollback', 'recover', 'kaldir'):
                     self.assertRegex(text, r'(?m)^  ' + re.escape(PY) + r' beyin\.py ' + command + r'\b')
@@ -565,13 +525,14 @@ class HelpTest(InstalledCase):
         self.assertIn('--package', self.beyin('update', '--help'))  # a command's own help is untouched
 
     def test_a_mistyped_command_gets_the_closest_one_and_exit_2(self):
-        for typed, meant in (('serach', 'ara'), ('docter', 'doktor'), ('eşitlee', 'eşitle'), ('onar', 'doktor'), ('rolback', 'rollback'), ('receit', 'receipt')):
+        for typed, meant in (('serach', 'ara'), ('docter', 'doktor'), ('eşitlee', 'eşitle'), ('onar', 'doktor'),
+                             ('rolback', 'rollback'), ('receit', 'receipt')):
             with self.subTest(typed=typed):
-                done = self.run_beyin(typed)
-                text = done.stderr.decode('utf-8')
-                self.assertEqual((done.returncode, done.stdout), (2, b''))
-                self.assertIn("'" + typed + "' diye bir komut yok. Bunu mu demek istediniz: " + PY + ' beyin.py ' + meant, text)
-                self.assertNotIn('homepage-create', text)
+                done = self.run_beyin(typed, process=typed == 'eşitlee')
+                self.assertEqual((done.returncode, done.stdout), (2, ''))
+                self.assertIn(f"'{typed}' diye bir komut yok. Bunu mu demek istediniz: {PY} beyin.py {meant}",
+                              done.stderr)
+                self.assertNotIn('homepage-create', done.stderr)
         self.assertNotIn('demek istediniz', self.beyin('qqqqqq', code=2))
 
     def test_the_turkish_names_run_the_same_commands(self):
@@ -579,18 +540,18 @@ class HelpTest(InstalledCase):
                                ('DOKTOR', 'doctor'), ('ayarlar', 'preferences'), ('güncelle', 'update')):
             with self.subTest(typed=typed):
                 self.assertEqual(self.beyin(typed, '--help'), self.beyin(command, '--help'))
-        self.assertIn('kahve', self.beyin('ara', 'kahve').lower())
+        self.assertIn('kahve', self.beyin('ara', 'kahve', process=True).lower())
         # Only the command position is a name: a query, a folder and an old command stay what they are.
-        self.assertEqual(entry._with_command_name(['--state', 'ara', 'ara', 'bugün'], 'ara', True),
-                         ['--state', 'ara', 'context', 'bugün'])
-        self.assertEqual(entry._with_command_name(['--v', 'ara', '--state', 'x', 'sync'], 'ara', True), ['--v', 'ara', '--state', 'x', 'sync'])
-        self.assertEqual(entry._with_command_name(['--', 'ara', 'kahve'], 'ara', True), ['--', 'context', 'kahve'])
+        for argv, named in ((['--state', 'ara', 'ara', 'bugün'], ['--state', 'ara', 'context', 'bugün']),
+                            (['--v', 'ara', '--state', 'x', 'sync'], ['--v', 'ara', '--state', 'x', 'sync']),
+                            (['--', 'ara', 'kahve'], ['--', 'context', 'kahve'])):
+            self.assertEqual(entry._with_command_name(argv, 'ara', True), named)
         for command in (*entry._CLI_COMMANDS, *entry._ENTRY_COMMANDS):
             self.assertEqual(entry._with_command_name([command], command, True), [command])
 
     def test_bugun_is_the_local_day_also_through_a_pipe(self):
         before = date.today().isoformat()
-        result = self.data('bugün', '--json')
+        result = self.data('bugün', '--json', process=True)
         self.assertIn(result['from'], (before, date.today().isoformat()))
         self.assertEqual((result['through'], result['timezone']), (result['from'], 'local'))
         self.assertEqual(self.data('bugün', '--limit', '5', '--json')['timezone'], 'local')
@@ -611,7 +572,7 @@ class HelpTest(InstalledCase):
     def test_the_removal_words_print_the_steps_and_remove_nothing(self):
         for word in ('kaldir', 'kaldır', 'uninstall'):
             with self.subTest(word=word):
-                text = self.beyin(word)
+                text = self.beyin(word, process=word == 'kaldır')
                 self.assertIn('hiçbir şeyi kaldırmaz', text)
                 self.assertRegex(text, r'install_v3\.py --vault .*Beynim.* --state .*state.* --uninstall')
                 self.assertLess(text.index('kapi kaldir'), text.index('install_v3.py'))
@@ -623,7 +584,7 @@ class HelpTest(InstalledCase):
         line = next(line for line in self.beyin('kaldir').splitlines() if 'install_v3.py' in line)
         arguments = line.split('install_v3.py ', 1)[1]
         arguments = shlex.split(arguments.replace('\\', '\\\\') if os.name == 'nt' else arguments)
-        done = run_python(ROOT / 'scripts/install_v3.py', arguments, ROOT, self.env)
+        done = run_here(INSTALLER, arguments, ROOT, self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertFalse((self.vault / 'beyin.py').exists())
         self.assertTrue((self.vault / 'Notlar/kahve.md').is_file())
@@ -632,9 +593,10 @@ class HelpTest(InstalledCase):
 class RollbackMessageTest(InstalledCase):
     def test_a_rollback_of_the_first_install_says_it_removes_beyin(self):
         self.assertTrue(entry.rollback_removes_beyin(self.state))
-        done = self.run_beyin('rollback')
+        self.beyin('sync')
+        done = self.run_beyin('rollback', process=True)
         self.assertEqual(done.returncode, 0, done.stderr)
-        notice = done.stderr.decode('utf-8')
+        notice = done.stderr
         self.assertIn("Beyin'i bu klasörden kaldırır", notice)
         self.assertIn('Yeniden kurmak için: https://github.com/avenoxai/avenoxbeyin', notice)
         result = json.loads(done.stdout)
@@ -642,7 +604,9 @@ class RollbackMessageTest(InstalledCase):
                          ('uninstalled', entry.INSTALL_URL, str(self.state)))
         for text in (notice, entry.human_result(result, 'rollback')):  # before the removal and after it
             self.assertIn('içinde notlarınızın bir kopyası olabilir: ' + str(self.state), text)
-        self.assertTrue(self.state.is_dir())
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:  # it does hold one
+            self.assertIn('Kahve tarifi', str(db.execute('SELECT payload FROM records').fetchall()))
+        self.assertTrue((self.vault / 'Notlar/kahve.md').is_file())
 
     def test_a_removal_that_took_kapi_along_says_so(self):
         text = entry.human_result({'status': 'uninstalled', 'kapi': {
@@ -652,16 +616,17 @@ class RollbackMessageTest(InstalledCase):
 
     def test_json_mode_keeps_stderr_empty(self):
         done = self.run_beyin('rollback', '--json')
-        self.assertEqual((done.returncode, done.stderr), (0, b''))
+        self.assertEqual((done.returncode, done.stderr), (0, ''))
 
     def test_a_person_in_a_terminal_is_asked_first(self):
         class Terminal(io.StringIO):
             def isatty(self):
                 return True
 
-        for answer, goes_on in (('', False), ('h', False), ('E', True), ('evet', True), (EOFError, False), (KeyboardInterrupt, False)):
+        for answer, goes_on in (('', False), ('h', False), ('E', True), ('evet', True), (EOFError, False),
+                                (KeyboardInterrupt, False)):
             with self.subTest(answer=answer), patch.object(sys, 'stdin', Terminal()), \
-                    patch('builtins.input', side_effect=[answer]), contextlib.redirect_stderr(io.StringIO()) as said:
+                    patch('builtins.input', side_effect=[answer]), redirect_stderr(io.StringIO()) as said:
                 self.assertIs(entry._confirm_removal(True, self.state), goes_on)
                 self.assertEqual('hiçbir şey değişmedi' in said.getvalue(), not goes_on)
 

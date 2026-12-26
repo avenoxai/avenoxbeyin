@@ -2,18 +2,21 @@
 its own copies, and a note the user meant to hide is never open without a word. Synthetic notes only."""
 import json
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+from v3_in_process import as_text, run_here
+from v3_package_helpers import ROOT, inherited_env, run_python
+
 SCRIPTS = ROOT / 'template/.claude/scripts'
-sys.path[:0] = [str(SCRIPTS), str(ROOT / 'tests')]
+sys.path.insert(0, str(SCRIPTS))
 
 import beyin_v3
+from beyin_v3_checkpoint import run_checkpoint
+import beyin_v3_hook
 import beyin_v3_sync
-from v3_package_helpers import inherited_env
 
 
 class NotesCase(unittest.TestCase):
@@ -32,12 +35,15 @@ class NotesCase(unittest.TestCase):
         path.write_text(text, encoding='utf-8', newline='\n')
         return path
 
-    def cli(self, *args, code=0):
-        proc = subprocess.run(
-            [sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault), '--state', str(self.state), *args],
-            capture_output=True, text=True, encoding='utf-8', timeout=120, env=inherited_env(BEYIN_V3_NO_SPAWN='1'))
-        self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
-        return proc
+    def script(self, path, *args, code=0, payload=None, process=False):
+        done = as_text((run_python if process else run_here)(
+            path, ['--vault', self.vault, '--state', self.state, *args], self.vault,
+            inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONIOENCODING='utf-8'), payload))
+        self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+        return done
+
+    def cli(self, *args, **options):
+        return self.script(ROOT / 'scripts/beyin_v3.py', *args, **options)
 
     def records(self):
         with self.engine.store._connect() as db:
@@ -47,18 +53,13 @@ class NotesCase(unittest.TestCase):
     def warnings(self, result, kind):
         return [warning for warning in result['warnings'] if warning.get('kind') == kind]
 
-
-    def hook(self, event, cwd=None, prompt='zirkon mutfak boyası hangi renk seçildi?'):
+    def hook(self, event, cwd=None, process=False):
         """The hook's context text for one event, after the queue was drained as its worker would."""
-        import beyin_v3_hook as hook
-        hook.drain_queue(self.vault, self.state)
-        payload = {'hook_event_name': event, 'session_id': 's', 'cwd': str(cwd or self.vault), 'prompt': prompt, 'source': 'startup'}
-        proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / 'beyin_v3_hook.py'), '--vault', str(self.vault), '--state', str(self.state),
-             '--harness', 'claude'], capture_output=True, text=True, encoding='utf-8', timeout=60, input=json.dumps(payload),
-            env=inherited_env(BEYIN_V3_NO_SPAWN='1'))
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        return json.loads(proc.stdout or '{}').get('hookSpecificOutput', {}).get('additionalContext', '')
+        beyin_v3_hook.drain_queue(self.vault, self.state)
+        payload = {'hook_event_name': event, 'session_id': 's', 'cwd': str(cwd or self.vault), 'source': 'startup',
+                   'prompt': 'zirkon mutfak boyası hangi renk seçildi?'}
+        done = self.script(SCRIPTS / 'beyin_v3_hook.py', '--harness', 'claude', payload=payload, process=process)
+        return json.loads(done.stdout or '{}').get('hookSpecificOutput', {}).get('additionalContext', '')
 
 
 class CopiedNoteTest(NotesCase):
@@ -71,26 +72,29 @@ class CopiedNoteTest(NotesCase):
         self.engine.sync()
         self.write('tasks/siparis 1.md', self.TASK)  # Obsidian: "Make a copy"
 
+    def recap(self):
+        return json.dumps(json.loads(self.cli('recap').stdout), ensure_ascii=False)
+
     def test_the_rest_of_the_vault_still_answers(self):
         both = ['tasks/siparis 1.md', 'tasks/siparis.md']
         result = self.engine.sync()
         self.assertEqual((result['status'], result['conflicts'], result['indexed']), ('degraded', [], 1))
         self.assertEqual([(w['source'], w['id'], w['sources']) for w in self.warnings(result, 'duplicate_id')],
                          [(source, 'siparis', both) for source in both])
-        context = json.loads(self.cli('context', 'zirkon mutfak boyası').stdout)
+        context = json.loads(self.cli('context', 'zirkon mutfak boyası', process=True).stdout)
         self.assertEqual([record['source'] for record in context['records']], ['notes/boya.md'])
         self.assertEqual([w['sources'] for w in context['source_sync']['warnings']], [both, both])
-        self.cli('history', next(iter(self.records().values()))['id'])
-        self.cli('journey')
-        self.assertTrue(json.loads(self.cli('recap').stdout)['partial'])
+        self.cli('history', next(iter(self.records().values()))['id'], process=True)
+        self.cli('journey', process=True)
+        self.assertTrue(json.loads(self.cli('recap', process=True).stdout)['partial'])
         human = self.cli('recap', '--human').stdout
         self.assertIn('"tasks/siparis 1.md" notunun kimliği (id) başka bir notta da var', human)
 
     def test_the_prompt_hook_brings_notes_again(self):
-        import beyin_v3_hook as hook
-        hook.enqueue_event(self.vault, self.state, {'hook_event_name': 'UserPromptSubmit', 'session_id': 's'}, 'claude')
-        self.assertEqual(hook.drain_queue(self.vault, self.state)['pending'], 0)
-        self.assertIn('kırık beyaz', self.hook('UserPromptSubmit'))
+        event = {'hook_event_name': 'UserPromptSubmit', 'session_id': 's'}
+        beyin_v3_hook.enqueue_event(self.vault, self.state, event, 'claude')
+        self.assertEqual(beyin_v3_hook.drain_queue(self.vault, self.state)['pending'], 0)
+        self.assertIn('kırık beyaz', self.hook('UserPromptSubmit', process=True))
 
     def test_a_receipt_citing_a_copy_stays_withheld_and_another_is_written(self):
         self.engine.sync()
@@ -101,18 +105,17 @@ class CopiedNoteTest(NotesCase):
         self.write('ekler/plan.txt', 'plan')  # never indexed, and no copy of anything
         for ref in ('notes/boya.md', 'ekler/plan.txt'):
             self.assertEqual(self.engine.receipt('other ' + ref, 'Boya seçildi.', [ref], 'manual')['status'], 'succeeded')
-        self.assertNotIn('sipariş özeti', json.dumps(json.loads(self.cli('recap').stdout), ensure_ascii=False))
+        self.assertNotIn('sipariş özeti', self.recap())
 
     def test_receipts_of_the_original_are_withheld_until_the_copy_is_gone(self):
         copy = self.vault / 'tasks/siparis 1.md'
-        text = copy.read_text(encoding='utf-8')
         copy.unlink()
         self.engine.receipt('ilk', 'Zirkon tezgah ölçüldü.', ['tasks/siparis.md'], 'manual')
-        self.assertIn('tezgah ölçüldü', json.dumps(json.loads(self.cli('recap').stdout), ensure_ascii=False))
-        self.write('tasks/siparis 1.md', text)
-        self.assertNotIn('tezgah ölçüldü', json.dumps(json.loads(self.cli('recap').stdout), ensure_ascii=False))
+        self.assertIn('tezgah ölçüldü', self.recap())
+        self.write('tasks/siparis 1.md', self.TASK)
+        self.assertNotIn('tezgah ölçüldü', self.recap())
         copy.unlink()
-        self.assertIn('tezgah ölçüldü', json.dumps(json.loads(self.cli('recap').stdout), ensure_ascii=False))
+        self.assertIn('tezgah ölçüldü', self.recap())
         self.assertEqual(self.records()['tasks/siparis.md']['id'], 'siparis')
 
     def test_history_stays_closed_when_the_copied_note_is_private_now(self):
@@ -143,6 +146,16 @@ class CopiedNoteTest(NotesCase):
                 out = self.cli(*command)
                 self.assertNotIn('Terapi', out.stdout + out.stderr)
                 self.assertNotIn('terapi', out.stdout + out.stderr)
+        # Copies known by their file name, and a header with a broken escape.
+        for name in ('Seans (conflicted copy 2026-01-01)', 'Seans B', 'Seans B 2'):
+            self.write(f'Notlar/{name}.md', header('visibility: private'))
+        self.write('Notlar/Seans C.md', header('{"visibility": "private", "title": "\\ud800"}'))
+        self.write('Notlar/Liste (conflicted copy 2026-01-01).md', 'açık\n')
+        self.assertIn('Notlar/Seans', self.cli('sync').stdout)
+        self.assertIn('Liste', self.cli('context', 'zirkon').stdout)
+        for command in (('context', 'zirkon'), ('recap',)):
+            with self.subTest(command=command):
+                self.assertNotIn('Seans', self.cli(*command).stdout)
 
     def test_a_refused_note_that_hides_itself_is_not_named_to_agents(self):
         # The broken line keeps it out of the index anyway; its name is its title and must not reach an agent.
@@ -445,8 +458,7 @@ class PrivacyWordTest(NotesCase):
 
     def test_the_warning_reaches_doctor_as_a_count_without_the_title(self):
         self.write('notes/Terapi Seansi.md', header('visibilty: private'))
-        import beyin_v3_hook as hook
-        hook.drain_queue(self.vault, self.state)
+        beyin_v3_hook.drain_queue(self.vault, self.state)
         shown = json.loads(self.cli('doctor').stdout)
         self.assertEqual(shown['hook-health.json']['sync']['privacy_open_count'], 1)
         self.assertNotIn('Terapi', json.dumps(shown, ensure_ascii=False))
@@ -480,10 +492,10 @@ class HandEditedTaskTest(NotesCase):
         path = self.vault / 'tasks/fatura.md'
         path.write_text(path.read_text(encoding='utf-8') + 'Elle eklenen satır.\n', encoding='utf-8', newline='\n')
         request = self.write('istek.json', '{"id": "fatura", "expected_revision": 1, "changes": {"status": "done"}}')
-        unsynced = json.loads(self.cli('task-update', '--file', str(request), code=1).stderr)
+        unsynced = json.loads(self.cli('task-update', '--file', request, code=1, process=True).stderr)
         self.assertIn('the file was edited after the last sync', unsynced['message'])
         self.engine.sync()
-        error = json.loads(self.cli('task-update', '--file', str(request), code=1).stderr)
+        error = json.loads(self.cli('task-update', '--file', request, code=1).stderr)
         self.assertEqual(error['error'], 'RevisionConflict')
         self.assertIn('the current revision is 2; the file still says 1 because it was edited by hand', error['message'])
         with self.assertRaisesRegex(beyin_v3.RevisionConflict, 'the current revision is 2'):
@@ -606,11 +618,13 @@ class PrivateHandoverTest(NotesCase):
         (self.state / 'index.json').write_text('{"schema": 1, "excluded_dirs": ["Arşivlik"]}', encoding='utf-8')
         self.engine.sync()
 
-    def checkpoint(self, ref, dry_run=False):
-        from beyin_v3_checkpoint import run_checkpoint
-        request = {'card': dict(self.CARD), 'threads': [{'heading': 'Sağlık', 'next_step': 'Zirkon ilacını al.'}],
-                   'receipt': {'event_id': 'kart ' + ref, 'summary': 'Zirkon özeti.', 'refs': [ref]}}
-        return run_checkpoint(self.engine, self.vault, self.state, request, harness='claude', session='a' * 24, dry_run=dry_run)
+    def checkpoint(self, request, session='a' * 24, dry_run=False):
+        return run_checkpoint(self.engine, self.vault, self.state, request, harness='claude', session=session,
+                              dry_run=dry_run)
+
+    def request(self, ref):
+        return {'card': dict(self.CARD), 'threads': [{'heading': 'Sağlık', 'next_step': 'Zirkon ilacını al.'}],
+                'receipt': {'event_id': 'kart ' + ref, 'summary': 'Zirkon özeti.', 'refs': [ref]}}
 
     def companion(self):
         return ''.join((self.vault / '🔮 850-Companion' / name).read_text(encoding='utf-8') for name in ('Last-Session.md', 'Threads.md'))
@@ -621,30 +635,34 @@ class PrivateHandoverTest(NotesCase):
                     'Arşivlik/eski.md'):
             for dry_run in (True, False):
                 with self.subTest(ref=ref, dry_run=dry_run):
-                    result = self.checkpoint(ref, dry_run)
+                    result = self.checkpoint(self.request(ref), dry_run=dry_run)
                     for step in ('card', 'threads'):
                         self.assertEqual((result['steps'][step]['status'], result['steps'][step]['refs']), ('needs_attention', [ref]))
                         self.assertIn('was not written', result['steps'][step]['message'])
                     self.assertEqual(result['status'], 'partial')
                     self.assertEqual(self.companion(), before)
+        self.write('notes/öz.md', header('visibility: private'))
+        self.engine.sync()
+        for ref in ('[[öz]]', '[[notes/öz|benim]]', 'notes/öz.md#baslik', unicodedata.normalize('NFD', 'notes/öz.md')):
+            with self.subTest(ref=ref):  # another spelling of a private note
+                request = self.write('istek.json', json.dumps(self.request(ref)))
+                done = self.cli('checkpoint', '--file', request, '--harness', 'claude', process=ref == '[[öz]]')
+                self.assertEqual(json.loads(done.stdout)['steps']['card']['status'], 'needs_attention')
+                self.assertEqual(self.companion(), before)
 
     def test_a_chat_trace_about_a_private_note_is_not_made_searchable(self):
-        from beyin_v3_checkpoint import run_checkpoint
         for ref in ('notes/saglik.md', ' notes/saglik.md '):
             for dry_run in (True, False):
                 with self.subTest(ref=ref, dry_run=dry_run):
-                    result = run_checkpoint(self.engine, self.vault, self.state, {
-                        'chat_trace': 'Zirkon ilacı konuşuldu.', 'learn': [{'candidate': 'Zirkon.', 'source': ref}]},
-                        harness='claude', session='c' * 24, dry_run=dry_run)
+                    result = self.checkpoint({'chat_trace': 'Zirkon ilacı konuşuldu.',
+                                              'learn': [{'candidate': 'Zirkon.', 'source': ref}]}, 'c' * 24, dry_run)
                     self.assertEqual(result['steps']['chat_trace']['status'], 'needs_attention')
                     self.assertIn('was not written', result['steps']['chat_trace']['message'])
 
     def test_a_learning_from_a_private_note_stops_the_card_too(self):
-        from beyin_v3_checkpoint import run_checkpoint
         before = self.companion()
-        result = run_checkpoint(self.engine, self.vault, self.state, {
-            'card': dict(self.CARD), 'learn': [{'candidate': 'Zirkon ilacı akşam alınır.', 'source': 'notes/saglik.md'}]},
-            harness='claude', session='c' * 24)
+        learned = {'candidate': 'Zirkon ilacı akşam alınır.', 'source': 'notes/saglik.md'}
+        result = self.checkpoint({'card': dict(self.CARD), 'learn': [learned]}, 'c' * 24)
         self.assertEqual((result['status'], result['steps']['card']['refs']), ('failed', ['notes/saglik.md']))
         self.assertEqual(result['steps']['learn']['status'], 'error')
         self.assertEqual(self.companion(), before)
@@ -652,11 +670,9 @@ class PrivateHandoverTest(NotesCase):
     def test_an_open_note_and_a_card_on_its_own_are_written(self):
         for ref in ('notes/acik.md', 'notes/bozuk.md', 'AGENTS.md'):
             with self.subTest(ref=ref):
-                self.assertIn(self.checkpoint(ref)['steps']['card'], ('written', 'unchanged'))
+                self.assertIn(self.checkpoint(self.request(ref))['steps']['card'], ('written', 'unchanged'))
                 self.assertIn('zirkon ilacını', self.companion())
-        from beyin_v3_checkpoint import run_checkpoint
-        result = run_checkpoint(self.engine, self.vault, self.state, {'card': {'label': 'Kısa', 'body': 'Not düzenlendi.'}},
-                                harness='claude', session='b' * 24)
+        result = self.checkpoint({'card': {'label': 'Kısa', 'body': 'Not düzenlendi.'}}, 'b' * 24)
         self.assertEqual(result['steps']['card'], 'written')
 
 
