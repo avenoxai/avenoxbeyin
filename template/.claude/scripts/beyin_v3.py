@@ -2597,8 +2597,9 @@ class MemoryStore:
                     break
         elif (written := iso_date_text(current)) is not None:
             record["updated_at"] = written  # `20.12.2026` as text sorts before every ISO date
-        if (due := iso_date_text(record.get("due_at"))) is not None:
-            record["due_at"] = due  # every reader of the index compares ISO text; the note keeps its own
+        for field in ("due_at", "created_at", "review_at"):
+            if (written := iso_date_text(record.get(field))) is not None:
+                record[field] = written  # every reader of the index compares ISO text; the note keeps its own
         for field in ("project", "kind", "status", "updated_at"):
             # Obsidian writes a property nobody filled in as "project:": unset, not a wrong type.
             if field in record and record[field] is None:
