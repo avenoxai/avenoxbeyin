@@ -1184,7 +1184,7 @@ def _apply(engine, request, committed, finalize=None):
             engine._refuse_or(text, text, 1)  # outside the vault: with that refusal's own words
             raise ValueError('secret_filter rejected note-edit content; remove secrets before retrying')
         # hasattr: during a mixed-version update an older engine has no id check.
-        if raw is None and hasattr(engine, '_refuse_id_in_use') and not _index_excluded(engine, source):
+        if fields.get('id') != before.get('id') and hasattr(engine, '_refuse_id_in_use') and not _index_excluded(engine, source):
             record_id = fields.get('id')
             if isinstance(record_id, str):
                 with engine.store._connect() as db:

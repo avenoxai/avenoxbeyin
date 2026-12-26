@@ -515,6 +515,25 @@ class NoteEditTest(unittest.TestCase):
             self.engine.note_edit(request)
         self.assertFalse((self.state / 'receipt-reminders').exists())
 
+    def test_an_edit_may_not_give_a_note_the_id_of_another(self):
+        self.engine.note_create('notes/a.md', 'Zirkon bir', {'id': 'a-id'})
+        note = self.engine.note_create('notes/b.md', 'Zirkon iki', {'id': 'b-id'})
+        path = self.vault / 'notes/b.md'
+        before = path.read_bytes()
+        edit = lambda sha, old, new: self.engine.note_edit(
+            {'source': 'notes/b.md', 'expected_sha256': sha, 'edits': [{'old': old, 'new': new}]})
+        with self.assertRaisesRegex(ValueError, 'record id already in use'):
+            edit(note['sha256'], 'b-id', 'a-id')
+        self.assertEqual(path.read_bytes(), before)
+        self.assertFalse(list(self.vault.rglob('backups/*.json')))
+        self.assertEqual((self.engine.sync()['status'], self.engine.sync()['indexed']), ('succeeded', 2))
+        result = edit(note['sha256'], 'b-id', 'c-id')  # a free id is fine
+        self.assertEqual(result['status'], 'written')
+        # A copy that already shares the id stays editable, and may take its own id.
+        path.write_bytes(path.read_bytes().replace(b'c-id', b'a-id'))
+        result = edit(hashlib.sha256(path.read_bytes()).hexdigest(), 'a-id', 'b-id')
+        self.assertEqual((result['status'], self.engine.sync()['status']), ('written', 'succeeded'))
+
     def test_a_new_note_may_not_take_a_record_id_in_use(self):
         # Two sources with one id are both quarantined: the write would take the old note, or an
         # overdue task, out of the index.
