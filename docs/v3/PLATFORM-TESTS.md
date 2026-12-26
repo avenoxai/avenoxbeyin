@@ -97,7 +97,9 @@ sınırı) yanıt `{"decision":"stop"}` olur: kayıt ve hatırlatma yapılmaz, d
 yazılmamışsa normal `Stop` bir kez `{"decision":"continue"}` döner; `--context-fill on` açıksa en yeni
 `PLANNER_RESPONSE` doluluk eşiğini aştığında da döner. Devam ettirilmiş `Stop` (`continuationActive` true
 veya `executionNum` 0'dan büyük) yeniden sormaz; diğer her durumda, atlanan ve hatalı yollar dahil, yanıt
-`{"decision":"stop"}` olur. İç içe ajan mesaj metniyle değil alanlarla ayrılır: `lastUserInput` boşsa ve
+`{"decision":"stop"}` olur. `rootConversationId` ile `conversationId` farklıysa olay bir alt ajanındır: alt ajan
+bağlam almaz, `Stop` ondan makbuz istemez, yazdığı dosya ana konuşmaya sayılır. Bu alan yoksa iç içe ajan
+mesaj metniyle değil öbür alanlarla ayrılır: `lastUserInput` boşsa ve
 `transcriptPath` içinde `PLANNER_RESPONSE` olup `USER_INPUT` yoksa `Stop` sessiz kalır (uyanma turunu
 `PreInvocation` `initialNumSteps` ile ayırır). 2 MB'ı aşan transcript'in ilk 64 KB'ı ile son 2 MB'ı satır
 sınırından okunur; arada okunmamış adım kalırsa veya dosya güvenle okunamazsa `Stop` turu sayar.

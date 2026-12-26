@@ -1601,6 +1601,23 @@ class BridgeTest(unittest.TestCase):
         self.assertIn('--harness antigravity', reminder['reason'])
         self.assertEqual(self.agy_run(stop_command, stop), {'decision': 'stop'})
 
+    def test_antigravity_subagent_edit_is_asked_of_the_main_conversation(self):
+        config = self.agy_config()
+        base = dict(rootConversationId='agy-main', workspacePaths=[str(self.project)], lastUserInput='edit it')
+        child = dict(base, conversationId='agy-child')
+        start = config['SessionStart'][0]['command']
+        self.assertEqual(self.agy_run(start, dict(child, hookEventName='SessionStart')), {})
+        self.assertEqual(self.agy_run(config['PreInvocation'][0]['command'],
+                                      dict(child, hookEventName='PreInvocation', invocationNum=0)), {})
+        tool = {'name': 'write_file', 'args': {'Path': str(self.project / 'app.py')}}
+        self.assertEqual(self.agy_run(config['PostToolUse'][0]['hooks'][0]['command'],
+                                      dict(child, hookEventName='PostToolUse', error='', toolCall=tool)), {})
+        stop = dict(hookEventName='Stop', fullyIdle=True, continuationActive=False)
+        self.assertEqual(self.agy_run(config['Stop'][0]['command'], dict(child, **stop)), {'decision': 'stop'})
+        self.assertEqual(self.queued(), [])
+        asked = self.agy_run(config['Stop'][0]['command'], dict(base, conversationId='agy-main', **stop))
+        self.assertEqual(asked['decision'], 'continue')
+
     def test_antigravity_kaydetme_closes_the_receipt_reminder(self):
         config = self.agy_config()
         run = {name: config[name][0]['command'] for name in ('SessionStart', 'PreInvocation', 'Stop')}

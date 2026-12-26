@@ -1538,6 +1538,14 @@ def antigravity_latest_checkpoint(transcript_path):
     return latest
 
 
+def antigravity_subagent_root(payload):
+    """The main conversation of a sub-agent's event, or None. Antigravity names it in every event."""
+    root = payload.get('rootConversationId')
+    if (isinstance(root, str) and root and root != payload.get('conversationId')
+            and os.environ.get('BEYIN_V3_FILTER_HARNESS_TURNS') != '0'):
+        return root
+
+
 def _antigravity_nonhuman_turn(payload, event):
     if os.environ.get('BEYIN_V3_FILTER_HARNESS_TURNS') == '0':
         return False
@@ -2397,6 +2405,13 @@ def main(*, grant_origin=None, gate=None):
         antigravity_compacted = False
         native_start = False
         if args.harness == "antigravity":
+            # The bridge has already answered this for the session it forwards.
+            main_id = None if args.metadata_only else antigravity_subagent_root(payload)
+            if main_id:
+                if event != "PostToolUse":
+                    print(quiet(args.harness, event))
+                    return
+                payload["conversationId"] = main_id  # the main conversation owes the receipt for this write
             conversation = payload.get("conversationId")
             # The per-conversation marker is kept only for a conversation this hook serves: never
             # for the global bridge's forward (--metadata-only, the bridge keeps its own), a skipped

@@ -2117,10 +2117,16 @@ def _main(argv=None):
         opt_out = opened = False
         if args.harness == 'antigravity':
             from beyin_v3_hook import (has_opt_out, antigravity_tool_input, antigravity_session_marker, antigravity_continued_stop,
-                                       antigravity_abnormal_stop, _antigravity_nonhuman_start, _antigravity_nonhuman_turn)
+                                       antigravity_abnormal_stop, antigravity_subagent_root, _antigravity_nonhuman_start,
+                                       _antigravity_nonhuman_turn)
             native = args.native_event or payload.get('hookEventName')
             if native == 'Stop':
                 quiet = '{"decision":"stop"}'
+            main_id = antigravity_subagent_root(payload)
+            if main_id:
+                if native != 'PostToolUse':
+                    print(quiet); return 0
+                payload['conversationId'] = main_id  # the main conversation owes the receipt for this write
             conversation = payload.get('conversationId')
             # Keyed like the receipt session: one conversation id in two projects is two sessions.
             marker = (antigravity_session_marker(state, json.dumps(['bridge', conversation, payload.get('workspacePaths')]))

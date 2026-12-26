@@ -875,7 +875,11 @@ def semantic_unchanged(name, baseline, current, previous, kept=(), user_excluded
         if name in (".claude/settings.local.json", ".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json"):
             def owned(raw):
                 data = json.loads(raw)
-                if name == ".agents/hooks.json": return data.get("beyin-v3")
+                if name == ".agents/hooks.json":
+                    group = data.get("beyin-v3")
+                    if isinstance(group, dict):
+                        group.pop("enabled", None)  # Antigravity's own on/off switch is the user's choice
+                    return group
                 if name == ".codex/hooks.json":
                     # Treat only the bounded opening opt-in as user configuration.
                     for group in data.get("hooks", {}).get("SessionStart", []):
@@ -2055,7 +2059,8 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                                        or ".agents/hooks.json" in manifest.get("files", {})):
             add(".agents/hooks.json", jbytes(data))
     else:
-        managed = {}
+        group = data.get("beyin-v3")
+        managed = {"enabled": group["enabled"]} if isinstance(group, dict) and "enabled" in group else {}
         # SessionStart runs once per conversation; PreInvocation's invocationNum restarts at 0 on every
         # user message, so it serves per-message retrieval (#903). PostToolUse is the one grouped event:
         # its handlers sit under a tool-name matcher (the hook's ANTIGRAVITY_EDIT_MATCHER).
