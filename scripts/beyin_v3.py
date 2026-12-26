@@ -3972,8 +3972,10 @@ def main(argv=None, return_result=False, outside_check=True):
                         refuse_other(seen.setdefault(record["id"], engine._json(record)), record)
                     index = None
                     with store._connect() as db:
-                        for index, record in enumerate(validated):
+                        for place, record in enumerate(validated):
+                            index = None  # an index that cannot be read is no record's fault
                             old = db.execute("SELECT payload FROM records WHERE id=?", (record["id"],)).fetchone()
+                            index = place
                             if old:
                                 refuse_other(old[0], record)
                     for index, record in enumerate(payload):
