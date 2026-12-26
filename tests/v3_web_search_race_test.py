@@ -73,7 +73,7 @@ const document = {
   addEventListener(name, handler) { this[name] = handler; },
 };
 const pending = [];
-const fetch = url => url === '/api/durum'
+const fetch = url => url === './api/durum'
   ? Promise.resolve({ ok: true, json: async () => ({ kasa: 'sentetik', bosta_kapanma_dk: 30 }) })
   : new Promise((resolve, reject) => pending.push({ url, resolve, reject }));
 
@@ -100,11 +100,11 @@ async function main() {
   // 1) Overlapping searches must not concatenate/overwrite with stale results.
   queryInput.value = 'eski';
   form.dispatch('submit', { preventDefault() {} });
-  const reqOld = next('/api/ara?q=eski');
+  const reqOld = next('./api/ara?q=eski');
 
   queryInput.value = 'yeni';
   form.dispatch('submit', { preventDefault() {} });
-  const reqNew = next('/api/ara?q=yeni');
+  const reqNew = next('./api/ara?q=yeni');
 
   respond(reqNew, { sonuclar: [
     { id: 'rec-new', baslik: 'Yeni Kayıt', kaynak: 'notes/new.md', tur: 'note', ozet: 'güncel' },
@@ -123,9 +123,9 @@ async function main() {
 
   // 2) Overlapping previews must keep the newest clicked record's title and text.
   results.children[0].dispatch('click');
-  const prevOld = next('/api/kayit?id=rec-new');
+  const prevOld = next('./api/kayit?id=rec-new');
   results.children[1].dispatch('click');
-  const prevNew = next('/api/kayit?id=rec-other');
+  const prevNew = next('./api/kayit?id=rec-other');
 
   respond(prevNew, { id: 'rec-other', baslik: 'Diğer Kayıt', kaynak: 'notes/other.md', metin: 'GÜNCEL METİN', kisaltildi: false });
   await flush();
@@ -139,18 +139,18 @@ async function main() {
   function navigate(hash) {
     window.location.hash = hash;
     window.hashchange();
-    if (hash === '#makbuzlar') { respond(next('/api/makbuzlar'), { makbuzlar: [], toplam: 0, gun: 14 }); }
+    if (hash === '#makbuzlar') { respond(next('./api/makbuzlar'), { makbuzlar: [], toplam: 0, gun: 14 }); }
   }
   queryInput.value = 'izmir';
   form.dispatch('submit', { preventDefault() {} });
-  const search = next('/api/ara?q=izmir');
+  const search = next('./api/ara?q=izmir');
   navigate('#makbuzlar');
   respond(search, { sonuclar: [{ id: 'izmir', baslik: 'İzmir', kaynak: 'İzmir.md' }] });
   await flush();
   navigate('#arama');
   assert.match(results.text(), /İzmir/);
   results.children[0].dispatch('click');
-  const detail = next('/api/kayit?id=izmir');
+  const detail = next('./api/kayit?id=izmir');
   navigate('#makbuzlar');
   navigate('#arama');
   respond(detail, { baslik: 'İzmir', kaynak: 'İzmir.md', metin: 'Çeşme' });
