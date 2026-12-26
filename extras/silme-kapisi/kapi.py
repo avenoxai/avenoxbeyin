@@ -821,10 +821,15 @@ def powershell(args, d, giris):
     giris.calissin(d, govde=False)
 
 
+# cmd'nin komut önüne koyduğu koşul ve döngü: if exist build rd ..., for /d %i in (*) do rd ...
+_CMD_ON = re.compile(r'''(^|[&|(])\s*@?(?:(?:if\s+(?:/i\s+)?(?:not\s+)?exist\s+(?:"[^"]*"|\S+)|for\s[^&|]*?\sdo)\s+)+\(?''',
+                     re.IGNORECASE)
+
+
 def cmd(args, d, giris):
     """cmd /c ve /k ardındaki komut; Git Bash'te //c yazılır."""
     yer = next((i for i, s in enumerate(args) if re.fullmatch(r'//?[ck]', s.yazi, re.IGNORECASE)), len(args))
-    _ps_metni_denetle(' '.join(s.yazi for s in args[yer + 1:]), d)
+    _ps_metni_denetle(_CMD_ON.sub(r'\1', ' '.join(s.yazi for s in args[yer + 1:])), d)
     argumanlari_denetle(args, d)
     giris.calissin(d, govde=False)
 

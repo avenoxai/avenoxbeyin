@@ -303,9 +303,12 @@ class SilmeKapisiTest(unittest.TestCase):
     def test_a_windows_command_behind_cmd_stops_only_when_it_destroys(self):
         self.hepsi(['cmd /c rmdir /s /q klasor', 'cmd //c "rd /s /q data"', 'cmd.exe /c "del /f /q notlar.md"', 'cmd /C erase notlar.md',
                     'cmd /k rd /s /q data', 'cmd /c "echo ok & del notlar.md"', 'cmd.exe /c rmdir /s /q "C:\\my folder\\data"',
-                    'cmd /c git reset --hard', 'cmd /c "git clean -fd"', 'cmd /c powershell -Command "Remove-Item -Recurse data"'], True)
+                    'cmd /c git reset --hard', 'cmd /c "git clean -fd"', 'cmd /c powershell -Command "Remove-Item -Recurse data"',
+                    'cmd /c "if exist build rd /s /q build"', 'cmd /c "cd a & if not exist \\"b c\\" (del x.txt)"',
+                    'cmd /c "for /d %i in (*) do if exist %i rd /s /q %i"'], True)
         self.hepsi(['cmd /c dir', 'cmd /c git status', 'cmd /c echo del notlar.md', 'cmd //c "mklink /J a b"', 'cmd /c start index.html',
-                    'cmd /c npm run build', 'cmd /c "type del.txt"', 'cmd'], False)
+                    'cmd /c npm run build', 'cmd /c "type del.txt"', 'cmd', 'cmd /c "if exist build echo rd"',
+                    'cmd /c "for %i in (*.txt) do type %i"'], False)
         self.assertEqual(kapi.neden('cmd /c del notlar.md', CWD), 'Windows komutuyla silme')
 
     def test_harmless_commands_pass(self):
