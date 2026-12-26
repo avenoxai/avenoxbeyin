@@ -666,6 +666,24 @@ class InboxReportTest(unittest.TestCase):
         self.assertEqual((doctor_rows['Inbox']['notes'], doctor_rows['Inbox']['oldest_days']), (1, 20))
         self.assertTrue(doctor_rows['Inbox']['attention'])
 
+    def test_skips_nested_sensitive_subfolders(self):
+        folder = self.vault / '000-Inbox'
+        normal = folder / 'normal.md'
+        normal.parent.mkdir(parents=True, exist_ok=True)
+        normal.write_text('# normal\n', encoding='utf-8')
+        os.utime(normal, (self.now, self.now))
+        for relative in ('Kasa/sifreler.md', 'Alt/Şifreler/gizli.md'):
+            secret = folder / relative
+            secret.parent.mkdir(parents=True, exist_ok=True)
+            secret.write_text('---\ncreated: 2025-01-01\n---\n# gizli\n', encoding='utf-8')
+            old = self.now - 60 * 86400
+            os.utime(secret, (old, old))
+        report = hygiene.inbox_report(self.vault, self.state, max_items=10, max_days=7, now=self.now)
+        rows = {row['folder']: row for row in report['folders']}
+        self.assertEqual(rows['000-Inbox']['notes'], 1)
+        self.assertEqual(rows['000-Inbox']['oldest_days'], 0)
+        self.assertFalse(rows['000-Inbox']['attention'])
+
     def test_doctor_shows_it_only_after_opt_in_and_keeps_hygiene_json_untouched(self):
         default = json.loads(self.cli('doctor').stdout)
         self.assertEqual(default['inbox'], {'enabled': False})

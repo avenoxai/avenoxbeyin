@@ -997,7 +997,8 @@ def inbox_report(vault, state=None, max_items=10, max_days=7, now=None, folders=
 
         for directory, subfolders, files in os.walk(entry, onerror=unreadable):
             subfolders[:] = sorted(sub for sub in subfolders
-                                   if not sub.startswith('.') and not (Path(directory) / sub).is_symlink())
+                                   if not sub.startswith('.') and not (Path(directory) / sub).is_symlink()
+                                   and not sensitive_excluded(sub))
             for file in sorted(files):
                 path = Path(directory) / file
                 if not file.lower().endswith('.md') or file.startswith('.') or path.is_symlink():
