@@ -397,7 +397,8 @@ def _gitattributes_summary(vault):
             receipts_no_text = receipts_no_text or '-text' in attributes or 'eol=lf' in attributes
         elif pattern == archive_pattern:
             archive_no_text = archive_no_text or '-text' in attributes
-            archive_union_conflict = archive_union_conflict or 'merge=union' in attributes
+            if merge:
+                archive_union_conflict = merge[-1] == 'merge=union'
     missing_union = [rule for rule in _UNION_RULES if rule not in union_rules]
     return {
         'exists': exists,
