@@ -20,6 +20,7 @@ sorusuna ajan her zaman evet diyebilir; gerçek bir cümle göstermek için iste
 - `systemctl stop/disable/mask`, `crontab -r`, diske yazan `dd` (`of=/dev/sda`)
 - `DROP TABLE/DATABASE`, `DELETE FROM`, `TRUNCATE TABLE`; `psql`, `mysql`, `mariadb` ve `duckdb` ile, ifadenin başındaysa `DROP SCHEMA` ve `TABLE` yazılmamış `TRUNCATE` da
 - `powershell` ya da `pwsh` ile `-Command` içinde ya da borudan gelen `Remove-Item`, `del`, `rd`, `Clear-Content`; `-WhatIf` ve geçici klasör serbesttir
+- çöp kutusunu boşaltma: `gio trash --empty`, `trash-empty`
 
 Komut önce sözcüklere ayrılır (`kabuk.py`), kural program adına ve argümanlara bakar. `$(...)`, ters tırnak ve tırnaksız
 heredoc içindeki komutlar ayrıca denetlenir.
