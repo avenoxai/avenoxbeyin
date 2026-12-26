@@ -13,8 +13,8 @@ import time
 import unicodedata
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from v3_package_helpers import inherited_env  # noqa: E402
+from v3_in_process import run_here
+from v3_package_helpers import inherited_env
 
 ROOT = Path(__file__).resolve().parents[1]
 DUVAR = ROOT / 'extras/kesin-sinirlar/duvar.py'
@@ -49,10 +49,27 @@ class KesinSinirlarTest(unittest.TestCase):
             with self.subTest(komut=komut):
                 self.assertEqual(self.bak(komut, **ek), beklenen)
 
+    def yazar(self, yol, arac='Write', alan='file_path', acik=HEPSI, serbest=()):
+        """Dosya aracının bu yola yazmasına verilen karar."""
+        olay = {'tool_name': arac, 'tool_input': {alan: str(yol)}, 'cwd': str(self.kasa)}
+        return duvar.karar(olay, acik, str(self.kasa), serbest)
+
+    def olay(self, komut):
+        return {'tool_name': 'Bash', 'tool_input': {'command': komut}, 'cwd': str(self.kasa)}
+
     def kanca(self, olay, *ek, kurallar=None):
+        """Kancayı istemci gibi, gerçek bir süreçte çalıştırır."""
         girdi = olay if isinstance(olay, bytes) else json.dumps(olay).encode()
-        return subprocess.run([sys.executable, str(DUVAR), 'kanca', '--kurallar', str(kurallar or self.kurallar), *ek],
+        return subprocess.run([sys.executable, str(DUVAR), 'kanca', '--kurallar', str(kurallar or self.kurallar),
+                               '--kasa', str(self.kasa), *ek],
                               input=girdi, capture_output=True, env=inherited_env(), timeout=60)
+
+    def kos(self, islem, *ek, olay=None, kurallar=None):
+        """Aynı komut, bu süreçte."""
+        return run_here(DUVAR, [islem, '--kurallar', kurallar or self.kurallar, *ek], self.root, inherited_env(), olay)
+
+    def cikis(self, komut):
+        return self.kos('kanca', '--kasa', self.kasa, olay=self.olay(komut)).returncode
 
     def test_destructive_git_stops(self):
         self.hepsi('git-destructive', (
@@ -278,19 +295,18 @@ class KesinSinirlarTest(unittest.TestCase):
                    arac='PowerShell')
 
     def test_file_tools(self):
-        def yaz(yol, arac='Write', alan='file_path', serbest=()):
-            olay = {'tool_name': arac, 'tool_input': {alan: str(yol)}, 'cwd': str(self.kasa)}
-            return duvar.karar(olay, HEPSI, str(self.kasa), serbest)
-        self.assertTrue(yaz(self.kasa / 'a.py'))
-        self.assertTrue(yaz(self.kasa / 'notlar/A.PY', 'Edit'))
-        self.assertTrue(yaz(self.kasa / 'a.ipynb', 'NotebookEdit', 'notebook_path'))
-        self.assertIsNone(yaz(self.kasa / 'a.md'))
-        self.assertIsNone(yaz(self.proje / 'a.py'))
-        self.assertIsNone(yaz(self.kasa / '.agents/skills/x/a.py'))
-        self.assertIsNone(yaz(self.kasa / 'Video-Motoru/a.py', serbest=['Video-Motoru']))
-        self.assertTrue(yaz(self.kasa / 'Video-Motoru-2/a.py', serbest=['Video-Motoru']))
-        self.assertIsNone(yaz(self.kasa / 'notlar/.araclar/a.py'))
-        self.assertTrue(yaz(self.kasa / '.yardimci.py'))  # noktayla başlayan dosya, klasör değil
+        for yol, ek in (('a.py', {}), ('notlar/A.PY', {'arac': 'Edit'}),
+                        ('a.ipynb', {'arac': 'NotebookEdit', 'alan': 'notebook_path'}),
+                        ('Video-Motoru-2/a.py', {'serbest': ['Video-Motoru']}),
+                        ('.yardimci.py', {})):  # noktayla başlayan dosya, klasör değil
+            with self.subTest(yol=yol):
+                self.assertTrue(self.yazar(self.kasa / yol, **ek))
+        for yol, ek in (('a.md', {}), (self.proje / 'a.py', {}), ('.agents/skills/x/a.py', {}),
+                        ('Video-Motoru/a.py', {'serbest': ['Video-Motoru']}), ('notlar/.araclar/a.py', {}),
+                        ('a.py', {'acik': {'git-destructive'}})):
+            with self.subTest(yol=yol):
+                self.assertIsNone(self.yazar(self.kasa / yol, **ek))
+        self.assertIsNone(self.yazar('~/proje/a.py'))  # Write ~ işaretini açar: kasanın dışı
 
     def test_codex_apply_patch(self):
         def yama(*satirlar, cwd=None, acik=HEPSI):
@@ -316,20 +332,14 @@ class KesinSinirlarTest(unittest.TestCase):
 
     def test_codex_on_windows_sends_powershell_as_bash(self):
         # ` PowerShell'de satırı sürdürür, Bash'te komutu böler
-        olay = {'tool_name': 'Bash', 'cwd': str(self.kasa), 'tool_input': {'command': 'git push `\n --force'}}
-        self.assertEqual(self.kanca(olay, '--kasa', str(self.kasa)).returncode, 0)
-        self.assertEqual(self.kanca(olay, '--kasa', str(self.kasa), '--powershell').returncode, 2)
-
-    def test_event_with_a_powershell_bom_is_read(self):
-        olay = {'tool_name': 'Bash', 'cwd': str(self.kasa), 'tool_input': {'command': 'git push --force'}}
-        self.assertEqual(self.kanca(b'\xef\xbb\xbf' + json.dumps(olay).encode(), '--kasa', str(self.kasa)).returncode, 2)
+        olay = self.olay('git push `\n --force')
+        self.assertEqual(self.kanca(olay).returncode, 0)
+        self.assertEqual(self.kanca(olay, '--powershell').returncode, 2)
 
     def test_tilde_in_a_patch_may_be_a_folder_in_the_vault(self):
         olay = {'tool_name': 'apply_patch', 'cwd': str(self.kasa),
                 'tool_input': {'command': '*** Begin Patch\n*** Add File: ~/a.py\n+x\n*** End Patch'}}
         self.assertEqual(duvar.karar(olay, HEPSI, str(self.kasa)), ('no-code-in-vault', './~/a.py'))
-        yaz = {'tool_name': 'Write', 'cwd': str(self.kasa), 'tool_input': {'file_path': '~/proje/a.py'}}
-        self.assertIsNone(duvar.karar(yaz, HEPSI, str(self.kasa)))  # Write ~ işaretini açar: kasanın dışı
 
     def test_turkish_folder_names_match_in_either_unicode_form(self):
         nfc, nfd = (unicodedata.normalize(b, 'Müşteri Arşivi') for b in ('NFC', 'NFD'))
@@ -341,18 +351,20 @@ class KesinSinirlarTest(unittest.TestCase):
     def test_only_marked_guards_are_active(self):
         self.assertIsNone(self.bak('git push -f', acik={'no-code-in-vault'}))
         self.assertIsNone(self.bak('echo x > a.py', acik={'git-destructive'}))
-        yaz = {'tool_name': 'Write', 'tool_input': {'file_path': str(self.kasa / 'a.py')}, 'cwd': str(self.kasa)}
-        self.assertIsNone(duvar.karar(yaz, {'git-destructive'}, str(self.kasa)))
-        self.assertEqual(duvar.isaretler('```\n<!-- beyin-guard: git-destructive -->\n```\n- Force-push yok.\n'), [])
+
+    def test_a_marker_inside_a_code_block_is_an_example(self):
         isaret = '<!-- beyin-guard: git-destructive -->'
-        self.assertEqual(duvar.isaretler(f'````\n```\n{isaret}\n```\n{isaret}\n````\n{isaret}\n'), [(7, 'git-destructive')])
-        self.assertEqual(duvar.isaretler(f'```\n```py\n{isaret}\n```\n'), [])
-        self.assertEqual(duvar.isaretler(f'~~~\n```\n{isaret}\n~~~\n{isaret}\n'), [(5, 'git-destructive')])
-        # Satır içi kodla başlayan satır blok açmaz, altındaki işaret çalışır.
-        self.assertEqual(duvar.isaretler(f'```npm test``` ile doğrula\n{isaret}\n'), [(2, 'git-destructive')])
-        # Liste işaretinin satırında açılan blok kendi sonunda biter, sonraki işaret çalışır.
-        self.assertEqual(duvar.isaretler(f'1. ```bash\n   {isaret}\n   ```\n- Zorla push yok. {isaret}\n'), [(4, 'git-destructive')])
-        self.assertEqual(duvar.isaretler(f'```\n- ```\n{isaret}\n```\n{isaret}\n'), [(5, 'git-destructive')])
+        for metin, satirlar in (
+                (f'```\n{isaret}\n```\n- Force-push yok.\n', []), (f'```\n```py\n{isaret}\n```\n', []),
+                (f'````\n```\n{isaret}\n```\n{isaret}\n````\n{isaret}\n', [7]),
+                (f'~~~\n```\n{isaret}\n~~~\n{isaret}\n', [5]),
+                # Satır içi kodla başlayan satır blok açmaz, altındaki işaret çalışır.
+                (f'```npm test``` ile doğrula\n{isaret}\n', [2]),
+                # Liste işaretinin satırında açılan blok kendi sonunda biter, sonraki işaret çalışır.
+                (f'1. ```bash\n   {isaret}\n   ```\n- Zorla push yok. {isaret}\n', [4]),
+                (f'```\n- ```\n{isaret}\n```\n{isaret}\n', [5])):
+            with self.subTest(metin=metin):
+                self.assertEqual(duvar.isaretler(metin), [(satir, 'git-destructive') for satir in satirlar])
         # Blok liste maddesiyle birlikte biter. Kapanmamış blok ve üstü çizili yazı hiçbir duvarı kapatmaz.
         for once in ('- Örnek:\n- ```\n- git push\n- ```\n', '1. ```bash\n   git push --force\n2. Sonraki adım\n\n## Kurallar\n',
                      '- ```\n', '- ~~~Eski kural~~~ kalktı\n', '- [ ] ```bash\n  git push\n  ```\n', '```bash\ngit push\n- ```\n'):
@@ -367,71 +379,58 @@ class KesinSinirlarTest(unittest.TestCase):
             self.assertLess(time.monotonic() - basla, 2, satir[:20])
 
     def test_hook_exit_codes(self):
-        push = {'tool_name': 'Bash', 'tool_input': {'command': 'git push -f'}, 'cwd': str(self.kasa)}
-        sonuc = self.kanca(push, '--kasa', str(self.kasa))
+        push = self.olay('git push -f')
+        sonuc = self.kanca(push)
         self.assertEqual(sonuc.returncode, 2)
         self.assertIn('DUVAR (git-destructive)', sonuc.stderr.decode('utf-8'))
-        duz = {**push, 'tool_input': {'command': 'git push'}}
-        self.assertEqual(self.kanca(duz, '--kasa', str(self.kasa)).returncode, 0)
+        self.assertEqual(self.kanca(b'\xef\xbb\xbf' + json.dumps(push).encode()).returncode, 2)  # PowerShell BOM koyar
+        self.assertEqual(self.kanca(self.olay('git push')).returncode, 0)
         self.kurallar.write_text(METIN.replace('<!-- beyin-guard: git-destructive -->', ''), encoding='utf-8')
-        self.assertEqual(self.kanca(push, '--kasa', str(self.kasa)).returncode, 0)
+        self.assertEqual(self.kanca(push).returncode, 0)
 
     def test_a_rules_file_saved_as_ansi_or_utf16_keeps_its_walls(self):
-        push = {'tool_name': 'Bash', 'tool_input': {'command': 'git push -f'}, 'cwd': str(self.kasa)}
-        for kodlama in ('cp1254', 'utf-16'):
+        metin = METIN.replace('Kod yok.', 'Kod yazılmaz, işte bu.')
+        for kodlama in ('cp1254', 'utf-16', 'utf-16-le', 'utf-16-be'):  # son ikisi BOM koymaz
             with self.subTest(kodlama):
-                self.kurallar.write_bytes(METIN.replace('Kod yok.', 'Kod yazılmaz, işte bu.').encode(kodlama))
-                sonuc = self.kanca(push, '--kasa', str(self.kasa))
-                self.assertEqual(sonuc.returncode, 2, sonuc.stderr)
-                durum = subprocess.run([sys.executable, str(DUVAR), 'durum', '--kurallar', str(self.kurallar)],
-                                       capture_output=True, env=inherited_env(), timeout=60)
-                self.assertIn('no-code-in-vault: işaretli (satır 3)', durum.stdout.decode('utf-8'))
+                self.kurallar.write_bytes(metin.encode(kodlama))
+                self.assertEqual(self.cikis('git push -f'), 2)
+                if kodlama in ('cp1254', 'utf-16'):
+                    self.assertIn('no-code-in-vault: işaretli (satır 3)', self.kos('durum').stdout.decode('utf-8'))
         self.kurallar.write_bytes('- Force-push yok, işaretsiz.\n'.encode('cp1254'))
-        self.assertEqual(self.kanca(push, '--kasa', str(self.kasa)).returncode, 0)
-
-    def test_a_utf16_rules_file_without_a_bom_does_not_drop_its_walls_silently(self):
-        push = {'tool_name': 'Bash', 'tool_input': {'command': 'git push -f'}, 'cwd': str(self.kasa)}
-        for kodlama in ('utf-16-le', 'utf-16-be'):
-            with self.subTest(kodlama):
-                self.kurallar.write_bytes(METIN.replace('Kod yok.', 'Kod yazılmaz, çünkü.').encode(kodlama))
-                self.assertEqual(self.kanca(push, '--kasa', str(self.kasa)).returncode, 2)
+        self.assertEqual(self.cikis('git push -f'), 0)
 
     def test_own_failure_is_visible_but_does_not_block(self):
-        olay = {'tool_name': 'Bash', 'tool_input': {'command': 'ls'}}
+        ls = self.olay('ls')
         for ad, sonuc in {
-            'bozuk stdin': self.kanca(b'{', '--kasa', str(self.kasa)),
-            'kural dosyası yok': self.kanca(olay, '--kasa', str(self.kasa), kurallar=self.root / 'yok.md'),
-            'eksik --kasa': self.kanca(olay),
-            'bilinmeyen bayrak': self.kanca(olay, '--yok'),
+            'bozuk stdin': self.kanca(b'{'),
+            'kural dosyası yok': self.kanca(ls, kurallar=self.root / 'yok.md'),
+            'eksik --kasa': self.kos('kanca', olay=ls),
+            'bilinmeyen bayrak': self.kanca(ls, '--yok'),
         }.items():
             with self.subTest(ad):
-                self.assertEqual(sonuc.returncode, 1)
+                self.assertEqual(sonuc.returncode, 1)  # 2 olsaydı araç çağrısı engellenirdi
                 self.assertTrue(sonuc.stderr)
 
     def test_unreadable_rules_name_the_file_and_the_next_step(self):
-        olay = {'tool_name': 'Bash', 'tool_input': {'command': 'git push -f'}, 'cwd': str(self.kasa)}
         klasor = self.root / 'klasor.md'
         klasor.mkdir()
         for yol, neden in ((klasor, 'klasör.'), (self.root / 'yok.md', 'bulunamadı.')):
-            durum = subprocess.run([sys.executable, str(DUVAR), 'durum', '--kurallar', str(yol)],
-                                   capture_output=True, env=inherited_env(), timeout=60)
-            for sonuc in (durum, self.kanca(olay, '--kasa', str(self.kasa), kurallar=yol)):
+            for sonuc in (self.kos('durum', kurallar=yol),
+                          self.kos('kanca', '--kasa', self.kasa, olay=self.olay('git push -f'), kurallar=yol)):
                 with self.subTest(yol.name):
                     hata = sonuc.stderr.decode('utf-8')
-                    self.assertEqual(sonuc.returncode, 1)  # 2 olsaydı araç çağrısı engellenirdi
+                    self.assertEqual(sonuc.returncode, 1)
                     self.assertIn(f'{yol} ', hata)
                     self.assertIn(neden, hata)
                     self.assertNotIn('codec', hata)
 
     def test_status_lists_walls_and_unknown_names(self):
-        def durum():
-            return subprocess.run([sys.executable, str(DUVAR), 'durum', '--kurallar', str(self.kurallar)],
-                                  capture_output=True, env=inherited_env(), timeout=60)
-        sonuc = durum()
+        sonuc = subprocess.run([sys.executable, str(DUVAR), 'durum', '--kurallar', str(self.kurallar)],
+                               capture_output=True, env=inherited_env(), timeout=60)
         self.assertEqual(sonuc.returncode, 0)
         self.assertIn('git-destructive: işaretli (satır 2)', sonuc.stdout.decode('utf-8'))
         self.kurallar.write_text('- x <!-- beyin-guard: git-destructve -->\n', encoding='utf-8')
-        sonuc = durum()
+        sonuc = self.kos('durum')
         self.assertEqual(sonuc.returncode, 1)
         self.assertIn('"git-destructve" tanınmıyor', sonuc.stdout.decode('utf-8'))
         self.assertIn('git-destructive: işaret yok', sonuc.stdout.decode('utf-8'))

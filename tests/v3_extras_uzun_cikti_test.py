@@ -1,6 +1,6 @@
 """Uzun çıktı (extras/uzun-cikti): uzun Bash çıktısı dosyaya yazılır, ajana başı, sonu ve hata satırları gider.
 
-Kanca gerçek bir süreç olarak, sentetik olaylarla ve geçici klasörde çalıştırılır.
+Sentetik olaylar ve geçici klasör. Kurulan kanca, bozuk olay ve kurulum gerçek süreçtir; ötekiler burada çalışır.
 """
 import json
 import os
@@ -13,8 +13,8 @@ import tempfile
 import time
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from v3_package_helpers import inherited_env  # noqa: E402
+from v3_in_process import run_here
+from v3_package_helpers import inherited_env
 
 ROOT = Path(__file__).resolve().parents[1]
 KISALT = ROOT / 'extras/uzun-cikti/kisalt.py'
@@ -43,8 +43,7 @@ class UzunCikti(unittest.TestCase):
     def kanca(self, tool_response, komut='make', arac='Bash'):
         """Ajanın göreceği stdout; kanca çıktıya dokunmadıysa None."""
         olay = {'hook_event_name': 'PostToolUse', 'tool_name': arac, 'tool_input': {'command': komut}, 'tool_response': tool_response}
-        s = self.calistir(girdi=json.dumps(olay, ensure_ascii=False).encode())
-        self.sonuc = s
+        self.sonuc = s = run_here(KISALT, [], self.ev, self.env, olay)
         self.assertIn(s.returncode, (0, 1), s.stderr)  # 2, ajana hata olarak gösterilirdi
         if not s.stdout.strip():
             return None
@@ -236,29 +235,22 @@ class UzunCikti(unittest.TestCase):
         self.calistir('kaldir')
         self.assertEqual(json.loads(self.ayar.read_text(encoding='utf-8')), {})
 
-    def test_unreadable_settings_are_left_alone(self):
-        self.ayar.parent.mkdir()
-        for bozuk in (b'{"a": 1,}', b'[]', b'{"hooks": []}', b'{"a": "g\xfcn"}', '{}'.encode('utf-16')):
-            self.ayar.write_bytes(bozuk)
-            s = self.calistir('kur')
-            self.assertEqual(s.returncode, 1)
-            self.assertIn(os.path.realpath(self.ayar), s.stderr.decode('utf-8'))  # hangi dosya olduğu yazar
-            self.assertEqual(self.ayar.read_bytes(), bozuk)
-
-    def test_unreadable_settings_name_the_file_and_the_next_step(self):
+    def test_unreadable_settings_are_left_alone_and_named(self):
         self.ayar.parent.mkdir()
         for veri, neden in ((b'', 'boş.'), (b'{"a": 1,\n"gizli-metin', 'geçerli JSON değil (satır 2).'),
+                            (b'{"a": 1,}', 'geçerli JSON değil'), (b'[]', 'beklenen biçimde değil.'),
                             ('{"a": "gizli-metin ş"}'.encode('cp1254'), 'UTF-8 değil.'),
-                            (b'["gizli-metin"]', 'beklenen biçimde değil.'),
+                            ('{}'.encode('utf-16'), 'UTF-8 değil.'), (b'["gizli-metin"]', 'beklenen biçimde değil.'),
+                            (b'{"hooks": []}', 'beklenen biçimde değil.'),
                             (b'{"hooks": {"PostToolUse": [{"a": "gizli-metin"}]}}', 'beklenen biçimde değil.'),
                             (b'{"a":' * 60000 + b'1' + b'}' * 60000, 'çok derin'), (None, 'klasör.')):
-            with self.subTest(neden):
+            with self.subTest(neden=neden, veri=veri and veri[:30]):
                 if veri is None:
                     self.ayar.unlink()
                     self.ayar.mkdir()
                 else:
                     self.ayar.write_bytes(veri)
-                sonuc = self.calistir('kur')
+                sonuc = run_here(KISALT, ['kur'], self.ev, self.env)
                 hata = sonuc.stderr.decode('utf-8')
                 self.assertEqual(sonuc.returncode, 1)
                 self.assertIn(f'{self.ayar} ', hata)

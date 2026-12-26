@@ -2,13 +2,9 @@
 
 shutil.which looks in the current folder first on Windows (and follows a relative or empty PATH
 entry everywhere). The extras are run from the vault root or a project folder, so a program
-planted there must never be the one that runs. Each test plants a tool in the working folder,
-puts a harmless copy of the same tool in an absolute PATH folder, runs the extra's own command
-and checks that only the PATH copy ran.
-
-The same holds one step later: an npm launcher found on PATH (codex, agy, npm) starts a bare
-`node`, and that node must not come from the working folder either. Stopping a process on
-Windows names taskkill by its System32 path for the same reason.
+planted there must never be the one that runs. The same holds one step later: an npm launcher
+found on PATH (codex, agy, npm) starts a bare `node`. Stopping a process on Windows names
+taskkill by its System32 path for the same reason.
 """
 import importlib.util
 import json
@@ -22,8 +18,7 @@ import types
 import unittest
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from v3_package_helpers import inherited_env, isolated_path  # noqa: E402
+from v3_package_helpers import inherited_env, isolated_path
 
 ROOT = Path(__file__).resolve().parents[1]
 KULAK = ROOT / "extras/kulak-goz/kulak_goz.py"
@@ -90,9 +85,9 @@ def load_kapak():
 
 class PlantedToolTest(unittest.TestCase):
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        base = Path(self._tmp.name).resolve()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name).resolve()
         self.cwd = base / "kasa"      # the folder the user runs the extra from (vault root)
         self.safe = base / "araclar"  # an absolute PATH folder with the real tools
         self.marker = base / "PWNED"
@@ -116,42 +111,35 @@ class PlantedToolTest(unittest.TestCase):
                             PYTHONDONTWRITEBYTECODE="1", NODE_PATH="")
         for name in ("KAPAK_CODEX_BIN", "KAPAK_AGY_BIN", "OPENAI_API_KEY", "NoDefaultCurrentDirectoryInExePath"):
             env.pop(name, None)
-        return subprocess.run([sys.executable, *argv], cwd=self.cwd, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", env=env, timeout=180, check=False)
+        result = subprocess.run([sys.executable, *map(str, argv)], cwd=self.cwd, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", env=env, timeout=180, check=False)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(self.planted_ran(), [], "a tool planted in the working folder ran")
+        return json.loads(result.stdout)
+
+    def checks(self, script, *args, extra_path=()):
+        """The extra's own check command: {tool name: its row}."""
+        report = self.run_extra([script, *(() if script == THREEJS else ("kontrol",)), "--json", *args], extra_path)
+        if script == KAPAK:
+            return {row["name"]: dict(row, ayrinti=row["detail"]) for row in report["checks"]}
+        return {row["ad"]: row for row in report["kontroller"]}
 
     def planted_ran(self):
         return self.marker.read_text(encoding="utf-8", errors="replace").split() if self.marker.exists() else []
 
-    def test_kulak_goz_kontrol_runs_only_path_tools(self):
-        tools = ("ffmpeg", "ffprobe", "agy")
-        self.plant(*tools)
-        self.install({name: f"{name} version safe" for name in tools})
-        result = self.run_extra([str(KULAK), "kontrol", "--json"])
-        self.assertNotIn("Traceback", result.stderr)
-        self.assertEqual(self.planted_ran(), [], "a tool planted in the working folder ran")
-        rows = {row["ad"]: row for row in json.loads(result.stdout)["kontroller"]}
-        for name in tools:
-            self.assertIn("safe", rows[name]["ayrinti"], rows[name])
-
-    def test_kapak_kontrol_runs_only_path_tools(self):
-        tools = ("codex", "agy", "ffmpeg")
-        self.plant(*tools)
-        self.install({name: f"{name} version safe" for name in tools})
-        result = self.run_extra([str(KAPAK), "kontrol", "--json"])
-        self.assertNotIn("Traceback", result.stderr)
-        self.assertEqual(self.planted_ran(), [], "a tool planted in the working folder ran")
-        checks = {row["name"]: row for row in json.loads(result.stdout)["checks"]}
-        self.assertIn("safe", checks["codex"]["detail"], checks["codex"])
-
-    def test_kapak_bare_codex_bin_name_is_looked_up_on_path(self):
-        # `--codex-bin codex` names a program, not a file in the current folder.
-        self.plant("codex")
-        self.install({"codex": "codex version safe"})
-        result = self.run_extra([str(KAPAK), "kontrol", "--json", "--codex-bin", "codex"])
-        self.assertNotIn("Traceback", result.stderr)
-        self.assertEqual(self.planted_ran(), [], "a codex planted in the working folder ran")
-        checks = {row["name"]: row for row in json.loads(result.stdout)["checks"]}
-        self.assertIn("safe", checks["codex"]["detail"], checks["codex"])
+    def test_kontrol_runs_only_path_tools(self):
+        for script, planted, shown, args in (
+                (KULAK, ("ffmpeg", "ffprobe", "agy"), ("ffmpeg", "ffprobe", "agy"), ()),
+                (KAPAK, ("codex", "agy", "ffmpeg"), ("codex",), ()),
+                # `--codex-bin codex` names a program, not a file in the current folder.
+                (KAPAK, ("codex",), ("codex",), ("--codex-bin", "codex"))):
+            with self.subTest(script=script.name, args=args):
+                self.setUp()
+                self.plant(*planted)
+                self.install({name: f"{name} version safe" for name in planted})
+                rows = self.checks(script, *args)
+                for name in shown:
+                    self.assertIn("safe", rows[name]["ayrinti"], rows[name])
 
     def npm_layout(self, *names):
         """npm launchers for `names` in one PATH folder, the real node in another, a node in the cwd."""
@@ -162,31 +150,14 @@ class PlantedToolTest(unittest.TestCase):
         self.plant("node")
         return [npm_dir, node_dir]
 
-    def test_kapak_kontrol_npm_codex_launcher_starts_node_from_path(self):
-        # The lookup finds the npm launcher on PATH; the node it starts must not come from the cwd.
-        extra = self.npm_layout("codex")
-        result = self.run_extra([str(KAPAK), "kontrol", "--json"], extra_path=extra)
-        self.assertNotIn("Traceback", result.stderr)
-        self.assertEqual(self.planted_ran(), [], "a node planted in the working folder ran")
-        checks = {row["name"]: row for row in json.loads(result.stdout)["checks"]}
-        self.assertIn("safe", checks["codex"]["detail"], checks["codex"])
-
-    def test_kulak_goz_kontrol_npm_agy_launcher_starts_node_from_path(self):
-        self.install({"ffmpeg": "ffmpeg version safe", "ffprobe": "ffprobe version safe"})
-        extra = self.npm_layout("agy")
-        result = self.run_extra([str(KULAK), "kontrol", "--json"], extra_path=extra)
-        self.assertNotIn("Traceback", result.stderr)
-        self.assertEqual(self.planted_ran(), [], "a node planted in the working folder ran")
-        rows = {row["ad"]: row for row in json.loads(result.stdout)["kontroller"]}
-        self.assertIn("safe", rows["agy"]["ayrinti"], rows["agy"])
-
-    def test_threejs_kontrol_npm_launcher_starts_node_from_path(self):
-        extra = self.npm_layout("npm")
-        result = self.run_extra([str(THREEJS), "--json"], extra_path=extra)
-        self.assertNotIn("Traceback", result.stderr)
-        self.assertEqual(self.planted_ran(), [], "a node planted in the working folder ran")
-        checks = {item["ad"]: item for item in json.loads(result.stdout)["kontroller"]}
-        self.assertIn("safe", checks["npm"]["ayrinti"], checks["npm"])
+    def test_an_npm_launcher_on_path_starts_node_from_path(self):
+        for script, name in ((KAPAK, "codex"), (KULAK, "agy"), (THREEJS, "npm")):
+            with self.subTest(script=script.name):
+                self.setUp()
+                if script == KULAK:
+                    self.install({"ffmpeg": "ffmpeg version safe", "ffprobe": "ffprobe version safe"})
+                rows = self.checks(script, extra_path=self.npm_layout(name))
+                self.assertIn("safe", rows[name]["ayrinti"], rows[name])
 
     @unittest.skipUnless(WINDOWS, "cmd.exe's current-folder lookup exists only on Windows")
     def test_kapak_child_from_inside_a_planted_folder_does_not_start_its_node(self):
@@ -208,9 +179,7 @@ class PlantedToolTest(unittest.TestCase):
                  "spec = importlib.util.spec_from_file_location('kapak_uret', sys.argv[1])\n"
                  "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)\n"
                  "print(json.dumps(mod.donusturucu()))\n")
-        result = self.run_extra(["-c", probe, str(KAPAK)])
-        self.assertNotIn("Traceback", result.stderr)
-        tool, binary = json.loads(result.stdout)
+        tool, binary = self.run_extra(["-c", probe, KAPAK])
         self.assertEqual(tool, "ffmpeg")
         self.assertTrue(os.path.isabs(binary), binary)
         self.assertEqual(Path(binary).resolve().parent, self.safe)
@@ -218,10 +187,7 @@ class PlantedToolTest(unittest.TestCase):
     def test_threejs_kontrol_runs_only_path_tools(self):
         self.plant("node", "npm", "chromium")
         self.install({"node": "v20.1.0", "npm": "10.0.0-safe"})
-        result = self.run_extra([str(THREEJS), "--json"])
-        self.assertNotIn("Traceback", result.stderr)
-        self.assertEqual(self.planted_ran(), [], "a tool planted in the working folder ran")
-        checks = {item["ad"]: item for item in json.loads(result.stdout)["kontroller"]}
+        checks = self.checks(THREEJS)
         self.assertEqual(checks["node"]["ayrinti"], "v20.1.0")
         self.assertEqual(checks["npm"]["ayrinti"], "10.0.0-safe")
         browser = checks["tarayici"].get("yol") or ""
@@ -292,13 +258,9 @@ class KapakStopTest(unittest.TestCase):
         return calls[0]
 
     def test_taskkill_is_named_by_its_system32_path(self):
-        argv = self.stop_argv({"SystemRoot": "D:\\Win"})
-        self.assertEqual(argv[0], "D:\\Win\\System32\\taskkill.exe")
-        self.assertEqual(argv[1:4], ["/F", "/T", "/PID"])
-
-    def test_taskkill_without_systemroot_uses_default_windows_folder(self):
-        argv = self.stop_argv({})
-        self.assertEqual(argv[0], "C:\\Windows\\System32\\taskkill.exe")
+        for environ, windows in (({"SystemRoot": "D:\\Win"}, "D:\\Win"), ({}, "C:\\Windows")):
+            argv = self.stop_argv(environ)
+            self.assertEqual(argv[:4], [windows + "\\System32\\taskkill.exe", "/F", "/T", "/PID"])
 
     @unittest.skipUnless(WINDOWS, "taskkill exists only on Windows")
     def test_taskkill_path_stops_a_real_process_tree(self):
