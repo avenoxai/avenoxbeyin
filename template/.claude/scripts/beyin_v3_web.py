@@ -604,11 +604,10 @@ class Handler(BaseHTTPRequestHandler):
     def _buffer_body(self):
         """A body _read_body will accept is read now, within the request deadline; one it rejects
         is left unread, as before."""
-        length = self.headers.get('Content-Length')
-        if (self.headers.get('Transfer-Encoding') or length is None or not length.isdecimal()
-                or int(length) > MAX_BODY):
+        length = self._content_length()
+        if length is None or length > MAX_BODY:
             return
-        stream, self.rfile = self.rfile, io.BytesIO(self.rfile.read(int(length)))
+        stream, self.rfile = self.rfile, io.BytesIO(self.rfile.read(length))
         stream.close()
 
     def handle(self):
@@ -645,26 +644,49 @@ class Handler(BaseHTTPRequestHandler):
     def _authorities(self):
         return {f'127.0.0.1:{self.server.port}', f'localhost:{self.server.port}'}
 
+    def _single_header(self, name):
+        """Return (present, value) for a header; value is None when repeated."""
+        values = self.headers.get_all(name) or []
+        if not values:
+            return False, None
+        if len(values) != 1:
+            return True, None
+        return True, values[0]
+
+    def _content_length(self):
+        """Strictly parse a single ASCII Content-Length with no Transfer-Encoding."""
+        if self.headers.get_all('Transfer-Encoding'):
+            return None
+        present, raw = self._single_header('Content-Length')
+        if not present or raw is None:
+            return None
+        value = raw.strip()
+        if not value or not value.isascii() or not value.isdecimal():
+            return None
+        return int(value)
+
     def _launch_navigation(self, url):
         """A top-level page load of the one-time launch link. The CLI hands the browser a private
         file that redirects here, and a page from file:// navigates cross-site; only the token
         opens a session, so this one navigation may come from any site."""
+        _, mode = self._single_header('Sec-Fetch-Mode')
+        _, dest = self._single_header('Sec-Fetch-Dest')
         return (url.path == '/' and 'token' in urllib.parse.parse_qs(url.query)
-                and (self.headers.get('Sec-Fetch-Mode') or '').strip().lower() == 'navigate'
-                and (self.headers.get('Sec-Fetch-Dest') or '').strip().lower() == 'document')
+                and (mode or '').strip().lower() == 'navigate'
+                and (dest or '').strip().lower() == 'document')
 
     def _cross_site(self):
-        site = self.headers.get('Sec-Fetch-Site')
-        return site is not None and site.strip().lower() not in ('same-origin', 'none')
+        present, site = self._single_header('Sec-Fetch-Site')
+        return present and (site is None or site.strip().lower() not in ('same-origin', 'none'))
 
     def _guard(self, launch=False):
         """Host, Origin and Sec-Fetch-Site must all name this listener; checked before anything else."""
-        hosts = self.headers.get_all('Host') or []
-        if len(hosts) != 1 or hosts[0].strip().lower() not in self._authorities():
+        present_host, host = self._single_header('Host')
+        if not present_host or host is None or host.strip().lower() not in self._authorities():
             self._fail(403, 'Bu sunucu yalnız kendi yerel adresinden kullanılabilir')
             return False
-        origin = self.headers.get('Origin')
-        if origin is not None and origin.strip().lower() not in {'http://' + a for a in self._authorities()}:
+        present_origin, origin = self._single_header('Origin')
+        if present_origin and (origin is None or origin.strip().lower() not in {'http://' + a for a in self._authorities()}):
             self._fail(403, 'Başka bir siteden gelen istek reddedildi')
             return False
         if self._cross_site() and not launch:
@@ -693,22 +715,25 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def _bearer(self):
-        value = self.headers.get('Authorization', '')
-        return value.startswith('Bearer ') and hmac.compare_digest(value[7:].encode(), self.server.token.encode())
+        present, value = self._single_header('Authorization')
+        return (present and value is not None and value.startswith('Bearer ')
+                and hmac.compare_digest(value[7:].encode(), self.server.token.encode()))
 
     def _read_body(self):
         """A bounded body, read before any rejection: a Windows socket closed with unread bytes resets."""
-        length = self.headers.get('Content-Length')
-        if self.headers.get('Transfer-Encoding') or length is None or not length.isdecimal():
+        length = self._content_length()
+        if length is None:
+            present, _ = self._single_header('Content-Length')
             self.close_connection = True
-            self._fail(411 if length is None else 400, 'Geçersiz istek gövdesi')
+            self._fail(400 if (present or self.headers.get_all('Transfer-Encoding')) else 411,
+                       'Geçersiz istek gövdesi')
             return None
-        if int(length) > MAX_BODY:
+        if length > MAX_BODY:
             self.close_connection = True
             self._fail(413, 'İstek gövdesi çok büyük')
             return None
-        body = self.rfile.read(int(length)) if int(length) else b''
-        if len(body) != int(length):
+        body = self.rfile.read(length) if length else b''
+        if len(body) != length:
             self.close_connection = True
             self._fail(400, 'Eksik istek gövdesi')
             return None
@@ -822,13 +847,16 @@ class Handler(BaseHTTPRequestHandler):
         if not session:
             self._fail(401, 'Oturum yok; beyin.py web ac ile yeniden aç')
             return
-        if self.headers.get('Origin') is None:
+        _, origin = self._single_header('Origin')
+        if origin is None:
             self._fail(403, 'Yazma isteği kaynak (Origin) başlığı taşımalı')
             return
-        if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
+        _, content_type = self._single_header('Content-Type')
+        if (content_type or '').split(';')[0].strip().lower() != 'application/json':
             self._fail(415, 'Yazma isteği JSON olmalı')
             return
-        if not hmac.compare_digest(self.headers.get('X-Beyin-CSRF', '').encode(), self.server.sessions[session].encode()):
+        _, csrf = self._single_header('X-Beyin-CSRF')
+        if csrf is None or not hmac.compare_digest(csrf.encode(), self.server.sessions[session].encode()):
             self._fail(403, 'CSRF belirteci geçersiz; sayfayı yenile')
             return
         try:
