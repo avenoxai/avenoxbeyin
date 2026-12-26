@@ -326,7 +326,9 @@ class Core:
         if len(query) < 2:
             return {'sonuclar': []}
         store = self.store()
-        found, _ = self._eligible(store, store.candidates(query, audience='internal', limit=SEARCH_LIMIT, due_tiebreak=True))
+        # More than are shown: notes of a folder excluded since the last sync drop out here.
+        found, _ = self._eligible(store, store.candidates(query, audience='internal', limit=128, due_tiebreak=True))
+        found = found[:SEARCH_LIMIT]
         return {'sonuclar': [{'id': r['id'], 'baslik': _title(r), 'kaynak': r.get('source'),
                               'tur': _text(r.get('kind')), 'durum': _text(r.get('status')),
                               'ozet': _snippet(r.get('text'), query)} for r in found]}

@@ -476,6 +476,15 @@ class WebPrivacyTest(WebFixture):
                 self.core.record(ident)
         self.assertIsNone(self.core.visible_task('terapi-ara'))
 
+    def test_an_excluded_folder_does_not_use_up_the_result_list(self):
+        for number in range(web.SEARCH_LIMIT + 5):
+            self.write(f'Terapi/s{number}.md', f'---\ntitle: Kiraz {number}\n---\nKiraz kiraz\n')
+        self.write('notes/m.md', '---\nid: m\ntitle: Bahce\n---\nAksam kiraz toplandi, sonra eve donuldu.\n')
+        self.core.run('sync')
+        self.assertEqual(len(self.core.search('kiraz')['sonuclar']), web.SEARCH_LIMIT)
+        self.core.run('preferences', '--index-exclude-dir', 'Terapi')  # no sync yet
+        self.assertEqual([item['id'] for item in self.core.search('kiraz')['sonuclar']], ['m'])
+
     def test_search_snippet_centers_on_turkish_folded_matches(self):
         cookie, _ = self.login()
         intro = 'Giris paragrafi genel bilgi icerir. ' * 15
