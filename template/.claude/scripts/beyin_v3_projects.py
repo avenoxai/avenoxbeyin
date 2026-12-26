@@ -478,7 +478,7 @@ def resolve_active_project(vault, cwd):
         scopes = None
 
     if not current.is_relative_to(vault_root):
-        cand_names = [current.name]
+        cand_names = [current.name] if current.name else []
         for p in current.parents:
             if p == p.parent:
                 break
