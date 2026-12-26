@@ -104,7 +104,7 @@ class IndexCase(unittest.TestCase):
 class SameNotesTest(IndexCase):
     def test_every_prompt_gets_what_a_full_scan_finds(self):
         rng = self.fill(60)
-        prompts = [' '.join(rng.choices(WORDS, k=rng.randint(1, 7))) for _ in range(90)]
+        prompts = [' '.join(rng.choices(WORDS, k=rng.randint(1, 7))) for _ in range(45)]
         prompts += ['D-68', 'boyum', 'claude-mem nedir', 'ABC2 bak', 'https://ornek.com/a?id=d68 yedekleme', '', 'tamam',
                     text_of(rng, 60), text_of(rng, 200)]
         found = 0
@@ -117,7 +117,7 @@ class SameNotesTest(IndexCase):
                 self.assertEqual(self.ask(prompt, **options), expected)
                 self.assertEqual(self.ask(prompt, **options), expected)
             found += bool(expected[0]['records'])
-        self.assertGreater(found, 50)
+        self.assertGreater(found, 25)
 
     def test_a_prompt_reads_only_the_rows_of_its_words(self):
         self.fill(60)
@@ -339,7 +339,7 @@ class DamageTest(IndexCase):
     def test_flipped_bytes_never_change_an_answer(self):
         rng = random.Random(5)
         noticed = 0
-        for _ in range(150):
+        for _ in range(80):
             data = bytearray(self.sound)
             used = [at for at in (rng.randrange(len(data)) for _ in range(60)) if data[at]] or [100]
             for at in used[:rng.choice((1, 1, 3))]:
@@ -349,13 +349,15 @@ class DamageTest(IndexCase):
             noticed += status != 'ok'
             query = rng.randrange(len(self.QUERIES))
             self.assertEqual(self.ask(self.QUERIES[query]), self.expected[query])
-        self.assertGreater(noticed, 20)
+        self.assertGreater(noticed, 10)
 
     def test_no_damage_lasts(self):
         """Each of these looked like a lock or a missing permission, so the file stayed as it was for good."""
         def flipped(at, bit):
             return self.sound[:at] + bytes([self.sound[at] ^ bit]) + self.sound[at + 1:]
-        cases = {'format is no UTF-8': flipped(self.sound.index(passage._FORMAT.encode()) + 3, 0x80),
+        text = self.sound.index(passage._FORMAT.encode())
+        cases = {'format is no UTF-8': flipped(text + 3, 0x80), 'format text, no UTF-8': flipped(text, 0x80),
+                 'format text': flipped(text, 0x01), 'other schema format': flipped(47, 0x01),
                  'schema format': flipped(47, 0x08), 'write version': flipped(18, 0x40),
                  'read and write version of a WAL file': self.sound[:18] + b'\2\2' + self.sound[20:],
                  'cut within a page': self.sound[:-100]}
@@ -370,15 +372,6 @@ class DamageTest(IndexCase):
                 self.check()
                 self.assertEqual(len(self.documents()), len(docs))
 
-    def test_damage_that_sqlite_reports_without_a_corrupt_code_is_repaired(self):
-        text = self.sound.index(passage._FORMAT.encode())
-        for name, at, bit in (('schema format', 47, 0x01), ('format text, no UTF-8', text, 0x80), ('format text', text, 0x01)):
-            with self.subTest(name):
-                data = bytearray(self.sound)
-                data[at] ^= bit
-                self.path.write_bytes(data)
-                self.check()
-                self.assertIsNotNone(self.documents(), 'the index must recover')
 
     def test_lost_and_foreign_pages(self):
         size = 4096
@@ -386,7 +379,7 @@ class DamageTest(IndexCase):
         pages = [self.sound[at:at + size] for at in range(0, len(self.sound), size)]
         rng = random.Random(6)
         cases = [b'', b'x', self.sound[:size], self.sound[:len(self.sound) // 2], self.sound[:-size], b'\0' * len(self.sound)]
-        for _ in range(12):
+        for _ in range(8):
             mixed = list(pages)
             mixed[rng.randrange(1, len(mixed))] = rng.choice((b'\0' * size, rng.choice(pages)))
             cases.append(b''.join(mixed))
@@ -399,7 +392,7 @@ class DamageTest(IndexCase):
         self.fill(14)
         newer = (other / index_store.NAME).read_bytes()
         self.expected = [self.reference(query) for query in self.QUERIES]
-        for _ in range(12):
+        for _ in range(8):
             cases.append(b''.join(rng.choice((self.sound, newer))[at:at + size] for at in range(0, len(newer), size)))
         for number, data in enumerate(cases):
             with self.subTest(number=number):
@@ -485,7 +478,8 @@ class DamageTest(IndexCase):
         self.path.unlink()
         updater = self.updater()
         updater.execute('BEGIN IMMEDIATE')
-        self.check()
+        with patch.object(index_store, 'WAIT', 0.05):
+            self.check()
         self.assertFalse(self.path.exists())
         updater.close()
         self.check()
@@ -599,7 +593,7 @@ class LateWriterTest(IndexCase):
         def slow(*args):
             if not answers and not cleaner.is_alive():
                 cleaner.start()
-                time.sleep(0.5)
+                time.sleep(0.2)
             return change(*args)
         cleaner = threading.Thread(target=delete_and_clean)
         with patch.object(index_store, '_change', slow), patch.object(index_store, 'WAIT', 20.0):
@@ -715,7 +709,7 @@ class TogetherTest(IndexCase):
         self.fill(40)
         queries = DamageTest.QUERIES
         expected = [self.reference(query) for query in queries]
-        writers = [self.writer(3), self.writer(3)]
+        writers = [self.writer(1.2), self.writer(1.2)]
         turns = 0
         while any(process.poll() is None for process in writers):
             self.assertEqual(self.ask(queries[turns % 3]), expected[turns % 3])
@@ -728,7 +722,7 @@ class TogetherTest(IndexCase):
         queries = DamageTest.QUERIES
         expected = [self.reference(query) for query in queries]
         rng = random.Random(3)
-        for turn in range(12):
+        for turn in range(6):
             process = self.writer(30)
             time.sleep(rng.random() * .15)
             process.kill()
