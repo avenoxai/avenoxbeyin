@@ -1054,7 +1054,7 @@ def _query_lookups(query, terms, compounds, ignored, project=None):
     (_named_request) and the project's own notes (_project_request)."""
     words = _lookups(terms, compounds)
     words.update(second for second, _root in _case_roots(query).values())  # _query_cases
-    for other in (_requested_name(query), _without_case_endings(query) if project else ""):
+    for other in ((_requested_name(query) or "").removesuffix(".md"), _without_case_endings(query) if project else ""):
         if other:
             words |= _lookups(*_query_terms(other, ignored))
     return words
@@ -1352,12 +1352,13 @@ def pool(store, eligible, statuses=None, exclude=DEFAULT_EXCLUDE, superseded=Non
 # A request can contain several words but only one literal name. This is a
 # closed set of *whole* surfaces for a second attempt after normal abstention.
 # No new global stopwords, stemming or changes to the indexed vocabulary.
-_REQUEST_WORDS = frozenset("""
+_NOTE_WORDS = frozenset(("notu", "notum", "notunu", "notumu"))
+_REQUEST_WORDS = _NOTE_WORDS | frozenset("""
     tamam peki ya olur evet lütfen teşekkürler şimdi sonra yine tekrar bir biraz daha
     de da şu bu için ile ne mi mı mu mü misin mısın neler var aynı şekilde
     aç açar açabilir bak bakar kontrol et göster gösterir anlat anlatır açıkla açıklar
     anlatabilir açıklayabilir kısaca özetle özetler bilgi ver verir detay detayı
-    hakkında konusunda ilgili notu notunu dosyası dosyasını güncelle düzelt
+    hakkında konusunda ilgili dosyası dosyasını güncelle düzelt
     geç geçelim devam edelim tarafında ilerle dener dene neydi nedir durumdayız
 """.split())
 _CASE_SUFFIX = frozenset('i ı u ü yi yı yu yü ni nı nu nü a e ya ye na ne da de ta te nda nde dan den tan ten ndan nden '
@@ -1371,7 +1372,7 @@ def _requested_name(query):
     if not 2 <= len(words) <= 10:
         return None
     name = None
-    for word in words:
+    for word, following in zip(words, (*words[1:], '')):
         word = word.removesuffix(',')
         lower = word.replace('İ', 'i').lower()
         if lower in _REQUEST_WORDS and (word.islower() or word.istitle()):
@@ -1384,7 +1385,9 @@ def _requested_name(query):
         if base.isalnum() and any(c.isalpha() for c in base):
             if not (any(c.isupper() or c.isdigit() for c in base[1:]) or
                     (mark and base.istitle())):
-                return None
+                if following.lower() not in _NOTE_WORDS:
+                    return None
+                base += '.md'  # "internet notunu göster" asks for the file of that name
         elif not re.fullmatch(r'\.[\w-]+|[\w.-]+\.(?:md|txt|py|js|ts|json|toml|yaml|yml|ini)', base):
             return None
         name = base
@@ -1395,9 +1398,13 @@ def _named_request(index, candidates, query, terms, ignored, floor, adjustments)
     name = _requested_name(query)
     if not name:
         return []
-    reduced, compounds = _query_terms(name, ignored)
+    reduced, compounds = _query_terms(name.removesuffix('.md'), ignored)
     if not reduced < terms or reduced <= ACK_WORDS:
         return []
+    owners = [r['id'] for r in candidates if _dotted_text(r['source'].rsplit('/', 1)[-1]) == _dotted_text(name)]
+    if len(owners) == 1 and owners[0] not in adjustments:
+        return search(index, reduced, 1, 0.0, min_shared=1, ignored=ignored, compounds=compounds, with_runner_up=True,
+                      passage_filter=lambda row: row[0]['id'] == owners[0])
     # Match an entire literal, including in decomposed Markdown. Use
     # separators, not \b: a dot, a path separator or a combining mark
     # must not turn one part of a different identifier into this name.
