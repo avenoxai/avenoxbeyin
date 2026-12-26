@@ -2315,16 +2315,27 @@ def human_result(result, command, installed_version=None):
                       (f' {entry["chars"]} karakter (sınır {entry["limit"]}). ' if sized else ' sınırı aşıyor. '))
             if parallel_on and file_name == 'Last-Session.md' and sized:
                 own = ((entry['chars'] + 999) // 1000) * 1000
-                if own <= 200000:  # beyin_v3_companion.LIMIT_RANGE upper bound
-                    advice = (f'Bu kartlar hala gerekliyse: "{py_cmd} beyin.py preferences '
-                              f'--last-session-chars {suggested if suggested <= 200000 else own}". ')
+                limit_command = (f'"{py_cmd} beyin.py preferences '
+                                 f'--last-session-chars {suggested if suggested <= 200000 else own}".')
+                if project:
+                    if own <= 200000:  # beyin_v3_companion.LIMIT_RANGE upper bound
+                        advice = 'Bu kartlar hala gerekliyse: ' + limit_command + ' '
+                    else:
+                        advice = 'Dosya desteklenen sınır tavanını aşıyor; arşivlemeden önce devir kartlarını gözden geçirin. '
+                    lines.append(prefix + 'Paralel oturum bildirimi açık; diğer oturumların taze kartlarını yalnız bu uyarıyı '
+                                 'kaldırmak için sıkıştırmayın. ' + advice +
+                                 'Diğer oturumlar bittikten sonra eski kayıtları ayrı bir arşiv notuna taşıyın; '
+                                 'companion-compact bu proje dosyasını kapsamaz.')
                 else:
-                    advice = 'Dosya desteklenen sınır tavanını aşıyor; arşivlemeden önce devir kartlarını gözden geçirin. '
-                lines.append(prefix + 'Paralel oturum bildirimi açık; diğer oturumların taze kartlarını yalnız bu uyarıyı '
-                             'kaldırmak için sıkıştırmayın. ' + advice +
-                             ('Diğer oturumlar bittikten sonra eski kayıtları ayrı bir arşiv notuna taşıyın; '
-                              'companion-compact bu proje dosyasını kapsamaz.' if project else
-                              'Sıkıştırmayı diğer oturumlar bittikten sonra yapın.'))
+                    if own <= 200000:
+                        advice = ('Sonuç deferred_active_sessions olur ve bu kartlar hala gerekliyse şunu çalıştırın: ' +
+                                  limit_command)
+                    else:
+                        advice = ('Sonuç deferred_active_sessions olursa oturumların bitmesini bekleyin; '
+                                  'dosya desteklenen sınır tavanını aşıyor.')
+                    lines.append(prefix + 'Paralel oturum bildirimi açık; yalnız kendi kartınızı düzenleyin. '
+                                 f'"{py_cmd} beyin.py companion-compact" çalıştırın; etkin oturumların kartları korunur. ' +
+                                 advice)
             elif project:
                 # companion-compact only shortens the main companion folder; naming it here sends the
                 # user to a command that leaves this file untouched.

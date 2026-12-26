@@ -1009,13 +1009,13 @@ def hygiene_notice(report, rules=None, *, parallel=False):
                 chars = report['files']['Last-Session.md']['chars']
                 suggested = ((chars + 999) // 1000) * 1000
                 if suggested <= LIMIT_RANGE[1]:
-                    advice = (f'If these cards are still needed, consider: {python} beyin.py preferences '
-                              f'--last-session-chars {suggested} (fits the current file, not future growth). ')
+                    advice = (f'consider: {python} beyin.py preferences --last-session-chars {suggested} '
+                              '(fits the current file, not future growth).')
                 else:
-                    advice = 'The file exceeds the supported limit; coordinate a handoff review before archiving. '
-                lines.append('Memory hygiene: ' + '; '.join(over) + '. Parallel-session notices are enabled. '
-                             "Do not compact other sessions' fresh cards just to clear this warning. " + advice +
-                             'Only edit your own card; coordinate compaction after other sessions finish.\n')
+                    advice = 'review the handoff together; the file exceeds the supported limit.'
+                lines.append('Memory hygiene: ' + '; '.join(over) + f'. Run: {python} beyin.py companion-compact. '
+                             'It keeps active sessions\' cards. Only edit your own card. '
+                             'If it reports deferred_active_sessions, ' + advice + '\n')
             else:
                 lines.append('Memory hygiene: ' + '; '.join(over) + f'. Before other memory writes run: {python} beyin.py companion-compact '
                              '(moves old entries verbatim to a private archive, deletes nothing). Do not read the whole file; '

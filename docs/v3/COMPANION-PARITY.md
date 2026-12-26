@@ -93,9 +93,10 @@ python3 "KASA_YOLU/beyin.py" doctor --human --query "örnek soru"
 | `python3 beyin.py companion-compact` | Eski kayıtları arşive taşır |
 
 Hiçbir metin silinmez ve model çağrılmaz. Arka planda kendiliğinden çalışmaz, ama uyarıyı gören ajan
-çalıştırabilir. Aynı kasada başka oturum sürüyorsa onlar
-bitene kadar bekle. Komut yalnız ana companion klasöründe çalışır; uyarı bir proje klasöründeki dosyayı gösteriyorsa eski
-kayıtları silmeden ayrı bir arşiv notuna taşı.
+çalıştırabilir. Paralel oturumlarda yalnız kendi devir kartını düzenle. Komut ana companion klasöründe etkin
+oturumların kartlarını korur. Sonuç `deferred_active_sessions` ise oturumların bitmesini bekle veya uyarıda
+önerilen sınırı değerlendir. Uyarı bir proje klasöründeki dosyayı gösteriyorsa diğer oturumların bitmesini bekle,
+ardından eski kayıtları silmeden ayrı bir arşiv notuna taşı.
 
 - Eski kayıtlar olduğu gibi companion klasöründeki `Arşiv/<Dosya>-YYYY-AA.md` dosyasına gider (yalnız `../` ve `./` ile
   başlayan bağlantılar yeni yere göre düzeltilir). Klasörün adı `Arsiv` veya `Archive` ise o kullanılır.

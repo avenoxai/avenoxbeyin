@@ -95,16 +95,22 @@ class CompanionTest(unittest.TestCase):
         handoff.write_text('# Son oturum\n' + 'x' * 3100, encoding='utf-8')
         self.run_cli(self.vault / 'beyin.py', 'preferences', '--parallel-sessions', 'on')
         notice = next(line for line in self.hook().splitlines() if line.startswith('Memory hygiene:'))
-        self.assertIn('coordinate compaction after other sessions finish', notice)
+        self.assertIn('beyin.py companion-compact', notice)
 
         for relative, opening in (('AGENTS.md', '`Memory hygiene:`'), ('.agents/skills/beyin/SKILL.md', '- Arşiv:'),
                                   ('.claude/scripts/beyin_v3_rehber.py', '`Memory hygiene:` uyarısı varsa')):
             with self.subTest(file=relative):
                 text = (self.vault / relative).read_text(encoding='utf-8')
                 guidance = next(line for line in text.splitlines() if opening in line)
-                self.assertIn('arşivlemeyi diğer oturumlar bitene kadar ertele', guidance)
+                self.assertIn('yalnız kendi devir kartını düzenle', guidance)
+                self.assertIn('etkin oturumların kartlarını korur', guidance)
                 self.assertIn('yalnız ana companion', guidance)
                 self.assertIn('uyarı açıkça önerirse', guidance)
+
+        doctor_skill = (self.vault / '.agents/skills/beyin-doktor/SKILL.md').read_text(encoding='utf-8')
+        guidance = next(line for line in doctor_skill.splitlines() if line.startswith('`companion_hygiene`'))
+        self.assertIn('Plan uygunsa `companion-compact` çalıştır; komut ana dosyada etkin oturumların kartlarını korur. '
+                      'Sonuç `deferred_active_sessions` ise oturumların bitmesini bekle.', guidance)
 
     def test_rich_identity_survives_all_three_client_contexts(self):
         self.seed()

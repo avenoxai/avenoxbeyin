@@ -111,6 +111,29 @@ class ParallelSessionsTest(unittest.TestCase):
         self.assertTrue((self.markers / marker_name('claude', 'session-a')).is_file())
         self.assertTrue((self.markers / marker_name('codex', 'session-c')).is_file())
 
+    def test_opening_recommends_compaction_that_keeps_an_active_card(self):
+        self.enable()
+        self.cli('preferences', '--last-session-chars', '1000')
+        self.hook('UserPromptSubmit', 'active-session')
+        self.assertTrue((self.markers / marker_name('claude', 'active-session')).is_file())
+        last = next(self.vault.glob('*/Last-Session.md'))
+        newest = '## 2026-09-21 12:00 · newest · a1111111\r\nNEWEST\r\n\r\n'.encode()
+        stale = ('## 2026-09-20 12:00 · stale · b2222222\r\n' + 'stale ' * 150 + '\r\n\r\n').encode()
+        active = (f'## 2026-09-19 12:00 · active · {receipt_short("active-session")}\r\n'
+                  + 'active ' * 35 + '\r\n\r\n').encode()
+        before = b'# Handoff\r\n\r\n' + newest + stale + active
+        last.write_bytes(before)
+        notice = self.text(self.hook('SessionStart', 'observer', prompt=None))
+        self.assertIn('beyin.py companion-compact', notice)
+        self.assertEqual(last.read_bytes(), before)
+        report = self.cli('companion-compact')['files']['Last-Session.md']
+        self.assertEqual(report['status'], 'compacted')
+        self.assertIn(active, last.read_bytes())
+        self.assertNotIn(stale, last.read_bytes())
+        archived = (self.vault / report['archive']).read_bytes()
+        self.assertIn(stale, archived)
+        self.assertNotIn(active, archived)
+
     def test_at_most_two_named_and_the_rest_counted(self):
         self.enable()
         for session in ('s-1', 's-2', 's-3'):

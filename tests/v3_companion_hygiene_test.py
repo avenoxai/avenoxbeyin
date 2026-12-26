@@ -268,15 +268,18 @@ class HygieneCliTest(unittest.TestCase):
         self.assertEqual(companion_module.hook_limit_notice(
             self.vault, self.state, dict(payload, hook_event_name='Stop'), 'claude'), '')
 
-    def test_parallel_last_session_notice_preserves_other_cards_and_offers_limit(self):
+    def test_parallel_last_session_notice_recommends_compaction_without_peers(self):
         path = self.write('Last-Session.md', '# Son oturum\n' + 'x' * 3958)
         self.run_cli('sync')
         self.run_cli('preferences', '--parallel-sessions', 'on')
         before = path.read_bytes()
         text = self.hook()
-        self.assertIn('preferences --last-session-chars 4000', text)
-        self.assertIn("Do not compact other sessions' fresh cards", text)
-        self.assertNotIn('Before other memory writes run:', text)
+        self.assertFalse((self.state / 'session-markers').exists())
+        self.assertIn('beyin.py companion-compact', text)
+        self.assertIn('It keeps active sessions\' cards.', text)
+        self.assertIn('Only edit your own card.', text)
+        self.assertIn('If it reports deferred_active_sessions, consider:', text)
+        self.assertIn('beyin.py preferences --last-session-chars 4000', text)
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual(self.run_cli('preferences')['companion_limits']['Last-Session.md'], 3000)
         self.run_cli('preferences', '--parallel-sessions', 'off')
@@ -1568,7 +1571,7 @@ class CompactionRaceTest(unittest.TestCase):
                 notice = companion_module.hygiene_notice(report, parallel=parallel)
                 main_line, project_line = notice.splitlines()
                 self.assertIn('Last-Session.md', main_line)
-                self.assertIn('fresh cards' if parallel else 'companion-compact', main_line)
+                self.assertIn('companion-compact', main_line)
                 self.assertIn('"projects/demo/Threads.md" is 8100 chars', project_line)
                 self.assertIn('separate archive note', project_line)
                 self.assertNotIn('companion-compact', project_line)

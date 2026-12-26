@@ -151,7 +151,7 @@ class NoteEditTest(unittest.TestCase):
         notice = result.get('hygiene_notice', '')
         self.assertIn('Memory hygiene: Last-Session.md is 1243 chars (limit 1200).', notice)
         self.assertIn('Only edit your own card', notice)
-        self.assertNotIn('companion-compact', notice)
+        self.assertIn('beyin.py companion-compact', notice)
 
         save_limits(self.state, {'Last-Session.md': 0})
         disabled = self.note_edit_cli(source, ('ş' * 1243, 'ğ' * 1244))

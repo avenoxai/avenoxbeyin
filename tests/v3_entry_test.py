@@ -270,7 +270,7 @@ class EntryPresentationTest(unittest.TestCase):
             'over_limit': ['Last-Session.md', 'Threads.md'],
             'projects': [],
         }
-        # Parallel sessions ON: Last-Session.md avoids blind compaction; Threads.md keeps companion-compact.
+        # Parallel sessions ON: Last-Session.md explains card protection and the deferral fallback.
         with_parallel = entry.human_result({
             'status': 'ok',
             'companion_hygiene': base_hygiene,
@@ -280,7 +280,9 @@ class EntryPresentationTest(unittest.TestCase):
         threads_line = next(line for line in with_parallel.splitlines() if 'Threads.md' in line)
         self.assertIn('Paralel oturum bildirimi açık', last_line)
         self.assertIn('--last-session-chars 7000', last_line)
-        self.assertNotIn('companion-compact', last_line)
+        self.assertIn('beyin.py companion-compact', last_line)
+        self.assertIn('Sonuç deferred_active_sessions olur ve bu kartlar hala gerekliyse şunu çalıştırın: '
+                      f'"{entry.python_command()} beyin.py preferences --last-session-chars 7000".', last_line)
         self.assertIn('companion-compact', threads_line)
 
         # Parallel sessions OFF (negative control): Last-Session.md still recommends companion-compact.
@@ -304,15 +306,17 @@ class EntryPresentationTest(unittest.TestCase):
         self.assertEqual(len(lines), 2, text)
         for line in lines:
             self.assertIn('--last-session-chars 7000"', line)
-        self.assertIn('Sıkıştırmayı diğer oturumlar bittikten sonra yapın.', lines[0])
+        self.assertIn('etkin oturumların kartları korunur', lines[0])
         self.assertIn('ayrı bir arşiv notuna taşıyın; companion-compact bu proje dosyasını kapsamaz.', lines[1])
         self.assertNotIn('Sıkıştırmayı', lines[1])
+        self.assertIn('diğer oturumların taze kartlarını yalnız bu uyarıyı kaldırmak için sıkıştırmayın.', lines[1])
         # A root file past the 200000 cap cannot be fitted; the project line keeps its own fit.
         huge = dict(both, files=dict(both['files'], **{'Last-Session.md': {'chars': 250000, 'limit': 3000}}))
         text = entry.human_result({'status': 'ok', 'companion_hygiene': huge,
                                    'parallel_sessions': {'enabled': True, 'valid': True, 'active': 2}}, 'doctor')
         lines = [line for line in text.splitlines() if 'Last-Session.md' in line and 'Hafıza hijyeni' in line]
-        self.assertIn('sınır tavanını aşıyor', lines[0])
+        self.assertIn('Sonuç deferred_active_sessions olursa oturumların bitmesini bekleyin; '
+                      'dosya desteklenen sınır tavanını aşıyor.', lines[0])
         self.assertIn('--last-session-chars 4000"', lines[1])
 
 
