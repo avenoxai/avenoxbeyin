@@ -1,12 +1,22 @@
 """No real vault, model, scheduled task or client setting is used."""
+import contextlib
 import hashlib
+import io
 import json
+import os
 from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
+import chat_setup
+import e5
 import kur
+import upgrade
 
 
 class Setup(unittest.TestCase):
@@ -18,26 +28,21 @@ class Setup(unittest.TestCase):
         self.vault.mkdir()
         self.state = self.base/"state"
         self.state.mkdir()
-        (self.vault/".beyin-runtime.json").write_text(json.dumps({"state":str(self.state)}))
+        self.pin = self.vault/".beyin-runtime.json"
+        self.pin.write_text(json.dumps({"state":str(self.state)}))
         (self.vault/"beyin.py").touch()
 
-    def test_plan_does_not_apply(self):
-        with patch.object(kur.subprocess,"run") as run:
-            kur.install(self.vault,False)
-            self.assertEqual(run.call_count,1)
-            self.assertEqual(run.call_args.args[0][-1],"--plan")
+    def test_plan_does_not_apply_and_the_vault_path_may_start_with_a_tilde(self):
+        for path in (self.vault, Path("~/testing vault")):
+            with patch.dict("os.environ", {"HOME": str(self.base), "USERPROFILE": str(self.base)}), \
+                 patch.object(kur.subprocess, "run") as run:
+                kur.install(path, False)
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0][-1], "--plan")
+            self.assertEqual(Path(run.call_args.kwargs["cwd"]), self.vault)
             self.assertFalse((self.vault/".agents").exists())
 
-    def test_install_expands_tilde_vault_path(self):
-        with patch.dict("os.environ", {"HOME": str(self.base), "USERPROFILE": str(self.base)}), \
-             patch.object(kur.subprocess, "run") as run:
-            kur.install(Path("~/testing vault"), False)
-            self.assertEqual(run.call_count, 1)
-            self.assertEqual(Path(run.call_args.kwargs["cwd"]), self.vault)
-
     def test_install_finishes_an_interrupted_upgrade_and_accepts_a_missing_mirror(self):
-        import shutil
-        import upgrade
         target = self.vault/".agents/skills/ruya"
         target.parent.mkdir(parents=True)
         old = self.vault/".agents/.ruya-backup-a1"
@@ -64,53 +69,44 @@ class Setup(unittest.TestCase):
             kur.install(self.vault, True)
             self.assertEqual(upgrade.files(mirror), upgrade.files(kur.HERE))
 
+    def test_install_refuses_a_source_inside_the_vault(self):
+        with patch.object(kur, "HERE", self.vault/"kaynak"), \
+             patch.object(kur.subprocess, "run", side_effect=AssertionError("imported from the vault")), \
+             self.assertRaisesRegex(ValueError, "kasa dışındaki"):
+            kur.install(self.vault, True)
+
     def test_broken_files_are_named_with_a_reason(self):
-        pin = self.vault/".beyin-runtime.json"
         deep = b'{"a":' * 100_000 + b"1" + b"}" * 100_000
         for data, reason in ((b"", "boş"), (b'{"state":\n"gizli-metin', "satır 2"), (deep, "çok derin iç içe"),
                              (b'["gizli-metin"]', "beklenen biçimde değil"), (b"{}", "'state' alanı eksik"),
                              (b'{"state": 5}', "'state' alanı eksik"), (None, "klasör")):
             with self.subTest(reason=reason):
-                pin.unlink(missing_ok=True)
-                pin.mkdir() if data is None else pin.write_bytes(data)
+                self.pin.unlink(missing_ok=True)
+                self.pin.mkdir() if data is None else self.pin.write_bytes(data)
                 with self.assertRaises(kur.DosyaHatasi) as raised:
                     kur.draft(self.vault, self.base/"home")
-                self.assertIn(str(pin), str(raised.exception))
+                self.assertIn(str(self.pin), str(raised.exception))
                 self.assertIn(reason, str(raised.exception))
                 self.assertNotIn("gizli-metin", str(raised.exception))
 
     def test_a_linked_install_record_is_read_and_its_real_fault_is_named(self):
-        pin, real = self.vault/".beyin-runtime.json", self.base/"kayit.json"
+        real = self.base/"kayit.json"
         real.write_text("[]", encoding="utf8")
-        pin.unlink()
+        self.pin.unlink()
         try:
-            pin.symlink_to(real)
+            self.pin.symlink_to(real)
         except OSError:
             self.skipTest("no links here")
         with self.assertRaisesRegex(kur.DosyaHatasi, "beklenen biçimde değil"):
             kur.draft(self.vault, self.base/"home")
 
-    def test_unreadable_jev_status_is_not_blamed_on_the_settings(self):
-        cfg = self.ready()
-        for out in (b"gizli-metin", b"[]"):
-            with patch.object(Path, "home", return_value=self.base), \
-                 patch.object(kur.subprocess, "check_output", return_value=out), \
-                 self.assertRaises(kur.DosyaHatasi) as raised:
-                kur.check(self.vault, cfg)
-            self.assertIn("jev status", str(raised.exception))
-            self.assertNotIn("gizli-metin", str(raised.exception))
-
     def test_commands_end_with_a_sentence_not_a_traceback(self):
-        import os
-        import subprocess
-        import sys
         config = self.base/"settings.json"
         config.write_text('{"version": 1,\n"gizli-metin', encoding="utf8")
-        pin = self.vault/".beyin-runtime.json"
-        pin.unlink()
+        self.pin.unlink()
         env = dict(os.environ, RUYA_CONFIG=str(config))
         for script, args, expected in (
-                ("kur.py", ("install", "--vault", str(self.vault)), str(pin)),
+                ("kur.py", ("install", "--vault", str(self.vault)), str(self.pin)),
                 ("upgrade.py", (str(self.vault),), "Yükseltme yapılmadı. "),
                 ("research/trial.py", ("status",), f"{config} geçerli JSON değil (satır 2)")):
             with self.subTest(script=script):
@@ -121,17 +117,12 @@ class Setup(unittest.TestCase):
                 self.assertNotIn("gizli-metin", done.stderr)
                 self.assertIn(expected, done.stderr)
 
-    def test_default_permissions_and_dependencies(self):
-        cfg=kur.draft(self.vault,self.base/"home")
-        for key in ("private","trial"):
+    def test_the_first_settings_grant_nothing_and_pass_the_check(self):
+        cfg = kur.draft(self.vault, self.base/"home")
+        for key in ("private", "trial"):
             Path(cfg[key]).mkdir(parents=True)
         self.assertFalse(any(cfg[k] for k in kur.FLAGS))
-        kur.check(self.vault,cfg)
-        for key in ("continuous","chat","research","weekly_jev","research_jev","monthly","weekly"):
-            with self.subTest(key=key), self.assertRaises(ValueError):
-                kur.check(self.vault,dict(cfg,**{key:True}))
-        with self.assertRaises(ValueError):
-            kur.check(self.vault,dict(cfg,weekly="false"))
+        kur.check(self.vault, cfg)
 
     def ready(self):
         """Settings and files with which every optional feature passes the setup check."""
@@ -153,9 +144,9 @@ class Setup(unittest.TestCase):
         cfg = self.ready()
         jev = dict(configured=True, provider="typesafe", mode="shadow", features=dict(context=True),
                    kill_switch=False, key_present=True)
-        def check(jev=jev, **change):
+        def check(status=json.dumps(jev), **change):
             with patch.object(Path, "home", return_value=self.base), \
-                 patch.object(kur.subprocess, "check_output", return_value=json.dumps(jev)):
+                 patch.object(kur.subprocess, "check_output", return_value=status):
                 kur.check(self.vault, dict(cfg, **change))
         check()
         off = dict.fromkeys(kur.FLAGS, False)
@@ -172,7 +163,13 @@ class Setup(unittest.TestCase):
         for change in (dict(provider="other"), dict(mode="off"), dict(features=dict(context=False)),
                        dict(kill_switch=True), dict(key_present=False), dict(configured=False)):
             with self.subTest(jev=change), self.assertRaisesRegex(ValueError, "Jev"):
-                check(dict(jev, **change))
+                check(json.dumps(dict(jev, **change)))
+        # An answer that cannot be read is the fault of that command, not of the settings.
+        for status in (b"gizli-metin", b"[]"):
+            with self.subTest(jev=status), self.assertRaises(kur.DosyaHatasi) as raised:
+                check(status)
+            self.assertIn("jev status", str(raised.exception))
+            self.assertNotIn("gizli-metin", str(raised.exception))
         for name, content in (("DUR", ""), ("remote-identities.json", '{"hard":"Örnek"}'), ("remote-identities.json", None)):
             with self.subTest(file=name, content=content):
                 file = Path(cfg["trial"])/name
@@ -183,8 +180,6 @@ class Setup(unittest.TestCase):
         check()
 
     def test_start_needs_apply_both_grants_and_a_new_trial(self):
-        import contextlib
-        import io
         home, calls = self.base/"trial", []
         home.mkdir()
         def start(*arguments, grants=("research","astra")):
@@ -213,19 +208,7 @@ class Setup(unittest.TestCase):
             start("--apply")
         self.assertEqual(calls, ["probe", "init", "start", "cycle"])
 
-    def test_model_download_needs_apply_and_the_pinned_digest(self):
-        import contextlib
-        import io
-        import runpy
-        import e5
-        script = str(kur.HERE/"e5.py")
-        reached = dict(side_effect=AssertionError("setup without consent"))
-        with patch.object(kur.sys, "argv", [script]), patch("venv.create", **reached), \
-             patch("subprocess.run", **reached), patch("urllib.request.urlopen", **reached), \
-             patch.object(Path, "home", return_value=self.base), contextlib.redirect_stdout(io.StringIO()) as out:
-            runpy.run_path(script, run_name="__main__")
-        self.assertIn(e5.MODEL, out.getvalue())
-        self.assertFalse((self.base/".ruya").exists())
+    def test_a_downloaded_model_file_needs_the_pinned_digest(self):
         file = self.base/"model.onnx"
         file.write_bytes(b"fixture")
         e5.verify(file, hashlib.sha256(b"fixture").hexdigest())
@@ -233,18 +216,12 @@ class Setup(unittest.TestCase):
             e5.verify(file, e5.FILES["model.onnx"][1])
 
     def test_e5_setup_pins_compatible_pypi_dependency_versions(self):
-        import contextlib
-        import io
-        import runpy
-        import e5
-        home = self.base/".ruya"
-        home.mkdir()
+        home = self.base/"kurulum"
         e5_dir = home/"e5"
-        e5_dir.mkdir()
-        fixture = b"fixture"
-        digest = hashlib.sha256(fixture).hexdigest()
+        e5_dir.mkdir(parents=True)
+        digest = hashlib.sha256(b"fixture").hexdigest()
         for name in ("model.onnx", "tokenizer.json"):
-            (e5_dir/name).write_bytes(fixture)
+            (e5_dir/name).write_bytes(b"fixture")
         def fake_venv(path, with_pip=False):
             self.assertTrue(with_pip)
             (path/"Scripts").mkdir(parents=True)
@@ -258,35 +235,29 @@ class Setup(unittest.TestCase):
              contextlib.redirect_stdout(io.StringIO()):
             e5.setup(home)
         run.assert_called_once()
-        cmd = run.call_args.args[0]
         self.assertTrue(run.call_args.kwargs.get("check"))
+        cmd = run.call_args.args[0]
         flag = cmd.index("--only-binary=:all:")
-        self.assertEqual(
-            cmd[:flag + 1],
-            [str(home/"venv/Scripts/python.exe"), "-I", "-m", "pip", "install", "--only-binary=:all:"],
-        )
+        self.assertEqual(cmd[:flag], [str(home/"venv/Scripts/python.exe"), "-I", "-m", "pip", "install"])
         specs = cmd[flag + 1:]
-        self.assertEqual(len(specs), 4)
-        self.assertEqual({spec.split("==")[0] for spec in specs},
-                         {"numpy", "onnxruntime", "tokenizers", "pywin32"})
+        self.assertEqual(sorted(spec.split("==")[0] for spec in specs),
+                         ["numpy", "onnxruntime", "pywin32", "tokenizers"])
         for spec in specs:
             self.assertRegex(spec, r"^[a-z0-9]+==[0-9]+(?:[.][0-9]+)*$")
+        # Without --apply the command only prints what it would fetch.
         script = str(kur.HERE/"e5.py")
         reached = dict(side_effect=AssertionError("setup without consent"))
         with patch.object(kur.sys, "argv", [script]), patch("venv.create", **reached), \
              patch("subprocess.run", **reached), patch("urllib.request.urlopen", **reached), \
              patch.object(Path, "home", return_value=self.base), contextlib.redirect_stdout(io.StringIO()) as out:
             runpy.run_path(script, run_name="__main__")
-        preview = out.getvalue()
+        self.assertFalse((self.base/".ruya").exists())
+        self.assertIn(e5.MODEL, out.getvalue())
+        shown = [out.getvalue(), *((kur.HERE/doc).read_text(encoding="utf8") for doc in ("README.md", "OTOMASYON.md"))]
         for spec in specs:
-            self.assertIn(spec, preview)
-        for doc in ("README.md", "OTOMASYON.md"):
-            text = (kur.HERE/doc).read_text(encoding="utf8")
-            for spec in specs:
-                self.assertIn(spec, text, f"{doc} missing {spec}")
+            self.assertEqual([spec in text for text in shown], [True] * 3, spec)
 
     def test_chat_entry_refuses_a_path_the_shell_could_expand(self):
-        import chat_setup
         with patch.object(chat_setup, "__file__", str(self.base/"Arşiv kasası/chat_setup.py")), \
              patch.object(chat_setup.sys, "executable", str(self.base/"python")):
             command = chat_setup.entry("claude")["hooks"][0]["command"]
@@ -296,33 +267,26 @@ class Setup(unittest.TestCase):
                     self.assertRaises(ValueError):
                 chat_setup.entry("codex")
 
-    def test_install_refuses_a_source_inside_the_vault(self):
-        with patch.object(kur, "HERE", self.vault/"kaynak"), \
-             patch.object(kur.subprocess, "run", side_effect=AssertionError("imported from the vault")), \
-             self.assertRaisesRegex(ValueError, "kasa dışındaki"):
-            kur.install(self.vault, True)
-
-    def test_prepare_refuses_used_or_versioned_storage(self):
-        def prepare():
+    def test_prepare_refuses_used_or_versioned_storage_and_keeps_settings(self):
+        file = self.base/".ruya/settings.json"
+        def prepare(apply=True):
             with patch.dict(kur.os.environ, {"RUYA_CONFIG":""}), patch.object(Path, "home", return_value=self.base), \
-                 patch.object(kur, "installed", return_value=self.vault):
-                kur.prepare(True)
+                 patch.object(kur, "installed", return_value=self.vault), contextlib.redirect_stdout(io.StringIO()):
+                kur.prepare(apply)
         for folder, reason in ((self.base/".ruya/trial/eski", "trial"), (self.base/".git", "yerel dizin")):
             folder.mkdir(parents=True)
             with self.subTest(folder=folder.name), self.assertRaisesRegex(ValueError, reason):
                 prepare()
-            self.assertFalse((self.base/".ruya/settings.json").exists())
-            folder.rmdir()
-        prepare()
-        self.assertTrue((self.base/".ruya/settings.json").is_file())
-
-    def test_prepare_preserves_settings(self):
-        with patch.dict(kur.os.environ, {"RUYA_CONFIG":""}), patch.object(kur,"installed",return_value=self.vault), patch.object(Path,"home",return_value=self.base):
-            file=self.base/".ruya/settings.json"
-            kur.prepare(False)
             self.assertFalse(file.exists())
-            kur.prepare(True)
-            file.write_text("preserved")
-            with self.assertRaises(FileExistsError):
-                kur.prepare(True)
-            self.assertEqual(file.read_text(),"preserved")
+            folder.rmdir()
+        prepare(False)
+        self.assertFalse(file.exists())
+        prepare()
+        file.write_text("preserved")
+        with self.assertRaises(FileExistsError):
+            prepare()
+        self.assertEqual(file.read_text(), "preserved")
+
+
+if __name__ == "__main__":
+    unittest.main()

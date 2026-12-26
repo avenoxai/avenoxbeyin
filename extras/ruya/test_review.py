@@ -1,9 +1,20 @@
 """Integration policy tests. All inputs are fictional."""
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
 import review
-import weekly
+import ruya
 import task_audit
+import weekly
 
 
 class Review(unittest.TestCase):
@@ -36,14 +47,11 @@ class Review(unittest.TestCase):
         def ask(key, day, session, role="user"):
             self.view["messages"].append(dict(id=key,session=session,text="nedir durum",role=role,
                                               at=f"2026-10-{day:02}T12:00:00+00:00"))
-        for key, day in (("d1",5),("d2",6),("d3",7)):
-            ask(key,day,"s"+key)
-        for key in ("e1","e2","e3"):
-            ask(key,8,"s"+key)
-        for key, day in (("f1",5),("f2",6),("f3",7)):
-            ask(key,day,"tek")
-        for key, day in (("g1",5),("g2",6),("g3",7)):
-            ask(key,day,"s"+key,"assistant")
+        for number, day in ((1,5),(2,6),(3,7)):
+            ask(f"d{number}",day,f"d{number}")
+            ask(f"e{number}",8,f"e{number}")
+            ask(f"f{number}",day,"tek")
+            ask(f"g{number}",day,f"g{number}","assistant")
         self.assertEqual(excluded(["d1","d2","d3"]),[])
         self.assertEqual(excluded(["f1","f2","f3"]),[], "one session left open for days")
         for ids in (["d1","d2"],["e1","e2","e3"],["d1","d2","g3"],["g1","g2","g3"]):
@@ -66,28 +74,25 @@ class Review(unittest.TestCase):
             with self.assertRaises(ValueError):
                 review.prepare(self.view,dict(packet,audit=bad))
 
-    def lines(self, text):
-        return [row["line"] for row in task_audit.inventory({"n":text})]
-
-    def test_finished_items_are_not_open_in_any_list_style(self):
-        for mark in ("-","*","+","1.","12)"):
-            for box in ("[x]","[X]"):
-                with self.subTest(mark=mark,box=box):
-                    self.assertEqual(self.lines(f"{mark} {box} Sıradaki yayın\n{mark} [ ] Sıradaki sürüm"),[2])
-
-    def test_inline_code_line_does_not_hide_later_items(self):
-        self.assertEqual(self.lines("```npm test``` ile dene\n- [ ] Rüzgar yönünü kontrol et"),[2])
-        for opener,inner,closer in (("```md","```kod```","```"),("````","```","````"),("~~~ a`b","~~~ metin","~~~~")):
-            with self.subTest(opener=opener):
-                self.assertEqual(self.lines(f"{opener}\n{inner}\n- [ ] Örnek\n{closer}\n- [ ] Gerçek iş"),[5])
-
-    def test_code_that_opens_on_a_list_mark_ends_at_its_own_end(self):
-        self.assertEqual(self.lines("1. ```bash\n   - [ ] Örnek\n   ```\n- [ ] Gerçek iş"),[4])
-        self.assertEqual(self.lines("```md\n- ```\n- [ ] Örnek\n```\n- [ ] Gerçek iş"),[5])
-        for before in ("- ```\n- npm i\n- ```\n","1. ```bash\n   npm i\n2. Sonra\n","- ~~~Eski~~~ kalktı\n"):
-            with self.subTest(before=before):
-                self.assertEqual(self.lines(before+"- [ ] Gerçek iş"),[before.count("\n")+1])
-        self.assertEqual(self.lines("- [ ] ```bash\n  - [ ] Örnek\n  ```\n- [ ] Gerçek iş"),[1,4])
+    def test_open_items_are_found_in_any_list_style_and_not_in_code(self):
+        real = "- [ ] Gerçek iş"
+        finished = [(f"{mark} {box} Sıradaki yayın\n{mark} [ ] Sıradaki sürüm",[2])
+                    for mark in ("-","*","+","1.","12)") for box in ("[x]","[X]")]
+        for text,lines in (
+                *finished,
+                ("```npm test``` ile dene\n"+real,[2]),
+                ("```md\n```kod```\n- [ ] Örnek\n```\n"+real,[5]),
+                ("````\n```\n- [ ] Örnek\n````\n"+real,[5]),
+                ("~~~ a`b\n~~~ metin\n- [ ] Örnek\n~~~~\n"+real,[5]),
+                # Code that opens on a list mark ends at its own end.
+                ("1. ```bash\n   - [ ] Örnek\n   ```\n"+real,[4]),
+                ("```md\n- ```\n- [ ] Örnek\n```\n"+real,[5]),
+                ("- ```\n- npm i\n- ```\n"+real,[4]),
+                ("1. ```bash\n   npm i\n2. Sonra\n"+real,[4]),
+                ("- ~~~Eski~~~ kalktı\n"+real,[2]),
+                ("- [ ] ```bash\n  - [ ] Örnek\n  ```\n"+real,[1,4])):
+            with self.subTest(text=text):
+                self.assertEqual([row["line"] for row in task_audit.inventory({"n":text})],lines)
 
     def test_sensitive(self):
         packet = dict(self.packet,notes={"a":"Herkese açık.\npassword=birdeneme"})
@@ -103,10 +108,9 @@ class Review(unittest.TestCase):
         self.assertEqual(review.decisions_for(result,rows,answers)[0]["decision"],"accept")
         self.item.update(action="Bütün projelerde kullan.")
         changed,_,_ = review.prepare(self.view,self.packet)
-        with self.assertRaises(ValueError):
-            review.decisions_for(changed,rows,answers)
-        with self.assertRaises(ValueError):
-            review.decisions_for(result,rows,dict(answers,decisions=[]))
+        for found,given in ((changed,answers),(result,dict(answers,decisions=[]))):
+            with self.assertRaises(ValueError):
+                review.decisions_for(found,rows,given)
         with self.assertRaises(ValueError):
             review.prepare(self.view,dict(self.packet,batch="b"))
 
@@ -123,24 +127,29 @@ class Review(unittest.TestCase):
         self.assertEqual(review.prepare(self.view,self.packet)[0]["excluded"][0]["code"],"duplicate_or_decided")
 
 
-
-class AutomaticReview(unittest.TestCase):
+class ProjectReview(unittest.TestCase):
     def setUp(self):
-        from datetime import datetime, timedelta, timezone
-        import hashlib
-        import json
-        import os
-        from pathlib import Path
-        from tempfile import TemporaryDirectory
-        from types import SimpleNamespace
-        from unittest.mock import Mock
-        import ruya
-
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.project = self.root/"-Kule"
         self.project.mkdir()
+        self.file = self.project/"demo.jsonl"
+        self.start(patch.object(weekly.ozet,"motor",return_value=None))
+        self.start(patch.object(weekly.ozet,"_motor_yeri",return_value=(None,None)))
+
+    def start(self, mock):
+        mock.start()
+        self.addCleanup(mock.stop)
+
+    def say(self, text, at, role="user"):
+        with self.file.open("a",encoding="utf8") as out:
+            out.write(json.dumps(dict(type=role,timestamp=at.isoformat(),message=dict(content=text)))+"\n")
+
+
+class AutomaticReview(ProjectReview):
+    def setUp(self):
+        super().setUp()
         private = self.root/"private"
         self.folder = private/"weekly-2024-03-03"
         self.folder.mkdir(parents=True)
@@ -148,24 +157,17 @@ class AutomaticReview(unittest.TestCase):
         self.settings = dict(version=ruya.VERSION, skill=str(Path(ruya.__file__).resolve().parent),
                              vault=str(self.root), state=str(self.root), auto_dir=str(self.root),
                              project=str(self.project), private=str(private), weekly=True, astra=True)
-        self.config.write_text(json.dumps(self.settings), encoding="utf8")
+        self.configure()
         self.check = Mock()
         self.check.filter_messages.side_effect = lambda v,s,p,m:m
         self.check.guard.return_value = True
-        for mock in [patch.object(weekly.ozet,"motor",return_value=None),
-                     patch.object(weekly.ozet,"_motor_yeri",return_value=(None,None)),
-                     patch.dict(os.environ,{"RUYA_CONFIG":str(self.config)}),
-                     patch.object(ruya,"_adapter",return_value=self.check)]:
-            mock.start()
-            self.addCleanup(mock.stop)
+        self.start(patch.dict(os.environ,{"RUYA_CONFIG":str(self.config)}))
+        self.start(patch.object(ruya,"_adapter",return_value=self.check))
         self.at = datetime(2024,3,3,12,tzinfo=timezone.utc)
-        self.file = self.project/"demo.jsonl"
-        def message(days):
-            return json.dumps(dict(type="user",timestamp=(self.at+timedelta(days=days)).isoformat(),
-                                   message=dict(content=f"Test iletisi {days}"))) + "\n"
-        self.file.write_text(message(-6)+message(-1)+message(1),encoding="utf8")
+        for days in (-6,-1,1):
+            self.say(f"Test iletisi {days}",self.at+timedelta(days=days))
         self.state = private/"history"
-        self.view = weekly.preview(self.project,self.state,enabled=True,now=self.at)
+        self.view = self.preview(self.at)
         message = self.view["messages"][0]
         article = dict(id="n1",project="p1",date="2024-03-03",text="Kule rengi seçildi.")
         meta = dict(version=ruya.VERSION, at=self.at.isoformat(), messages=[message["id"]],
@@ -176,16 +178,38 @@ class AutomaticReview(unittest.TestCase):
         self.args = SimpleNamespace(command="review",input=self.folder/"packet.json",enable=True,
                                     allow_large=False,project=self.project,state=self.state,confirm=True,
                                     answers=self.folder/"choices.json")
+        self.save()
+
+    def configure(self, **change):
+        self.config.write_text(json.dumps(dict(self.settings,**change)),encoding="utf8")
+
+    def save(self, version=ruya.VERSION):
+        """The packet and the status file the runner writes beside it."""
         self.args.input.write_text(json.dumps(self.packet),encoding="utf8")
-        summary=dict(packet_sha256=hashlib.sha256(self.args.input.read_bytes()).hexdigest(),
-                     selected_messages=1,selected_notes=1)
-        status=dict(status="ok",version=ruya.VERSION,mode="weekly",scheduled_for="2024-03-03",
-                    period_end="2024-03-03",start=self.at.isoformat(),counts=summary)
+        summary = dict(packet_sha256=hashlib.sha256(self.args.input.read_bytes()).hexdigest(),
+                       selected_messages=len(self.packet["automation"]["messages"]),selected_notes=1)
+        status = dict(status="ok",version=version,mode="weekly",scheduled_for="2024-03-03",
+                      period_end="2024-03-03",start=self.at.isoformat(),counts=summary)
         (self.folder/"status.json").write_text(json.dumps(status),encoding="utf8")
-        self.invoke = lambda:ruya.run(self.args)
+
+    def previous_packet(self, old):
+        self.packet["automation"].update(version=old, settings=review.digest(dict(self.settings, version=old)))
+        self.save(old)
+
+    def preview(self, now=None):
+        return weekly.preview(self.project,self.state,enabled=True,now=now)
+
+    def history(self):
+        return weekly.history(self.project,self.state,enabled=True)
+
+    def invoke(self):
+        return ruya.run(self.args)
+
+    def refused(self, error=PermissionError):
+        with self.assertRaises(error):
+            self.invoke()
 
     def prepare_close(self):
-        import json
         row = self.invoke()
         self.args.answers.write_text(json.dumps(dict(review_id=row["review_id"],decisions=[])),encoding="utf8")
         self.args.command="close"
@@ -195,131 +219,89 @@ class AutomaticReview(unittest.TestCase):
         result=self.invoke()
         self.assertEqual(result["messages"],1)
         self.assertEqual(result["through"],self.view["messages"][0]["at"])
-        remaining=weekly.preview(self.project,self.state,enabled=True)
-        self.assertEqual([m["text"] for m in remaining["messages"]],["Test iletisi -1","Test iletisi 1"])
-        with self.assertRaises(ValueError):
-            self.invoke()
+        self.assertEqual([m["text"] for m in self.preview()["messages"]],["Test iletisi -1","Test iletisi 1"])
+        self.refused(ValueError)
 
     def test_guard_rechecked_under_lock(self):
         self.prepare_close()
         self.check.guard.side_effect=[True,False]
-        with self.assertRaises(PermissionError):
-            self.invoke()
-        self.assertFalse(weekly.history(self.project,self.state,enabled=True))
+        self.refused()
+        self.assertFalse(self.history())
 
-    def test_no_unguarded_prepare_or_stale_note_review(self):
+    def test_no_unguarded_prepare_or_stale_note_review_or_changed_chat_policy(self):
         with self.assertRaises(PermissionError):
             review.prepare(self.view,self.packet)
         self.check.guard.return_value=False
-        with self.assertRaises(PermissionError):
-            self.invoke()
-
-    def previous_packet(self, old):
-        meta = self.packet["automation"]
-        meta.update(version=old, settings=review.digest(dict(self.settings, version=old)))
-        self.resave(old)
-
-    def resave(self, old=None):
-        import hashlib
-        import json
-        old = old or self.settings["version"]
-        self.args.input.write_text(json.dumps(self.packet), encoding="utf8")
-        path = self.folder/"status.json"
-        status = json.loads(path.read_text())
-        status["counts"]["packet_sha256"] = hashlib.sha256(self.args.input.read_bytes()).hexdigest()
-        status["version"] = old
-        path.write_text(json.dumps(status), encoding="utf8")
+        self.refused()
+        self.check.guard.return_value=True
+        self.check.filter_messages.side_effect=lambda *args:[]
+        self.refused()
 
     def test_previous_release_revalidates_all_settings_and_evidence(self):
-        import json
         self.previous_packet("0.5.3")
         self.prepare_close()
-        self.assertFalse(weekly.history(self.project,self.state,enabled=True))
-        self.config.write_text(json.dumps(dict(self.settings, expanded_astra=True)), encoding="utf8")
-        with self.assertRaises(PermissionError):
-            self.invoke()
-        self.config.write_text(json.dumps(self.settings), encoding="utf8")
+        self.assertFalse(self.history())
+        self.configure(expanded_astra=True)
+        self.refused()
+        self.configure()
         self.check.guard.return_value = False
-        with self.assertRaises(PermissionError):
-            self.invoke()
-        self.assertFalse(weekly.history(self.project,self.state,enabled=True))
+        self.refused()
+        self.assertFalse(self.history())
         self.check.guard.return_value = True
         self.assertEqual(self.invoke()["messages"], 1)
 
     def test_previous_packets_require_unchanged_chat_settings_and_status(self):
-        import json
+        path = self.folder/"status.json"
+        stop = self.folder.parent/"DUR"
         for old in ("0.5.3", "0.5.4", "0.5.5", "0.5.6", "0.5.7"):
             with self.subTest(release=old):
                 self.previous_packet(old)
                 self.invoke()
-                path = self.folder/"status.json"
                 original = path.read_bytes()
-                status = json.loads(original)
-                status["version"] = self.settings["version"]
-                path.write_text(json.dumps(status), encoding="utf8")
-                with self.assertRaises(ValueError):
-                    self.invoke()
+                path.write_text(json.dumps(dict(json.loads(original),version=ruya.VERSION)), encoding="utf8")
+                self.refused(ValueError)
                 path.write_bytes(original)
-                self.config.write_text(json.dumps(dict(self.settings,version=old)), encoding="utf8")
-                with self.assertRaises(PermissionError):
-                    self.invoke()
-                self.config.write_text(json.dumps(self.settings), encoding="utf8")
-                stop = self.folder.parent/"DUR"
+                self.configure(version=old)
+                self.refused()
+                self.configure()
                 stop.touch()
-                with self.assertRaises(PermissionError):
-                    self.invoke()
+                self.refused()
                 stop.unlink()
                 raw = self.args.input.read_bytes()
                 self.args.input.write_bytes(raw + b" ")
-                with self.assertRaises(ValueError):
-                    self.invoke()
+                self.refused(ValueError)
                 self.args.input.write_bytes(raw)
                 initial = self.file.read_bytes()
                 self.file.write_bytes(initial.replace(b"Test", b"Other"))
                 with self.assertRaisesRegex(ValueError, "Changed automatic review"):
                     self.invoke()
                 self.file.write_bytes(initial)
-                self.assertFalse(weekly.history(self.project,self.state,enabled=True))
+                self.assertFalse(self.history())
         for other in ("0.5.2", "0.6.1"):
             self.previous_packet(other)
-            with self.assertRaises(PermissionError):
-                self.invoke()
+            self.refused()
 
-    def test_revoked_settings(self):
-        import json
+    def test_only_a_grant_of_its_own_holds_the_packet(self):
+        self.configure(chat=True,center=True)
         self.prepare_close()
-        self.config.write_text(json.dumps(dict(self.settings,astra=False)),encoding="utf8")
-        with self.assertRaises(PermissionError):
-            self.invoke()
-        self.assertFalse(weekly.history(self.project,self.state,enabled=True))
-
-    def test_an_unrelated_grant_does_not_hold_the_packet(self):
-        import json
-        def settings(**change):
-            self.config.write_text(json.dumps(dict(self.settings,**change)),encoding="utf8")
-        settings(chat=True,center=True)
-        self.prepare_close()
-        settings(chat=False,monthly=False)
         for change in (dict(weekly=False),dict(astra=False),dict(vault=str(self.project)),dict(trial=str(self.project))):
             with self.subTest(change=change):
-                settings(**change)
-                with self.assertRaises(PermissionError):
-                    self.invoke()
-        settings(chat=False,monthly=False,cli_sha256="1"*64)
+                self.configure(chat=False,monthly=False,**change)
+                self.refused()
+                self.assertFalse(self.history())
+        self.configure(chat=False,monthly=False,cli_sha256="1"*64)
         self.assertEqual(self.invoke()["messages"],1)
 
     def test_a_deferred_topic_is_decided_without_its_words_once_its_note_is_private(self):
-        import json
-        from datetime import timedelta
         note = review.note_key("n1", self.packet["notes"]["n1"])
-        early = weekly.preview(self.project,self.state,enabled=True,now=self.at-timedelta(days=3))
-        weekly.close(self.project,self.state,early["batch"],
+        before = self.at-timedelta(days=3)
+        weekly.close(self.project,self.state,self.preview(before)["batch"],
                      [dict(topic="Kule rengi",kind="learning",decision="defer",reason="Örnek bekleniyor",source_ids=[note])],
-                     note_ids=[note],enabled=True,confirmed=True,now=self.at-timedelta(days=3))
-        view = weekly.preview(self.project,self.state,enabled=True,now=self.at)
+                     note_ids=[note],enabled=True,confirmed=True,now=before)
+        view = self.preview(self.at)
         self.packet["batch"] = view["batch"]
         self.packet["automation"].update(messages=[m["id"] for m in view["messages"]],chat_hash=review.digest(view["messages"]))
-        self.resave()
+        self.save()
         allows = self.check.survey.return_value.allows
         allows.return_value = True
         open_row = self.invoke()
@@ -348,78 +330,53 @@ class AutomaticReview(unittest.TestCase):
             if closes:
                 self.assertNotIn("Kule",json.dumps(self.invoke(),ensure_ascii=False))
             else:
-                with self.assertRaises(ValueError):
-                    self.invoke()
-        last = weekly.history(self.project,self.state,enabled=True)[-1]["decisions"]
-        self.assertEqual([(d["topic"],d["decision"]) for d in last],[("Kule rengi","reject")])
+                self.refused(ValueError)
+        self.assertEqual([(d["topic"],d["decision"]) for d in self.history()[-1]["decisions"]],
+                         [("Kule rengi","reject")])
         self.assertRegex(*printed("preview","rejected"),"^Gizli konu ")
 
     def test_a_packet_is_checked_under_the_scope_it_was_chosen_in(self):
-        import json
         for chosen,granted,opens in ((False,False,True),(False,True,True),(True,True,True),(True,False,False)):
             with self.subTest(chosen=chosen,granted=granted):
-                self.previous_packet(self.settings["version"])
-                self.packet["automation"].update(settings=review.settings_digest(self.settings),expanded_astra=chosen)
-                self.resave()
-                self.config.write_text(json.dumps(dict(self.settings,expanded_astra=granted)),encoding="utf8")
+                self.check.renew.reset_mock()
+                self.packet["automation"].update(expanded_astra=chosen)
+                self.save()
+                self.configure(expanded_astra=granted)
                 if opens:
                     self.invoke()
                     self.assertEqual((self.check.EXPANDED,self.check.CHOSEN),(chosen,True))
                     self.check.renew.assert_called()
                 else:
-                    with self.assertRaises(PermissionError):
-                        self.invoke()
-
-    def test_changed_chat_policy(self):
-        self.check.filter_messages.side_effect=lambda *args:[]
-        with self.assertRaises(PermissionError):
-            self.invoke()
+                    self.refused()
 
     def test_tampering_and_legacy_packet(self):
-        import json
         self.args.input.write_text(json.dumps(self.packet)+" ",encoding="utf8")
-        with self.assertRaises(ValueError):
-            self.invoke()
+        self.refused(ValueError)
         self.packet.pop("automation")
         self.args.input.write_text(json.dumps(self.packet),encoding="utf8")
-        with self.assertRaises(ValueError):
-            self.invoke()
+        self.refused(ValueError)
 
 
-class ManualReview(unittest.TestCase):
+class ManualReview(ProjectReview):
     """A review by hand, as in the README, held in a session of the reviewed project."""
     def setUp(self):
-        from datetime import datetime, timedelta, timezone
-        import json
-        from pathlib import Path
-        from tempfile import TemporaryDirectory
-        from types import SimpleNamespace
-        import ruya
-        tmp = TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name).resolve()
-        self.project = self.root/"-Kule"
-        self.project.mkdir()
-        for mock in (patch.object(weekly.ozet,"motor",return_value=None),
-                     patch.object(weekly.ozet,"_motor_yeri",return_value=(None,None)),
-                     patch.object(ruya,"_config",return_value=self.root/"absent.json")):
-            mock.start()
-            self.addCleanup(mock.stop)
-        self.now = lambda:datetime.now(timezone.utc)
-        self.later = lambda stamp,**gap:datetime.fromisoformat(stamp)+timedelta(**gap)
-        self.say("Kule rengi sarı olsun",self.now()-timedelta(days=2))
-        def invoke(command,**files):
-            for name,data in files.items():
-                (self.root/(name+".json")).write_text(json.dumps(data),encoding="utf8")
-            return ruya.run(SimpleNamespace(command=command,enable=True,allow_large=False,show_local=True,confirm=True,
-                                            project=self.project,state=self.root/"history",
-                                            input=self.root/"packet.json",answers=self.root/"answers.json"))
-        self.invoke = invoke
+        super().setUp()
+        self.start(patch.object(ruya,"_config",return_value=self.root/"absent.json"))
+        self.say("Kule rengi sarı olsun",datetime.now(timezone.utc)-timedelta(days=2))
 
-    def say(self, text, at, role="user"):
-        import json
-        with (self.project/"demo.jsonl").open("a",encoding="utf8") as out:
-            out.write(json.dumps(dict(type=role,timestamp=at.isoformat(),message=dict(content=text)))+"\n")
+    def invoke(self, command, **files):
+        for name,data in files.items():
+            (self.root/(name+".json")).write_text(json.dumps(data),encoding="utf8")
+        return ruya.run(SimpleNamespace(command=command,enable=True,allow_large=False,show_local=True,confirm=True,
+                                        project=self.project,state=self.root/"history",
+                                        input=self.root/"packet.json",answers=self.root/"answers.json"))
+
+    def say_after(self, view, text, role="user", **gap):
+        """A row stamped after the preview. Returns once that moment has passed."""
+        at = datetime.fromisoformat(view["at"])+timedelta(**gap)
+        self.say(text,at,role)
+        while datetime.now(timezone.utc) <= at:
+            pass
 
     def packet(self, view, **more):
         return dict(batch=view["batch"],notes={},audit=[],candidates=[dict(
@@ -431,43 +388,30 @@ class ManualReview(unittest.TestCase):
 
     def test_the_users_answer_does_not_void_the_review_it_answers(self):
         view = self.invoke("preview")
-        self.say("Bir öneri var. Kabul mü?",self.later(view["at"],milliseconds=1),"assistant")
+        self.say_after(view,"Bir öneri var. Kabul mü?","assistant",milliseconds=1)
         row = self.invoke("review",packet=self.packet(view,at=view["at"]))
-        self.say("Kabul",self.later(view["at"],milliseconds=2))
-        while self.now() <= self.later(view["at"],milliseconds=2):
-            pass
-        self.assertEqual(self.invoke("close",answers=self.answers(row))["messages"],1)
+        self.say_after(view,"Kabul",milliseconds=2)
+        # A packet without the time of its preview covers every message.
+        with self.assertRaises(ValueError):
+            self.invoke("review",packet=self.packet(view))
+        closed = self.invoke("close",packet=self.packet(view,at=view["at"]),answers=self.answers(row))
+        self.assertEqual(closed["messages"],1)
         self.assertEqual([m["text"] for m in self.invoke("preview")["messages"]],["Bir öneri var. Kabul mü?","Kabul"])
 
     def test_evidence_that_arrives_late_still_voids_it(self):
         view = self.invoke("preview")
         packet = self.packet(view,at=view["at"])
         row = self.invoke("review",packet=packet)
-        self.say("Vazgeçtim, mavi olsun",self.later(view["at"],hours=-1))
+        self.say_after(view,"Vazgeçtim, mavi olsun",hours=-1)
         for command in ("review","close"):
             with self.assertRaises(ValueError):
                 self.invoke(command,packet=packet,answers=self.answers(row))
         self.assertFalse(self.invoke("history"))
 
-    def test_a_packet_without_the_preview_time_covers_every_message(self):
-        view = self.invoke("preview")
-        self.say("Kabul",self.later(view["at"],milliseconds=1))
-        while self.now() <= self.later(view["at"],milliseconds=1):
-            pass
-        with self.assertRaises(ValueError):
-            self.invoke("review",packet=self.packet(view))
-
     def test_a_packet_scanned_before_the_last_closing_says_why_it_cannot_be_closed(self):
-        import json
-        from pathlib import Path
-        import subprocess
-        import sys
-        import ruya
         old = self.invoke("preview")
         automatic = dict(batch=old["batch"],notes={},audit=[],candidates=[],automation=dict(at=old["at"]))
-        self.say("Kapı mavi olsun",self.later(old["at"],microseconds=1))
-        while self.now() <= self.later(old["at"],microseconds=1):
-            pass
+        self.say_after(old,"Kapı mavi olsun",microseconds=1)
         new = self.invoke("preview")
         self.assertEqual(len(new["messages"]),2)
         row = self.invoke("review",packet=self.packet(new,at=new["at"]))
@@ -484,3 +428,7 @@ class ManualReview(unittest.TestCase):
         self.assertIn("Paket artık kapatılamaz",shown.stderr)
         self.assertNotIn("Kule",shown.stderr)
         self.assertNotIn("Traceback",shown.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
