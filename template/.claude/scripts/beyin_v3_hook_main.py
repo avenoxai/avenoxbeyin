@@ -195,6 +195,7 @@ STOP_CLOSING = (
 )
 HARNESS_SYNTHETIC_PROMPT_PREFIXES = (
     "<task-notification>",
+    "[SYSTEM NOTIFICATION - NOT USER INPUT]",
     # Claude Desktop linked-session completion/status notifications (#566).
     "<system-reminder>",
     "Another Claude session sent a message:",
