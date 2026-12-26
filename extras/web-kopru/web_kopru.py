@@ -839,8 +839,8 @@ def cmd_ozet(args: argparse.Namespace) -> int:
             kurallar_txt, _ = _read_vault_note(vault, companion / "Kurallar.md", policy, core, state_dir, included, skipped, budget)
             threads_raw, _ = _read_vault_note(vault, companion / "Threads.md", policy, core, state_dir, included, skipped, budget)
             if threads_raw:
-                active, _ = core["beyin_v3_companion"].thread_section(threads_raw)
-                threads_txt = _trim_heading(threads_raw[active or 0 :], CLOSED_THREADS_RE)
+                active, end = core["beyin_v3_companion"].thread_section(threads_raw)
+                threads_txt = _trim_heading(threads_raw[active or 0 : end], CLOSED_THREADS_RE)
             last_raw, _ = _read_vault_note(vault, companion / "Last-Session.md", policy, core, state_dir, included, skipped, budget)
             if last_raw:
                 last_txt = _trim_heading(last_raw, PREVIOUS_SESSIONS_RE)
