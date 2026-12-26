@@ -1866,7 +1866,7 @@ def _link_topic(query, terms=frozenset()):
     return query, frozenset()
 
 
-_CASE_ENDING = r"['’](?:[dt][ae]n?|y?[aeiu]|n?[iu]n|y?l[ae])\b(?![.-][a-z0-9])"
+_CASE_ENDING = r"['’](?:[dt][ae](?:n|ki)?|y?[aeiu]|n?[iu]n|y?l[ae])\b(?![.-][a-z0-9])"
 _ATTACHED_CASE = _pattern(r"(?<=[a-z0-9])" + _CASE_ENDING)
 
 

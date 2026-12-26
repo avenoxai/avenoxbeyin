@@ -62,6 +62,9 @@ class StrictParticlesTest(unittest.TestCase):
             with self.subTest(query):
                 self.assertEqual(self.ids(query), [found])
         self.assertEqual(runtime.query_term_coverage("Ayşe'yi", [{"text": "Ayşe aradı."}]), (["ayse"], []))
+        self.add(sunucu="İstanbul'daki sunucu ayarları güncellendi.", butce="İzmir'deki bütçe planı onaylandı.")
+        self.assertEqual(self.ids("İstanbul'daki bütçe"), [])
+        self.assertEqual(self.ids("İzmir'deki bütçe"), ["butce"])
 
     def test_topic_words_still_find_the_note(self):
         self.assertEqual(self.ids("kuvars gözlemevi"), ["target"])
