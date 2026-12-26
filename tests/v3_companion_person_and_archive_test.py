@@ -243,6 +243,99 @@ class CompanionPersonAndArchiveTest(unittest.TestCase):
         sources = companion.person_sources(self.vault)
         self.assertNotIn('hacker.md', [p.name for p in sources])
 
+    def test_person_facts_redacts_secrets_and_skips_bool_when_secret_filter_enabled(self):
+        from beyin_v3_preferences import save
+        self.seed()
+        save(self.vault, {'secret_filter': True})
+        p_dir = self.vault / 'notes' / 'kisiler'
+        p_dir.mkdir(parents=True)
+        token = 'ghp_' + 'a1b2c3d4e5' * 3 + '123456'
+        person_text = (
+            "---\n"
+            "kind: person\n"
+            "title: Deniz\n"
+            "facts:\n"
+            f"  anahtar: {token}\n"
+            "  aktif: true\n"
+            "  yil: 2024\n"
+            "  rol: Danışman\n"
+            "---\n"
+            "# Deniz\n\n"
+            "## Beyan\n"
+            "- Proje danışmanı.\n"
+        )
+        (p_dir / 'deniz.md').write_text(person_text, encoding='utf-8')
+        self.store.ingest({
+            'id': 'deniz', 'kind': 'person', 'status': 'active', 'source': 'notes/kisiler/deniz.md',
+            'text': '# Deniz\n\n## Beyan\n- Proje danışmanı.\n', 'visibility': 'internal',
+            'updated_at': '2026-10-18T00:00:00Z'
+        })
+
+        ctx = companion.context(self.store, 8000, 'session-1', 'claude')
+        self.assertIn('[notes/kisiler/deniz.md]', ctx)
+        self.assertIn('rol: Danışman', ctx)
+        self.assertIn('yil: 2024', ctx)
+        self.assertNotIn(token, ctx)
+        self.assertNotIn('aktif: True', ctx)
+
+    def test_person_facts_fail_closed_when_secret_patterns_damaged(self):
+        from beyin_v3_preferences import save
+        self.seed()
+        save(self.vault, {'secret_filter': True})
+        (self.state / 'secret-patterns.txt').write_bytes(b'\xff\xfe')
+        p_dir = self.vault / 'notes' / 'kisiler'
+        p_dir.mkdir(parents=True)
+        token = 'ghp_' + 'z9y8x7w6v5' * 3 + '654321'
+        person_text = (
+            "---\n"
+            "kind: person\n"
+            "title: Ece\n"
+            "facts:\n"
+            f"  anahtar: {token}\n"
+            "  rol: Mimar\n"
+            "---\n"
+            "# Ece\n\n"
+            "## Beyan\n"
+            "- Ekip arkadaşı.\n"
+        )
+        (p_dir / 'ece.md').write_text(person_text, encoding='utf-8')
+        self.store.ingest({
+            'id': 'ece', 'kind': 'person', 'status': 'active', 'source': 'notes/kisiler/ece.md',
+            'text': '# Ece\n\n## Beyan\n- Ekip arkadaşı.\n', 'visibility': 'internal',
+            'updated_at': '2026-10-18T00:00:00Z'
+        })
+
+        ctx = companion.context(self.store, 8000, 'session-1', 'claude')
+        self.assertIn('[notes/kisiler/ece.md]', ctx)
+        self.assertNotIn(token, ctx)
+        self.assertNotIn('[Bilgiler:', ctx)
+
+    def test_person_facts_skips_oversized_file(self):
+        self.seed()
+        p_dir = self.vault / 'notes' / 'kisiler'
+        p_dir.mkdir(parents=True)
+        header = (
+            "---\n"
+            "kind: person\n"
+            "title: Mert\n"
+            "facts:\n"
+            "  dev_alan: evet\n"
+            "---\n"
+            "# Mert\n\n"
+            "## Beyan\n"
+            "- Büyük dosya testi.\n"
+        )
+        (p_dir / 'mert.md').write_text(header + ('a' * (1024 * 1024 + 1024)), encoding='utf-8')
+        self.store.ingest({
+            'id': 'mert', 'kind': 'person', 'status': 'active', 'source': 'notes/kisiler/mert.md',
+            'text': '# Mert\n\n## Beyan\n- Büyük dosya testi.\n', 'visibility': 'internal',
+            'updated_at': '2026-10-18T00:00:00Z'
+        })
+
+        ctx = companion.context(self.store, 8000, 'session-1', 'claude')
+        self.assertIn('[notes/kisiler/mert.md]', ctx)
+        self.assertNotIn('dev_alan: evet', ctx)
+
 
 if __name__ == '__main__':
     unittest.main()
