@@ -512,12 +512,17 @@ def _is_local_only(rel_posix: str, policy: dict[str, list[str]] | None, jev_mod:
 
 
 def _find_companion_dir(vault: Path, companion_mod: ModuleType) -> tuple[Path | None, str | None]:
-    """The identity folder the core itself opens; none when the user switched the companion off."""
+    """The identity folder the core itself opens; none when the user switched the companion off. Beside another
+    folder of that kind ("Amazon Echo") the one with the usual name is meant."""
     if _is_link_or_junction(vault / companion_mod.DEFAULT_DIRECTORY):
         return None, "companion_symlink"
     found = companion_mod.directory(vault)
+    if found is None and companion_mod.enabled(vault):
+        found = vault / companion_mod.DEFAULT_DIRECTORY
+        if not found.is_dir():
+            return None, "ambiguous_companion"
     if found is None:
-        return None, "ambiguous_companion" if companion_mod.enabled(vault) else None
+        return None, None
     return (vault / found.name if found.is_dir() else None), None
 
 

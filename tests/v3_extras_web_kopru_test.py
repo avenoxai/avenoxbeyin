@@ -456,6 +456,7 @@ class WebKopruPackTest(unittest.TestCase):
             "archive alone": (("🔮 850-Companion-Archive",), None, None),
             "switched off": ((usual,), {"seed/companion": "off"}, None),
             "two": (("A-Companion", "B-Companion"), None, "ambiguous_companion"),
+            "usual and another": ((usual, "Amazon Echo"), None, usual),
         }
         for number, (label, (folders, parts, expected)) in enumerate(cases.items()):
             with self.subTest(label):
