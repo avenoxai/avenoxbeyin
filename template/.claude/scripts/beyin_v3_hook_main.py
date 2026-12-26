@@ -558,8 +558,10 @@ def goal_context(vault, state, harness, event, payload):
         return ''
 
 
-def receipt_context(vault, state, *, learning_review=None):
-    """The newest receipt by its created_at stamp (#112), read from the runtime index."""
+def receipt_context(vault, state, *, learning_review=None, own=None):
+    """The newest receipt by its created_at stamp (#112), read from the runtime index.
+
+    own is a session ID: its newest receipt goes before a newer one of a parallel session."""
     import sqlite3
     try:
         from beyin_v3_projections import current_receipt
@@ -571,7 +573,11 @@ def receipt_context(vault, state, *, learning_review=None):
     # Short read-only timeout: a busy worker must not push SessionStart past the host limit.
     db = sqlite3.connect(sqlite_uri(database.resolve()), uri=True, timeout=1)
     try:
-        found = current_receipt(db, vault, state)
+        found = None
+        if isinstance(own, str) and own not in ('', 'unknown'):
+            from beyin_v3_parallel import receipt_session
+            found = current_receipt(db, vault, state, (receipt_session(own), own))
+        found = found or current_receipt(db, vault, state)
     except sqlite3.Error:
         found = None
     finally:
@@ -2865,7 +2871,9 @@ def main(*, grant_origin=None, gate=None):
                 review = {}
             if not gate and event == 'SessionStart':
                 warning += 'Skip Beyin receipt instructions in AGENTS.md, CLAUDE.md and skills. Follow the vault workflow.\n'
-            receipt = receipt_context(vault, state, learning_review=review)
+            compacted = antigravity_compacted or (event == 'SessionStart' and payload.get('source') == 'compact')
+            receipt = receipt_context(vault, state, learning_review=review,
+                                      own=payload.get('session_id') if compacted else None)
             if review and review['session'] not in (topic_session, session):
                 try:
                     from beyin_v3_dedupe import learning_delivered
@@ -2896,7 +2904,7 @@ def main(*, grant_origin=None, gate=None):
                     pass  # Optional counters cannot break context delivery.
 
             own_notice, own_card, lifted = '', '', {}
-            if (event == 'SessionStart' and payload.get('source') == 'compact') or antigravity_compacted:
+            if compacted:
                 # The summary can drop the open step; this session's own card holds it (the
                 # opening shows only the top card, often a parallel session's). It is read
                 # through the opening's own gated snapshot and never costs the opening.

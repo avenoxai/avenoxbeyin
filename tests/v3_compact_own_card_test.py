@@ -114,6 +114,25 @@ class CompactHookTest(unittest.TestCase):
         self.assertIn(MARKER, text)
         self.assertLessEqual(len(text.encode('utf-16-le')) // 2, 10000)
 
+    def test_compaction_brings_back_the_session_receipt(self):
+        # A parallel session wrote the newest receipt: this session lost its own result and got the other's.
+        from beyin_v3_parallel import receipt_session
+        from beyin_v3_sync import SyncEngine
+        self.write(last_session(filler=2))
+        engine = SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        (self.vault / 'plan.md').write_text('Plan.\n', encoding='utf-8')
+        engine.sync()
+        engine.receipt('ortak', 'Paralel oturumun işi bitti.', ['plan.md'], 'claude', session='paralel')
+        self.assertIn('Paralel oturumun işi bitti.', self.opening('compact'))  # nothing of its own yet
+        engine.receipt('kendi', 'Menü altta kalacak. Açık: form ekranı.', ['plan.md'], 'claude',
+                       session=receipt_session(SESSION))
+        engine.receipt('ortak-2', 'Paralel oturum bir iş daha bitirdi.', ['plan.md'], 'claude', session='paralel')
+        text = self.opening('compact')
+        self.assertIn('Menü altta kalacak. Açık: form ekranı.', text)
+        self.assertNotIn('Paralel oturum bir iş daha bitirdi.', text)
+        self.assertIn('Paralel oturum bir iş daha bitirdi.', self.opening('startup'))
+
     def test_a_fresh_start_is_unchanged(self):
         self.assertNotIn(HEADER, self.opening('startup'))
 
