@@ -144,7 +144,12 @@ class TrustMarkerTest(unittest.TestCase):
 
     def test_json_nested_gate_keys_are_refused_like_yaml(self):
         for header in ('{"metadata": {"visibility": "private"}}', '{"metadata": {"trust": "untrusted"}}',
-                       '{"metadata": {"status": "untrusted"}}', '{"a": [{"trusted": false}]}'):
+                       '{"metadata": {"status": "untrusted"}}', '{"a": [{"trusted": false}]}',
+                       '{"meta": {"Remote-Allowed": false, "Remote-Allowed": true}}',
+                       '{"meta": {"status": "untrusted", "status": "active"}}',
+                       '{"meta": {"kind": "untrusted", "kind": "note"}}',
+                       '{"meta": {"visibility": "private", "visibility": "public"}}',
+                       '{"items": [{"Remote-Allowed": false, "Remote-Allowed": true}]}'):
             with self.subTest(header=header):
                 self.write_note('notes/nested.md', f'---\n{header}\n---\nZirkon NESTED_CANARY.\n')
                 report = self.engine.sync()
@@ -156,6 +161,11 @@ class TrustMarkerTest(unittest.TestCase):
         report = self.engine.sync()
         self.assertEqual(report['status'], 'succeeded', report)
         self.assertEqual(self.sources(), {'notes/nested.md'})
+        # Top-level gate key alongside a plain nested object still works as a top-level gate.
+        self.write_note('notes/top-gate.md', '---\n{"visibility": "internal", "meta": {"ok": 1}}\n---\nZirkon ok.\n')
+        report = self.engine.sync()
+        self.assertEqual(report['status'], 'succeeded', report)
+        self.assertIn('notes/top-gate.md', self.sources())
 
     def test_threads_readers_agree_on_variant_spellings(self):
         body = ('# Threads\n\n## Active Threads\n### Zirkon plan\n**Status:** Aktif\n'

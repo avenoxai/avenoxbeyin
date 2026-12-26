@@ -706,14 +706,21 @@ def _parse_header(text):
     body = ''.join(lines[end + 1:])
     if header.startswith('{'):
         top_pairs = None
+        nested_gate = None
         def _capture_pairs(pairs):
-            nonlocal top_pairs
+            nonlocal top_pairs, nested_gate
+            # json.loads invokes object_pairs_hook post-order, so any previous object is nested.
+            if top_pairs is not None and nested_gate is None:
+                for sub_key, value in top_pairs:
+                    if gate := _nested_gate(sub_key, value):
+                        nested_gate = gate
+                        break
             top_pairs = pairs
             return dict(pairs)
         metadata = json.loads(header, object_pairs_hook=_capture_pairs, **_FINITE_NUMBERS)
         if not isinstance(metadata, dict):
             raise ValueError('frontmatter must be an object')
-        nested = _json_nested_gate_key(metadata)
+        nested = nested_gate or _json_nested_gate_key(metadata)
         if nested is not None:
             raise ValueError(f'nested {nested} is not applied; move it to top-level frontmatter')
         metadata, changed = _typed_fields(metadata)
