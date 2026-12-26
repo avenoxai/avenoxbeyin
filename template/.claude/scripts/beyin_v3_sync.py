@@ -1316,6 +1316,11 @@ STRUCTURAL_FIELDS = frozenset((
     'created_at', 'updated_at', 'due_at', 'due', 'generated', 'event_id', 'session', 'harness'))
 
 
+def _names_a_day(metadata):
+    keys = {str(key).casefold() for key, value in metadata.items() if value}
+    return not keys.isdisjoint(('created_at', 'created', 'date_created', 'date', 'tarih', 'updated_at', *RECENCY_ALIASES))
+
+
 class SyncEngine:
     # What the last scan skipped on the user's word; None while no index.json exists.
     index_exclusions = None
@@ -2827,11 +2832,15 @@ class SyncEngine:
             db.executemany('INSERT OR IGNORE INTO write_log VALUES (?,?,?,?,?,?,?,?,?)', rows)
             prune_write_log(db, time.time(), PRUNE_BATCH)
 
-    def _intent(self, relative, old_hash, content, kind, event=None):
-        path = self._path(relative)
+    def _refuse_pending(self, relative):
         entry = self.journal / (_hash(relative) + '.json')
         if entry.exists():
             raise RevisionConflict('pending source operation; sync and resolve first')
+        return entry
+
+    def _intent(self, relative, old_hash, content, kind, event=None):
+        path = self._path(relative)
+        entry = self._refuse_pending(relative)
         intent = {'source': relative, 'old_hash': old_hash, 'content': content, 'kind': kind}
         if event:
             intent['event'] = event
@@ -3233,7 +3242,7 @@ class SyncEngine:
         fingerprint = _request_digest({'operation': 'note-create', 'source': source,
                                        'text': text, 'metadata': metadata})
         # After the fingerprint: a retry on the next day is still the same request.
-        if dated and not any(metadata.get(key) for key in ('created_at', 'created', 'date', 'tarih', 'updated_at', *RECENCY_ALIASES)):
+        if dated and not _names_a_day(metadata):
             metadata['created_at'] = datetime.now().strftime('%Y-%m-%d')
         text, redacted = self._protect(text)
         metadata, meta_redacted = self._protect_metadata(metadata)
@@ -3264,6 +3273,8 @@ class SyncEngine:
                 record_id = metadata.get('id', 'md-' + _hash(source)[:24])
                 self._refuse_id_in_use(db, source, record_id)
                 if idempotency_file:
+                    # An unfinished write of an earlier day keeps its own hash under this key, or no retry could match it.
+                    self._refuse_pending(source)
                     _journal_idempotency(idempotency_file, journal, fingerprint, 'pending')
                 self._intent(source, None, intended, 'note')
             result = self.sync()
@@ -3435,8 +3446,10 @@ class SyncEngine:
         with self.store._connect() as db:
             rows = [db.execute('SELECT payload FROM records WHERE id=?', (self.source_ids.get(ref),)).fetchone()
                     for ref in dict.fromkeys(refs)]
-        return [{key: record[key] for key in ('id', 'revision', 'source')} for record in (json.loads(row[0]) for row in rows if row)
-                if record.get('kind') == 'task' and _is_open_task(record) and effective_visibility(record) != 'private']
+        tasks = [record for record in (json.loads(row[0]) for row in rows if row) if record.get('kind') == 'task'
+                 and _is_open_task(record) and effective_visibility(record) != 'private' and not _untrusted(record)]
+        retired = self.store._superseded_ids() if tasks else ()
+        return [{key: task[key] for key in ('id', 'revision', 'source')} for task in tasks if task['id'] not in retired]
 
     def receipt(self, event_id, summary, refs, harness, session=None, links=None, *, write_session=..., evidence=None, reason=None):
         if not isinstance(event_id, str) or not event_id.strip() or not isinstance(summary, str) or not summary.strip():

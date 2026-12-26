@@ -142,7 +142,8 @@ class LearningReviewTest(unittest.TestCase):
             with self.subTest(answer=answer):
                 self.assertEqual(receipt_learning('İş bitti.\nÖğrenilen: ' + answer), ('none', ()))
         self.assertEqual(receipt_learning('Öğrenilen: Yeni öğrenim yok.'), ('bare_none', ()))
-        for lesson in ('yok, ama kargo cumartesi kapalı', 'Yok sayılan klasör indekse girmiyor.', 'Stok yok, sipariş açma.',
+        for lesson in ('yok, ama kargo cumartesi kapalı', 'yok, çünkü kargo cumartesi kapalı', 'Yok, rutin iş. Kargo cumartesi kapalı.',
+                       'yok, bakım modu açılmıyor', 'Yok - 404 dönen adres bir daha denenmemeli', 'Yok sayılan klasör indekse girmiyor.', 'Stok yok, sipariş açma.',
                        'None, False ve 0 farklı davranıyor.', 'Yeni öğrenim yılı 7 Eylülde'):
             with self.subTest(lesson=lesson):
                 self.assertEqual(receipt_learning('Öğrenilen: ' + lesson), ('declared', (lesson,)))

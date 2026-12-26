@@ -564,9 +564,11 @@ def _conflict_copy(mutation, relative):
     mutation.update(status='conflict', conflict_path=relative, conflict_paths=paths)
 
 
-def _created_note(engine, payload):
-    """The bytes SyncEngine.note_create writes for this payload, or None if it would refuse it."""
-    from beyin_v3_sync import render
+def _created_note(engine, payload, stored=b''):
+    """The bytes SyncEngine.note_create writes for this payload, or None if it would refuse it.
+
+    The command dates a note that names no day, so the day in the stored note is no difference."""
+    from beyin_v3_sync import _names_a_day, parse, render
     from beyin_v3_notes import evidence_refs
     metadata = dict(payload.get('metadata') or {})
     # As note_create: the retry key never reaches frontmatter and evidence is stored canonically.
@@ -585,6 +587,11 @@ def _created_note(engine, payload):
     metadata, _, conflict = normalize_privacy_metadata(metadata)
     if conflict:
         return None
+    if not _names_a_day(metadata):
+        try:
+            metadata.update({key: value for key, value in parse(stored.decode('utf-8'))[0].items() if key == 'created_at'})
+        except ValueError:
+            pass  # unreadable bytes are not this note
     text, _ = engine._protect(payload.get('text', ''))
     metadata, _ = engine._protect_metadata(metadata)
     return render(metadata, text + '\n').encode('utf-8')
@@ -759,9 +766,9 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                 target_path = source_path(sync_engine, source)
             if action == "note_create":
                 if target_path.is_file():
-                    expected_bytes = _created_note(sync_engine, payload)
                     # A source that disappeared after is_file() must fail even if the payload cannot match.
                     stored_bytes = _present_bytes(target_path)
+                    expected_bytes = _created_note(sync_engine, payload, stored_bytes)
                     if (expected_bytes is not None and
                             stored_bytes.replace(b"\r\n", b"\n") == expected_bytes.replace(b"\r\n", b"\n")):
                         mut["status"] = "applied"

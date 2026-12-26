@@ -52,8 +52,10 @@ _NO_LEARNING = _pattern(
 # On a one-line summary the reason or the next sentence follows the answer: "Öğrenilen: yok, rutin iş. Testler geçti."
 # "No. 5" is a number, not that answer.
 _INLINE_NO_LEARNING = re.compile("(" + _NO_LEARNING.pattern + r")\s*(?P<end>[.!,;]|\s[-\u2013\u2014])\s+(?!(?<=\bno\. )\d).*", re.I)
-# On its own line only "yok" with a reason is sure: "None, False and 0 differ" and "yok, ama cuma kapalı" teach something.
-_LINE_NO_LEARNING = _pattern(r"(?:hi[çc]\s+)?yok\s*(?:[,;]|\s[-\u2013\u2014])\s+(?!.*\b(?:ama|ancak|fakat|lakin)\b).*", re.I)
+# On its own line only "yok" with nothing but routine words is sure: "yok, çünkü kargo cumartesi kapalı" teaches something.
+_LINE_NO_LEARNING = _pattern(
+    r"(?:hi[çc]\s+)?yok\s*(?:[,;]|\s[-\u2013\u2014])(?:\s+(?:rutin|sıradan|tamamen|sadece|yaln[ıi]z(?:ca)?|k[üu]ç[üu]k|k[ıi]sa|bir|tek|seferlik|"
+    r"bak[ıi]m|yaz[ıi]m|tarih|i[şs](?:lem|ti)?|kontrol|d[üu]zeltme(?:si)?|g[üu]ncelleme(?:si)?|de[ğg]i[şs]iklik|temizlik|okuma|tekrar[ıi]?|test|sync)){1,5}", re.I)
 _REVIEW_LIMIT = 10
 _REVIEW_RECEIPT_CHARS = 16 * 1024
 _OPENING_SOURCE_LIMIT = 8

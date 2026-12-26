@@ -4437,12 +4437,19 @@ _BOOKKEEPING = ("source_sha256", "revision", "created", "modified", "visibility"
 _DEFAULTS = {"kind": "note", "facts": {}, "project": None}
 
 
+def _real_day(value):
+    try:
+        return date.fromisoformat((iso_date_text(value) or "")[:10]).isoformat()
+    except ValueError:
+        return None  # 2026-99-99 looks like a date and is none
+
+
 def _delivery_view(record):
     """The part of a record the reader is shown; identity, citation and text stay whole."""
     view = {k: v for k, v in record.items()
             if k not in _BOOKKEEPING and not (k in _DEFAULTS and v == _DEFAULTS[k])}
-    if not view.get("updated_at") and (day := iso_date_text(record.get("created"))):
-        view["created"] = day[:10]  # the only date of many notes: without it an old price reads like today's
+    if not iso_date_text(view.get("updated_at")) and (day := _real_day(record.get("created"))):
+        view["created"] = day  # the only date of many notes: without it an old price reads like today's
     return view
 
 

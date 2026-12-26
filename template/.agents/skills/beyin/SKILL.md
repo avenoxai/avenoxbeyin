@@ -84,7 +84,7 @@ Yeni `notes/` veya `knowledge/` kaydı için `python3 beyin.py note-create --fil
 {"source":"knowledge/bulten-gunu.md","text":"Karar: Bülteni salı gönderiyoruz.\nGerekçe: Pazartesi stok sayımı var.\nElenen: Pazartesi göndermek.","metadata":{"kind":"decision","title":"Bülten günü","project":"proje-adi","visibility":"internal"}}
 ```
 
-Kararda gerekçeyi ve elenen seçeneği de yaz, söylenmediyse uydurma. Tarih vermezsen komut `created_at` alanına bugünü yazar. Yeni not eskisini tümüyle geçersiz kılıyorsa `metadata` içine `"supersedes":["knowledge/eski-not.md"]` ekle: eski not aramada çıkmaz, dosyası kalır. Yalnız bir bilgi değiştiyse yeni not açma, eski notta o satırı `note-edit` ile düzelt.
+Kararda gerekçeyi ve elenen seçeneği de yaz, söylenmediyse uydurma. Tarih vermezsen komut `created_at` alanına bugünü yazar. Yeni not eskisini tümüyle geçersiz kılıyorsa `metadata` içine `"supersedes":["knowledge/eski-not.md"]` ekle, yolu aynen yaz: eski not aramada çıkmaz, dosyası kalır. Yalnız bir bilgi değiştiyse yeni not açma, eski notta o satırı `note-edit` ile düzelt ve aynı istekte `updated_at` alanını bugüne çek.
 
 Kullanıcının başka bir klasör düzeni varsa onu koru; yeni insan notunu `note-edit` ile `expected_sha256: null` ve `content` vererek oluşturabilirsin. Aynı adı taşıyan mevcut notu yeni not sanıp ezme.
 
