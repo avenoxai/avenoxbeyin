@@ -110,6 +110,36 @@ class SunucuTest(unittest.TestCase):
                 self.assertNotIn(canary, body, path)
         self.assertEqual(get(port, "/alt/")[0], 404)
 
+    def test_junction_to_dotdir_is_refused(self):
+        if os.name != "nt":
+            self.skipTest("Windows junction testi")
+        gizli = self.proje / ".git"
+        gizli.mkdir()
+        (gizli / "config").write_bytes(b"CANARY-DOTDIR-JUNCTION\n")
+        bag = self.proje / "assets"
+        result = subprocess.run(["cmd", "/c", "mklink", "/J", str(bag), str(gizli)],
+                                capture_output=True, text=True, check=False)
+        if result.returncode != 0:
+            self.skipTest(f"junction kurulamadı: {result.stdout} {result.stderr}")
+        port = self.serve(self.proje)
+        for path in ("/.git/config", "/assets/config", "/assets/"):
+            status, body = get(port, path)
+            self.assertEqual(status, 404, path)
+            self.assertNotIn(b"CANARY-DOTDIR-JUNCTION", body, path)
+
+    def test_symlink_to_dotfile_or_dotdir_is_refused(self):
+        gizli = self.proje / ".git"
+        gizli.mkdir()
+        (gizli / "config").write_bytes(b"CANARY-DOTDIR-SYMLINK\n")
+        symlink_or_skip(self, self.proje / ".env", self.proje / "env-link.txt")
+        symlink_or_skip(self, gizli, self.proje / "git-link", directory=True)
+        port = self.serve(self.proje)
+        for path in ("/env-link.txt", "/git-link/config", "/git-link/"):
+            status, body = get(port, path)
+            self.assertEqual(status, 404, path)
+            self.assertNotIn(b"CANARY-DOTFILE-1", body, path)
+            self.assertNotIn(b"CANARY-DOTDIR-SYMLINK", body, path)
+
     def test_vault_and_home_roots_are_refused(self):
         kasa = self.tmp / "kasa"
         (kasa / "Notlar").mkdir(parents=True)
