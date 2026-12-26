@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.38.0** Belgeler yarıya indi, yanlış cümleler düzeltildi. İkinci bilgisayarında eşitlenen iş kayıtların günlük sayfada görünüyor. `aliases: Ali` gibi tek bir takma ad ve `20.12.2026` gibi gün önce yazılan `updated_at` artık aramada işliyor. `doctor`, kopyası eski kalan beceriyi adıyla söylüyor. [Sürüm notu](docs/v3/releases/3.38.0.md) · [Önceki sürüm](docs/v3/releases/3.37.0.md).
+> **V3.39.0** Oturum yarı sürede açılıyor, bugünün ve geciken görevlerin hepsi açılışta görünüyor. Arama Türkçe eklerde ve başlıksız uzun notlarda daha az kaçırıyor, gereksiz notu daha az getiriyor. `etiketler: [özel]` notu gizliyor. `beyin.py ara`, `bugün` ve `doktor` gibi Türkçe adlar çalışıyor. [Sürüm notu](docs/v3/releases/3.39.0.md) · [Önceki sürüm](docs/v3/releases/3.38.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
