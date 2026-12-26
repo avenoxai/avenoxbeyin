@@ -908,6 +908,15 @@ def rewrite_header(text, body, wanted):
             kept = [] if _BLOCK_START.fullmatch(lines[at].partition(':')[2].strip()) else [  # a text block holds no comment
                 line for line in block if line.lstrip().startswith('#')]
             lines[at:stop] = [_with_value(lines[at], value), *kept]
+    for key in current:
+        if key in wanted:
+            continue
+        end = next(i for i, line in enumerate(lines) if i and line.strip() == '---')
+        at = next((i for i in range(1, end) if lines[i].startswith(key + ':')), None)
+        if at is None:
+            continue
+        stop = next(i for i in range(at + 1, end + 1) if i == end or not re.match(r'[ \t]|-(?:\s|$)', lines[i]))
+        del lines[at:stop]
     header = ''.join(lines)
     try:
         read, rest, said, clash = _parse_frontmatter(header + body)
