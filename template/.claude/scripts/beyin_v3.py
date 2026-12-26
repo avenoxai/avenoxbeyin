@@ -2448,9 +2448,13 @@ class MemoryStore:
             if not binding and db.execute("SELECT COUNT(*) FROM records").fetchone()[0]:
                 raise ValueError("unbound existing runtime requires explicit migration")
             db.execute("INSERT OR IGNORE INTO metadata VALUES ('vault_root',?)", (root,))
+            # Another vault can have claimed this new index since the look above.
+            binding = binding or db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
+            if not same_vault_spelling(binding[0], root):
+                raise ValueError("runtime belongs to another vault")
             # The recorded spelling stays as it is: the bound logs and the installer's rebind
             # carry that exact text, and a rewrite would flip it on every open from the other side.
-            self.vault_binding = binding[0] if binding else root
+            self.vault_binding = binding[0]
             # Stable across a supported vault move, distinct for a new index at the same path.
             # total_changes, not rowcount: Python 3.12 under a Turkish locale reports -1 for an ignored INSERT.
             before = db.total_changes
