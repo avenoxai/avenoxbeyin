@@ -1,0 +1,338 @@
+What: Kilit, istemci klasörü ve kurulum dalları sadeleşti. Kilit sınıfı bir context manager oldu; kur içindeki iki eş kurulum dalı, istemci klasörü zincirleri ve onay metni birleşti; ulaşılmayan JSON satırı kalktı.
+Why it is safe: _lines'a yalnız altı bilinen komut gelir; difftest.py kur, bagla, ayir, durum, baglam ve kaldir'ı sentetik evlerde karşılaştırır.
+Untested: msvcrt kilidi (Windows dalı okundu, koşulmadı).
+
+diff --git a/template/.claude/scripts/beyin_v3_kapi.py b/template/.claude/scripts/beyin_v3_kapi.py
+index 798d377af..640acf339 100644
+--- a/template/.claude/scripts/beyin_v3_kapi.py
++++ b/template/.claude/scripts/beyin_v3_kapi.py
+@@ -11,6 +11,7 @@ edit this registry directly. The window is an explicit local confirmation, not p
+ clicked it. Stdlib only; the hook path reads the registry and never writes it.
+ """
+ import argparse
++from contextlib import contextmanager
+ from datetime import datetime, timezone
+ import hashlib
+ import json
+@@ -323,50 +324,43 @@ def _write_bytes(path, data):
+     write_file(path, data)
+ 
+ 
+-class _Lock:
++@contextmanager
++def _locked(state):
+     """One exclusive advisory lock per registry change: flock on POSIX, msvcrt on Windows. Separate
+     opens conflict even inside one process, so threads exclude each other too. The lock file is
+     never deleted: a waiter could otherwise lock a file nobody else sees."""
++    path = os.path.join(os.fspath(state), LOCK)
++    os.makedirs(os.path.dirname(path), exist_ok=True)
++    with open(path, 'a+b') as handle:
++        if os.name == 'nt':  # pragma: no cover - Windows only
++            import msvcrt
++            take, free = msvcrt.LK_NBLCK, msvcrt.LK_UNLCK
++
++            def switch(mode):
++                handle.seek(0)
++                msvcrt.locking(handle.fileno(), mode, 1)
++        else:
++            import fcntl
++            take, free = fcntl.LOCK_EX | fcntl.LOCK_NB, fcntl.LOCK_UN
+ 
+-    def __init__(self, state, seconds=10.0):
+-        self.path = os.path.join(os.fspath(state), LOCK)
+-        self.seconds = seconds
+-        self.handle = None
+-
+-    def __enter__(self):
+-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+-        self.handle = open(self.path, 'a+b')
+-        deadline = time.monotonic() + self.seconds
++            def switch(mode):
++                fcntl.flock(handle.fileno(), mode)
++        deadline = time.monotonic() + 10.0
+         while True:
+             try:
+-                if os.name == 'nt':  # pragma: no cover - Windows only
+-                    import msvcrt
+-                    self.handle.seek(0)
+-                    msvcrt.locking(self.handle.fileno(), msvcrt.LK_NBLCK, 1)
+-                else:
+-                    import fcntl
+-                    fcntl.flock(self.handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+-                return self
++                switch(take)
++                break
+             except OSError:
+                 if time.monotonic() > deadline:
+-                    self.handle.close()
+                     raise KapiError('busy', 'Kapı kaydı başka bir işlemde açık; biraz sonra yeniden dene.')
+                 time.sleep(0.02)
+-
+-    def __exit__(self, *exc):
+         try:
+-            if os.name == 'nt':  # pragma: no cover - Windows only
+-                import msvcrt
+-                self.handle.seek(0)
+-                msvcrt.locking(self.handle.fileno(), msvcrt.LK_UNLCK, 1)
+-            else:
+-                import fcntl
+-                fcntl.flock(self.handle.fileno(), fcntl.LOCK_UN)
+-        except OSError:
+-            pass
++            yield
+         finally:
+-            self.handle.close()
+-        return False
++            try:
++                switch(free)
++            except OSError:
++                pass
+ 
+ 
+ def _stored_vault(state, name):
+@@ -391,7 +385,7 @@ def owner_guard(vault, state):
+ 
+ def _change_links(state, change, vault=None):
+     """change(links) -> (links, value) on the newest registry, under the lock."""
+-    with _Lock(state):
++    with _locked(state):
+         if vault is not None:
+             owner_guard(vault, state)
+         links, problem = _read_registry(state)
+@@ -640,36 +634,26 @@ def _refusal(root, vault, state):
+ def _state_writable(state):
+     try:
+         os.makedirs(os.fspath(state), exist_ok=True)
+-        with open(os.path.join(os.fspath(state), LOCK), 'a+b'):
+-            pass
+-        probe = tempfile.NamedTemporaryFile(dir=os.fspath(state), prefix='.kapi-yazma-', delete=True)
+-        probe.close()
+-        return True
++        with (open(os.path.join(os.fspath(state), LOCK), 'a+b'),
++              tempfile.NamedTemporaryFile(dir=os.fspath(state), prefix='.kapi-yazma-')):
++            return True
+     except OSError:
+         return False
+ 
+ 
+-def _shared_lines(vault, state, candidate):
+-    """What a session in this folder receives under this grant, as the window shows it; read only."""
+-    lines = ['Bu klasörde açılan yeni oturumlar Beyin\'den şunları alır:',
+-             '- Beyin komutu (Beyin\'in bu bilgisayardaki yeriyle) ve oturum sonunda kısa kayıt bırakma talimatı',
+-             '- Tarihi gelmiş gözden geçirmelerin sayısı ve en eskisinin tarihi']
+-    if candidate['summary']:
+-        lines.append('- Bu bağ altında bırakılan son oturum özeti (şimdilik yok; yalnız bu bağın kendi özeti, '
+-                     'başka proje ya da görev gelmez)')
+-    else:
+-        lines.append('- Proje özeti gelmez (bu bağda yok; sonradan açılırsa yeniden bağlamak gerekir)')
+-    lines.append('Beyin komutuyla ajan bütün Beyin\'de arama yapabilir, yalnız bu projede değil '
+-                 '(özel notlar aramada çıkmaz), yolunu bildiği notu da okuyabilir.')
+-    lines.append('Bu klasörde şu an açık olan konuşmalar da bundan sonra Beyin\'e kayıt bırakabilir.')
+-    return lines
+-
+-
+-def window_text(vault, state, candidate, notes=()):
++def window_text(candidate, notes=()):
++    summary = ('- Bu bağ altında bırakılan son oturum özeti (şimdilik yok; yalnız bu bağın kendi özeti, '
++               'başka proje ya da görev gelmez)' if candidate['summary'] else
++               '- Proje özeti gelmez (bu bağda yok; sonradan açılırsa yeniden bağlamak gerekir)')
+     return '\n'.join(['Bu klasör Beyin\'e bağlanacak:', candidate['root'], 'Beyin\'deki proje adı: ' + candidate['project'],
+                       'Alt klasörleri de, bu deponun başka yerde duran git worktree\'leri de bu projeye sayılır; '
+                       'kendi git deposu olan alt klasörler hariç.', '',
+-                      *_shared_lines(vault, state, candidate), '',
++                      'Bu klasörde açılan yeni oturumlar Beyin\'den şunları alır:',
++                      '- Beyin komutu (Beyin\'in bu bilgisayardaki yeriyle) ve oturum sonunda kısa kayıt bırakma talimatı',
++                      '- Tarihi gelmiş gözden geçirmelerin sayısı ve en eskisinin tarihi', summary,
++                      'Beyin komutuyla ajan bütün Beyin\'de arama yapabilir, yalnız bu projede değil '
++                      '(özel notlar aramada çıkmaz), yolunu bildiği notu da okuyabilir.',
++                      'Bu klasörde şu an açık olan konuşmalar da bundan sonra Beyin\'e kayıt bırakabilir.', '',
+                       'Beyin\'e yazılanlar: oturum özetleri ve ajanın kaydettiği notlar.',
+                       'Proje klasörüne ve git deposuna hiçbir dosya yazılmaz.',
+                       *notes,
+@@ -762,7 +746,7 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
+     notes = []
+     if any(_same_place(other['root'], root) for other in links):
+         notes.append('Bu yol daha önce başka bir klasöre bağlıydı; o bağ bu klasörle değiştirilir.')
+-    answer = confirm(window_text(vault, state, candidate, notes))
++    answer = confirm(window_text(candidate, notes))
+     if answer == 'unavailable':
+         raise KapiError('unavailable', 'Onay penceresi açılamadı (ajan sandbox\'ı, uzak bağlantı ya da tkinter yok). '
+                         'Kendi terminalinde çalıştır:\n  ' + command_hint(vault, 'bagla', folder))
+@@ -927,27 +911,16 @@ def status(vault, state, target=None, everything=False):
+ 
+ def _config_home(harness):
+     home = Path.home()
+-    if harness == 'claude':
+-        custom = os.environ.get('CLAUDE_CONFIG_DIR')
+-        return Path(custom) if custom else home / '.claude'
+-    if harness == 'codex':
+-        custom = os.environ.get('CODEX_HOME')
+-        return Path(custom) if custom else home / '.codex'
+-    if harness == 'antigravity':
+-        return home / '.gemini'
+-    return Path(os.environ.get('XDG_CONFIG_HOME') or (home / '.config')) / 'opencode'
++    if harness == 'opencode':
++        return Path(os.environ.get('XDG_CONFIG_HOME') or (home / '.config')) / 'opencode'
++    custom = {'claude': os.environ.get('CLAUDE_CONFIG_DIR'), 'codex': os.environ.get('CODEX_HOME')}.get(harness)
++    return Path(custom) if custom else home / {'claude': '.claude', 'codex': '.codex', 'antigravity': '.gemini'}[harness]
+ 
+ 
+ def skill_path(harness):
+     """Where each client reads user skills from (bodies load only when the skill is used)."""
+-    home = Path.home()
+-    if harness == 'claude':
+-        return _config_home('claude') / 'skills' / SKILL / 'SKILL.md'
+-    if harness == 'codex':
+-        return home / '.agents' / 'skills' / SKILL / 'SKILL.md'
+-    if harness == 'antigravity':
+-        return home / '.gemini' / 'config' / 'skills' / SKILL / 'SKILL.md'
+-    return _config_home('opencode') / 'skills' / SKILL / 'SKILL.md'
++    own = {'codex': Path.home() / '.agents', 'antigravity': Path.home() / '.gemini' / 'config'}
++    return (own.get(harness) or _config_home(harness)) / 'skills' / SKILL / 'SKILL.md'
+ 
+ 
+ def skill_text(vault):
+@@ -1032,7 +1005,7 @@ def install(vault, state, harnesses=None):
+         raise KapiError('no_client', 'Desteklenen istemci bulunamadı (Claude Code, Codex, Antigravity, OpenCode). '
+                         '--istemci ile seç.')
+     results = []
+-    with _Lock(state):
++    with _locked(state):
+         owner_guard(vault, state)  # a copied vault must not take over the original's Kapı
+         record = _read_record(state) or {'hooks': {}, 'profiles': {}, 'skills': {}}
+         record['vault'] = str(vault)
+@@ -1051,39 +1024,31 @@ def install(vault, state, harnesses=None):
+                 # One client settings folder per client in this release (a second profile is refused).
+                 row['hooks'], row['file'] = 'other_profile', record['profiles'][harness]
+                 continue
+-            if owner == 'absent':
+-                if harness not in record['hooks']:
+-                    record['hooks'][harness] = here
+-                    _write_record(state, record)
+-                try:
++            if owner not in ('absent', 'mine'):
++                row['hooks'] = owner  # other, unidentified, mixed or unreadable: nothing written
++                continue
++            info = _hook_info(harness, state) if owner == 'mine' else {'roots': ()}
++            if not isinstance(info, dict):
++                row['hooks'] = 'unreadable'
++                continue
++            if owner == 'absent' and harness not in record['hooks']:
++                record['hooks'][harness] = here
++                _write_record(state, record)
++            if harness in record['hooks'] and not info['roots']:
++                try:  # new, or its own Kapı hooks again: a moved vault or another Python
+                     bridge.install_bridge(vault, state, harness, [], kapi=True)
+                 except (OSError, ValueError) as exc:
+                     row['hooks'], row['error'] = 'error', str(exc)[:200]
+                     continue
+-                row['hooks'] = 'installed'
+-            elif owner == 'mine':
+-                info = _hook_info(harness, state)
+-                if info == 'unreadable' or info is None:
+-                    row['hooks'] = 'unreadable'
+-                    continue
+-                if harness in record['hooks'] and not info['roots']:
+-                    try:  # its own Kapı hooks are rewritten: a moved vault or another Python
+-                        bridge.install_bridge(vault, state, harness, [], kapi=True)
+-                    except (OSError, ValueError) as exc:
+-                        row['hooks'], row['error'] = 'error', str(exc)[:200]
+-                        continue
+-                elif not _runs_this_vault(info, vault):
+-                    # A bridge this state owns that runs another script (installed from a source
+-                    # checkout or an older layout) never reads Kapı links: no skill that would promise it.
+-                    row['hooks'] = 'other_script'
+-                    continue
+-                elif info['python_gone']:  # hooks with project roots of their own are not rewritten here
+-                    row['hooks'] = 'python_missing'
+-                    continue
+-                row['hooks'] = 'kept'
+-            else:
+-                row['hooks'] = owner  # other, unidentified, mixed or unreadable: nothing written
++            elif not _runs_this_vault(info, vault):
++                # Another script (a source checkout, an older layout) never reads Kapı links: no
++                # skill that would promise it.
++                row['hooks'] = 'other_script'
++                continue
++            elif info['python_gone']:  # hooks with project roots of their own are not rewritten here
++                row['hooks'] = 'python_missing'
+                 continue
++            row['hooks'] = 'installed' if owner == 'absent' else 'kept'
+             record['profiles'][harness] = here
+             path = skill_path(harness)
+             text = skill_text(vault).encode('utf-8')
+@@ -1126,7 +1091,7 @@ def uninstall(state, vault=None):
+     removal cannot be verified here (another config folder, unreadable settings) stays recorded."""
+     import beyin_v3_bridge as bridge
+     results = {'hooks': [], 'skills': [], 'kept': []}
+-    with _Lock(state):
++    with _locked(state):
+         if vault is not None:
+             owner_guard(vault, state)
+         record = _read_record(state)
+@@ -1190,8 +1155,7 @@ def uninstall(state, vault=None):
+                 harness = active_skills[key]
+                 if harness in profiles:
+                     pending_profiles[harness] = profiles[harness]
+-        registry = Path(state) / REGISTRY
+-        remove_file(registry)
++        remove_file(Path(state) / REGISTRY)
+         retry_needed = bool(pending_profiles or pending_hooks or pending_skills)
+         if retry_needed:
+             _write_record(state, {'vault': record.get('vault'), 'hooks': pending_hooks,
+@@ -1243,10 +1207,10 @@ def _lines(command, result):
+                       'worktree': 'Bu klasör: bağlı bir projenin git worktree\'si, ama bağ onaylanırken worktree\'ler '
+                                   'yoktu; bir şey almaz. Onları da kapsaması için projenin klasöründe ayir, sonra bagla.',
+                       }.get(here['state'], 'Bu klasör: bağlı değil.'))
+-        if here.get('state') != 'linked':
+-            lines.extend(_coverage_lines(here))
+-        if here.get('state') == 'linked':
++        if here['state'] == 'linked':
+             lines.append('Proje özeti bu bağda ' + ('var.' if here.get('summary') else 'yok.'))
++        else:
++            lines.extend(_coverage_lines(here))
+         installed = [LABELS[h] for h, owner in result['clients'].items() if owner == 'mine']
+         lines.append('Köprü kurulu istemciler: ' + (', '.join(installed) if installed else 'yok (beyin.py kapi kur)'))
+         others = [LABELS[h] for h, owner in result['clients'].items() if owner in ('other', 'unidentified', 'mixed')]
+@@ -1292,19 +1256,18 @@ def _lines(command, result):
+         if any(row.get('skill') in ('written', 'kept') for row in result['clients']):
+             lines.append('Skill kurulan istemciyi yeniden başlat. Proje klasöründe ajana "hafızamı burada kullan" de.')
+         return lines
+-    if command == 'kaldir':
+-        heading = 'Kapı kısmen kaldırıldı: ' if result['status'] == 'partial' else 'Kapı kaldırıldı: '
+-        lines = [heading + str(len(result['hooks'])) + ' istemcinin kancaları, ' +
+-                 str(len(result['skills'])) + ' skill dosyası, ' + str(result['links']) + ' bağlı klasör kaydı.']
+-        for row in result['kept']:
+-            lines.append('Bırakıldı: ' + (LABELS.get(row.get('harness'), '') or row.get('skill', '')) + ' (' +
+-                         {'project_roots': 'kendi proje kökleriyle kurulmuş köprü; beyin.py bridge --uninstall ile kaldır',
+-                          'edited': 'elle değiştirilmiş', 'unreadable': 'okunamadı, kayıtta tutuldu',
+-                          'other_config': 'kur başka bir ayar klasörüyle yapıldı (' + str(row.get('file')) +
+-                                          '); aynı CLAUDE_CONFIG_DIR / CODEX_HOME / XDG_CONFIG_HOME ile yeniden çalıştır'
+-                          }[row['reason']] + ')')
+-        return lines
+-    return [json.dumps(result, ensure_ascii=False)]
++    # kaldir
++    heading = 'Kapı kısmen kaldırıldı: ' if result['status'] == 'partial' else 'Kapı kaldırıldı: '
++    lines = [heading + str(len(result['hooks'])) + ' istemcinin kancaları, ' +
++             str(len(result['skills'])) + ' skill dosyası, ' + str(result['links']) + ' bağlı klasör kaydı.']
++    for row in result['kept']:
++        lines.append('Bırakıldı: ' + (LABELS.get(row.get('harness'), '') or row.get('skill', '')) + ' (' +
++                     {'project_roots': 'kendi proje kökleriyle kurulmuş köprü; beyin.py bridge --uninstall ile kaldır',
++                      'edited': 'elle değiştirilmiş', 'unreadable': 'okunamadı, kayıtta tutuldu',
++                      'other_config': 'kur başka bir ayar klasörüyle yapıldı (' + str(row.get('file')) +
++                                      '); aynı CLAUDE_CONFIG_DIR / CODEX_HOME / XDG_CONFIG_HOME ile yeniden çalıştır'
++                      }[row['reason']] + ')')
++    return lines
+ 
+ 
+ def _coverage_lines(result):
+@@ -1332,8 +1295,7 @@ def _print(text, stream):
+ 
+ 
+ def main(argv, vault, state, as_json=False):
+-    # A pipe on Windows takes the ANSI code page: an agent reading `kapi baglam` or `durum` got
+-    # mojibake, or "?" for ı and ş. Redirected output is UTF-8, as for other commands (#594).
++    # Redirected output is UTF-8 (#594). beyin.py does this too, but during a stopped update it can be an older one.
+     for stream in (sys.stdout, sys.stderr):
+         if hasattr(stream, 'reconfigure') and not stream.isatty():
+             stream.reconfigure(encoding='utf-8', errors='replace')

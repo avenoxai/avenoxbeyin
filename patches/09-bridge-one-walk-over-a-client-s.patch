@@ -1,0 +1,246 @@
+What: One walk over a client's hook map. one walk over a client's hook map and one flag reader serve bridge_roots, _bridge_owner and global_bridge_paths; the OpenCode check uses the same comparison as the other clients.
+Why it is safe: same skipped shapes, same order of entries, same errors (OpenCode still raises, the hook clients still pass over); difftest.py: 2,000 random settings per function, equal.
+Untested: the commandWindows choice of global_bridge_paths on a real Windows.
+
+diff --git a/template/.claude/scripts/beyin_v3_bridge.py b/template/.claude/scripts/beyin_v3_bridge.py
+index fc995942a..8aa5e4e5a 100644
+--- a/template/.claude/scripts/beyin_v3_bridge.py
++++ b/template/.claude/scripts/beyin_v3_bridge.py
+@@ -230,26 +230,20 @@ def bridge_roots(harness, state, vault, home=None):
+     try:
+         _, settings = _settings_snapshot(global_hook_path(harness, home=home))
+         want = (Path(state).resolve(), Path(vault).resolve())
+-        events = settings.get('hooks', {})
+         roots = []
+-        for groups in events.values() if isinstance(events, dict) else ():
+-            for group in groups if isinstance(groups, list) else ():
+-                handlers = group.get('hooks', [group]) if isinstance(group, dict) else ()
+-                for handler in handlers if isinstance(handlers, list) else ():
+-                    if not isinstance(handler, dict):
+-                        continue
+-                    for field in ('command', 'commandWindows'):
+-                        command = handler.get(field)
+-                        if not isinstance(command, str) or 'beyin_v3_bridge.py' not in _decoded_command(command):
+-                            continue
+-                        arguments = hook_arguments(command)
+-                        if _owner_binding(arguments) != want:
+-                            continue
+-                        for index, value in enumerate(arguments[:-1]):
+-                            if value == '--project-root':
+-                                path = Path(arguments[index + 1])
+-                                if path.is_absolute() and path.is_dir():
+-                                    roots.append(path.resolve())
++        for _, handler in _handlers(settings.get('hooks')):
++            for field in ('command', 'commandWindows'):
++                command = handler.get(field)
++                if 'beyin_v3_bridge.py' not in _decoded_command(command):
++                    continue
++                arguments = hook_arguments(command)
++                if _owner_binding(arguments) != want:
++                    continue
++                for index, value in enumerate(arguments[:-1]):
++                    if value == '--project-root':
++                        path = Path(arguments[index + 1])
++                        if path.is_absolute() and path.is_dir():
++                            roots.append(path.resolve())
+         return list(dict.fromkeys(roots))
+     except (OSError, ValueError, RuntimeError):
+         return []
+@@ -1073,28 +1067,47 @@ def hook_arguments(command: str) -> list:
+         return arguments[5:-3]
+     return arguments
+ 
++
++def _handlers(events):
++    """(event, handler) for each handler of a client's hook map; entries of another shape are skipped."""
++    for event, groups in events.items() if isinstance(events, dict) else ():
++        for group in groups if isinstance(groups, list) else ():
++            handlers = group.get('hooks', [group]) if isinstance(group, dict) else ()
++            for handler in handlers if isinstance(handlers, list) else ():
++                if isinstance(handler, dict):
++                    yield event, handler
++
++
++def _flag(arguments, name):
++    """The value after a flag that the command names exactly once, else None."""
++    if arguments.count(name) == 1 and arguments[-1] != name:
++        return arguments[arguments.index(name) + 1]
++    return None
++
++
+ def _owner_binding(arguments):
+     if not isinstance(arguments, list) or not all(isinstance(arg, str) for arg in arguments):
+         return None
+     paths = []
+     for flag in ('--state', '--vault'):
+-        if arguments.count(flag) != 1 or arguments.index(flag) + 1 >= len(arguments):
+-            return None
++        value = _flag(arguments, flag)
+         try:
+-            path = Path(arguments[arguments.index(flag) + 1])
+-            if not path.is_absolute():
++            if value is None or not Path(value).is_absolute():
+                 return None
+-            paths.append(path.resolve())
++            paths.append(Path(value).resolve())
+         except (OSError, ValueError, RuntimeError):
+             return None
+     return tuple(paths)
+ 
+ 
++def _settings_path(harness, home=None):
++    """The JSON file that holds the bridge command; OpenCode's hook path is the plugin beside it."""
++    return global_opencode_settings_path(home=home) if harness == 'opencode' else global_hook_path(harness, home=home)
++
++
+ def bridge_owner(harness, state=None, home=None):
+     """Return one verified binding, or classify absent, unidentified, or mixed records."""
+-    target = (global_opencode_settings_path(home=home) if harness == 'opencode'
+-              else global_hook_path(harness, home=home))
+-    _, settings = _settings_snapshot(target)
++    _, settings = _settings_snapshot(_settings_path(harness, home))
+     return _bridge_owner(harness, state, settings)
+ 
+ 
+@@ -1108,18 +1121,12 @@ def _bridge_owner(harness, state, settings, vault=None):
+             bindings.add(_owner_binding(settings.get('command')))
+     else:
+         key = 'beyin-v3-bridge' if harness == 'antigravity' else 'hooks'
+-        events = settings.get(key, {})
+-        for groups in events.values() if isinstance(events, dict) else ():
+-            for group in groups if isinstance(groups, list) else ():
+-                handlers = group.get('hooks', [group]) if isinstance(group, dict) else ()
+-                for handler in handlers if isinstance(handlers, list) else ():
+-                    if not isinstance(handler, dict):
+-                        continue
+-                    commands = [handler[field] for field in ('command', 'commandWindows') if field in handler]
+-                    managed = ['beyin_v3_bridge.py' in _decoded_command(command) for command in commands]
+-                    if any(managed):
+-                        bindings.update(_owner_binding(hook_arguments(command)) if own else None
+-                                        for command, own in zip(commands, managed))
++        for _, handler in _handlers(settings.get(key)):
++            commands = [handler[field] for field in ('command', 'commandWindows') if field in handler]
++            managed = ['beyin_v3_bridge.py' in _decoded_command(command) for command in commands]
++            if any(managed):
++                bindings.update(_owner_binding(hook_arguments(command)) if own else None
++                                for command, own in zip(commands, managed))
+         if harness == 'antigravity' and key in settings and not bindings:
+             bindings.add(None)
+ 
+@@ -1164,79 +1171,49 @@ def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None)
+     here, owner = vault.resolve(), state.resolve()
+     expected = (here / '.claude/scripts/beyin_v3_bridge.py').resolve()
+     stale, checked = [], 0
+-    for harness in ('claude', 'codex', 'antigravity'):
++
++    def check(harness, event, python, script, arguments):
++        nonlocal checked
++        bound_state, bound_vault = _flag(arguments, '--state'), _flag(arguments, '--vault')
++        if (bound_state is None or bound_vault is None or not Path(bound_state).is_absolute()
++                or Path(bound_state).resolve() != owner):
++            return
++        same_vault = Path(bound_vault).resolve() == here
++        same_script = Path(script).resolve() == expected and (harness != 'opencode' or expected.is_file())
++        checked += 1
++        for reason, same in (('other_vault', same_vault), ('other_script', same_script),
++                             ('python_missing', not python_gone(python))):
++            entry = {'harness': harness, 'event': event, 'reason': reason}
++            if not same and entry not in stale:
++                stale.append(entry)
++
++    for harness in ('claude', 'codex', 'antigravity', 'opencode'):
+         if only_harness and harness != only_harness:
+             continue
+         try:
+-            data = json.loads(global_hook_path(harness, home=home).read_text(encoding='utf-8-sig'))
+-        except (OSError, ValueError, UnicodeError):
++            data = json.loads(_settings_path(harness, home).read_text(encoding='utf-8-sig'))
++        except (OSError, ValueError):
+             continue
+         if not isinstance(data, dict):
+             continue
+-        events = data.get('beyin-v3-bridge' if harness == 'antigravity' else 'hooks', {})
+-        for event, groups in events.items() if isinstance(events, dict) else ():
+-            for group in groups if isinstance(groups, list) else ():
+-                if not isinstance(group, dict):
+-                    continue
+-                handlers = group.get('hooks', [group])
+-                for handler in handlers if isinstance(handlers, list) else ():
+-                    if not isinstance(handler, dict):
+-                        continue
+-                    command = (handler.get('commandWindows', handler.get('command'))
+-                               if sys.platform == 'win32' else handler.get('command'))
+-                    if not isinstance(command, str):
+-                        continue
+-                    arguments = hook_arguments(command)
+-                    script = next((arg for arg in arguments
+-                                   if arg.replace('\\', '/').endswith('/beyin_v3_bridge.py')), None)
+-                    if script is None:
+-                        continue
+-                    values = {}
+-                    for flag in ('--state', '--vault'):
+-                        if arguments.count(flag) == 1 and arguments.index(flag) < len(arguments) - 1:
+-                            values[flag] = arguments[arguments.index(flag) + 1]
+-                    if len(values) != 2:
+-                        continue
+-                    try:
+-                        if not Path(values['--state']).is_absolute() or Path(values['--state']).resolve() != owner:
+-                            continue
+-                        same_vault = Path(values['--vault']).resolve() == here
+-                        same_script = Path(script).resolve() == expected
+-                    except (OSError, ValueError, RuntimeError):
+-                        continue
+-                    checked += 1
+-                    for reason, same in (('other_vault', same_vault), ('other_script', same_script),
+-                                         ('python_missing', not python_gone(arguments[0]))):
+-                        entry = {'harness': harness, 'event': event, 'reason': reason}
+-                        if not same and entry not in stale:
+-                            stale.append(entry)
+-    # OpenCode's global bridge is a managed plugin plus a JSON settings file,
+-    # rather than a hook command embedded in client settings.
+-    try:
+-        opencode_settings = global_opencode_settings_path(home=home)
+-        data = json.loads(opencode_settings.read_text(encoding='utf-8-sig'))
+-    except (OSError, ValueError, UnicodeError):
+-        data = None
+-    if only_harness in (None, 'opencode') and isinstance(data, dict) and data.get('managed_by') == 'beyin-v3-bridge':
+-        command = data.get('command')
+-        if isinstance(command, list) and all(isinstance(value, str) for value in command):
+-            values = {}
+-            for flag in ('--state', '--vault'):
+-                if command.count(flag) == 1 and command.index(flag) < len(command) - 1:
+-                    values[flag] = command[command.index(flag) + 1]
+-            script = command[0] if command else None
+-            if (isinstance(script, str) and len(values) == 2 and
+-                    Path(values['--state']).is_absolute() and
+-                    Path(values['--state']).resolve() == owner):
+-                checked += 1
+-                same_vault = Path(values['--vault']).resolve() == here
+-                same_script = (Path(script).resolve() == (here / '.claude/scripts/beyin_v3_bridge.py').resolve()
+-                                and Path(script).is_file())
+-                for reason, same in (('other_vault', same_vault), ('other_script', same_script),
+-                                     ('python_missing', not python_gone(data.get('python')))):
+-                    entry = {'harness': 'opencode', 'event': 'global', 'reason': reason}
+-                    if not same and entry not in stale:
+-                        stale.append(entry)
++        if harness == 'opencode':  # a managed plugin with its command as a list, not a hook command
++            command = data.get('command')
++            if (data.get('managed_by') == OPENCODE_MANAGED and isinstance(command, list) and command
++                    and all(isinstance(value, str) for value in command)):
++                check(harness, 'global', data.get('python'), command[0], command)
++            continue
++        for event, handler in _handlers(data.get('beyin-v3-bridge' if harness == 'antigravity' else 'hooks')):
++            command = (handler.get('commandWindows', handler.get('command'))
++                       if sys.platform == 'win32' else handler.get('command'))
++            arguments = hook_arguments(command) if isinstance(command, str) else []
++            script = next((arg for arg in arguments
++                           if arg.replace('\\', '/').endswith('/beyin_v3_bridge.py')), None)
++            if script is None:
++                continue
++            try:
++                check(harness, event, arguments[0], script, arguments)
++            except (OSError, ValueError, RuntimeError):
++                continue
+     if not checked:
+         return None
+     result = {'status': 'stale' if stale else 'ok', 'checked': checked}

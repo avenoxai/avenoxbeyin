@@ -1,0 +1,71 @@
+What: Two answers instead of three for hook-health.json. _read_hook_health answers {} for an unusable file and None for a missing one, instead of a pair whose third state gave the same warning line.
+Why it is safe: a sync result without a status already takes the same warning, also at SessionStart where its warning count is zero; 2,000 differential cases plus broken files in the process test.
+Untested: a file that disappears between lstat and read now counts as missing instead of unusable.
+
+diff --git a/template/.claude/scripts/beyin_v3_hook_main.py b/template/.claude/scripts/beyin_v3_hook_main.py
+index fde7f601f..8c7454368 100644
+--- a/template/.claude/scripts/beyin_v3_hook_main.py
++++ b/template/.claude/scripts/beyin_v3_hook_main.py
+@@ -49,21 +49,18 @@ HOOK_HEALTH_MAX_BYTES = 8 * 1024 * 1024
+ 
+ 
+ def _read_hook_health(path):
+-    """Read hook-health.json with symlink/regular-file/size guards; returns (present, sync_dict_or_None)."""
++    """The sync result in hook-health.json: {} when the file is unusable, None when there is none."""
+     try:
+         st = os.lstat(path)
+-    except FileNotFoundError:
+-        return False, None
+-    except OSError:
+-        return True, None
+-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_size > HOOK_HEALTH_MAX_BYTES:
+-        return True, None
+-    try:
++        if not stat.S_ISREG(st.st_mode) or st.st_size > HOOK_HEALTH_MAX_BYTES:
++            return {}
+         data = json.loads(path.read_text(encoding='utf-8'))
++    except FileNotFoundError:
++        return None
+     except (OSError, ValueError):
+-        return True, None
++        return {}
+     sync = data.get('sync') if isinstance(data, dict) else None
+-    return True, (sync if isinstance(sync, dict) else {})
++    return sync if isinstance(sync, dict) else {}
+ 
+ 
+ def _sync_attention_notice(sync):
+@@ -290,7 +287,7 @@ WARM_GROWTH = 500  # more new notes than this since the last run are a new reaso
+ 
+ def _indexed_notes(state):
+     """How many notes the worker's last sync indexed; 0 when unknown."""
+-    count = (_read_hook_health(Path(state) / "hook-health.json")[1] or {}).get("indexed")
++    count = (_read_hook_health(Path(state) / "hook-health.json") or {}).get("indexed")
+     return count if type(count) is int else 0
+ 
+ 
+@@ -2558,9 +2555,8 @@ def main(*, grant_origin=None, gate=None):
+                 from beyin_v3_usage import OPENING_MAX_FLAGGED_BYTES, OPENING_MAX_FLAGGED_NOTES, flagged_notes
+                 flagged = flagged_notes(state, store, max_notes=OPENING_MAX_FLAGGED_NOTES,
+                                         max_bytes=OPENING_MAX_FLAGGED_BYTES)
+-                flagged = len(flagged) if flagged else 0  # None: over budget, so no count at all
+-                if flagged:
+-                    review_notice += (f'Notes marked wrong or stale more often than ok: {flagged}. '
++                if flagged:  # None: over budget, so no count at all
++                    review_notice += (f'Notes marked wrong or stale more often than ok: {len(flagged)}. '
+                                       'List them with beyin.py feedback --list.\n')
+             except Exception:
+                 pass  # Same contract as the review hint: informational only.
+@@ -2594,10 +2590,8 @@ def main(*, grant_origin=None, gate=None):
+         except Exception:
+             pass  # a hint about the folder can never cost the turn
+         coverage_notice = ''
+-        health_present, sync = _read_hook_health(state / "hook-health.json")
+-        if health_present and sync is None:
+-            warning += "V3 sync needs attention; consult current sources and doctor.\n"
+-        elif health_present:
++        sync = _read_hook_health(state / "hook-health.json")
++        if sync is not None:
+             if sync.get("status") not in ("ok", "succeeded", "synced"):
+                 # The count opens the session only (#964): a turn's records keep their room.
+                 attention = "V3 sync needs attention; consult current sources and doctor.\n"

@@ -1,0 +1,80 @@
+What: One walk over PATH. native() and path_command() share one walk over PATH; npm_program() splits the shim once.
+Why it is safe: same order, same skipped folders (only native() skips the current one), same messages; difftest.py compares both with POSIX and Windows suffixes.
+Untested: a real Windows console; the Windows suffixes ran with os.name replaced.
+
+diff --git a/template/.claude/scripts/beyin_v3_user_launcher.py b/template/.claude/scripts/beyin_v3_user_launcher.py
+index cd39c415f..7d684f8d1 100644
+--- a/template/.claude/scripts/beyin_v3_user_launcher.py
++++ b/template/.claude/scripts/beyin_v3_user_launcher.py
+@@ -126,37 +126,36 @@ def runnable(path):
+         return False
+ 
+ 
+-def native(client, suffixes=None):
+-    # Only absolute PATH entries. On Windows shutil.which may implicitly search cwd.
++def _on_path(name, suffixes, skip_cwd=False):
++    """The first runnable name + suffix in an absolute PATH entry, or None.
++
++    shutil.which also looks in the current folder on Windows: the vault, whose own beyin.py would
++    count as a command when PATHEXT lists .PY."""
+     for item in os.get_exec_path():
+         folder = Path(item.strip().strip('"'))
+-        if not folder.is_absolute() or folder == Path.cwd():
++        if not folder.is_absolute() or skip_cwd and folder == Path.cwd():
+             continue
+-        for suffix in suffixes or (('.exe', '.cmd', '.bat') if os.name == 'nt' else ('',)):
+-            path = folder / (client + suffix)
++        for suffix in suffixes:
++            path = folder / (name + suffix)
+             if runnable(path):
+                 return path
+-    raise ValueError(f'{client} PATH üzerinde bulunamadı')
++    return None
+ 
+ 
+-def path_command(name):
+-    """A `name` command a shell would run from an absolute PATH entry, or None.
++def native(client, suffixes=None):
++    path = _on_path(client, suffixes or (('.exe', '.cmd', '.bat') if os.name == 'nt' else ('',)), skip_cwd=True)
++    if path is None:
++        raise ValueError(f'{client} PATH üzerinde bulunamadı')
++    return path
+ 
+-    shutil.which also looks in the current folder on Windows, and launcher install runs from
+-    the vault, whose own beyin.py would count as a command when PATHEXT lists .PY."""
++
++def path_command(name):
++    """A `name` command a shell would run from an absolute PATH entry, or None."""
+     suffixes = ('',)
+     if os.name == 'nt':
+         pathext = [ext.strip() for ext in (os.environ.get('PATHEXT') or '.COM;.EXE;.BAT;.CMD').split(';')]
+         suffixes = tuple(dict.fromkeys([ext for ext in pathext if ext] + ['.ps1']))
+-    for item in os.get_exec_path():
+-        folder = Path(item.strip().strip('"'))
+-        if not folder.is_absolute():
+-            continue
+-        for suffix in suffixes:
+-            path = folder / (name + suffix)
+-            if runnable(path):
+-                return path
+-    return None
++    return _on_path(name, suffixes)
+ 
+ 
+ def client_environment():
+@@ -188,11 +187,11 @@ def npm_program(shim):
+         body = shim.read_bytes().decode('utf-8-sig')
+     except UnicodeDecodeError:
+         return None
+-    lines = [line.strip().lower() for line in body.splitlines() if line.strip()]
+-    if lines[:-1] not in (_NPM_HEADER, _NPM_HEADER + _NPM_NODE):
++    *head, last = [line.strip() for line in body.splitlines() if line.strip()] or ['']
++    head = [line.lower() for line in head]
++    if head not in (_NPM_HEADER, _NPM_HEADER + _NPM_NODE):
+         return None
+-    uses_node = lines[:-1] != _NPM_HEADER
+-    last = [line.strip() for line in body.splitlines() if line.strip()][-1]
++    uses_node = head != _NPM_HEADER
+     prefix = re.escape(_NPM_NODE_EXEC) + r'\s+' if uses_node else ''
+     target = re.fullmatch(prefix + r'"%dp0%\\(node_modules\\[^"]+)"\s+%\*', last, re.I)
+     if not target:

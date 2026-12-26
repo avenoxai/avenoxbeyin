@@ -1,0 +1,35 @@
+What: Yol denetimleri tek işlevde. Dört yol denetimi tek küçük işlevden geçer.
+Why it is safe: sıra ve hata metinleri aynı; yazılan eklenti baytları aynı (difftest.py).
+Untested: yok.
+
+diff --git a/template/.claude/scripts/beyin_v3_omp.py b/template/.claude/scripts/beyin_v3_omp.py
+index c8bebd0aa..883c94edc 100644
+--- a/template/.claude/scripts/beyin_v3_omp.py
++++ b/template/.claude/scripts/beyin_v3_omp.py
+@@ -204,19 +204,17 @@ export default function (pi) {
+ 
+ def plan_plugin(vault, state):
+     """Return hook bytes; vault and interpreter are pinned, state comes from .beyin-runtime.json."""
+-    if any(char in sys.executable for char in '\r\n\x00'):
+-        raise ValueError('Unsupported interpreter path')
+-    vault_str = str(vault or '')
+-    if any(char in vault_str for char in '\r\n\x00'):
+-        raise ValueError('Unsupported vault path')
++    def check(kind, value):
++        if any(char in str(value) for char in '\r\n\x00'):
++            raise ValueError(f'Unsupported {kind} path')
++    check('interpreter', sys.executable)
++    check('vault', vault)
+     try:
+         resolved_vault = str(Path(vault).resolve())
+     except (ValueError, OSError) as exc:
+         raise ValueError(f'Invalid vault path: {exc}') from exc
+-    if any(char in resolved_vault for char in '\r\n\x00'):
+-        raise ValueError('Unsupported vault path')
+-    if state is not None and any(char in str(state) for char in '\r\n\x00'):
+-        raise ValueError('Unsupported state path')
++    check('vault', resolved_vault)
++    check('state', state)
+     source = (PLUGIN.replace('__PYTHON__', json.dumps(sys.executable))
+               .replace('__VAULT__', json.dumps(resolved_vault))
+               .replace('__TIMEOUT__', '20000' if os.name == 'nt' else '6000')

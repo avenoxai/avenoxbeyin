@@ -1,0 +1,358 @@
+What: Modül yükleme ve paket doğrulaması tek yerde. Bir modülü yolundan yükleme ve komşu klasörü sys.path'e koyma tek yerde; journal ve paket doğrulaması ikişer işlev yerine birer işlev; after-update adımlarının biçimi yalnız validate_package'da denetlenir.
+Why it is safe: adımlar güncelleyiciye yalnız validate_package'dan geçerek gelir (update ve _explicit_update); preimage_hashes 3.25.2'den beri kurucunun planında var ve kurulu sürümden eski paket reddedilir; difftest.py eski ve yeni modülü karşılaştırır.
+Untested: Windows'ta gerçek koşu (Windows dalı değişmedi).
+
+diff --git a/template/.claude/scripts/beyin_v3_update.py b/template/.claude/scripts/beyin_v3_update.py
+index 160efbea6..7a1ebc6cb 100644
+--- a/template/.claude/scripts/beyin_v3_update.py
++++ b/template/.claude/scripts/beyin_v3_update.py
+@@ -182,24 +182,20 @@ def _read_journal(path):
+     """A journal or backup from the state folder. A damaged one is named: the decoder's message
+     ("Expecting value: line 1") says neither which file nor what to do."""
+     with about(path):
+-        return _parse_journal(path)
+-
+-
+-def _parse_journal(path):
+-    try:
+-        journal = json.loads(path.read_bytes())  # as bytes: a file saved with a BOM is not damaged
+-        if not isinstance(journal, dict) or not isinstance(journal.get('operations'), list):
+-            raise ValueError('not a journal')
+-        # Every stored file is checked here, before any of them is written back.
+-        for operation in journal['operations']:
+-            decode(operation['old']), decode(operation['new'])
+-        decode(journal.get('migration_backup')), decode(journal.get('migration_result'))
+-    except (ValueError, TypeError, KeyError, RecursionError) as exc:
+-        raise ValueError(path.name + ' in the state folder is damaged; restore it from a backup of that folder. ' +
+-                         ('Without one, move it out of the folder and run the installer of the release that the '
+-                          'stopped update or rollback was going to'
+-                          if path.name == 'update-journal.json' else
+-                          'Without one there is no earlier version to return to')) from exc
++        try:
++            journal = json.loads(path.read_bytes())  # as bytes: a file saved with a BOM is not damaged
++            if not isinstance(journal, dict) or not isinstance(journal.get('operations'), list):
++                raise ValueError('not a journal')
++            # Every stored file is checked here, before any of them is written back.
++            for operation in journal['operations']:
++                decode(operation['old']), decode(operation['new'])
++            decode(journal.get('migration_backup')), decode(journal.get('migration_result'))
++        except (ValueError, TypeError, KeyError, RecursionError) as exc:
++            raise ValueError(path.name + ' in the state folder is damaged; restore it from a backup of that folder. ' +
++                             ('Without one, move it out of the folder and run the installer of the release that the '
++                              'stopped update or rollback was going to'
++                              if path.name == 'update-journal.json' else
++                              'Without one there is no earlier version to return to')) from exc
+     return journal
+ 
+ 
+@@ -215,8 +211,6 @@ def current_version(vault):
+     return value
+ 
+ 
+-
+-
+ def _evaluate_condition(condition, vault, state, result):
+     if not isinstance(condition, str):
+         return False
+@@ -255,17 +249,11 @@ def _evaluate_condition(condition, vault, state, result):
+         return False
+     return False
+ 
++
+ def _filter_after_update_steps(steps, vault, state, result, excluded=()):
+-    if not isinstance(steps, list):
+-        return []
++    """The steps of a manifest (their shape is proven by validate_package) that apply here."""
+     filtered = []
+-    for step in steps:
+-        if not isinstance(step, dict):
+-            continue
+-        step_id = step.get('id')
+-        text = step.get('text') or step.get('summary')
+-        if not step_id or not isinstance(step_id, str) or not text or not isinstance(text, str):
+-            continue
++    for step in steps or ():
+         # A step about one component is moot when that component or its group is excluded.
+         # A key, not a condition: older updaters ignore it and keep showing the step.
+         component = step.get('component')
+@@ -273,20 +261,17 @@ def _filter_after_update_steps(steps, vault, state, result, excluded=()):
+                                                for name in excluded if isinstance(name, str)):
+             continue
+         cond = step.get('condition')
++        conds = step.get('conditions', ['always']) if cond is None else [cond]
+         try:
+-            if cond is None:
+-                conds = step.get('conditions', ['always'])
+-                matched = isinstance(conds, list) and bool(conds) and all(
+-                    _evaluate_condition(c, vault, state, result) for c in conds)
+-            else:
+-                matched = _evaluate_condition(cond, vault, state, result)
++            matched = isinstance(conds, list) and conds and all(
++                _evaluate_condition(c, vault, state, result) for c in conds)
+         except Exception:
+             # Runs after the journal is applied: an optional notice never turns an update into a failure.
+             matched = False
+ 
+         if matched:
+-            clean_step = {'id': step_id, 'text': text}
+-            if 'command' in step and isinstance(step['command'], str):
++            clean_step = {'id': step['id'], 'text': step.get('text') or step.get('summary')}
++            if isinstance(step.get('command'), str):
+                 clean_step['command'] = step['command']
+             if 'requires_user' in step:
+                 clean_step['requires_user'] = bool(step['requires_user'])
+@@ -295,12 +280,7 @@ def _filter_after_update_steps(steps, vault, state, result, excluded=()):
+ 
+ 
+ def validate_package(package):
+-    with about(package):
+-        return _validate_package(package)
+-
+-
+-def _validate_package(package):
+-    with zipfile.ZipFile(package) as archive:
++    with about(package), zipfile.ZipFile(package) as archive:
+         infos = archive.infolist()
+         names = [entry.filename for entry in infos]
+         if len(names) != len(set(names)) or sum(i.file_size for i in infos) > MAX_PACKAGE:
+@@ -334,36 +314,25 @@ def _validate_package(package):
+             if not isinstance(expected, str) or digest(data) != expected:
+                 raise ValueError('package checksum mismatch')
+             files[name] = data
+-        after_update_steps = None
+-        if 'after-update.json' in names:
++        steps, bundled = manifest.get('after_update_steps'), 'after-update.json' in names
++        if bundled:
+             try:
+-                raw_au = json.loads(archive.read('after-update.json'))
+-                if isinstance(raw_au, list):
+-                    after_update_steps = raw_au
+-                elif isinstance(raw_au, dict) and isinstance(raw_au.get('steps'), list):
+-                    after_update_steps = raw_au.get('steps')
+-                else:
+-                    raise ValueError('invalid after-update schema')
+-            except (json.JSONDecodeError, TypeError) as exc:
++                steps = json.loads(archive.read('after-update.json'))
++            except json.JSONDecodeError as exc:
+                 raise ValueError('invalid after-update json') from exc
+-        elif manifest.get('after_update_steps') is not None:
+-            steps_val = manifest.get('after_update_steps')
+-            if not isinstance(steps_val, list):
++            if isinstance(steps, dict):
++                steps = steps.get('steps')
++        if bundled or steps is not None:
++            if not isinstance(steps, list):
+                 raise ValueError('invalid after-update schema')
+-            after_update_steps = steps_val
+-
+-        if after_update_steps is not None:
+-            validated_steps = []
+-            for step in after_update_steps:
++            for step in steps:
+                 if not isinstance(step, dict):
+                     raise ValueError('invalid after-update step schema')
+                 step_id = step.get('id')
+                 text = step.get('text') or step.get('summary')
+                 if not step_id or not isinstance(step_id, str) or not text or not isinstance(text, str):
+                     raise ValueError('invalid after-update step schema')
+-                validated_steps.append(step)
+-            manifest['after_update_steps'] = validated_steps
+-
++            manifest['after_update_steps'] = steps
+         required = {'scripts/install_v3.py', 'scripts/beyin_entry.py', 'scripts/beyin_v3.py', 'template/.claude/scripts/beyin_v3.py', 'template/.claude/scripts/beyin_v3_update.py'}
+         if not required <= files.keys():
+             raise ValueError('incomplete release package')
+@@ -529,17 +498,14 @@ def _runtime_health(state):
+         if connection.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
+             raise ValueError('installed runtime database integrity check failed')
+         required_tables = {'records': {'id','payload'}, 'receipts': {'id','payload'}, 'events': {'sequence','event_type','record_id','revision','record'}}
+-        rows = connection.execute(
+-            "SELECT m.name, p.name FROM sqlite_master m JOIN pragma_table_info(m.name) p "
+-            "WHERE m.type='table' AND m.name IN ('records', 'receipts', 'events')"
+-        ).fetchall()
+         table_cols = {}
+-        for tname, cname in rows:
++        for tname, cname in connection.execute(
++                "SELECT m.name, p.name FROM sqlite_master m JOIN pragma_table_info(m.name) p "
++                "WHERE m.type='table' AND m.name IN ('records', 'receipts', 'events')"):
+             table_cols.setdefault(tname, set()).add(cname)
+         for name, required in required_tables.items():
+-            if name in table_cols:
+-                if not required <= table_cols[name]:
+-                    raise ValueError('installed runtime schema unsupported: ' + name)
++            if name in table_cols and not required <= table_cols[name]:
++                raise ValueError('installed runtime schema unsupported: ' + name)
+     finally:
+         connection.close()
+ 
+@@ -933,36 +899,49 @@ def _resumed_plan(original, current):
+     return original
+ 
+ 
++def _load(name, path):
++    spec = importlib.util.spec_from_file_location(name, path)
++    module = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(module)
++    return module
++
++
++def _load_beside(name):
++    """A module of this release from the folder of this one; callers also load this module by path."""
++    return _load('beyin_update_' + name, Path(__file__).resolve().parent / (name + '.py'))
++
++
++@contextmanager
++def _imports_from(directory):
++    """For a module that imports its neighbours: a caller that loaded this one by path has no such folder."""
++    sys.path.insert(0, str(directory))
++    try:
++        yield
++    finally:
++        sys.path.remove(str(directory))
++
++
+ @contextmanager
+ def _migration_guard(vault, state, directory, original=None):
+     module_path = directory / 'beyin_v3_migrate.py'
+     if not module_path.exists():
+         yield None
+         return
+-    sys.path.insert(0, str(directory))
+-    try:
+-        spec = importlib.util.spec_from_file_location('beyin_update_migration', module_path)
+-        module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
++    with _imports_from(directory):
++        module = _load('beyin_update_migration', module_path)
+         with module.migration_guard(vault, state) as current:
+             yield module, _resumed_plan(original, current) if original else current
+-    finally:
+-        sys.path.remove(str(directory))
+ 
+ 
+ def hook_ownership(vault):
+     """({part: state} for the hook registrations not left `on`, {part: paths}) from this release's
+     reader next to this module; None when it cannot be loaded (a half-applied older runtime)."""
+-    directory = Path(__file__).resolve().parent
+-    sys.path.insert(0, str(directory))
+     try:
+-        spec = importlib.util.spec_from_file_location('beyin_update_parts', directory / 'beyin_v3_parts.py')
+-        parts = importlib.util.module_from_spec(spec)
+-        spec.loader.exec_module(parts)
+-        return parts.hook_states(parts.read_switches(vault)), parts.HOOK_PARTS
++        with _imports_from(Path(__file__).resolve().parent):
++            parts = _load_beside('beyin_v3_parts')
++            return parts.hook_states(parts.read_switches(vault)), parts.HOOK_PARTS
+     except Exception:
+         return None
+-    finally:
+-        sys.path.remove(str(directory))
+ 
+ 
+ def _without_moved_hooks(vault, state, journal):
+@@ -1086,14 +1065,6 @@ def _preflight(stage, files):
+             raise ValueError('release preflight did not succeed')
+ 
+ 
+-def _load_beside(name):
+-    """A module of this release from the folder of this one; callers also load this module by path."""
+-    spec = importlib.util.spec_from_file_location('beyin_update_' + name, Path(__file__).resolve().parent / (name + '.py'))
+-    module = importlib.util.module_from_spec(spec)
+-    spec.loader.exec_module(module)
+-    return module
+-
+-
+ def _managed_helpers():
+     return _load_beside('beyin_v3_managed')
+ 
+@@ -1114,9 +1085,7 @@ def _require_bound_vault(vault, state):
+ 
+ def _release_install(stage, vault, state, manifest, **options):
+     """The downloaded package's own installer, asked for a plan or a full install."""
+-    spec = importlib.util.spec_from_file_location('beyin_release_installer', stage / 'scripts/install_v3.py')
+-    installer = importlib.util.module_from_spec(spec)
+-    spec.loader.exec_module(installer)
++    installer = _load('beyin_release_installer', stage / 'scripts/install_v3.py')
+     return installer.install(vault, state, version=manifest["version"],
+                              legacy_hashes=manifest.get('legacy_hashes', {}),
+                              legacy_skill_hashes=manifest.get('legacy_skill_hashes', {}), **options)
+@@ -1141,10 +1110,9 @@ def _planned_preimage(vault, name, preimage_hashes):
+     """Bind the journal preimage to the bytes accepted by the incoming installer."""
+     path = vault / name
+     previous = path.read_bytes() if path.exists() else None
+-    if preimage_hashes is not None:  # Older release installers expose no checked hashes.
+-        actual_hash = digest(previous) if previous is not None else None
+-        if name not in preimage_hashes or actual_hash != preimage_hashes[name]:
+-            raise ValueError('update conflict: managed target changed after planning ' + name)
++    actual_hash = digest(previous) if previous is not None else None
++    if name not in preimage_hashes or actual_hash != preimage_hashes[name]:
++        raise ValueError('update conflict: managed target changed after planning ' + name)
+     return previous
+ 
+ 
+@@ -1190,12 +1158,10 @@ def update(vault, state, package=None, check=False, *, preview=False, rebind_sta
+     if not rebind_state:
+         _require_bound_vault(vault, state)  # before the download: the answer needs no network
+     with tempfile.TemporaryDirectory(prefix='beyin-release-') as temporary:
+-        expected = None
+         release_meta = None
+-        release_tag = None
+         if package is None: package, expected, release_meta, release_tag = _download_release(temporary)
+         manifest, files = validate_package(package)
+-        if expected and manifest['version'] != expected: raise ValueError('release tag/package mismatch')
++        if release_meta is not None and manifest['version'] != expected: raise ValueError('release tag/package mismatch')
+         stage = Path(temporary) / 'package'
+         _preflight(stage, files)
+         old, new = current_version(vault), manifest['version']
+@@ -1244,7 +1210,7 @@ def update(vault, state, package=None, check=False, *, preview=False, rebind_sta
+                 stamp = vault / '.beyin-version'
+                 stamp_name = stamp.resolve().relative_to(vault).as_posix()
+                 plan, trust_review = _installation_plan(stage, vault, state, manifest)
+-                preimage_hashes = plan.get('preimage_hashes')
++                preimage_hashes = plan['preimage_hashes']
+                 operations = []
+                 for name, data in plan['planned'].items():
+                     if name == stamp_name: continue
+@@ -1290,21 +1256,13 @@ def update(vault, state, package=None, check=False, *, preview=False, rebind_sta
+                 except Exception:
+                     pass
+         result = {'status': 'updated', 'from_version': old, 'version': new, 'trust_review_required': bool(trust_review)}
+-        raw_steps = manifest.get('after_update_steps')
+-        if raw_steps:
+-            matching_steps = _filter_after_update_steps(raw_steps, vault, state, result,
+-                                                        plan.get('manifest', {}).get('excluded_components') or ())
+-            if matching_steps:
+-                result['after_update_steps'] = matching_steps
+-        if trust_review:
+-            # Which client's hook definitions changed, so the message names only the review it needs.
+-            result['trust_review_files'] = trust_review
+-        if plan.get('removed'):
+-            result['removed'] = plan['removed']
+-        if plan.get('preserved_excluded'):
+-            result['preserved_excluded'] = plan['preserved_excluded']
+-        if plan.get('manifest', {}).get('excluded_components'):
+-            result['excluded_components'] = plan['manifest']['excluded_components']
++        excluded = plan['manifest'].get('excluded_components')
++        steps = _filter_after_update_steps(manifest.get('after_update_steps'), vault, state, result, excluded or ())
++        # trust_review_files: which client's hook definitions changed, so the message names only the review it needs.
++        for key, value in (('after_update_steps', steps), ('trust_review_files', trust_review), ('removed', plan.get('removed')),
++                           ('preserved_excluded', plan.get('preserved_excluded')), ('excluded_components', excluded)):
++            if value:
++                result[key] = value
+         # A kept V2 flush that died mid-summary: the guard let its sentinel through on proof,
+         # but nothing else would ever tell the user that session's summary is missing. Sentinels
+         # the cutover receipt already lists were reported by that install and never change again
+@@ -1598,13 +1556,9 @@ def rollback(vault, state):
+                              'it, move the state folder back first, then run rollback with --state and that path')
+         # Registration ownership follows the vault, even across an older backup.
+         # Offline callers also load this module directly by file path.
+-        directory = str(Path(__file__).resolve().parent)
+-        sys.path.insert(0, directory)
+-        try:
++        with _imports_from(Path(__file__).resolve().parent):
+             from beyin_v3_parts import unmanaged_hooks
+             skipped = unmanaged_hooks(vault)
+-        finally:
+-            sys.path.remove(directory)
+         operations, merged = [], []
+         for item in original['operations']:
+             if item['scope'] == 'vault' and item['name'] in skipped:

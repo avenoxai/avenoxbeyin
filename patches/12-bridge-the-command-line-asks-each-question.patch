@@ -1,0 +1,251 @@
+What: The command line asks each question once. _main reads the payload in one place, asks once whether it is a management call, leaves --install to install_bridge and drops Antigravity checks that stood behind the same early check.
+Why it is safe: install_bridge repeats every check in the same order; an Antigravity Stop that is not idle or a later PreInvocation has already returned; difftest.py runs 2,000 command lines and payloads against recorded hook calls, equal.
+Untested: the hook itself is replaced by a recorder there; tests/v3_bridge_test.py runs it for real.
+
+diff --git a/template/.claude/scripts/beyin_v3_bridge.py b/template/.claude/scripts/beyin_v3_bridge.py
+index bc9746449..8e1f9c767 100644
+--- a/template/.claude/scripts/beyin_v3_bridge.py
++++ b/template/.claude/scripts/beyin_v3_bridge.py
+@@ -1850,6 +1850,16 @@ def main(argv=None):
+         return exc.code
+ 
+ 
++def _read_payload():
++    """The hook payload. One cut at the read limit is not JSON: the caller answers quietly."""
++    if hasattr(sys.stdin, 'reconfigure'):
++        sys.stdin.reconfigure(encoding='utf-8-sig', errors='replace')
++    payload = json.loads(sys.stdin.read(1_000_000).lstrip('\ufeff').strip() or '{}')
++    if not isinstance(payload, dict):
++        raise ValueError('Invalid hook payload')
++    return payload
++
++
+ def _main(argv=None):
+     # Python 3.14 argparse names `python -m <module>` as prog when __main__ came from -m;
+     # pin the pre-3.14 script-name behaviour so embedders and the CLI print the same usage.
+@@ -1871,15 +1881,16 @@ def _main(argv=None):
+     parser.add_argument('--replace', action='store_true', help='Overwrite an existing global bridge owned by another vault')
+     args = parser.parse_args(argv)
+ 
+-    if sum([bool(args.print_config), bool(args.install), bool(args.uninstall)]) > 1:
++    managing = args.print_config + args.install + args.uninstall
++    if managing > 1:
+         parser.error('--print-config, --install, and --uninstall are mutually exclusive')
+-    if argv is None and (args.print_config or args.install or args.uninstall):
++    if argv is None and managing:
+         utf8_result()  # a call with arguments leaves the stream to its caller
+ 
+     # Antigravity's Stop contract expects a decision; "stop" lets the agent finish as usual.
+     quiet = '{"decision":"stop"}' if args.harness == 'antigravity' and args.native_event == 'Stop' else '{}'
+     try:
+-        if args.harness == 'pi' and (args.print_config or args.install or args.uninstall):
++        if args.harness == 'pi' and managing:
+             raise ValueError('Pi uses the installed extension with --beyin-project-root, not hook JSON')
+         if args.uninstall:
+             if args.harness == 'openbot':
+@@ -1891,15 +1902,12 @@ def _main(argv=None):
+             target_state = args.state.expanduser() if args.state else None
+             vault_dir = args.vault.expanduser().resolve() if args.vault else None
+             if not target_state and vault_dir:
+-                if vault_dir.is_dir() and (vault_dir / '.beyin-runtime.json').is_file():
+-                    try:
+-                        rt = json.loads(_runtime_pin_bytes(vault_dir).decode('utf-8-sig'))
+-                        pinned_state = rt['state']
+-                    except (OSError, ValueError, RecursionError, KeyError, TypeError):
+-                        pass
+-                    else:
+-                        if isinstance(pinned_state, str):
+-                            target_state = _resolve_runtime_state(vault_dir, pinned_state)
++                try:
++                    pinned_state = json.loads(_runtime_pin_bytes(vault_dir).decode('utf-8-sig'))['state']
++                except (OSError, ValueError, RecursionError, KeyError, TypeError):
++                    pinned_state = None
++                if isinstance(pinned_state, str):
++                    target_state = _resolve_runtime_state(vault_dir, pinned_state)
+             if target_state is None:
+                 raise ValueError('Uninstall requires --state or a vault with installed runtime settings')
+             result = uninstall_bridge(args.harness, state=target_state, vault=vault_dir)
+@@ -1908,26 +1916,22 @@ def _main(argv=None):
+ 
+         if not args.vault:
+             parser.error('--vault is required')
+-        if not args.project_root and (args.print_config or args.install):
++        if not args.project_root and managing:
+             parser.error('--project-root is required')
+-        if (not args.project_root and args.state is None) or (args.harness == 'openbot' and not (args.install or args.print_config)):
++        if (not args.project_root and args.state is None) or (args.harness == 'openbot' and not managing):
+             print(quiet); return 0
+ 
+         payload = None
+-        if args.harness == 'antigravity' and not (args.print_config or args.install or args.uninstall):
++        if args.harness == 'antigravity' and not managing:
+             # Antigravity runs PreInvocation on every model call (invocationNum=1, 2, ...) and Stop
+             # on non-idle pauses; exit before resolving roots or importing hook/preferences modules.
+-            if hasattr(sys.stdin, 'reconfigure'):
+-                sys.stdin.reconfigure(encoding='utf-8-sig', errors='replace')
+-            payload = json.loads(sys.stdin.read(1_000_000).lstrip('\ufeff').strip() or '{}')
+-            if not isinstance(payload, dict):
+-                raise ValueError('Invalid hook payload')
+-            early_native = args.native_event or payload.get('hookEventName')
+-            if early_native == 'Stop':
++            payload = _read_payload()
++            native = args.native_event or payload.get('hookEventName')
++            if native == 'Stop':
+                 quiet = '{"decision":"stop"}'
+-            if early_native == 'PreInvocation' and payload.get('invocationNum') != 0:
++            if native == 'PreInvocation' and payload.get('invocationNum') != 0:
+                 print(quiet); return 0
+-            if early_native == 'Stop' and payload.get('fullyIdle') is not True:
++            if native == 'Stop' and payload.get('fullyIdle') is not True:
+                 print(quiet); return 0
+ 
+         vault = args.vault.expanduser().resolve()
+@@ -1954,35 +1958,26 @@ def _main(argv=None):
+         state = state.resolve()
+         if _state_in_vault(state, vault):
+             raise ValueError('Runtime state must be outside vault')
++        if args.install:
++            result = install_bridge(vault, state, args.harness, args.project_root, args.event, args.context_chars,
++                                    replace=args.replace, openbot_db=args.openbot_db)
++            print(json.dumps(result, indent=2, ensure_ascii=False))
++            return 0
+         if args.harness == 'openbot':
+-            if args.install:
+-                result = install_bridge(vault, state, args.harness, args.project_root, replace=args.replace, openbot_db=args.openbot_db)
+-            else:
+-                from beyin_v3_openbot import plan_openbot_bridge
+-                result = plan_openbot_bridge(vault, args.project_root, replace=args.replace, openbot_db=args.openbot_db)
++            from beyin_v3_openbot import plan_openbot_bridge
++            result = plan_openbot_bridge(vault, args.project_root, replace=args.replace, openbot_db=args.openbot_db)
+             print(json.dumps(result, indent=2, ensure_ascii=False))
+             return 0
+-        roots = [p.expanduser().resolve() for p in args.project_root or ()]
+-        if args.install or args.print_config:
+-            if any(not p.is_dir() for p in roots):
+-                raise ValueError('Project roots must exist')
++        if args.print_config:
++            roots = _checked_roots(args.project_root, vault)
+         else:
+             # On an event a deleted root covers nothing; it must not silence the other roots and links.
+-            roots = [p for p in roots if p.is_dir()]
+-        if args.install or args.print_config:
+-            for p in roots:
+-                reason = refused_root(p, vault)
+-                if reason:
+-                    raise ValueError(f'Project root is too broad ({reason}): {p}')
++            roots = [p for p in (p.expanduser().resolve() for p in args.project_root or ()) if p.is_dir()]
+         events = selected_events(args.harness, args.event)
+-        if args.harness == 'antigravity':
+-            events = [event for event in events if event in ANTIGRAVITY.values()]
+-            if not events:
+-                raise ValueError('Antigravity offers only SessionStart and Stop')
+ 
+         links = []
+         # Pi passes its own roots per run; Kapı links are not served there in this release.
+-        if not (args.install or args.print_config) and args.harness != 'pi':
++        if not managing and args.harness != 'pi':
+             # Source-checkout bridges continue to serve only their explicit roots.
+             if Path(__file__).resolve() == (vault / '.claude/scripts/beyin_v3_bridge.py').resolve():
+                 from beyin_v3_kapi import read_links
+@@ -1990,11 +1985,6 @@ def _main(argv=None):
+             if not roots and not links:
+                 print(quiet); return 0
+ 
+-        if args.install:
+-            result = install_bridge(vault, state, args.harness, roots, events, args.context_chars, replace=args.replace)
+-            print(json.dumps(result, indent=2, ensure_ascii=False))
+-            return 0
+-
+         if args.print_config:
+             if args.harness == 'opencode':
+                 print(json.dumps({'plugin': str(global_opencode_plugin_path()), 'content': OPENCODE_PLUGIN,
+@@ -2011,22 +2001,13 @@ def _main(argv=None):
+             groups = hook_groups(shell_command(command), args.harness, events)
+             print(json.dumps({'hooks': {event: [group] for event, group in groups.items()}}, indent=2))
+             return 0
+-        # A payload cut at the read limit is not JSON: the handler below answers '{}'.
+-        # Parser/help and management calls do not consume the embedding host's input.
+-        # Reconfigure only the hook stream, immediately before reading its payload.
++        # Management calls do not consume the embedding host's input, nor does the parser.
+         if payload is None:
+-            if hasattr(sys.stdin, 'reconfigure'):
+-                sys.stdin.reconfigure(encoding='utf-8-sig', errors='replace')
+-            payload = json.loads(sys.stdin.read(1_000_000).lstrip('\ufeff').strip() or '{}')
+-            if not isinstance(payload, dict):
+-                raise ValueError('Invalid hook payload')
++            payload = _read_payload()
+         opt_out = opened = False
+         if args.harness == 'antigravity':
+             from beyin_v3_hook import (has_opt_out, antigravity_tool_input, antigravity_session_marker, antigravity_continued_stop,
+                                        antigravity_abnormal_stop, _antigravity_nonhuman_start, _antigravity_nonhuman_turn)
+-            native = args.native_event or payload.get('hookEventName')
+-            if native == 'Stop':
+-                quiet = '{"decision":"stop"}'
+             conversation = payload.get('conversationId')
+             # Keyed like the receipt session: one conversation id in two projects is two sessions.
+             marker = (antigravity_session_marker(state, json.dumps(['bridge', conversation, payload.get('workspacePaths')]))
+@@ -2039,13 +2020,12 @@ def _main(argv=None):
+             elif native == 'PreInvocation':
+                 opened = marker is not None and marker.exists()
+                 opt_out = has_opt_out(payload.get('lastUserInput'))
+-                first = (payload.get('invocationNum') == 0 and (opt_out or not opened)
+-                         and not _antigravity_nonhuman_turn(payload, native))
++                first = (opt_out or not opened) and not _antigravity_nonhuman_turn(payload, native)
+             elif native == 'PostToolUse':
+                 payload['tool_input'] = antigravity_tool_input(payload)
+                 first = payload['tool_input'] is not None
+             else:
+-                first = (native == 'Stop' and payload.get('fullyIdle') is True
++                first = (native == 'Stop'
+                          and not antigravity_abnormal_stop(payload)  # before any transcript read
+                          and not _antigravity_nonhuman_turn(payload, native))
+             paths = payload.get('workspacePaths')
+@@ -2136,22 +2116,23 @@ def _main(argv=None):
+         from beyin_v3_hook import main as hook_main, output_context, receipt_reminder
+         from beyin_v3_preferences import receipt_gate_enabled
+         gate = receipt_gate_enabled(vault)
++
++        def remind(payload, event):
++            return receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command,
++                                    grant_origin=grant_origin, gate=gate)
+         if opt_out:
+             # Antigravity has no UserPromptSubmit: its PreInvocation carries the person's [kaydetme].
+-            receipt_reminder(dict(payload, hook_event_name='UserPromptSubmit', prompt=payload['lastUserInput']),
+-                             state, args.harness, 'UserPromptSubmit', vault=vault, bridge_cli=command,
+-                             grant_origin=grant_origin, gate=gate)
++            remind(dict(payload, hook_event_name=NEXT_PROMPT_EVENT, prompt=payload['lastUserInput']), NEXT_PROMPT_EVENT)
+             if opened:
+                 print(quiet); return 0  # the conversation already had its opening
+         if event == EDIT_EVENT:
+             # Opens this session's receipt edit window, like the vault's own PostToolUse hook, but
+             # queues nothing and starts no sync: an external file edit changes nothing in the vault.
+-            receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command, grant_origin=grant_origin, gate=gate)
++            remind(payload, event)
+             print(quiet); return 0
+         if event == NEXT_PROMPT_EVENT:
+             # Only the deferred reminder: no checkpoint, retrieval or context on the prompt.
+-            reminder = receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command,
+-                                        grant_origin=grant_origin, gate=gate)
++            reminder = remind(payload, event)
+             context = reminder.get('context') if isinstance(reminder, dict) else None
+             from beyin_v3_hook import is_synthetic_prompt
+             pending = _prompt_marker(state, payload, '.pending-context-fill')
+@@ -2181,8 +2162,7 @@ def _main(argv=None):
+             remove_file(_prompt_marker(state, payload, '.pending-context-fill'), waits=())  # the count is stale now
+         if event == 'Stop':
+             # After the Stop checkpoint is queued: one block per session when edits have no receipt.
+-            reminder = receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command,
+-                                        grant_origin=grant_origin, gate=gate)
++            reminder = remind(payload, event)
+             if gate and not reminder and args.harness in ('claude', 'antigravity') and (state / 'context-fill.json').is_file():
+                 from beyin_v3_context_fill import context_fill_reminder
+                 reminder = context_fill_reminder(payload, state, args.harness, event, transcript_session=original_session)
+@@ -2277,7 +2257,7 @@ def _main(argv=None):
+         print(json.dumps(output_context(args.harness, event, text)) if len(text) <= args.context_chars else '{}')
+         return 0
+     except Exception as exc:
+-        if args.print_config or args.install or args.uninstall:
++        if managing:
+             found = explain(exc)
+             print(f'Bridge error: {exc}' + ('\n' + found['hint'] + '\nDosya: ' + found['file'] if found else ''), file=sys.stderr)
+             return 1

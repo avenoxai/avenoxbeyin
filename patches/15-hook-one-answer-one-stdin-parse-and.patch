@@ -1,0 +1,303 @@
+What: One answer, one stdin parse and plain variables in main. main() keeps pending, deferred and event as plain variables, prints through one answer(), parses stdin in one place and leaves early for events without context; the worker has one 'nothing drained' answer and one status test.
+Why it is safe: skip_notice is always set when deferred is; a NUL cannot be in an argument; _write_blockers alone decides a conflict status; old and new hook gave equal answers and state in 720 process steps over all clients, and drain_queue in 2,000 cases.
+Untested: the Windows root-relative state path in the early Antigravity exit was read, not run.
+
+diff --git a/template/.claude/scripts/beyin_v3_hook_main.py b/template/.claude/scripts/beyin_v3_hook_main.py
+index 9d067b94a..046ec2750 100644
+--- a/template/.claude/scripts/beyin_v3_hook_main.py
++++ b/template/.claude/scripts/beyin_v3_hook_main.py
+@@ -1193,12 +1193,11 @@ def _editor_writes(vault, state, payload):
+         from beyin_v3_source_paths import EXCLUDED_DIRS, scan_skips_dir, scan_skips_file, stamped_copy
+         root = Path(vault).resolve()
+         paths = edited_paths(payload, limit=20)
+-        if paths:
+-            excluded_raw, report = exclusions(state, root)
+-            excluded = applied_keys(excluded_raw, EXCLUDED_DIRS)
+-            root_excluded = root_applied_keys(root_keys(report), EXCLUDED_DIRS)
+-        else:
+-            excluded = root_excluded = frozenset()
++        if not paths:
++            return []
++        excluded_raw, report = exclusions(state, root)
++        excluded = applied_keys(excluded_raw, EXCLUDED_DIRS)
++        root_excluded = root_applied_keys(root_keys(report), EXCLUDED_DIRS)
+     except Exception:
+         return []
+     writes = []
+@@ -1287,7 +1286,15 @@ def _read_queue_event(path):
+ def drain_queue(vault, state, maintenance=False):
+     state = Path(state)
+     from beyin_v3_sync import SyncEngine
+-    pending = list((state / "hook-queue").glob("*.json"))
++
++    def waiting():
++        return list((state / "hook-queue").glob("*.json"))
++
++    def undrained():
++        remaining = len(waiting())
++        return {"processed": 0, "failed": remaining, "pending": remaining}
++
++    pending = waiting()
+     try:
+         # Read in the worker, once per run. A part held by a file that cannot be read does not run,
+         # as an off one: it never writes into a vault whose user may have switched it off. A release
+@@ -1345,10 +1352,9 @@ def drain_queue(vault, state, maintenance=False):
+         # A failure (a looping or broken skills root link in vault content, for
+         # one) is reported the same way instead of failing the whole drain.
+         try:
+-            if 'jobs/skill-mirror' in off:
+-                # Switched off or held: no copy, link or backup folder; copies made earlier stay as they are.
+-                skills = {}
+-            else:
++            skills = {}
++            # Switched off or held: no copy, link or backup folder; copies made earlier stay as they are.
++            if 'jobs/skill-mirror' not in off:
+                 from beyin_v3_skills import sync_skills
+                 skills = sync_skills(vault, state)
+         except Exception as exc:
+@@ -1360,16 +1366,14 @@ def drain_queue(vault, state, maintenance=False):
+             result = dict(result, skill_unmanaged=skills["unmanaged"])
+     except Exception as exc:
+         record_error(state, exc)
+-        remaining = len(list((state / "hook-queue").glob("*.json")))
+-        return {"processed": 0, "failed": remaining, "pending": remaining}
++        return undrained()
+     atomic(state / "hook-health.json", {"at": time.time(), "worker_pid": os.getpid(), "sync": result})
+     # A degraded scan is complete but excluded one or more invalid sources. The
+     # fresh healthy subset may be injected with an explicit warning. Source
+     # conflicts still block acknowledgement because ownership is ambiguous.
+     # Receipt view conflicts (outcomes.md, daily/v3) own no queued event (#323).
+-    source_conflicts = SyncEngine._write_blockers(result)
+-    if (result.get("status") in ("ok", "succeeded", "synced", "degraded")
+-        or (result.get("status") == "conflict" and not source_conflicts)) and not source_conflicts:
++    if (result.get("status") in ("ok", "succeeded", "synced", "degraded", "conflict")
++            and not SyncEngine._write_blockers(result)):
+         remove_file(state / "hook-error.json")
+         processed = 0
+         # Acknowledge under the index's writer lock. On Windows two workers that both open a
+@@ -1399,12 +1403,11 @@ def drain_queue(vault, state, maintenance=False):
+                 maintain(engine.store)
+             except Exception:
+                 pass
+-        drained = {"processed": processed, "failed": 0, "pending": len(list((state / "hook-queue").glob("*.json")))}
++        drained = {"processed": processed, "failed": 0, "pending": len(waiting())}
+         if quarantined:
+             drained["quarantined"] = quarantined
+         return drained
+-    remaining = len(list((state / "hook-queue").glob("*.json")))
+-    return {"processed": 0, "failed": remaining, "pending": remaining}
++    return undrained()
+ 
+ 
+ ANTIGRAVITY_TRANSCRIPT_LIMIT = 2 * 1024 * 1024
+@@ -2271,54 +2274,44 @@ def main(*, grant_origin=None, gate=None):
+     # sys.dont_write_bytecode is always on here; only the flag says the user asked for it.
+     no_bytecode = ["-B"] if sys.flags.dont_write_bytecode else []
+     vault = args.vault.expanduser().resolve()
+-    raw_stdin = None
+-    early_payload = None
+-    has_early_payload = False
++    raw_stdin = payload = None
++
++    def parsed(raw):
++        return json.loads(raw.lstrip("\ufeff").strip() or "{}")
++
+     if not args.worker and not args.drain_queue and not args.metadata_only and args.harness == "antigravity":
+         # Antigravity invokes PreInvocation before every model call in a turn (invocationNum=1, 2, ...)
+         # and Stop on non-idle pauses. Exit before importing beyin_v3/preferences for those no-ops,
+         # while preserving in-vault state refusal and malformed-JSON error diagnostics.
+         raw_state = str(args.state)
+-        state_safe = False
+-        if raw_state.strip() and "\0" not in raw_state:
+-            expanded_state = args.state.expanduser()
+-            foreign_os = (not expanded_state.is_absolute() and (
+-                bool(re.match(r"^[A-Za-z]:[/\\]", raw_state))
+-                or (sys.platform == "win32" and raw_state.startswith(("/", "\\")))
+-            ))
+-            if not foreign_os:
+-                try:
+-                    candidate_state = expanded_state.resolve()
+-                except (OSError, ValueError, RuntimeError):
+-                    candidate_state = None
+-                if candidate_state is not None:
+-                    if candidate_state == vault or vault in candidate_state.parents:
+-                        raise ValueError("Runtime state must be outside vault")
+-                    state_safe = True
+-        if state_safe:
++        expanded_state = args.state.expanduser()
++        candidate_state = None
++        if raw_state.strip() and (expanded_state.is_absolute() or not (
++                re.match(r"^[A-Za-z]:[/\\]", raw_state)
++                or (sys.platform == "win32" and raw_state.startswith(("/", "\\"))))):  # not another system's path
++            try:
++                candidate_state = expanded_state.resolve()
++            except (OSError, ValueError, RuntimeError):
++                pass
++        if candidate_state is not None:
++            if candidate_state == vault or vault in candidate_state.parents:
++                raise ValueError("Runtime state must be outside vault")
+             try:
+                 raw_stdin = sys.stdin.read(1_000_000)
+-            except OSError:
+-                raw_stdin = None
+-            if raw_stdin is not None:
+-                try:
+-                    early_payload = json.loads(raw_stdin.lstrip("\ufeff").strip() or "{}")
+-                    has_early_payload = True
+-                except (ValueError, RecursionError):
+-                    # Deep nesting stops the decoder with RecursionError, not ValueError. Either
+-                    # way the guarded parse below fails again, records it and answers quietly.
+-                    pass
+-                if isinstance(early_payload, dict):
+-                    early_event = early_payload.get("hook_event_name", args.event)
+-                    if (early_event == "PreInvocation" and early_payload.get("invocationNum") != 0
+-                            and not _antigravity_notice_waiting(candidate_state, early_payload.get("conversationId"))):
+-                        # A post-edit notice (#945) is the only thing a later model call of a turn can
+-                        # deliver; one lstat for it, no vault module (#941).
+-                        print("{}")
+-                        return
+-                    if early_event == "Stop" and early_payload.get("fullyIdle") is not True:
+-                        print('{"decision":"stop"}')
+-                        return
++                payload = parsed(raw_stdin)
++            except (OSError, ValueError, RecursionError):
++                pass  # the guarded parse below fails again, records it and answers quietly
++            if isinstance(payload, dict):
++                early_event = payload.get("hook_event_name", args.event)
++                if (early_event == "PreInvocation" and payload.get("invocationNum") != 0
++                        and not _antigravity_notice_waiting(candidate_state, payload.get("conversationId"))):
++                    # A post-edit notice (#945) is the only thing a later model call of a turn can
++                    # deliver; one lstat for it, no vault module (#941).
++                    print("{}")
++                    return
++                if early_event == "Stop" and payload.get("fullyIdle") is not True:
++                    print('{"decision":"stop"}')
++                    return
+     from beyin_v3 import resolve_state
+     state = resolve_state(vault, args.state)
+     try:
+@@ -2371,15 +2364,22 @@ def main(*, grant_origin=None, gate=None):
+             result['systemMessage'] = '\n'.join(warnings)
+         return result
+ 
+-    notice = ''
++    def answer(text):
++        print(json.dumps(response(text)) if text else quiet(args.harness, event))
++
++    def unsynced():
++        if pending:
++            return "V3 source sync is pending. Verify current Markdown sources before using prior context."
++        return skip_notice + ". Read current sources or use beyin.py context for fresh information." + skip_hint
++
++    notice, event = '', None
++    pending = deferred = False
+     sync_note = ''  # set when a client refuses the state write or the sync worker spawn
+     try:
+         # A payload cut at the read limit is not JSON: the handler below answers "{}" and
+         # records the error for doctor instead of silently dropping the turn.
+-        if has_early_payload:
+-            payload = early_payload
+-        else:
+-            payload = json.loads((sys.stdin.read(1_000_000) if raw_stdin is None else raw_stdin).lstrip("\ufeff").strip() or "{}")
++        if payload is None:
++            payload = parsed(sys.stdin.read(1_000_000) if raw_stdin is None else raw_stdin)
+         event = payload.get("hook_event_name", args.event)
+         if (args.harness == "claude" and payload.get("cursor_version") and payload.get("conversation_id")
+                 and event in CURSOR_EVENTS):
+@@ -2591,7 +2591,7 @@ def main(*, grant_origin=None, gate=None):
+         if not settings['auto_sync']:
+             if not args.metadata_only:
+                 receipt_reminder(payload, state, args.harness, event, vault=vault, gate=False)  # only [kaydetme]
+-            print(json.dumps(response(notice)) if notice else quiet(args.harness, event))
++            answer(notice)
+             return
+         if gate is None:
+             from beyin_v3_preferences import receipt_gate_enabled
+@@ -2693,12 +2693,15 @@ def main(*, grant_origin=None, gate=None):
+             except Exception:
+                 pass
+         inject = settings['context_mode'] == 'turn' or (settings['context_mode'] == 'session' and (event == 'SessionStart' or antigravity_compacted))
+-        if not inject or args.metadata_only or (event == 'UserPromptSubmit' and is_synthetic_prompt(payload)):
+-            print(json.dumps(reminder) if reminder else (json.dumps(response(notice)) if notice else quiet(args.harness, event)))
++        if (event not in ("SessionStart", "UserPromptSubmit") or not inject or args.metadata_only
++                or (event == 'UserPromptSubmit' and is_synthetic_prompt(payload))):
++            if reminder:
++                print(json.dumps(reminder))
++            else:
++                answer(notice)
+             return
+         if event in ("SessionStart", "UserPromptSubmit"):
+             deferred = not due and not disabled and not sync_note
+-            pending = False
+             try:
+                 if process is not None:
+                     # The wait and the search share one budget. A sync still running after the wait
+@@ -2726,14 +2729,9 @@ def main(*, grant_origin=None, gate=None):
+                     store = MemoryStore(state, vault, read_only=True,
+                                         busy_timeout=max(0.1, HOOK_BUDGET - 1.0 - (time.monotonic() - started)))
+                 except ValueError:
+-                    if pending:
+-                        msg = "V3 source sync is pending. Verify current Markdown sources before using prior context."
+-                    elif sync_note:
+-                        msg = ("V3 source sync failed: automatic sync cannot run in this client and no index is "
+-                               "readable yet. Run the local CLI doctor and verify current Markdown sources.")
+-                    else:
+-                        msg = skip_notice + ". Read current sources or use beyin.py context for fresh information." + skip_hint
+-                    print(json.dumps(response(notice + msg)))
++                    answer(notice + (("V3 source sync failed: automatic sync cannot run in this client and no index is "
++                                      "readable yet. Run the local CLI doctor and verify current Markdown sources.")
++                                     if sync_note else unsynced()))
+                     return
+             else:
+                 store = MemoryStore(state, vault)
+@@ -2804,7 +2802,7 @@ def main(*, grant_origin=None, gate=None):
+             health_present, sync = _read_hook_health(state / "hook-health.json")
+             if health_present and sync is None:
+                 warning += "V3 sync needs attention; consult current sources and doctor.\n"
+-            elif health_present and isinstance(sync, dict):
++            elif health_present:
+                 if sync.get("status") not in ("ok", "succeeded", "synced"):
+                     # The count opens the session only (#964), never a file name: a turn keeps the
+                     # short line, so its records keep their room while a note stays unreadable.
+@@ -3054,7 +3052,7 @@ def main(*, grant_origin=None, gate=None):
+                     record_usage([])
+                     diagnostic = fit_client(args.harness, (notice + warning)[:limit])
+                     remember_notice(diagnostic)
+-                    print(json.dumps(response(diagnostic)) if diagnostic else "{}")
++                    answer(diagnostic)
+                     return
+             # Every decision above and here reads the opening without the identity's floor (#1239).
+             plain, text = text, lifted.get((notice, text), text)
+@@ -3067,26 +3065,18 @@ def main(*, grant_origin=None, gate=None):
+             record_usage(usage_records if shown == notice + text else [])
+             remember_notice(shown)
+             # The base render still passes the original byte guard independently.
+-            output = response(shown + identity_block)
+-            print(json.dumps(output))
+-        else:
+-            print(json.dumps(reminder) if reminder else (json.dumps(response(notice)) if notice else quiet(args.harness, event)))
++            print(json.dumps(response(shown + identity_block)))
+     except Exception as exc:
+-        if (locals().get("pending") is True or locals().get("deferred") is True) and type(exc).__module__ == "sqlite3":
++        if (pending or deferred) and type(exc).__module__ == "sqlite3":
+             # The previous index stayed locked past the hook budget: the
+             # worker is not failing, so keep the pending/deferred notice and record no hook error.
+-            msg = ("V3 source sync is pending. Verify current Markdown sources before using prior context."
+-                   if locals().get("pending") is True else
+-                   (locals().get("skip_notice") or 'V3 automatic check deferred by your interval preference') +
+-                   ". Read current sources or use beyin.py context for fresh information." +
+-                   str(locals().get("skip_hint") or ''))
+-            print(json.dumps(response(notice + msg)))
++            answer(notice + unsynced())
+             return
+         record_error(state, exc)
+-        if not args.metadata_only and locals().get("event") in ("SessionStart", "UserPromptSubmit"):
+-            print(json.dumps(response(notice + failure_notice(exc))))
++        if not args.metadata_only and event in ("SessionStart", "UserPromptSubmit"):
++            answer(notice + failure_notice(exc))
+         else:
+-            print(quiet(args.harness, locals().get("event") or args.event))
++            print(quiet(args.harness, event or args.event))
+ 
+ 
+ def _option(argv, name):

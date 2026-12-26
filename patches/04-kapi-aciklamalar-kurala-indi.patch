@@ -1,0 +1,184 @@
+What: Açıklamalar kurala indi. Kapı docstring'leri kuralı söyleyen cümlelere indi; kod değişmedi.
+Why it is safe: docstring'siz AST önceki commit ile aynı.
+Untested: yok.
+
+diff --git a/template/.claude/scripts/beyin_v3_kapi.py b/template/.claude/scripts/beyin_v3_kapi.py
+index 640acf339..d8e9ad832 100644
+--- a/template/.claude/scripts/beyin_v3_kapi.py
++++ b/template/.claude/scripts/beyin_v3_kapi.py
+@@ -1,14 +1,11 @@
+ """Kapı: link a project folder to this vault from inside it, once, with a local confirmation.
+ 
+-The project stays where it is, in its own git; Beyin writes nothing into it. A link is one entry in
+-a machine-local registry beside this vault's state (<state>/kapi.json). The global bridge reads its
+-project roots from there as well as from its command line, so linking or unlinking never rewrites
+-client settings. `kapi kur` is the one-time step that puts the bridge in the clients and a small
+-`beyin-bagla` skill beside them, so "use my memory here" works in any folder.
++Beyin writes nothing into the project. A link is one entry in a machine-local registry
++(<state>/kapi.json) that the global bridge reads, so linking never rewrites client settings.
++`kapi kur` puts the bridge and a small `beyin-bagla` skill in the clients, once.
+ 
+ Scope is accident protection, not a security boundary: an agent with a shell can read the vault or
+-edit this registry directly. The window is an explicit local confirmation, not proof that a person
+-clicked it. Stdlib only; the hook path reads the registry and never writes it.
++edit this registry directly. The hook path reads the registry and never writes it.
+ """
+ import argparse
+ from contextlib import contextmanager
+@@ -97,10 +94,8 @@ _I_FOLD = str.maketrans({'İ': 'i', 'I': 'i', 'ı': 'i'})
+ 
+ 
+ def _same_place(left, right):
+-    """True when two spellings name the same location: the same text, or the file system says
+-    so (a case-insensitive volume, a Unicode form the volume does not tell apart). Text that only
+-    normalizes alike is not enough: some file systems keep NFC and NFD names as two folders. A
+-    spelling that names nothing is not the same place as anything."""
++    """True when two spellings name the same location: the same text, or the file system says so.
++    Text that only normalizes alike is not enough: some file systems keep NFC and NFD as two folders."""
+     if left == right:
+         return True
+     try:
+@@ -219,9 +214,8 @@ def _git_line(path):
+ def _worktree_main(checkout):
+     """The main checkout of a linked git worktree, or None. Read from git's own files, git is not run.
+ 
+-    Git writes a pair: the folder's .git file names an entry under the repository's .git/worktrees, and
+-    that entry names the folder back. Both must hold. Any folder can carry a .git file that points at
+-    someone else's repository, but only a write inside that repository makes the way back."""
++    The folder's .git file names an entry under the repository's .git/worktrees, and that entry must name
++    the folder back: any folder can point at someone else's repository, only that one makes the way back."""
+     marker = os.path.join(checkout, '.git')
+     line = _git_line(marker)
+     if not line.startswith('gitdir: '):
+@@ -373,9 +367,8 @@ def _stored_vault(state, name):
+ 
+ 
+ def owner_guard(vault, state):
+-    """Refuse when this state's Kapı belongs to another vault that is still installed: a copied
+-    vault that kept the state pin must not change the original's links, hooks or skill. A moved
+-    vault (the recorded folder is gone) passes."""
++    """Refuse when this state's Kapı belongs to another vault that is still installed: a copied vault that
++    kept the state pin. A moved vault (the recorded folder is gone) passes."""
+     for name in (REGISTRY, RECORD):
+         other = _stored_vault(state, name)
+         if _other_installed_vault(other, Path(_real(vault))):
+@@ -409,12 +402,11 @@ def _change_links(state, change, vault=None):
+ # --- resolution (hook path) ----------------------------------------------------------------
+ 
+ def match(folder, links):
+-    """(link, reason) for one folder: walk up from it; the deepest link whose root names an
+-    ancestor decides. The same folder object there links, unless a git checkout of its own lies
+-    between (a submodule or a clone inside the project is a different project). A git worktree of the
+-    linked repository is that project, wherever it lies, when the grant names worktrees; under an
+-    older grant it is 'worktree' and gets nothing. Another object at that path is a replaced or restored folder: 'stale', and the walk stops there, so a linked
+-    parent's project never reaches a folder that was linked on its own."""
++    """(link, reason) for one folder: walk up from it; the deepest link whose root names an ancestor
++    decides. The same folder object there links, unless a git checkout of its own lies between. A git
++    worktree of the linked repository is that project, wherever it lies, when the grant names worktrees;
++    under an older grant it is 'worktree' and gets nothing. Another object at that path is 'stale' and ends
++    the walk: a linked parent's project never reaches a folder that was linked on its own."""
+     if not links:
+         return None, 'none'
+     by_key = {}
+@@ -444,9 +436,8 @@ def match(folder, links):
+ 
+ 
+ def linked_root(folders, vault, links, home=None):
+-    """The one link that serves a session, or None. Every folder of the session (Antigravity sends
+-    several workspaces) must resolve to the same link; a vault-owned folder, a refused root
+-    (home, a disk root, a folder holding the vault) or any disagreement serves nothing."""
++    """The one link that serves a session, or None. Every folder of the session (Antigravity sends several)
++    must resolve to the same link; a vault-owned folder or a refused root serves nothing."""
+     if not links or not folders:
+         return None
+     found = None
+@@ -470,10 +461,8 @@ def linked_root(folders, vault, links, home=None):
+ 
+ 
+ def project_block(vault, state, link):
+-    """The project block for one grant, read only: the latest receipt recorded under this grant's
+-    id and nothing else (no task matched by name, no other project). Rendered at one fixed cap;
+-    the bridge sends it whole or not at all. Empty unless the grant includes it and the machine
+-    setting is still on."""
++    """The project block for one grant, read only: the latest receipt recorded under this grant's id and
++    nothing else. Empty unless the grant includes it and the machine setting is still on."""
+     import beyin_v3_bridge as bridge
+     if not link.get('summary') or not bridge.read_project_context(state):
+         return ''
+@@ -669,9 +658,8 @@ def _covers(outer, inner):
+ def link(vault, state, target=None, name=None, confirm=ask_window):
+     """Link the project folder at or above target after the person confirms in a local window.
+ 
+-    The grant saved is exactly what the window showed: this folder object, this name, a new id
+-    (history of an earlier project at this path is not inherited), and the project block only if
+-    the window included it. Links never nest, so `ayir` always ends what it names."""
++    The grant saved is exactly what the window showed, under a new id: the history of an earlier project
++    at this path is not inherited. Links never nest, so `ayir` always ends what it names."""
+     vault, state = Path(vault), Path(state)
+     folder = _real(target if target is not None else os.getcwd())
+     if not os.path.isdir(folder):
+@@ -682,9 +670,7 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
+         holds = Path(_real(vault)).is_relative_to(root) or Path(_real(state)).is_relative_to(root)
+         if holds or refused_root(Path(root), Path(_real(vault))) not in ('filesystem root or mount point',
+                                                                            'home directory or one of its parents'):
+-            # A checkout that holds the vault or the state (a home dotfiles repo tracking the vault
+-            # included), or sits inside a vault, is refused as a whole: linking a subfolder would
+-            # still put Beyin's writes into that repository.
++            # Refused as a whole: linking a subfolder would still put Beyin's writes into that repository.
+             raise KapiError('refused', _refusal(root, vault, state))
+         root = folder  # only a checkout as wide as home or a disk (a dotfiles repo) falls back
+     reason = _refusal(root, vault, state)
+@@ -759,8 +745,7 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
+             raise KapiError('changed', 'Klasör pencere açıkken değişti; hiçbir şey kaydedilmedi. Yeniden dene.')
+         here = sorted(other['id'] for other in current if _same_place(other['root'], root))
+         kept = [other for other in current if not _same_place(other['root'], root)]
+-        # What the window replaced must still be what is there: another window may have linked this
+-        # folder meanwhile, and its grant must not be overwritten silently.
++        # Another window may have linked this folder meanwhile: never overwrite its grant silently.
+         if here != seen or any(_name_key(other['project']) == _name_key(project) or _covers(other['root'], root) or
+                                _covers(root, other['root']) for other in kept):
+             raise KapiError('changed', 'Kayıt pencere açıkken değişti; hiçbir şey kaydedilmedi. Yeniden dene.')
+@@ -772,9 +757,7 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
+ 
+ def unlink(state, target=None, vault=None):
+     """Remove the Kapı grant that covers target (a folder inside a linked project, or the exact
+-    recorded path of a linked folder that no longer exists). No window: it only ever shares less.
+-    The result names which clients' global bridges were checked for other roots that still serve
+-    the folder; a client outside that check (Pi's own roots, another config folder) is not known."""
++    recorded path of a linked folder that no longer exists). No window: it only ever shares less."""
+     raw = os.fspath(target) if target is not None else os.getcwd()
+     folder = _real(raw)
+ 
+@@ -863,7 +846,7 @@ def _runs_this_vault(info, vault):
+ 
+ def status(vault, state, target=None, everything=False):
+     """Read only: this folder and which clients run the bridge for this vault; every link with its
+-    path only when asked (`durum --hepsi`, for the owner; the project-facing skill does not)."""
++    path only when asked (`durum --hepsi`)."""
+     import beyin_v3_bridge as bridge
+     record = _read_record(state)
+     links, problem = _read_registry(state, vault)
+@@ -924,8 +907,7 @@ def skill_path(harness):
+ 
+ 
+ def skill_text(vault):
+-    """The description every session sees names no path; the body, read only when the person asks,
+-    carries this vault's command."""
++    """Every session sees the description, so it names no path; the body carries this vault's command."""
+     cli = command_hint(vault)
+     shell_note = ' Bu komutlar PowerShell içindir.' if os.name == 'nt' else ''
+     return ('---\n'
+@@ -994,10 +976,9 @@ def _sha(data):
+ def install(vault, state, harnesses=None):
+     """Put the registry-reading bridge and the beyin-bagla skill into each chosen client.
+ 
+-    A client already running this vault's bridge keeps its hooks (it reads the registry too). A
+-    client owned by another vault, or with unclear ownership, is left alone. A skill file this
+-    command did not write is never replaced. Every file is recorded before it is written, so
+-    `kapi kaldir` can remove an interrupted install."""
++    A client owned by another vault, or with unclear ownership, is left alone, and so is a skill file this
++    command did not write. Every file is recorded before it is written, so `kapi kaldir` can remove an
++    interrupted install."""
+     import beyin_v3_bridge as bridge
+     vault, state = Path(_real(vault)), Path(state)
+     chosen = list(dict.fromkeys(harnesses or [h for h in HARNESSES if _config_home(h).is_dir()]))

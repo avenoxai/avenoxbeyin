@@ -1,0 +1,354 @@
+What: One safe open for Antigravity transcripts and notices. The three no-follow opens share _open_regular, the two transcript readers one path check, the four marker writes one function, and the post-edit notice is read in one place; the unused max_age option goes.
+Why it is safe: every check stays (regular file, link and reparse tag, resolved path, samestat); a refused file now ends in the OSError or ValueError that all callers already caught; 2,000 differential cases per function with links, folders and damaged files.
+Untested: reparse points on Windows (the repository's simulated tests run there only).
+
+diff --git a/template/.claude/scripts/beyin_v3_hook_main.py b/template/.claude/scripts/beyin_v3_hook_main.py
+index 046ec2750..dc75690b0 100644
+--- a/template/.claude/scripts/beyin_v3_hook_main.py
++++ b/template/.claude/scripts/beyin_v3_hook_main.py
+@@ -1434,6 +1434,28 @@ def _parse_antigravity_steps(raw, *, start_at_zero=False):
+     return steps
+ 
+ 
++def _open_regular(path, info):
++    """The file that lstat described as `info`, open for reading; OSError when it is not a regular file any more."""
++    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
++    handle = os.fdopen(os.open(path, flags), 'rb')
++    opened = os.fstat(handle.fileno())
++    if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
++        handle.close()
++        raise OSError(f"replaced while opening: {path}")
++    return handle
++
++
++def _open_antigravity_transcript(value):
++    """A regular .jsonl file at a local absolute path without any link in it; OSError or ValueError for the rest."""
++    path = Path(value if isinstance(value, str) else '')
++    if not path.is_absolute() or path.suffix.lower() != '.jsonl' or path.drive.startswith(('\\', '//')):
++        raise ValueError("not a local transcript path")
++    info = path.lstat()
++    if not stat.S_ISREG(info.st_mode) or _is_link_or_reparse(info) or path.resolve(strict=True) != path:
++        raise ValueError("not a regular transcript file")
++    return _open_regular(path, info)
++
++
+ def _antigravity_transcript_steps(value):
+     """Read only step metadata from a bounded Antigravity transcript.
+ 
+@@ -1442,50 +1464,31 @@ def _antigravity_transcript_steps(value):
+     the same already-opened descriptor so long sessions still filter subagent and
+     wakeup turns without unbounded memory or I/O.
+     """
+-    if not isinstance(value, str) or '\0' in value:
+-        return None
+-    path = Path(value)
+-    if not path.is_absolute() or path.suffix.lower() != '.jsonl' or path.drive.startswith(('\\', '//')):
+-        return None
+     try:
+-        info = path.lstat()
+-        if (not stat.S_ISREG(info.st_mode) or _is_link_or_reparse(info)
+-                or path.resolve(strict=True) != path):
+-            return None
+-        flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+-        flags |= getattr(os, 'O_NONBLOCK', 0)
+-        with os.fdopen(os.open(path, flags), 'rb') as handle:
+-            opened = os.fstat(handle.fileno())
+-            if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
+-                return None
+-            if opened.st_size <= ANTIGRAVITY_TRANSCRIPT_LIMIT:
++        with _open_antigravity_transcript(value) as handle:
++            size = os.fstat(handle.fileno()).st_size
++            if size <= ANTIGRAVITY_TRANSCRIPT_LIMIT:
+                 raw = handle.read(ANTIGRAVITY_TRANSCRIPT_LIMIT + 1)
+                 if len(raw) > ANTIGRAVITY_TRANSCRIPT_LIMIT:
+                     return None
+                 steps = _parse_antigravity_steps(raw, start_at_zero=True)
+                 return (steps, steps) if steps is not None else None
+             head_raw = handle.read(ANTIGRAVITY_TRANSCRIPT_HEAD)
+-            tail_offset = opened.st_size - ANTIGRAVITY_TRANSCRIPT_LIMIT
+-            handle.seek(tail_offset - 1)
++            handle.seek(size - ANTIGRAVITY_TRANSCRIPT_LIMIT - 1)
+             prev = handle.read(1)
+             tail_raw = handle.read(ANTIGRAVITY_TRANSCRIPT_LIMIT + 1)
+         if len(tail_raw) > ANTIGRAVITY_TRANSCRIPT_LIMIT:
+             return None
+-        nl = head_raw.rfind(b'\n')
+-        head_raw = head_raw[:nl + 1] if nl >= 0 else b''
++        head_raw = head_raw[:head_raw.rfind(b'\n') + 1]
+         if prev != b'\n':
+-            nl = tail_raw.find(b'\n')
+-            tail_raw = tail_raw[nl + 1:] if nl >= 0 else b''
++            tail_raw = tail_raw.partition(b'\n')[2]
+         head = _parse_antigravity_steps(head_raw, start_at_zero=True)
+         tail = _parse_antigravity_steps(tail_raw, start_at_zero=False)
+         if head is None or tail is None:
+             return None
+-        if head and tail:
+-            if max(head) > max(tail):
+-                return None
+-            for index, kind in head.items():
+-                if index in tail and tail[index] != kind:
+-                    return None
++        if head and tail and (max(head) > max(tail)
++                              or any(tail.get(index, kind) != kind for index, kind in head.items())):
++            return None
+         return head, tail
+     except (OSError, RuntimeError, ValueError):
+         return None
+@@ -1493,25 +1496,10 @@ def _antigravity_transcript_steps(value):
+ 
+ def _antigravity_tail(value):
+     """Complete lines in the bounded tail of a regular, non-link Antigravity .jsonl transcript."""
+-    if not isinstance(value, str) or not value.strip() or '\0' in value or value.startswith(('\\', '//')):
+-        return None
+-    path = Path(value)
+-    if not path.is_absolute() or path.suffix.lower() != '.jsonl' or path.drive.startswith(('\\', '//')):
+-        return None
+     try:
+-        info = path.lstat()
+-        if (not stat.S_ISREG(info.st_mode) or _is_link_or_reparse(info)
+-                or path.resolve(strict=True) != path):
+-            return None
+-        flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+-        flags |= getattr(os, 'O_NONBLOCK', 0)
+-        with os.fdopen(os.open(path, flags), 'rb') as handle:
+-            opened = os.fstat(handle.fileno())
+-            if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
+-                return None
+-            start = max(0, opened.st_size - ANTIGRAVITY_TRANSCRIPT_LIMIT)
+-            if start:
+-                handle.seek(start)
++        with _open_antigravity_transcript(value) as handle:
++            start = max(0, os.fstat(handle.fileno()).st_size - ANTIGRAVITY_TRANSCRIPT_LIMIT)
++            handle.seek(start)
+             raw = handle.read(ANTIGRAVITY_TRANSCRIPT_LIMIT)
+         lines = raw.split(b'\n')
+         return lines[1:] if start else lines
+@@ -1639,16 +1627,12 @@ def _antigravity_notice_waiting(state, conversation):
+     return True
+ 
+ 
+-def _read_antigravity_notice(path, info, max_age=ANTIGRAVITY_NOTICE_MAX_AGE):
++def _read_antigravity_notice(path, info):
+     """Read a verified regular notice file. Returns None on security/size mismatch, '' when stale/invalid."""
+     if (not stat.S_ISREG(info.st_mode) or _is_link_or_reparse(info)
+             or info.st_size > ANTIGRAVITY_NOTICE_FILE_LIMIT):
+         return None
+-    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+-    with os.fdopen(os.open(path, flags), 'rb') as handle:
+-        opened = os.fstat(handle.fileno())
+-        if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
+-            return None
++    with _open_regular(path, info) as handle:
+         raw = handle.read(ANTIGRAVITY_NOTICE_FILE_LIMIT + 1)
+     if len(raw) > ANTIGRAVITY_NOTICE_FILE_LIMIT:
+         return None
+@@ -1664,7 +1648,7 @@ def _read_antigravity_notice(path, info, max_age=ANTIGRAVITY_NOTICE_MAX_AGE):
+             or not isinstance(at, (int, float)) or isinstance(at, bool) or not math.isfinite(at)):
+         return ''
+     now = time.time()
+-    if now - at > max_age or at > now + 300:
++    if now - at > ANTIGRAVITY_NOTICE_MAX_AGE or at > now + 300:
+         return ''
+     if len(text) > ANTIGRAVITY_NOTICE_LIMIT:
+         text = text[:ANTIGRAVITY_NOTICE_LIMIT - 1].rstrip() + '\n'
+@@ -1680,11 +1664,8 @@ def _queue_antigravity_notice(state, conversation, text):
+     path = _antigravity_notice_path(state, conversation)
+     folder = path.parent
+     try:
+-        try:
+-            folder_info = folder.lstat()
+-        except FileNotFoundError:
+-            folder.mkdir(parents=True, exist_ok=True)
+-            folder_info = folder.lstat()
++        folder.mkdir(parents=True, exist_ok=True)
++        folder_info = folder.lstat()
+         if _is_link_or_reparse(folder_info) or not stat.S_ISDIR(folder_info.st_mode):
+             return
+         existing = ''
+@@ -1696,20 +1677,10 @@ def _queue_antigravity_notice(state, conversation, text):
+             if not stat.S_ISREG(info.st_mode) or _is_link_or_reparse(info):
+                 return
+             if info.st_size <= ANTIGRAVITY_NOTICE_FILE_LIMIT:
+-                prior = _read_antigravity_notice(path, info, max_age=ANTIGRAVITY_NOTICE_MAX_AGE)
+-                if prior is None:
++                existing = _read_antigravity_notice(path, info)
++                if existing is None:
+                     return
+-                existing = prior
+-        lines = []
+-        seen = set()
+-        for chunk in (existing, text):
+-            for line in chunk.splitlines():
+-                cleaned = line.strip()
+-                if cleaned and cleaned not in seen:
+-                    seen.add(cleaned)
+-                    lines.append(cleaned)
+-        if not lines:
+-            return
++        lines = dict.fromkeys(filter(None, map(str.strip, (existing + text).splitlines())))
+         combined = '\n'.join(lines) + '\n'
+         if len(combined) > ANTIGRAVITY_NOTICE_LIMIT:
+             combined = combined[:ANTIGRAVITY_NOTICE_LIMIT - 1].rstrip() + '\n'
+@@ -1718,7 +1689,7 @@ def _queue_antigravity_notice(state, conversation, text):
+         return
+ 
+ 
+-def _consume_antigravity_notice(state, conversation, max_age=ANTIGRAVITY_NOTICE_MAX_AGE):
++def _consume_antigravity_notice(state, conversation):
+     """Consume and return a pending Antigravity post-edit notice at most once; fail open."""
+     if not isinstance(conversation, str) or not conversation:
+         return ''
+@@ -1728,8 +1699,7 @@ def _consume_antigravity_notice(state, conversation, max_age=ANTIGRAVITY_NOTICE_
+         folder_info = folder.lstat()
+         if _is_link_or_reparse(folder_info) or not stat.S_ISDIR(folder_info.st_mode):
+             return ''
+-        info = path.lstat()
+-        text = _read_antigravity_notice(path, info, max_age=max_age)
++        text = _read_antigravity_notice(path, path.lstat())
+         if text is None:
+             return ''
+         try:
+@@ -1805,17 +1775,9 @@ def antigravity_abnormal_stop(payload):
+     UNSPECIFIED, the enum's zero value (no reason recorded), counts as absent. Other names the
+     1.5.18 binary defines but its hook document does not list (CHAINED, EARLY_CONTINUE,
+     HALTED_STEP) are not a normal end: the reminder waits for the next NO_TOOL_CALL Stop."""
+-    if not isinstance(payload, dict):
+-        return False
+-    err = payload.get('error')
+-    if isinstance(err, str) and err.strip():
+-        return True
+-    reason = payload.get('terminationReason')
+-    if isinstance(reason, str):
+-        reason = reason.strip()
+-        if reason and reason not in ANTIGRAVITY_NORMAL_TERMINATIONS:
+-            return True
+-    return False
++    error, reason = payload.get('error'), payload.get('terminationReason')
++    return (isinstance(error, str) and error.strip() != ''
++            or isinstance(reason, str) and reason.strip() not in ('', *ANTIGRAVITY_NORMAL_TERMINATIONS))
+ 
+ 
+ def _antigravity_nonhuman_start(payload):
+@@ -1824,6 +1786,16 @@ def _antigravity_nonhuman_start(payload):
+             and payload.get('lastUserInput') == '')
+ 
+ 
++def _save_antigravity_marker(marker, at, checkpoint):
++    record = {'at': at}
++    if checkpoint is not None:
++        record['checkpoint_step'] = checkpoint
++    try:
++        atomic(marker, record)
++    except OSError:
++        pass  # a later message then repeats the opening
++
++
+ def _antigravity_turn_event(marker, last_input, latest_checkpoint=None):
+     """The (event, compacted) for the first PreInvocation of a human turn (#903).
+ 
+@@ -1839,13 +1811,7 @@ def _antigravity_turn_event(marker, last_input, latest_checkpoint=None):
+     try:
+         data = json.loads(marker.read_text(encoding='utf-8'))
+     except FileNotFoundError:
+-        record = {'at': time.time()}
+-        if cp is not None:
+-            record['checkpoint_step'] = cp
+-        try:
+-            atomic(marker, record)
+-        except OSError:
+-            pass
++        _save_antigravity_marker(marker, time.time(), cp)
+         return 'SessionStart', cp is not None
+     except (OSError, ValueError):
+         return 'UserPromptSubmit', False
+@@ -1855,23 +1821,13 @@ def _antigravity_turn_event(marker, last_input, latest_checkpoint=None):
+     saved_cp = raw_saved if type(raw_saved) is int and raw_saved >= 0 else None
+     compacted = cp is not None and (saved_cp is None or cp > saved_cp)
+     if compacted:
+-        record = {'at': data.get('at', time.time()), 'checkpoint_step': cp}
+-        try:
+-            atomic(marker, record)
+-        except OSError:
+-            pass
++        _save_antigravity_marker(marker, data.get('at', time.time()), cp)
+         return 'UserPromptSubmit', True
+     pending = data.get('pending')
+     digest = _antigravity_prompt_digest(marker.parent, last_input) if isinstance(pending, str) else None
+     import hmac
+     if digest is not None and hmac.compare_digest(pending.encode('utf-8', 'replace'), digest.encode('ascii')):
+-        record = {'at': data.get('at', time.time())}
+-        if saved_cp is not None:
+-            record['checkpoint_step'] = saved_cp
+-        try:
+-            atomic(marker, record)
+-        except OSError:
+-            pass
++        _save_antigravity_marker(marker, data.get('at', time.time()), saved_cp)
+         return None, False
+     # Retention sweeps a marker by its file time, as an idle conversation's (RUNTIME.md). A message
+     # keeps it in use: refresh the time at most once an hour, so a long conversation keeps its marker.
+@@ -2413,36 +2369,19 @@ def main(*, grant_origin=None, gate=None):
+                     print("{}")
+                     return
+                 if marker is not None:
+-                    try:
+-                        record = {"at": time.time()}
+-                        cp = antigravity_latest_checkpoint(payload.get("transcriptPath"))
+-                        if cp is not None:
+-                            record["checkpoint_step"] = cp
+-                        atomic(marker, record)
+-                    except OSError:
+-                        pass  # the first PreInvocation then repeats the opening, as before #903
++                    _save_antigravity_marker(marker, time.time(),
++                                             antigravity_latest_checkpoint(payload.get("transcriptPath")))
+             elif event == "PreInvocation":
+                 if payload.get("invocationNum") != 0:
+-                    if serves and isinstance(conversation, str) and conversation:
+-                        notice_path = _antigravity_notice_path(state, conversation)
+-                        try:
+-                            notice_path.lstat()
+-                            has_notice = True
+-                        except OSError:
+-                            has_notice = False
+-                        if has_notice and not _antigravity_nonhuman_turn(payload, event):
+-                            pending_notice = _consume_antigravity_notice(state, conversation)
+-                            if pending_notice:
+-                                print(json.dumps(output_context("antigravity", "PreInvocation", pending_notice)))
+-                                return
+-                    print("{}")
++                    waiting = (marker is not None and _antigravity_notice_waiting(state, conversation)
++                               and not _antigravity_nonhuman_turn(payload, event))
++                    answer(_consume_antigravity_notice(state, conversation) if waiting else "")
+                     return
+                 if _antigravity_nonhuman_turn(payload, event):
+                     print("{}")
+                     return
+-                pending_notice = (_consume_antigravity_notice(state, conversation)
+-                                  if serves and isinstance(conversation, str) and conversation else "")
+                 if marker is not None:
++                    notice = _consume_antigravity_notice(state, conversation)
+                     latest_cp = antigravity_latest_checkpoint(payload.get("transcriptPath"))
+                     event, antigravity_compacted = _antigravity_turn_event(
+                         marker, payload.get("lastUserInput"), latest_checkpoint=latest_cp)
+@@ -2455,10 +2394,8 @@ def main(*, grant_origin=None, gate=None):
+                                           prompt=payload.get("lastUserInput") or ""),
+                                      state, args.harness, "UserPromptSubmit", vault=vault)
+                 if event is None:
+-                    print(json.dumps(output_context("antigravity", "PreInvocation", pending_notice)) if pending_notice else "{}")
++                    answer(notice)
+                     return
+-                if pending_notice:
+-                    notice = pending_notice + notice
+             elif event == "PostToolUse":
+                 tool_input = antigravity_tool_input(payload)
+                 if tool_input is None:
+@@ -2549,7 +2486,7 @@ def main(*, grant_origin=None, gate=None):
+                 pass
+         if args.harness == 'antigravity' and event == 'PostToolUse' and notice:
+             # Antigravity's PostToolUse contract expects {}; deliver post-edit notices on the next PreInvocation.
+-            if serves and isinstance(conversation, str) and conversation:
++            if marker is not None:
+                 _queue_antigravity_notice(state, conversation, notice)
+             notice = ''
+         if not args.metadata_only:
