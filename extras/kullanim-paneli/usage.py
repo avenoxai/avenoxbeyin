@@ -10,7 +10,7 @@ görev açıklamaları hiçbir tabloda saklanmaz ve API çıktısında dönmez. 
 sayaçları, tur/istek sıra numaraları, zaman damgaları, model/proje/ajan türü adları ve
 araç/hook/açılış karakter uzunlukları tutulur.
 """
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -138,6 +138,7 @@ def _prepare_store(con):
                           + EVENT_VIEWS + "UPDATE meta SET value='2' WHERE key='schema'; COMMIT;")
     elif row is not None and row['value'] != str(SCHEMA_VERSION):
         con.executescript('DROP VIEW IF EXISTS ureq; DROP VIEW IF EXISTS utools; DROP VIEW IF EXISTS uhooks; '
+                          'DROP TABLE IF EXISTS requests; DROP TABLE IF EXISTS startup; '
                           'DROP TABLE IF EXISTS hooks; DROP TABLE IF EXISTS tools; '
                           'DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS files;')
     con.executescript(SCHEMA + EVENT_VIEWS)
@@ -292,6 +293,29 @@ def _instruction_chars(files):
     return total
 
 
+def _ts_utc(ts):
+    if not isinstance(ts, str) or not ts:
+        return None
+    try:
+        return datetime.fromisoformat(ts.replace('Z', '+00:00')).astimezone(timezone.utc)
+    except _TS_ERRORS:
+        return None
+
+
+def _pick_ts(values, pick_min):
+    """Birden fazla ISO zaman damgasından gerçek zaman sırasına göre en erken veya en geç olanı seçer."""
+    best = None
+    best_dt = None
+    for val in values:
+        dt = _ts_utc(val)
+        if dt is None:
+            continue
+        if best_dt is None or (dt < best_dt if pick_min else dt > best_dt):
+            best = val
+            best_dt = dt
+    return best
+
+
 def parse_file(path, agent_type):
     """Bir transkripti satır satır okuyup metinsiz metrikleri döndürür; hiçbir şey yazmaz.
 
@@ -317,8 +341,8 @@ def parse_file(path, agent_type):
                     # Yerel güne çevrilemeyen damga hiç saklanmaz; yoksa özet süzgeci her açılışta patlar.
                     ts = None
                 if ts:
-                    first_ts = first_ts or ts
-                    last_ts = ts
+                    first_ts = _pick_ts((first_ts, ts), pick_min=True)
+                    last_ts = _pick_ts((last_ts, ts), pick_min=False)
                 if kind in ('ai-title', 'custom-title', 'summary'):
                     # Başlık ve özet metinleri konuşma içeriği taşıyabildiği için saklanmaz.
                     continue
@@ -474,11 +498,11 @@ def ingest(state, projects_dir=None):
                     con.executemany('INSERT OR REPLACE INTO tools VALUES(?,?,?,?,?,?,?)',
                                     [(f, session, project, i, d, n, c) for i, (d, n, c) in data['tools'].items()])
                     if agent_type is None:
-                        row = con.execute('SELECT first_ts FROM sessions WHERE session=?', (session,)).fetchone()
-                        first = min((x for x in (data['first_ts'], row['first_ts'] if row else None) if x),
-                                    default=None)
+                        row = con.execute('SELECT first_ts, last_ts FROM sessions WHERE session=?', (session,)).fetchone()
+                        first = _pick_ts((data['first_ts'], row['first_ts'] if row else None), pick_min=True)
+                        last = _pick_ts((data['last_ts'], row['last_ts'] if row else None), pick_min=False)
                         con.execute('INSERT OR REPLACE INTO sessions VALUES(?,?,?,?)',
-                                    (session, project, first, data['last_ts']))
+                                    (session, project, first, last))
                         if data['startup']:
                             ts, ctx, parts = data['startup']
                             con.execute('INSERT OR REPLACE INTO startup VALUES(?,?,?,?,?)',
