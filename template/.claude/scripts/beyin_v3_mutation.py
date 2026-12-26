@@ -495,7 +495,14 @@ def isolate_conflict(vault: str | Path, mutation: dict, sync_engine=None) -> str
     text, _ = engine._protect(payload.get('text', ''))
     from beyin_v3_notes import _bytes
     raw = _bytes(original)  # a regular file only: a pipe here would hang the queue lock
-    current = parse(raw.decode('utf-8'))[0] if raw is not None else None
+    current = None
+    unreadable = False
+    if raw is not None:
+        try:
+            current = parse(raw.decode('utf-8'))[0]
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            # Malformed, conflict-marked or non-UTF-8 targets fail closed as private.
+            unreadable = True
     recorded = mutation.get('target_privacy')
     recorded = recorded if isinstance(recorded, dict) else None
     requested = payload.get('metadata') or {}
@@ -503,7 +510,7 @@ def isolate_conflict(vault: str | Path, mutation: dict, sync_engine=None) -> str
     metadata.update(requested)
     # The text keeps the privacy of the note it was queued for, even if that note moved away.
     metadata = _keep_privacy(metadata, [item for item in (current, recorded, requested) if item is not None],
-                             unknown=current is None and recorded is None)
+                             unknown=unreadable or (current is None and recorded is None))
     metadata, _ = engine._protect_metadata(metadata)
     content = render(metadata, text.rstrip('\n') + '\n')
     # The queue file is local state, not trusted input: check the copy history before any file I/O.
@@ -804,11 +811,15 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
 
             elif action == "task_create":
                 if target_path.is_file():
-                    stored_meta, stored_text = parse(_present_bytes(target_path).decode('utf-8'))
+                    raw_task = _present_bytes(target_path)
+                    try:
+                        stored_meta, stored_text = parse(raw_task.decode('utf-8'))
+                    except (ValueError, UnicodeDecodeError, RecursionError):
+                        stored_meta, stored_text = None, ''
                     meta = _stored_task_fields(sync_engine, payload.get('metadata'))
                     text, _ = sync_engine._protect(payload.get('text', ''))
-                    if (meta is not None and meta.get('id') and stored_meta.get('kind') == 'task' and
-                            stored_meta.get('revision') == 1 and
+                    if (stored_meta is not None and meta is not None and meta.get('id') and
+                            stored_meta.get('kind') == 'task' and stored_meta.get('revision') == 1 and
                             all(stored_meta.get(k) == v for k, v in meta.items()) and
                             stored_text.replace('\r\n', '\n') == (text + '\n').replace('\r\n', '\n')):
                         mut.update(status='applied', idempotent=True)
