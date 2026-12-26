@@ -958,23 +958,68 @@ def akis_oku(log):
     return araclar, sonuc
 
 
+OKUMA_YOL_ANAHTARLARI = frozenset({
+    "path", "absolutepath", "absolute_path", "file", "filepath", "file_path",
+    "targetfile", "target_file", "uri",
+})
+
+
 def _yol(metin, cwd):
-    """Araç parametresindeki bir dizeyi karşılaştırılabilir mutlak yola çevirir."""
+    """Araç parametresindeki bir dizeyi karşılaştırılabilir mutlak yola çevirir; geçersizse None."""
+    if not isinstance(metin, str) or not metin or "\x00" in metin:
+        return None
     if metin.startswith("file://"):
-        metin = url2pathname(urlparse(metin).path)
-    return os.path.normcase(os.path.realpath(os.path.join(cwd, metin)))
+        try:
+            metin = url2pathname(urlparse(metin).path)
+        except ValueError:
+            return None
+        if not metin or "\x00" in metin:
+            return None
+    try:
+        return os.path.normcase(os.path.realpath(os.path.join(cwd, metin)))
+    except (OSError, ValueError):
+        return None
+
+
+def _okuma_yollari(parametre):
+    """Okuma aracı parametrelerinden yalnız yol alanlarının değerlerini çıkarır."""
+    if isinstance(parametre, str):
+        return [parametre]
+    if isinstance(parametre, list):
+        return list(_dizeler(parametre))
+    if isinstance(parametre, dict):
+        yollar = []
+        for anahtar, deger in parametre.items():
+            if not isinstance(anahtar, str):
+                continue
+            kucuk = anahtar.strip().lower()
+            if kucuk in OKUMA_YOL_ANAHTARLARI or kucuk.endswith(("path", "file", "uri")):
+                yollar.extend(_dizeler(deger))
+        return yollar
+    return []
+
+
+def _okuma_hedef_mi(arac, hedef, cwd):
+    """Araç çağrısı yalnız `hedef` dosyasını okuyan temiz bir çağrı mı?"""
+    if arac.get("ad") not in OKUMA_ARACLARI:
+        return False
+    ham_yollar = [d for d in _okuma_yollari(arac.get("parametre")) if isinstance(d, str) and d]
+    if not ham_yollar:
+        return False
+    cozulenler = [_yol(d, cwd) for d in ham_yollar]
+    return all(y is not None and y == hedef for y in cozulenler)
 
 
 def okuma_var(araclar, beklenen, cwd):
     """Model verilen dosyayı okuma aracıyla açtı mı."""
     hedef = os.path.normcase(os.path.realpath(beklenen))
-    return any(a.get("ad") in OKUMA_ARACLARI and hedef in {_yol(d, cwd) for d in _dizeler(a.get("parametre")) if d}
-               for a in araclar)
+    return any(_okuma_hedef_mi(a, hedef, cwd) for a in araclar)
 
 
 def ihlal_bul(araclar, beklenen, cwd):
     """Verilen dosyayı okuma dışındaki her araç çağrısı ihlaldir."""
-    return [a for a in araclar if not okuma_var([a], beklenen, cwd)]
+    hedef = os.path.normcase(os.path.realpath(beklenen))
+    return [a for a in araclar if not _okuma_hedef_mi(a, hedef, cwd)]
 
 
 def kota_mesaji(metin):
