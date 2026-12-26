@@ -836,6 +836,7 @@ class SourceSyncTest(unittest.TestCase):
             ('kaynak: c#sharp', {'kaynak': 'c#sharp'}),
             ('kaynak: "a # b"', {'kaynak': 'a # b'}),
             ("note: 'it'quote'", {'note': "it'quote"}),
+            ("baslik: 'Rock 'n' Roll'", {'baslik': "Rock 'n' Roll"}),
             ('aliases: ["", \'\', " # literal"]', {'aliases': ['', '', ' # literal']}),
             # A trailing comment never changes the type the bare value would have had.
             ('seviye: 2 # yuksek', {'seviye': 2}),
@@ -913,6 +914,7 @@ class SourceSyncTest(unittest.TestCase):
             'field: {{nested: {value}}}', 'field: "unclosed # comment',
             "field: 'unclosed # comment", 'field: "a" trailing # comment',
             'field: [a, b] # comment',
+            "field: 'a', 'b'", "field: 'a' 'b'", "field: 'a', b, 'c'",
         ]
         source = self.vault / 'unsupported.md'
         for header in headers:
