@@ -1,21 +1,18 @@
-"""A rerun that finishes an interrupted install also finishes what the install does after its journal.
+"""An install, update or rollback that was interrupted: the rerun finishes everything, and until then commands say so.
 
-An install stopped while it applies its journal is finished by the next run of the installer, which
-hands the journal to recover(). The steps the first run would have taken after the journal (saving
-the component exclusions to .beyin-exclusions.json and creating the companion notes) must still
-happen; otherwise the next update no longer knows a component was excluded and installs it.
+The next installer run hands the journal to recover(). The steps the first run would have taken after the journal
+(saving the component exclusions to .beyin-exclusions.json and creating the companion notes) must still happen;
+otherwise the next update no longer knows a component was excluded and installs it.
 """
 import json
-import os
 from pathlib import Path
-import subprocess
-import sys
 import unittest
 
-from v3_package_helpers import ROOT, ScratchDirectory, build_package, isolated_env
+from v3_in_process import run_here
+from v3_package_helpers import (INSTALLER, ROOT, ScratchDirectory, build_package, install, isolated_env, run_python)
 
-INSTALLER = ROOT / 'scripts/install_v3.py'
 START = '<!-- beyin-v3:start -->'
+RECOVER = 'beyin.py recover'
 
 # Runs the installer and ends the process, as a closed terminal would, during the journal's third
 # replacement inside the vault: the journal is written and part of it is applied.
@@ -37,7 +34,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
 '''
 
 
-class ResumedInstallEpilogueTest(unittest.TestCase):
+class InterruptedCase(unittest.TestCase):
     def setUp(self):
         self.tmp = ScratchDirectory(prefix='v3-install-resume-')
         self.addCleanup(self.tmp.cleanup)
@@ -47,19 +44,23 @@ class ResumedInstallEpilogueTest(unittest.TestCase):
         self.state = self.base / 'state'
         self.env = isolated_env(self.base / 'home')
 
+
+class ResumedInstallEpilogueTest(InterruptedCase):
+    def setUp(self):
+        super().setUp()
+        self.driver = self.base / 'interrupt.py'
+        self.driver.write_text(INTERRUPT, encoding='utf-8')
+
     def command(self, *args):
-        return [str(INSTALLER), '--vault', str(self.vault), '--state', str(self.state), '--version', '3.0.0', *args]
+        return ['--vault', self.vault, '--state', self.state, '--version', '3.0.0', *args]
 
     def run_installer(self, *args):
-        result = subprocess.run([sys.executable, *self.command(*args)], cwd=ROOT, env=self.env,
-                                capture_output=True, text=True, encoding='utf-8', timeout=600)
+        result = run_here(INSTALLER, self.command(*args), ROOT, self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
     def interrupted(self, *args):
-        result = subprocess.run([sys.executable, '-c', INTERRUPT, str(self.state), str(self.vault),
-                                 *self.command(*args)], cwd=ROOT, env=self.env,
-                                capture_output=True, text=True, encoding='utf-8', timeout=600)
+        result = run_python(self.driver, [self.state, self.vault, INSTALLER, *self.command(*args)], ROOT, self.env)
         self.assertEqual(result.returncode, 137, result.stderr)
         self.assertTrue((self.state / 'update-journal.json').exists(), 'the install stopped inside its journal')
 
@@ -86,9 +87,8 @@ class ResumedInstallEpilogueTest(unittest.TestCase):
         self.assertEqual(resumed['companion']['status'], 'initialized')
         self.assertIn('Core.md', resumed['companion']['created'])
         package = build_package(self.base / 'next.zip', '9.9.9', self.env)
-        update = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'update', '--package', str(package)],
-                                cwd=self.vault, env=dict(self.env, BEYIN_V3_SKIP='1', BEYIN_V3_INTERNAL='1'),
-                                capture_output=True, text=True, encoding='utf-8', timeout=600)
+        update = run_python(self.vault / 'beyin.py', ['update', '--package', package], self.vault,
+                            dict(self.env, BEYIN_V3_SKIP='1', BEYIN_V3_INTERNAL='1'))
         self.assertEqual(update.returncode, 0, update.stderr)
         self.assertEqual((self.vault / '.beyin-version').read_text(encoding='utf-8').strip(), '9.9.9')
         self.assertEqual(self.skill_files('beyin-doktor'), [], 'an excluded skill stays out after the update')
@@ -98,8 +98,14 @@ class ResumedInstallEpilogueTest(unittest.TestCase):
 
     def test_a_flagless_rerun_saves_what_the_journal_applied(self):
         self.interrupted('--exclude-component', 'skills/beyin-guncelle')
-        resumed = self.run_installer()
-        self.assertEqual(resumed['status'], 'recovered')
+        # An unknown component is refused before the journal is touched.
+        journal = (self.state / 'update-journal.json').read_bytes()
+        refused = run_python(INSTALLER, self.command('--exclude-component', 'core'), ROOT, self.env)
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn(b'Unknown or core component', refused.stderr)
+        self.assertEqual((self.state / 'update-journal.json').read_bytes(), journal)
+
+        self.assertEqual(self.run_installer()['status'], 'recovered')
         self.assertEqual(self.stored(), ['skills/beyin-guncelle'])
         self.assertEqual(self.skill_files('beyin-guncelle'), [])
 
@@ -128,14 +134,77 @@ class ResumedInstallEpilogueTest(unittest.TestCase):
         self.assertEqual(again['status'], 'installed')
         self.assertEqual(again['excluded_components'], ['launchers'])
 
-    def test_an_unknown_component_is_refused_before_the_journal_is_touched(self):
-        self.interrupted()
-        journal = (self.state / 'update-journal.json').read_bytes()
-        result = subprocess.run([sys.executable, *self.command('--exclude-component', 'core')], cwd=ROOT,
-                                env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=600)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn('Unknown or core component', result.stderr)
-        self.assertEqual((self.state / 'update-journal.json').read_bytes(), journal)
+
+class PendingJournalEntryTest(InterruptedCase):
+    """Until recover runs, modules of two releases lie side by side, and one can import a name the other lacks.
+
+    Each case plants a pending journal and such a module. Commands name the recovery step instead of a bare
+    ImportError, and a hook answers quietly with exit 0."""
+
+    def setUp(self):
+        super().setUp()
+        result = install(self.vault, self.state, self.env)
+        self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
+        self.scripts = self.vault / '.claude/scripts'
+
+    def change(self, module, before='', after=''):
+        path = self.scripts / module
+        path.write_text(before + path.read_text(encoding='utf-8') + after, encoding='utf-8')
+
+    def journal(self):
+        (self.state / 'update-journal.json').write_text(json.dumps(
+            {'schema': 1, 'vault': str(self.vault), 'direction': 'rollback', 'operations': []}), encoding='utf-8')
+
+    def refused(self, *command, own_process=False):
+        run = run_python if own_process else run_here
+        result = run(self.vault / 'beyin.py', command, self.vault, self.env)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        return result.stderr.decode('utf-8')
+
+    def assert_names_recover(self, *command, **options):
+        error = json.loads(self.refused(*command, '--json', **options).strip().splitlines()[-1])
+        self.assertEqual(error['error'], 'ImportError')
+        self.assertEqual(error.get('status'), 'recovery_required', error)
+        self.assertEqual(error.get('command'), RECOVER)
+        self.assertIn(RECOVER, error.get('hint', ''))
+        self.assertIn(RECOVER, self.refused(*command, '--human'))
+
+    def test_cli_commands_name_recover_for_a_mixed_runtime(self):
+        self.change('beyin_v3.py', after='\ndel normalize_trust_metadata\n')  # an older engine next to a newer sync
+        error = json.loads(self.refused('sync', '--json').strip().splitlines()[-1])
+        self.assertEqual(error['error'], 'ImportError')  # nothing was interrupted: nothing to recover
+        self.assertNotIn('status', error)
+        self.assertNotIn('hint', error)
+        self.journal()
+        for command in (['sync'], ['context', 'proje'], ['doctor']):
+            with self.subTest(command=command):
+                self.assert_names_recover(*command, own_process=command == ['sync'])
+
+    def test_entry_imports_name_recover_for_a_mixed_runtime(self):
+        # beyin.py imports the capture module itself, before any CLI code runs.
+        self.change('beyin_v3_yakala.py', before='from beyin_v3 import name_of_a_later_release\n')
+        self.journal()
+        self.assert_names_recover('yakala', 'durum', own_process=True)
+        # A pin saved with a BOM still locates the state.
+        pin = self.vault / '.beyin-runtime.json'
+        pin.write_bytes(b'\xef\xbb\xbf' + pin.read_bytes())
+        self.assert_names_recover('yakala', 'durum')
+
+    def test_hook_stays_quiet_for_a_mixed_runtime(self):
+        # A name the hook imports before its own handler.
+        self.change('beyin_v3_preferences.py', after='\ndel SKIP_REFUSED\n')
+        self.journal()
+        for event in ('SessionStart', 'UserPromptSubmit', 'Stop'):
+            with self.subTest(event=event):
+                result = run_python(self.scripts / 'beyin_v3_hook.py',
+                                    ['--vault', self.vault, '--state', self.state, '--harness', 'claude'],
+                                    self.vault, self.env,
+                                    {'hook_event_name': event, 'session_id': 'pending-journal', 'cwd': str(self.vault),
+                                     'prompt': 'proje durumu nedir'})
+                self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
+                self.assertEqual(result.stdout.decode('utf-8').strip(), '{}')
+                self.assertNotIn(b'Traceback', result.stderr)
+        self.assertEqual(json.loads((self.state / 'hook-error.json').read_text(encoding='utf-8'))['error'], 'ImportError')
 
 
 if __name__ == '__main__':
