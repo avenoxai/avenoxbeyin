@@ -378,7 +378,9 @@ def sync_copy_lines(result):
         same = candidate.get('same_content')
         lines.append('Olası senkron kopyası: ' + plain_text(candidate.get('source')) + ' / ' + plain_text(candidate.get('original')) +
                      {True: ' (içerik aynı)', False: ' (içerik farklı)'}.get(same, '') +
-                     '. İkisi de indekste; gerçek bir notsa adını değiştir, kopyaysa birini sil.')
+                     '. İkisi de indekste; gerçek bir notsa adını değiştir, kopyaysa ' +
+                     ('birini sil.' if same is True else
+                      'iki sürümü asıl notta birleştir, sonra kopyayı kasanın dışına taşı.'))
     extra = (result.get('sync_copy_candidate_count') or 0) - len(result.get('sync_copy_candidates') or [])
     if extra > 0:
         lines.append('+' + str(extra) + ' olası kopya daha; ayrıntı için --json.')
@@ -2299,7 +2301,7 @@ def human_result(result, command, installed_version=None, *, brief=False):
         if result.get('skill_conflicts'):
             lines.append(skill_conflict_line(result['skill_conflicts'], py_cmd))
         if result.get('skill_copies_behind'):
-            info('Kopyası geride kalan beceriler (bilgi): ' + ', '.join(plain_text(x) for x in result['skill_copies_behind']) +
+            show('Kopyası geride kalan beceriler (bilgi): ' + ', '.join(plain_text(x) for x in result['skill_copies_behind']) +
                          '. İstemciler eski metni okuyor olabilir. Eşitlemek için ' + py_cmd + ' beyin.py skill-sync çalıştırın.')
         if result.get('skill_unmanaged'):
             info('Beceri klasöründeki yönetilmeyen girdiler (bilgi): ' + ', '.join(plain_text(x) for x in result['skill_unmanaged']) +
@@ -2402,7 +2404,8 @@ def human_result(result, command, installed_version=None, *, brief=False):
                          f'{total - checked} tanesi ölçülmedi.')
         companion = result.get('companion_opening')
         starved = isinstance(companion, dict) and companion.get('status') == 'warn'
-        (show if starved else info)(*companion_opening_lines(companion))
+        for line in companion_opening_lines(companion):
+            (show if starved or line.startswith('Sabitlenmiş') else info)(line)
         lines += project_rule_diagnosis_lines(result.get('project_rule_diagnosis'))
         references = result.get('instruction_references') or {}
         if references.get('status') == 'unavailable':
@@ -2460,7 +2463,8 @@ def human_result(result, command, installed_version=None, *, brief=False):
         waiting = [entry for entry in (result.get('inbox') or {}).get('folders') or []
                    if entry.get('attention') or entry.get('error')]
         if waiting:
-            info('Gelen kutusunda bekleyen (bilgi, işleme kararı sizin): ' + ', '.join(
+            (show if any(entry.get('error') for entry in waiting) else info)(
+                'Gelen kutusunda bekleyen (bilgi, işleme kararı sizin): ' + ', '.join(
                 plain_text(entry['folder']) + (' (okunamadı: ' + plain_text(entry['error']) + ')' if entry.get('error') else
                                                ' (' + str(entry['notes']) + ' not, en eskisi ' + str(entry['oldest_days']) + ' gün)')
                 for entry in waiting[:3]) + (' ve ' + str(len(waiting) - 3) + ' klasör daha' if len(waiting) > 3 else '') + '.')

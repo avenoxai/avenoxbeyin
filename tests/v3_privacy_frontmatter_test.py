@@ -293,7 +293,7 @@ class PrivacyFrontmatterTest(unittest.TestCase):
         self.assertEqual({w['source'] for w in self.engine.sync()['warnings']}, {rel for rel, _ in private_tag_cases})
 
     def test_single_quoted_words_after_each_other_never_open_a_note(self):
-        fronts = ("tags: 'private', 'finans'", "tags: 'ev' 'gizli'", "tags: 'ev', iş, 'gizli'", "trust: 'untrusted', 'web'")
+        fronts = ("tags: 'private', 'finans'", "tags: 'ev' 'gizli'", "tags: 'ev', iş, 'gizli'", "tags: 'ev'; 'gizli'", "trust: 'untrusted', 'web'")
         for number, front in enumerate(fronts):
             self.write_note(f'notes/{number}.md', f'---\ntitle: Terapi\n{front}\n---\nZirkon.\n')
         self.write_note('notes/liste.md', "---\ntitle: 'Ali'nin listesi'\ntags: 'ev'\n---\nZirkon.\n")

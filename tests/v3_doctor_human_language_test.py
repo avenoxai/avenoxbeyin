@@ -473,6 +473,13 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
                 elif label != 'new release':
                     self.assertEqual(brief, opening)
 
+    def test_a_step_to_take_is_named_in_the_terminal_too(self):
+        opening = {'status': 'ok', 'identity': 'Core.md', 'files': {'Core.md': {'pinned_omitted': 2}}}
+        for overrides, words in (({'skill_copies_behind': ['beyin']}, 'skill-sync'), ({'companion_opening': opening}, 'Sabitlenmiş'),
+                                 ({'inbox': {'folders': [{'folder': 'Gelen', 'error': 'PermissionError'}]}}, 'okunamadı')):
+            with self.subTest(words):
+                self.assertIn(words, self.entry.human_result(dict(healthy_report(), **overrides), 'doctor', '3.12.0', brief=True))
+
     def test_nothing_to_do_summary_never_sits_above_a_problem_line(self):
         # The reverse direction: under "Her şey yolunda" every line is information, and a
         # sub-report whose own verdict is needs_attention is always counted.

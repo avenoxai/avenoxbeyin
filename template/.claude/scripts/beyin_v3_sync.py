@@ -269,7 +269,7 @@ def _parse_yaml_value(value):
         return _json_value(value)
     except json.JSONDecodeError:
         # A comment may end in a quote too: `status: 'done'  # was 'waiting'`. So may `tags: 'private', 'ev'`.
-        if re.fullmatch(r"'(?:.*')?\s*", value) and not re.match(r"'(?:[^']|'')*'(?:\s+[#']|\s*,)", value):
+        if re.fullmatch(r"'(?:.*')?\s*", value) and not re.match(r"'(?:[^']|'')*'(?:\s+[#']|\s*[,;])", value):
             return value.rstrip()[1:-1].replace("''", "'")
         elif value.startswith('['):
             return _yaml_sequence(value.rstrip())
@@ -1978,8 +1978,8 @@ class SyncEngine:
                     candidate = self._copy_candidate(Path(directory), name, original)
                     if candidate['same_content'] is not False or not untitled(original[:-3]):
                         self.copy_candidates.append(candidate)
-                        warning = _source_warning(relative, 'possible file sync copy; compare it with the original, '
-                                                            'keep the right side and delete the other', Path(directory) / name)
+                        warning = _source_warning(relative, 'possible file sync copy; compare it with the original and '
+                                                            'bring over what only the copy holds', Path(directory) / name)
                         if self._name_hidden(Path(directory), original):
                             warning['hidden'] = True  # the copy's name is the private note's name
                         warnings.append(warning)
@@ -2212,8 +2212,10 @@ class SyncEngine:
                 continue  # kept for inspection
         return completed, conflicts
 
-    def _receipt_event(self, relative, expected_summary=None, *, raw=None):
-        """Rebuild a receipts row from its immutable source; ValueError when the file is not a valid receipt."""
+    def _receipt_event(self, relative, expected_summary=None, *, raw=None, header=None):
+        """Rebuild a receipts row from its immutable source; ValueError when the file is not a valid receipt.
+
+        `header`, a dict of the caller, takes the header read on the way."""
         path = self._path(relative, existing=raw is None)
         if raw is None:
             _check_source_size(path.stat().st_size)
@@ -2223,6 +2225,8 @@ class SyncEngine:
         # those bytes obey the same cap as a file read here.
         _check_source_size(len(raw))
         metadata, body = parse(raw.decode('utf-8'))  # refuses merge markers too
+        if header is not None:
+            header.update(metadata)
         event_id, harness, refs = metadata.get('event_id'), metadata.get('harness', 'manual'), metadata.get('refs')
         if metadata.get('kind') != 'receipt' or not isinstance(event_id, str) or not event_id.strip():
             raise ValueError('missing kind receipt or event_id')
@@ -2343,8 +2347,9 @@ class SyncEngine:
                 continue
             rel = 'receipts/' + name
             try:
-                event = self._receipt_event(rel, known.get(name, {}).get('summary'))
-                if raw_header_hides(self._path(rel, existing=True).read_bytes(), trust=True):
+                header = {}
+                event = self._receipt_event(rel, known.get(name, {}).get('summary'), header=header)
+                if effective_visibility(header) not in ('public', 'internal') or _untrusted(header):
                     # A row holds no header and feeds the views and recap, so a private or untrusted receipt has none.
                     db.execute('DELETE FROM receipts WHERE id=?', (event['event_id'],))
                     continue

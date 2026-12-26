@@ -480,7 +480,12 @@ class SourceSyncTest(unittest.TestCase):
             self.assertIn('asıl notta birleştirin', advice)
             self.assertNotIn('sil', advice)
         self.assertNotIn('delete', reason)
-        self.assertIn('Olası senkron kopyası: notes/Sezon 2.md / notes/Sezon.md (içerik farklı)', text)
+        numbered, = [line for line in text.splitlines() if line.startswith('Olası senkron kopyası: notes/Sezon 2.md / notes/Sezon.md')]
+        self.assertIn('(içerik farklı)', numbered)
+        self.assertIn('iki sürümü asıl notta birleştir', numbered)
+        self.assertFalse([w['reason'] for w in report['warnings'] if 'delete' in w['reason']])
+        same = entry.sync_copy_lines({'sync_copy_candidates': [{'source': 'a 2.md', 'original': 'a.md', 'same_content': True}]})
+        self.assertIn('kopyaysa birini sil.', same[0])
 
     def test_history_keeps_deleted_record_audit_trail_behind_last_snapshot(self):
         path = self.write()
