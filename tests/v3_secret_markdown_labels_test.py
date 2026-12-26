@@ -106,6 +106,21 @@ class SecretMarkdownLabelsTest(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertEqual(redact('**şifre:** ' + value, self.state), ('**şifre:** ' + MASK, 1))
 
+    def test_unspaced_backtick_value_after_marked_label_is_masked(self):
+        for prefix, value in (('**Şifre:**', V), ('**Password:**', V),
+                              ('**API key:**', 'sk_test_1234567890'),
+                              ('*şifre:*', V), ('**API_KEY=**', 'abcd1234efgh5678'),
+                              ('**Token:**', 'tok_1234567890')):
+            for tick in ('`', '``'):
+                text = prefix + tick + value + tick
+                with self.subTest(text=text):
+                    shown, count = redact(text, self.state)
+                    self.assertEqual((shown, count), (prefix + MASK, 1))
+                    self.assertEqual(redact(shown, self.state), (shown, 0))
+        for safe in ('**Şifre:**`kisa`', '**API key:**`OPENAI_API_KEY`', '"`API_KEY=` gerekli"'):
+            with self.subTest(safe=safe):
+                self.assertEqual(redact(safe, self.state), (safe, 0))
+
     def test_no_part_of_an_unusual_value_is_left(self):
         for text, secret in (('**password:** $ecretVal9x', '$ecretVal9x'),
                              ('**password:** qwertyuiasdfghjk', 'qwertyuiasdfghjk'),

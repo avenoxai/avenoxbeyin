@@ -346,7 +346,7 @@ _LABEL_MARKS = r"(?:[*_~\x60]{1,6}(?:==(?!=))?|==(?!=)[*_~\x60]{0,6})"
 # After = a backtick opens or closes code (API_KEY=`` value ``, "`API_KEY=` gerekli"), so
 # only emphasis closes a label there; after : it closes one that a backtick opened.
 _EMPHASIS_MARKS = r"(?:[*_~]{1,3}(?:==(?!=))?|==(?!=)[*_~]{0,3})"
-_MARKS_END = r"(?=\s|(?-i:\\{1,8}[nrt]))"
+_MARKS_END = r"(?=\s|\x60|(?-i:\\{1,8}[nrt]))"
 _SEPARATOR_MARKS = (r"(?:(?(tick):" + _LABEL_MARKS + "|:" + _EMPHASIS_MARKS + ")|=(?!=)" + _EMPHASIS_MARKS
                     + ")" + _MARKS_END)
 # A short qualifier may stand between the label and the separator ("Wi-Fi şifresi (misafir): V",
