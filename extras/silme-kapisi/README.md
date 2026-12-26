@@ -16,7 +16,7 @@ sorusuna ajan her zaman evet diyebilir; gerçek bir cümle göstermek için iste
 ## Neyi durdurur
 
 - `rm`, `find -delete`, `find -exec rm`, `fd -x rm`, `shred`; `sudo`, `xargs`, `timeout`, `ssh ev`, `docker exec`, `docker-compose exec` ile gelenler dahil
-- `git reset --hard`, `clean -f`, zorla push (`--mirror` dahil), uzak dalı silme (`push --delete`, `push origin :dal`), `branch -D`, `worktree remove --force` (`/tmp` altındaki tam yol serbest), `checkout -- / . / -f`, `switch -f`, `restore`, `stash drop/clear`, `git rm`; `--dry-run` serbesttir
+- `git reset --hard`, `clean -f`, zorla push (`--mirror` dahil), uzak dalı silme (`push --delete`, `push origin :dal`), `branch -D`, `worktree remove --force` (`/tmp` altındaki tam yol serbest), `checkout -- / . / -f`, `checkout dosya` (dosya bu makinede duruyorsa), `switch -f`, `restore`, `stash drop/clear`, `git rm`; `--dry-run` serbesttir
 - `systemctl stop/disable/mask`, `crontab -r`, diske yazan `dd` (`of=/dev/sda`)
 - `DROP TABLE/DATABASE`, `DELETE FROM`, `TRUNCATE TABLE`; `psql`, `mysql`, `mariadb` ve `duckdb` ile, ifadenin başındaysa `DROP SCHEMA` ve `TABLE` yazılmamış `TRUNCATE` da
 - `powershell` ya da `pwsh` ile `-Command` içinde ya da borudan gelen `Remove-Item`, `del`, `rd`, `Clear-Content`; `-WhatIf` ve geçici klasör serbesttir
@@ -68,7 +68,7 @@ Hangi programın nasıl denetlendiği `kapi.py` içindeki `KOMUTLAR` tablosundad
 - **Güvenlik sınırı değildir.** Dikkatsizliği yakalar, kötü niyeti değil. `python -c`, bir betiğin içi ya da
   MCP aracı gibi başka bir araçla yapılan silmeyi görmez. Yalnız Claude Code'da çalışır.
 - `gtimeout`, `caffeinate`, `lxc exec`, `adb shell` ve `wsl` arkasındaki komut denetlenmez.
-- `unlink`, `truncate`, `>` ile boşaltma, `rsync --delete`, `docker run ... rm` ve `git checkout dosya` (`--` olmadan) listede
+- `unlink`, `truncate`, `>` ile boşaltma, `rsync --delete`, `docker run ... rm` ve `git checkout klasor` (`--` ya da sondaki `/` olmadan) listede
   yoktur, durmaz. `mv` ile `/tmp` altına taşınan dosya da artık geçici sayılır.
 - Süresi dolan kanca komutu durdurmaz (yukarıdaki `timeout`).
 - Bir kez geçen alıntı aynı oturumda başka bir komut için yeniden kullanılabilir.

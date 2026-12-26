@@ -305,6 +305,21 @@ class SilmeKapisiTest(unittest.TestCase):
     def test_every_deletion_stops_where_it_runs_and_passes_where_it_is_text(self):
         self.assertEqual(tablo_hatalari(kapi.neden, CWD), [])
 
+    def test_checkout_of_a_file_without_dashes_stops(self):
+        """git checkout a.py ile git checkout -- a.py aynı işi yapar; dal adı ve başka daldan dosya alma geçer."""
+        (self.root / 'depo/belge').mkdir(parents=True)
+        for ad in ('a.py', 'belge/b.md'):
+            (self.root / 'depo' / ad).write_text('x', encoding='utf-8')
+        depo = (self.root / 'depo').as_posix()
+        for komut, takilir in (('git checkout a.py', True), ('git checkout -q belge/b.md', True), ('git checkout a.py belge/b.md', True),
+                               ('git checkout belge/', True), ('cd belge && git checkout b.md && ls', True), (f'cd {depo}; git checkout a.py', True),
+                               # klasörle aynı adlı dal günlük iştir; git tek başına yazılan adı önce dal sayar
+                               ('git checkout belge', False), ('git checkout main', False), ('git checkout main a.py', False),
+                               ('git checkout -b yeni', False), ('git checkout --theirs a.py', False), ('git checkout silinmis.py', False), ('ssh ev "git checkout a.py"', False),
+                               ('git commit -m "git checkout a.py"', False), ('cd /yok && git checkout a.py', False)):
+            with self.subTest(komut):
+                self.assertEqual(bool(kapi.neden(komut, depo)), takilir)
+
     def test_temporary_and_just_created_files_pass(self):
         self.hepsi(['rm -rf /tmp/is/a', 'cd /tmp/is && rm -rf b', 'D=$(mktemp -d); cp -r ~/a $D/a; rm -rf $D',
                     'S=/tmp/is; mkdir -p $S; rm -f ${S}/x-*.txt', 'touch .kilit; make; rm -f .kilit',
