@@ -178,6 +178,35 @@ class WebKopruPackTest(unittest.TestCase):
                 self.assertIn("YENI", written)
                 self.assertNotIn("ESKI", written)
 
+    def test_ozet_leaves_out_parked_topics_under_every_heading_the_core_knows(self):
+        comp = self.vault / "🔮 850-Companion"
+        out = self.base / "BEYIN-OZET.md"
+        parked_cases = {
+            **{
+                h: f"# Threads\n\n## Active Threads\nAKTIF\n\n{h}\nPARKTA\n\n## Closed Threads\nKAPALI\n"
+                for h in ("## Beklemede", "## BEKLEMEDE", "## Parked", "## On hold", "## Beklemede olan konular")
+            },
+            "parked first": "# Threads\n\n## Beklemede\nPARKTA\n\n## Active Threads\nAKTIF\n\n## Closed Threads\nKAPALI\n",
+            "no active heading": "# Threads\n\nAKTIF\n\n## Beklemede\nPARKTA\n\n## Closed Threads\nKAPALI\n",
+        }
+        for name, text in parked_cases.items():
+            with self.subTest(parked=name):
+                (comp / "Threads.md").write_text(text, encoding="utf-8")
+                self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out))
+                written = out.read_text(encoding="utf-8")
+                self.assertIn("AKTIF", written)
+                self.assertNotIn("PARKTA", written)
+                self.assertNotIn("KAPALI", written)
+        (comp / "Threads.md").write_text(
+            "# Threads\n\n## Active Threads\nAKTIF\n\n## Bekleyen işler\nYAPILACAK\n\n## Closed Threads\nKAPALI\n",
+            encoding="utf-8",
+        )
+        self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out))
+        written = out.read_text(encoding="utf-8")
+        self.assertIn("AKTIF", written)
+        self.assertIn("YAPILACAK", written)
+        self.assertNotIn("KAPALI", written)
+
     def test_ozet_reports_an_extra_note_that_does_not_exist(self):
         cfg = self.base / "kopru-config.json"
         cfg.write_text(json.dumps({"ek_notlar": ["knowledge/concepts/ornek-urnu.md",
