@@ -1757,6 +1757,45 @@ class SecretFilterTest(unittest.TestCase):
         clean = dict(id='c', title='t', statement='Setup notes\nrotate the password monthly', scope='s', domains=['d'])
         self.assertIsNone(_safe(store, ['query', [clean]]))
 
+    def test_protect_metadata_masks_and_refuses_numeric_secrets(self):
+        from beyin_v3_sync import OutsideSecretRefused
+
+        save(self.vault, {'secret_filter': True})
+        payload = {
+            'password': 123456789,
+            'facts': {
+                'api_key': 987654321,
+                'pin_password': [112233445],
+                'port': 8080,
+                'count': 42,
+                'enabled': True,
+            },
+        }
+        protected, redacted = self.engine._protect_metadata(payload)
+        self.assertEqual(redacted, 3)
+        self.assertEqual(protected['password'], '[REDACTED]')
+        self.assertEqual(protected['facts']['api_key'], '[REDACTED]')
+        self.assertEqual(protected['facts']['pin_password'], ['[REDACTED]'])
+        self.assertEqual(protected['facts']['port'], 8080)
+        self.assertEqual(protected['facts']['count'], 42)
+        self.assertIs(protected['facts']['enabled'], True)
+
+        # Float under a secret key is masked too; normal float stays untouched.
+        float_protected, float_redacted = self.engine._protect_metadata({
+            'facts': {'secret': 1234567.89, 'ratio': 0.75},
+        })
+        self.assertEqual(float_redacted, 1)
+        self.assertEqual(float_protected['facts']['secret'], '[REDACTED]')
+        self.assertEqual(float_protected['facts']['ratio'], 0.75)
+
+        # Write path with secret_policy='refuse' must refuse numeric secrets.
+        refuse_engine = SyncEngine(self.vault, self.state)
+        refuse_engine.secret_policy = 'refuse'
+        with self.assertRaises(OutsideSecretRefused):
+            refuse_engine._protect_metadata(payload)
+        clean = {'facts': {'port': 8080, 'count': 42, 'enabled': True}}
+        self.assertEqual(refuse_engine._protect_metadata(clean), (clean, 0))
+
 
 # Every quoted-value regression example from the maintainer review of #76:
 # (planted text, secret). _tail() is an escape-free fragment that must not survive JSON frontmatter.

@@ -1438,6 +1438,13 @@ class SyncEngine:
                     if isinstance(v, str):
                         result[k], count = _redact_scalar(v, k)
                         total_redacted += count
+                    elif isinstance(v, (int, float)) and not isinstance(v, bool):
+                        _, count = redact_secrets(f'{k}: {json.dumps(v)}', self.state, preserve_status=prose)
+                        if count > 0:
+                            result[k] = '[REDACTED]'
+                            total_redacted += count
+                        else:
+                            result[k] = v
                     elif isinstance(v, dict):
                         result[k] = _walk_facts(v, prose)
                     elif isinstance(v, list):
@@ -1447,6 +1454,13 @@ class SyncEngine:
                                 item_redacted, count = _redact_scalar(item, k)
                                 new_list.append(item_redacted)
                                 total_redacted += count
+                            elif isinstance(item, (int, float)) and not isinstance(item, bool):
+                                _, count = redact_secrets(f'{k}: {json.dumps(item)}', self.state, preserve_status=prose)
+                                if count > 0:
+                                    new_list.append('[REDACTED]')
+                                    total_redacted += count
+                                else:
+                                    new_list.append(item)
                             elif isinstance(item, dict):
                                 new_list.append(_walk_facts(item, prose))
                             elif isinstance(item, list):
