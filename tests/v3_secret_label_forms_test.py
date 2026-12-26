@@ -103,6 +103,7 @@ LOGIN_TEXT = (
     "Kullanıcı adı / şifre: ahmet / Bitwarden'da", 'Kullanıcı adı ve şifre: panel GitHubActions gizlisinde',
     'Kullanıcı adı / parti: ahmet / ' + V, 'self.authenticated(user, password == sim_auth[12])',
     'user/pass: http://example.com/path12345', 'user/pass: https://example.com:8443/path12345',
+    'user/pass: secrets/prod/db1', 'user/pass: www.example.com/giris2026', 'user/pwd: localhost:3000/giris',
     'user/pass: http://example.com:LongPath123', 'login(user, pass: string): Promise<Session>',
 )
 

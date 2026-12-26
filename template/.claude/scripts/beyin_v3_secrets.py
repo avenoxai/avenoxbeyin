@@ -1510,7 +1510,8 @@ def _is_login_text(match):
     if _is_marked_text(value) or _EMAIL.fullmatch(text) and '@' not in match['user']:
         return True
     if (match['user'].strip('.:(').lower() in ('bkz', 'bakınız', 'see')
-            or _WEB_ADDRESS.match(match['user'] + gap + value)):
+            or _WEB_ADDRESS.match(match['user'] + gap + value) or match['user'].lower().startswith(('www.', 'localhost'))
+            or gap == '/' and re.fullmatch(r'[a-z]+(?:/[a-z0-9._-]+)+', text)):  # secrets/prod/db1: where it is kept
         return True
     label = _NEXT_LABEL.match(match.string, match.start('redact'))
     if label is not None and label.end() >= match.end('redact'):
