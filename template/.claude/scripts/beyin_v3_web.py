@@ -67,7 +67,7 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
     def write_file(path, data, **_):
         from beyin_v3_update import atomic
         atomic(path, data)
-from beyin_v3_http import BodyError, LocalHandler, LocalHTTPServer
+from beyin_v3_http import BodyError, LocalHandler, LocalHTTPServer, connection_cap
 import beyin_v3_releases as releases
 import beyin_v3_web_ui as ui
 
@@ -509,7 +509,7 @@ class WebServer(LocalHTTPServer):
         self.last_activity = time.monotonic()
         self.work_lock = threading.Lock()
         self.closing = False
-        super().__init__((HOST, port), Handler, max_connections=32)
+        super().__init__((HOST, port), Handler, max_connections=connection_cap())
         self.port = self.server_port
 
     def touch(self):
@@ -571,15 +571,8 @@ class Handler(LocalHandler):
         self.server.work_lock.acquire()
         self._working = True
         if self.server.closing:
-            self.close_connection = True
             return False
         return True
-
-    def handle(self):
-        try:
-            super().handle()
-        except (ConnectionError, TimeoutError):
-            pass
 
     def log_message(self, format, *args):
         pass  # a request line can carry the launch token
@@ -632,10 +625,14 @@ class Handler(LocalHandler):
         return True
 
     def _app_request(self, path):
-        """Only browser routes carry a session. CLI paths stay at the root."""
-        if not path.startswith(self.server.app_path):
+        """The route without its /s/.../ prefix, and the session: only this server's own prefix carries
+        one. A tab left from an earlier start has another prefix and gets the login page, not a 404."""
+        prefix = re.match('/s/[^/]+(?=/)', path)
+        if not prefix:
             return path, None
-        path = '/' + path[len(self.server.app_path):]
+        path = path[prefix.end():]
+        if prefix[0] + '/' != self.server.app_path:
+            return path, None
         name = f'beyin_web_{self.server.port}'
         for header in self.headers.get_all('Cookie') or []:
             for part in header.split(';'):

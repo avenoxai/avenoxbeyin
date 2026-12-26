@@ -17,7 +17,7 @@ import threading
 import time
 import unicodedata
 
-from beyin_v3_http import BodyError, LocalHandler, LocalHTTPServer
+from beyin_v3_http import BodyError, LocalHandler, LocalHTTPServer, connection_cap
 
 MAX_PAYLOAD_BYTES = 1024 * 1024  # 1 MB
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
@@ -290,12 +290,9 @@ class IngestHandler(LocalHandler):
                     del failures[next(iter(failures))]
 
     def handle(self):
-        try:
-            super().handle()
-            if self._refused_early:
-                self._discard_body()
-        except (ConnectionError, socket.timeout):
-            pass
+        super().handle()
+        if self._refused_early:
+            self._discard_body()
 
     def _discard_body(self):
         """Read what the client is still sending, so the close does not reset the reply away.
@@ -320,8 +317,7 @@ class IngestHandler(LocalHandler):
             if self.token:
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-            if getattr(self, "close_connection", False):
-                self.send_header("Connection", "close")
+            self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(body)
             self.wfile.flush()
@@ -372,7 +368,6 @@ class IngestHandler(LocalHandler):
         if self.token:
             client = str(self.client_address[0]) if self.client_address else ""
             if self._auth_locked(client):
-                self.close_connection = True
                 self._send_json(429, {"error": "too_many_attempts",
                                       "message": "Too many failed Bearer token attempts; try again later"})
                 return
@@ -388,7 +383,6 @@ class IngestHandler(LocalHandler):
             if not token_valid:
                 if auth_header is not None:
                     sys.stderr.write(f"[ingest-server] {client} gecersiz token reddedildi\n")
-                self.close_connection = True
                 self._send_json(401, {"error": "unauthorized", "message": "Invalid or missing Bearer token"})
                 return
 
@@ -402,11 +396,10 @@ class IngestHandler(LocalHandler):
             self._send_json(exc.status, {"error": error, "message": str(exc)})
             return
         except UnicodeDecodeError:
-            self.close_connection = True
             self._send_json(400, {"error": "bad_request", "message": "Invalid UTF-8 payload"})
             return
         except OSError as exc:
-            self.close_connection = True
+            self._refused_early = False
             self._send_json(400, {"error": "bad_request", "message": str(exc)})
             return
 
@@ -415,7 +408,6 @@ class IngestHandler(LocalHandler):
             try:
                 data = json.loads(body)
             except (ValueError, RecursionError):
-                self.close_connection = True
                 self._send_json(400, {"error": "invalid_json", "message": "Malformed JSON payload"})
                 return
         elif body.lstrip().startswith("{"):
@@ -466,23 +458,7 @@ REQUEST_DEADLINE_SECONDS = 30.0
 REFUSED_BODY_SECONDS = 2.0
 
 
-def _default_connection_cap() -> int:
-    """Connection cap that stays below the process descriptor limit.
-
-    The server needs a few descriptors of its own (listening socket, selector,
-    capture files), and the margin leaves room for sockets that are closing.
-    """
-    try:
-        import resource
-        soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
-        if soft == resource.RLIM_INFINITY or soft <= 0:
-            return 256
-    except (ImportError, AttributeError, OSError, ValueError):
-        return 128
-    return max(16, min(256, (soft - 64) * 4 // 5))
-
-
-MAX_CONNECTIONS = _default_connection_cap()
+MAX_CONNECTIONS = connection_cap()
 # Applies to remote peers only: every local client shares the loopback address.
 MAX_CONNECTIONS_PER_ADDRESS = 8
 

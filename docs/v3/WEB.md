@@ -75,9 +75,8 @@ silinmişse özetin yerinde bunu yazar.
 - `web durdur` ve `web ac` çalışan sunucuya `web/running.json` içindeki ayrı belirteçle bağlanır.
   Belirteç, porttaki program onu bildiğini kanıtlamadan gönderilmez. Bu dosyaların izni macOS ve
   Linux'ta 0600'dür; Windows bu izni uygulamaz.
-- Bir istek 10 saniyede ulaşmalıdır. Başlıklar en çok 64 KiB, gönderilen gövde en çok 64 KiB olabilir.
-  Aynı anda en çok 32 bağlantı kabul edilir. İşler sırayla yürür. Sunucu başlamış işi kesmez. Yer açamazsa
-  503 (meşgul) döner. Birkaç saniye sonra yeniden dene.
+- Bir isteğin tamamı 10 saniye içinde sunucuya ulaşmalıdır; ulaşmazsa bağlantı kesilir. Başlamış iş
+  (örneğin uzun bir eşitleme) kesilmez; işler sırayla yapılır.
 
 **Oturumu yeniden açmak için** `beyin.py web ac` çalıştır. Kök adres yalnız giriş ekranını gösterir.
 Her açılışta sunucu rastgele bir yol seçer. Tarayıcı çerezi yalnız bu yola gönderir.

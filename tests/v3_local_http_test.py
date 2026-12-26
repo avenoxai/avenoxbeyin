@@ -80,6 +80,21 @@ class LocalHTTPTest(unittest.TestCase):
         self.assertFalse(sends_cookie(base + '/'))
         self.assertFalse(sends_cookie(base + '/api/durum'))
 
+    def test_a_tab_from_an_earlier_start_gets_the_login_page(self):
+        server = web.WebServer(0, SimpleNamespace(state=self.root))
+        self.start(server)
+        cookie = {'Cookie': f'beyin_web_{server.port}={server.new_session()}'}
+        for path, status, kind in [(server.app_path, 200, 'text/html'), ('/s/earlier-start/', 401, 'text/html'),
+                                   ('/s/earlier-start/api/durum', 401, 'application/json'),
+                                   (server.app_path + 'yok', 404, 'application/json')]:
+            with self.subTest(path=path):
+                client = http.client.HTTPConnection(web.HOST, server.port, timeout=5)
+                self.addCleanup(client.close)
+                client.request('GET', path, headers=cookie)
+                with client.getresponse() as response:
+                    response.read()
+                    self.assertEqual((response.status, response.headers.get_content_type()), (status, kind))
+
     def test_capture_receipt_and_health_are_typed_and_not_cached(self):
         server = ingest.create_server(self.root, port=0, token='synthetic')
         self.start(server)
