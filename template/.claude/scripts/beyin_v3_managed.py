@@ -16,14 +16,10 @@ except ImportError:  # this file alone, or an update that is not finished
     _pattern = re.compile
 
 START, END = "<!-- beyin-v3:start -->", "<!-- beyin-v3:end -->"
-# The installer writes each marker on a line of its own, so only a start marker that begins a line
-# and an end marker that ends one delimit the block: prose that names a marker inside a sentence
-# stays the user's text, and so does a line that both begins with the start marker and ends with
-# the end marker (Beyin never writes a one-line block). (A block re-wrapped by an editor can carry
-# text after the start marker or before the end marker on the same line; it is still found.)
-# A block runs from such a start marker to the first such end marker after it, so an end marker
-# that closes no open block is never part of one. The installer, uninstall and the drift check
-# share these, and trust them only when the start markers pair up (unpaired_marker_line).
+# A start marker counts only where it begins a line, an end marker only where it ends one: prose that
+# names a marker inside a sentence stays the user's text, and so does a line that holds both (Beyin
+# never writes a one-line block). Text after the start or before the end marker is allowed, as an
+# editor may re-wrap the block. Trust a found block only when unpaired_marker_line is None.
 _START_MARKER = (r"(?:^|(?<=\A\ufeff))" + re.escape(START)
                  + r"(?![^\n]*" + re.escape(END) + r"[ \t]*\r?$)")
 _END_MARKER = re.escape(END) + r"[ \t]*(?=\r?$)"
@@ -39,14 +35,9 @@ def unpaired_marker_line(text, appending=False):
     """Line number (1-based) of a start marker that would make AGENTS_BLOCK take lines that are not
     Beyin's; None when the block it finds can be trusted.
 
-    A second start marker before the end marker means one of the two is someone's prose, and the
-    block would run from the first one over every line between them. The line returned is that
-    first one: whichever of the two is Beyin's, rewording or removing it can only leave lines
-    outside a block, never put the lines above the second marker into one. With appending, the
-    caller is about to put a new block after the text, so a start marker that no end marker
-    follows would pair with the new block's end; without it, nothing can pair with that marker and
-    it stays the user's text. An end marker that closes no open block is the user's text in every
-    case (the matcher never starts a block there)."""
+    A second start marker before the end marker means one of the two is someone's prose. The first one
+    is named: whichever is Beyin's, rewording it can only leave lines outside a block. With appending,
+    a new block will follow the text, and a start marker still open would pair with that block's end."""
     opened = None
     for match in _MARKER_LINE.finditer(text):
         if match.group(1) is None:
@@ -63,10 +54,8 @@ def unpaired_marker_line(text, appending=False):
 def within(path, root):
     """Whether path is root or lies under it, by spelling or by file identity.
 
-    On macOS resolve() keeps the caller's letter case and Unicode form, so on a case- or
-    normalization-insensitive volume another spelling of the vault compares as a different path.
-    Each existing ancestor of path is compared with root by device and file number; a lookup that
-    fails proves nothing."""
+    On macOS resolve() keeps the caller's letter case and Unicode form, so another spelling of the
+    vault compares as a different path. A lookup that fails proves nothing."""
     path, root = Path(path), Path(root)
     if path == root or root in path.parents:
         return True
@@ -86,9 +75,7 @@ def within(path, root):
 
 
 def recorded_vault(state):
-    """The vault root this state's index is bound to (#593); None without an index or binding.
-
-    Read-only, like every check before the transaction: plan and update preflights call it too."""
+    """The vault root this state's index is bound to; None without an index or binding. Read-only."""
     database = state / "memory.sqlite3"
     try:
         if database.is_symlink() or not database.is_file():
@@ -176,7 +163,7 @@ def gone(path):
     return False
 
 
-# By default Claude Code skips AGENTS.md whenever a CLAUDE.md exists; an import keeps it loaded once (#84).
+# By default Claude Code skips AGENTS.md whenever a CLAUDE.md exists; an import keeps it loaded once.
 AGENTS_IMPORT = _pattern(r"(?m)(?:\A\ufeff|^)@(?:\./)?AGENTS\.md\s*$")
 CLAUDE_IMPORT = b"@AGENTS.md\n"
 SKILL_ROOTS = (".agents", ".claude", ".kiro")
@@ -189,10 +176,8 @@ USER_REGION_FILES = ("AGENTS.md", "CLAUDE.md", ".claude/settings.local.json", ".
                      ".codex/hooks.json", ".agents/hooks.json", ".codex/config.toml")
 
 
-# Vault paths of the file components. Names are validated against
-# beyin_v3_exclusions.EXCLUDABLE_COMPONENTS; core files and the Claude/Codex hook entries are
-# not excludable. agents_block and harnesses/antigravity edit shared files and are handled
-# where those files are planned.
+# Vault paths of the file components; beyin_v3_exclusions.EXCLUDABLE_COMPONENTS validates the names.
+# agents_block and harnesses/antigravity edit shared files and are handled where those are planned.
 COMPONENT_PATHS = {
     "skills": (".agents/skills/", ".claude/skills/", ".kiro/skills/"),
     "launchers": ("Beyni Guncelle", "Beyni Güncelle"),
@@ -258,10 +243,9 @@ def owned_text_unchanged(name, baseline, current, user_excluded):
                             and AGENTS_IMPORT.search(current_text.replace("\r", "\n")) is not None)
             return baseline_blocks == blocks
         if name == ".beyin-runtime.json":
-            # The installer pins a resolved absolute path. A pin that is not absolute here was
-            # written by another OS through a synced vault (#249); it cannot name this machine's
-            # state, so the reinstall replaces it. Standard default state layouts (.../beyin-v3/<key>)
-            # and package-redirected paths are also reconciled across moves without conflicting.
+            # The installer pins a resolved absolute path. One that is not absolute here was written by
+            # another OS through a synced vault and cannot name this machine's state: the reinstall
+            # replaces it, as it does one default layout (.../beyin-v3/<key>) with another.
             data, before = json.loads(current), json.loads(baseline)
             if not isinstance(data, dict) or not isinstance(before, dict) or not isinstance(data.get("state"), str) or not isinstance(before.get("state"), str):
                 return False
@@ -368,11 +352,8 @@ def changed_files(vault, files, excluded):
         if is_component_excluded(name, excluded):
             continue
         try:
-            # The installer plans writes at the resolved canonical skill, so the
-            # old per-mirror baseline can lag after a physical mirror becomes a
-            # symlink. Only a direct mirror of the same managed skill is an alias.
-            # Compare it with the canonical baseline; leave copies and retargeted
-            # links on their own baseline and never follow an external target.
+            # A skill mirror that became a link to its canonical skill is compared with that baseline, as
+            # its own can lag. Copies and links to anywhere else keep their own.
             parts = Path(name).parts
             if (len(parts) == 4 and parts[0] in (".claude", ".kiro")
                     and parts[1] == "skills" and parts[3] == "SKILL.md"):
@@ -423,8 +404,7 @@ def blank(text):
 
 
 def unpaired_block_refusal(name, text, appending=False):
-    """Refuse, before anything is written, a router where the block would take lines that are not
-    Beyin's (see unpaired_marker_line); the message names the line to change."""
+    """Refuse a router where the block would take lines that are not Beyin's (unpaired_marker_line)."""
     line = unpaired_marker_line(text, appending)
     if line is not None:
         raise ValueError(name + " line " + str(line) + ": this line begins with the Beyin block start marker, but "
@@ -484,10 +464,9 @@ def hooks_already_on(config):
 def without_bom(text):
     """(BOM or "", config.toml text after it, whether a second [features] table was taken out).
 
-    Codex reads past a BOM, but tomllib and the line patterns above do not. Installs that missed a
-    table behind one, under a header or in dotted keys, appended a second [features], and Codex does
-    not start on that file. The table goes only when the file does not parse with it and the rest
-    parses to exactly the values the file has beside it, read with that one table renamed."""
+    Codex reads past a BOM, tomllib and the patterns above do not. Older installs therefore appended a
+    second [features], and Codex does not start on that file. The table goes only when the file does not
+    parse with it and the rest parses to exactly the values the file has beside it."""
     if not text.startswith("\ufeff"):
         return "", text, False
     text = text[1:]
@@ -670,24 +649,18 @@ def _command_words(text):
 def hook_commands(argv, guard=False):
     """The POSIX and Windows command of a hook, run by the client's shell.
 
-    With guard it exits 0 and runs nothing when the script is gone, like the global bridge's command:
-    Python exits 2 on a missing script, and Claude Code and Kiro block every prompt on that code, so a
-    moved vault would refuse its own user. Codex keeps the plain command: a changed one is switched off
-    until each user reviews it again. After a move it runs no hook either, unless the user approves the
-    old commands once more in the new folder."""
+    With guard it exits 0 and runs nothing when the script is gone (beyin_v3_bridge.shell_command writes
+    the same shape): Python exits 2 on a missing script, and Claude Code and Kiro block every prompt on
+    that code, so a moved vault would refuse its own user. Codex keeps the plain command: it switches a
+    changed one off until each user reviews it again."""
     if any(any(c in str(value) for c in "\n\r\x00") for value in argv):
         raise ValueError("Newlines or NUL in command paths are unsupported")
-    # The shape beyin_v3_bridge.shell_command writes: once the hook script is gone (a renamed, moved or
-    # deleted vault) the command exits 0 and runs nothing. The interpreter would exit 2 on the missing
-    # file, which a client reads as a hook that blocks the user's message.
-    # Keep a direct form for POSIX shells and Codex's explicit fallback field.
     portable_argv = [str(value).replace("\\", "/") if os.name == "nt" else str(value) for value in argv]
     posix = shlex.join(portable_argv)
     if guard:
         posix = "test -f " + shlex.quote(portable_argv[1]) + " && exec " + posix + " ; exit 0"
-    # Explicit PowerShell invocation with single-quoted literals inside encoded code.
-    # EncodedCommand prevents cmd.exe metacharacters in paths being evaluated.
-    # PowerShell recognizes typographic single quotes as delimiters too.
+    # EncodedCommand keeps cmd.exe from evaluating metacharacters in paths. PowerShell takes the
+    # typographic single quotes as delimiters too.
     quote_map = str.maketrans({quote: quote * 2 for quote in "'‘’‚‛"})
     script = "& " + " ".join("'" + str(value).translate(quote_map) + "'" for value in argv)
     script += "; exit $LASTEXITCODE"
@@ -699,10 +672,8 @@ def hook_commands(argv, guard=False):
     if os.name == "nt":
         import subprocess
         windows_root = os.environ.get("SYSTEMROOT") or os.environ.get("WINDIR") or r"C:\Windows"
-        # Claude Code dispatches native Windows hooks through Git Bash. Bash
-        # consumes backslashes in an unquoted C:\... launcher, while the
-        # forward-slash form works in Bash, cmd and PowerShell. User-controlled
-        # Unicode paths stay inside EncodedCommand and never cross that shell.
+        # Claude Code runs Windows hooks through Git Bash, which eats the backslashes of an unquoted
+        # C:\... launcher; forward slashes work in Bash, cmd and PowerShell.
         launcher_path = str(Path(windows_root) / "System32/WindowsPowerShell/v1.0/powershell.exe").replace("\\", "/")
         launcher = subprocess.list2cmdline([launcher_path])
     windows = launcher + " -NoProfile -NonInteractive -EncodedCommand " + encoded
@@ -731,11 +702,10 @@ def _beyin_handler(handler, commands, kept):
 def hook_label(handler):
     """A short name for a hook handler that never carries its arguments or environment.
 
-    Read only from positions that name what runs: the program, or the script (or `-m` module)
-    an interpreter is told to run, or the program of a shell's `-c` snippet. An argument is never
-    taken for the handler, even one that looks like a script (`othermem --token gizli.py` is
-    `othermem`): a flag this function does not know may take the next word as its value, so the
-    interpreter's own name is shown instead. "komut" when the name looks unsafe."""
+    Read only from positions that name what runs: the program, the script (or `-m` module) of an
+    interpreter, or the program of a shell's `-c` snippet. After a flag this function does not know, the
+    next word may be its (secret) value, so the interpreter's own name is shown. "komut" when the name
+    looks unsafe."""
     kind = handler.get("type", "command")
     if kind != "command":
         return kind if isinstance(kind, str) and re.fullmatch(r"[A-Za-z][\w-]{0,19}", kind) else "hook"
@@ -836,9 +806,8 @@ def _read_hook_files(vault, names):
 
 def other_hooks(files, commands=(), kept=()):
     """Handlers of other tools registered on an event where Beyin's own handler runs too, in the
-    same client. files maps a hook file name (OTHER_HOOK_FILES) to its parsed JSON. Each row names
-    the file, the event and a shortened handler name (hook_label); never the command line, which
-    can carry tokens in its arguments or environment. Information only: nothing is changed."""
+    same client. files maps a hook file name (OTHER_HOOK_FILES) to its parsed JSON. A row never holds
+    the command line, which can carry tokens; only the name hook_label gives."""
     kept = [path for path in kept if isinstance(path, str)]
     beyin_events, found = {}, []
     for name, data in files.items():

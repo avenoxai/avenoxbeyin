@@ -1,16 +1,10 @@
 """devices: opt-in, staged multi-device layout for one vault. Off by default.
 
-Beyin stays local-first: nothing here runs unless the user asks for it, and the default
-installation is unchanged. Three staged levels are supported without a central server or
-background daemon:
-
 - `solo`       one computer. The default; nothing is configured.
-- `phone`      one computer plus phones/tablets through a file sync service the user already
-               has (iCloud Drive, Obsidian Sync, or another service).
-- `computers`  multiple computers sharing one Git remote; bounded `--sync-once` runs one
-               fetch/rebase + local index sync turn without silently committing dirty files,
-               overwriting rebase conflicts or landing links, launch files and local-only paths
-               from the remote.
+- `phone`      one computer plus phones/tablets through a file sync service the user already has.
+- `computers`  multiple computers sharing one Git remote; `--sync-once` runs one fetch/rebase +
+               local index sync turn. It never commits dirty files, overwrites rebase conflicts or
+               lands links, launch files and local-only paths from the remote.
 
 Rules this module keeps:
 
@@ -19,9 +13,7 @@ Rules this module keeps:
 - Git is taken from absolute PATH entries only, never from the vault or the current folder. The
   `--detect`/`--plan` probes read refs, config and the index without refreshing it, so they run
   no program the repository's own configuration names (fsmonitor, filters).
-- Settings live in the runtime state, never in the vault, so they are not synchronised to a
-  device they do not describe and a rollback to an older engine ignores them.
-- Standard library only.
+- Settings live in the runtime state, so they are not synchronised to a device they do not describe.
 """
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -247,9 +239,8 @@ _GIT_REPO_ENV = frozenset({
 })
 
 
-# Repository settings that make an index read start a program or keep a cache the read would
-# rewrite. Every probe passes these; a probe that must not run filters also avoids commands that
-# compare work tree content (status, diff against the work tree), since filter names are open-ended.
+# These repository settings start a program or rewrite a cache on an index read. A probe that must not
+# run filters also avoids commands that compare work tree content (status, diff): their names are open-ended.
 HARDENED_GIT_CONFIG = ('-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false')
 
 
@@ -853,9 +844,8 @@ def _incoming_unsafe(vault, target):
         else:
             landing.append(path)
     if added and _git(vault, 'config', '--bool', 'core.ignorecase').stdout.strip() == 'true':
-        # Two names that differ only in letter case are one file on this disk: the rebase would
-        # write one note over the other and leave the work tree dirty.
-        # Local commits count too: the rebase replays each one, also a name renamed away later.
+        # Two names that differ only in letter case are one file on this disk: the rebase would write one
+        # note over the other. It replays each local commit, so a name renamed away later counts too.
         tracked = inspect('ls-files', '-z')
         replayed = inspect('log', '--format=', '--name-only', '--no-renames', '-z', target + '..HEAD', '--')
         names = (tracked + '\0' + replayed).split('\0')
@@ -864,9 +854,8 @@ def _incoming_unsafe(vault, target):
             if spelled.setdefault(path.lower(), path) != path:
                 unsafe.setdefault(path, 'case_clash')
     if landing:
-        # A path this machine ignores and does not track (check-ignore skips tracked paths) would
-        # replace or remove a local-only file, for example this machine's installation or its local
-        # settings. That holds for a modified path too, when this machine stopped tracking it.
+        # A path this machine ignores and does not track (check-ignore skips tracked paths) would replace a
+        # local-only file, such as its installation; also a modified path that it stopped tracking.
         ignored = inspect('check-ignore', '-z', '--stdin', stdin='\0'.join(landing) + '\0', no_match=1)
         for path in ignored.split('\0'):
             if path:

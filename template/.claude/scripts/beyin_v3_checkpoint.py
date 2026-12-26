@@ -1,9 +1,5 @@
-"""Unified session checkpoint handoff CLI command (Issue #767).
-
-Orchestrates companion compaction, Last-Session card update, Threads update,
-learning candidate staging, receipt submission, and optional chat-trace.
-Standard library only.
-"""
+"""The `checkpoint` command: one request writes the Last-Session card, Threads steps, a receipt,
+learning candidates and a chat trace, and compacts the handoff files."""
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -62,9 +58,8 @@ def session_goal(store, harness, key, text=None, *, replace=False, history=False
     if not key or not harness or not goal_setting(store.state_dir):
         return None
     suppressed = has_opt_out(text)
-    # The hook already caps its entire JSON payload at one million characters.
-    # Keep the explicit update limit; filter complete automatic input before cutting
-    # so clipping cannot turn a recognized secret into an unrecognized fragment.
+    # The hook caps its JSON payload at one million characters. The secret filter reads all of it before
+    # the cut to 240 below: a clipped secret would no longer be recognized.
     if text is not None and not suppressed and (not isinstance(text, str) or len(text) > (12000 if replace else 1000000)):
         return None
     if not re.fullmatch('[0-9a-f]{32}', store.index_id or ''):
@@ -350,8 +345,7 @@ def _update_card(sync, source, card, session, now, seen):
     span = _card_span(content, owner, session)
     seen.append(span and content[span[0]:span[1]])
     if mode == "replayed":
-        # A retry after an interrupted or needs_rewrite run finds its card live. While no newer
-        # card sits above it, it is still the handoff this call wrote: protect it again so the
+        # A retry finds its card live. While no newer card sits above it, protect it again, so the
         # retry neither archives it nor plans a different archive move than the first run.
         status = _confirm_replayed_note(sync, source, previous)
         return status, owner if _leads_file(content, owner) else None, False
@@ -363,8 +357,7 @@ def _update_card(sync, source, card, session, now, seen):
             moves, _ = _archive_history(note.parent, note.name, sync.root, now=now)
             if any(marker in moved and end in moved for moved, _ in moves.values()):
                 return _confirm_replayed_note(sync, source, previous), None, False
-            # The existing replay lookup verifies move records. Share only one bit
-            # about this owner's prior card, without exposing the private archive.
+            # Report only that this owner's earlier card is archived, nothing from the private archive.
             previous_card_archived = bool(
                 session and _has_archived_card_owner(moves, owner, end) and _can_report_previous_card(content))
     _unchanged_since(seen, "This session's card in Last-Session")
@@ -448,9 +441,8 @@ def _prepare_threads(content, threads, session):
             new = new.replace("\r\n", "\n").replace("\r", "\n")
             key = _step_key(session, "thread-replace", old, new)
             anchor, result = old.replace("\n", newline), new.replace("\n", newline)
-            # The mark says this session made this edit once. The same request is a retry while its
-            # result is in the file; with the old text back and the result gone it is a new edit. That needs
-            # the topic's heading in the old text: without it the text may be another topic's by now.
+            # The mark says this session made this edit once. It is a new edit only with the old text back and
+            # the result gone, and with the topic's heading in the old text: else it may be another topic's.
             # An edit that only adds keeps its old text, so that text proves nothing: always a retry.
             adds = old in new or _keeps_lines(old, new)
             if key in applied and (adds or content.count(anchor) != 1 or result in content
@@ -560,9 +552,8 @@ def _prepare_threads(content, threads, session):
 
     if not markers:
         return None if content == original else content, replayed, not_written
-    # Commit the keys and their edits together. A crash after replacement can be
-    # recognized without a second file or a state directory shared across clients.
-    # Keep the keys in the preamble so archiving a closed thread cannot move them.
+    # The keys go in with their edits, so a retry after a crash is recognized; in the preamble,
+    # where archiving a closed thread cannot move them.
     _, body = parse(content)
     start = len(content) - len(body)
     title = re.match(r"\ufeff?# [^\r\n]*\r?\n", body)
@@ -623,8 +614,7 @@ _THREAD_FIELDS = ("heading", "old", "new", "next_step")
 
 
 def _known_fields(value, known, where, state):
-    # A misspelled field used to be skipped: `card.text` wrote an empty card over this
-    # session's previous one and `receipts` recorded nothing, both reported as succeeded.
+    # A misspelled field must not pass in silence: `card.text` would write an empty card over the last one.
     unknown = sorted(str(key) for key in value if key not in known) if isinstance(value, dict) else []
     if unknown:
         # A name that does not look like a field may be a value in the wrong place: only counted (#1741).
@@ -719,15 +709,14 @@ def _private_text(kind, refs, seen="opens in every session"):
 
 
 def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_run=False, *, write_session=...):
-    """Execute a unified session checkpoint handoff.
+    """Run the steps the request names; every key is optional.
 
-    Accepts a request dict with optional keys:
-      - card: {"label": str, "body": str} or {"title": str}
-      - threads: list of {"heading": str, "old": str, "new": str} or {"heading": str, "next_step": str}
+      - card: {"label" or "title": str, "body": str, "include_goal": bool}
+      - threads: list of {"old": str, "new": str} or {"heading": str, "next_step": str}
       - learn: list of {"candidate": str, "source": str, "scope": str}
       - receipt: {"event_id": str, "summary": str, "refs": [...], "links": [...]}
       - chat_trace: str <= 450 chars
-      - now: ISO timestamp override for tests or current UTC time
+      - now: ISO time instead of the current one
     """
     vault = Path(vault).resolve()
     state = Path(state).resolve()
@@ -750,8 +739,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
             log_key = session_key(log_key, vault)
     except Exception:
         log_key = None  # the write log is optional: no key gives unknown evidence, never a failed checkpoint
-    # A wrong JSON type failed inside its step with a Python message ("'str' object has no
-    # attribute 'get'") and exit 0. Refuse it before anything is written; an empty value skips the step.
+    # Refuse a wrong JSON type before anything is written; an empty value skips the step.
     for name, kind, expected in (("card", dict, "an object"), ("threads", list, "a list of objects"),
                                  ("learn", list, "a list of objects"), ("receipt", dict, "an object"),
                                  ("chat_trace", str, "a text")):
@@ -899,9 +887,8 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     except Exception as exc:
         steps["compact"] = {"status": "error", "message": str(exc)}
 
-    # 4. Receipt submission — runs before staging new learn candidates so this
-    # checkpoint's receipt resolves only previously staged candidates for its
-    # refs instead of immediately marking its own freshly staged ones distilled.
+    # 4. Receipt submission — before the new learn candidates: a receipt marks the staged candidates
+    # of its refs distilled, and this request's own ones are not distilled yet.
     receipt_data = request.get("receipt")
     if receipt_data:
         if dry_run:

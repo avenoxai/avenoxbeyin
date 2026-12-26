@@ -54,13 +54,10 @@ RECEIPT_VIEW_RECEIPT_SUFFIX = '.md.view-provenance.json'
 
 
 def _record_excluded_dirs(engine, db):
-    """Store what this sync's scan excluded, inside the sync's own transaction.
+    """Store what this sync's scan excluded, in the transaction that drops those records.
 
-    The receipt readers below have the database, not the state directory, and a hook reads it
-    without syncing first. They must know which paths lost their record to the user's list,
-    and index.json cannot tell them: it may have changed since the index was built. This row
-    is committed together with the record deletions (or re-indexing) the list caused, so it
-    always describes the records the same reader sees. A release without the row ignores it.
+    The receipt readers below often have only the database, and index.json may have changed since
+    the index was built. They need the list that belongs to the records they see.
     """
     _record_names(db, EXCLUDED_DIRS_ROW, getattr(engine, 'excluded_dir_keys', None))
     _record_names(db, EXCLUDED_ROOT_DIRS_ROW, getattr(engine, 'excluded_root_dir_keys', None))
@@ -69,9 +66,8 @@ def _record_excluded_dirs(engine, db):
 def _record_unreadable_sources(engine, db):
     """Store the sources this sync's scan could not read or parse, in the same transaction.
 
-    Such a source has no record, so its last known visibility is gone with it: a private note
-    whose frontmatter breaks loses its record on the next sync. The receipt readers withhold
-    these paths like private ones until a sync indexes them again.
+    Such a source has no record, so nothing says it was private: a private note whose frontmatter
+    breaks must keep withholding its receipts until a sync indexes it again.
     """
     _record_names(db, UNREADABLE_SOURCES_ROW, getattr(engine, 'unreadable_sources', None))
 
@@ -108,22 +104,15 @@ def _excluded_keys(db):
 
 
 def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing=(), private=None, indexed_hashes=None):
-    """Sources that default internal context never shows: indexed records behind the _eligible
-    visibility/trust gate, every path under a directory the last sync kept out of the index, and
-    every source the last sync could not read or parse.
+    """Sources that default internal context never shows: private or untrusted records, every path under
+    a directory the last sync kept out of the index, and every source it could not read or parse.
 
-    A path under an excluded directory has no record, so nothing says whether it is private.
-    Excluding a directory must not turn a withheld ref into a shown one, so such a path is
-    withheld like a private one, whatever the file says. An unreadable source is the same:
-    breaking a private note's metadata must not open the receipts that describe it.
-
-    With a vault, a ref that is neither a regular file inside it nor an indexed source is
-    withheld too: renaming, moving or deleting a private note leaves its receipts pointing at
-    a path with no record, and that must not open them either. A file reached only through a
-    symlink or junction counts as unresolved: sync never indexes through one, so a folder moved
-    with a link left at its old name has no record either. Refs in may_be_missing are exempt
-    from this rule only (an external-work receipt's self-reference); a set passed as unresolved
-    receives the refs withheld for this reason alone.
+    The last two have no record, so nothing says whether they are private; excluding a directory or
+    breaking a private note's metadata must not open the receipts that describe it. With a vault, a
+    ref that is neither indexed nor a regular file inside it is withheld for the same reason: the note
+    may have been renamed, moved or deleted. A file behind a symlink or junction counts as such,
+    because sync never indexes through one. Refs in may_be_missing are exempt from this rule only (an
+    external-work receipt's self-reference); the set `unresolved` receives the refs withheld for it alone.
     """
     refs = sorted(set(refs))
     from beyin_v3_hygiene import sensitive_source
@@ -143,8 +132,7 @@ def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing
                     hidden.add(ref)
             except (OSError, RuntimeError, ValueError):
                 hidden.add(ref)
-    # View provenance survives removal of its indexed privacy/trust metadata.
-    # All claimed paths and proven aliases are withheld, including in fresh state.
+    # Paths and aliases of receipt views are withheld also after their records are gone.
     try:
         row = db.execute('SELECT value FROM metadata WHERE key=?', (RECEIPT_VIEW_SOURCES_ROW,)).fetchone()
         claimed = {ref_key(source) for source in (json.loads(row[0]) if row else [])}
@@ -166,8 +154,7 @@ def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing
                               ','.join('?' * len(chunk)) + ')', chunk).fetchall()
         except sqlite3.OperationalError:  # a bare receipts-only database has no source index
             break
-        # Old receipts may spell the same file differently. Keep exact matches on the
-        # existing SQL path; only unresolved refs need the Unicode casefold lookup.
+        # Old receipts may spell the same file differently; only refs without an exact match pay for the fold.
         aliases = defaultdict(set)
         for ref in set(chunk) - {source for source, _ in rows} - hidden:
             aliases[ref_key(ref)].add(ref)
@@ -256,13 +243,12 @@ def _past_private_refs(db, refs, *, bounded=False):
         aliases[dir_key(ref.replace('\\', '/'))].add(ref)
     if not aliases:
         return {}
-    # Moves with an explicit id are updates, not deletes. A path-derived id
-    # alone cannot find either the old name of such a note or its last record.
+    # A move of a note with an explicit id is an update, not a delete.
     where = (" FROM events e WHERE e.event_type='delete' OR EXISTS "
              "(SELECT 1 FROM events n WHERE n.record_id=e.record_id AND n.sequence>e.sequence)")
     if bounded:
-        # The first opening can precede migration. Never let it decode unbounded
-        # history. In doubt withhold this batch until sync verifies the identities.
+        # An opening may come before the migration: bound what it decodes, and in doubt
+        # withhold this batch until sync verifies the identities.
         size = 'length(CAST(record AS BLOB))'
         query = f'SELECT CASE WHEN {size}<=262144 THEN record END' + where + ' LIMIT 65'
     else:
@@ -306,8 +292,7 @@ def _index_private_refs(db, events, origins, *, upgrade=False, imported=(), mark
     private = _past_private_refs(db, refs) if upgrade else {}
     _hidden_ref_sources(db, refs, private=private)
     if upgrade:
-        # A legacy submission under a pruned directory has no note row or
-        # history. Its last committed exclusion is still evidence to retain.
+        # A note under an excluded directory has no row or history; the exclusion is the evidence.
         from beyin_v3_index import dir_key, path_excluded
         excluded = _excluded_keys(db)
         unreadable = {dir_key(path) for path in _stored_names(db, UNREADABLE_SOURCES_ROW)}
@@ -330,8 +315,7 @@ def _index_private_refs(db, events, origins, *, upgrade=False, imported=(), mark
         # public receipt. Only the original observed id and contents can.
         original = json.loads(origins[digest]) if origins.get(digest) not in (None, '{}') else {}
         for index, ref in enumerate(_event_refs(event)):
-            # On a new machine the original marker outranks the current
-            # occupant of the path. Never replace an existing local proof.
+            # On a new machine the original marker outranks the current occupant of the path.
             if ref in private and not (digest in imported and (digest, index) in markers):
                 rows.append((digest, index, original.get(str(index), private[ref])))
     db.executemany('INSERT OR IGNORE INTO receipt_private_refs VALUES (?,?,?)', rows)
@@ -544,10 +528,8 @@ def render(metadata, body):
 def _receipt_harness(event):
     """Receipt source fields naming the client; RECEIPT_CLIENTS persist as manual + client (#385).
 
-    Released 3.12.0 and older reject an unknown `harness` in a receipt source, so a receipt
-    written here would degrade their sync after a rollback or on another device that shares the
-    vault. They ignore `client`. The runtime index keeps the client name as the harness, so the
-    receipt still closes that client's checkpoint and Stop reminder.
+    3.12.0 and older reject an unknown `harness` in a receipt source but ignore `client`, so their sync
+    still works after a rollback or on another device of the vault. The index keeps the client as harness.
     """
     harness = event['harness']
     if harness in RECEIPT_CLIENTS:
@@ -639,12 +621,9 @@ def withhold_private_rows(sync, records):
 def review_health(store, today=None, source_verified=False):
     """Notes whose own `review_at` date has come: an idea to revisit, not a task to do.
 
-    Only notes that set `review_at` are decoded (the payload is prefiltered in SQLite, so a
-    vault without the field pays no whole-index read); a retired note (by status or by another
-    note's supersedes) or a rejected one is not listed. A date in the rejected_at/due_at grammar
-    (time and offset ignored) on or before today (local) is due, oldest first; any other value
-    is listed apart instead of being guessed. An empty property (`review_at:` left by Obsidian)
-    or a Templater placeholder is not a date yet and is skipped. Information only.
+    A retired, superseded or rejected note is not listed. A date in the rejected_at/due_at grammar (time
+    and offset ignored) on or before today (local) is due, oldest first; any other value is listed apart
+    instead of being guessed. An empty property or a Templater placeholder is not a date yet.
     """
     today = today or datetime.now().date()
     with store._connect() as db:
@@ -652,9 +631,8 @@ def review_health(store, today=None, source_verified=False):
         # Written as in sync's index records_dates; any other spelling reads the whole table.
         records = [json.loads(row[0]) for row in db.execute(
             """SELECT payload FROM records WHERE instr(payload, '"review_at":') > 0 ORDER BY id""")]
-    # Triage is a source-facing read without sync: never advertise stale/private
-    # indexed metadata. Doctor retains its existing diagnostic index view, private
-    # notes counted without their names.
+    # Triage reads without a sync first: never advertise stale or private indexed metadata.
+    # Doctor keeps the view of the index, with private notes counted but not named.
     stale_count = 0
     if source_verified:
         records, stale_count = store._eligible(records=records)
@@ -730,9 +708,8 @@ def current_receipt(db, vault, state, sessions=None):
         except (OSError, ValueError):
             return False
 
-    # Only after the index, exclusions, markers and live references agree may
-    # we read the receipt itself. Its edited header can further restrict the
-    # original claim. A changed body never replaces the indexed summary.
+    # The receipt itself is read last: its edited header can restrict the claim further,
+    # but a changed body never replaces the indexed summary.
     header_bytes = 64 * 1024
     for source, event in latest_receipts(db, root, sessions, current=current):
         if not header_bytes:
@@ -788,8 +765,7 @@ def _receipt_key(event):
 
 
 def _head_locator(rowid, payload, tail):
-    # A different row after VACUUM or a locator restored from before an append
-    # must not take precedence. The summary and ids remain in the source table.
+    # Another row after VACUUM, or a locator from before an append, must not match.
     digest = hashlib.sha256(f'{rowid}:{tail}:'.encode())
     digest.update(payload.encode())
     return f'{rowid}:{digest.hexdigest()}'
@@ -843,8 +819,7 @@ def _ordered_receipts(db, sessions, withheld, *, use_head):
                 first = None  # saved while the clock was ahead
             if first:
                 yield first
-    # Missing, filtered, or withheld at a later live check. Preserve the same
-    # order and budget without retaining the entire decoded history in memory.
+    # The rest in the same order and budget, without the whole decoded history in memory.
     from heapq import nlargest
 
     def remainder():
@@ -910,12 +885,11 @@ def latest_receipts(db, vault, sessions=None, *, current=None):
             if event['event_id'] not in protected and not hidden.intersection(refs):
                 position, batch_size = index + 1, 1
                 yield source, event
-                # A caller may change privacy/index/source state while the generator
-                # is suspended. Never reuse this batch's decisions after a yield.
+                # The caller may change privacy, index or sources meanwhile:
+                # never reuse this batch's decisions after a yield.
                 break
         else:
-            # Keep the newest-public fast path small; amortize alias scans only
-            # after a withheld/missing candidate. No cache survives this invocation.
+            # The newest receipt is usually shown; larger batches only after one was withheld.
             position, batch_size = end, 64
 
 
@@ -939,14 +913,11 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
     With a vault, receipts whose own source file is gone are omitted, and refs that no longer
     exist or that point at private/untrusted records are withheld and only counted.
 
-    Without since/until the window is the last `days` UTC calendar days ending today. Either
-    bound replaces that window with an explicit range (#229). A date bound is a local calendar
-    day, the day receipt_day gives and daily/v3 is named by: since keeps receipts whose local
-    day is that day or later, until keeps them through the end of that day, so the same date in
-    both returns that one day. A datetime bound is an exact instant, inclusive. Days are compared
-    as dates and no midnight instant is computed, so a day with a clock change needs no special
-    case. Without since there is no lower bound and 'from' is None; without until the range ends
-    with today's local day. 'from' and 'through' stay dates: the local day of each bound.
+    Without since/until the window is the last `days` UTC calendar days ending today; either bound
+    replaces it (#229). A date bound is a local calendar day, as receipt_day names daily/v3, and
+    includes that whole day; a datetime bound is an exact instant, inclusive. No midnight instant is
+    computed, so a day with a clock change needs no special case. Without since there is no lower bound
+    ('from' is None); without until the range ends with today's local day.
     """
     if not 1 <= days <= 366 or not 1 <= limit <= 100:
         raise ValueError('recap days must be 1..366 and limit must be 1..100')
@@ -1121,8 +1092,7 @@ def record_checkpoints(engine, events):
             if not event.get('session') or event.get('no_memory') or event.get('receipt_gate_off'):
                 continue
             if event.get('synthetic') and event.get('event') in ('UserPromptSubmit', 'SessionStart'):
-                # A harness or app turn no person typed (task notification, Codex Desktop suggestion fork)
-                # opens no checkpoint and moves no turn boundary, so it cannot reopen finished work (#373).
+                # A turn no person typed opens no checkpoint and cannot reopen finished work (#373).
                 continue
             values = (event['harness'], event['session'], event['at'])
             if event.get('event') == 'UserPromptSubmit' or (event.get('event') == 'SessionStart' and event.get('prompted')):
@@ -1173,10 +1143,8 @@ EDIT_OBSERVING_HARNESSES = frozenset({'antigravity', 'claude', 'codex', 'kiro', 
 def _coverage_threshold(at, turn_at, edit_at):
     """Earliest receipt time that closes a checkpoint.
 
-    A receipt must follow the start of the latest turn that edited a file, so a later
-    "thanks" or status question does not reopen finished work (#212), while a later turn
-    that edits again still needs its own receipt. Without an observed edit (other harnesses,
-    rows from before edit_at existed) the latest prompt boundary applies as before.
+    The start of the latest turn that edited a file, so a later "thanks" does not reopen finished
+    work (#212). Without an observed edit the latest prompt boundary applies.
     """
     # A receipt is stamped in whole microseconds, an event finer: one of the same clock step follows it.
     return (edit_at or turn_at or at) - 1e-6
@@ -1204,8 +1172,7 @@ def receipt_coverage(db, now=None, state=None, *, read_only=False, gaps=None):
     ahead = now + 86400  # a session recorded by a clock that ran ahead is not recent until its date
     fields = ('harness', 'session', 'at', 'turn_at', 'project', 'project_id', 'prompt_at', 'edit_at')
     if read_only:
-        # An old index may still need a migration. Use the schema defaults for
-        # absent observations until a writer performs it.
+        # An older index may lack columns; a reader takes their defaults and leaves the migration to a writer.
         columns = {row[1] for row in db.execute('PRAGMA table_info(receipt_checkpoints)')}
     else:
         _checkpoint_schema(db, state=state)
@@ -1221,11 +1188,8 @@ def receipt_coverage(db, now=None, state=None, *, read_only=False, gaps=None):
         chk_at = row[2]
         windows = [all_time, *(counts for days, counts in ((30, last_30d), (7, last_7d)) if now - days * 86400 <= chk_at <= ahead)]
         if not row[6]:
-            # Still kept out of the ratio, but counted, receipts included: an unexplained
-            # small total reads as missing data. Any session without a prompt marker lands
-            # here: every session outside the vault (the global bridge installs no
-            # UserPromptSubmit), and vault sessions recorded before the marker existed or
-            # closed before a prompt was observed.
+            # Out of the ratio, but counted: an unexplained small total reads as missing data.
+            # Sessions outside the vault land here, because the global bridge installs no UserPromptSubmit.
             has_receipt = (row[0], row[1]) in latest
             for counts in windows:
                 counts['without_prompt'] += 1
@@ -1397,9 +1361,8 @@ def _archive_receipt_view(engine, path, expected_hash, _hash):
         out.write(raw)
         out.flush()
         os.fsync(out.fileno())
-    # A recovered hard link retains the old view inode after the canonical
-    # path is replaced. Keep its proven path beside the archive so a rebuilt
-    # SQLite state can still recognize it. The archive bytes stay exact.
+    # A hard link keeps the old inode after the canonical path is replaced. Record its proven
+    # path beside the archive, so a rebuilt SQLite state still recognizes it as a view.
     identity = engine._source_identity(path)
     aliases = []
     for source in sorted(getattr(engine, 'receipt_view_sources', ())):
@@ -1423,9 +1386,7 @@ def _archive_receipt_view(engine, path, expected_hash, _hash):
             out.write(provenance)
             out.flush()
             os.fsync(out.fileno())
-    # The file fsync does not persist its name, or the newly created .archive
-    # entry. Required POSIX directory barriers must succeed before destroying
-    # the original. Windows does not expose directory fsync through this API.
+    # The names must be on disk as well before the original is destroyed.
     from beyin_v3_notes import _fsync_parent
     _fsync_parent(Path(filename))
     _fsync_parent(path)
@@ -1439,9 +1400,8 @@ def _archive_receipt_view(engine, path, expected_hash, _hash):
 def archived_receipt_view_aliases(engine, warnings):
     """Recover proven live alias paths from adjacent archive metadata after state loss.
 
-    The sidecar's archive digest is checked before use. A copied vault may
-    change inode numbers, so unchanged alias bytes at the recorded path are
-    also accepted; unrelated equal-content files at other paths are not.
+    The archive must match its recorded digest, and an alias counts only at its recorded path with
+    unchanged bytes: inode numbers change in a copied vault and are recycled after an unlink.
     """
     aliases = set()
     for root in (engine.root / 'knowledge/v3', engine.root / 'daily/v3', engine.root / 'daily'):
@@ -1482,14 +1442,10 @@ def archived_receipt_view_aliases(engine, warnings):
                     source = item['source']
                     try:
                         _, resolved = engine._scan_path(source)
-                        # Inode numbers can be recycled after unlink. Even an
-                        # identical recorded identity needs unchanged view bytes.
                         if hashlib.sha256(resolved.read_bytes()).hexdigest() == data['sha256']:
                             aliases.add(source)
                     except (ValueError, OSError):
-                        # One missing or unreadable alias must not discard other
-                        # live aliases recorded beside the same archived view.
-                        continue
+                        continue  # the other aliases of the same view still count
             except (ValueError, OSError, UnicodeError, KeyError, TypeError) as exc:
                 warnings.append({'source': relative, 'reason': 'receipt view provenance unreadable: ' + str(exc)})
     return aliases
@@ -1517,9 +1473,7 @@ def _receipt_alias(event_id):
 def _receipt_link(source, event_id):
     """Wikilink to a receipt, shown by its event_id instead of the hash file name (#514).
 
-    Characters that would end or split an Obsidian link become spaces; an id with nothing
-    readable left, or none given for a withheld receipt, keeps the bare link. Obsidian's
-    graph still labels the node by the hash file name, which is the receipt's identity.
+    A withheld receipt, or an id with nothing readable left, keeps the bare link.
     """
     alias = _receipt_alias(event_id)
     return f'[[{source}|{alias}]]' if alias else f'[[{source}]]'
@@ -1537,9 +1491,8 @@ def _missing_receipt_link(source, event_id):
 def _present_receipt_names(engine):
     """Receipt file names on disk for live views; None when the directory cannot be listed.
 
-    An absent or symlinked receipts/ (sync never reads one) has no sources. A transient
-    listing error renders links unchecked instead of rewriting every view as missing;
-    the receipt scan already reports that directory.
+    None renders links unchecked, so a transient error does not rewrite every view as missing.
+    An absent or symlinked receipts/ (sync never reads one) has no sources.
     """
     receipts_dir = engine.root / 'receipts'
     try:
@@ -1689,8 +1642,7 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
             entries.append(f'## {at}\n\n{summary}\n\nSource: {link}\n')
             outcomes.append(f'- {day}: {summary}\n  Source: {link}\n')
         relative = f'daily/{day}.md' if layout == 'flat' else f'daily/v3/{day}.md'
-        # Omit human notes before sync claims desired paths as view provenance.
-        # A human daily must not affect which receipts qualify for the shared index.
+        # A person's own daily note is never claimed as a view; its receipts stay in the outcomes index.
         if include_human_daily or layout != 'flat' or not _human_daily(engine, relative, tracked, warnings):
             desired[relative] = render({'generated': True, 'kind': 'receipt-index'}, '# Recorded outcomes\n\nAgent-authored claims, not independently verified facts.\n\n'+'\n'.join(entries))
     if outcomes:
@@ -1709,8 +1661,7 @@ def _human_daily(engine, relative, tracked, warnings=None):
     if not relative.startswith('daily/') or relative.startswith('daily/v3/'):
         return False
     try:
-        # Path proof must happen even for tracked paths. A symlink or an
-        # unreadable human daily is a skipped source, never a failed vault sync.
+        # Prove the path even of a tracked view: a symlink or unreadable daily is skipped, not a failed sync.
         path = engine._path(relative)
         if relative in tracked or not path.exists():
             return False
@@ -1740,8 +1691,7 @@ def _durable_receipt_quarantine(engine, db, sources, warnings, persist=True):
         directory = engine._path('receipts')
         names = set(os.listdir(directory)) if directory.exists() else set()
     except (ValueError, OSError) as exc:
-        # The first scan might have read all claims before the directory became
-        # inaccessible. It is unsafe to expose them without the marker inventory.
+        # The claims may already be indexed; without the list of markers none may be shown.
         _record_names(db, _PRIVACY_UNAVAILABLE, {'receipts'})
         warnings.append({'source': 'receipts', 'reason': 'receipt quarantine provenance unavailable: ' + str(exc)})
         return False
@@ -1759,8 +1709,7 @@ def _durable_receipt_quarantine(engine, db, sources, warnings, persist=True):
         name = digest + RECEIPT_VIEW_RECEIPT_SUFFIX
         if not proven and ident not in withheld and name not in names:
             continue
-        # An unreadable marker remains fail-closed for this id alone. Its
-        # warning also prevents destroying the remaining live view evidence.
+        # Also withheld when its marker is unreadable; `durable` then keeps the live view as evidence.
         db.execute('INSERT OR IGNORE INTO receipt_view_receipts VALUES (?)', (ident,))
         relative = 'receipts/' + name
         expected = {'schema': 1, 'kind': 'receipt-view-quarantine', 'event_id_sha256': digest}
@@ -1778,9 +1727,8 @@ def _durable_receipt_quarantine(engine, db, sources, warnings, persist=True):
         except (ValueError, OSError, UnicodeError) as exc:
             warnings.append({'source': relative, 'reason': 'receipt quarantine provenance unavailable: ' + str(exc)})
             durable = False
-    # atomic's best-effort directory barrier is insufficient before a view
-    # can be unlinked. Batch the required barriers after all markers, including
-    # receipts/ itself if created here. Windows has no directory fsync API.
+    # atomic only tries to flush the directory. Before a view may be removed it must have worked,
+    # also for receipts/ itself if created here.
     if persist and checked_marker:
         from beyin_v3_notes import _fsync_parent
         try:
@@ -1798,11 +1746,9 @@ def quarantine_receipt_view_history(engine, db, sources, warnings, *, persist=Tr
     A per-source event cutoff survives view retirement, but does not ban a future
     ordinary note reusing that source or id after projection provenance is gone.
     """
-    # Receipt summaries that referred to a claimed view must not become public
-    # merely because that view is retired or an ordinary note reuses its path.
-    # Canonical view paths are also recognizable from immutable receipt refs
-    # after a database reset, when prior tracking rows no longer exist. Flat
-    # paths require sources evidence; their names alone also fit human notes.
+    # A summary that referred to a view must not become public because the view is retired or a note
+    # reuses its path. After a database reset the refs still show canonical view paths; a flat path
+    # needs evidence in `sources`, because its name also fits a person's daily note.
     db.execute('CREATE TABLE IF NOT EXISTS receipt_view_receipts(id TEXT PRIMARY KEY)')
     durable = _durable_receipt_quarantine(engine, db, sources, warnings, persist)
     if not sources:
@@ -1821,9 +1767,7 @@ def _adopt_stale_receipt_views(engine, db, desired, _hash):
     """Recover stale ownership without calling possibly edited bytes engine-authored."""
     discovered = dict(getattr(engine, 'discovered_receipt_views', {}))
     tracked = {row[0] for row in receipt_view_rows(db)}
-    # A state built by the original flat-layout code may already have saved
-    # its orphan as an alias. Such paths bypass _scan's metadata parsing; prove
-    # the header here as well, without treating all alias paths as owned views.
+    # _scan does not parse a path already known as an alias, so its header is proved here.
     for relative in getattr(engine, 'receipt_view_sources', ()):
         if (relative in desired or relative in tracked or relative in discovered or
                 not is_receipt_view_source(relative, proven=True)):
@@ -1842,32 +1786,27 @@ def _adopt_stale_receipt_views(engine, db, desired, _hash):
     for relative, observed_hash in discovered.items():
         if relative in desired:
             continue
-        # Metadata proves an orphan belongs to receipt projections; it does
-        # not prove its present bytes were never edited. Only an exact match
-        # to the opposite layout's deterministic output permits clean removal.
+        # The header proves a view, not that nobody edited it. Only an exact match with the
+        # deterministic output of the other layout permits clean removal.
         alternate = _other_layout(relative)
         expected = desired.get(alternate)
         if expected is None and alternate is not None and not layout_off:
-            # A human-owned target is absent from the write plan, but its
-            # deterministic receipt bytes can still prove the old view unchanged.
+            # A person's note at the target keeps it out of the plan; its receipts can still prove the old view.
             if comparison_views is None:
                 comparison_views = _receipt_view_contents(engine, db, include_human_daily=True)
             expected = comparison_views.get(alternate)
-        # Both the legacy raw render and the LF projection are deterministic.
-        # Compare the observed raw hash; normalizing unknown bytes grants no ownership.
+        # Older releases wrote the render without LF normalization. The observed bytes are never normalized.
         owned_hash = observed_hash if expected is not None and observed_hash in (
             _hash(expected), _hash(_receipt_lf(expected))) else ''
         db.execute(f'INSERT OR IGNORE INTO {_receipt_view_table(relative)} VALUES (?,?)', (relative, owned_hash))
 
 
 def _receipt_view_matches(engine, db, relative, raw, tracked, _hash):
-    """Prove newline-only drift against the last raw hash, including legacy mixed EOLs.
+    """Whether only line endings changed since this engine wrote the view.
 
-    Links only select a candidate. Neither links nor generated metadata grant
-    ownership: its complete deterministic bytes must still match the saved hash.
-    A view saved by a released engine (V3.10-V3.12) is rebuilt in that format,
-    then replaced with the current one. Missing receipts, changed timezone or
-    another rendering, and unknown history fail closed.
+    The links in it only select receipts. Ownership needs the complete deterministic bytes of those
+    receipts, in today's format or that of V3.10-V3.12, to match the saved hash. Missing receipts,
+    a changed timezone or any other rendering fail closed.
     """
     if not tracked:
         return False
@@ -1918,8 +1857,7 @@ def project_receipts(engine, db, warnings=None, recover_views=False, recovered=N
     _record_unreadable_sources(engine, db)
     _prepare_receipt_views(db)
     if not allow_view_writes:
-        # Indexing and context gates can still commit. Keep the last live
-        # provenance until the marker can be saved, then retry on the next sync.
+        # The live view is the last provenance until the marker can be saved; the next sync retries.
         refresh_gaps(engine, db)
         return []
     if desired is None:
@@ -1931,8 +1869,7 @@ def project_receipts(engine, db, warnings=None, recover_views=False, recovered=N
         # A note may have appeared since the desired view plan was built.
         if _human_daily(engine, relative, tracked_views, warnings):
             continue
-        # Keep the renderer's legacy bytes for exact provenance reconstruction;
-        # only the generated output is canonicalized, never receipt sources or rows.
+        # Only the written file is normalized; the renderer's own bytes prove the views of older releases.
         content = _receipt_lf(content)
         path = engine._path(relative)
         raw = path.read_bytes() if path.exists() else None
@@ -2058,8 +1995,7 @@ def is_distillation_path_excluded(relative):
 
 def is_distilled_note(relative):
     relative = relative.replace('\\', '/')
-    # A .MD note is read by sync (scan_skips_file folds the case), so it is distilled knowledge too;
-    # an old INDEX.MD or LOG.MD seed stays a seed.
+    # sync reads a .MD note too, and an old INDEX.MD or LOG.MD seed stays a seed.
     folded = relative.casefold()
     return (relative.startswith(DISTILLATION_ROOTS) and folded.endswith('.md') and
             not is_distillation_path_excluded(relative))

@@ -1,60 +1,29 @@
 """Bounded local state growth (#585): event snapshots, stale temp files and free pages.
 
-Every real record change appends a full snapshot to the `events` table, so a vault
-that is edited daily, or reindexed by an upgrade, grows that table without bound.
-Its readers need little of it: `history` reads one record's snapshots, the
-receipt-view quarantine stores only MAX(sequence) as a cutoff, the updater checks
-the table's columns, and sync, receipts, doctor and usage reports never read old
-rows. Retention therefore keeps
+Every real record change appends a full snapshot to the `events` table. Its readers need little of it
+(`history` reads one record's snapshots, the receipt-view quarantine MAX(sequence)), so retention keeps
 
-- the newest event of every record that still exists (exactly what a fresh sync
-  of the same vault writes), so `history` of a current record is never empty,
-- at most EVENTS_PER_RECORD newest events of each record, and only while they are
-  younger than EVENT_RETENTION_DAYS; a deleted record keeps its trail, ending in
-  the `delete` event, for that window,
+- the newest event of every record that still exists, so `history` of a current record is never empty,
+- at most EVENTS_PER_RECORD newest events of each record, and only while they are younger than
+  EVENT_RETENTION_DAYS; a deleted record keeps its trail, ending in the `delete` event, for that window,
 - the newest row of the table, so MAX(sequence) never moves back.
 
-The table has no time column, and adding one would change the schema that an
-older release reads after a rollback. Age comes from sequence marks instead: at
-most once a day the current MAX(sequence) is saved with the time in `metadata`.
-An event at or below a mark saved EVENT_RETENTION_DAYS ago is at least that old.
-Events written before the first mark count as new for one full window.
+The table has no time column, and adding one would change the schema that an older release reads after
+a rollback. Age comes from sequence marks instead: at most once a day the current MAX(sequence) is
+saved with the time in `metadata`. An event at or below a mark saved EVENT_RETENTION_DAYS ago is at
+least that old. Events written before the first mark count as new for one full window.
 
-Pruning runs in bounded batches on the existing SQLite writer lock, from the
-background queue worker after a successful drain (never from a worker the prompt
-or session-start hook is waiting for), at most once a day once the backlog is
-gone. It never reads the vault. VACUUM rewrites the whole file and needs an
-exclusive lock, so it runs only from the explicit `beyin.py state-compact`
-command, which also switches the file to incremental auto-vacuum; after that, and
-for every index created by this release, the worker returns a bounded number of
-free pages to the file system.
+Pruning runs in bounded batches from the background queue worker, never from one that a prompt or
+session-start hook is waiting for, and never reads the vault. VACUUM rewrites the whole file under an
+exclusive lock, so it runs only from `beyin.py state-compact`, which also switches the file to
+incremental auto-vacuum; from then on the worker returns a bounded number of free pages.
 
-Stale temp files are removed only in the state root and its own folders, only
-when their names match a temp name this runtime itself writes there, and only when
-they are older than TEMP_MAX_AGE_SECONDS.
-
-A vault write stages its bytes beside the target and renames them into place; a process
-killed before the rename leaves that staging copy, a full copy of the note, in the vault.
-Only `state-compact` removes them (the worker never reads the vault), under the vault writer
-lock: only this engine's exact temp names, only in the folders it writes (fixed engine folders,
-folders of indexed sources and receipt views, sources of pending journal entries; never a walk
-of the vault), only regular entries of this user that are not links and are older than
-VAULT_TEMP_MAX_AGE_SECONDS.
-
-Antigravity's once-per-conversation markers (`antigravity-sessions/<sha256>.json`, #903)
-and deferred post-edit notices (`antigravity-notices/<sha256>.json`) are per-session state
-like the dedupe, parallel-session and context-fill files, and go after the same day
-(SESSION_MARKER_MAX_AGE_SECONDS, by modification time). A conversation idle longer than
-that gets its opening once more, the behaviour before the marker existed.
-The folder's `key.json` (the prompt digest key) is never removed.
-
-The receipt reminder keeps up to seven small files per session (`receipt-reminders/<sha256>.done`,
-`.edited`, ...). They go after EVENT_RETENTION_DAYS without a change; the person's [kaydetme] never does.
-
-Expired Jev score entries (#772) go the same way: `<state>/.cache/jev/<sha256>.json`
-is replaced only when the same request returns, so entries of requests that never
-repeat stayed forever. `cache_ttl` is validated to at most JEV_CACHE_MAX_AGE_SECONDS,
-so a file older than that can never be a cache hit under any accepted configuration.
+Temp files, markers and cache entries go only by exact name, in the folders this runtime writes, and by
+age. In the vault, `state-compact` alone removes the staging copy that a killed write left beside its
+target, under the vault writer lock and in the folders the engine writes; it never walks the vault.
+Never removed: `antigravity-sessions/key.json` (the prompt digest key) and a person's [kaydetme]. A
+conversation whose marker aged out gets its opening once more. A Jev score older than the largest
+accepted `cache_ttl` (JEV_CACHE_MAX_AGE_SECONDS) can never be a cache hit.
 """
 from contextlib import closing, contextmanager
 import json
@@ -86,10 +55,8 @@ CHECK_KEY = 'state_retention_last_check'
 HOLD_KEY = 'event_retention_hold'
 AUTO_VACUUM = {0: 'none', 1: 'full', 2: 'incremental'}
 
-# Temp names this runtime writes into the state root: beyin_v3_hook.atomic's
-# "<name>.<uuid4 hex>.tmp", and tempfile.mkstemp/NamedTemporaryFile names
-# (prefix + 8 characters of [a-z0-9_]) of the writers whose targets live there. Every writer now goes
-# through beyin_v3_files.write_file (`_WRITE_TEMP`); the other names are what older releases left.
+# Temp names in the state root. Every writer now goes through beyin_v3_files.write_file (`_WRITE_TEMP`);
+# the other names are what older releases left.
 _WRITE_TEMP = re.compile(r'\.beyin-[a-z0-9_]{8}')
 _ROOT_TEMP = re.compile(
     r'(?:hook-(?:error|health)|passage-warm)\.json\.[0-9a-f]{32}\.tmp'
@@ -111,11 +78,8 @@ _FOLDER_TEMP = {
     'markdown-journal': re.compile(r'\.beyin-[a-z0-9_]{8}'),
 }
 
-# Temp names the engine's own vault writers stage beside their target:
-# beyin_v3_sync.atomic (".beyin-" + 8), a new or Windows note from beyin_v3_note_metadata.staged_note
-# (".beyin-note-" + 8 + ".tmp"), the lint MOC writer, the vault-root settings writers and yakala cards.
-# A replacement on POSIX stages in a private ".beyin-note-" + 8 folder that holds one
-# "[.]beyin-note-" + 8 + ".tmp" file. A process killed before its rename leaves these behind.
+# Temp names the engine's vault writers stage beside their target. A note replaced on POSIX is staged
+# in a private folder (_VAULT_STAGE_DIR) that holds one file (_VAULT_STAGE_FILE).
 _VAULT_TEMP = re.compile(
     r'\.beyin-[a-z0-9_]{8}'
     r'|\.beyin-(?:note|moc)-[a-z0-9_]{8}\.tmp'
@@ -321,9 +285,7 @@ def _incremental_vacuum(db):
         return 0
     free = db.execute('PRAGMA freelist_count').fetchone()[0]
     count = min(int(free), INCREMENTAL_VACUUM_PAGES)
-    # Python 3.11 steps a row-less PRAGMA once, and one step frees one page, so
-    # incremental_vacuum(N) freed a single page there; 3.14 runs it to completion.
-    # One page per statement frees exactly `count` on both.
+    # Python 3.11 steps a row-less PRAGMA once, so incremental_vacuum(N) would free a single page there.
     for _ in range(count):
         db.execute('PRAGMA incremental_vacuum(1)')
     return count
@@ -516,8 +478,7 @@ def _stale_vault_entries(store, now):
 def stale_vault_temp_files(store, now=None):
     """Staging copies a killed vault write left beside its target; a staging folder counts once.
 
-    Only this engine's exact temp names, only in the folders it writes, only regular entries of
-    this user that are not links and are older than VAULT_TEMP_MAX_AGE_SECONDS."""
+    Only regular entries of this user that are not links and are older than VAULT_TEMP_MAX_AGE_SECONDS."""
     now = time.time() if now is None else now
     return [path for path, _ in _stale_vault_entries(store, now)]
 
@@ -569,8 +530,8 @@ def sweep_vault_temp_files(store, now=None, timeout=VAULT_SWEEP_LOCK_SECONDS):
 def jev_cache_directory(state):
     """Lock an anchored POSIX cache directory; unsupported platforms fail closed.
 
-    Lock is shared with the Jev publisher. No lock file is created. Opening each
-    child relative to its parent prevents a swapped directory redirecting deletes.
+    The lock is shared with the Jev publisher. Opening each child relative to its parent
+    keeps a swapped directory from redirecting deletes.
     """
     if os.name != 'posix' or not hasattr(os, 'O_NOFOLLOW'):
         yield None
@@ -604,8 +565,7 @@ def _expired_jev_names(fd, now):
             info = os.stat(name, dir_fd=fd, follow_symlinks=False)
             if not stat.S_ISREG(info.st_mode) or now - info.st_mtime <= JEV_CACHE_MAX_AGE_SECONDS:
                 continue
-            # The client uses created_at, not mtime. Copies/restores may preserve
-            # an old mtime; never remove an entry still usable by that client.
+            # The client goes by created_at; a copy or restore may keep an old mtime.
             item = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
             with os.fdopen(item, 'rb') as stream:
                 current = os.fstat(stream.fileno())
