@@ -391,6 +391,40 @@ class ProjectScopesTest(unittest.TestCase):
         with redirect_stderr(io.StringIO()):
             self.assertIsNone(projects.resolve_active_project(self.vault, other))
 
+    def test_blocked_folder_never_falls_back_to_project_folder_name(self):
+        # A folder blocked by a skipped/conflicting entry must return None instead of
+        # falling through to the standard parent/name folder fallback (matching record_scope).
+        import beyin_v3_projects as projects
+        alpha = self.vault / 'projects' / 'alpha'
+        alpha_sub = alpha / 'sub'
+        beta = self.vault / 'projects' / 'beta'
+        alpha_sub.mkdir(parents=True)
+        beta.mkdir(parents=True)
+
+        cases = (
+            ('duplicate_entry', {'folders': {'projects/alpha': 'one', 'projects/alpha/': 'two'}}),
+            ('parent_plus_empty_child', {'folders': {'projects': 'parent', 'projects/alpha': ''}}),
+            ('whole_vault_dot', {'folders': {'.': 'oops'}}),
+        )
+        for label, data in cases:
+            with self.subTest(case=label):
+                self.scopes(data)
+                with redirect_stderr(io.StringIO()):
+                    scopes = projects.read_project_scopes(self.vault)
+                    self.assertIs(
+                        runtime.record_scope({'source': 'projects/alpha/note.md'}, scopes),
+                        runtime.BLOCKED_SCOPE,
+                    )
+                    self.assertIsNone(projects.resolve_active_project(self.vault, alpha))
+                    self.assertIsNone(projects.resolve_active_project(self.vault, alpha_sub))
+
+        # Control: a longer valid nested mapping still wins over a blocked ancestor.
+        self.scopes({'folders': {'projects': 'parent', 'projects/alpha': '', 'projects/alpha/sub': 'sub'}})
+        with redirect_stderr(io.StringIO()):
+            self.assertIsNone(projects.resolve_active_project(self.vault, alpha))
+            self.assertEqual(projects.resolve_active_project(self.vault, alpha_sub), 'sub')
+            self.assertEqual(projects.resolve_active_project(self.vault, beta), 'parent')
+
     def test_project_scope_list_and_doctor_name_skipped_entries(self):
         import importlib.util
         import beyin_v3_projects as projects

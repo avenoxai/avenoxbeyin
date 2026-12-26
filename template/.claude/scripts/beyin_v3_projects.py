@@ -547,7 +547,9 @@ def resolve_active_project(vault, cwd):
             if target == folder or target.startswith(folder + "/"):
                 if len(folder) > blocked:
                     return project
-                break
+                return None
+        if blocked >= 0:
+            return None
 
     parts = rel_path.split("/")
     if len(parts) >= 2 and is_project_parent_folder(parts[0], vault_root):
