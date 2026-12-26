@@ -2942,8 +2942,12 @@ class SyncEngine:
                 today = datetime.now(timezone.utc).astimezone().strftime('%Y-%m-%d')
                 try:
                     # A timestamp of today says more than the day, and recency would rank the bare day below it.
-                    _check_task_dates({'updated_at': metadata['updated_at']})
-                    current = metadata['updated_at'][:10] >= today
+                    from beyin_v3 import iso_date_text
+                    written = iso_date_text(metadata['updated_at'])
+                    if written is None:
+                        raise ValueError('updated_at is not a valid date')
+                    _check_task_dates({'updated_at': written})
+                    current = written[:10] >= today
                 except ValueError:
                     current = False
                 if not current:

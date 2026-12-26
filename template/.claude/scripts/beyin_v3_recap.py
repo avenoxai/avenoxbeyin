@@ -362,8 +362,9 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
 def _parse_iso_day(raw) -> date | None:
     if not isinstance(raw, str):
         return None
-    val = raw.strip()
-    if len(val) < 10 or not _DAY_RE.match(val[:10]):
+    from beyin_v3 import iso_date_text
+    val = iso_date_text(raw)
+    if val is None or len(val) < 10 or not _DAY_RE.match(val[:10]):
         return None
     try:
         return date.fromisoformat(val[:10])
