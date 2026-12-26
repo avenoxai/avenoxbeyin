@@ -98,6 +98,9 @@ commands, hook_words = managed.hook_commands, managed.hook_words
 ANTIGRAVITY_EDIT_MATCHER = "^(?:write_file|edit_file|code_action|write_to_file|replace_file_content|multi_replace_file_content)$"
 LEGACY_HOOK_FILES = tuple(name + suffix for name in ("session-start", "session-end", "pre-compact", "prompt-counter") for suffix in (".sh", ".ps1"))
 LEGACY = tuple(".claude/hooks/" + name for name in LEGACY_HOOK_FILES)
+# Where a hook entry can start one of them: V2 rendered them for each client.
+LEGACY_ENTRIES = tuple(root + name for root in (".claude/hooks/", ".codex/hooks/", ".agents/hooks/")
+                       for name in LEGACY_HOOK_FILES)
 LEGACY_RUNNERS = LEGACY + (".claude/scripts/flush.py", ".claude/scripts/compile.py")
 STARTER_SKILLS = ("beyin", "beyin-doktor", "beyin-guncelle")
 # The untouched starter skills an install without a state record may replace, at every skill root: the
@@ -524,6 +527,10 @@ EMBEDDED_SKILLS = ((AUDIT_SKILL, AUDIT_SKILL_TEXT), (DATA_PULL_SKILL, DATA_PULL_
 V3_HOOK_RUNNER = ".claude/scripts/beyin_v3_hook.py"
 
 
+def _is_runner(word, path):
+    return word == path or word.endswith("/" + path)
+
+
 def _names_vault(prefix, vault, resolve=True):
     """True when the text before a runner's `.claude/...` names this vault: the project-dir
     variable, a path relative to the project folder, or an absolute path to the vault itself
@@ -553,22 +560,19 @@ def beyin_runner(text, vault, kept=(), legacy=True, resolve=True):
     runner is retired when it is this vault's; another location only when the file is gone and
     the path has the shape V2's Codex renderer wrote (absolute .codex/hooks, or .ps1 on Windows).
     With resolve=False nothing on disk is read (no links, no existence): uninstall asks that way."""
-    roots = (".claude/hooks/", ".codex/hooks/", ".agents/hooks/") if legacy else ()
     for word in hook_words(text):
-        if word == V3_HOOK_RUNNER or word.endswith("/" + V3_HOOK_RUNNER):
+        if _is_runner(word, V3_HOOK_RUNNER):
             return word, _names_vault(word[:-len(V3_HOOK_RUNNER)], vault)
-        for root in roots:
-            for name in LEGACY_HOOK_FILES:
-                runner = root + name
-                # A kept runner stays wired: the user chose to run it next to V3, so its entry is theirs.
-                if runner in kept or not (word == runner or word.endswith("/" + runner)):
-                    continue
-                prefix = word[:-len(runner)]
-                if _names_vault(prefix, vault, resolve):
-                    return word, True
-                absolute = prefix.startswith("/") or re.match(r"[A-Za-z]:/", prefix)
-                if resolve and absolute and (root == ".codex/hooks/" or name.endswith(".ps1")) and _gone(word):
-                    return word, False
+        for runner in LEGACY_ENTRIES if legacy else ():
+            # A kept runner stays wired: the user chose to run it next to V3, so its entry is theirs.
+            if runner in kept or not _is_runner(word, runner):
+                continue
+            prefix = word[:-len(runner)]
+            if _names_vault(prefix, vault, resolve):
+                return word, True
+            absolute = prefix.startswith("/") or re.match(r"[A-Za-z]:/", prefix)
+            if resolve and absolute and (runner.startswith(".codex/") or runner.endswith(".ps1")) and _gone(word):
+                return word, False
     return None
 
 
@@ -618,11 +622,9 @@ def retired_handlers(original, installed):
     original that the installed file no longer holds. Uninstall reads this instead of asking the
     file system again, so a volume mounted, a file restored or a link removed in between cannot
     turn a retired handler into a user deletion (or a kept one into Beyin's)."""
-    runners = [V3_HOOK_RUNNER] + [root + name for root in (".claude/hooks/", ".codex/hooks/", ".agents/hooks/")
-                                  for name in LEGACY_HOOK_FILES]
     def runner(handler):
         words = hook_words(handler_text(handler)) + hook_words(encoded_script(handler.get("command", "")))
-        return any(word == path or word.endswith("/" + path) for word in words for path in runners)
+        return any(_is_runner(word, path) for word in words for path in (V3_HOOK_RUNNER, *LEGACY_ENTRIES))
     key = lambda handler: json.dumps(handler, sort_keys=True)
     still = {key(h) for h in _hook_handlers(installed) if isinstance(h, dict)}
     return {key(h) for h in _hook_handlers(original) if isinstance(h, dict) and key(h) not in still and runner(h)}
@@ -1320,14 +1322,13 @@ def vault_rebind(vault, state, manifest, allowed):
     bound = installed_vault(state, vault) if allowed else recorded_vault(state)
     if bound is None or bound == str(vault):
         return None
-    old = Path(bound)
-    if not allowed and _same_spelling(bound, vault):
-        return None  # this folder under another case or Unicode form; the index accepts it as it is
     if not allowed:
+        if _same_spelling(bound, vault):
+            return None  # this folder under another case or Unicode form; the index accepts it as it is
         raise ValueError("State is bound to another vault path: " + bound + " (this install: " + str(vault) +
                          "). If this vault was moved or renamed here, rerun with --rebind-state; "
                          "see https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md")
-    if not old.is_absolute():
+    if not Path(bound).is_absolute():
         raise ValueError("Rebind refused: the recorded vault path " + bound + " is not an absolute path on this "
                          "machine; this state was not created here")
     if state_in_use_elsewhere(bound, vault, state):
@@ -2115,7 +2116,7 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
         # A managed file that already holds the planned bytes (line endings aside) has nothing to
         # lose: another machine synced it here (#112, #189), so this install's record differs.
         # Any other byte, BOM or whitespace included, still goes through the conflict check.
-        already = planned[name] is not None and line_endings_only(planned[name], current)
+        already = line_endings_only(planned[name], current)
         if path in deleted:
             if planned[name] is not None: restored.append(name)
         elif item and current is None and restore_deleted and name not in USER_REGION_FILES:
@@ -2131,7 +2132,7 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
             else:
                 conflicts.append("Reinstall conflict: managed file changed " + name +
                                  " (" + conflict_case(current) + ")")
-        elif not item and current is not None and not line_endings_only(planned[name], current):
+        elif not item and current is not None and not already:
             legacy = (current_hash in legacy_skill_hashes.get(name, ()) or
                       stock_legacy_runner(name, current_hash, legacy_hashes.get(name)))
             if name not in USER_REGION_FILES and name != ".beyin-version" and not legacy:
@@ -2250,12 +2251,8 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
     for name, content in planned.items():
         if name == PERSON_TEMPLATE_PATH or name in removed: continue
         if "agents_block" in user_excluded and name in ("AGENTS.md", "CLAUDE.md"): continue
-        record = manifest["files"].get(name, {})
-        if "original" in record:
-            original = record["original"]
-        else:
-            path = vault / name
-            original = encode(path.read_bytes() if path.exists() else None)
+        record, path = manifest["files"].get(name, {}), vault / name
+        original = record["original"] if "original" in record else encode(path.read_bytes() if path.exists() else None)
         next_manifest["files"][name] = {"original": original, "installed_hash": digest(content), "installed_content": encode(content)}
     # An in-vault link to a managed skill carries the target's bytes; renew its record with the target's so
     # the mirror never keeps the previous release's hash (#1101).
@@ -2272,14 +2269,11 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
         # record names them too: an encoded Windows command shows no runner path.
         next_manifest["commands"] = list(dict.fromkeys(next_manifest["commands"] + manifest.get("commands", [])))
     next_manifest["version"] = version
-    if kept:
-        next_manifest["kept_legacy"] = kept
-    else:
-        next_manifest.pop("kept_legacy", None)
-    if user_excluded:
-        next_manifest["excluded_components"] = sorted(user_excluded)
-    else:
-        next_manifest.pop("excluded_components", None)
+    for key, value in (("kept_legacy", kept), ("excluded_components", sorted(user_excluded))):
+        if value:
+            next_manifest[key] = value
+        else:
+            next_manifest.pop(key, None)
     # New modules land first and withdrawn ones go last: an install or update that stops half way
     # never leaves a module beside it without the new one it imports.
     planned = dict(sorted(planned.items(), key=lambda item: 1 if not item[0].startswith('.claude/scripts/')
