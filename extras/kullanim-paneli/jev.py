@@ -5,6 +5,7 @@ Durum: salt okunur jev.json / jev.disabled denetimi; sağlayıcı kimliğine (en
 """
 from datetime import datetime
 import json
+import math
 import os
 from pathlib import Path
 import time
@@ -37,7 +38,18 @@ def _median(values):
 
 
 def _num(value):
-    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
+
+
+def _local_dt(value):
+    """Epoch saniyesini yerel datetime'a çevirir; bozuk, sonlu olmayan veya aralık dışı değerde None."""
+    ts = _num(value)
+    if ts is None:
+        return None
+    try:
+        return datetime.fromtimestamp(ts)
+    except (OSError, OverflowError, ValueError, TypeError):
+        return None
 
 
 class DosyaHatasi(Exception):
@@ -59,7 +71,7 @@ def read_calls(state):
             row = json.loads(line)
         except (ValueError, RecursionError):
             continue
-        if isinstance(row, dict) and _num(row.get('at')) is not None and row.get('purpose'):
+        if isinstance(row, dict) and _local_dt(row.get('at')) is not None and row.get('purpose'):
             calls.append(row)
     return calls
 
@@ -158,7 +170,7 @@ def _cost(inp, out, price):
     total = inp * price['input'] / 1e6
     if out and price['output'] is not None:
         total += out * price['output'] / 1e6
-    return total
+    return total if math.isfinite(total) else None
 
 
 def _bucket():
@@ -187,11 +199,14 @@ def summary(state, cli=None, days=DAYS, now=None, day=None, hour=None, price_pat
     first = today.fromordinal(today.toordinal() - days + 1)
     price = load_price(price_path=price_path)
     calls = read_calls(state)
-    window = [c for c in calls if first <= datetime.fromtimestamp(c['at']).date() <= today]
+    window = []
+    for c in calls:
+        dt = _local_dt(c['at'])
+        if dt is not None and first <= dt.date() <= today:
+            window.append((c, dt))
     per_day, per_hour = {}, {}
     purposes = set()
-    for c in window:
-        dt = datetime.fromtimestamp(c['at'])
+    for c, dt in window:
         purpose = str(c.get('purpose') or '?')
         purposes.add(purpose)
         row = per_day.setdefault(dt.strftime('%Y-%m-%d'), {**_bucket(), 'amac': {}})
@@ -204,10 +219,8 @@ def summary(state, cli=None, days=DAYS, now=None, day=None, hour=None, price_pat
         gunluk.append(_finish({'gun': d, **(per_day.get(d) or {**_bucket(), 'amac': {}})}, price))
     saatlik = [_finish({'saat': h, **(per_hour.get(h) or _bucket())}, price) for h in range(24)]
 
-    def selected(c):
-        dt = datetime.fromtimestamp(c['at'])
-        return (not day or dt.strftime('%Y-%m-%d') == day) and (hour is None or dt.hour == hour)
-    sel = [c for c in window if selected(c)]
+    sel = [c for c, dt in window
+           if (not day or dt.strftime('%Y-%m-%d') == day) and (hour is None or dt.hour == hour)]
     by_purpose = {}
     for c in sel:
         _fill(by_purpose.setdefault(str(c.get('purpose') or '?'), _bucket()), c)
@@ -251,7 +264,7 @@ def summary(state, cli=None, days=DAYS, now=None, day=None, hour=None, price_pat
         'cache_oran': hits / n if n else None,
         'input_token': inp,
         'output_token': out,
-        'output_kayitli': any(_num(c.get('output_tokens')) is not None for c in window),
+        'output_kayitli': any(_num(c.get('output_tokens')) is not None for c, _ in window),
         'usd': _cost(inp, out, price),
         'fiyat_var': price['input'] is not None,
         'fiyat': {'input': price['input'], 'output': price['output'], 'dosya': PRICE_NAME},
