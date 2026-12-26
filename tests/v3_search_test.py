@@ -1,0 +1,293 @@
+"""The search (beyin_v3_search.py): right note, silence, privacy, and an index that repairs itself."""
+from pathlib import Path
+from contextlib import closing
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
+import beyin_v3 as runtime  # noqa: E402
+import beyin_v3_search as core  # noqa: E402
+from beyin_v3_evidence import delivered_ranges  # noqa: E402
+
+LONG = "\n".join(f"Satır {n}: bugün atölyede olağan işler, kayda değer bir şey yok." for n in range(60))
+NOTES = {
+    "a.md": "Kombi bakımı 14 Mart'ta, usta Selami, 1.800 lira tuttu.",
+    "b.md": "Bisiklet zinciri yağlandı, arka fren balatası bitmek üzere.",
+    "c.md": LONG + "\nYedek anahtar komşu Nermin'de duruyor.\n" + LONG,
+    "gizli.md": "Kombi bakımı için gizli hesap parolası turkuaz.",
+}
+
+
+class SearchTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="v3-search-")
+        self.addCleanup(self.tmp.cleanup)
+        self.vault = Path(self.tmp.name) / "vault"
+        self.vault.mkdir()
+        self.store = runtime.MemoryStore(Path(self.tmp.name) / "state", self.vault)
+        self.addCleanup(self.store.close)
+        for source, text in NOTES.items():
+            self.write(source, text, visibility="private" if source == "gizli.md" else "internal")
+
+    def write(self, source, text, **fields):
+        (self.vault / source).write_text(text, encoding="utf-8")
+        self.store.ingest({"id": source[:-3], "source": source, "text": text, "facts": {}, "kind": "note",
+                           "status": "active", "updated_at": "2026-10-11T10:00:00Z", "visibility": "internal", **fields})
+
+    def ids(self, query, strict=True, **options):
+        found = self.store.context_for("claude", query, strict=strict, explicit=not strict, **options)
+        return [r["id"] for r in found["records"]]
+
+    def sql(self, *statements):
+        with closing(sqlite3.connect(self.store.state_dir / core.INDEX)) as db, db:
+            return [db.execute(statement).fetchall() for statement in statements]
+
+    def test_the_right_note_first_and_silence_otherwise(self):
+        self.assertEqual(self.ids("kombi bakımı ne zamandı"), ["a"])
+        self.assertEqual(self.ids("KOMBİ BAKIMI kaça mal oldu"), ["a"])
+        for prompt in ("tamam, devam", "teşekkürler", "bana bir python fonksiyonu yaz"):
+            self.assertEqual(self.ids(prompt), [])
+
+    def test_a_passage_with_its_place_in_the_note(self):
+        found = self.store.context_for("claude", "yedek anahtar komşu kimde", strict=True)
+        self.assertEqual([r["id"] for r in found["records"]], ["c"])
+        self.assertIn("Nermin", found["records"][0]["text"])
+        self.assertLess(len(found["records"][0]["text"]), 3 * core.PASSAGE + 10)
+        ranges = delivered_ranges(found.evidence["c"], found["records"][0])
+        self.assertEqual("".join(NOTES["c.md"][start:end] for start, end in ranges), found["records"][0]["text"])
+
+    def test_private_notes_need_the_private_audience(self):
+        for strict in (True, False):
+            self.assertNotIn("gizli", self.ids("kombi bakımı gizli parola", strict))
+            self.assertIn("gizli", self.ids("kombi bakımı gizli parola", strict, audience="private"))
+
+    def test_a_superseded_or_changed_note_is_not_delivered(self):
+        self.write("yeni.md", "Kombi bakımı artık 20 Nisan'da.", supersedes="a")
+        self.assertEqual(self.ids("kombi bakımı ne zamandı"), ["yeni"])
+        (self.vault / "yeni.md").write_text("Başka bir şey.", encoding="utf-8")
+        self.assertEqual(self.ids("kombi bakımı ne zamandı"), [])
+
+    def test_what_happens_while_it_searches_is_seen_before_delivery(self):
+        def private():
+            (self.vault / "private").mkdir()
+            os.replace(self.vault / "konu", self.vault / "private/konu")
+            try:
+                os.symlink(self.vault / "private/konu", self.vault / "konu", target_is_directory=True)
+            except OSError:
+                pass  # no links here (Windows): the folder is just gone
+        for name, change in (("deleted", lambda: (self.vault / "konu/k.md").unlink()), ("private", private),
+                             ("repository", lambda: (self.vault / "konu/.git").mkdir())):
+            with self.subTest(name):
+                self.setUp()
+                (self.vault / "konu").mkdir()
+                self.write("konu/k.md", "Sauna sobası Oulu'dan geldi.")
+                self.assertEqual(self.ids("sauna sobası oulu"), ["konu/k"])
+                original, calls = self.store._eligible, []
+
+                def eligible(*args, **kwargs):
+                    result = original(*args, **kwargs)
+                    if not calls:
+                        change()
+                    calls.append(1)
+                    return result
+                with patch.object(self.store, "_eligible", eligible):
+                    self.assertEqual(self.ids("sauna sobası oulu"), [])
+                self.assertGreater(len(calls), 1)
+
+    def test_one_letter_wrong_in_the_explicit_search(self):
+        self.assertEqual(self.ids("bisklet zinciri", False)[0], "b")
+
+    def test_a_damaged_file_never_reaches_the_notes(self):
+        wanted, index = self.ids("kombi bakımı ne zamandı"), self.store.state_dir / core.INDEX
+        size = index.stat().st_size
+        for turn, damage in enumerate((b"", b"no database", b"\xa5" * size, index.read_bytes()[:4096] + b"\xa5" * (size - 4096))):
+            with self.subTest(turn):
+                index.write_bytes(damage)
+                self.write(f"d{turn}.md", f"Karavan{turn} aküsü değişti.")
+                self.assertEqual(core.fill(self.store), 0)
+                self.assertEqual(self.ids("kombi bakımı ne zamandı"), wanted)
+                self.assertEqual(self.ids(f"karavan{turn} aküsü")[0], f"d{turn}")
+
+    def test_an_index_of_other_notes_is_not_used(self):
+        self.ids("kombi")
+        other = (self.store.state_dir / core.INDEX).read_bytes()
+        self.write("d.md", "Karavan aküsü değişti.")
+        self.assertEqual(self.ids("karavan aküsü"), ["d"])
+        self.write("e.md", "Sauna sobası.")
+        self.assertEqual(self.ids("sauna sobası"), ["e"])
+        (self.store.state_dir / core.INDEX).write_bytes(other)  # a backup put back beside newer notes
+        self.assertEqual(self.ids("karavan aküsü"), ["d"])
+
+    def test_private_notes_do_not_change_what_others_bring(self):
+        self.write("n1.md", "Nilüfer: ayakkabı numarası 38.")
+        self.write("n2.md", "Nilüfer mavi eşarp istedi.")
+        before = self.ids("Nilüfer kaç numara giyiyordu")
+        for n in range(60):
+            self.write(f"g{n}.md", f"Bugün Nilüfer ile konuştuk, gün {n}.", visibility="private")
+        self.assertEqual(self.ids("Nilüfer kaç numara giyiyordu"), before)
+
+    def test_secrets_in_the_fields_of_a_task_are_masked(self):
+        (self.vault / ".beyin-preferences.json").write_text('{"secret_filter": true}', encoding="utf-8")
+        self.write("s.md", "Kumrular sigortası yenilenecek.", kind="task", next_action="password: Hunter2SuperGizli99")
+        found = self.store.context_for("claude", "Kumrular sigortası", explicit=True)
+        self.assertEqual([r["id"] for r in found["records"]], ["s"])
+        self.assertNotIn("Hunter2", str(found))
+
+    def test_two_pythons_share_one_index(self):
+        self.assertEqual(core.fill(self.store), 0)
+        found = subprocess.run([sys.executable, "-c", "import sys, unicodedata; unicodedata.unidata_version = '1.0'; "
+                                "sys.path.insert(0, sys.argv[1]); import beyin_v3_search; print(beyin_v3_search.VERSION)",
+                                str(ROOT / "template/.claude/scripts")], capture_output=True, text=True)
+        self.assertEqual(found.stdout.strip(), core.VERSION, found.stderr)
+        with core._open(self.store, "ro") as db:
+            self.assertTrue(core._sound(db))
+            self.assertEqual(core._waiting(db), [])
+
+    def test_codes_names_and_grouped_numbers(self):
+        self.write("2026-12-01-GÖREV-42.md", "Cuma günü kapandı.")
+        self.write("karar.md", "D-68: vitrin mavi kalıyor.")
+        self.write("teklif.md", "Çatı teklifi 18.500 lira.")
+        self.assertEqual(self.ids("GÖREV-42 bitti mi"), ["2026-12-01-GÖREV-42"])
+        self.assertEqual(self.ids("D-68'i hatırlat"), ["karar"])
+        self.assertEqual(self.ids("d68 neydi"), ["karar"])
+        self.assertEqual(self.ids("teklif 18500 müydü"), ["teklif"])
+
+    def test_everyday_words_alone_bring_nothing(self):
+        self.write("gun.md", "Bugün akşam geldim, sonra tamam dedim, yarın bakarım.")
+        for prompt in ("bugün akşam geldim", "tamam sonra bakarım", "yarın gelsene akşam"):
+            self.assertEqual(self.ids(prompt), [], prompt)
+
+    def test_the_project_and_the_name_of_its_note(self):
+        (self.vault / "bahce").mkdir()
+        self.write("bahce/kararlar.md", "Çit yeşil boyanacak.", project="lale-bahce")
+        self.assertEqual(self.ids("Lale Bahçe kararlar", project="lale-bahce"), ["bahce/kararlar"])
+        self.assertEqual(self.ids("Lale Bahçe", project="lale-bahce"), [])
+
+    def test_pasted_text_needs_more_than_common_words(self):
+        for n in range(8):
+            self.write(f"n{n}.md", f"rapor ekip toplantı bütçe karar tarih plan{n}")
+        paste = "rapor ekip toplantı bütçe karar tarih " + " ".join(f"yapıştırılan{chr(97 + n % 26)}{n}" for n in range(130))
+        self.assertEqual(self.ids(paste), [])
+        self.assertEqual(self.ids(paste + " bisiklet zinciri arka fren balatası")[:1], ["b"])
+
+    def test_a_spelling_never_tells_a_word_of_a_note_the_reader_may_not_see(self):
+        self.write("x.md", "Zorblatex projesi.", visibility="private")
+        self.write("y.md", "Zorblatey projesi.", project="garaj")
+        for options in ({}, {"project": "ev"}):
+            found = self.store.context_for("claude", "bisiklet zinciri zorblatec", explicit=True, **options)
+            self.assertNotIn("zorblatex", str(found).lower())
+        self.assertNotIn("zorblatey", str(found).lower())
+
+    def test_a_changed_strong_note_does_not_let_a_weak_one_through(self):
+        self.write("aku.md", "Karavan aküsü modeli seçildi: Varta 95 Ah, karavan aküsü modeli kesin.")
+        self.write("tatil.md", LONG[:600] + " Karavan kiralamıştık, çocuklar tren modeli aldı.")
+        question = "karavan aküsü modeli hangisi seçildi, faturaya ne yazacağım, garanti kaç yıl"
+        self.assertEqual(self.ids(question)[0], "aku")
+        (self.vault / "aku.md").write_text("Değişti.", encoding="utf-8")
+        self.assertEqual(self.ids(question), [])
+
+    def test_a_passage_carries_its_own_heading(self):
+        text = "# Araba bakımı\n" + LONG[:800] + "\n```\n# eski ayar\n```\n## Dişçi\nDişçi randevusu Pelin hanımda, salı 15.30.\n"
+        self.write("h.md", text)
+        found = self.store.context_for("claude", "dişçi randevusu pelin", strict=True)["records"][0]["text"]
+        self.assertIn("Dişçi randevusu", found)
+        self.assertLessEqual(found.count("Araba bakımı"), 1)
+        self.assertFalse(found.startswith("eski ayar"), found[:80])
+
+    def test_a_release_that_knows_no_index_writes_and_the_index_follows(self):
+        self.assertEqual(self.ids("kombi bakımı ne zamandı"), ["a"])
+        self.write("d.md", "Kombi bakımı için yedek parça listesi: conta, sensör.")  # every release writes the event
+        self.assertTrue(core.missing(self.store))
+        self.assertIn("d", self.ids("kombi sensör conta"))
+        with closing(sqlite3.connect(self.store.database)) as db, db:  # and one that writes none is seen by the number of notes
+            db.execute("DELETE FROM records WHERE id='d'")
+            self.assertEqual(db.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall(), [])
+        self.assertNotIn("d", self.ids("kombi sensör conta"))
+        self.assertEqual(self.sql("SELECT count(*) FROM notes")[0], [(4,)])
+
+    def test_a_damaged_index_is_built_again(self):
+        wanted = self.ids("kombi bakımı ne zamandı")
+        for damage in ("DROP TABLE postings", "DROP TABLE notes", "UPDATE state SET made_for='another'", "DELETE FROM state",
+                       "UPDATE state SET sequence=99", "UPDATE state SET event='x 1'", "DELETE FROM notes WHERE id='a'"):
+            with self.subTest(damage=damage):
+                self.sql(damage)
+                self.assertEqual(self.ids("kombi bakımı ne zamandı"), wanted)
+
+    def test_a_reader_that_may_not_write_answers_from_memory(self):
+        found = self.store.context_for("claude", "kombi bakımı ne zamandı", strict=True, write_passages=False)
+        self.assertEqual([r["id"] for r in found["records"]], ["a"])
+        self.assertFalse((self.store.state_dir / core.INDEX).exists())
+
+    def test_a_waiting_replacement_does_not_leave_the_old_note_in_use(self):
+        self.ids("kombi")
+        self.write("yeni.md", "Kombi bakımı artık 20 Nisan'da.", supersedes="a")
+        found = self.store.context_for("claude", "kombi bakımı ne zamandı", strict=True, write_passages=False)
+        self.assertEqual(found["records"], [])
+
+    def test_while_a_large_index_is_built_the_command_says_so_and_the_hook_is_silent(self):
+        self.ids("kombi")
+        for n in range(20):
+            self.write(f"n{n}.md", f"Karavan{n} aküsü değişti.")
+        with patch.object(core, "fill", return_value=20):
+            self.assertEqual(self.ids("kombi bakımı ne zamandı"), [])
+            found = self.store.context_for("claude", "kombi bakımı ne zamandı", explicit=True)
+            self.assertEqual((found["records"][0]["id"], found["incomplete"]), ("a", core.INCOMPLETE))
+        self.assertEqual(self.ids("kombi bakımı ne zamandı"), ["a"])
+        self.assertNotIn("incomplete", self.store.context_for("claude", "kombi bakımı", explicit=True))
+
+    def test_what_a_person_asks_for_in_few_words(self):
+        for source, text in {"cm.md": "claude-mem kurulmayacak, sebep: her oturumda ayrı süreç açıyor.", "Klasörler.md": "Klasör düzeni: iş, ev, arşiv.",
+                             "KVKK.md": "Başvuru süresi otuz gün.", "internet.md": "Kurulum cuma sabah 9 oldu.", "cpp.md": "C++ dersi salı akşamı.",
+                             "c.not.md": "Vitamin C damla, sabah.", "dava.md": "Dosya 2026/481: duruşma 4 Mart.", "dava2.md": "Dosya 2026/512: duruşma 9 Mart.",
+                             "kira.md": "Kira artışında m.344/1 uygulanır, tavan yıllık ortalama."}.items():
+            self.write(source, text)
+        for query, wanted in {"claude-mem kurulmalı mı": "cm", "klasör hakkında ne var": "Klasörler", "KVKK notunu göster": "KVKK",
+                              "internet notunu göster": "internet", "2026/481 duruşma ne zaman": "dava", "m.344/1 ne diyordu": "kira"}.items():
+            with self.subTest(query=query):
+                self.assertEqual(self.ids(query), [wanted])
+        self.assertEqual(self.ids("C++", False)[:1], ["cpp"])
+        self.assertEqual(self.ids("2026/999 duruşma ne zaman"), [])
+
+    def test_a_number_alone_finds_notes_in_the_command(self):
+        self.write("kat.md", "Depo 3 numarada.")
+        self.assertEqual(self.ids("3", False)[:1], ["kat"])
+
+    def test_two_wordings_bring_the_notes_of_both(self):
+        self.assertEqual(set(self.ids("bisiklet zinciri", False, also="kombi ustası")), {"a", "b"})
+
+    def test_nobody_gets_an_untrusted_or_rejected_note_and_a_retired_one_only_by_its_status(self):
+        self.write("u.md", "Teleferik ihalesi kazanıldı.", trust="untrusted")
+        self.write("r.md", "Teleferik ihalesi kaybedildi.", kind="inference", status="rejected", rejected_at="2026-10-12")
+        self.write("e.md", "Teleferik ihalesi ertelendi.", status="archived")
+        for strict in (True, False):
+            for audience in ("public", "internal", "private"):
+                self.assertEqual(self.ids("teleferik ihalesi ne oldu", strict, audience=audience), [])
+        self.assertEqual(self.ids("teleferik ihalesi", False, statuses=["archived"]), ["e"])
+        self.assertEqual(self.sql("SELECT words FROM notes WHERE id IN ('u', 'r')")[0], [("1",), ("1",)])
+
+    def test_the_search_files_of_older_releases_go(self):
+        old = [self.store.state_dir / name for name in ("passages.sqlite3", "passages.sqlite3-journal", "passages.json", "token-counts.json")]
+        for path in old:
+            path.write_bytes(b"words of notes")
+        self.assertEqual(core.fill(self.store), 0)
+        self.assertFalse(any(path.exists() for path in old))
+
+    def test_the_words_of_a_deleted_note_leave_the_file(self):
+        self.write("k.md", "Sauna sobası zorblatula markasıydı.")
+        core.fill(self.store)
+        index = self.store.state_dir / core.INDEX
+        self.assertIn(b"zorblatul", index.read_bytes())
+        with closing(sqlite3.connect(self.store.database)) as db, db:
+            db.execute("DELETE FROM records WHERE id='k'")
+        core.fill(self.store)
+        self.assertNotIn(b"zorblatul", index.read_bytes())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -62,9 +62,9 @@ _ROOT_TEMP = re.compile(
     r'(?:hook-(?:error|health)|passage-warm)\.json\.[0-9a-f]{32}\.tmp'
     r'|\.(?:beyin|beyin-update|index|inbox|hygiene|hermes-platforms|hermes-turns|hermes-local-context|parallel-sessions|scheduled|release|mqueue|context-share)-[a-z0-9_]{8}'
     r'|\.(?:token-counts|passages)-[a-z0-9_]{8}\.tmp'
-    # Words of notes in the search cache of 3.34.0 and earlier. The first prompt deletes it (beyin_v3_passage);
-    # this is for a vault whose prompts no longer search.
-    r'|passages\.json'
+    # Words of notes in the search files of releases before 3.40.0. The first complete index deletes them
+    # (beyin_v3_search.OLD_FILES); this is for one that was in use then, or that an older release made again.
+    r'|passages\.json|passages\.sqlite3(?:-journal|-wal|-shm)?|token-counts\.json|passage-warm\.json'
     # What a rollback says about an index it could not delete (beyin_v3_update); this release uses the index.
     r'|arama-dizini-silinemedi\.txt')
 _FOLDER_TEMP = {

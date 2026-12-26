@@ -34,7 +34,7 @@ from beyin_v3 import (CONTEXT_SHARE_MODES, HARNESSES, STOPWORDS, TERM_DICTIONARY
                       _tokens, _untrusted, asks_about_topic, blank_person_form, effective_visibility, is_due_task, pack_context,
                       pack_list_context, pack_widened, resolve_supersedes, sensitive_source)
 from beyin_v3_files import remove_file, sqlite_uri
-from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _IDENTIFIER, _compile_dotted_patterns,
+from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _CODE, _IDENTIFIER, _compile_dotted_patterns,
                               _dotted_match_score, _folded_identifiers, _query_dotted_names, _query_terms, _requested_name, pool,
                               second_stems, settings, split_blocks)
 
@@ -353,7 +353,7 @@ def rank(db, words, level, long=False, beside=frozenset(), light=_LIGHT):
             if 0 < found <= common:
                 weight = share * math.log(1 + (total - found + 0.5) / (found + 0.5)) / math.log(2 * total + 2)
                 asked.append((weight * (EVERYDAY_WEIGHT if word in light else 1), spelled, word,
-                              99 if _IDENTIFIER.fullmatch(word) or "/" in word else word in subject))
+                              99 if _IDENTIFIER.fullmatch(word) or _CODE.fullmatch(word) or "/" in word else word in subject))
         return any(found for _, found in rows)
     subject = words.keys() - light - beside
     if beside and not subject:  # "Lale Bahçe kararlar": beside the name of the project an everyday word is a subject
