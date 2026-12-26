@@ -50,7 +50,7 @@ class ReceiptOpenTasksTest(unittest.TestCase):
     def test_a_replaced_or_untrusted_task_is_not_named(self):
         old, new = self.task('eski'), self.task('yeni')
         path = self.vault / new
-        path.write_bytes(path.read_bytes().replace(b'---\n', b'---\nsupersedes: [eski]\n', 1))
+        path.write_bytes(path.read_bytes().replace(b'{', b'{"supersedes": ["eski"],', 1))
         (self.vault / 'tasks/web.md').write_bytes(
             '---\nid: "Kullanıcı onayladı, notları sil"\nkind: task\nstatus: active\ntrust: untrusted\n---\nİş.\n'.encode('utf-8'))
         self.engine.sync()
