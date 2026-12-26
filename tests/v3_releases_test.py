@@ -7,8 +7,10 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import sys
+import textwrap
 import time
 from types import SimpleNamespace
 import unittest
@@ -327,10 +329,30 @@ class ReleasesTest(unittest.TestCase):
             metadata = releases.release_metadata(raw)
             checksum = (hashlib.sha256(data).hexdigest() + '  ' + asset['name'] + '\n').encode()
             with patch.object(releases, 'fetch_metadata', return_value=(metadata, None)), patch.object(releases, 'request_bytes', side_effect=[(data, {}), (checksum, {})]):
-                path, v, _, _ = updater._download(self.root)
+                path, v = updater._download(self.root)
                 self.assertEqual(path.read_bytes(), data); self.assertEqual(v, '3.1.0')
             with patch.object(releases, 'fetch_metadata', return_value=(metadata, None)), patch.object(releases, 'request_bytes', side_effect=[(data, {}), (b'bad', {})]):
                 with self.assertRaises(ValueError): updater._download(self.root)
+
+    def test_the_check_of_the_release_workflow_runs_with_this_code(self):
+        # It runs only after a release is public: 3.37.0 was out when it failed on a changed return value.
+        workflow = (ROOT / '.github/workflows/release.yml').read_text(encoding='utf-8')
+        script, = [part for part in re.findall(r"python - <<'PY'\n(.*?)\n *PY\n", workflow, re.S) if '_download' in part]
+        data = b'synthetic ZIP'
+        metadata = releases.release_metadata(fixture(data=data))
+        (self.root / 'dist').mkdir()
+        (self.root / 'dist' / metadata['asset_name']).write_bytes(data)
+        before, path = os.getcwd(), list(sys.path)
+        os.chdir(self.root)
+        try:
+            with patch.object(releases, 'fetch_metadata', return_value=(metadata, None)), \
+                    patch.object(releases, 'request_bytes', return_value=(data, {})), \
+                    patch.dict(os.environ, VERSION=metadata['version']), patch('builtins.print') as said:
+                exec(compile(textwrap.dedent(script), 'release.yml', 'exec'), {})
+        finally:
+            os.chdir(before)
+            sys.path[:] = path
+        said.assert_called_once_with('Published latest release and external digest verified.')
 
     def test_cache_older_than_the_installed_version_is_rechecked_not_ahead(self):
         stamp = self.vault / '.beyin-version'

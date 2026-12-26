@@ -70,7 +70,7 @@ class WaitWorkerTest(unittest.TestCase):
                     started = time.monotonic()
                     with self.assertRaises(subprocess.TimeoutExpired):
                         hook._wait_worker(slow, 0.2)
-                    self.assertGreaterEqual(time.monotonic() - started, 0.19)  # a coarse clock may round
+                    self.assertGreaterEqual(time.monotonic() - started, 0.15)  # Windows clocks move in steps of 16 ms
                     self.assertIsNone(slow.returncode)
                 finally:
                     slow.kill()

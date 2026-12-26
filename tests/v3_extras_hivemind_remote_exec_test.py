@@ -8,7 +8,6 @@ settings switched off, and refuses to write at all when the shared repository de
 own settings, which no command-line switch can turn off. Pushes to a server address are unchanged.
 """
 import contextlib
-import importlib.util
 import io
 import os
 from pathlib import Path
@@ -16,62 +15,55 @@ import re
 import shlex
 import shutil
 import subprocess
-import sys
-import tempfile
 import threading
 import unittest
 from unittest import mock
 
+from tests.v3_extras_hivemind_test import HAS_GIT, SCRIPT, Hives, load
 from tests.v3_package_helpers import inherited_env
 
-ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "extras/hivemind/hivemind.py"
-HAS_GIT = shutil.which("git") is not None
 RECEIVE_HOOKS = ("pre-receive", "update", "post-receive", "post-update", "reference-transaction",
                  "proc-receive", "push-to-checkout", "pre-auto-gc")
 
 
-def load(name):
-    spec = importlib.util.spec_from_file_location(name, SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    with mock.patch.object(sys, "dont_write_bytecode", True):  # the pack folder stays free of caches
-        spec.loader.exec_module(module)
-    return module
-
-
 @unittest.skipUnless(HAS_GIT, "git is required")
-class LocalRemoteRunsNothingTest(unittest.TestCase):
+class LocalRemoteRunsNothingTest(Hives, unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True); self.addCleanup(self.tmp.cleanup)
-        self.base = Path(self.tmp.name).resolve()
         self.env = inherited_env(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
-        self.shared = self.base / "ortak" / "kovan.git"
-        self.git(self.base, "init", "-q", "--bare", str(self.shared))
-        self.git(self.shared, "symbolic-ref", "HEAD", "refs/heads/main")
+        self.use(self.folder(self.addCleanup))
         self.marker = self.base / "calisti"
-        self.a, self.b = self.base / "a", self.base / "b"
 
-    def git(self, cwd, *args, ok=True):
-        result = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, encoding="utf-8",
-                                env=self.env, timeout=60)
-        if ok:
-            self.assertEqual(result.returncode, 0, result.stderr)
-        return result
+        def build():
+            self.git(self.base, "init", "-q", "--bare", str(self.shared))
+            self.git(self.shared, "symbolic-ref", "HEAD", "refs/heads/main")
+        self.once("an empty shared repository", build)
 
-    def hive(self, kovan, command, *args, ok=True, stdin=None):
-        result = subprocess.run([sys.executable, "-I", str(SCRIPT), command, "--kovan", str(kovan), *args],
-                                capture_output=True, text=True, encoding="utf-8", env=self.env, timeout=180,
-                                input=stdin)
-        if ok:
-            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
-        return result
+    def use(self, base):
+        super().use(base)
+        self.remote = self.shared = base / "ortak" / "kovan.git"
 
     def setup_both(self, address=None):
-        address = address or str(self.shared)
+        if address is None:
+            return self.once("both set up", lambda: self.setup_both(str(self.shared)))
         self.hive(self.a, "kur", "--ad", "ayse", "--adres", address)
         self.hive(self.b, "kur", "--ad", "bora", "--adres", address)
         self.hive(self.a, "onayla", "--uye", "bora")
         self.hive(self.b, "onayla", "--uye", "ayse")
+
+    def answer_due(self):
+        """Both set up, A's sentinel has started, and B has sent a message for it to acknowledge; what the sentinel
+        printed when it started."""
+        def build():
+            self.setup_both()
+            type(self).started = self.sentinel(self.a)[0]
+            self.send(self.b, "merhaba")
+        self.once("an answer is due", build)
+        return self.started
+
+    def tip(self, repo):
+        """The last commit of a repository's main branch; from the file git keeps it in, when it is one of its own."""
+        loose = repo / "refs/heads/main"
+        return loose.read_text(encoding="ascii") if loose.is_file() else self.git(repo, "rev-parse", "refs/heads/main").stdout
 
     def send(self, kovan, text, ok=True):
         out = self.hive(kovan, "yaz", "--dosya", "-", stdin=text).stdout
@@ -79,19 +71,7 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
         return self.hive(kovan, "gonder", "--taslak", draft, ok=ok)
 
     def sentinel(self, kovan):
-        module = load("hivemind_remote_exec_sentinel")
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.ExitStack() as stack:
-            stack.enter_context(mock.patch.dict(os.environ, self.env, clear=True))
-            stack.enter_context(contextlib.redirect_stdout(out))
-            stack.enter_context(contextlib.redirect_stderr(err))
-            stack.enter_context(mock.patch.object(module, "bildir", lambda text: True))
-            stack.enter_context(mock.patch.object(module.time, "sleep", lambda seconds: None))
-            try:
-                module.main(["servis", "--kovan", str(kovan), "--calis", "--bir-kez"])
-            except SystemExit as stop:
-                err.write("exit %s" % stop.code)
-        return out.getvalue(), err.getvalue()
+        return self.in_process(self.module("hivemind_remote_exec_sentinel"), "servis", "--kovan", str(kovan), "--calis", "--bir-kez")
 
     def remote_files(self):
         listed = self.git(self.shared, "ls-tree", "-r", "--name-only", "refs/heads/main", ok=False)
@@ -110,11 +90,9 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
         self.git(self.base, "init", "-q", "--bare", str(other))
         (self.shared / "objects" / "info").mkdir(parents=True, exist_ok=True)
         (self.shared / "objects" / "info" / "alternates").write_text(str(other / "objects") + "\n", encoding="utf-8")
-        self.git(self.shared, "config", "core.alternateRefsCommand", (line % "alternateRefsCommand") + "; true")
-        self.git(self.shared, "config", "core.fsmonitor", (line % "fsmonitor") + "; true")
-        self.git(self.shared, "config", "receive.autogc", "true")
-        self.git(self.shared, "config", "gc.auto", "1")
-        self.git(self.shared, "config", "gc.autoPackLimit", "1")
+        with open(self.shared / "config", "a", encoding="utf-8") as handle:
+            handle.write('[core]\n\talternateRefsCommand = "%s; true"\n\tfsmonitor = "%s; true"\n[receive]\n\tautogc = true\n'
+                         '[gc]\n\tauto = 1\n\tautoPackLimit = 1\n' % (line % "alternateRefsCommand", line % "fsmonitor"))
 
     def plant_settings_hook(self, via_include):
         """A hook defined in the repository's settings (git 2.54 and newer), not as a file in hooks/."""
@@ -132,15 +110,14 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
         return self.marker.read_text(encoding="utf-8") if self.marker.exists() else ""
 
     def test_hooks_planted_before_setup_do_not_run_when_setup_pushes(self):
+        self.real = True  # setup as the owner runs it, in a process of its own
         self.plant()
         self.hive(self.a, "kur", "--ad", "ayse", "--adres", str(self.shared))
         self.assertEqual(self.remote_files(), ["HIVEMIND.md"])
         self.assertEqual(self.ran(), "")
 
     def test_hooks_planted_later_do_not_run_on_send_or_on_the_sentinel_s_acknowledgement(self):
-        self.setup_both()
-        self.assertEqual(self.sentinel(self.a)[0].count("nöbetçi ilk kez"), 1)
-        self.send(self.b, "merhaba")
+        self.assertEqual(self.answer_due().count("nöbetçi ilk kez"), 1)
         self.plant()
         self.send(self.a, "bir cevap")
         out, err = self.sentinel(self.a)
@@ -150,6 +127,7 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
         self.assertEqual(self.ran(), "")
 
     def test_a_file_url_address_is_hardened_the_same_way(self):
+        self.real = True  # setup and sending as the owner runs them
         self.plant()
         self.setup_both(self.shared.as_uri())
         self.send(self.a, "dosya adresi")
@@ -163,12 +141,12 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
                 if via_include:
                     self.git(self.shared, "config", "--remove-section", "hook.izle")
                 self.plant_settings_hook(via_include)
-                before = self.git(self.shared, "rev-parse", "refs/heads/main").stdout
+                before = self.tip(self.shared)
                 result = self.send(self.a, "ayarlı hook", ok=False)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("hook", result.stderr)
                 self.assertIn("kovanda değişiklik yok", result.stderr)
-                self.assertEqual(self.git(self.shared, "rev-parse", "refs/heads/main").stdout, before)
+                self.assertEqual(self.tip(self.shared), before)
                 self.assertEqual(self.ran(), "")
         # Nothing is left half-sent: the draft is clean and goes out once the settings are gone.
         self.git(self.shared, "config", "--unset", "include.path")
@@ -198,16 +176,14 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
         # The receiving git opens the repository from a different place than a check would, so a
         # condition can match there and not in the check. Any include in the repository's own
         # settings is refused; a hive repository never needs one.
-        self.setup_both()
-        self.assertEqual(self.sentinel(self.a)[0].count("nöbetçi ilk kez"), 1)
-        self.send(self.b, "merhaba")
+        self.assertEqual(self.answer_due().count("nöbetçi ilk kez"), 1)
         clean = (self.shared / "config").read_text(encoding="utf-8")
         self.plant_conditional_settings_hook("gitdir:**/.")
-        before = self.git(self.shared, "rev-parse", "refs/heads/main").stdout
+        before = self.tip(self.shared)
         out, err = self.sentinel(self.a)
         self.assertNotIn("Gönderildi", out, err)
         self.assertIn("include", err)
-        self.assertEqual(self.git(self.shared, "rev-parse", "refs/heads/main").stdout, before)
+        self.assertEqual(self.tip(self.shared), before)
         self.assertEqual(self.ran(), "")
         for condition in ("gitdir:**/kovan.git/.", "onbranch:main", "gitdir/i:**/"):
             with self.subTest(condition=condition):
@@ -216,7 +192,7 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
                 result = self.send(self.a, "koşullu", ok=False)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("kovanda değişiklik yok", result.stderr)
-                self.assertEqual(self.git(self.shared, "rev-parse", "refs/heads/main").stdout, before)
+                self.assertEqual(self.tip(self.shared), before)
                 self.assertEqual(self.ran(), "")
 
     def test_a_file_url_with_a_host_part_is_checked_against_the_folder_git_opens(self):
@@ -227,23 +203,23 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
         self.setup_both(address)
         self.send(self.a, "ilk")
         self.plant_settings_hook(via_include=True)
-        before = self.git(self.shared, "rev-parse", "refs/heads/main").stdout
+        before = self.tip(self.shared)
         result = self.send(self.a, "ikinci", ok=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("hook", result.stderr)
-        self.assertEqual(self.git(self.shared, "rev-parse", "refs/heads/main").stdout, before)
+        self.assertEqual(self.tip(self.shared), before)
         self.assertEqual(self.ran(), "")
 
     def point_origin(self, kovan, address):
         self.git(self.base, "--git-dir=" + str(kovan), "config", "remote.origin.url", address)
 
     def refused_and_silent(self, kovan, text, repo):
-        before = self.git(repo, "rev-parse", "refs/heads/main").stdout
+        before = self.tip(repo)
         result = self.send(kovan, text, ok=False)
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertNotIn("Gönderildi", result.stdout)
         self.assertIn("kovanda değişiklik yok", result.stderr)
-        self.assertEqual(self.git(repo, "rev-parse", "refs/heads/main").stdout, before)
+        self.assertEqual(self.tip(repo), before)
         self.assertEqual(self.ran(), "")
 
     def test_a_trailing_slash_cannot_steer_the_check_to_another_folder(self):
@@ -260,11 +236,11 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
         (ortak / "kovan").rename(self.shared)  # the other member moves the repository aside
         (ortak / "kovan").mkdir()
         self.plant_settings_hook(via_include=False)
-        before = self.git(self.shared, "rev-parse", "refs/heads/main").stdout
+        before = self.tip(self.shared)
         out, err = self.sentinel(self.a)
         self.assertNotIn("Gönderildi", out, err)
         self.assertIn("hook", err)
-        self.assertEqual(self.git(self.shared, "rev-parse", "refs/heads/main").stdout, before)
+        self.assertEqual(self.tip(self.shared), before)
         self.assertEqual(self.ran(), "")
         for address in ("file://%s/kovan%%2F" % ortak.as_posix(), "file://localhost%s/kovan//" % ortak.as_posix(),
                         str(ortak / "kovan") + "/"):
@@ -297,7 +273,7 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
         self.assertEqual(self.ran(), "")
 
     def test_a_local_address_whose_folder_cannot_be_found_is_not_pushed_to(self):
-        module = load("hivemind_remote_exec_missing")
+        module = load("hivemind_remote_exec_missing", SCRIPT)
         addresses = ["", str(self.base / "yok" / "kovan.git"), "file://" + (self.base / "yok").as_posix()]
         if os.name != "nt":  # on Windows this names a network share; no lookup in a test
             addresses.append("file://sunucu")
@@ -339,9 +315,7 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
         # against the folder it runs in: the shared repository on the receiving side, the current folder
         # on this side. A 'nul' folder there is easy to make, so neither side may take its hooks from it.
         # Elsewhere the same name is simulated for the pack; on Windows this is the real setting.
-        self.setup_both()
-        self.assertEqual(self.sentinel(self.a)[0].count("nöbetçi ilk kez"), 1)
-        self.send(self.b, "merhaba")
+        self.assertEqual(self.answer_due().count("nöbetçi ilk kez"), 1)
         work = self.base / "calisma"
         work.mkdir()
         self.plant_in(self.shared / "nul", RECEIVE_HOOKS)
@@ -356,7 +330,7 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
                 return getattr(os, name)
 
         with mock.patch.object(os, "devnull", "nul"):  # what the pack sees while it loads
-            module = load("hivemind_remote_exec_nul")
+            module = load("hivemind_remote_exec_nul", SCRIPT)
         self.addCleanup(module.hooksuz_kaldir)  # what the process does at exit
         with mock.patch.object(module, "os", WindowsNames()), \
                 mock.patch.object(module.tempfile, "tempdir", str(self.base)):
@@ -401,7 +375,7 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
         if not os.path.isabs(os.devnull):
             self.skipTest("the null device is a relative name here; the next test covers it")
         self.setup_both()
-        module = load("hivemind_remote_exec_devnull")
+        module = load("hivemind_remote_exec_devnull", SCRIPT)
         with mock.patch.object(module.tempfile, "mkdtemp", side_effect=AssertionError("no temp folder")):
             self.assertEqual(self.push_hooks_paths(module, self.a), os.devnull)
             self.assertEqual(module.hooksuz_klasor(), os.devnull)
@@ -413,7 +387,7 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
         self.setup_both()
         registered = []
         with mock.patch.object(os, "devnull", "nul"), mock.patch("atexit.register", registered.append):
-            module = load("hivemind_remote_exec_private")
+            module = load("hivemind_remote_exec_private", SCRIPT)
         self.assertIn(module.hooksuz_kaldir, registered)
 
         class WindowsNames:
@@ -486,18 +460,16 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
     def test_a_shared_settings_file_that_is_not_a_regular_file_is_not_written_to(self):
         # A FIFO hands each reader whatever its writer chooses: the check one text, the receiving git
         # another. Such a repository is refused before anything reads it.
-        self.setup_both()
-        self.assertEqual(self.sentinel(self.a)[0].count("nöbetçi ilk kez"), 1)
-        self.send(self.b, "merhaba")
+        self.assertEqual(self.answer_due().count("nöbetçi ilk kez"), 1)
         config = (self.shared / "config").read_bytes()
-        before = self.git(self.shared, "rev-parse", "refs/heads/main").stdout
+        before = self.tip(self.shared)
         stop = self.serve_fifo(self.shared / "config", config)
         try:
             out, err = self.sentinel(self.a)
         finally:
             stop()
         self.assertNotIn("Gönderildi", out, err)
-        self.assertEqual(self.git(self.shared, "rev-parse", "refs/heads/main").stdout, before)
+        self.assertEqual(self.tip(self.shared), before)
         # A slow reader can get the content twice in one read, so each one must mean the same when repeated.
         for name, content in (("config", config), ("config.worktree", b""), ("commondir", b"./")):
             with self.subTest(name=name):
@@ -536,22 +508,20 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
         # /proc/self/cwd is the current folder of whoever reads it, and the receiving git reads from
         # inside the repository. git itself never makes these files links, so such a repository is
         # refused before anything reads it.
-        self.setup_both()
-        self.assertEqual(self.sentinel(self.a)[0].count("nöbetçi ilk kez"), 1)
-        self.send(self.b, "merhaba")
+        self.assertEqual(self.answer_due().count("nöbetçi ilk kez"), 1)
         config = self.shared / "config"
         clean = config.read_bytes()
         (self.shared / "kopya.cfg").write_bytes(clean)
         (self.shared / "evil.cfg").write_bytes(clean + (
             '[hook "x"]\n\tcommand = echo link >> \'%s\'\n\tevent = pre-receive\n\tevent = post-receive\n'
             % self.marker.as_posix()).encode())
-        before = self.git(self.shared, "rev-parse", "refs/heads/main").stdout
+        before = self.tip(self.shared)
         config.unlink()
         # Where /proc exists this is the exact plant; elsewhere the link names a clean copy.
         self.link_or_skip("/proc/self/cwd/evil.cfg" if os.path.isdir("/proc/self/cwd") else "kopya.cfg", config)
         out, err = self.sentinel(self.a)
         self.assertNotIn("Gönderildi", out, err)
-        self.assertEqual(self.git(self.shared, "rev-parse", "refs/heads/main").stdout, before)
+        self.assertEqual(self.tip(self.shared), before)
         self.assertEqual(self.ran(), "")
         config.unlink()
         config.write_bytes(clean)
@@ -591,7 +561,7 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
         # its settings from there. The check sends its git there too (git -C), so any name that depends
         # on the current folder means the same file to both.
         self.setup_both()
-        module = load("hivemind_remote_exec_cwd")
+        module = load("hivemind_remote_exec_cwd", SCRIPT)
         real_run = module.subprocess.run
         checks = []
 
@@ -634,7 +604,7 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
         # address written with '\' is such a path: git would open the target from the folder the push
         # was started in, not from the shared folder, so the check cannot know which repository the
         # receiving git reads. That pointer is refused. Absolute targets mean the same for both.
-        module = load("hivemind_remote_exec_gitfile")
+        module = load("hivemind_remote_exec_gitfile", SCRIPT)
 
         class WindowsNames:
             name = "nt"
@@ -669,7 +639,7 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
         # (pre-receive, '/' spelling inside sh). So git takes each spelling as that folder, and a quiet
         # run elsewhere is not a hooks path git could not use. On Windows both spellings differ.
         self.setup_both()
-        module = load("hivemind_remote_exec_positive")
+        module = load("hivemind_remote_exec_positive", SCRIPT)
         folder = self.base / "kendi-hooklari"
         self.plant_in(folder, ("pre-push", "pre-receive"))
         err = io.StringIO()
@@ -699,7 +669,7 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
 
     def test_an_undecodable_repository_pointer_is_refused_without_a_traceback(self):
         # On Windows a path read from a file must be valid UTF-8; a broken one is refused, not a crash.
-        module = load("hivemind_remote_exec_decode")
+        module = load("hivemind_remote_exec_decode", SCRIPT)
 
         class WindowsDecoding:
             @staticmethod
@@ -726,7 +696,7 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
                     self.assertEqual(module.yayinla(self.base, "0" * 40, "main"), "red")
 
     def test_a_server_address_is_pushed_to_as_before(self):
-        module = load("hivemind_remote_exec_server")
+        module = load("hivemind_remote_exec_server", SCRIPT)
         for address in ("https://example.invalid/kovan.git", "ssh://git@example.invalid/kovan.git",
                         "git@example.invalid:kisi/kovan.git"):
             with self.subTest(address=address):

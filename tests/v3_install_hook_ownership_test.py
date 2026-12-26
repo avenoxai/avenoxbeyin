@@ -6,6 +6,7 @@ hook handlers; a handler that only looks similar (a personal ~/.claude/hooks/ses
 script whose name merely contains beyin_v3_hook.py) is the user's and stays wired.
 """
 import base64
+from functools import partial
 import importlib.util
 import json
 import os
@@ -14,7 +15,8 @@ import shlex
 import sys
 import unittest
 
-from v3_package_helpers import ROOT, ScratchDirectory, isolated_env, run_installer
+from v3_in_process import install_here
+from v3_package_helpers import INSTALLER, ScratchDirectory, isolated_env, run_installer
 
 FILES = ('.claude/settings.local.json', '.claude/settings.json', '.codex/hooks.json')
 
@@ -34,6 +36,12 @@ def all_commands(path):
 
 
 class HookOwnershipTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location('beyin_ownership_installer', INSTALLER)
+        cls.installer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.installer)
+
     def setUp(self):
         self.tmp = ScratchDirectory(prefix='v3-hook-ownership-')
         self.addCleanup(self.tmp.cleanup)
@@ -44,9 +52,6 @@ class HookOwnershipTest(unittest.TestCase):
         (self.vault / '.claude').mkdir(parents=True)
         (self.vault / '.codex').mkdir()
         (self.vault / 'a.md').write_text('# a\n', encoding='utf-8')
-        spec = importlib.util.spec_from_file_location('beyin_ownership_installer', ROOT / 'scripts/install_v3.py')
-        self.installer = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.installer)
         guard = self.home / '.claude/hooks/session-start.sh'
         guard.parent.mkdir(parents=True)
         guard.write_bytes(b'#!/bin/sh\n# kullanicinin kendi koruma kancasi\nexit 0\n')
@@ -80,13 +85,15 @@ class HookOwnershipTest(unittest.TestCase):
         for name in FILES:
             (self.vault / name).write_bytes(self.original)
 
-    def cli(self, *args):
-        result = run_installer(self.vault, self.state, self.env, *args, timeout=300, text=True)
+    def cli(self, *args, process=False):
+        # An installation that edits files of the vault is never copied, so all but one run here.
+        run = run_installer if process else partial(install_here, repeated=False)
+        result = run(self.vault, self.state, self.env, *args, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
     def test_install_keeps_user_handlers_and_retires_only_beyin_ones(self):
-        result = self.cli()
+        result = self.cli(process=True)
         for name in FILES:
             commands = all_commands(self.vault / name)
             for event, command in self.user.items():
@@ -105,27 +112,32 @@ class HookOwnershipTest(unittest.TestCase):
     def test_a_hook_whose_state_another_shell_resolves_stays(self):
         # #1588: a cloud copy of the vault keeps its own registration in the shared, checked-in file.
         path = self.vault / '.claude/settings.json'
+        clouds = {}
         for value in ('"$HOME/.local/state/beyin-v3/cloud"', '~/beyin-cloud', '%LOCALAPPDATA%/beyin-cloud'):
             for flag in ('--state ', '--state='):
-                with self.subTest(state=flag + value):
-                    cloud = ('[ "$CLAUDE_CODE_REMOTE" = "true" ] || exit 0; python3 .claude/scripts/beyin_v3_hook.py '
-                             '--vault "$CLAUDE_PROJECT_DIR" ' + flag + value + ' --harness claude')
-                    for added in ('before install', 'after install'):
-                        path.write_bytes(self.original)
-                        if added == 'after install':
-                            self.cli()
-                        data = json.loads(path.read_text(encoding='utf-8'))
-                        data['hooks']['PreCompact'][0]['hooks'].append({'type': 'command', 'command': cloud})
-                        path.write_text(json.dumps(data), encoding='utf-8')
-                        for step in ((), (), ('--uninstall',)):
-                            self.cli(*step)
-                            self.assertIn(cloud, all_commands(path), (added, step))
-                            if not step:
-                                self.assertNotIn(self.ours['Stop'], all_commands(path), added)
+                clouds[flag + value] = (
+                    '[ "$CLAUDE_CODE_REMOTE" = "true" ] || exit 0; python3 .claude/scripts/beyin_v3_hook.py '
+                    '--vault "$CLAUDE_PROJECT_DIR" ' + flag + value + ' --harness claude')
+        # The spellings are registered side by side: the installer judges each handler by itself.
+        for added in ('before install', 'after install'):
+            path.write_bytes(self.original)
+            if added == 'after install':
+                self.cli()
+            data = json.loads(path.read_text(encoding='utf-8'))
+            data['hooks']['PreCompact'][0]['hooks'].extend({'type': 'command', 'command': cloud} for cloud in clouds.values())
+            path.write_text(json.dumps(data), encoding='utf-8')
+            for step in ((), (), ('--uninstall',)):
+                self.cli(*step)
+                commands = all_commands(path)
+                for state, cloud in clouds.items():
+                    with self.subTest(state=state, added=added, step=step):
+                        self.assertIn(cloud, commands)
+                if not step:
+                    self.assertNotIn(self.ours['Stop'], commands, added)
 
     def test_uninstall_restores_every_hook_file_byte_for_byte(self):
         self.cli()
-        self.cli('--uninstall')
+        self.cli('--uninstall', process=True)
         for name in FILES:
             with self.subTest(file=name):
                 self.assertEqual((self.vault / name).read_bytes(), self.original)
@@ -179,7 +191,7 @@ class UninstallReadsTheRecordTest(unittest.TestCase):
         (self.vault / 'a.md').write_text('# a\n', encoding='utf-8')
 
     def cli(self, *args):
-        result = run_installer(self.vault, self.state, self.env, *args, timeout=300, text=True)
+        result = install_here(self.vault, self.state, self.env, *args, text=True, repeated=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 

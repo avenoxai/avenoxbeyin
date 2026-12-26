@@ -12,6 +12,7 @@ import tempfile
 import unittest
 
 from v3_package_helpers import INSTALLER, ROOT, inherited_env
+from v3_update_test import PreparedFolder
 
 def link(target, path):
     """A directory link: a junction on Windows, which needs no privilege there."""
@@ -28,39 +29,40 @@ PLANTED = "import pathlib, sys\npathlib.Path({marker!r}).write_text('ran')\nrais
 class HookBytecodeCacheTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory(prefix='v3-hook-bytecode-')
-        cls.base = Path(cls.tmp.name).resolve()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.tmp.cleanup()
+        """One installation; every test finds the same folder in the state it had after this."""
+        tmp = tempfile.TemporaryDirectory(prefix='v3-hook-bytecode-')
+        cls.addClassCleanup(tmp.cleanup)
+        cls.root = Path(tmp.name).resolve() / 'test'
+        home = cls.root / 'home'
+        cls.clean_env = inherited_env(HOME=str(home), USERPROFILE=str(home), APPDATA=str(home / 'appdata'),
+                                      LOCALAPPDATA=str(home / 'localappdata'), XDG_STATE_HOME=str(home / 'xdg'),
+                                      PYTHONIOENCODING='utf-8', BEYIN_V3_NO_SPAWN='1', BEYIN_UPDATES_OFF='1')
+        for key in ('PYTHONPATH', 'PYTHONSAFEPATH', 'PYTHONDONTWRITEBYTECODE', 'PYTHONPYCACHEPREFIX', 'BEYIN_V3_SKIP'):
+            cls.clean_env.pop(key, None)
+        cls.default = home / {'win32': 'localappdata', 'darwin': 'Library/Application Support'}.get(sys.platform, 'xdg')
+        cls.vault = cls.root / 'Kasa Ölçüm'
+        cls.state = cls.default / 'beyin-v3' / hashlib.sha256(str(cls.vault).encode()).hexdigest()[:16]
+        cls.cache = cls.default / 'beyin-v3-modules'
+        cls.scripts = cls.vault / '.claude/scripts'
+        home.mkdir(parents=True)
+        (cls.vault / 'notes').mkdir(parents=True)
+        (cls.vault / 'notes/kuantum.md').write_text('# Kuantum\n\nKuantum dolanıklık notu.\n', encoding='utf-8')
+        for command, cwd in (([str(INSTALLER), '--vault', str(cls.vault)], ROOT),
+                             ([str(cls.vault / 'beyin.py'), 'preferences', '--context-mode', 'turn'], cls.vault),
+                             ([str(cls.vault / 'beyin.py'), 'sync'], cls.vault)):
+            done = subprocess.run([sys.executable, *command], capture_output=True, text=True, encoding='utf-8', cwd=cwd,
+                                  env=cls.clean_env, timeout=300)
+            if done.returncode:
+                raise AssertionError(done.stderr[-2000:])
+        if not cls.state.is_dir():
+            raise AssertionError('the installer uses another default state folder than this test')
+        shutil.rmtree(cls.scripts / '__pycache__', ignore_errors=True)
+        shutil.rmtree(cls.cache, ignore_errors=True)  # the commands above keep theirs there too
+        cls.prepared = PreparedFolder(cls.root)
 
     def setUp(self):
-        self.root = Path(tempfile.mkdtemp(dir=self.base))
-        home = self.root / 'home'
-        self.env = inherited_env(HOME=str(home), USERPROFILE=str(home), APPDATA=str(home / 'appdata'),
-                                 LOCALAPPDATA=str(home / 'localappdata'), XDG_STATE_HOME=str(home / 'xdg'),
-                                 PYTHONIOENCODING='utf-8', BEYIN_V3_NO_SPAWN='1', BEYIN_UPDATES_OFF='1')
-        for key in ('PYTHONPATH', 'PYTHONSAFEPATH', 'PYTHONDONTWRITEBYTECODE', 'PYTHONPYCACHEPREFIX', 'BEYIN_V3_SKIP'):
-            self.env.pop(key, None)
-        self.default = home / {'win32': 'localappdata', 'darwin': 'Library/Application Support'}.get(sys.platform, 'xdg')
-        self.vault = self.root / 'Kasa Ölçüm'
-        self.state = self.default / 'beyin-v3' / hashlib.sha256(str(self.vault).encode()).hexdigest()[:16]
-        self.cache = self.default / 'beyin-v3-modules'
-        home.mkdir()
-        (self.vault / 'notes').mkdir(parents=True)
-        (self.vault / 'notes/kuantum.md').write_text('# Kuantum\n\nKuantum dolanıklık notu.\n', encoding='utf-8')
-        done = subprocess.run([sys.executable, str(INSTALLER), '--vault', str(self.vault)],
-                              capture_output=True, text=True, encoding='utf-8', cwd=ROOT, env=self.env, timeout=300)
-        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
-        self.assertTrue(self.state.is_dir(), 'the installer uses another default state folder than this test')
-        for command in (['preferences', '--context-mode', 'turn'], ['sync']):
-            done = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), *command], capture_output=True,
-                                  text=True, encoding='utf-8', cwd=self.vault, env=self.env, timeout=120)
-            self.assertEqual(done.returncode, 0, done.stderr[-2000:])
-        self.scripts = self.vault / '.claude/scripts'
-        shutil.rmtree(self.scripts / '__pycache__', ignore_errors=True)
-        shutil.rmtree(self.cache, ignore_errors=True)  # the commands above keep theirs there too
+        self.prepared.restore()
+        self.env = dict(self.clean_env)
 
     def hook(self, session, state=None, *flags, **env):
         payload = {'session_id': session, 'hook_event_name': 'UserPromptSubmit', 'cwd': str(self.vault),
@@ -224,31 +226,38 @@ class HookBytecodeCacheTest(unittest.TestCase):
         self.assertFalse(marker.exists())
 
     def cache_in(self, state, vault=None):
-        """The guard's answer in a process of its own: the test runner itself forbids bytecode."""
-        code = ('import sys; sys.path.insert(0, sys.argv[1]); import beyin_v3_import_guard as guard; '
-                'print(guard.cache_in(sys.argv[2], sys.argv[3]))')
-        done = subprocess.run([sys.executable, '-c', code, str(self.scripts), str(state),
-                               str(vault or self.vault)], capture_output=True, text=True, encoding='utf-8', env=self.env,
-                              timeout=60)
+        return self.cache_in_each((state, vault or self.vault))[0]
+
+    def cache_in_each(self, *questions):
+        """The guard's answers for these (state, vault) pairs, in this order. They come from another
+        process, because the test runner itself forbids bytecode; the guard keeps nothing between two."""
+        code = ('import json, sys; sys.path.insert(0, sys.argv[1]); import beyin_v3_import_guard as guard; '
+                'print(json.dumps([guard.cache_in(*pair) for pair in json.loads(sys.argv[2])]))')
+        done = subprocess.run([sys.executable, '-c', code, str(self.scripts), json.dumps([list(map(str, pair)) for pair in questions])],
+                              capture_output=True, text=True, encoding='utf-8', env=self.env, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])
-        return done.stdout.strip() == 'True'
+        answers = json.loads(done.stdout)
+        self.assertEqual(len(answers), len(questions))
+        return answers
 
     def test_the_state_folder_must_be_private_and_outside_the_vault(self):
         inside = self.vault / 'state'
         inside.mkdir(mode=0o700)
-        self.assertTrue(self.cache_in(self.state))
-        for state in (inside, 'relative', '', self.state.with_name('missing')):
-            self.assertFalse(self.cache_in(state), state)
-        self.assertFalse((self.vault / 'state-modules').exists())
-        self.assertFalse(self.cache_in(self.state, self.default.parent), 'a vault that holds the folder')
+        refused = [(state, self.vault) for state in (inside, 'relative', '', self.state.with_name('missing'))]
+        refused.append((self.state, self.default.parent))  # a vault that holds the folder
         if os.name == 'posix':
             alias = self.state.with_name('link')
             alias.symlink_to(self.state)
-            self.assertFalse(self.cache_in(alias))
             shared = self.state.with_name('shared')
             shared.mkdir()
             shared.chmod(0o777)
-            self.assertFalse(self.cache_in(shared))
+            refused += [(alias, self.vault), (shared, self.vault)]
+        accepted, *answers = self.cache_in_each((self.state, self.vault), *refused)
+        self.assertIs(accepted, True)
+        for question, answer in zip(refused, answers):
+            self.assertIs(answer, False, question)
+        self.assertFalse((self.vault / 'state-modules').exists())
+        if os.name == 'posix':
             shutil.rmtree(self.cache, ignore_errors=True)
             self.cache.symlink_to(self.vault / 'notes')
             self.assertFalse(self.cache_in(self.state))
@@ -266,13 +275,14 @@ class HookBytecodeCacheTest(unittest.TestCase):
         if os.name == 'posix':
             states.append(self.default / 'Beyin-V3/0123456789abcdef')
         for state in states:
+            state.mkdir(parents=True, exist_ok=True, mode=0o700)
+            planted = state.with_name(state.name + '-modules')
+            if planted != self.cache:
+                planted.mkdir(mode=0o700)
+                (planted / '.beyin-v3-modules').write_bytes(self.marker_bytes)
+        for state, answer in zip(states, self.cache_in_each(*((state, self.vault) for state in states))):
             with self.subTest(state=state):
-                state.mkdir(parents=True, exist_ok=True, mode=0o700)
-                planted = state.with_name(state.name + '-modules')
-                if planted != self.cache:
-                    planted.mkdir(mode=0o700)
-                    (planted / '.beyin-v3-modules').write_bytes(self.marker_bytes)
-                self.assertFalse(self.cache_in(state))
+                self.assertIs(answer, False)
         self.assertFalse(self.cache.exists())
         self.assertIn('kuantum.md', self.hook('default'))
         self.assertTrue(self.cached())
@@ -322,8 +332,8 @@ class HookBytecodeCacheTest(unittest.TestCase):
         real = self.root / 'moved-home'
         os.rename(self.default, real)
         link(real, self.default)
-        for state in (self.state, real / 'beyin-v3' / self.state.name):
-            self.assertTrue(self.cache_in(state), state)
+        states = self.state, real / 'beyin-v3' / self.state.name
+        self.assertEqual(self.cache_in_each(*((state, self.vault) for state in states)), [True, True], states)
         self.assertEqual(sorted(path.name for path in real.iterdir()), ['beyin-v3', 'beyin-v3-modules'])
         (os.rmdir if os.name == 'nt' else os.unlink)(self.default)
 

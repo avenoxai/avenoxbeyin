@@ -75,6 +75,9 @@ class CheckpointTest(unittest.TestCase):
                  ({"card": card, "threads": ["Kira: ara"]}, "threads must be a list"),
                  ({"card": card, "learn": {"candidate": "ders"}}, "learn must be a list"),
                  ({"card": card, "receipt": "ozet"}, "receipt must be an object"),
+                 ({"card": {"label": 5, "body": "yazilmamali"}}, "card label must be a text"),
+                 ({"card": {"label": "tur", "body": 5}}, "card body must be a text"),
+                 ({"card": card, "threads": [{"heading": 5, "next_step": "ara"}]}, "threads item heading must be a text"),
                  ({"card": card, "chat_trace": 5}, "chat_trace must be a text"))
         for request, expected in cases:
             for dry_run in (False, True):
@@ -86,6 +89,15 @@ class CheckpointTest(unittest.TestCase):
         # An empty value still means "no such step", but a request of nothing else saved nothing.
         empty = {"card": None, "threads": [], "learn": "", "receipt": {}, "chat_trace": None}
         self.assertEqual(run_checkpoint(self.sync, self.vault, self.state, empty)["status"], "failed")
+        # A number in a field nobody reads, or one that is recorded as text, stops nothing.
+        (self.vault / "notes").mkdir(exist_ok=True)
+        (self.vault / "notes/A.md").write_text("# A\n", encoding="utf-8")
+        self.sync.sync()
+        result = run_checkpoint(self.sync, self.vault, self.state, {
+            **empty, "card": {**card, "title": 2026}, "learn": [{"candidate": 1984, "source": "notes/A.md"}]})
+        self.assertNotIn("error", str(result["steps"]["learn"]))
+        result = run_checkpoint(self.sync, self.vault, self.state, {**empty, "card": {"label": "bos", "body": None}})
+        self.assertEqual((result["status"], result["steps"]["card"]), ("succeeded", "written"))
         result = run_checkpoint(self.sync, self.vault, self.state, {**empty, "card": card})
         self.assertEqual(result["status"], "succeeded")
 

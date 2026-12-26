@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.37.0** Beyin hızlandı: Mac'teki ölçümde mesajdan önceki bekleme yaklaşık beşte bir, `sync` yarıya yakın kısaldı. `özel: true` notu gizliyor, `up: [[Not]]` ve `tags: #proje` yazan notlar okunuyor. Görev ya da ana sayfa güncellenince başlıktaki yorumların silinmiyor. OneDrive ve Google Drive'daki kasalar için düzeltmeler var. [Sürüm notu](docs/v3/releases/3.37.0.md) · [Önceki sürüm](docs/v3/releases/3.36.0.md).
+> **V3.38.0** Belgeler yarıya indi, yanlış cümleler düzeltildi. İkinci bilgisayarında eşitlenen iş kayıtların günlük sayfada görünüyor. `aliases: Ali` gibi tek bir takma ad ve `20.12.2026` gibi gün önce yazılan `updated_at` artık aramada işliyor. `doctor`, kopyası eski kalan beceriyi adıyla söylüyor. [Sürüm notu](docs/v3/releases/3.38.0.md) · [Önceki sürüm](docs/v3/releases/3.37.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
@@ -66,20 +66,20 @@ Ajan resmi kararlı paketi indirir, checksum'u doğrular, mevcut bir kurulumu da
 Aşağıdaki adımlar macOS ve Linux içindir. Windows'ta [bu sayfayı](SETUP-WINDOWS.md) izle.
 
 1. **Python'a bak:** `python3 --version` 3.11 veya üstünü göstermeli. Mac'in kendi Python'u 3.9'dur, yetmez. Yenisini [python.org](https://www.python.org/downloads/) adresinden kur, sonra yeni terminal aç.
-2. [Son sürümden](https://github.com/avenoxai/avenoxbeyin/releases/latest) **`beyin-v3-X.Y.Z.zip`** ve yanındaki **`.sha256`** dosyasını indir (**Source code** arşivini değil). İndirdiğin klasörde doğrula, sonuç `OK` olmalı:
+2. [Son sürümden](https://github.com/avenoxai/avenoxbeyin/releases/latest) **`beyin-v3-X.Y.Z.zip`** ve yanındaki **`.sha256`** dosyasını indir (**Source code** arşivini değil). Terminalde indirdiğin klasöre geç (`cd ~/Downloads`), `X.Y.Z` yerine indirdiğin sürümü yazıp doğrula, sonuç `OK` olmalı:
 
    ```sh
    shasum -a 256 -c beyin-v3-X.Y.Z.zip.sha256
    ```
 
-3. ZIP'i aç, terminali **açtığın paket klasöründe** başlat. Aşağıda **`~/Beynim` yerine kendi not klasörünün yolunu yaz**; yolda boşluk varsa tam yolu tırnak içinde ver. Not klasörün yoksa önce oluştur, kurucu onu açmaz: `mkdir -p ~/Beynim`.
+3. ZIP'i aç, terminalde **açtığın paket klasörüne** geç: `cd` ve bir boşluk yaz, klasörü pencereye sürükle, Enter'a bas. Aşağıda **`~/Beynim` yerine kendi not klasörünün yolunu yaz**; yolda boşluk varsa tam yolu tırnak içinde ver. Not klasörün yoksa önce oluştur, kurucu onu açmaz: `mkdir -p ~/Beynim`.
 4. **Plana bak.** Bu komut hiçbir şey yazmaz:
 
    ```sh
    python3 scripts/install_v3.py --vault ~/Beynim --plan | python3 -m json.tool --no-ensure-ascii
    ```
 
-   Sondaki `index_scope` içinde `skipped` aranmayacak, `review` adı özel görünen ama aranacak klasörlerdir. Alan yoksa bu listelere giren klasör yoktur. Listeler her özel adı tanımaz; `Aile`, `Günlük` gibi klasörlere kendin de bak.
+   Çıktı uzundur, yalnız sonuna bak. Sondaki `index_scope` içinde `skipped` aranmayacak, `review` adı özel görünen ama aranacak klasörlerdir. Alan yoksa bu listelere giren klasör yoktur. Listeler her özel adı tanımaz; `Aile`, `Günlük` gibi klasörlere kendin de bak.
 5. **Kur.** Aranmasını istemediğin her klasör için komutun sonuna `--index-exclude-dir "Danışanlar"` ekle:
 
    ```sh
@@ -141,7 +141,7 @@ Kendi skill'lerin sessizce ezilmez. **İsteğe bağlı paketleri** kurucu getirm
 
 İstemcilerin hook ve güven akışları farklıdır. Codex Desktop'ta açık skill kullanımı ile otomatik hook teslimi aynı şey değildir; otomatik Desktop akışı henüz doğrulanmış sayılmaz. [Gerçek istemci kontrolleri](docs/v3/LIVE-CLIENTS.md).
 
-Başka proje klasörlerinde çalışırken merkezi beynine erişmek için [isteğe bağlı global köprü](docs/v3/GLOBAL-BRIDGE.md) var. Bir projeyi tek cümleyle bağlamak için bir kez `beyin.py kapi kur`, sonra proje klasöründe ajana "hafızamı burada kullan" de: [Kapı](docs/v3/KAPI.md). Birden çok bağımsız Git deposuyla çalışıyorsan her depoyu kendi yerinde bağlayıp son oturum özetini klasör yoluyla seçebilirsin. [İki depolu örnek](docs/v3/KAPI.md#birden-çok-git-deposuyla-çalışma)
+Başka proje klasörlerinde çalışırken merkezi beynine erişmek için [isteğe bağlı genel köprü](docs/v3/GLOBAL-BRIDGE.md) var. Bir projeyi tek cümleyle bağlamak için bir kez `beyin.py kapi kur`, sonra proje klasöründe ajana "hafızamı burada kullan" de: [Kapı](docs/v3/KAPI.md). Birden çok bağımsız Git deposuyla çalışıyorsan her depoyu kendi yerinde bağlayıp son oturum özetini klasör yoluyla seçebilirsin. [İki depolu örnek](docs/v3/KAPI.md#birden-çok-git-deposuyla-çalışma)
 
 ## Bir kaynağı tek tuşla yakala
 
@@ -175,7 +175,7 @@ Yalnız bu bilgisayarda açılır; 30 dakika kullanılmazsa kapanır. Kurulum s�
 
 ## Güncelleme ve yardım
 
-Ajanına **“beynimi güncelle”**, sorun varsa **“beyin-doktor ile kontrol et”** de. Terminalde, **vault klasöründe**:
+Ajanına **“beynimi güncelle”**, sorun varsa **“beyin-doktor ile kontrol et”** de. Terminalde, **vault klasöründe** (`cd ~/Beynim`):
 
 ```sh
 python3 beyin.py update

@@ -269,7 +269,7 @@ def _prepare_card(content, card, session, now):
     label = (card.get("label") or card.get("title") or "oturum").strip() or "oturum"
     if label.splitlines() != [label]:
         raise ValueError("checkpoint card label must be one line")
-    body = _closed_fence(card.get("body", "").strip().replace("\r\n", "\n").replace("\r", "\n"))
+    body = _closed_fence((card.get("body") or "").strip().replace("\r\n", "\n").replace("\r", "\n"))
     revision = _step_key(session, "card", label, body)
     # An anonymous handoff can replay its own text but has no session whose card it can replace.
     owner = _step_key(session, "card-owner") if session else revision
@@ -783,6 +783,12 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         if value and (not isinstance(value, kind) or
                       (kind is list and not all(isinstance(item, dict) for item in value))):
             raise ValueError(f"checkpoint {name} must be {expected}; nothing was written")
+    card = request.get("card") or {}
+    for name, items, fields in (("card", [card], ("label" if card.get("label") else "title", "body")),
+                                ("threads item", request.get("threads") or [], ("heading", "next_step"))):
+        for field in fields:
+            if any(item.get(field) and not isinstance(item[field], str) for item in items):
+                raise ValueError(f"checkpoint {name} {field} must be a text; nothing was written")
 
     steps = {}
     evidence = None

@@ -17,7 +17,7 @@ Bu işlerin çoğunu ajanına söyleyerek de yaptırabilirsin. Terminalde komutl
 | Ayarları gör | `python3 beyin.py preferences` ([hepsi](PREFERENCES.md)) |
 | Beyin'i nasıl kaldırırım? (yalnız anlatır) | `python3 beyin.py kaldir` ([adımlar](../../README.md#kaldırma)) |
 
-Hiç güncelleme yapmadıysan `rollback` ilk kurulumu geri alır, yani Beyin'i kaldırır. Notların kalır.
+Hiç güncelleme yapmadıysan `rollback` ilk kurulumu geri alır, yani Beyin'i kaldırır. Terminalde önce sorar. Notların kalır.
 
 ## Sık kullanılan ayarlar
 
@@ -37,7 +37,7 @@ Hiç güncelleme yapmadıysan `rollback` ilk kurulumu geri alır, yani Beyin'i k
 
 - **Kasanın klasör adını değiştirdiysen** eski adını geri ver. Yeni ad kalacaksa `python3 beyin.py update --rebind-state` çalıştır ([ayrıntı](MULTI-MACHINE.md#vaultu-başka-klasöre-ya-da-hesaba-taşımak)).
 - **Güncelleme yarıda kesildiyse** `python3 beyin.py recover` çalıştır.
-- **Güncelleme "changed" diyerek durduysa** Beyin'in bir dosyasını değiştirmişsindir. `python3 beyin.py update --restore-changed` senin halinin kopyasını saklar, kurulu metni geri koyar.
+- **Güncelleme "değişmiş" ya da "silinmiş" dosya sayıp durduysa** Beyin'in bir dosyası elle değiştirilmiş ya da silinmiştir. `python3 beyin.py update --restore-changed` değiştirdiğin halin kopyasını saklar, kurulu metni geri koyar.
 - **Başka bir hata varsa** ajanına "beyin-doktor ile kontrol et" de.
 
 Bir komutun seçenekleri: `python3 beyin.py update --help`. Kısa liste: `python3 beyin.py --help`, bütün komutlar: `python3 beyin.py --help --tum` · geliştirici ayrıntıları: [QUICKSTART](QUICKSTART.md).

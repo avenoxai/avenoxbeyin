@@ -1,38 +1,37 @@
 # İkinci Beyin V3
 
-Vault dışındaki seçili proje oturumları için: [opsiyonel global köprü](GLOBAL-BRIDGE.md).
-Bir proje klasörünü içinden, tek cümleyle bağlamak için: [Kapı](KAPI.md).
+Bu sayfa belgelerin dizinidir. Kurulum için [ana sayfadaki adımları](../../README.md#kurulum) izle; kurduysan önce [Günlük komutlar](KOMUTLAR.md) yeter.
 
-V3'te Markdown kaynak, SQLite yerel indeks, Codex/Claude Code/Antigravity, [Hermes Agent](HERMES.md), [OpenCode](OPENCODE.md), [OMP](OMP.md), [Kiro](KIRO.md), [Pi](PI.md) ve [OpenBot](OPENBOT.md) ise aynı motora bağlanan istemcilerdir. Python 3.11+ dışında ek Python paketi gerekmez. Varsayılan akışta Mem0, API anahtarı, daemon veya ayrı sunucu kurulmaz. [Jev danışmanı](JEV.md) isteğe bağlıdır ve varsayılan kapalıdır; `beyin.py jev` ile açılmadıkça normal arama ve hook akışını değiştirmez. Aynı danışman ayrı kurulan yerel Laya sunucusunu da yalnız gölge modda, ölçüm için kullanabilir (`jev shadow --provider laya`). Jev'e TypeSafe yerine [OpenRouter üzerinden de ulaşılabilir](JEV.md#openrouter-üzerinden-jev-isteğe-bağlı); bu yalnız açık seçimle olur (`jev on --provider openrouter`), ortamda `OPENROUTER_API_KEY` bulunması tek başına hiçbir şeyi değiştirmez.
+Beyin, bilgisayarındaki Markdown notlarını kullandığın yapay zeka istemcisine hatırlatır. Notların asıl kaynaktır; SQLite indeksi yalnız aramayı hızlandırır. Python 3.11+ yeterlidir: ek Python paketi, API anahtarı, sunucu veya sürekli çalışan servis kurulmaz.
 
-[Yeni kullanıcı başlangıcı](../../README.md) · [Ajanla kurulum](../../SETUP-V3.md) · [Güncelleme/geri alma](UPDATE.md) · [Birden çok makine](MULTI-MACHINE.md) · [Kademeli çoklu cihaz düzeni](DEVICES.md) · [Kasa yedeği](BACKUP.md) · [Kaynak şeması](MARKDOWN.md) · [Runtime](RUNTIME.md)
+Belgelerde ve Beyin'in mesajlarında geçen sözcükler:
 
-[Hedeften işe ve isteğe bağlı Obsidian görünümlerine](examples/obsidian/README.md) · Kurgusal örnek, görev ve bilgi listeleri.
-
-[Ajan imzası](examples/ajan-imzasi/README.md) · Birden fazla ajan kullanan kasalar için isteğe bağlı kural örneği.
-
-[Sorgu değişikliklerini karşılaştırma ve kendi kasanızda ölçüm](QUERY-EXPERIMENTS.md).
-
-Geliştiriciler için: [kaynak ve dağıtım sınırları envanteri](MODULE-BOUNDARIES.md) · [kanıt projeksiyonu](EVIDENCE.md) · [parça sözleşmesi](PARTS.md) · [dış parçalar](DIS-PARCALAR.md).
-
-Üçüncü taraf [topluluk araçları](../COMMUNITY-TOOLS.md): proje tarafından desteklenmez ve denetlenmez.
-
-Ajana link veya web sayfası inceletirken: [dış içerik güvenliği](DIS-ICERIK-GUVENLIGI.md) (prompt injection, izinler, Claude Code sandbox'ı).
+| Sözcük | Anlamı |
+| --- | --- |
+| kasa, vault | Beyin'i kurduğun not klasörü |
+| istemci | Kullandığın AI uygulaması: Claude Code, Codex ve öbürleri |
+| receipt, makbuz, iş kaydı | Biten işin kısa, kaynaklı özeti. `receipts/` klasöründe durur |
+| hook, kanca | İstemcinin oturum açılınca veya mesaj gönderince Beyin'i çalıştıran bağlantısı |
+| state klasörü | Arama indeksinin ve yedeklerin durduğu, kasanın dışındaki klasör |
+| companion | Açılışta okunan hafıza dosyaların (`Core.md`, `Last-Session.md` ve öbürleri) |
 
 ## Konuya göre
 
 Aradığın konunun yanındaki belgeyi aç.
 
 - **Kurulum, güncelleme ve yedek**
-  - Git kullanmadan kurulum, güncelleme, geri alma: [Güncelleme rehberi](UPDATE.md) · ajan için [kısa kurulum rehberi](../../SETUP-V3.md)
+  - İlk kurulum: [ana sayfa](../../README.md#kurulum) · [Windows'ta kurulum](../../SETUP-WINDOWS.md) · ajan için [kısa kurulum rehberi](../../SETUP-V3.md)
+  - Git kullanmadan güncelleme ve geri alma: [Güncelleme rehberi](UPDATE.md)
   - Yarım kalan işlemi tamamlama (`recover`) veya son işlemi geri alma (`rollback`): [Kesinti veya sorun](UPDATE.md#kesinti-veya-sorun) · Beyin'i kaldırma: [Tam kaldırma](UPDATE.md#tam-kaldırma-kalan-bileşenleri-kontrol-et)
   - Kasayı ZIP veya özel Git deposuyla yedekleme: [Kasa yedeği](BACKUP.md)
   - V2'den geçiş: [Migration rehberi](MIGRATION.md) · sürümlerde ne değişti: [Sürüm notları](releases)
 - **Günlük kullanım ve komutlar**
+  - En çok gereken komutlar tek sayfada: [Günlük komutlar](KOMUTLAR.md)
   - Komutların ayrıntısı (`context`, `receipt`, `checkpoint`, `recap`, `audit`, `triage`): [Komut rehberi](QUICKSTART.md)
   - Normal, ekonomik ve manuel kullanım, oturum başı bağlamı, skill kapatma: [Tercihler](PREFERENCES.md) · [Zamanlanmış sağlık denetimi](PREFERENCES.md#zamanlanmış-sağlık-denetimi-ve-bildirim)
   - Kişilik ve süreklilik notları: [Companion](COMPANION-PARITY.md) · büyüyen `Last-Session.md` ve `Threads.md`: [Boyut sınırı ve arşivleme](COMPANION-PARITY.md#boyut-sınırı-ve-arşivleme-96)
   - Dosya düzenlenmeyen bir sohbetten kısa iz bırakma: [Sohbet izi](CHAT-TRACE.md) (prototip, varsayılan kapalı)
+  - Bekleyen işlerin, eskiyen konuların ve yeniden bakılacak notların özeti (`triage`): [Haftalık özet](#haftalık-özet-triage)
   - Aramanın doğru notu getirip getirmediğini sınama (`selftest`): [Kasanın verdiği cevabı sınama](#kasanın-verdiği-cevabı-sınama)
   - Hazır bir skill'i içe aktarmadan önce inceleme: [Dış parçalar](DIS-PARCALAR.md) · üçüncü taraf uygulamalar: [Topluluk araçları](../COMMUNITY-TOOLS.md) (desteklenmez, denetlenmez)
 - **Not biçimi ve düzeni**
@@ -52,7 +51,7 @@ Aradığın konunun yanındaki belgeyi aç.
   - Diğerleri: [Hermes](HERMES.md) · [OpenCode](OPENCODE.md) · [OMP](OMP.md) · [Kiro](KIRO.md) · [Pi](PI.md) · yalnız açık CLI: [OpenBot](OPENBOT.md) (isteğe bağlı köprüyle), [DeepSeek Harness](DSH.md)
 - **Birden çok cihaz, proje ve ajan**
   - Aynı kasayı Git ile eşitleme, kasayı taşıma, aynı makinede birden çok ajan: [Birden çok makine](MULTI-MACHINE.md) · telefon ve tablet: [Çoklu cihaz düzeni](DEVICES.md)
-  - Kasa dışındaki proje klasörünü bağlama: [Kapı](KAPI.md) · köprüyü istemci ve klasör seçerek kurma: [Global köprü](GLOBAL-BRIDGE.md)
+  - Kasa dışındaki proje klasörünü bağlama: [Kapı](KAPI.md) · köprüyü istemci ve klasör seçerek kurma: [Genel köprü](GLOBAL-BRIDGE.md)
 - **Jev (isteğe bağlı danışman)**
   - Açma, kapatma, sağlayıcı seçimi, ne gönderildiği: [Jev danışmanı](JEV.md)
   - Sağlayıcı karar notları: [OpenRouter](decisions/jev-openrouter.md) · [Google](decisions/jev-google.md) · [OpenAI](decisions/jev-openai.md)
@@ -61,79 +60,39 @@ Aradığın konunun yanındaki belgeyi aç.
   - Ölçüm ve test: [Sorgu karşılaştırma](QUERY-EXPERIMENTS.md) · [Kullanım raporu](USAGE-REPORT.md) · [Platform testleri](PLATFORM-TESTS.md) · [Semantik sözleşme](SEMANTIC-TEST-CONTRACT.md)
   - Yakala'nın iç ayrıntıları: [Codex `apply_patch` okuma sınırı](CODEX-APPLY-PATCH.md) · [Windows yakalama ABI haritası](WINDOWS-CAPTURE-ABI.md)
 - **Tarihsel kayıt**
-  - Tasarım geçmişi: [Teknik ve tarihsel kayıt](#teknik-ve-tarihsel-kayıt) bölümü · [Temel karşılaştırma](BASELINE.md)
-  - Jev ve bağlam seçimi değişikliğinin (PR 69) [ölçüm planı](decision-quality/PLAN.md) ve [incelemesi](decision-quality/REVIEW.md)
+  - [Temel karşılaştırma](BASELINE.md) · [sorun incelemeleri](issue-validation.md) · [ilk yerel mimari incelemesi](local-runtime-architecture.md) · Jev ve bağlam seçimi değişikliğinin (PR 69) [ölçüm planı](decision-quality/PLAN.md) ve [incelemesi](decision-quality/REVIEW.md)
 
-## Kullanıcı paketi
+## Nasıl davranır
 
-Kurucu ortak motoru, `beyin`, `beyin-doktor`, `beyin-guncelle`, `beyin-kontrol`, `veri-cek` skill'lerini, kurulu `beyin.py` girişini ve işletim sistemine uygun güncelleme kısayolunu dağıtır. Paket ZIP olarak açılıp kullanılabilir; Git gerekmez. Kurulu vault kaynak repo klasöründen bağımsız çalışır.
+- Notlardaki ekleme, düzenleme, silme ve yeniden adlandırmalar oturum başı, mesaj ve tur sonu gibi noktalarda indekse işlenir. Hemen tazelemek için `python3 beyin.py sync` çalıştır.
+- Çalışma sonuçları receipt olarak saklanır ve `daily/v3/` ile `knowledge/v3/outcomes.md` altında görünür. Sohbetin tamamı kaydedilmez. Günlükleri tek listede görmek için [günlük receipt düzeni](PREFERENCES.md#günlük-receipt-düzeni), hash adlı dosyaları grafikte gizlemek için [Obsidian grafiği](PREFERENCES.md#obsidian-grafiği-ve-receipt-dosyaları).
+- Arama kelime tabanlıdır, embedding kullanmaz. Notta hiç geçmeyen bir ifadeyle sorarsan notu bulamayabilir.
+- Paket ZIP olarak dağıtılır, Git gerekmez: [son kararlı sürüm](https://github.com/avenoxai/avenoxbeyin/releases/latest). Kurulu kasa, paketi açtığın klasörden bağımsız çalışır.
 
-[Son kararlı sürüm](https://github.com/avenoxai/avenoxbeyin/releases/latest) içindeki `beyin-v3-X.Y.Z.zip` dosyası resmi dağıtım paketidir. V3.37.0 için 646 modülde 10.030 çevrimdışı test ile 10 geliştirme ve 6 bağımsız değerlendirme senaryosu bulunur. Platforma özel testler uygun sistemde çalışır. CI aynı paketi Windows, macOS ve Linux üzerinde doğrular.
+macOS ve Linux'ta komutlar `python3 beyin.py ...`, Windows'ta `py -3 beyin.py ...` ile çalışır.
 
-## Davranış
+## Haftalık özet (triage)
 
-- Markdown ekleme, düzenleme, silme ve yeniden adlandırma indeksle birleşir. Task metadata güncellemesi effective revision ve kaynak hash kontrolü kullanır; gövde korunur.
-- Kısa lifecycle hook'ları kalıcı metadata kuyruğuna yazar. İş gerektiğinde başlar; istemciler kapalıyken sürekli çalışan servis yoktur.
-- Kaynak bağlantılı receipt tekrar denemede aynı sonucu verir. Önceki sonuç sonraki oturumda tarihsel iddia olarak bulunur; ham sohbet doğrulanmış bilgiye çevrilmez.
-- Yeni sonuçlar varsayılan olarak `daily/v3/` ve `knowledge/v3/outcomes.md` altında receipt bağlantılarıyla görünür. `preferences --daily-layout flat` ile günlükler `daily/` altında tek listede gösterilebilir; ayrıntılar [günlük receipt düzeninde](PREFERENCES.md#günlük-receipt-düzeni). Eski günlük ve bilgi metinleri yeniden yazılmaz. Receipt dosya adı kimlik olduğu için hash olarak kalır; Obsidian grafiğinde gizlemek için [Obsidian grafiği ve receipt dosyaları](PREFERENCES.md#obsidian-grafiği-ve-receipt-dosyaları).
-- Ortak skill kaynakları `.agents/skills` içindedir. Claude ve Kiro kendi proje kopyalarına erişir; kişisel skill çakışmaları gizlenmez.
-- Updater yalnız resmi stable release veya açıkça verilen yerel paketi kullanır. Yönetilen dosya yedekleri, kesinti journal'ı, checksum ve runtime ön kontrolleri uygulanır; başarılı sürüm kaydı en son yazılır.
+```bash
+python3 beyin.py triage --human
+```
 
-### Haftalık bilgi özeti
+Gelen kutusunu, uzun süredir hareket görmeyen görevleri ve konuları (varsayılan 14 gün, `--stale-days`), son günlerin bilgi ve karar notlarını (varsayılan 7 gün, `--digest-days`; Beyin'in ürettiği listeler sayılmaz) listeler. Hiçbir notu değiştirmez, görev oluşturmaz.
 
-Triage, son `--digest-days` gündeki (varsayılan 7) bilgi ve karar notlarını listeler.
-`doctor` gibi `knowledge/v3/` altındaki receipt görünümlerini, `knowledge/index.md`,
-`knowledge/log.md` ve `moc` komutunun yazdığı `MOC.md` dosyalarını sayıma katmaz.
+<a id="yeniden-bakılacak-notlar"></a>
+**Yeniden bakılacak notlar:** Frontmatter'ındaki `review_at` tarihi gelen notlar en eskisinden başlayarak gösterilir. `--human` ilk 5 notu, JSON çıktısı en çok 20 notu ve toplam sayıyı verir. Özel, emekli, reddedilmiş veya yerine yenisi geçmiş notlar sayılmaz. Triage indeksi kendisi tazelemez; notları yeni değiştirdiysen önce `sync` çalıştır.
 
-### Yeniden bakılacak notlar
+Okunamayan gelen kutusu, görev ve companion kaynakları çıktıda `Taranamadi` veya `eksik` diye belirtilir (JSON'da ilgili bölümün `status` alanı). Bilgi ve karar notları bölümü de okuyamadığı dosya varsa sayının eksik olduğunu yazar.
 
-`python beyin.py triage --human` (ve JSON çıktısı), `review_at` tarihi gelmiş
-notları `review` bölümünde en eski tarihten başlayarak bildirir. Bu yalnız
-bilgidir: görev oluşturmaz, notu değiştirmez veya terfi ettirmez. JSON en fazla
-20 kaynak, insan çıktısı ilk 5 kaynağı gösterir; toplam sayı ayrıca verilir.
+## Kasanın verdiği cevabı sınama
 
-Triage otomatik `sync` yapmaz. Yalnız indeksteki, kaynak hash'i hâlâ aynı olan,
-güvenilir public/internal notlar sayılır; özel, emekli, reddedilmiş veya başka
-notla geçersiz kılınmış kaynaklar dışarıda kalır. Değişmiş/okunamayan kaynaklar
-`stale_count` ile belirtilir; yeni veya değiştirilmiş notların güncel sayımı için
-önce `python beyin.py sync` çalıştırın. Boş veya şablon tarihleri atlanır;
-geçersiz tarihler ayrı sayılır. Oturum açılışına yeni satır veya otomatik hatırlatma
-eklenmez; `doctor` mevcut tanılama davranışını korur.
-İndeks henüz oluşturulmamışsa triage diğer taramaları yapar ve bu bölümü
-taranamadı olarak gösterir. Kasa ve yerel çalışma durumu salt okunur kalır.
+Cevabını bildiğin bir soru ekle, sonra aramanın doğru notu getirip getirmediğine bak:
 
-Eşlikçi özetinde `Kurallar.md`, `Threads.md` veya `Last-Session.md` okunamazsa
-JSON'da `companion.status: partial` ve `unreadable_sources` listesi döner.
-İnsan çıktısı okunamayan alanı sıfır yerine `taranamadi` olarak gösterir.
-Geçersiz UTF-8 içeren kaynaklar ve dosya yerindeki dizinler okunamayanlar
-arasında listelenir.
-Bulunmayan isteğe bağlı dosyalar hata sayılmaz. Triage çıkış kodu değişmez;
-çıktı, hata metnini ve dosyanın içeriğini kopyalamaz.
-Zorunlu `beyin_v3_hygiene` modülü yüklenemezse triage, yükleme hatasını standart hata
-akışına yazar ve `1` çıkış koduyla sonlanır.
+```bash
+python3 beyin.py selftest --add-question "Köprü ne renk boyanacak?" --source notes/Kopru.md --sentence "mavi seçildi"
+python3 beyin.py selftest --human
+```
 
-## V2 geçişi
+Sorular `knowledge/v3/selftest.json` dosyasında durur. Birden fazla not doğru cevap sayılıyorsa soruya `source` yerine `sources` listesi yaz.
 
-[V2 migration rehberi](MIGRATION.md) eski kaynakların korunmasını ve writer geçişini anlatır. Tanınan V2 özetleyici/derleyici devreden çıkarılır. Modelle bilgi damıtmayı artık aktif ajan, `beyin` skill'i üzerinden bilinçli olarak yapar; deterministic görünümler bunun yerine bilgi uydurmaz. Özelleştirilmiş veya harici eski işler ayrıca değerlendirilir.
-
-İlk kurulum/geçiş dahil son sistem işlemi `rollback` ile geri alınabilir; yeni kullanıcı notları kalır. Yarım işlemi `recover` tamamlar. [Komutlar ve sınırlar](UPDATE.md).
-
-## Doğrulama sınırı
-
-[Platform testleri](PLATFORM-TESTS.md) ve [gerçek istemci oturumları](LIVE-CLIENTS.md) ayrı kanıtlardır. Runtime'ın daha önceki native CI başarısı yeni updater paketinin final CI veya release kanıtı yerine geçmez. Codex CLI kontrolü de Codex Desktop cold-session kontrolünün yerine geçmez.
-
-Önceden sabitlenen [semantik sözleşme](SEMANTIC-TEST-CONTRACT.md) küçük, sentetik bir kaynak bulma/durum testidir. Motor kelime tabanlı arama kullanır; embedding veya genel doğal dil anlama başarısı iddia edilmez. Fixture'a göre kodlama yapılmaz; development ve holdout sonuçları ayrı kaydedilir. [Temel karşılaştırma](BASELINE.md).
-
-Gerçek kullanımda kancanın enjekte ettiği kaynakların sonradan açılıp açılmadığını Claude Code transkriptlerinden salt okunur sayan geliştirici aracı: [kullanım raporu](USAGE-REPORT.md). Yayın paketine girmez.
-
-## Teknik ve tarihsel kayıt
-
-[Ürünleştirme durumu](PRODUCTIZATION-PLAN.md) · [Komut detayları](QUICKSTART.md) · [Serai desenleri](SERAI-PATTERNS.md).
-
-İlk incelenen public taban `2e074cc` idi. [Public mimari](public-architecture.md), [yerel mimari](local-runtime-architecture.md), [eşitlik/migration değerlendirmesi](parity-and-migration.md) ve [sorun incelemeleri](issue-validation.md) tasarım geçmişidir; mevcut uygulamanın yerine kullanılmaz.
-
-### Kasanın verdiği cevabı sınama
-
-`beyin.py selftest --mode context --limit 3 --budget 8000` mevcut indeks üzerinde, `context --no-sync` ile aynı kayıt metnini puanlar. Sorunun `sentence` değeri bütçeye sığmayan bölümde kaldıysa sonuçta `truncated` sayılır. Soru dosyasında bir `source` veya kabul ettiğin yolları içeren bir `sources` listesi kullanabilirsin. Bu mod önceki ölçümü değiştirmez.
-
-Selftest, soru dosyasını ve aday modunda kullanılan `selftest-last.json` özetini UTF-8 BOM ile de okuyabilir.
+`selftest --mode context --limit 3 --budget 8000` ajana gidecek metni sınar: not gelip beklenen cümle kırpılan bölümde kaldıysa `truncated` sayılır; not bütçeye hiç sığmadıysa yalnız kaçan soru olarak görünür. İki kip de mevcut indeksi kullanır; notları yeni değiştirdiysen önce `sync` çalıştır.

@@ -1,147 +1,331 @@
-# Markdown sources, local index
+# Not biçimi ve notları güvenle değiştirme
 
-`beyin_v3_sync.py` adds explicit in-process synchronization to the V3 foundation. It requires only Python's standard library. No package install, model, network, cloud account, or background service is involved. Existing compiler isolation and hook behavior are unchanged by this module.
+Kasandaki Markdown dosyaları asıl kaynaktır. Beyin bunlardan yerel bir indeks kurar; indeks silinse bile notların
+durur. Bu sayfa bir notun başına neler yazabileceğini, bunların ne yaptığını ve notları komutla nasıl güvenle
+değiştireceğini anlatır.
 
-Use `SyncEngine(vault_root, state_dir)`, then `sync()`. The runtime must be a dedicated directory outside the vault. Its `.store` is the existing `MemoryStore`; retrieve through that store after synchronization. The same source and context APIs serve Codex, Claude and Antigravity.
+Komutlar kasa klasöründe çalışır. Windows'ta `python3` yerine `py -3` yaz. `<<'JSON'` blokları Windows'ta
+çalışmaz; JSON'u bir dosyaya kaydedip `--file istek.json` ver.
 
-## Source format
+## Örnek not
 
-An ordinary Markdown file is indexed by its complete body with a stable ID derived from its relative path. Its visibility defaults to internal. A rename therefore removes the old ordinary-note ID and creates a new one. Explicit IDs persist across renames.
-
-Canonical managed metadata is a JSON object between Markdown frontmatter delimiters. JSON objects are also valid YAML:
+`notes/yayin-gunu.md`:
 
 ```markdown
 ---
-{
-  "id": "example-task",
-  "kind": "task",
-  "revision": 1,
-  "project": "demo",
-  "status": "active",
-  "visibility": "internal",
-  "facts": {"owner": "team"}
-}
+id: yayin-gunu
+title: Yayın günü
+kind: decision
+project: bulten
+status: active
+visibility: internal
+updated: 2026-12-20
+review_at: 2027-03-01
+tags: [bulten, takvim]
 ---
-# Example
+# Yayın günü
 
-Keep this source body when updating task metadata.
+Bülten her salı saat 10:00'da yayınlanır.
 ```
 
-Flat scalar YAML fields are also accepted, including Unicode property names, top-level names with spaces, an emoji, brackets or a slash (`son tarih: 2027-01-15`, `📅 tarih:`, `Fiyat (TL):`, `km/saat:`; the colon needs a space or the line end after it), quoted strings, numbers, empty values (null), single-line scalar lists (`[a, "b c"]`, `[]`) and block lists, unindented or consistently indented with spaces; a scalar value may carry a trailing inline comment (`kaynak: olcum   # not`, also after a quoted scalar), and a value that is exactly a template placeholder (`created: {{TODAY}}`) is kept as that literal string. List items may be plain or quoted (JSON escapes in double quotes, doubled single quotes), with plain items kept as strings unless the entire inline list is valid JSON, which retains its JSON types. A single-level nested mapping (`metadata:` followed by indented `key: value` lines, as Claude Code auto-memory writes) is read as an object; a gate key (`visibility`, `trust`, `trusted`, `remote_allowed`, or `status`/`kind` set to `untrusted`) nested there is never applied, so that file is excluded with a warning. Deeper nested collections, flow mappings, anchors/aliases/tags, a value folded over lines without `|` or `>`, inline comments in list items or after a list, values that are only a comment, duplicate keys or ambiguous indentation produce a warning and the file is excluded; the warning names the line and the form to write, and never quotes the note. Metadata is never silently discarded, and complex metadata requires JSON frontmatter. Explicit context reads still return the freshly indexed healthy subset with `partial: true` and bounded source warnings. No task or completion status is inferred from body prose. A note dated with the common Obsidian keys `updated`, `modified`, `last_modified` or `date_modified` instead of `updated_at` keeps that key and still receives the recency tie-break, provided the value is a string starting with an ISO date.
+```bash
+python3 beyin.py sync
+python3 beyin.py context "bülten hangi gün yayınlanır"
+```
 
-Some forms that YAML refuses or reads otherwise have one clear meaning in Obsidian and are read that way: an unquoted link (`up: [[Not]]`, `related: [[A]], [[B]]`, `- [[Not]]`), a tag written with its `#` (`tags: #proje`, `tags: [#a]`), a text block (`|`, `>`, with `-` or `+`; the line break at its end is dropped) and a title that opens with `!`, `&` or `*`. A whole number as `id`, or in `supersedes`, is read as its digits: `id: 202300005` and `id: "202300005"` are the same ID.
+`sync` değişen notları indekse alır, `context` ilgili notları kaynağıyla getirir (önce kendisi `sync` yapar; ayrı bir
+`search` komutu yoktur). Kısa liste için `--list`, tek proje için `--project bulten` ekle.
 
-Such a line may also be the way a person hides the note. A property in one of these forms, or with a name that holds spaces, an emoji, brackets or a slash, keeps the note out of the index when its name or value speaks of privacy or trust (`is private`, `erişim izni: private`, `erişim: [[gizli]]`, `🔒 not: evet`). A header that could not be read before these forms were known is judged as a whole, so an update opens no note over a line such as `gizlilik: gizli`. The warning names the line: write `visibility: private` to hide the note, or `visibility: internal` to keep it in memory. `internal` does not settle a spaced name or a word about trust; rename that property. The privacy tags below hide the note in every form.
+Baştaki alanların hiçbiri zorunlu değildir. Düz bir Markdown dosyası da tüm metniyle indekslenir.
 
-An empty `project`, `kind`, `status` or `updated_at` (`project:` as an Obsidian template leaves it, or `project: []`) is read as if the field were not there: the note is indexed, `kind` becomes `note` and a mapped project folder still applies. A list with one text (`status: [aktif]`) is read as that text. A longer list or a number in these fields is still refused.
+<a id="source-format"></a>
+## Alanlar
 
-The scanner skips hidden directories/files, node_modules, symlinks, known instruction/configuration Markdown names, receipt output directories and files explicitly marked as generated or `kind: receipt`. Directory names the user lists in the runtime `index.json` (`excluded_dirs`, set with `preferences --index-exclude-dir NAME`; see [PREFERENCES.md](PREFERENCES.md)) are pruned as well, at any depth; no other directory is skipped by name, so a folder called `vendor` or `external` stays indexed until the user lists it. It does not assume that all ordinary prose is instruction-safe; untrusted content should be explicitly marked `kind: untrusted`. Visibility must be public, internal or private. To keep a note private write `visibility: private` at the top. `private: true`, `gizli: true`, `özel: true` and the tags `private`, `gizli` and `özel` hide it as well, and `sync` asks for the standard spelling. Another property that says so (`gizlilik: gizli`, `is_private: true`), a mistyped name (`visibilty: private`), a header that starts below an empty line and a `visibility: private` line in the note's text hide nothing; `sync` warns about each. Privacy-filtered context does not include private notes by default.
+| Alan | Değer | Ne yapar |
+| --- | --- | --- |
+| `id` | boş olmayan metin | Notun kalıcı kimliği. Yoksa dosya yolundan üretilir; dosyayı taşırsan kimlik değişir. |
+| `title`, `aliases` | metin; metin veya liste (`[ad, diğer ad]`) | `context` aramasına katılır. |
+| `kind` | metin, varsayılan `note` | `task`, `inference` ve `preference` aşağıda anlatılır. `receipt` indekslenmez. |
+| `project` | metin | `--project AD` yalnız bu projenin notlarını getirir. |
+| `status` (veya `durum`) | metin | Emekli sayılan bir durum notu bağlamdan çıkarır (aşağıda). Başka kelimeler çıkarmaz. |
+| `visibility` | `public`, `internal` (varsayılan), `private` | `private` notu bağlama sokmaz. `--audience public` yalnız `public` notları getirir. |
+| `trust` | `untrusted` | Notu bağlama sokmaz. Dışarıdan aldığın metinler için kullan. |
+| `remote_allowed` | `false` | Not yerel bağlamda kalır, isteğe bağlı uzak danışmana ([Jev](JEV.md)) gönderilmez. |
+| `supersedes` | not kimliği veya yolu, ya da liste | Gösterdiği eski notu bağlamdan çıkarır (aşağıda). |
+| `review_at` | `2027-03-01` veya zaman damgası | Günü gelince, `sync` sonrasında `doctor` ve `triage` notu listeler. Notu gizlemez. |
+| `updated_at` | ISO tarih | Eşit puanlı notlarda yenisini öne alır. |
+| `facts` | `ad: değer` eşlemesi | Değerleri `context` aramasına katılır. |
+| `revision` | 1 veya büyük tam sayı | Görev güncellemesinde çakışmayı yakalar. |
+| `generated` | `true` | Dosya indekslenmez. |
 
-### Supersedes references
+- `updated_at` yoksa `updated`, `modified`, `last_modified` veya `date_modified` okunur. Bu beş
+  alanda da `2026-12-20`, `2026/12/20` ve `20.12.2026` biçimleri geçer.
+- Boş `project`, `kind`, `status` ve `updated_at` yok sayılır (`project: []` de boştur). Tek öğeli liste (`status: [aktif]`)
+  o değer olarak okunur. Uzun liste veya sayı yazılırsa not indekse girmez.
+- `id` ve `supersedes` içindeki tam sayı metin sayılır: `id: 202300005` ile `id: "202300005"` aynıdır.
+- Diğer alanlar (`tags` dahil) notla birlikte saklanır, `context` aramasında eşleşmez.
+- Son kullanma tarihi alanı yoktur: `valid_until` gibi bir alan notu gizlemez. Eskiyen notu `status: retired` veya
+  yeni notta `supersedes` ile çıkar.
 
-An explicit record ID matches exactly. Paths and file names are compared case-insensitively in Unicode NFC, so a typed `Ö` matches a file name stored with `O` followed by a combining diaeresis. If multiple paths match after normalization, use the target's ID to disambiguate. The source paths on disk and in citations keep their original spelling.
+### Gizli ve güvenilmeyen notlar
 
-A value resolves in this order, and the first rule that applies decides: (1) an explicit record ID; (2) a value starting with `./` or `../` is resolved from the folder of the note that declares it (as `lint` does) and must then be an exact vault path, so `./plan` in `notes/new.md` means `notes/plan.md`, and a value that leaves the vault or names no note stays unresolved; (3) the full vault-relative path (a leading `/` is ignored); (4) a value with a folder matches notes whose path ends with it, as in Obsidian and `lint`: `kavramlar/plan.md` still finds `knowledge/kavramlar/plan.md`, but if `north/plan.md` is missing the reference stays unresolved even when `south/plan.md` is the only remaining note named `plan.md`; (5) only a bare file name falls back to a note with that name in any folder. When a step finds several notes, for example two notes ending in `kavramlar/plan.md`, the reference is ambiguous and retires nothing. `lint` shows the shortest such path as the link target, but `supersedes` hides a note from context, so it never guesses; give the target's explicit `id` whenever a path or name could match more than one note. Folder and file names are only NFC-normalized and case-folded, without language-specific rules: Turkish `İ`/`i` and `I`/`ı` are different letters, so `iş/plan` does not match a folder stored as `İş`. Such a value is reported as unresolved by `sync` and `doctor` with its source and value; write the folder as stored, or use the `id`.
+Gizlemek için en üst düzeye tam olarak `visibility: private` yaz. Bu, Beyin'in bağlamını sınırlar; dosyayı şifrelemez
+ve kasaya erişen bir ajanın dosyayı açmasını engellemez. `note-read` de özel notu okur.
 
-Use an explicit target `id` or its full vault-relative path, for example `supersedes: ["notes/plan.md"]`, when replacing a note. A bare file name such as `supersedes: ["plan.md"]` can resolve through the unique-name fallback, but that match is recomputed from the current trusted index; no previous target is pinned. If another trusted `plan.md` appears in a different folder, the reference can become ambiguous and retire nothing. A formerly retired note can then return to ordinary context unless its own retired status or another valid reference still excludes it. A new `plan.md` at the vault root is not ambiguous: the bare value is that note's exact vault path, which takes precedence over the file-name fallback, so the new root note is retired instead and the old target returns without any diagnostic, because the reference still resolves. The same holds for a canonically equivalent spelling: a root `Ö.md` stored decomposed (NFD) is the exact path for the bare value `Ö`, ahead of `other/Ö.md`.
+| Yazdığın | Sonuç |
+| --- | --- |
+| `Visibility: Private`; `private`, `gizli` veya `özel` alanında `true` ya da `evet`; etiketlerde (`tags`) `private`, `gizli` veya `özel` | Not özel sayılır, `sync` doğru yazımı önerir. |
+| `visibility: gizli`, boş `visibility:` | Not indekse hiç girmez, `sync` uyarır. |
+| `is private: true`, `erişim: [[gizli]]` gibi, alışılmadık yazılmış ama gizlilikten söz eden satır | Not indekse girmez. `sync` satırı söyler; gizlemek için `visibility: private`, hafızada tutmak için `visibility: internal` yaz. `internal` yetmezse alanın adını değiştir. |
+| `gizlilik: gizli`, `is_private: true`, `hassas: true`, `kişisel: true`, `secret: true`, `etiketler: [özel]`, yazım hatası (`visibilty: private`), boş satırın altında başlayan başlık, not metninde kalan `visibility: private` | **Not gizlenmez**, `sync` uyarır. |
+| `metadata:` altında `private: true` | **Not gizlenmez ve `sync` uyarmaz.** Yalnız `visibility: private` yaz. |
+| `metadata:` altında `visibility: private` | Not indekse girmez, `sync` alanı üste taşımanı ister. |
+| `trusted: false`, `trust: no`, `kind: untrusted`, `status: untrusted` | Not güvenilmeyen sayılır. |
 
-Human `sync` and `doctor` output (the default in a terminal, or with `--human`) shows ineffective references with their source, value and reason, up to three entries with bounded field lengths and a remaining count. JSON retains the existing `supersedes_issues` / `supersedes` reports (up to 20 entries); the sync and doctor statuses stay unchanged and per-turn hooks do not repeat this notice. Check the intended target and correct the source note's `supersedes` field to its explicit id or full vault-relative path, then run `sync`. This avoids a newly added same-basename collision, in another folder or at the vault root, while that id/path still resolves to the intended note; a path must be updated if its target moves. The diagnostic does not infer a previous target, choose among ambiguous notes, rewrite sources or persist a retirement decision.
+### Emekli durumlar
 
-### Inference and preference validity
+`status` alanının ilk kelimesi şunlardan biriyse not varsayılan bağlama girmez: `superseded`, `retired`, `archived`,
+`archive`, `deprecated`, `obsolete`, `replaced`, `arşiv`, `arşivlendi`, `eski`, `emekli`, `geçersiz`. Büyük küçük harf
+fark etmez. Biten görevler bağlamdan çıkmaz, geriye düşer.
 
-For `kind: inference` or `kind: preference`, optional `validity` is `current` (the default for existing sources) or `rejected`. When a user rejects an inference, keep its source and set `validity: rejected`; `rejected_reason` (non-empty) and `rejected_at` (ISO date or timestamp, such as `2026-09-24` or `2026-09-24T10:00:00Z`) are required in the frontmatter. A rejected inference is excluded from ordinary context, strict and candidate retrieval, current snapshots, and companion source snapshots even if it is an exact query match or a caller requests `--status rejected`. Legacy inference/preference notes with `status: rejected` receive the same exclusion without requiring new metadata. `validity` has no effect on other kinds, including a note without `kind`; `doctor` lists such records under `validity.ignored_rejections` and reports `needs_attention`, because their text is still current context. Rejection removes the note itself, not what other notes say about it: `doctor` lists current notes whose body links to a rejected inference or preference (a `[[wikilink]]` or a Markdown link to the vault path) under `validity.rejected_dependents`, and a link by a file name that a rejected note shares with another note under `validity.ambiguous_rejected_links`. A link resolves by its whole vault path (a Markdown link relative to its note), else by a file name that exactly one note has, never by substring, comparing names case-insensitively in Unicode NFC (a decomposed macOS file name still matches a typed link). Unlike `supersedes`, a link with a missing folder can still fall back to the file name, because this list only asks for review and hides nothing; retired notes, including a note another note supersedes, and a note that supersedes the rejected one are not listed. The list is for review and does not change the doctor status, because a link can also explain why the claim was rejected. Task statuses retain their task meaning; `status: cancelled` is unaffected.
+Emekli notu bilerek görmek için notta yazan kelimeyi ver: `status: eski` için `context "konu" --status eski`,
+`status: retired` için `--status retired`.
 
-Use `beyin.py history RECORD_ID` to inspect a rejected inference and its reason/date deliberately. The command synchronizes first, like `context`, so an edit made just before it is already recorded; when another process keeps the index locked it fails and asks to run it again, because an older index does not know what became private since. History requires the current source to pass the same visibility, trust and source-hash checks; older event snapshots are labeled history, not current evidence. A record whose source was deleted or no longer passes validation keeps its audit trail, ending in a `delete` event, for the 30-day event retention window (see RUNTIME.md), under the visibility and trust of that last snapshot; `sync` reports why a source was dropped. If a rejected claim was also written into a broader current source such as `Core.md`, correct that source explicitly; metadata on a separate note cannot retract prose elsewhere.
+### Okunan YAML
 
-## Synchronization and task updates
+Tek satırlık değerler, `[a, "b c"]` listeleri, `- öğe` satırları, `|` veya `>` ile açılan çok satırlı metin ve tek düzey iç
+içe eşleme okunur. Boşluk, emoji, parantez veya eğik çizgi taşıyan alan adları (`son tarih: 2027-01-15`, `📅 tarih:`,
+`Fiyat (TL):`), Obsidian'ın tırnaksız yazdığı bağlantı ve etiketler (`up: [[Not]]`, `tags: #proje`), değerden sonra
+` # açıklama` ve `{{TODAY}}` gibi şablon işaretleri de geçer.
 
-Markdown is authoritative. `sync()` reads sources and replaces their derived record projection in one SQLite transaction. Edits, deletions and renames converge on the next explicit call. Ingest/update/delete events are recorded for real projection changes, with no extra events for an unchanged sync. Source hashes prevent retrieval from returning a changed source before synchronization. When several notes have one ID (Obsidian's "Make a copy" keeps it), no winning file is chosen: every copy leaves the index with a `duplicate_id` warning that lists them under `sources` (the first ten, with the number in `source_count` when there are more), the pass is `degraded`, and the rest of the vault keeps answering. Receipts that cite a copy stay withheld until one ID is left. `note-create`, and `note-edit` when it creates a note, therefore refuse an `id` that another indexed source holds before writing anything, as `task-create` does. Warnings and conflicts are returned explicitly; a conflict pass reports `status: conflict`, a warning-only pass reports `status: degraded`, and a clean pass reports `status: succeeded`.
+`{a: b}`, daha derin yapı, `|` veya `>` olmadan alt satıra taşan değer, liste satırında açıklama ve iki kez yazılan alan
+okunmaz. Böyle bir not kısmen alınmaz; tamamı indeks dışında kalır, `sync` satırı ve doğru yazımı söyler. Karmaşık veri için
+iki `---` arasına JSON nesnesi koy. Komutların açtığı notlar da bu biçimdedir:
 
-A warm `sync()` does not read a source it has already indexed while the file's stat signature (size, mtime, change time and file id) is unchanged. A signature is trusted only after the same signature was read twice, at least two seconds apart, and never for a file changed within the last two seconds, so a second write in the same timestamp tick (2 s on FAT) is read, also where a file server with a slow clock stamps the files. A hit also requires that the indexed record is still the one built from that read; an install, update or rollback discards every signature, so the first two syncs afterwards read everything. Diagnostics do not depend on the cache: a source that only warns (conflict markers, unsupported YAML, a duplicate id) is never indexed and is read on every sync. What no stat can show is an in-place edit of the same size whose mtime was put back, on a filesystem without a change time (FAT, exFAT, some network drives), or by a tool that also puts the change time back. Retrieval still excludes such a record as stale (`stale_count`), the per-turn prompt search reads every source on such a filesystem and otherwise what it is about to deliver ([RUNTIME.md](RUNTIME.md)), and `sync --full` (`SyncEngine.sync(full=True)`) reads every source.
+```markdown
+---
+{"id": "yayin-gunu", "project": "bulten", "facts": {"gun": "salı"}}
+---
+```
 
-`update_task(id, expected_revision, changes)` only updates explicit task metadata. The source must contain an ID, kind task, and revision. The body remains byte-equivalent for ordinary UTF-8 LF Markdown. The index revision and source hash are compared before replacement. The operation increments revision, writes the frontmatter (canonical JSON; in a hand-written YAML header only the lines of changed fields, so comments, order and line endings stay, unless YAML cannot hold the new value), synchronizes and checks the intended revision/hash on readback. Unsupported keys, stale revisions and manual edits fail rather than returning success. This API never marks a task complete unless the supplied changes explicitly request that status. A supplied `owner` must be a nonblank string, and supplied `title`, `project` and `next_action` values must be strings, as in `task-create`; a null `next_action` clears it, as a null `due_at` clears the date. These checks apply only to fields supplied in the update, so an unrelated update can preserve older values.
+### İndekse girmeyenler
 
-A task that already has `updated_at` gets the local day there unless the changes supply their own value or it already names today or a later day, so `triage` does not keep reporting a just-updated task as inactive; no key is added to a task without one.
+- `.` ile başlayan klasör ve dosyalar, `node_modules`, `__pycache__`, `receipts`, sembolik bağlantılar ve kasanın
+  içindeki başka Git depoları.
+- Adında kasa, şifre, parola, kimlik, finans, müşteri, vergi, fatura, maaş, özel, gizli, private, secret, password veya
+  credential kelimesi geçen klasörler.
+- Ajan ve kurulum dosyaları: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `SKILL.md`, `CONFIG.md`, `SETTINGS.md`, `SETUP.md`,
+  `INSTALL.md`, `setup-*.md` ve benzerleri.
+- 16 MiB'tan büyük, UTF-8 olmayan veya çözülmemiş Git çakışması taşıyan notlar ve eşitleme araçlarının damgalı çakışma
+  kopyaları. `sync` bunları uyarıyla gösterir.
+- `preferences --index-exclude-dir AD` ile çıkardığın klasörler ([Tercihler](PREFERENCES.md)). `vendor` veya `archive`
+  gibi adlar kendiliğinden atlanmaz.
 
-An update that moves a task to `done` also writes the local day as `completed_at`, the date `journey` counts the task under, unless the task already has a completion date under one of the names `journey` reads (`done_at`, `closed_at`, `tamamlanma_tarihi` and the like). Moving it from `done` to another status with `task-update` removes `completed_at`; if you reopen the task by hand, delete that line yourself, or the old day stays when it is closed again. `task-create` with `status: done` writes it when `created_at` is today. A task closed by hand or by an older version gets no date.
+## Sync sonucu
 
-Any note can set an optional `review_at` date to be revisited, such as an idea that is not yet a task or decision. The value uses the `rejected_at`/`due_at` grammar (`2026-10-20`, or a timestamp such as `2026-10-20T09:00:00+03:00` whose time and offset are ignored: the written calendar date counts). `doctor` lists notes whose `review_at` is today or earlier (local date of the machine running it) under `review.due`, oldest first with `days_overdue`, and values that are not a real date under `review.invalid`. An empty property (`review_at:`) or a Templater placeholder is not listed. Retired notes (by status or because another note supersedes them) and rejected notes are not listed. The report is information only and does not change the doctor status; it reads the index, so nothing is listed until the note is synced. Unlike a task's `due_at`, `review_at` carries no status or completion contract: after the review, move the date, turn the note into a task, or retire it.
+| `status` | Anlamı |
+| --- | --- |
+| `succeeded` | Bütün uygun notlar indekste. Yazım önerisi gibi bilgi uyarıları yine olabilir. |
+| `degraded` | Bazı notlar dışarıda kaldı; `warnings` hangileri olduğunu söyler. `context` kalanlarla çalışır ve `partial: true` yazar. |
+| `conflict` | Kasadaki bir kayıt indekstekiyle çelişiyor, örneğin [aynı kimlikte iki farklı makbuz](MULTI-MACHINE.md#eşitleme-çakışmaları). **`context` ve `history` sorun çözülene kadar çalışmaz.** |
 
-A task's `due_at` written by hand may also be day-first (`31.12.2026`, `31/12/2026`, `31-12-2026`) or `2026/12/31`; the index holds it as `2026-12-31` and the note keeps its own text. A value that is no date leaves the task indexed, but it never comes due: `sync` says so with a `task_date` warning and `recap --human` beside the task. `task-create` and `task-update` still take ISO dates only.
+Aynı `id` iki notta varsa (Obsidian'da "Make a copy" kimliği de kopyalar) Beyin birini seçmez: hepsi indeksten çıkar, `sync`
+adlarını yazar, kasanın geri kalanı çalışır. Fazla kopyayı sil ya da `id` satırını değiştir. O notlara dayanan makbuzların
+özeti de tek `id` kalana kadar gizlenir.
 
-Tasks can opt into a completion contract with `"completion_contract": "strict"` and a nonempty `completion_criterion` set before completion. The update that moves a strict task to `done` cannot change its `completion_criterion` or opt it into the contract, so completion is judged against the criterion that stood before it. The comparison is exact; omit `completion_criterion` from the closing update or pass the stored value unchanged. This rule applies to `task-update`: a manual Markdown edit that changes the criterion and the status together is synced as one revision, and `task-create` with `status: done` records a criterion at completion time. A strict task can move to `done` only with at least one `evidence_refs` path to an existing vault source other than the task itself; invalid, repeated, missing, or escaping paths are rejected before a task source or revision is written. Accepted references are stored as vault-relative POSIX paths, so `notes/./result.md` or a Windows `notes\result.md` is written as `notes/result.md`; letter case is kept as supplied. Two spellings that open the same file, such as a case variant on a case-insensitive volume, count as a repeat or as the task itself. `task-update` cannot remove an existing strict contract. `cancelled` remains available without evidence. The references show where to inspect the outcome; their presence does not independently verify success or run a task-specific test. Tasks without `completion_contract` retain the legacy status behavior; their other updates skip these checks unless the update itself sets a completion field. If an evidence source disappears, reopen the task by setting a non-done status and `"evidence_refs": []` in the same update, then attach a valid source before marking it done again.
+Düzenleme, silme ve taşıma bir sonraki `sync` ile işlenir. `sync`, boyutu ve zaman damgası değişmeyen dosyayı yeniden
+okumaz. Zaman damgasını eski haline getiren bir araç kullandıysan `python3 beyin.py sync --full` her notu okur.
 
-`doctor` reports `task_completion.strict_issues` for indexed strict tasks whose contract is incomplete or whose evidence source is missing, and `task_completion.legacy_done` for completed tasks without the opt-in contract. Both lists are bounded to 20 with separate counts and a truncation flag. Legacy done tasks are informational and do not make doctor unhealthy; strict issues do.
+<a id="supersedes-references"></a>
+## Eski notu yenisiyle değiştirme
 
-An agent usually runs `doctor`, so its lists never name a private note. In `task_completion`, `validity`, `supersedes`, `review`, `closed_tasks` and `word_cap` such a note stays in the count and leaves the list; a `<name>_private_count` field such as `review.due_private_count`, present only then, says how many did, and human output prints `1 özel not` instead of the path. `sync`, which you run to fix a note, still names it under `supersedes_issues`; to find a private note whose `review_at` has come, search your vault for that property.
+Yeni nota eski notun `id` değerini veya tam kasa yolunu yaz:
 
-The local SQLite write lock serializes task/receipt transactions across processes sharing a state database. It does not lock other editors or cloud synchronization. Source hash comparison detects observed changes; an unrelated writer can still race after the final check, so reread/sync remains the conflict-resolution path.
+```yaml
+supersedes: ["notes/eski-plan.md"]
+```
 
-## Cooperative human-note writes
+Eski dosya yerinde kalır, bağlama girmez. Yeni not `private` olsa bile eskisi emekli olur; `trust: untrusted` bir not
+kimseyi emekli edemez.
 
-`note-read`, `note-edit`, `note-create`, companion bootstrap, `companion-compact` and note-intent recovery share the persistent vault-local `.beyin-note-write/writer.lock`. This also coordinates clients using different state directories. Integrations must delegate to `SyncEngine.note_read` / `note_edit`, or hold `beyin_v3_notes.vault_locked(vault)` from their first source read through their last replacement. A pre-replacement hash check without this shared lock leaves a lost-update window.
+Değer şu sırayla aranır, ilk uyan kural geçerlidir:
 
-The acquisition order is **note lock → companion lock (if needed) → state DB transaction (if needed)**. Ordinary writes acquire the note lock before any DB transaction and keep it through sync/readback. Compaction acquires it before reading the source/plan, existing archive and decision ledger, and releases it after all archive, ledger and live-note writes finish. Its existing `.beyin-compact.lock` remains an inner lock to serialize with older compact processes. No participating operation may acquire the companion lock first and then wait for the note lock.
+1. Notun `id` değeri.
+2. `./` veya `../` ile başlıyorsa, yazan notun klasörüne göre tam yol.
+3. Kasa köküne göre tam yol (`.md` yazmasan da olur; `[[bağlantı]]` da geçer).
+4. Klasör içeriyorsa, yolu bu değerle biten tek not. `kavramlar/plan.md`, `knowledge/kavramlar/plan.md` notunu bulur;
+   başka klasördeki `plan.md` notuna düşmez.
+5. Yalnız dosya adıysa, o adı taşıyan tek not.
 
-Sync recovery already holds the DB transaction, so it only tries the note lock with `timeout=0`. If another writer owns it, recovery skips that note intent without reporting a source conflict; the writer's own sync or a later sync retries it. A successful recovery keeps the note lock through DB commit and intent cleanup. This exception never waits in the reverse order. The lock is reentrant only within the same process/thread and canonical vault.
+Birden çok not uyarsa, hedef yoksa, not kendini gösteriyorsa veya notlar birbirini halka halinde emekli ediyorsa hiçbir
+şey emekli olmaz. `sync` ve `doctor` nedenini gösterir (JSON: `supersedes_issues`, `supersedes`), çıkış durumu
+değişmez. Düzeltmek için `id` veya tam yol yaz ve `sync` çalıştır.
 
-`note-read` works for a client that may read but not write, such as a read-only sandbox. With an initialized index it opens the state read-only and changes nothing there. When the client may not create the lock or open it for writing, the reader holds the existing lock shared through a read-only handle; when the lock file is missing or cannot be opened, it reads without one, since every writer publishes whole notes only and `note-edit` compares the SHA-256 again. The path, managed-source and sensitive-folder checks are the same. Without an index the first `note-read` still has to create one, and a refusal there says so in `hint`.
+Eşleşme her `sync` sırasında yeniden hesaplanır. Yalnız dosya adı yazdıysan sonradan eklenen aynı adlı bir not eşleşmeyi
+bozabilir ve eski not geri döner. Kasa köküne eklenen aynı adlı not ise tam yol sayılır: uyarı çıkmadan o emekli olur,
+eski hedef geri döner. Büyük küçük harf ve Unicode biçimi fark etmez, ama Türkçe `İ`/`i` ve `I`/`ı` ayrı harflerdir;
+klasör adını diskteki gibi yaz.
 
-Contention returns a visible `conflict` after the normal 15-second note-lock timeout. A compaction lock acquisition failure returns `needs_attention` without changing notes; content I/O failures remain distinguishable. Hooks retain their existing fail-open handling. A dry run performs no writes and takes no lock. Bootstrap only takes the lock when its initialization marker is missing, then rechecks under the lock.
+## Reddedilen çıkarım ve tercih
 
-On Windows this is an `msvcrt` byte-zero lock (including an empty file); POSIX uses `flock`. Do not write a sentinel before acquiring the Windows lock. Process exit releases ownership; **never delete a lock file**, which could split ownership across directory entries. Keep `.beyin-note-write/` and companion lock files out of Git and cloud synchronization. Note edits retain exact-byte SHA-256 preconditions, unique targeted edits, managed-type gates, exact preimage backups, fsync and atomic replacement. `write_occurred: true` means replacement completed but a later step failed; reread and sync before retrying.
+Ajanın hakkında yazdığı bir çıkarım (`kind: inference`) veya tercih (`kind: preference`) yanlışsa notu silmeden reddet:
 
-On Linux, macOS and Android (Termux), `note-edit`, companion compaction (live note, monthly archive and decision ledger), task updates and journal replay preserve the owner, group, ordinary read/write/execute bits and supported `user.*` extended attributes of an existing single-link regular note. The writer prepares the replacement inside a private directory on the same filesystem, verifies its metadata, then renames it into place. New notes, archives and state journals retain their temporary-file creation mode (0600 before umask on POSIX). A new note never replaces a file: when another program has used the name since the last check, the write is refused and that file stays. A task update refused by the final metadata check is removed from the replay queue. Before a move, compaction also checks whether it can preserve metadata on the live note and any decision ledger it needs to update.
+```yaml
+kind: inference
+validity: rejected
+rejected_reason: Kullanıcı düzeltti
+rejected_at: 2026-12-20
+```
 
-A hard link, special mode bit, extended ACL, different owner, or group the writer cannot restore stops replacement and leaves the original inode in place. The same applies when the writer cannot inspect metadata, or a visible system attribute differs on the staged file. The exceptions are four attributes on macOS. For `com.apple.provenance`, the replacement keeps the stamp macOS gave the staged file, if any, regardless of the stamp on the original note. If the original carries `com.apple.macl`, the staged file may omit it or carry a different value, and macOS may reapply the access label after replacement depending on the destination; a staged file may not gain a label the original lacks. The same rule covers `com.apple.lastuseddate#PS` and Google Drive for desktop’s `com.google.drivefs.item-id#S`. The writer never copies the Drive item id, because Drive could then treat the staged file as the note itself. It also refuses to publish a staged file that Drive has already given its own id. On macOS, unsupported file flags also stop replacement. The writer refuses extended attribute values over 1 MiB when it reads them or checks the access label’s size. Other POSIX platforms without a supported metadata backend refuse existing-note replacements. On Android the writer reads the descriptor-based extended attribute calls from bionic's libc, because Termux's Python has no `os.listxattr`; the SELinux label is kernel-managed there and is neither copied nor compared. On Windows the staged file takes the note's group and DACL, and its owner when Windows lets this session assign it and both files carry the same integrity label; the writer then checks that the staged file has matching owner, group, DACL and file attributes (ignoring the archive bit and the normal-file marker), and refuses sources with named streams. These checks cover the metadata exposed by the local filesystem. An unrelated writer can still race the final check and rename.
+Neden ve tarih zorunludur; eksikse not indekse girmez. Reddedilen not `--status rejected` ile bile bağlama gelmez,
+`python3 beyin.py history KIMLIK` ile görülür. Bu iki türde `status: rejected` da aynı işi yapar. Başka türlerde
+`validity` etkisizdir ve `doctor` bunu bildirir.
 
-The line endings are read once per request, from the note before its first edit. In a note that contains CRLF line endings, a line break in an edit's `old` matches a CRLF pair or a bare LF, and every such occurrence counts towards the single match; the `new` text of a partial edit takes CRLF endings, while a replacement of the whole note is written as sent. A note without CRLF is matched and written byte for byte, by every edit of the request, even after an earlier edit has added a CRLF. A conflict says whether the anchor was not found or occurs N times. `note-create` and `task-create` also accept `content` for `text`, and a creating `note-edit` accepts `text` for `content`. In `note-create` and `task-create` a null field counts as absent; in `note-edit` a null `text` counts as absent, while a null `content` stays a value as in 3.18.0, so `content: null` next to a `text` is refused. Two values that differ are refused.
+Ret yalnız o notu çıkarır. Aynı iddia `Core.md` gibi başka bir notta yazıyorsa orayı da düzelt. `doctor`, reddedilen nota
+bağlantı veren güncel notları `validity.rejected_dependents` altında listeler.
 
-Note sources and request text must be standard UTF-8. `note-read`, `note-edit` and sync leave a source holding CESU-8 or an encoded lone surrogate unchanged and name the byte offset in a `Utf8InputError` (sync reports it as a source warning). A `source`, `content`, `edits[].old`/`new`, `note-create` `text`/`metadata` value or JSON input that carries a lone surrogate, a CESU-8 surrogate pair or undecodable bytes is rejected with the same error before the note lock, so nothing is written. Text is never repaired or replaced; a JSON `\ud83d\ude00` escape pair is one valid character.
+`history`, silinen notun son 30 günlük kaydını da gösterir. Özel ve güvenilmeyen notların geçmişini göstermez.
 
-Before taking the note lock, `note-edit` and `note-create` reject NUL (`U+0000`) in source paths, evidence references, supplied body text (`content` or `text`), `edits[].new`, and JSON `metadata` keys and values. If `note-read` returns the text and hash of a note containing NUL, use a unique `edits[].old` anchor that includes the NUL and supply a NUL-free `edits[].new`. If a NUL makes JSON frontmatter invalid, repair the frontmatter in an editor first.
+## Notu komutla değiştirme
 
-This is a same-machine cooperative protocol, not a distributed or multi-file transaction. Obsidian, older code already loaded in memory and raw filesystem writers cannot be made participants by changing instructions. Drain old write processes before installing the new engine and adapters together. An older compactor's inner lock only bridges compactor-to-compactor serialization; it does not make that old compactor safe against note-edit. An interrupted compact can leave duplicate archive entries on retry, as before. Generated capture/task/receipt workflows retain their own protocols and are outside the human-note writer contract.
+Notu Obsidian'da veya başka bir düzenleyicide serbestçe değiştirebilirsin. Ajanlar ve betikler aşağıdaki komutları
+kullanmalı; araya giren bir değişikliğin üstüne yazmazlar.
 
-## Receipts and recovery
+Yeni not:
 
-`receipt(event_id, summary, refs, harness)` writes exactly one deterministic source under `receipts/`, using a full hash of the event ID as the filename. References must exist inside the vault at submission. On Windows a new receipt also refuses a reference with a drive letter or a leading slash, such as `C:note.md`; receipts that already store one still sync, recover and replay. Before publishing a receipt or writing its journal entry, the writer validates its final UTF-8 bytes with the receipt reader. The 16 MiB limit includes frontmatter and the final newline. Unresolved Git conflict markers also cause refusal. If a note moves before an interrupted receipt is recovered, sync keeps the original reference just as a fresh scan does. A missing reference still withholds the summary from ordinary context. The same semantic receipt replays across harnesses without another file; a changed payload or manually modified receipt source is a conflict. New summaries use LF line endings. CRLF/CR/LF-only differences replay as the same text; other whitespace, summary, refs and links changes still conflict. Legacy indexed summaries and existing receipt source bytes are not rewritten. Generated receipt views use LF even for legacy summaries; a proven old view migrates on sync and its tracking hash records the actual LF bytes. Subsequent LF-only saves do not cause replacement. First-writer harness attribution stays stable. Clients newer than released 3.12.0 (currently Pi) are written as `harness: manual` plus `client: <name>`: 3.12.0 rejects any other `harness` value in a receipt source, while it ignores `client`, so a rollback or an older device sharing the vault keeps a healthy sync. This version reads the client back as the receipt's harness; an unknown `client` stays manual. Receipts do not automatically become tasks or get copied to a second daily summary.
+```bash
+python3 beyin.py note-create --file - <<'JSON'
+{"source": "notes/toplanti.md", "text": "# Toplantı\n\nPazartesi yapılacak.", "metadata": {"project": "bulten"}}
+JSON
+```
 
-Before replacing a source, the module atomically writes a private intent journal outside the vault. If a replacement or projection fails, the next `sync()` retries the intent only when the existing file matches its recorded old or intended new hash. A third-party edit is preserved and returned as a conflict, with the journal retained for deliberate resolution. A pending receipt that an earlier version accepted is recovered whatever its size: refusing it would leave a conflict that blocks every later receipt. One whose text cannot be read back (an earlier version accepted a summary with Git conflict markers) is set aside as `*.diverged` beside the journal, bytes intact, and named in one warning; later receipts go on. The projection transaction commits before successful journal cleanup. An interrupted task update can consequently finish on the next sync; callers must inspect recovery rather than assuming that an exception means cancellation.
+`text` yalnız gövdedir, alanlar `metadata` içine yazılır. Not `notes/`, `knowledge/` veya bir proje klasörüne girer.
+Dosya ya da `id` zaten varsa komut hiçbir şey yazmadan durur. Başka bir yere dosya açmak için `note-edit` komutuna
+`"expected_sha256": null` ve `content` ver.
 
-File writes use temporary files, flush/fsync and atomic replace; directory fsync is attempted where the platform supports it. This is recoverable local intent, not a distributed transaction across arbitrary editors. No automatic destructive rollback of source records occurs.
+Var olan notu değiştirme: önce oku, sonra dönen `sha256` değeriyle yalnız değişecek parçayı gönder.
 
-## Scope
+```bash
+python3 beyin.py note-read notes/toplanti.md
+python3 beyin.py note-edit --file - <<'JSON'
+{"source": "notes/toplanti.md", "expected_sha256": "NOTE_READ_CIKTISINDAKI_SHA256",
+ "edits": [{"old": "Pazartesi", "new": "Salı"}]}
+JSON
+```
 
-This layer is intentionally explicit and synchronous. It does not install a daemon, parse real chat transcripts, infer semantic outcomes, modify model settings, or replace the staged knowledge compiler. A separate adapter may call it, but a queued adapter event is not proof of successful synchronization.
+- Not bu arada değiştiyse komut `conflict` ile durur. Yeniden oku ve değişikliği yeni metne göre hazırla.
+- `old` notta tam bir kez geçmelidir. Boş dosyaya yazmak için tek düzenlemede `"old": ""` kullan.
+- Eski hali `.beyin-note-write/backups/` altına yedeklenir. Klasörü Git'e ve bulut eşitlemesine koyma.
+- Cevapta `write_occurred: true` olan bir hata, dosyanın değiştiğini ama sonraki bir adımın bittiğinin doğrulanamadığını
+  söyler. Tekrar denemeden önce notu oku ve `sync` çalıştır.
+- `note-read` ve `note-edit`, `tasks/`, `receipts/`, `daily/v3/` ve `knowledge/v3/` altında çalışmaz. Buradaki bir
+  dosyayı okumak için doğrudan aç.
+- Hassas adlı klasörler ve ajan dosyaları da `note-read` ile `note-edit` için kapalıdır.
+- Sabit bağlantılı (hard link), özel izinli veya genişletilmiş ACL taşıyan notu komut değiştirmez, dosya olduğu gibi kalır.
+  Böyle bir notu düzenleyicide değiştir.
 
-## Effective revisions and session snapshots
+İki isteğe bağlı alan:
 
-A changed managed source advances the indexed effective revision even when its author did not edit the declared frontmatter revision. A larger explicit revision is honored. Repeated unchanged sync does not advance it. Task updates compare this effective revision and write its successor into canonical frontmatter, preventing a previously read revision from silently overwriting a manual edit after synchronization.
+- `idempotency_key` (`--idempotency-key`): Aynı istek aynı anahtarla yeniden gelirse not ikinci kez yazılmaz, cevapta
+  `idempotent: true` görünür. Anahtar 1-128 İngilizce harf, rakam, `_` veya `-` olur; başka bir istekte kullanılamaz.
+  Son 256 anahtar en çok 7 gün tutulur.
+- `evidence_refs` (`--evidence-ref`): Dayandığın kasa dosyaları. Var olmalı ve notun kendisi olmamalıdır. `note-create`
+  bunları nota yazar; `note-edit` yalnız cevapta ve yedekte tutar.
 
-Skipped unsupported metadata returns `status: degraded` with warnings. Context adapters must surface this rather than treating an incomplete scan as healthy.
+## Görevler
 
-`store.snapshot_context(audience='internal', budget_chars=6000, limit=5)` (also available on SyncEngine) selects recent active/waiting records and statusless notes/facts using the same visibility, trust, source-freshness and budget checks as retrieval. A task without explicit status is unknown and excluded from this current-state snapshot; no active or completed state is invented. The session opening passes `plain_notes=False`: notes with neither a date, a status nor a kind have no order of their own and stay out. It is explicit: an empty ordinary retrieval query continues to abstain. Receipts remain separate historical agent claims; adapters may include a bounded latest receipt with that label, never convert it into verified facts. New source receipts have an immutable ISO `created_at` timestamp retained on replay.
+```bash
+python3 beyin.py task-create --file - <<'JSON'
+{"source": "tasks/rapor.md", "text": "# Rapor\n\nAylık raporu yaz.",
+ "metadata": {"id": "rapor-1", "title": "Rapor", "status": "active", "owner": "Ayşe", "due_at": "2027-01-15"}}
+JSON
+python3 beyin.py task-update --file - <<'JSON'
+{"id": "rapor-1", "expected_revision": 1, "changes": {"status": "waiting", "next_action": "Rakamları bekle"}}
+JSON
+```
 
-### Strict evidence identity validation
+- `id`, `status` ve `owner` zorunludur. `id` İngilizce harf veya rakamla başlar; yalnız İngilizce harf, rakam, `_` ve `-`
+  içerir, en çok 100 karakterdir. Durumlar: `inbox`, `active`, `waiting`, `blocked`, `done`, `cancelled`.
+  Silinen görevin `id` değeri yeniden kullanılamaz.
+- `task-update` yalnız şu alanları değiştirir: `title`, `status`, `project`, `visibility`, `facts`, `next_action`, `owner`,
+  `priority`, `due_at`, `updated_at`, `supersedes`, `completion_contract`, `completion_criterion`, `evidence_refs`. Görevin
+  metnini düzenleyicide değiştir. `"next_action": null` ve `"due_at": null` alanı boşaltır.
+- Her güncelleme `revision` değerini bir artırır; elle yapılan düzenleme de `sync` sonrası artırır. `revision conflict`
+  alırsan numarayı tahmin etme: `context` ile görevi yeniden oku ve oradaki `revision` değerini kullan. Özel görev
+  `context` ile gelmez; dosyasını aç.
+- Elle yazdığın görev dosyasında `kind: task` ve `status` olsun. `id` ve `revision` yoksa `context` çıktısındaki değerleri
+  kullan.
+- `task-update` elle yazdığın başlıkta yalnız değişen satırları yazar; `#` açıklamaları kalır. Değişiklik bir açıklamayı
+  silecekse komut durur; açıklamayı başlığın altındaki metne taşı.
+- `done` yapılan görevin bitiş günü `completed_at` alanına yazılır, `task-update` ile yeniden açınca silinir. Elle açtığın
+  görevden o satırı kendin sil. Görevde `updated_at` varsa o da güncellenir.
+- Elle yazdığın son tarih `2026-12-31`, `2026/12/31`, `31.12.2026`, `31/12/2026` ya da `31-12-2026` olabilir. Okunamayan
+  tarihi `sync` ve `recap --human` söyler; o görevin günü hiç gelmez. Komutlar yalnız `2026-12-31` biçimini alır.
+- Beyin, metne bakarak bir görevi tamamlandı saymaz.
 
-Evidence linked to a strict completed task must contain the exact task ID in its first 1 MiB of text. An ID must not be part of a longer word, dotted identifier or hyphenated identifier (`T-10`, `OTHER-T-1`, `T-1.2` and `T-1.md` do not establish `T-1`). Spaces, backticks, parentheses, an apostrophe suffix (`T-1'in`) and punctuation such as a colon or a sentence-ending period delimit it. Text and ID are compared in Unicode NFC, letter case exactly. An identifier cut by the 1 MiB limit does not count. Evidence whose modification time is more than 48 hours ahead of the local clock is rejected as implausible: FAT/exFAT stamps are local wall time and synced copies keep the writer's clock, and UTC offsets alone span 26 hours. Neither check verifies the outcome.
+<a id="strict-evidence-identity-validation"></a>
+### Sıkı tamamlama
 
-The checks run when evidence is linked: for every ref in the `task-update` that marks a strict task `done` (including a reopened task closed again) or opts a completed task into the contract, and in `task-create` with `status: done`; when a completed strict task gets new `evidence_refs`, only the added sources are checked. Evidence a completed task already had is not re-read, so tasks closed by an earlier version stay valid after an update or rollback, `doctor` does not list them, and their unrelated updates (priority, title) are unaffected. `doctor` keeps reporting missing or invalid evidence paths as before. A manual Markdown edit is not a `task-update` and is not checked. No evidence or task is rewritten automatically. Existing non-strict tasks are unchanged.
+Görevin kanıtsız kapanmasını istemiyorsan açarken `"completion_contract": "strict"` ve
+`"completion_criterion": "Rapor yayında"` ekle. Sonra kapatmak için kanıt gerekir:
 
-### Note hash alias, retry keys and evidence
+```json
+{"id": "rapor-1", "expected_revision": 2, "changes": {"status": "done", "evidence_refs": ["notes/sonuc.md"]}}
+```
 
-`note-edit` accepts `expected_source_hash` as an alias of `expected_sha256`. Both names mean the exact-byte SHA-256 from `note-read`, or `null` to create a missing source with `content`; the same format check applies. Send either one; when both are sent they must be equal, otherwise the request is rejected before any read or write. The alias does not change the retry identity: a request sent first with one name and retried with the other is the same request.
+- Kanıt kasada var olan bir dosyadır, görevin kendisi olamaz ve ilk 1 MiB içinde görevin tam kimliğini taşır. `rapor-10`
+  veya `rapor-1.2`, `rapor-1` yerine geçmez. Değişme zamanı 48 saatten fazla ileride olan dosya reddedilir.
+- Kapatan güncelleme ölçütü değiştiremez ve sıkı sözleşmeyi o anda açamaz. `task-update` sözleşmeyi kaldıramaz.
+- `cancelled` kanıt istemez. Kapanmış görevin eski kanıtları sonradan yeniden denetlenmez; yalnız yeni eklenen denetlenir.
+- Kanıt dosyası silinirse `doctor` görevi `task_completion.strict_issues` altında gösterir. Görevi aynı güncellemede
+  `done` dışında bir durum ve `"evidence_refs": []` ile yeniden aç.
+- Bu kural elle düzenlemeyi durdurmaz ve işin gerçekten bittiğini kanıtlamaz; nereye bakılacağını gösterir.
 
-`note-create` and `note-edit` accept an optional `idempotency_key` (JSON field, or `--idempotency-key` on the CLI; for `note-create` also inside `metadata`, and it is never written to frontmatter). A key is 1-128 ASCII letters, digits, `_` or `-`; keys that differ only in letter case are different keys. A key is bound to the canonical request: operation, source, expected hash, `content`/`edits` or `text`/`metadata`, and `evidence_refs`. Reusing it for another source or another request is rejected. A command-line value that differs from the same JSON field is refused.
+`doctor` listelerinde özel not adıyla yazılmaz, yalnız sayılır (`1 özel not`). Adını `sync` çıktısında ya da kasanda
+arayarak bulursun.
 
-While holding the cooperative writer lock the writer journals the intended source digest as `pending` before replacing the source, and marks it `committed` after sync verifies the projection. A retry of a `pending` request whose source already has the intended bytes is verified and answered with the original result plus `idempotent: true`; if the source still has its old bytes, the request runs normally under its expected-hash or source-exists check. A `committed` request is never applied again: if its source no longer has the written bytes (for example a later manual revert or deletion), the retry returns `conflict`. If the `committed` mark itself cannot be written after a verified write, the write still reports `written`/`succeeded` with `idempotency_journal: pending`. An unreadable journal record is an error; use a new key.
+<a id="receipts-and-recovery"></a>
+## Receipt
 
-The journal holds hashes and result metadata, never the note body. It lives in `.beyin-note-write/idempotency/` under hashed file names and keeps at most 256 records, none older than 7 days; older entries and crashed temporary files are pruned under the writer lock, and links or foreign files there are left untouched. Pruning only forgets a replay answer: a late retry of a pruned key meets the ordinary expected-hash or source-exists check and cannot write twice. No preference or state-directory file is added, and older engines ignore this folder, so update and rollback need no migration. Keep the folder out of Git and cloud synchronization like the rest of `.beyin-note-write/`. This is local retry protection, not a distributed transaction or proof that arbitrary external effects occurred.
+Receipt, bir ajanın ne yaptığını ve hangi nota dayandığını yazdığı değişmez kayıttır:
 
-Note `evidence_refs` (JSON list, or repeated `--evidence-ref`) uses the task evidence contract: each entry is a vault-relative path of an existing vault source, other than the note itself, without repeats; missing or escaping paths and symlinks are rejected before any write. Accepted entries are stored as vault-relative POSIX paths (`notes/./a.md` becomes `notes/a.md`). Because note metadata is delivered with the note, a source under a sensitive folder is rejected instead of being named. Free-form session, candidate or task identifiers are not accepted; cite the session's receipt source (`receipts/...`) or the task source instead. `note-create` writes the list to frontmatter; `note-edit` returns it and keeps it in the preimage backup, without changing the note. A retry is matched before evidence existence is checked again, so removing an evidence source later does not break the replay of a completed request.
+```bash
+python3 beyin.py receipt --harness codex --event-id rapor-1-bitti --summary "Rapor yazıldı" --ref notes/sonuc.md
+python3 beyin.py recap
+```
 
-A guarded `note-edit` may initialize an existing zero-byte human note with one
-`edits` entry whose `old` is the empty string. The matching full SHA-256 is still
-required and checked under the writer lock; nonempty sources and multi-edit
-requests still reject empty anchors. Backup and before-replace checks apply.
+- `--ref` var olan bir kasa dosyası ister. Kasa dışındaki iş için `--evidence none --reason "kısa neden"` yaz. Dış sonuç
+  için `--link https://...` ekleyebilirsin; bağlantı açılıp denetlenmez.
+- Aynı `event-id` ve aynı içerik yeniden gelirse ikinci dosya oluşmaz, ilk yazan istemci korunur. Farklı içerik
+  `event id collision` hatası verir.
+- Dosyalar `receipts/` altındadır. Elle değiştirme; `context` bunları not olarak getirmez, `recap` listeler.
+- Dayandığı not özelse, güvenilmezse veya artık yoksa `recap` özeti göstermez. Özet `receipts/` altındaki dosyada açık
+  metin olarak kalır; oraya gizli bilgi yazma.
+- Receipt ajanın beyanıdır, doğrulanmış bilgi değildir ve kendiliğinden göreve dönüşmez.
+
+Yazma yarıda kalırsa niyet kasa dışındaki durum klasöründe durur ve sonraki `sync` tamamlar. Hata aldın diye işlem iptal
+oldu sayma: önce `sync` çalıştır, sonra kaynağı oku. Dosya bu arada başka biri tarafından değiştiyse Beyin üstüne yazmaz,
+`conflict` bildirir.
+
+## Kapsam
+
+Bütün bunlar aynı makinedeki yerel dosyalarla çalışır; model, ağ veya arka plan servisi gerekmez. Obsidian ve bulut
+eşitleme araçları Beyin'in kilidini tanımaz, son denetim ile yazma arasına yine girebilirler. Birden çok cihaz için:
+[Birden çok makine](MULTI-MACHINE.md).
+
+### Notlara yazan kod için
+
+- Nota yazan her kod `SyncEngine.note_read` / `note_edit` kullanır ya da ilk okumadan son yazmaya kadar
+  `beyin_v3_notes.vault_locked(vault)` kilidini tutar. Yalnız hash denetlemek yetmez.
+- Kilit sırası: not kilidi, gerekiyorsa companion kilidi, gerekiyorsa veritabanı işlemi. Veritabanı işlemi zaten açık olan
+  kurtarma yolu not kilidini yalnız `timeout=0` ile dener. Olağan bekleme 15 saniyedir, sonra `conflict` döner.
+- `.beyin-note-write/writer.lock` dosyasını silme ve kilidi almadan içine yazma; silmek kilidi ikiye böler.
+- `note-read`, yazma izni olmayan istemcide kilidi salt okunur ve paylaşımlı alır; kilit dosyası yoksa kilitsiz okur.
+- Var olan notun yerine geçen dosya sahip, grup, izin ve desteklenen ek öznitelikleri korur; koruyamadığında yazmaz
+  (`beyin_v3_note_metadata.staged_note`). Yeni not var olan bir dosyanın üstüne hiç yazılmaz.
+- `snapshot_context`, sorgu olmadan yeni ve açık kayıtları verir. Oturum açılışı onu `plain_notes=False` ile çağırır: tarihi,
+  durumu ve türü olmayan not sıralanamadığı için açılışa girmez.
+- CRLF kullanan notta `old` içindeki satır sonu CRLF ve LF ile eşleşir, `new` CRLF olarak yazılır. Diğer notlar bayt bayt
+  korunur. Geçersiz UTF-8 onarılmaz, reddedilir.
+
+Motorun iç yapısı ve arama kuralları: [Runtime](RUNTIME.md).

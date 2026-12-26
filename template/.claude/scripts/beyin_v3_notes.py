@@ -1047,6 +1047,39 @@ def repeated_rules(store, vault, state, *, with_evidence=False):
     return matched
 
 
+def _header_secret(engine, raw, text):
+    """True when this request writes a secret the text scan cannot see: a list under `parola`, or a
+    recovery phrase with one word per key. A secret the header held before is no reason to refuse."""
+    from beyin_v3_sync import parse
+
+    def header(content):
+        try:
+            return parse(content)[0]
+        except ValueError:
+            return {}  # sync names the unreadable header
+
+    def values(field):
+        items = field.values() if isinstance(field, dict) else field if isinstance(field, list) else None
+        return [field] if items is None else [value for item in items for value in values(item)]
+
+    def hidden(fields):
+        """The words the filter takes out of these fields, not the text that shares a line with them."""
+        masked = engine._protect_metadata(fields)[0]
+        return {word for value, shown in zip(values(fields), values(masked)) if value != shown
+                for word in set(str(value).split()) - set(str(shown).split()) or {value}}
+
+    before, fields = header(decode_utf8(raw or b'')), header(text)
+    if fields == before:
+        return False
+    policy = engine.secret_policy
+    try:
+        if policy == 'refuse':
+            engine.secret_policy = 'mask'  # it would refuse an old secret too, before the comparison
+        return bool(hidden(fields) - hidden(before))
+    finally:
+        engine.secret_policy = policy
+
+
 def _apply(engine, request, committed, finalize=None):
     from beyin_v3_sync import _hash
     from beyin_v3_note_metadata import staged_note
@@ -1156,7 +1189,8 @@ def _apply(engine, request, committed, finalize=None):
             beyin_v3_sync._check_source_size(len(updated))
         # Preserve the exact requested bytes. With the opt-in filter enabled,
         # reject a secret-bearing result instead of silently rewriting its anchors.
-        if engine._protect(text)[1]:
+        if engine._protect(text)[1] or _header_secret(engine, raw, text):
+            engine._refuse_or(text, text, 1)  # outside the vault: with that refusal's own words
             raise ValueError('secret_filter rejected note-edit content; remove secrets before retrying')
         # hasattr: during a mixed-version update an older engine has no id check.
         if raw is None and hasattr(engine, '_refuse_id_in_use') and not _index_excluded(engine, source):

@@ -72,7 +72,9 @@ PRIVACY_TAG_KEYS = ("tags", "tag")
 _PRIVACY_GATE_KEYS = frozenset(("visibility", *PRIVACY_ALIAS_KEYS, *PRIVACY_TAG_KEYS))
 _TRUST_GATE_KEYS = frozenset(("trust", "status", "durum", "kind", "trusted", "untrusted"))
 # What people write for the same wish. These hide nothing; sync says so (_unread_privacy_wish).
-_PRIVACY_WISH_FLAGS = frozenset(("isprivate", "gizlinot", "confidential"))
+_PRIVACY_WISH_FLAGS = frozenset(("isprivate", "gizlinot", "confidential", "secret", "sensitive", "hassas", "mahrem",
+                                 "kişisel", "kisisel"))
+_PRIVACY_WISH_TAG_KEYS = {"etiket": "tag", "etiketler": "tags"}
 _PRIVACY_WISH_NAMES = frozenset(("gizlilik", "privacy", "görünürlük", "gorunurluk", "erişim", "erisim", "access"))
 _PRIVACY_WISH_VALUES = frozenset(("private", "gizli", "özel", "ozel", "secret", "confidential"))
 
@@ -161,7 +163,8 @@ def _unread_privacy_wish(metadata):
                 or name in _PRIVACY_WISH_NAMES and _fold_privacy_token(value) in _PRIVACY_WISH_VALUES
                 or _near_visibility(name) and _fold_privacy_token(value) not in ("public", "internal")
                 or name in PRIVACY_TAG_KEYS and isinstance(value, str)
-                and any(tag in ("gizli", "#gizli", "#özel", "#ozel", "#private") for tag in _fold_privacy_token(value).split())):
+                and any(tag in ("gizli", "#gizli", "#özel", "#ozel", "#private") for tag in _fold_privacy_token(value).split())
+                or name in _PRIVACY_WISH_TAG_KEYS and _privacy_tag_match({_PRIVACY_WISH_TAG_KEYS[name]: value})):
             return key
     return None
 
@@ -2666,6 +2669,8 @@ class MemoryStore:
                 if (written := iso_date_text(record.get(alias))) is not None:
                     record["updated_at"] = written
                     break
+        elif (written := iso_date_text(current)) is not None:
+            record["updated_at"] = written  # `20.12.2026` as text sorts before every ISO date
         if (due := iso_date_text(record.get("due_at"))) is not None:
             record["due_at"] = due  # every reader of the index compares ISO text; the note keeps its own
         for field in ("project", "kind", "status", "updated_at"):

@@ -302,6 +302,41 @@ class NoteEditTest(unittest.TestCase):
         self.assertNotIn('rule_change', res)
         self.assertEqual((self.vault / source).read_bytes(), (new + '\n').encode())
 
+    def test_a_secret_only_the_header_fields_show_is_refused(self):
+        from beyin_v3_preferences import save
+        save(self.vault, {'secret_filter': True})
+        words = 'abandon ability able about above absent absorb abstract absurd abuse access accident'.split()
+        phrase = 'facts:\n' + ''.join(f'  kelime{n}: {word}\n' for n, word in enumerate(words, 1))
+        listed = 'parola:\n  - mavi-Kapi-4821\n  - yesil-Kapi-7733\n'
+        for name, fields in (('phrase', phrase), ('list', listed)):
+            with self.subTest(name), self.assertRaisesRegex(ValueError, 'secret_filter rejected'):
+                self.engine.note_edit({'source': f'notes/{name}.md', 'expected_sha256': None,
+                                       'content': '---\n' + fields + '---\nmetin\n'})
+            self.assertFalse((self.vault / f'notes/{name}.md').exists())
+        # Eleven words are no phrase; the twelfth completes one although the header held that word already.
+        short = 'facts:\n' + ''.join(f'  kelime{n}: abandon\n' for n in range(1, 11)) + '  kelime12: about\n'
+        self.write('notes/on-bir.md', ('---\n' + short + '---\nalpha\n').encode())
+        with self.assertRaisesRegex(ValueError, 'secret_filter rejected'):
+            self.engine.note_edit(self.request('  kelime12', '  kelime11: abandon\n  kelime12', 'notes/on-bir.md'))
+        # Text that shares a line with an old word of the phrase can change.
+        self.write('notes/yer.md', ('---\n' + phrase.replace('accident', 'accident - Istanbul') + '---\nalpha\n').encode())
+        self.assertEqual(self.engine.note_edit(self.request('Istanbul', 'Ankara', 'notes/yer.md'))['status'], 'written')
+        # The person wrote one by hand: the rest of that note stays editable, also from outside the
+        # vault with the filter off, and one of two old secrets can go. A new one is still refused.
+        path = self.write('notes/elle.md', ('---\ndurum: eski\n' + phrase + '  renk: mavi\n' + listed + '---\nalpha\n').encode())
+        for policy, refusal in ((None, 'secret_filter rejected'), ('refuse', '')):
+            save(self.vault, {'secret_filter': policy is None})
+            self.engine.secret_policy = policy
+            for old, new in (('alpha', 'beta'), ('eski', 'yeni'), ('mavi\n', 'yesil\n'), ('  - mavi-Kapi-4821\n', '')):
+                with self.subTest(policy=policy, old=old):
+                    kept = path.read_bytes()
+                    self.assertEqual(self.engine.note_edit(self.request(old, new, 'notes/elle.md'))['status'], 'written')
+                    path.write_bytes(kept)
+            with self.assertRaisesRegex(ValueError, refusal):
+                self.engine.note_edit(self.request('mavi-Kapi-4821', 'mor-Kapi-9950', 'notes/elle.md'))
+            self.assertNotIn(b'9950', path.read_bytes())
+            self.assertEqual(self.engine.secret_policy, policy)
+
     def test_rule_change_text_is_not_kept_in_the_retry_journal(self):
         source = 'companion/Kurallar.md'
         old = '- Şablon A kullan.'

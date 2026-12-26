@@ -126,6 +126,8 @@ class PrivacyFrontmatterTest(unittest.TestCase):
             'privacy.md': 'privacy: private', 'access.md': 'access: private', 'is.md': 'is_private: true',
             'is-camel.md': 'isPrivate: evet', 'note.md': 'gizli-not: evet', 'tags.md': 'tags: "#ev #gizli"',
             'json.md': '{"is_private": true}', 'json-level.md': '{"title": "Not", "Gizlilik": "gizli"}',
+            'hassas.md': 'hassas: evet', 'kisisel.md': 'Kişisel: true', 'secret.md': 'secret: true',
+            'sensitive.md': 'sensitive: yes', 'etiket.md': 'etiketler: [ev, özel]', 'etiket-tek.md': 'Etiket: "#gizli/aile"',
             # Another warning about the same header does not replace it.
             'remote.md': 'remote-allowed: true\nis_private: true', 'trust.md': 'Trusted: no\ngizlilik: gizli',
             'json-remote.md': '{"Remote_Allowed": false, "is_private": true}',
@@ -133,7 +135,8 @@ class PrivacyFrontmatterTest(unittest.TestCase):
         silent = {
             'level-no.md': 'gizlilik: yok', 'policy.md': 'privacy: high', 'is-no.md': 'is_private: hayır',
             'equity.md': 'tags: private equity', 'stated.md': 'visibility: internal\nis_private: true', 'plain.md': 'title: Not',
-            'json-no.md': '{"is_private": false, "privacy": {"level": 1}}',
+            'json-no.md': '{"is_private": false, "privacy": {"level": 1}}', 'hassas-no.md': 'hassas: hayır',
+            'etiket-ev.md': 'etiketler: [ev, özel gün]', 'secret-no.md': 'secret: false',
         }
         # Kept private by an alias: saying that it is not would be wrong.
         hidden = {'alias.md': 'private: true\nis_private: true', 'json-alias.md': '{"gizli": true, "is_private": true}'}
@@ -142,8 +145,9 @@ class PrivacyFrontmatterTest(unittest.TestCase):
         result = self.engine.sync()
         # The meaning of the note stays: a repository export says `isPrivate: true` about the repository.
         # `Trusted: no` keeps a note out of context for its own reason.
-        self.assertEqual({r['source'] for r in self.engine.store.retrieve('Zirkon', audience='internal', limit=40)['records']},
-                         {'notes/' + name for name in {**hinted, **silent}} - {'notes/trust.md'})
+        found = {r['source'] for name in {**hinted, **silent, **hidden}  # one search holds fewer notes than these
+                 for r in self.engine.store.retrieve('Zirkon ' + name, audience='internal', limit=40)['records']}
+        self.assertEqual(found, {'notes/' + name for name in {**hinted, **silent}} - {'notes/trust.md'})
         said = {w['source'] for w in result['warnings'] if 'does not keep this note private' in w['reason']}
         self.assertEqual(said, {'notes/' + name for name in hinted})
 
