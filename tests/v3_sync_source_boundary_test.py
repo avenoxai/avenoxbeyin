@@ -114,6 +114,32 @@ class SyncSourceBoundaryTest(unittest.TestCase):
             self.assertEqual((self.vault / source).read_bytes(), rendered)
             self.assertIn(source, self.indexed_sources())
 
+    def test_note_create_validates_record_fields_before_writing_or_journaling(self):
+        cases = (
+            ({'kind': 'inference', 'validity': 'bogus'}, 'inference validity'),
+            ({'kind': 'inference', 'validity': 'rejected', 'rejected_at': '2026-12-26'}, 'rejected_reason'),
+            ({'kind': 'inference', 'validity': 'rejected', 'rejected_reason': 'corrected', 'rejected_at': 'not-a-date'}, 'rejected_at'),
+            ({'workspace_readers': ['ws-a', 'ws-a']}, 'workspace_readers'),
+        )
+        for index, (meta, pattern) in enumerate(cases):
+            source = f'notes/invalid-{index}.md'
+            key = f'invalid-record-{index}'
+            with self.subTest(meta=meta):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    self.engine.note_create(source, 'body', dict(meta, idempotency_key=key))
+                self.assertFalse((self.vault / source).exists())
+                self.assertFalse(list(self.vault.rglob('*.json')))
+                self.assertFalse(list(self.engine.journal.glob('*.json')))
+                result = self.engine.sync()
+                self.assertEqual(result['status'], 'succeeded', result)
+        # Same idempotency key remains usable after a rejected call.
+        self.engine.note_create(
+            'notes/invalid-0.md',
+            'body',
+            {'kind': 'inference', 'validity': 'current', 'idempotency_key': 'invalid-record-0'},
+        )
+        self.assertIn('notes/invalid-0.md', self.indexed_sources())
+
     def test_note_edit_checks_final_utf8_bytes_without_losing_index_or_backup(self):
         source = 'notes/edit.md'
         path = self.write(source, 'ilk\r\n')
