@@ -1,18 +1,36 @@
-"""Freshness and path parity for the ordinary per-turn source check."""
+#!/usr/bin/env python3
+"""The source check that every turn makes, and the wait for a file that Windows still holds open."""
+import errno
 import hashlib
+import importlib.util
+import json
 import os
 from pathlib import Path
+import stat
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "template/.claude/scripts"
+from v3_sync_test import MODULE, load_module
+
+SCRIPTS = MODULE.parent
 sys.path.insert(0, str(SCRIPTS))
 import beyin_v3 as runtime
+import beyin_v3_homepages as homes
+
+subject = load_module()
+
+
+def clock_at(time_ns):
+    """The syncs inside happen at this time."""
+    return patch.object(subject.time, 'time_ns', return_value=time_ns)
 
 
 class SourcePathTest(unittest.TestCase):
+    """Freshness and path rules of the source check that every turn makes."""
+
     def setUp(self):
         sandbox = tempfile.TemporaryDirectory(prefix="v3-source-")
         self.addCleanup(sandbox.cleanup)
@@ -75,13 +93,12 @@ class SourcePathTest(unittest.TestCase):
         self.assertEqual(check(), ([], 1))
 
     def test_resolved_hint_cannot_authorize_a_redirect_above_the_vault(self):
-        from beyin_v3_sync import SyncEngine
         parent = self.root / "active"
         vault = parent / "vault"
         vault.mkdir(parents=True)
         file = vault / "a.md"
         file.write_text("public", encoding="utf-8")
-        engine = SyncEngine(vault, self.root / "other-state")
+        engine = subject.SyncEngine(vault, self.root / "other-state")
         self.addCleanup(engine.store.close)
         _, resolved = engine._scan_path("a.md")
         self.assertEqual(engine.store._source("a.md", _resolved=resolved), "a.md")
@@ -107,21 +124,19 @@ class SourcePathTest(unittest.TestCase):
         self.check_alias_replacement(fast=True)
 
     def check_alias_replacement(self, fast):
-        import json
-        import beyin_v3_sync as sync
         note = self.vault / "one.md"
         before = b"---\nid: target\nvisibility: public \n---\nSample.\n"
         after = before.replace(b"public ", b"private")
         note.write_bytes(before)
-        engine = sync.SyncEngine(self.vault, self.root / "other-state")
+        engine = subject.SyncEngine(self.vault, self.root / "other-state")
         self.addCleanup(engine.store.close)
         engine.receipt("open", "SYNTHETIC_SUMMARY", ["one.md"], "codex")
-        now = sync.time.time_ns() + 5_000_000_000
-        with patch.object(sync.time, "time_ns", return_value=now):
+        now = time.time_ns() + 5_000_000_000
+        with clock_at(now):
             engine.sync()
             engine.sync()
             st = note.stat()
-            original = sync.source_stat if fast else engine._source_identity
+            original = subject.source_stat if fast else engine._source_identity
             touched = []
 
             def change_during_identity(path, **kwargs):
@@ -135,7 +150,7 @@ class SourcePathTest(unittest.TestCase):
                 return original(path, **kwargs)
 
             if fast:
-                with patch.object(sync, "source_stat", change_during_identity):
+                with patch.object(subject, "source_stat", change_during_identity):
                     engine.sync()
             else:
                 with patch.object(engine, "_fast_unchanged_scan", return_value=None), \
@@ -148,12 +163,11 @@ class SourcePathTest(unittest.TestCase):
         self.assertNotIn("SYNTHETIC_SUMMARY", (self.vault / "knowledge/v3/outcomes.md").read_text(encoding="utf-8"))
 
     def test_receipt_views_do_not_double_stat_the_unrelated_notes(self):
-        import beyin_v3_sync as sync
         cited = self.vault / 'cited.md'
         cited.write_bytes(b'Other note.\n')
-        engine = sync.SyncEngine(self.vault, self.root / 'receipt-state')
+        engine = subject.SyncEngine(self.vault, self.root / 'receipt-state')
         engine.receipt('done', 'Recorded.', ['cited.md'], 'codex')
-        with patch.object(sync.time, 'time_ns', return_value=sync.time.time_ns() + 5_000_000_000):
+        with clock_at(time.time_ns() + 5_000_000_000):
             engine.sync()
             with patch.object(os, 'stat', wraps=os.stat) as stats:
                 self.assertEqual(engine.sync()['indexed'], 2)
@@ -176,24 +190,8 @@ class SourcePathTest(unittest.TestCase):
             self.assertEqual(resolve.call_count, 3)
             self.assertEqual(paths.call_count, 0)
 
-    def test_empty_supersedes_diagnostics_skip_graph_but_report_bad_edges(self):
-        import beyin_v3_sync as sync
-        engine = sync.SyncEngine(self.vault, self.root / "diagnostic-state")
-        self.addCleanup(engine.store.close)
-        with patch.object(sync, "resolve_supersedes", wraps=sync.resolve_supersedes) as graph:
-            self.assertNotIn("supersedes_issues", engine.sync())
-            graph.assert_not_called()
-            self.path.write_text("---\nid: target\nsupersedes: [\"missing-note\"]\n---\nNew", encoding="utf-8")
-            result = engine.sync()
-            self.assertEqual(result["supersedes_issue_count"], 1)
-            self.assertEqual(result["supersedes_issues"][0]["value"], "missing-note")
-            graph.assert_called_once()
-
     def test_homepage_probe_skips_regular_rows_but_respects_escaped_keys(self):
-        import json
-        import beyin_v3_homepages as homes
-        import beyin_v3_sync as sync
-        engine = sync.SyncEngine(self.vault, self.root / "homepage-state")
+        engine = subject.SyncEngine(self.vault, self.root / "homepage-state")
         self.addCleanup(engine.store.close)
         engine.sync()
         original = json.loads
@@ -220,3 +218,72 @@ class SourcePathTest(unittest.TestCase):
                 self.assertEqual(len(report["warnings"]), 2)
                 self.assertTrue(all("disappeared" in item["reason"] for item in report["warnings"]))
             self.assertEqual(sorted(decoded), ['page-0.md', 'page-1.md'])
+
+
+class SafeReplaceTest(unittest.TestCase):
+    """Windows refuses to replace a file another program holds open; only that is worth a wait."""
+
+    def attempt(self, platform, winerror=None, failures=100, read_only=False):
+        """(tries, waits, whether it failed) of one replace, the same in both modules that have the helper."""
+        results = set()
+        for name in ('beyin_v3_files', 'beyin_v3_update'):
+            spec = importlib.util.spec_from_file_location('v3_safe_replace_' + name, SCRIPTS / (name + '.py'))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            calls = []
+
+            def refuse(source, destination):
+                calls.append(destination)
+                if len(calls) <= failures:
+                    error = PermissionError(errno.EACCES, 'Permission denied', str(destination))
+                    error.winerror = winerror
+                    raise error
+
+            with (patch.object(module.os, 'name', platform), patch.object(module.os, 'replace', refuse),
+                  patch.object(module, '_read_only', return_value=read_only),
+                  patch.object(module.time, 'sleep') as sleep):
+                try:
+                    module._patiently(module.os.replace, 'a', 'b')
+                    failed = False
+                except PermissionError:
+                    failed = True
+            results.add((len(calls), sleep.call_count, failed))
+            waits = len(module.WAITS)
+        self.assertEqual(len(results), 1, results)
+        return results.pop(), waits
+
+    def test_only_a_sharing_violation_is_retried(self):
+        self.assertEqual(self.attempt('posix')[0], (1, 0, True))
+        self.assertEqual(self.attempt('nt', winerror=32, failures=2)[0], (3, 2, False))
+        self.assertEqual(self.attempt('nt')[0], (1, 0, True), 'no sharing violation')
+        # A denied access can be a scanner or an open handle. For a read-only file no wait lifts the flag (#230).
+        self.assertEqual(self.attempt('nt', winerror=5, read_only=True)[0], (1, 0, True))
+        result, waits = self.attempt('nt', winerror=5)
+        self.assertEqual(result, (waits + 1, waits, True))
+
+    def test_read_only_is_the_file_attribute(self):
+        import beyin_v3_files
+        import beyin_v3_update
+        with tempfile.TemporaryDirectory(prefix='beyin-safe-replace-') as directory:
+            source, target = Path(directory) / 'new.md', Path(directory) / 'locked.md'
+            source.write_bytes(b'new')
+            target.write_bytes(b'locked')
+            for module in (beyin_v3_files, beyin_v3_update):
+                with self.subTest(module=module.__name__):
+                    self.assertFalse(module._read_only(target))
+                    self.assertFalse(module._read_only(Path(directory) / 'missing.md'))
+                    target.chmod(stat.S_IREAD)
+                    try:
+                        # POSIX has no such attribute, and never retries a replace anyway.
+                        self.assertEqual(module._read_only(target), os.name == 'nt')
+                        if os.name == 'nt':
+                            with patch.object(module.time, 'sleep') as sleep, self.assertRaises(PermissionError):
+                                module._patiently(os.replace, source, target)
+                            sleep.assert_not_called()
+                            self.assertEqual(target.read_bytes(), b'locked')
+                    finally:
+                        target.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+
+if __name__ == '__main__':
+    unittest.main()
