@@ -911,6 +911,11 @@ def sync_once(vault, state, *, push=False, sync_callback=None):
 def _dirty_result(vault, state):
     """The refusal when the work tree holds uncommitted changes, else None."""
     status_out = _git(vault, 'status', '--porcelain')
+    if status_out.stdout.strip() and _git(vault, 'diff', '--quiet').returncode == 0:
+        # Under core.autocrlf=true Git lists the LF text an update wrote over a CRLF checkout (AGENTS.md)
+        # as modified, while `git commit` finds nothing in it. Renewing the index entry clears it.
+        _git(vault, 'add', '-u')
+        status_out = _git(vault, 'status', '--porcelain')
     if status_out.returncode != 0:
         raise DevicesError(_short_err(status_out))
     dirty_lines = [line.strip() for line in status_out.stdout.splitlines() if line.strip()]
