@@ -374,7 +374,8 @@ def komutu_denetle(sozler, d, giris):
             ad, args = args[1].yazi if len(args) > 1 else '', args[2:]
         elif kalan and kalan[0].yazi.endswith('.py'):
             ad, args = posixpath.basename(kalan[0].yazi), kalan[1:]
-    kural = KOMUTLAR.get(ad) or (ps_silme if ad.lower() == 'remove-item' else None)
+    kural = (KOMUTLAR.get(ad) or (ps_silme if ad.lower() == 'remove-item' else None)
+             or (cmd_kabuk if ad.lower() == 'cmd' else None))
     if kural:
         if dis is not d and ad in DURUM_DEGISTIREN:  # IFS= read -r f
             kural(args, dis, giris)
@@ -813,7 +814,56 @@ def powershell(args, d, giris):
     giris.calissin(d, govde=False)
 
 
+_CMD_BAYRAK = re.compile(r'(?:/[^/ck]*)*/[ck]', re.IGNORECASE)
+_CMD_SILME = re.compile(
+    r'(?:^|[&|(][^\S\n]*)@?(?:del|erase|rd|rmdir)(?![\w-])([^&|)\n]*)', re.IGNORECASE)
+_CMD_METIN_SATIR = re.compile(r'((?:^|[&|(])\s*)@?(?:echo|rem)\b(?:"[^"]*"|[^"&|>])*', re.IGNORECASE)
+
+
+def cmd_silme(args, d):
+    """Windows cmd del/erase/rd/rmdir argümanları: geçici klasör serbesttir."""
+    hedefler = []
+    for ham in args:
+        y = ham.strip()
+        if not y:
+            continue
+        if re.fullmatch(r'/[a-z](?::[^\s]*)?', y, re.IGNORECASE):
+            continue
+        hedefler.append(y.strip('"'))
+    if not hedefler or not all(silinebilir(h.replace('\\', '/'), d) for h in hedefler):
+        raise Durdu('CMD ile silme')
+
+
+def _cmd_metni_denetle(metin, d):
+    temiz = _CMD_METIN_SATIR.sub(r'\1', metin)
+    for kalan in _CMD_SILME.findall(temiz):
+        cmd_silme(bol(kalan.replace('\\', '/')), d)
+    yaziyi_denetle(temiz.replace('\\', '/'), d)
+
+
+def cmd_kabuk(args, d, giris):
+    """Windows cmd /c ve /k (Git Bash'te //c, /s/c ve bitişik /c"komut" dahil)."""
+    girdiden = True
+    for i, soz in enumerate(args):
+        m = _CMD_BAYRAK.match(soz.yazi)
+        if m:
+            girdiden = False
+            kalan = ([soz.yazi[m.end():]] if soz.yazi[m.end():] else []) + [s.yazi for s in args[i + 1:]]
+            if len(kalan) > 1:
+                kalan = [f'"{s}"' if not s or re.search(r'\s', s) else s for s in kalan]
+            for s in args[i + 1:]:
+                s.akis.calissin(d)
+            _cmd_metni_denetle(' '.join(kalan), d.kopya())
+            return
+    if girdiden:
+        for yazi in giris.yazilar + giris.govdeler:
+            _cmd_metni_denetle(yazi, d.kopya())
+    argumanlari_denetle(args, d)
+    giris.calissin(d, govde=False)
+
+
 KOMUTLAR.update(dict.fromkeys(('powershell', 'pwsh'), powershell))
+KOMUTLAR['cmd'] = cmd_kabuk
 
 
 def neden(komut, cwd=None):
