@@ -2712,7 +2712,7 @@ def main(*, grant_origin=None, gate=None):
                 if turn and event == 'UserPromptSubmit':
                     fb_hint = feedback_hint(state, prompt_text(payload), session=usage_session, vault=vault)
                 if fb_hint:
-                    notice = (notice + "\n" + fb_hint) if notice else fb_hint
+                    notice = (notice + "\n" if notice else "") + fb_hint + "\n"
             except Exception:
                 pass
         inject = settings['context_mode'] == 'turn' or (settings['context_mode'] == 'session' and (event == 'SessionStart' or antigravity_compacted))
