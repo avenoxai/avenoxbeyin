@@ -55,7 +55,8 @@ function canonical(path) {
   } catch {
     real = resolve(text)
   }
-  return real.replace(/[\\/]+/g, "/").replace(/\/$/, "").toLowerCase()
+  const key = real.replace(/[\\/]+/g, "/").replace(/\/$/, "") || "/"
+  return process.platform === "win32" ? key.toLowerCase() : key
 }
 
 const VAULT_KEY = canonical(VAULT)

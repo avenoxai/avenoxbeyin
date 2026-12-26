@@ -398,6 +398,38 @@ class OMPHarnessTest(unittest.TestCase):
             sorted([s1_key, s2_key, s2_key, cancel_key, resume_key, fork_key]),
         )
 
+    @unittest.skipUnless(shutil.which('node') or BUN, 'node or bun is required to execute canonical()')
+    def test_canonical_preserves_case_on_posix_and_folds_on_win32(self):
+        runtime = shutil.which('node') or BUN
+        omp = load(ROOT / 'template/.claude/scripts/beyin_v3_omp.py', 'test_omp_canonical')
+        source = omp.plan_plugin(self.vault, self.state)['.omp/hooks/pre/beyin-v3.ts'].decode('utf-8')
+        start = source.index('function canonical(path) {')
+        end = source.index('\n\nconst VAULT_KEY =', start)
+        canonical_src = source[start:end]
+        script = f"""
+const realpathSync = Object.assign((p) => p, {{ native: (p) => p }});
+const resolve = (p) => p;
+{canonical_src}
+const run = (platform, a, b) => {{
+  Object.defineProperty(process, "platform", {{ value: platform, configurable: true }});
+  return [canonical(a), canonical(b), canonical("/")];
+}};
+console.log(JSON.stringify({{
+  linux: run("linux", "/home/user/Vault", "/home/user/vault"),
+  darwin: run("darwin", "/Users/dev/Vault", "/Users/dev/vault"),
+  win32: run("win32", "C:\\\\Users\\\\Dev\\\\Vault", "c:/users/dev/vault"),
+}}));
+"""
+        proc = subprocess.run([runtime, '-e', script], capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = json.loads(proc.stdout.strip())
+        self.assertEqual(data['linux'], ['/home/user/Vault', '/home/user/vault', '/'])
+        self.assertNotEqual(data['linux'][0], data['linux'][1])
+        self.assertEqual(data['darwin'], ['/Users/dev/Vault', '/Users/dev/vault', '/'])
+        self.assertNotEqual(data['darwin'][0], data['darwin'][1])
+        self.assertEqual(data['win32'][0], 'c:/users/dev/vault')
+        self.assertEqual(data['win32'][1], 'c:/users/dev/vault')
+
 
 if __name__ == '__main__':
     unittest.main()
