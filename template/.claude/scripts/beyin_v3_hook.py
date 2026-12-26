@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Project-local lifecycle adapter; persists metadata, never transcript text."""
 import sys
+if __name__ == "__main__":
+    # A hook lives for a fraction of a second. Looking through its objects for cycles, four more
+    # times while it exits, took a sixth of that; the memory goes back with the process. Both modules are built in.
+    __import__("gc").disable()
+    __import__("atexit").register(__import__("gc").freeze)
 if __name__ == "__main__" and sys.path and not getattr(sys.flags, "safe_path", False):
     # Python put this script's folder first on sys.path. It sits in the vault, where a stray
     # json.py or msvcrt.py must not replace the standard library: the import guard makes the

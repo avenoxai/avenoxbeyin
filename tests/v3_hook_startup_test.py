@@ -77,6 +77,25 @@ class HookStartupTest(unittest.TestCase):
                 if event == 'PostToolUse':
                     self.assertNotIn('tempfile', loaded)
 
+    def test_a_hook_never_looks_through_its_objects_for_cycles(self):
+        """The process ends a moment later. At exit alone Python looked through them four times."""
+        vault, state = self.root / 'kasa', self.root / 'state'
+        vault.mkdir()
+        driver = ('import atexit, gc, runpy, sys\n'
+                  'atexit.register(lambda: print("gc", gc.isenabled(), gc.get_freeze_count() > 0, file=sys.stderr))\n'
+                  'sys.argv = sys.argv[1:]\nsys.path[0] = sys.argv.pop(0)\n'
+                  'runpy.run_path(sys.argv[0], run_name="__main__")\n')
+        env = inherited_env(HOME=str(self.root), USERPROFILE=str(self.root), BEYIN_V3_NO_SPAWN='1',
+                            BEYIN_JEV_DISABLE='1', BEYIN_UPDATES_OFF='1', PYTHONIOENCODING='utf-8')
+        for more in ((), ('--worker',)):
+            with self.subTest(more):
+                done = subprocess.run([sys.executable, '-c', driver, str(SCRIPTS), str(SCRIPTS / 'beyin_v3_hook.py'),
+                                       '--vault', str(vault), '--state', str(state), '--harness', 'claude', *more],
+                                      input=json.dumps(dict(hook_event_name='Stop', session_id='s', cwd=str(vault))),
+                                      capture_output=True, encoding='utf-8', env=env, cwd=vault)
+                self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+                self.assertEqual(done.stderr.splitlines()[-1], 'gc False True')
+
     def test_hooks_work_beside_an_older_files_module(self):
         """An update or rollback that stopped halfway can leave the module without the new function."""
         scripts, vault, state = self.root / 'scripts', self.root / 'kasa', self.root / 'state'
