@@ -1077,7 +1077,7 @@ def rejected_dependents(records):
     return ([dependents[key] for key in sorted(dependents)], [ambiguous[key] for key in sorted(ambiguous)])
 
 
-# Opt-in project scope for vaults organized by folder. Without this file an explicit
+# Opt-in project scope for vaults organized by folder. Without .beyin-projects.json an explicit
 # project matches only a record's own project field, so a vault that never writes that
 # field has an empty scope for every explicit-project command.
 PROJECT_SCOPES_FILE = ".beyin-projects.json"
@@ -1118,132 +1118,11 @@ def _scope_folder_exists(vault_root, folder, scope_key=_scope_key):
     return True
 
 
-def _scope_entry_label(value):
-    """A bounded, quoted spelling of one configured entry for warnings."""
-    text = value if isinstance(value, str) else repr(value)
-    return repr(text[:120] + ("..." if len(text) > 120 else ""))
-
-
-def _skipped_scope_targets(vault_root, value):
-    """Scope keys of the vault folders a skipped entry may have meant; empty outside the vault.
-
-    "" stands for the whole vault. A key only ever blocks records for every project (#419)
-    and never grants a scope, so a generous guess cannot widen anything.
-    """
-    if not isinstance(value, str):
-        return set()
-    raw = unicodedata.normalize("NFC", value.replace("\\", "/")).strip()
-    root = Path(vault_root)
-    joined = raw if raw.startswith("/") or re.match(r"[A-Za-z]:", raw) else str(root).replace("\\", "/") + "/" + raw
-    targets = [joined]
-    # Follow links read-only, such as /var -> /private/var. Only an absolute path of this OS:
-    # never a network share, nor a drive or root-relative path resolved against the process cwd.
-    if os.path.isabs(joined) and not joined.startswith("//"):
-        try:
-            targets.append(os.path.realpath(joined))
-        except (OSError, RuntimeError, ValueError):
-            pass
-    bases = [root]
-    try:
-        bases.append(root.resolve())
-    except (OSError, RuntimeError, ValueError):
-        pass
-    keys = set()
-    for base in bases:
-        base = posixpath.normpath(_scope_key(str(base))).rstrip("/")
-        for target in targets:
-            target = posixpath.normpath(_scope_key(target))
-            if target == base:
-                keys.add("")
-            elif target.startswith(base + "/"):
-                keys.add(target[len(base) + 1:])
-    return keys
-
-
-def _scope_warning(message):
-    try:
-        print("Warning: " + message, file=sys.stderr)
-    except Exception:
-        pass
-
-
-def _settings_bytes(path):
-    """A vault settings file read as beyin_v3_preferences.read_settings_bytes reads it: a pipe or
-    device under the name raises ValueError instead of blocking the hook. A 3.25.1 copy of that
-    module beside this one (interrupted update, rollback) lacks the reader; the file is then read
-    as before."""
-    try:
-        from beyin_v3_preferences import read_settings_bytes
-    except ImportError:
-        return Path(path).read_bytes()
-    return read_settings_bytes(path)
-
-
-@names_file(PROJECT_SCOPES_FILE)
+# beyin_v3_projects reads the file; it is imported where it is used, so an update that stopped between
+# the two modules still leaves every other command working.
 def read_project_scopes(vault_root):
-    """None when the vault has no scope file: every gate keeps its exact-field behavior.
-
-    folders maps a vault-relative folder to a project; a record's own non-empty project
-    field wins. shared_unscoped lets a project query also see records no folder or field
-    assigns to any project. Another project's records never enter a project's scope.
-    Missing folders are skipped with a warning so unrelated projects remain fully functional (#317).
-    An invalid entry (escaping or absolute path, empty project, a folder assigned twice) is
-    skipped with a warning instead of failing every explicit project (#419): the folder it
-    may name is blocked for every project, and shared_unscoped stays off until it is fixed.
-    A malformed file still fails closed.
-    """
-    path = Path(vault_root) / PROJECT_SCOPES_FILE
-    if path.is_symlink():
-        raise ValueError("project scopes must be a regular vault-local file")
-    if not path.exists():
-        return None
-    try:
-        # Match the project-scope helper and doctor, including UTF-8 BOM files.
-        data = load_json(_settings_bytes(path).decode("utf-8-sig"))
-    except (ValueError, OSError) as exc:
-        raise ValueError("invalid project scopes file; expected JSON in .beyin-projects.json") from exc
-    if not isinstance(data, dict) or set(data) - {"folders", "shared_unscoped"}:
-        raise ValueError("project scopes accept only folders and shared_unscoped: .beyin-projects.json")
-    folders = data.get("folders", {})
-    shared = data.get("shared_unscoped", False)
-    if not isinstance(folders, dict) or not isinstance(shared, bool):
-        raise ValueError("folders must be an object and shared_unscoped a boolean: .beyin-projects.json")
-    mapped = {}
-    blocked = set()
-    skipped = 0
-    for raw, project in folders.items():
-        try:
-            folder = _scope_path(raw)
-        except ValueError as exc:
-            skipped += 1
-            _scope_warning(f"skipped project scope entry {_scope_entry_label(raw)} in {PROJECT_SCOPES_FILE}: {exc}")
-            blocked.update(_skipped_scope_targets(vault_root, raw))
-            continue
-        key = _scope_key(folder)
-        if not isinstance(project, str) or not project.strip():
-            skipped += 1
-            _scope_warning(f"skipped project scope entry {_scope_entry_label(raw)} in {PROJECT_SCOPES_FILE}: "
-                           "project scope names must be non-empty strings")
-            blocked.add(key)
-            continue
-        if not _scope_folder_exists(vault_root, folder):
-            print(f"Warning: project scope folder not found in the vault: {folder}", file=sys.stderr)
-            # Keep the boundary for stale indexed rows used by explicit --no-sync.
-            # Dropping it would expose the other project's notes as shared_unscoped.
-        if mapped.get(key, project) != project:
-            skipped += 1
-            _scope_warning(f"skipped project scope entry {_scope_entry_label(raw)} in {PROJECT_SCOPES_FILE}: "
-                           "project scope folder is assigned twice")
-            blocked.add(key)
-        mapped[key] = project
-    for key in blocked:
-        mapped.pop(key, None)
-    if skipped and shared:
-        _scope_warning(f"shared_unscoped stays off until the skipped {PROJECT_SCOPES_FILE} entries are fixed")
-    # Longest folder first, so a nested folder can belong to a different project.
-    return {"folders": sorted(mapped.items(), key=lambda item: -len(item[0])),
-            "shared_unscoped": shared and not skipped,
-            "blocked": sorted(blocked, key=len, reverse=True)}
+    from beyin_v3_projects import read_project_scopes as read
+    return read(vault_root)
 
 
 # record_scope result for a folder named only by a skipped scope entry: equal to no project

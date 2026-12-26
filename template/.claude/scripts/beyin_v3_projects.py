@@ -7,6 +7,7 @@ import re
 import sys
 import unicodedata
 
+from beyin_v3 import _scope_folder_exists, _scope_key, _scope_path  # every release has them there
 try:
     from beyin_v3_preferences import read_settings_bytes
 except ImportError:  # a 3.25.1 beyin_v3_preferences.py beside this file (interrupted update, rollback)
@@ -23,40 +24,6 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
         return lambda read: read
 
 PROJECT_SCOPES_FILE = ".beyin-projects.json"
-
-
-def _scope_path(value):
-    if not isinstance(value, str):
-        raise ValueError("project scope folder must be a string")
-    folder = unicodedata.normalize("NFC", value.replace("\\", "/")).strip().strip("/")
-    parts = folder.split("/")
-    if not folder or value.strip().startswith(("/", "\\")) or re.match(r"[A-Za-z]:", folder) or ".." in parts or "." in parts:
-        raise ValueError("project scope folder must be vault-relative")
-    return folder
-
-
-def _scope_key(value):
-    return unicodedata.normalize("NFC", value.replace("\\", "/")).casefold()
-
-
-def _scope_folder_exists(vault_root, folder):
-    """Every configured folder must name a real vault folder under the matching rule.
-
-    A mistyped or renamed folder would otherwise match nothing, and with shared_unscoped
-    its notes would silently join every other project's scope.
-    """
-    current = Path(vault_root)
-    for part in folder.split("/"):
-        key = _scope_key(part)
-        try:
-            with os.scandir(current) as entries:
-                match = next((entry.name for entry in entries if entry.is_dir() and _scope_key(entry.name) == key), None)
-        except OSError:
-            return False
-        if match is None:
-            return False
-        current = current / match
-    return True
 
 
 def _scope_entry_label(value):
