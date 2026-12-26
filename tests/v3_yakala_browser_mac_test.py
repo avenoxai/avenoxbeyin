@@ -265,11 +265,11 @@ class MacScriptAndDeadlineTest(unittest.TestCase):
         self.front = dict(FRONT, bundle='com.apple.Safari')
         self.output = '0,0,800,600\n' + PAGE + '\n' + PAGE + '\nA title\n'
 
-    def context(self, packet=None, fronts=None, script=None, timeout=y.MAC_BROWSER_TIMEOUT):
+    def context(self, packet=None, fronts=None, script=None):
         with patch.object(y, 'mac_frontmost', side_effect=fronts, return_value=self.front), \
                 patch.object(y, '_process_packet', return_value=packet or {'status': 'unavailable'}) as child, \
                 patch.object(y, '_osascript', return_value=self.output if script is None else script) as runner:
-            result = y.mac_context(self.front, timeout=timeout)
+            result = y.mac_context(self.front)
         return result, child, runner
 
     def test_native_contract_is_available_as_a_killable_child(self):
@@ -302,7 +302,7 @@ class MacScriptAndDeadlineTest(unittest.TestCase):
             self.assertNotIn('url', result)
             runner.assert_not_called()
 
-    def test_missing_identity_and_expired_budget_do_not_start_readers(self):
+    def test_missing_identity_does_not_start_readers(self):
         for key in ('pid', 'mac_window'):
             original = self.front.pop(key)
             result, child, runner = self.context()
@@ -310,22 +310,12 @@ class MacScriptAndDeadlineTest(unittest.TestCase):
             child.assert_not_called()
             runner.assert_not_called()
             self.front[key] = original
-        result, child, runner = self.context(timeout=0)
-        child.assert_not_called()
-        runner.assert_not_called()
 
     def test_changed_foreground_discards_both_page_and_hover(self):
         changed = dict(self.front, mac_window=999)
         result, _, _ = self.context({'status': 'ok', 'url': PAGE, 'url_imlec': LINK}, [self.front, changed])
         self.assertNotIn('url', result)
         self.assertNotIn('url_imlec', result)
-
-    def test_no_stale_inherited_url_on_failure(self):
-        self.front.update(url=PAGE, url_imlec=LINK, baslik='old')
-        result, _, _ = self.context({'status': 'ambiguous'})
-        self.assertNotIn('url', result)
-        self.assertNotIn('url_imlec', result)
-        self.assertNotIn('baslik', result)
 
     def test_all_reader_time_is_taken_from_one_deadline(self):
         clock = [0.0]

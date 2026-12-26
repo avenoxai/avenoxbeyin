@@ -3381,11 +3381,7 @@ MAC_AX_NODES = 256
 
 
 def _mac_window_cursor(pid, objc, send):
-    """Window-server identity and pointer in the same top-left screen coordinates as AX.
-
-    No title/image request or permission changes. Window IDs, PIDs and bounds are required
-    metadata; absent metadata disables browser capture instead of guessing.
-    """
+    """Window-server identity and pointer in AX's top-left screen coordinates; missing metadata disables capture."""
     import ctypes as C
     cg = C.CDLL('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics')
     cf = C.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
@@ -3442,26 +3438,22 @@ def _mac_identity(front):
 
 def _mac_url(value):
     """An exact absolute provider URL. Do not trim, repair, resolve or add a scheme."""
-    if not isinstance(value, str) or len(value) > 32768 or not re.match(r'^https?://', value, re.I) or \
-            any(c.isspace() or ord(c) < 32 or ord(c) == 127 or c == '\\' for c in value):
-        return None
-    try:
-        return _safe_source_url(value)
-    except ValueError:
-        return None
+    url = _opera_url(value)
+    return url if url and len(url) <= 32768 and '\x7f' not in url else None
+
+
+def _mac_numbers(values, count):
+    import math
+    return isinstance(values, (list, tuple)) and len(values) == count and all(
+        type(v) in (int, float) and math.isfinite(v) and abs(v) < 1e7 for v in values)
 
 
 def _mac_point(point):
-    import math
-    return isinstance(point, (list, tuple)) and len(point) == 2 and all(
-        type(v) in (int, float) and math.isfinite(v) and abs(v) < 1e7 for v in point)
+    return _mac_numbers(point, 2)
 
 
 def _mac_rect(rectangle):
-    import math
-    return isinstance(rectangle, (list, tuple)) and len(rectangle) == 4 and all(
-        type(v) in (int, float) and math.isfinite(v) and abs(v) < 1e7 for v in rectangle) and \
-        rectangle[2] > 0 and rectangle[3] > 0
+    return _mac_numbers(rectangle, 4) and rectangle[2] > 0 and rectangle[3] > 0
 
 
 def _mac_inside(point, rectangle):
@@ -3472,8 +3464,7 @@ def _mac_inside(point, rectangle):
 class _MacAX:
     """Small, read-only ApplicationServices binding, used only in the killable AX child.
 
-    Every Copy/Create result is retained until this bounded snapshot ends. CFEqual, not
-    pointer equality, compares AX objects. URL attributes may be CFURL or CFString.
+    Every Copy/Create result is retained until close. CFEqual, not pointer equality, compares AX objects.
     """
 
     def __init__(self, pid):
@@ -3802,9 +3793,8 @@ def _mac_script_result(out, front):
 
 
 def _osascript(script, timeout=2.5, exact=False, args=()):
-    # Fixed script. Data never goes on argv (any local account reads it with ps, and a dialog lives
-    # while the user types): it becomes the string literals of a top-level `argv` list, and the
-    # whole script travels on stdin. A script given args reads `argv` without a run handler.
+    # Data never goes on argv (any local account reads it with ps): it becomes the string literals of a
+    # top-level `argv` list, and the whole script travels on stdin.
     if not isinstance(args, (tuple, list)) or any(not isinstance(arg, str) or '\x00' in arg for arg in args):
         return None
     argv, feed = ['/usr/bin/osascript', '-e', script], {'stdin': subprocess.DEVNULL}
@@ -3825,34 +3815,31 @@ def _osascript(script, timeout=2.5, exact=False, args=()):
         return None
 
 
-def mac_context(front=None, timeout=MAC_BROWSER_TIMEOUT):
-    deadline = time.monotonic() + max(0, min(timeout, MAC_BROWSER_TIMEOUT))
+def mac_context(front=None):
+    deadline = time.monotonic() + MAC_BROWSER_TIMEOUT
     front = front or mac_frontmost()
     bundle = front.get('bundle') or ''
-    context = dict(front)
-    for key in ('url', 'baslik', 'url_imlec', 'baslik_imlec', 'url_yontem'):
-        context.pop(key, None)
-    if bundle in MAC_AX_BROWSERS and _mac_identity(front) and deadline > time.monotonic() and \
-            _mac_identity(mac_frontmost()) == _mac_identity(front):
+    context, page, hover = dict(front), ('url', 'baslik', 'url_yontem'), ('url_imlec', 'baslik_imlec')
+    identity = _mac_identity(front)
+    if bundle in MAC_AX_BROWSERS and identity and _mac_identity(mac_frontmost()) == identity:
         result = _process_packet([sys.executable, str(Path(__file__).resolve()), '_mac-read', 'browser'],
                                  {'front': front}, min(MAC_AX_TIMEOUT, deadline - time.monotonic()))
         if result.get('status') == 'ok' and _mac_url(result.get('url')):
-            context.update({key: result[key] for key in ('url', 'baslik', 'url_imlec', 'baslik_imlec', 'url_yontem') if key in result})
-            if not _mac_url(context.get('url_imlec')):
-                context.pop('url_imlec', None)
-                context.pop('baslik_imlec', None)
+            keys = page + hover if _mac_url(result.get('url_imlec')) else page
+            context.update({key: result[key] for key in keys if key in result})
         elif result.get('status') != 'ambiguous':
             script = _mac_browser_script(bundle)
             left = deadline - time.monotonic()
-            if script and left > 0 and _mac_identity(mac_frontmost()) == _mac_identity(front):
+            if script and left > 0 and _mac_identity(mac_frontmost()) == identity:
                 context.update(_mac_script_result(_osascript(script, timeout=left, exact=True), front))
         after = mac_frontmost()
-        if _mac_identity(after) != _mac_identity(front) or time.monotonic() > deadline:
-            for key in ('url', 'baslik', 'url_imlec', 'baslik_imlec', 'url_yontem'):
-                context.pop(key, None)
+        stale = ()
+        if _mac_identity(after) != identity or time.monotonic() > deadline:
+            stale = page + hover
         elif after.get('imlec') != front.get('imlec'):
-            context.pop('url_imlec', None)
-            context.pop('baslik_imlec', None)
+            stale = hover
+        for key in stale:
+            context.pop(key, None)
     if bundle == 'com.apple.finder':
         out = _osascript('tell application "Finder"\nset picked to (selection as alias list)\n'
                          'set out to (count of picked) as text\nrepeat with f in picked\n'
@@ -3866,10 +3853,8 @@ def mac_context(front=None, timeout=MAC_BROWSER_TIMEOUT):
 def _finder_selection(out):
     """Absolute paths of the Finder script's output; [] unless every selected item is accounted for.
 
-    A file name may hold a line feed or any other line separator, so the records are counted: the
-    script prints the item count first, then one LF before each POSIX path. A path holding a line
-    feed yields more records than items and drops the whole selection instead of a guess, and no
-    record is ever read relative to the working directory.
+    The script prints the item count, then one LF before each POSIX path. A path that holds a line feed
+    gives more records than items and drops the whole selection instead of a guess.
     """
     if not isinstance(out, str) or not out:
         return []
@@ -3903,56 +3888,55 @@ def windows_context(read_url=True):
     import ctypes
     from ctypes import wintypes
     try:
-        user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+        user32 = ctypes.WinDLL('user32')
         user32.GetForegroundWindow.restype = wintypes.HWND
-        user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
-        user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
         user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-        kernel32.OpenProcess.argtypes, kernel32.OpenProcess.restype = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE
-        kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
         window = user32.GetForegroundWindow()
-        length = user32.GetWindowTextLengthW(window)
-        buffer = ctypes.create_unicode_buffer(length + 1)
-        user32.GetWindowTextW(window, buffer, length + 1)
+        title = _win_title(window)
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(window, ctypes.byref(pid))
-        process = kernel32.OpenProcess(0x1000, False, pid.value)
-        name = None
-        if process:
-            try:
-                size = wintypes.DWORD(1024)
-                path = ctypes.create_unicode_buffer(1024)
-                if kernel32.QueryFullProcessImageNameW(process, 0, path, ctypes.byref(size)):
-                    name = _extracted_unicode(Path(path.value).stem)
-            finally:
-                kernel32.CloseHandle(process)
-        # A window title is raw UTF-16 (a page sets it through document.title): a lone surrogate half
-        # becomes U+FFFD here, before it crosses JSON to the window and is written as UTF-8.
-        title = _extracted_unicode(buffer.value)
+        path = _win_process_path(pid.value)
+        name = _extracted_unicode(Path(path).stem) if path else None
         context = {'uygulama': name, 'pencere': title, 'hwnd': int(window or 0), 'schema': 2,
                    'pid': pid.value, 'pano_sira': _clipboard_sequence()}
         point = wintypes.POINT()
         if user32.GetPhysicalCursorPos(ctypes.byref(point)):
             context['imlec'] = [point.x, point.y]  # where the pointer was when the key went down
-        if read_url and name and name.lower() in (set(WIN_CHROMIUM) | WIN_GECKO | WIN_DOCUMENT_CHROMIUM):
-            url = windows_browser_url(window, name)
-            if url:
-                context['url'] = url
-                context['baslik'] = _win_page_title(title, name) or None
+        url = windows_browser_url(window, name) if read_url else None
+        if url:
+            context['url'] = url
+            context['baslik'] = _win_page_title(title, name) or None
         return context
     except Exception:
         return {}
 
 
-# Process name -> the UIA class of its address bar. Chromium names its omnibox view; Brave subclasses
-# it. Matching that class, not "the first Edit", keeps a text field inside the page from being read
-# as the address. The class condition filters matches; it does not prune the whole subtree.
+def _win_process_path(pid):
+    """Full path of a process's program, or None."""
+    import ctypes as C
+    kernel = C.WinDLL('kernel32')
+    kernel.OpenProcess.argtypes, kernel.OpenProcess.restype = [C.c_uint32, C.c_int32, C.c_uint32], C.c_void_p
+    kernel.QueryFullProcessImageNameW.argtypes = [C.c_void_p, C.c_uint32, C.c_wchar_p, C.POINTER(C.c_uint32)]
+    kernel.QueryFullProcessImageNameW.restype = C.c_int32
+    kernel.CloseHandle.argtypes, kernel.CloseHandle.restype = [C.c_void_p], C.c_int32
+    handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        path, size = C.create_unicode_buffer(32768), C.c_uint32(32768)
+        return path.value if kernel.QueryFullProcessImageNameW(handle, 0, path, C.byref(size)) else None
+    finally:
+        kernel.CloseHandle(handle)
+
+
+# Process name -> the UIA class of its address bar (Brave subclasses Chromium's). Matching that class, not
+# "the first Edit", keeps a text field inside the page from being read as the address.
 WIN_CHROMIUM = {'chrome': 'OmniboxViewViews', 'msedge': 'OmniboxViewViews', 'chromium': 'OmniboxViewViews',
-                'brave': 'BraveOmniboxViewViews', 'opera': 'OmniboxViewViews', 'vivaldi': 'OmniboxViewViews'}
+                'brave': 'BraveOmniboxViewViews', 'vivaldi': 'OmniboxViewViews'}
 # New families use committed document values, never a guessed address-bar class or scheme.
 WIN_GECKO = frozenset(('firefox', 'zen'))
 WIN_DOCUMENT_CHROMIUM = frozenset(('browser',))  # Yandex; its generic basename also needs a product path check.
+WIN_DOCUMENT_BROWSERS = WIN_GECKO | WIN_DOCUMENT_CHROMIUM | {'opera'}
 ADDRESS_TIMEOUT = 1.0  # seconds; a cold first read takes ~0.5 s, a hung browser must not hold the listener longer
 
 
@@ -3975,77 +3959,106 @@ def _uia_types():
         _fields_ = [('vt', ctypes.c_ushort), ('r1', ctypes.c_ushort), ('r2', ctypes.c_ushort), ('r3', ctypes.c_ushort),
                     ('v1', ctypes.c_void_p), ('v2', ctypes.c_void_p)]
 
-    def guid(text):
-        u = uuid.UUID(text)
-        return GUID(u.time_low, u.time_mid, u.time_hi_version, (ctypes.c_ubyte * 8)(*u.bytes[8:]))
+    return GUID, VARIANT, lambda text: GUID.from_buffer_copy(uuid.UUID(text).bytes_le)
 
-    return GUID, VARIANT, guid
+
+class _UIAutomation:
+    """In-process IUIAutomation (no PowerShell), used only in a killable reader.
+
+    Every COM reference stays registered from before the native call until the block ends.
+    """
+
+    def __enter__(self):
+        import ctypes
+        self.C = C = ctypes
+        _, self.VARIANT, self.guid = _uia_types()
+        self.client, self.owned = None, []
+        self.auto, self.ole = C.windll.oleaut32, C.windll.ole32
+        self.auto.SysAllocString.argtypes, self.auto.SysAllocString.restype = [C.c_wchar_p], C.c_void_p
+        self.auto.VariantClear.argtypes = [C.c_void_p]
+        self.ole.CoInitializeEx.argtypes, self.ole.CoInitializeEx.restype = [C.c_void_p, C.c_ulong], C.c_int32
+        self.started = self.ole.CoInitializeEx(None, 0) >= 0  # MTA; even S_FALSE requires CoUninitialize
+        return self
+
+    def __exit__(self, *_):
+        if self.started:
+            try:
+                for obj in reversed(self.owned):
+                    if obj:
+                        _com_call(obj, 2)  # Release
+            finally:
+                self.ole.CoUninitialize()
+
+    def _output(self):
+        self.owned.append(self.C.c_void_p())
+        return self.owned[-1]
+
+    def _get(self, obj, slot, *args, argtypes):
+        """Call a method whose last argument receives a new interface; null when there is none."""
+        out = self._output()
+        _com_call(obj, slot, *args, self.C.byref(out), argtypes=(*argtypes, self.C.POINTER(self.C.c_void_p)))
+        return out
+
+    def open(self, window):
+        """The window's element, or None when COM cannot start on this thread."""
+        from ctypes import wintypes
+        if not self.started:
+            return None
+        self.client = self._output()
+        self.C.oledll.ole32.CoCreateInstance(
+            self.C.byref(self.guid('ff48dba4-60ef-4201-aa87-54103eef594e')), None, 1,
+            self.C.byref(self.guid('30cbe57d-d9d0-452a-ab13-7ac5ac4825ee')), self.C.byref(self.client))
+        return self._get(self.client, 6, wintypes.HWND(window), argtypes=(wintypes.HWND,))  # ElementFromHandle
+
+    def condition(self, ident, value):
+        """CreatePropertyCondition: property `ident` equals a text or an integer."""
+        kind, held = (8, self.auto.SysAllocString(value)) if isinstance(value, str) else (3, value)  # VT_BSTR, VT_I4
+        wanted = self.VARIANT(vt=kind, v1=held)
+        try:
+            return self._get(self.client, 23, ident, wanted, argtypes=(self.C.c_int, self.VARIANT))
+        finally:
+            self.auto.VariantClear(self.C.byref(wanted))
+
+    def first(self, element, condition):
+        return self._get(element, 5, 4, condition, argtypes=(self.C.c_int, self.C.c_void_p))  # FindFirst, descendants
+
+    def every(self, element, condition):
+        """FindAll among the descendants, in document order."""
+        C = self.C
+        found, count = self._get(element, 6, 4, condition, argtypes=(C.c_int, C.c_void_p)), C.c_int()
+        if found:
+            _com_call(found, 3, C.byref(count), argtypes=(C.POINTER(C.c_int),))  # get_Length
+        for index in range(min(count.value, 4000)):
+            item = self._get(found, 4, index, argtypes=(C.c_int,))  # GetElement
+            if item:
+                yield item
+
+    def read(self, element, ident, convert):
+        """convert(VARIANT) of GetCurrentPropertyValue; the VARIANT is cleared afterwards."""
+        value = self.VARIANT()
+        try:
+            _com_call(element, 10, ident, self.C.byref(value), argtypes=(self.C.c_int, self.C.POINTER(self.VARIANT)))
+            return convert(value)
+        finally:
+            self.auto.VariantClear(self.C.byref(value))
+
+    def text(self, element, ident):
+        return self.read(element, ident,
+                         lambda value: self.C.wstring_at(value.v1) if value.vt == 8 and value.v1 else '')
 
 
 def _uia_address_bar(window, class_name):
-    """Text of the control of `class_name` under `window`, via IUIAutomation in-process (no PowerShell)."""
-    import ctypes
-    from ctypes import wintypes
-    _, VARIANT, guid = _uia_types()
-    out = ctypes.POINTER(ctypes.c_void_p)
-    oleaut32 = ctypes.windll.oleaut32
-    oleaut32.SysAllocString.restype = ctypes.c_void_p
-    oleaut32.SysAllocString.argtypes = [ctypes.c_wchar_p]
-    oleaut32.VariantClear.argtypes = [ctypes.c_void_p]
-    ole32 = ctypes.windll.ole32
-    ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
-    ole32.CoInitializeEx.restype = ctypes.c_int32
-    started = ole32.CoInitializeEx(None, 0)  # MTA; even S_FALSE requires CoUninitialize
-    if started < 0:
-        return None
-    uia, element = ctypes.c_void_p(), ctypes.c_void_p()
-    try:
-        ctypes.oledll.ole32.CoCreateInstance(ctypes.byref(guid('ff48dba4-60ef-4201-aa87-54103eef594e')), None, 1,
-                                             ctypes.byref(guid('30cbe57d-d9d0-452a-ab13-7ac5ac4825ee')), ctypes.byref(uia))
-        _com_call(uia, 6, wintypes.HWND(window), ctypes.byref(element), argtypes=(wintypes.HWND, out))  # ElementFromHandle
-        condition, found = ctypes.c_void_p(), ctypes.c_void_p()
-        wanted = VARIANT(vt=8, v1=oleaut32.SysAllocString(class_name))  # VT_BSTR
-        try:
-            _com_call(uia, 23, 30012, wanted, ctypes.byref(condition),  # CreatePropertyCondition, ClassName
-                      argtypes=(ctypes.c_int, VARIANT, out))
-            _com_call(element, 5, 4, condition, ctypes.byref(found),  # FindFirst, descendants
-                      argtypes=(ctypes.c_int, ctypes.c_void_p, out))
-            if not found:
-                return None
-            value = VARIANT()
-            try:
-                _com_call(found, 10, 30045, ctypes.byref(value),
-                          argtypes=(ctypes.c_int, ctypes.POINTER(VARIANT)))
-                # A keyboard-focused address box may hold an uncommitted draft.
-                focus = VARIANT()
-                try:
-                    _com_call(found, 10, 30008, ctypes.byref(focus),
-                              argtypes=(ctypes.c_int, ctypes.POINTER(VARIANT)))  # HasKeyboardFocus
-                    if focus.vt != 11 or bool((focus.v1 or 0) & 0xffff):
-                        return None
-                finally:
-                    oleaut32.VariantClear(ctypes.byref(focus))
-                first = ctypes.wstring_at(value.v1) if value.vt == 8 and value.v1 else None
-                verify = VARIANT()
-                try:
-                    _com_call(found, 10, 30045, ctypes.byref(verify),
-                              argtypes=(ctypes.c_int, ctypes.POINTER(VARIANT)))
-                    second = ctypes.wstring_at(verify.v1) if verify.vt == 8 and verify.v1 else None
-                    return first if first and first == second else None
-                finally:
-                    oleaut32.VariantClear(ctypes.byref(verify))
-            finally:
-                oleaut32.VariantClear(ctypes.byref(value))
-        finally:
-            oleaut32.VariantClear(ctypes.byref(wanted))
-            for obj in (found, condition):
-                if obj:
-                    _com_call(obj, 2)  # Release
-    finally:
-        for obj in (element, uia):
-            if obj:
-                _com_call(obj, 2)
-        ctypes.windll.ole32.CoUninitialize()
+    """Settled text of the control of `class_name` under `window`; None for a focused box, which may hold a draft."""
+    with _UIAutomation() as uia:
+        element = uia.open(window)
+        if not element:
+            return None
+        found = uia.first(element, uia.condition(30012, class_name))  # ClassName
+        if not found:
+            return None
+        first = uia.text(found, 30045)  # Value
+        unfocused = uia.read(found, 30008, lambda value: value.vt == 11 and not (value.v1 or 0) & 0xffff)
+        return first if unfocused and first and uia.text(found, 30045) == first else None
 
 
 POST_PERMALINKS = (
@@ -4075,8 +4088,7 @@ POST_SITES = ('x.com', 'twitter.com', 'instagram.com')
 def _post_site(url):
     """True when the committed page itself is X/Twitter or Instagram.
 
-    Only there is the ARIA article under the pointer one post. A news page is one article too,
-    and a tweet it cites or embeds is no post the pointer is on; elsewhere the page stays the source.
+    Only there is the ARIA article under the pointer one post; a news page is one article too, whatever it embeds.
     """
     try:
         host = (urlparse(url or '').hostname or '').lower().rstrip('.')
@@ -4088,8 +4100,8 @@ def _post_site(url):
 def _post_title(post, article, link=''):
     """A short card title for a post read from its article.
 
-    X reads an article as "<name> <badge> @<handle> <time> <text>"; the time is the post's own
-    link, so the text after it, prefixed by the handle, is the title. Other sites keep the text.
+    X reads an article as "<name> <badge> @<handle> <time> <text>": the text after the time (the post's
+    own link), prefixed by the handle, is the title. Other sites keep the text.
     """
     text = re.sub(r'\s+', ' ', article or '').strip()
     link = re.sub(r'\s+', ' ', link or '').strip()
@@ -4098,10 +4110,9 @@ def _post_title(post, article, link=''):
         at = text.find(link)
         mention = re.search(r'@' + re.escape(handle.group(1)) + r'(?![A-Za-z0-9_])', text, re.I)
         if mention:
-            # The header reads "@handle · <time>", and a name or handle can itself contain the time
-            # (for example @abc2h), so the time right after the handle splits. A time after the name
-            # (never at the very start) but before the mention means the header omits the handle and
-            # the body mentions it, so the first time still splits, as without any mention.
+            # A name or handle can itself contain the time (@abc2h), so in "@handle · <time>" the time right
+            # after the handle splits. A time after the name but before the mention means the header omits
+            # the handle and the body mentions it: the first time splits.
             after = text.find(link, mention.end())
             header = after >= 0 and not text[mention.end():after].strip(' ·')
             if header or not 0 < at < mention.start():
@@ -4112,23 +4123,19 @@ def _post_title(post, article, link=''):
     return text[:200]
 
 
-def _uia_link_at_cursor(window, at=None, limit=4000, root=None, posts=False):
+def _uia_link_at_cursor(window, at=None, root=None, posts=False):
     """The link under the mouse pointer inside `window` as {'value': href, 'name': text}, else None.
 
     `root` optionally scopes UIA to a validated renderer child; pointer ownership stays top-level.
-    `posts` allows the article fallback below; the caller sets it only for an X/Instagram page.
+    A hovered YouTube card plays its preview above the link, so every Hyperlink is asked for its
+    rectangle and the one containing the pointer wins.
 
-    A hovered YouTube card plays its preview above the link, so the element at the point is not the
-    link itself: every Hyperlink of the window is asked for its bounding rectangle instead and the
-    one containing the pointer wins. Values come from the page (ValuePattern), never from a guess.
-
-    A post's text or video is no link on X or in the Instagram feed. When no link holds the
-    pointer, the innermost ARIA article (one post) under it is taken and its own permalink, the
-    first post link inside it, is returned; a second distinct one is the quoted post ('quote').
+    A post's text or video is no link on X or in the Instagram feed. With `posts` (only for such a page)
+    the innermost ARIA article under the pointer then gives its first post link, its own permalink; a
+    second distinct one is the quoted post ('quote').
     """
     import ctypes
     from ctypes import wintypes
-    _, VARIANT, guid = _uia_types()
     user32 = ctypes.WinDLL('user32')
     try:
         user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
@@ -4145,139 +4152,54 @@ def _uia_link_at_cursor(window, at=None, limit=4000, root=None, posts=False):
     under = user32.WindowFromPoint(point)
     if not under or user32.GetAncestor(under, 2) != window:  # GA_ROOT: the pointer must be over this window
         return None
-    out = ctypes.POINTER(ctypes.c_void_p)
     oleaut32 = ctypes.windll.oleaut32
-    oleaut32.VariantClear.argtypes = [ctypes.c_void_p]
     oleaut32.SafeArrayAccessData.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
     oleaut32.SafeArrayUnaccessData.argtypes = [ctypes.c_void_p]
     oleaut32.SafeArrayGetUBound.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.POINTER(ctypes.c_long)]
-    ole32 = ctypes.windll.ole32
-    ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
-    ole32.CoInitializeEx.restype = ctypes.c_int32
-    started = ole32.CoInitializeEx(None, 0)  # MTA; even S_FALSE requires CoUninitialize
-    if started < 0:
-        return None
-    uia, element, condition, found = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
-    role_condition, articles = ctypes.c_void_p(), ctypes.c_void_p()
-    oleaut32.SysAllocString.argtypes, oleaut32.SysAllocString.restype = [ctypes.c_wchar_p], ctypes.c_void_p
 
-    def prop(obj, ident, value):
-        _com_call(obj, 10, ident, ctypes.byref(value), argtypes=(ctypes.c_int, ctypes.POINTER(VARIANT)))  # GetCurrentPropertyValue
-
-    def elements(array):
-        """Each element of an IUIAutomationElementArray, in document order; the caller releases it."""
-        count = ctypes.c_int()
-        _com_call(array, 3, ctypes.byref(count), argtypes=(ctypes.POINTER(ctypes.c_int),))  # get_Length
-        for index in range(min(count.value, limit)):
-            item = ctypes.c_void_p()
-            _com_call(array, 4, index, ctypes.byref(item), argtypes=(ctypes.c_int, out))  # GetElement
-            if item:
-                yield item
-
-    def area(item):
-        """Width*height when the element's rectangle holds the pointer, else 0."""
-        box = VARIANT()
-        try:
-            prop(item, 30001, box)  # BoundingRectangle: SAFEARRAY of left, top, width, height
-            upper = ctypes.c_long()
-            if box.vt == 0x2005 and box.v1 and not oleaut32.SafeArrayGetUBound(box.v1, 1, ctypes.byref(upper)) \
-                    and upper.value == 3:
-                data = ctypes.c_void_p()
-                if not oleaut32.SafeArrayAccessData(box.v1, ctypes.byref(data)):
-                    try:
-                        left, top, wide, high = ctypes.cast(data, ctypes.POINTER(ctypes.c_double * 4)).contents
-                    finally:
-                        oleaut32.SafeArrayUnaccessData(box.v1)
-                    if wide > 0 and high > 0 and left <= point.x < left + wide and top <= point.y < top + high:
-                        return wide * high
+    def area(box):
+        """Width*height when a BoundingRectangle (SAFEARRAY of left, top, width, height) holds the pointer, else 0."""
+        upper, data = ctypes.c_long(), ctypes.c_void_p()
+        if box.vt != 0x2005 or not box.v1 or oleaut32.SafeArrayGetUBound(box.v1, 1, ctypes.byref(upper)) \
+                or upper.value != 3 or oleaut32.SafeArrayAccessData(box.v1, ctypes.byref(data)):
             return 0
-        finally:
-            oleaut32.VariantClear(ctypes.byref(box))
-
-    def strings(item):
-        value, name = VARIANT(), VARIANT()
         try:
-            prop(item, 30045, value)  # Value
-            prop(item, 30005, name)  # Name
-            return (ctypes.wstring_at(value.v1) if value.vt == 8 and value.v1 else '',
-                    ctypes.wstring_at(name.v1) if name.vt == 8 and name.v1 else '')
+            left, top, wide, high = ctypes.cast(data, ctypes.POINTER(ctypes.c_double * 4)).contents
         finally:
-            oleaut32.VariantClear(ctypes.byref(value))
-            oleaut32.VariantClear(ctypes.byref(name))
+            oleaut32.SafeArrayUnaccessData(box.v1)
+        inside = wide > 0 and high > 0 and left <= point.x < left + wide and top <= point.y < top + high
+        return wide * high if inside else 0
 
-    def article_post():
-        """The permalink of the innermost ARIA article (one post) under the pointer."""
-        role = VARIANT(vt=8, v1=oleaut32.SysAllocString('article'))  # VT_BSTR
-        try:
-            _com_call(uia, 23, 30101, role, ctypes.byref(role_condition),  # CreatePropertyCondition, AriaRole
-                      argtypes=(ctypes.c_int, VARIANT, out))
-        finally:
-            oleaut32.VariantClear(ctypes.byref(role))
-        _com_call(element, 6, 4, role_condition, ctypes.byref(articles), argtypes=(ctypes.c_int, ctypes.c_void_p, out))
-        if not articles:
+    with _UIAutomation() as uia:
+        element = uia.open(root or window)
+        if not element:
             return None
-        best, best_area = None, 0
-        for item in elements(articles):
-            size = area(item)
-            if size and (best is None or size < best_area):
-                if best:
-                    _com_call(best, 2)
-                best, best_area = item, size
-            else:
-                _com_call(item, 2)
-        if not best:
-            return None
-        links = ctypes.c_void_p()
-        try:
-            _com_call(best, 6, 4, condition, ctypes.byref(links), argtypes=(ctypes.c_int, ctypes.c_void_p, out))
-            posts, first = [], ''
-            for item in (elements(links) if links else ()):
-                try:
-                    href, label = strings(item)
-                    post = _post_permalink(href)
-                    if post and post not in posts:
-                        first = first if posts else label  # the post's own link: X's time stamp
-                        posts.append(post)
-                finally:
-                    _com_call(item, 2)
-            if not posts:
-                return None
-            result = {'value': posts[0], 'name': _post_title(posts[0], strings(best)[1], first)}
-            if len(posts) > 1:
-                result['quote'] = posts[1]
-            return result
-        finally:
-            if links:
-                _com_call(links, 2)
-            _com_call(best, 2)
-
-    try:
-        ctypes.oledll.ole32.CoCreateInstance(ctypes.byref(guid('ff48dba4-60ef-4201-aa87-54103eef594e')), None, 1,
-                                             ctypes.byref(guid('30cbe57d-d9d0-452a-ab13-7ac5ac4825ee')), ctypes.byref(uia))
-        _com_call(uia, 6, wintypes.HWND(root or window), ctypes.byref(element), argtypes=(wintypes.HWND, out))  # ElementFromHandle
-        link_type = VARIANT(vt=3, v1=50005)  # VT_I4, UIA_HyperlinkControlTypeId
-        _com_call(uia, 23, 30003, link_type, ctypes.byref(condition),  # CreatePropertyCondition, ControlType
-                  argtypes=(ctypes.c_int, VARIANT, out))
-        _com_call(element, 6, 4, condition, ctypes.byref(found),  # FindAll, descendants
-                  argtypes=(ctypes.c_int, ctypes.c_void_p, out))
-        if not found:
-            return None
-        for item in elements(found):
-            try:
-                if not area(item):
-                    continue
-                href, text = strings(item)
+        links = uia.condition(30003, 50005)  # ControlType == Hyperlink
+        for item in uia.every(element, links):
+            if uia.read(item, 30001, area):
+                href, text = uia.text(item, 30045), uia.text(item, 30005)  # Value, Name
                 if re.match(r'https?://', href, re.I):
                     return {'value': _post_permalink(href) or href, 'name': text}
-            finally:
-                _com_call(item, 2)
-        return article_post() if posts else None
-    finally:
-        for obj in (articles, role_condition, found, condition, element, uia):
-            if obj:
-                _com_call(obj, 2)  # Release
-        ctypes.windll.ole32.CoUninitialize()
-
+        if not posts:
+            return None
+        articles = [(uia.read(item, 30001, area), item)
+                    for item in uia.every(element, uia.condition(30101, 'article'))]  # AriaRole
+        size, article = min((pair for pair in articles if pair[0]), key=lambda pair: pair[0], default=(0, None))
+        if not size:
+            return None
+        found, first = [], ''
+        for item in uia.every(article, links):
+            href, label = uia.text(item, 30045), uia.text(item, 30005)
+            post = _post_permalink(href)
+            if post and post not in found:
+                first = first if found else label  # the post's own link: X's time stamp
+                found.append(post)
+        if not found:
+            return None
+        result = {'value': found[0], 'name': _post_title(found[0], uia.text(article, 30005), first)}
+        if len(found) > 1:
+            result['quote'] = found[1]
+        return result
 
 
 def _opera_renderer(window):
@@ -4324,7 +4246,6 @@ def _opera_renderer(window):
     return found[0], owner.value
 
 
-
 def _opera_url(value):
     """Opera's document/link provider must supply an explicit public HTTP(S) URL."""
     if not isinstance(value, str) or not re.match(r'https?://', value, re.I):
@@ -4338,8 +4259,7 @@ def _opera_url(value):
 def _msaa_document(window):
     """Committed renderer document only: MSAA CHILDID_SELF, never editable address text.
 
-    IAccessible inherits IDispatch: get_accName=10, get_accValue=11,
-    get_accRole=13 and get_accState=14 (Windows SDK oleacc.h).
+    Slots: get_accName=10, get_accValue=11, get_accRole=13, get_accState=14.
     """
     import ctypes as C
     from ctypes import wintypes as W
@@ -4399,51 +4319,22 @@ OPERA_TIMEOUT = 1.8  # the reader process start, the warm-up and the bracketing 
 
 
 def _uia_touch(window):
-    """Ask UI Automation for this window's element and release it at once.
+    """Turn on Chromium's web accessibility with one UI Automation request; nothing found is read or returned.
 
-    Chromium answers MSAA on its renderer with a 'Chrome Legacy Window' placeholder while web
-    accessibility is off, and an MSAA query alone does not turn it on (measured on Opera Air,
-    17.10.2026: four seconds of polling, still the placeholder). A UIA request for the same
-    window (its element plus one search for the page Document below it, as measured) does; the
-    MSAA document is there right after it. Nothing found here is read or returned.
+    An MSAA query alone does not turn it on (measured on Opera Air, 17.10.2026: four seconds of polling
+    still gave the placeholder); the window's element plus one search for the page Document does.
     """
-    import ctypes
-    from ctypes import wintypes
-    _, VARIANT, guid = _uia_types()
-    ole32 = ctypes.windll.ole32
-    ole32.CoInitializeEx.argtypes, ole32.CoInitializeEx.restype = [ctypes.c_void_p, ctypes.c_ulong], ctypes.c_int32
-    started = ole32.CoInitializeEx(None, 0)
-    if started < 0:
-        return False
-    out = ctypes.POINTER(ctypes.c_void_p)
-    uia, element, condition, found = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
-    try:
-        ctypes.oledll.ole32.CoCreateInstance(ctypes.byref(guid('ff48dba4-60ef-4201-aa87-54103eef594e')), None, 1,
-                                             ctypes.byref(guid('30cbe57d-d9d0-452a-ab13-7ac5ac4825ee')), ctypes.byref(uia))
-        _com_call(uia, 6, wintypes.HWND(window), ctypes.byref(element), argtypes=(wintypes.HWND, out))  # ElementFromHandle
-        if not element:
-            return False
-        _com_call(uia, 23, 30003, VARIANT(vt=3, v1=50030), ctypes.byref(condition),  # ControlType == Document
-                  argtypes=(ctypes.c_int, VARIANT, out))
-        _com_call(element, 5, 4, condition, ctypes.byref(found),  # FindFirst, descendants
-                  argtypes=(ctypes.c_int, ctypes.c_void_p, out))
-        return True
-    except OSError:
-        return False
-    finally:
-        for obj in (found, condition, element, uia):
-            if obj:
-                _com_call(obj, 2)  # Release
-        ole32.CoUninitialize()
+    with _UIAutomation() as uia:
+        element = uia.open(window)
+        if element:
+            uia.first(element, uia.condition(30003, 50030))  # ControlType == Document
 
 
 def _opera_snapshot(window, at=None):
     """Page and hovered link from one stable foreground renderer, inside the timed reader.
 
-    With accessibility off (Chromium turns it off again after a while without assistive use) the
-    renderer answers with a 'Chrome Legacy Window' client placeholder and builds the document
-    asynchronously. MSAA alone does not turn it on, so the renderer is touched once through UI
-    Automation and the document is read again until it is there or the short warm-up ends.
+    Chromium turns accessibility off again after a while; _uia_touch wakes it and the document is then built
+    asynchronously, so it is read again until it is there or the short warm-up ends.
     """
     identity = _opera_renderer(window)
     if not identity:
@@ -4465,8 +4356,7 @@ def _opera_snapshot(window, at=None):
     posts = _post_site(first['value'])
     try:
         hovered = _uia_link_at_cursor(window, at, root=identity[0], posts=posts) or {}
-        # A same-title navigation can reuse its renderer HWND. Keep a link only when
-        # the provider returns the same link twice, bracketed by stable document reads.
+        # A same-title navigation can reuse its renderer HWND: the link must read the same twice.
         if hovered and _uia_link_at_cursor(window, at, root=identity[0], posts=posts) != hovered:
             hovered = {}
     except Exception:
@@ -4485,20 +4375,11 @@ def _opera_snapshot(window, at=None):
     return result
 
 
-def _windows_opera_snapshot(window, at=None, timeout=OPERA_TIMEOUT, cancel=None):
-    if not window:
-        return {}
-    request = {'hwnd': int(window)}
-    if at is not None:
-        request['at'] = [int(at[0]), int(at[1])]
-    return _windows_read('opera', request, OPERA_TIMEOUT if timeout is None else timeout, cancel)
-
-
 def _win_document_identity(window, app):
-    """Live foreground identity for the new, explicitly allowlisted document readers."""
+    """Live foreground identity of a window of `app`, one of WIN_GECKO or WIN_DOCUMENT_CHROMIUM."""
     import ctypes as C
     import ntpath
-    user, kernel = C.WinDLL('user32'), C.WinDLL('kernel32')
+    user = C.WinDLL('user32')
     user.GetForegroundWindow.restype = C.c_void_p
     for method in ('IsWindow', 'IsHungAppWindow'):
         getattr(user, method).argtypes = [C.c_void_p]
@@ -4506,12 +4387,7 @@ def _win_document_identity(window, app):
     user.GetClassNameW.argtypes = [C.c_void_p, C.c_wchar_p, C.c_int32]
     user.GetWindowThreadProcessId.argtypes = [C.c_void_p, C.POINTER(C.c_uint32)]
     user.GetWindowThreadProcessId.restype = C.c_uint32
-    kernel.OpenProcess.argtypes, kernel.OpenProcess.restype = [C.c_uint32, C.c_int32, C.c_uint32], C.c_void_p
-    kernel.QueryFullProcessImageNameW.argtypes = [C.c_void_p, C.c_uint32, C.c_wchar_p, C.POINTER(C.c_uint32)]
-    kernel.QueryFullProcessImageNameW.restype = C.c_int32
-    kernel.CloseHandle.argtypes, kernel.CloseHandle.restype = [C.c_void_p], C.c_int32
-    if app not in WIN_GECKO | WIN_DOCUMENT_CHROMIUM or not window or not user.IsWindow(window) \
-            or user.IsHungAppWindow(window) or user.GetForegroundWindow() != window:
+    if not user.IsWindow(window) or user.IsHungAppWindow(window) or user.GetForegroundWindow() != window:
         return None
     name, pid = C.create_unicode_buffer(256), C.c_uint32()
     user.GetClassNameW(window, name, len(name))
@@ -4519,22 +4395,13 @@ def _win_document_identity(window, app):
         return None
     if not user.GetWindowThreadProcessId(window, C.byref(pid)) or not pid.value:
         return None
-    handle = kernel.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
-    if not handle:
+    path = (_win_process_path(pid.value) or '').replace('/', '\\').lower()
+    if ntpath.splitext(ntpath.basename(path))[0] != app:
         return None
-    try:
-        path, size = C.create_unicode_buffer(32768), C.c_uint32(32768)
-        if not kernel.QueryFullProcessImageNameW(handle, 0, path, C.byref(size)):
-            return None
-        normalized = path.value.replace('/', '\\').lower()
-        if ntpath.splitext(ntpath.basename(normalized))[0] != app:
-            return None
-        # Other applications also call their executable browser.exe. Do not enable them by name.
-        if app == 'browser' and not normalized.endswith('\\yandexbrowser\\application\\browser.exe'):
-            return None
-        return (window, pid.value, name.value, normalized) if user.GetForegroundWindow() == window else None
-    finally:
-        kernel.CloseHandle(handle)
+    # Other applications also call their executable browser.exe. Do not enable them by name.
+    if app == 'browser' and not path.endswith('\\yandexbrowser\\application\\browser.exe'):
+        return None
+    return (window, pid.value, name.value, path) if user.GetForegroundWindow() == window else None
 
 
 def _win_msaa_types(pointer_type=None):
@@ -4542,9 +4409,6 @@ def _win_msaa_types(pointer_type=None):
     import ctypes as C
     from types import SimpleNamespace
     pointer_type = pointer_type or C.c_void_p
-
-    class GUID(C.Structure):
-        _fields_ = [('a', C.c_uint32), ('b', C.c_uint16), ('c', C.c_uint16), ('d', C.c_ubyte * 8)]
 
     class RECORD(C.Structure):
         _fields_ = [('v1', pointer_type), ('v2', pointer_type)]
@@ -4562,20 +4426,19 @@ def _win_msaa_types(pointer_type=None):
     class POINT(C.Structure):
         _fields_ = [('x', C.c_int32), ('y', C.c_int32)]
 
-    return SimpleNamespace(GUID=GUID, VARIANT=VARIANT, POINT=POINT, LONG=C.c_int32)
+    return SimpleNamespace(VARIANT=VARIANT, POINT=POINT)
 
 
 class _WindowsMSAA:
     """Read-only IAccessible adapter, owned wholly by a killable browser helper process.
 
     Nodes are (IAccessible pointer, child ID). Every acquired COM reference remains alive until
-    close, so IUnknown identity cannot be reused during the snapshot. No application commands,
-    focus changes, clipboard reads, or profile-file access are performed.
+    close, so IUnknown identity cannot be reused during the snapshot.
     """
     def __init__(self):
         import ctypes as C
-        import uuid
         self.C, self.T = C, _win_msaa_types()
+        self.GUID, _, guid = _uia_types()
         self.owned, self.identities = [], {}
         self.ole, self.auto, self.access = C.WinDLL('ole32'), C.WinDLL('oleaut32'), C.WinDLL('oleacc')
         self.ole.CoInitializeEx.argtypes, self.ole.CoInitializeEx.restype = [C.c_void_p, C.c_uint32], C.c_int32
@@ -4583,14 +4446,14 @@ class _WindowsMSAA:
         self.auto.VariantClear.argtypes, self.auto.VariantClear.restype = [C.POINTER(self.T.VARIANT)], C.c_int32
         self.auto.SysFreeString.argtypes, self.auto.SysFreeString.restype = [C.c_void_p], None
         self.auto.SysStringLen.argtypes, self.auto.SysStringLen.restype = [C.c_void_p], C.c_uint32
-        self.access.AccessibleObjectFromWindow.argtypes = [C.c_void_p, C.c_uint32, C.POINTER(self.T.GUID), C.POINTER(C.c_void_p)]
+        self.access.AccessibleObjectFromWindow.argtypes = [C.c_void_p, C.c_uint32, C.POINTER(self.GUID), C.POINTER(C.c_void_p)]
         self.access.AccessibleObjectFromWindow.restype = C.c_int32
         self.access.AccessibleChildren.argtypes = [C.c_void_p, C.c_int32, C.c_int32, C.POINTER(self.T.VARIANT), C.POINTER(C.c_int32)]
         self.access.AccessibleChildren.restype = C.c_int32
         self.access.AccessibleObjectFromPoint.argtypes = [self.T.POINT, C.POINTER(C.c_void_p), C.POINTER(self.T.VARIANT)]
         self.access.AccessibleObjectFromPoint.restype = C.c_int32
-        self.iid = self.T.GUID.from_buffer_copy(uuid.UUID('618736e0-3c3d-11cf-810c-00aa00389b71').bytes_le)
-        self.unknown_iid = self.T.GUID.from_buffer_copy(uuid.UUID('00000000-0000-0000-c000-000000000046').bytes_le)
+        self.iid = guid('618736e0-3c3d-11cf-810c-00aa00389b71')
+        self.unknown_iid = guid('00000000-0000-0000-c000-000000000046')
         self.started = self.ole.CoInitializeEx(None, 0)
         if self.started < 0:
             raise OSError('msaa-init')
@@ -4616,7 +4479,7 @@ class _WindowsMSAA:
         C = self.C
         obj = self._output()
         hr = _com_call(dispatch, 0, C.byref(iid or self.iid), C.byref(obj),
-                       argtypes=(C.POINTER(self.T.GUID), C.POINTER(C.c_void_p)))
+                       argtypes=(C.POINTER(self.GUID), C.POINTER(C.c_void_p)))
         if hr != 0 or not obj:
             raise OSError('msaa-interface')
         return obj
@@ -4735,8 +4598,7 @@ def _gecko_ordinary_window(title, app):
 def _gecko_sight(provider, node):
     """One read of a visible document: (address, title, rectangle), or None.
 
-    Firefox 162 answers every tree walk with a new COM object, so two reads of one document no longer
-    share an IUnknown (#1667). What the document says about itself, and where it stands, still match.
+    Firefox 162 answers every tree walk with a new COM object (#1667), so two reads are compared by these.
     """
     if provider.integer(node, 13) != 15 or provider.integer(node, 14) & (0x800 | 0x8000 | 0x10000):
         return None  # not a DOCUMENT, or BUSY, INVISIBLE, OFFSCREEN
@@ -4822,7 +4684,7 @@ def _gecko_hover(provider, target, at):
 def _gecko_snapshot(window, app, at=None):
     """Two document selections bracket two hit-tests, all inside the existing reader deadline."""
     identity = _win_document_identity(window, app)
-    if app not in WIN_GECKO or not identity or not _gecko_ordinary_window(_win_title(window), app):
+    if not identity or not _gecko_ordinary_window(_win_title(window), app):
         return {}
     provider = _WindowsMSAA()
     try:
@@ -4857,30 +4719,28 @@ def _document_browser_snapshot(window, app, at=None):
     if app in WIN_GECKO:
         return _gecko_snapshot(window, app, at)
     identity = _win_document_identity(window, app)
-    if app not in WIN_DOCUMENT_CHROMIUM or not identity:
+    if not identity:
         return {}
-    # This uses the same strict renderer contract as Opera (including _opera_snapshot's
-    # single UIA accessibility wake) and never relies on guessed Chromium omnibox values.
     result = _opera_snapshot(window, at)
     return result if _win_document_identity(window, app) == identity else {}
 
 
-def _windows_document_snapshot(window, app, at=None, timeout=None, cancel=None):
-    if not window or app not in WIN_GECKO | WIN_DOCUMENT_CHROMIUM:
-        return {}
-    request = {'hwnd': int(window), 'app': app}
+def _windows_document_snapshot(window, app, at=None, cancel=None):
+    """Page and hovered link of one of WIN_DOCUMENT_BROWSERS, read together by one reader process."""
+    request = {'hwnd': int(window)}
     if at is not None:
         request['at'] = [int(at[0]), int(at[1])]
-    budget = (OPERA_TIMEOUT if app in WIN_DOCUMENT_CHROMIUM else ADDRESS_TIMEOUT) if timeout is None else timeout
-    return _windows_read('browser_document', request, budget, cancel)
+    budget = ADDRESS_TIMEOUT if app in WIN_GECKO else OPERA_TIMEOUT
+    if app == 'opera':
+        return _windows_read('opera', request, budget, cancel)
+    return _windows_read('browser_document', dict(request, app=app), budget, cancel)
 
 
 def _chromium_committed_url(window, class_name):
-    """Resolve an omitted omnibox scheme using a real document in the same timed child.
+    """The page address; an omitted omnibox scheme is resolved by the real document in the same timed child.
 
-    A focused or unreadable address bar never enables the renderer fallback. The existing
-    Opera snapshot supplies its own explicit HTTP(S) URL and guards the foreground renderer;
-    the address box must still be unfocused and unchanged after that snapshot.
+    A focused or unreadable address bar never enables the renderer fallback, and the box must still be
+    unfocused and unchanged after it.
     """
     if _win_foreground({'hwnd': window}) != window:
         return None
@@ -4906,10 +4766,8 @@ def _chromium_committed_url(window, class_name):
     if not value:
         return None
     displayed = value.partition('://')[2]
-    # A missing trailing root slash is harmless, and Chromium hides one leading "www." host label
-    # (measured on Brave 158: youtube.com/watch?v=... for https://www.youtube.com/watch?v=...).
-    # The returned URL is always the document's own. Other display transformations
-    # (percent decoding, IDN formatting) need device evidence; a conflicting URL is not accepted.
+    # Chromium hides a trailing root slash and one leading "www." (measured on Brave 158). Any other
+    # difference (percent decoding, IDN formatting) needs device evidence and is not accepted.
     document = urlparse(value)
     root_slash = document.path == '/' and not document.query and not document.fragment
     shown = (displayed, displayed[4:]) if displayed.startswith('www.') else (displayed,)
@@ -4925,11 +4783,10 @@ def tab_url(value):
     return _opera_url(value.strip()) if isinstance(value, str) else None
 
 
-def windows_browser_url(window, app, timeout=None, cancel=None):
+def windows_browser_url(window, app, cancel=None):
     """A committed page URL from an existing omnibox or an explicitly allowlisted document."""
     app = (app or '').lower()
-    name = WIN_CHROMIUM.get(app)
-    if not window or not (name or app in WIN_GECKO | WIN_DOCUMENT_CHROMIUM):
+    if not window or app not in WIN_DOCUMENT_BROWSERS and app not in WIN_CHROMIUM:
         return None
     try:
         import ctypes
@@ -4939,48 +4796,34 @@ def windows_browser_url(window, app, timeout=None, cancel=None):
             return None
     except AttributeError:
         pass
-    if app in WIN_GECKO | WIN_DOCUMENT_CHROMIUM:
-        return _opera_url(_windows_document_snapshot(window, app, timeout=timeout, cancel=cancel).get('value'))
-    if app == 'opera':
-        return _opera_url(_windows_opera_snapshot(window, timeout=timeout, cancel=cancel).get('value'))
-    # Scheme-omitted Chromium omnibox values fall back to _opera_snapshot() (OPERA_WARMUP = 0.8s).
-    budget = OPERA_TIMEOUT if timeout is None else timeout
-    result = _windows_read('uia', {'hwnd': int(window), 'class': name}, budget, cancel)
-    return tab_url(result.get('value'))
+    if app in WIN_DOCUMENT_BROWSERS:
+        return _opera_url(_windows_document_snapshot(window, app, cancel=cancel).get('value'))
+    # Scheme-omitted Chromium omnibox values fall back to _opera_snapshot(), hence its budget.
+    request = {'hwnd': int(window), 'class': WIN_CHROMIUM[app]}
+    return tab_url(_windows_read('uia', request, OPERA_TIMEOUT, cancel).get('value'))
 
 
-def windows_hovered_link(window, app, at=None, timeout=None, cancel=None, extra=None, posts=False):
-    """(url, text) of a real browser link under the pointer, e.g. a video card on a home page.
+def windows_hovered_link(window, app, at=None, cancel=None, extra=None, posts=False):
+    """(url, text) of a real link under the pointer in a WIN_CHROMIUM browser, e.g. a video card on a home page.
 
     `at` is the pointer position recorded at the key press (physical pixels); without it the current one.
     A quoted post inside the pointed post is stored as extra['quote'] when `extra` is a dict.
     `posts` (the page is X/Instagram, _post_site) lets a post under the pointer name its permalink.
-    Opera decides that itself from the document it reads.
     """
-    app = (app or '').lower()
-    if not window or not (WIN_CHROMIUM.get(app) or app in WIN_GECKO | WIN_DOCUMENT_CHROMIUM):
+    if not window or (app or '').lower() not in WIN_CHROMIUM:
         return None, None
-    document_reader = app == 'opera' or app in WIN_GECKO | WIN_DOCUMENT_CHROMIUM
-    if document_reader:
-        snapshot = (_windows_opera_snapshot(window, at, timeout, cancel) if app == 'opera'
-                    else _windows_document_snapshot(window, app, at, timeout, cancel))
-        result = {'value': snapshot.get('hover_value'), 'name': snapshot.get('hover_name'),
-                  'quote': snapshot.get('hover_quote')}
-    else:
-        request = {'hwnd': int(window)}
-        if at is not None:
-            request['at'] = [int(at[0]), int(at[1])]
-        if posts:
-            request['posts'] = True
-        budget = ADDRESS_TIMEOUT if timeout is None else timeout
-        result = _windows_read('uia_link', request, budget, cancel)
-    check = _opera_url if document_reader else tab_url
-    url = check(result.get('value'))
-    text = re.sub(r'\s+', ' ', str(result.get('name') or '')).strip()
-    quote = check(result.get('quote')) if url and result.get('quote') else None
+    request = {'hwnd': int(window)}
+    if at is not None:
+        request['at'] = [int(at[0]), int(at[1])]
+    if posts:
+        request['posts'] = True
+    result = _windows_read('uia_link', request, ADDRESS_TIMEOUT, cancel)
+    url, quote = tab_url(result.get('value')), tab_url(result.get('quote'))
+    if not url:
+        return None, None
     if isinstance(extra, dict) and quote and quote != url:
         extra['quote'] = quote
-    return (url, text or None) if url else (None, None)
+    return url, re.sub(r'\s+', ' ', str(result.get('name') or '')).strip() or None
 
 
 WIN_BROWSERS = {'opera': 'Opera', 'chrome': 'Google Chrome', 'msedge': 'Microsoft Edge', 'brave': 'Brave',
@@ -4993,18 +4836,14 @@ def _win_browser(app):
     return next((key for key in WIN_BROWSERS if name == key or name.startswith(key + '_') or name.startswith(key + '-')), None)
 
 
-def _win_page_title(window_title, app, profile=None):
-    """Remove browser branding; strip a profile only when independently known."""
+def _win_page_title(window_title, app):
+    """Remove browser branding, with the profile name some browsers put after it."""
     title = str(window_title or '').strip()
     key = _win_browser(app)
-    brand = WIN_BROWSERS.get(key, '')
-    suffix = r'Opera(?: Air| GX)?' if key == 'opera' else re.escape(brand)
-    if brand:
+    if key:
+        suffix = r'Opera(?: Air| GX)?' if key == 'opera' else re.escape(WIN_BROWSERS[key])
         title = re.sub(r'\s+[-–—]\s+' + suffix + r'(?:\s+[-–—]\s+.+)?$', '', title, flags=re.I)
-    if profile:
-        title = re.sub(r'\s+[-–—]\s+' + re.escape(profile) + r'$', '', title, flags=re.I)
     return title.strip()
-
 
 
 def _win_foreground(context):
@@ -5012,7 +4851,6 @@ def _win_foreground(context):
     import ctypes
     user32 = ctypes.WinDLL('user32')
     user32.GetForegroundWindow.restype = ctypes.c_void_p
-    user32.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
     front = user32.GetForegroundWindow() or 0
     if context.get('hwnd'):
         if front != context['hwnd']:
@@ -5051,13 +4889,12 @@ def windows_enrich(context, cancel=None):
     app = context.get('uygulama')
     if context.get('dosyalar') or not _win_browser(app):
         return context
-    title = _win_page_title(context.get('pencere'), app, context.get('profil'))
-    document_app = (app or '').lower()
-    if document_app == 'opera' or document_app in WIN_GECKO | WIN_DOCUMENT_CHROMIUM:
+    title = _win_page_title(context.get('pencere'), app)
+    document_app = app.lower()
+    if document_app in WIN_DOCUMENT_BROWSERS:
         for key in ('url_imlec', 'baslik_imlec', 'baslik', 'url_alinti'):
             context.pop(key, None)
-        snapshot = (_windows_opera_snapshot(hwnd, context.get('imlec'), cancel=cancel) if document_app == 'opera'
-                    else _windows_document_snapshot(hwnd, document_app, context.get('imlec'), cancel=cancel))
+        snapshot = _windows_document_snapshot(hwnd, document_app, context.get('imlec'), cancel)
         context['url'] = _opera_url(snapshot.get('value'))
         hovered = _opera_url(snapshot.get('hover_value'))
         hovered_title = re.sub(r'\s+', ' ', str(snapshot.get('hover_name') or '')).strip() or None
@@ -5071,7 +4908,7 @@ def windows_enrich(context, cancel=None):
                                                           posts=_post_site(context.get('url')))
         except Exception:
             hovered = hovered_title = None
-        quote = extra.get('quote') if hovered else None
+        quote = extra.get('quote')
     if hovered and hovered != context.get('url'):
         context['url_imlec'], context['baslik_imlec'] = hovered, hovered_title
     if quote and quote not in (hovered, context.get('url')):
@@ -5088,16 +4925,9 @@ def windows_enrich(context, cancel=None):
                 context.pop(key, None)
         elif context.get('url'):
             context['baslik'] = title
-            if document_app in WIN_GECKO:
-                context['url_yontem'] = 'windows-msaa-gecko'
-            elif document_app == 'opera' or document_app in WIN_DOCUMENT_CHROMIUM:
-                context['url_yontem'] = 'windows-msaa-renderer'
+            if document_app in WIN_DOCUMENT_BROWSERS:
+                context['url_yontem'] = 'windows-msaa-' + ('gecko' if document_app in WIN_GECKO else 'renderer')
     return context
-
-
-
-
-
 
 
 def _win_window_png(hwnd):
@@ -5168,7 +4998,7 @@ def _win_window_png(hwnd):
             user32.SetThreadDpiAwarenessContext(previous)
 
 
-def window_image(context, at=None, cancel=None):
+def window_image(context, cancel=None):
     """WGC then PrintWindow, never a desktop rectangle. All native waits live in disposable children."""
     folder = None
     try:
@@ -5187,9 +5017,8 @@ def window_image(context, at=None, cancel=None):
                 continue
             if _win_foreground(context) != hwnd or (cancel and cancel.is_set()):
                 return None
-            at = time.time() if at is None else at
             folder = tempfile.mkdtemp(prefix='beyin-yakala-')
-            path = Path(folder) / ('pencere-' + datetime.fromtimestamp(at).strftime('%Y%m%d-%H%M%S') + '.png')
+            path = Path(folder) / ('pencere-' + datetime.now().strftime('%Y%m%d-%H%M%S') + '.png')
             path.write_bytes(raw[:info[2]])
             method = 'WGC' if kind == 'wgc' else 'PrintWindow'
             return dict(path=str(path), folder=folder, width=info[0], height=info[1], age=None,
@@ -5281,14 +5110,12 @@ def windows_sources(context, clip, fresh, image=None, shot=None):
                                           for source in sources):
             return
         if value:
-            sources.append(dict(kind=kind, value=value, label=label, on=bool(on), key=key, title=title, image=picture, clipboard=clipboard))
+            sources.append(dict(kind=kind, value=value, label=label, on=bool(on), key=key, title=title, image=picture,
+                                clipboard=clipboard or key in ('p', 'm', 'g')))
     copied_url = tab_url(clip) if re.match(r'^https?://', clip, re.I) else None
     hovered, page = context.get('url_imlec'), context.get('url')
-    # A link read from the browser is what the key was pressed for: it wins over anything on the
-    # clipboard, which stays offered (one key away) but unselected. Without a link a fresh clipboard leads.
+    # A link read from the browser is what the key was pressed for; without one a fresh clipboard leads.
     clipboard_leads = fresh and not (hovered or page)
-    fresh_image = bool(image) and clipboard_leads
-    copied = clipboard_leads and bool(clip)
     add('url', hovered, 'İmlecin altındaki bağlantı', True, 'i', context.get('baslik_imlec'))
     add('url', page, 'Etkin sayfa', not hovered, 's', context.get('baslik'))
     add('url', context.get('url_alinti'), 'Alıntılanan gönderi', False, 'a')
@@ -5299,20 +5126,17 @@ def windows_sources(context, clip, fresh, image=None, shot=None):
     elif same and fresh:
         same['clipboard'] = True  # the copied link is this source, whatever its position
     if clip and not copied_url and fresh:
-        add('text', clip, 'Pano metni', copied, 'm')
-    for picture, label, on, key in ((image, 'Pano görüntüsü', fresh_image, 'g'),
+        add('text', clip, 'Pano metni', clipboard_leads, 'm')
+    for picture, label, on, key in ((image, 'Pano görüntüsü', clipboard_leads, 'g'),
                                     # Whatever window was in front (chat, mail, a password manager) is never attached
                                     # unasked: `isle` hands a picture to the agent as is. Alt+W or a click adds it.
                                     (shot, 'Pencere görüntüsü', False, 'w')):
         if picture:
             add('file', picture['path'], label, on, key, picture=picture)
     clipboard_files = bool(context.get('dosyalar_pano'))
-    files_on = clipboard_leads if clipboard_files else True
     for index, path in enumerate(context.get('dosyalar') or []):
-        add('file', path, Path(path).name, files_on, str(index + 1) if index < 9 else '',
+        add('file', path, Path(path).name, clipboard_leads or not clipboard_files, str(index + 1) if index < 9 else '',
             clipboard=clipboard_files)
-    for source in sources:
-        source['clipboard'] = source.get('clipboard', False) or source['key'] in ('p', 'm', 'g')
     return sources
 
 
@@ -5368,12 +5192,9 @@ def _source_shortcut(event):
 def _typed_char(char, keysym_num, windows=None):
     """The character a Windows key press really typed when Tk delivered it as '?', else None (#994).
 
-    Windows Tk decodes typed text through the keyboard layout's ANSI code page, so a letter outside it
-    (ə and Ə on Azerbaijani Latin, cp1254) arrives as char '?' while keysym_num still holds its code point,
-    bare or with X11's 0x1000000 Unicode offset. Only a non-ASCII printable code point counts: the real ?
-    key (63), control characters, lone UTF-16 halves and bare numbers in Tk's own key-name block
-    (0xFE00-0xFFFF: dead keys, BackSpace, F1, Shift) stay as they are. macOS and Linux deliver the
-    character itself.
+    Windows Tk decodes through the keyboard layout's ANSI code page, so a letter outside it (ə on cp1254)
+    arrives as '?' while keysym_num still holds its code point, bare or with X11's 0x1000000 offset.
+    0xFE00-0xFFFF is Tk's own key-name block (dead keys, BackSpace, F1, Shift).
     """
     if not (os.name == 'nt' if windows is None else windows) or char != '?':
         return None
@@ -5397,11 +5218,7 @@ def _source_row_layout(count, room):
 
 
 def _source_list_heights(content_height, room):
-    """(viewport, scroll height) of the source list.
-
-    A canvas shows rows 0..height-1, so an outline drawn on its last row is cut off. The cards start one
-    pixel down and the list keeps one more pixel below the last card, so both edges of every card show.
-    """
+    """(viewport, scroll height) of the source list, with one pixel above and below for the cards' outlines."""
     return min(content_height, room) + 2, content_height + 2
 
 
@@ -5412,8 +5229,7 @@ CHECK_BOX, CHECK_BOX_CHECKED = '\ue739', '\ue73d'  # Checkbox, CheckboxComposite
 def _check_glyph_font(families, windows=None):
     """The Windows icon font that draws a check box, or None.
 
-    Tk on Windows draws polygons without anti-aliasing, and Segoe UI has no '✓', so the fallback glyph
-    came out jagged. The icon font draws the box and its tick as one smoothed glyph of the same size.
+    Tk on Windows draws polygons without anti-aliasing and Segoe UI has no '✓'; the icon font is smooth.
     """
     if not (os.name == 'nt' if windows is None else windows):
         return None
@@ -5423,8 +5239,7 @@ def _check_glyph_font(families, windows=None):
 def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt', entry=None, reveal=None, layout=(58, 8)):
     """Independent source cards with a check box and a shortcut badge; consume shortcuts before Entry's class bindings.
 
-    Selected cards are tinted with the accent. `layout` is (card height, gap); a height under 50 means
-    one-line cards: name, then what it holds after it.
+    `layout` is (card height, gap); a height under 50 means one-line cards: name, then what it holds after it.
     """
     import tkinter.font as tkfont
     tiles, shortcuts = [], {}
@@ -5456,7 +5271,6 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
     for index, source in enumerate(sources):
         middle = y + height / 2
         card = _round_rect(canvas, pad, y, width - pad, y + height, 12, fill=P['card'], outline=P['card_line'])
-        # Links can be combined now, so every source is a check box.
         cx = pad + 18 + mark
         if icons:
             fill = canvas.create_text(cx, middle, text=CHECK_BOX_CHECKED, font=(icons, 15), fill=P['accent'], state='hidden')
@@ -5476,11 +5290,10 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
             right -= badge_w + 14
         picture = source.get('image')
         thumb = _image_thumb(root, picture, (56, height - 16 if compact else 38)) if picture else None
-        extras, thumb_item = [], None
+        thumb_item = None
         if thumb:
             picture['thumb'] = thumb
             thumb_item = canvas.create_image(right, middle, image=thumb, anchor='e')
-            extras.append(thumb_item)
             right -= thumb.width() + 12
         # A link shows the address itself, so what will be saved can be checked before Enter.
         value = source['value'] if source['kind'] == 'url' else (source.get('title') or source['value'])
@@ -5515,7 +5328,7 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
             tile['hover'] = entered
             canvas.configure(cursor='hand2' if entered else '')
             paint()
-        for item in [card, fill, shape, tick, name_item, detail, badge, keys_text] + extras:
+        for item in (card, fill, shape, tick, name_item, detail, badge, keys_text, thumb_item):
             if item is None:
                 continue
             canvas.tag_bind(item, '<Button-1>', toggle)
@@ -5573,8 +5386,7 @@ def _recall_process_alive(proc):
 def _recall_starting(data, now=None):
     """Whether the side-by-side Hatırla launched last is still coming up: alive, window never seen, in grace.
 
-    The window's life, not the process's, decides a second Ctrl+F. Hatırla's Esc destroys the window while
-    the process may still finish a sync; once its window was seen and is gone, Ctrl+F opens a new one.
+    The window's life decides, not the process's: after Esc the process may still finish a sync.
     """
     started = data.get('_recall_started')
     if data.get('_recall_seen') or not isinstance(started, (int, float)):
@@ -5582,6 +5394,17 @@ def _recall_starting(data, now=None):
     if not _recall_process_alive(data.get('_recall_process')):
         return False
     return (time.monotonic() if now is None else now) - started < RECALL_STARTUP_GRACE
+
+
+def _recall_prototypes(user32):
+    """The user32 calls _find_recall_window makes; set up before a keyboard hook uses them."""
+    import ctypes
+    handle = ctypes.c_void_p
+    user32.FindWindowExW.argtypes = [handle, handle, ctypes.c_wchar_p, ctypes.c_wchar_p]
+    user32.FindWindowExW.restype = handle
+    user32.IsWindowVisible.argtypes, user32.IsWindowVisible.restype = [handle], ctypes.c_int
+    user32.GetWindowThreadProcessId.argtypes = [handle, ctypes.POINTER(ctypes.c_uint32)]
+    user32.GetWindowThreadProcessId.restype = ctypes.c_uint32
 
 
 def _find_recall_window(pid, user32=None, *, configure=True):
@@ -5592,28 +5415,19 @@ def _find_recall_window(pid, user32=None, *, configure=True):
         import ctypes
         if user32 is None:
             user32 = ctypes.WinDLL('user32')
-        find_ex = getattr(user32, 'FindWindowExW', None)
-        is_visible = getattr(user32, 'IsWindowVisible', None)
-        get_pid = getattr(user32, 'GetWindowThreadProcessId', None)
-        if find_ex is None or is_visible is None or get_pid is None:
-            return None
         if configure:
-            handle = ctypes.c_void_p
-            find_ex.argtypes = [handle, handle, ctypes.c_wchar_p, ctypes.c_wchar_p]
-            find_ex.restype = handle
-            is_visible.argtypes, is_visible.restype = [handle], ctypes.c_int
-            get_pid.argtypes, get_pid.restype = [handle, ctypes.POINTER(ctypes.c_uint32)], ctypes.c_uint32
+            _recall_prototypes(user32)
         prev, seen = None, set()
         for _ in range(64):
-            hwnd = find_ex(None, prev, 'TkTopLevel', 'Hatırla')
+            hwnd = user32.FindWindowExW(None, prev, 'TkTopLevel', 'Hatırla')
             if type(hwnd) is not int or not hwnd or hwnd in seen:
                 return None
             seen.add(hwnd)
             prev = hwnd
-            if not is_visible(hwnd):
+            if not user32.IsWindowVisible(hwnd):
                 continue
             actual = ctypes.c_uint32()
-            get_pid(hwnd, ctypes.byref(actual))
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(actual))
             if actual.value == pid:
                 return hwnd
         return None
@@ -5624,11 +5438,8 @@ def _find_recall_window(pid, user32=None, *, configure=True):
 def _focus_existing_recall(pid):
     """Bring our already-open Hatırla window to the foreground on Windows; return its HWND or None.
 
-    None means there is no such window. Windows may refuse the focus change (SetForegroundWindow returns 0);
-    the window is still open then, so its HWND is returned and the caller does not launch another one.
+    Windows may refuse the focus change; the HWND is still returned, so the caller launches no second one.
     """
-    if type(pid) is not int or pid <= 0:
-        return None
     hwnd = None
     try:
         import ctypes
@@ -5636,12 +5447,10 @@ def _focus_existing_recall(pid):
         hwnd = _find_recall_window(pid, user32)
         if not hwnd:
             return None
-        is_iconic = getattr(user32, 'IsIconic', None)
-        if is_iconic is not None:
-            is_iconic.argtypes, is_iconic.restype = [ctypes.c_void_p], ctypes.c_int
-            if is_iconic(hwnd):
-                user32.ShowWindow.argtypes, user32.ShowWindow.restype = [ctypes.c_void_p, ctypes.c_int], ctypes.c_int
-                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        user32.IsIconic.argtypes, user32.IsIconic.restype = [ctypes.c_void_p], ctypes.c_int
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow.argtypes, user32.ShowWindow.restype = [ctypes.c_void_p, ctypes.c_int], ctypes.c_int
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
         user32.SetForegroundWindow.argtypes, user32.SetForegroundWindow.restype = [ctypes.c_void_p], ctypes.c_int
         user32.SetForegroundWindow(hwnd)
     except (AttributeError, OSError, TypeError, ValueError):
@@ -5654,18 +5463,16 @@ def _escape_own_windows(root, user32=None, *, configure=True):
     data = getattr(root, '__dict__', {})
     handles = set(data.get('_preview_windows') or ())
     if data.get('_recall_side_active'):
-        pid = data.get('_recall_pid')
-        recall = _find_recall_window(pid, user32, configure=configure) if type(pid) is int and pid > 0 else None
+        recall = _find_recall_window(data.get('_recall_pid'), user32, configure=configure)
         if recall:
             handles.add(recall)
     return handles
 
 
-def _recall_side_env(root, tcl_error=()):
+def _recall_side_env(root, tcl_error):
     """Geometry, window handle and PID of the open capture popup for a side-by-side Hatırla window."""
     env = {}
-    errors = (AttributeError, OSError, TypeError, ValueError) + (
-        (tcl_error,) if isinstance(tcl_error, type) else tuple(tcl_error))
+    errors = (AttributeError, OSError, TypeError, ValueError, tcl_error)
     try:
         vals = (root.winfo_rootx(), root.winfo_rooty(), root.winfo_width(), root.winfo_height())
         if all(type(v) is int for v in vals) and vals[2] > 0 and vals[3] > 0:
@@ -5676,9 +5483,7 @@ def _recall_side_env(root, tcl_error=()):
         hwnd = _win_hwnd(root)
         if type(hwnd) is int and hwnd > 0:
             env['BEYIN_HATIRLA_YAKALA_HWND'] = str(hwnd)
-            pid = os.getpid()
-            if type(pid) is int and pid > 0:
-                env['BEYIN_HATIRLA_YAKALA_PID'] = str(pid)
+            env['BEYIN_HATIRLA_YAKALA_PID'] = str(os.getpid())
     except errors:
         pass
     return env
@@ -5687,9 +5492,8 @@ def _recall_side_env(root, tcl_error=()):
 def _win_escape_modified(event):
     """Whether an Esc that reached the popup carries Shift, Ctrl, Alt or Win: the hook's rule for Tk.
 
-    Tk on Windows reports Shift 0x1, Control 0x4 and Alt 0x20000 in event.state; Caps 0x2, Num 0x8
-    and Scroll Lock 0x20 are lock states, so a plain Esc with them still cancels. Tk leaves the
-    Windows key out of event.state; GetKeyState reads it as of this key message on the GUI thread.
+    event.state holds Shift 0x1, Control 0x4 and Alt 0x20000, next to lock states that do not count. Tk
+    leaves the Windows key out of it; GetKeyState reads that as of this key message on the GUI thread.
     """
     if getattr(event, 'state', 0) & 0x20005:
         return True
@@ -5705,8 +5509,7 @@ def _win_escape_modified(event):
 def _win_escape_guard(root, popup, source, dismiss):
     """Esc closes the open popup wherever the keyboard focus went, until the popup closes.
 
-    The popup may have been refused focus, or the user may have clicked the page or another
-    window after it opened; either way Tk no longer receives the key, so a low-level hook does.
+    Without the focus Tk never receives the key, so a low-level hook does.
     """
     import ctypes
     user32 = ctypes.WinDLL('user32', use_last_error=True)
@@ -5717,15 +5520,7 @@ def _win_escape_guard(root, popup, source, dismiss):
     user32.UnhookWindowsHookEx.argtypes = [handle]
     user32.GetForegroundWindow.restype = handle
     user32.GetAsyncKeyState.argtypes, user32.GetAsyncKeyState.restype = [ctypes.c_int], ctypes.c_short
-    find_ex = getattr(user32, 'FindWindowExW', None)
-    if find_ex is not None:
-        find_ex.argtypes, find_ex.restype = [handle, handle, ctypes.c_wchar_p, ctypes.c_wchar_p], handle
-    is_visible = getattr(user32, 'IsWindowVisible', None)
-    if is_visible is not None:
-        is_visible.argtypes, is_visible.restype = [handle], ctypes.c_int
-    get_pid = getattr(user32, 'GetWindowThreadProcessId', None)
-    if get_pid is not None:
-        get_pid.argtypes, get_pid.restype = [handle, ctypes.POINTER(ctypes.c_uint32)], ctypes.c_uint32
+    _recall_prototypes(user32)
     pressed, hook = threading.Event(), None
     active = {'on': True}
     modifiers = set()
@@ -6219,11 +6014,11 @@ def _linux_document(api, frame, attribute):
     return node, url, title, rect
 
 
-def _linux_link_at_point(api, document, point, frame=None):
+def _linux_link_at_point(api, document, point, frame):
     """Point-hit descent plus bounded ancestry, only inside the selected committed document."""
     # Start at the window to respect a browser-chrome overlay above the document.
     # A document-only hit test could otherwise see through a sibling dialog/panel.
-    node, seen = frame or document, set()
+    node, seen = frame, set()
     for _ in range(32):
         if node in seen or not _linux_visible(api.states(node)) or not _linux_contains(api.rect(node), point):
             return None
@@ -6311,25 +6106,24 @@ def _linux_reader_main(kind):
     return 0
 
 
-def linux_browser_context(timeout=LINUX_BROWSER_TIMEOUT, cancel=None):
+def linux_browser_context():
     """Browser-only data; unavailable/Wayland/ambiguous providers give an empty mapping."""
     if not _linux_x11_session():
         return {}
     result = _process_packet([sys.executable, str(Path(__file__).resolve()), '_linux-read', 'browser'],
-                             {}, min(timeout, LINUX_BROWSER_TIMEOUT), cancel)
-    if (not isinstance(result, dict) or 'error' in result or not isinstance(result.get('uygulama'), str) or
-            result.get('uygulama') not in {item[0] for item in LINUX_BROWSERS.values()} or
+                             {}, LINUX_BROWSER_TIMEOUT)
+    if ('error' in result or result.get('uygulama') not in [name for name, _ in LINUX_BROWSERS.values()] or
             result.get('url_yontem') != 'linux-atspi-x11' or not _opera_url(result.get('url'))):
         return {}
     context = {'uygulama': result['uygulama'], 'url': result['url'], 'url_yontem': 'linux-atspi-x11'}
-    for key in ('baslik', 'baslik_imlec'):
+    keys = ['baslik']
+    if _opera_url(result.get('url_imlec')):
+        context['url_imlec'] = result['url_imlec']
+        keys.append('baslik_imlec')
+    for key in keys:
         value = result.get(key)
         if isinstance(value, str) and len(value) <= 2048:
             context[key] = re.sub(r'\s+', ' ', value).strip()
-    if _opera_url(result.get('url_imlec')):
-        context['url_imlec'] = result['url_imlec']
-    else:
-        context.pop('baslik_imlec', None)
     return context
 
 
@@ -6399,8 +6193,8 @@ def _tk_clipboard_targets(root):
 def _clipboard_concealed(root=None):
     """True when the macOS or Linux clipboard carries a password manager's "do not capture" marker.
 
-    On Linux the targets come from wl-paste or xclip; without either (X11 needs neither, since the
-    window reads the text through Tk), Tk lists them. A listing that fails counts as unmarked.
+    Without wl-paste or xclip the window reads the text through Tk, so Tk lists the targets. A listing
+    that fails counts as unmarked.
     """
     if sys.platform == 'darwin':
         return bool(MAC_CONCEALED_TYPES & _mac_pasteboard_types())
@@ -6411,13 +6205,8 @@ def _clipboard_concealed(root=None):
     return False
 
 
-def _linux_clipboard_files(targets=None):
-    """Paths copied in a file manager; None when the clipboard holds no file list.
-
-    Read through the same helper as the text: wl-paste on Wayland, else xclip (xsel cannot ask
-    for a target). The offered targets are listed first, so plain text costs one extra call.
-    """
-    targets = targets or _linux_clipboard_targets()
+def _linux_clipboard_files(targets):
+    """Paths copied in a file manager, given _linux_clipboard_targets(); None when there is no file list."""
     if not targets:
         return None
     read, offered = targets
@@ -6426,7 +6215,7 @@ def _linux_clipboard_files(targets=None):
         return None
     # One URI per line (CRLF in text/uri-list); a URI is percent-encoded, so no other separator counts.
     lines = [line.strip(' \t') for line in re.split(r'\r?\n', _tool_text(read + [kind]))]
-    if kind == 'x-special/gnome-copied-files' and lines and lines[0] in ('copy', 'cut'):
+    if kind == 'x-special/gnome-copied-files' and lines[0] in ('copy', 'cut'):
         lines = lines[1:]
     paths = [_file_uri_path(line) for line in lines if line and not line.startswith('#')]
     if not paths or not all(paths):

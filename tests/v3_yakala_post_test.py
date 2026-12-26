@@ -72,12 +72,12 @@ class QuotedPostTest(unittest.TestCase):
             self.assertEqual(y.windows_hovered_link(42, 'chrome', extra=extra), (None, None))
             self.assertEqual(extra, {})
 
-    def test_opera_snapshot_quote_reaches_the_hovered_link(self):
+    def test_opera_snapshot_quote_reaches_the_context(self):
         snapshot = {'value': 'https://x.com/home', 'hover_value': POST, 'hover_name': 'Avenox', 'hover_quote': QUOTE}
-        with patch.object(y, '_windows_opera_snapshot', return_value=snapshot):
-            extra = {}
-            self.assertEqual(y.windows_hovered_link(42, 'opera', extra=extra), (POST, 'Avenox'))
-            self.assertEqual(extra, {'quote': QUOTE})
+        with patch.object(y, '_windows_document_snapshot', return_value=snapshot), \
+                patch.object(y, '_win_foreground', return_value=42):
+            context = y.windows_enrich({'hwnd': 42, 'uygulama': 'opera'})
+        self.assertEqual((context['url_imlec'], context['baslik_imlec'], context['url_alinti']), (POST, 'Avenox', QUOTE))
 
 
 class PostSiteTest(unittest.TestCase):

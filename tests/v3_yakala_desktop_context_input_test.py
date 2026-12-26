@@ -239,11 +239,9 @@ class LoneSurrogateTest(unittest.TestCase):
 
     def test_windows_context_cleans_the_window_title(self):
         title = 'Haber \ud83d basligi - Google Chrome'
-        user32, kernel32 = MagicMock(), MagicMock()
+        user32 = MagicMock()
         user32.GetForegroundWindow.return_value = 1234
-        user32.GetWindowTextLengthW.return_value = len(title) + 4
         user32.GetPhysicalCursorPos.return_value = 0
-        kernel32.OpenProcess.return_value = 0
 
         def text(window, buffer, size):
             buffer.value = title
@@ -254,7 +252,8 @@ class LoneSurrogateTest(unittest.TestCase):
             probe.value = '\ud83d'
         except (TypeError, ValueError):
             self.skipTest('this ctypes cannot hold a lone surrogate')
-        with patch.object(ctypes, 'windll', MagicMock(user32=user32, kernel32=kernel32), create=True), \
+        with patch.object(ctypes, 'WinDLL', return_value=user32, create=True), \
+                patch.object(yakala, '_win_process_path', return_value=None), \
                 patch.object(yakala, '_clipboard_sequence', return_value=None):
             context = yakala.windows_context(read_url=False)
         self.assertEqual(context.get('pencere'), 'Haber � basligi - Google Chrome')

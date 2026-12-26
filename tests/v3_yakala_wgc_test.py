@@ -360,7 +360,7 @@ class EscapeHookTest(unittest.TestCase):
     def hooks(self):
         user = types.SimpleNamespace(**{name: Mock() for name in (
             'SetWindowsHookExW', 'CallNextHookEx', 'UnhookWindowsHookEx', 'GetForegroundWindow',
-            'SetWinEventHook', 'UnhookWinEvent', 'GetAsyncKeyState')})
+            'GetAsyncKeyState', 'FindWindowExW', 'IsWindowVisible', 'GetWindowThreadProcessId')})
         user.GetForegroundWindow.return_value = 42
         user.GetAsyncKeyState.return_value = 0
         user.SetWindowsHookExW.return_value = 100

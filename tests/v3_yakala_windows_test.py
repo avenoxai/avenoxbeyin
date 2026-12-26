@@ -321,12 +321,11 @@ class BrowserUrlTest(unittest.TestCase):
             with patch.object(yakala, '_windows_read', return_value=returned):
                 self.assertIsNone(yakala.windows_browser_url(42, 'chrome'))
 
-    def test_timeout_is_passed_to_an_independent_reader_each_time(self):
+    def test_a_timed_out_reader_does_not_spoil_the_next_one(self):
         with patch.object(yakala, '_windows_read', side_effect=[{'error': 'timeout'}, {'value': 'https://example.com/'}]) as read:
-            self.assertIsNone(yakala.windows_browser_url(42, 'chrome', timeout=0.1))
-            self.assertEqual(yakala.windows_browser_url(42, 'chrome', timeout=0.1), 'https://example.com/')
+            self.assertIsNone(yakala.windows_browser_url(42, 'chrome'))
+            self.assertEqual(yakala.windows_browser_url(42, 'chrome'), 'https://example.com/')
         self.assertEqual(read.call_count, 2)
-        self.assertEqual([c.args[2] for c in read.call_args_list], [0.1, 0.1])
 
     @unittest.skipUnless(WINDOWS, 'IsHungAppWindow is Windows only')
     def test_a_hung_window_is_not_asked_at_all(self):
@@ -354,13 +353,12 @@ class BrowserUrlTest(unittest.TestCase):
 
 
 class WindowsCaptureModelTest(unittest.TestCase):
-    def test_title_suffixes_and_known_edge_profile(self):
-        for title, app, profile, expected in (
-                ('Video - YouTube - Opera Air', 'opera', None, 'Video - YouTube'),
-                ('Sayfa — Mozilla Firefox', 'firefox', None, 'Sayfa'),
-                ('Sayfa - İş - Microsoft Edge', 'msedge', 'İş', 'Sayfa'),
-                ('Sayfa – Microsoft Edge – İş', 'msedge', None, 'Sayfa')):
-            self.assertEqual(yakala._win_page_title(title, app, profile), expected)
+    def test_title_suffixes(self):
+        for title, app, expected in (
+                ('Video - YouTube - Opera Air', 'opera', 'Video - YouTube'),
+                ('Sayfa — Mozilla Firefox', 'firefox', 'Sayfa'),
+                ('Sayfa – Microsoft Edge – İş', 'msedge', 'Sayfa')):
+            self.assertEqual(yakala._win_page_title(title, app), expected)
 
     def test_public_ip_and_punycode_follow_upstream_boundary(self):
         for url in ('https://8.8.8.8/path', 'https://example.xn--p1ai/'):

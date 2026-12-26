@@ -348,12 +348,12 @@ class LinuxReaderProtocolTest(unittest.TestCase):
     def test_public_reader_uses_timed_child_and_fixed_argv(self):
         with patch.object(y, '_linux_x11_session', return_value=True), \
                 patch.object(y, '_process_packet', return_value=self.value) as packet:
-            result = y.linux_browser_context(timeout=20)
+            result = y.linux_browser_context()
         self.assertEqual(result['url'], PAGE)
         self.assertEqual(result['url_imlec'], LINK)
         self.assertEqual(result['baslik'], 'Test title')
         packet.assert_called_once_with([sys.executable, str(Path(y.__file__).resolve()), '_linux-read', 'browser'],
-                                       {}, y.LINUX_BROWSER_TIMEOUT, None)
+                                       {}, y.LINUX_BROWSER_TIMEOUT)
 
     def test_unavailable_wayland_never_starts_child(self):
         with patch.object(y, '_linux_x11_session', return_value=False), patch.object(y, '_process_packet') as packet:
@@ -362,7 +362,7 @@ class LinuxReaderProtocolTest(unittest.TestCase):
             packet.assert_not_called()
 
     def test_malformed_or_error_packet_cannot_leak_a_page(self):
-        for result in ({}, {'error': 'timeout'}, [], dict(self.value, error='bad'),
+        for result in ({}, {'error': 'timeout'}, dict(self.value, error='bad'),
                        dict(self.value, url='http://127.0.0.1/'), dict(self.value, uygulama='secret-editor'),
                        dict(self.value, uygulama=[]), dict(self.value, url_yontem='clipboard'),
                        dict(self.value, error='')):

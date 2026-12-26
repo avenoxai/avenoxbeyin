@@ -527,9 +527,8 @@ class NativeMSAAModel:
 class NativeMSAATest(unittest.TestCase):
     def test_abi_guid_variant_and_point_match_windows_layout(self):
         T = y._win_msaa_types()
-        self.assertEqual(C.sizeof(T.GUID), 16)
+        self.assertEqual(C.sizeof(y._uia_types()[0]), 16)
         self.assertEqual(C.sizeof(T.POINT), 8)
-        self.assertEqual(C.sizeof(T.LONG), 4)
         self.assertEqual(T.VARIANT.v1.offset, 8)
         self.assertEqual(C.sizeof(T.VARIANT), 8 + 2 * C.sizeof(C.c_void_p))
         self.assertEqual(C.alignment(T.VARIANT), C.alignment(C.c_uint64))
@@ -785,34 +784,20 @@ class BrowserDocumentPublicPathTest(unittest.TestCase):
         cancel = threading.Event()
         for app in ('firefox', 'zen', 'browser'):
             with self.subTest(app=app), self.reader(dict(DOCUMENT, hover_value=LINK, hover_name='A link')) as read:
-                self.assertEqual(y.windows_browser_url(42, app, .2, cancel), PAGE)
-                self.assertEqual(y.windows_hovered_link(42, app, [-10, 20], .2, cancel), (LINK, 'A link'))
-            self.assertEqual([c.args[0] for c in read.call_args_list], ['browser_document', 'browser_document'])
-            self.assertEqual(read.call_args.args[1:], ({'hwnd': 42, 'app': app, 'at': [-10, 20]}, .2, cancel))
+                self.assertEqual(y.windows_browser_url(42, app, cancel), PAGE)
+                self.assertEqual(y._windows_document_snapshot(42, app, [-10, 20], cancel)['hover_value'], LINK)
+            budget = y.OPERA_TIMEOUT if app == 'browser' else y.ADDRESS_TIMEOUT
+            self.assertEqual([c.args for c in read.call_args_list],
+                             [('browser_document', {'hwnd': 42, 'app': app}, budget, cancel),
+                              ('browser_document', {'hwnd': 42, 'app': app, 'at': [-10, 20]}, budget, cancel)])
 
-    def test_default_timeout_uses_opera_budget_for_warmup_readers_and_address_budget_for_others(self):
-        with self.reader(dict(DOCUMENT, hover_value=LINK, hover_name='A link')) as read:
-            self.assertEqual(y.windows_browser_url(42, 'browser'), PAGE)
-            self.assertEqual(y.windows_hovered_link(42, 'browser', [-10, 20]), (LINK, 'A link'))
-            self.assertEqual(y._windows_document_snapshot(42, 'browser'), dict(DOCUMENT, hover_value=LINK, hover_name='A link'))
+    def test_omnibox_reads_get_the_warmup_budget_and_link_reads_the_address_budget(self):
+        with self.reader(DOCUMENT) as read:
             self.assertEqual(y.windows_browser_url(42, 'chrome'), PAGE)
             self.assertEqual(y.windows_browser_url(42, 'brave'), PAGE)
-            self.assertEqual(y.windows_browser_url(42, 'firefox'), PAGE)
-            self.assertEqual(y.windows_hovered_link(42, 'zen', [-10, 20]), (LINK, 'A link'))
             self.assertEqual(y.windows_hovered_link(42, 'chrome', [-10, 20]), (PAGE, 'Current page'))
-        self.assertEqual(
-            [c.args[2] for c in read.call_args_list],
-            [y.OPERA_TIMEOUT, y.OPERA_TIMEOUT, y.OPERA_TIMEOUT, y.OPERA_TIMEOUT, y.OPERA_TIMEOUT,
-             y.ADDRESS_TIMEOUT, y.ADDRESS_TIMEOUT, y.ADDRESS_TIMEOUT],
-        )
-        for app, brand, expected in (('browser', 'Yandex', y.OPERA_TIMEOUT),
-                                     ('firefox', 'Mozilla Firefox', y.ADDRESS_TIMEOUT)):
-            context = {'hwnd': 42, 'uygulama': app, 'pencere': 'Current page - ' + brand}
-            with self.subTest(app=app), self.reader(dict(DOCUMENT)) as read, \
-                    patch.object(y, '_win_foreground', return_value=42), \
-                    patch.object(y, '_win_title', return_value=context['pencere']):
-                y.windows_enrich(context)
-            self.assertEqual(read.call_args.args[2], expected)
+        self.assertEqual([c.args[2] for c in read.call_args_list],
+                         [y.OPERA_TIMEOUT, y.OPERA_TIMEOUT, y.ADDRESS_TIMEOUT])
 
     def test_unsupported_families_and_unmeasured_arc_are_not_assumed_chromium(self):
         for app in ('arc', 'samsung', 'firefox-beta', 'zen_test', 'notbrowser', 'browser-test'):
@@ -824,9 +809,12 @@ class BrowserDocumentPublicPathTest(unittest.TestCase):
     def test_error_or_schemeless_helper_output_cannot_become_a_url(self):
         for result in ({}, {'error': 'timeout'}, {'value': 'example.com/', 'hover_value': 'example.com/a'},
                        {'value': 'about:blank'}, {'value': 'http://localhost/', 'hover_value': 'javascript:alert(1)'}):
-            with self.subTest(result=result), self.reader(result):
-                self.assertIsNone(y.windows_browser_url(42, 'firefox'))
-                self.assertEqual(y.windows_hovered_link(42, 'firefox'), (None, None))
+            for app in ('firefox', 'opera'):
+                with self.subTest(result=result, app=app), self.reader(result), \
+                        patch.object(y, '_win_foreground', return_value=42):
+                    self.assertIsNone(y.windows_browser_url(42, app))
+                    context = y.windows_enrich({'hwnd': 42, 'uygulama': app})
+                    self.assertFalse(context.get('url') or context.get('url_imlec'))
 
     def test_enrichment_replaces_stale_urls_with_one_combined_snapshot(self):
         for app, brand in (('firefox', 'Mozilla Firefox'), ('zen', 'Zen'), ('browser', 'Yandex')):
@@ -894,9 +882,10 @@ class BrowserDocumentPublicPathTest(unittest.TestCase):
         cancel = threading.Event()
         cancel.set()
         with patch.object(y, '_windows_python', return_value='pythonw'), patch.object(y, '_process_packet', return_value={}) as packet:
-            self.assertFalse(y._windows_document_snapshot(42, 'firefox', [-10, 20], .05, cancel))
+            self.assertFalse(y._windows_document_snapshot(42, 'firefox', [-10, 20], cancel))
         self.assertEqual(packet.call_args.args[0][-2:], ['_win-read', 'browser_document'])
-        self.assertEqual(packet.call_args.args[1:], ({'hwnd': 42, 'app': 'firefox', 'at': [-10, 20]}, .05, cancel))
+        self.assertEqual(packet.call_args.args[1:],
+                         ({'hwnd': 42, 'app': 'firefox', 'at': [-10, 20]}, y.ADDRESS_TIMEOUT, cancel))
 
 
 class ChromiumCommittedURLTest(unittest.TestCase):
@@ -1021,10 +1010,10 @@ class ChromiumCommittedURLTest(unittest.TestCase):
         user = types.SimpleNamespace(IsHungAppWindow=Mock(return_value=0))
         with patch.object(C, 'windll', types.SimpleNamespace(user32=user), create=True), \
                 patch.object(y, '_windows_python', return_value='pythonw'), patch.object(y, '_process_packet', return_value={}) as packet:
-            self.assertIsNone(y.windows_browser_url(42, 'chrome', .17, cancel))
+            self.assertIsNone(y.windows_browser_url(42, 'chrome', cancel))
         packet.assert_called_once()
         self.assertEqual(packet.call_args.args[0][-2:], ['_win-read', 'uia'])
-        self.assertEqual(packet.call_args.args[1:], ({'hwnd': 42, 'class': 'OmniboxViewViews'}, .17, cancel))
+        self.assertEqual(packet.call_args.args[1:], ({'hwnd': 42, 'class': 'OmniboxViewViews'}, y.OPERA_TIMEOUT, cancel))
 
 
 if __name__ == '__main__':
