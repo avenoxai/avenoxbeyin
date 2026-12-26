@@ -1,8 +1,6 @@
 """Windows document readers: noninteractive MSAA/Win32 models, no browser or desktop access."""
 import contextlib
 import ctypes as C
-import io
-import json
 from pathlib import Path
 import sys
 import threading
@@ -13,6 +11,7 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_yakala as y
+from v3_yakala_window_helpers import read_packet
 
 PAGE = 'http://example.com/current'
 LINK = 'https://example.org/link'
@@ -22,7 +21,8 @@ TITLE = 'Current page \u2014 Mozilla Firefox'
 
 
 class TreeModel:
-    def __init__(self, nodes=None, point='text'):
+    def __init__(self, nodes=None, point='text', **changes):
+        """`changes`: node name -> the properties it has instead (a new name adds a node)."""
         self.nodes = nodes or {
             'root': {'role': 10, 'children': ['toolbar', 'tab']},
             'toolbar': {'role': 42, 'value': 'https://uncommitted.example/'},
@@ -32,6 +32,8 @@ class TreeModel:
             'text': {'role': 42, 'parent': 'link'},
             'iframe': {'role': 15, 'value': 'https://iframe.example/', 'parent': 'tab'},
         }
+        for node, properties in changes.items():
+            self.nodes.setdefault(node, {}).update(properties)
         self.point = point
         self.visited, self.reads = [], []
         self.close = Mock()
@@ -71,9 +73,7 @@ class TreeModel:
 
 class Firefox162Model(TreeModel):
     """Every walk, hit test and parent call hands out a new object: (node, serial), never the same identity (#1667)."""
-    def __init__(self, nodes=None, point='text'):
-        super().__init__(nodes, point)
-        self.serial = 0
+    serial = 0
 
     def fresh(self, name):
         self.serial += 1
@@ -103,8 +103,7 @@ class Firefox162Model(TreeModel):
 
 class GeckoDocumentTest(unittest.TestCase):
     def test_native_chrome_shell_application_role_is_traversed_without_reading_its_url(self):
-        model = TreeModel()
-        model.nodes['root'].update(role=14, value='chrome://browser/content/browser.xhtml')
+        model = TreeModel(root={'role': 14, 'value': 'chrome://browser/content/browser.xhtml'})
         self.assertEqual(y._gecko_document(model, 'root'), ('tab', SIGHT))
         self.assertNotIn(('root', 11), model.reads)
 
@@ -115,59 +114,40 @@ class GeckoDocumentTest(unittest.TestCase):
         self.assertNotIn('iframe', model.visited)
         self.assertNotIn(('toolbar', 11), model.reads)
 
-    def test_two_visible_documents_are_ambiguous_even_with_the_same_url(self):
-        for second_url in (PAGE, 'https://second.example/', 'about:blank'):
-            model = TreeModel()
-            model.nodes['other'] = {'role': 15, 'value': second_url}
-            model.nodes['root']['children'].append('other')
-            with self.subTest(second_url=second_url):
+    def test_ambiguous_busy_internal_or_missing_document_yields_nothing(self):
+        both = {'children': ['toolbar', 'tab', 'other']}
+        for changes in (*(dict(root=both, other={'role': 15, 'value': url})  # two are ambiguous, even with one URL
+                          for url in (PAGE, 'https://second.example/', 'about:blank')),
+                        *(dict(tab=tab) for tab in (  # and none of these is replaced with the iframe
+                            {'state': 0x800}, {'value': 'about:blank'}, {'value': 'file:///private'},
+                            {'value': 'example.com/'}, {'value': 'https://user:pass@example.com/'},
+                            {'value': 'http://127.0.0.1/'}, {'value': 'https://[broken/'},
+                            {'value': 'https://example.org/path\x00hidden'})),
+                        dict(root={'children': ['toolbar', 'tab', 'root']}),  # a cycle
+                        dict(root={'children': ['toolbar']})):
+            model = TreeModel(**changes)
+            with self.subTest(changes=changes):
                 self.assertIsNone(y._gecko_document(model, 'root'))
+                self.assertNotIn('tab', model.visited)
 
     def test_invisible_and_offscreen_tab_subtrees_are_pruned(self):
         for state in (0x8000, 0x10000, 0x18000):
-            model = TreeModel()
-            model.nodes['hidden'] = {'role': 10, 'state': state, 'children': ['iframe']}
-            model.nodes['root']['children'].append('hidden')
+            model = TreeModel(root={'children': ['toolbar', 'tab', 'hidden']},
+                              hidden={'role': 10, 'state': state, 'children': ['iframe']})
             with self.subTest(state=state):
                 self.assertEqual(y._gecko_document(model, 'root'), ('tab', SIGHT))
                 self.assertNotIn('hidden', model.visited)
 
-    def test_busy_or_internal_document_is_not_replaced_with_an_iframe(self):
-        for options in ({'state': 0x800}, {'value': 'about:blank'}, {'value': 'file:///private'},
-                        {'value': 'example.com/'}, {'value': 'https://user:pass@example.com/'},
-                        {'value': 'http://127.0.0.1/'}, {'value': 'https://[broken/'},
-                        {'value': 'https://example.org/path\x00hidden'}):
-            model = TreeModel()
-            model.nodes['tab'].update(options)
-            with self.subTest(options=options):
-                self.assertIsNone(y._gecko_document(model, 'root'))
-                self.assertNotIn('tab', model.visited)
-
     def test_missing_state_fails_instead_of_assuming_visibility(self):
-        model = TreeModel()
-        model.nodes['tab']['state'] = None
         with self.assertRaises(OSError):
-            y._gecko_document(model, 'root')
+            y._gecko_document(TreeModel(tab={'state': None}), 'root')
 
-    def test_ui_tree_cycle_is_rejected(self):
-        model = TreeModel()
-        model.nodes['root']['children'].append('root')
-        self.assertIsNone(y._gecko_document(model, 'root'))
-
-    def test_ui_tree_count_cannot_be_truncated_to_first_document(self):
-        model = TreeModel()
+    def test_tree_over_the_node_or_depth_limit_yields_no_first_document(self):
         with self.assertRaises(ValueError):
-            y._gecko_document(model, 'root', limit=2)
-
-    def test_deep_tree_fails_at_limit(self):
+            y._gecko_document(TreeModel(), 'root', limit=2)
         nodes = {str(i): {'role': 10, 'children': [str(i + 1)]} for i in range(40)}
         nodes['40'] = {'role': 15, 'value': PAGE}
         self.assertIsNone(y._gecko_document(TreeModel(nodes), '0'))
-
-    def test_no_web_document_yields_nothing(self):
-        model = TreeModel()
-        model.nodes['root']['children'] = ['toolbar']
-        self.assertIsNone(y._gecko_document(model, 'root'))
 
 
 class GeckoHoverTest(unittest.TestCase):
@@ -189,18 +169,9 @@ class GeckoHoverTest(unittest.TestCase):
                 self.assertFalse(y._gecko_hover(model, SIGHT, (-10, 20)))
 
     def test_iframe_link_may_be_hovered_but_cannot_replace_top_level_document(self):
-        model = TreeModel()
-        model.nodes['link']['parent'] = 'iframe'
+        model = TreeModel(link={'parent': 'iframe'})
         self.assertEqual(y._gecko_hover(model, SIGHT, (-10, 20))['value'], LINK)
         self.assertEqual(y._gecko_document(model, 'root')[1], SIGHT)
-
-    def test_foreign_document_or_browser_toolbar_cannot_supply_hover_link(self):
-        for point in ('toolbar', 'foreign'):
-            model = TreeModel(point=point)
-            model.nodes['foreign'] = {'role': 30, 'value': LINK, 'rect': (-40, 0, 100, 80), 'parent': 'foreign'}
-            model.nodes['toolbar']['parent'] = 'toolbar'
-            with self.subTest(point=point):
-                self.assertFalse(y._gecko_hover(model, SIGHT, (-10, 20)))
 
     def test_no_point_does_not_query_global_accessibility(self):
         model = TreeModel()
@@ -208,43 +179,20 @@ class GeckoHoverTest(unittest.TestCase):
             self.assertFalse(y._gecko_hover(model, SIGHT, None))
         hit.assert_not_called()
 
-    def test_invisible_or_offscreen_hover_is_discarded(self):
-        for state in (0x8000, 0x10000):
-            model = TreeModel()
-            model.nodes['link']['state'] = state
-            with self.subTest(state=state):
-                self.assertFalse(y._gecko_hover(model, SIGHT, (-10, 20)))
-
-    def test_busy_link_or_iframe_ancestor_cannot_supply_hover(self):
-        for busy in ('link', 'iframe'):
-            model = TreeModel()
-            model.nodes['link']['parent'] = 'iframe'
-            model.nodes[busy]['state'] = 0x800
-            with self.subTest(busy=busy):
-                self.assertFalse(y._gecko_hover(model, SIGHT, (-10, 20)))
-
-    def test_link_rectangle_must_contain_physical_point(self):
-        for rect in ((0, 0, 10, 10), (-40, 0, 0, 80), (-40, 0, 100, 0), (-40, 0, 30, 80)):
-            model = TreeModel()
-            model.nodes['link']['rect'] = rect
-            with self.subTest(rect=rect):
-                self.assertFalse(y._gecko_hover(model, SIGHT, (-10, 20)))
-
-    def test_provider_url_is_never_completed_with_an_invented_scheme(self):
-        for value in ('example.org/link', 'javascript:alert(1)', 'http://192.168.0.1/', 'https://a:b@example.org/'):
-            model = TreeModel()
-            model.nodes['link']['value'] = value
-            with self.subTest(value=value):
-                self.assertFalse(y._gecko_hover(model, SIGHT, (-10, 20)))
-
-    def test_multiple_link_ancestors_are_ambiguous_even_with_same_value(self):
-        model = TreeModel()
-        model.nodes['outer'] = dict(model.nodes['link'])
-        model.nodes['link']['parent'] = 'outer'
-        self.assertFalse(y._gecko_hover(model, SIGHT, (-10, 20)))
-
-    def test_hit_on_plain_document_keeps_only_page(self):
-        self.assertFalse(y._gecko_hover(TreeModel(point='tab'), SIGHT, (-10, 20)))
+    def test_anything_but_one_visible_safe_link_of_the_document_is_discarded(self):
+        link = {'role': 30, 'value': LINK, 'rect': (-40, 0, 100, 80)}
+        for changes in (dict(point='tab'), dict(point='toolbar', toolbar={'parent': 'toolbar'}),
+                        dict(point='foreign', foreign=dict(link, parent='foreign')),
+                        dict(link={'parent': 'outer'}, outer=dict(link, parent='tab')),  # two links, one address
+                        dict(link={'state': 0x8000}), dict(link={'state': 0x10000}),  # invisible, offscreen
+                        dict(link={'parent': 'iframe', 'state': 0x800}),  # busy
+                        dict(link={'parent': 'iframe'}, iframe={'state': 0x800}),
+                        *(dict(link={'rect': rect}) for rect in (  # none contains the physical point
+                            (0, 0, 10, 10), (-40, 0, 0, 80), (-40, 0, 100, 0), (-40, 0, 30, 80))),
+                        *(dict(link={'value': value}) for value in (  # no scheme is ever invented
+                            'example.org/link', 'javascript:alert(1)', 'http://192.168.0.1/', 'https://a:b@example.org/'))):
+            with self.subTest(changes=changes):
+                self.assertFalse(y._gecko_hover(TreeModel(**changes), SIGHT, (-10, 20)))
 
     def test_parent_walk_has_finite_budget(self):
         for depth, reached in ((63, True), (64, False)):  # the document itself is one of the 64 steps
@@ -390,24 +338,15 @@ class GeckoSnapshotTest(unittest.TestCase):
 
     def test_document_without_a_place_on_screen_is_rejected(self):
         for rect in ((0, 0, 0, 0), (0, 0, 800, 0), (0, 0, 0, 600), (0, 0, -1, -1)):
-            model = TreeModel()
-            model.nodes['tab']['rect'] = rect
-            with self.subTest(rect=rect), self.installed(model):
+            with self.subTest(rect=rect), self.installed(TreeModel(tab={'rect': rect})):
                 self.assertEqual(y._gecko_snapshot(42, 'firefox'), {})
 
-    def test_document_url_or_title_change_is_rejected(self):
-        for changed in ((PAGE + '/next', *SIGHT[1:]), (PAGE, 'New title', SIGHT[2]), (*SIGHT[:2], (0, 0, 800, 600))):
-            with self.subTest(changed=changed), self.installed(), \
-                    patch.object(y, '_gecko_document', side_effect=[('tab', SIGHT), ('tab', changed)]):
-                self.assertFalse(y._gecko_snapshot(42, 'firefox'))
-
-    def test_transient_missing_document_is_rejected(self):
-        with self.installed(), patch.object(y, '_gecko_document', side_effect=[('tab', SIGHT), None]):
-            self.assertFalse(y._gecko_snapshot(42, 'firefox'))
-
-    def test_changed_hover_keeps_only_stable_document(self):
-        with self.installed(), patch.object(y, '_gecko_hover', side_effect=[{'value': LINK, 'name': 'A'}, {}]):
-            self.assertEqual(y._gecko_snapshot(42, 'firefox'), DOCUMENT)
+    def test_changed_or_unreadable_hover_keeps_only_the_stable_document(self):
+        for hover in ([{'value': LINK, 'name': 'A'}, {}], OSError('provider')):
+            with self.subTest(hover=hover), self.installed() as (model, _, _), \
+                    patch.object(y, '_gecko_hover', side_effect=hover):
+                self.assertEqual(y._gecko_snapshot(42, 'firefox'), DOCUMENT)
+            model.close.assert_called_once()
 
     def test_moved_link_with_identical_url_and_name_is_discarded(self):
         model, hits = Firefox162Model(), []
@@ -427,11 +366,6 @@ class GeckoSnapshotTest(unittest.TestCase):
             point.side_effect = [(-10, 20), None]
             self.assertEqual(y._gecko_snapshot(42, 'firefox'), DOCUMENT)
 
-    def test_hit_test_failure_preserves_stable_document_and_closes_provider(self):
-        with self.installed() as (model, _, _), patch.object(y, '_gecko_hover', side_effect=OSError('provider')):
-            self.assertEqual(y._gecko_snapshot(42, 'firefox'), DOCUMENT)
-        model.close.assert_called_once()
-
     def test_provider_closed_even_when_document_enumeration_fails(self):
         with self.installed() as (model, _, _), patch.object(y, '_gecko_document', side_effect=OSError('provider')):
             with self.assertRaises(OSError):
@@ -441,12 +375,13 @@ class GeckoSnapshotTest(unittest.TestCase):
 
 class NativeMSAAModel:
     """The actual ctypes adapter runs against modeled SDK exports and COM slots."""
-    def __init__(self, init=0):
+    def __init__(self, init=0, **changes):
         self.buffers, self.freed, self.released, self.variants, self.qi = {}, [], [], [], []
         self.child_values = [(9, 1002), (3, -7)]
         self.child_count, self.obtained, self.child_hr = 2, 2, 0
         self.root_hr, self.fail_slot, self.integer_vt = 0, None, 3
         self.point_child, self.point_vt = -7, 3
+        vars(self).update(changes)
         self.ole = types.SimpleNamespace(CoInitializeEx=Mock(return_value=init), CoUninitialize=Mock())
         self.auto = types.SimpleNamespace(VariantClear=Mock(side_effect=self.clear), SysFreeString=Mock(side_effect=self.free),
                                          SysStringLen=Mock(side_effect=lambda p: self.buffers[p.value][1]))
@@ -523,6 +458,16 @@ class NativeMSAAModel:
                 patch.object(y, '_com_call', side_effect=self.call):
             yield self
 
+    @contextlib.contextmanager
+    def provider(self):
+        """The real adapter on this model, closed again before the caller counts what was released."""
+        with self.installed():
+            provider = y._WindowsMSAA()
+            try:
+                yield provider
+            finally:
+                provider.close()
+
 
 class NativeMSAATest(unittest.TestCase):
     def test_abi_guid_variant_and_point_match_windows_layout(self):
@@ -539,15 +484,9 @@ class NativeMSAATest(unittest.TestCase):
             self.assertEqual(variant.v1.offset, 8)
 
     def test_partial_accessible_object_output_is_released_on_failure(self):
-        model = NativeMSAAModel()
-        model.root_hr = -1
-        with model.installed():
-            provider = y._WindowsMSAA()
-            try:
-                with self.assertRaises(OSError):
-                    provider.root(42)
-            finally:
-                provider.close()
+        model = NativeMSAAModel(root_hr=-1)
+        with model.provider() as provider, self.assertRaises(OSError):
+            provider.root(42)
         self.assertEqual(model.released, [1])
         model.ole.CoUninitialize.assert_called_once()
 
@@ -560,119 +499,68 @@ class NativeMSAATest(unittest.TestCase):
 
     def test_s_false_init_is_balanced_and_close_is_idempotent(self):
         model = NativeMSAAModel(init=1)
-        with model.installed():
-            provider = y._WindowsMSAA()
-            provider.close()
+        with model.provider() as provider:
             provider.close()
         model.ole.CoUninitialize.assert_called_once()
 
     def test_children_dispatch_requires_query_interface_and_balanced_variant_clear(self):
         model = NativeMSAAModel()
-        with model.installed():
-            provider = y._WindowsMSAA()
-            root = provider.root(42)
-            children = provider.children(root, 20)
+        with model.provider() as provider:
+            children = provider.children(provider.root(42), 20)
             self.assertEqual([(p.value, child) for p, child in children], [(2, 0), (1, -7)])
             self.assertEqual(provider.identity(children[0]), (2002, 0))
-            provider.close()
         self.assertEqual(model.qi, [(1002, False), (2, True)])
         self.assertIn((9, 1002), model.variants)
         self.assertEqual(model.released, [2002, 2, 1])
 
     def test_partial_children_enumeration_releases_every_output_and_returns_no_prefix(self):
         for hr, obtained in ((1, 1), (0, 1), (-1, 2), (0, 3)):
-            model = NativeMSAAModel()
-            model.child_hr, model.obtained = hr, obtained
-            with self.subTest(hr=hr, obtained=obtained), model.installed():
-                provider = y._WindowsMSAA()
-                try:
-                    with self.assertRaises(OSError):
-                        provider.children(provider.root(42), 20)
-                finally:
-                    provider.close()
+            model = NativeMSAAModel(child_hr=hr, obtained=obtained)
+            with self.subTest(hr=hr, obtained=obtained), model.provider() as provider, self.assertRaises(OSError):
+                provider.children(provider.root(42), 20)
             self.assertIn((9, 1002), model.variants)
             self.assertEqual(len(model.variants), 2)
             self.assertEqual(model.qi, [])
 
     def test_child_count_limit_rejects_before_allocation_or_enumeration(self):
         for count in (-1, 513):
-            model = NativeMSAAModel()
-            model.child_count = count
-            with self.subTest(count=count), model.installed():
-                provider = y._WindowsMSAA()
-                try:
-                    with self.assertRaises(ValueError):
-                        provider.children(provider.root(42), 512)
-                finally:
-                    provider.close()
+            model = NativeMSAAModel(child_count=count)
+            with self.subTest(count=count), model.provider() as provider, self.assertRaises(ValueError):
+                provider.children(provider.root(42), 512)
             model.access.AccessibleChildren.assert_not_called()
 
     def test_failed_dispatch_query_cleans_up_its_partial_reference_and_all_variants(self):
-        model = NativeMSAAModel()
-        model.fail_slot = 0
-        with model.installed():
-            provider = y._WindowsMSAA()
-            try:
-                with self.assertRaises(OSError):
-                    provider.children(provider.root(42), 20)
-            finally:
-                provider.close()
+        model = NativeMSAAModel(fail_slot=0)
+        with model.provider() as provider, self.assertRaises(OSError):
+            provider.children(provider.root(42), 20)
         self.assertEqual(model.released, [2, 1])
         self.assertEqual(len(model.variants), 2)
 
     def test_simple_child_never_enumerates_parent_as_its_children(self):
         model = NativeMSAAModel()
-        with model.installed():
-            provider = y._WindowsMSAA()
+        with model.provider() as provider:
             self.assertEqual(provider.children((C.c_void_p(1), -7), 20), [])
-            provider.close()
         model.access.AccessibleChildren.assert_not_called()
 
-    def test_integer_and_bstr_cleanup_after_partial_property_failure(self):
-        for slot in (13, 14, 10, 11):
-            model = NativeMSAAModel()
-            model.fail_slot = slot
-            with self.subTest(slot=slot), model.installed():
-                provider = y._WindowsMSAA()
-                try:
-                    with self.assertRaises(OSError):
-                        (provider.integer if slot in (13, 14) else provider.text)((C.c_void_p(1), 0), slot)
-                finally:
-                    provider.close()
-            if slot in (13, 14):
-                self.assertEqual(len(model.variants), 1)
-            else:
-                self.assertEqual(model.freed, list(model.buffers))
-
-    def test_wrong_variant_tag_is_not_interpreted_as_integer(self):
-        model = NativeMSAAModel()
-        model.integer_vt = 11
-        with model.installed():
-            provider = y._WindowsMSAA()
-            try:
-                with self.assertRaises(OSError):
-                    provider.integer((C.c_void_p(1), 0), 13)
-            finally:
-                provider.close()
-        self.assertEqual(len(model.variants), 1)
+    def test_property_that_fails_or_has_the_wrong_type_is_cleaned_up(self):
+        for slot, changes in ((13, {'fail_slot': 13}), (14, {'fail_slot': 14}), (13, {'integer_vt': 11}),
+                              (10, {'fail_slot': 10}), (11, {'fail_slot': 11})):
+            model = NativeMSAAModel(**changes)
+            with self.subTest(slot=slot, **changes), model.provider() as provider, self.assertRaises(OSError):
+                (provider.integer if slot in (13, 14) else provider.text)((C.c_void_p(1), 0), slot)
+            self.assertEqual(len(model.variants), int(slot in (13, 14)))
+            self.assertEqual(model.freed, list(model.buffers))
 
     def test_bstr_length_is_bounded_before_copying(self):
         model = NativeMSAAModel()
-        model.auto.SysStringLen.side_effect = None
-        model.auto.SysStringLen.return_value = 32769
-        with model.installed():
-            provider = y._WindowsMSAA()
-            try:
-                with self.assertRaises(ValueError):
-                    provider.text((C.c_void_p(1), 0), 11)
-            finally:
-                provider.close()
+        model.auto.SysStringLen = Mock(return_value=32769)
+        with model.provider() as provider, self.assertRaises(ValueError):
+            provider.text((C.c_void_p(1), 0), 11)
         self.assertEqual(model.freed, list(model.buffers))
 
     def test_point_and_parent_preserve_negative_child_ids_without_unsafe_cast(self):
         model = NativeMSAAModel()
-        with model.installed():
-            provider = y._WindowsMSAA()
+        with model.provider() as provider:
             node = provider.at_point((-10, 20))
             self.assertEqual((node[0].value, node[1]), (2, -7))
             parent = provider.parent(node)
@@ -680,7 +568,6 @@ class NativeMSAATest(unittest.TestCase):
             next_parent = provider.parent(parent)
             self.assertEqual((next_parent[0].value, next_parent[1]), (1, 0))
             self.assertEqual(provider.rectangle(node), (-40, 0, 100, 80))
-            provider.close()
         self.assertEqual(model.assert_location_child, (-7) & 0xffffffff)
         self.assertEqual(model.released, [1, 1001, 2])
 
@@ -780,24 +667,29 @@ class BrowserDocumentPublicPathTest(unittest.TestCase):
                 patch.object(y, '_windows_read', return_value=result) as read:
             yield read
 
-    def test_firefox_zen_and_yandex_route_through_same_bounded_document_protocol(self):
+    def test_document_browsers_route_through_one_bounded_protocol(self):
         cancel = threading.Event()
-        for app in ('firefox', 'zen', 'browser'):
+        for app, kind, budget in (('firefox', 'browser_document', y.ADDRESS_TIMEOUT), ('zen', 'browser_document', y.ADDRESS_TIMEOUT),
+                                  ('browser', 'browser_document', y.OPERA_TIMEOUT), ('opera', 'opera', y.OPERA_TIMEOUT)):
+            request = {'hwnd': 42} if app == 'opera' else {'hwnd': 42, 'app': app}
             with self.subTest(app=app), self.reader(dict(DOCUMENT, hover_value=LINK, hover_name='A link')) as read:
                 self.assertEqual(y.windows_browser_url(42, app, cancel), PAGE)
                 self.assertEqual(y._windows_document_snapshot(42, app, [-10, 20], cancel)['hover_value'], LINK)
-            budget = y.OPERA_TIMEOUT if app == 'browser' else y.ADDRESS_TIMEOUT
             self.assertEqual([c.args for c in read.call_args_list],
-                             [('browser_document', {'hwnd': 42, 'app': app}, budget, cancel),
-                              ('browser_document', {'hwnd': 42, 'app': app, 'at': [-10, 20]}, budget, cancel)])
+                             [(kind, request, budget, cancel), (kind, dict(request, at=[-10, 20]), budget, cancel)])
 
-    def test_omnibox_reads_get_the_warmup_budget_and_link_reads_the_address_budget(self):
-        with self.reader(DOCUMENT) as read:
-            self.assertEqual(y.windows_browser_url(42, 'chrome'), PAGE)
-            self.assertEqual(y.windows_browser_url(42, 'brave'), PAGE)
-            self.assertEqual(y.windows_hovered_link(42, 'chrome', [-10, 20]), (PAGE, 'Current page'))
-        self.assertEqual([c.args[2] for c in read.call_args_list],
-                         [y.OPERA_TIMEOUT, y.OPERA_TIMEOUT, y.ADDRESS_TIMEOUT])
+    def test_chromium_browsers_are_asked_for_their_own_omnibox_within_the_warmup_budget(self):
+        for app, omnibox in (('chrome', 'OmniboxViewViews'), ('msedge', 'OmniboxViewViews'), ('Brave', 'BraveOmniboxViewViews')):
+            with self.subTest(app=app), self.reader(DOCUMENT) as read:
+                self.assertEqual(y.windows_browser_url(42, app), PAGE)
+                self.assertEqual(y.windows_hovered_link(42, app, [-10, 20]), (PAGE, 'Current page'))
+            self.assertEqual([c.args[:3] for c in read.call_args_list],
+                             [('uia', {'hwnd': 42, 'class': omnibox}, y.OPERA_TIMEOUT),
+                              ('uia_link', {'hwnd': 42, 'at': [-10, 20]}, y.ADDRESS_TIMEOUT)])
+
+    def test_a_missing_hung_check_does_not_stop_the_read(self):
+        with self.reader(DOCUMENT), patch.object(C, 'windll', types.SimpleNamespace(), create=True):
+            self.assertEqual(y.windows_browser_url(42, 'opera'), PAGE)
 
     def test_unsupported_families_and_unmeasured_arc_are_not_assumed_chromium(self):
         for app in ('arc', 'samsung', 'firefox-beta', 'zen_test', 'notbrowser', 'browser-test'):
@@ -806,43 +698,46 @@ class BrowserDocumentPublicPathTest(unittest.TestCase):
                 self.assertEqual(y.windows_hovered_link(42, app), (None, None))
             read.assert_not_called()
 
-    def test_error_or_schemeless_helper_output_cannot_become_a_url(self):
-        for result in ({}, {'error': 'timeout'}, {'value': 'example.com/', 'hover_value': 'example.com/a'},
-                       {'value': 'about:blank'}, {'value': 'http://localhost/', 'hover_value': 'javascript:alert(1)'}):
-            for app in ('firefox', 'opera'):
+    def test_error_private_or_schemeless_helper_output_cannot_become_a_url(self):
+        for result in ({}, {'error': 'timeout'}, {'value': None}, {'value': 'example.com/', 'hover_value': 'example.com/a'},
+                       {'value': 'about:blank'}, {'value': 'chrome://settings'}, {'value': 'http://127.0.0.1:8080/panel'},
+                       {'value': 'http://localhost/', 'hover_value': 'javascript:alert(1)'}):
+            for app in ('firefox', 'opera', 'chrome'):
                 with self.subTest(result=result, app=app), self.reader(result), \
                         patch.object(y, '_win_foreground', return_value=42):
                     self.assertIsNone(y.windows_browser_url(42, app))
+                    self.assertEqual(y.windows_hovered_link(42, app), (None, None))
                     context = y.windows_enrich({'hwnd': 42, 'uygulama': app})
                     self.assertFalse(context.get('url') or context.get('url_imlec'))
 
     def test_enrichment_replaces_stale_urls_with_one_combined_snapshot(self):
-        for app, brand in (('firefox', 'Mozilla Firefox'), ('zen', 'Zen'), ('browser', 'Yandex')):
+        cancel = threading.Event()
+        for app, brand, method in (('firefox', 'Mozilla Firefox', 'gecko'), ('zen', 'Zen', 'gecko'),
+                                   ('browser', 'Yandex', 'renderer'), ('opera', 'Opera Air', 'renderer')):
             context = {'hwnd': 42, 'uygulama': app, 'pencere': 'Current page - ' + brand,
                        'imlec': [-10, 20], 'url': 'https://stale.example/', 'url_imlec': 'https://stale.example/a'}
-            with self.subTest(app=app), self.reader(dict(DOCUMENT, hover_value=LINK, hover_name='A link')) as read, \
+            given = dict(context)
+            with self.subTest(app=app), self.reader(dict(DOCUMENT, hover_value=LINK, hover_name=' A\n link ')) as read, \
                     patch.object(y, '_win_foreground', return_value=42), patch.object(y, '_win_title', return_value=context['pencere']):
-                result = y.windows_enrich(context)
-            self.assertEqual(result['url'], PAGE)
-            self.assertEqual(result['url_imlec'], LINK)
-            self.assertEqual(result['baslik'], 'Current page')
-            self.assertEqual(result['url_yontem'], 'windows-msaa-renderer' if app == 'browser' else 'windows-msaa-gecko')
+                result = y.windows_enrich(context, cancel)
+            self.assertEqual({key: result[key] for key in ('url', 'url_imlec', 'baslik', 'baslik_imlec', 'url_yontem')},
+                             dict(url=PAGE, url_imlec=LINK, baslik='Current page', baslik_imlec='A link',
+                                  url_yontem='windows-msaa-' + method))
             read.assert_called_once()
-            self.assertEqual(read.call_args.args[0], 'browser_document')
+            self.assertEqual(read.call_args.args[0], 'opera' if app == 'opera' else 'browser_document')
+            self.assertEqual(read.call_args.args[1]['at'], [-10, 20])
+            self.assertIs(read.call_args.args[3], cancel)
+            self.assertEqual(context, given)
 
-    def test_failed_snapshot_clears_stale_context_fields(self):
-        context = {'hwnd': 42, 'uygulama': 'firefox', 'url': PAGE, 'url_imlec': LINK,
-                   'baslik': 'Old', 'baslik_imlec': 'Old link', 'url_alinti': LINK + '/quote'}
-        with self.reader({'error': 'timeout'}), patch.object(y, '_win_foreground', return_value=42):
-            result = y.windows_enrich(context)
-        self.assertFalse(any(result.get(k) for k in ('url', 'url_imlec', 'baslik', 'baslik_imlec', 'url_alinti')))
-
-    def test_enrichment_late_window_or_title_switch_discards_results(self):
-        context = {'hwnd': 42, 'uygulama': 'firefox', 'pencere': 'Current page - Mozilla Firefox'}
-        with self.reader(dict(DOCUMENT, hover_value=LINK)), patch.object(y, '_win_foreground', return_value=42), \
-                patch.object(y, '_win_title', return_value='Other tab - Mozilla Firefox'):
-            result = y.windows_enrich(context)
-        self.assertFalse(any(result.get(k) for k in ('url', 'url_imlec', 'baslik', 'baslik_imlec')))
+    def test_failed_snapshot_or_late_tab_switch_leaves_no_link_in_the_context(self):
+        stale = {'url': PAGE, 'url_imlec': LINK, 'baslik': 'Old', 'baslik_imlec': 'Old link', 'url_alinti': LINK + '/quote'}
+        for app in ('firefox', 'opera'):
+            context = {'hwnd': 42, 'uygulama': app, 'pencere': 'Current page'}
+            for given, result in ((dict(context, **stale), {'error': 'timeout'}), (context, dict(DOCUMENT, hover_value=LINK))):
+                with self.subTest(app=app, result=result), self.reader(result), patch.object(y, '_win_foreground', return_value=42), \
+                        patch.object(y, '_win_title', return_value='Other tab'):
+                    enriched = y.windows_enrich(given)
+                self.assertFalse(any(enriched.get(key) for key in stale))
 
     def test_yandex_uses_existing_renderer_contract_and_rechecks_identity(self):
         with patch.object(y, '_win_document_identity', side_effect=[(42, 100), (42, 100)]), \
@@ -853,157 +748,110 @@ class BrowserDocumentPublicPathTest(unittest.TestCase):
                 patch.object(y, '_opera_snapshot', return_value=DOCUMENT):
             self.assertFalse(y._document_browser_snapshot(42, 'browser', [-10, 20]))
 
-    def run_reader(self, request):
-        stdin = types.SimpleNamespace(buffer=io.BytesIO(json.dumps(request).encode('utf-8')))
-        stdout = types.SimpleNamespace(buffer=io.BytesIO())
-        with patch.object(y.sys, 'stdin', stdin), patch.object(y.sys, 'stdout', stdout), \
-                patch.object(y.os, 'name', 'nt'), patch.object(y, '_document_browser_snapshot', return_value=DOCUMENT) as snapshot:
-            self.assertEqual(y._windows_reader_main('browser_document'), 0)
-        return y._parse_read_packet(stdout.buffer.getvalue()), snapshot
-
     def test_protocol_rejects_invalid_hwnd_app_and_coordinates_before_native_calls(self):
-        for request in ({'hwnd': True, 'app': 'firefox'}, {'hwnd': 0, 'app': 'firefox'},
-                        {'hwnd': 42, 'app': 'arc'}, {'hwnd': 42, 'app': ['firefox']}, {'hwnd': 42},
-                        {'hwnd': 42, 'app': 'firefox', 'at': [True, 1]},
-                        {'hwnd': 42, 'app': 'firefox', 'at': [0, 2 ** 31]},
-                        {'hwnd': 42, 'app': 'firefox', 'at': [-2 ** 31 - 1, 0]},
-                        {'hwnd': 42, 'app': 'firefox', 'at': '0,1'}):
-            with self.subTest(request=request):
-                result, snapshot = self.run_reader(request)
-                self.assertEqual(result, {'error': 'ValueError'})
-                snapshot.assert_not_called()
+        reads = [('browser_document', {'hwnd': 42, **request}) for request in (
+            {'app': 'arc'}, {'app': ['firefox']}, {})]
+        for kind, app in (('browser_document', {'app': 'firefox'}), ('opera', {})):
+            reads += [(kind, dict(app, hwnd=hwnd)) for hwnd in (True, 0, -1, '42')]
+            reads += [(kind, dict(app, hwnd=42, at=at)) for at in (
+                [1], [True, 1], [1.5, 2], [0, 2 ** 31], [-2 ** 31 - 1, 0], '1,2', '0,1')]
+        for kind, request in reads:
+            with self.subTest(kind=kind, request=request), patch.object(y, '_document_browser_snapshot') as document, \
+                    patch.object(y, '_opera_snapshot') as opera:
+                self.assertEqual(read_packet(y._windows_reader_main, kind, request), {'error': 'ValueError'})
+                document.assert_not_called()
+                opera.assert_not_called()
 
     def test_protocol_preserves_negative_physical_point(self):
-        result, snapshot = self.run_reader({'hwnd': 42, 'app': 'zen', 'at': [-10, 20]})
-        self.assertEqual(result, DOCUMENT)
-        snapshot.assert_called_once_with(42, 'zen', [-10, 20])
+        for kind, reader, app in (('browser_document', '_document_browser_snapshot', ['zen']), ('opera', '_opera_snapshot', [])):
+            request = {'hwnd': 42, 'at': [-10, 20], **{'app': name for name in app}}
+            with self.subTest(kind=kind), patch.object(y, reader, return_value=DOCUMENT) as snapshot:
+                self.assertEqual(read_packet(y._windows_reader_main, kind, request), DOCUMENT)
+            snapshot.assert_called_once_with(42, *app, [-10, 20])
 
-    def test_cancel_and_deadline_reach_existing_process_packet_runner(self):
+    def test_cancel_and_deadline_reach_the_existing_process_packet_runner(self):
         cancel = threading.Event()
         cancel.set()
-        with patch.object(y, '_windows_python', return_value='pythonw'), patch.object(y, '_process_packet', return_value={}) as packet:
-            self.assertFalse(y._windows_document_snapshot(42, 'firefox', [-10, 20], cancel))
-        self.assertEqual(packet.call_args.args[0][-2:], ['_win-read', 'browser_document'])
-        self.assertEqual(packet.call_args.args[1:],
-                         ({'hwnd': 42, 'app': 'firefox', 'at': [-10, 20]}, y.ADDRESS_TIMEOUT, cancel))
+        for app, kind, request, budget in (
+                ('firefox', 'browser_document', {'hwnd': 42, 'app': 'firefox', 'at': [-10, 20]}, y.ADDRESS_TIMEOUT),
+                ('opera', 'opera', {'hwnd': 42, 'at': [-10, 20]}, y.OPERA_TIMEOUT)):
+            with self.subTest(app=app), patch.object(y, '_windows_python', return_value='pythonw'), \
+                    patch.object(y, '_process_packet', return_value={}) as packet:
+                self.assertEqual(y._windows_document_snapshot(42, app, [-10, 20], cancel), {})
+            self.assertEqual(packet.call_args.args[0][-2:], ['_win-read', kind])
+            self.assertEqual(packet.call_args.args[1:], (request, budget, cancel))
 
 
 class ChromiumCommittedURLTest(unittest.TestCase):
-    def setUp(self):
-        foreground = patch.object(y, '_win_foreground', return_value=42)
-        self.foreground = foreground.start()
-        self.addCleanup(foreground.stop)
+    def committed(self, *addresses, document=None, foreground=(42, 42)):
+        """The committed URL when the address bar reads `addresses` in turn -> (url, address bar, renderer) mocks."""
+        with patch.object(y, '_win_foreground', side_effect=foreground), \
+                patch.object(y, '_uia_address_bar', side_effect=addresses) as address, \
+                patch.object(y, '_opera_snapshot', return_value=document) as renderer:
+            return y._chromium_committed_url(42, 'OmniboxViewViews'), address, renderer
 
-    def test_explicit_http_and_https_values_are_preserved_without_renderer_work(self):
-        for value in ('http://example.com/page', 'https://example.com/page'):
-            with self.subTest(value=value), patch.object(y, '_uia_address_bar', return_value=value) as address, \
-                    patch.object(y, '_opera_snapshot') as renderer:
-                self.assertEqual(y._chromium_committed_url(42, 'OmniboxViewViews'), value)
-            address.assert_called_once_with(42, 'OmniboxViewViews')
-            renderer.assert_not_called()
-
-    def test_unreadable_or_focused_omnibox_never_allows_renderer_fallback(self):
-        for value in (None, ''):
-            with self.subTest(value=value), patch.object(y, '_uia_address_bar', return_value=value), \
-                    patch.object(y, '_opera_snapshot') as renderer:
-                self.assertIsNone(y._chromium_committed_url(42, 'OmniboxViewViews'))
-            renderer.assert_not_called()
-
-    def test_invalid_or_internal_omnibox_is_not_replaced_with_document(self):
-        for value in ('search words', 'chrome://settings', 'file:///private', 'about:blank',
+    def test_the_omnibox_alone_decides_unless_only_the_scheme_is_missing(self):
+        # Kept as it is, unreadable or focused, and invalid or internal: the renderer never replaces any of these.
+        for value in ('http://example.com/page', 'https://example.com/page', None, '',
+                      'search words', 'chrome://settings', 'file:///private', 'about:blank',
                       'javascript:example.com', 'https://user:pass@example.com/', 'http://127.0.0.1/',
                       'example.com:bad/path', 'example.com:0/path', 'user:pass@example.com', r'example.com\path'):
-            with self.subTest(value=value), patch.object(y, '_uia_address_bar', return_value=value), \
-                    patch.object(y, '_opera_snapshot') as renderer:
-                self.assertIsNone(y._chromium_committed_url(42, 'OmniboxViewViews'))
-            renderer.assert_not_called()
+            with self.subTest(value=value):
+                url, address, renderer = self.committed(value)
+                self.assertEqual(url, value if (value or '').endswith('example.com/page') else None)
+                address.assert_called_once_with(42, 'OmniboxViewViews')
+                renderer.assert_not_called()
 
-    def test_missing_scheme_uses_provider_protocol_without_upgrading_http(self):
-        for value, url in (('example.com/current', PAGE), ('example.com', 'http://example.com/'),
-                           ('example.com:8080/a', 'http://example.com:8080/a'),
-                           ('example.com/current', 'https://example.com/current')):
-            with self.subTest(value=value, url=url), patch.object(y, '_uia_address_bar', return_value=value) as address, \
-                    patch.object(y, '_opera_snapshot', return_value={'value': url}) as renderer:
-                self.assertEqual(y._chromium_committed_url(42, 'OmniboxViewViews'), url)
-            self.assertEqual(address.call_count, 2)
-            renderer.assert_called_once_with(42)
-
-    def test_elided_leading_www_label_resolves_to_the_document_url(self):
+    def test_missing_scheme_and_elided_www_resolve_to_the_document_url(self):
         # Measured on Brave 158.1.100.59 (Windows 11): the omnibox shows youtube.com/watch?v=...
         # while the committed document is https://www.youtube.com/watch?v=...
-        for value, url in (('youtube.com/watch?v=QTb6NxSSrM4', 'https://www.youtube.com/watch?v=QTb6NxSSrM4'),
-                           ('example.com/current', 'http://www.example.com/current'),
-                           ('example.com', 'https://www.example.com/'),
-                           ('example.com/', 'https://www.example.com/'),
-                           ('example.com:8080/a', 'http://www.example.com:8080/a')):
-            with self.subTest(value=value, url=url), patch.object(y, '_uia_address_bar', return_value=value) as address, \
-                    patch.object(y, '_opera_snapshot', return_value={'value': url}) as renderer:
-                self.assertEqual(y._chromium_committed_url(42, 'BraveOmniboxViewViews'), url)
-            self.assertEqual(address.call_count, 2)
-            renderer.assert_called_once_with(42)
+        for value, document in (('example.com/current', PAGE), ('example.com', 'http://example.com/'),
+                                ('example.com:8080/a', 'http://example.com:8080/a'),
+                                ('example.com/current', 'https://example.com/current'),
+                                ('youtube.com/watch?v=QTb6NxSSrM4', 'https://www.youtube.com/watch?v=QTb6NxSSrM4'),
+                                ('example.com/current', 'http://www.example.com/current'),
+                                ('example.com', 'https://www.example.com/'), ('example.com/', 'https://www.example.com/'),
+                                ('example.com:8080/a', 'http://www.example.com:8080/a')):
+            with self.subTest(value=value, document=document):
+                url, address, renderer = self.committed(value, value, document={'value': document})
+                self.assertEqual(url, document)
+                self.assertEqual(address.call_count, 2)
+                renderer.assert_called_once_with(42)
 
-    def test_www_elision_never_adds_strips_or_moves_other_host_labels(self):
-        for value, url in (('www.example.com/current', 'http://example.com/current'),
-                           ('example.com/current', 'http://www.www.example.com/current'),
-                           ('example.com/current', 'http://m.example.com/current'),
-                           ('example.com/current', 'http://wwwexample.com/current'),
-                           ('example.com/current', 'http://www.other.example/current'),
-                           ('example.com/current', 'http://www.example.com/different'),
-                           ('example.com/current?a=1', 'https://www.example.com/current?a=2'),
-                           ('com', 'https://www.com/')):
-            with self.subTest(value=value, url=url), patch.object(y, '_uia_address_bar', return_value=value), \
-                    patch.object(y, '_opera_snapshot', return_value={'value': url}):
-                self.assertIsNone(y._chromium_committed_url(42, 'BraveOmniboxViewViews'))
+    def test_a_document_that_does_not_match_the_omnibox_is_rejected(self):
+        shown = 'example.com/current'
+        for value, document in (('www.example.com/current', 'http://example.com/current'),
+                                (shown, 'http://www.www.example.com/current'), (shown, 'http://m.example.com/current'),
+                                (shown, 'http://wwwexample.com/current'), (shown, 'http://www.other.example/current'),
+                                (shown, 'http://www.example.com/different'), ('com', 'https://www.com/'),
+                                (shown + '?a=1', 'https://www.example.com/current?a=2'),
+                                (shown, 'https://other.example/current'), (shown, 'http://example.com/current?new=1'),
+                                (shown, 'http://example.com/different'), (shown, shown), (shown, 'http://127.0.0.1/')):
+            with self.subTest(value=value, document=document):
+                self.assertIsNone(self.committed(value, value, document={'value': document})[0])
+        for document in ({}, {'error': 'timeout'}):
+            with self.subTest(document=document):
+                self.assertIsNone(self.committed(shown, shown, document=document)[0])
 
-    def test_conflicting_document_or_unmeasured_formatting_is_rejected(self):
-        for url in ('https://other.example/current',
-                    'http://example.com/current?new=1', 'http://example.com/different'):
-            with self.subTest(url=url), patch.object(y, '_uia_address_bar', return_value='example.com/current'), \
-                    patch.object(y, '_opera_snapshot', return_value={'value': url}):
-                self.assertIsNone(y._chromium_committed_url(42, 'OmniboxViewViews'))
-
-    def test_no_renderer_or_ambiguous_document_yields_no_inferred_url(self):
-        for result in ({}, {'error': 'timeout'}, {'value': 'example.com/current'}, {'value': 'http://127.0.0.1/'}):
-            with self.subTest(result=result), patch.object(y, '_uia_address_bar', return_value='example.com/current'), \
-                    patch.object(y, '_opera_snapshot', return_value=result):
-                self.assertIsNone(y._chromium_committed_url(42, 'OmniboxViewViews'))
-
-    def test_focus_or_address_change_after_document_read_discards_url(self):
+    def test_focus_address_or_window_change_after_the_read_discards_the_url(self):
+        shown = 'example.com/current'
         for second in (None, 'example.com/other'):
-            with self.subTest(second=second), patch.object(y, '_uia_address_bar', side_effect=['example.com/current', second]), \
-                    patch.object(y, '_opera_snapshot', return_value=DOCUMENT):
-                self.assertIsNone(y._chromium_committed_url(42, 'OmniboxViewViews'))
+            with self.subTest(second=second):
+                self.assertIsNone(self.committed(shown, second, document=DOCUMENT)[0])
+        for value in (PAGE, shown):
+            with self.subTest(value=value):
+                self.assertIsNone(self.committed(value, value, document=DOCUMENT, foreground=(42, 0))[0])
 
     def test_non_foreground_window_does_not_read_an_address(self):
-        self.foreground.return_value = 0
-        with patch.object(y, '_uia_address_bar') as address, patch.object(y, '_opera_snapshot') as renderer:
-            self.assertIsNone(y._chromium_committed_url(42, 'OmniboxViewViews'))
+        url, address, renderer = self.committed(foreground=(0,))
+        self.assertIsNone(url)
         address.assert_not_called()
         renderer.assert_not_called()
 
-    def test_foreground_change_during_last_uia_read_discards_explicit_and_resolved_urls(self):
-        for value in (PAGE, 'example.com/current'):
-            self.foreground.side_effect = [42, 0]
-            with self.subTest(value=value), patch.object(y, '_uia_address_bar', return_value=value), \
-                    patch.object(y, '_opera_snapshot', return_value=DOCUMENT):
-                self.assertIsNone(y._chromium_committed_url(42, 'OmniboxViewViews'))
-
     def test_uia_protocol_runs_combined_reader_inside_original_child(self):
-        request = {'hwnd': 42, 'class': 'OmniboxViewViews'}
-        stdin = types.SimpleNamespace(buffer=io.BytesIO(json.dumps(request).encode('utf-8')))
-        stdout = types.SimpleNamespace(buffer=io.BytesIO())
-        with patch.object(y.sys, 'stdin', stdin), patch.object(y.sys, 'stdout', stdout), \
-                patch.object(y.os, 'name', 'nt'), patch.object(y, '_chromium_committed_url', return_value=PAGE) as snapshot:
-            self.assertEqual(y._windows_reader_main('uia'), 0)
-        self.assertEqual(y._parse_read_packet(stdout.buffer.getvalue()), {'value': PAGE})
+        with patch.object(y, '_chromium_committed_url', return_value=PAGE) as snapshot:
+            self.assertEqual(read_packet(y._windows_reader_main, 'uia', {'hwnd': 42, 'class': 'OmniboxViewViews'}), {'value': PAGE})
         snapshot.assert_called_once_with(42, 'OmniboxViewViews')
-
-    def test_chromium_page_and_hover_outputs_must_always_include_protocol(self):
-        user = types.SimpleNamespace(IsHungAppWindow=Mock(return_value=0))
-        with patch.object(C, 'windll', types.SimpleNamespace(user32=user), create=True), \
-                patch.object(y, '_windows_read', return_value={'value': 'example.com/current', 'name': 'Page'}):
-            self.assertIsNone(y.windows_browser_url(42, 'chrome'))
-            self.assertEqual(y.windows_hovered_link(42, 'chrome'), (None, None))
 
     def test_existing_child_budget_and_cancel_still_apply_to_all_chromium_work(self):
         cancel = threading.Event()

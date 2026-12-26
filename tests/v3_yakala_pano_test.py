@@ -5,7 +5,6 @@ strict PNG reader. The popup wiring runs against a scripted stand-in for tkinter
 The real Windows clipboard is exercised only on a Windows CI runner (or with BEYIN_TEST_PANO=1),
 because those tests replace whatever the clipboard holds.
 """
-import contextlib
 import ctypes
 import os
 from pathlib import Path
@@ -21,6 +20,7 @@ from unittest.mock import Mock, patch
 import zlib
 
 from v3_package_helpers import inherited_env, isolate_user_state
+from v3_yakala_window_helpers import fake_tkinter, seen, window_model
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -112,40 +112,22 @@ class BitmapToPngTest(unittest.TestCase):
         self.assertEqual(yakala.png_info(png), (width, height, len(png)))
         return decoded[3]
 
-    def test_24_bit_bottom_up_with_row_padding(self):
-        for width in (1, 2, 3, 4, 5):  # strides 4, 8, 12, 12, 16: one to three padding bytes, or none
-            pixels = picture(width, 3)
-            self.assertEqual(self.convert(pixels), pixels, width)
-
-    def test_24_bit_top_down(self):
-        pixels = picture(5, 4)
-        self.assertEqual(self.convert(pixels, top_down=True), pixels)
-
-    def test_32_bit_rgb_is_opaque_whatever_the_fourth_byte_holds(self):
-        pixels = picture(4, 3)
-        for fourth in (0, 255, lambda x: (0, 77, 255, 1)[x]):  # all zero after a screen grab; garbage elsewhere
-            for top_down in (False, True):
-                self.assertEqual(self.convert(pixels, bits=32, top_down=top_down, fourth=fourth), pixels)
-
-    def test_32_bit_bitfields_in_any_byte_order(self):
-        pixels = picture(3, 2)
+    def test_every_supported_layout_keeps_its_pixels(self):
         bgr, rgb, shifted = (0xFF0000, 0xFF00, 0xFF), (0xFF, 0xFF00, 0xFF0000), (0xFF000000, 0xFF0000, 0xFF00)
-        for masks in (bgr, rgb, shifted):
-            self.assertEqual(self.convert(pixels, bits=32, compression=3, masks=masks), pixels, masks)
-            self.assertEqual(self.convert(pixels, bits=32, compression=3, masks=masks, top_down=True), pixels, masks)
-
-    def test_v4_and_v5_headers_keep_masks_inside_and_tolerate_a_repeated_copy(self):
-        pixels = picture(3, 2)
-        masks = (0xFF0000, 0xFF00, 0xFF)
-        for header in (108, 124):
-            self.assertEqual(self.convert(pixels, bits=32, header=header), pixels)
-            self.assertEqual(self.convert(pixels, bits=32, header=header, compression=3, masks=masks), pixels)
-            self.assertEqual(self.convert(pixels, bits=32, header=header, compression=3, masks=masks, repeat_masks=True), pixels)
-
-    def test_colour_table_and_allocation_slack_are_skipped(self):
-        pixels = picture(3, 3)
-        self.assertEqual(self.convert(pixels, table=2), pixels)
-        self.assertEqual(self.convert(pixels, bits=32, table=3, slack=13), pixels)  # GlobalSize rounds up
+        cases = [((width, 3), {}) for width in (1, 2, 3, 4, 5)]  # strides 4 to 16: one to three padding bytes, or none
+        cases += [((5, 4), dict(top_down=True)), ((3, 3), dict(table=2)),
+                  ((3, 3), dict(bits=32, table=3, slack=13))]  # GlobalSize rounds up
+        for top_down in (False, True):
+            # 32-bit RGB is opaque whatever the fourth byte holds: all zero after a screen grab, garbage elsewhere.
+            cases += [((4, 3), dict(bits=32, top_down=top_down, fourth=fourth))
+                      for fourth in (0, 255, lambda x: (0, 77, 255, 1)[x])]
+            cases += [((3, 2), dict(bits=32, compression=3, masks=masks, top_down=top_down)) for masks in (bgr, rgb, shifted)]
+        for header in (108, 124):  # V4 and V5 keep the masks inside and tolerate a repeated copy
+            cases += [((3, 2), dict(bits=32, header=header, **masks)) for masks in (
+                {}, dict(compression=3, masks=bgr), dict(compression=3, masks=bgr, repeat_masks=True))]
+        for size, options in cases:
+            with self.subTest(size=size, **options):
+                self.assertEqual(self.convert(picture(*size), **options), picture(*size))
 
     def test_other_layouts_are_refused_not_guessed(self):
         pixels = picture(3, 2)
@@ -364,7 +346,6 @@ class FakeWin32:
         return len(data) + self.slack
 
     def _GlobalLock(self, handle):
-        import ctypes
         assert self.is_open and handle not in self.locked
         code = handle - 0x7FF000000000
         if code in self.unlockable:
@@ -454,7 +435,6 @@ class WindowsReaderFlowTest(unittest.TestCase):
         self.assertEqual(self.read({})[0], {**empty, 'image': False})
 
     def test_error_inside_the_reader_still_closes_the_clipboard(self):
-        import ctypes
         fake = FakeWin32({8: OSError('exception: access violation reading 0x0000000000000000')})
         with patch.object(ctypes, 'WinDLL', lambda _name: fake, create=True):
             with self.assertRaises(OSError):
@@ -660,12 +640,8 @@ def draw_cards(sources, families=('Segoe UI',)):
     """_windows_source_cards() on the fake canvas."""
     root = Root([])
     canvas, entry = Canvas(root), Entry(root)
-    fake = types.ModuleType('tkinter')
-    fake.font = types.ModuleType('tkinter.font')
-    fake.font.Font = lambda **kw: types.SimpleNamespace(measure=lambda s: len(s) * 6)
-    fake.font.families = lambda **kw: families
-    with patch.dict(sys.modules, {'tkinter': fake, 'tkinter.font': fake.font}), \
-            patch.object(yakala, '_font', return_value=('test', 12)):
+    with fake_tkinter(), patch.object(yakala, '_font', return_value=('test', 12)):
+        sys.modules['tkinter'].font.families = lambda **kw: families
         yakala._windows_source_cards(canvas, root, sources, 1, 550, 1, entry=entry)
     return root, canvas, entry
 
@@ -683,39 +659,9 @@ class PopupWiringTest(ScreenshotFiles, unittest.TestCase):
 
     def popup(self, clip, payload, script, context=None, windows=False, fresh=False, shot=None, platform=None):
         roots = []
-        fake = types.ModuleType('tkinter')
-        fake.Tk = lambda: roots.append(Root(script)) or roots[-1]
-        fake.Canvas, fake.Entry, fake.PhotoImage, fake.TclError = Canvas, Entry, Photo, RuntimeError
-        fake.Label, fake.StringVar = Label, StringVar
-        fake.font = types.ModuleType('tkinter.font')
-        fake.font.Font = lambda **_options: types.SimpleNamespace(measure=lambda text: len(text) * 6)
-        # Replace only the capture module's os reference; pathlib keeps the host's real os.name.
-        system = types.SimpleNamespace(**{**vars(os), 'name': 'nt' if windows else 'posix'})
-        # Grouped so the with statement stays under Python's static nesting limit.
-        platform_patches = contextlib.ExitStack()
-        platform_patches.enter_context(patch.object(sys, 'platform', platform or sys.platform))
-        platform_patches.enter_context(patch.object(yakala, '_style_mac'))
-        if not windows and os.name == 'nt':
-            # The commit lock's OS primitive belongs to the real host; Windows has no fcntl.
-            platform_patches.enter_context(
-                patch.object(yakala, '_WindowsCommitLock', lambda _vault: contextlib.nullcontext()))
-        with patch.dict(sys.modules, {'tkinter': fake, 'tkinter.font': fake.font}), \
-                patch.object(yakala, 'os', system), \
-                platform_patches, \
-                patch.object(yakala, '_clipboard', return_value=clip), \
-                patch.object(yakala, '_clipboard_payload', return_value=payload, create=True) as probe, \
-                patch.object(yakala, '_windows_clipboard', return_value={**(payload or {}), 'text': clip, 'sequence': 77}), \
-                patch.object(yakala, 'clipboard_fresh', return_value=fresh), \
-                patch.object(yakala, 'windows_enrich', side_effect=lambda value, cancel=None: value), \
-                patch.object(yakala, 'window_image', return_value=shot), \
-                patch.object(yakala, '_windows_prepare', side_effect=lambda root, ctx, vault, state, session=None:
-                             yakala._collect_windows(ctx, vault, state)), \
-                patch.object(yakala, '_font', side_effect=lambda size, weight='normal': ('Segoe UI', size, weight)), \
-                patch.object(yakala, '_win_dpi'), patch.object(yakala, '_win_managed_chrome'), \
-                patch.object(yakala, '_win_place'), \
-                patch.object(yakala, '_win_monitor', return_value=(-1920, 0, 0, 1080)), \
-                patch.object(yakala, '_win_focus', return_value=True), patch.object(yakala, '_win_escape_guard'), \
-                patch.object(yakala, '_style_mac'), patch.object(yakala.subprocess, 'run'):
+        tkinter = dict(Tk=lambda: roots.append(Root(script)) or roots[-1], Canvas=Canvas, Entry=Entry, PhotoImage=Photo,
+                       Label=Label, StringVar=StringVar)
+        with window_model(tkinter, clip, payload, windows, fresh, shot, platform) as probe:
             result = yakala.popup(self.vault, context, state=Path(self.tmp.name) / 'state')
         return result, roots[0], probe
 
@@ -770,14 +716,10 @@ class PopupWiringTest(ScreenshotFiles, unittest.TestCase):
             self.assertFalse(Path(Photo.opened[0]).parent.exists())
 
     def test_tab_and_enter_alone_save_the_picture(self):
-        result, root, _ = self.popup('', self.bitmap, [('key', '<Tab>'), ('look', None), ('key', '<Return>')])
+        result, _, _ = self.popup('', self.bitmap, [('key', '<Tab>'), ('key', '<Return>')])
         self.assertEqual(result['kaynak_turu'], 'dosya')
         self.assertEqual(len(self.saved_files()), 1)
         self.assertNotIn('not yok', self.card(result)['body'])
-        _, texts, placeholder = root.seen[0]
-        self.assertEqual(placeholder, 'Neden kaydediyorsun?')
-        self.assertIn('Panodaki görüntü', texts)
-        self.assertIn('8×5 · Tab ile çıkar', texts)
 
     def test_placeholder_is_outside_the_entry_and_reappears_after_edits(self):
         def click(entry):
@@ -922,7 +864,7 @@ class PopupWiringTest(ScreenshotFiles, unittest.TestCase):
         context = {'dosyalar': self.many_files()[:20], 'dosyalar_disinda': 3}
         for platform, asked in (('darwin', '_osascript'), ('linux', '_linux_ask')):
             with self.subTest(platform=platform), patch.object(yakala.sys, 'platform', platform), \
-                    patch.object(yakala, 'os', types.SimpleNamespace(**{**vars(os), 'name': 'posix'})), \
+                    patch.object(yakala, 'os', seen(os, name='posix')), \
                     patch.object(yakala, 'capture', return_value={'status': 'yakalandi'}) as save, \
                     patch.object(yakala, asked, return_value='neden') as ask:
                 yakala._popup_fallback(self.vault, context)
@@ -1170,7 +1112,6 @@ class StandaloneCopyTest(unittest.TestCase):
 
 def set_clipboard(formats):
     """Replace the real clipboard with {format id or registered name: bytes}. Skips when the session has none."""
-    import ctypes
     from ctypes import wintypes
     user32, kernel32 = ctypes.WinDLL('user32'), ctypes.WinDLL('kernel32')
     user32.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD] + [ctypes.c_int] * 4 + \

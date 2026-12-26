@@ -40,6 +40,16 @@ class StorageFiles(unittest.TestCase):
         path.write_text(body, encoding='utf-8', newline='')
         return path
 
+    def link(self, path, target, directory=False):
+        try:
+            path.symlink_to(target, target_is_directory=directory)
+        except OSError as exc:
+            self.skipTest('Symlink creation unavailable: ' + str(exc))
+
+    def saved_job(self, job):
+        folder = yakala._agent_job_dir(self.vault, self.state, job['id'])
+        return json.loads((folder / 'job.json').read_text(encoding='utf-8'))
+
     def job(self, url='https://example.com/source'):
         result = yakala.capture(self.vault, url=url, state=self.state)
         return {'id': str(uuid.uuid4()), 'card_id': result['id'], 'card_path': result['path'],
@@ -102,11 +112,8 @@ class PublicationFallbackTest(StorageFiles):
         outside.mkdir()
         target = outside / 'keep.md'
         target.write_bytes(b'OUTSIDE')
-        try:
-            (self.vault / 'link.md').symlink_to(target)
-            (self.vault / 'linked-dir').symlink_to(outside, target_is_directory=True)
-        except OSError as exc:
-            self.skipTest('Symlink creation unavailable: ' + str(exc))
+        self.link(self.vault / 'link.md', target)
+        self.link(self.vault / 'linked-dir', outside, directory=True)
         with self.no_links():
             for path in (self.vault / 'link.md', self.vault / 'linked-dir/new.md'):
                 with self.subTest(path=path), self.assertRaises(ValueError):
@@ -137,6 +144,7 @@ class PublicationFallbackTest(StorageFiles):
             with self.assertRaises(PermissionError):
                 yakala._agent_create_bytes(self.vault / 'result.json', b'data')
         rename.assert_not_called()
+        self.assertEqual(list(self.vault.iterdir()), [])  # neither a partial result nor its stage
 
     def test_changed_stage_is_not_published_or_removed_as_our_private_file(self):
         target = self.vault / 'result.json'
@@ -245,7 +253,7 @@ else:
         target = Path(published[0]['path'])
         self.assertEqual(target.read_bytes(), data)
         self.assertFalse(target.with_name(target.name + '.part').exists())
-        saved = json.loads((yakala._agent_job_dir(self.vault, self.state, job['id']) / 'job.json').read_text(encoding='utf-8'))
+        saved = self.saved_job(job)
         self.assertEqual(saved['publication_intents'][0]['state'], 'published')
         self.assertEqual(saved['published'], published)
 
@@ -263,6 +271,11 @@ else:
 
 
 class CaptureStoreScopeTest(StorageFiles):
+    def assert_private(self, relative, canary):
+        with self.assertRaises(ValueError):
+            yakala._agent_safe_note(self.vault, relative, state=self.state)
+        self.assertEqual(yakala._agent_note_search(self.vault, canary, self.state)['matches'], [])
+
     def test_unrelated_case_variants_of_dosyalar_are_readable_and_searchable(self):
         job = self.job()
         for relative in ('Dosyalar/ordinary.md', 'knowledge/DOSYALAR/plan.md', 'projects/Dosyalar/notes/idea.md'):
@@ -291,9 +304,7 @@ class CaptureStoreScopeTest(StorageFiles):
         (self.state / 'yakala.json').write_text(json.dumps({'klasor': 'work/collect'}))
         path = 'work/collect/DOSYALAR/copied.md'
         self.note(path, 'COPY_IN_PROGRESS_CANARY')
-        with self.assertRaises(ValueError):
-            yakala._agent_safe_note(self.vault, path, state=self.state)
-        self.assertEqual(yakala._agent_note_search(self.vault, 'COPY_IN_PROGRESS_CANARY', self.state)['matches'], [])
+        self.assert_private(path, 'COPY_IN_PROGRESS_CANARY')
 
     def test_historical_moved_store_stays_private_after_inbox_change(self):
         job = self.job()
@@ -306,9 +317,7 @@ class CaptureStoreScopeTest(StorageFiles):
         (self.vault / 'current-collection').mkdir()
         # No newly introduced marker, nor reliance on the old store's name or .gitignore.
         self.assertFalse((moved / 'dosyalar/.gitignore').exists())
-        with self.assertRaises(ValueError):
-            yakala._agent_safe_note(self.vault, 'old-collection/dosyalar/nested/private.md', state=self.state)
-        self.assertEqual(yakala._agent_note_search(self.vault, 'OLD_STORE_CANARY', self.state)['matches'], [])
+        self.assert_private('old-collection/dosyalar/nested/private.md', 'OLD_STORE_CANARY')
 
     def test_tur_yakala_in_an_ordinary_body_is_not_capture_evidence(self):
         self.note('knowledge/example.md', '---\ntitle: example\n---\nExample:\ntur: yakala\n')
@@ -329,9 +338,7 @@ class CaptureStoreScopeTest(StorageFiles):
         (self.vault / 'new-capture').mkdir()
         setting.write_text(json.dumps({'klasor': 'new-capture'}))
         self.assertEqual((original / 'dosyalar/.gitignore').read_text(), '*\n')
-        with self.assertRaises(ValueError):
-            yakala._agent_safe_note(self.vault, 'original-capture/dosyalar/incoming.md', state=self.state)
-        self.assertEqual(yakala._agent_note_search(self.vault, 'ORPHAN_CAPTURE_CANARY', self.state)['matches'], [])
+        self.assert_private('original-capture/dosyalar/incoming.md', 'ORPHAN_CAPTURE_CANARY')
 
     def test_unrelated_gitignore_rules_do_not_identify_an_attachment_store(self):
         path = self.note('knowledge/Dosyalar/ordinary.md', 'NORMAL_RULE_CANARY')
@@ -393,7 +400,7 @@ class AgentJournalTest(StorageFiles):
         job = self.journal_job()
         journal = self.write(job)
         before = journal.read_bytes()
-        saved = json.loads((yakala._agent_job_dir(self.vault, self.state, job['id']) / 'job.json').read_text(encoding='utf-8'))
+        saved = self.saved_job(job)
         with patch.object(yakala, 'now', return_value=yakala.datetime(2026, 11, 1)), \
                 patch.object(yakala, 'write_file') as replace, patch.object(yakala, '_agent_create_bytes') as create:
             self.assertEqual(self.write(saved), journal)
@@ -409,7 +416,7 @@ class AgentJournalTest(StorageFiles):
                 patch.object(yakala, '_agent_create_bytes', side_effect=OSError('Disk full')), \
                 self.assertRaises(OSError):
             self.write(job)
-        saved = json.loads((yakala._agent_job_dir(self.vault, self.state, job['id']) / 'job.json').read_text(encoding='utf-8'))
+        saved = self.saved_job(job)
         self.assertEqual(saved['journal_time'], '2026-10-31T23:59:00')
         self.assertNotIn('journal', saved)
         with patch.object(yakala, 'now', return_value=yakala.datetime(2026, 11, 1)):
@@ -461,10 +468,7 @@ class AgentJournalTest(StorageFiles):
         job = self.journal_job()
         outside = self.note('elsewhere/user.md', 'USER BYTES')
         journal = self.vault / Path(job['outcome']).parent.parent / 'Gunluk-2026-10.md'
-        try:
-            journal.symlink_to(outside)
-        except OSError as exc:
-            self.skipTest('Symlink creation unavailable: ' + str(exc))
+        self.link(journal, outside)
         with self.assertRaises(ValueError):
             self.write(job)
         self.assertEqual(outside.read_bytes(), b'USER BYTES')
@@ -476,10 +480,7 @@ class AgentJournalTest(StorageFiles):
         # Use a fresh card parent so the per-job notes do not already occupy Ajan/.
         job['card_path'] = 'Other/card.md'
         self.note(job['card_path'])
-        try:
-            (other / 'Ajan').symlink_to(self.vault / Path(job['outcome']).parent.parent, target_is_directory=True)
-        except OSError as exc:
-            self.skipTest('Symlink creation unavailable: ' + str(exc))
+        self.link(other / 'Ajan', self.vault / Path(job['outcome']).parent.parent, directory=True)
         with self.assertRaises(ValueError):
             self.write(job)
         self.assertFalse((other / 'Ajan/Gunluk-2026-10.md').exists())

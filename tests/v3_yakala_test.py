@@ -4,53 +4,33 @@ Offline: `isle` runs with every helper tool hidden, so nothing reaches the netwo
 popup/hotkey paths are never started.
 """
 import ast
-from contextlib import contextmanager
-from email.message import Message
+import contextlib
+import ctypes
 from functools import partial
+import errno
 import io
 import itertools
 import json
 import os
 from pathlib import Path
+import plistlib
 import random
 import re
 import shlex
 import shutil
-import socket
 import subprocess
+from subprocess import CompletedProcess
 import sys
-import time
 import types
+import unicodedata
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
-from v3_package_helpers import ScratchDirectory, inherited_env, isolate_user_state, run_installer
-from v3_yakala_defuddle_consent_test import TerminalInput, approved_test_state
-from v3_package_helpers import clean_environ, isolated_path
+from v3_package_helpers import ScratchDirectory, clean_environ, isolated_path
+from v3_yakala_helpers import (NO_TOOLS, SCRIPTS, InstalledCase, YakalaCase, approved_test_state, fake_dns,
+                               offline_completeness, source_text, yakala)
 
-ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / 'template/.claude/scripts'
 INBOX = '📥 000-Inbox/Yakala'
-sys.path.insert(0, str(SCRIPTS))
-import beyin_v3_yakala as yakala  # noqa: E402
-isolate_user_state(yakala)  # card locks stay out of the real user state root
-
-
-@contextmanager
-def offline_completeness(test, url, text):
-    """Exercise the real completeness parser with a synthetic HTTP response."""
-    response = io.BytesIO(('<html><main><p>' + text + '</p></main></html>').encode('utf-8'))
-    response.headers = Message()
-    response.headers['Content-Type'] = 'text/html; charset=utf-8'
-    opener = Mock()
-    opener.open.return_value = response
-    with patch.object(yakala, '_public_opener', return_value=opener), \
-            patch.object(socket, 'create_connection', side_effect=AssertionError('offline fixture')) as dial:
-        yield
-    opener.open.assert_called_once()
-    test.assertEqual(opener.open.call_args.args[0].full_url, url)
-    dial.assert_not_called()
-    test.assertTrue(response.closed)
 
 
 class WindowsSourceDecisionTest(unittest.TestCase):
@@ -93,14 +73,6 @@ class WindowsSourceDecisionTest(unittest.TestCase):
         self.assertEqual(chosen['url'], 'https://example.com/page')
         self.assertEqual(chosen['text'], 'copied text')
         self.assertEqual(chosen['files'], ['image.png'])
-
-
-def public_dns_fixture(test):
-    # Helpers below are real offline subprocess stand-ins, so DNS must also stay deterministic.
-    patcher = patch.object(socket, 'getaddrinfo', return_value=[
-        (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('8.8.8.8', 443))])
-    patcher.start()
-    test.addCleanup(patcher.stop)
 
 
 # Stands in for `npx defuddle`, `yt-dlp` and `whisper` as a real child process. It answers from
@@ -194,6 +166,13 @@ def video(language=None, audio=(), manual=(), recognised=(), translated=()):
             'automatic_captions': automatic}
 
 
+TR_AUDIO = {'video': video('tr', audio=[('tr', -1)]), 'audio': TURKISH}  # no captions: only the sound is left
+EN_TRACK = video('en', audio=[('en', -1)], recognised=['en-orig'])
+TAGS = '[Music] [Applause] ' * 10
+LOOP = 'thank you for watching ' * 30
+VOCABULARY = [''.join(letters) for letters in itertools.product('abcdefghij', repeat=3)]
+
+
 def dubbed():
     """Like the video in #277: spoken English, 20 automatic dubs, one `-orig` track per audio track."""
     return video('en-US', audio=[('en-US', 10)] + [(code, -1) for code in DUBS],
@@ -256,22 +235,50 @@ def desktop_exec_argv(text):
     return [arg.replace('%%', '%') for arg in args]
 
 
-class YakalaUnitTest(unittest.TestCase):
+class YakalaUnitTest(YakalaCase):
     def setUp(self):
-        self.tmp = ScratchDirectory(prefix='v3-yakala-unit-')
-        self.addCleanup(self.tmp.cleanup)
-        self.vault = Path(self.tmp.name) / 'Örnek Beyin'
-        self.vault.mkdir()
+        self.make_vault(ScratchDirectory(prefix='v3-yakala-unit-'))
+        self.agent = self.root / 'agent.plist'
+        self.start(fake_dns())
 
-    def test_canonical_merges_typed_and_percent_encoded_addresses(self):
-        for typed, copied in (('https://tr.wikipedia.org/wiki/İstanbul', 'https://tr.wikipedia.org/wiki/%C4%B0stanbul'),
-                              ('https://a.com/ara?q=çay#/şeker', 'https://a.com/ara?q=%c3%a7ay#/%c5%9feker')):
-            self.assertEqual(yakala.canonical(typed), yakala.canonical(copied), typed)
-        self.assertNotEqual(yakala.canonical('https://a.com/a%2Fb'), yakala.canonical('https://a.com/a/b'))
-        self.assertNotEqual(yakala.canonical('https://a.com/%C4%B0'), yakala.canonical('https://a.com/I'))
-        yakala.capture(self.vault, url='https://tr.wikipedia.org/wiki/İstanbul')
-        again = yakala.capture(self.vault, url='https://tr.wikipedia.org/wiki/%C4%B0stanbul')
-        self.assertEqual(again['status'], 'mevcut_karta_eklendi')
+    def test_addresses_of_one_page_share_a_key_and_no_two_pages_do(self):
+        wiki, form, page = 'https://tr.wikipedia.org/wiki/', 'https://kurum.example/duyuru.do', 'https://example.org/yazi'
+        video, box = 'https://www.youtube.com/watch?v=abcdEF1234', 'https://mail.google.com/mail/u/0/'
+        mail, other_mail = 'FMfcgzQXKWdJbXqLrTnPvHsZkCwGmBtR', 'FMfcgzQXKWdJbXqLrTnPvHsZkCwGmBtS'
+        pages = (
+            # typed and percent-encoded
+            [wiki + 'İstanbul', wiki + '%C4%B0stanbul'], ['https://a.com/%C4%B0'], ['https://a.com/I'],
+            ['https://a.com/ara?q=çay#/şeker', 'https://a.com/ara?q=%c3%a7ay#/%c5%9feker'], ['https://a.com/a%2Fb'], ['https://a.com/a/b'],
+            # a session id in the path names no other page, another path parameter does
+            [form + '?id=5', form + ';jsessionid=A1B2.node1?id=5', form + ';JSESSIONID=C3D4?id=5'],
+            [form + ';id=41', form + ';jsessionid=A1;id=41'], [form + ';id=42'],
+            # videos and posts
+            [video, 'https://youtu.be/abcdEF1234?t=40', video + '&list=x', video + '&feature=youtu.be',
+             'https://www.youtube.com/shorts/abcdEF1234'], [video.replace('www.', 'not')],
+            ['https://twitter.com/a/status/42', 'https://x.com/b/status/42?s=20'],
+            # ports, routing fragments and tracking parameters
+            ['https://example.org:444/path'], ['https://example.org:445/path'],
+            ['https://example.org/x#/one'], ['https://example.org/x#/two'],
+            [page, page + '?utm_source=chatgpt.com', page + '?utm_source=a&utm_medium=b', page + '?fbclid=IwAR0', page + '?gclid=x'],
+            [page + '?id=5', page + '?id=5&utm_source=a'], [page + '?id=6'], [page + '?utm=5'], [page + '?xutm_source=a'],
+            [page + '?q=utm_source'], [page + '?gclid_page=2'], [page + '?utm_zone=35'], [page + '?utm_zone=36'],
+            [page + '?utm_source=x;id=5'], [page + '?utm_source=x;id=6'],
+            # one Gmail thread in every folder; a folder view is the mailbox
+            [box + folder + mail for folder in ('#all/', '#inbox/', '#search/fatura+mart/', '#label/%C4%B0%C5%9F/')]
+            + [box + '#inbox/' + mail + '?projector=1'],
+            [box + '#inbox/' + other_mail], [box, box + '#inbox'], [box.replace('/0/', '/1/') + '#inbox/' + mail])
+        keys = {}
+        for addresses in pages:
+            for address in addresses:
+                self.assertEqual(yakala.canonical(address), yakala.canonical(addresses[0]), address)
+            self.assertNotIn(yakala.canonical(address), keys, address)
+            keys[yakala.canonical(address)] = address
+        yakala.capture(self.vault, url=wiki + 'İstanbul')
+        self.assertEqual(yakala.capture(self.vault, url=wiki + '%C4%B0stanbul')['status'], 'mevcut_karta_eklendi')
+        card_id = yakala.capture(self.vault, url=box + '#inbox/' + mail)['id']
+        again = yakala.capture(self.vault, url=box + '#inbox/' + other_mail, text='başka mailin metni')
+        self.assertEqual(again['status'], 'yakalandi')
+        self.assertIsNone(yakala.extract(self.vault, yakala.find_card(self.vault, card_id), {})[0])
 
     def test_path_parameters_keep_notes_on_their_own_cards(self):
         first, second = 'https://example.org/urun;id=41', 'https://example.org/urun;id=42'
@@ -284,18 +291,6 @@ class YakalaUnitTest(unittest.TestCase):
         self.assertNotIn('Mavi model', bodies[first])
         self.assertIn('Mavi model', bodies[second])
         self.assertIn('Stokta', bodies[second])
-
-    def test_a_session_id_in_the_path_names_no_other_page(self):
-        page = 'https://kurum.example/duyuru.do'
-        for other in (page + ';jsessionid=A1B2.node1?id=5', page + ';JSESSIONID=C3D4?id=5'):
-            self.assertEqual(yakala.canonical(other), yakala.canonical(page + '?id=5'))
-        self.assertEqual(yakala.canonical(page + ';jsessionid=A1;id=41'), yakala.canonical(page + ';id=41'))
-        self.assertNotEqual(yakala.canonical(page + ';id=41'), yakala.canonical(page + ';id=42'))
-
-    def test_canonical_merges_url_forms(self):
-        self.assertEqual(yakala.canonical('https://youtu.be/abc123?t=40'), yakala.canonical('https://www.youtube.com/watch?v=abc123&list=x'))
-        self.assertEqual(yakala.canonical('https://twitter.com/a/status/42'), yakala.canonical('https://x.com/b/status/42?s=20'))
-        self.assertNotEqual(yakala.canonical('https://a.com/x'), yakala.canonical('https://a.com/y'))
 
     def test_mail_selection_from_a_later_capture_is_extracted(self):
         url = 'https://mail.google.com/mail/u/0/#inbox/FMfcgz'
@@ -320,37 +315,6 @@ class YakalaUnitTest(unittest.TestCase):
             self.assertEqual(text, '> ilk')
             self.assertEqual('baska bir maile' in note, doubt, url)
 
-    def test_two_gmail_threads_never_share_a_card(self):
-        box = 'https://mail.google.com/mail/u/0/'
-        first, second = 'FMfcgzQXKWdJbXqLrTnPvHsZkCwGmBtR', 'FMfcgzQXKWdJbXqLrTnPvHsZkCwGmBtS'
-        for same in ('#inbox/' + first, '#search/fatura+mart/' + first, '#label/%C4%B0%C5%9F/' + first,
-                     '#inbox/' + first + '?projector=1'):
-            self.assertEqual(yakala.canonical(box + same), yakala.canonical(box + '#all/' + first), same)
-        for other in (box + '#inbox/' + second, box + '#inbox', box,
-                      'https://mail.google.com/mail/u/1/#inbox/' + first):
-            self.assertNotEqual(yakala.canonical(other), yakala.canonical(box + '#inbox/' + first), other)
-        self.assertEqual(yakala.canonical(box + '#inbox'), yakala.canonical(box))  # a folder view, as before
-        card_id = yakala.capture(self.vault, url=box + '#inbox/' + first)['id']
-        again = yakala.capture(self.vault, url=box + '#inbox/' + second, text='başka mailin metni')
-        self.assertEqual(again['status'], 'yakalandi')
-        self.assertIsNone(yakala.extract(self.vault, yakala.find_card(self.vault, card_id), {})[0])
-
-    def test_clipboard_prefers_wl_paste_on_wayland(self):
-        class Tk:
-            def clipboard_get(self):
-                raise RuntimeError('XWayland cannot see the Wayland clipboard')
-
-        done = subprocess.CompletedProcess([], 0, stdout=b'https://example.com/x', stderr=b'')
-        with patch.dict('os.environ', {'WAYLAND_DISPLAY': 'wayland-1'}), \
-                patch.object(yakala.shutil, 'which', return_value='/usr/bin/wl-paste'), \
-                patch.object(yakala.subprocess, 'run', return_value=done):
-            self.assertEqual(yakala._clipboard(Tk()), 'https://example.com/x')
-        empty = subprocess.CompletedProcess([], 1, stdout=b'', stderr=b'Nothing is copied')
-        with patch.dict('os.environ', {'WAYLAND_DISPLAY': 'wayland-1'}), \
-                patch.object(yakala.shutil, 'which', return_value='/usr/bin/wl-paste'), \
-                patch.object(yakala.subprocess, 'run', return_value=empty):
-            self.assertEqual(yakala._clipboard(Tk()), '')
-
     class _Tk:
         """Stands in for the Tk root: the X11 path that must still run when wl-paste gives nothing."""
         def clipboard_get(self):
@@ -363,7 +327,7 @@ class YakalaUnitTest(unittest.TestCase):
 
     def test_clipboard_falls_back_to_tk_when_wl_paste_gives_nothing(self):
         def exits(code, out=b'', err=b''):
-            return lambda command, **kwargs: subprocess.CompletedProcess(command, code, out, err)
+            return lambda command, **kwargs: CompletedProcess(command, code, out, err)
 
         def raises(error):
             def run(command, **kwargs):
@@ -378,6 +342,7 @@ class YakalaUnitTest(unittest.TestCase):
             env, which, patched = self._wayland(run)
             with self.subTest(name), env, which, patched:
                 self.assertEqual(yakala._clipboard(self._Tk()), 'tk panosu: Şifre')
+                self.assertEqual(yakala._clipboard(Mock(**{'clipboard_get.side_effect': RuntimeError('CLIPBOARD')})), '')
 
     def test_clipboard_runs_wl_paste_only_on_wayland(self):
         with patch.dict('os.environ'), patch.object(yakala.subprocess, 'run') as run:
@@ -400,7 +365,7 @@ class YakalaUnitTest(unittest.TestCase):
 
         def run(command, **kwargs):
             seen.append((command, kwargs))
-            return subprocess.CompletedProcess(command, 0, out['bytes'], b'')
+            return CompletedProcess(command, 0, out['bytes'], b'')
         env, which, patched = self._wayland(run)
         with env, which, patched:
             out['bytes'] = 'Müşteri Şifre Arşiv ığ İI\nikinci satır'.encode('utf-8')
@@ -425,7 +390,7 @@ class YakalaUnitTest(unittest.TestCase):
 
     @unittest.skipUnless(os.name == 'posix', 'the stand-in wl-paste is a shell script')
     def test_clipboard_with_a_real_wl_paste_process(self):
-        tool = Path(self.tmp.name) / 'bin/wl-paste'
+        tool = self.root / 'bin/wl-paste'
         tool.parent.mkdir()
         tool.write_text('#!/bin/sh\ncase "$FAKE_WL" in\n'
                         '  args) printf "%s|" "$@" ;;\n'
@@ -514,20 +479,17 @@ class YakalaUnitTest(unittest.TestCase):
         return json.loads(out.getvalue())
 
     def test_recapture_keeps_each_card_state_and_says_how_to_reprocess(self):
-        state = Path(self.tmp.name) / 'state'
-        cli = partial(self.cli, state)
+        cli = partial(self.cli, self.state)
 
         for index, before in enumerate(('islendi', 'cikarildi', 'hata', 'bekliyor', 'ajanda', 'onay-bekliyor')):
             with self.subTest(before=before):
                 url = 'https://ornek.com/yazi-' + str(index)
                 first = cli('ekle', url, '--neden', 'ilk neden')
-                card = yakala.find_card(self.vault, first['id'], state)
-                card['meta']['durum'] = before
-                yakala.write_card(card['path'], card['meta'], card['body'])
+                self.edit(self.vault / first['path'], durum=before)
                 again = cli('ekle', url, '--neden', 'yeni neden')
                 self.assertEqual((again['status'], again['id'], again['durum']), ('mevcut_karta_eklendi', first['id'], before))
                 self.assertEqual({row['id']: row['durum'] for row in cli('liste')['kartlar']}[first['id']], before)
-                body = yakala.find_card(self.vault, first['id'], state)['body']
+                body = yakala.find_card(self.vault, first['id'], self.state)['body']
                 self.assertEqual(yakala._section(body, 'Neden').strip(), 'ilk neden')  # the first reason is not replaced
                 self.assertIn('yeni neden', body.split('## Yeniden yakalandi', 1)[1])
                 if before in ('islendi', 'cikarildi', 'hata'):
@@ -537,21 +499,20 @@ class YakalaUnitTest(unittest.TestCase):
                     self.assertNotIn('ipucu', again)
         # A replay of one delivery is not a new capture either.
         url = 'https://ornek.com/tekrar-gonderim'
-        first = yakala.capture(self.vault, url=url, why='ilk', state=state, capture_id='a' * 32)
-        yakala.finish(self.vault, first['id'], state=state)
-        replay = yakala.capture(self.vault, url=url, why='ilk', state=state, capture_id='a' * 32)
+        first = yakala.capture(self.vault, url=url, why='ilk', state=self.state, capture_id='a' * 32)
+        yakala.finish(self.vault, first['id'], state=self.state)
+        replay = yakala.capture(self.vault, url=url, why='ilk', state=self.state, capture_id='a' * 32)
         self.assertEqual(replay['status'], 'ayni_yakalama')
-        self.assertEqual(yakala.find_card(self.vault, first['id'], state)['meta']['durum'], 'islendi')
+        self.assertEqual(yakala.find_card(self.vault, first['id'], self.state)['meta']['durum'], 'islendi')
 
     def test_reprocess_hint_renders_an_apostrophe_and_a_space_for_each_shell(self):
-        state = Path(self.tmp.name) / 'state'
         url = 'https://ornek.com/obrien-notlari'
         name = "O'Brien Notlari"
-        first = yakala.capture(self.vault, url=url, why='ilk', state=state)
-        yakala.finish(self.vault, first['id'], state=state)
-        card = yakala.find_card(self.vault, first['id'], state)
+        first = yakala.capture(self.vault, url=url, why='ilk', state=self.state)
+        yakala.finish(self.vault, first['id'], state=self.state)
+        card = yakala.find_card(self.vault, first['id'], self.state)
         card['path'].rename(card['path'].with_name(name + '.md'))
-        again = yakala.capture(self.vault, url=url, why='yeni', state=state)
+        again = yakala.capture(self.vault, url=url, why='yeni', state=self.state)
         self.assertEqual(again['id'], name)
         command = again['ipucu'].split('Yeniden islemek icin: ', 1)[1]
         # The hint on this machine: PowerShell on Windows, POSIX sh elsewhere; it names the card's file.
@@ -575,31 +536,29 @@ class YakalaUnitTest(unittest.TestCase):
                     self.assertEqual(alone, "'O''Brien'")
 
     def test_reprocess_hint_for_an_id_that_looks_like_an_option_selects_only_that_card(self):
-        state = Path(self.tmp.name) / 'state'
         url = 'https://ornek.com/secenek-gibi'
-        first = yakala.capture(self.vault, url=url, why='ilk', state=state)
-        yakala.finish(self.vault, first['id'], state=state)
-        card = yakala.find_card(self.vault, first['id'], state)
+        first = yakala.capture(self.vault, url=url, why='ilk', state=self.state)
+        yakala.finish(self.vault, first['id'], state=self.state)
+        card = yakala.find_card(self.vault, first['id'], self.state)
         card['path'].rename(card['path'].with_name('--tekrar.md'))
-        other = yakala.capture(self.vault, text='Bekleyen baska kart', state=state)
-        hint = yakala.capture(self.vault, url=url, why='yeni', state=state)['ipucu']
+        other = yakala.capture(self.vault, text='Bekleyen baska kart', state=self.state)
+        hint = yakala.capture(self.vault, url=url, why='yeni', state=self.state)['ipucu']
         argv = shlex.split(hint.split('Yeniden islemek icin: ', 1)[1])  # a bare word in both shells
         self.assertEqual(argv[:2], ['yakala', 'isle'])
         out = io.StringIO()
         with patch.object(yakala, 'tools', return_value={}), \
                 patch.object(yakala, 'extract', return_value=('Metin.', 'metin', None)), \
                 patch('sys.stdout', out):
-            self.assertEqual(yakala.main(['--json', *argv[1:]], vault=self.vault, state=state), 0)
+            self.assertEqual(yakala.main(['--json', *argv[1:]], vault=self.vault, state=self.state), 0)
         # Only the named card runs; `--tekrar` is not read as the retry flag of a bulk run.
         self.assertEqual([row['id'] for row in json.loads(out.getvalue())['kartlar']], ['--tekrar'])
-        self.assertEqual(yakala.find_card(self.vault, other['id'], state)['meta']['durum'], 'bekliyor')
+        self.assertEqual(yakala.find_card(self.vault, other['id'], self.state)['meta']['durum'], 'bekliyor')
 
     def test_recapture_then_bulk_isle_keeps_the_first_raw_output(self):
-        state = Path(self.tmp.name) / 'state'
-        cli = partial(self.cli, state)
+        cli = partial(self.cli, self.state)
 
         def isle(*ids, text):
-            with patch.object(yakala, 'tools', return_value={}),                     patch.object(yakala, 'extract', return_value=(text, 'metin', None)):
+            with patch.object(yakala, 'tools', return_value={}), patch.object(yakala, 'extract', return_value=(text, 'metin', None)):
                 return cli('isle', *ids)
 
         url = 'https://ornek.com/surumlu-yazi'
@@ -615,7 +574,7 @@ class YakalaUnitTest(unittest.TestCase):
         bulk = isle(text='Degismis sayfa metni.')
         self.assertEqual(raw.read_bytes(), before)
         self.assertEqual((bulk['kartlar'], again['durum']), ([], 'islendi'))
-        self.assertEqual(yakala.find_card(self.vault, first['id'], state)['meta']['durum'], 'islendi')
+        self.assertEqual(yakala.find_card(self.vault, first['id'], self.state)['meta']['durum'], 'islendi')
         # The user can still choose to reprocess this one card by name.
         chosen = isle(first['id'], text='Degismis sayfa metni.')
         self.assertEqual([row['durum'] for row in chosen['kartlar']], ['cikarildi'])
@@ -626,9 +585,7 @@ class YakalaUnitTest(unittest.TestCase):
             yakala.capture(self.vault, why='yalniz neden')
 
     def test_private_kinds_and_files(self):
-        source = Path(self.tmp.name) / 'not.txt'
-        source.write_text('dosyadaki ders', encoding='utf-8')
-        result = yakala.capture(self.vault, files=[source], why='belge')
+        result = yakala.capture(self.vault, files=[self.file('not.txt', 'dosyadaki ders')], why='belge')
         card = yakala.find_card(self.vault, result['id'])
         self.assertEqual(card['meta']['visibility'], 'private')
         self.assertTrue((self.vault / INBOX / 'dosyalar/not.txt').is_file())
@@ -636,21 +593,16 @@ class YakalaUnitTest(unittest.TestCase):
         self.assertEqual(yakala.find_card(self.vault, text['id'])['meta']['visibility'], 'private')
 
     def test_process_defuddle_json_surrogates(self):
-        env = patch.dict(os.environ, {'XDG_STATE_HOME': str(Path(self.tmp.name) / 'state')})
-        env.start()
-        self.addCleanup(env.stop)
         cid = yakala.capture(self.vault, url='https://example.com/article')['id']
         payload = json.dumps({'content': 'article text ' * 10 + '\ud835**\uddf2',
                               'title': 'Article\ud800'})
         with offline_completeness(self, 'https://example.com/article', 'article text ' * 10), \
-                patch.object(yakala, 'tools', return_value={'npx': 'mock-npx'}), \
                 patch.object(yakala, '_safe_network_url'), patch.object(yakala, '_HelperNetwork') as guard, \
                 patch.object(yakala, '_run', return_value=(0, payload, '')) as run:
             guard.return_value.__enter__.return_value = None
-            result = yakala.process(self.vault, [cid], state=approved_test_state(self))['kartlar'][0]
+            result, raw = self.isle(cid, {'npx': 'mock-npx'}, state=approved_test_state(self))
         self.assertEqual(run.call_count, 1)
         self.assertEqual(result['durum'], 'cikarildi')
-        raw = (self.vault / result['ham']).read_text(encoding='utf-8')
         self.assertIn('�**�', raw)
         self.assertIn('Unicode', result['not'])
 
@@ -662,9 +614,6 @@ class YakalaUnitTest(unittest.TestCase):
         self.assertEqual(yakala._extracted_unicode('\udfff\ud800'), '��')
 
     def test_process_surrogate_extraction_and_metadata_do_not_block_queue(self):
-        env = patch.dict(os.environ, {'XDG_STATE_HOME': str(Path(self.tmp.name) / 'state')})
-        env.start()
-        self.addCleanup(env.stop)
         broken = yakala.capture(self.vault, url='https://example.com/broken')['id']
         good = yakala.capture(self.vault, text='second safe card')['id']
         text = 'Türkçe 😀 𝗲 ' + '\ud835**\uddf2' + ' tail ' + '\ud835\uddf2' + '\ud800'
@@ -692,9 +641,6 @@ class YakalaUnitTest(unittest.TestCase):
         self.assertFalse(list((self.vault / INBOX).rglob('.yakala-ham-*')))
 
     def test_process_failed_extraction_with_surrogate_error_continues(self):
-        env = patch.dict(os.environ, {'XDG_STATE_HOME': str(Path(self.tmp.name) / 'state')})
-        env.start()
-        self.addCleanup(env.stop)
         bad = yakala.capture(self.vault, text='bad source')['id']
         good = yakala.capture(self.vault, text='good source')['id']
         with patch.object(yakala, 'tools', return_value={}), patch.object(yakala, 'extract',
@@ -704,34 +650,26 @@ class YakalaUnitTest(unittest.TestCase):
         self.assertEqual(yakala.find_card(self.vault, bad)['meta']['durum'], 'hata')
         self.assertIn('broken�', result['kartlar'][0]['not'])
 
+    def clipped(self, name, url, text, heading='Icerik', **fields):
+        """A Web Clipper card as the shipped template fills it; `text` is the page."""
+        meta = {'tur': 'yakala', 'durum': 'bekliyor', 'kaynak_turu': 'makale', 'baslik': 'Yazı', 'url': url,
+                'arac': 'web-clipper', 'visibility': 'internal', **fields}
+        path = self.vault / INBOX / (name + '.md')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('---\n' + ''.join(key + ': ' + json.dumps(value, ensure_ascii=False) + '\n' for key, value in meta.items())
+                        + '---\n# Yazı\n\n## Neden\n\n\n\n## Kaynak\n\n' + url + '\n\n## Secim\n\n\n\n## ' + heading
+                        + '\n\n' + text + '\n', encoding='utf-8', newline='\n')
+        return path
+
     def test_process_offline_and_finish(self):
-        none = {name: None for name in ('npx', 'yt_dlp', 'whisper', 'pdftotext', 'ffmpeg')}
         note = yakala.capture(self.vault, text='Bağlam kaybı en pahalı kalem.', why='ders')
-        clipped = self.vault / INBOX / 'clip.md'
-        clipped.write_text('---\ntur: yakala\ndurum: bekliyor\nkaynak_turu: makale\nurl: "https://ornek.com/yazi"\n---\n\n'
-                           '# Yazı\n\n## Neden\n\n\n\n## Icerik\n\nGiris paragrafi.\n\n'
-                           '## Birinci bolum\n\nGovde metni.\n\n## Ikinci bolum\n\n' + ('Son metin. ' * 30) + '\n', encoding='utf-8')
+        self.clipped('clip', 'https://ornek.com/yazi', 'Tam metin. ' * 30)
         video = yakala.capture(self.vault, url='https://www.youtube.com/watch?v=zzz')
-        with patch.object(yakala, 'tools', return_value=none), patch.object(socket, 'getaddrinfo', return_value=[
-                (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('8.8.8.8', 443))]):
-            result = yakala.process(self.vault)
-        by_id = {entry['id']: entry for entry in result['kartlar']}
+        with patch.object(yakala, 'tools', return_value=NO_TOOLS):
+            by_id = {entry['id']: entry for entry in yakala.process(self.vault)['kartlar']}
         self.assertEqual(by_id[note['id']]['yontem'], 'metin')
         self.assertEqual(by_id['clip']['yontem'], 'web-clipper')
         self.assertEqual(by_id[video['id']]['durum'], 'hata')
-        raw = (self.vault / by_id['clip']['ham']).read_text(encoding='utf-8')
-        self.assertIn('Giris paragrafi.', raw)
-        self.assertIn('## Birinci bolum', raw)
-        self.assertIn('Govde metni.', raw)
-        self.assertIn('## Ikinci bolum', raw)
-        self.assertIn('Son metin.', raw)
-        self.assertIn('visibility: private', raw)
-        # The clipped page body and internal headings move out of the indexed card into the dot folder.
-        card_text = (self.vault / INBOX / 'clip.md').read_text(encoding='utf-8')
-        self.assertNotIn('Giris paragrafi.', card_text)
-        self.assertNotIn('## Birinci bolum', card_text)
-        self.assertNotIn('Son metin.', card_text)
-        self.assertIn('Tam metin ham dosyaya tasindi:', card_text)
         self.assertEqual(yakala.pending(self.vault), 0)
         concept = self.vault / 'knowledge/concepts/baglam.md'
         concept.parent.mkdir(parents=True)
@@ -745,31 +683,18 @@ class YakalaUnitTest(unittest.TestCase):
             yakala.finish(self.vault, note['id'], ['knowledge/concepts/yok.md'])
 
     def test_web_clipper_body_keeps_page_headings_and_card_sections(self):
-        # Issue #908: the clipped page keeps its own headings, but a later re-capture note is the card's own.
-        env = patch.dict(os.environ, {'XDG_STATE_HOME': str(Path(self.tmp.name) / 'state')})
-        env.start()
-        self.addCleanup(env.stop)
-        none = {name: None for name in ('npx', 'yt_dlp', 'whisper', 'pdftotext', 'ffmpeg')}
+        """The clipped page keeps its own headings; a later re-capture note is the card's own."""
         article = ('Giriş paragrafı. ' * 15 + '\n\n## Kurulum\n\nİlk adım.\n\n```md\n## kod içinde başlık\n```\n\n'
                    'Setext başlık\n=============\n\n# Tek diyez\n\n## Kaynaklar ve Şifre Arşivi\n\nSon cümle.')
-        for heading in ('Icerik', 'İçerik'):
+        for name, heading in (('a', 'Icerik'), ('b', 'İçerik')):
             with self.subTest(heading=heading):
-                url = 'https://ornek.com/' + ('a' if heading == 'Icerik' else 'b')
-                path = self.vault / INBOX / ('clip-' + url[-1] + '.md')
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with open(path, 'w', encoding='utf-8', newline='\n') as handle:
-                    handle.write('---\ntur: yakala\ndurum: bekliyor\nkaynak_turu: ""\nbaslik: "Yazı"\nurl: "' + url + '"\n'
-                                 'arac: web-clipper\nvisibility: internal\n---\n# Yazı\n\n## Neden\n\n\n\n## Kaynak\n\n'
-                                 + url + '\n\n## Secim\n\n\n\n## ' + heading + '\n\n' + article + '\n')
-                with patch.object(yakala, 'tools', return_value=none), patch.object(socket, 'getaddrinfo', return_value=[
-                        (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('8.8.8.8', 443))]):
-                    yakala.capture(self.vault, url=url, why='fiyat bölümüne tekrar bak',
-                                   extra_urls=[url + '/ek'])
-                    entry = yakala.process(self.vault, [path.stem])['kartlar'][0]
+                url = 'https://ornek.com/' + name
+                path = self.clipped('clip-' + name, url, article, heading, kaynak_turu='')
+                yakala.capture(self.vault, url=url, why='fiyat bölümüne tekrar bak', extra_urls=[url + '/ek'])
+                entry, raw = self.isle(path.stem)
                 self.assertEqual((entry['durum'], entry['yontem'], entry['karakter']), ('cikarildi', 'web-clipper', len(article)))
-                raw = (self.vault / entry['ham']).read_text(encoding='utf-8')
-                source = raw.split(':baslangic -->\n', 1)[1].rsplit('\n<!-- yakala-kaynak:', 1)[0]
-                self.assertEqual(source, article)  # the whole page, byte for byte, behind the untrusted boundary
+                self.assertEqual(source_text(raw), article)  # the whole page, behind the untrusted boundary
+                self.assertIn('visibility: private', raw)
                 self.assertNotIn('fiyat bölümüne', raw)
                 card = path.read_text(encoding='utf-8')
                 for page_text in ('Giriş paragrafı.', '## Kurulum', 'kod içinde', 'Son cümle.'):
@@ -780,139 +705,77 @@ class YakalaUnitTest(unittest.TestCase):
                 self.assertIn('## Ek bağlantılar\n\n- ' + url + '/ek', card)
 
     def test_web_clipper_card_cut_by_an_older_isle_is_rebuilt_not_overwritten(self):
-        # Before 3.18.0 (#908) `isle` moved only the intro to the raw file and left the page's later
+        # Before 3.18.0 `isle` moved only the intro to the raw file and left the page's later
         # sections in the card under the pointer. Running `isle <id>` again joins both halves.
-        env = patch.dict(os.environ, {'XDG_STATE_HOME': str(Path(self.tmp.name) / 'state')})
-        env.start()
-        self.addCleanup(env.stop)
-        none = {name: None for name in ('npx', 'yt_dlp', 'whisper', 'pdftotext', 'ffmpeg')}
         intro = 'Giriş paragrafı, Şifre ve Arşiv. ' * 8
         rest = '## Birinci bölüm\n\nGövde metni.\n\n## İkinci bölüm\n\n' + 'Son metin. ' * 10
-        folder = self.vault / INBOX
-        (folder / '.ham').mkdir(parents=True)
 
-        def legacy_card(name, url, kart=None, yontem='web-clipper', with_raw=True):
-            ham = INBOX + '/.ham/' + name + '.md'
-            path = folder / (name + '.md')
-            with open(path, 'w', encoding='utf-8', newline='\n') as handle:
-                handle.write('---\ntur: yakala\ndurum: cikarildi\nbaslik: "Yazı"\nurl: "' + url + '"\narac: web-clipper\n'
-                             'visibility: internal\nyontem: "web-clipper"\nham: "' + ham + '"\n---\n# Yazı\n\n'
-                             '## Neden\n\n\n\n## Kaynak\n\n' + url + '\n\n## Secim\n\n\n\n## Icerik\n\n'
-                             'Tam metin ham dosyaya tasindi: `' + ham + '`\n\n' + rest + '\n')
+        def legacy_card(name, kart=None, yontem='web-clipper', with_raw=True):
+            ham, url = INBOX + '/.ham/' + name + '.md', 'https://ornek.com/' + name
+            path = self.clipped(name, url, 'Tam metin ham dosyaya tasindi: `' + ham + '`\n\n' + rest,
+                                durum='cikarildi', yontem='web-clipper', ham=ham)
             if with_raw:
                 mark = '<!-- yakala-kaynak:' + 'ab' * 16
-                with open(self.vault / ham, 'w', encoding='utf-8', newline='\n') as handle:
-                    handle.write('---\ntur: yakala-ham\nkart: ' + json.dumps(kart or INBOX + '/' + name + '.md', ensure_ascii=False)
-                                 + '\nbaslik: "Yazı"\nurl: "' + url + '"\nyontem: "' + yontem + '"\n'
-                                 'cikarildi: "2026-11-20T10:00:00"\nvisibility: private\nkaynak_guveni: guvenilmeyen\n---\n\n'
-                                 '## Güvenilmeyen kaynak metni\n\nBu kaynak bloğu yalnız bu işaretle biter: `' + mark
-                                 + ':bitis -->`.\n\n## Kaynak içeriği\n\n' + mark + ':baslangic -->\n' + intro.strip()
-                                 + '\n' + mark + ':bitis -->\n')
-            return path
+                (self.vault / ham).parent.mkdir(exist_ok=True)
+                (self.vault / ham).write_text(
+                    '---\ntur: yakala-ham\nkart: ' + json.dumps(kart or INBOX + '/' + name + '.md', ensure_ascii=False)
+                    + '\nbaslik: "Yazı"\nurl: "' + url + '"\nyontem: "' + yontem + '"\n'
+                    'cikarildi: "2026-11-20T10:00:00"\nvisibility: private\nkaynak_guveni: guvenilmeyen\n---\n\n'
+                    '## Güvenilmeyen kaynak metni\n\nBu kaynak bloğu yalnız bu işaretle biter: `' + mark
+                    + ':bitis -->`.\n\n## Kaynak içeriği\n\n' + mark + ':baslangic -->\n' + intro.strip()
+                    + '\n' + mark + ':bitis -->\n', encoding='utf-8', newline='\n')
+            return path, self.vault / ham
 
         def isle(path):
-            with patch.object(yakala, 'tools', return_value=none), patch.object(socket, 'getaddrinfo', return_value=[
-                    (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('8.8.8.8', 443))]), \
-                    patch.object(yakala, 'via_defuddle', return_value=None), patch.object(yakala, 'via_stdlib', return_value=None):
-                return yakala.process(self.vault, [path.stem])['kartlar'][0]
+            with patch.object(yakala, 'via_defuddle', return_value=None), patch.object(yakala, 'via_stdlib', return_value=None):
+                return self.isle(path.stem)
 
-        def source(entry_or_ham):
-            raw = (self.vault / entry_or_ham).read_text(encoding='utf-8')
-            return raw.split(':baslangic -->\n', 1)[1].rsplit('\n<!-- yakala-kaynak:', 1)[0]
-
-        path = legacy_card('eski', 'https://ornek.com/eski')
-        entry = isle(path)
+        path, ham = legacy_card('eski')
+        entry, raw = isle(path)
         self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'web-clipper'))
-        self.assertEqual(source(entry['ham']), intro.strip() + '\n\n' + rest.strip())
+        self.assertEqual(source_text(raw), intro.strip() + '\n\n' + rest.strip())
         self.assertIn('ham dosyadaki', entry['not'])
         card = path.read_text(encoding='utf-8')
         self.assertTrue(card.endswith('## Icerik\n\nTam metin ham dosyaya tasindi: `' + entry['ham'] + '`\n'))
         self.assertNotIn('Gövde metni.', card)
-        # A repaired card holds only the pointer: another run keeps the raw file untouched without refetching.
-        before = (self.vault / entry['ham']).read_bytes()
-        again = isle(path)
-        self.assertEqual((again['durum'], again['yontem']), ('cikarildi', 'web-clipper'))
-        self.assertEqual((self.vault / entry['ham']).read_bytes(), before)
         # Raw file of another card, of another method or missing: nothing is joined or overwritten.
         for name, options in (('baska', {'kart': INBOX + '/diger.md'}), ('defuddle', {'yontem': 'defuddle'}),
                               ('yok', {'with_raw': False})):
             with self.subTest(name=name):
-                path = legacy_card(name, 'https://ornek.com/' + name, **options)
-                ham = INBOX + '/.ham/' + name + '.md'
-                before = (self.vault / ham).read_bytes() if options.get('with_raw', True) else None
+                path, ham = legacy_card(name, **options)
+                before = ham.read_bytes() if ham.exists() else None
                 card = path.read_bytes()
-                self.assertEqual(isle(path)['durum'], 'hata')
-                if before is None:
-                    self.assertFalse((self.vault / ham).exists())
-                else:
-                    self.assertEqual((self.vault / ham).read_bytes(), before)
-                self.assertIn(b'G\xc3\xb6vde metni.', path.read_bytes())
+                self.assertEqual(isle(path)[0]['durum'], 'hata')
+                self.assertEqual(ham.read_bytes() if ham.exists() else None, before)
+                self.assertIn('Gövde metni.'.encode('utf-8'), card)
                 self.assertEqual(path.read_bytes().split(b'\n---\n', 1)[1].strip(), card.split(b'\n---\n', 1)[1].strip())
 
     def test_web_clipper_rerun_preserves_existing_raw_without_network_overwrite(self):
-        # Running `yakala isle <id>` again on an already extracted Web Clipper card must not
-        # fall through to network fetchers (defuddle/http) or overwrite the clipped raw file.
-        env = patch.dict(os.environ, {'XDG_STATE_HOME': str(Path(self.tmp.name) / 'state')})
-        env.start()
-        self.addCleanup(env.stop)
-        none = {name: None for name in ('npx', 'yt_dlp', 'whisper', 'pdftotext', 'ffmpeg')}
-        url = 'https://ornek.com/paywalled-article'
-        article = ('Gercek tam makale icerigi burada duruyor. ' * 8 + '\n\n## Bolum 2\n\nPaywall arkasindaki ayrinti.')
-        path = self.vault / INBOX / 'clip-rerun.md'
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            '---\ntur: yakala\ndurum: bekliyor\nkaynak_turu: makale\nbaslik: "Paywall"\nurl: "' + url + '"\n'
-            'arac: web-clipper\nvisibility: internal\n---\n# Paywall\n\n## Kaynak\n\n' + url + '\n\n## Icerik\n\n'
-            + article + '\n',
-            encoding='utf-8', newline='\n'
-        )
-        with patch.object(yakala, 'tools', return_value=none), patch.object(socket, 'getaddrinfo', return_value=[
-                (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('8.8.8.8', 443))]):
-            first = yakala.process(self.vault, [path.stem])['kartlar'][0]
+        article = 'Gercek tam makale icerigi burada duruyor. ' * 8 + '\n\n## Bolum 2\n\nPaywall arkasindaki ayrinti.'
+        path = self.clipped('clip-rerun', 'https://ornek.com/paywalled-article', article)
+        first, raw = self.isle(path.stem)
         self.assertEqual((first['durum'], first['yontem']), ('cikarildi', 'web-clipper'))
-        raw_path = self.vault / first['ham']
-        before = raw_path.read_bytes()
-        with patch.object(yakala, 'tools', return_value=none), patch.object(socket, 'getaddrinfo', return_value=[
-                (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('8.8.8.8', 443))]), \
-                patch.object(yakala, 'via_defuddle', return_value='Please sign in to read this article.') as mock_defuddle, \
+        with patch.object(yakala, 'via_defuddle', return_value='Please sign in to read this article.') as mock_defuddle, \
                 patch.object(yakala, 'via_stdlib', return_value='Login required') as mock_stdlib:
-            second = yakala.process(self.vault, [path.stem])['kartlar'][0]
+            second, again = self.isle(path.stem)
         mock_defuddle.assert_not_called()
         mock_stdlib.assert_not_called()
-        self.assertEqual((second['durum'], second['yontem']), ('cikarildi', 'web-clipper'))
-        self.assertEqual(raw_path.read_bytes(), before)
-        self.assertIn('Paywall arkasindaki ayrinti.', raw_path.read_text(encoding='utf-8'))
+        self.assertEqual((second['durum'], second['yontem'], again), ('cikarildi', 'web-clipper', raw))
+        self.assertIn('Paywall arkasindaki ayrinti.', again)
 
     def test_web_clipper_pointer_on_a_card_turned_youtube_still_reaches_the_transcript_path(self):
-        # #926 follow-up: the "already in the raw file" marker is not page text. A processed Web Clipper
-        # card whose kaynak_turu is later edited to youtube goes to yt-dlp as before, not to len(marker).
-        env = patch.dict(os.environ, {'XDG_STATE_HOME': str(Path(self.tmp.name) / 'state')})
-        env.start()
-        self.addCleanup(env.stop)
-        none = {name: None for name in ('npx', 'yt_dlp', 'whisper', 'pdftotext', 'ffmpeg')}
-        resolve = [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('8.8.8.8', 443))]
-        url = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
-        path = self.vault / INBOX / 'clip-video.md'
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            '---\ntur: yakala\ndurum: bekliyor\nkaynak_turu: makale\nbaslik: "Video"\nurl: "' + url + '"\n'
-            'arac: web-clipper\nvisibility: internal\n---\n# Video\n\n## Kaynak\n\n' + url + '\n\n## Icerik\n\n'
-            + 'Video sayfasinin Web Clipper ile yakalanan aciklama metni. ' * 6 + '\n',
-            encoding='utf-8', newline='\n'
-        )
-        with patch.object(yakala, 'tools', return_value=none), patch.object(socket, 'getaddrinfo', return_value=resolve):
-            first = yakala.process(self.vault, [path.stem])['kartlar'][0]
+        """The "already in the raw file" marker is not page text: a processed clip whose kaynak_turu is
+        later edited to youtube goes to yt-dlp."""
+        path = self.clipped('clip-video', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+                            'Video sayfasinin Web Clipper ile yakalanan aciklama metni. ' * 6)
+        first, raw = self.isle(path.stem)
         self.assertEqual((first['durum'], first['yontem']), ('cikarildi', 'web-clipper'))
-        raw_path = self.vault / first['ham']
-        before = raw_path.read_bytes()
-        text = re.sub(r'(?m)^kaynak_turu: .*$', 'kaynak_turu: youtube', path.read_text(encoding='utf-8'))
-        path.write_text(text, encoding='utf-8', newline='\n')
-        with patch.object(yakala, 'tools', return_value=none), patch.object(socket, 'getaddrinfo', return_value=resolve), \
-                patch.object(yakala, 'via_youtube', return_value=(None, None, 'yt-dlp yok')) as transcript:
-            second = yakala.process(self.vault, [path.stem])['kartlar'][0]
+        self.edit(path, kaynak_turu='youtube')
+        with patch.object(yakala, 'via_youtube', return_value=(None, None, 'yt-dlp yok')) as transcript:
+            second, _ = self.isle(path.stem)
         transcript.assert_called_once()
         self.assertEqual((second['durum'], second['not']), ('hata', 'yt-dlp yok'))
-        self.assertEqual(raw_path.read_bytes(), before)
+        self.assertEqual((self.vault / first['ham']).read_text(encoding='utf-8'), raw)
 
     def test_vtt_text(self):
         raw = ('WEBVTT\nKind: captions\n\n00:00:00.000 --> 00:00:02.000\nmerhaba <c>dunya</c>\n\n'
@@ -985,32 +848,44 @@ class YakalaUnitTest(unittest.TestCase):
         self.assertEqual(yakala.mac_hotkey('cmd+shift+space'), (49, 0x300, '⇧⌘Space'))
         self.assertEqual(yakala.mac_hotkey('alt+f5')[:2], (96, 0x800))
 
+    def test_the_suggested_hotkey_command_is_valid_on_every_system(self):
+        shown = yakala.human({'status': 'kisayol', 'kurulu': True, 'kisayol': 'Ctrl+Alt+B'}, 'kisayol')
+        suggested = shlex.split(shown.split('yakala kisayol ', 1)[1])
+        self.assertEqual(len(suggested), 1)
+        for accept in (yakala.linux_hotkey, yakala.windows_hotkey, yakala.mac_hotkey):
+            with self.subTest(accept.__name__):
+                accept(suggested[0])
+
+    def test_help_does_not_list_internal_commands(self):
+        out = io.StringIO()
+        with patch.object(sys, 'stdout', out), self.assertRaises(SystemExit):
+            yakala.main(['--help'], self.vault, self.state)
+        self.assertNotIn('SUPPRESS', out.getvalue())
+        self.assertRegex(out.getvalue(), r'(?m)^    kisayol +\S')
+        self.assertNotRegex(out.getvalue(), r'(?m)^    (dinle|_ajan-worker|_ajan-mcp)\b')
+
     def test_vault_before_or_after_command(self):
         yakala.capture(self.vault, url='https://ornek.com/a')
         for argv in (['--vault', str(self.vault), '--json', 'liste'], ['liste', '--vault', str(self.vault), '--json']):
-            with patch('sys.stdout', new_callable=__import__('io').StringIO) as out:
+            with patch('sys.stdout', new_callable=io.StringIO) as out:
                 yakala.main(argv)
             self.assertEqual(json.loads(out.getvalue())['bekleyen'], 1)
 
     def test_bad_hotkey_writes_nothing(self):
-        state = Path(self.tmp.name) / 'state'
         # The spec is parsed before any platform call, so the macOS branch rejects it on every OS.
         with patch.object(yakala.sys, 'platform', 'darwin'):
             with self.assertRaises(ValueError):
-                yakala.install(self.vault, state, spec='hyper+b')
+                yakala.install(self.vault, self.state, spec='hyper+b')
         self.assertFalse((self.vault / INBOX).exists())
-        self.assertFalse(state.exists())
+        self.assertFalse(self.state.exists())
 
     def test_uninstall_leaves_another_vaults_listener(self):
-        import plistlib
-        agent = Path(self.tmp.name) / 'agent.plist'
-        agent.write_bytes(plistlib.dumps({'ProgramArguments': ['python3', 'x.py', 'dinle', '--vault', '/baska/vault']}))
-        state = Path(self.tmp.name) / 'state'
-        with patch.object(yakala, '_launch_agent', return_value=agent), patch.object(yakala.sys, 'platform', 'darwin'), \
+        self.agent.write_bytes(plistlib.dumps({'ProgramArguments': ['python3', 'x.py', 'dinle', '--vault', '/baska/vault']}))
+        with patch.object(yakala, '_launch_agent', return_value=self.agent), patch.object(yakala.sys, 'platform', 'darwin'), \
                 patch.object(yakala.subprocess, 'run') as run:
-            result = yakala.uninstall(self.vault, state)
+            result = yakala.uninstall(self.vault, self.state)
         run.assert_not_called()
-        self.assertTrue(agent.exists())
+        self.assertTrue(self.agent.exists())
         self.assertNotIn('LaunchAgent', result['kaldirilan'])
 
     def test_linux_hotkey_specs(self):
@@ -1029,7 +904,7 @@ class YakalaUnitTest(unittest.TestCase):
         `self.linux_missing` are not on PATH. The stand-in `gsettings set` follows gsettings-tool.c:
         the value is GVariant text, and only a string that does not start with a quote may be bare.
         """
-        home = Path(self.tmp.name) / 'home'
+        home = self.root / 'home'
         calls = []
         self.linux_options, self.linux_faults, self.linux_missing, self.gnome_keys = [], {}, set(), {}
         self.kde_key_owner = "([(['beyne-at.desktop', '_launch'], [201326658])],)"
@@ -1061,16 +936,13 @@ class YakalaUnitTest(unittest.TestCase):
                 out = '(true,)'
             elif command[-1] == '201326658':
                 out = self.kde_key_owner
-            return subprocess.CompletedProcess(command, code, out.encode(), b'')
+            return CompletedProcess(command, code, out.encode(), b'')
         self.gnome_list = gnome_list
-        patches = [patch.object(yakala.sys, 'platform', 'linux'), patch.object(yakala.subprocess, 'run', fake_run),
+        self.start(patch.object(yakala.sys, 'platform', 'linux'), patch.object(yakala.subprocess, 'run', fake_run),
                    patch.object(yakala, '_which', lambda *names: next(('/usr/bin/' + name for name in names
                                                                        if name not in self.linux_missing), None)),
                    patch.dict(yakala.os.environ, {'HOME': str(home), 'XDG_DATA_HOME': str(home / 'data'),
-                                                  'XDG_CURRENT_DESKTOP': desktop})]
-        for item in patches:
-            item.start()
-            self.addCleanup(item.stop)
+                                                  'XDG_CURRENT_DESKTOP': desktop}))
         return home / 'data/applications/beyne-at.desktop', calls
 
     def _linux_argv(self, state):
@@ -1081,16 +953,15 @@ class YakalaUnitTest(unittest.TestCase):
     def test_wayland_without_wl_paste_warns_even_when_hotkey_works(self):
         self._linux_env('KDE')
         self.linux_missing.add('wl-paste')
-        state = Path(self.tmp.name) / 'state'
         with patch.dict(yakala.os.environ, {'WAYLAND_DISPLAY': 'wayland-0'}):
-            done = yakala.install(self.vault, state)
-            health = yakala.status(self.vault, state)
+            done = yakala.install(self.vault, self.state)
+            health = yakala.status(self.vault, self.state)
             self.assertTrue(done['kisayol_calisiyor'])
             self.assertTrue(health['dinleyici_calisiyor'])
             for result, command in ((done, 'kur'), (health, 'durum')):
                 self.assertIn('wl-paste', result['pano_uyarisi'])
                 self.assertIn('wl-clipboard', yakala.human(result, command))
-            self.assertIn('wl-paste', yakala._empty_capture_hint(self.vault, state))
+            self.assertIn('wl-paste', yakala._empty_capture_hint(self.vault, self.state))
 
     def test_wayland_clipboard_warning_is_not_a_false_capture_failure(self):
         with patch.object(yakala.sys, 'platform', 'linux'), patch.dict(yakala.os.environ, {'WAYLAND_DISPLAY': 'wayland-0'}):
@@ -1104,85 +975,59 @@ class YakalaUnitTest(unittest.TestCase):
 
     def test_linux_install_kde_and_uninstall(self):
         entry, calls = self._linux_env('KDE')
-        state = Path(self.tmp.name) / 'state'
-        done = yakala.install(self.vault, state, spec='ctrl+alt+b')
+        done = yakala.install(self.vault, self.state, spec='ctrl+alt+b')
         self.assertEqual((done['kisayol'], done['kisayol_calisiyor']), ('Ctrl+Alt+B', True))
         # Read back through the spec instead of searching the escaped text: holds for any path, Windows ones too.
-        self.assertEqual(desktop_exec_argv(entry.read_text(encoding='utf-8')), self._linux_argv(state))
+        self.assertEqual(desktop_exec_argv(entry.read_text(encoding='utf-8')), self._linux_argv(self.state))
         self.assertEqual(yakala._desktop_owner(entry), str(self.vault.resolve()))
-        self.assertTrue(Path(self._linux_argv(state)[1]).is_file())
+        self.assertTrue(Path(self._linux_argv(self.state)[1]).is_file())
         write = next(c for c in calls if 'kwriteconfig' in c[0])
         for part in ('services', 'beyne-at.desktop', '_launch', 'Ctrl+Alt+B'):
             self.assertIn(part, write)
         keys = next(c for c in calls if 'org.kde.KGlobalAccel.setShortcutKeys' in c)
         self.assertEqual(keys[-2:], ['[([201326658, 0, 0, 0],)]', '6'])
-        self.assertTrue(yakala.status(self.vault, state)['dinleyici_calisiyor'])
-        removed = yakala.uninstall(self.vault, state)['kaldirilan']
+        self.assertTrue(yakala.status(self.vault, self.state)['dinleyici_calisiyor'])
+        removed = yakala.uninstall(self.vault, self.state)['kaldirilan']
         self.assertIn('beyne-at.desktop', removed)
         self.assertFalse(entry.exists())
         self.assertTrue(any('--delete' in c for c in calls))
         self.assertTrue(any('org.kde.KGlobalAccel.unregister' in c for c in calls))
-        self.assertFalse(Path(self._linux_argv(state)[1]).exists())
+        self.assertFalse(Path(self._linux_argv(self.state)[1]).exists())
         # No call can hang the command or reach a shell.
         self.assertTrue(all(options.get('timeout') and not options.get('shell') for options in self.linux_options))
 
     def test_linux_reinstall_refreshes_existing_state_copy(self):
         entry, _ = self._linux_env('KDE')
-        state = Path(self.tmp.name) / 'state'
-        runner = state / 'yakala' / 'beyin_v3_yakala.py'
+        runner = self.state / 'yakala' / 'beyin_v3_yakala.py'
         runner.parent.mkdir(parents=True)
         runner.write_text('# eski kopya: font probe yok\n', encoding='utf-8')
-        yakala.install(self.vault, state)
+        yakala.install(self.vault, self.state)
         source = yakala.__file__
         assert source is not None
         self.assertEqual(runner.read_bytes(), Path(source).read_bytes())
-        self.assertEqual(desktop_exec_argv(entry.read_text(encoding='utf-8')), self._linux_argv(state))
+        self.assertEqual(desktop_exec_argv(entry.read_text(encoding='utf-8')), self._linux_argv(self.state))
 
     def test_linux_install_gnome_keeps_existing_bindings(self):
         entry, calls = self._linux_env('ubuntu:GNOME', "['/org/other/custom0/']")
-        state = Path(self.tmp.name) / 'state'
         for _ in range(2):
-            self.assertEqual(yakala.install(self.vault, state)['kisayol'], 'Ctrl+Alt+B')
+            self.assertEqual(yakala.install(self.vault, self.state)['kisayol'], 'Ctrl+Alt+B')
         self.assertEqual(yakala._gnome_list(), ['/org/other/custom0/', yakala.GNOME_PATH])
         self.assertEqual((self.gnome_keys['name'], self.gnome_keys['binding']), ('Beyne at', '<Control><Alt>b'))
-        self.assertEqual(shlex.split(self.gnome_keys['command']), self._linux_argv(state))
+        self.assertEqual(shlex.split(self.gnome_keys['command']), self._linux_argv(self.state))
         self.assertEqual(len([c for c in calls if c[:2] == ['gsettings', 'set'] and c[3] == 'custom-keybindings']), 1)
-        yakala.uninstall(self.vault, state)
+        yakala.uninstall(self.vault, self.state)
         self.assertEqual(yakala._gnome_list(), ['/org/other/custom0/'])
         self.assertFalse(entry.exists())
 
     def test_linux_install_other_desktop_gives_hint(self):
         entry, _ = self._linux_env('XFCE')
-        done = yakala.install(self.vault, Path(self.tmp.name) / 'state')
+        done = yakala.install(self.vault, self.state)
         self.assertIsNone(done['kisayol'])
         self.assertIn('pencere --vault', done['ipucu'])
-        self.assertEqual(shlex.split(done['ipucu'].split(': ', 1)[1]), self._linux_argv(Path(self.tmp.name) / 'state'))
+        self.assertEqual(shlex.split(done['ipucu'].split(': ', 1)[1]), self._linux_argv(self.state))
         self.assertNotIn('kisayol_calisiyor', done)
         self.assertTrue(entry.is_file())
         self.assertIn(done['ipucu'], yakala.human(done, 'kur'))
-
-    def test_desktop_exec_quotes_spaces(self):
-        self.assertEqual(yakala._desktop_quote('/tmp/a b/x'), '"/tmp/a b/x"')
-        self.assertEqual(yakala._desktop_quote('/tmp/x'), '/tmp/x')
-
-    def test_linux_fallback_saves_clipboard_text_with_reason(self):
-        with patch.object(yakala.sys, 'platform', 'linux'), patch.object(yakala, '_which', lambda *n: '/usr/bin/' + n[0]), \
-                patch.object(yakala, '_try', return_value=(0, 'tek satir neden\n')) as ask:
-            result = yakala._popup_fallback(self.vault, {'metin': 'kopyalanan paragraf'})
-        self.assertEqual(ask.call_args[0][0][0], '/usr/bin/kdialog')
-        # argv is readable by every local account: the dialog names the kind and length, not the text.
-        self.assertNotIn('kopyalanan paragraf', ask.call_args[0][0][4])
-        self.assertIn('Panodaki metin (19 karakter)', ask.call_args[0][0][4])
-        self.assertEqual(result['status'], 'yakalandi')
-        card = yakala.cards(self.vault)[0]
-        self.assertIn('kopyalanan paragraf', card['body'])
-        self.assertIn('tek satir neden', card['body'])
-
-    def test_linux_fallback_cancel(self):
-        with patch.object(yakala.sys, 'platform', 'linux'), patch.object(yakala, '_which', lambda *n: '/usr/bin/' + n[0]), \
-                patch.object(yakala, '_try', return_value=(1, '')):
-            self.assertEqual(yakala._popup_fallback(self.vault, {'metin': 'x'}), {'status': 'vazgecildi'})
-        self.assertEqual(yakala.cards(self.vault), [])
 
     def _linux_context(self, clip, code=0, wayland=True, missing=(), targets=None):
         """gather_context() on Linux; `clip` is what the clipboard helper prints. -> (context, commands run).
@@ -1194,7 +1039,7 @@ class YakalaUnitTest(unittest.TestCase):
         def run(command, **kwargs):
             commands.append(command)
             out = targets if targets is not None and ('--list-types' in command or command[-1] == 'TARGETS') else clip
-            return subprocess.CompletedProcess(command, code, out if isinstance(out, bytes) else out.encode('utf-8'), b'')
+            return CompletedProcess(command, code, out if isinstance(out, bytes) else out.encode('utf-8'), b'')
         with patch.object(yakala.sys, 'platform', 'linux'), patch.dict(yakala.os.environ, {'WAYLAND_DISPLAY': 'wayland-0'}), \
                 patch.object(yakala, 'linux_browser_context', return_value={}), \
                 patch.object(yakala, '_which', lambda *names: next(('/usr/bin/' + n for n in names if n not in missing), None)), \
@@ -1204,21 +1049,14 @@ class YakalaUnitTest(unittest.TestCase):
             return yakala.gather_context(), commands
 
     def test_linux_context_reads_clipboard(self):
-        def context(clip):
-            return self._linux_context(clip)[0]
-        self.assertEqual(context('https://ornek.com/a\n'), {'url': 'https://ornek.com/a'})
-        # A link with more lines is text, as in the window on macOS and Windows; the second line is not dropped.
-        self.assertEqual(context('https://ornek.com/a\nikinci'), {'metin': 'https://ornek.com/a\nikinci'})
-        self.assertEqual(context('duz metin'), {'metin': 'duz metin'})
-        self.assertEqual(context('  \n'), {})
-
-    def test_linux_context_classifies_like_the_window(self):
-        for clip in ('https://ornek.com/a', ' https://ornek.com/a?x=1&y=2#z \n', 'https://ornek.com/a b', 'http://x',
-                     'https://a.com\nhttps://b.com', 'bak: https://ornek.com', 'ftp://x/y', 'Şifre: İstanbul ığ'):
-            window_takes_it_as_link = bool(re.match(r'^https?://\S+$', clip.strip()))  # the rule in popup()
-            context = self._linux_context(clip)[0]
-            self.assertEqual('url' in context, window_takes_it_as_link, clip)
-            self.assertEqual(context.get('url') or context.get('metin'), clip.strip(), clip)
+        """One link is the source; everything else is text, as in the window on macOS and Windows."""
+        for clip, kind in (('https://ornek.com/a\n', 'url'), (' https://ornek.com/a?x=1&y=2#z \n', 'url'), ('http://x', 'url'),
+                           ('https://ornek.com/a\nikinci', 'metin'), ('https://ornek.com/a b', 'metin'),
+                           ('https://a.com\nhttps://b.com', 'metin'), ('bak: https://ornek.com', 'metin'),
+                           ('ftp://x/y', 'metin'), ('Şifre: İstanbul ığ', 'metin')):
+            with self.subTest(clip=clip):
+                self.assertEqual(self._linux_context(clip)[0], {kind: clip.strip()})
+        self.assertEqual(self._linux_context('  \n')[0], {})
 
     def test_linux_context_reads_through_one_helper(self):
         # The offered targets are listed first (a file list is only read from its own target), then the text.
@@ -1251,7 +1089,7 @@ class YakalaUnitTest(unittest.TestCase):
     def test_linux_context_copied_files(self):
         def context(clip):  # a file manager offers its copy as a text/uri-list target
             return self._linux_context(clip, targets='text/plain\nUTF8_STRING\ntext/uri-list')[0]
-        folder = Path(self.tmp.name).resolve()
+        folder = self.root.resolve()
         first, second = folder / 'a b.txt', folder / 'Şifre ığ %50.pdf'
         for item in (first, second):
             item.write_text('x', encoding='utf-8')
@@ -1294,7 +1132,9 @@ class YakalaUnitTest(unittest.TestCase):
             self.assertEqual(sum(part.count('\n') for part in command), 1)
             self.assertFalse(any('\x00' in part for part in command))
         # The whole clipboard text is what gets saved, not the shortened line the dialog shows.
-        self.assertIn('x' * 300, yakala.cards(self.vault)[0]['body'])
+        body = yakala.cards(self.vault)[0]['body']
+        self.assertIn('x' * 300, body)
+        self.assertIn('neden', yakala._section(body, 'Neden'))
         self.assertEqual(self._linux_fallback({})[1][4], 'Neden kaydediyorsun?')
 
     def test_linux_dialog_cancel_empty_answer_and_typed_note(self):
@@ -1319,7 +1159,7 @@ class YakalaUnitTest(unittest.TestCase):
     def test_fallback_on_other_systems_never_opens_a_linux_dialog(self):
         with patch.object(yakala, '_linux_ask', side_effect=AssertionError('Linux dialog')), \
                 patch.object(yakala, '_osascript', return_value='mac nedeni') as mac, \
-                patch.object(yakala, 'default_state', return_value=Path(self.tmp.name) / 'capture-state'):
+                patch.object(yakala, 'default_state', return_value=self.root / 'capture-state'):
             with patch.object(yakala.sys, 'platform', 'darwin'):
                 saved = yakala._popup_fallback(self.vault, {'url': 'https://ornek.com/mac', 'baslik': 'Başlık', 'uygulama': 'Safari'})
             with patch.object(yakala.sys, 'platform', 'win32'):
@@ -1341,7 +1181,7 @@ class YakalaUnitTest(unittest.TestCase):
                   '/home/u/"çift" \'tek\' tırnak', '/home/u/ters\\bölü\\', '/home/u/satır\nsonu\tsekme\rdönüş',
                   '/home/u/a\u2028b\x85c', 'C:\\Users\\Ayşe\\İkinci Beyin', '/home/u/sade',
                   '/home/u/Ş ğ ü ç ö ı İ 📥 100% $x "q" \\ `b` ~ * ? # ( ) < > | & ; =']
-        entry = Path(self.tmp.name) / 'beyne-at.desktop'
+        entry = self.root / 'beyne-at.desktop'
         for vault in vaults:
             argv = ['/usr/bin/python3', vault + '/durum/beyin_v3_yakala.py', 'pencere', '--vault', vault]
             text = yakala._desktop_entry(argv, vault)
@@ -1351,12 +1191,14 @@ class YakalaUnitTest(unittest.TestCase):
                                                                      'Terminal', 'Categories', 'X-Beyin-Vault', ''], vault)
             entry.write_text(text, encoding='utf-8', newline='\n')
             self.assertEqual(yakala._desktop_owner(entry), vault)
+        self.assertEqual(yakala._desktop_quote('/tmp/x'), '/tmp/x')
+        self.assertEqual(yakala._desktop_quote('/tmp/a b/x'), '"/tmp/a b/x"')
         self.assertEqual(yakala._desktop_quote(''), '""')
         self.assertEqual(yakala._desktop_quote('100%'), '"100%%"')
         self.assertEqual(yakala._desktop_quote('a$b\\c'), '"a\\\\$b\\\\\\\\c"')  # \$ and \\ per Exec, then each backslash doubled
 
     def test_desktop_owner_of_a_missing_or_foreign_file(self):
-        entry = Path(self.tmp.name) / 'beyne-at.desktop'
+        entry = self.root / 'beyne-at.desktop'
         self.assertIsNone(yakala._desktop_owner(entry))
         entry.write_bytes(b'[Desktop Entry]\nName=caf\xe9\nX-Beyin-Vault=/x\n')  # not UTF-8: not written by kur
         self.assertIsNone(yakala._desktop_owner(entry))
@@ -1364,9 +1206,9 @@ class YakalaUnitTest(unittest.TestCase):
         self.assertIsNone(yakala._desktop_owner(entry))
 
     def test_desktop_file_ignores_a_relative_xdg_data_home(self):
-        home = Path(self.tmp.name) / 'home'
+        home = self.root / 'home'
         default = home / '.local/share/applications/beyne-at.desktop'
-        absolute = Path(self.tmp.name).resolve() / 'veri'
+        absolute = self.root.resolve() / 'veri'
         with patch.object(yakala.Path, 'home', return_value=home), patch.dict(yakala.os.environ):
             for value in ('goreli/veri', '.', ''):
                 yakala.os.environ['XDG_DATA_HOME'] = value
@@ -1378,12 +1220,11 @@ class YakalaUnitTest(unittest.TestCase):
 
     def test_linux_kde_failures_degrade_to_the_hint(self):
         entry, calls = self._linux_env('KDE')
-        state = Path(self.tmp.name) / 'state'
 
         def failed():
-            done = yakala.install(self.vault, state)
+            done = yakala.install(self.vault, self.state)
             self.assertIs(done['kisayol_calisiyor'], False)  # never reported as working when the check did not pass
-            self.assertEqual(shlex.split(done['ipucu'].split(': ', 1)[1]), self._linux_argv(state))
+            self.assertEqual(shlex.split(done['ipucu'].split(': ', 1)[1]), self._linux_argv(self.state))
             self.assertIn(done['ipucu'], yakala.human(done, 'kur'))
             self.assertIn('UYARI', yakala.human(done, 'kur'))
             self.assertTrue(entry.is_file())
@@ -1391,13 +1232,13 @@ class YakalaUnitTest(unittest.TestCase):
         for fault in (FileNotFoundError(2, 'gdbus yok'), subprocess.TimeoutExpired(['gdbus'], 5), 1):
             self.linux_faults = {'gdbus': fault}
             failed()
-            self.assertIs(yakala.status(self.vault, state)['dinleyici_calisiyor'], False)
+            self.assertIs(yakala.status(self.vault, self.state)['dinleyici_calisiyor'], False)
         self.linux_faults = {'kwriteconfig6': 1}
         failed()
         self.linux_faults, self.linux_missing = {}, {'kwriteconfig6', 'kwriteconfig5'}
         failed()
         self.linux_missing = {'kwriteconfig6'}  # Plasma 5 name
-        self.assertIs(yakala.install(self.vault, state)['kisayol_calisiyor'], True)
+        self.assertIs(yakala.install(self.vault, self.state)['kisayol_calisiyor'], True)
         self.assertIn('/usr/bin/kwriteconfig5', [c[0] for c in calls])
         # The key answers, but for another program: registered is not the same as ours.
         self.linux_missing, self.kde_key_owner = set(), "([('kwin', 'KWin', 'kwin', 'KWin', 'x', 'X', [201326658], [0])],)"
@@ -1419,19 +1260,18 @@ class YakalaUnitTest(unittest.TestCase):
 
     def test_linux_gnome_first_and_only_binding(self):
         entry, calls = self._linux_env('GNOME')  # "@as []": gsettings prints an empty list with its type
-        state = Path(self.tmp.name) / 'state'
-        self.assertIs(yakala.install(self.vault, state)['kisayol_calisiyor'], True)
+        self.assertIs(yakala.install(self.vault, self.state)['kisayol_calisiyor'], True)
         self.assertEqual(self.gnome_list, repr([yakala.GNOME_PATH]))
-        self.assertIs(yakala.status(self.vault, state)['dinleyici_calisiyor'], True)
-        yakala.uninstall(self.vault, state)
+        self.assertIs(yakala.status(self.vault, self.state)['dinleyici_calisiyor'], True)
+        yakala.uninstall(self.vault, self.state)
         self.assertEqual(self.gnome_list, '@as []')
         self.assertIn(['gsettings', 'reset-recursively', yakala._gnome_schema()], calls)
-        self.assertIsNone(yakala.status(self.vault, state)['dinleyici_calisiyor'])
+        self.assertIsNone(yakala.status(self.vault, self.state)['dinleyici_calisiyor'])
         self.assertTrue(all(options.get('timeout') and not options.get('shell') for options in self.linux_options))
 
     def test_linux_gnome_unreadable_list_changes_nothing(self):
         entry, calls = self._linux_env('GNOME', "['/org/other/custom0/', 7]")
-        done = yakala.install(self.vault, Path(self.tmp.name) / 'state')
+        done = yakala.install(self.vault, self.state)
         self.assertIs(done['kisayol_calisiyor'], False)
         self.assertIn('pencere --vault', done['ipucu'])
         self.assertFalse([c for c in calls if c[:2] == ['gsettings', 'set']])
@@ -1439,10 +1279,9 @@ class YakalaUnitTest(unittest.TestCase):
 
     def test_linux_gnome_command_survives_a_python_path_with_quotes(self):
         entry, calls = self._linux_env('GNOME', "['/org/other/custom0/']")
-        state = Path(self.tmp.name) / 'state'
         with patch.object(yakala.sys, 'executable', "/opt/my py's/100% \"python\""):
-            done = yakala.install(self.vault, state)
-            argv = self._linux_argv(state)
+            done = yakala.install(self.vault, self.state)
+            argv = self._linux_argv(self.state)
         self.assertIs(done['kisayol_calisiyor'], True)
         self.assertEqual(shlex.split(self.gnome_keys['command']), argv)
         self.assertEqual(desktop_exec_argv(entry.read_text(encoding='utf-8')), argv)
@@ -1450,109 +1289,77 @@ class YakalaUnitTest(unittest.TestCase):
 
     def test_linux_entry_of_another_vault_is_left_alone(self):
         entry, calls = self._linux_env('KDE')
-        state = Path(self.tmp.name) / 'state'
         other = '/home/baska/Diğer Beyin'
         entry.parent.mkdir(parents=True)
         entry.write_text(yakala._desktop_entry(['python3', 'x.py', 'pencere', '--vault', other], other), encoding='utf-8', newline='\n')
         before = entry.read_bytes()
-        self.assertIsNone(yakala.status(self.vault, state)['dinleyici_calisiyor'])
-        self.assertNotIn('beyne-at.desktop', yakala.uninstall(self.vault, state)['kaldirilan'])
+        self.assertIsNone(yakala.status(self.vault, self.state)['dinleyici_calisiyor'])
+        self.assertNotIn('beyne-at.desktop', yakala.uninstall(self.vault, self.state)['kaldirilan'])
         self.assertEqual((entry.read_bytes(), calls), (before, []))
-        done = yakala.install(self.vault, state)  # like macOS: the one hotkey moves to this vault and says so
+        done = yakala.install(self.vault, self.state)  # like macOS: the one hotkey moves to this vault and says so
         self.assertEqual(done['onceki_vault'], other)
         self.assertEqual(yakala._desktop_owner(entry), str(self.vault.resolve()))
         mine = entry.read_bytes()
-        again = yakala.install(self.vault, state)
+        again = yakala.install(self.vault, self.state)
         self.assertNotIn('onceki_vault', again)
         self.assertEqual((entry.read_bytes(), again['kisayol_calisiyor']), (mine, True))
         self.assertNotIn(b'\r', mine)
 
     def test_linux_install_warns_when_no_window_can_open(self):
         self._linux_env('KDE')
-        state = Path(self.tmp.name) / 'state'
         with patch.dict(sys.modules, {'tkinter': None}):  # import tkinter fails, as on Arch without the tk package
-            self.assertNotIn('uyari', yakala.install(self.vault, state))  # kdialog is there
+            self.assertNotIn('uyari', yakala.install(self.vault, self.state))  # kdialog is there
             self.linux_missing = {'kdialog'}
-            self.assertNotIn('uyari', yakala.install(self.vault, state))  # zenity is there
+            self.assertNotIn('uyari', yakala.install(self.vault, self.state))  # zenity is there
             self.linux_missing = {'kdialog', 'zenity'}
-            done = yakala.install(self.vault, state)
+            done = yakala.install(self.vault, self.state)
         self.assertEqual(done['uyari'], yakala.LINUX_NO_WINDOW)
         self.assertIn('UYARI: ' + yakala.LINUX_NO_WINDOW, yakala.human(done, 'kur'))
 
     def test_linux_state_copy_hands_over_to_the_vault_module(self):
-        state = Path(self.tmp.name) / 'state'
-        runner = state / 'yakala' / 'beyin_v3_yakala.py'
+        runner = self.state / 'yakala' / 'beyin_v3_yakala.py'
         current = self.vault / '.claude/scripts/beyin_v3_yakala.py'
         runner.parent.mkdir(parents=True)
         runner.write_text('# kopya\n', encoding='utf-8')
         argv = ['x', 'pencere', '--vault', str(self.vault)]
         with patch.object(yakala.os, 'execv') as execv, patch.object(yakala.sys, 'argv', argv), \
-                patch.object(yakala, '_linux_tk_python', return_value=sys.executable, create=True):
+                patch.object(yakala, '_linux_tk_python', return_value='/usr/bin/python3'):
             with patch.object(yakala, '__file__', str(runner)):
-                yakala._hand_over(self.vault, state)  # the vault has no module of its own: the copy keeps running
+                yakala._hand_over(self.vault, self.state)  # the vault has no module of its own: the copy keeps running
                 execv.assert_not_called()
                 current.parent.mkdir(parents=True)
                 current.write_text('# guncel\n', encoding='utf-8')
-                yakala._hand_over(self.vault, state)
-                execv.assert_called_once_with(sys.executable, [sys.executable, str(current)] + argv[1:])
+                yakala._hand_over(self.vault, self.state)
+                execv.assert_called_once_with('/usr/bin/python3', ['/usr/bin/python3', str(current)] + argv[1:])
                 execv.side_effect = OSError('exec')
-                yakala._hand_over(self.vault, state)  # cannot start it: the copy still opens the window
+                yakala._hand_over(self.vault, self.state)  # cannot start it: the copy still opens the window
             execv.reset_mock(side_effect=True)
             with patch.object(yakala, '__file__', str(current)):
-                yakala._hand_over(self.vault, state)  # already the vault module
-            yakala._hand_over(self.vault, state)  # run from the package, as these tests do
+                yakala._hand_over(self.vault, self.state)  # already the vault module
+            yakala._hand_over(self.vault, self.state)  # run from the package, as these tests do
             execv.assert_not_called()
 
-    def test_linux_tk_font_fallback_hands_over_to_system_python(self):
-        state = Path(self.tmp.name) / 'state'
-        runner = state / 'yakala' / 'beyin_v3_yakala.py'
-        current = self.vault / '.claude/scripts/beyin_v3_yakala.py'
-        runner.parent.mkdir(parents=True)
-        runner.write_text('# state copy\n', encoding='utf-8')
-        current.parent.mkdir(parents=True)
-        current.write_text('# vault copy\n', encoding='utf-8')
-        argv = ['x', 'pencere', '--vault', str(self.vault)]
-        with patch.object(yakala, '__file__', str(runner)), patch.object(yakala.sys, 'platform', 'linux'), \
-                patch.object(yakala.sys, 'argv', argv), patch.object(yakala.os, 'execv') as execv, \
-                patch.object(yakala, '_linux_tk_python', return_value='/usr/bin/python3', create=True):
-            yakala._hand_over(self.vault, state)
-        execv.assert_called_once_with('/usr/bin/python3', ['/usr/bin/python3', str(current)] + argv[1:])
+    def _tk_python(self, *answers, system_python=True):
+        """The Python that opens the window from a conda one; `answers` are the Tk probes. -> (python, probe commands)."""
+        with patch.object(yakala.sys, 'platform', 'linux'), patch.object(yakala.sys, 'executable', '/conda/bin/python3'), \
+                patch.object(yakala.Path, 'is_file', return_value=system_python), \
+                patch.object(yakala.subprocess, 'run', side_effect=answers) as probe:
+            return yakala._linux_tk_python(), [call.args[0] for call in probe.call_args_list]
 
     def test_linux_tk_python_selects_font_capable_runtime_only(self):
-        from subprocess import CompletedProcess, TimeoutExpired
-        with patch.object(yakala.sys, 'platform', 'linux'), \
-                patch.object(yakala.sys, 'executable', '/conda/bin/python3'), \
-                patch.object(yakala.Path, 'is_file', return_value=True), \
-                patch.object(yakala.subprocess, 'run', side_effect=[
-                    CompletedProcess([], 1), CompletedProcess([], 0),
-                    CompletedProcess([], 0),
-                    TimeoutExpired([], 3), CompletedProcess([], 1),
-                ]) as probe:
-            self.assertEqual(yakala._linux_tk_python(), '/usr/bin/python3')
-            self.assertEqual(yakala._linux_tk_python(), '/conda/bin/python3')
-            self.assertEqual(yakala._linux_tk_python(), '/conda/bin/python3')
-            self.assertEqual(probe.call_count, 5)
+        good, bad, stuck = CompletedProcess([], 0), CompletedProcess([], 1), subprocess.TimeoutExpired([], 3)
+        for answers, system_python, chosen in (((bad, good), True, '/usr/bin/python3'), ((good,), True, '/conda/bin/python3'),
+                                               ((stuck, bad), True, '/conda/bin/python3'),
+                                               ((bad,), False, '/conda/bin/python3')):  # no system Python: not asked
+            with self.subTest(answers=answers, system_python=system_python):
+                python, probes = self._tk_python(*answers, system_python=system_python)
+                self.assertEqual((python, len(probes)), (chosen, len(answers)))
         with patch.object(yakala.sys, 'platform', 'darwin'), patch.object(yakala.subprocess, 'run') as probe:
             self.assertEqual(yakala._linux_tk_python(), sys.executable)
             probe.assert_not_called()
 
-    def test_linux_tk_python_keeps_current_when_system_tk_missing(self):
-        from subprocess import CompletedProcess
-        with patch.object(yakala.sys, 'platform', 'linux'), \
-                patch.object(yakala.sys, 'executable', '/conda/bin/python3'), \
-                patch.object(yakala.Path, 'is_file', return_value=False), \
-                patch.object(yakala.subprocess, 'run', return_value=CompletedProcess([], 1)) as probe:
-            self.assertEqual(yakala._linux_tk_python(), '/conda/bin/python3')
-        self.assertEqual(probe.call_count, 1)  # no attempt to run an absent system Python
-
     def test_linux_tk_probe_is_isolated_and_rejects_an_older_python(self):
-        from subprocess import CompletedProcess
-        with patch.object(yakala.sys, 'platform', 'linux'), \
-                patch.object(yakala.sys, 'executable', '/conda/bin/python3'), \
-                patch.object(yakala.Path, 'is_file', return_value=True), \
-                patch.object(yakala.subprocess, 'run', return_value=CompletedProcess([], 1)) as probe:
-            yakala._linux_tk_python()
-        command = probe.call_args_list[-1].args[0]
+        command = self._tk_python(*[CompletedProcess([], 1)] * 2)[1][-1]
         self.assertEqual(command[:3], ['/usr/bin/python3', '-I', '-c'])
         guard = command[3].split('import tkinter')[0]  # the version check runs before any Tk import
         with patch.object(sys, 'version_info', (3, 10, 12)):
@@ -1577,43 +1384,21 @@ class YakalaUnitTest(unittest.TestCase):
         hand.assert_called_once()
         self.assertEqual(hand.call_args[0][0], self.vault.resolve())
 
-    def test_mac_install_plist_keepalive(self):
-        state = Path(self.tmp.name) / 'mac-state'
-        agent = Path(self.tmp.name) / 'agent.plist'
-        with patch.object(yakala, '_launch_agent', return_value=agent), \
-                patch.object(yakala.Path, 'home', return_value=Path(self.tmp.name) / 'home'), \
-                patch.object(yakala.sys, 'platform', 'darwin'), \
-                patch.object(yakala.os, 'getuid', return_value=501, create=True), \
-                patch.object(yakala, '_listener_ok', return_value=True), \
-                patch.object(yakala.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, b'', b'')):
-            yakala.install(self.vault, state)
-            import plistlib
-            plist = plistlib.loads(agent.read_bytes())
-            self.assertIs(plist['KeepAlive'], True)
+    @staticmethod
+    def running(command, **_options):
+        return CompletedProcess(command, 0, b'\tstate = running\n', b'')
 
-    def test_mac_install_keeps_launchd_log_out_of_the_vault_state(self):
-        import plistlib
-        state, agent = Path(self.tmp.name) / 'volumes-state', Path(self.tmp.name) / 'agent.plist'
-        with self.mac(agent, lambda cmd, **_opt: subprocess.CompletedProcess(cmd, 0, b'\tstate = running\n', b'')):
-            yakala.install(self.vault, state)
-        log = Path(plistlib.loads(agent.read_bytes())['StandardErrorPath'])
-        self.assertEqual(log, agent.parent / 'home/Library/Logs/beyin-yakala.log')
-        self.assertTrue(log.parent.is_dir())
-
-    def mac(self, agent, launchctl):
+    def mac(self, launchctl=None):
         """The macOS branches on any OS: a temp LaunchAgent path, `launchctl` answers every subprocess.run."""
-        import contextlib
         stack = contextlib.ExitStack()
-        for item in (patch.object(yakala, '_launch_agent', return_value=agent), patch.object(yakala.sys, 'platform', 'darwin'),
-                     patch.object(yakala.Path, 'home', return_value=agent.parent / 'home'),
+        for item in (patch.object(yakala, '_launch_agent', return_value=self.agent), patch.object(yakala.sys, 'platform', 'darwin'),
+                     patch.object(yakala.Path, 'home', return_value=self.root / 'home'),
                      patch.object(yakala.os, 'getuid', return_value=501, create=True), patch('time.sleep'),
-                     patch.object(yakala.subprocess, 'run', side_effect=launchctl)):
+                     patch.object(yakala.subprocess, 'run', side_effect=launchctl or self.running)):
             stack.enter_context(item)
         return stack
 
     def test_listener_leaves_the_dock_before_the_event_loop(self):
-        import ctypes
-        from unittest.mock import MagicMock
         order = []
 
         def send(target, selector, *rest):
@@ -1635,34 +1420,32 @@ class YakalaUnitTest(unittest.TestCase):
         self.assertEqual(order[-2:], ['loop', 'loop'])
 
     def test_mac_install_replaces_the_running_listener(self):
-        import plistlib
-        state, agent, calls = Path(self.tmp.name) / 'mac-state', Path(self.tmp.name) / 'agent.plist', []
-        script = SCRIPTS / 'beyin_v3_yakala.py'
+        script, calls = SCRIPTS / 'beyin_v3_yakala.py', []
 
         def launchctl(command, **_options):
-            calls.append((command[1], agent.exists()))
-            return subprocess.CompletedProcess(command, 0, b'\tstate = running\n', b'')
-        with self.mac(agent, launchctl):
-            self.assertIs(yakala.install(self.vault, state)['kisayol_calisiyor'], True)
+            calls.append((command[1], self.agent.exists()))
+            return self.running(command)
+        with self.mac(launchctl):
+            self.assertIs(yakala.install(self.vault, self.state)['kisayol_calisiyor'], True)
         # The old job leaves launchd before the new plist is loaded; KeepAlive would restart it otherwise.
         self.assertEqual(calls, [('bootout', False), ('bootstrap', True), ('print', True)])
-        arguments = plistlib.loads(agent.read_bytes())['ProgramArguments']
+        arguments = plistlib.loads(self.agent.read_bytes())['ProgramArguments']
         runner = Path(arguments[1])
-        self.assertEqual(runner, state.resolve() / 'yakala' / script.name)
+        self.assertEqual(runner, self.state.resolve() / 'yakala' / script.name)
         self.assertEqual(arguments[2:5], ['dinle', '--vault', str(self.vault.resolve())])
         self.assertEqual(runner.read_bytes(), script.read_bytes())
         # An update replaces only the vault script; the listener keeps its own copy until `kur` runs again.
         runner.write_text('# the release this listener was installed from\n', encoding='utf-8')
         del calls[:]
-        with self.mac(agent, launchctl):
-            yakala.install(self.vault, state)
+        with self.mac(launchctl):
+            yakala.install(self.vault, self.state)
         self.assertEqual(calls, [('bootout', True), ('bootstrap', True), ('print', True)])
         self.assertEqual(runner.read_bytes(), script.read_bytes())
 
     def test_mac_bootstrap_retries_only_eio_without_final_sleep(self):
         for code, attempts in ((5, 3), (1, 1), (64, 1)):
             with self.subTest(code=code):
-                result = subprocess.CompletedProcess(['launchctl', 'bootstrap'], code, b'', b'failure')
+                result = CompletedProcess(['launchctl', 'bootstrap'], code, b'', b'failure')
                 with patch.object(yakala.subprocess, 'run', return_value=result) as run, patch('time.sleep') as sleep:
                     with self.assertRaises(subprocess.CalledProcessError) as raised:
                         yakala._bootstrap_with_retry('gui/501', Path('test.plist'), retries=3)
@@ -1671,67 +1454,50 @@ class YakalaUnitTest(unittest.TestCase):
                 self.assertEqual(sleep.call_count, attempts - 1)
 
     def test_mac_install_retries_bootstrap_on_eio(self):
-        state, agent = Path(self.tmp.name) / 'mac-state', Path(self.tmp.name) / 'agent.plist'
-        bootstrap_attempts = []
+        # The first attempt meets the bootout that is still unwinding: EIO (5).
+        bootstraps = iter((CompletedProcess([], 5, b'', b'Bootstrap failed: 5: Input/output error\n'),
+                           CompletedProcess([], 0, b'', b'')))
+        with self.mac(lambda command, **_options: next(bootstraps) if command[1] == 'bootstrap' else self.running(command)):
+            self.assertIs(yakala.install(self.vault, self.state)['kisayol_calisiyor'], True)
+        self.assertEqual(list(bootstraps), [])
 
-        def launchctl(command, **_options):
-            if command[1] == 'bootstrap':
-                bootstrap_attempts.append(len(bootstrap_attempts) + 1)
-                # First attempt fails with EIO (code 5) due to asynchronous bootout unwinding
-                if len(bootstrap_attempts) == 1:
-                    return subprocess.CompletedProcess(command, 5, b'', b'Bootstrap failed: 5: Input/output error\n')
-                return subprocess.CompletedProcess(command, 0, b'', b'')
-            return subprocess.CompletedProcess(command, 0, b'\tstate = running\n', b'')
-
-        with self.mac(agent, launchctl):
-            result = yakala.install(self.vault, state)
-            self.assertIs(result['kisayol_calisiyor'], True)
-        self.assertEqual(bootstrap_attempts, [1, 2])
-
-    def test_mac_install_sanitizes_environment_path(self):
-        import plistlib
-        state, agent = Path(self.tmp.name) / 'mac-state', Path(self.tmp.name) / 'agent.plist'
-        polluted_path = '/var/folders/zz/tmp_session_shim/bin:/usr/bin:/bin'
-
-        with patch.dict(os.environ, {'PATH': polluted_path}):
-            with self.mac(agent, lambda cmd, **_opt: subprocess.CompletedProcess(cmd, 0, b'\tstate = running\n', b'')):
-                yakala.install(self.vault, state)
-
-        plist = plistlib.loads(agent.read_bytes())
-        saved_path = plist['EnvironmentVariables']['PATH']
-        self.assertNotIn('/var/folders/zz/tmp_session_shim/bin', saved_path)
-        self.assertIn('/usr/bin', saved_path)
-        self.assertIn('/opt/homebrew/bin', saved_path)
-        self.assertIn(str(Path(sys.executable).parent), saved_path)
+    def test_mac_install_writes_the_agent_file(self):
+        shim = '/var/folders/zz/tmp_session_shim/bin'
+        with patch.dict(os.environ, {'PATH': shim + ':/usr/bin:/bin'}), self.mac():
+            yakala.install(self.vault, self.state)
+        plist = plistlib.loads(self.agent.read_bytes())
+        self.assertIs(plist['KeepAlive'], True)
+        path = plist['EnvironmentVariables']['PATH']
+        self.assertNotIn(shim, path)
+        for part in ('/usr/bin', '/opt/homebrew/bin', str(Path(sys.executable).parent)):
+            self.assertIn(part, path)
+        log = Path(plist['StandardErrorPath'])  # launchd opens it: never on the volume of the vault or its state
+        self.assertEqual(log, self.root / 'home/Library/Logs/beyin-yakala.log')
+        self.assertTrue(log.parent.is_dir())
 
     def test_uninstall_boots_the_listener_out_before_its_files_go(self):
-        state, agent, calls = Path(self.tmp.name) / 'mac-state', Path(self.tmp.name) / 'agent.plist', []
-        runner = state / 'yakala/beyin_v3_yakala.py'
+        runner, calls = self.state / 'yakala/beyin_v3_yakala.py', []
 
         def launchctl(command, **_options):
-            calls.append((command[1:], agent.exists(), runner.exists()))
-            return subprocess.CompletedProcess(command, 0, b'\tstate = running\n', b'')
-        with self.mac(agent, launchctl):
-            yakala.install(self.vault, state)
+            calls.append((command[1:], self.agent.exists(), runner.exists()))
+            return self.running(command)
+        with self.mac(launchctl):
+            yakala.install(self.vault, self.state)
             del calls[:]
-            result = yakala.uninstall(self.vault, state)
+            result = yakala.uninstall(self.vault, self.state)
         # A job that is still loaded would be restarted every ten seconds with its script gone.
         self.assertEqual(calls, [(['bootout', 'gui/501/' + yakala.LAUNCH_LABEL], True, True)])
         self.assertIn('LaunchAgent', result['kaldirilan'])
-        self.assertFalse(agent.exists() or runner.exists() or (state / 'yakala.json').exists())
+        self.assertFalse(self.agent.exists() or runner.exists() or (self.state / 'yakala.json').exists())
 
     def test_status_tells_a_loaded_but_stopped_listener(self):
-        state, agent = Path(self.tmp.name) / 'mac-state', Path(self.tmp.name) / 'agent.plist'
-        answer = [b'\tstate = running\n']
-
-        def launchctl(command, **_options):
-            return subprocess.CompletedProcess(command, 0, answer[0], b'')
-        with self.mac(agent, launchctl):
-            yakala.install(self.vault, state)
-            self.assertIs(yakala.status(self.vault, state)['dinleyici_calisiyor'], True)
-            # What `launchctl print` says after Dock > Quit on a 3.9.0 install: exit status 0, job still loaded.
-            answer[0] = b'\tstate = not running\n\tlast exit code = 0\n'
-            stopped = yakala.status(self.vault, state)
+        with self.mac():
+            yakala.install(self.vault, self.state)
+            self.assertIs(yakala.status(self.vault, self.state)['dinleyici_calisiyor'], True)
+        # What `launchctl print` says after Dock > Quit on a 3.9.0 install: exit status 0, job still loaded.
+        with self.mac(lambda command, **_options: CompletedProcess(
+                command, 0, b'\tstate = not running\n\tlast exit code = 0\n', b'')):
+            stopped = yakala.status(self.vault, self.state)
         self.assertIs(stopped['dinleyici_calisiyor'], False)
         self.assertIn('durmus (baslatmak icin: beyin.py yakala kur)', yakala.human(stopped, 'durum'))
 
@@ -1739,11 +1505,17 @@ class YakalaUnitTest(unittest.TestCase):
         import beyin_v3_hygiene as hygiene
         waiting = yakala.capture(self.vault, url='https://ornek.com/a')
         done = yakala.capture(self.vault, text='bitti')
-        card = yakala.find_card(self.vault, done['id'])
-        yakala.write_card(card['path'], dict(card['meta'], durum='islendi'), card['body'])
+        self.edit(self.vault / done['path'], durum='islendi')
         rows = hygiene.inbox_report(self.vault)['folders']
         self.assertEqual([row['notes'] for row in rows if row['folder'] == '📥 000-Inbox'], [1])
         self.assertTrue(waiting['id'])
+
+    def test_an_inbox_that_cannot_be_listed_counts_as_empty(self):
+        yakala.capture(self.vault, url='https://example.com/a')
+        gone = OSError(errno.EIO, 'the drive is away')
+        with patch.object(os, 'listdir', side_effect=gone), patch.object(os, 'scandir', side_effect=gone):
+            self.assertEqual(yakala.pending(self.vault), 0)
+        self.assertEqual(yakala.pending(self.vault), 1)
 
     def test_clipper_card_with_quoted_yaml_is_pending(self):
         folder = self.vault / INBOX
@@ -1768,10 +1540,10 @@ class YakalaUnitTest(unittest.TestCase):
         self.assertIn('1 Yakala isi onay/inceleme bekliyor', notice)
 
     def test_emojiless_inbox_detection_and_install(self):
-        vault = Path(self.tmp.name) / 'emojiless-vault'
+        vault = self.root / 'emojiless-vault'
         vault.mkdir(parents=True)
         (vault / '000-Inbox').mkdir()
-        state = Path(self.tmp.name) / 'emojiless-state'
+        state = self.root / 'emojiless-state'
         self.assertEqual(yakala.find_inbox(vault), '000-Inbox/Yakala')
         res = yakala.install(vault, state, hotkey=False)
         self.assertEqual(res['klasor'], '000-Inbox/Yakala')
@@ -1780,27 +1552,9 @@ class YakalaUnitTest(unittest.TestCase):
         st = yakala.status(vault, state)
         self.assertEqual(st['klasor'], '000-Inbox/Yakala')
 
-    def test_defuddle_first_use_approval_required_and_persisted(self):
-        state = Path(self.tmp.name) / 'state'
-        self.assertFalse(yakala._defuddle_approval_granted(state))
-        info = {}
-        with patch('sys.stdin', io.StringIO('')):
-            res = yakala.via_defuddle('https://example.com', {'npx': 'npx'}, info, state=state)
-        self.assertIsNone(res)
-        self.assertEqual(info.get('uyari'), 'Defuddle onayı verilmedi; npx defuddle çalıştırılmadı.')
-        with patch('sys.stdin', TerminalInput('e\n')):
-            self.assertTrue(yakala._prompt_defuddle_approval(state))
-        self.assertTrue(yakala._defuddle_approval_granted(state))
 
-
-class YakalaInboxTest(unittest.TestCase):
+class YakalaInboxTest(YakalaCase):
     """Which folder holds the cards: the saved choice, the one inbox already in use, the starter, one inbox by word."""
-
-    def setUp(self):
-        self.tmp = ScratchDirectory(prefix='v3-yakala-inbox-')
-        self.addCleanup(self.tmp.cleanup)
-        self.vault, self.state = Path(self.tmp.name) / 'Örnek Beyin', Path(self.tmp.name) / 'state'
-        self.vault.mkdir()
 
     def top(self):
         return sorted(path.name for path in self.vault.iterdir() if not path.name.startswith('.'))
@@ -1814,8 +1568,6 @@ class YakalaInboxTest(unittest.TestCase):
         self.assertIn('(000-Inbox/Yakala)', yakala.session_notice(self.vault))
 
     def test_inbox_choice(self):
-        import shutil
-
         def chosen(*folders):
             for name in folders:
                 (self.vault / name).mkdir(parents=True)
@@ -1844,12 +1596,9 @@ class YakalaInboxTest(unittest.TestCase):
         self.assertEqual(chosen('00_INBOX', 'Inbox Arşivi/Yakala', 'Notlar/Yakala'), '00_INBOX/Yakala')
 
     def test_linked_folder_is_never_picked_or_followed_out(self):
-        outside = Path(self.tmp.name) / 'Disari'
+        outside = self.root / 'Disari'
         (outside / 'Yakala').mkdir(parents=True)  # even a link whose target already holds Yakala/
-        try:
-            (self.vault / 'Inbox').symlink_to(outside, target_is_directory=True)
-        except OSError:
-            self.skipTest('this account cannot create symlinks')
+        self.link(self.vault / 'Inbox', outside, folder=True)
         self.assertEqual(yakala.find_inbox(self.vault, self.state), INBOX)
         (self.vault / '📥 000-Inbox').mkdir()
         self.assertEqual(yakala.find_inbox(self.vault, self.state), INBOX)
@@ -1859,7 +1608,6 @@ class YakalaInboxTest(unittest.TestCase):
                          ([], ['Inbox', '📥 000-Inbox'], False))
 
     def test_inbox_words_are_the_doctors(self):
-        import unicodedata
         import beyin_v3_hygiene as hygiene
         self.assertEqual(yakala.INBOX_WORDS.pattern, hygiene.INBOX_WORDS.pattern)
         self.assertEqual(yakala.SENSITIVE_WORDS.pattern, hygiene.SENSITIVE_WORDS.pattern)
@@ -1876,7 +1624,7 @@ class YakalaInboxTest(unittest.TestCase):
         self.assertFalse(yakala._inbox_name(unicodedata.normalize('NFD', 'Inbox Arşivi')))
 
     def test_folder_outside_the_vault_is_refused_before_anything_is_written(self):
-        outside = Path(self.tmp.name) / 'Disari'
+        outside = self.root / 'Disari'
         for spec in ('../Disari/Yakala', str(outside / 'Yakala'), 'Notlar/../../Disari', '', '.', '.obsidian/Yakala'):
             with self.assertRaises(ValueError, msg=spec):
                 yakala.install(self.vault, self.state, hotkey=False, folder_spec=spec)
@@ -1891,7 +1639,6 @@ class YakalaInboxTest(unittest.TestCase):
             self.assertEqual(yakala.chosen_inbox(self.vault, spec), 'Notlar/Yakala', spec)
 
     def test_chosen_folder_is_read_from_the_state_it_was_saved_in(self):
-        import io
         installed = yakala.install(self.vault, self.state, hotkey=False, folder_spec='Notlar/Yakala')
         self.assertEqual(installed['klasor'], 'Notlar/Yakala')
         self.assertEqual(json.loads((self.state / 'yakala.json').read_text(encoding='utf-8'))['klasor'], 'Notlar/Yakala')
@@ -1908,7 +1655,7 @@ class YakalaInboxTest(unittest.TestCase):
         self.assertIn('Yakalanan 1 kaynak bekliyor (Notlar/Yakala)', yakala.session_notice(self.vault, self.state))
         self.assertEqual(self.top(), ['Notlar'])
         # Another state directory knows nothing of that choice; `kur` without --klasor keeps it.
-        self.assertEqual(yakala.find_inbox(self.vault, Path(self.tmp.name) / 'other-state'), INBOX)
+        self.assertEqual(yakala.find_inbox(self.vault, self.root / 'other-state'), INBOX)
         again = yakala.install(self.vault, self.state, hotkey=False)
         self.assertEqual(again['klasor'], 'Notlar/Yakala')
         template = json.loads((self.vault / again['web_clipper_sablonu']).read_text(encoding='utf-8'))
@@ -1922,8 +1669,7 @@ class YakalaInboxTest(unittest.TestCase):
         (self.vault / INBOX).mkdir(parents=True)
         (self.vault / '000-Inbox').mkdir()
         waiting = yakala.capture(self.vault, url='https://ornek.com/eski', state=self.state)
-        done = yakala.find_card(self.vault, yakala.capture(self.vault, text='bitti', state=self.state)['id'], self.state)
-        yakala.write_card(done['path'], dict(done['meta'], durum='islendi'), done['body'])
+        self.edit(self.vault / yakala.capture(self.vault, text='bitti', state=self.state)['path'], durum='islendi')
         self.state.mkdir()
         (self.state / 'yakala.json').write_text('{"schema": 1, "session_notice": true, "kisayol": null, "tus": "ctrl+alt+b"}\n',
                                                 encoding='utf-8')
@@ -1945,25 +1691,20 @@ class YakalaInboxTest(unittest.TestCase):
         yakala.capture(self.vault, text='not', state=self.state)
         (self.vault / '000-Inbox').rename(self.vault / '00_INBOX')  # the saved folder no longer exists
         self.assertEqual((yakala.find_inbox(self.vault, self.state), yakala.pending(self.vault, self.state)), ('00_INBOX/Yakala', 1))
-        (Path(self.tmp.name) / 'Disari').mkdir()
+        (self.root / 'Disari').mkdir()
         for saved in ('"../Disari"', '7', '[]'):
             (self.state / 'yakala.json').write_text('{"schema": 1, "klasor": ' + saved + '}\n', encoding='utf-8')
             self.assertEqual(yakala.find_inbox(self.vault, self.state), '00_INBOX/Yakala', saved)
 
     def test_raw_text_and_files_stay_out_of_git_in_any_folder(self):
-        none = {name: None for name in ('npx', 'yt_dlp', 'whisper', 'pdftotext', 'ffmpeg')}
-        source = Path(self.tmp.name) / 'not.txt'
-        source.write_text('dosyadaki ders', encoding='utf-8')
         yakala.install(self.vault, self.state, hotkey=False, folder_spec='Notlar/Kaynaklar')
-        yakala.capture(self.vault, files=[source], state=self.state)
-        with patch.object(yakala, 'tools', return_value=none):
-            result = yakala.process(self.vault, state=self.state)
-        self.assertEqual([entry['ham'].rsplit('/', 1)[0] for entry in result['kartlar']], ['Notlar/Kaynaklar/.ham'])
+        card = yakala.capture(self.vault, files=[self.file('not.txt', 'dosyadaki ders')], state=self.state)
+        entry, _ = self.isle(card['id'], state=self.state)
+        self.assertEqual(entry['ham'].rsplit('/', 1)[0], 'Notlar/Kaynaklar/.ham')
         for private in ('.ham', 'dosyalar'):
             self.assertEqual((self.vault / 'Notlar/Kaynaklar' / private / '.gitignore').read_text(encoding='utf-8'), '*\n')
 
     def test_nfd_folder_name_round_trips(self):
-        import unicodedata
         nfc = 'Günlük Inbox'
         (self.vault / unicodedata.normalize('NFD', nfc)).mkdir()
         on_disk = self.top()[0]  # the file system decides which form it keeps
@@ -1979,43 +1720,37 @@ class YakalaInboxTest(unittest.TestCase):
             self.assertEqual((self.top(), yakala.pending(self.vault, self.state)), ([on_disk], 1))
 
 
-class YakalaVideoLanguageTest(unittest.TestCase):
-    """#277: the transcript is in the language spoken in the video; the card names the language it stored
+class YakalaVideoLanguageTest(YakalaCase):
+    """The transcript is in the language spoken in the video; the card names the language it stored
     and warns only on evidence of a wrong one (a known mismatch, or a dubbed video of unknown language)."""
 
     def setUp(self):
-        public_dns_fixture(self)
-        self.tmp = ScratchDirectory(prefix='v3-yakala-dil-')
-        self.addCleanup(self.tmp.cleanup)
-        self.vault, self.bin = Path(self.tmp.name) / 'Örnek Beyin', Path(self.tmp.name) / 'bin'
-        self.vault.mkdir()
+        super().setUp()
+        self.bin = self.root / 'bin'
         self.bin.mkdir()
         (self.bin / 'fake_tool.py').write_text(FAKE_TOOL, encoding='utf-8')
-        environ = clean_environ()
-        environ.start()
-        self.addCleanup(environ.stop)
         real_run = yakala._run
 
         def run(command, timeout, cwd=None):  # the real subprocess call, aimed at the stand-in
             self.assertGreater(timeout, 0)
             return real_run([sys.executable, str(self.bin / 'fake_tool.py'), Path(command[0]).name, *command[1:]], timeout, cwd)
-        patcher = patch.object(yakala, '_run', run)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.start(fake_dns(), clean_environ(), patch.object(yakala, '_run', run))
 
-    def isle(self, scenario, npx=True, yt_dlp=True, whisper=False, url=VIDEO, **options):
-        """Capture `url` once, process the queue against `scenario`; returns (result entry, card meta, raw text)."""
+    def isle(self, scenario, npx=True, yt_dlp=True, whisper=None, url=VIDEO):
+        """Capture `url` once, process it against `scenario`; `whisper` names the installed one.
+        Returns (result entry, card meta, raw text)."""
         (self.bin / 'scenario.json').write_text(json.dumps(scenario), encoding='utf-8')
         (self.bin / 'calls.jsonl').write_text('', encoding='utf-8')
-        found = {'npx': 'npx' if npx else None, 'yt_dlp': 'yt-dlp' if yt_dlp else None,
-                 'whisper': (whisper if isinstance(whisper, str) else 'whisper') if whisper else None,
-                 'pdftotext': None, 'ffmpeg': None}
+        found = dict(NO_TOOLS, npx='npx' if npx else None, yt_dlp='yt-dlp' if yt_dlp else None, whisper=whisper)
         card = next((card['id'] for card in yakala.cards(self.vault) if card['meta'].get('url') == url), None) \
             or yakala.capture(self.vault, url=url)['id']
-        with patch.object(yakala, 'tools', return_value=found):
-            entry = yakala.process(self.vault, [card], state=approved_test_state(self), **options)['kartlar'][0]
-        raw = (self.vault / entry['ham']).read_text(encoding='utf-8') if entry.get('ham') else ''
+        entry, raw = super().isle(card, found, state=approved_test_state(self))
         return entry, yakala.find_card(self.vault, card)['meta'], raw
+
+    def tracks(self, data):
+        """What `yakala` reads from this `yt-dlp -J` answer."""
+        with patch.object(yakala, '_run', return_value=(0, json.dumps(data), '')):
+            return yakala.youtube_tracks(VIDEO, {'yt_dlp': 'yt-dlp'}, self.root)
 
     def calls(self, tool=None):
         lines = (self.bin / 'calls.jsonl').read_text(encoding='utf-8').splitlines()
@@ -2078,7 +1813,7 @@ class YakalaVideoLanguageTest(unittest.TestCase):
     def test_wrong_language_is_kept_only_with_a_warning(self):
         # Every track request is refused: the dub transcript is all there is.
         scenario = {'video': dubbed(), 'defuddle': {'': defuddle('ar', ARABIC)}, 'fail_first': 9}
-        entry, meta, raw = self.isle(scenario, whisper=True)
+        entry, meta, raw = self.isle(scenario, whisper='whisper')
         self.assertEqual((entry['durum'], entry['yontem'], meta.get('dil')), ('cikarildi', 'defuddle', 'ar'))
         self.assertIn(ARABIC, raw)
         for part in ('konusma dilinde olmayabilir', 'video en-US', 'transkript ar'):
@@ -2132,74 +1867,60 @@ class YakalaVideoLanguageTest(unittest.TestCase):
     def test_audio_fallback_warns_only_for_a_dubbed_video_of_unknown_language(self):
         # No captions of any kind: the audio is transcribed. With two audio languages and no original it may be a dub.
         scenario = {'video': video(None, audio=[('tr', 5), ('en', -1)]), 'audio': TURKISH}
-        entry, meta, raw = self.isle(scenario, npx=False, whisper=True)
+        entry, meta, raw = self.isle(scenario, npx=False, whisper='whisper')
         self.assertEqual((entry['durum'], entry.get('yontem')), ('cikarildi', 'ses-whisper'))
         self.assertIn(TURKISH, raw)
         for part in ('dublajli', 'ses asil dilde olmayabilir'):
             self.assertIn(part, meta.get('uyari', ''))
         self.assertNotIn('dil', meta)
         # One audio language: its transcript is the spoken language, nothing to warn about.
-        entry, meta, raw = self.isle(dict(scenario, video=video('tr', audio=[('tr', -1)])), npx=False, whisper=True)
+        entry, meta, raw = self.isle(TR_AUDIO, npx=False, whisper='whisper')
         self.assertEqual((entry['yontem'], meta.get('dil'), meta.get('uyari')), ('ses-whisper', 'tr', None))
         self.assertNotIn('not', entry)
 
-    def whisper_call(self):
-        return next(call for call in self.calls() if call[0].startswith('whisper'))
-
     def test_audio_fallback_names_the_spoken_language_and_the_chosen_model(self):
+        def whisper_call(scenario, model=''):
+            with patch.dict(os.environ, {'BEYIN_WHISPER_MODEL': model}):
+                entry, _, _ = self.isle(scenario, npx=False, whisper='whisper')
+            self.assertEqual(entry['yontem'], 'ses-whisper')
+            return self.calls('whisper')[0]
         # yt-dlp named the spoken language: Whisper is told it instead of guessing from the intro.
-        scenario = {'video': video('tr', audio=[('tr', -1)]), 'audio': TURKISH}
-        with patch.dict(os.environ, {'BEYIN_WHISPER_MODEL': ''}):
-            entry, meta, raw = self.isle(scenario, npx=False, whisper=True)
-        call = self.whisper_call()
-        self.assertEqual((entry['yontem'], call[call.index('--language') + 1]), ('ses-whisper', 'tr'))
+        call = whisper_call(TR_AUDIO)
+        self.assertEqual(call[call.index('--language') + 1], 'tr')
         self.assertNotIn('--model', call)  # the tool's own default unless the user picks one
-        with patch.dict(os.environ, {'BEYIN_WHISPER_MODEL': 'large-v3-turbo'}):
-            self.isle(scenario, npx=False, whisper=True)
-        call = self.whisper_call()
+        call = whisper_call(TR_AUDIO, model='large-v3-turbo')
         self.assertEqual(call[call.index('--model') + 1], 'large-v3-turbo')
         # Unknown or dubbed: no language flag, Whisper detects it as before.
-        with patch.dict(os.environ, {'BEYIN_WHISPER_MODEL': ''}):
-            self.isle(dict(scenario, video=video(None, audio=[('tr', 5), ('en', -1)])), npx=False, whisper=True)
-        self.assertNotIn('--language', self.whisper_call())
+        self.assertNotIn('--language', whisper_call(dict(TR_AUDIO, video=video(None, audio=[('tr', 5), ('en', -1)]))))
 
     def test_cuda_failure_in_whisper_ctranslate2_is_retried_on_the_cpu(self):
-        # ctranslate2 picks CUDA itself; without cuBLAS it fails yet exits 0. The CPU run is kept and the card says why.
+        # ctranslate2 picks CUDA itself; without cuBLAS it fails yet exits 0, with no text file or an empty one.
+        # The CPU run is kept and the card says why.
         cublas = 'RuntimeError: Library cublas64_12.dll is not found or cannot be loaded'
-        scenario = {'video': video('tr', audio=[('tr', -1)]), 'audio': TURKISH, 'whisper_error': cublas,
-                    'whisper_works_on': 'cpu'}
-        entry, meta, raw = self.isle(scenario, npx=False, whisper='whisper-ctranslate2')
-        self.assertEqual((entry['yontem'], meta.get('dil')), ('ses-whisper', 'tr'))
-        self.assertIn(TURKISH, raw)
-        runs = self.calls('whisper-ctranslate2')
-        self.assertEqual([call[call.index('--device') + 1] if '--device' in call else None for call in runs], [None, 'cpu'])
-        self.assertIn('--language', runs[1])  # the retry keeps the language and model it was given
-        for part in ('CPU ile', 'cublas64_12.dll'):
-            self.assertIn(part, meta.get('uyari', ''))
-
-    def test_empty_whisper_output_also_retries_cuda_and_reports_failure(self):
-        scenario = {'video': video('tr', audio=[('tr', -1)]), 'audio': TURKISH,
-                    'whisper_error': 'RuntimeError: Library cublas64_12.dll is not found',
-                    'whisper_works_on': 'cpu', 'whisper_empty_output': True}
-        entry, meta, raw = self.isle(scenario, npx=False, whisper='whisper-ctranslate2')
-        self.assertEqual(entry['yontem'], 'ses-whisper')
-        self.assertIn(TURKISH, raw)
-        self.assertEqual(len(self.calls('whisper-ctranslate2')), 2)
-        entry, meta, _raw = self.isle(dict(scenario, whisper_works_on='never'),
-                                    npx=False, whisper='whisper-ctranslate2')
+        for empty in (False, True):
+            scenario = dict(TR_AUDIO, whisper_error=cublas, whisper_works_on='cpu', whisper_empty_output=empty)
+            with self.subTest(empty=empty):
+                entry, meta, raw = self.isle(scenario, npx=False, whisper='whisper-ctranslate2')
+                self.assertEqual((entry['yontem'], meta.get('dil')), ('ses-whisper', 'tr'))
+                self.assertIn(TURKISH, raw)
+                runs = self.calls('whisper-ctranslate2')
+                self.assertEqual([call[call.index('--device') + 1] if '--device' in call else None for call in runs], [None, 'cpu'])
+                self.assertIn('--language', runs[1])  # the retry keeps the language and model it was given
+                for part in ('CPU ile', 'cublas64_12.dll'):
+                    self.assertIn(part, meta.get('uyari', ''))
+        entry, _, _ = self.isle(dict(scenario, whisper_works_on='never'), npx=False, whisper='whisper-ctranslate2')
         self.assertEqual(entry['durum'], 'hata')
         self.assertIn('Whisper metin uretmedi', entry.get('not', ''))
 
     def test_whisper_failure_names_whisper_error_instead_of_a_missing_tool(self):
         # Both runs fail (or the tool is not ctranslate2): the card carries Whisper's own last error line.
-        scenario = {'video': video('tr', audio=[('tr', -1)]), 'audio': TURKISH,
-                    'whisper_error': 'RuntimeError: CUDA failed with error out of memory', 'whisper_works_on': 'never'}
+        scenario = dict(TR_AUDIO, whisper_error='RuntimeError: CUDA failed with error out of memory', whisper_works_on='never')
         entry, meta, raw = self.isle(scenario, npx=False, whisper='whisper-ctranslate2')
         self.assertEqual(len(self.calls('whisper-ctranslate2')), 2)
         self.assertIn('Whisper metin uretmedi: RuntimeError: CUDA failed', entry.get('not', '') + meta.get('uyari', ''))
         self.assertNotIn('bulunamadi', entry.get('not', ''))
         # openai-whisper falls back to the CPU on its own: no retry, only the error is named.
-        entry, meta, raw = self.isle(dict(scenario, whisper_error='Killed', whisper_exit=1), npx=False, whisper=True)
+        entry, meta, raw = self.isle(dict(scenario, whisper_error='Killed', whisper_exit=1), npx=False, whisper='whisper')
         self.assertEqual(len(self.calls('whisper')), 1)
         self.assertIn('Whisper metin uretmedi: Killed', entry.get('not', '') + meta.get('uyari', ''))
 
@@ -2250,9 +1971,7 @@ class YakalaVideoLanguageTest(unittest.TestCase):
         self.assertFalse({'dil', 'altyazi', 'uyari'} & set(meta))
 
     def test_spoken_language_and_track_order_from_metadata(self):
-        def tracks(data):
-            with ScratchDirectory() as work, patch.object(yakala, '_run', return_value=(0, json.dumps(data), '')):
-                return yakala.youtube_tracks(VIDEO, {'yt_dlp': 'yt-dlp'}, work)
+        tracks = self.tracks
         self.assertEqual(tracks(dubbed()), {'dil': 'en-US', 'dublaj': True, 'adaylar': [('en-orig', True)]})
         # Region codes: the exact track, then the bare language, then another region; a manual one first.
         german = video('de-DE', audio=[('de-DE', -1)], manual=['de', 'en'], recognised=['de-DE-orig', 'de-DE', 'de-orig'], translated=['de'])
@@ -2283,26 +2002,23 @@ class YakalaVideoLanguageTest(unittest.TestCase):
         self.assertEqual(tracks({'_type': 'playlist', 'entries': [dubbed(), german]})['dil'], 'en-US')
         for unusable in (['not', 'a', 'video'], {'_type': 'playlist', 'entries': []}):
             self.assertIsNone(tracks(unusable))
-        self.assertIsNone(yakala.youtube_tracks(VIDEO, {'yt_dlp': None}, self.tmp.name))
+        self.assertIsNone(yakala.youtube_tracks(VIDEO, {'yt_dlp': None}, self.root))
 
-
-    # Captions that are there but unusable: until now any transcript counted as found, so the card
-    # kept "[Music]" tags or one looping phrase and Whisper never ran.
-
-    def test_garbled_track_gives_way_to_whisper(self):
-        scenario = {'video': dict(video('en', audio=[('en', -1)], recognised=['en-orig']), duration=600),
-                    'speech': {'auto:en-orig': '[Music] ' * 40}, 'audio': ENGLISH}
-        entry, meta, raw = self.isle(scenario, npx=False, whisper=True)
-        self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'ses-whisper'))
-        self.assertIn(ENGLISH, raw)
-        self.assertNotIn('[Music]', raw)
-        self.assertIn('Altyazi bozuk gorunuyordu (altyazida konusma yok)', meta.get('uyari', ''))
-        self.assertEqual(self.track_requests(), [('en-orig', True)])
+    def test_garbled_captions_give_way_to_whisper(self):
+        """Captions that are there but unusable: "[Music]" tags are no transcript, from yt-dlp or from Defuddle."""
+        garbled = {'video': dict(EN_TRACK, duration=600), 'speech': {'auto:en-orig': '[Music] ' * 40}, 'audio': ENGLISH}
+        for scenario, reason in ((garbled, 'altyazida konusma yok'),
+                                 (dict(garbled, defuddle={'': defuddle('en', TAGS)}), 'altyazinin cogu [Music] gibi etiket')):
+            with self.subTest(reason=reason):
+                entry, meta, raw = self.isle(scenario, whisper='whisper')
+                self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'ses-whisper'))
+                self.assertIn(ENGLISH, raw)
+                self.assertNotIn('[Music]', raw)
+                self.assertIn('Altyazi bozuk gorunuyordu (' + reason + ')', meta.get('uyari', ''))
+                self.assertEqual(self.track_requests(), [('en-orig', True)])
 
     def test_garbled_track_is_kept_with_a_warning_when_whisper_is_missing(self):
-        loop = 'thank you for watching ' * 30
-        scenario = {'video': video('en', audio=[('en', -1)], recognised=['en-orig']), 'speech': {'auto:en-orig': loop}}
-        entry, meta, raw = self.isle(scenario, npx=False)
+        entry, meta, raw = self.isle({'video': EN_TRACK, 'speech': {'auto:en-orig': LOOP}}, npx=False)
         self.assertEqual((entry['durum'], entry['yontem'], meta.get('altyazi')), ('cikarildi', 'yt-dlp-altyazi', 'en-orig (otomatik)'))
         self.assertIn('thank you for watching', raw)
         for part in ('Altyazi bozuk gorunuyor (altyazida ayni sozler tekrar tekrar geciyor)', 'yakala isle'):
@@ -2310,8 +2026,7 @@ class YakalaVideoLanguageTest(unittest.TestCase):
         self.assertEqual(entry['not'], meta['uyari'])
 
     def test_garbled_defuddle_transcript_moves_on_to_a_clean_track(self):
-        scenario = {'video': video('en', audio=[('en', -1)], recognised=['en-orig']),
-                    'defuddle': {'': defuddle('en', '[Music] [Applause] ' * 10)}, 'speech': {'auto:en-orig': ENGLISH}}
+        scenario = {'video': EN_TRACK, 'defuddle': {'': defuddle('en', TAGS)}, 'speech': {'auto:en-orig': ENGLISH}}
         entry, meta, raw = self.isle(scenario)
         self.assertEqual((entry['yontem'], meta.get('altyazi')), ('yt-dlp-altyazi', 'en-orig (otomatik)'))
         self.assertIn(ENGLISH, raw)
@@ -2322,22 +2037,10 @@ class YakalaVideoLanguageTest(unittest.TestCase):
         self.assertEqual((entry['yontem'], self.track_requests()), ('defuddle', []))
         self.assertNotIn('uyari', meta)
 
-    def test_garbled_defuddle_transcript_without_a_clean_track_goes_to_whisper(self):
-        scenario = {'video': video('en', audio=[('en', -1)], recognised=['en-orig']),
-                    'defuddle': {'': defuddle('en', '[Music] [Applause] ' * 10)},
-                    'speech': {'auto:en-orig': '[Music] ' * 40}, 'audio': ENGLISH}
-        entry, meta, raw = self.isle(scenario, whisper=True)
-        self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'ses-whisper'))
-        self.assertIn(ENGLISH, raw)
-        self.assertIn('Altyazi bozuk gorunuyordu (altyazinin cogu [Music] gibi etiket)', meta.get('uyari', ''))
-
     def test_video_length_reaches_the_subtitle_check(self):
-        def tracks(data):
-            with ScratchDirectory() as work, patch.object(yakala, '_run', return_value=(0, json.dumps(data), '')):
-                return yakala.youtube_tracks(VIDEO, {'yt_dlp': 'yt-dlp'}, work)
-        self.assertEqual(tracks(dict(video('en', recognised=['en-orig']), duration=754.5))['sure'], 754.5)
+        self.assertEqual(self.tracks(dict(EN_TRACK, duration=754.5))['sure'], 754.5)
         for unusable in (None, 0, -3, 'long', True):
-            self.assertNotIn('sure', tracks(dict(video('en', recognised=['en-orig']), duration=unusable)))
+            self.assertNotIn('sure', self.tracks(dict(EN_TRACK, duration=unusable)))
 
 
 class YakalaBrokenSubtitleTest(unittest.TestCase):
@@ -2347,15 +2050,17 @@ class YakalaBrokenSubtitleTest(unittest.TestCase):
     def transcript(lines, step=30):
         return '\n\n'.join('**%d:%02d** %s' % (divmod(index * step, 60) + (line,)) for index, line in enumerate(lines))
 
+    def assert_fine(self, *arguments):
+        self.assertIsNone(yakala.bozuk_altyazi(*arguments))
+
     def test_ordinary_transcripts_pass(self):
         talk = [ENGLISH, 'Then I compared the bills line by line and the cheaper model needed two more retries.',
                 'In the end the difference was smaller than the marketing suggested, about twelve percent.'] * 4
-        self.assertIsNone(yakala.bozuk_altyazi(self.transcript(talk), 360))
-        self.assertIsNone(yakala.bozuk_altyazi(self.transcript([TURKISH] * 8), 240))
-        self.assertIsNone(yakala.bozuk_altyazi(ENGLISH))  # no length known: the length checks are skipped
+        self.assert_fine(self.transcript(talk), 360)
+        self.assert_fine(self.transcript([TURKISH] * 8), 240)
+        self.assert_fine(ENGLISH)  # no length known: the length checks are skipped
         # Japanese has no spaces between words: judged by letters, not by a word count.
-        japanese = '今日は二つのモデルに同じ指示を与えて、四つの異なる構築で費用を比較しました。'
-        self.assertIsNone(yakala.bozuk_altyazi(self.transcript([japanese] * 6), 180))
+        self.assert_fine(self.transcript(['今日は二つのモデルに同じ指示を与えて、四つの異なる構築で費用を比較しました。'] * 6), 180)
         # Song lyrics are captioned with a ♪ around each sung line: words, not tags.
         lyrics = ['♪ Bir gün gelecek sen de anlayacaksın ♪ ♪ Gözlerimde kalan o son bakışı ♪',
                   '♪ Şarkılar seni söyler hala ♪ ♪ Yollar uzun geceler soğuk ♪',
@@ -2363,88 +2068,40 @@ class YakalaBrokenSubtitleTest(unittest.TestCase):
                   '♪ Rüzgâr eser denizden yana ♪ ♪ Çiçekler açar baharda yine ♪',
                   '♪ Unutma beni gittiğin yerde ♪ ♪ Kalbim seninle her zaman ♪',
                   '♪ Işıklar söner şehir uyurken ♪ ♪ Ben hala seni beklerim ♪']
-        self.assertIsNone(yakala.bozuk_altyazi(self.transcript(lyrics, step=30), 180))
+        self.assert_fine(self.transcript(lyrics), 180)
         # An hour-long talk repeats its vocabulary: 9000 words over 1000 distinct ones is under 12%
         # for the whole transcript, yet every 500-word stretch is varied speech.
-        vocabulary = [''.join(letters) for letters in itertools.product('abcdefghij', repeat=3)]
         chooser = random.Random(1219)
-        hour = [' '.join(chooser.choice(vocabulary) for _ in range(75)) for _ in range(120)]
-        self.assertIsNone(yakala.bozuk_altyazi(self.transcript(hour), 3600))
+        hour = [' '.join(chooser.choice(VOCABULARY) for _ in range(75)) for _ in range(120)]
+        self.assert_fine(self.transcript(hour), 3600)
+        # Nor is one looping stretch (a chorus, an outro) in it a looping caption.
+        self.assert_fine(self.transcript([*hour, 'thank you for watching ' * 125]), 3600)
 
-    def test_guards_keep_short_and_partly_looping_transcripts(self):
-        # A couple of tags among a few words is not "mostly tags": five are needed.
-        self.assertIsNone(yakala.bozuk_altyazi('Evet [Alkış] tamam, başlıyoruz.'))
-        # Under 60 words the variety checks do not run: a short chant is speech.
-        self.assertIsNone(yakala.bozuk_altyazi('Gol! ' * 20))
-        # Under three minutes the length and coverage checks do not run either.
-        self.assertIsNone(yakala.bozuk_altyazi(self.transcript([ENGLISH]), 120))
-        # One looping stretch (a chorus, an outro) in an otherwise varied hour is not a looping caption.
-        vocabulary = [''.join(letters) for letters in itertools.product('abcdefghij', repeat=3)]
-        chooser = random.Random(1219)
-        hour = [' '.join(chooser.choice(vocabulary) for _ in range(75)) for _ in range(120)]
-        hour.append('thank you for watching ' * 125)
-        self.assertIsNone(yakala.bozuk_altyazi(self.transcript(hour), 3600))
+    def test_guards_keep_short_transcripts(self):
+        self.assert_fine('Evet [Alkış] tamam, başlıyoruz.')  # "mostly tags" needs five of them
+        self.assert_fine('Gol! ' * 20)  # under 60 words the variety checks do not run: a short chant is speech
+        self.assert_fine(self.transcript([ENGLISH]), 120)  # nor do length and coverage under three minutes
 
     def test_each_sign_of_a_broken_transcript(self):
-        cases = {
-            'altyazida konusma yok': '[Music]\n\n♪♪',
-            'altyazinin cogu [Music] gibi etiket': 'okay [Music] [Music] [Applause] [Music] [Music] [Music]',
-            'altyazi anlamsiz karakterlerle dolu': 'ab ' + '#%&*@!?+=~ ' * 10,
-            'altyazida ayni sozler tekrar tekrar geciyor': 'thank you for watching ' * 30,
-        }
         # Each repetition sign on its own: five words shuffled (no 4-word group dominates), and one
         # short phrase looping between otherwise distinct words (most words are still distinct).
         chooser = random.Random(1219)
         shuffled = ' '.join(chooser.choice(('alpha', 'beta', 'gamma', 'delta', 'omega')) for _ in range(300))
-        distinct = [''.join(letters) for letters in itertools.product('abcdefghij', repeat=3)]
-        phrase = ' '.join(word + ' ' + ' '.join(distinct[4 * index:4 * index + 4])
-                          for index, word in enumerate(['come back next week'] * 30))
-        for text in (shuffled, phrase):
+        phrase = ' '.join('come back next week ' + ' '.join(VOCABULARY[4 * index:4 * index + 4]) for index in range(30))
+        repeated = 'altyazida ayni sozler tekrar tekrar geciyor'
+        for text, seconds, reason in (
+                ('[Music]\n\n♪♪', None, 'altyazida konusma yok'),
+                ('okay [Music] [Music] [Applause] [Music] [Music] [Music]', None, 'altyazinin cogu [Music] gibi etiket'),
+                ('ab ' + '#%&*@!?+=~ ' * 10, None, 'altyazi anlamsiz karakterlerle dolu'),
+                (LOOP, None, repeated), (shuffled, None, repeated), (phrase, None, repeated),
+                (self.transcript([ENGLISH]), 1200, 'video 20 dk, altyazida yalniz 85 harf var'),
+                # 0:00 to 1:40 of a ten-minute video
+                (self.transcript([ENGLISH, TURKISH] * 3, step=20), 600, 'altyazi videonun yalniz ilk %16 kismini kapsiyor')):
             with self.subTest(text=text[:40]):
-                self.assertEqual(yakala.bozuk_altyazi(text), 'altyazida ayni sozler tekrar tekrar geciyor')
-        for reason, text in cases.items():
-            with self.subTest(reason=reason):
-                self.assertEqual(yakala.bozuk_altyazi(text), reason)
-        self.assertEqual(yakala.bozuk_altyazi(self.transcript([ENGLISH]), 1200), 'video 20 dk, altyazida yalniz 85 harf var')
-        stops_early = self.transcript([ENGLISH, TURKISH] * 3, step=20)  # 0:00 to 1:40 of a ten-minute video
-        self.assertEqual(yakala.bozuk_altyazi(stops_early, 600), 'altyazi videonun yalniz ilk %16 kismini kapsiyor')
+                self.assertEqual(yakala.bozuk_altyazi(text, seconds), reason)
 
 
-class YakalaInstalledTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = ScratchDirectory(prefix='v3-yakala-')
-        self.addCleanup(_cleanup_windows_fixture, self.tmp)
-        root = Path(self.tmp.name)
-        self.vault, self.state = root / 'Örnek Beyin', root / 'state'
-        self.vault.mkdir()
-        self.env = inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8',
-                                 HOME=str(root / 'home'), APPDATA=str(root / 'appdata'))
-        self.env.pop('BEYIN_V3_FILTER_HARNESS_TURNS', None)
-        result = run_installer(self.vault, self.state, self.env, timeout=120, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-    def entry(self, *args):
-        result = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'yakala', *args], capture_output=True,
-                                text=True, encoding='utf-8', env=self.env, cwd=self.vault, timeout=60)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return json.loads(result.stdout)
-
-    def session_start(self):
-        payload = {'hook_event_name': 'SessionStart', 'session_id': 's1', 'event_id': 's1-1', 'cwd': str(self.vault)}
-        result = subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_hook.py'), '--vault',
-                                 str(self.vault), '--state', str(self.state), '--harness', 'claude'],
-                                input=json.dumps(payload), capture_output=True, text=True, encoding='utf-8',
-                                env=self.env, cwd=self.vault, timeout=60)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return result.stdout
-
-    def test_installed_module_and_entry(self):
-        self.assertTrue((self.vault / '.claude/scripts/beyin_v3_yakala.py').is_file())
-        added = self.entry('ekle', 'https://x.com/a/status/7', '--neden', 'okunacak')
-        self.assertEqual(added['kaynak_turu'], 'x')
-        listed = self.entry('liste')
-        self.assertEqual(listed['bekleyen'], 1)
-
+class YakalaInstalledTest(InstalledCase):
     def test_reprocess_hint_for_an_id_like_a_global_flag_runs_only_that_card(self):
         # The installed entry reads `--json` and `--human` as its own flags anywhere on the line, also after `--`.
         for flag in ('--json', '--human'):
@@ -2465,7 +2122,7 @@ class YakalaInstalledTest(unittest.TestCase):
 
     @unittest.skipUnless(os.name == 'posix', 'the stand-in tools are shell wrappers on PATH')
     def test_isle_stores_the_spoken_language_of_a_dubbed_video(self):
-        tools = Path(self.tmp.name) / 'bin'
+        tools = self.root / 'bin'
         tools.mkdir()
         (tools / 'fake_tool.py').write_text(FAKE_TOOL, encoding='utf-8')
         scenario = {'video': dubbed(), 'defuddle': {'': defuddle('ar', ARABIC)}, 'speech': {'auto:en-orig': ENGLISH}}
@@ -2496,22 +2153,6 @@ class YakalaInstalledTest(unittest.TestCase):
         self.assertEqual(asked, ['en-orig'])
         self.assertEqual([call[0] for call in calls], ['yt-dlp', 'npx', 'yt-dlp'])
 
-    def test_the_suggested_hotkey_command_is_valid_on_every_system(self):
-        shown = yakala.human({'status': 'kisayol', 'kurulu': True, 'kisayol': 'Ctrl+Alt+B'}, 'kisayol')
-        suggested = shlex.split(shown.split('yakala kisayol ', 1)[1])
-        self.assertEqual(len(suggested), 1)
-        for accept in (yakala.linux_hotkey, yakala.windows_hotkey, yakala.mac_hotkey):
-            with self.subTest(accept.__name__):
-                accept(suggested[0])
-
-    def test_help_does_not_list_internal_commands(self):
-        out = io.StringIO()
-        with patch.object(sys, 'stdout', out), self.assertRaises(SystemExit):
-            yakala.main(['--help'], self.vault, self.state)
-        self.assertNotIn('SUPPRESS', out.getvalue())
-        self.assertRegex(out.getvalue(), r'(?m)^    kisayol +\S')
-        self.assertNotRegex(out.getvalue(), r'(?m)^    (dinle|_ajan-worker|_ajan-mcp)\b')
-
     def test_kaldir_names_the_key_and_the_copy_log_it_leaves(self):
         self.entry('kur', '--kisayol-yok')
         self.assertNotIn('kalan', self.entry('kaldir'))
@@ -2531,7 +2172,8 @@ class YakalaInstalledTest(unittest.TestCase):
         self.assertEqual(len(self.entry('kaldir')['kalan']), 1)
 
     def test_session_notice_is_opt_in(self):
-        self.entry('ekle', 'https://ornek.com/yazi')
+        self.assertEqual(self.entry('ekle', 'https://x.com/a/status/7', '--neden', 'okunacak')['kaynak_turu'], 'x')
+        self.assertEqual(self.entry('liste')['bekleyen'], 1)
         self.assertNotIn('Yakalanan', self.session_start())
         installed = self.entry('kur', '--kisayol-yok')
         self.assertIsNone(installed['kisayol'])
@@ -2572,17 +2214,13 @@ class YakalaInstalledTest(unittest.TestCase):
         self.assertFalse(start.exists() or sendto.exists() or startup.exists())
 
     def test_windows_utf8_output_without_encoding_error(self):
-        env = dict(self.env)
-        env.pop('PYTHONIOENCODING', None)
-        result = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'yakala', 'durum'],
-                                capture_output=True, env=env, cwd=self.vault, timeout=60)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(b'tamam', result.stdout)
+        del self.env['PYTHONIOENCODING']
+        self.assertIn('tamam', self.run_script('beyin.py', 'yakala', 'durum'))
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux desktop entry and the command to bind')
     def test_linux_desktop_entry_and_hint(self):
         # A desktop that is neither KDE nor GNOME: nothing is registered, so no session is touched.
-        data = Path(self.tmp.name) / 'veri'
+        data = self.root / 'veri'
         self.env = dict(self.env, XDG_DATA_HOME=str(data), XDG_CURRENT_DESKTOP='yakala-test')
         installed = self.entry('kur')
         self.assertIsNone(installed['kisayol'])
@@ -2631,7 +2269,7 @@ class YakalaInstalledTest(unittest.TestCase):
                                  cwd=self.vault, timeout=60)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn('vault\'un icinde olmali', refused.stderr)
-        self.assertFalse((Path(self.tmp.name) / 'Disari').exists() or (self.state / 'yakala.json').exists())
+        self.assertFalse((self.root / 'Disari').exists() or (self.state / 'yakala.json').exists())
         installed = self.entry('kur', '--kisayol-yok')
         self.assertEqual(installed['klasor'], '000-Inbox/Yakala')
         self.assertEqual(installed['web_clipper_sablonu'], '000-Inbox/Yakala/beyne-at-web-clipper.json')
@@ -2643,66 +2281,41 @@ class YakalaInstalledTest(unittest.TestCase):
         self.assertFalse((self.vault / '📥 000-Inbox').exists())
 
 
-# A captured URL (clipboard, Web Clipper card, shared link) is content the user did not write.
-# On Windows a helper resolved to a .cmd/.bat shim is launched through cmd.exe, which acts on
-# & | < > ^ ( ) " % in the arguments. The URL used below carries those characters plus a tail
-# that, if cmd.exe ran it, would create a marker file inside the test's own temp folder (and
-# nothing else). The command-building logic runs on every OS; the execution checks are Windows only.
+# A captured URL is content the user did not write. On Windows a helper that is a .cmd/.bat shim is
+# launched through cmd.exe, which acts on & | < > ^ ( ) " % in the arguments. This URL carries those
+# characters plus a tail that, if cmd.exe ran it, would create a marker file in the test's own folder.
 META_URL = 'https://example.test/watch?v=1&break>MARKER.txt&a|b(c)^d%TEMP%'
 MARKER = 'MARKER.txt'
 
 
-class YakalaWindowsCommandUnitTest(unittest.TestCase):
-    """Pure command-building rules in _windows_safe_command; no child process is spawned."""
+class YakalaWindowsCommandUnitTest(YakalaCase):
+    """Pure command-building rules in _windows_safe_command, on every OS; no child process is spawned."""
 
-    def setUp(self):
-        public_dns_fixture(self)
-
-    def test_unsafe_is_oserror_so_callers_fall_back(self):
-        # via_defuddle/via_subtitles/via_audio already catch OSError and take the fallback path.
-        self.assertTrue(issubclass(yakala._UnsafeBatchArgument, OSError))
-
-    def test_real_executable_is_left_untouched(self):
-        command = ['C:/Tools/yt-dlp.exe', '-x', META_URL, '--no-playlist']
-        self.assertEqual(yakala._windows_safe_command(command), command)
+    def test_executable_or_plain_arguments_are_left_untouched(self):
+        for command in (['C:/Tools/yt-dlp.exe', '-x', META_URL, '--no-playlist'],
+                        ['C:/tools/tool.bat', 'parse', 'https://example.test/plain-path']):
+            self.assertEqual(yakala._windows_safe_command(command), command)
 
     def test_npm_shim_is_rewritten_to_direct_node_call(self):
-        with ScratchDirectory(prefix='v3-winshim-') as tmp:
-            node = Path(tmp) / 'node.exe'
-            script = Path(tmp) / 'node_modules' / 'npm' / 'bin' / 'npx-cli.js'
-            npx = Path(tmp) / 'npx.cmd'
-            script.parent.mkdir(parents=True)
-            for path in (node, script, npx):
-                path.write_text('', encoding='utf-8')
-            command = [str(npx), '-y', yakala.DEFUDDLE, 'parse', META_URL, '--json', '--markdown']
-            rewritten = yakala._windows_safe_command(command)
-        # node.exe takes its arguments through CreateProcess, so cmd.exe is never involved and the
-        # URL survives as a single argument next to the trailing flags.
-        self.assertEqual(rewritten, [str(node), str(script), '-y', yakala.DEFUDDLE, 'parse',
-                                     META_URL, '--json', '--markdown'])
-        self.assertTrue(rewritten[0].lower().endswith('node.exe'))
+        node, script, npx = (self.root / name for name in ('node.exe', 'node_modules/npm/bin/npx-cli.js', 'npx.cmd'))
+        script.parent.mkdir(parents=True)
+        for path in (node, script, npx):
+            path.write_text('', encoding='utf-8')
+        arguments = ['-y', yakala.DEFUDDLE, 'parse', META_URL, '--json', '--markdown']
+        # node.exe takes its arguments through CreateProcess: cmd.exe is never involved and the URL stays one argument.
+        self.assertEqual(yakala._windows_safe_command([str(npx), *arguments]), [str(node), str(script), *arguments])
 
-    def test_npm_shim_without_node_layout_is_declined(self):
-        with ScratchDirectory(prefix='v3-winshim-') as tmp:
-            npx = Path(tmp) / 'npx.cmd'
-            npx.write_text('', encoding='utf-8')
-            with self.assertRaises(yakala._UnsafeBatchArgument):
-                yakala._windows_safe_command([str(npx), '-y', yakala.DEFUDDLE, 'parse', META_URL])
-
-    def test_other_batch_helper_with_metacharacter_is_declined(self):
-        for arg in (META_URL, 'https://e.test/%41', 'a&b', 'a|b', 'a>b', 'a"b', 'a(b)', 'a^b',
-                    'line\nbreak'):
-            with self.assertRaises(yakala._UnsafeBatchArgument):
-                yakala._windows_safe_command(['C:/tools/tool.bat', arg])
-
-    def test_batch_helper_with_plain_arguments_is_allowed(self):
-        command = ['C:/tools/tool.bat', 'parse', 'https://example.test/plain-path']
-        self.assertEqual(yakala._windows_safe_command(command), command)
+    def test_batch_helper_with_a_metacharacter_is_declined(self):
+        npx = self.file('npx.cmd')  # without node.exe and npx-cli.js next to it
+        for command in ([str(npx), '-y', yakala.DEFUDDLE, 'parse', META_URL], *(['C:/tools/tool.bat', argument] for argument in (
+                META_URL, 'https://e.test/%41', 'a&b', 'a|b', 'a>b', 'a"b', 'a(b)', 'a^b', 'line\nbreak'))):
+            with self.subTest(command=command), self.assertRaises(yakala._UnsafeBatchArgument):
+                yakala._windows_safe_command(command)
 
     def test_via_defuddle_falls_back_when_run_declines(self):
-        # When _run declines a batch shim it raises an OSError, which via_defuddle already catches;
-        # the page path then takes via_stdlib. (os.name is not patched here: pathlib picks its
-        # flavour from it, so faking 'nt' off-Windows is unsafe.)
+        # _UnsafeBatchArgument is an OSError, which via_defuddle catches; the page path then takes via_stdlib.
+        # (os.name is not patched here: pathlib picks its flavour from it.)
+        self.start(fake_dns())
         state = approved_test_state(self)
         with patch.object(yakala, '_run', side_effect=yakala._UnsafeBatchArgument('npx.cmd')) as run:
             result = yakala.via_defuddle('https://example.test/x?a=1&b=2', {'npx': 'npx.cmd'}, state=state)
@@ -2710,122 +2323,14 @@ class YakalaWindowsCommandUnitTest(unittest.TestCase):
         self.assertIsNone(result)
 
 
-def _cleanup_windows_fixture(directory, timeout=5.0):
-    # Windows can briefly retain a handle to the runner image or its working
-    # directory during shutdown. A persistent sharing violation must still fail.
-    deadline = time.monotonic() + timeout
-    while True:
-        try:
-            directory.cleanup()
-            return
-        except PermissionError as error:
-            if getattr(error, 'winerror', None) != 32:
-                raise
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise
-            time.sleep(min(0.05, remaining))
-
-
-class WindowsFixtureCleanupTest(unittest.TestCase):
-    @staticmethod
-    def sharing_error():
-        error = PermissionError('fixture executable is still shared')
-        error.winerror = 32
-        return error
-
-    def test_transient_sharing_lock_eventually_removes_directory(self):
-        with ScratchDirectory() as root:
-            directory = ScratchDirectory(dir=root)
-            path = Path(directory.name)
-            (path / 'node.exe').write_bytes(b'fixture')
-            cleanup = directory.cleanup
-            def cleanup_after_release():
-                if directory.cleanup.call_count == 1:
-                    raise self.sharing_error()
-                cleanup()
-            # The second attempt performs actual deletion, not just a mocked success.
-            directory.cleanup = Mock(side_effect=cleanup_after_release)
-            with patch.object(time, 'sleep') as sleep:
-                _cleanup_windows_fixture(directory)
-            self.assertEqual(directory.cleanup.call_count, 2)
-            sleep.assert_called_once()
-            self.assertFalse(path.exists())
-
-    def test_persistent_sharing_lock_raises_at_deadline(self):
-        error = self.sharing_error()
-        directory = Mock()
-        directory.cleanup.side_effect = error
-        with patch.object(time, 'monotonic', side_effect=[0, 0, 5]), patch.object(time, 'sleep'):
-            with self.assertRaises(PermissionError) as caught:
-                _cleanup_windows_fixture(directory)
-        self.assertIs(caught.exception, error)
-        self.assertEqual(directory.cleanup.call_count, 2)
-
-    def test_other_permission_errors_are_never_retried(self):
-        for code in (None, 5):
-            with self.subTest(winerror=code):
-                error = PermissionError('access denied')
-                if code is not None:
-                    error.winerror = code
-                directory = Mock()
-                directory.cleanup.side_effect = error
-                with patch.object(time, 'sleep') as sleep:
-                    with self.assertRaises(PermissionError) as caught:
-                        _cleanup_windows_fixture(directory)
-                self.assertIs(caught.exception, error)
-                directory.cleanup.assert_called_once()
-                sleep.assert_not_called()
-
-    @unittest.skipUnless(os.name == 'nt', 'native Windows sharing handle')
-    def test_real_sharing_handle_is_released_before_successful_cleanup(self):
-        import ctypes
-        from ctypes import wintypes
-        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-        kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
-                                        wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
-        kernel32.CreateFileW.restype = wintypes.HANDLE
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-        kernel32.CloseHandle.restype = wintypes.BOOL
-        with ScratchDirectory() as root:
-            directory = ScratchDirectory(dir=root)
-            path = Path(directory.name)
-            executable = path / 'node.exe'
-            executable.write_bytes(b'fixture')
-            # Share reads/writes, but deny deletion while this handle is open.
-            handle = kernel32.CreateFileW(str(executable), 0x80000000, 3, None, 3, 0, None)
-            self.assertNotEqual(handle, ctypes.c_void_p(-1).value)
-            released = []
-            wait = time.sleep
-            def release(_delay):
-                nonlocal handle
-                if handle is not None:
-                    self.assertTrue(kernel32.CloseHandle(handle))
-                    released.append(handle)
-                    handle = None
-                wait(_delay)
-            try:
-                with patch.object(time, 'sleep', side_effect=release) as sleep:
-                    _cleanup_windows_fixture(directory)
-                self.assertGreaterEqual(sleep.call_count, 1)
-                self.assertEqual(len(released), 1)
-                self.assertFalse(path.exists())
-            finally:
-                if handle is not None:
-                    kernel32.CloseHandle(handle)
-                directory.cleanup()
-
-
 @unittest.skipUnless(os.name == 'nt', 'Windows cmd.exe argument handling')
-class YakalaWindowsRunTest(unittest.TestCase):
-    """Real child processes on Windows. On 3.9.0 these fail: the marker command runs and the URL
-    is truncated at the first metacharacter; with the fix cmd.exe is never reached."""
+class YakalaWindowsRunTest(YakalaCase):
+    """Real child processes on Windows: cmd.exe is never reached, so the marker command cannot run."""
 
     def setUp(self):
-        public_dns_fixture(self)
-        self.tmp = ScratchDirectory(prefix='v3-winrun-')
-        self.addCleanup(_cleanup_windows_fixture, self.tmp)
-        self.work = Path(self.tmp.name)
+        self.make_vault(ScratchDirectory(prefix='v3-winrun-'))  # its cleanup waits for a file an ended process still holds
+        self.start(fake_dns())
+        self.work = self.root
         self.marker = self.work / MARKER
         old = os.getcwd()
         os.chdir(self.work)  # so a relative MARKER.txt can only land inside the temp folder

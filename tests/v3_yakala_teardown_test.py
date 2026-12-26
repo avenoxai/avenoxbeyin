@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from v3_yakala_pano_test import Canvas, Entry, Label, Root, StringVar, yakala
+from v3_yakala_window_helpers import seen, window_model
 
 
 class WarmRoot(Root):
@@ -127,26 +128,15 @@ class WarmPopupTeardownTest(unittest.TestCase):
                                            context={'schema': 2}, source_hwnd=0)
             parent.write((json.dumps(msg) + '\n').encode('ascii'))
             parent.flush()
-            fake = types.ModuleType('tkinter')
-            fake.Tk, fake.Canvas, fake.Entry, fake.TclError = lambda: root, Canvas, Entry, RuntimeError
-            fake.Label, fake.StringVar = Label, StringVar
-            fake.font = types.ModuleType('tkinter.font')
-            fake.font.Font = lambda **kw: types.SimpleNamespace(measure=lambda text: len(text) * 6)
-            patches.enter_context(patch.dict(sys.modules, {'tkinter': fake, 'tkinter.font': fake.font}))
-            windows = types.SimpleNamespace(**{**vars(os), 'name': 'nt'})
-            streams = types.SimpleNamespace(**{**vars(sys), 'stdin': types.SimpleNamespace(buffer=incoming),
-                                               'stdout': types.SimpleNamespace(buffer=output), 'platform': 'win32'})
-            patches.enter_context(patch.object(yakala, 'os', windows))
-            patches.enter_context(patch.object(yakala, 'sys', streams))
             # Keep real protocol and UI handlers; replace Windows calls and source acquisition only.
-            for name in ('_win_dpi', '_win_managed_chrome', '_win_place', '_win_escape_guard'):
-                patches.enter_context(patch.object(yakala, name))
-            for name, value in dict(_win_hwnd=123, _win_monitor=None, _win_focus=True,
-                                    agent_settings={'client': 'kapali'},
-                                    _windows_prepare=(None if action == 'prepare-cancel' else
-                                                      dict(context={}, clip='', image=None, shot=None,
-                                                           sources=[], sequence=None)),
-                                    _font=('Fake', 12)).items():
+            patches.enter_context(window_model(dict(Tk=lambda: root, Canvas=Canvas, Entry=Entry, Label=Label,
+                                                    StringVar=StringVar), windows=True))
+            patches.enter_context(patch.object(yakala, 'sys', seen(
+                sys, stdin=types.SimpleNamespace(buffer=incoming), stdout=types.SimpleNamespace(buffer=output),
+                platform='win32')))
+            prepared = dict(context={}, clip='', image=None, shot=None, sources=[], sequence=None)
+            for name, value in dict(_win_hwnd=123, _win_monitor=None, agent_settings={'client': 'kapali'},
+                                    _windows_prepare=None if action == 'prepare-cancel' else prepared).items():
                 patches.enter_context(patch.object(yakala, name, return_value=value))
             if action == 'prepare-error':
                 yakala._windows_prepare.side_effect = RuntimeError('synthetic preparation failure')

@@ -11,19 +11,11 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
 from v3_package_helpers import inherited_env, isolate_user_state
-
-
-ROOT = Path(__file__).resolve().parents[1]
-TESTS = ROOT / 'tests'
-SCRIPTS = ROOT / 'template/.claude/scripts'
-sys.path.insert(0, str(SCRIPTS))
-import beyin_v3_yakala as yakala  # noqa: E402
-isolate_user_state(yakala)
+from v3_yakala_helpers import ROOT, SCRIPTS, YakalaCase, yakala
 
 CHILD = '''
 import sys
@@ -51,14 +43,12 @@ def _under(path, roots):
     return any(text == root or text.startswith(root + os.sep) for root in roots)
 
 
-class UserStateIsolationTest(unittest.TestCase):
+class UserStateIsolationTest(YakalaCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix='yakala-state-isolation-')
-        self.addCleanup(temporary.cleanup)
+        super().setUp()
         # Windows runners hand out 8.3 short names; product paths are resolved.
-        self.base = Path(temporary.name).resolve()
-        self.vault = self.base / 'Örnek Kasa'
-        self.vault.mkdir()
+        self.root = self.root.resolve()
+        self.vault = self.root / self.vault.name
 
     def test_default_state_and_card_lock_stay_out_of_the_user_state_root(self):
         root = yakala.default_state._beyin_test_root
@@ -76,7 +66,7 @@ class UserStateIsolationTest(unittest.TestCase):
         self.assertEqual(other.parent, yakala.default_state(self.vault).parent)
 
     def test_a_test_owned_state_home_is_left_alone(self):
-        home = self.base / 'home'
+        home = self.root / 'home'
         env = {'HOME': str(home), 'USERPROFILE': str(home), 'LOCALAPPDATA': str(home / 'local'),
                'XDG_STATE_HOME': str(home / 'xdg')}
         with patch.dict(os.environ, env):
@@ -87,23 +77,23 @@ class UserStateIsolationTest(unittest.TestCase):
     def test_isolation_is_installed_once_and_patches_still_override_it(self):
         installed = yakala.default_state
         self.assertIs(isolate_user_state(yakala), installed)
-        with patch.object(yakala, 'default_state', return_value=self.base / 'state'):
-            self.assertEqual(yakala._capture_lock_path(self.vault).parent, self.base / 'yakala-card-locks')
+        with patch.object(yakala, 'default_state', return_value=self.root / 'state'):
+            self.assertEqual(yakala._capture_lock_path(self.vault).parent, self.root / 'yakala-card-locks')
         self.assertIs(yakala.default_state, installed)
 
     def run_child(self, mode, home):
-        vault, state = self.base / (mode + '-vault'), self.base / (mode + '-state')
+        vault, state = self.root / (mode + '-vault'), self.root / (mode + '-state')
         vault.mkdir()
         env = inherited_env(HOME=str(home), USERPROFILE=str(home), LOCALAPPDATA=str(home / 'local'),
                             APPDATA=str(home / 'roaming'), XDG_STATE_HOME=str(home / 'xdg'))
-        result = subprocess.run([sys.executable, '-c', CHILD, str(TESTS), str(SCRIPTS), mode, str(vault),
+        result = subprocess.run([sys.executable, '-c', CHILD, str(ROOT / 'tests'), str(SCRIPTS), mode, str(vault),
                                  str(state)], env=env, capture_output=True, text=True,
                                 encoding='utf-8', timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
         return Path(result.stdout.strip().splitlines()[-1])
 
     def test_real_capture_leaves_no_file_under_the_user_home(self):
-        home = self.base / 'isolated-home'
+        home = self.root / 'isolated-home'
         home.mkdir()
         self.run_child('isolated', home)
         self.assertEqual([p for p in home.rglob('*') if not p.is_dir()], [])
@@ -111,7 +101,7 @@ class UserStateIsolationTest(unittest.TestCase):
     @unittest.skipIf(os.name == 'nt', 'Windows serializes card commits with a named mutex, not a file')
     def test_without_isolation_the_same_capture_writes_a_lock_under_the_user_home(self):
         # Control for the test above: the leak this module guards against is real.
-        home = self.base / 'plain-home'
+        home = self.root / 'plain-home'
         home.mkdir()
         lock = self.run_child('plain', home)
         self.assertTrue(lock.is_file())

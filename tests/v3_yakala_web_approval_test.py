@@ -6,65 +6,40 @@ First consent requires a terminal; cached consent remains usable headlessly.
 from contextlib import nullcontext
 import io
 import json
-from pathlib import Path
 import os
 import socket
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
 
 from v3_package_helpers import clean_environ, inherited_env
-from v3_yakala_defuddle_consent_test import TerminalInput
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
-import beyin_v3_yakala as yakala
+from v3_yakala_helpers import NO_TOOLS, ROOT, TerminalInput, YakalaCase, fake_dns, yakala
 
 ARTICLE = 'Synthetic article text with no external data. ' * 8
 FALLBACK = 'Synthetic standard-library fallback text. ' * 8
-TOOLS = dict(npx='synthetic-npx', yt_dlp=None, whisper=None, pdftotext=None, ffmpeg=None)
+TOOLS = dict(NO_TOOLS, npx='synthetic-npx')
 
 
-class WebApprovalTest(unittest.TestCase):
+class WebApprovalTest(YakalaCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-web-approval-')
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
-        self.vault, self.state = self.root / 'Örnek Beyin', self.root / 'state'
-        self.vault.mkdir()
+        super().setUp()
         home = self.root / 'home'
-        environ = clean_environ(HOME=str(home), USERPROFILE=str(home),
-                                XDG_STATE_HOME=str(home / 'state'),
-                                XDG_CONFIG_HOME=str(home / 'config'),
-                                XDG_DATA_HOME=str(home / 'data'),
-                                XDG_CACHE_HOME=str(home / 'cache'))
-        environ.start()
-        self.addCleanup(environ.stop)
-        for target, options in (
-                ('tools', dict(return_value=TOOLS)),
-                ('_HelperNetwork', dict(side_effect=lambda: nullcontext())),
-                ('_fetch_html', dict(return_value=None)),
-                ('via_stdlib', dict(return_value=FALLBACK))):
-            patcher = patch.object(yakala, target, **options)
-            setattr(self, target + '_mock', patcher.start())
-            self.addCleanup(patcher.stop)
-        dns = patch.object(socket, 'getaddrinfo', return_value=[
-            (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('8.8.8.8', 443))])
-        dns.start()
-        self.addCleanup(dns.stop)
-        dial = patch.object(socket, 'create_connection', side_effect=AssertionError('offline fixture'))
-        dial.start()
-        self.addCleanup(dial.stop)
+        self.start(clean_environ(HOME=str(home), USERPROFILE=str(home), XDG_STATE_HOME=str(home / 'state'),
+                                 XDG_CONFIG_HOME=str(home / 'config'), XDG_DATA_HOME=str(home / 'data'),
+                                 XDG_CACHE_HOME=str(home / 'cache')),
+                   patch.object(yakala, '_HelperNetwork', side_effect=lambda: nullcontext()),
+                   patch.object(yakala, '_fetch_html', return_value=None),
+                   patch.object(yakala, 'via_stdlib', return_value=FALLBACK), fake_dns(),
+                   patch.object(socket, 'create_connection', side_effect=AssertionError('offline fixture')))
 
-    def process(self, name, reply):
+    def process(self, name, reply, tools=TOOLS):
         card = yakala.capture(self.vault, url='https://example.com/' + name, state=self.state)
         err = io.StringIO()
         with patch('sys.stdin', TerminalInput(reply)), patch('sys.stderr', err), \
                 patch.object(yakala, '_run', return_value=(0, json.dumps({'content': ARTICLE}), '')) as run:
-            entry = yakala.process(self.vault, [card['id']], state=self.state)['kartlar'][0]
+            entry, _ = self.isle(card['id'], tools, state=self.state)
         return entry, run, err.getvalue()
 
     def test_process_web_denial_and_eof_never_run_defuddle(self):
@@ -108,7 +83,7 @@ class WebApprovalTest(unittest.TestCase):
     def test_library_process_without_state_keeps_http_fallback_without_npx(self):
         card = yakala.capture(self.vault, url='https://example.com/no-state', state=self.state)
         with patch('sys.stdin', TerminalInput('yes\n')), patch.object(yakala, '_run') as run:
-            entry = yakala.process(self.vault, [card['id']])['kartlar'][0]
+            entry, _ = self.isle(card['id'], TOOLS)
         run.assert_not_called()
         self.assertEqual(entry['yontem'], 'http')
         self.assertIn('state', entry['not'])
@@ -116,12 +91,10 @@ class WebApprovalTest(unittest.TestCase):
 
     def test_missing_npx_and_web_clipper_do_not_prompt(self):
         with patch.object(yakala, '_prompt_defuddle_approval', side_effect=AssertionError('no helper needed')):
-            self.tools_mock.return_value = dict(TOOLS, npx=None)
-            entry, run, err = self.process('no-npx', '')
+            entry, run, err = self.process('no-npx', '', NO_TOOLS)
             run.assert_not_called()
             self.assertEqual(entry['yontem'], 'http')
             self.assertEqual(err, '')
-            self.tools_mock.return_value = TOOLS
             card = dict(meta={'url': 'https://example.com/clipped', 'kaynak_turu': 'web'},
                         body='## Icerik\n' + ARTICLE)
             self.assertEqual(yakala.extract(self.vault, card, TOOLS, state=self.state),

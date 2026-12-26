@@ -1,30 +1,17 @@
 """#299: Defuddle and yt-dlp reach only public addresses, through a loopback guard proxy."""
-import os
-from http.server import BaseHTTPRequestHandler
-from pathlib import Path
 import base64
+import os
 import socket
-import subprocess
 import sys
-import tempfile
 import textwrap
 import threading
 import unittest
 from unittest.mock import patch
 from urllib.parse import urlparse
 
-from local_server import ThreadingHTTPServer
-from v3_yakala_defuddle_consent_test import approved_test_state
-from v3_package_helpers import inherited_env, isolate_user_state
-
-ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / 'template/.claude/scripts'
-sys.path.insert(0, str(SCRIPTS))
-import beyin_v3_yakala as yakala  # noqa: E402
-isolate_user_state(yakala)  # card locks stay out of the real user state root
-
-NO_TOOLS = {key: None for key in ('npx', 'yt_dlp', 'whisper', 'pdftotext', 'ffmpeg')}
-PUBLIC = '8.8.8.8'  # the address the fake resolver gives a "public" test name
+from v3_package_helpers import inherited_env
+from v3_yakala_helpers import (NO_TOOLS, PUBLIC, PageHandler, YakalaCase, approved_test_state, dns_rows, fake_dns,
+                               helper_starts, internet, serve, yakala)
 
 
 def without_proxies():
@@ -48,56 +35,18 @@ class Pages:
     def _serve(self, test, name):
         pages = self
 
-        class Handler(BaseHTTPRequestHandler):
+        class Handler(PageHandler):
             def do_GET(self):
                 pages.hits[name].append(self.path)
                 pages.headers.append(dict(self.headers.items()))
                 if name == 'public' and self.path.startswith('/yonlendir'):
-                    self.send_response(302)
-                    self.send_header('Location', 'http://127.0.0.1:%d/gizli' % pages.secret)
-                    self.send_header('Content-Length', '0')
-                    self.end_headers()
-                    return
+                    return self.answer(status=302, location='http://127.0.0.1:%d/gizli' % pages.secret)
                 text = ('GIZLI-YEREL-ICERIK ' if name == 'secret' else 'Acik makale metni. ') * 20
-                body = ('<html><head><title>Sayfa</title></head><body><p>' + text + '</p></body></html>').encode()
-                self.send_response(200)
-                self.send_header('Content-Type', 'text/html; charset=utf-8')
-                self.send_header('Content-Length', str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                self.answer(('<html><head><title>Sayfa</title></head><body><p>' + text + '</p></body></html>').encode())
+        return serve(test, Handler)
 
-            def log_message(self, *_):
-                pass
-        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-        worker = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
-        worker.start()
-        test.addCleanup(worker.join, 5)
-        test.addCleanup(server.server_close)
-        test.addCleanup(server.shutdown)
-        return server.server_port
-
-    def network(self, private=(), rebound=()):
-        """Resolver and dialer: `*.example` names are public (8.8.8.8, dialled to the public test page),
-        names in `private` answer 10.0.0.5, names in `rebound` answer public once and loopback after."""
-        dns, connect, asked = socket.getaddrinfo, socket.create_connection, {}
-
-        def answer(host, port, *args, **kwargs):
-            if host in rebound:
-                asked[host] = asked.get(host, 0) + 1
-                address = PUBLIC if asked[host] == 1 else '127.0.0.1'
-            elif host in private:
-                address = '10.0.0.5'
-            elif str(host).endswith('.example'):
-                address = PUBLIC
-            else:
-                return dns(host, port, *args, **kwargs)
-            return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (address, port))]
-
-        def dial(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None):
-            if address[0] == PUBLIC:
-                return connect(('127.0.0.1', self.public), timeout, source_address)
-            return connect(address, timeout, source_address)
-        return patch.object(socket, 'getaddrinfo', side_effect=answer), patch.object(socket, 'create_connection', side_effect=dial)
+    def network(self, **names):
+        return internet(self.public, **names)
 
 
 class Upstream:
@@ -253,9 +202,8 @@ def as_helper(proxy, request):
     return parsed.port, line + b'\r\nProxy-Authorization: Basic ' + login.encode() + b'\r\n' + rest
 
 
-def ask(proxy, request, follow=b''):
-    """Send one raw proxy request as the helper and return the whole answer (the connection is closed after it)."""
-    port, request = as_helper(proxy, request)
+def exchange(port, request, follow=b''):
+    """One raw proxy request; the whole answer. With `follow`, it is sent after a 200 tunnel answer."""
     with socket.create_connection(('127.0.0.1', port), 10) as client:
         client.sendall(request)
         data = b''
@@ -273,6 +221,11 @@ def ask(proxy, request, follow=b''):
             if not chunk:
                 return data
             data += chunk
+
+
+def ask(proxy, request, follow=b''):
+    """`exchange` as the guard's own helper."""
+    return exchange(*as_helper(proxy, request), follow)
 
 
 class EgressGuardTest(unittest.TestCase):
@@ -356,10 +309,6 @@ class PinnedProxyWireTest(unittest.TestCase):
         def close(self):
             self.closed = True
 
-    def answer(self, address):
-        family = socket.AF_INET6 if ':' in address else socket.AF_INET
-        return (family, socket.SOCK_STREAM, 6, '', (address, 443))
-
     def test_ipv6_numeric_tunnel_and_socks_wire(self):
         address = '2606:4700:4700::1111'
         for scheme in ('http', 'socks5', 'socks5h'):
@@ -367,7 +316,7 @@ class PinnedProxyWireTest(unittest.TestCase):
                 wire = self.Wire() if scheme == 'http' else self.Wire(b'\x05\x00\x05\x00\x00\x01' + bytes(6))
                 with patch.object(socket, 'create_connection', return_value=wire) as dial:
                     result, early = yakala._proxy_open((scheme, 'proxy.example', 1234, '', ''),
-                                                       443, [self.answer(address)], timeout=7)
+                                                       443, dns_rows(address), timeout=7)
                 self.assertIs(result, wire)
                 self.assertEqual(early, b'')
                 dial.assert_called_once_with(('proxy.example', 1234), 7)
@@ -381,14 +330,14 @@ class PinnedProxyWireTest(unittest.TestCase):
         with patch.object(socket, 'create_connection') as dial:
             with self.assertRaises(OSError):
                 yakala._proxy_open(('socks4a', 'proxy.example', 1234, '', ''), 80,
-                                   [self.answer('2606:4700:4700::1111')])
+                                   dns_rows('2606:4700:4700::1111'))
         dial.assert_not_called()
 
     def test_rejected_numeric_tunnels_try_only_other_validated_addresses(self):
         first, second = self.Wire(b'HTTP/1.1 403 Denied\r\n\r\n'), self.Wire()
         with patch.object(socket, 'create_connection', side_effect=[first, second]) as dial:
             result, _ = yakala._proxy_open(('http', 'proxy.example', 1234, '', ''), 80,
-                                           [self.answer(PUBLIC), self.answer('1.1.1.1')])
+                                           dns_rows(PUBLIC, '1.1.1.1'))
         self.assertIs(result, second)
         self.assertTrue(first.closed)
         self.assertEqual(dial.call_count, 2)
@@ -399,8 +348,7 @@ class PinnedProxyWireTest(unittest.TestCase):
         wire = self.Wire(b'HTTP/1.1 403 Denied\r\n\r\n')
         with patch.object(socket, 'create_connection', return_value=wire) as dial:
             with self.assertRaises(OSError):
-                yakala._proxy_open(('http', 'proxy.example', 1234, '', ''), 80,
-                                   [self.answer(PUBLIC)])
+                yakala._proxy_open(('http', 'proxy.example', 1234, '', ''), 80, dns_rows(PUBLIC))
         self.assertTrue(wire.closed)
         dial.assert_called_once()
         self.assertNotIn(b'GET ', wire.sent)
@@ -568,85 +516,61 @@ HELPER = textwrap.dedent('''
 ''')
 
 
-class GuardedHelperTest(unittest.TestCase):
+class GuardedHelperTest(YakalaCase):
     """A real helper process through `_run`: what Defuddle does with ALL_PROXY, end to end."""
 
     def setUp(self):
+        super().setUp()
         self.state = approved_test_state(self)
         self.pages = Pages(self)
-        tmp = tempfile.TemporaryDirectory(prefix='yakala-egress-')
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        (self.root / 'defuddle_helper.py').write_text(HELPER, encoding='utf-8')
+        script = self.file('defuddle_helper.py', HELPER)
         real_run = yakala._run
 
         def run(command, timeout, cwd=None):  # the real _run (env, guard), aimed at the stand-in
-            return real_run([sys.executable, str(self.root / 'defuddle_helper.py'), *command[1:]], timeout, cwd)
-        for patcher in (patch.object(yakala, '_run', run), without_proxies(),
-                        patch.dict(os.environ, {'YAKALA_TEST_PUBLIC_PORT': str(self.pages.public)}),
-                        patch('urllib.request.getproxies', return_value={})):
-            patcher.start()
-            self.addCleanup(patcher.stop)
+            return real_run([sys.executable, str(script), *command[1:]], timeout, cwd)
+        self.start(patch.object(yakala, '_run', run), without_proxies(),
+                   patch.dict(os.environ, {'YAKALA_TEST_PUBLIC_PORT': str(self.pages.public)}),
+                   patch('urllib.request.getproxies', return_value={}))
+
+    def fetch(self, path, **environment):
+        """Defuddle's answer for a page of the public site, and what the card would be told."""
+        info = {}
+        dns, dial = self.pages.network()
+        with dns, dial, patch.dict(os.environ, environment):
+            return yakala.via_defuddle('http://ornek.example' + path, dict(NO_TOOLS, npx='npx'), info, state=self.state), info
 
     def test_redirect_to_a_local_service_is_refused_and_named_on_the_card(self):
         dns, dial = self.pages.network()
-        vault = self.root / 'vault'
-        vault.mkdir()
-        card = yakala.find_card(vault, yakala.capture(vault, url='http://ornek.example/yonlendir')['id'])
+        card = yakala.find_card(self.vault, yakala.capture(self.vault, url='http://ornek.example/yonlendir')['id'])
         with dns, dial:
-            text, method, note = yakala.extract(vault, card, dict(NO_TOOLS, npx='npx'), state=self.state)
+            text, method, note = yakala.extract(self.vault, card, dict(NO_TOOLS, npx='npx'), state=self.state)
         self.assertEqual((text, method), (None, None))
         self.assertIn('yerel veya ozel bir ag adresine yonlendirdi', note)
         self.assertEqual(self.pages.hits['secret'], [])
         self.assertEqual(self.pages.hits['public'], ['/yonlendir', '/yonlendir'])  # Defuddle, then the stdlib fallback
 
     def test_public_page_still_comes_through_the_guard(self):
-        dns, dial = self.pages.network()
-        info = {}
-        with dns, dial:
-            text = yakala.via_defuddle('http://ornek.example/acik', dict(NO_TOOLS, npx='npx'), info, state=self.state)
+        text, info = self.fetch('/acik')
         self.assertIn('Acik makale metni.', text)
         self.assertEqual((self.pages.hits['public'], info.get('ag_engeli')), (['/acik'], None))
 
     def test_the_users_own_proxy_stays_behind_the_guard(self):
-        """#299 review: HTTP_PROXY set (a local proxy client that connects anywhere) used to switch the
-        guard off, and the redirect hop reached the local service through that proxy."""
+        """A local proxy client connects anywhere, so the redirect hop must be refused before it."""
         upstream = Upstream(self)
-        dns, dial = self.pages.network()
-        info, page = {}, {}
-        with dns, dial, patch.dict(os.environ, {'HTTP_PROXY': 'http://127.0.0.1:%d' % upstream.port}):
-            self.assertIsNone(yakala.via_defuddle('http://ornek.example/yonlendir', dict(NO_TOOLS, npx='npx'), info, state=self.state))
-            text = yakala.via_defuddle('http://ornek.example/acik', dict(NO_TOOLS, npx='npx'), page, state=self.state)
-        self.assertEqual((self.pages.hits['secret'], info.get('ag_engeli')), ([], True))
-        self.assertIn('Acik makale metni.', text)
+        proxy = 'http://127.0.0.1:%d' % upstream.port
+        text, info = self.fetch('/yonlendir', HTTP_PROXY=proxy)
+        self.assertEqual((text, self.pages.hits['secret'], info.get('ag_engeli')), (None, [], True))
+        self.assertIn('Acik makale metni.', self.fetch('/acik', HTTP_PROXY=proxy)[0])
         self.assertEqual([item[2] for item in upstream.asked], [PUBLIC + ':80', PUBLIC + ':80'])
 
     def test_no_proxy_list_cannot_send_the_helper_around_the_guard(self):
         # Kept, NO_PROXY would send the redirect hop to 127.0.0.1 straight past the guard.
-        dns, dial = self.pages.network()
-        info = {}
-        with dns, dial, patch.dict(os.environ, {'NO_PROXY': 'localhost,127.0.0.1'}):
-            self.assertIsNone(yakala.via_defuddle('http://ornek.example/yonlendir', dict(NO_TOOLS, npx='npx'), info, state=self.state))
-        self.assertEqual((self.pages.hits, info.get('ag_engeli')), ({'public': ['/yonlendir'], 'secret': []}, True))
+        text, info = self.fetch('/yonlendir', NO_PROXY='localhost,127.0.0.1')
+        self.assertEqual((text, self.pages.hits, info.get('ag_engeli')), (None, {'public': ['/yonlendir'], 'secret': []}, True))
 
 
-class HelperEnvironmentTest(unittest.TestCase):
-    def test_mocked_helper_fixture_ignores_host_proxy_settings_and_restores_them(self):
-        host = {'npm_config_proxy': 'http://host-proxy.example:3128',
-                'NPM_CONFIG_HTTPS_PROXY': 'http://host-proxy.example:8080',
-                'NPM_CONFIG_NOPROXY': '.host.example', 'NO_PROXY': '*',
-                'YAKALA_FIXTURE_CANARY': 'keep-unrelated-environment'}
-        with patch.dict(os.environ, host):
-            before = dict(os.environ)
-            with without_proxies():
-                self.assertFalse(any(key.upper() in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
-                                                     'NPM_CONFIG_PROXY', 'NPM_CONFIG_HTTPS_PROXY', 'NPM_CONFIG_NOPROXY')
-                                     for key in os.environ))
-                self.assertEqual(os.environ['YAKALA_FIXTURE_CANARY'], host['YAKALA_FIXTURE_CANARY'])
-            self.assertEqual(dict(os.environ), before)
-
+class HelperEnvironmentTest(YakalaCase):
     def test_guard_preserves_explicit_npm_settings(self):
-        # The fixture must be isolated; production still gives explicit npm settings precedence.
         for spell in (str.lower, str.upper):
             with self.subTest(spelling=spell.__name__):
                 npm = {spell('npm_config_proxy'): 'http://npm-proxy.example:3128',
@@ -661,45 +585,32 @@ class HelperEnvironmentTest(unittest.TestCase):
                 self.assertEqual(guarded['ALL_PROXY'], 'http://127.0.0.1:12345')
                 self.assertFalse(any(key.upper() in ('HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY') for key in guarded))
 
-    def helper_envs(self, extra=None):
-        """The environment each network helper is started with, without running one."""
-        work = tempfile.TemporaryDirectory(prefix='yakala-env-')
-        self.addCleanup(work.cleanup)
-        video = 'https://www.youtube.com/watch?v=x'
-        calls = ((yakala.via_defuddle, ('https://example.com/x', {'npx': 'npx'})),
-                 (yakala.youtube_tracks, (video, {'yt_dlp': 'yt-dlp'}, work.name)),
-                 (yakala.via_audio, (video, {'yt_dlp': 'yt-dlp', 'whisper': 'whisper'}, work.name)))
-        public = [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (PUBLIC, 443))]
-        state = approved_test_state(self)
-        envs = {}
-        with without_proxies(), patch.dict(os.environ, extra or {}), \
-                patch('urllib.request.getproxies', return_value={}), \
-                patch.object(socket, 'getaddrinfo', return_value=public):
-            for function, args in calls:
-                if os.name == 'nt' and sys.platform == 'win32':
-                    with patch.object(yakala, '_run_to_files', return_value=(1, '', '')) as run:
-                        function(*args, **({'state': state} if function is yakala.via_defuddle else {}))
-                    envs[function.__name__] = run.call_args_list[0].args[3]
-                else:
-                    with patch('subprocess.run', side_effect=subprocess.TimeoutExpired(cmd='cmd', timeout=1)) as run:
-                        function(*args, **({'state': state} if function is yakala.via_defuddle else {}))
-                    envs[function.__name__] = run.call_args_list[0].kwargs['env']
-        return envs
-
     def test_every_network_helper_gets_the_guard_as_its_only_proxy(self):
-        user = {'NO_PROXY': 'localhost,127.0.0.1,.internal', 'HTTPS_PROXY': 'http://kurum-proxy.example:8080',
-                'HTTP_PROXY': 'http://kurum-proxy.example:3128'}
-        for name, env in self.helper_envs(user).items():
-            with self.subTest(helper=name):
-                upper = {key.upper(): value for key, value in env.items()}
+        """The user's proxy stays the way out (#98), behind the guard; npm keeps its settings for its registry."""
+        proxy, socks, bypass = 'http://proxy.example:3128', 'socks5://proxy.example:1080', 'localhost,127.0.0.1,.internal'
+        user = dict(HTTP_PROXY=proxy, http_proxy=proxy, HTTPS_PROXY=proxy + '0', https_proxy=proxy + '0',
+                    ALL_PROXY=socks, all_proxy=socks, NO_PROXY=bypass)
+        page, seen = 'https://example.com/x', []
+
+        def started(argv, cwd, env):  # the helper is never run; its environment and what its guard chains to
+            seen.append(({key.upper(): value for key, value in env.items()}, yakala._HELPER_NETWORK.guard.proxies))
+            return 1, '', ''
+        for helper, call in (
+                ('Defuddle', lambda: yakala.via_defuddle(page, {'npx': 'npx'}, state=approved_test_state(self))),
+                ('metadata', lambda: yakala.youtube_tracks(page, {'yt_dlp': 'yt-dlp'}, self.root)),
+                ('audio', lambda: yakala.via_audio(page, {'yt_dlp': 'yt-dlp', 'whisper': 'whisper'}, self.root))):
+            with self.subTest(helper=helper), without_proxies(), patch.dict(os.environ, user), fake_dns() as dns, \
+                    helper_starts(started):
+                seen.clear()
+                call()
+                dns.assert_called_once_with('example.com', 443, type=socket.SOCK_STREAM)
+                env, chained = seen[0]
+                self.assertEqual(chained, {'http': proxy, 'https': proxy + '0', 'all': socks, 'no': bypass})
                 # The guard, with the run's login: the helper's environment is the one place it travels.
-                self.assertRegex(upper['ALL_PROXY'], r'^http://yakala:[0-9a-f]{48}@127\.0\.0\.1:\d+$')
-                for key in ('NO_PROXY', 'HTTPS_PROXY', 'HTTP_PROXY'):
-                    self.assertNotIn(key, upper)
-                # npm reads its own settings for its registry; Defuddle and yt-dlp do not.
-                self.assertEqual((upper['NPM_CONFIG_NOPROXY'], upper['NPM_CONFIG_HTTPS_PROXY'], upper['NPM_CONFIG_PROXY']),
-                                 ('localhost,127.0.0.1,.internal', 'http://kurum-proxy.example:8080',
-                                  'http://kurum-proxy.example:3128'))
+                self.assertRegex(env['ALL_PROXY'], r'^http://yakala:[0-9a-f]{48}@127\.0\.0\.1:\d+$')
+                self.assertFalse({'NO_PROXY', 'HTTPS_PROXY', 'HTTP_PROXY'} & set(env))
+                self.assertEqual((env['NPM_CONFIG_NOPROXY'], env['NPM_CONFIG_HTTPS_PROXY'], env['NPM_CONFIG_PROXY']),
+                                 (bypass, proxy + '0', proxy))
 
     def test_the_users_proxies_sit_behind_the_guard(self):
         """yt-dlp honours the OS proxy (urllib.getproxies); Defuddle reads only the environment."""

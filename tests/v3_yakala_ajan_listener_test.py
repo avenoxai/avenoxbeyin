@@ -32,15 +32,16 @@ class AgentBreakawayRefusalTest(AgentFiles):
         self.assertIn('yakala kur ile dinleyiciyi yenile', card['meta']['ajan_notu'])
         # The saved capture itself is untouched.
         self.assertIn('İncelenecek metin', card['body'])
+        self.spawned.assert_called_once()
 
     def test_other_spawn_errors_keep_their_plain_reason(self):
-        for error in (OSError(2, 'No such file or directory'), PermissionError(13, 'Permission denied')):
+        for error in (OSError('simulated breakaway refusal'), OSError(2, 'No such file or directory'),
+                      PermissionError(13, 'Permission denied')):
             with self.subTest(error=error):
                 result, card, _ = self.enqueue_with(error)
                 self.assertEqual(result['status'], 'ajan_baslatilamadi')
                 self.assertNotIn('yakala kur', result['hata'])
                 self.assertNotIn('yakala kur', card['meta']['ajan_notu'])
-
 
 
 class AgentDisabledShortcutTest(AgentFiles):

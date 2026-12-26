@@ -6,7 +6,6 @@ exercise the real worker loop, card ownership, crash recovery and stdlib OS file
 import contextlib
 import io
 import json
-import os
 from pathlib import Path
 import threading
 import unittest
@@ -177,47 +176,41 @@ class BatchPreviewTest(BatchFiles):
         with self.assertRaisesRegex(ValueError, 'kapasitesi dogrulanamadi'):
             self.submit()
 
-    def test_one_oversized_or_undecodable_inbox_note_does_not_block_other_cards(self):
+    def test_unusable_inbox_notes_are_listed_with_a_reason_and_do_not_block_other_cards(self):
         self.configure()
         _, card = self.card(why='Bu kaynagi incele.')
-        inbox = card['path'].parent
-        (inbox / 'buyuk-not.md').write_text('# Uzun\n' + 'x' * (300 * 1024), encoding='utf-8')
-        (inbox / 'bozuk.md').write_bytes(b'---\ntur: yakala\ndurum: bekliyor\n---\n\xff\xfe')
+        unusable = {
+            'buyuk-not': b'# Uzun\n' + b'x' * (300 * 1024),
+            'bozuk': b'---\ntur: yakala\ndurum: bekliyor\n---\n\xff\xfe',
+            'yerel-sayfa': b'---\ntur: yakala\ndurum: bekliyor\nurl: http://127.0.0.1:8080/panel\n---\n'
+                           b'# Yerel panel\n\n## Neden\n\nIncele\n'}
+        for name, content in unusable.items():
+            (card['path'].parent / (name + '.md')).write_bytes(content)
         result = self.bulk(request=None, use_why=True)
         self.assertEqual([row['id'] for row in result['kartlar']], [card['id']])
         self.assertTrue(result['gonderilebilir'])
-        skipped = {row['id'] for row in result['atlanan']}
-        self.assertEqual(skipped, {'buyuk-not', 'bozuk'})
+        self.assertEqual({row['id'] for row in result['atlanan']}, set(unusable))
+        text = yakala.human(result, 'ajan-toplu')
+        self.assertIn('[bekliyor] ' + card['id'], text)
+        for row in result['atlanan']:
+            self.assertIn('[atlandi] ' + row['id'], text)
+            self.assertIn(row['neden'], text)
         with self.assertRaisesRegex(ValueError, 'okunamadi'):
             self.bulk(ids=['bozuk'], request=None, use_why=True)
-        submitted = self.submit(request=None, use_why=True)
-        self.assertEqual([member['card_id'] for member in self.members(submitted)], [card['id']])
-
-    def test_clipper_card_with_a_local_address_is_skipped_not_fatal(self):
-        self.configure()
-        _, card = self.card(why='Bu kaynagi incele.')
-        local = card['path'].parent / 'yerel-sayfa.md'
-        local.write_text('---\ntur: yakala\ndurum: bekliyor\nurl: http://127.0.0.1:8080/panel\n---\n'
-                         '# Yerel panel\n\n## Neden\n\nIncele\n', encoding='utf-8')
-        before = local.read_bytes()
-        result = self.bulk(request=None, use_why=True)
-        self.assertEqual([row['id'] for row in result['kartlar']], [card['id']])
-        self.assertIn('yerel-sayfa', {row['id'] for row in result['atlanan']})
         filtered = self.bulk(domains=['example.com'])
-        self.assertEqual((filtered['secilen'], filtered['atlanan']), (0, []))
+        self.assertEqual(filtered['secilen'], 0)
+        self.assertEqual({row['id'] for row in filtered['atlanan']}, {'buyuk-not', 'bozuk'})
         submitted = self.submit(request=None, use_why=True)
         self.assertEqual([member['card_id'] for member in self.members(submitted)], [card['id']])
-        self.assertEqual(local.read_bytes(), before)
+        for name, content in unusable.items():
+            self.assertEqual((card['path'].parent / (name + '.md')).read_bytes(), content)
 
     def test_linked_card_is_refused_before_reading_its_target(self):
         _, card = self.card()
         outside = Path(self.tmp.name) / 'outside.md'
         outside.write_text('PRIVATE OUTSIDE', encoding='utf-8')
         card['path'].unlink()
-        try:
-            card['path'].symlink_to(outside)
-        except (OSError, NotImplementedError):
-            self.skipTest('symlink capability is unavailable for this account')
+        base_tests.link_or_skip(self, card['path'], outside)
         with self.assertRaisesRegex(ValueError, 'sembolik bag'):
             self.bulk()
         self.assertEqual(outside.read_text(encoding='utf-8'), 'PRIVATE OUTSIDE')
@@ -249,55 +242,15 @@ class BatchPreviewTest(BatchFiles):
             self.submit(request=None, use_why=True)
 
 
-class BatchSelectedSourceTest(BatchFiles):
-    primary = 'https://example.org/primary'
-    selected = 'https://example.net/selected'
-    unselected = 'https://example.com/body-only'
-
-    def selected_card(self, values=None):
-        self.configure()
-        _, card = self.card(url=self.primary)
-        meta = dict(card['meta'], ek_urller=[self.selected] if values is None else values)
-        yakala.write_card(card['path'], meta, card['body'] + '\n\n' + self.unselected)
-        return card
-
-    def running_member(self):
-        job = self.members(self.submit())[0]
-        job['state'] = 'running'
-        yakala._agent_prepare_runtime(self.vault, self.state, job)
-        return job
-
-    def test_selected_secondary_is_frozen_in_each_job_and_restricted_fetch_can_use_it(self):
-        self.selected_card([self.selected, self.primary, self.selected])
-        job = self.running_member()
-        fetched = {'url': self.selected, 'links': [], 'text': 'Synthetic public source'}
-        with patch.object(yakala, '_agent_fetch_source', return_value=fetched) as fetch:
-            result = yakala._agent_tool_call(self.vault, self.state, job['id'],
-                                            'fetch_source', {'url': self.selected})
-        self.assertEqual(result['url'], self.selected)
-        fetch.assert_called_once_with(self.selected)
-        self.assertEqual(job['extra_urls'], [self.selected])
-        self.assertIn(self.selected, yakala._agent_prompt(self.vault, job))
-
-    def test_body_query_and_later_card_edit_cannot_expand_a_batch_members_sources(self):
-        card = self.selected_card()
-        job = self.running_member()
-        later = 'https://example.org/later-selection'
-        self.mutate_card(card, ek_urller=[self.selected, later])
-        with patch.object(yakala, '_agent_fetch_source') as fetch:
-            for value in (self.unselected, later, self.selected + '?private=CANARY'):
-                with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'not authorized'):
-                    yakala._agent_tool_call(self.vault, self.state, job['id'], 'fetch_source', {'url': value})
-        fetch.assert_not_called()
+class BatchSelectedSourceTest(base_tests.SelectedSources, BatchFiles):
+    def started_job(self, card):
+        return self.start_tools(self.members(self.submit())[0])
 
     def test_invalid_secondary_metadata_is_a_read_only_preview_error(self):
         card = self.selected_card()
-        original_meta, original_body = yakala.read_card(card['path'])
-        oversized = ['https://example.org/' + str(index) + '/' + 'x' * 8000 for index in range(9)]
-        for values in (self.selected, [None], ['file:///private'], [self.selected] * 64,
-                       [self.selected + '/' + 'x' * 8192], oversized):
+        for values in self.invalid:
             with self.subTest(values_type=type(values).__name__, size=len(values)):
-                yakala.write_card(card['path'], dict(original_meta, ek_urller=values), original_body)
+                self.select(card, values)
                 before = card['path'].read_bytes()
                 result = self.bulk()
                 self.assertFalse(result['gonderilebilir'])
@@ -317,31 +270,20 @@ class BatchSelectedSourceTest(BatchFiles):
         self.assertEqual(before, [card['path'].read_bytes() for card in (first, invalid)])
         self.no_submissions()
 
-    def oversized_selection(self):
-        values = ['https://example.org/' + str(index) + '/' + 'x' * 8128 for index in range(8)]
-        selected = self.selected_card(values)
+    def test_combined_utf8_size_of_one_member_blocks_the_whole_send_before_any_write(self):
+        large = self.selected_card(self.oversized)
         _, first = self.card(text='First valid source')
         self.mutate_card(first, yakalandi='2026-01-01T00:00:00+00:00')
-        self.mutate_card(selected, yakalandi='2026-01-02T00:00:00+00:00')
-        self.assertEqual(yakala._agent_extra_source_urls(values, self.primary), values)
-        return first, selected
-
-    def test_combined_utf8_size_is_a_read_only_preview_error_for_only_oversized_member(self):
-        cards = self.oversized_selection()
-        before = [card['path'].read_bytes() for card in cards]
-        result = self.bulk(request='\U0001f642' * yakala.AGENT_MAX_REQUEST)
+        self.mutate_card(large, yakalandi='2026-01-02T00:00:00+00:00')
+        before = [card['path'].read_bytes() for card in (first, large)]
+        request = '\U0001f642' * yakala.AGENT_MAX_REQUEST
+        result = self.bulk(request=request)
         self.assertFalse(result['gonderilebilir'])
         self.assertEqual(result['kartlar'][0]['hata'], '')
         self.assertRegex(result['kartlar'][1]['hata'], 'is kaydi.*buyuk')
-        self.assertEqual(before, [card['path'].read_bytes() for card in cards])
-        self.no_submissions()
-
-    def test_combined_utf8_size_blocks_the_whole_send_before_manifest_job_or_card_write(self):
-        cards = self.oversized_selection()
-        before = [card['path'].read_bytes() for card in cards]
         with self.assertRaisesRegex(ValueError, 'hicbir is gonderilmedi'):
-            self.submit(request='\U0001f642' * yakala.AGENT_MAX_REQUEST)
-        self.assertEqual(before, [card['path'].read_bytes() for card in cards])
+            self.submit(request=request)
+        self.assertEqual(before, [card['path'].read_bytes() for card in (first, large)])
         self.no_submissions()
 
     def test_block_list_extra_links_are_sent_and_a_local_one_is_still_refused(self):
@@ -433,6 +375,8 @@ class BatchQueueTest(BatchFiles):
         for status in ('cikarildi', 'islendi', 'hata', 'onay-bekliyor', 'ajanda'):
             _, card = self.card(text='Other status ' + status)
             self.mutate_card(card, durum=status)
+            with self.assertRaisesRegex(ValueError, 'yalniz bekliyor'):
+                self.bulk(ids=[card['id']])
         result = self.submit()
         self.assertEqual([row['id'] for row in result['kartlar']], [pending['id']])
         self.assertEqual(self.submit()['status'], 'toplu_bos')
@@ -550,15 +494,7 @@ class BatchQueueTest(BatchFiles):
         self.assertEqual(result['sayilar']['kayit_yok'], 1)
         self.assertFalse(result['bitti'])
         self.spawned.assert_not_called()
-        ran = []
-
-        def finish(vault, state, job):
-            ran.append(job['id'])
-            yakala._agent_end(vault, state, job, 'approval_required', 'Test returned control safely.')
-
-        with patch.object(yakala, '_agent_run_job', side_effect=finish):
-            self.assertEqual(yakala._agent_worker(self.vault, self.state), 0)
-        self.assertEqual(ran, [result['kartlar'][0]['job_id']])
+        self.assertEqual(self.run_worker(), [result['kartlar'][0]['job_id']])
         self.assertEqual(yakala.find_card(self.vault, originals[1]['id'], self.state)['meta']['durum'], 'bekliyor')
         self.assertEqual(yakala.find_card(self.vault, originals[2]['id'], self.state)['meta']['durum'], 'bekliyor')
         self.assertFalse(yakala.agent_batch_status(self.vault, self.state, result['batch_id'])['bitti'])
@@ -613,8 +549,7 @@ class BatchQueueTest(BatchFiles):
     def test_renamed_card_with_reconcile_flag_does_not_block_batch_submission(self):
         self.configure()
         _, old, card = self.queued(text='Prior finished job whose card was renamed')
-        old.update(state='completed', result_summary='Done.', card_reconcile=True)
-        yakala._agent_json(yakala._agent_job_dir(self.vault, self.state, old['id']) / 'job.json', old)
+        self.save_job(old, state='completed', result_summary='Done.', card_reconcile=True)
         renamed = card['path'].with_name('renamed-' + card['path'].name)
         card['path'].rename(renamed)
 
@@ -649,19 +584,10 @@ class BatchCancelTest(BatchFiles):
         again = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
         self.assertEqual(again['iptal_edilen'], [])
         self.assertEqual(snapshots, [original['path'].read_bytes() for original in originals])
-        with patch.object(yakala, '_agent_run_job') as run:
-            self.assertEqual(yakala._agent_worker(self.vault, self.state), 0)
-        run.assert_not_called()
+        self.assertEqual(self.run_worker(), [])
 
     def cancel_without_the_last_write(self, result):
-        real = yakala._agent_json
-
-        def locked_once(path, value):
-            if path.name == 'job.json' and value.get('state') == 'cancelled' and value.get('card_reconcile') is False:
-                raise OSError('simulated file lock')
-            return real(path, value)
-
-        with patch.object(yakala, '_agent_json', side_effect=locked_once):
+        with self.reconcile_flag_stays():
             first = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
         self.assertEqual(first['kart_uzlastirma_bekleyen'], 1)
 
@@ -742,9 +668,7 @@ class BatchCancelTest(BatchFiles):
         self.assertEqual(returned['kart_uzlastirma_bekleyen'], 1)
         self.assertFalse(returned['bitti'])
         self.assertEqual(yakala.find_card(self.vault, originals[0]['id'], self.state)['meta']['durum'], 'ajanda')
-        with patch.object(yakala, '_agent_run_job') as run:
-            self.assertEqual(yakala._agent_worker(self.vault, self.state), 0)
-        run.assert_not_called()
+        self.assertEqual(self.run_worker(), [])
         final = yakala.agent_batch_status(self.vault, self.state, result['batch_id'])
         self.assertTrue(final['bitti'])
         self.assertEqual(final['kart_uzlastirma_bekleyen'], 0)
@@ -753,8 +677,7 @@ class BatchCancelTest(BatchFiles):
     def test_running_completed_failed_and_approval_members_are_preserved(self):
         result, originals = self.prepared(5)
         jobs = self.members(result)
-        jobs[0]['state'] = 'running'
-        yakala._agent_json(yakala._agent_job_dir(self.vault, self.state, jobs[0]['id']) / 'job.json', jobs[0])
+        self.save_job(jobs[0], state='running')
         for job, status in zip(jobs[1:4], ('completed', 'failed', 'approval_required')):
             yakala._agent_end(self.vault, self.state, job, status, 'Existing result must stay.')
         output = originals[1]['path'].parent / 'An-existing-result.md'
@@ -847,10 +770,7 @@ class BatchCancelTest(BatchFiles):
         outside = Path(self.tmp.name) / 'external-manifest.json'
         outside.write_bytes(path.read_bytes())
         path.unlink()
-        try:
-            path.symlink_to(outside)
-        except (OSError, NotImplementedError):
-            self.skipTest('symlink capability is unavailable for this account')
+        base_tests.link_or_skip(self, path, outside)
         with self.assertRaisesRegex(ValueError, 'sembolik bag'):
             yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
         self.assertEqual(yakala.find_card(self.vault, originals[0]['id'], self.state)['meta']['durum'], 'ajanda')
@@ -923,8 +843,7 @@ class BatchStatusAndCliTest(BatchFiles):
         self.card()
         result = self.submit()
         job = self.members(result)[0]
-        job['state'] = 'running'
-        yakala._agent_json(yakala._agent_job_dir(self.vault, self.state, job['id']) / 'job.json', job)
+        self.save_job(job, state='running')
         yakala._agent_complete(self.vault, self.state, job, 'completed', 'Model submitted an unverified claim.')
         shown = yakala.agent_batch_status(self.vault, self.state, result['batch_id'])
         self.assertFalse(shown['bitti'])
@@ -953,21 +872,6 @@ class BatchStatusAndCliTest(BatchFiles):
         text = yakala.human(result, 'ajan-toplu')
         self.assertIn('tum isler bitti: hayir', text)
         self.assertIn('[sirada]', text)
-
-    def test_human_preview_lists_every_skipped_card_with_its_reason(self):
-        self.configure()
-        _, card = self.card(why='Bu kaynagi incele.')
-        inbox = card['path'].parent
-        (inbox / 'buyuk-not.md').write_text('# Uzun\n' + 'x' * (300 * 1024), encoding='utf-8')
-        (inbox / 'yerel-sayfa.md').write_text('---\ntur: yakala\ndurum: bekliyor\nurl: http://127.0.0.1:8080/panel\n'
-                                              '---\n# Yerel panel\n\n## Neden\n\nIncele\n', encoding='utf-8')
-        preview = self.bulk(request=None, use_why=True)
-        self.assertEqual({row['id'] for row in preview['atlanan']}, {'buyuk-not', 'yerel-sayfa'})
-        text = yakala.human(preview, 'ajan-toplu')
-        self.assertIn('[bekliyor] ' + card['id'], text)
-        for row in preview['atlanan']:
-            self.assertIn('[atlandi] ' + row['id'], text)
-            self.assertIn(row['neden'], text)
 
 
 if __name__ == '__main__':

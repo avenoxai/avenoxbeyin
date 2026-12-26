@@ -2,34 +2,22 @@
 body one byte at a time, each byte well inside the per-read timeout, cannot hold the queue."""
 from email.message import Message
 import io
-from pathlib import Path
 import socket
-import sys
-import tempfile
 import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
 import urllib.request
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
-import beyin_v3_yakala as yakala  # noqa: E402
-from v3_package_helpers import isolate_user_state  # noqa: E402
-isolate_user_state(yakala)  # card locks stay out of the real user state root
+from v3_yakala_helpers import NO_TOOLS, YakalaCase, internet, yakala
 
-NO_TOOLS = {key: None for key in ('npx', 'yt_dlp', 'whisper', 'pdftotext', 'ffmpeg')}
-PUBLIC = '8.8.8.8'  # the address the fake resolver gives the "public" test name
 BUDGET = 1  # seconds, patched in for FETCH_BUDGET so the test stays short
 WAIT = 20  # seconds the test waits for `isle` before calling it stuck; generous for a loaded machine
 
 
-class FetchDeadlineTest(unittest.TestCase):
+class FetchDeadlineTest(YakalaCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.vault, self.state = Path(self.tmp.name) / 'vault', Path(self.tmp.name) / 'state'
-        self.vault.mkdir()
+        super().setUp()
         self.stop = threading.Event()
         self.listener = socket.socket()
         self.listener.bind(('127.0.0.1', 0))
@@ -65,19 +53,7 @@ class FetchDeadlineTest(unittest.TestCase):
         threading.Thread(target=accept, daemon=True).start()
 
     def network(self):
-        port, dns, dial = self.listener.getsockname()[1], socket.getaddrinfo, socket.create_connection
-
-        def answer(host, *args, **kwargs):
-            if host == 'yavas.example':
-                return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (PUBLIC, args[0] if args else 80))]
-            return dns(host, *args, **kwargs)
-
-        def connect(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None):
-            if address[0] == PUBLIC:
-                return dial(('127.0.0.1', port), timeout)
-            return dial(address, timeout, source_address)
-        return patch.object(socket, 'getaddrinfo', side_effect=answer), \
-            patch.object(socket, 'create_connection', side_effect=connect)
+        return internet(self.listener.getsockname()[1])
 
     def isle_returns_within_budget(self):
         dns, dial = self.network()
@@ -132,10 +108,8 @@ class FetchDeadlineTest(unittest.TestCase):
                 server = threading.Thread(target=answer, daemon=True)
                 server.start()
                 dns, dial = self.network()
-                with dns, dial, patch.object(urllib.request, 'getproxies', return_value={}), \
-                        patch.object(yakala, 'tools', return_value=NO_TOOLS):
-                    card = yakala.capture(self.vault, url='http://yavas.example/' + name, state=self.state)
-                    entry, = yakala.process(self.vault, card_ids=[card['id']], state=self.state)['kartlar']
+                with dns, dial, patch.object(urllib.request, 'getproxies', return_value={}):
+                    entry, _ = self.isle(yakala.capture(self.vault, url='http://yavas.example/' + name)['id'])
                 server.join(WAIT)
                 self.assertEqual(entry['durum'], expected, entry)
 

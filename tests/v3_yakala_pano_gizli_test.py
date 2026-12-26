@@ -94,8 +94,11 @@ class LinuxDialogArgvTest(unittest.TestCase):
         self.assertIn('tek satir neden', body)
 
 
-def completed(command, out, code=0):
-    return subprocess.CompletedProcess(command, code, out.encode('utf-8'), b'')
+class SecretRoot:
+    """The Tk window of a session whose clipboard holds SECRET."""
+
+    def clipboard_get(self):
+        return SECRET
 
 
 class LinuxConcealedClipboardTest(unittest.TestCase):
@@ -107,7 +110,7 @@ class LinuxConcealedClipboardTest(unittest.TestCase):
         def run(command, **_kwargs):
             commands.append(command)
             listing = '--list-types' in command or command[-1] == 'TARGETS'
-            return completed(command, offered if listing else SECRET)
+            return subprocess.CompletedProcess(command, 0, (offered if listing else SECRET).encode('utf-8'), b'')
         environment = {'WAYLAND_DISPLAY': 'wayland-0'} if wayland else {}
         with patch.object(yakala.sys, 'platform', 'linux'), patch.dict(yakala.os.environ, environment), \
                 patch.object(yakala, 'linux_browser_context', return_value={}), \
@@ -127,13 +130,10 @@ class LinuxConcealedClipboardTest(unittest.TestCase):
             self.assertEqual(context, {'metin': SECRET}, wayland)
 
     def test_window_reader_skips_a_concealed_clipboard(self):
-        class Root:
-            def clipboard_get(self):
-                return SECRET
         for wayland in (True, False):
-            clip, _ = self.run_linux('text/plain\nx-kde-passwordManagerHint', lambda: yakala._clipboard(Root()), wayland)
+            clip, _ = self.run_linux('text/plain\nx-kde-passwordManagerHint', lambda: yakala._clipboard(SecretRoot()), wayland)
             self.assertEqual(clip, '', wayland)
-            clip, _ = self.run_linux('text/plain', lambda: yakala._clipboard(Root()), wayland)
+            clip, _ = self.run_linux('text/plain', lambda: yakala._clipboard(SecretRoot()), wayland)
             self.assertEqual(clip, SECRET, wayland)
 
     def test_window_asks_tk_for_the_targets_without_xclip(self):
@@ -170,16 +170,13 @@ class LinuxConcealedClipboardTest(unittest.TestCase):
 class MacConcealedClipboardTest(unittest.TestCase):
 
     def test_window_reader_skips_concealed_and_transient_types(self):
-        class Root:
-            def clipboard_get(self):
-                return SECRET
         for marker in ('org.nspasteboard.ConcealedType', 'org.nspasteboard.TransientType'):
             with patch.object(yakala.sys, 'platform', 'darwin'), \
                     patch.object(yakala, '_mac_pasteboard_types', return_value={'public.utf8-plain-text', marker}):
-                self.assertEqual(yakala._clipboard(Root()), '', marker)
+                self.assertEqual(yakala._clipboard(SecretRoot()), '', marker)
         with patch.object(yakala.sys, 'platform', 'darwin'), \
                 patch.object(yakala, '_mac_pasteboard_types', return_value={'public.utf8-plain-text'}):
-            self.assertEqual(yakala._clipboard(Root()), SECRET)
+            self.assertEqual(yakala._clipboard(SecretRoot()), SECRET)
 
     @unittest.skipUnless(sys.platform == 'darwin', 'AppKit pasteboard')
     def test_pasteboard_types_are_read_from_appkit(self):
@@ -234,11 +231,11 @@ class WindowsConcealedClipboardTest(unittest.TestCase):
                     patch.object(yakala, 'clipboard_fresh', return_value=True), \
                     patch.object(yakala, 'windows_enrich', side_effect=lambda value, cancel=None: value), \
                     patch.object(yakala, 'window_image', return_value=None):
-                prepared = yakala._collect_windows({'uygulama': 'notepad', 'schema': 2}, vault, Path(tmp) / 'state')
-                self.assertEqual(prepared['sources'], [])
-                self.assertEqual(prepared['clip'], '')
+                window = {'uygulama': 'notepad', 'schema': 2}, vault, Path(tmp) / 'state'
+                prepared = yakala._collect_windows(*window)
+                self.assertEqual((prepared['sources'], prepared['clip']), ([], ''))
                 payload['gizli'] = False
-                prepared = yakala._collect_windows({'uygulama': 'notepad', 'schema': 2}, vault, Path(tmp) / 'state')
+                prepared = yakala._collect_windows(*window)
                 self.assertEqual([(s['key'], s['value'], s['on']) for s in prepared['sources']], [('m', SECRET, True)])
 
     @unittest.skipUnless(os.name == 'nt' and (os.environ.get('CI') or os.environ.get('BEYIN_TEST_PANO')),

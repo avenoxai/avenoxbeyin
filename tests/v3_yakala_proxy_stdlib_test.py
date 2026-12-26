@@ -1,24 +1,19 @@
 """#670: stdlib fallback pins destinations through the user's proxy, too."""
-import socket
-import importlib.util
-import sys
-import zipfile
-import ssl
-import shutil
-import subprocess
-import tempfile
-import threading
-from pathlib import Path
 from http.server import BaseHTTPRequestHandler
+import shutil
+import socket
+import ssl
+import subprocess
 import unittest
 from unittest.mock import patch
 
-from local_server import ThreadingHTTPServer
-from v3_yakala_egress_test import Pages, Upstream, PUBLIC, without_proxies, yakala
+from v3_yakala_egress_test import Pages, Upstream, without_proxies
+from v3_yakala_helpers import SCRIPTS, InstalledCase, PageHandler, PUBLIC, YakalaCase, serve, yakala
 
 
-class StdlibProxyPinningTest(unittest.TestCase):
+class StdlibProxyPinningTest(YakalaCase):
     def setUp(self):
+        super().setUp()
         self.pages = Pages(self)
         self.upstream = Upstream(self)
 
@@ -27,13 +22,18 @@ class StdlibProxyPinningTest(unittest.TestCase):
         with without_proxies(), patch('urllib.request.getproxies', return_value={scheme: proxy}):
             return yakala.via_stdlib('%s://%s%s' % (scheme, host, path))
 
-    def test_http_proxy_receives_only_checked_ip_and_original_host_reaches_origin(self):
-        dns, dial = self.pages.network()
-        with dns, dial:
-            text = self.fetch('/page?q=1')
-        self.assertIn('Acik makale', text)
-        self.assertEqual(self.upstream.asked[0][:3], ('http', 'CONNECT', PUBLIC + ':80'))
-        self.assertEqual(self.pages.hits['public'], ['/page?q=1'])
+    def test_a_proxy_receives_only_the_checked_ip_and_the_original_host_reaches_the_origin(self):
+        for scheme, expected in (('http', ('http', 'CONNECT', PUBLIC + ':80')),
+                                 ('socks4a', ('socks4', PUBLIC, 80)),  # this and the next ask for remote DNS
+                                 ('socks5h', ('socks5', 1, PUBLIC))):
+            with self.subTest(scheme=scheme):
+                self.upstream.asked.clear()
+                dns, dial = self.pages.network()
+                with dns, dial:
+                    self.assertIn('Acik makale', self.fetch('/page?q=1', proxy_scheme=scheme))
+                self.assertEqual([asked[:3] for asked in self.upstream.asked], [expected])
+        self.assertEqual(self.pages.hits['public'], ['/page?q=1'] * 3)
+        self.assertEqual({page['Host'] for page in self.pages.headers}, {'ornek.example'})
 
     def test_tls_keeps_original_verification_context_and_hostname(self):
         # Use real tunnel sockets and an instrumented TLS boundary (no external network/cert).
@@ -93,56 +93,31 @@ class StdlibProxyPinningTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('openssl'), 'openssl required only to generate ephemeral TLS fixture')
     def test_real_tls_verification_and_sni_survive_numeric_proxy_tunnel(self):
-        with tempfile.TemporaryDirectory() as folder:
-            key, cert = Path(folder) / 'key.pem', Path(folder) / 'cert.pem'
-            subprocess.run([shutil.which('openssl'), 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
-                            '-days', '1', '-subj', '/CN=ornek.example', '-addext',
-                            'subjectAltName=DNS:ornek.example', '-keyout', str(key), '-out', str(cert)],
-                           capture_output=True, check=True, timeout=30)
-            seen, names = [], []
-            class Handler(BaseHTTPRequestHandler):
-                def do_GET(self):
-                    seen.append((self.headers.get('Host'), self.headers.get('Proxy-Authorization')))
-                    body = b'<html><p>' + b'Verified TLS origin content. ' * 30 + b'</p></html>'
-                    self.send_response(200)
-                    self.send_header('Content-Type', 'text/html')
-                    self.send_header('Content-Length', str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
-                def log_message(self, *_):
-                    pass
-            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            context.load_cert_chain(cert, key)
-            context.set_servername_callback(lambda sock, name, ctx: names.append(name))
-            server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-            server.socket = context.wrap_socket(server.socket, server_side=True)
-            thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
-            thread.start()
-            trusted = ssl.create_default_context(cafile=str(cert))
-            real_connect = socket.create_connection
-            def dial(address, timeout=30, source_address=None):
-                if address[0] == PUBLIC:
-                    address = ('127.0.0.1', server.server_port)
-                return real_connect(address, timeout, source_address)
-            try:
-                for proxy_scheme in ('http', 'socks5h', 'socks4a'):
-                    with self.subTest(proxy=proxy_scheme):
-                        dns, _ = self.pages.network()
-                        with dns, patch.object(socket, 'create_connection', side_effect=dial), \
-                                patch.object(ssl, '_create_default_https_context', return_value=trusted):
-                            self.assertIn('Verified TLS origin content', self.fetch(scheme='https', proxy_scheme=proxy_scheme))
-                dns, _ = self.pages.network()
-                with dns, patch.object(socket, 'create_connection', side_effect=dial), \
-                        patch.object(ssl, '_create_default_https_context', return_value=trusted):
-                    self.assertIsNone(self.fetch(scheme='https', host='wrong.example'))
-                self.assertEqual(names, ['ornek.example'] * 3 + ['wrong.example'])
-                self.assertEqual(seen, [('ornek.example', None)] * 3)
-                self.assertTrue(trusted.check_hostname)
-                self.assertEqual(trusted.verify_mode, ssl.CERT_REQUIRED)
-            finally:
-                server.shutdown()
-                server.server_close()
-                thread.join(5)
+        key, cert = self.root / 'key.pem', self.root / 'cert.pem'
+        subprocess.run([shutil.which('openssl'), 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                        '-subj', '/CN=ornek.example', '-addext', 'subjectAltName=DNS:ornek.example',
+                        '-keyout', str(key), '-out', str(cert)], capture_output=True, check=True, timeout=30)
+        seen, names = [], []
+
+        class Handler(PageHandler):
+            def do_GET(self):
+                seen.append((self.headers.get('Host'), self.headers.get('Proxy-Authorization')))
+                self.answer(b'<html><p>' + b'Verified TLS origin content. ' * 30 + b'</p></html>')
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        context.set_servername_callback(lambda sock, name, ctx: names.append(name))
+        self.pages.public = serve(self, Handler, tls=context)
+        trusted = ssl.create_default_context(cafile=str(cert))
+        dns, dial = self.pages.network()
+        with dns, dial, patch.object(ssl, '_create_default_https_context', return_value=trusted):
+            for proxy_scheme in ('http', 'socks5h', 'socks4a'):
+                with self.subTest(proxy=proxy_scheme):
+                    self.assertIn('Verified TLS origin content', self.fetch(scheme='https', proxy_scheme=proxy_scheme))
+            self.assertIsNone(self.fetch(scheme='https', host='wrong.example'))
+        self.assertEqual(names, ['ornek.example'] * 3 + ['wrong.example'])
+        self.assertEqual(seen, [('ornek.example', None)] * 3)
+        self.assertTrue(trusted.check_hostname)
+        self.assertEqual(trusted.verify_mode, ssl.CERT_REQUIRED)
 
     def test_redirect_to_private_target_is_blocked_before_proxy_request(self):
         dns, dial = self.pages.network()
@@ -160,55 +135,11 @@ class StdlibProxyPinningTest(unittest.TestCase):
         self.assertEqual(self.pages.hits, {'public': [], 'secret': []})
         self.assertEqual(self.upstream.asked[0][:3], ('http', 'CONNECT', PUBLIC + ':80'))
 
-    def test_socks_remote_dns_setting_also_receives_numeric_target(self):
-        for scheme in ('socks4a', 'socks5h'):
-            with self.subTest(scheme=scheme):
-                self.upstream.asked.clear()
-                dns, dial = self.pages.network()
-                with dns, dial:
-                    self.assertIn('Acik makale', self.fetch(proxy_scheme=scheme))
-                self.assertIn(PUBLIC, self.upstream.asked[0])
-                self.assertNotIn('ornek.example', self.upstream.asked[0])
 
-
-class InstalledStdlibProxyPinningTest(StdlibProxyPinningTest):
-    @classmethod
-    def setUpClass(cls):
-        from v3_package_helpers import build_package, inherited_env, isolated_env
-        cls.folder = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(cls.folder.cleanup)
-        root = Path(cls.folder.name)
-        env = inherited_env(**isolated_env(root / 'home'))
-        env['XDG_STATE_HOME'] = str(root / 'state-home')
-        package = build_package(root / 'release.zip', '3.13.0', env)
-        extracted = root / 'package'
-        with zipfile.ZipFile(package) as archive:
-            archive.extractall(extracted)
-        vault = root / 'vault'
-        vault.mkdir()
-        result = subprocess.run([sys.executable, str(extracted / 'scripts/install_v3.py'),
-                                 '--vault', str(vault), '--state', str(root / 'state')],
-                                capture_output=True, env=env, timeout=60)
-        if result.returncode:
-            raise AssertionError(result.stderr.decode('utf-8', 'replace'))
-        module_path = vault / '.claude/scripts/beyin_v3_yakala.py'
-        spec = importlib.util.spec_from_file_location('beyin_yakala_installed_proxy_test', module_path)
-        installed = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(installed)
-        replacement = patch(__name__ + '.yakala', installed)
-        replacement.start()
-        cls.addClassCleanup(replacement.stop)
-
-    def test_installed_helper_proxy_contract(self):
-        import v3_yakala_egress_test as egress
-        suite = unittest.TestSuite()
-        for case in (egress.PinnedProxyWireTest, egress.UserProxyChainTest):
-            suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(case))
-        with patch.object(egress, 'yakala', yakala):
-            outcome = unittest.TestResult()
-            suite.run(outcome)
-        self.assertEqual(outcome.errors + outcome.failures, [])
-        self.assertEqual(outcome.testsRun, 9)
+class InstalledModuleTest(InstalledCase):
+    def test_an_installation_runs_the_module_these_tests_load(self):
+        self.assertEqual((self.vault / '.claude/scripts/beyin_v3_yakala.py').read_bytes(),
+                         (SCRIPTS / 'beyin_v3_yakala.py').read_bytes())
 
 
 if __name__ == '__main__':

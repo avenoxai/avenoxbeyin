@@ -3,52 +3,26 @@ from contextlib import nullcontext
 import io
 import json
 import os
-from pathlib import Path
 import socket
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
 from v3_package_helpers import inherited_env
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
-import beyin_v3_yakala as y
+from v3_yakala_helpers import (SCRIPTS, TerminalInput, YakalaCase, approved_test_state,  # noqa: F401 (for other tests)
+                               fake_dns, yakala as y)
 
 
-class TerminalInput(io.StringIO):
-    """Synthetic human terminal input; real persistence and gate remain in use."""
-    def isatty(self):
-        return True
-
-
-def approved_test_state(test):
-    """Explicit synthetic consent for tests whose subject is an already-approved helper."""
-    tmp = tempfile.TemporaryDirectory(prefix='approved-helper-state-')
-    test.addCleanup(tmp.cleanup)
-    state = Path(tmp.name)
-    with patch('sys.stdin', TerminalInput('yes\n')), patch('sys.stderr', io.StringIO()):
-        test.assertTrue(y._prompt_defuddle_approval(state))
-    return state
-
-
-class DefuddleConsentTest(unittest.TestCase):
+class DefuddleConsentTest(YakalaCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='defuddle-consent-')
-        self.addCleanup(tmp.cleanup)
-        self.state = Path(tmp.name) / 'state'
+        super().setUp()
         self.path = y._defuddle_approval_path(self.state)
         self.path.parent.mkdir(parents=True)
         self.record = {'schema': 1, 'approved': True, 'version': y.DEFUDDLE}
-        for p in (patch.object(y, '_HelperNetwork', side_effect=lambda: nullcontext()),
-                  patch.object(socket, 'getaddrinfo', return_value=[
-                      (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('8.8.8.8', 443))]),
-                  patch.object(socket, 'create_connection', side_effect=AssertionError('offline fixture')),
-                  patch('sys.stderr', io.StringIO())):
-            p.start()
-            self.addCleanup(p.stop)
+        self.start(patch.object(y, '_HelperNetwork', side_effect=lambda: nullcontext()), fake_dns(),
+                   patch.object(socket, 'create_connection', side_effect=AssertionError('offline fixture')),
+                   patch('sys.stderr', io.StringIO()))
 
     def write(self, record):
         self.path.write_text(json.dumps(record), encoding='utf-8')
@@ -57,6 +31,13 @@ class DefuddleConsentTest(unittest.TestCase):
         info = {}
         text = y.via_defuddle('https://example.com/article', {'npx': 'synthetic-npx'}, info, state=state)
         return text, info
+
+    def assert_refused(self, stream):
+        """With this standard input the helper is not started, and the card says why."""
+        with patch('sys.stdin', stream), patch.object(y, '_run') as run:
+            self.assertEqual(self.invoke(self.state),
+                             (None, {'uyari': 'Defuddle onayı verilmedi; npx defuddle çalıştırılmadı.'}))
+        run.assert_not_called()
 
     def test_only_explicit_boolean_and_supported_integer_schema_grant(self):
         invalid = [[], None, True, 1, 'yes', {}]
@@ -69,10 +50,8 @@ class DefuddleConsentTest(unittest.TestCase):
             with self.subTest(record=record):
                 self.write(record)
                 before = self.path.read_bytes()
-                with patch('sys.stdin', TerminalInput('no\n')), patch.object(y, '_run') as run:
-                    self.assertFalse(y._defuddle_approval_granted(self.state))
-                    self.assertIsNone(self.invoke(self.state)[0])
-                run.assert_not_called()
+                self.assertFalse(y._defuddle_approval_granted(self.state))
+                self.assert_refused(TerminalInput('no\n'))
                 self.assertEqual(self.path.read_bytes(), before)
 
     def test_malformed_unreadable_and_missing_records_deny(self):
@@ -96,7 +75,7 @@ class DefuddleConsentTest(unittest.TestCase):
                 else:
                     os.mkfifo(self.path)
                 code = ("import sys, os; from pathlib import Path; "
-                        f"sys.path.insert(0, {str(ROOT / 'template/.claude/scripts')!r}); "
+                        f"sys.path.insert(0, {str(SCRIPTS)!r}); "
                         "import beyin_v3_yakala as y\n"
                         "real_open = os.open\n"
                         "def replaced(path, flags):\n"
@@ -113,10 +92,7 @@ class DefuddleConsentTest(unittest.TestCase):
     def test_linked_approval_is_not_accepted(self):
         target = self.path.with_name('target.json')
         target.write_text(json.dumps(self.record), encoding='utf-8')
-        try:
-            self.path.symlink_to(target)
-        except (OSError, NotImplementedError):
-            self.skipTest('symlinks unavailable')
+        self.link(self.path, target)
         self.assertFalse(y._defuddle_approval_granted(self.state))
         self.assertEqual(json.loads(target.read_text()), self.record)
 
@@ -143,10 +119,8 @@ class DefuddleConsentTest(unittest.TestCase):
     def test_noninteractive_input_is_never_read_even_if_yes_is_ready(self):
         for stream in (None, io.StringIO('yes\n'), Mock(isatty=Mock(return_value=False)),
                        Mock(isatty=Mock(side_effect=OSError('no terminal')))):
-            with self.subTest(stream=type(stream).__name__), patch('sys.stdin', stream), \
-                    patch.object(y, '_run') as run:
-                self.assertIsNone(self.invoke(self.state)[0])
-                run.assert_not_called()
+            with self.subTest(stream=type(stream).__name__):
+                self.assert_refused(stream)
                 if isinstance(stream, Mock):
                     stream.readline.assert_not_called()
                 elif stream is not None:
@@ -159,15 +133,11 @@ class DefuddleConsentTest(unittest.TestCase):
 
     def test_interactive_denial_eof_interrupt_and_read_error_never_grant(self):
         for response in ('no\n', '', 'yesterday\n', 'yes please\n', '\n', 'yes' + ' ' * 130 + '\n'):
-            with self.subTest(response=response), patch('sys.stdin', TerminalInput(response)), \
-                    patch.object(y, '_run') as run:
-                self.assertIsNone(self.invoke(self.state)[0])
-                run.assert_not_called()
+            with self.subTest(response=response):
+                self.assert_refused(TerminalInput(response))
         for error in (EOFError(), KeyboardInterrupt(), OSError('read failure'), ValueError('closed stream')):
-            stream = Mock(isatty=Mock(return_value=True), readline=Mock(side_effect=error))
-            with self.subTest(error=type(error).__name__), patch('sys.stdin', stream), patch.object(y, '_run') as run:
-                self.assertIsNone(self.invoke(self.state)[0])
-                run.assert_not_called()
+            with self.subTest(error=type(error).__name__):
+                self.assert_refused(Mock(isatty=Mock(return_value=True), readline=Mock(side_effect=error)))
         self.assertFalse(self.path.exists())
 
     def test_interactive_explicit_consent_persists_original_schema(self):
@@ -180,16 +150,13 @@ class DefuddleConsentTest(unittest.TestCase):
                 self.path.unlink()
 
     def test_cannot_save_consent_never_runs_helper(self):
-        with patch('sys.stdin', TerminalInput('yes\n')), \
-                patch('beyin_v3_sync.atomic', side_effect=PermissionError('read-only state')), \
-                patch.object(y, '_run') as run:
-            self.assertIsNone(self.invoke(self.state)[0])
-        run.assert_not_called()
+        with patch('beyin_v3_sync.atomic', side_effect=PermissionError('read-only state')):
+            self.assert_refused(TerminalInput('yes\n'))
         self.assertFalse(self.path.exists())
 
     def test_open_empty_or_partial_stdin_pipe_returns_without_waiting_for_eof(self):
         code = ('import sys; from pathlib import Path; '
-                f'sys.path.insert(0, {str(ROOT / "template/.claude/scripts")!r}); '
+                f'sys.path.insert(0, {str(SCRIPTS)!r}); '
                 'import beyin_v3_yakala as y; '
                 f'print(y._prompt_defuddle_approval(Path({str(self.state)!r})))')
         for pending in (b'', b'y', b'yes\n'):

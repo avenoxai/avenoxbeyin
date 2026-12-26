@@ -33,23 +33,21 @@ PLAIN_TYPES = ['TIMESTAMP', 'TARGETS', 'MULTIPLE', 'UTF8_STRING', 'COMPOUND_TEXT
                'text/plain;charset=utf-8', 'text/plain']
 
 
-class _Cwd:
-    def __init__(self, path):
-        self.path, self.old = path, None
-
-    def __enter__(self):
-        self.old = os.getcwd()
-        os.chdir(self.path)
-
-    def __exit__(self, *exc):
-        os.chdir(self.old)
-
-
-class LinuxClipboardFilesTest(unittest.TestCase):
+class FolderCase(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='yakala-ctx-linux-')
+        self.tmp = tempfile.TemporaryDirectory(prefix='yakala-ctx-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
+
+    def make_vault(self):
+        self.vault, self.state = self.root / 'vault', self.root / 'state'
+        self.vault.mkdir()
+        self.state.mkdir()
+
+
+class LinuxClipboardFilesTest(FolderCase):
+    def setUp(self):
+        super().setUp()
         self.secret = self.root / 'environ'
         self.secret.write_text('API_KEY_CANARY=abc', encoding='utf-8')
 
@@ -84,7 +82,7 @@ class LinuxClipboardFilesTest(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 1, b'', b'not available')
             return subprocess.CompletedProcess(command, 0, offers[kind], b'')
         env = {'WAYLAND_DISPLAY': 'wayland-0'} if wayland else {}
-        with _Cwd(self.root), patch.object(yakala.sys, 'platform', 'linux'), patch.dict(yakala.os.environ, env), \
+        with contextlib.chdir(self.root), patch.object(yakala.sys, 'platform', 'linux'), patch.dict(yakala.os.environ, env), \
                 patch.object(yakala, 'linux_browser_context', return_value=dict(browser or {})), \
                 patch.object(yakala, '_which', lambda *names: '/usr/bin/' + names[0]), \
                 patch.object(yakala.subprocess, 'run', run):
@@ -133,11 +131,9 @@ class LinuxClipboardFilesTest(unittest.TestCase):
 
 
 @unittest.skipUnless(os.name == 'posix', 'Finder paths are POSIX paths')
-class FinderSelectionTest(unittest.TestCase):
+class FinderSelectionTest(FolderCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='yakala-ctx-finder-')
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name).resolve()
+        super().setUp()
         self.private = self.root / 'Users/victim/Documents/private.txt'
         self.private.parent.mkdir(parents=True)
         self.private.write_text('not selected', encoding='utf-8')
@@ -147,7 +143,7 @@ class FinderSelectionTest(unittest.TestCase):
         """mac_context() for a Finder selection; the stub prints what the Finder script prints."""
         if output is None:
             output = str(len(selected)) + ''.join('\n' + item for item in selected) + '\n'
-        with _Cwd(self.root), patch.object(yakala, '_osascript', return_value=output):
+        with contextlib.chdir(self.root), patch.object(yakala, '_osascript', return_value=output):
             return yakala.mac_context(front=dict(self.front))
 
     def test_line_separator_in_a_selected_path_is_not_a_record_break(self):
@@ -174,7 +170,7 @@ class FinderSelectionTest(unittest.TestCase):
                        '1\nUsers/victim/Documents/private.txt\n', '٣\n' + str(good) + '\n'):
             with self.subTest(output=output):
                 self.assertNotIn('dosyalar', self.finder(output=output))
-        with _Cwd(self.root), patch.object(yakala, '_osascript', return_value=None):
+        with contextlib.chdir(self.root), patch.object(yakala, '_osascript', return_value=None):
             self.assertNotIn('dosyalar', yakala.mac_context(front=dict(self.front)))
 
     def test_selection_keeps_files_and_skips_folders(self):
@@ -186,19 +182,14 @@ class FinderSelectionTest(unittest.TestCase):
         self.assertNotIn('dosyalar', self.finder())
 
 
-class CaptureFilePathTest(unittest.TestCase):
+class CaptureFilePathTest(FolderCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='yakala-ctx-capture-')
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name).resolve()
-        self.vault = self.root / 'vault'
-        self.vault.mkdir()
-        self.state = self.root / 'state'
-        self.state.mkdir()
+        super().setUp()
+        self.make_vault()
         (self.root / 'rel.txt').write_text('relative', encoding='utf-8')
 
     def test_relative_file_path_is_refused(self):
-        with _Cwd(self.root):
+        with contextlib.chdir(self.root):
             with self.assertRaises(ValueError):
                 yakala.capture(self.vault, files=['rel.txt'], state=self.state)
         self.assertEqual(yakala.cards(self.vault, self.state), [])
@@ -206,7 +197,7 @@ class CaptureFilePathTest(unittest.TestCase):
 
     def test_cli_still_takes_a_path_relative_to_where_it_runs(self):
         out = io.StringIO()
-        with _Cwd(self.root), contextlib.redirect_stdout(out):
+        with contextlib.chdir(self.root), contextlib.redirect_stdout(out):
             code = yakala.main(['--json', 'ekle', 'rel.txt'], vault=self.vault, state=self.state)
         self.assertIn(code, (0, None))
         result = json.loads(out.getvalue())
@@ -215,17 +206,9 @@ class CaptureFilePathTest(unittest.TestCase):
         self.assertEqual([p.read_text(encoding='utf-8') for p in stored], ['relative'])
 
 
-class LoneSurrogateTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='yakala-ctx-surrogate-')
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name).resolve()
-        self.vault = self.root / 'vault'
-        self.vault.mkdir()
-        self.state = self.root / 'state'
-        self.state.mkdir()
-
+class LoneSurrogateTest(FolderCase):
     def test_capture_writes_a_card_for_a_title_with_a_lone_surrogate(self):
+        self.make_vault()
         result = yakala.capture(self.vault, url='https://example.com/haber', why='okunacak \udc80',
                                 app='chrome\ud800', title='Haber \ud83d basligi 😀', state=self.state)
         self.assertEqual(result['status'], 'yakalandi')

@@ -43,35 +43,24 @@ class CodexOverrideTomlTest(AgentFiles):
                 self.fail(f'-c {key} is not a TOML value: {exc}: {value!r}')
         return parsed
 
-    def assert_bridge(self, argv, job):
-        parsed = self.overrides(argv)
-        self.assertEqual(parsed['mcp_servers.yakala.command'], self.python)
-        self.assertEqual(parsed['mcp_servers.yakala.args'],
-                         [str(Path(yakala.__file__).resolve()), '_ajan-mcp', '--vault', str(self.vault),
-                          '--state', str(self.state), '--job', job['id']])
-        self.assertIs(parsed['mcp_servers.yakala.enabled'], True)
-        self.assertIs(parsed['mcp_servers.yakala.required'], True)
-        self.assertEqual(parsed['mcp_servers.yakala.tool_timeout_sec'], 60)
-        self.assertIs(parsed['features.shell_tool'], False)
-        self.assertEqual(parsed['web_search'], 'disabled')
-
-    def test_hidden_codex_job_in_an_emoji_vault_gets_valid_toml_overrides(self):
-        self.configure('codex')
-        _, job, _ = self.queued(url='https://example.com/post')
-        with patch.object(yakala, '_agent_executable', return_value=['codex']):
-            argv = yakala._agent_command(self.vault, self.state, job, job['config'])
-        self.assertIn('exec', argv)
-        self.assert_bridge(argv, job)
-
-    def test_window_codex_job_in_an_emoji_vault_gets_valid_toml_overrides(self):
-        with patch.object(yakala, '_agent_window_supported', return_value=True):
-            self.configure('codex')
-            yakala.configure_agent(self.vault, self.state, 'codex', view='pencere')
-            _, job, _ = self.queued(url='https://example.com/post')
-            with patch.object(yakala, '_agent_executable', return_value=['codex']):
+    def test_codex_job_in_an_emoji_vault_gets_valid_toml_overrides_in_both_views(self):
+        for view in ('gizli', 'pencere'):
+            with self.subTest(view=view), patch.object(yakala, '_agent_window_supported', return_value=True), \
+                    patch.object(yakala, '_agent_executable', return_value=['codex']):
+                self.configure('codex', gorunum=view)
+                _, job, _ = self.queued(url='https://example.com/' + view)
                 argv = yakala._agent_command(self.vault, self.state, job, job['config'])
-        self.assertNotIn('exec', argv)
-        self.assert_bridge(argv, job)
+                self.assertEqual('exec' in argv, view == 'gizli')
+                parsed = self.overrides(argv)
+                self.assertEqual(parsed['mcp_servers.yakala.command'], self.python)
+                self.assertEqual(parsed['mcp_servers.yakala.args'],
+                                 [str(Path(yakala.__file__).resolve()), '_ajan-mcp', '--vault', str(self.vault),
+                                  '--state', str(self.state), '--job', job['id']])
+                self.assertIs(parsed['mcp_servers.yakala.enabled'], True)
+                self.assertIs(parsed['mcp_servers.yakala.required'], True)
+                self.assertEqual(parsed['mcp_servers.yakala.tool_timeout_sec'], 60)
+                self.assertIs(parsed['features.shell_tool'], False)
+                self.assertEqual(parsed['web_search'], 'disabled')
 
 
 if __name__ == '__main__':

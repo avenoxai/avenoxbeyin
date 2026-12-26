@@ -26,8 +26,6 @@ class NetworkReviewTest(unittest.TestCase):
     setUp = fixtures.AgentBridgeFilesTest.setUp
     call = fixtures.AgentBridgeFilesTest.call
     note = fixtures.AgentBridgeFilesTest.note
-    transfer = fixtures.AgentBridgeFilesTest.transfer
-    authorize_links = fixtures.AgentBridgeFilesTest.authorize_links
     protocol = fixtures.AgentBridgeFilesTest.protocol
     handshake = fixtures.AgentBridgeFilesTest.handshake
 
@@ -197,10 +195,8 @@ print(ok)
             held['peer'] = False
             events.append('peer-released')
 
-        windows_os = types.SimpleNamespace(**{**vars(os), 'name': 'nt', 'fdopen': fdopen})
-        windows_sys = types.SimpleNamespace(**{**vars(sys), 'platform': 'win32'})
         crt = types.SimpleNamespace(LK_NBLCK=2, LK_UNLCK=0, locking=locking)
-        with patch.object(y, 'os', windows_os), patch.object(y, 'sys', windows_sys), \
+        with fixtures.simulated('nt', 'win32'), patch.object(y.os, 'fdopen', fdopen), \
                 patch.dict(sys.modules, {'msvcrt': crt}), patch.object(time, 'sleep', side_effect=release_peer):
             with y._AgentFileLock(path):
                 self.assertTrue(held['self'])

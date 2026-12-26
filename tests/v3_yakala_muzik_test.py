@@ -14,7 +14,6 @@ import socketserver
 import struct
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import unittest
@@ -41,6 +40,11 @@ def fixture_wav(seconds=1):
     return output.getvalue()
 
 
+def atom(name, payload=b''):
+    """One MP4 box."""
+    return struct.pack('>I4s', len(payload) + 8, name) + payload
+
+
 class MusicFiles(AgentFiles):
     def new_job(self, extract=False, upload=False, network='acik', source=SOURCE, delivery=None):
         self.configure(ag=network)
@@ -49,12 +53,18 @@ class MusicFiles(AgentFiles):
         sent = yakala.enqueue_agent(self.vault, self.state, saved['id'], 'Sarkiyi bul ve mesru baglanti ver',
                                     delivery_id=delivery, music=consent if extract or upload else None)
         job = yakala._agent_load_job(self.vault, self.state, sent['job_id'])
-        # A running job's tools need the live worker identity and deadline (#384 review).
-        job.update(state='running', worker_pid=os.getpid(),
-                   worker_identity=yakala._agent_process_identity(os.getpid()),
-                   runtime_deadline_ns=time.monotonic_ns() + 900 * 1000000000)
-        yakala._agent_json(yakala._agent_job_dir(self.vault, self.state, job['id']) / 'job.json', job)
+        # A running job's tools need the live worker identity and deadline.
+        self.save_job(job, state='running', worker_pid=os.getpid(),
+                      worker_identity=yakala._agent_process_identity(os.getpid()),
+                      runtime_deadline_ns=time.monotonic_ns() + 900 * 1000000000)
         return job
+
+    def change_running_job(self, job, **changes):
+        """What another process writes while this job's tool runs."""
+        self.save_job(yakala._agent_load_job(self.vault, self.state, job['id']), **changes)
+
+    def identify(self, job):
+        return yakala._agent_music_tool(self.vault, self.state, job, 'music_identify')
 
     def token(self):
         # macOS temp names can start with /var while the real directory is /private/var.
@@ -64,10 +74,10 @@ class MusicFiles(AgentFiles):
         self.assertNotIn(TOKEN, json.dumps(result))
         return yakala._agent_music_credential_path(self.vault, self.state)
 
-    def fake_flow(self, job, result=None, error=None):
+    def fake_flow(self, error=None):
         metadata = {'status': 'metadata', 'recognized': False, 'candidates': [], 'description': ''}
-        provider = result or {'status': 'recognized', 'recognized': True, 'provider': 'audd',
-                              'title': 'Fixture song', 'artist': 'Fixture artist', 'listening_links': []}
+        provider = {'status': 'recognized', 'recognized': True, 'provider': 'audd',
+                    'title': 'Fixture song', 'artist': 'Fixture artist', 'listening_links': []}
         patches = [mock.patch.object(yakala, '_agent_music_info', return_value=metadata),
                    mock.patch.object(yakala, '_agent_music_ytdlp', return_value={'url': MEDIA, 'protocol': 'https'}),
                    mock.patch.object(yakala, '_agent_music_http', return_value={'body': fixture_wav(),
@@ -79,24 +89,31 @@ class MusicFiles(AgentFiles):
             self.addCleanup(item.stop)
         return mocks
 
+    def approved_flow(self, **options):
+        """A job allowed to extract and upload, then the mocks of its extract, download, sample and provider steps."""
+        self.token()
+        job = self.new_job(extract=True, upload=True)
+        _, *steps = self.fake_flow(**options)
+        return job, *steps
+
+    def identify_without_extraction(self, job):
+        with mock.patch.object(yakala, '_agent_music_info', return_value={}), \
+                mock.patch.object(yakala, '_agent_music_ytdlp') as external:
+            result = self.tool(job, 'music_identify')
+        external.assert_not_called()
+        return result
+
 
 class MusicConsentTest(MusicFiles):
-    def test_default_job_has_no_media_permission_even_when_request_says_download(self):
-        job = self.new_job(network='kisitli')
-        self.assertNotIn('music', job)
-        self.assertEqual(yakala._agent_music_permissions(job), {'schema': 1, 'extract': False, 'upload': None})
-        with mock.patch.object(yakala, '_agent_music_info', return_value={}), mock.patch.object(yakala, '_agent_music_ytdlp') as external:
-            result = yakala._agent_tool_call(self.vault, self.state, job['id'], 'music_identify', {})
-        self.assertEqual(result['status'], 'approval_required')
-        external.assert_not_called()
-
-    def test_open_network_alone_does_not_grant_upload_or_extraction(self):
-        job = self.new_job(network='acik')
-        with mock.patch.object(yakala, '_agent_music_info', return_value={}), mock.patch.object(yakala, '_agent_music_ytdlp') as external:
-            result = yakala._agent_music_tool(self.vault, self.state, job, 'music_identify')
-        self.assertEqual(result['status'], 'approval_required')
-        self.assertIn('--ses-isle', result['next_cli'])
-        external.assert_not_called()
+    def test_neither_the_request_nor_an_open_network_grants_upload_or_extraction(self):
+        for network in ('kisitli', 'acik'):
+            with self.subTest(network=network):
+                job = self.new_job(network=network, source='https://youtu.be/' + network[0] * 11)
+                self.assertNotIn('music', job)
+                self.assertEqual(yakala._agent_music_permissions(job), {'schema': 1, 'extract': False, 'upload': None})
+                result = self.identify_without_extraction(job)
+                self.assertEqual(result['status'], 'approval_required')
+                self.assertIn('--ses-isle', result['next_cli'])
 
     def test_upload_flag_without_local_extraction_rejected_before_enqueue(self):
         self.configure(ag='acik')
@@ -118,7 +135,7 @@ class MusicConsentTest(MusicFiles):
             for name in ('music_info', 'music_identify'):
                 for key in ('url', 'path', 'command', 'token', 'upload', 'consent', 'extract'):
                     with self.subTest(name=name, key=key), self.assertRaises(ValueError):
-                        yakala._agent_tool_call(self.vault, self.state, job['id'], name, {key: True})
+                        self.tool(job, name, **{key: True})
         external.assert_not_called()
 
     def test_cli_permissions_are_durable_before_spawn(self):
@@ -144,18 +161,16 @@ class MusicConsentTest(MusicFiles):
         for permissions in ({'schema': 1, 'extract': 1, 'upload': None},
                             {'schema': 1, 'extract': True, 'upload': 'custom-service'},
                             {'schema': 1, 'extract': True, 'upload': 'audd', 'url': MEDIA}):
-            job['music'] = permissions
-            yakala._agent_json(yakala._agent_job_dir(self.vault, self.state, job['id']) / 'job.json', job)
+            self.save_job(job, music=permissions)
             with self.subTest(permissions=permissions), self.assertRaises(ValueError):
                 yakala._agent_load_job(self.vault, self.state, job['id'])
 
     def test_complete_closes_new_music_tools(self):
         job = self.new_job()
-        folder = yakala._agent_job_dir(self.vault, self.state, job['id'])
-        (folder / 'result.json').write_text('{}', encoding='utf-8')
+        (self.job_dir(job) / 'result.json').write_text('{}', encoding='utf-8')
         for name in ('music_info', 'music_identify'):
             with self.assertRaises(ValueError):
-                yakala._agent_tool_call(self.vault, self.state, job['id'], name, {})
+                self.tool(job, name)
 
 
 class MusicMetadataTest(MusicFiles):
@@ -203,19 +218,16 @@ class MusicMetadataTest(MusicFiles):
         page = {'body': b'<html><meta property="og:title" content="Fixture"></html>', 'url': SOURCE,
                 'content_type': 'text/html'}
         with mock.patch.object(yakala, '_agent_music_http', return_value=page) as fetched:
-            first = yakala._agent_tool_call(self.vault, self.state, job['id'], 'music_info', {})
-            again = yakala._agent_tool_call(self.vault, self.state, job['id'], 'music_info', {})
+            first, again = self.tool(job, 'music_info'), self.tool(job, 'music_info')
         self.assertEqual(first['title'], 'Fixture')
         self.assertTrue(again['cached'])
         self.assertEqual(fetched.call_args.args, (SOURCE,))
         self.assertEqual(fetched.call_count, 1)
-        folder = yakala._agent_job_dir(self.vault, self.state, job['id'])
-        self.assertFalse((folder / 'source-urls.json').exists())
+        self.assertFalse((self.job_dir(job) / 'source-urls.json').exists())
 
     def test_crashed_metadata_attempt_is_not_repeated(self):
         job = self.new_job()
-        folder = yakala._agent_job_dir(self.vault, self.state, job['id'])
-        yakala._agent_create_json(folder / 'music-info-attempt.json', {'schema': 1, 'attempted': True})
+        yakala._agent_create_json(self.job_dir(job) / 'music-info-attempt.json', {'schema': 1, 'attempted': True})
         with mock.patch.object(yakala, '_agent_music_http') as fetched:
             result = yakala._agent_music_tool(self.vault, self.state, job, 'music_info')
         self.assertEqual(result['status'], 'unavailable')
@@ -316,83 +328,61 @@ class MusicCredentialsTest(MusicFiles):
 
 class MusicReplayAndServiceTest(MusicFiles):
     def test_expired_worker_lease_during_extraction_stops_before_media_request(self):
-        self.token()
-        job = self.new_job(extract=True, upload=True)
-        _, extract, download, local, service = self.fake_flow(job)
+        job, extract, download, local, service = self.approved_flow()
 
         def expire(*_args):
-            current = yakala._agent_load_job(self.vault, self.state, job['id'])
-            current['runtime_deadline_ns'] = 0
-            yakala._agent_json(yakala._agent_job_dir(self.vault, self.state, job['id']) / 'job.json', current)
+            self.change_running_job(job, runtime_deadline_ns=0)
             return {'url': MEDIA, 'protocol': 'https'}
 
         extract.side_effect = expire
-        result = yakala._agent_music_tool(self.vault, self.state, job, 'music_identify')
-        self.assertEqual(result['status'], 'unavailable')
+        self.assertEqual(self.identify(job)['status'], 'unavailable')
         for call in (download, local, service):
             call.assert_not_called()
 
     def test_dead_worker_after_sampling_cannot_start_a_provider_post(self):
-        self.token()
-        job = self.new_job(extract=True, upload=True)
-        _, _, _, local, service = self.fake_flow(job)
+        job, _, _, local, service = self.approved_flow()
 
         def lose_worker(*_args):
-            current = yakala._agent_load_job(self.vault, self.state, job['id'])
-            current['worker_identity'] = dict(current['worker_identity'], birth='different-worker')
-            yakala._agent_json(yakala._agent_job_dir(self.vault, self.state, job['id']) / 'job.json', current)
+            self.change_running_job(job, worker_identity=dict(job['worker_identity'], birth='different-worker'))
             return fixture_wav()
 
         local.side_effect = lose_worker
-        result = yakala._agent_music_tool(self.vault, self.state, job, 'music_identify')
-        self.assertEqual(result['status'], 'unavailable')
+        self.assertEqual(self.identify(job)['status'], 'unavailable')
         service.assert_not_called()
-        self.assertFalse((yakala._agent_job_dir(self.vault, self.state, job['id']) /
-                          'music-provider-attempt.json').exists())
+        self.assertFalse((self.job_dir(job) / 'music-provider-attempt.json').exists())
 
     def test_worker_lease_is_checked_after_durable_provider_marker(self):
-        self.token()
-        job = self.new_job(extract=True, upload=True)
-        *_, service = self.fake_flow(job)
+        job, *_, service = self.approved_flow()
         original_create = yakala._agent_create_json
 
         def expire_after_marker(path, value):
             original_create(path, value)
             if Path(path).name == 'music-provider-attempt.json':
-                current = yakala._agent_load_job(self.vault, self.state, job['id'])
-                current['runtime_deadline_ns'] = 0
-                yakala._agent_json(Path(path).parent / 'job.json', current)
+                self.change_running_job(job, runtime_deadline_ns=0)
 
         with mock.patch.object(yakala, '_agent_create_json', side_effect=expire_after_marker):
-            result = yakala._agent_music_tool(self.vault, self.state, job, 'music_identify')
-        self.assertEqual(result['status'], 'unavailable')
+            self.assertEqual(self.identify(job)['status'], 'unavailable')
         service.assert_not_called()
-        self.assertTrue((yakala._agent_job_dir(self.vault, self.state, job['id']) /
-                         'music-provider-attempt.json').exists())
+        self.assertTrue((self.job_dir(job) / 'music-provider-attempt.json').exists())
 
     def test_missing_service_performs_no_extract_download_or_upload(self):
-        job = self.new_job(extract=True, upload=True)
-        with mock.patch.object(yakala, '_agent_music_info', return_value={}), mock.patch.object(yakala, '_agent_music_ytdlp') as external:
-            result = yakala._agent_music_tool(self.vault, self.state, job, 'music_identify')
+        result = self.identify_without_extraction(self.new_job(extract=True, upload=True))
         self.assertEqual(result['status'], 'unavailable')
         self.assertIn('anahtar yok', result['message'])
-        external.assert_not_called()
 
     def test_extraction_without_upload_consent_never_sends_sample(self):
         self.token()
         job = self.new_job(extract=True)
-        _, _, _, local, service = self.fake_flow(job)
-        result = yakala._agent_music_tool(self.vault, self.state, job, 'music_identify')
+        *_, local, service = self.fake_flow()
+        result = self.identify(job)
         self.assertEqual(result['status'], 'approval_required')
         local.assert_called_once()
         service.assert_not_called()
         self.assertNotIn('path', result)
 
     def test_provider_attempt_is_durable_before_request_and_cached_after(self):
-        self.token()
-        job = self.new_job(extract=True, upload=True)
-        _, extract, download, local, service = self.fake_flow(job)
-        folder = yakala._agent_job_dir(self.vault, self.state, job['id'])
+        job, extract, download, local, service = self.approved_flow()
+        folder = self.job_dir(job)
 
         def complete(sample, token, deadline):
             self.assertTrue((folder / 'music-provider-attempt.json').exists())
@@ -400,8 +390,7 @@ class MusicReplayAndServiceTest(MusicFiles):
             return {'status': 'recognized', 'recognized': True, 'provider': 'audd'}
 
         service.side_effect = complete
-        first = yakala._agent_music_tool(self.vault, self.state, job, 'music_identify')
-        again = yakala._agent_music_tool(self.vault, self.state, job, 'music_identify')
+        first, again = self.identify(job), self.identify(job)
         self.assertTrue(first['recognized'])
         self.assertTrue(again['cached'])
         for call in (extract, download, local, service):
@@ -412,37 +401,28 @@ class MusicReplayAndServiceTest(MusicFiles):
             self.assertNotIn(TOKEN, path.read_text(encoding='utf-8'))
 
     def test_provider_timeout_or_missing_result_after_crash_is_never_resent(self):
-        self.token()
-        job = self.new_job(extract=True, upload=True)
-        *_, service = self.fake_flow(job, error=TimeoutError('arbitrary credential ' + TOKEN))
-        result = yakala._agent_music_tool(self.vault, self.state, job, 'music_identify')
+        job, *_, service = self.approved_flow(error=TimeoutError('arbitrary credential ' + TOKEN))
+        result = self.identify(job)
         self.assertEqual(result['status'], 'unavailable')
         self.assertNotIn(TOKEN, json.dumps(result))
-        folder = yakala._agent_job_dir(self.vault, self.state, job['id'])
-        (folder / 'music-result.json').unlink()  # interrupted between charged request and durable result
-        again = yakala._agent_music_tool(self.vault, self.state, job, 'music_identify')
-        self.assertEqual(again['status'], 'unavailable')
+        (self.job_dir(job) / 'music-result.json').unlink()  # interrupted between charged request and durable result
+        self.assertEqual(self.identify(job)['status'], 'unavailable')
         self.assertEqual(service.call_count, 1)
 
     def test_service_disabled_during_extraction_prevents_new_upload(self):
-        self.token()
-        job = self.new_job(extract=True, upload=True)
-        _, extract, _, _, service = self.fake_flow(job)
+        job, extract, *_, service = self.approved_flow()
 
         def disable(*_args):
             yakala.configure_agent_music(self.vault, self.state, 'kapali')
             return {'url': MEDIA, 'protocol': 'https'}
 
         extract.side_effect = disable
-        result = yakala._agent_music_tool(self.vault, self.state, job, 'music_identify')
-        self.assertEqual(result['status'], 'unavailable')
+        self.assertEqual(self.identify(job)['status'], 'unavailable')
         service.assert_not_called()
-        self.assertFalse((yakala._agent_job_dir(self.vault, self.state, job['id']) / 'music-provider-attempt.json').exists())
+        self.assertFalse((self.job_dir(job) / 'music-provider-attempt.json').exists())
 
     def test_disable_cannot_return_between_final_authorization_and_post(self):
-        self.token()
-        job = self.new_job(extract=True, upload=True)
-        *_, service = self.fake_flow(job)
+        job, *_, service = self.approved_flow()
         at_marker, release_marker, disabled = threading.Event(), threading.Event(), threading.Event()
         order, failures = [], []
         original_create = yakala._agent_create_json
@@ -460,7 +440,7 @@ class MusicReplayAndServiceTest(MusicFiles):
 
         def invoke():
             try:
-                yakala._agent_music_tool(self.vault, self.state, job, 'music_identify')
+                self.identify(job)
             except BaseException as exc:
                 failures.append(exc)
 
@@ -578,9 +558,6 @@ class MusicMediaBoundaryTest(MusicFiles):
         self.assertEqual(samples[0], samples[1])
 
     def test_mp4_relocation_validates_all_container_and_offset_bounds(self):
-        def atom(name, payload=b''):
-            return struct.pack('>I4s', len(payload) + 8, name) + payload
-
         ftyp, mdat = atom(b'ftyp', b'isom\0\0\0\0'), atom(b'mdat', b'fixture audio data')
         original_offset = len(ftyp) + 8
         for wide in (False, True):
@@ -604,9 +581,6 @@ class MusicMediaBoundaryTest(MusicFiles):
                 yakala._agent_music_streamable_mp4(ftyp + mdat + atom(b'moov', atom(b'stbl', invalid)))
 
     def test_mp4_relocation_rejects_excessive_entries_deep_and_fragmented_boxes(self):
-        def atom(name, payload=b''):
-            return struct.pack('>I4s', len(payload) + 8, name) + payload
-
         ftyp, mdat = atom(b'ftyp', b'isom\0\0\0\0'), atom(b'mdat', b'fixture audio data')
         for forbidden in (b'cmov', b'mvex', b'iloc', b'saio', b'saiz'):
             with self.subTest(forbidden=forbidden), self.assertRaises(ValueError):
@@ -621,8 +595,6 @@ class MusicMediaBoundaryTest(MusicFiles):
             yakala._agent_music_streamable_mp4(ftyp + mdat + atom(b'moov', deep))
 
     def test_mp4_largesize_headers_are_bounded_and_relocated(self):
-        def atom(name, payload=b''):
-            return struct.pack('>I4s', len(payload) + 8, name) + payload
         ftyp, mdat = atom(b'ftyp', b'isom\0\0\0\0'), atom(b'mdat', b'fixture')
         table = atom(b'stco', struct.pack('>III', 0, 1, len(ftyp) + 8))
         inner = atom(b'stbl', table)

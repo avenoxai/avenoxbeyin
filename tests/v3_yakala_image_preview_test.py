@@ -1,7 +1,9 @@
 """Windows: a click on a source card's thumbnail opens the image large before it is saved (#1076).
 
-The card wiring runs on the fake canvas; the preview window itself needs a real Tk and is skipped without one.
+The card wiring runs on the fake canvas and the decoding on a fake PhotoImage; the preview window itself
+needs a real Tk and is skipped without one, and a real GDI+ round trip runs only on the Windows CI job.
 """
+import base64
 import os
 from pathlib import Path
 import struct
@@ -9,12 +11,13 @@ import sys
 import tempfile
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
 import beyin_v3_yakala as y
 import v3_yakala_pano_test as pano
+from v3_yakala_window_helpers import fake_tkinter, seen
 
 
 PAGE = 'https://example.org/page'
@@ -36,9 +39,9 @@ class PreviewFitTest(unittest.TestCase):
         self.assertEqual(y._preview_fit(2000, 1200, 8000, 6000), 1.0)  # too many pixels to double
 
 
-def png_bytes(width, height):
-    """A small valid opaque PNG, built without Tk."""
-    rows = b''.join(b'\x00' + b'\x23\x55\xaa' * width for _ in range(height))
+def png_bytes(width, height, rows=None):
+    """A small valid opaque PNG, built without Tk; with other `rows` only its header declares width x height."""
+    rows = b''.join(b'\x00' + b'\x23\x55\xaa' * width for _ in range(height)) if rows is None else rows
     return (y.PNG_MAGIC + y._png_chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)) +
             y._png_chunk(b'IDAT', zlib.compress(rows)) + y._png_chunk(b'IEND', b''))
 
@@ -61,54 +64,67 @@ def visible_desktop():
     return not read or bool(flags.flags & 1)
 
 
-class RecordingTk:
-    """A fake tkinter whose PhotoImage records what it was asked to decode."""
+class FakePhoto:
+    """Records the options Tk was asked to decode; its size is the one the PNG header declares."""
+    calls = []
 
-    class TclError(Exception):
-        pass
-
-    def __init__(self, size):
-        self.calls = []
+    def __init__(self, size=None, steps=(), **options):
+        self.steps = steps  # how it was made from the decoded one
+        if size is None:
+            FakePhoto.calls.append(options)
+            size = struct.unpack('>II', base64.b64decode(options['data'])[16:24])
         self.size = size
 
-    def PhotoImage(self, **options):
-        self.calls.append(options)
-        return pano.Photo(size=self.size)
+    def width(self):
+        return self.size[0]
 
-    def module(self):
-        fake = types.ModuleType('tkinter')
-        fake.PhotoImage, fake.TclError = self.PhotoImage, self.TclError
-        return fake
+    def height(self):
+        return self.size[1]
+
+    def zoom(self, factor):
+        return FakePhoto((self.size[0] * factor, self.size[1] * factor), (*self.steps, ('zoom', factor)))
+
+    def subsample(self, factor):
+        return FakePhoto((-(-self.size[0] // factor), -(-self.size[1] // factor)), (*self.steps, ('subsample', factor)))
 
 
-class PreviewFallbackTest(unittest.TestCase):
+class PreviewPhotoTest(unittest.TestCase):
+    """`_preview_photo` with a fake PhotoImage and, on the Windows branch, a stand-in for GDI+."""
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
+        self.temp_root = self.dir / 'temp-root'  # the OS temp root a second user might write in
+        self.temp_root.mkdir()
 
     def picture(self, data, width, height, name='shot.png'):
         path = self.dir / name
         path.write_bytes(data)
         return {'path': str(path), 'width': width, 'height': height}
 
-    def preview(self, picture, scale, size=(1, 1)):
-        tk = RecordingTk(size)
-        with patch.dict(sys.modules, {'tkinter': tk.module()}), patch.object(y, 'os', types.SimpleNamespace(name='posix')):
-            return y._preview_photo(None, picture, scale), tk.calls
+    def preview(self, picture, scale, gdi=None):
+        """-> (the image or None, what Tk decoded). With `gdi`, the Windows shrink branch."""
+        FakePhoto.calls = []
+        with fake_tkinter(PhotoImage=FakePhoto, TclError=type('TclError', (Exception,), {})), \
+                patch.object(y, 'os', seen(os, name='nt' if gdi else 'posix')), \
+                patch.object(tempfile, 'tempdir', str(self.temp_root)), patch.object(y, '_win_resize_png', gdi):
+            image = y._preview_photo(None, picture, scale)
+        self.assertEqual([sorted(set(call) & {'file', 'data'}) for call in FakePhoto.calls],
+                         [['data']] * len(FakePhoto.calls))  # never a file
+        self.assertEqual(list(self.temp_root.iterdir()), [])  # and nothing staged in the temp root
+        return image, [base64.b64decode(call['data']) for call in FakePhoto.calls]
 
     def test_narrow_image_respects_the_height_limit_without_gdi(self):
-        image, _calls = self.preview(self.picture(png_bytes(1, 2000), 1, 2000), 0.2, size=(1, 2000))
+        image, _decoded = self.preview(self.picture(png_bytes(1, 2000), 1, 2000), 0.2)
         self.assertEqual((image.width(), image.height()), (1, 400))
+        self.assertEqual(image.steps, (('subsample', 5),))  # an exact ratio needs no zoom first
 
     def test_the_decoder_gets_the_checked_bytes_not_the_path(self):
         data = png_bytes(4, 3)
-        image, calls = self.preview(self.picture(data + b'trailing', 4, 3), 1.0, size=(4, 3))
-        self.assertIsNotNone(image)
-        self.assertEqual(len(calls), 1)
-        self.assertNotIn('file', calls[0])
-        import base64
-        self.assertEqual(base64.b64decode(calls[0]['data']), data)  # only the PNG itself, not what follows it
+        image, decoded = self.preview(self.picture(data + b'trailing', 4, 3), 1.0)
+        self.assertEqual(decoded, [data])  # only the PNG itself, not what follows it
+        self.assertEqual(image.steps, ())  # shown at its own size as it is
 
     def test_nothing_reaches_the_decoder_outside_the_capture_limits(self):
         cases = {
@@ -120,9 +136,7 @@ class PreviewFallbackTest(unittest.TestCase):
         }
         for label, picture in cases.items():
             with self.subTest(label), patch.object(y, 'IMAGE_PIXEL_LIMIT', 100):
-                image, calls = self.preview(picture, 0.5)
-                self.assertIsNone(image)
-                self.assertEqual(calls, [])
+                self.assertEqual(self.preview(picture, 0.5), (None, []))
 
     def test_a_file_over_the_byte_limit_is_not_read_whole(self):
         picture = self.picture(png_bytes(4, 3) + b'\x00' * 64, 4, 3)
@@ -135,10 +149,28 @@ class PreviewFallbackTest(unittest.TestCase):
             handle.read = lambda n=-1: reads.append(n) or original(n)
             return handle
         with patch.object(y, 'IMAGE_LIMIT', 32), patch('builtins.open', spy):
-            image, calls = self.preview(picture, 1.0)
-        self.assertIsNone(image)
-        self.assertEqual(calls, [])
+            self.assertEqual(self.preview(picture, 1.0), (None, []))
         self.assertEqual(reads, [33])
+
+    def test_tk_decodes_the_gdi_bytes_from_memory(self):
+        checked, small = png_bytes(400, 300), png_bytes(200, 150)
+        for result in (small, small + b'trailing'):
+            gdi = Mock(return_value=result)
+            image, decoded = self.preview(self.picture(checked, 400, 300), 0.5, gdi)
+            gdi.assert_called_once_with(checked, 200, 150)
+            self.assertEqual(decoded, [small])
+            self.assertEqual((image.width(), image.height()), (200, 150))
+
+    def test_gdi_output_that_is_no_png_of_the_target_size_falls_back_to_the_checked_bytes(self):
+        checked = png_bytes(400, 300)
+        for label, result in {'garbage': b'not a png', 'truncated': png_bytes(200, 150)[:-6], 'nothing': None,
+                              'other size': png_bytes(201, 150),
+                              'bomb: 400 M pixels in a few hundred bytes': png_bytes(20000, 20000, rows=b'\x00' * 64)}.items():
+            with self.subTest(label):
+                image, decoded = self.preview(self.picture(checked, 400, 300), 0.5, Mock(return_value=result))
+                self.assertEqual(decoded, [checked])
+                self.assertLessEqual(image.width(), 200)
+                self.assertLessEqual(image.height(), 150)
 
 
 @unittest.skipUnless(os.name == 'nt', 'the preview is wired on Windows only')
@@ -308,6 +340,24 @@ class PreviewWindowTest(unittest.TestCase):
     def test_unreadable_image_opens_nothing(self):
         self.assertIsNone(y._image_preview(self.root, {'path': str(self.path) + '.yok', 'width': 1, 'height': 1}))
         self.assertEqual(self.toplevels(), [])
+
+
+@unittest.skipUnless(os.name == 'nt', 'GDI+ yalniz Windows ta var')
+class RealGdiInMemoryTest(unittest.TestCase):
+    """The real GDI+ round trip: PNG bytes in, a PNG of exactly the target size out, no file involved."""
+
+    def test_gdi_returns_a_png_of_the_target_size(self):
+        # Parallel test workers create their own beyin-* directories in the OS
+        # temp root. Check only this call's workspace, regardless of filename.
+        with tempfile.TemporaryDirectory() as scratch, patch.object(tempfile, 'tempdir', scratch), \
+                patch.dict(os.environ, TMPDIR=scratch, TEMP=scratch, TMP=scratch):
+            out = y._win_resize_png(png_bytes(640, 360), 198, 111)
+            self.assertIsInstance(out, bytes)
+            self.assertEqual(y.png_info(out)[:2], (198, 111))
+            self.assertEqual(os.listdir(scratch), [])
+
+    def test_gdi_returns_nothing_for_bytes_that_are_not_an_image(self):
+        self.assertIsNone(y._win_resize_png(b'not an image at all', 10, 10))
 
 
 if __name__ == '__main__':

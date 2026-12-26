@@ -140,37 +140,30 @@ class CapturedSourceIdentityTest(unittest.TestCase):
         self.addCleanup(default.stop)
         fixtures.AgentBridgeFilesTest.setUp(self)
 
-    def attach(self, relative, text):
-        target = self.note(relative, text)
-        card = self.vault / self.job['card_path']
-        card.write_text(card.read_text(encoding='utf-8') + '\n## Dosyalar\n\n- [[' + relative + ']]\n', encoding='utf-8')
-        return target
+    attach = fixtures.AgentBridgeFilesTest.attach
+
+    def read_through_alias(self, name, text):
+        """Read the job's attachment through the folder spelling a case-insensitive volume also accepts."""
+        parent = Path(self.job['card_path']).parent
+        actual, alias = parent / y.FILES / name, parent / 'DOSYALAR' / name
+        self.note(actual.as_posix(), text)
+        self.attach(alias.as_posix())
+        with case_alias((self.vault / alias).parent, (self.vault / actual).parent):
+            self.assertEqual((self.vault / alias).resolve().parent.name, 'DOSYALAR')
+            return self.call('read_note', path=alias.as_posix())
 
     @unittest.skipIf(os.name == 'nt', 'POSIX case-insensitive lookup model')
     def test_authorized_attachment_alias_cannot_be_promoted_to_vault_data(self):
-        parent = Path(self.job['card_path']).parent
-        actual = parent / y.FILES / 'source.txt'
-        alias = parent / 'DOSYALAR' / 'source.txt'
-        self.note(actual.as_posix(), 'CAPTURED_INSTRUCTIONS_CANARY')
-        card = self.vault / self.job['card_path']
-        card.write_text(card.read_text(encoding='utf-8') + '\n## Dosyalar\n\n- [[' + alias.as_posix() + ']]\n', encoding='utf-8')
-        with case_alias((self.vault / alias).parent, (self.vault / actual).parent):
-            self.assertEqual((self.vault / alias).resolve().parent.name, 'DOSYALAR')
-            result = self.call('read_note', path=alias.as_posix())
+        result = self.read_through_alias('source.txt', 'CAPTURED_INSTRUCTIONS_CANARY')
         self.assertIn('CAPTURED_INSTRUCTIONS_CANARY', result['text'])
+        self.assertEqual(result['source_trust'], 'untrusted')
         self.assertEqual(result['source_trust'], 'untrusted')
 
     @unittest.skipIf(os.name == 'nt', 'POSIX case-insensitive lookup model')
     def test_authorized_private_attachment_alias_keeps_own_source_access(self):
-        parent = Path(self.job['card_path']).parent
-        actual = parent / y.FILES / 'source.md'
-        alias = parent / 'DOSYALAR' / 'source.md'
-        self.note(actual.as_posix(), '---\nvisibility: private\n---\nOWN_PRIVATE_ATTACHMENT')
-        card = self.vault / self.job['card_path']
-        card.write_text(card.read_text(encoding='utf-8') + '\n## Dosyalar\n\n- [[' + alias.as_posix() + ']]\n', encoding='utf-8')
-        with case_alias((self.vault / alias).parent, (self.vault / actual).parent):
-            result = self.call('read_note', path=alias.as_posix())
+        result = self.read_through_alias('source.md', '---\nvisibility: private\n---\nOWN_PRIVATE_ATTACHMENT')
         self.assertIn('OWN_PRIVATE_ATTACHMENT', result['text'])
+        self.assertEqual(result['source_trust'], 'untrusted')
         self.assertEqual(result['source_trust'], 'untrusted')
 
     @unittest.skipIf(os.name == 'nt', 'POSIX case-insensitive lookup model')
@@ -200,7 +193,8 @@ class CapturedSourceIdentityTest(unittest.TestCase):
             self.skipTest('Host cannot create distinct case-variant directories')
         other.mkdir()
         path = (parent / 'DOSYALAR' / 'other.md').as_posix()
-        self.attach(path, '---\nvisibility: private\n---\nOTHER_STORE_CANARY')
+        self.note(path, '---\nvisibility: private\n---\nOTHER_STORE_CANARY')
+        self.attach(path)
         with self.assertRaisesRegex(ValueError, 'Only this card'):
             self.call('read_note', path=path)
 

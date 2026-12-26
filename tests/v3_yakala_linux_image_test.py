@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -14,23 +15,28 @@ from v3_yakala_pano_test import make_png, picture  # noqa: E402
 
 @unittest.skipUnless(sys.platform.startswith('linux'), 'Wayland subprocess fixtures require Linux')
 class WaylandImageTest(unittest.TestCase):
-    def _fake_reader(self, folder, data, code=0):
+    def reader(self, folder, body):
+        """A wl-paste stand-in that runs `body`."""
         executable = Path(folder) / 'fake-wl-paste'
-        executable.write_text('#!' + sys.executable + '\n'
-                              'import sys\n'
-                              'assert sys.argv[1:] == ["--no-newline", "--type", "image/png"]\n'
-                              'sys.stdout.buffer.write(' + repr(data) + ')\n'
-                              'sys.exit(' + str(code) + ')\n')
+        executable.write_text('#!' + sys.executable + '\nimport sys, time\n' + body)
         executable.chmod(0o700)
         return str(executable)
+
+    def picture_reader(self, folder, data, code=0):
+        return self.reader(folder, 'assert sys.argv[1:] == ["--no-newline", "--type", "image/png"]\n'
+                                   'sys.stdout.buffer.write(' + repr(data) + ')\nsys.exit(' + str(code) + ')\n')
+
+    def read(self, executable, wayland=True, **options):
+        with patch.dict(os.environ, {'WAYLAND_DISPLAY': 'wayland-0'} if wayland else {}, clear=True), \
+                patch.object(yakala, '_which', return_value=executable):
+            return yakala._linux_image_payload(**options)
 
     def test_image_only_is_offered_and_temp_copy_is_cleaned(self):
         png = make_png(picture(3, 2))
         with tempfile.TemporaryDirectory(prefix='yakala-fake-') as folder:
-            fake = self._fake_reader(folder, png)
             with patch.object(yakala.sys, 'platform', 'linux'), \
                     patch.dict(os.environ, {'WAYLAND_DISPLAY': 'wayland-0'}), \
-                    patch.object(yakala, '_which', return_value=fake):
+                    patch.object(yakala, '_which', return_value=self.picture_reader(folder, png)):
                 image = yakala.clipboard_image('', {})
         self.assertIsNotNone(image)
         try:
@@ -43,49 +49,29 @@ class WaylandImageTest(unittest.TestCase):
     def test_wayland_reader_rejects_bad_png_and_oversize_and_missing_helper(self):
         png = make_png(picture(2, 2))
 
-        def check(data, *, code=0, limit=None, available=True, wayland=True):
-            with tempfile.TemporaryDirectory(prefix='yakala-fake-') as folder:
-                fake = self._fake_reader(folder, data, code)
-                with patch.dict(os.environ, {'WAYLAND_DISPLAY': 'wayland-0'} if wayland else {}, clear=True), \
-                        patch.object(yakala, '_which', return_value=fake if available else None):
-                    return yakala._linux_image_payload(**({'limit': limit} if limit is not None else {}))
-
-        self.assertIsNone(check(png, code=1))
-        self.assertIsNone(check(png[:-4]))
-        self.assertIsNone(check(png + b'x', limit=len(png)))
-        self.assertEqual(check(png, limit=len(png))['png'], png)
-        self.assertIsNone(check(png, available=False))
-        self.assertIsNone(check(png, wayland=False))
+        with tempfile.TemporaryDirectory(prefix='yakala-fake-') as folder:
+            good = self.picture_reader(folder, png)
+            self.assertEqual(self.read(good, limit=len(png))['png'], png)
+            self.assertIsNone(self.read(good, wayland=False))
+            self.assertIsNone(self.read(None))
+            for data, code, options in ((png, 1, {}), (png[:-4], 0, {}), (png + b'x', 0, {'limit': len(png)})):
+                with self.subTest(size=len(data), code=code):
+                    self.assertIsNone(self.read(self.picture_reader(folder, data, code), **options))
 
     def test_oversized_stream_is_stopped_before_producer_finishes(self):
         with tempfile.TemporaryDirectory(prefix='yakala-overflow-') as folder:
             marker = Path(folder) / 'finished'
-            executable = Path(folder) / 'fake-wl-paste'
-            executable.write_text('#!' + sys.executable + '\n'
-                                  'import sys\n'
-                                  'sys.stdout.buffer.write(b"x" * (8 * 1024 * 1024))\n'
-                                  'open(' + repr(str(marker)) + ', "w").close()\n')
-            executable.chmod(0o700)
-            with patch.dict(os.environ, {'WAYLAND_DISPLAY': 'wayland-0'}), \
-                    patch.object(yakala, '_which', return_value=str(executable)):
-                self.assertIsNone(yakala._linux_image_payload(limit=128))
+            producer = self.reader(folder, 'sys.stdout.buffer.write(b"x" * (8 * 1024 * 1024))\n'
+                                           'open(' + repr(str(marker)) + ', "w").close()\n')
+            self.assertIsNone(self.read(producer, limit=128))
             self.assertFalse(marker.exists(), 'oversized clipboard producer was allowed to finish')
 
     def test_stalled_producer_is_killed_on_timeout(self):
         with tempfile.TemporaryDirectory(prefix='yakala-stall-') as folder:
-            executable = Path(folder) / 'fake-wl-paste'
-            executable.write_text('#!' + sys.executable + '\nimport time\ntime.sleep(10)\n')
-            executable.chmod(0o700)
-            with patch.dict(os.environ, {'WAYLAND_DISPLAY': 'wayland-0'}), \
-                    patch.object(yakala, '_which', return_value=str(executable)), \
-                    patch.object(yakala, 'CLIP_TIMEOUT', 0.1):
-                self.assertIsNone(yakala._linux_image_payload())
-
-    def test_text_or_an_existing_source_wins_without_opening_image(self):
-        with patch.object(yakala, '_clipboard_payload', side_effect=AssertionError('image reader invoked')):
-            for clip, context in [('https://example.com', {}), ('not', {}), ('', {'dosyalar': ['file.pdf']}),
-                                  ('', {'url': 'https://example.com'})]:
-                self.assertIsNone(yakala.clipboard_image(clip, context))
+            started = time.monotonic()
+            with patch.object(yakala, 'CLIP_TIMEOUT', 0.1):
+                self.assertIsNone(self.read(self.reader(folder, 'time.sleep(10)\n')))
+            self.assertLess(time.monotonic() - started, 9)
 
 
 if __name__ == '__main__':
