@@ -1,0 +1,40 @@
+What: fixes an old privacy hole: a background job could read a note marked {"private": true} when U+00A0 or U+000B stands beside the JSON header and the note holds merge markers.
+Safe: one line, only refuses more; new test with both signs.
+Untested: nothing beyond the test. Independent of 01 and 02; apply after patches/01 to 07.
+
+diff --git a/template/.claude/scripts/beyin_v3_yakala.py b/template/.claude/scripts/beyin_v3_yakala.py
+index 65115afdd68c83cb7b2cfb0a9095e1f7a2d12d91..6faa5b3db9f9ed1d02ec2062d8f843a2d498b04f 100644
+--- a/template/.claude/scripts/beyin_v3_yakala.py
++++ b/template/.claude/scripts/beyin_v3_yakala.py
+@@ -12545,10 +12545,7 @@ def _agent_alias_private(text):
+     from beyin_v3 import _privacy_alias_match, _privacy_tag_match
+     front = text[3:3 + re.search(r'(?m)^---[ \t]*\r?$', text[3:]).start()]
+     if front.strip().startswith('{'):
+-        try:
+-            entries = list(json.loads(front).items())
+-        except ValueError:
+-            return False  # only white space that str.strip() removes and JSON refuses (U+00A0, U+000B)
++        entries = list(json.loads(front.strip()).items())  # JSON refuses U+00A0 and U+000B beside the object
+     else:
+         def scalar(raw):
+             raw = re.split(r'\s#', raw.strip(), maxsplit=1)[0].strip()
+diff --git a/tests/v3_yakala_ajan_test.py b/tests/v3_yakala_ajan_test.py
+index a677eac3921fe216d6eba31440b1fa43dd36fd99..cc4f0f408a6abec2deb4b439c2e83764d7efab66 100644
+--- a/tests/v3_yakala_ajan_test.py
++++ b/tests/v3_yakala_ajan_test.py
+@@ -1345,6 +1345,15 @@ class AgentRecoveryTest(AgentFiles):
+         self.assertEqual(yakala._agent_load_job(self.vault, self.state, next_job['id'])['state'], 'approval_required')
+ 
+ 
++class AgentPrivateJsonHeaderTest(AgentFiles):
++    def test_white_space_that_json_refuses_does_not_open_a_private_note_with_merge_markers(self):
++        note = self.vault / 'not.md'
++        for front in ('{"private": true}', '{"private": true}\u00a0', '\x0b{"gizli": true}'):
++            note.write_text('---\n' + front + '\n---\nmetin\n<<<<<<< HEAD\na\n=======\nb\n>>>>>>> x\n', encoding='utf-8')
++            with self.subTest(front=front), self.assertRaises(ValueError):
++                yakala._agent_read_note(note)
++
++
+ class AgentFinalizationTest(AgentFiles):
+     TRACK = b'ID3\x04\0\0\0\0\0\0a deterministic public test track'
+ 

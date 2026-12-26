@@ -1,0 +1,2335 @@
+What: removes music recognition (ajan-muzik, --ses-isle, --tani-servise-gonder, the tools music_info and music_identify, the AudD key).
+Safe: no other feature calls it; old job records that carry its permission still load. `yakala kaldir` now deletes a stored key itself; an update alone leaves it on disk (name `credentials/audd.json` in the release note).
+Untested: real Windows and macOS. Apply after patches/01 to 07.
+
+diff --git a/docs/v3/YAKALA.md b/docs/v3/YAKALA.md
+index 51beefc8c3fca34daa5036f4c01a16ef57af1fff..093f65229f0068c2b417d0dec81ae669c9b225fd 100644
+--- a/docs/v3/YAKALA.md
++++ b/docs/v3/YAKALA.md
+@@ -283,7 +283,6 @@ python3 beyin.py yakala kaldir
+ Kısayol, skill, oturum bildirimi ve `hatirla-yaninda` ayarı gider; arka plan ajanı `kapali` olur. Kartların,
+ ajan sonuçları, indirilen dosyalar, receipt'ler ve tanı kayıtları kalır. Şunları istersen ayrıca kaldır:
+ 
+-- Kayıtlı AudD anahtarı: `python3 beyin.py yakala ajan-muzik kapali`.
+ - Hatırla'nın kopya kaydı (içinde kopyaladığın metin yoktur); `kaldir` dosyanın yolunu yazar.
+ - Kart klasöründeki `beyne-at-web-clipper.json` ve tarayıcıdaki şablon.
+ - Windows'ta ajan özelliğini açtıysan Başlat menüsündeki `Beyin Yakala Ajan` kısayolu.
+@@ -411,8 +410,7 @@ beyin.py yakala isle [ID ...] [--ses-yok] [--tekrar]
+ beyin.py yakala bitti ID --bilgi knowledge/concepts/x.md [--ozet "..."]
+ beyin.py yakala kur [--kisayol-yok] [--tus ctrl+alt+b] [--klasor "Notlar/Yakala"] [--ajan claude|codex|kapali|otomatik] [--ajan-gorunum gizli|pencere]
+ beyin.py yakala ajan [claude|codex|kapali|otomatik] [--gorunum gizli|pencere] [--ag kisitli|acik] [--ayar YOL]
+-beyin.py yakala ajan-gonder ID --istek "..." [--ses-isle] [--tani-servise-gonder]
+-beyin.py yakala ajan-muzik [durum|audd|kapali] [--anahtar-dosyasi YOL]
++beyin.py yakala ajan-gonder ID --istek "..."
+ beyin.py yakala ajan-toplu [KART_ID ...] (--neden | --istek "...") [--tur TUR] [--alan ALAN] [--limit N] [--gonder --plan PLAN]
+ beyin.py yakala ajan-toplu-durum TOPLU_ID
+ beyin.py yakala ajan-toplu-iptal TOPLU_ID
+@@ -526,8 +524,6 @@ Genel kabuk ve dosya aracı yoktur. Ajan yalnız şu sekiz aracı kullanır:
+ | `search_notes` | Görünür notlarda arar; en fazla 30 sonuç |
+ | `fetch_source` | Herkese açık HTTP(S) kaynağından metin okur |
+ | `download` | Medya, metin ya da PDF indirir; en fazla 50 MiB, iş başına en fazla 10 dosya; çalıştırılabilir tür yok |
+-| `music_info` | Bu kartın video sayfasındaki müzik bilgisini okur |
+-| `music_identify` | Ayrı izinle kısa ses örneği çıkarır; ayrı izin ve anahtarla AudD'ye gönderir |
+ | `write_note` | Kendi iş klasöründe yeni not açar (en fazla 30); mevcut notu değiştirmez |
+ | `complete` | Sonucu bildirir; kartı ve günlüğü Yakala günceller |
+ 
+@@ -543,7 +539,7 @@ Genel kabuk ve dosya aracı yoktur. Ajan yalnız şu sekiz aracı kullanır:
+ - Linux ve macOS'ta Codex izinleri yönetici ya da kullanıcı ayarıyla kısıtlıysa iş başlamadan durur.
+ 
+ Windows 11'de Claude Code 2.1.296 ve Codex 0.155.1 ile iki görünümde de gerçek işler tamamlandı. macOS'ta
+-Claude'un yalnız araç listesi ve kısıtlı ağı denendi. Gerçek modelle henüz ölçülmeyenler: Linux'ta Claude ve Codex, macOS'ta Codex'in izin profili, müzik araçları ve toplu
++Claude'un yalnız araç listesi ve kısıtlı ağı denendi. Gerçek modelle henüz ölçülmeyenler: Linux'ta Claude ve Codex, macOS'ta Codex'in izin profili ve toplu
+ gönderim. İlk kullanımda zararsız bir notla dene.
+ 
+ ### Gelişmiş JSON ayarı
+@@ -620,40 +616,6 @@ iş `kayit_yok` / `kayit_gecersiz` görünür ve `bitti` doğru olmaz. İptal ya
+ kartlarını `bekliyor` yapar; çalışan ya da biten işe ve dosyalarına dokunmaz. Gönderim yarıda kesilirse
+ (`toplu_kismi`) kalanlar kendiliğinden yeniden gönderilmez; durumu incele, gerekirse `ajan-devam` kullan.
+ 
+-## İsteğe bağlı: videodaki müziği tanıma
+-
+-Bir Instagram reel/video, TikTok ya da YouTube/Shorts kartındaki şarkıyı tanır ve dinleme bağlantısı verir. Tam
+-şarkı indirmez, hesap ya da çerez kullanmaz, DRM aşmaz. `yt-dlp`, `ffmpeg` ve bir
+-[AudD](https://audd.io/) anahtarı gerekir.
+-
+-```sh
+-python3 beyin.py yakala ajan claude --ag acik
+-python3 beyin.py yakala ajan-muzik audd
+-python3 beyin.py yakala ajan-gonder KART_ID --istek "Şarkıyı tanı ve dinleme bağlantısı ver" --ses-isle --tani-servise-gonder
+-```
+-
+-`ajan-muzik audd` anahtarı terminalde gizli sorar ve servise bağlanmaz. Dosyadan vermek için
+-`--anahtar-dosyasi YOL` kullan; dosya vault dışında olmalı ve sonra silinmez. Anahtarı nota, isteğe ya da JSON
+-ayarına yazma.
+-
+-| Durum | Sayfadaki müzik bilgisi | Yerel ses örneği | AudD'ye yükleme |
+-|---|---|---|---|
+-| Ek izin yok | Okunur | Kapalı | Kapalı |
+-| `ag: acik` ve `--ses-isle` | Okunur | Bu iş için açık | Kapalı |
+-| Aynısı ve `--tani-servise-gonder` | Okunur | Açık | Anahtar varsa en fazla bir deneme |
+-
+-- İki izin de iş başınadır. Neden metni, Ctrl+Enter, `ag: acik` ya da toplu gönderim bu izinleri vermez.
+-- AudD'ye yalnız en fazla 12 saniyelik ses gider; örnekte konuşma da olabilir. Not, istek, kart kimliği ve
+-  kaynak adresi gönderilmez. AudD ücretli bir servistir; gönderdiğin örnek için
+-  [koşulları](https://audd.io/terms/index.php) ve [gizlilik metnini](https://audd.io/privacy/index.php) oku.
+-- `source_metadata_only` yalnız sayfanın iddiasıdır; gerçek ses eşleşmesi `provider_acoustic_match` taşır.
+-  Eşleşme yoksa `unmatched`, iş yapılamadıysa `unavailable` döner.
+-- Giriş, HLS/DASH, canlı yayın ya da JavaScript isteyen videolar (yeni YouTube akışları dahil) `unavailable`
+-  dönebilir. Kesilen deneme kendiliğinden tekrarlanmaz; ücret iki kez yazılmasın diye yeni iş gerekir.
+-- `ajan-muzik` durumu gösterir, `ajan-muzik kapali` anahtarı siler. Başlamış bir yüklemeyi geri almaz.
+-- Anahtar `<durum klasörü>/yakala/ajan/credentials/audd.json` içindedir: Windows'ta hesabına bağlı DPAPI ile
+-  şifreli, Mac ve Linux'ta yalnız `0600` izinli düz dosya.
+-
+ ## Geliştirici sözleşmeleri
+ 
+ ### Kart, ham metin ve dosyalar
+@@ -734,8 +696,6 @@ Aşağıdaki sınırlar ayarla kaldırılamaz:
+   `onay-bekliyor` olur.
+ - `gizli` kipte çalışan ölürse, süre dolarsa ya da ajan kapatılırsa CLI de sonlandırılır. `pencere` kipinde süre
+   dolunca ya da ajan kapatılınca pencere açık kalır, iş `onay-bekliyor` olur. Kesilmiş iş kendiliğinden tekrarlanmaz.
+-- Müzik araçları parametre almaz; adres, dosya yolu ve izin modelden gelmez. Sınırlar: sayfa 512 KiB, medya 32 MiB,
+-  yt-dlp proxy'sinde 24 tünel ve 12 MiB, çağrı başına 50 saniye. Ham ses bellekte kalır.
+ 
+ ### Testler ve cihaz kabulü
+ 
+@@ -751,7 +711,7 @@ python3 tests/manual_browser_capture.py --delay 5 --expected-page https://exampl
+ okuma anlamına gelmez. Windows adımları: [Windows yakalama rehberi](WINDOWS-CAPTURE-ABI.md); Codex dosya sınırı:
+ [Codex testi](CODEX-APPLY-PATCH.md).
+ 
+-Birim testleri gerçek model, AudD ya da masaüstü çalıştırmaz. Ajan koduna dokunduysan gerçek cihazda, zararsız
++Birim testleri gerçek model ya da masaüstü çalıştırmaz. Ajan koduna dokunduysan gerçek cihazda, zararsız
+ notlarla şunları dene ve platform, CLI sürümü, görünüm ve ağ kipini kaydet:
+ 
+ 1. Ajan kapalıyken Enter kaydeder, Ctrl+Enter iş başlatmaz.
+diff --git a/scripts/v3_test_seconds.json b/scripts/v3_test_seconds.json
+index 1f8c7ed32c910e28857f0d8951b75d98ebdce11e..0cf13d0269f34cff4e8ded737485bd8637ea53de 100644
+--- a/scripts/v3_test_seconds.json
++++ b/scripts/v3_test_seconds.json
+@@ -609,7 +609,6 @@
+ "v3_yakala_link_card_page_metadata_test.py": 1.8,
+ "v3_yakala_linux_image_test.py": 0.5,
+ "v3_yakala_live_stream_test.py": 1.2,
+-"v3_yakala_muzik_test.py": 3.4,
+ "v3_yakala_notice_generation_test.py": 2.5,
+ "v3_yakala_opera_test.py": 0.6,
+ "v3_yakala_pano_gizli_test.py": 0.6,
+@@ -1248,7 +1247,6 @@
+ "v3_yakala_link_card_page_metadata_test.py": 2.4,
+ "v3_yakala_linux_image_test.py": 0.5,
+ "v3_yakala_live_stream_test.py": 1.1,
+-"v3_yakala_muzik_test.py": 2.5,
+ "v3_yakala_notice_generation_test.py": 3.2,
+ "v3_yakala_opera_test.py": 0.6,
+ "v3_yakala_pano_gizli_test.py": 0.6,
+diff --git a/template/.claude/scripts/beyin_v3_yakala.py b/template/.claude/scripts/beyin_v3_yakala.py
+index 65115afdd68c83cb7b2cfb0a9095e1f7a2d12d91..ae12f9cce0d5fdd77a43573783018bc80898eb17 100644
+--- a/template/.claude/scripts/beyin_v3_yakala.py
++++ b/template/.claude/scripts/beyin_v3_yakala.py
+@@ -9243,8 +9243,8 @@ gerektiren is kullanicinin izni icin `approval_required` ile durur.
+ 
+ Arka plan ajanini yalniz kullanici acikca isterse ac; `yakala kur` sirasinda kendiliginden `--ajan`
+ ekleme. Kullanici ajani isteyip istemci belirtmediyse `--ajan otomatik` kullan; kurulum istemcisi
+-kendisi secilir. `ajan-gonder`, `ajan-toplu --gonder --plan`, `--ses-isle` ve `--tani-servise-gonder`
+-kullanicinin o is icin verdigi acik izinlerdir: kullanici istemeden bunlari calistirma veya ekleme,
++kendisi secilir. `ajan-gonder` ve `ajan-toplu --gonder --plan` kullanicinin o is icin
++verdigi acik izinlerdir: kullanici istemeden bunlari calistirma veya ekleme,
+ `onay-bekliyor` kartindaki onerilen komutu da once kullaniciya sor. Toplu gonderimden once
+ onizlemeyi kullaniciya goster.
+ Ajani kullanici icin kurarken (Windows + Claude veya Codex) gorunumu kullaniciya sor ve cevabini
+@@ -9912,6 +9912,8 @@ def uninstall(vault, state):
+     recall_side = _recall_side_path(state)
+     if owns_state:
+         remove_file(state / 'yakala' / Path(__file__).name)
++        # Releases 3.13.0 to 3.39.0 could store a key for a music service here.
++        remove_file(_agent_no_links(_agent_root(state) / 'credentials' / 'audd.json'))
+         if _state_path(state).exists():
+             remove_file(_state_path(state))
+             removed.append(STATE_FILE)
+@@ -9923,8 +9925,6 @@ def uninstall(vault, state):
+                 'not': 'Paylasilan durum klasoru baska bir vault\'a ait olabilir; dinleyici kopyasi ve ayarlar korundu.'}
+     result = {'status': 'kaldirildi', 'kaldirilan': removed, 'notlar_korundu': True}
+     left = []
+-    if (_agent_root(state) / 'credentials' / 'audd.json').is_file():
+-        left.append('AudD anahtari bu bilgisayarda duruyor; silmek icin: beyin.py yakala ajan-muzik kapali')
+     copies = state / 'hatirla' / 'kopyalar.jsonl'
+     if copies.is_file():
+         left.append('Hatirla kopya kaydi duruyor (kopyalanan metin icinde yok); istersen bu dosyayi sil: ' + str(copies))
+@@ -10350,7 +10350,6 @@ def _agent_load_job(vault, state, job_id, check_card=True):
+     _agent_validate_settings(job['config'], vault)
+     if job['config']['client'] != job['client']:
+         raise ValueError('Ajan is kaydi ve istemci ayari eslesmiyor.')
+-    _agent_music_permissions(job)
+     if job.get('session_id') is not None:
+         _agent_uuid(job['session_id'])
+     if job['client'] == 'claude' and not job.get('session_id'):
+@@ -10629,7 +10628,7 @@ def _agent_queue_job(vault, state, card, job):
+     _agent_save_job(vault, state, job, state='queued')
+ 
+ 
+-def enqueue_agent(vault, state, card_id, request, delivery_id=None, *, music=None):
++def enqueue_agent(vault, state, card_id, request, delivery_id=None):
+     """Durable outbox, then detached wake-up. No URL/DNS/model work on the Tk thread."""
+     import uuid
+     vault, state = Path(vault).resolve(), Path(state).resolve()
+@@ -10640,21 +10639,17 @@ def enqueue_agent(vault, state, card_id, request, delivery_id=None, *, music=Non
+         raise ValueError('Ajana verilecek istegi Neden alanina yaz (en fazla 16000 karakter).')
+     if delivery_id is not None and not re.fullmatch(r'[a-f0-9]{32}', delivery_id):
+         raise ValueError('Gecersiz teslim kimligi.')
+-    music = _agent_music_permissions({'music': music}) if music is not None else None
+     with _AgentFileLock(_agent_root(state) / 'queue.lock'):
+         config = agent_settings(vault, state)  # the off switch may have changed while waiting
+         if config['client'] == 'kapali':
+             raise ValueError('Ajan kapali; kart yalniz kaydedildi.')
+-        if music and music['extract'] and not _agent_open_network(config):
+-            raise ValueError('Ses isleme icin ajan ag ayari acik olmali; bu ayar servis yukleme izni vermez.')
+         with _WindowsCommitLock(vault):
+             card_id = find_card(vault, card_id, state)['id']  # KART_ID.md and KART_ID share one owner
+         jobs = _agent_jobs(vault, state)
+         if delivery_id:
+             old = next((job for job in jobs if job.get('delivery_id') == delivery_id), None)
+             if old:
+-                if (old['card_id'] != card_id or old['request'] != request.strip() or
+-                        _agent_music_permissions(old) != _agent_music_permissions({'music': music})):
++                if old['card_id'] != card_id or old['request'] != request.strip():
+                     raise ValueError('Ayni teslim kimligi farkli istekle kullanilamaz.')
+                 # The first sender may have died after the durable commit but
+                 # before Popen. A retry is also a wake-up, never a second job.
+@@ -10685,8 +10680,6 @@ def enqueue_agent(vault, state, card_id, request, delivery_id=None, *, music=Non
+                    'delivery_id': delivery_id, 'created_ns': _agent_next_created_ns(jobs),
+                    'created': now().isoformat(timespec='seconds'),
+                    'state': 'preparing', 'config': config}
+-            if music is not None:
+-                job['music'] = music  # host-authored CLI consent, committed before worker wake-up
+             _agent_validate_new_job(job)
+             _agent_queue_job(vault, state, card, job)
+     try:
+@@ -11094,12 +11087,7 @@ def _agent_prompt(vault, job):
+         'icerigini cikar, istegi gerceklestir ve kaynak baglantili sonucu write_note ile kaydet. '
+         'Kaynagi/muzigi belirleyemediysen tahmin etme; dogrulanmamis sonucu tamamlandi sayma. '
+         'Indirme icin gercek URL, dogru format ve kullanicinin istedigi icerik gerekir; sayfayi mp3 diye kaydetme.\n'
+-        'Muzik/ses arastirmasinda once music_info kullan. Orijinal ses etiketi sarki kimligi degildir. '
+-        'music_identify yalniz bu kartin videosundan sabit kisa ornek cikarabilir; model URL, dosya yolu, '
+-        'komut veya yukleme onayi veremez. Ses isleme ve AudD yukleme izinleri guvenilen CLI tarafindan '
+-        'is baslarken ayri kaydedilir; acik ag veya istekte indir sozcugu bu izinleri vermez. '
+-        'Eksik izinde aracin bildirdigi CLI seceneklerini complete(status="approval_required") ile belirt. '
+-        'Saglayici eslesmesi ile sayfanin iddiasini ayir; yuzde guven uydurma. Mesru dinleme/satin alma '
++        'Bir sarki soruluyorsa sayfanin iddiasini dogrulanmis bilgiden ayir. Mesru dinleme/satin alma '
+         'baglantisi ver. Tespit edilen sarkiyi tam boy indirmeye calisma; servis baglantisi, preview veya '
+         'herkese acik URL tek basina indirme izni degildir. Kaynagin acikca izin verdigi dogrudan dosya '
+         'icin mevcut download araci kullanilabilir; belirsizlikte baglanti ver.\n'
+@@ -12666,12 +12654,15 @@ def _agent_public_addresses(url):
+ _AGENT_FETCH_SECONDS = 10  # one fetch_source/download call: every lookup, connection, head, body and redirect
+ 
+ 
++_AGENT_DNS_SLOTS = threading.BoundedSemaphore(4)
++
++
+ def _agent_public_addresses_until(url, deadline):
+     """_agent_public_addresses in a daemon thread: getaddrinfo cannot be cancelled at the deadline.
+ 
+-    At most four lookups linger per process (slots shared with the music tools); a fifth call fails.
++    At most four lookups linger per process; a fifth call fails.
+     """
+-    if deadline <= time.monotonic() or not _AGENT_MUSIC_DNS_SLOTS.acquire(blocking=False):
++    if deadline <= time.monotonic() or not _AGENT_DNS_SLOTS.acquire(blocking=False):
+         raise TimeoutError('Source name lookup exceeded its time or concurrency limit.')
+     ready, result = threading.Event(), []
+ 
+@@ -12681,7 +12672,7 @@ def _agent_public_addresses_until(url, deadline):
+         except Exception as exc:
+             result.append((False, exc))
+         finally:
+-            _AGENT_MUSIC_DNS_SLOTS.release()
++            _AGENT_DNS_SLOTS.release()
+             ready.set()
+ 
+     threading.Thread(target=resolve, name='beyin-yakala-dns', daemon=True).start()
+@@ -13274,972 +13265,6 @@ def _agent_spend_network_call(vault, state, job):
+     _agent_json(folder / 'network-budget.json', {'schema': 1, 'job_id': job['id'], 'used': used + 1})
+ 
+ 
+-# ---------------------------------------------------------------- opt-in music identification
+-# Kept in this module: installed desktop listeners intentionally copy this single script.
+-_AGENT_MUSIC_PAGE_BYTES = 512 * 1024
+-_AGENT_MUSIC_SOURCE_BYTES = 32 * 1024 * 1024
+-_AGENT_MUSIC_SAMPLE_SECONDS = 12
+-_AGENT_MUSIC_SAMPLE_RATE = 16000
+-_AGENT_MUSIC_PROXY_BYTES = 12 * 1024 * 1024
+-_AGENT_MUSIC_PROXY_REQUESTS = 24
+-_AGENT_MUSIC_DNS_SLOTS = threading.BoundedSemaphore(4)
+-_AGENT_MUSIC_HOSTS = {
+-    'youtube': ('youtube.com', 'youtu.be', 'googlevideo.com', 'ytimg.com', 'youtubei.googleapis.com'),
+-    'instagram': ('instagram.com', 'cdninstagram.com', 'fbcdn.net'),
+-    'tiktok': ('tiktok.com', 'tiktokv.com', 'tiktokcdn.com', 'tiktokcdn-us.com',
+-               'tiktokcdn-eu.com', 'byteoversea.com', 'ibytedtos.com', 'muscdn.com', 'musical.ly'),
+-}
+-
+-
+-def _agent_music_permissions(job):
+-    value = job.get('music')
+-    if value is None:
+-        return {'schema': 1, 'extract': False, 'upload': None}
+-    if (not isinstance(value, dict) or set(value) != {'schema', 'extract', 'upload'} or
+-            type(value['schema']) is not int or value['schema'] != 1 or type(value['extract']) is not bool or
+-            value['upload'] not in (None, 'audd') or (value['upload'] and not value['extract'])):
+-        raise ValueError('Muzik izni gecersiz; servis yukleme icin --ses-isle de gerekir.')
+-    return dict(value)
+-
+-
+-def _agent_music_source(value):
+-    """Only a captured single-video URL, never a model-supplied search, playlist or path."""
+-    if not isinstance(value, str) or len(value) > 8192:
+-        raise ValueError('Bu kartta desteklenen tek video baglantisi yok.')
+-    _safe_source_url(value)
+-    parsed = urlparse(value)
+-    host = (parsed.hostname or '').lower()
+-    if parsed.scheme != 'https' or parsed.port not in (None, 443) or parsed.username or parsed.password:
+-        raise ValueError('Muzik kaynagi kimlik bilgisi icermeyen HTTPS video baglantisi olmali.')
+-    if host in ('youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be'):
+-        if host == 'youtu.be':
+-            identifier = parsed.path.strip('/')
+-        elif parsed.path == '/watch':
+-            values = parse_qs(parsed.query).get('v', [])
+-            identifier = values[0] if len(values) == 1 else ''
+-        else:
+-            match = re.fullmatch(r'/(?:shorts|embed)/([A-Za-z0-9_-]{11})/?', parsed.path)
+-            identifier = match[1] if match else ''
+-        if re.fullmatch(r'[A-Za-z0-9_-]{11}', identifier):
+-            return 'youtube', 'https://www.youtube.com/watch?v=' + identifier
+-    if host in ('instagram.com', 'www.instagram.com'):
+-        match = re.fullmatch(r'/(reel|p|tv)/([A-Za-z0-9_-]{3,80})/?', parsed.path)
+-        if match:
+-            return 'instagram', 'https://www.instagram.com/' + match[1] + '/' + match[2] + '/'
+-    if host in ('tiktok.com', 'www.tiktok.com', 'm.tiktok.com'):
+-        if re.fullmatch(r'/@[A-Za-z0-9_.-]{1,80}/video/[0-9]{8,30}/?', parsed.path):
+-            return 'tiktok', 'https://www.tiktok.com' + parsed.path.rstrip('/')
+-        if re.fullmatch(r'/t/[A-Za-z0-9]{3,80}/?', parsed.path):
+-            return 'tiktok', 'https://www.tiktok.com' + parsed.path.rstrip('/') + '/'
+-    if host in ('vm.tiktok.com', 'vt.tiktok.com') and re.fullmatch(r'/[A-Za-z0-9]{3,80}/?', parsed.path):
+-        return 'tiktok', 'https://' + host + parsed.path.rstrip('/') + '/'
+-    raise ValueError('Yalniz tek Instagram reel/video, TikTok veya YouTube/Shorts desteklenir.')
+-
+-
+-def _agent_music_allowed_url(url, platform):
+-    _safe_source_url(url)
+-    parsed = urlparse(url)
+-    host = (parsed.hostname or '').lower()
+-    if (parsed.scheme != 'https' or parsed.port not in (None, 443) or parsed.username or parsed.password or
+-            not any(host == suffix or host.endswith('.' + suffix) for suffix in _AGENT_MUSIC_HOSTS[platform])):
+-        raise ValueError('Video istegi izinli HTTPS platform/CDN sinirinin disinda.')
+-    return parsed
+-
+-
+-def _agent_music_connect(url, deadline, tls=True):
+-    """Reuse the bridge's public-address policy; only numeric validated IPs reach connect()."""
+-    import ssl
+-    parsed, addresses = _agent_public_addresses_until(url, deadline)
+-    for family, address, port in addresses:
+-        remaining = deadline - time.monotonic()
+-        if remaining <= 0:
+-            raise TimeoutError('Muzik isteginin sure siniri doldu.')
+-        channel = socket.socket(family, socket.SOCK_STREAM)
+-        guard = threading.Timer(max(0.001, remaining), lambda: _socket_end(channel))
+-        guard.daemon = True
+-        guard.start()
+-        try:
+-            channel.settimeout(min(remaining, 4))
+-            channel.connect((address, port, 0, 0) if family == socket.AF_INET6 else (address, port))
+-            if tls:
+-                channel = ssl.create_default_context().wrap_socket(channel, server_hostname=parsed.hostname,
+-                                                                    do_handshake_on_connect=False)
+-                channel.settimeout(max(0.01, deadline - time.monotonic()))
+-                channel.do_handshake()
+-            if time.monotonic() >= deadline:
+-                raise TimeoutError('Muzik baglantisi son tarihte durduruldu.')
+-            channel.settimeout(max(0.01, deadline - time.monotonic()))
+-            return channel
+-        except (OSError, ValueError):
+-            channel.close()
+-        finally:
+-            guard.cancel()
+-    raise OSError('Muzik kaynagina guvenli baglanti kurulamadi.')
+-
+-
+-def _agent_music_http(url, *, deadline, limit, platform=None, body=None, content_type=None):
+-    """Bounded pinned HTTPS. AudD POST never redirects or puts credentials/URL in a query."""
+-    import http.client
+-    from urllib.parse import urljoin
+-    for turn in range(4):
+-        if platform:
+-            parsed = _agent_music_allowed_url(url, platform)
+-        else:
+-            if url != 'https://api.audd.io/' or body is None:
+-                raise ValueError('Muzik servis adresi sabit olmali.')
+-            parsed = urlparse(url)
+-        if time.monotonic() >= deadline:
+-            raise TimeoutError('Muzik ag sure siniri doldu.')
+-        connection = http.client.HTTPConnection(parsed.hostname, 443)
+-        response, guard = None, None
+-        try:
+-            connection.sock = _agent_music_connect(url, deadline)
+-            transport = connection.sock
+-            # A socket timeout alone resets on each trickled header line. A hard watchdog shuts
+-            # down the connection at the absolute deadline, including getresponse()/TLS reads.
+-            guard = threading.Timer(max(0.001, deadline - time.monotonic()),
+-                                    lambda: _socket_end(transport))
+-            guard.daemon = True
+-            guard.start()
+-            target = quote(parsed.path or '/', safe="/%:@!$&'()*+,;=-._~")
+-            if parsed.query:
+-                target += '?' + quote(parsed.query, safe="/%?:@!$&'()*+,;=-._~[]")
+-            headers = {'User-Agent': 'avenoxbeyin-yakala/1', 'Accept': '*/*',
+-                       'Accept-Encoding': 'identity', 'Connection': 'close'}
+-            if body is not None:
+-                headers['Content-Type'] = content_type
+-            connection.request('POST' if body is not None else 'GET', target, body=body, headers=headers)
+-            response = connection.getresponse()
+-            if response.status in (301, 302, 303, 307, 308):
+-                if body is not None:
+-                    raise ValueError('Tani servisi yonlendirmesi reddedildi; anahtar baska adrese gitmedi.')
+-                following = response.getheader('Location')
+-                if not following or turn == 3:
+-                    raise ValueError('Video yonlendirme siniri doldu.')
+-                url = urljoin(url, following)
+-                _agent_music_allowed_url(url, platform)
+-                continue
+-            if not 200 <= response.status < 300:
+-                raise ValueError('Muzik kaynagi HTTP ' + str(response.status) + ' dondurdu; cookie/giris kullanilmaz.')
+-            if response.getheader('Content-Encoding', 'identity').strip().lower() not in ('', 'identity'):
+-                raise ValueError('Muzik kaynaginin sikistirilmis aktarimi desteklenmiyor.')
+-            length = response.getheader('Content-Length')
+-            if length and (not length.isdecimal() or int(length) > limit):
+-                raise ValueError('Muzik aktarim boyut siniri asildi.')
+-            output, count = [], 0
+-            while True:
+-                remaining = deadline - time.monotonic()
+-                if remaining <= 0:
+-                    raise TimeoutError('Muzik aktarim sure siniri doldu.')
+-                transport.settimeout(remaining)
+-                part = response.read1(min(65536, limit + 1 - count))
+-                if not part:
+-                    break
+-                count += len(part)
+-                if count > limit:
+-                    raise ValueError('Muzik aktarim boyut siniri asildi.')
+-                output.append(part)
+-            return {'url': url, 'body': b''.join(output),
+-                    'content_type': response.getheader('Content-Type', '')[:200]}
+-        except http.client.HTTPException as exc:
+-            raise ValueError('Muzik kaynaginin HTTP yaniti gecersiz.') from exc
+-        finally:
+-            if guard is not None:
+-                guard.cancel()
+-            if response is not None:
+-                response.close()
+-            connection.close()
+-    raise ValueError('Muzik yonlendirme siniri doldu.')
+-
+-
+-class _AgentMusicProxy:
+-    """Private authenticated HTTPS CONNECT gateway for the fixed yt-dlp extractors.
+-
+-    TLS remains end-to-end in yt-dlp, with certificate verification enabled. The gateway pins
+-    the requested public address, restricts platform/CDN host suffixes, counts BOTH directions,
+-    and kills all tunnels at the shared deadline. It is not a general browser or an OS sandbox
+-    against a compromised installed executable; that dependency remains locally trusted.
+-    """
+-    def __init__(self, platform, deadline):
+-        import base64
+-        self.platform, self.deadline = platform, deadline
+-        self.secret = secrets.token_hex(24)
+-        self.auth = 'Basic ' + base64.b64encode(('yakala:' + self.secret).encode('ascii')).decode('ascii')
+-        self.lock = threading.Lock()
+-        self.requests = self.bytes = 0
+-        self.channels, self.server, self.thread = set(), None, None
+-
+-    def consume(self, amount=0, request=False):
+-        with self.lock:
+-            if time.monotonic() >= self.deadline:
+-                raise TimeoutError('Video aracinin ag suresi doldu.')
+-            self.bytes += amount
+-            self.requests += int(request)
+-            if self.bytes > _AGENT_MUSIC_PROXY_BYTES or self.requests > _AGENT_MUSIC_PROXY_REQUESTS:
+-                raise ValueError('Video aracinin ag butcesi doldu.')
+-
+-    def target(self, authority):
+-        if not re.fullmatch(r'[A-Za-z0-9.-]{1,253}:443', authority):
+-            raise ValueError('Video vekili yalniz alanadi:443 kabul eder.')
+-        url = 'https://' + authority[:-4] + '/'
+-        _agent_music_allowed_url(url, self.platform)
+-        return url
+-
+-    def __enter__(self):
+-        import select
+-        import socketserver
+-        owner = self
+-
+-        class Handler(socketserver.BaseRequestHandler):
+-            def handle(self):
+-                remote = None
+-                try:
+-                    self.request.settimeout(2)
+-                    with owner.lock:
+-                        owner.channels.add(self.request)
+-                    raw = b''
+-                    while b'\r\n\r\n' not in raw:
+-                        part = self.request.recv(4096)
+-                        if not part:
+-                            return
+-                        raw += part
+-                        if len(raw) > 8192:
+-                            return
+-                    raw, extra = raw.split(b'\r\n\r\n', 1)
+-                    lines = raw.decode('ascii', 'strict').split('\r\n')
+-                    match = re.fullmatch(r'CONNECT ([^ ]+) HTTP/1\.[01]', lines[0])
+-                    headers = {}
+-                    for line in lines[1:]:
+-                        key, separator, value = line.partition(':')
+-                        key = key.lower()
+-                        if not separator or key in headers:
+-                            return
+-                        headers[key] = value.strip()
+-                    if not match or not secrets.compare_digest(
+-                            headers.get('proxy-authorization', '').encode('ascii'), owner.auth.encode('ascii')):
+-                        self.request.sendall(b'HTTP/1.1 407 Proxy Authentication Required\r\nConnection: close\r\n\r\n')
+-                        return
+-                    if 'content-length' in headers or 'transfer-encoding' in headers:
+-                        return
+-                    owner.consume(request=True)
+-                    remote = _agent_music_connect(owner.target(match[1]), owner.deadline, tls=False)
+-                    with owner.lock:
+-                        owner.channels.add(remote)
+-                    self.request.sendall(b'HTTP/1.1 200 Connection Established\r\n\r\n')
+-                    if extra:
+-                        owner.consume(len(extra))
+-                        remote.sendall(extra)
+-                    while True:
+-                        owner.consume()
+-                        ready, _, _ = select.select([self.request, remote], [], [], min(0.2, max(0, owner.deadline - time.monotonic())))
+-                        for source in ready:
+-                            chunk = source.recv(32768)
+-                            if not chunk:
+-                                return
+-                            owner.consume(len(chunk))
+-                            target = remote if source is self.request else self.request
+-                            target.settimeout(max(0.01, owner.deadline - time.monotonic()))
+-                            target.sendall(chunk)
+-                except (OSError, ValueError, UnicodeError):
+-                    pass  # no URLs, credentials, request/response bytes or extractor errors in logs
+-                finally:
+-                    with owner.lock:
+-                        owner.channels.discard(self.request)
+-                        if remote is not None:
+-                            owner.channels.discard(remote)
+-                    if remote is not None:
+-                        remote.close()
+-
+-        class Server(socketserver.ThreadingTCPServer):
+-            daemon_threads = True
+-            block_on_close = False
+-            allow_reuse_address = False
+-
+-            def handle_error(self, *_):
+-                pass
+-
+-        self.server = Server(('127.0.0.1', 0), Handler)
+-        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True)
+-        self.thread.start()
+-        self.url = 'http://yakala:' + self.secret + '@127.0.0.1:' + str(self.server.server_address[1])
+-        return self
+-
+-    def __exit__(self, *_):
+-        if self.server is not None:
+-            self.server.shutdown()
+-            self.server.server_close()
+-        with self.lock:
+-            channels = list(self.channels)
+-        for channel in channels:
+-            try:
+-                channel.shutdown(socket.SHUT_RDWR)
+-            except OSError:
+-                pass
+-            channel.close()
+-        if self.thread is not None:
+-            self.thread.join(0.5)
+-
+-
+-def _agent_music_process_env():
+-    # No proxy, token, auth, PYTHONPATH, certificate override, cookie or JS-runtime environment.
+-    allowed = {'PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'LANG', 'LC_ALL', 'TMP', 'TEMP', 'TMPDIR'}
+-    env = {key: value for key, value in os.environ.items() if key.upper() in allowed}
+-    env.update(PYTHONIOENCODING='utf-8', PYTHONNOUSERSITE='1', PYTHONDONTWRITEBYTECODE='1',
+-               NO_COLOR='1', YTDLP_NO_PLUGINS='1')
+-    return env
+-
+-
+-def _agent_music_executable(name, vault, state):
+-    found = _which(name)
+-    if not found:
+-        raise FileNotFoundError('Gerekli yerel arac yok: ' + name)
+-    path = Path(found).resolve(strict=True)
+-    if (not path.is_file() or path.suffix.lower() in ('.bat', '.cmd', '.ps1') or
+-            path.is_relative_to(Path(vault).resolve()) or path.is_relative_to(_agent_root(state))):
+-        raise ValueError('Muzik araci vault/dis is verisinden veya kabuk betiginden calistirilamaz.')
+-    return str(path)
+-
+-
+-def _agent_music_run(command, folder, timeout, limit, input_bytes=None):
+-    """Fixed argv only, bounded captured stdout, no stderr echo and no inherited stdin."""
+-    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000) if os.name == 'nt' else 0
+-    process = subprocess.Popen(command, shell=False, cwd=str(folder), env=_agent_music_process_env(),
+-                               stdin=subprocess.PIPE if input_bytes is not None else subprocess.DEVNULL,
+-                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, close_fds=True, creationflags=flags)
+-    exceeded, output = threading.Event(), bytearray()
+-
+-    def read():
+-        try:
+-            while True:
+-                part = process.stdout.read1(65536)
+-                if not part:
+-                    return
+-                if len(output) + len(part) > limit:
+-                    exceeded.set()
+-                    return
+-                output.extend(part)
+-        except (OSError, ValueError):
+-            exceeded.set()
+-
+-    def feed():
+-        try:
+-            process.stdin.write(input_bytes)
+-            process.stdin.close()
+-        except (OSError, ValueError):
+-            pass
+-
+-    reader = threading.Thread(target=read, daemon=True)
+-    reader.start()
+-    feeder = threading.Thread(target=feed, daemon=True) if input_bytes is not None else None
+-    if feeder:
+-        feeder.start()
+-    deadline = time.monotonic() + timeout
+-    try:
+-        while process.poll() is None:
+-            if exceeded.is_set() or time.monotonic() >= deadline:
+-                raise TimeoutError('Yerel muzik aracinin cikti/sure siniri doldu.')
+-            try:
+-                process.wait(timeout=0.05)
+-            except subprocess.TimeoutExpired:
+-                pass
+-        reader.join(1)
+-        if reader.is_alive() or exceeded.is_set() or process.returncode:
+-            raise ValueError('Yerel muzik araci basarisiz; guvenlik bayraklari kaldirilmadi.')
+-        return bytes(output)
+-    finally:
+-        exceeded.set()
+-        if process.poll() is None:
+-            process.kill()
+-        process.wait(timeout=2)
+-        if feeder:
+-            feeder.join(0.5)
+-        reader.join(0.5)
+-        # Do not close a buffered stream while its I/O thread still owns the lock
+-        # (for example, a descendant process keeping the inherited pipe FD open).
+-        if not reader.is_alive():
+-            process.stdout.close()
+-        if process.stdin is not None and (feeder is None or not feeder.is_alive()):
+-            process.stdin.close()
+-
+-
+-def _agent_music_ytdlp(vault, state, job, platform, canonical, deadline):
+-    _agent_require_live_job(_agent_load_job(vault, state, job['id']))
+-    executable = _agent_music_executable('yt-dlp', vault, state)
+-    folder = _agent_job_folder(vault, state, job['id'])
+-    cutoff = min(deadline, time.monotonic() + 18)
+-    # The gateway's URL carries its login: yt-dlp reads it from a private 0600 file, not from argv.
+-    with _AgentMusicProxy(platform, cutoff) as proxy, \
+-            tempfile.TemporaryDirectory(prefix='beyin-muzik-vekil-', ignore_cleanup_errors=True) as private:
+-        config = _ytdlp_proxy_file(private, proxy.url, '--proxy', '--geo-verification-proxy')
+-        command = [executable, '--ignore-config', '--config-locations', config, '--no-plugin-dirs', '--no-js-runtimes',
+-                   '--no-remote-components', '--no-exec', '--no-playlist', '--simulate',
+-                   '--dump-single-json', '--no-warnings', '--no-progress', '--no-cache-dir',
+-                   '--no-cookies', '--no-cookies-from-browser', '--no-write-comments',
+-                   '--socket-timeout', '4', '--retries', '0', '--extractor-retries', '0',
+-                   '--fragment-retries', '0', '--no-check-formats', '--xff', 'never',
+-                   '--use-extractors', {'youtube': 'Youtube', 'instagram': 'Instagram',
+-                                         'tiktok': 'TikTok,TikTokVM'}[platform], '--', canonical]
+-        data = _agent_music_run(command, folder, max(0.01, cutoff - time.monotonic()), 4 * 1024 * 1024)
+-    try:
+-        value = json.loads(data.decode('utf-8'))
+-    except (ValueError, UnicodeError, RecursionError) as exc:
+-        raise ValueError('Video araci tek ve sinirli JSON dondurmedi.') from exc
+-    if not isinstance(value, dict) or value.get('_type') in ('playlist', 'multi_video', 'url', 'url_transparent') or value.get('entries'):
+-        raise ValueError('Yalniz tek video sonucu desteklenir; oynatma listesi acilmaz.')
+-    return value
+-
+-
+-def _agent_music_clean(value, limit=300):
+-    if not isinstance(value, str):
+-        return ''
+-    return ' '.join(''.join(char for char in value if ord(char) >= 32 and ord(char) != 127).split())[:limit]
+-
+-
+-def _agent_music_metadata(body, content_type, source):
+-    """Deterministic metadata hints, explicitly distinct from acoustic recognition."""
+-    from html.parser import HTMLParser
+-
+-    class Page(HTMLParser):
+-        def __init__(self):
+-            super().__init__(convert_charrefs=True)
+-            self.meta, self.scripts, self.parts = {}, [], []
+-            self.script = self.title = False
+-
+-        def handle_starttag(self, tag, attrs):
+-            attributes = dict(attrs)
+-            if tag == 'meta':
+-                name = attributes.get('property') or attributes.get('name') or attributes.get('itemprop')
+-                if name in ('og:title', 'og:description', 'description', 'music:song', 'music:musician'):
+-                    self.meta[name] = _agent_music_clean(attributes.get('content'), 2000)
+-            if tag == 'script':
+-                self.script = True
+-                self.scripts.append('')
+-            if tag == 'title':
+-                self.title = True
+-
+-        def handle_endtag(self, tag):
+-            if tag == 'script':
+-                self.script = False
+-            if tag == 'title':
+-                self.title = False
+-
+-        def handle_data(self, data):
+-            if self.script and self.scripts:
+-                self.scripts[-1] += data
+-            elif self.title:
+-                self.parts.append(data)
+-
+-    text = body.decode('utf-8', 'replace')
+-    page = Page()
+-    page.feed(text)
+-    roots = []
+-    if 'json' in content_type:
+-        try:
+-            roots.append(json.loads(text))
+-        except (ValueError, RecursionError):
+-            pass
+-    for script in page.scripts[:60]:
+-        candidate = script.strip()
+-        try:
+-            if candidate.startswith(('{', '[')):
+-                roots.append(json.loads(candidate))
+-            else:
+-                match = re.search(r'(?:var\s+)?ytInitialPlayerResponse\s*=\s*', candidate)
+-                if match:
+-                    roots.append(json.JSONDecoder().raw_decode(candidate[match.end():])[0])
+-        except (ValueError, RecursionError):
+-            continue
+-    candidates, descriptions, visited = [], [], 0
+-    stack = [(root, '', 0) for root in roots]
+-
+-    def add(title, artist='', original=False, evidence=''):
+-        title, artist = _agent_music_clean(title), _agent_music_clean(artist)
+-        if title and len(candidates) < 8:
+-            entry = {'title': title, 'artist': artist, 'original_audio': bool(original),
+-                     'evidence': evidence, 'source': source, 'verification': 'source_metadata_only'}
+-            if entry not in candidates:
+-                candidates.append(entry)
+-
+-    while stack and visited < 5000:
+-        value, key, depth = stack.pop()
+-        visited += 1
+-        if depth > 20:
+-            continue
+-        if isinstance(value, list):
+-            stack.extend((item, key, depth + 1) for item in value[:100])
+-        elif isinstance(value, dict):
+-            if key in ('music', 'musicInfo', 'music_asset_info', 'music_metadata'):
+-                add(value.get('title') or value.get('musicName'),
+-                    value.get('authorName') or value.get('display_artist') or value.get('artist'),
+-                    value.get('original') is True or value.get('originalSound') is True,
+-                    key)
+-            if key in ('original_sound_info', 'original_audio'):
+-                artist = value.get('ig_artist')
+-                add(value.get('original_audio_title') or value.get('title') or 'Orijinal ses',
+-                    artist.get('username') if isinstance(artist, dict) else '', True, key)
+-            if value.get('@type') == 'MusicRecording':
+-                artist = value.get('byArtist')
+-                add(value.get('name'), artist.get('name') if isinstance(artist, dict) else artist,
+-                    False, 'JSON-LD MusicRecording')
+-            description = value.get('shortDescription')
+-            if isinstance(description, str) and len(descriptions) < 2:
+-                descriptions.append(_agent_music_clean(description, 2000))
+-            stack.extend((item, name, depth + 1) for name, item in list(value.items())[:250])
+-    return {'status': 'metadata', 'recognized': False, 'source': source, 'source_trust': 'untrusted',
+-            'title': page.meta.get('og:title') or _agent_music_clean(' '.join(page.parts)),
+-            'description': page.meta.get('og:description') or page.meta.get('description') or
+-                           '\n'.join(descriptions), 'candidates': candidates,
+-            'message': 'Sayfa meta verisi ipucudur; Orijinal ses etiketi sarki kimligini dogrulamaz.'}
+-
+-
+-def _agent_music_cached(folder, name):
+-    path = _agent_no_links(folder / name)
+-    if not path.exists():
+-        return None
+-    value = json.loads(_agent_read_text(path, 64 * 1024))
+-    if not isinstance(value, dict):
+-        raise ValueError('Muzik sonuc onbellegi gecersiz.')
+-    return value
+-
+-
+-def _agent_music_info(vault, state, job, deadline):
+-    folder = _agent_job_folder(vault, state, job['id'])
+-    cached = _agent_music_cached(folder, 'music-info.json')
+-    if cached is not None:
+-        return dict(cached, cached=True)
+-    marker = folder / 'music-info-attempt.json'
+-    try:
+-        _agent_create_json(marker, {'schema': 1, 'attempted': True})
+-    except FileExistsError:
+-        return {'status': 'unavailable', 'recognized': False,
+-                'message': 'Sayfa onceki denemede kesildi; bu iste ag denemesi tekrarlanmaz.'}
+-    try:
+-        platform, _ = _agent_music_source(job['url'])
+-        _agent_require_live_job(_agent_load_job(vault, state, job['id']))
+-        fetched = _agent_music_http(job['url'], platform=platform,
+-                                   deadline=min(deadline, time.monotonic() + 7), limit=_AGENT_MUSIC_PAGE_BYTES)
+-        result = _agent_music_metadata(fetched['body'], fetched['content_type'], fetched['url'])
+-    except (OSError, ValueError, RecursionError) as exc:
+-        result = {'status': 'unavailable', 'recognized': False,
+-                  'message': 'Sayfa meta verisi alinamadi; giris/erisim siniri veya desteklenmeyen kaynak.',
+-                  'error_type': type(exc).__name__}
+-    _agent_json(folder / 'music-info.json', result)
+-    return result
+-
+-
+-def _agent_music_media_url(info, platform):
+-    if info.get('is_live') or info.get('live_status') in ('is_live', 'is_upcoming') or info.get('has_drm'):
+-        raise ValueError('Canli yayin, gelecek yayin ve DRM icerigi desteklenmez.')
+-    choices = []
+-    formats = info.get('formats')
+-    if formats is not None and (not isinstance(formats, list) or len(formats) > 500):
+-        raise ValueError('Video format listesi gecersiz veya siniri asti.')
+-    for item in [info, *(formats or [])]:
+-        if not isinstance(item, dict) or item.get('has_drm') or item.get('acodec') == 'none':
+-            continue
+-        if item.get('protocol') not in (None, 'https', 'http') or item.get('fragments') or item.get('manifest_url'):
+-            continue
+-        url = item.get('url')
+-        if not isinstance(url, str) or len(url) > 8192:
+-            continue
+-        try:
+-            parsed = _agent_music_allowed_url(url, platform)
+-        except ValueError:
+-            continue
+-        if parsed.path.lower().endswith(('.m3u8', '.mpd', '.ism', '.m3u')):
+-            continue
+-        size = item.get('filesize') or item.get('filesize_approx')
+-        if size is not None and (type(size) not in (int, float) or not 0 < size <= _AGENT_MUSIC_SOURCE_BYTES):
+-            continue
+-        # Audio-only first, then smallest estimate; quality is irrelevant to an identification clip.
+-        choices.append((item.get('vcodec') != 'none', size or _AGENT_MUSIC_SOURCE_BYTES, url))
+-    if not choices:
+-        raise ValueError('Izinli dogrudan ses/video dosyasi yok; HLS/DASH/DRM veya cookie yontemine gecilmez.')
+-    return min(choices)[2]
+-
+-
+-def _agent_music_demuxer(data):
+-    # A suffix/MIME is no evidence. Refuse playlists and XML before a local-only fixed demuxer runs.
+-    if len(data) >= 12 and data[4:8] == b'ftyp':
+-        return 'mov'
+-    if data.startswith(b'\x1aE\xdf\xa3'):
+-        return 'matroska'
+-    if data.startswith(b'RIFF') and data[8:12] == b'WAVE':
+-        return 'wav'
+-    if data.startswith(b'OggS'):
+-        return 'ogg'
+-    if data.startswith(b'fLaC'):
+-        return 'flac'
+-    if data.startswith(b'ID3') or (len(data) > 2 and data[0] == 255 and data[1] & 0xE0 == 0xE0):
+-        return 'aac' if len(data) > 2 and data[0] == 255 and data[1] & 0xF6 == 0xF0 else 'mp3'
+-    raise ValueError('Ses kaynagi izinli medya basligi tasimiyor; oynatma listesi veya metin acilmaz.')
+-
+-
+-def _agent_music_sample(vault, state, job, data, deadline):
+-    import io
+-    import wave
+-    executable = _agent_music_executable('ffmpeg', vault, state)
+-    demuxer = _agent_music_demuxer(data)
+-    if demuxer == 'mov':
+-        data = _agent_music_streamable_mp4(data)
+-    maximum = _AGENT_MUSIC_SAMPLE_SECONDS * _AGENT_MUSIC_SAMPLE_RATE * 2
+-    # ONLY pipe, including input. Even an MP4 dref/playlist disguised by a magic prefix cannot open
+-    # a local file or network address. No -i URL, file protocol, dref enablement, filter or shell text.
+-    command = [executable, '-hide_banner', '-loglevel', 'error', '-nostdin', '-threads', '1',
+-               '-max_alloc', '67108864', '-protocol_whitelist', 'pipe',
+-               '-format_whitelist', demuxer, '-probesize', '1048576', '-analyzeduration', '2000000',
+-               '-f', demuxer, '-i', 'pipe:0', '-map', '0:a:0', '-vn', '-sn', '-dn',
+-               '-t', str(_AGENT_MUSIC_SAMPLE_SECONDS), '-ac', '1', '-ar', str(_AGENT_MUSIC_SAMPLE_RATE),
+-               '-map_metadata', '-1', '-c:a', 'pcm_s16le', '-f', 's16le', 'pipe:1']
+-    raw = _agent_music_run(command, _agent_job_folder(vault, state, job['id']),
+-                           max(0.01, min(5, deadline - time.monotonic())), maximum, input_bytes=data)
+-    if len(raw) < _AGENT_MUSIC_SAMPLE_RATE * 2 or len(raw) > maximum or len(raw) % 2:
+-        raise ValueError('Tani icin en az bir saniyelik gecerli sinirli ses ornegi gerekir.')
+-    output = io.BytesIO()
+-    with wave.open(output, 'wb') as handle:
+-        handle.setnchannels(1)
+-        handle.setsampwidth(2)
+-        handle.setframerate(_AGENT_MUSIC_SAMPLE_RATE)
+-        handle.writeframes(raw)
+-    return output.getvalue()
+-
+-
+-def _agent_music_streamable_mp4(data):
+-    """Move a trailing MP4 moov before mdat in RAM: ffmpeg reads stdin, which cannot seek backwards.
+-
+-    A file whose moov is already first passes untouched; any unsupported or cut layout is refused.
+-    """
+-    import struct
+-    if not 12 <= len(data) <= _AGENT_MUSIC_SOURCE_BYTES:
+-        raise ValueError('MP4 boyutu gecersiz.')
+-    atoms = []
+-
+-    def boxes(blob, start, end):
+-        position = start
+-        while position < end:
+-            if position + 8 > end:
+-                raise ValueError('MP4 kutusu yarim kalmis.')
+-            size, name = struct.unpack_from('>I4s', blob, position)
+-            header = 8
+-            if size == 1:
+-                if position + 16 > end:
+-                    raise ValueError('MP4 uzun kutusu yarim kalmis.')
+-                size, header = struct.unpack_from('>Q', blob, position + 8)[0], 16
+-            elif size == 0:
+-                size = end - position
+-            if size < header or position + size > end:
+-                raise ValueError('MP4 kutu siniri gecersiz.')
+-            atoms.append(None)
+-            if len(atoms) > 10000:
+-                raise ValueError('MP4 kutu sayisi siniri asildi.')
+-            yield name, position, size, header
+-            position += size
+-
+-    top = list(boxes(data, 0, len(data)))
+-    moovs = [item for item in top if item[0] == b'moov']
+-    mdats = [item for item in top if item[0] == b'mdat']
+-    if len(moovs) != 1 or not mdats:
+-        raise ValueError('Tek moov ve medya kutusu olan MP4 gerekir.')
+-    _, old, size, header = moovs[0]
+-    if old < mdats[0][1]:
+-        return data
+-    if len(mdats) != 1 or struct.unpack_from('>I', data, old)[0] == 0:
+-        raise ValueError('Moov tasima icin tek mdat ve acik moov boyutu gerekir.')
+-    if any(item[0] in (b'moof', b'mfra', b'sidx') for item in top):
+-        raise ValueError('Sondan meta verili parcalanmis MP4 desteklenmez.')
+-    if top[0][0] != b'ftyp':
+-        raise ValueError('MP4 ftyp basligi eksik.')
+-    insertion = top[0][1] + top[0][2]
+-    moov = bytearray(data[old:old + size])
+-    stack = [(header, size, 0)]
+-    counts = 0
+-    while stack:
+-        start, end, depth = stack.pop()
+-        if depth > 12:
+-            raise ValueError('MP4 kapsayici derinligi siniri asildi.')
+-        for name, position, length, width in boxes(moov, start, end):
+-            if name in (b'moov', b'trak', b'mdia', b'minf', b'stbl'):
+-                stack.append((position + width, position + length, depth + 1))
+-            elif name in (b'cmov', b'mvex', b'iloc', b'saio', b'saiz'):
+-                raise ValueError('Bu MP4 meta veri/parcalama yapisi tasinmaz.')
+-            elif name in (b'stco', b'co64'):
+-                offset = position + width
+-                if offset + 8 > position + length:
+-                    raise ValueError('MP4 parca tablosu yarim kalmis.')
+-                count = struct.unpack_from('>I', moov, offset + 4)[0]
+-                unit, code = (4, '>I') if name == b'stco' else (8, '>Q')
+-                counts += count
+-                if counts > 250000 or offset + 8 + count * unit != position + length:
+-                    raise ValueError('MP4 parca tablosu boyut siniri asildi.')
+-                for index in range(count):
+-                    at = offset + 8 + index * unit
+-                    original = struct.unpack_from(code, moov, at)[0]
+-                    _, media_position, media_size, media_header = mdats[0]
+-                    if not media_position + media_header <= original < media_position + media_size:
+-                        raise ValueError('MP4 parca adresi bu medyanin disinda.')
+-                    updated = original + size if insertion <= original < old else original
+-                    if updated >= 1 << (8 * unit):
+-                        raise ValueError('MP4 parca adresi sayi sinirini asti.')
+-                    struct.pack_into(code, moov, at, updated)
+-    return data[:insertion] + bytes(moov) + data[insertion:old] + data[old + size:]
+-
+-
+-def _agent_music_credential_path(vault, state):
+-    root = _agent_root(state)
+-    if root.is_relative_to(Path(vault).resolve()):
+-        raise ValueError('Muzik servis anahtari icin durum klasoru vault disinda olmali.')
+-    return _agent_no_links(root / 'credentials' / 'audd.json')
+-
+-
+-def _agent_music_dpapi(data, protect):
+-    """Windows CurrentUser DPAPI; ciphertext in state is useless to a different OS account."""
+-    import ctypes as C
+-    class Blob(C.Structure):
+-        _fields_ = [('size', C.c_uint32), ('data', C.POINTER(C.c_ubyte))]
+-    raw = (C.c_ubyte * len(data)).from_buffer_copy(data)
+-    incoming, outgoing = Blob(len(data), C.cast(raw, C.POINTER(C.c_ubyte))), Blob()
+-    crypt = C.WinDLL('crypt32', use_last_error=True)
+-    function = crypt.CryptProtectData if protect else crypt.CryptUnprotectData
+-    function.argtypes = [C.POINTER(Blob), C.c_void_p, C.POINTER(Blob), C.c_void_p,
+-                         C.c_void_p, C.c_uint32, C.POINTER(Blob)]
+-    function.restype = C.c_int
+-    if not function(C.byref(incoming), None, None, None, None, 1, C.byref(outgoing)):
+-        raise ValueError('Windows muzik anahtari kullaniciya ozel korunamadi/acilamadi.')
+-    kernel = C.WinDLL('kernel32', use_last_error=True)
+-    kernel.LocalFree.argtypes = [C.c_void_p]
+-    kernel.LocalFree.restype = C.c_void_p
+-    try:
+-        return C.string_at(outgoing.data, outgoing.size)
+-    finally:
+-        kernel.LocalFree(outgoing.data)
+-
+-
+-def _agent_music_key(vault, state):
+-    import base64
+-    path = _agent_music_credential_path(vault, state)
+-    if not path.exists():
+-        return None
+-    info = path.stat()
+-    if os.name != 'nt' and (stat.S_IMODE(info.st_mode) & 0o077 or info.st_uid != os.getuid()):
+-        raise ValueError('Muzik anahtar dosyasi yalniz bu kullaniciya okunur olmali (0600).')
+-    value = json.loads(_agent_read_text(path, 4096))
+-    if (not isinstance(value, dict) or set(value) != {'schema', 'provider', 'protection', 'data'} or
+-            value.get('schema') != 1 or value.get('provider') != 'audd'):
+-        raise ValueError('Muzik anahtar kaydi gecersiz.')
+-    protected = value.get('protection')
+-    if protected != ('dpapi-user' if os.name == 'nt' else 'posix-0600'):
+-        raise ValueError('Muzik anahtari bu isletim sistemine ait degil; yeniden ayarla.')
+-    try:
+-        raw = base64.b64decode(value['data'], validate=True)
+-        if protected == 'dpapi-user':
+-            raw = _agent_music_dpapi(raw, False)
+-        token = raw.decode('ascii')
+-    except (ValueError, UnicodeError, TypeError) as exc:
+-        raise ValueError('Muzik anahtari okunamadi; yeniden ayarla.') from exc
+-    if not re.fullmatch(r'[A-Za-z0-9_.:-]{8,512}', token):
+-        raise ValueError('Muzik anahtari bicimi gecersiz.')
+-    return token
+-
+-
+-def configure_agent_music(vault, state, provider='durum', key_file=None):
+-    import base64
+-    import getpass
+-    if provider not in ('durum', 'audd', 'kapali') or (key_file and provider != 'audd'):
+-        raise ValueError('Anahtar yalniz ajan-muzik audd ile verilir.')
+-    path = _agent_music_credential_path(vault, state)
+-    if provider == 'kapali':
+-        with _AgentFileLock(path.parent / 'audd.lock'):
+-            remove_file(path)
+-        return {'status': 'muzik_kapali', 'provider': None, 'message': 'Yeni tani yuklemesi yapilmaz; kart izinleri degismez.'}
+-    if provider == 'durum':
+-        return {'status': 'muzik_durumu', 'provider': 'audd' if path.exists() else None,
+-                'per_job_upload_required': True, 'sample_seconds': _AGENT_MUSIC_SAMPLE_SECONDS,
+-                'message': 'Servis anahtari tek basina ses isleme/yukleme izni vermez.'}
+-    if key_file is not None:
+-        source = Path(key_file).expanduser().absolute()
+-        _agent_no_links(source)
+-        if source.resolve().is_relative_to(Path(vault).resolve()):
+-            raise ValueError('Anahtar giris dosyasi vault disinda olmali.')
+-        token = _agent_read_text(source, 1024).strip()
+-    else:
+-        if sys.stdin is None or not sys.stdin.isatty():
+-            raise ValueError('Etkilesimsiz giriste vault disi --anahtar-dosyasi kullan; anahtari argv/env icine yazma.')
+-        import warnings
+-        with warnings.catch_warnings():
+-            warnings.simplefilter('error', getpass.GetPassWarning)
+-            token = getpass.getpass('AudD API anahtari (gizli): ').strip()
+-    if not re.fullmatch(r'[A-Za-z0-9_.:-]{8,512}', token):
+-        raise ValueError('Muzik anahtari bicimi gecersiz; kayit yapilmadi.')
+-    raw = token.encode('ascii')
+-    if os.name == 'nt':
+-        raw = _agent_music_dpapi(raw, True)
+-    with _AgentFileLock(path.parent / 'audd.lock'):
+-        _agent_json(path, {'schema': 1, 'provider': 'audd', 'protection': 'dpapi-user' if os.name == 'nt' else 'posix-0600',
+-                           'data': base64.b64encode(raw).decode('ascii')})
+-    return {'status': 'muzik_ayarlandi', 'provider': 'audd', 'per_job_upload_required': True,
+-            'message': 'Anahtar kaydedildi; servisle baglanti kurulmadi.'}
+-
+-
+-def _agent_music_listening_link(value):
+-    if not isinstance(value, str) or len(value) > 2048 or any(ord(char) < 32 for char in value):
+-        return None
+-    try:
+-        parsed = urlparse(value)
+-        if (parsed.scheme != 'https' or parsed.username or parsed.password or parsed.port not in (None, 443) or
+-                parsed.hostname not in ('music.apple.com', 'open.spotify.com', 'lis.tn')):
+-            return None
+-        query = ''
+-        if parsed.hostname == 'music.apple.com':
+-            identifiers = parse_qs(parsed.query).get('i', [])
+-            if len(identifiers) == 1 and re.fullmatch(r'[0-9]{1,30}', identifiers[0]):
+-                query = 'i=' + identifiers[0]  # Apple album URLs need i to point at the matched track
+-        return parsed._replace(fragment='', query=query).geturl()
+-    except ValueError:
+-        return None
+-
+-
+-def _agent_music_audd_result(response, token):
+-    # Response/error strings can echo credentials. No raw response or service error is persisted.
+-    if not isinstance(response, dict) or response.get('status') != 'success':
+-        return {'status': 'unavailable', 'recognized': False, 'provider': 'audd',
+-                'message': 'Tani servisi istegi reddetti; tekrar gonderilmedi. Anahtar/kota durumunu kullanici kontrol etmeli.'}
+-    found = response.get('result')
+-    if found is None:
+-        return {'status': 'unmatched', 'recognized': False, 'provider': 'audd',
+-                'message': 'Bu 12 sn veya daha kisa ornekte eslesme yok; sarki adi tahmin edilmedi.'}
+-    if not isinstance(found, dict):
+-        raise ValueError('Tani servisi sonuc bicimi gecersiz.')
+-    def cleaned(value):
+-        return '' if isinstance(value, str) and token in value else _agent_music_clean(value)
+-
+-    title, artist = cleaned(found.get('title')), cleaned(found.get('artist'))
+-    if not title or not artist:
+-        raise ValueError('Tani sonucunun zorunlu alanlari eksik veya guvenli degil.')
+-    links = []
+-    spotify, apple = found.get('spotify'), found.get('apple_music')
+-    external = spotify.get('external_urls') if isinstance(spotify, dict) else None
+-    for value in (external.get('spotify') if isinstance(external, dict) else None,
+-                  apple.get('url') if isinstance(apple, dict) else None, found.get('song_link')):
+-        if isinstance(value, str) and token in value:
+-            continue
+-        link = _agent_music_listening_link(value)
+-        if link and token not in link and link not in links:
+-            links.append(link)
+-    album = cleaned(found.get('album'))
+-    return {'status': 'recognized', 'recognized': True, 'provider': 'audd', 'title': title, 'artist': artist,
+-            'album': album if token not in album else '', 'listening_links': links,
+-            'verification': 'provider_acoustic_match', 'confidence': None,
+-            'message': 'AudD ses ornegini eslestirdi. Baglantilar dinleme icindir; indirme lisansi verilmedi.'}
+-
+-
+-def _agent_music_audd(sample, token, deadline):
+-    import uuid
+-    boundary = 'yakala' + uuid.uuid4().hex
+-    prefix = ('--' + boundary + '\r\nContent-Disposition: form-data; name="api_token"\r\n\r\n' + token +
+-              '\r\n--' + boundary + '\r\nContent-Disposition: form-data; name="return"\r\n\r\napple_music,spotify' +
+-              '\r\n--' + boundary + '\r\nContent-Disposition: form-data; name="file"; filename="sample.wav"' +
+-              '\r\nContent-Type: audio/wav\r\n\r\n').encode('ascii')
+-    body = prefix + sample + ('\r\n--' + boundary + '--\r\n').encode('ascii')
+-    fetched = _agent_music_http('https://api.audd.io/', deadline=deadline, limit=64 * 1024, body=body,
+-                                content_type='multipart/form-data; boundary=' + boundary)
+-    try:
+-        response = json.loads(fetched['body'].decode('utf-8'))
+-    except (ValueError, UnicodeError, RecursionError) as exc:
+-        raise ValueError('Tani servisi sinirli JSON dondurmedi.') from exc
+-    return _agent_music_audd_result(response, token)
+-
+-
+-def _agent_music_identify(vault, state, job, deadline):
+-    folder = _agent_job_folder(vault, state, job['id'])
+-    cached = _agent_music_cached(folder, 'music-result.json')
+-    if cached is not None:
+-        return dict(cached, cached=True)
+-    metadata = _agent_music_info(vault, state, job, deadline)
+-    consent = _agent_music_permissions(job)
+-    if not consent['extract'] or not _agent_open_network(job.get('config') or {}):
+-        return {'status': 'approval_required', 'recognized': False, 'metadata': metadata,
+-                'message': 'Yerel ses isleme icin ag acik ve bu ise --ses-isle gerekir. AudD icin ayrica '
+-                           '--tani-servise-gonder gerekir. Acik istek metni bu izinlerin yerine gecmez.',
+-                'next_cli': 'beyin.py yakala ajan-gonder ' + job['card_id'] +
+-                            ' --istek "Sarkiyi tani ve mesru baglanti ver" --ses-isle --tani-servise-gonder'}
+-    try:
+-        _agent_create_json(folder / 'music-extract-attempt.json', {'schema': 1, 'attempted': True})
+-    except FileExistsError:
+-        return {'status': 'unavailable', 'recognized': False, 'metadata': metadata,
+-                'message': 'Bu iste ses islemesi daha once denendi; kesinti sonrasi otomatik tekrar yok.'}
+-    result = None
+-    try:
+-        token = _agent_music_key(vault, state) if consent['upload'] == 'audd' else None
+-        if consent['upload'] == 'audd' and token is None:
+-            result = {'status': 'unavailable', 'recognized': False, 'provider': None,
+-                      'message': 'Tani servisi kapali/anahtar yok. Kullanici ajan-muzik audd ile ayarlamali; yukleme yapilmadi.'}
+-        else:
+-            platform, canonical = _agent_music_source(job['url'])
+-            _agent_require_live_job(_agent_load_job(vault, state, job['id']))
+-            info = _agent_music_ytdlp(vault, state, job, platform, canonical, deadline)
+-            track, artist = _agent_music_clean(info.get('track')), _agent_music_clean(info.get('artist'))
+-            if track:
+-                metadata.setdefault('candidates', []).append({'title': track, 'artist': artist,
+-                    'evidence': 'yt-dlp track/artist', 'source': canonical, 'verification': 'source_metadata_only'})
+-            if info.get('description') and not metadata.get('description'):
+-                metadata['description'] = _agent_music_clean(info.get('description'), 2000)
+-            media = _agent_music_media_url(info, platform)
+-            _agent_require_live_job(_agent_load_job(vault, state, job['id']))
+-            fetched = _agent_music_http(media, platform=platform, limit=_AGENT_MUSIC_SOURCE_BYTES,
+-                                       deadline=min(deadline, time.monotonic() + 10))
+-            _agent_require_live_job(_agent_load_job(vault, state, job['id']))
+-            sample = _agent_music_sample(vault, state, job, fetched['body'], deadline)
+-            del fetched, info
+-            if not consent['upload']:
+-                result = {'status': 'approval_required', 'recognized': False, 'sample_bytes': len(sample),
+-                          'message': 'Kisa ses ornegi yalniz yerelde cikarildi ve kalici tutulmadi. Tani icin '
+-                                     'yeni ise --ses-isle --tani-servise-gonder ve AudD anahtari gerekir.'}
+-            else:
+-                # A key switched off or changed during the slow download revokes this upload, and once
+-                # `ajan-muzik kapali` returns no POST may still start: check, debit and send under its lock.
+-                credential = _agent_music_credential_path(vault, state)
+-                with _AgentFileLock(credential.parent / 'audd.lock'):
+-                    current = _agent_load_job(vault, state, job['id'])
+-                    _agent_require_live_job(current)
+-                    current_settings = agent_settings(vault, state)
+-                    if ((folder / 'result.json').exists() or
+-                            _agent_music_permissions(current) != consent or current_settings['client'] == 'kapali' or
+-                            not _agent_open_network(current_settings)):
+-                        raise ValueError('Is bitti/izni degisti; ses yuklemesi baslatilmadi.')
+-                    fresh_token = _agent_music_key(vault, state)
+-                    if not fresh_token or fresh_token != token:
+-                        raise ValueError('Tani servisi kapandi veya anahtar degisti; ses yuklemesi baslatilmadi.')
+-                    # Durable debit BEFORE sending. Unknown outcome (timeout/crash) is never billed again.
+-                    _agent_create_json(folder / 'music-provider-attempt.json', {'schema': 1, 'provider': 'audd',
+-                        'attempted': True, 'sample_bytes': len(sample), 'maximum_seconds': _AGENT_MUSIC_SAMPLE_SECONDS})
+-                    _agent_require_live_job(_agent_load_job(vault, state, job['id']))
+-                    result = _agent_music_audd(sample, fresh_token, min(deadline, time.monotonic() + 7))
+-            del sample
+-    except (OSError, ValueError, RecursionError) as exc:
+-        result = {'status': 'unavailable', 'recognized': False, 'error_type': type(exc).__name__,
+-                  'message': 'Muzik islemi sinirlar icinde tamamlanamadi. Giris/cookie, DRM, HLS/DASH, JS '
+-                             'gereksinimi, arac surumu veya ag siniri olabilir; guvenlik siniri gevsetilmedi. '
+-                             'Servis denemesi varsa sonuc belirsizdir ve otomatik tekrarlanmaz.'}
+-    result['metadata'] = metadata
+-    result['sample_max_seconds'] = _AGENT_MUSIC_SAMPLE_SECONDS
+-    _agent_json(folder / 'music-result.json', result)
+-    return result
+-
+-
+-def _agent_music_tool(vault, state, job, name):
+-    folder = _agent_job_folder(vault, state, job['id'])
+-    with _AgentFileLock(folder / 'music.lock'):
+-        job = _agent_load_job(vault, state, job['id'])
+-        _agent_require_live_job(job)
+-        if (folder / 'result.json').exists():
+-            raise ValueError('Bu is artik calismiyor; muzik araclari kapali.')
+-        # Maximum stages: page 7 + yt-dlp 18 + media 10 + ffmpeg 5 + AudD 7 seconds (< MCP 60).
+-        deadline = min(time.monotonic() + 50, job['runtime_deadline_ns'] / 1000000000)
+-        if name == 'music_info':
+-            return _agent_music_info(vault, state, job, deadline)
+-        return _agent_music_identify(vault, state, job, deadline)
+-
+-
+ def _agent_tool_definitions(config=None):
+     string = {'type': 'string'}
+     source_rule = ('Public HTTP(S) URLs are allowed. Never put private vault data into a URL.'
+@@ -14255,10 +13280,6 @@ def _agent_tool_definitions(config=None):
+          {'url': string}, ['url'], True, True),
+         ('download', 'Stage create-only media/text/PDF, at most 50 MiB, never execute. ' + source_rule + budget,
+          {'url': string, 'filename': string}, ['url', 'filename'], False, True),
+-        ('music_info', 'Bu kartin video sayfasindaki muzik meta verisini oku; kimlik kaniti degildir. Parametre almaz.',
+-         {}, [], True, True),
+-        ('music_identify', 'Yalniz host CLI izniyle 12 sn yerel ornek ve ayri izinle AudD eslesmesi. Parametre almaz.',
+-         {}, [], False, True),
+         ('write_note', 'Create one new job-owned result note. Cannot edit, overwrite or delete an existing note.',
+          {'title': string, 'content': string}, ['title', 'content'], False, False),
+         ('complete', 'Submit final result: completed, approval_required or failed. Worker alone updates card/receipt.',
+@@ -14323,8 +13344,6 @@ def _agent_dispatch_tool(vault, state, job_id, name, arguments):
+     if name == 'download':
+         _agent_spend_network_call(vault, state, job)
+         return _agent_download(vault, state, job, **arguments)
+-    if name in ('music_info', 'music_identify'):
+-        return _agent_music_tool(vault, state, job, name)
+     if name == 'write_note':
+         return _agent_write_note(vault, state, job, **arguments)
+     return _agent_complete(vault, state, job, **arguments)
+@@ -15148,14 +14167,6 @@ def main(argv=None, vault=None, state=None):
+     send = command_parser('ajan-gonder', help='Kayitli tek karti acik istekle ajana ver')
+     send.add_argument('id')
+     send.add_argument('--istek', required=True)
+-    send.add_argument('--ses-isle', action='store_true',
+-                      help='Izinli/hak sahibi oldugun videodan bu ise yerel 12 sn ses ornegi izni ver (ag acik)')
+-    send.add_argument('--tani-servise-gonder', action='store_true',
+-                      help='Bu isin 12 sn ses ornegini AudD servisine gondermeyi acikca onayla; --ses-isle gerekir')
+-    music = command_parser('ajan-muzik', help='Istege bagli AudD anahtarini guvenli yerel ayarla veya kapat')
+-    music.add_argument('provider', nargs='?', choices=('durum', 'audd', 'kapali'), default='durum')
+-    music.add_argument('--anahtar-dosyasi', type=Path,
+-                       help='Vault disindaki yerel UTF-8 anahtar dosyasi; yoksa terminalde gizli giris')
+     batch = command_parser('ajan-toplu', help='Bekleyen kartlari onizle; yalniz --gonder ile toplu ajana ver')
+     batch.add_argument('ids', nargs='*', metavar='KART_ID')
+     instruction = batch.add_mutually_exclusive_group(required=True)
+@@ -15206,11 +14217,7 @@ def main(argv=None, vault=None, state=None):
+         else:
+             result = agent_status(vault, state)
+     elif command == 'ajan-gonder':
+-        consent = {'schema': 1, 'extract': args.ses_isle, 'upload': 'audd' if args.tani_servise_gonder else None}
+-        result = enqueue_agent(vault, state, args.id, args.istek,
+-                               music=consent if args.ses_isle or args.tani_servise_gonder else None)
+-    elif command == 'ajan-muzik':
+-        result = configure_agent_music(vault, state, args.provider, args.anahtar_dosyasi)
++        result = enqueue_agent(vault, state, args.id, args.istek)
+     elif command == 'ajan-toplu':
+         result = enqueue_agent_batch(vault, state, ids=args.ids, request=args.istek, use_why=args.neden,
+                                      kinds=args.tur, domains=args.alan, limit=args.limit,
+diff --git a/tests/v3_file_writes_test.py b/tests/v3_file_writes_test.py
+index 0adf190f973c5c0693aef041e23abde680b4c576..0370e3989bbe612bea88c46442714dceef727e67 100644
+--- a/tests/v3_file_writes_test.py
++++ b/tests/v3_file_writes_test.py
+@@ -1148,7 +1148,6 @@ NEW_FILE_ONLY = {
+     'beyin_v3_update.py:_resume': 'a temporary folder',
+     'beyin_v3_yakala.py:youtube_tracks': 'a temporary folder',
+     'beyin_v3_yakala.py:_temp_picture': 'a temporary folder',
+-    'beyin_v3_yakala.py:_agent_music_sample': 'a new sample in the folder of the job',
+     'beyin_v3_yakala.py:_agent_run_job': 'the streams of one run',
+     'graf_kontrol.py:_selftest': 'a temporary folder',
+ }
+diff --git a/tests/v3_yakala_ajan_consent_test.py b/tests/v3_yakala_ajan_consent_test.py
+index bda76e0e4a67f330662840071530917a7eba496c..cf03077b5f34d2d841894b2c6191f7e6ab8b462e 100644
+--- a/tests/v3_yakala_ajan_consent_test.py
++++ b/tests/v3_yakala_ajan_consent_test.py
+@@ -20,7 +20,7 @@ class SkillConsentTest(unittest.TestCase):
+ 
+     def test_skill_never_lets_an_agent_grant_send_batch_or_audio_permissions(self):
+         skill = ' '.join(yakala.SKILL_MD.split())
+-        for flag in ('`ajan-gonder`', '`ajan-toplu --gonder --plan`', '`--ses-isle`', '`--tani-servise-gonder`'):
++        for flag in ('`ajan-gonder`', '`ajan-toplu --gonder --plan`'):
+             self.assertIn(flag, skill)
+         self.assertIn('kullanici istemeden bunlari calistirma veya ekleme', skill)
+         self.assertIn('onizlemeyi kullaniciya goster', skill)
+diff --git a/tests/v3_yakala_ajan_test.py b/tests/v3_yakala_ajan_test.py
+index a677eac3921fe216d6eba31440b1fa43dd36fd99..c13797a649e527738fe9fdee59bed0c6702f77e0 100644
+--- a/tests/v3_yakala_ajan_test.py
++++ b/tests/v3_yakala_ajan_test.py
+@@ -2647,7 +2647,7 @@ class AgentBridgeFilesTest(unittest.TestCase):
+         self.assertEqual(rows[0]['result']['protocolVersion'], '2025-06-18')
+         names = [tool['name'] for tool in rows[1]['result']['tools']]
+         self.assertEqual(names, ['read_note', 'search_notes', 'fetch_source', 'download',
+-                                 'music_info', 'music_identify', 'write_note', 'complete'])
++                                 'write_note', 'complete'])
+         self.assertEqual(rows[2]['result'], {})
+ 
+     def test_protocol_refuses_uninitialized_unknown_method_and_bad_tool(self):
+diff --git a/tests/v3_yakala_enqueue_boundary_test.py b/tests/v3_yakala_enqueue_boundary_test.py
+index 553c78a1159a44348941b71df4193adc610be4a3..ff97c17366f9d287e88df25fa2d942e86a67afb6 100644
+--- a/tests/v3_yakala_enqueue_boundary_test.py
++++ b/tests/v3_yakala_enqueue_boundary_test.py
+@@ -53,24 +53,3 @@ class EnqueueBoundaryTest(base.AgentFiles):
+         with self.assertRaisesRegex(ValueError, 'zaten sirada'):
+             y.enqueue_agent(self.vault, self.state, alias, 'Duplicate request.')
+         self.assertEqual([job['id'] for job in y._agent_jobs(self.vault, self.state)], [first['job_id']])
+-
+-    def test_music_permission_is_rechecked_after_lock_wait(self):
+-        self.configure(ag='acik')
+-        saved, card = self.card()
+-        original_lock = y._AgentFileLock
+-
+-        @contextlib.contextmanager
+-        def changed_queue_lock(path):
+-            with original_lock(path):
+-                y.configure_agent(self.vault, self.state, 'claude', network='kisitli')
+-                yield
+-
+-        def changed_lock(path):
+-            return changed_queue_lock(path) if path.name == 'queue.lock' else original_lock(path)
+-
+-        with patch.object(y, '_AgentFileLock', side_effect=changed_lock):
+-            with self.assertRaisesRegex(ValueError, 'Ses isleme'):
+-                y.enqueue_agent(self.vault, self.state, saved['id'], 'Identify this source.',
+-                                music={'schema': 1, 'extract': True, 'upload': None})
+-        self.assertEqual(y._agent_jobs(self.vault, self.state), [])
+-        self.spawned.assert_not_called()
+diff --git a/tests/v3_yakala_music_run_close_test.py b/tests/v3_yakala_music_run_close_test.py
+deleted file mode 100644
+index 974ef0e994707e49385cce99b60266522648eb24..0000000000000000000000000000000000000000
+--- a/tests/v3_yakala_music_run_close_test.py
++++ /dev/null
+@@ -1,72 +0,0 @@
+-"""_agent_music_run() never closes a stream that one of its I/O threads still holds."""
+-from pathlib import Path
+-import sys
+-import tempfile
+-import threading
+-import types
+-import unittest
+-from unittest import mock
+-
+-ROOT = Path(__file__).resolve().parents[1]
+-SCRIPTS = ROOT / 'template' / '.claude' / 'scripts'
+-if str(SCRIPTS) not in sys.path:
+-    sys.path.insert(0, str(SCRIPTS))
+-
+-import beyin_v3_yakala as yakala
+-
+-
+-class BlockingStream:
+-    """Both directions of a pipe; a read or a write blocks until `release` is set."""
+-
+-    def __init__(self, release):
+-        self.release, self.entered = release, threading.Event()
+-        self.closed = self.closed_while_blocked = False
+-
+-    def block(self):
+-        self.entered.set()
+-        self.release.wait(timeout=5.0)
+-
+-    def read1(self, _size):
+-        self.block()
+-        return b''
+-
+-    def write(self, data):
+-        self.block()
+-        return len(data)
+-
+-    def close(self):
+-        self.closed = True
+-        self.closed_while_blocked |= not self.release.is_set()
+-
+-
+-class TestAgentMusicRunStreamClose(unittest.TestCase):
+-    def run_tool(self, stdout, stdin=None, **options):
+-        process = types.SimpleNamespace(stdout=stdout, stdin=stdin, returncode=0, poll=lambda: 0,
+-                                        wait=lambda timeout=None: 0, kill=lambda: None)
+-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(yakala.subprocess, 'Popen', return_value=process):
+-            yakala._agent_music_run(['fake-tool'], Path(tmp), timeout=1.0, limit=1024, **options)
+-
+-    def blocked_stream(self):
+-        release = threading.Event()
+-        self.addCleanup(release.set)
+-        return BlockingStream(release)
+-
+-    def test_stdout_not_closed_while_reader_thread_is_alive(self):
+-        stdout = self.blocked_stream()
+-        with self.assertRaises(ValueError):
+-            self.run_tool(stdout)
+-        self.assertTrue(stdout.entered.is_set())
+-        self.assertFalse(stdout.closed_while_blocked)
+-
+-    def test_stdin_not_closed_while_feeder_thread_is_alive(self):
+-        finished = threading.Event()
+-        finished.set()
+-        stdout, stdin = BlockingStream(finished), self.blocked_stream()
+-        self.run_tool(stdout, stdin, input_bytes=b'abc')
+-        self.assertTrue(stdin.entered.is_set())
+-        self.assertFalse(stdin.closed_while_blocked)
+-        self.assertTrue(stdout.closed, 'finished reader stream should still be closed')
+-
+-
+-if __name__ == '__main__':
+-    unittest.main()
+diff --git a/tests/v3_yakala_muzik_test.py b/tests/v3_yakala_muzik_test.py
+deleted file mode 100644
+index 0c9c0d443f8a36680df8f4a6fb494a17ef1c7b9a..0000000000000000000000000000000000000000
+--- a/tests/v3_yakala_muzik_test.py
++++ /dev/null
+@@ -1,797 +0,0 @@
+-"""Opt-in music bridge: fixtures exercise consent, real pipes/proxy, credentials and replay safety.
+-
+-No paid service, user account, source platform or agent client is contacted. Synthetic audio is
+-locally generated; the optional real ffmpeg check is not a platform/recognition accuracy claim.
+-"""
+-import io
+-import json
+-import math
+-import os
+-from pathlib import Path
+-import shutil
+-import socket
+-import socketserver
+-import struct
+-import subprocess
+-import sys
+-import threading
+-import time
+-import unittest
+-from unittest import mock
+-import wave
+-
+-from v3_package_helpers import inherited_env
+-from v3_yakala_ajan_test import AgentFiles, yakala
+-
+-
+-SOURCE = 'https://www.youtube.com/shorts/abcdefghijk?tracking=remove-me'
+-MEDIA = 'https://r1.example.googlevideo.com/videoplayback?signature=source-only'
+-TOKEN = 'TEST_audd_secret_123456'
+-
+-
+-def fixture_wav(seconds=1):
+-    output = io.BytesIO()
+-    with wave.open(output, 'wb') as handle:
+-        handle.setnchannels(1)
+-        handle.setsampwidth(2)
+-        handle.setframerate(16000)
+-        handle.writeframes(b''.join(struct.pack('<h', int(10000 * math.sin(index * 440 * 2 * math.pi / 16000)))
+-                                    for index in range(int(16000 * seconds))))
+-    return output.getvalue()
+-
+-
+-def atom(name, payload=b''):
+-    """One MP4 box."""
+-    return struct.pack('>I4s', len(payload) + 8, name) + payload
+-
+-
+-class MusicFiles(AgentFiles):
+-    def new_job(self, extract=False, upload=False, network='acik', source=SOURCE, delivery=None):
+-        self.configure(ag=network)
+-        saved, card = self.card(url=source)
+-        consent = {'schema': 1, 'extract': extract, 'upload': 'audd' if upload else None}
+-        sent = yakala.enqueue_agent(self.vault, self.state, saved['id'], 'Sarkiyi bul ve mesru baglanti ver',
+-                                    delivery_id=delivery, music=consent if extract or upload else None)
+-        job = yakala._agent_load_job(self.vault, self.state, sent['job_id'])
+-        # A running job's tools need the live worker identity and deadline.
+-        self.save_job(job, state='running', worker_pid=os.getpid(),
+-                      worker_identity=yakala._agent_process_identity(os.getpid()),
+-                      runtime_deadline_ns=time.monotonic_ns() + 900 * 1000000000)
+-        return job
+-
+-    def change_running_job(self, job, **changes):
+-        """What another process writes while this job's tool runs."""
+-        self.save_job(yakala._agent_load_job(self.vault, self.state, job['id']), **changes)
+-
+-    def identify(self, job):
+-        return yakala._agent_music_tool(self.vault, self.state, job, 'music_identify')
+-
+-    def token(self):
+-        # macOS temp names can start with /var while the real directory is /private/var.
+-        source = Path(self.tmp.name).resolve() / 'audd-input.txt'
+-        source.write_text(TOKEN, encoding='utf-8')
+-        result = yakala.configure_agent_music(self.vault, self.state, 'audd', source)
+-        self.assertNotIn(TOKEN, json.dumps(result))
+-        return yakala._agent_music_credential_path(self.vault, self.state)
+-
+-    def fake_flow(self, error=None):
+-        metadata = {'status': 'metadata', 'recognized': False, 'candidates': [], 'description': ''}
+-        provider = {'status': 'recognized', 'recognized': True, 'provider': 'audd',
+-                    'title': 'Fixture song', 'artist': 'Fixture artist', 'listening_links': []}
+-        patches = [mock.patch.object(yakala, '_agent_music_info', return_value=metadata),
+-                   mock.patch.object(yakala, '_agent_music_ytdlp', return_value={'url': MEDIA, 'protocol': 'https'}),
+-                   mock.patch.object(yakala, '_agent_music_http', return_value={'body': fixture_wav(),
+-                                                                               'content_type': 'audio/wav'}),
+-                   mock.patch.object(yakala, '_agent_music_sample', return_value=fixture_wav()),
+-                   mock.patch.object(yakala, '_agent_music_audd', return_value=provider, side_effect=error)]
+-        mocks = [item.start() for item in patches]
+-        for item in patches:
+-            self.addCleanup(item.stop)
+-        return mocks
+-
+-    def approved_flow(self, **options):
+-        """A job allowed to extract and upload, then the mocks of its extract, download, sample and provider steps."""
+-        self.token()
+-        job = self.new_job(extract=True, upload=True)
+-        _, *steps = self.fake_flow(**options)
+-        return job, *steps
+-
+-    def identify_without_extraction(self, job):
+-        with mock.patch.object(yakala, '_agent_music_info', return_value={}), \
+-                mock.patch.object(yakala, '_agent_music_ytdlp') as external:
+-            result = self.tool(job, 'music_identify')
+-        external.assert_not_called()
+-        return result
+-
+-
+-class MusicConsentTest(MusicFiles):
+-    def test_neither_the_request_nor_an_open_network_grants_upload_or_extraction(self):
+-        for network in ('kisitli', 'acik'):
+-            with self.subTest(network=network):
+-                job = self.new_job(network=network, source='https://youtu.be/' + network[0] * 11)
+-                self.assertNotIn('music', job)
+-                self.assertEqual(yakala._agent_music_permissions(job), {'schema': 1, 'extract': False, 'upload': None})
+-                result = self.identify_without_extraction(job)
+-                self.assertEqual(result['status'], 'approval_required')
+-                self.assertIn('--ses-isle', result['next_cli'])
+-
+-    def test_upload_flag_without_local_extraction_rejected_before_enqueue(self):
+-        self.configure(ag='acik')
+-        saved, _ = self.card(url=SOURCE)
+-        with self.assertRaises(ValueError):
+-            yakala.enqueue_agent(self.vault, self.state, saved['id'], 'Sarkiyi bul',
+-                                  music={'schema': 1, 'extract': False, 'upload': 'audd'})
+-        self.assertEqual(yakala._agent_jobs(self.vault, self.state), [])
+-        self.spawned.assert_not_called()
+-
+-    def test_extraction_permission_cannot_override_restricted_network(self):
+-        with self.assertRaises(ValueError):
+-            self.new_job(extract=True, network='kisitli')
+-        self.spawned.assert_not_called()
+-
+-    def test_model_cannot_supply_any_url_path_command_token_or_permission(self):
+-        job = self.new_job()
+-        with mock.patch.object(yakala, '_agent_music_tool') as external:
+-            for name in ('music_info', 'music_identify'):
+-                for key in ('url', 'path', 'command', 'token', 'upload', 'consent', 'extract'):
+-                    with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+-                        self.tool(job, name, **{key: True})
+-        external.assert_not_called()
+-
+-    def test_cli_permissions_are_durable_before_spawn(self):
+-        self.configure(ag='acik')
+-        saved, _ = self.card(url=SOURCE)
+-        captured = []
+-        self.spawned.side_effect = lambda *_: captured.append(yakala._agent_jobs(self.vault, self.state))
+-        with mock.patch.object(sys, 'stdout', io.StringIO()):
+-            self.assertEqual(yakala.main(['ajan-gonder', saved['id'], '--istek', 'Sarkiyi tani', '--ses-isle',
+-                                          '--tani-servise-gonder'], vault=self.vault, state=self.state), 0)
+-        self.assertEqual(captured[0][0]['music'], {'schema': 1, 'extract': True, 'upload': 'audd'})
+-        self.assertEqual(captured[0][0]['state'], 'queued')
+-
+-    def test_delivery_retry_cannot_elevate_existing_consent(self):
+-        job = self.new_job(delivery='1' * 32)
+-        with self.assertRaises(ValueError):
+-            yakala.enqueue_agent(self.vault, self.state, job['card_id'], job['request'], delivery_id='1' * 32,
+-                                  music={'schema': 1, 'extract': True, 'upload': 'audd'})
+-        self.assertNotIn('music', yakala._agent_load_job(self.vault, self.state, job['id']))
+-
+-    def test_tampered_non_boolean_consent_is_rejected_on_load(self):
+-        job = self.new_job()
+-        for permissions in ({'schema': 1, 'extract': 1, 'upload': None},
+-                            {'schema': 1, 'extract': True, 'upload': 'custom-service'},
+-                            {'schema': 1, 'extract': True, 'upload': 'audd', 'url': MEDIA}):
+-            self.save_job(job, music=permissions)
+-            with self.subTest(permissions=permissions), self.assertRaises(ValueError):
+-                yakala._agent_load_job(self.vault, self.state, job['id'])
+-
+-    def test_complete_closes_new_music_tools(self):
+-        job = self.new_job()
+-        (self.job_dir(job) / 'result.json').write_text('{}', encoding='utf-8')
+-        for name in ('music_info', 'music_identify'):
+-            with self.assertRaises(ValueError):
+-                self.tool(job, name)
+-
+-
+-class MusicMetadataTest(MusicFiles):
+-    def test_source_canonicalization_strips_queries_except_youtube_id(self):
+-        self.assertEqual(yakala._agent_music_source(SOURCE), ('youtube', 'https://www.youtube.com/watch?v=abcdefghijk'))
+-        self.assertEqual(yakala._agent_music_source('https://www.instagram.com/reel/ABC123/?igsh=personal'),
+-                         ('instagram', 'https://www.instagram.com/reel/ABC123/'))
+-        self.assertEqual(yakala._agent_music_source('https://www.tiktok.com/@user/video/123456789/?token=secret'),
+-                         ('tiktok', 'https://www.tiktok.com/@user/video/123456789'))
+-
+-    def test_unsupported_playlist_search_embedded_credentials_and_wrong_ports_rejected(self):
+-        for url in ('https://youtube.com/playlist?list=AAA', 'https://youtube.com/results?search_query=secret',
+-                    'https://youtube.com/watch?v=abcdefghijk&v=second', 'https://youtu.be/bad',
+-                    'https://user:pass@youtube.com/watch?v=abcdefghijk', 'http://youtu.be/abcdefghijk',
+-                    'https://youtube.com:444/watch?v=abcdefghijk', 'https://youtube.com.evil.invalid/watch?v=abcdefghijk'):
+-            with self.subTest(url=url), self.assertRaises(ValueError):
+-                yakala._agent_music_source(url)
+-
+-    def test_tiktok_music_metadata_and_original_audio_are_separate_hints(self):
+-        data = {'itemInfo': {'itemStruct': {'music': {'title': 'Orijinal ses', 'authorName': 'Fixture user',
+-                                                    'original': True}}}}
+-        body = ('<html><meta property="og:title" content="Video">'
+-                '<script type="application/json">' + json.dumps(data) + '</script></html>').encode()
+-        result = yakala._agent_music_metadata(body, 'text/html', SOURCE)
+-        self.assertFalse(result['recognized'])
+-        self.assertTrue(result['candidates'][0]['original_audio'])
+-        self.assertEqual(result['candidates'][0]['verification'], 'source_metadata_only')
+-
+-    def test_instagram_and_jsonld_music_fields_are_read(self):
+-        data = {'music_info': {'music_asset_info': {'title': 'Fixture song', 'display_artist': 'Fixture artist'}}}
+-        result = yakala._agent_music_metadata(json.dumps(data).encode(), 'application/json', SOURCE)
+-        self.assertEqual(result['candidates'][0]['artist'], 'Fixture artist')
+-        result = yakala._agent_music_metadata(json.dumps({'@type': 'MusicRecording', 'name': 'Second',
+-                                                        'byArtist': {'name': 'Another'}}).encode(), 'application/json', SOURCE)
+-        self.assertEqual(result['candidates'][0]['title'], 'Second')
+-
+-    def test_youtube_description_can_be_read_from_initial_player_response(self):
+-        body = b'<html><script>var ytInitialPlayerResponse = {"videoDetails":{"shortDescription":"Music: Test"}};</script></html>'
+-        result = yakala._agent_music_metadata(body, 'text/html', SOURCE)
+-        self.assertEqual(result['description'], 'Music: Test')
+-        self.assertFalse(result['recognized'])
+-
+-    def test_metadata_requests_only_original_url_once_and_never_grants_download_capability(self):
+-        job = self.new_job(network='kisitli')
+-        page = {'body': b'<html><meta property="og:title" content="Fixture"></html>', 'url': SOURCE,
+-                'content_type': 'text/html'}
+-        with mock.patch.object(yakala, '_agent_music_http', return_value=page) as fetched:
+-            first, again = self.tool(job, 'music_info'), self.tool(job, 'music_info')
+-        self.assertEqual(first['title'], 'Fixture')
+-        self.assertTrue(again['cached'])
+-        self.assertEqual(fetched.call_args.args, (SOURCE,))
+-        self.assertEqual(fetched.call_count, 1)
+-        self.assertFalse((self.job_dir(job) / 'source-urls.json').exists())
+-
+-    def test_crashed_metadata_attempt_is_not_repeated(self):
+-        job = self.new_job()
+-        yakala._agent_create_json(self.job_dir(job) / 'music-info-attempt.json', {'schema': 1, 'attempted': True})
+-        with mock.patch.object(yakala, '_agent_music_http') as fetched:
+-            result = yakala._agent_music_tool(self.vault, self.state, job, 'music_info')
+-        self.assertEqual(result['status'], 'unavailable')
+-        fetched.assert_not_called()
+-
+-
+-class MusicCredentialsTest(MusicFiles):
+-    def test_service_is_disabled_until_user_configures_key(self):
+-        result = yakala.configure_agent_music(self.vault, self.state)
+-        self.assertIsNone(result['provider'])
+-        self.assertFalse(self.state.exists())
+-
+-    def test_key_roundtrip_outside_vault_never_enters_config_job_prompt(self):
+-        keypath = self.token()
+-        job = self.new_job(extract=True, upload=True)
+-        self.assertEqual(yakala._agent_music_key(self.vault, self.state), TOKEN)
+-        self.assertFalse(keypath.resolve().is_relative_to(self.vault))
+-        self.assertNotIn(TOKEN, json.dumps(job))
+-        self.assertNotIn(TOKEN, yakala._agent_prompt(self.vault, job))
+-        self.assertNotIn(TOKEN, self.config_path.read_text(encoding='utf-8'))
+-        if os.name != 'nt':
+-            self.assertEqual(keypath.stat().st_mode & 0o777, 0o600)
+-
+-    def test_key_off_switch_removes_service_without_touching_job_consent(self):
+-        keypath = self.token()
+-        job = self.new_job(extract=True, upload=True)
+-        yakala.configure_agent_music(self.vault, self.state, 'kapali')
+-        self.assertFalse(keypath.exists())
+-        self.assertEqual(yakala._agent_music_permissions(job)['upload'], 'audd')
+-        self.assertIsNone(yakala._agent_music_key(self.vault, self.state))
+-
+-    def test_vault_internal_state_or_input_key_is_rejected(self):
+-        for state in (self.vault, self.vault / '.private-state'):
+-            with self.assertRaises(ValueError):
+-                yakala.configure_agent_music(self.vault, state)
+-        inputpath = self.vault / 'secret.txt'
+-        inputpath.write_text(TOKEN, encoding='utf-8')
+-        with self.assertRaises(ValueError):
+-            yakala.configure_agent_music(self.vault, self.state, 'audd', inputpath)
+-
+-    @unittest.skipIf(os.name == 'nt', 'POSIX permission mode; Windows DPAPI checked separately')
+-    def test_world_readable_key_is_rejected(self):
+-        keypath = self.token()
+-        keypath.chmod(0o644)
+-        with self.assertRaises(ValueError):
+-            yakala._agent_music_key(self.vault, self.state)
+-
+-    @unittest.skipUnless(os.name == 'nt', 'Requires actual Windows CurrentUser DPAPI')
+-    def test_windows_dpapi_ciphertext_and_roundtrip(self):
+-        raw = TOKEN.encode()
+-        encrypted = yakala._agent_music_dpapi(raw, True)
+-        self.assertNotIn(raw, encrypted)
+-        self.assertEqual(yakala._agent_music_dpapi(encrypted, False), raw)
+-
+-    def test_ambient_credentials_proxy_and_code_environment_do_not_reach_tools(self):
+-        environment = {'AUDD_API_TOKEN': TOKEN, 'BEYIN_AUDD_TOKEN': TOKEN, 'HTTP_PROXY': 'http://bad/',
+-                       'HTTPS_PROXY': 'http://bad/', 'ALL_PROXY': 'http://bad/', 'NO_PROXY': '*',
+-                       'PYTHONPATH': str(self.vault), 'SSL_CERT_FILE': str(self.vault / 'evil.pem')}
+-        with mock.patch.dict(os.environ, environment):
+-            child = yakala._agent_music_process_env()
+-            agent = yakala._agent_env(self.state)
+-        for name in environment:
+-            self.assertNotIn(name, child)
+-        self.assertNotIn('AUDD_API_TOKEN', agent)
+-        self.assertNotIn('BEYIN_AUDD_TOKEN', agent)
+-
+-    def test_noninteractive_key_entry_without_file_is_rejected(self):
+-        with mock.patch.object(sys, 'stdin', mock.Mock(isatty=lambda: False)), mock.patch('getpass.getpass') as secret:
+-            with self.assertRaises(ValueError):
+-                yakala.configure_agent_music(self.vault, self.state, 'audd')
+-        secret.assert_not_called()
+-
+-    def test_token_error_echo_and_untrusted_links_are_not_returned(self):
+-        result = yakala._agent_music_audd_result({'status': 'error', 'error': {'message': TOKEN}}, TOKEN)
+-        self.assertNotIn(TOKEN, json.dumps(result))
+-        self.assertFalse(result['recognized'])
+-        found = {'title': 'Fixture', 'artist': 'Artist', 'album': TOKEN,
+-                 'song_link': 'https://lis.tn/123?token=' + TOKEN,
+-                 'spotify': {'external_urls': {'spotify': 'https://evil.invalid/listen'}},
+-                 'apple_music': {'url': 'https://music.apple.com/tr/album/123?tracking=x#fragment'}}
+-        result = yakala._agent_music_audd_result({'status': 'success', 'result': found}, TOKEN)
+-        self.assertNotIn(TOKEN, json.dumps(result))
+-        self.assertEqual(result['listening_links'], ['https://music.apple.com/tr/album/123'])
+-        self.assertIsNone(result['confidence'])
+-
+-    def test_raw_secret_is_removed_before_string_truncation(self):
+-        for token in (TOKEN, 'x' * 400):
+-            response = {'status': 'success', 'result': {'title': 'prefix' * 48 + token, 'artist': 'Artist'}}
+-            with self.subTest(length=len(token)), self.assertRaises(ValueError):
+-                yakala._agent_music_audd_result(response, token)
+-
+-    def test_apple_track_identity_query_is_preserved_without_tracking(self):
+-        self.assertEqual(yakala._agent_music_listening_link('https://music.apple.com/us/album/example/123?i=456&uo=4'),
+-                         'https://music.apple.com/us/album/example/123?i=456')
+-        self.assertEqual(yakala._agent_music_listening_link('https://music.apple.com/us/album/example/123?i=private-text'),
+-                         'https://music.apple.com/us/album/example/123')
+-
+-
+-class MusicReplayAndServiceTest(MusicFiles):
+-    def test_expired_worker_lease_during_extraction_stops_before_media_request(self):
+-        job, extract, download, local, service = self.approved_flow()
+-
+-        def expire(*_args):
+-            self.change_running_job(job, runtime_deadline_ns=0)
+-            return {'url': MEDIA, 'protocol': 'https'}
+-
+-        extract.side_effect = expire
+-        self.assertEqual(self.identify(job)['status'], 'unavailable')
+-        for call in (download, local, service):
+-            call.assert_not_called()
+-
+-    def test_dead_worker_after_sampling_cannot_start_a_provider_post(self):
+-        job, _, _, local, service = self.approved_flow()
+-
+-        def lose_worker(*_args):
+-            self.change_running_job(job, worker_identity=dict(job['worker_identity'], birth='different-worker'))
+-            return fixture_wav()
+-
+-        local.side_effect = lose_worker
+-        self.assertEqual(self.identify(job)['status'], 'unavailable')
+-        service.assert_not_called()
+-        self.assertFalse((self.job_dir(job) / 'music-provider-attempt.json').exists())
+-
+-    def test_worker_lease_is_checked_after_durable_provider_marker(self):
+-        job, *_, service = self.approved_flow()
+-        original_create = yakala._agent_create_json
+-
+-        def expire_after_marker(path, value):
+-            original_create(path, value)
+-            if Path(path).name == 'music-provider-attempt.json':
+-                self.change_running_job(job, runtime_deadline_ns=0)
+-
+-        with mock.patch.object(yakala, '_agent_create_json', side_effect=expire_after_marker):
+-            self.assertEqual(self.identify(job)['status'], 'unavailable')
+-        service.assert_not_called()
+-        self.assertTrue((self.job_dir(job) / 'music-provider-attempt.json').exists())
+-
+-    def test_missing_service_performs_no_extract_download_or_upload(self):
+-        result = self.identify_without_extraction(self.new_job(extract=True, upload=True))
+-        self.assertEqual(result['status'], 'unavailable')
+-        self.assertIn('anahtar yok', result['message'])
+-
+-    def test_extraction_without_upload_consent_never_sends_sample(self):
+-        self.token()
+-        job = self.new_job(extract=True)
+-        *_, local, service = self.fake_flow()
+-        result = self.identify(job)
+-        self.assertEqual(result['status'], 'approval_required')
+-        local.assert_called_once()
+-        service.assert_not_called()
+-        self.assertNotIn('path', result)
+-
+-    def test_provider_attempt_is_durable_before_request_and_cached_after(self):
+-        job, extract, download, local, service = self.approved_flow()
+-        folder = self.job_dir(job)
+-
+-        def complete(sample, token, deadline):
+-            self.assertTrue((folder / 'music-provider-attempt.json').exists())
+-            self.assertEqual(token, TOKEN)
+-            return {'status': 'recognized', 'recognized': True, 'provider': 'audd'}
+-
+-        service.side_effect = complete
+-        first, again = self.identify(job), self.identify(job)
+-        self.assertTrue(first['recognized'])
+-        self.assertTrue(again['cached'])
+-        for call in (extract, download, local, service):
+-            self.assertEqual(call.call_count, 1)
+-        self.assertFalse((folder / 'downloads').exists())
+-        self.assertFalse(any(path.suffix in ('.mp3', '.mp4', '.wav') for path in folder.iterdir()))
+-        for path in folder.glob('*.json'):
+-            self.assertNotIn(TOKEN, path.read_text(encoding='utf-8'))
+-
+-    def test_provider_timeout_or_missing_result_after_crash_is_never_resent(self):
+-        job, *_, service = self.approved_flow(error=TimeoutError('arbitrary credential ' + TOKEN))
+-        result = self.identify(job)
+-        self.assertEqual(result['status'], 'unavailable')
+-        self.assertNotIn(TOKEN, json.dumps(result))
+-        (self.job_dir(job) / 'music-result.json').unlink()  # interrupted between charged request and durable result
+-        self.assertEqual(self.identify(job)['status'], 'unavailable')
+-        self.assertEqual(service.call_count, 1)
+-
+-    def test_service_disabled_during_extraction_prevents_new_upload(self):
+-        job, extract, *_, service = self.approved_flow()
+-
+-        def disable(*_args):
+-            yakala.configure_agent_music(self.vault, self.state, 'kapali')
+-            return {'url': MEDIA, 'protocol': 'https'}
+-
+-        extract.side_effect = disable
+-        self.assertEqual(self.identify(job)['status'], 'unavailable')
+-        service.assert_not_called()
+-        self.assertFalse((self.job_dir(job) / 'music-provider-attempt.json').exists())
+-
+-    def test_disable_cannot_return_between_final_authorization_and_post(self):
+-        job, *_, service = self.approved_flow()
+-        at_marker, release_marker, disabled = threading.Event(), threading.Event(), threading.Event()
+-        order, failures = [], []
+-        original_create = yakala._agent_create_json
+-
+-        def paused_marker(path, value):
+-            if Path(path).name == 'music-provider-attempt.json':
+-                at_marker.set()
+-                if not release_marker.wait(60):
+-                    raise RuntimeError('Fixture authorization barrier timed out')
+-            return original_create(path, value)
+-
+-        def provider(*_args):
+-            order.append('post')
+-            return {'status': 'unmatched', 'recognized': False, 'provider': 'audd'}
+-
+-        def invoke():
+-            try:
+-                self.identify(job)
+-            except BaseException as exc:
+-                failures.append(exc)
+-
+-        def disable():
+-            try:
+-                yakala.configure_agent_music(self.vault, self.state, 'kapali')
+-                order.append('off_returned')
+-                disabled.set()
+-            except BaseException as exc:
+-                failures.append(exc)
+-
+-        service.side_effect = provider
+-        with mock.patch.object(yakala, '_agent_create_json', side_effect=paused_marker):
+-            sender = threading.Thread(target=invoke, daemon=True)
+-            sender.start()
+-            self.assertTrue(at_marker.wait(60))
+-            off = threading.Thread(target=disable, daemon=True)
+-            off.start()
+-            try:
+-                self.assertFalse(disabled.wait(0.05))
+-            finally:
+-                release_marker.set()
+-            sender.join(60)
+-            off.join(60)
+-        self.assertFalse(failures, failures)
+-        self.assertFalse(sender.is_alive())
+-        self.assertFalse(off.is_alive())
+-        self.assertEqual(order, ['post', 'off_returned'])
+-        self.assertIsNone(yakala._agent_music_key(self.vault, self.state))
+-
+-    def test_no_match_is_not_reported_as_song_identified(self):
+-        result = yakala._agent_music_audd_result({'status': 'success', 'result': None}, TOKEN)
+-        self.assertEqual(result['status'], 'unmatched')
+-        self.assertFalse(result['recognized'])
+-        self.assertNotIn('title', result)
+-
+-    def test_audd_posts_only_fixed_filename_audio_and_token_not_private_text_or_source_url(self):
+-        with mock.patch.object(yakala, '_agent_music_http', return_value={'body': b'{"status":"success","result":null}'}) as send:
+-            result = yakala._agent_music_audd(fixture_wav(), TOKEN, time.monotonic() + 5)
+-        self.assertEqual(result['status'], 'unmatched')
+-        self.assertEqual(send.call_args.args, ('https://api.audd.io/',))
+-        body = send.call_args.kwargs['body']
+-        self.assertIn(b'filename="sample.wav"', body)
+-        self.assertIn(TOKEN.encode(), body)
+-        self.assertNotIn(SOURCE.encode(), body)
+-        self.assertNotIn(str(self.vault).encode(), body)
+-        self.assertNotIn(b'name="url"', body)
+-
+-
+-class MusicMediaBoundaryTest(MusicFiles):
+-    def test_format_selection_ignores_manifest_drm_live_and_offsite_media(self):
+-        good = {'url': MEDIA, 'protocol': 'https', 'vcodec': 'none', 'acodec': 'aac', 'filesize': 3000}
+-        info = {'formats': [dict(good, url='https://evil.invalid/audio.mp4', filesize=1),
+-                            dict(good, protocol='m3u8_native', filesize=2),
+-                            dict(good, fragments=[{'url': 'private'}], filesize=3),
+-                            dict(good, has_drm=True, filesize=4), good]}
+-        self.assertEqual(yakala._agent_music_media_url(info, 'youtube'), MEDIA)
+-        for invalid in (dict(info, is_live=True), dict(info, has_drm=True),
+-                        {'url': 'https://r1.googlevideo.com/list.m3u8', 'protocol': 'https'},
+-                        {'formats': [dict(good, filesize=yakala._AGENT_MUSIC_SOURCE_BYTES + 1)]}):
+-            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+-                yakala._agent_music_media_url(invalid, 'youtube')
+-
+-    def test_playlists_and_html_cannot_be_disguised_by_file_extension(self):
+-        for data in (b'#EXTM3U\nhttps://localhost/private', b'ffconcat version 1.0\nfile /etc/passwd',
+-                     b'<MPD><BaseURL>http://127.0.0.1</BaseURL></MPD>', b'<html>audio.mp3</html>'):
+-            with self.assertRaises(ValueError):
+-                yakala._agent_music_demuxer(data)
+-
+-    def test_sample_argv_accepts_only_pipe_protocol_and_magic_selected_demuxer(self):
+-        job = self.new_job()
+-        with mock.patch.object(yakala, '_agent_music_executable', return_value='/trusted/ffmpeg'), mock.patch.object(
+-                yakala, '_agent_music_run', return_value=b'\0' * 32000) as run:
+-            output = yakala._agent_music_sample(self.vault, self.state, job, fixture_wav(), time.monotonic() + 5)
+-        argv = run.call_args.args[0]
+-        self.assertEqual(argv[argv.index('-protocol_whitelist') + 1], 'pipe')
+-        self.assertEqual(argv[argv.index('-format_whitelist') + 1], 'wav')
+-        self.assertEqual(argv[argv.index('-i') + 1], 'pipe:0')
+-        self.assertEqual(argv[-1], 'pipe:1')
+-        self.assertEqual(run.call_args.kwargs['input_bytes'], fixture_wav())
+-        with wave.open(io.BytesIO(output), 'rb') as decoded:
+-            self.assertEqual(decoded.getnchannels(), 1)
+-            self.assertEqual(decoded.getframerate(), 16000)
+-
+-    @unittest.skipUnless(shutil.which('ffmpeg'), 'Optional ffmpeg absent; fixture cannot run')
+-    def test_real_ffmpeg_truncates_synthetic_thirteen_second_wav_to_twelve_seconds(self):
+-        job = self.new_job()
+-        output = yakala._agent_music_sample(self.vault, self.state, job, fixture_wav(13), time.monotonic() + 5)
+-        self.assertEqual(len(output), 384044)
+-        with wave.open(io.BytesIO(output), 'rb') as decoded:
+-            self.assertEqual(decoded.getnframes(), 192000)
+-            self.assertEqual(decoded.getsampwidth(), 2)
+-            self.assertEqual(decoded.getnchannels(), 1)
+-
+-    @unittest.skipUnless(shutil.which('ffmpeg'), 'Optional ffmpeg absent; fixture cannot run')
+-    def test_real_ffmpeg_default_moov_at_end_mp4_and_faststart_give_same_sample(self):
+-        job = self.new_job()
+-        source = Path(self.tmp.name) / 'sine.wav'
+-        source.write_bytes(fixture_wav(13))
+-        ordinary = source.with_name('ordinary.mp4')
+-        faststart = source.with_name('fast.mp4')
+-        ffmpeg = [shutil.which('ffmpeg'), '-v', 'error', '-nostdin']
+-        # Encode the fixture once, then move the same AAC stream into a fast-start container.
+-        # Fixture preparation is separate from the five-second sample extraction deadline.
+-        for args in (['-i', source, '-c:a', 'aac', '-threads', '1', ordinary],
+-                     ['-i', ordinary, '-c:a', 'copy', '-movflags', '+faststart', faststart]):
+-            subprocess.run([*ffmpeg, *args], check=True, stdin=subprocess.DEVNULL, capture_output=True,
+-                           env=inherited_env(), timeout=30)
+-        samples = []
+-        for target, fast in ((ordinary, False), (faststart, True)):
+-            media = target.read_bytes()
+-            self.assertEqual(media.index(b'moov') < media.index(b'mdat'), fast)
+-            samples.append(yakala._agent_music_sample(self.vault, self.state, job, media, time.monotonic() + 5))
+-        self.assertEqual(len(samples[0]), 384044)
+-        self.assertEqual(samples[0], samples[1])
+-
+-    def test_mp4_relocation_validates_all_container_and_offset_bounds(self):
+-        ftyp, mdat = atom(b'ftyp', b'isom\0\0\0\0'), atom(b'mdat', b'fixture audio data')
+-        original_offset = len(ftyp) + 8
+-        for wide in (False, True):
+-            tag, code = (b'co64', '>Q') if wide else (b'stco', '>I')
+-            table = atom(tag, struct.pack('>II', 0, 1) + struct.pack(code, original_offset))
+-            moov = atom(b'moov', atom(b'trak', atom(b'mdia', atom(b'minf', atom(b'stbl', table)))))
+-            data = ftyp + mdat + moov
+-            fixed = yakala._agent_music_streamable_mp4(data)
+-            self.assertLess(fixed.index(b'moov'), fixed.index(b'mdat'))
+-            moved_offset = struct.unpack_from(code, fixed, fixed.index(tag) + 12)[0]
+-            self.assertEqual(moved_offset, original_offset + len(moov))
+-            self.assertEqual(fixed[moved_offset:moved_offset + len(b'fixture audio data')], b'fixture audio data')
+-            for bad in (data[:-1], ftyp + mdat + moov + moov,
+-                        ftyp + mdat + atom(b'moof') + moov,
+-                        ftyp + mdat + mdat + moov,
+-                        ftyp + mdat + b'\0\0\0\0' + moov[4:]):
+-                with self.subTest(wide=wide, bad=bad[-20:]), self.assertRaises(ValueError):
+-                    yakala._agent_music_streamable_mp4(bad)
+-            invalid = atom(tag, struct.pack('>II', 0, 1) + struct.pack(code, (1 << (64 if wide else 32)) - 1))
+-            with self.assertRaises(ValueError):
+-                yakala._agent_music_streamable_mp4(ftyp + mdat + atom(b'moov', atom(b'stbl', invalid)))
+-
+-    def test_mp4_relocation_rejects_excessive_entries_deep_and_fragmented_boxes(self):
+-        ftyp, mdat = atom(b'ftyp', b'isom\0\0\0\0'), atom(b'mdat', b'fixture audio data')
+-        for forbidden in (b'cmov', b'mvex', b'iloc', b'saio', b'saiz'):
+-            with self.subTest(forbidden=forbidden), self.assertRaises(ValueError):
+-                yakala._agent_music_streamable_mp4(ftyp + mdat + atom(b'moov', atom(forbidden)))
+-        excess = atom(b'stco', struct.pack('>II', 0, 250001))
+-        with self.assertRaises(ValueError):
+-            yakala._agent_music_streamable_mp4(ftyp + mdat + atom(b'moov', atom(b'stbl', excess)))
+-        deep = atom(b'stbl')
+-        for _ in range(15):
+-            deep = atom(b'trak', deep)
+-        with self.assertRaises(ValueError):
+-            yakala._agent_music_streamable_mp4(ftyp + mdat + atom(b'moov', deep))
+-
+-    def test_mp4_largesize_headers_are_bounded_and_relocated(self):
+-        ftyp, mdat = atom(b'ftyp', b'isom\0\0\0\0'), atom(b'mdat', b'fixture')
+-        table = atom(b'stco', struct.pack('>III', 0, 1, len(ftyp) + 8))
+-        inner = atom(b'stbl', table)
+-        moov = struct.pack('>I4sQ', 1, b'moov', len(inner) + 16) + inner
+-        fixed = yakala._agent_music_streamable_mp4(ftyp + mdat + moov)
+-        self.assertLess(fixed.index(b'moov'), fixed.index(b'mdat'))
+-        with self.assertRaises(ValueError):
+-            yakala._agent_music_streamable_mp4(ftyp + mdat + struct.pack('>I4sQ', 1, b'moov', 999999999))
+-
+-    def test_executable_cannot_come_from_vault_or_shell_launcher(self):
+-        for path in (self.vault / 'yt-dlp.exe', Path(self.tmp.name) / 'yt-dlp.cmd'):
+-            path.write_text('not executable', encoding='utf-8')
+-            with mock.patch.object(shutil, 'which', return_value=str(path)), self.assertRaises(ValueError):
+-                yakala._agent_music_executable('yt-dlp', self.vault, self.state)
+-
+-    def test_executable_ignores_relative_path_and_cwd_vault_decoy(self):
+-        exe_name = 'yt-dlp.exe' if os.name == 'nt' else 'yt-dlp'
+-        outside = Path(self.tmp.name) / 'outside-cwd'
+-        relbin = outside / 'relbin'
+-        absbin = Path(self.tmp.name) / 'trusted-bin'
+-        for folder in (self.vault, relbin, absbin):
+-            folder.mkdir(parents=True, exist_ok=True)
+-            tool = folder / exe_name
+-            tool.write_text('stub', encoding='utf-8')
+-            if os.name != 'nt':
+-                tool.chmod(0o755)
+-        here = os.getcwd()
+-        self.addCleanup(os.chdir, here)
+-        os.chdir(outside)
+-        with mock.patch.dict(os.environ, {'PATH': 'relbin'}), self.assertRaises(FileNotFoundError):
+-            yakala._agent_music_executable('yt-dlp', self.vault, self.state)
+-        os.chdir(self.vault)
+-        rel_only = os.pathsep.join(['', '.', os.path.relpath(relbin, self.vault)])
+-        with mock.patch.dict(os.environ, {'PATH': rel_only}), self.assertRaises(FileNotFoundError):
+-            yakala._agent_music_executable('yt-dlp', self.vault, self.state)
+-        mixed = os.pathsep.join(['', '.', os.path.relpath(relbin, self.vault), str(absbin)])
+-        with mock.patch.dict(os.environ, {'PATH': mixed}):
+-            resolved = yakala._agent_music_executable('yt-dlp', self.vault, self.state)
+-        self.assertEqual(Path(resolved).resolve(), (absbin / exe_name).resolve())
+-
+-    def test_extractor_argv_disables_plugins_commands_javascript_and_remote_components(self):
+-        job = self.new_job()
+-        gateway = mock.MagicMock()
+-        gateway.__enter__.return_value.url = 'http://127.0.0.1:1234'
+-        with mock.patch.object(yakala, '_agent_music_executable', return_value='/trusted/yt-dlp'), mock.patch.object(
+-                yakala, '_AgentMusicProxy', return_value=gateway), mock.patch.object(yakala, '_agent_music_run',
+-                return_value=b'{"id":"abcdefghijk"}') as run:
+-            yakala._agent_music_ytdlp(self.vault, self.state, job, 'youtube',
+-                                     'https://www.youtube.com/watch?v=abcdefghijk', time.monotonic() + 30)
+-        argv = run.call_args.args[0]
+-        for flag in ('--ignore-config', '--no-plugin-dirs', '--no-js-runtimes', '--no-remote-components',
+-                     '--no-exec', '--no-cookies', '--no-cookies-from-browser', '--no-cache-dir', '--simulate'):
+-            self.assertIn(flag, argv)
+-        self.assertEqual(argv[-2:], ['--', 'https://www.youtube.com/watch?v=abcdefghijk'])
+-        self.assertEqual(argv[argv.index('--use-extractors') + 1], 'Youtube')
+-
+-    def test_real_subprocess_stdout_flood_is_bounded_and_killed(self):
+-        folder = Path(self.tmp.name)
+-        command = [sys.executable, '-I', '-c', 'import os; os.write(1, b"x" * 1048576)']
+-        with self.assertRaises((ValueError, TimeoutError)):
+-            yakala._agent_music_run(command, folder, 3, 1024)
+-
+-
+-class MusicNetworkBoundaryTest(unittest.TestCase):
+-    def test_stalled_dns_hits_deadline_and_never_connects_later(self):
+-        release, finished = threading.Event(), threading.Event()
+-
+-        def stalled(_):
+-            release.wait(1)
+-            finished.set()
+-            return (None, [(socket.AF_INET, '8.8.8.8', 443)])
+-
+-        with mock.patch.object(yakala, '_agent_public_addresses', side_effect=stalled), mock.patch.object(socket, 'socket') as opened:
+-            started = time.monotonic()
+-            with self.assertRaises(TimeoutError):
+-                yakala._agent_music_connect('https://youtube.com/', started + 0.05)
+-            self.assertLess(time.monotonic() - started, 0.4)
+-            release.set()
+-            self.assertTrue(finished.wait(0.5))
+-            opened.assert_not_called()
+-
+-    def test_slow_http_headers_are_cut_off_at_absolute_deadline(self):
+-        client, server = socket.socketpair()
+-        self.addCleanup(client.close)
+-        self.addCleanup(server.close)
+-
+-        def drip():
+-            try:
+-                server.recv(8192)
+-                for byte in b'HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n':
+-                    server.sendall(bytes([byte]))
+-                    time.sleep(0.02)
+-            except OSError:
+-                pass
+-
+-        writer = threading.Thread(target=drip, daemon=True)
+-        writer.start()
+-        started = time.monotonic()
+-        with mock.patch.object(yakala, '_agent_music_connect', return_value=client):
+-            with self.assertRaises((OSError, ValueError)):
+-                yakala._agent_music_http('https://youtube.com/watch?v=abcdefghijk', platform='youtube',
+-                                         deadline=started + 0.1, limit=1024)
+-        self.assertLess(time.monotonic() - started, 0.5)
+-        writer.join(0.5)
+-
+-    def test_allowlist_matches_dns_suffix_boundaries_and_https_only(self):
+-        self.assertEqual(yakala._agent_music_allowed_url(MEDIA, 'youtube').hostname, 'r1.example.googlevideo.com')
+-        for url in ('https://evilgooglevideo.com/a', 'https://googlevideo.com.evil.invalid/a',
+-                    'http://googlevideo.com/a', 'https://u:p@googlevideo.com/a',
+-                    'https://googlevideo.com:444/a', 'https://127.0.0.1/a'):
+-            with self.subTest(url=url), self.assertRaises(ValueError):
+-                yakala._agent_music_allowed_url(url, 'youtube')
+-
+-    def test_mixed_public_private_dns_is_rejected_before_socket_creation(self):
+-        answers = [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('8.8.8.8', 443)),
+-                   (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('127.0.0.1', 443))]
+-        with mock.patch.object(socket, 'getaddrinfo', return_value=answers), mock.patch.object(socket, 'socket') as opened:
+-            with self.assertRaises(ValueError):
+-                yakala._agent_music_connect('https://youtube.com/', time.monotonic() + 5, tls=False)
+-        opened.assert_not_called()
+-
+-    def test_pinned_connection_never_resolves_host_a_second_time(self):
+-        answers = [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('8.8.8.8', 443))]
+-        channel = mock.Mock()
+-        with mock.patch.object(socket, 'getaddrinfo', return_value=answers) as dns, mock.patch.object(socket, 'socket', return_value=channel):
+-            result = yakala._agent_music_connect('https://youtube.com/', time.monotonic() + 5, tls=False)
+-        self.assertIs(result, channel)
+-        self.assertEqual(dns.call_count, 1)
+-        channel.connect.assert_called_once_with(('8.8.8.8', 443))
+-
+-    def test_proxy_refuses_ip_userinfo_nonstandard_port_and_offsite_authorities(self):
+-        gateway = yakala._AgentMusicProxy('youtube', time.monotonic() + 5)
+-        for authority in ('127.0.0.1:443', '[::1]:443', 'youtube.com:80', 'youtube.com:444',
+-                          'username@youtube.com:443', 'evil.invalid:443', 'youtube.com.evil.invalid:443'):
+-            with self.subTest(authority=authority), self.assertRaises(ValueError):
+-                gateway.target(authority)
+-
+-    def test_proxy_budget_cannot_be_reset_by_new_connections(self):
+-        gateway = yakala._AgentMusicProxy('youtube', time.monotonic() + 5)
+-        for _ in range(yakala._AGENT_MUSIC_PROXY_REQUESTS):
+-            gateway.consume(request=True)
+-        with self.assertRaises(ValueError):
+-            gateway.consume(request=True)
+-        another = yakala._AgentMusicProxy('youtube', time.monotonic() + 5)
+-        another.consume(yakala._AGENT_MUSIC_PROXY_BYTES)
+-        with self.assertRaises(ValueError):
+-            another.consume(1)
+-
+-    def test_http_redirect_to_private_offsite_or_downgrade_is_rejected_without_followup(self):
+-        for location in ('https://127.0.0.1/private', 'http://youtube.com/watch', 'https://evil.invalid/track'):
+-            response = mock.Mock(status=302)
+-            response.getheader.side_effect = lambda key, default=None: location if key == 'Location' else default
+-            connection = mock.Mock()
+-            connection.getresponse.return_value = response
+-            with mock.patch('http.client.HTTPConnection', return_value=connection), mock.patch.object(
+-                    yakala, '_agent_music_connect', return_value=mock.Mock()) as connect:
+-                with self.subTest(location=location), self.assertRaises(ValueError):
+-                    yakala._agent_music_http('https://youtube.com/watch?v=abcdefghijk', platform='youtube',
+-                                             deadline=time.monotonic() + 5, limit=1000)
+-            self.assertEqual(connect.call_count, 1)
+-
+-    def test_provider_redirect_never_replays_secret_post_to_other_host(self):
+-        response = mock.Mock(status=307)
+-        connection = mock.Mock()
+-        connection.getresponse.return_value = response
+-        with mock.patch('http.client.HTTPConnection', return_value=connection), mock.patch.object(
+-                yakala, '_agent_music_connect', return_value=mock.Mock()) as connect:
+-            with self.assertRaises(ValueError):
+-                yakala._agent_music_http('https://api.audd.io/', deadline=time.monotonic() + 5,
+-                                         limit=1000, body=TOKEN.encode(), content_type='multipart/form-data')
+-        self.assertEqual(connect.call_count, 1)
+-        self.assertEqual(connection.request.call_args.args[:2], ('POST', '/'))
+-
+-    def test_live_proxy_authentication_and_bounded_numeric_tunnel(self):
+-        class Echo(socketserver.BaseRequestHandler):
+-            def handle(self):
+-                self.request.sendall(self.request.recv(1000))
+-        with socketserver.TCPServer(('127.0.0.1', 0), Echo) as origin:
+-            worker = threading.Thread(target=origin.handle_request, daemon=True)
+-            worker.start()
+-            with mock.patch.object(yakala, '_agent_music_connect', side_effect=lambda *_args, **_kw:
+-                                   socket.create_connection(origin.server_address, timeout=2)) as connect:
+-                with yakala._AgentMusicProxy('youtube', time.monotonic() + 5) as gateway:
+-                    with socket.create_connection(gateway.server.server_address, timeout=2) as rejected:
+-                        rejected.sendall(b'CONNECT youtube.com:443 HTTP/1.1\r\n\r\n')
+-                        self.assertIn(b'407', rejected.recv(1000))
+-                    connect.assert_not_called()
+-                    with socket.create_connection(gateway.server.server_address, timeout=2) as client:
+-                        header = 'CONNECT youtube.com:443 HTTP/1.1\r\nProxy-Authorization: ' + gateway.auth + '\r\n\r\n'
+-                        client.sendall(header.encode())
+-                        self.assertIn(b'200', client.recv(1000))
+-                        client.sendall(b'fixture payload')
+-                        self.assertEqual(client.recv(1000), b'fixture payload')
+-                    self.assertEqual(gateway.requests, 1)
+-                    self.assertEqual(gateway.bytes, len(b'fixture payload') * 2)
+-            worker.join(2)
+-
+-
+-if __name__ == '__main__':
+-    unittest.main()
+diff --git a/tests/v3_yakala_proxy_credentials_test.py b/tests/v3_yakala_proxy_credentials_test.py
+index 82a43685be60aacf04a76b15752fa0b04898a1c2..8472e4d6a7ec887a387c18e2d2f837f44d166890 100644
+--- a/tests/v3_yakala_proxy_credentials_test.py
++++ b/tests/v3_yakala_proxy_credentials_test.py
+@@ -8,12 +8,8 @@ never through a command line, which other local accounts can read (`ps`).
+ import base64
+ import json
+ import os
+-import socket
+-import socketserver
+ import sys
+ import textwrap
+-import threading
+-import time
+ import unittest
+ from pathlib import Path
+ from unittest.mock import patch
+@@ -144,74 +140,5 @@ class YtDlpCredentialTest(YakalaCase):
+         self.assertFalse(Path(report['config']).exists())  # removed with the guard
+ 
+ 
+-# Stands in for yt-dlp in the music path: the proxy URL comes only from the config file; the
+-# stand-in opens one CONNECT with that login and echoes a payload through the tunnel.
+-MUSIC_YTDLP = textwrap.dedent('''
+-    import base64, json, os, shlex, socket, stat, sys
+-    from urllib.parse import urlparse
+-    argv = sys.argv[1:]
+-    config = argv[argv.index('--config-locations') + 1] if '--config-locations' in argv else None
+-    options = shlex.split(open(config, encoding='utf-8').read(), comments=True) if config else []
+-    named = {key: options[options.index(key) + 1] for key in ('--proxy', '--geo-verification-proxy') if key in options}
+-    proxy = urlparse(named.get('--proxy', ''))
+-    reply = echo = b''
+-    if proxy.port:
+-        login = base64.b64encode(('%s:%s' % (proxy.username, proxy.password)).encode()).decode()
+-        with socket.create_connection(('127.0.0.1', proxy.port), 5) as client:
+-            client.sendall(('CONNECT youtube.com:443 HTTP/1.1\\r\\nHost: youtube.com:443\\r\\n'
+-                            'Proxy-Authorization: Basic %s\\r\\n\\r\\n' % login).encode())
+-            reply = client.recv(1000)
+-            if reply.startswith(b'HTTP/1.1 200'):
+-                client.sendall(b'fixture payload')
+-                echo = client.recv(1000)
+-    print(json.dumps({'id': 'abcdefghijk', '_type': 'video', 'report': {
+-        'argv': argv, 'named': named, 'reply': reply.decode('latin-1'), 'echo': echo.decode('latin-1'), 'config': config,
+-        'mode': stat.S_IMODE(os.stat(config).st_mode) if config else None}}))
+-''')
+-
+-
+-class MusicGatewayCredentialTest(YakalaCase):
+-    def test_music_gateway_secret_reaches_ytdlp_only_through_a_private_file(self):
+-        root, stub = self.root, self.file('stub.py', MUSIC_YTDLP)
+-        folder = root / 'job'
+-        folder.mkdir()
+-        real_run = yakala._agent_music_run
+-
+-        def run(command, where, timeout, limit, input_bytes=None):  # the real launcher, aimed at the stand-in
+-            return real_run([sys.executable, '-I', str(stub), *command[1:]], where, timeout, limit, input_bytes)
+-
+-        class Echo(socketserver.BaseRequestHandler):
+-            def handle(self):
+-                self.request.sendall(self.request.recv(1000))
+-        with socketserver.TCPServer(('127.0.0.1', 0), Echo) as origin:
+-            worker = threading.Thread(target=origin.handle_request, daemon=True)
+-            worker.start()
+-            job = {'id': '11111111-1111-4111-8111-111111111111'}
+-            with patch.object(yakala, '_agent_load_job', return_value=job), \
+-                    patch.object(yakala, '_agent_require_live_job'), \
+-                    patch.object(yakala, '_agent_job_folder', return_value=folder), \
+-                    patch.object(yakala, '_agent_music_executable', return_value=str(root / 'yt-dlp')), \
+-                    patch.object(yakala, '_agent_music_run', side_effect=run), \
+-                    patch.object(yakala, '_agent_music_connect', side_effect=lambda *_a, **_k:
+-                                 socket.create_connection(origin.server_address, timeout=2)):
+-                value = yakala._agent_music_ytdlp(root / 'vault', root / 'state', job, 'youtube',
+-                                                  'https://www.youtube.com/watch?v=abcdefghijk', time.monotonic() + 20)
+-            worker.join(2)
+-        report = value['report']
+-        argv = report['argv']
+-        self.assertNotIn('--proxy', argv)
+-        self.assertNotIn('--geo-verification-proxy', argv)
+-        proxy = urlparse(report['named'].get('--proxy', ''))
+-        self.assertEqual(report['named'].get('--geo-verification-proxy'), report['named'].get('--proxy'))
+-        self.assertEqual(proxy.hostname, '127.0.0.1')
+-        self.assertTrue(proxy.password)
+-        self.assertFalse(any(proxy.password in part for part in argv), argv)
+-        self.assertTrue(report['reply'].startswith('HTTP/1.1 200'), report['reply'])
+-        self.assertEqual(report['echo'], 'fixture payload')
+-        if os.name != 'nt':
+-            self.assertEqual(report['mode'], 0o600)
+-        self.assertFalse(Path(report['config']).exists())
+-
+-
+ if __name__ == '__main__':
+     unittest.main()
+diff --git a/tests/v3_yakala_test.py b/tests/v3_yakala_test.py
+index 59f84664a95679343ef34b3a8e877f3379f93dd2..7eb7c0ef62be8e5d84a56347cd0595a9ef16ce45 100644
+--- a/tests/v3_yakala_test.py
++++ b/tests/v3_yakala_test.py
+@@ -2153,21 +2153,19 @@ class YakalaInstalledTest(InstalledCase):
+         self.assertEqual(asked, ['en-orig'])
+         self.assertEqual([call[0] for call in calls], ['yt-dlp', 'npx', 'yt-dlp'])
+ 
+-    def test_kaldir_names_the_key_and_the_copy_log_it_leaves(self):
++    def test_kaldir_takes_an_old_key_and_names_the_copy_log_it_leaves(self):
+         self.entry('kur', '--kisayol-yok')
+         self.assertNotIn('kalan', self.entry('kaldir'))
+         self.entry('kur', '--kisayol-yok')
+-        key = yakala._agent_music_credential_path(self.vault, self.state)
++        key = yakala._agent_root(self.state) / 'credentials' / 'audd.json'
+         copies = self.state / 'hatirla' / 'kopyalar.jsonl'
+         for path in (key, copies):
+             path.parent.mkdir(parents=True, exist_ok=True)
+             path.write_text('{}\n', encoding='utf-8')
+         removed = self.entry('kaldir')
+         shown = yakala.human(removed, 'kaldir')
+-        self.assertIn('beyin.py yakala ajan-muzik kapali', shown)
+         self.assertIn(str(copies.resolve()), shown)  # macOS and Windows name the temporary folder through a link or a short name
+         self.assertTrue(copies.is_file())
+-        self.entry('ajan-muzik', 'kapali')  # the named command works after the removal
+         self.assertFalse(key.exists())
+         self.assertEqual(len(self.entry('kaldir')['kalan']), 1)
+ 

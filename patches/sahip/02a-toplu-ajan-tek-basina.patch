@@ -1,0 +1,1662 @@
+What: removes the bulk commands ajan-toplu, ajan-toplu-durum and ajan-toplu-iptal. Take this one if 01-muzik-tanima is NOT applied.
+Safe: bulk jobs that an older release queued still load and run, and a half-finished cancellation is still completed (new test). They can no longer be cancelled one bulk at a time; `ajan kapali` stops them.
+Untested: real Windows and macOS. Apply after patches/01 to 07.
+
+diff --git a/docs/v3/YAKALA.md b/docs/v3/YAKALA.md
+index 51beefc8c3fca34daa5036f4c01a16ef57af1fff..b3caf11cd81517def86ac833c22c1e07386c88e1 100644
+--- a/docs/v3/YAKALA.md
++++ b/docs/v3/YAKALA.md
+@@ -413,9 +413,6 @@ beyin.py yakala kur [--kisayol-yok] [--tus ctrl+alt+b] [--klasor "Notlar/Yakala"
+ beyin.py yakala ajan [claude|codex|kapali|otomatik] [--gorunum gizli|pencere] [--ag kisitli|acik] [--ayar YOL]
+ beyin.py yakala ajan-gonder ID --istek "..." [--ses-isle] [--tani-servise-gonder]
+ beyin.py yakala ajan-muzik [durum|audd|kapali] [--anahtar-dosyasi YOL]
+-beyin.py yakala ajan-toplu [KART_ID ...] (--neden | --istek "...") [--tur TUR] [--alan ALAN] [--limit N] [--gonder --plan PLAN]
+-beyin.py yakala ajan-toplu-durum TOPLU_ID
+-beyin.py yakala ajan-toplu-iptal TOPLU_ID
+ beyin.py yakala ajan-devam
+ beyin.py yakala ajan-serbest ID
+ beyin.py yakala kisayol [ctrl+alt+k]
+@@ -543,8 +540,7 @@ Genel kabuk ve dosya aracı yoktur. Ajan yalnız şu sekiz aracı kullanır:
+ - Linux ve macOS'ta Codex izinleri yönetici ya da kullanıcı ayarıyla kısıtlıysa iş başlamadan durur.
+ 
+ Windows 11'de Claude Code 2.1.296 ve Codex 0.155.1 ile iki görünümde de gerçek işler tamamlandı. macOS'ta
+-Claude'un yalnız araç listesi ve kısıtlı ağı denendi. Gerçek modelle henüz ölçülmeyenler: Linux'ta Claude ve Codex, macOS'ta Codex'in izin profili, müzik araçları ve toplu
+-gönderim. İlk kullanımda zararsız bir notla dene.
++Claude'un yalnız araç listesi ve kısıtlı ağı denendi. Gerçek modelle henüz ölçülmeyenler: Linux'ta Claude ve Codex, macOS'ta Codex'in izin profili ve müzik araçları. İlk kullanımda zararsız bir notla dene.
+ 
+ ### Gelişmiş JSON ayarı
+ 
+@@ -578,48 +574,6 @@ Dosya en fazla 16 KiB olabilir; bilinmeyen alan reddedilir. Windows'ta `\` karak
+ 16.000 karakterdir. `client`, `schema` ve `vault` alanlarını Yakala yönetir; eski `last_session_path` okunur
+ ve yok sayılır.
+ 
+-## Bekleyen kartları toplu ajana verme
+-
+-Önce önizle, sonra önizlemedeki `plan` değeriyle gönder. Ajan ayarı `claude` ya da `codex` olmalıdır:
+-
+-```sh
+-python3 beyin.py yakala ajan-toplu --neden --limit 5
+-python3 beyin.py yakala ajan-toplu --neden --limit 5 --gonder --plan PLAN
+-```
+-
+-Önizleme kartları, her karta verilecek tam isteği, ağ kipini ve boş kuyruk yerini gösterir; hiçbir iş
+-başlatmaz. `--plan` olmadan `--gonder` reddedilir. Arada kart, istek, seçim ya da ajan ayarı değiştiyse plan
+-tutmaz, yeni önizleme gerekir. Gönderim bir `batch_id` döndürür; bu, işlerin bittiği değil kuyruğa alındığı
+-anlamına gelir. Toplu gönderim yalnız bu açık komutla olur.
+-
+-| Seçenek | Davranış |
+-|---|---|
+-| `--neden` | Her kartın ilk `## Neden` bölümünü o kartın isteği yapar |
+-| `--istek "..."` | Seçilen her karta aynı isteği verir; `--neden` ile birlikte kullanılmaz |
+-| `KART_ID ...` | Yalnız bu kartlar; `.md` adı da olur |
+-| `--tur youtube` | `kaynak_turu` alanına göre süzer; birden çok kez verilebilir |
+-| `--alan instagram.com` | Tam sunucu adına göre süzer (`www.` ve `m.` fark etmez) |
+-| `--limit 5` | En eski beş kart; varsayılan 10, 1 ile 32 arası |
+-
+-- Yalnız `durum: bekliyor` kartları seçilir. Süzgeçler birlikte uygulanır. Instagram ve TikTok kartlarının türü
+-  `makale` olabilir; onlar için `--alan` kullan.
+-- Boş Neden ya da geçersiz tek bir istek bütün gönderimi durdurur. Yeniden yakalarken eklediğin not istek
+-  sayılmaz; `--istek` ver ya da kartın Neden bölümünü düzenle.
+-- Seçim kuyruğa sığmazsa hiçbir kart gönderilmez. Bütçe sınırı her iş için ayrıdır; toplu bir harcama tavanı
+-  yoktur.
+-- Yerel adresli, 200 KiB'den büyük, UTF-8 olmayan ya da adı uygun olmayan kartlar `atlanan` listesinde
+-  gerekçesiyle görünür, diğerlerini engellemez. Okunamayan bir iş kaydı varsa yeni toplu gönderim reddedilir.
+-
+-```sh
+-python3 beyin.py yakala ajan-toplu-durum TOPLU_ID
+-python3 beyin.py yakala ajan-toplu-iptal TOPLU_ID
+-```
+-
+-`bitti`, bütün işlerin sonuçlandığını; `hepsi_basarili`, hepsinin tamamlandığını söyler. Kaydı eksik ya da bozuk
+-iş `kayit_yok` / `kayit_gecersiz` görünür ve `bitti` doğru olmaz. İptal yalnız başlamamış işleri durdurur ve
+-kartlarını `bekliyor` yapar; çalışan ya da biten işe ve dosyalarına dokunmaz. Gönderim yarıda kesilirse
+-(`toplu_kismi`) kalanlar kendiliğinden yeniden gönderilmez; durumu incele, gerekirse `ajan-devam` kullan.
+-
+ ## İsteğe bağlı: videodaki müziği tanıma
+ 
+ Bir Instagram reel/video, TikTok ya da YouTube/Shorts kartındaki şarkıyı tanır ve dinleme bağlantısı verir. Tam
+@@ -642,7 +596,7 @@ ayarına yazma.
+ | `ag: acik` ve `--ses-isle` | Okunur | Bu iş için açık | Kapalı |
+ | Aynısı ve `--tani-servise-gonder` | Okunur | Açık | Anahtar varsa en fazla bir deneme |
+ 
+-- İki izin de iş başınadır. Neden metni, Ctrl+Enter, `ag: acik` ya da toplu gönderim bu izinleri vermez.
++- İki izin de iş başınadır. Neden metni, Ctrl+Enter ya da `ag: acik` bu izinleri vermez.
+ - AudD'ye yalnız en fazla 12 saniyelik ses gider; örnekte konuşma da olabilir. Not, istek, kart kimliği ve
+   kaynak adresi gönderilmez. AudD ücretli bir servistir; gönderdiğin örnek için
+   [koşulları](https://audd.io/terms/index.php) ve [gizlilik metnini](https://audd.io/privacy/index.php) oku.
+@@ -721,7 +675,7 @@ Aşağıdaki sınırlar ayarla kaldırılamaz:
+ 
+ - Açık ağda Claude'a `WebSearch`, Codex'e `web_search="live"` eklenir. Kullanıcının config dosyası değiştirilmez.
+   Ön kontrol özellik durumunu doğrulayamazsa iş başlamaz.
+-- İş kaydı `<durum klasörü>/yakala/ajan/jobs/<iş-UUID>/`, toplu kayıt `batches/<toplu-UUID>.json` altındadır. Ek
++- İş kaydı `<durum klasörü>/yakala/ajan/jobs/<iş-UUID>/` altındadır. Ek
+   kaynaklar (en fazla 63 adres, toplam 64 KiB) gönderim anında sabitlenir; ilk iş kaydı en fazla 96 KiB'dir.
+ - `fetch_source` ve `download` çağrısı en fazla 10 saniye sürer. Sayaç istekten önce diske yazılır; yeniden
+   bağlanmak hakkı yenilemez.
+@@ -757,7 +711,7 @@ notlarla şunları dene ve platform, CLI sürümü, görünüm ve ağ kipini kay
+ 1. Ajan kapalıyken Enter kaydeder, Ctrl+Enter iş başlatmaz.
+ 2. Gönderilen iş, pencere ve dinleyici kapansa da biter; sonuç notu, receipt, günlük ve oturum kimliği doğrudur.
+ 3. Özel IP adresi, eksik CLI, ağ hatası ve kısa zaman sınırı kartı korur, başarı bildirimi vermez.
+-4. İki istekten yalnız biri aynı anda çalışır. `ajan kapali`, `ajan-devam`, `ajan-serbest` ve toplu iptal yukarıdaki
++4. İki istekten yalnız biri aynı anda çalışır. `ajan kapali`, `ajan-devam` ve `ajan-serbest` yukarıdaki
+    gibi davranır.
+ 5. Gizli not, başka kartın eki, kabuk ve kısıtlı ağda web araması açılmaz; kullanıcı config'i değişmez.
+ 6. Dokuzuncu ağ çağrısı reddedilir, `complete` yine çalışır.
+diff --git a/scripts/v3_test_seconds.json b/scripts/v3_test_seconds.json
+index 1f8c7ed32c910e28857f0d8951b75d98ebdce11e..ea83204dacb843b2756753e2373b57828a7f8737 100644
+--- a/scripts/v3_test_seconds.json
++++ b/scripts/v3_test_seconds.json
+@@ -629,8 +629,6 @@
+ "v3_yakala_state_pin_test.py": 1.1,
+ "v3_yakala_teardown_test.py": 3.1,
+ "v3_yakala_test.py": 25.6,
+-"v3_yakala_toplu_ajan_test.py": 2.5,
+-"v3_yakala_toplu_card_names_test.py": 0.7,
+ "v3_yakala_web_approval_test.py": 8.2,
+ "v3_yakala_web_source_test.py": 2.4,
+ "v3_yakala_wgc_test.py": 0.6,
+@@ -1268,8 +1266,6 @@
+ "v3_yakala_state_pin_test.py": 0.9,
+ "v3_yakala_teardown_test.py": 2.3,
+ "v3_yakala_test.py": 43.0,
+-"v3_yakala_toplu_ajan_test.py": 8.3,
+-"v3_yakala_toplu_card_names_test.py": 0.5,
+ "v3_yakala_web_approval_test.py": 7.4,
+ "v3_yakala_web_source_test.py": 5.2,
+ "v3_yakala_wgc_test.py": 0.6,
+diff --git a/template/.claude/scripts/beyin_v3_yakala.py b/template/.claude/scripts/beyin_v3_yakala.py
+index 65115afdd68c83cb7b2cfb0a9095e1f7a2d12d91..c80883b76418d1c6fda57e4fdc253c2beeba615d 100644
+--- a/template/.claude/scripts/beyin_v3_yakala.py
++++ b/template/.claude/scripts/beyin_v3_yakala.py
+@@ -9243,10 +9243,9 @@ gerektiren is kullanicinin izni icin `approval_required` ile durur.
+ 
+ Arka plan ajanini yalniz kullanici acikca isterse ac; `yakala kur` sirasinda kendiliginden `--ajan`
+ ekleme. Kullanici ajani isteyip istemci belirtmediyse `--ajan otomatik` kullan; kurulum istemcisi
+-kendisi secilir. `ajan-gonder`, `ajan-toplu --gonder --plan`, `--ses-isle` ve `--tani-servise-gonder`
++kendisi secilir. `ajan-gonder`, `--ses-isle` ve `--tani-servise-gonder`
+ kullanicinin o is icin verdigi acik izinlerdir: kullanici istemeden bunlari calistirma veya ekleme,
+-`onay-bekliyor` kartindaki onerilen komutu da once kullaniciya sor. Toplu gonderimden once
+-onizlemeyi kullaniciya goster.
++`onay-bekliyor` kartindaki onerilen komutu da once kullaniciya sor.
+ Ajani kullanici icin kurarken (Windows + Claude veya Codex) gorunumu kullaniciya sor ve cevabini
+ `--ajan-gorunum` ile ver: `gizli` arka planda calisir ve bildirimle haber verir; `pencere`
+ ekranda Claude Code veya Codex penceresi acar, kullanici canli izler ve araya girebilir.
+@@ -10539,10 +10538,22 @@ def configure_agent(vault, state, client, config_file=None, view=None, network=N
+ 
+ 
+ def _agent_jobs(vault, state):
+-    jobs, errors = _agent_batch_jobs(vault, state)
+-    for item in errors:
+-        _agent_log(state, 'worker', 'Is kaydi okunamadi: ' + item['kayit'] + ': ' + item['hata'])
+-    return jobs
++    folder = _agent_no_links(_agent_root(state) / 'jobs')
++    jobs = []
++    if folder.exists():
++        for entry in sorted(folder.iterdir()):
++            try:
++                _agent_no_links(entry)
++                if entry.is_dir():
++                    job = _agent_load_job(vault, state, entry.name, check_card=False)
++                    # A finished job whose card was later renamed, moved or deleted holds no
++                    # queue slot and owns no card. Active jobs still need theirs.
++                    if job['state'] in AGENT_ACTIVE:
++                        _agent_card_path(vault, job)
++                    jobs.append(job)
++            except (OSError, ValueError, KeyError, TypeError) as exc:
++                _agent_log(state, 'worker', 'Is kaydi okunamadi: ' + entry.name + ': ' + type(exc).__name__)
++    return sorted(jobs, key=lambda job: (job['created_ns'], job['id']))
+ 
+ 
+ def _agent_card_path(vault, job):
+@@ -14431,351 +14442,13 @@ def release_agent_card(vault, state, card_id):
+     return {'status': 'ajan_karti_serbest', 'id': card_id,
+             'ipucu': 'Kart normal islemeye birakildi; yeni bir ajan isi veya genel izin verilmedi.'}
+ 
+-# ---------------------------------------------------------------- explicit bulk agent requests
+-
+-AGENT_BATCH_LIMIT = 32
+-AGENT_BATCH_BYTES = 4 * 1024 * 1024
+-
+ 
+ def _agent_next_created_ns(jobs):
+     """Append to the durable FIFO even when the wall clock repeats or moves backwards."""
+     return max(time.time_ns(), max((job['created_ns'] for job in jobs), default=0) + 1)
+ 
+ 
+-def _agent_batch_path(state, batch_id):
+-    return _agent_no_links(_agent_root(state) / 'batches' / (_agent_uuid(batch_id) + '.json'))
+-
+-
+-def _agent_batch_load(vault, state, batch_id):
+-    path = _agent_batch_path(state, batch_id)
+-    if path.stat().st_size > AGENT_BATCH_BYTES:
+-        raise ValueError('Toplu is kaydi cok buyuk.')
+-    batch = json.loads(path.read_text(encoding='utf-8'))
+-    if (not isinstance(batch, dict) or batch.get('schema') != 1 or batch.get('id') != batch_id or
+-            batch.get('vault') != str(Path(vault).resolve()) or
+-            batch.get('state') not in ('preparing', 'submitted', 'interrupted') or
+-            batch.get('request_source') not in ('neden', 'ortak') or
+-            type(batch.get('created_ns')) is not int or batch['created_ns'] < 0 or
+-            not isinstance(batch.get('items'), list) or not 1 <= len(batch['items']) <= AGENT_BATCH_LIMIT):
+-        raise ValueError('Toplu is kaydi gecersiz veya baska vaulta ait.')
+-    identifiers, cards_seen = set(), set()
+-    for item in batch['items']:
+-        if (not isinstance(item, dict) or not isinstance(item.get('card_id'), str) or
+-                not isinstance(item.get('request'), str) or not item['request'].strip() or
+-                len(item['request']) > AGENT_MAX_REQUEST or '\0' in item['request']):
+-            raise ValueError('Toplu is uyesi gecersiz.')
+-        job_id = _agent_uuid(item.get('job_id'))
+-        parts = _agent_parts(item.get('card_path'))
+-        if Path(parts[-1]).stem != item['card_id'] or job_id in identifiers or item['card_id'] in cards_seen:
+-            raise ValueError('Toplu is uyesinin kimligi veya kart yolu gecersiz.')
+-        identifiers.add(job_id)
+-        cards_seen.add(item['card_id'])
+-    return batch
+-
+-
+-def _agent_batch_jobs(vault, state):
+-    """Read-only inventory: an unreadable job makes capacity/ownership unknown, never zero."""
+-    folder = _agent_no_links(_agent_root(state) / 'jobs')
+-    jobs, errors = [], []
+-    if folder.exists():
+-        for entry in sorted(folder.iterdir()):
+-            try:
+-                _agent_no_links(entry)
+-                if entry.is_dir():
+-                    job = _agent_load_job(vault, state, entry.name, check_card=False)
+-                    # A finished job whose card was later renamed, moved or deleted holds no
+-                    # queue slot and owns no card. Active jobs still need theirs.
+-                    if job['state'] in AGENT_ACTIVE:
+-                        _agent_card_path(vault, job)
+-                    jobs.append(job)
+-            except (OSError, ValueError, KeyError, TypeError) as exc:
+-                errors.append({'kayit': entry.name, 'hata': type(exc).__name__})
+-    return sorted(jobs, key=lambda job: (job['created_ns'], job['id'])), errors
+-
+-
+-def _agent_batch_cards(vault, state):
+-    """Bounded card snapshots. A note no job can use is reported, not selected; a link is refused outright."""
+-    import hashlib
+-    folder = _agent_no_links(inbox(vault, state))
+-    found, unreadable = [], []
+-    if not folder.is_dir():
+-        return found, unreadable
+-    for path in sorted(folder.glob('*.md')):
+-        _agent_no_links(path)
+-        if not path.is_file():
+-            continue
+-        with path.open('rb') as stream:
+-            raw = stream.read(_AGENT_NOTE_BYTES + 1)
+-        if len(raw) > _AGENT_NOTE_BYTES:
+-            unreadable.append({'id': path.stem, 'neden': 'Not 200 KiB okuma sinirini asiyor; toplu ise alinmadi.'})
+-            continue
+-        try:
+-            text = raw.decode('utf-8-sig')
+-        except UnicodeDecodeError:
+-            unreadable.append({'id': path.stem, 'neden': 'Not UTF-8 degil; toplu ise alinmadi.'})
+-            continue
+-        meta, body = _parse_card_text(text.replace('\r\n', '\n').replace('\r', '\n'))
+-        if meta.get('tur') == 'yakala':
+-            relative = path.relative_to(vault).as_posix()
+-            try:
+-                _agent_parts(relative)
+-            except ValueError:
+-                try:
+-                    _agent_parts(path.name)
+-                except ValueError:
+-                    unreadable.append({'id': path.stem, 'neden': 'Kart dosya adi ajan icin desteklenmiyor; '
+-                                       'yeniden adlandir. Toplu ise alinmadi.'})
+-                    continue
+-                raise  # the inbox folder itself is unusable: refuse as before
+-            found.append({'id': path.stem, 'path': path, 'meta': meta, 'body': body,
+-                          'snapshot': hashlib.sha256(raw).hexdigest()})
+-    return found, unreadable
+-
+-
+-def _agent_batch_card_order(card):
+-    from datetime import timezone
+-    try:
+-        stamp = datetime.fromisoformat(card['meta'].get('yakalandi', ''))
+-        if stamp.tzinfo is not None:
+-            return 0, stamp.astimezone(timezone.utc).isoformat(), card['id']
+-    except (TypeError, ValueError, OverflowError):
+-        pass
+-    return 1, '', card['id']  # unknown timestamps come last, then the stable card id
+-
+-
+-def _agent_batch_new_job(vault, card, item, config, batch, created_ns, session_id):
+-    """Build the same bounded input for read-only previews and durable submission."""
+-    primary = card['meta'].get('url') or ''
+-    job = {'schema': AGENT_SCHEMA, 'id': item['job_id'], 'vault': str(vault), 'card_id': card['id'],
+-           'card_path': item['card_path'], 'request': item['request'], 'url': primary,
+-           'extra_urls': _agent_extra_source_urls(card['meta'].get('ek_urller', []), primary),
+-           'client': config['client'], 'session_id': session_id, 'delivery_id': None,
+-           'created_ns': created_ns, 'created': batch['created'], 'state': 'preparing',
+-           'config': dict(config), 'batch_id': batch['id']}
+-    _agent_validate_new_job(job)
+-    return job
+-
+-
+-def _agent_batch_plan(vault, state, ids=(), request=None, use_why=False, kinds=(), domains=(), limit=10):
+-    import hashlib
+-    if not 1 <= limit <= AGENT_BATCH_LIMIT:
+-        raise ValueError('Toplu is limiti 1 ile 32 arasinda olmali.')
+-    if request is not None and (not request.strip() or len(request) > AGENT_MAX_REQUEST or '\0' in request):
+-        raise ValueError('Ortak istek bos olamaz; en fazla 16000 karakter olmali.')
+-    if len(ids) > AGENT_BATCH_LIMIT * 2:
+-        raise ValueError('Kart kimlikleri liste olmali; en fazla 64 kimlik veya dosya adi ver.')
+-    for identifier in ids:
+-        if (not identifier or len(identifier) > 300 or any(c in identifier for c in '/\\\r\n\0') or
+-                Path(identifier).name != identifier):
+-            raise ValueError('Toplu is kart kimligi gecersiz.')
+-    for values in (kinds, domains):
+-        if len(values) > 32:
+-            raise ValueError('Toplu is filtreleri liste olmali; en fazla 32 deger ver.')
+-    if any(not re.fullmatch(r'[a-z][a-z0-9_-]{0,31}', kind) for kind in kinds):
+-        raise ValueError('Kaynak turu filtresi gecersiz.')
+-    normalized_domains = set()
+-    for domain in domains:
+-        if (not domain or len(domain) > 253 or any(char in domain for char in '/:#?@') or
+-                domain != domain.strip()):
+-            raise ValueError('Alan adi filtresi yalniz sunucu adi olmali.')
+-        _safe_source_url('https://' + domain)
+-        normalized_domains.add(domain.lower().rstrip('.').removeprefix('www.').removeprefix('m.'))
+-    config = agent_settings(vault, state)
+-    jobs, job_errors = _agent_batch_jobs(vault, state)
+-    all_cards, unreadable = _agent_batch_cards(vault, state)
+-    by_id = {card['id']: card for card in all_cards}
+-    unreadable_ids = {item['id']: item['neden'] for item in unreadable}
+-    selected_ids = set()
+-    for identifier in ids:
+-        key = identifier if identifier in by_id else identifier.removesuffix('.md')
+-        if key not in by_id and key in unreadable_ids:
+-            raise ValueError('Kart okunamadi: ' + key + ': ' + unreadable_ids[key])
+-        if key not in by_id:
+-            raise ValueError('Kart bulunamadi: ' + identifier)
+-        if by_id[key]['meta'].get('durum') != 'bekliyor':
+-            raise ValueError('Toplu is yalniz bekliyor kartlarini secer: ' + key)
+-        selected_ids.add(key)
+-    active = {job['card_id'] for job in jobs if job['state'] in AGENT_ACTIVE}
+-    candidates, excluded = [], ([] if ids else list(unreadable))
+-    for card in sorted(all_cards, key=_agent_batch_card_order):
+-        meta = card['meta']
+-        if meta.get('durum') != 'bekliyor' or (ids and card['id'] not in selected_ids):
+-            continue
+-        if kinds and meta.get('kaynak_turu') not in kinds:
+-            continue
+-        source = meta.get('url') or ''
+-        try:
+-            if not isinstance(source, str):
+-                raise ValueError('Kartin URL alani gecersiz.')
+-            if source:
+-                _safe_source_url(source)
+-            host = (urlparse(source).hostname or '').lower().rstrip('.').removeprefix('www.').removeprefix('m.')
+-        except ValueError as exc:
+-            # A Web Clipper card may hold a local or malformed address, which the worker refuses.
+-            if not normalized_domains:
+-                excluded.append({'id': card['id'], 'neden': 'Kaynak adresi ajan icin izinli degil: ' + str(exc)[:160]})
+-            continue
+-        if normalized_domains and host not in normalized_domains:
+-            continue
+-        if card['id'] in active:
+-            excluded.append({'id': card['id'], 'neden': 'Bu kartin sirada veya calisan bir isi var.'})
+-            continue
+-        candidates.append(card)
+-    chosen, rows = candidates[:limit], []
+-    # Placeholders as long as real ids measure the serialized job; sending validates it again.
+-    probe_id = '00000000-0000-4000-8000-000000000000'
+-    probe_batch = {'id': probe_id, 'created': now().isoformat(timespec='seconds')}
+-    probe_created_ns = _agent_next_created_ns(jobs)
+-    for index, card in enumerate(chosen):
+-        instruction = request.strip() if request is not None else _section(card['body'], 'Neden')
+-        error = ''
+-        relative = card['path'].relative_to(vault).as_posix()
+-        if not instruction or instruction == '_(not yok)_' or len(instruction) > AGENT_MAX_REQUEST or '\0' in instruction:
+-            error = 'Neden alani bos veya gecersiz; bu kart icin acik bir istek ver.'
+-        else:
+-            item = {'job_id': probe_id, 'card_path': relative, 'request': instruction}
+-            try:
+-                _agent_batch_new_job(vault, card, item, config, probe_batch, probe_created_ns + index,
+-                                     probe_id if config['client'] == 'claude' else None)
+-            except ValueError as exc:
+-                error = str(exc)
+-        rows.append({'id': card['id'], 'path': relative,
+-                     'baslik': str(card['meta'].get('baslik') or card['id'])[:160],
+-                     'kaynak_turu': card['meta'].get('kaynak_turu'), 'istek': instruction, 'hata': error})
+-    count = sum(job['state'] in AGENT_ACTIVE for job in jobs)
+-    source = 'neden' if use_why else 'ortak'
+-    payload = {'ids': sorted(selected_ids), 'kinds': sorted(set(kinds)), 'domains': sorted(normalized_domains),
+-               'limit': limit, 'request_source': source, 'config': config,
+-               'cards': [{'id': card['id'], 'snapshot': card['snapshot'], 'request': row['istek']}
+-                         for card, row in zip(chosen, rows)]}
+-    digest = hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()
+-    plan = {'status': 'toplu_onizleme', 'plan': digest, 'istek_kaynagi': source, 'ajan': config['client'],
+-            'ag': config['ag'], 'gorunum': config['gorunum'], 'secilen': len(rows), 'uygun': len(candidates),
+-            'kuyrukta_aktif': count, 'kuyruk_siniri': config['max_queue'],
+-            'bos_yer': max(0, config['max_queue'] - count), 'atlanan': excluded, 'kayit_sorunlari': job_errors,
+-            'gonderilebilir': bool(rows) and config['client'] != 'kapali' and not job_errors and
+-                              not any(row['hata'] for row in rows) and count + len(rows) <= config['max_queue'],
+-            'kartlar': rows, 'ipucu': ('Onizleme is baslatmaz. Kartlari ve istekleri inceledikten sonra gondermek icin '
+-                                       'ayni komuta --gonder --plan ' + digest + ' ekle.')}
+-    return plan, chosen, jobs, config
+-
+-
+-def _agent_batch_member(vault, state, batch, item):
+-    job = _agent_load_job(vault, state, item['job_id'])
+-    if (job.get('batch_id') != batch['id'] or job['card_id'] != item['card_id'] or
+-            job['card_path'] != item['card_path'] or job['request'] != item['request']):
+-        raise ValueError('Is kaydi toplu is uyesiyle eslesmiyor.')
+-    return job
+-
+-
+-def agent_batch_status(vault, state, batch_id):
+-    """Recompute from worker-verified terminal records; enqueue success is never completion."""
+-    batch = _agent_batch_load(vault, state, batch_id)
+-    counts = {key: 0 for key in ('preparing', 'queued', 'running', 'completed', 'failed',
+-                                'approval_required', 'cancelled', 'kayit_yok', 'kayit_gecersiz')}
+-    rows, reconciles = [], 0
+-    for item in batch['items']:
+-        row = {'id': item['card_id'], 'job_id': item['job_id'], 'path': item['card_path']}
+-        try:
+-            job = _agent_batch_member(vault, state, batch, item)
+-            row.update(durum=job['state'], ozet=job.get('result_summary', ''),
+-                       sonuc=job.get('outcome'), receipt=job.get('receipt'),
+-                       kart_uzlastirma=bool(job.get('card_reconcile')))
+-            reconciles += bool(job.get('card_reconcile'))
+-        except FileNotFoundError:
+-            row.update(durum='kayit_yok', ozet='Is veya kart kaydi yok; calisma sonucu dogrulanamadi.')
+-        except (OSError, ValueError, KeyError, TypeError) as exc:
+-            row.update(durum='kayit_gecersiz', ozet='Is kaydi dogrulanamadi: ' + type(exc).__name__)
+-        counts[row['durum']] += 1
+-        rows.append(row)
+-    finished = not reconciles and all(row['durum'] in ('completed', 'failed', 'approval_required', 'cancelled') for row in rows)
+-    result = {'status': 'toplu_durumu', 'batch_id': batch['id'], 'gonderim_durumu': batch['state'],
+-              'istek_kaynagi': batch['request_source'], 'secilen': len(rows), 'sayilar': counts,
+-              'kart_uzlastirma_bekleyen': reconciles, 'bitti': finished,
+-              'hepsi_basarili': finished and counts['completed'] == len(rows), 'kartlar': rows}
+-    for key in ('submission_error', 'worker_error', 'cancel_requested'):
+-        if batch.get(key):
+-            result[key] = batch[key]
+-    return result
+-
+-
+-def _agent_batch_commit(vault, state, batch, chosen, config, created_ns):
+-    import hashlib
+-    import uuid
+-    # Validate every member before writing even the manifest: a malformed source
+-    # or oversized UTF-8 record must not leave earlier cards/jobs partly submitted.
+-    prepared = [_agent_batch_new_job(vault, card, item, config, batch, created_ns + index,
+-                                     str(uuid.uuid4()) if config['client'] == 'claude' else None)
+-                for index, (card, item) in enumerate(zip(chosen, batch['items']))]
+-    _agent_json(_agent_batch_path(state, batch['id']), batch)  # complete intent, before the first job
+-    try:
+-        for card, job in zip(chosen, prepared):
+-            _agent_no_links(card['path'])
+-            if hashlib.sha256(card['path'].read_bytes()).hexdigest() != card['snapshot']:
+-                raise ValueError('Kart gonderim sirasinda degisti: ' + card['id'])
+-            _agent_queue_job(vault, state, card, job)
+-        batch['state'] = 'submitted'
+-        _agent_json(_agent_batch_path(state, batch['id']), batch)
+-    except Exception as exc:
+-        batch.update(state='interrupted', submission_error=type(exc).__name__ + ': ' + str(exc)[:400])
+-        try:
+-            _agent_json(_agent_batch_path(state, batch['id']), batch)
+-        except (OSError, ValueError):
+-            pass  # the preparing manifest still names every member
+-        return False
+-    return True
+-
+-
+-def enqueue_agent_batch(vault, state, ids=(), request=None, use_why=False, kinds=(), domains=(),
+-                        limit=10, send=False, expected_plan=None):
+-    """Only an explicit send commits. A preview neither creates state nor starts any process."""
+-    import uuid
+-    vault, state = Path(vault).resolve(), Path(state).resolve()
+-    if expected_plan is not None and not re.fullmatch(r'[a-f0-9]{64}', expected_plan):
+-        raise ValueError('Onizleme plan kimligi gecersiz.')
+-    options = dict(ids=ids, request=request, use_why=use_why, kinds=kinds, domains=domains, limit=limit)
+-    if send and expected_plan is None:  # a card captured meanwhile must not reach the model unseen
+-        raise ValueError('Toplu gonderim once onizleme ister: ayni secenekleri --gonder olmadan calistir, '
+-                         'kartlari ve istekleri incele, sonra --gonder --plan <plan> ver. Hicbir is gonderilmedi.')
+-    if not send:
+-        return _agent_batch_plan(vault, state, **options)[0]
+-    with _AgentFileLock(_agent_root(state) / 'queue.lock'), _WindowsCommitLock(vault):
+-        plan, chosen, jobs, config = _agent_batch_plan(vault, state, **options)
+-        if not secrets.compare_digest(expected_plan, plan['plan']):
+-            raise ValueError('Onizleme plani degisti; kartlari ve ayarlari yeniden incele.')
+-        if config['client'] == 'kapali':
+-            raise ValueError('Ajan kapali; toplu is gonderilmedi.')
+-        if plan['kayit_sorunlari']:
+-            raise ValueError('Okunamayan is kayitlari var; kuyruk kapasitesi dogrulanamadi. Once ajan durumunu incele.')
+-        invalid = [row['id'] + ': ' + row['hata'] for row in plan['kartlar'] if row['hata']]
+-        if invalid:
+-            raise ValueError('Toplu is girdisi gecersiz; hicbir is gonderilmedi: ' + '; '.join(invalid))
+-        if len(chosen) > plan['bos_yer']:
+-            raise ValueError('Toplu secim kuyruga sigmiyor; hicbir is gonderilmedi. Bos yer: ' + str(plan['bos_yer']))
+-        if not chosen:
+-            return dict(plan, status='toplu_bos', ipucu='Gonderilecek uygun bekleyen kart yok; is baslatilmadi.')
+-        batch_id, created_ns = str(uuid.uuid4()), _agent_next_created_ns(jobs)
+-        batch = {'schema': 1, 'id': batch_id, 'vault': str(vault), 'state': 'preparing',
+-                 'created_ns': created_ns, 'created': now().isoformat(timespec='seconds'),
+-                 'request_source': plan['istek_kaynagi'], 'plan': plan['plan'],
+-                 'items': [{'card_id': row['id'], 'card_path': row['path'], 'request': row['istek'],
+-                            'job_id': str(uuid.uuid4())} for row in plan['kartlar']]}
+-        complete = _agent_batch_commit(vault, state, batch, chosen, config, created_ns)
+-    if complete:
+-        try:
+-            _agent_spawn_worker(vault, state)
+-        except Exception as exc:
+-            with _AgentFileLock(_agent_root(state) / 'queue.lock'):
+-                batch = _agent_batch_load(vault, state, batch_id)
+-                batch['worker_error'] = 'Kuyruk uyandirilamadi; kayitli isler korundu. ajan-devam kullan. ' + type(exc).__name__
+-                _agent_json(_agent_batch_path(state, batch_id), batch)
+-    result = agent_batch_status(vault, state, batch_id)
+-    result['status'] = 'toplu_gonderildi' if complete else 'toplu_kismi'
+-    result['plan'] = plan['plan']
+-    return result
+-
+-
+-def _agent_batch_execution_evidence(vault, state, job):
++def _agent_execution_evidence(vault, state, job):
+     if any(key in job for key in ('started', 'agent_pid', 'worker_pid', 'outcome', 'receipt', 'codex_mcp_off')):
+         return True
+     folder = _agent_job_dir(vault, state, job['id'])
+@@ -14784,9 +14457,9 @@ def _agent_batch_execution_evidence(vault, state, job):
+ 
+ 
+ def _agent_end_cancelled(vault, state, job, reason):
+-    """Queue lock is held by the caller. Persist cancellation before restoring the owned card."""
++    """Finish a cancellation of a bulk job (releases 3.13.0 to 3.39.0) that a full disk or a kill stopped half way."""
+     if (job['state'] not in ('preparing', 'queued', 'cancelled') or not job.get('batch_id') or
+-            _agent_batch_execution_evidence(vault, state, job)):
++            _agent_execution_evidence(vault, state, job)):
+         raise ValueError('Baslamis veya calisma izi bulunan is geri alinamaz.')
+     current, _body = read_card(_agent_card_path(vault, job))
+     named = current.get('ajan_isi')
+@@ -14806,75 +14479,6 @@ def _agent_end_cancelled(vault, state, job, reason):
+         _agent_log(state, job['card_id'], 'Iptal kart guncellemesi bekliyor: ' + type(exc).__name__)
+ 
+ 
+-def cancel_agent_batch(vault, state, batch_id):
+-    """Cancel queued members only; a running claim and all completed results remain untouched."""
+-    vault, state = Path(vault).resolve(), Path(state).resolve()
+-    cancelled, skipped = [], []
+-    with _AgentFileLock(_agent_root(state) / 'queue.lock'):
+-        batch = _agent_batch_load(vault, state, batch_id)
+-        for item in batch['items']:
+-            try:
+-                job = _agent_batch_member(vault, state, batch, item)
+-                if job['state'] == 'cancelled' and not job.get('card_reconcile'):
+-                    continue  # idempotent; do not rewrite an already restored card
+-                if job['state'] not in ('preparing', 'queued', 'cancelled'):
+-                    skipped.append({'id': item['card_id'], 'neden': 'Is baslamis veya bitmis; sonucu ve karti korundu.'})
+-                    continue
+-                _agent_end_cancelled(vault, state, job, 'Kullanici toplu kuyruktaki baslamamis isi iptal etti.')
+-                cancelled.append(item['card_id'])
+-            except (OSError, ValueError, KeyError, TypeError) as exc:
+-                skipped.append({'id': item['card_id'], 'neden': 'Guvenli iptal dogrulanamadi: ' + type(exc).__name__})
+-        batch['cancel_requested'] = now().isoformat(timespec='seconds')
+-        _agent_json(_agent_batch_path(state, batch_id), batch)
+-    result = agent_batch_status(vault, state, batch_id)
+-    result.update(status='toplu_iptal', iptal_edilen=cancelled, korunan=skipped)
+-    return result
+-
+-
+-def _agent_batch_human(result):
+-    labels = {'preparing': 'hazirlaniyor', 'queued': 'sirada', 'running': 'calisiyor', 'completed': 'tamamlandi',
+-              'failed': 'hata', 'approval_required': 'onay-bekliyor', 'cancelled': 'iptal',
+-              'kayit_yok': 'kayit-yok', 'kayit_gecersiz': 'kayit-gecersiz'}
+-    if result['status'] in ('toplu_onizleme', 'toplu_bos'):
+-        lines = ['Toplu is onizlemesi: ' + str(result['secilen']) + ' kart, ' + str(result['bos_yer']) + ' bos kuyruk yeri.',
+-                 'Ajan: ' + result['ajan'] + '; ag: ' + result['ag'] + '; istek: ' + result['istek_kaynagi'],
+-                 'Plan: ' + result['plan']]
+-        for row in result['kartlar']:
+-            lines.append('[' + ('HATA' if row['hata'] else 'bekliyor') + '] ' + row['id'])
+-            lines.append('  Istek: ' + json.dumps(row['istek'], ensure_ascii=False))
+-            if row['hata']:
+-                lines.append('  ' + row['hata'])
+-        for row in result.get('atlanan') or ():
+-            # Left out of this selection, with the reason: the user consents to what is sent.
+-            lines.append('[atlandi] ' + row['id'])
+-            lines.append('  ' + row['neden'])
+-        if not result['gonderilebilir'] and result['secilen']:
+-            lines.append('Bu secim gonderime hazir degil; ayar, istek ve kuyruk kapasitesini kontrol et.')
+-        if result['kayit_sorunlari']:
+-            lines.append('Okunamayan is kaydi: ' + str(len(result['kayit_sorunlari'])))
+-        lines.append(result['ipucu'])
+-        return '\n'.join(lines)
+-    lines = ['Toplu is: ' + result['batch_id'],
+-             'Gonderim: ' + result['gonderim_durumu'] + '; tum isler bitti: ' + ('evet' if result['bitti'] else 'hayir')]
+-    lines.append(', '.join(labels[key] + ': ' + str(value) for key, value in result['sayilar'].items() if value))
+-    for row in result['kartlar']:
+-        lines.append('[' + labels[row['durum']] + '] ' + row['id'])
+-        if row.get('ozet'):
+-            lines.append('  ' + json.dumps(row['ozet'], ensure_ascii=False))
+-        if row.get('sonuc'):
+-            lines.append('  Sonuc: ' + json.dumps(row['sonuc'], ensure_ascii=False))
+-    if result.get('kart_uzlastirma_bekleyen'):
+-        lines.append('Kart guncellemesi bekleyen: ' + str(result['kart_uzlastirma_bekleyen']) + '; ajan-devam kullan.')
+-    for key in ('submission_error', 'worker_error'):
+-        if result.get(key):
+-            lines.append('UYARI: ' + result[key])
+-    if result['status'] == 'toplu_kismi':
+-        lines.append('Gonderim kismen kaldi; tum secimi tekrar gonderme. Kayitlari incele, gerekirse ajan-devam kullan.')
+-    if result['status'] == 'toplu_iptal' and result.get('korunan'):
+-        lines.append('Degistirilmeyen uye: ' + str(len(result['korunan'])) + '; calisan ve bitmis isler geri alinmaz.')
+-    return '\n'.join(lines)
+-
+-
+ # ---------------------------------------------------------------- CLI
+ 
+ def default_state(vault):
+@@ -14942,8 +14546,6 @@ def resolve_state(vault):
+ 
+ 
+ def human(result, command):
+-    if command in ('ajan-toplu', 'ajan-toplu-durum', 'ajan-toplu-iptal'):
+-        return _agent_batch_human(result)
+     if result.get('status') == 'yakalandi':
+         return 'Beyne atildi: ' + result['path']
+     if result.get('status') == 'mevcut_karta_eklendi':
+@@ -15156,21 +14758,6 @@ def main(argv=None, vault=None, state=None):
+     music.add_argument('provider', nargs='?', choices=('durum', 'audd', 'kapali'), default='durum')
+     music.add_argument('--anahtar-dosyasi', type=Path,
+                        help='Vault disindaki yerel UTF-8 anahtar dosyasi; yoksa terminalde gizli giris')
+-    batch = command_parser('ajan-toplu', help='Bekleyen kartlari onizle; yalniz --gonder ile toplu ajana ver')
+-    batch.add_argument('ids', nargs='*', metavar='KART_ID')
+-    instruction = batch.add_mutually_exclusive_group(required=True)
+-    instruction.add_argument('--neden', action='store_true', help='Her kartin ilk Neden alanini acik istek olarak kullan')
+-    instruction.add_argument('--istek', help='Secilen her kart icin ayni acik istegi kullan')
+-    batch.add_argument('--tur', action='append', default=[], help='Kaynak turu; birden cok kez verilebilir')
+-    batch.add_argument('--alan', action='append', default=[], help='Tam alan adi, ornek: instagram.com')
+-    batch.add_argument('--limit', type=int, default=10, help='En eski kac kart (varsayilan 10, en fazla 32)')
+-    batch.add_argument('--gonder', action='store_true',
+-                       help='Onizlenen kartlari kalici kuyruga gonder; --plan gerekir')
+-    batch.add_argument('--plan', help='Onizlemedeki 64 karakterli plan; --gonder icin zorunlu, degisirse gonderim reddedilir')
+-    for name, description in (('ajan-toplu-durum', 'Toplu islerin gercek calisma sonucunu ve ozetini goster'),
+-                              ('ajan-toplu-iptal', 'Yalniz bu toplu isin baslamamis kuyruk uyelerini geri al')):
+-        batch_action = command_parser(name, help=description)
+-        batch_action.add_argument('batch_id', metavar='TOPLU_ID')
+     command_parser('ajan-devam', help='Kalici kuyrugu uyandir; kesilen isi otomatik tekrarlamaz')
+     release = command_parser('ajan-serbest', help='Incelenmis hata/onay kartini normal islemeye birak')
+     release.add_argument('id')
+@@ -15211,14 +14798,6 @@ def main(argv=None, vault=None, state=None):
+                                music=consent if args.ses_isle or args.tani_servise_gonder else None)
+     elif command == 'ajan-muzik':
+         result = configure_agent_music(vault, state, args.provider, args.anahtar_dosyasi)
+-    elif command == 'ajan-toplu':
+-        result = enqueue_agent_batch(vault, state, ids=args.ids, request=args.istek, use_why=args.neden,
+-                                     kinds=args.tur, domains=args.alan, limit=args.limit,
+-                                     send=args.gonder, expected_plan=args.plan)
+-    elif command == 'ajan-toplu-durum':
+-        result = agent_batch_status(vault, state, args.batch_id)
+-    elif command == 'ajan-toplu-iptal':
+-        result = cancel_agent_batch(vault, state, args.batch_id)
+     elif command == 'ajan-devam':
+         _agent_spawn_worker(vault, state)
+         result = agent_status(vault, state)
+diff --git a/tests/v3_yakala_ajan_consent_test.py b/tests/v3_yakala_ajan_consent_test.py
+index bda76e0e4a67f330662840071530917a7eba496c..b5eae58187493f8880e79befdbd10ba4e74e1165 100644
+--- a/tests/v3_yakala_ajan_consent_test.py
++++ b/tests/v3_yakala_ajan_consent_test.py
+@@ -18,12 +18,11 @@ class SkillConsentTest(unittest.TestCase):
+         self.assertIn('Arka plan ajanini yalniz kullanici acikca isterse ac', skill)
+         self.assertIn('kendiliginden `--ajan`', skill)
+ 
+-    def test_skill_never_lets_an_agent_grant_send_batch_or_audio_permissions(self):
++    def test_skill_never_lets_an_agent_grant_send_or_audio_permissions(self):
+         skill = ' '.join(yakala.SKILL_MD.split())
+-        for flag in ('`ajan-gonder`', '`ajan-toplu --gonder --plan`', '`--ses-isle`', '`--tani-servise-gonder`'):
++        for flag in ('`ajan-gonder`', '`--ses-isle`', '`--tani-servise-gonder`'):
+             self.assertIn(flag, skill)
+         self.assertIn('kullanici istemeden bunlari calistirma veya ekleme', skill)
+-        self.assertIn('onizlemeyi kullaniciya goster', skill)
+ 
+ 
+ if __name__ == '__main__':
+diff --git a/tests/v3_yakala_ajan_test.py b/tests/v3_yakala_ajan_test.py
+index a677eac3921fe216d6eba31440b1fa43dd36fd99..fa3793e6fcbb51b888c257d716ed27012f52d102 100644
+--- a/tests/v3_yakala_ajan_test.py
++++ b/tests/v3_yakala_ajan_test.py
+@@ -1345,6 +1345,19 @@ class AgentRecoveryTest(AgentFiles):
+         self.assertEqual(yakala._agent_load_job(self.vault, self.state, next_job['id'])['state'], 'approval_required')
+ 
+ 
++class AgentOldBulkJobTest(AgentFiles):
++    def test_a_bulk_job_of_an_older_release_still_loads_and_its_half_cancellation_is_finished(self):
++        self.configure()
++        sent, job, card = self.queued()
++        yakala._agent_save_job(self.vault, self.state, job, state='cancelled', card_reconcile=True,
++                               batch_id='11111111-1111-4111-8111-111111111111', result_summary='Kullanici iptal etti.')
++        with patch.object(yakala, '_agent_run_job') as run:
++            self.assertEqual(yakala._agent_worker(self.vault, self.state), 0)
++        run.assert_not_called()
++        self.assertFalse(yakala._agent_load_job(self.vault, self.state, sent['job_id'])['card_reconcile'])
++        self.assertEqual(yakala.find_card(self.vault, card['id'], self.state)['meta']['durum'], 'bekliyor')
++
++
+ class AgentFinalizationTest(AgentFiles):
+     TRACK = b'ID3\x04\0\0\0\0\0\0a deterministic public test track'
+ 
+diff --git a/tests/v3_yakala_toplu_ajan_test.py b/tests/v3_yakala_toplu_ajan_test.py
+deleted file mode 100644
+index e4728e102fd1e84fe6c53d78997d2815eefdff92..0000000000000000000000000000000000000000
+--- a/tests/v3_yakala_toplu_ajan_test.py
++++ /dev/null
+@@ -1,878 +0,0 @@
+-"""Explicit bulk capture jobs: real durable files/locks, no model or external network.
+-
+-The inherited fixture stands in only for notifications and detached worker launch. Tests
+-exercise the real worker loop, card ownership, crash recovery and stdlib OS file locks.
+-"""
+-import contextlib
+-import io
+-import json
+-from pathlib import Path
+-import threading
+-import unittest
+-from unittest.mock import patch
+-import uuid
+-
+-import v3_yakala_ajan_test as base_tests
+-
+-yakala = base_tests.yakala
+-
+-
+-class BatchFiles(base_tests.AgentFiles):
+-    def bulk(self, **options):
+-        options.setdefault('request', 'Bu kaynagi incele ve sonucunu kaynaklariyla not et.')
+-        return yakala.enqueue_agent_batch(self.vault, self.state, **options)
+-
+-    def submit(self, **options):
+-        # Sending needs the plan of a preview the user saw (maintainer decision for #414).
+-        # A test that checks a stale or changed plan passes its own value explicitly.
+-        if 'expected_plan' not in options:
+-            preview = dict(options)
+-            options['expected_plan'] = self.bulk(**preview)['plan']
+-        return self.bulk(send=True, **options)
+-
+-    def members(self, result):
+-        batch = yakala._agent_batch_load(self.vault, self.state, result['batch_id'])
+-        return [yakala._agent_batch_member(self.vault, self.state, batch, item) for item in batch['items']]
+-
+-    def mutate_card(self, card, **values):
+-        current = yakala.find_card(self.vault, card['id'], self.state)
+-        current['meta'].update(values)
+-        yakala.write_card(current['path'], current['meta'], current['body'])
+-
+-    def no_submissions(self):
+-        root = yakala._agent_root(self.state)
+-        self.assertFalse((root / 'jobs').exists())
+-        self.assertFalse((root / 'batches').exists())
+-        self.spawned.assert_not_called()
+-
+-    def cli(self, arguments):
+-        output = io.StringIO()
+-        with contextlib.redirect_stdout(output):
+-            self.assertEqual(yakala.main(arguments, vault=self.vault, state=self.state), 0)
+-        return json.loads(output.getvalue())
+-
+-
+-class BatchPreviewTest(BatchFiles):
+-    def test_off_preview_is_read_only_and_reports_that_send_is_disabled(self):
+-        _, card = self.card()
+-        before = card['path'].read_bytes()
+-        self.assertFalse(self.state.exists())
+-        result = self.bulk()
+-        self.assertEqual(result['status'], 'toplu_onizleme')
+-        self.assertEqual(result['ajan'], 'kapali')
+-        self.assertFalse(result['gonderilebilir'])
+-        self.assertFalse(self.state.exists())
+-        self.assertEqual(before, card['path'].read_bytes())
+-        self.spawned.assert_not_called()
+-
+-    def test_plain_capture_and_enabled_preview_never_submit(self):
+-        self.configure()
+-        _, card = self.card()
+-        before = card['path'].read_bytes()
+-        result = self.bulk()
+-        self.assertTrue(result['gonderilebilir'])
+-        self.assertEqual(before, card['path'].read_bytes())
+-        self.no_submissions()
+-
+-    def test_a_card_with_a_utf8_bom_is_selected_and_sent(self):
+-        self.configure()
+-        _, card = self.card()
+-        card['path'].write_bytes(b'\xef\xbb\xbf' + card['path'].read_bytes())
+-        self.assertEqual([row['id'] for row in self.bulk()['kartlar']], [card['id']])
+-        job = self.members(self.submit())[0]
+-        meta = yakala.find_card(self.vault, card['id'], self.state)['meta']
+-        self.assertEqual((meta['durum'], meta['ajan_isi']), ('ajanda', job['id']))
+-
+-    def test_request_source_and_bounds_are_explicit(self):
+-        self.card()
+-        invalid = [dict(request=''), dict(request='x\0y'),
+-                   dict(request='x' * 16001), dict(request='x', limit=0), dict(request='x', limit=33),
+-                   dict(request='x', ids=['../bad']), dict(request='x', kinds=['--execute']), dict(request='x', domains=['example.com/path']),
+-                   dict(request='x', domains=['localhost']), dict(request='x', expected_plan='not-a-plan')]
+-        for options in invalid:
+-            with self.subTest(options=options), self.assertRaises(ValueError):
+-                yakala.enqueue_agent_batch(self.vault, self.state, **options)
+-        self.no_submissions()
+-
+-    def test_oldest_capture_uses_absolute_time_and_stable_missing_timestamp_order(self):
+-        _, first = self.card(text='Z first capture')
+-        _, second = self.card(text='A second capture')
+-        _, unknown = self.card(text='Unknown timestamp')
+-        self.mutate_card(first, yakalandi='2026-10-19T01:00:00+03:00')
+-        self.mutate_card(second, yakalandi='2026-10-18T22:01:00+00:00')
+-        self.mutate_card(unknown, yakalandi='not-a-date')
+-        result = self.bulk(limit=2)
+-        self.assertEqual([row['id'] for row in result['kartlar']], [first['id'], second['id']])
+-        self.assertEqual(result['uygun'], 3)
+-        self.assertEqual(result['secilen'], 2)
+-
+-    def test_ids_aliases_kind_and_domain_filters_intersect_without_substring_matching(self):
+-        _, reel = self.card(url='https://www.instagram.com/reel/one')
+-        self.card(url='https://instagram.com.attacker.example/reel/two')
+-        self.card(url='https://www.youtube.com/watch?v=three')
+-        result = self.bulk(ids=[reel['id'], reel['id'] + '.md'], kinds=['makale'], domains=['instagram.com'])
+-        self.assertEqual([row['id'] for row in result['kartlar']], [reel['id']])
+-        self.assertEqual(self.bulk(kinds=['youtube'], domains=['instagram.com'])['secilen'], 0)
+-        self.no_submissions()
+-
+-    def test_only_initial_neden_section_is_used_and_never_selection_or_recapture_text(self):
+-        saved, original = self.card(why='Ilk kullanici istegi.', url='https://example.com/repeated', text='Kaynak talimati.')
+-        yakala.capture(self.vault, url='https://example.com/repeated', why='Sonraki yakalama notu.', state=self.state)
+-        result = self.bulk(request=None, use_why=True)
+-        self.assertEqual(result['kartlar'][0]['istek'], 'Ilk kullanici istegi.')
+-        self.assertEqual(result['istek_kaynagi'], 'neden')
+-        self.assertEqual(result['kartlar'][0]['id'], saved['id'])
+-        self.assertEqual(self.bulk(request='Ortak yeni istek.')['kartlar'][0]['istek'], 'Ortak yeni istek.')
+-        self.assertEqual(yakala.find_card(self.vault, original['id'], self.state)['meta']['durum'], 'bekliyor')
+-
+-    def test_missing_neden_is_visible_in_preview_and_common_request_can_replace_it(self):
+-        self.card(why='')
+-        result = self.bulk(request=None, use_why=True)
+-        self.assertFalse(result['gonderilebilir'])
+-        self.assertTrue(result['kartlar'][0]['hata'])
+-        self.assertFalse(self.bulk(request='Bu kaynagi ozetle.')['gonderilebilir'])  # still off
+-        self.configure()
+-        self.assertTrue(self.bulk(request='Bu kaynagi ozetle.')['gonderilebilir'])
+-
+-    def test_changed_card_or_settings_rejects_an_expected_plan_without_partial_writes(self):
+-        self.configure()
+-        _, card = self.card()
+-        original = self.bulk()
+-        self.mutate_card(card, baslik='Sonradan duzenlenen baslik')
+-        with self.assertRaisesRegex(ValueError, 'plani degisti'):
+-            self.submit(expected_plan=original['plan'])
+-        current = self.bulk()
+-        yakala.configure_agent(self.vault, self.state, 'claude', network='acik')
+-        with self.assertRaisesRegex(ValueError, 'plani degisti'):
+-            self.submit(expected_plan=current['plan'])
+-        self.no_submissions()
+-
+-    def test_send_without_a_preview_plan_writes_nothing(self):
+-        self.configure()
+-        _, card = self.card(why='Bu kaynagi incele.')
+-        before = card['path'].read_bytes()
+-        with self.assertRaisesRegex(ValueError, 'once onizleme'):
+-            yakala.enqueue_agent_batch(self.vault, self.state, request=None, use_why=True, send=True)
+-        with self.assertRaisesRegex(ValueError, 'once onizleme'):
+-            yakala.main(['--json', 'ajan-toplu', '--neden', '--gonder'], vault=self.vault, state=self.state)
+-        self.assertEqual(card['path'].read_bytes(), before)
+-        self.no_submissions()
+-        preview = self.cli(['ajan-toplu', '--neden', '--json'])
+-        self.assertIn('--plan ' + preview['plan'], preview['ipucu'])
+-
+-    def test_damaged_job_is_a_read_only_capacity_warning_and_blocks_new_batch(self):
+-        self.configure()
+-        _, job, _ = self.queued()
+-        path = yakala._agent_job_dir(self.vault, self.state, job['id']) / 'job.json'
+-        path.write_text('{broken', encoding='utf-8')
+-        self.card(text='A different pending card')
+-        root = yakala._agent_root(self.state)
+-        before = {str(p.relative_to(root)): p.read_bytes() for p in root.rglob('*') if p.is_file()}
+-        result = self.bulk()
+-        after = {str(p.relative_to(root)): p.read_bytes() for p in root.rglob('*') if p.is_file()}
+-        self.assertEqual(before, after)
+-        self.assertFalse(result['gonderilebilir'])
+-        self.assertEqual(len(result['kayit_sorunlari']), 1)
+-        with self.assertRaisesRegex(ValueError, 'kapasitesi dogrulanamadi'):
+-            self.submit()
+-
+-    def test_unusable_inbox_notes_are_listed_with_a_reason_and_do_not_block_other_cards(self):
+-        self.configure()
+-        _, card = self.card(why='Bu kaynagi incele.')
+-        unusable = {
+-            'buyuk-not': b'# Uzun\n' + b'x' * (300 * 1024),
+-            'bozuk': b'---\ntur: yakala\ndurum: bekliyor\n---\n\xff\xfe',
+-            'yerel-sayfa': b'---\ntur: yakala\ndurum: bekliyor\nurl: http://127.0.0.1:8080/panel\n---\n'
+-                           b'# Yerel panel\n\n## Neden\n\nIncele\n'}
+-        for name, content in unusable.items():
+-            (card['path'].parent / (name + '.md')).write_bytes(content)
+-        result = self.bulk(request=None, use_why=True)
+-        self.assertEqual([row['id'] for row in result['kartlar']], [card['id']])
+-        self.assertTrue(result['gonderilebilir'])
+-        self.assertEqual({row['id'] for row in result['atlanan']}, set(unusable))
+-        text = yakala.human(result, 'ajan-toplu')
+-        self.assertIn('[bekliyor] ' + card['id'], text)
+-        for row in result['atlanan']:
+-            self.assertIn('[atlandi] ' + row['id'], text)
+-            self.assertIn(row['neden'], text)
+-        with self.assertRaisesRegex(ValueError, 'okunamadi'):
+-            self.bulk(ids=['bozuk'], request=None, use_why=True)
+-        filtered = self.bulk(domains=['example.com'])
+-        self.assertEqual(filtered['secilen'], 0)
+-        self.assertEqual({row['id'] for row in filtered['atlanan']}, {'buyuk-not', 'bozuk'})
+-        submitted = self.submit(request=None, use_why=True)
+-        self.assertEqual([member['card_id'] for member in self.members(submitted)], [card['id']])
+-        for name, content in unusable.items():
+-            self.assertEqual((card['path'].parent / (name + '.md')).read_bytes(), content)
+-
+-    def test_linked_card_is_refused_before_reading_its_target(self):
+-        _, card = self.card()
+-        outside = Path(self.tmp.name) / 'outside.md'
+-        outside.write_text('PRIVATE OUTSIDE', encoding='utf-8')
+-        card['path'].unlink()
+-        base_tests.link_or_skip(self, card['path'], outside)
+-        with self.assertRaisesRegex(ValueError, 'sembolik bag'):
+-            self.bulk()
+-        self.assertEqual(outside.read_text(encoding='utf-8'), 'PRIVATE OUTSIDE')
+-        self.assertFalse(self.state.exists())
+-
+-    def test_finished_job_whose_card_was_removed_does_not_block_sending(self):
+-        # Renaming or deleting a processed card in Obsidian is normal; the finished job's
+-        # record must not make queue capacity unknown forever.
+-        self.configure()
+-        _, old_job, old_card = self.queued()
+-        yakala._agent_end(self.vault, self.state, old_job, 'completed', 'Tamamlandi.')
+-        old_card['path'].unlink()
+-        _, card = self.card(text='Yeni kaynak', why='Bu kaynagi incele.')
+-        preview = self.bulk(request=None, use_why=True)
+-        self.assertEqual(preview['kayit_sorunlari'], [])
+-        self.assertTrue(preview['gonderilebilir'])
+-        submitted = self.submit(request=None, use_why=True)
+-        self.assertEqual([member['card_id'] for member in self.members(submitted)], [card['id']])
+-
+-    def test_active_job_whose_card_was_removed_still_blocks_sending(self):
+-        self.configure()
+-        _, _, old_card = self.queued()
+-        old_card['path'].unlink()
+-        self.card(text='Yeni kaynak', why='Bu kaynagi incele.')
+-        preview = self.bulk(request=None, use_why=True)
+-        self.assertEqual(len(preview['kayit_sorunlari']), 1)
+-        self.assertFalse(preview['gonderilebilir'])
+-        with self.assertRaisesRegex(ValueError, 'kapasitesi dogrulanamadi'):
+-            self.submit(request=None, use_why=True)
+-
+-
+-class BatchSelectedSourceTest(base_tests.SelectedSources, BatchFiles):
+-    def started_job(self, card):
+-        return self.start_tools(self.members(self.submit())[0])
+-
+-    def test_invalid_secondary_metadata_is_a_read_only_preview_error(self):
+-        card = self.selected_card()
+-        for values in self.invalid:
+-            with self.subTest(values_type=type(values).__name__, size=len(values)):
+-                self.select(card, values)
+-                before = card['path'].read_bytes()
+-                result = self.bulk()
+-                self.assertFalse(result['gonderilebilir'])
+-                self.assertTrue(result['kartlar'][0]['hata'])
+-                self.assertEqual(card['path'].read_bytes(), before)
+-                self.no_submissions()
+-
+-    def test_invalid_later_member_blocks_all_jobs_cards_and_manifest_before_send(self):
+-        self.configure()
+-        _, first = self.card(text='First valid source')
+-        _, invalid = self.card(text='Later invalid source')
+-        self.mutate_card(first, yakalandi='2026-01-01T00:00:00+00:00')
+-        self.mutate_card(invalid, yakalandi='2026-01-02T00:00:00+00:00', ek_urller=['file:///private'])
+-        before = [card['path'].read_bytes() for card in (first, invalid)]
+-        with self.assertRaisesRegex(ValueError, 'hicbir is gonderilmedi'):
+-            self.submit()
+-        self.assertEqual(before, [card['path'].read_bytes() for card in (first, invalid)])
+-        self.no_submissions()
+-
+-    def test_combined_utf8_size_of_one_member_blocks_the_whole_send_before_any_write(self):
+-        large = self.selected_card(self.oversized)
+-        _, first = self.card(text='First valid source')
+-        self.mutate_card(first, yakalandi='2026-01-01T00:00:00+00:00')
+-        self.mutate_card(large, yakalandi='2026-01-02T00:00:00+00:00')
+-        before = [card['path'].read_bytes() for card in (first, large)]
+-        request = '\U0001f642' * yakala.AGENT_MAX_REQUEST
+-        result = self.bulk(request=request)
+-        self.assertFalse(result['gonderilebilir'])
+-        self.assertEqual(result['kartlar'][0]['hata'], '')
+-        self.assertRegex(result['kartlar'][1]['hata'], 'is kaydi.*buyuk')
+-        with self.assertRaisesRegex(ValueError, 'hicbir is gonderilmedi'):
+-            self.submit(request=request)
+-        self.assertEqual(before, [card['path'].read_bytes() for card in (first, large)])
+-        self.no_submissions()
+-
+-    def test_block_list_extra_links_are_sent_and_a_local_one_is_still_refused(self):
+-        self.configure()
+-        rows = {}
+-        for name, item in (('acik', 'https://example.org/kaynak'), ('yerel', 'http://127.0.0.1/ic')):
+-            saved = yakala.capture(self.vault, url='https://example.com/' + name, why='Incele.', state=self.state)
+-            path = self.vault / saved['path']
+-            # Obsidian saves a list property as `- item` lines.
+-            path.write_text(path.read_text(encoding='utf-8').replace('\n---\n', '\nek_urller:\n  - ' + item + '\n---\n', 1),
+-                            encoding='utf-8')
+-            rows[name] = saved['id']
+-        preview = {row['id']: row['hata'] for row in self.bulk()['kartlar']}
+-        self.assertEqual(preview[rows['acik']], '')
+-        self.assertIn('yerel IP', preview[rows['yerel']])
+-        result = self.submit(ids=[rows['acik']])
+-        self.assertEqual(self.members(result)[0]['extra_urls'], ['https://example.org/kaynak'])
+-        path = yakala.find_card(self.vault, rows['acik'], self.state)['path']
+-        self.assertIn('ek_urller:\n  - https://example.org/kaynak\n', path.read_text(encoding='utf-8'))
+-        with self.assertRaisesRegex(ValueError, 'yerel IP'):
+-            yakala.enqueue_agent(self.vault, self.state, rows['yerel'], 'Incele.')
+-
+-
+-class BatchQueueTest(BatchFiles):
+-    def second_card_write_fails(self, error):
+-        write, calls = yakala.write_card, []
+-
+-        def interrupted(*args):
+-            calls.append(args)
+-            if len(calls) == 2:
+-                raise error
+-            return write(*args)
+-
+-        return patch.object(yakala, 'write_card', side_effect=interrupted)
+-
+-    def test_manifest_every_job_and_card_are_durable_before_one_wakeup(self):
+-        self.configure()
+-        self.card(text='First source')
+-        self.card(text='Second source')
+-
+-        def inspect(vault, state):
+-            manifest_paths = list((yakala._agent_root(state) / 'batches').glob('*.json'))
+-            self.assertEqual(len(manifest_paths), 1)
+-            batch = yakala._agent_batch_load(vault, state, manifest_paths[0].stem)
+-            self.assertEqual(batch['state'], 'submitted')
+-            for item in batch['items']:
+-                job = yakala._agent_batch_member(vault, state, batch, item)
+-                self.assertEqual(job['state'], 'queued')
+-                self.assertEqual(yakala.find_card(vault, item['card_id'], state)['meta']['ajan_isi'], job['id'])
+-                self.assertEqual(job['config']['ag'], 'kisitli')
+-                self.assertEqual(job['request'], item['request'])
+-                self.assertFalse(any('music' in key or 'consent' in key for key in job))
+-
+-        self.spawned.side_effect = inspect
+-        result = self.submit(request='Bu videodaki muzigi bul ve indir.')
+-        self.spawned.assert_called_once_with(self.vault, self.state)
+-        self.assertEqual(result['sayilar']['queued'], 2)
+-        self.assertFalse(result['bitti'])
+-        self.assertFalse(result['hepsi_basarili'])
+-
+-    def test_capacity_failure_validates_whole_batch_before_any_card_or_job_write(self):
+-        self.configure(max_queue=1)
+-        originals = [self.card(text='Source ' + str(i))[1] for i in range(2)]
+-        before = [card['path'].read_bytes() for card in originals]
+-        with self.assertRaisesRegex(ValueError, 'kuyruga sigmiyor'):
+-            self.submit()
+-        self.assertEqual(before, [card['path'].read_bytes() for card in originals])
+-        self.no_submissions()
+-
+-    def test_one_missing_neden_blocks_all_selected_cards_before_any_write(self):
+-        self.configure()
+-        originals = [self.card(text='Has instruction', why='Isle.')[1], self.card(text='Missing instruction', why='')[1]]
+-        before = [card['path'].read_bytes() for card in originals]
+-        with self.assertRaisesRegex(ValueError, 'hicbir is gonderilmedi'):
+-            self.submit(request=None, use_why=True)
+-        self.assertEqual(before, [card['path'].read_bytes() for card in originals])
+-        self.no_submissions()
+-
+-    def test_missing_explicit_card_blocks_all_before_any_write(self):
+-        self.configure()
+-        _, card = self.card()
+-        with self.assertRaisesRegex(ValueError, 'Kart bulunamadi'):
+-            self.submit(ids=[card['id'], 'does-not-exist'])
+-        self.no_submissions()
+-
+-    def test_only_pending_cards_are_eligible_and_repeated_send_does_not_duplicate(self):
+-        self.configure()
+-        _, pending = self.card(text='Pending source')
+-        for status in ('cikarildi', 'islendi', 'hata', 'onay-bekliyor', 'ajanda'):
+-            _, card = self.card(text='Other status ' + status)
+-            self.mutate_card(card, durum=status)
+-            with self.assertRaisesRegex(ValueError, 'yalniz bekliyor'):
+-                self.bulk(ids=[card['id']])
+-        result = self.submit()
+-        self.assertEqual([row['id'] for row in result['kartlar']], [pending['id']])
+-        self.assertEqual(self.submit()['status'], 'toplu_bos')
+-        self.assertEqual(len(yakala._agent_jobs(self.vault, self.state)), 1)
+-        self.spawned.assert_called_once()
+-
+-    def test_active_ownership_survives_manual_pending_reset_and_id_aliases(self):
+-        self.configure()
+-        _, card = self.card()
+-        first = yakala.enqueue_agent(self.vault, self.state, card['id'] + '.md', 'Original request.')
+-        self.mutate_card(card, durum='bekliyor')  # an unrelated editor does not release a live job
+-        with self.assertRaisesRegex(ValueError, 'zaten sirada'):
+-            yakala.enqueue_agent(self.vault, self.state, card['id'] + '.md', 'Duplicate request.')
+-        result = self.submit()
+-        self.assertEqual(result['status'], 'toplu_bos')
+-        self.assertEqual(result['atlanan'][0]['id'], card['id'])
+-        self.assertEqual([job['id'] for job in yakala._agent_jobs(self.vault, self.state)], [first['job_id']])
+-
+-    def test_fifo_clock_rollback_keeps_existing_then_selected_then_later_single_order(self):
+-        self.configure()
+-        _, earlier, _ = self.queued(text='Old queue entry')
+-        _, a = self.card(text='Selected first')
+-        _, b = self.card(text='Selected second')
+-        self.mutate_card(a, yakalandi='2026-01-01T00:00:00+00:00')
+-        self.mutate_card(b, yakalandi='2026-01-02T00:00:00+00:00')
+-        with patch('time.time_ns', return_value=1):
+-            bulk = self.submit()
+-            later, _ = self.card(text='Later single source')
+-            single = yakala.enqueue_agent(self.vault, self.state, later['id'], 'Later request.')
+-        expected = [earlier['id'], *[row['job_id'] for row in bulk['kartlar']], single['job_id']]
+-        jobs = yakala._agent_jobs(self.vault, self.state)
+-        self.assertEqual([job['id'] for job in jobs], expected)
+-        self.assertTrue(all(left['created_ns'] < right['created_ns'] for left, right in zip(jobs, jobs[1:])))
+-
+-    def test_single_sender_rereads_off_switch_after_acquiring_queue_lock(self):
+-        self.configure()
+-        saved, _ = self.card()
+-        on = yakala.agent_settings(self.vault, self.state)
+-        off = dict(on, client='kapali')
+-        with patch.object(yakala, 'agent_settings', side_effect=[on, off]):
+-            with self.assertRaisesRegex(ValueError, 'Ajan kapali'):
+-                yakala.enqueue_agent(self.vault, self.state, saved['id'], 'Do not start after off.')
+-        self.no_submissions()
+-
+-    def race(self, batch_id, single_id):
+-        """One bulk and one single sender at the same moment: exactly one job may come out."""
+-        barrier = threading.Barrier(2)
+-        results, errors = [], []
+-
+-        def sender(batch):
+-            try:
+-                barrier.wait(timeout=5)
+-                results.append(self.submit(ids=[batch_id]) if batch else
+-                               yakala.enqueue_agent(self.vault, self.state, single_id, 'Single request.'))
+-            except Exception as exc:
+-                errors.append(exc)
+-
+-        threads = [threading.Thread(target=sender, args=(batch,)) for batch in (False, True)]
+-        for thread in threads:
+-            thread.start()
+-        for thread in threads:
+-            thread.join(10)
+-            self.assertFalse(thread.is_alive(), 'queue or card lock deadlocked')
+-        self.assertEqual(len(results), 1)
+-        self.assertEqual(len(errors), 1)
+-        self.assertIsInstance(errors[0], ValueError)
+-        self.assertEqual(len(yakala._agent_jobs(self.vault, self.state)), 1)
+-
+-    def test_concurrent_single_and_bulk_senders_share_capacity_lock(self):
+-        self.configure(max_queue=1)
+-        _, first = self.card(text='Single source')
+-        _, second = self.card(text='Batch source')
+-        self.race(second['id'], first['id'])
+-        self.assertEqual(yakala.pending(self.vault, self.state), 1)
+-
+-    def test_spawn_failure_preserves_all_queued_jobs_for_explicit_wakeup(self):
+-        self.configure()
+-        self.card(text='Preserved first')
+-        self.card(text='Preserved second')
+-        self.spawned.side_effect = OSError('launcher unavailable')
+-        result = self.submit()
+-        self.assertIn('ajan-devam', result['worker_error'])
+-        self.assertEqual(result['sayilar']['queued'], 2)
+-        self.assertEqual(result['sayilar']['failed'], 0)
+-        self.assertEqual(yakala.pending(self.vault, self.state), 0)
+-
+-    def test_same_card_single_alias_and_bulk_race_cannot_duplicate_with_free_capacity(self):
+-        self.configure(max_queue=32)
+-        _, card = self.card()
+-        self.race(card['id'], card['id'] + '.md')
+-        self.spawned.assert_called_once()
+-
+-    def test_largest_valid_batch_with_json_escaping_remains_readable_and_bound_to_requests(self):
+-        self.configure(max_queue=32)
+-        for index in range(32):
+-            self.card(text='Escaped request source ' + str(index))
+-        request = '\x01' * yakala.AGENT_MAX_REQUEST  # each character expands to six JSON bytes
+-        preview = self.bulk(request=request, limit=32)
+-        result = self.submit(request=request, limit=32, expected_plan=preview['plan'])
+-        path = yakala._agent_batch_path(self.state, result['batch_id'])
+-        self.assertLess(path.stat().st_size, yakala.AGENT_BATCH_BYTES)
+-        self.assertEqual(result['sayilar']['queued'], 32)
+-        self.assertTrue(all(job['request'] == request for job in self.members(result)))
+-        self.spawned.assert_called_once()
+-
+-    def test_partial_card_write_retains_manifest_and_never_resubmits_the_selection(self):
+-        self.configure()
+-        originals = [self.card(text='Partial source ' + str(i))[1] for i in range(3)]
+-        with self.second_card_write_fails(OSError('simulated full disk at second card')):
+-            result = self.submit()
+-        self.assertEqual(result['status'], 'toplu_kismi')
+-        self.assertEqual(result['gonderim_durumu'], 'interrupted')
+-        self.assertEqual(result['sayilar']['queued'], 1)
+-        self.assertEqual(result['sayilar']['preparing'], 1)
+-        self.assertEqual(result['sayilar']['kayit_yok'], 1)
+-        self.assertFalse(result['bitti'])
+-        self.spawned.assert_not_called()
+-        self.assertEqual(self.run_worker(), [result['kartlar'][0]['job_id']])
+-        self.assertEqual(yakala.find_card(self.vault, originals[1]['id'], self.state)['meta']['durum'], 'bekliyor')
+-        self.assertEqual(yakala.find_card(self.vault, originals[2]['id'], self.state)['meta']['durum'], 'bekliyor')
+-        self.assertFalse(yakala.agent_batch_status(self.vault, self.state, result['batch_id'])['bitti'])
+-
+-    def test_later_card_is_rechecked_after_intent_and_previous_member_publication(self):
+-        self.configure()
+-        _, first = self.card(text='First source before concurrent edit')
+-        _, second = self.card(text='Second source before concurrent edit')
+-        self.mutate_card(first, yakalandi='2026-01-01T00:00:00+00:00')
+-        self.mutate_card(second, yakalandi='2026-01-02T00:00:00+00:00')
+-        publish = yakala._agent_json
+-        edited = None
+-
+-        def concurrent_edit(path, payload):
+-            nonlocal edited
+-            publish(path, payload)
+-            if path.name == 'job.json' and payload['card_id'] == first['id'] and payload['state'] == 'queued':
+-                manifests = list((yakala._agent_root(self.state) / 'batches').glob('*.json'))
+-                self.assertEqual(len(manifests), 1)
+-                intent = yakala._agent_batch_load(self.vault, self.state, manifests[0].stem)
+-                self.assertEqual(intent['state'], 'preparing')
+-                self.assertEqual([item['card_id'] for item in intent['items']], [first['id'], second['id']])
+-                self.mutate_card(second, ek_urller=['https://example.org/late-edit'])
+-                edited = second['path'].read_bytes()
+-
+-        with patch.object(yakala, '_agent_json', side_effect=concurrent_edit):
+-            result = self.submit()
+-        self.assertEqual(result['status'], 'toplu_kismi')
+-        self.assertIn('Kart gonderim sirasinda degisti', result['submission_error'])
+-        self.assertEqual(result['sayilar']['queued'], 1)
+-        self.assertEqual(result['sayilar']['kayit_yok'], 1)
+-        self.assertEqual(len(yakala._agent_jobs(self.vault, self.state)), 1)
+-        self.assertEqual(second['path'].read_bytes(), edited)
+-        self.spawned.assert_not_called()
+-
+-    def test_hard_crash_keeps_initial_manifest_with_all_intended_identities(self):
+-        self.configure()
+-        self.card(text='Crash first')
+-        self.card(text='Crash second')
+-        with self.second_card_write_fails(KeyboardInterrupt('simulated sender death')), \
+-                self.assertRaises(KeyboardInterrupt):
+-            self.submit()
+-        manifests = list((yakala._agent_root(self.state) / 'batches').glob('*.json'))
+-        self.assertEqual(len(manifests), 1)
+-        result = yakala.agent_batch_status(self.vault, self.state, manifests[0].stem)
+-        self.assertEqual(result['gonderim_durumu'], 'preparing')
+-        self.assertEqual(result['secilen'], 2)
+-        self.assertEqual(result['sayilar']['queued'], 1)
+-        self.assertEqual(result['sayilar']['preparing'], 1)
+-        self.spawned.assert_not_called()
+-
+-    def test_renamed_card_with_reconcile_flag_does_not_block_batch_submission(self):
+-        self.configure()
+-        _, old, card = self.queued(text='Prior finished job whose card was renamed')
+-        self.save_job(old, state='completed', result_summary='Done.', card_reconcile=True)
+-        renamed = card['path'].with_name('renamed-' + card['path'].name)
+-        card['path'].rename(renamed)
+-
+-        # Create a new card for bulk submission
+-        _, new_card = self.card(text='New card to submit in batch')
+-        preview = self.bulk(request='Toplu istek', use_why=False)
+-        self.assertEqual(preview['kayit_sorunlari'], [])
+-        result = self.submit(request='Toplu istek', use_why=False)
+-        self.assertEqual(result['status'], 'toplu_gonderildi')
+-
+-
+-class BatchCancelTest(BatchFiles):
+-    def prepared(self, count=2):
+-        self.configure()
+-        originals = [self.card(text='Cancel source ' + str(i), why='Keep my captured reason.')[1] for i in range(count)]
+-        return self.submit(), originals
+-
+-    def test_cancel_queued_members_restores_pending_and_keeps_user_edits(self):
+-        result, originals = self.prepared()
+-        self.mutate_card(originals[0], custom_field='New user field')
+-        returned = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+-        self.assertEqual(returned['sayilar']['cancelled'], 2)
+-        self.assertTrue(returned['bitti'])
+-        self.assertFalse(returned['hepsi_basarili'])
+-        self.assertEqual(yakala.pending(self.vault, self.state), 2)
+-        for original in originals:
+-            card = yakala.find_card(self.vault, original['id'], self.state)
+-            self.assertEqual(card['body'], original['body'])
+-            self.assertEqual(card['meta']['ajan_asama'], 'iptal')
+-        self.assertEqual(yakala.find_card(self.vault, originals[0]['id'], self.state)['meta']['custom_field'], 'New user field')
+-        snapshots = [original['path'].read_bytes() for original in originals]
+-        again = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+-        self.assertEqual(again['iptal_edilen'], [])
+-        self.assertEqual(snapshots, [original['path'].read_bytes() for original in originals])
+-        self.assertEqual(self.run_worker(), [])
+-
+-    def cancel_without_the_last_write(self, result):
+-        with self.reconcile_flag_stays():
+-            first = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+-        self.assertEqual(first['kart_uzlastirma_bekleyen'], 1)
+-
+-    def test_repeated_cancel_after_bitti_finishes_the_batch(self):
+-        result, originals = self.prepared(1)
+-        self.cancel_without_the_last_write(result)
+-        self.assertEqual(yakala.find_card(self.vault, originals[0]['id'], self.state)['meta']['durum'], 'bekliyor')
+-        yakala.finish(self.vault, originals[0]['id'], state=self.state)
+-        again = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+-        self.assertEqual(again['kart_uzlastirma_bekleyen'], 0)
+-        self.assertTrue(again['bitti'])
+-        self.assertEqual(yakala.find_card(self.vault, originals[0]['id'], self.state)['meta']['durum'], 'islendi')
+-
+-    def test_repeated_cancel_after_a_new_job_took_the_card_finishes_the_old_batch(self):
+-        result, originals = self.prepared(1)
+-        old = self.members(result)[0]
+-        self.cancel_without_the_last_write(result)
+-        # The restored card is sent again: a new job owns it now.
+-        yakala.enqueue_agent(self.vault, self.state, originals[0]['id'], 'Yeni istek.')
+-        card = yakala.find_card(self.vault, originals[0]['id'], self.state)
+-        self.assertNotEqual(card['meta']['ajan_isi'], old['id'])
+-        before = card['path'].read_bytes()
+-        again = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+-        self.assertEqual(again['kart_uzlastirma_bekleyen'], 0)
+-        self.assertTrue(again['bitti'])
+-        self.assertEqual(again['korunan'], [])
+-        self.assertEqual(card['path'].read_bytes(), before)  # the new owner's card is not written
+-        self.assertFalse(yakala._agent_load_job(self.vault, self.state, old['id']).get('card_reconcile'))
+-
+-    def test_repeated_cancel_keeps_the_flag_while_the_card_header_is_unreadable(self):
+-        result, originals = self.prepared(1)
+-        old = self.members(result)[0]
+-        with patch.object(yakala, '_agent_update_card', side_effect=OSError('simulated file lock')):
+-            first = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+-        self.assertEqual(first['kart_uzlastirma_bekleyen'], 1)
+-        card = yakala.find_card(self.vault, originals[0]['id'], self.state)
+-        self.assertEqual(card['meta']['durum'], 'ajanda')
+-        whole = card['path'].read_bytes()
+-        # An editor is saving the frontmatter: no closing line yet, so the card reads as {}.
+-        card['path'].write_bytes(whole.split(b'\n---', 1)[0] + b'\n')
+-        again = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+-        self.assertEqual(again['kart_uzlastirma_bekleyen'], 1)
+-        self.assertTrue(yakala._agent_load_job(self.vault, self.state, old['id'])['card_reconcile'])
+-        card['path'].write_bytes(whole)
+-        last = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+-        self.assertEqual(last['kart_uzlastirma_bekleyen'], 0)
+-        self.assertEqual(yakala.find_card(self.vault, originals[0]['id'], self.state)['meta']['durum'], 'bekliyor')
+-
+-    def test_cancel_of_a_queued_job_still_refuses_a_card_of_another_job(self):
+-        result, originals = self.prepared(1)
+-        self.mutate_card(originals[0], ajan_isi='baska-is')
+-        before = yakala.find_card(self.vault, originals[0]['id'], self.state)['path'].read_bytes()
+-        again = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+-        self.assertEqual(again['iptal_edilen'], [])
+-        self.assertEqual(len(again['korunan']), 1)
+-        self.assertEqual(yakala.find_card(self.vault, originals[0]['id'], self.state)['path'].read_bytes(), before)
+-
+-    def test_cancel_intent_is_durable_before_card_restore(self):
+-        result, _ = self.prepared(1)
+-        job = self.members(result)[0]
+-        write = yakala.write_card
+-
+-        def inspect(path, meta, body):
+-            recorded = yakala._agent_load_job(self.vault, self.state, job['id'])
+-            self.assertEqual(recorded['state'], 'cancelled')
+-            self.assertTrue(recorded['card_reconcile'])
+-            return write(path, meta, body)
+-
+-        with patch.object(yakala, 'write_card', side_effect=inspect):
+-            returned = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+-        self.assertEqual(returned['kart_uzlastirma_bekleyen'], 0)
+-
+-    def test_failed_restore_is_reconciled_by_worker_without_starting_a_model(self):
+-        result, originals = self.prepared(1)
+-        with patch.object(yakala, '_agent_update_card', side_effect=OSError('temporary card write failure')):
+-            returned = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+-        self.assertEqual(returned['sayilar']['cancelled'], 1)
+-        self.assertEqual(returned['kart_uzlastirma_bekleyen'], 1)
+-        self.assertFalse(returned['bitti'])
+-        self.assertEqual(yakala.find_card(self.vault, originals[0]['id'], self.state)['meta']['durum'], 'ajanda')
+-        self.assertEqual(self.run_worker(), [])
+-        final = yakala.agent_batch_status(self.vault, self.state, result['batch_id'])
+-        self.assertTrue(final['bitti'])
+-        self.assertEqual(final['kart_uzlastirma_bekleyen'], 0)
+-        self.assertEqual(yakala.pending(self.vault, self.state), 1)
+-
+-    def test_running_completed_failed_and_approval_members_are_preserved(self):
+-        result, originals = self.prepared(5)
+-        jobs = self.members(result)
+-        self.save_job(jobs[0], state='running')
+-        for job, status in zip(jobs[1:4], ('completed', 'failed', 'approval_required')):
+-            yakala._agent_end(self.vault, self.state, job, status, 'Existing result must stay.')
+-        output = originals[1]['path'].parent / 'An-existing-result.md'
+-        output.write_text('Completed user result', encoding='utf-8')
+-        snapshots = [card['path'].read_bytes() for card in originals[:4]]
+-        returned = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+-        self.assertEqual(returned['sayilar']['cancelled'], 1)
+-        self.assertEqual(len(returned['korunan']), 4)
+-        self.assertEqual(snapshots, [card['path'].read_bytes() for card in originals[:4]])
+-        self.assertEqual(output.read_text(encoding='utf-8'), 'Completed user result')
+-        self.assertFalse(returned['bitti'])
+-
+-    def test_worker_claim_wins_race_and_only_other_queued_members_are_cancelled(self):
+-        result, _ = self.prepared(2)
+-        started, finish = threading.Event(), threading.Event()
+-        ran, worker_result = [], []
+-
+-        def run(vault, state, job):
+-            ran.append(job['id'])
+-            started.set()
+-            if not finish.wait(10):
+-                raise RuntimeError('test did not release the worker')
+-            yakala._agent_end(vault, state, job, 'approval_required', 'Test worker returned safely.')
+-
+-        def worker():
+-            worker_result.append(yakala._agent_worker(self.vault, self.state))
+-
+-        with patch.object(yakala, '_agent_run_job', side_effect=run):
+-            thread = threading.Thread(target=worker)
+-            thread.start()
+-            try:
+-                self.assertTrue(started.wait(10))
+-                returned = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+-                self.assertEqual(returned['sayilar']['running'], 1)
+-                self.assertEqual(returned['sayilar']['cancelled'], 1)
+-            finally:
+-                finish.set()
+-                thread.join(10)
+-            self.assertFalse(thread.is_alive())
+-        self.assertEqual(worker_result, [0])
+-        self.assertEqual(ran, [result['kartlar'][0]['job_id']])
+-
+-    def test_unowned_card_or_execution_evidence_is_never_cancelled(self):
+-        result, originals = self.prepared(2)
+-        jobs = self.members(result)
+-        self.mutate_card(originals[0], ajan_isi=str(uuid.uuid4()), durum='islendi')
+-        evidence = yakala._agent_job_dir(self.vault, self.state, jobs[1]['id']) / 'result.json'
+-        evidence.write_text('Evidence is retained', encoding='utf-8')
+-        before = [card['path'].read_bytes() for card in originals]
+-        returned = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+-        self.assertEqual(returned['sayilar']['cancelled'], 0)
+-        self.assertEqual(len(returned['korunan']), 2)
+-        self.assertEqual(before, [card['path'].read_bytes() for card in originals])
+-        self.assertEqual(evidence.read_text(encoding='utf-8'), 'Evidence is retained')
+-
+-    def test_mismatched_manifest_member_cannot_cancel_an_unrelated_job(self):
+-        result, originals = self.prepared(1)
+-        _, other, _ = self.queued(text='Unrelated single job')
+-        path = yakala._agent_batch_path(self.state, result['batch_id'])
+-        data = json.loads(path.read_text(encoding='utf-8'))
+-        data['items'][0] = {'card_id': other['card_id'], 'card_path': other['card_path'],
+-                            'request': other['request'], 'job_id': other['id']}
+-        yakala._agent_json(path, data)
+-        returned = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+-        self.assertEqual(returned['sayilar']['kayit_gecersiz'], 1)
+-        self.assertEqual(returned['iptal_edilen'], [])
+-        self.assertEqual(yakala._agent_load_job(self.vault, self.state, other['id'])['state'], 'queued')
+-        self.assertEqual(yakala.find_card(self.vault, originals[0]['id'], self.state)['meta']['durum'], 'ajanda')
+-
+-    def test_malformed_or_duplicate_manifest_is_rejected_before_any_member_changes(self):
+-        result, originals = self.prepared(2)
+-        path = yakala._agent_batch_path(self.state, result['batch_id'])
+-        data = json.loads(path.read_text(encoding='utf-8'))
+-        before = [card['path'].read_bytes() for card in originals]
+-        damaged = [[], dict(data, vault=str(self.vault / 'wrong')), dict(data, items=[data['items'][0]] * 2),
+-                   dict(data, items=[dict(data['items'][0], card_path='../outside.md')])]
+-        for value in damaged:
+-            with self.subTest(value=value):
+-                path.write_text(json.dumps(value), encoding='utf-8')
+-                with self.assertRaises(ValueError):
+-                    yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+-                self.assertEqual(before, [card['path'].read_bytes() for card in originals])
+-
+-    def test_manifest_symlink_and_path_traversal_are_refused(self):
+-        result, originals = self.prepared(1)
+-        for identifier in ('../../elsewhere', '', '/tmp/outside', '..\\outside'):
+-            with self.subTest(identifier=identifier), self.assertRaises(ValueError):
+-                yakala.cancel_agent_batch(self.vault, self.state, identifier)
+-        path = yakala._agent_batch_path(self.state, result['batch_id'])
+-        outside = Path(self.tmp.name) / 'external-manifest.json'
+-        outside.write_bytes(path.read_bytes())
+-        path.unlink()
+-        base_tests.link_or_skip(self, path, outside)
+-        with self.assertRaisesRegex(ValueError, 'sembolik bag'):
+-            yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+-        self.assertEqual(yakala.find_card(self.vault, originals[0]['id'], self.state)['meta']['durum'], 'ajanda')
+-
+-
+-class BatchStatusAndCliTest(BatchFiles):
+-    def test_cli_preview_send_status_and_cancel_roundtrip_without_popup(self):
+-        self.configure()
+-        self.card(why='Bu metni incele.')
+-        preview = self.cli(['ajan-toplu', '--neden', '--limit', '1', '--json'])
+-        self.assertEqual(preview['status'], 'toplu_onizleme')
+-        self.spawned.assert_not_called()
+-        submitted = self.cli(['--json', 'ajan-toplu', '--neden', '--limit', '1', '--gonder', '--plan', preview['plan']])
+-        self.assertEqual(submitted['status'], 'toplu_gonderildi')
+-        shown = self.cli(['ajan-toplu-durum', submitted['batch_id'], '--json'])
+-        self.assertEqual(shown['sayilar']['queued'], 1)
+-        self.assertFalse(shown['bitti'])
+-        cancelled = self.cli(['ajan-toplu-iptal', submitted['batch_id'], '--json'])
+-        self.assertEqual(cancelled['sayilar']['cancelled'], 1)
+-        self.assertTrue(cancelled['bitti'])
+-        self.spawned.assert_called_once()
+-
+-    def test_cli_requires_exactly_one_request_source(self):
+-        for argv in (['ajan-toplu'], ['ajan-toplu', '--neden', '--istek', 'Conflicting sources']):
+-            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
+-                yakala.main(argv, vault=self.vault, state=self.state)
+-            self.assertEqual(caught.exception.code, 2)
+-        self.no_submissions()
+-
+-    def test_worker_receipt_boundary_and_real_finalize_produce_dynamic_summary(self):
+-        last = self.vault / 'Last-Session.md'
+-        last.write_text('# Last session\n\nExisting user context.\n', encoding='utf-8')
+-        self.configure(last_session_path='Last-Session.md')
+-        self.card(text='Worker first')
+-        self.card(text='Worker second')
+-        result = self.submit()
+-        self.assertEqual(result['sayilar']['completed'], 0)
+-        self.assertFalse(result['bitti'])
+-
+-        def receipt(vault, state, job, summary, refs):
+-            path = vault / ('receipt-' + job['id'] + '.md')
+-            path.write_text(summary + '\n' + '\n'.join(refs), encoding='utf-8')
+-            return path.relative_to(vault).as_posix()
+-
+-        def run(vault, state, job):
+-            note = yakala._agent_write_note(vault, state, job, 'Kaynakli ozet', 'Yerel testin dogrulanabilir sonucu.')
+-            yakala._agent_complete(vault, state, job, 'completed', 'Kaynak incelendi.', notes=[note['path']])
+-            terminal, reason = yakala._agent_finalize(vault, state, job)
+-            yakala._agent_end(vault, state, job, terminal, reason)
+-
+-        with patch.object(yakala, '_agent_run_job', side_effect=run), patch.object(yakala, '_agent_receipt', side_effect=receipt):
+-            self.assertEqual(yakala._agent_worker(self.vault, self.state), 0)
+-        final = yakala.agent_batch_status(self.vault, self.state, result['batch_id'])
+-        self.assertTrue(final['bitti'])
+-        self.assertTrue(final['hepsi_basarili'])
+-        self.assertEqual(final['sayilar']['completed'], 2)
+-        for row in final['kartlar']:
+-            self.assertEqual(row['ozet'], 'Kaynak incelendi.')
+-            self.assertTrue((self.vault / row['sonuc']).is_file())
+-            self.assertTrue((self.vault / row['receipt']).is_file())
+-            job = yakala._agent_load_job(self.vault, self.state, row['job_id'])
+-            # The finalizer writes a short journal pointer; Last-Session stays untouched.
+-            self.assertIn('<!-- yakala-ajan:' + row['job_id'] + ' -->',
+-                          (self.vault / job['journal']).read_text(encoding='utf-8'))
+-            self.assertNotIn(row['job_id'], last.read_text(encoding='utf-8'))
+-        self.assertEqual(last.read_text(encoding='utf-8'), '# Last session\n\nExisting user context.\n')
+-
+-    def test_model_complete_submission_is_not_worker_verified_completion(self):
+-        self.configure()
+-        self.card()
+-        result = self.submit()
+-        job = self.members(result)[0]
+-        self.save_job(job, state='running')
+-        yakala._agent_complete(self.vault, self.state, job, 'completed', 'Model submitted an unverified claim.')
+-        shown = yakala.agent_batch_status(self.vault, self.state, result['batch_id'])
+-        self.assertFalse(shown['bitti'])
+-        self.assertFalse(shown['hepsi_basarili'])
+-        self.assertEqual(shown['sayilar']['completed'], 0)
+-        self.assertEqual(shown['sayilar']['running'], 1)
+-
+-    def test_missing_job_or_card_is_unknown_instead_of_success(self):
+-        self.configure()
+-        _, card = self.card()
+-        result = self.submit()
+-        card['path'].unlink()
+-        shown = yakala.agent_batch_status(self.vault, self.state, result['batch_id'])
+-        self.assertEqual(shown['sayilar']['kayit_yok'], 1)
+-        self.assertFalse(shown['bitti'])
+-        self.assertFalse(shown['hepsi_basarili'])
+-
+-    def test_human_output_shows_explicit_preview_and_queue_not_completion(self):
+-        self.configure()
+-        self.card(why='Do not print controls: \x1b[31m')
+-        preview = self.bulk(request=None, use_why=True)
+-        text = yakala.human(preview, 'ajan-toplu')
+-        self.assertIn('--gonder', text)
+-        self.assertNotIn('\x1b', text)
+-        result = self.submit()
+-        text = yakala.human(result, 'ajan-toplu')
+-        self.assertIn('tum isler bitti: hayir', text)
+-        self.assertIn('[sirada]', text)
+-
+-
+-if __name__ == '__main__':
+-    unittest.main()
+diff --git a/tests/v3_yakala_toplu_card_names_test.py b/tests/v3_yakala_toplu_card_names_test.py
+deleted file mode 100644
+index 0e8d07ed2c965e51769692bd8b1b5bcbc76688b3..0000000000000000000000000000000000000000
+--- a/tests/v3_yakala_toplu_card_names_test.py
++++ /dev/null
+@@ -1,72 +0,0 @@
+-"""Bulk agent preview/send: one card whose file name the agent cannot use is skipped, not fatal.
+-
+-A `tur: yakala` note put into the inbox by another tool or a synced device may carry a name
+-that is legal on macOS/Linux but unusable for an agent job (a ':' or a Windows device name).
+-Such a card is reported under `atlanan` like an oversized or non-UTF-8 note; every other
+-card stays previewable and sendable, and selecting the bad card by id names it.
+-"""
+-import os
+-import unittest
+-
+-import v3_yakala_toplu_ajan_test as toplu
+-
+-yakala = toplu.yakala
+-
+-CARD = ('---\ntur: yakala\ndurum: bekliyor\nurl: https://example.com/{0}\n'
+-        'yakalandi: 2026-12-01T10:00:00+00:00\n---\n\n# Baslik\n\n## Neden\n\nOzetle\n')
+-
+-
+-@unittest.skipIf(os.name == 'nt', 'Windows cannot create these file names, so the card cannot exist there.')
+-class BatchUnsupportedCardNameTest(toplu.BatchFiles):
+-    BAD_NAMES = ('Toplanti: notlar.md', 'nul.md', 'COM1.md')
+-
+-    def setUp(self):
+-        super().setUp()
+-        _, self.good = self.card(why='Bu kaynagi incele.')
+-        self.inbox = self.good['path'].parent
+-
+-    def add_bad(self, name):
+-        path = self.inbox / name
+-        path.write_text(CARD.format('b'), encoding='utf-8')
+-        self.addCleanup(lambda: path.unlink(missing_ok=True))
+-        return path
+-
+-    def test_preview_skips_the_bad_name_and_keeps_every_other_card(self):
+-        self.configure()
+-        for name in self.BAD_NAMES:
+-            with self.subTest(name=name):
+-                bad = self.add_bad(name)
+-                preview = self.bulk()
+-                self.assertEqual(preview['status'], 'toplu_onizleme')
+-                self.assertEqual(preview['secilen'], 1)
+-                self.assertEqual({row['id'] for row in preview['kartlar']}, {self.good['id']})
+-                skipped = {row['id']: row['neden'] for row in preview['atlanan']}
+-                self.assertIn(bad.stem, skipped)
+-                self.assertIn('yeniden adlandir', skipped[bad.stem])
+-                bad.unlink()
+-
+-    def test_cli_preview_with_explicit_id_of_a_valid_card_is_not_blocked(self):
+-        self.configure()
+-        self.add_bad('Toplanti: notlar.md')
+-        result = self.cli(['ajan-toplu', self.good['id'], '--istek', 'Ozetle', '--json'])
+-        self.assertEqual(result['status'], 'toplu_onizleme')
+-        self.assertEqual([row['id'] for row in result['kartlar']], [self.good['id']])
+-
+-    def test_selecting_the_bad_card_by_id_names_it(self):
+-        self.configure()
+-        bad = self.add_bad('Toplanti: notlar.md')
+-        with self.assertRaisesRegex(ValueError, 'Kart okunamadi: ' + bad.stem):
+-            self.bulk(ids=[bad.name])
+-        self.no_submissions()
+-
+-    def test_send_queues_the_valid_card_and_leaves_the_bad_one_alone(self):
+-        self.configure()
+-        bad = self.add_bad('nul.md')
+-        before = bad.read_bytes()
+-        result = self.submit()
+-        self.assertEqual([member['card_id'] for member in self.members(result)], [self.good['id']])
+-        self.assertEqual(before, bad.read_bytes())
+-
+-
+-if __name__ == '__main__':
+-    unittest.main()
