@@ -12,6 +12,7 @@ Güvenlik sınırı değildir. Dosya yazmaz, ağ ve model çağrısı yapmaz.
     python3 duvar.py durum --kurallar <Kurallar.md>
 """
 import argparse
+import base64
 import json
 import os
 from pathlib import Path
@@ -48,6 +49,20 @@ HEREDOC = re.compile(r"""^(?P<bas>[^\n]*?)(?<!<)<<(?!<)(?P<sekme>-)?[ \t]*"""
                      r"""(?:(?P<tirnak>['"])(?P<son>[^\n]{1,80}?)(?P=tirnak)|\\?(?P<yalin>[^\s'"\\`;|&<>()]+))"""
                      r"""(?P<kalan>[^\n]*)\n.*?^(?(sekme)\t*)(?:(?P=son)|(?P=yalin))\r?$""", re.DOTALL | re.MULTILINE)
 PS_METIN = re.compile(r"@(['\"])[ \t]*\n.*?\n\1@", re.DOTALL)
+PS_ENC_FLAG = re.compile(
+    r'^-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)$',
+    re.IGNORECASE,
+)
+
+
+def _decode_ps_encoded(value):
+    compact = re.sub(r'\s+', '', value)
+    if not compact:
+        return None
+    try:
+        return base64.b64decode(compact, validate=True).decode('utf-16le').removeprefix('\ufeff')
+    except ValueError:
+        return None
 # Codex yaması: içerik '+', '-' ya da boşlukla başlar, başlık satırıyla karışmaz. Silme kod yazmak değildir;
 # taşınan dosyanın eski yolu da silinir, o yüzden yalnız 'Move to' yolu sayılır.
 YAMA_YOLU = re.compile(r'^\*\*\* (?:Add File|Update File|Move to):(?!.*\n\*\*\* Move to:)(.+)$', re.MULTILINE)
@@ -413,10 +428,22 @@ def kabuk_nedeni(komut, cwd, acik, kasa, serbest=(), powershell=False, derinlik=
                     return neden
             if ad in KABUK and derinlik < 3:
                 ps = ad in ('pwsh', 'powershell')  # -Command kalan bütün sözcükleri alır
-                for i, a in enumerate(argumanlar[:-1]):
+                for i, a in enumerate(argumanlar):
                     if ps and re.fullmatch(r'-f(?:ile)?|.*\.ps1', a, re.IGNORECASE):
                         break  # kalanı betiğin kendi argümanıdır
-                    # -exec bypass ve -ec <base64> komut metni değildir
+                    if ps:
+                        flag, sep, attached = a.partition(':')
+                        if PS_ENC_FLAG.match(flag):
+                            raw = attached if sep else (argumanlar[i + 1] if i + 1 < len(argumanlar) else '')
+                            ic = _decode_ps_encoded(raw)
+                            if ic is not None:
+                                neden = kabuk_nedeni(ic, cwd, acik, kasa, serbest, True, derinlik + 1)
+                                if neden:
+                                    return neden
+                            break
+                    if i + 1 >= len(argumanlar):
+                        break
+                    # -exec bypass komut metni değildir
                     if (len(a) > 1 and '-command'.startswith(a.lower())) if ps else re.fullmatch(r'-[a-z]*c', a, re.IGNORECASE):
                         ic = ' '.join(argumanlar[i + 1:]) if ps else argumanlar[i + 1]
                         neden = kabuk_nedeni(ic, cwd, acik, kasa, serbest, ps, derinlik + 1)
