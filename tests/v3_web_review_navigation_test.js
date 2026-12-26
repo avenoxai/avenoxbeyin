@@ -39,7 +39,7 @@ const document = {
   addEventListener(name, handler) { this[name] = handler; },
 };
 const pending = [];
-const fetch = url => url === '/api/durum'
+const fetch = url => url === './api/durum'
   ? Promise.resolve({ ok: true, json: async () => ({ kasa: 'sentetik' }) })
   : new Promise((resolve, reject) => pending.push({ url, resolve, reject }));
 vm.runInNewContext(fs.readFileSync(0, 'utf8'), { Node: Element, window, document, fetch });
@@ -58,7 +58,7 @@ function respond(request, data) {
   request.resolve({ ok: true, json: async () => data });
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
-const route = '/api/gozden-gecir';
+const route = './api/gozden-gecir';
 const inbox = get('gozden-inbox');
 const preview = get('gozden-onizleme');
 
@@ -79,7 +79,7 @@ async function test() {
   const topic = get('gozden-konular').children[0];
   const button = topic.children[1].children[0];
   button.events.get('click')();
-  const oldPreview = next('/api/kayit?id=current');
+  const oldPreview = next('./api/kayit?id=current');
   navigate('#arama');
   respond(oldPreview, { baslik: 'Late', kaynak: 'notes/current.md', metin: 'Late preview' });
   await flush();

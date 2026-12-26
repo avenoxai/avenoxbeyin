@@ -51,21 +51,21 @@ const document = {
   addEventListener(name, handler) { this[name] = handler; },
 };
 const answers = {
-  '/api/durum': { kasa: 'sentetik' },
-  '/api/gorevler': {
+  './api/durum': { kasa: 'sentetik' },
+  './api/gorevler': {
     durumlar: ['active', 'done'], toplam: 8, eski: 0, kisaltildi: false, acik_sayilari: { toplam: 7, aktif: 7, engellenmis: 0 },
     gorevler: [task('tarihsiz', ''), task('yarin', day(1)), task('eski', day(-400)), task('bitmis', day(0), false),
       task('dun', day(-1) + 'T23:30:00Z'), task('bugun', day(0)), task('okunmaz', '03.04.2026'), task('olmayan', '2026-02-31')],
   },
-  '/api/makbuzlar': { gun: 14, toplam: 4, makbuzlar: ['bir', 'iki', 'üç', 'dört'].map(ozet => ({ ozet, zaman: '' })) },
-  '/api/kayit?id=olmayan': { baslik: 'olmayan', kaynak: 'tasks/olmayan.md', metin: 'Tam metin' },
+  './api/makbuzlar': { gun: 14, toplam: 4, makbuzlar: ['bir', 'iki', 'üç', 'dört'].map(ozet => ({ ozet, zaman: '' })) },
+  './api/kayit?id=olmayan': { baslik: 'olmayan', kaynak: 'tasks/olmayan.md', metin: 'Tam metin' },
 };
 const asked = [];
 const waiting = {};
 const fetch = url => {
   asked.push(url);
   const reply = json => ({ ok: true, status: 200, json: async () => json });
-  if (url.startsWith('/api/ara')) { return new Promise(resolve => { waiting[url] = json => resolve(reply(json)); }); }
+  if (url.startsWith('./api/ara')) { return new Promise(resolve => { waiting[url] = json => resolve(reply(json)); }); }
   return Promise.resolve(reply(answers[url]));
 };
 // Let a reply arrive between a keypress and the next search without racing a real clock.
@@ -79,7 +79,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
   document.DOMContentLoaded();
   await settle();
   // The slow doctor check belongs to the cockpit; the home page does not wait for it.
-  assert.deepEqual(asked.sort(), ['/api/durum', '/api/gorevler', '/api/makbuzlar']);
+  assert.deepEqual(asked.sort(), ['./api/durum', './api/gorevler', './api/makbuzlar']);
   const rows = get('bugun-gorevler').children;
   assert.deepEqual(rows.map(row => row.children[0].children[0].textContent), ['bugun', 'dun', 'eski', 'yarin', 'tarihsiz']);
   assert.match(rows[0].text(), /Bugün/);
@@ -89,7 +89,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
   assert.equal(get('bugun-makbuzlar').children.length, 3);
 
   // A date the page cannot read is shown as written: 03.04 is not guessed to be the 4th of March.
-  answers['/api/gorevler'].gorevler = [task('okunmaz', '03.04.2026'), task('olmayan', '2026-02-31')];
+  answers['./api/gorevler'].gorevler = [task('okunmaz', '03.04.2026'), task('olmayan', '2026-02-31')];
   window.hashchange();
   await settle();
   assert.match(get('bugun-gorevler').text(), /okunmaz \| bitiş 03\.04\.2026.*olmayan \| bitiş 2026-02-31/);
@@ -102,7 +102,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
   document.visibilitychange();
   assert.notEqual(get('bugun-tarih').textContent, 'dün');
   await settle();
-  assert.deepEqual(asked, ['/api/gorevler', '/api/makbuzlar']);
+  assert.deepEqual(asked, ['./api/gorevler', './api/makbuzlar']);
 
   rows[1].children[0].handlers.click();
   await settle();
@@ -118,14 +118,14 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
   type('ka'); tick();
   type('kapak'); tick();
   assert.equal(get('bugun-isler').hidden, true);
-  waiting['/api/ara?q=kapak'](found('yeni'));
+  waiting['./api/ara?q=kapak'](found('yeni'));
   await settle();
   get('bugun-sonuclar').children[0].children[0].focus();
   type('kapakl'); tick();
-  waiting['/api/ara?q=kapakl'](found('yeni'));
+  waiting['./api/ara?q=kapakl'](found('yeni'));
   await settle();
   assert.equal(document.activeElement, get('bugun-sorgu'));  // the focused row was replaced
-  waiting['/api/ara?q=ka'](found('eski'));
+  waiting['./api/ara?q=ka'](found('eski'));
   await settle();
   assert.match(get('bugun-sonuclar').text(), /^yeni \|.*<b>$/);
   press('ArrowDown');
@@ -139,22 +139,22 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
   assert.equal(document.activeElement, input);
   tick();
   type('izmir');
-  waiting['/api/ara?q=iz'](found('İznik'));
+  waiting['./api/ara?q=iz'](found('İznik'));
   await settle();
   assert.equal(get('bugun-sonuclar').children.length, 0);
   press('Enter');
-  waiting['/api/ara?q=izmir'](found('İzmir'));
+  waiting['./api/ara?q=izmir'](found('İzmir'));
   tick();
   await settle();
   assert.match(get('bugun-sonuclar').text(), /İzmir/);
-  assert.equal(asked.filter(url => url === '/api/ara?q=izmir').length, 1);
+  assert.equal(asked.filter(url => url === './api/ara?q=izmir').length, 1);
 
   // Eşitle must refresh the results currently on screen, even when the query has not changed.
-  answers['/api/esitle'] = { durum: 'succeeded', dizinlenen: 1, cakisma: 0 };
+  answers['./api/esitle'] = { durum: 'succeeded', dizinlenen: 1, cakisma: 0 };
   await get('esitle').handlers.click();
   assert.equal(get('bugun-sonuclar').children.length, 0);
   tick();
-  waiting['/api/ara?q=izmir']({ sonuclar: [] });
+  waiting['./api/ara?q=izmir']({ sonuclar: [] });
   await settle();
   assert.match(get('bugun-sonuc-notu').textContent, /Sonuç yok/);
   type(''); tick();

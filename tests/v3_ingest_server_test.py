@@ -1,5 +1,6 @@
 """Unit tests for mobile / external ingest server (Issue #288 Item 4)."""
 from datetime import datetime, timedelta, timezone
+from http.client import HTTPMessage
 from io import BytesIO
 import json
 import os
@@ -637,7 +638,9 @@ class IngestServerTest(unittest.TestCase):
         handler = object.__new__(ingest_server.IngestHandler)
         handler.path = '/ingest'
         handler.vault = self.vault
-        handler.headers = {'Content-Type': content_type, 'Content-Length': str(len(body))}
+        handler.headers = HTTPMessage()
+        handler.headers['Content-Type'] = content_type
+        handler.headers['Content-Length'] = str(len(body))
         handler._send_json = Mock()
         with BytesIO(body) as handler.rfile:
             handler.do_POST()
