@@ -1515,6 +1515,14 @@ class SharedWordCountTest(unittest.TestCase):
                                   for f in report['findings']}, expected)
                 self.assertEqual(len(report['findings']), len(expected))
 
+    def test_a_pair_without_supersedes_builds_no_path(self):
+        older, newer = (audit_module._candidate(Path(name), name, {'title': 'Fırın', 'created': day}, 'kil sır fırın ısı raf sepet')
+                        for name, day in (('a.md', '2026-01-01'), ('b.md', '2026-01-02')))
+        with mock.patch.object(audit_module, 'Path', side_effect=AssertionError('a path for nothing')):
+            self.assertEqual(audit_module._evaluate_pair(older, newer, .6, 5)['type'], 'near_duplicate')
+        newer['supersedes'] = ['a']
+        self.assertIsNone(audit_module._evaluate_pair(older, newer, .6, 5))
+
     def test_pairs_that_only_share_common_words_take_no_memory(self):
         common = ' '.join(f'ortak{k}q' for k in range(6))
         notes = [audit_module._candidate(Path(f'n{i}.md'), f'n{i}.md', {'title': f'Not {i}'},

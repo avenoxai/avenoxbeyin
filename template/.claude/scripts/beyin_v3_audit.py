@@ -550,8 +550,7 @@ def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict 
             older, newer = b, a
 
     # If newer note explicitly supersedes older note, it is already resolved
-    older_stem = Path(older['path']).stem
-    if any(ref in (older['path'], older_stem) for ref in newer.get('supersedes', [])):
+    if any(ref in (older['path'], Path(older['path']).stem) for ref in newer.get('supersedes', [])):
         return None
 
     # A path tie-break keeps output stable but cannot establish a change over time.
