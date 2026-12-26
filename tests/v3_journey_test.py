@@ -346,7 +346,9 @@ class JourneyMonthlyCountsTest(unittest.TestCase):
             '# Journal\n\n## {{TODAY}}\nŞablon başlık sayılmaz.\n\n'
             '## 2026-08-14 — 2026-07-01 toplantısının sonucu\nİlk gözlem.\n\n'
             '```markdown\n## 2026-07-01\nKod bloğu içi sayılmaz.\n```\n\n'
-            '## 2026-09-22 — 2026-10-05 için hazırlık\nİkinci gözlem.\n',
+            '## 2026-09-22 — 2026-10-05 için hazırlık\nİkinci gözlem.\n\n'
+            '## 21/09/2026\nÜçüncü.\n\n## 20-09-2026 Pazar\nDördüncü.\n\n## 19.09.2026\nBeşinci.\n\n'
+            '## 18/09-2026 ve 917/09/2026\nTarih değil.\n',
             encoding='utf-8',
         )
         (comp / 'Threads.md').write_text(
@@ -364,7 +366,8 @@ class JourneyMonthlyCountsTest(unittest.TestCase):
         self.assertEqual(by_month['2026-08']['journal_entries'], 1)
         self.assertEqual(by_month['2026-08']['closed_threads'], 1)
         self.assertEqual(by_month['2026-09']['completed_tasks'], 1)
-        self.assertEqual(by_month['2026-09']['journal_entries'], 1)
+        self.assertEqual(by_month['2026-09']['journal_entries'], 4)
+        self.assertEqual(payload['omitted']['undated']['journal_entries'], 1)
         self.assertEqual(by_month['2026-09']['notes'], 0)
         self.assertEqual(by_month['2026-10']['closed_threads'], 1)
 
