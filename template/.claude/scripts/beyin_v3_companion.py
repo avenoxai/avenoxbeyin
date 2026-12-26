@@ -2580,6 +2580,24 @@ def project_rule_record(store, rules_project, budget=200000):
 
 
 CODEX_HOOKS_MAX_BYTES = 1024 * 1024
+PERSON_FACTS_MAX_BYTES = 1024 * 1024
+
+
+def _person_facts_text(path):
+    """Read a regular person note of bounded size for frontmatter facts."""
+    info = os.lstat(path)
+    if not stat.S_ISREG(info.st_mode) or info.st_size > PERSON_FACTS_MAX_BYTES:
+        return None
+    flags = (os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0)
+             | getattr(os, 'O_NOFOLLOW', 0))
+    with open(os.open(path, flags), 'rb') as stream:
+        opened = os.fstat(stream.fileno())
+        if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
+            return None
+        raw = stream.read(PERSON_FACTS_MAX_BYTES + 1)
+    if len(raw) > PERSON_FACTS_MAX_BYTES:
+        return None
+    return raw.decode('utf-8', errors='replace')
 
 
 def _codex_hooks_bytes(path):
@@ -2709,6 +2727,16 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     if project_record:
         sections.append((f"\n[{one_line(project_record['source'])}]\n", project_record['text'], 'Kurallar.md'))
     all_persons = person_sources(store.vault_root, target=target)
+    facts_allowed, redact_fact = True, None
+    if all_persons:
+        try:
+            from beyin_v3_preferences import read as read_preferences
+            if read_preferences(store.vault_root)['secret_filter']:
+                from beyin_v3_secrets import redact as redact_secrets
+                redact_secrets('', store.state_dir)  # a damaged secret-patterns.txt raises here
+                redact_fact = redact_secrets
+        except (ImportError, OSError, ValueError):
+            facts_allowed, redact_fact = False, None
     person_count = 0
     for p_file in all_persons:
         if person_count >= 5:
@@ -2722,16 +2750,26 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                 # A person note is not a companion source: its lines never read as a label.
                 body = inert_labels(record['text']).strip()
                 if body:
-                    try:
-                        from beyin_v3_sync import parse
-                        meta, _ = parse(p_file.read_text(encoding='utf-8', errors='replace'))
-                        facts = meta.get('facts')
-                        if isinstance(facts, dict) and facts:
-                            fact_items = [one_line(f'{k}: {v}') for k, v in facts.items() if v and isinstance(v, (str, int))]
-                            if fact_items:
-                                body = f'{body}\n[Bilgiler: {" · ".join(fact_items)}]'
-                    except Exception:
-                        pass
+                    if facts_allowed:
+                        try:
+                            from beyin_v3_sync import parse
+                            raw_text = _person_facts_text(p_file)
+                            if raw_text is not None:
+                                meta, _ = parse(raw_text)
+                                facts = meta.get('facts')
+                                if isinstance(facts, dict) and facts:
+                                    fact_items = []
+                                    for k, v in facts.items():
+                                        if not (v and isinstance(v, (str, int)) and not isinstance(v, bool)):
+                                            continue
+                                        item = f'{k}: {v}'
+                                        if redact_fact:
+                                            item = redact_fact(item, store.state_dir, preserve_status=True)[0]
+                                        fact_items.append(one_line(item))
+                                    if fact_items:
+                                        body = f'{body}\n[Bilgiler: {" · ".join(fact_items)}]'
+                        except Exception:
+                            pass
                     sections.append((f"\n[{one_line(record['source'])}]\n", clip(body, 400), 'Kisi.md'))
                     person_count += 1
         except (ValueError, OSError):
