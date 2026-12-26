@@ -4,10 +4,12 @@ import itertools
 import json
 import os
 from pathlib import Path
+import random
 import shutil
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 import unicodedata
 import unittest
 from unittest import mock
@@ -118,6 +120,23 @@ class MemoryAuditorTest(unittest.TestCase):
                 self.assertEqual((finding['older_note'], finding['newer_note']),
                                  ('knowledge/eski.md', 'knowledge/guncel.md'))
                 self.assertEqual(finding['conflict']['direction'], 'positive_to_negative')
+
+    def test_day_first_and_tarih_dates_order_a_pair_like_iso_dates(self):
+        """Read as undated, both notes were equally old and the path decided which one was called new."""
+        body = 'Örnek seranın sulama pompası bu sabah yeniden denendi ve pompa şu anda {}. Yedek parça rafta duruyor.\n'
+        for older, newer in (('created: 2026-11-01', 'created: 2026-12-20'),
+                             ('created: 01.11.2026', 'created: 20.12.2026'),
+                             ('date: 01/11/2026', 'date: 20-12-2026'),
+                             ('created: 2026-11-01', 'created: 20.12.2026'),
+                             ('tarih: 2026-11-01', 'tarih: 2026-12-20')):
+            with self.subTest(older=older, newer=newer):
+                (self.knowledge / 'z-eski.md').write_text(
+                    f'---\ntitle: Pompa durumu\n{older}\n---\n' + body.format('çalışmıyor'), encoding='utf-8')
+                (self.knowledge / 'a-yeni.md').write_text(
+                    f'---\ntitle: Pompa durumu\n{newer}\n---\n' + body.format('çalışıyor'), encoding='utf-8')
+                findings = audit_module.audit_memory(self.vault, self.state)['findings']
+                self.assertEqual([(f['type'], f['older_note'], f['newer_note']) for f in findings],
+                                 [('status_contradiction', 'knowledge/z-eski.md', 'knowledge/a-yeni.md')])
 
     def test_status_contradiction_detection(self):
         """Detect temporal conflict when older note states unverified/failed and newer note states verified/active."""
@@ -656,6 +675,28 @@ class MemoryAuditorTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'retired'):
             audit_module.audit_memory(self.vault, state=self.state,
                                       target_file='knowledge/kuyruk.md', min_shared=3)
+
+    def test_a_private_or_archived_replacement_retires_the_old_note_without_being_named(self):
+        import beyin_v3_sync
+        engine = beyin_v3_sync.SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        for name in ('old', 'dup'):
+            (self.knowledge / f'{name}.md').write_text(f'---\nid: {name}-1\n---\n' + self.SHARED, encoding='utf-8')
+        for front in ('visibility: private', 'status: archived'):
+            with self.subTest(front=front):
+                (self.knowledge / 'zzgizli.md').write_text(
+                    f'---\nid: new-1\n{front}\nsupersedes: [old-1]\n---\n' + self.SHARED, encoding='utf-8')
+                engine.sync()
+                report = audit_module.audit_memory(self.vault, state=self.state, min_shared=3)
+                self.assertEqual((report['notes_scanned'], report['findings']), (1, []))
+                self.assertNotIn('zzgizli', json.dumps(report))
+                with self.assertRaisesRegex(ValueError, 'audit target is retired by supersedes'):
+                    audit_module.audit_memory(self.vault, state=self.state, target_file='knowledge/old.md')
+        # Without a readable index the notes' own links decide, as before the first sync.
+        broken = Path(self.tmp.name) / 'broken'
+        broken.mkdir()
+        (broken / 'memory.sqlite3').write_bytes(b'not a database' * 100)
+        self.assertEqual(len(audit_module.audit_memory(self.vault, state=broken, min_shared=3)['findings']), 1)
 
     def test_negative_limit_is_rejected_and_zero_limit_is_empty(self):
         self._public_twin()
@@ -1458,6 +1499,61 @@ class TemplatePairInvariantTest(unittest.TestCase):
         kept = audit_module.audit_memory(vault, limit=5)['findings']
         self.assertEqual((kept[0]['older_note'], kept[0]['newer_note']),
                          ('knowledge/z-kopya1.md', 'knowledge/z-kopya2.md'))
+
+
+class SharedWordCountTest(unittest.TestCase):
+    """The audit counts shared words for a block of notes at once: it must count what a walk over all pairs counts."""
+
+    @staticmethod
+    def notes(count, words, seed):
+        chooser = random.Random(seed)
+        notes = []
+        for i in range(count):
+            text = ' '.join(f'soz{chooser.randrange(words)}q' for _ in range(chooser.randrange(0, 40)))
+            if notes and i % 9 == 0:
+                text = notes[-1][1] + ' ek'
+            notes.append((f'notes/{i:04d}.md', text))
+        return [audit_module._candidate(Path(name), name, {'title': f'Not {i}', 'created': f'2026-01-{1 + i % 28:02d}'}, text)
+                for i, (name, text) in enumerate(notes)]
+
+    def report(self, notes, **options):
+        with tempfile.TemporaryDirectory(prefix='v3-audit-pairs-') as folder, \
+                mock.patch.object(audit_module, 'scan_audit_candidates', return_value=notes):
+            return audit_module.audit_memory(folder, limit=10 ** 6, **options)
+
+    def test_every_pair_is_counted_as_a_walk_over_all_pairs_counts_it(self):
+        for block, (seed, threshold, min_shared) in itertools.product(
+                (1, 7, 4096), ((1, .6, 5), (2, 0.0, 1), (3, 1.0, 3), (4, .35, 2), (5, .6, 60))):
+            with self.subTest(block=block, seed=seed), mock.patch.object(audit_module, '_BLOCK', block):
+                notes = self.notes(60, 70, seed)
+                report = self.report(notes, threshold=threshold, min_shared=min_shared)
+                shared = [(a, b) for a, b in itertools.combinations(notes, 2)
+                          if len(a['tokens'] & b['tokens']) >= min_shared]
+                answers = [audit_module._evaluate_pair(a, b, threshold, min_shared) for a, b in shared]
+                expected = {(f['older_note'], f['newer_note'], f['type'], f['overlap'])
+                            for f in answers if isinstance(f, dict)}
+                self.assertEqual(report['pairs_compared'], len(shared))
+                self.assertEqual({(f['older_note'], f['newer_note'], f['type'], f['overlap'])
+                                  for f in report['findings']}, expected)
+                self.assertEqual(len(report['findings']), len(expected))
+
+    def test_a_pair_without_supersedes_builds_no_path(self):
+        older, newer = (audit_module._candidate(Path(name), name, {'title': 'Fırın', 'created': day}, 'kil sır fırın ısı raf sepet')
+                        for name, day in (('a.md', '2026-01-01'), ('b.md', '2026-01-02')))
+        with mock.patch.object(audit_module, 'Path', side_effect=AssertionError('a path for nothing')):
+            self.assertEqual(audit_module._evaluate_pair(older, newer, .6, 5)['type'], 'near_duplicate')
+        newer['supersedes'] = ['a']
+        self.assertIsNone(audit_module._evaluate_pair(older, newer, .6, 5))
+
+    def test_pairs_that_only_share_common_words_take_no_memory(self):
+        common = ' '.join(f'ortak{k}q' for k in range(6))
+        notes = [audit_module._candidate(Path(f'n{i}.md'), f'n{i}.md', {'title': f'Not {i}'},
+                                         common + ''.join(f' ozel{i}x{k}q' for k in range(12))) for i in range(500)]
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        report = self.report(notes)
+        self.assertEqual((report['pairs_compared'], report['findings']), (500 * 499 // 2, []))
+        self.assertLess(tracemalloc.get_traced_memory()[1], 6_000_000)
 
 
 if __name__ == '__main__':

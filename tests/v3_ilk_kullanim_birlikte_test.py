@@ -67,7 +67,7 @@ class TogetherTest(unittest.TestCase):
         plan = self.beyin('update', '--plan', '--package', package, '--rebind-state', '--human')
         self.assertIn(f'Kayıtlar bu klasöre bağlanacak: {old} -> {self.vault}', plan)
         done = self.beyin('update', '--package', package, '--rebind-state', '--human')
-        self.assertIn(f'Kayitlar bu klasore baglandi: {old} -> {self.vault}', done)
+        self.assertIn(f'Kayıtlar bu klasöre bağlandı: {old} -> {self.vault}', done)
         self.assertIn('kahve.md', self.beyin('context', 'kahve', '--human'))
         back = self.beyin('rollback', '--human', code=1)  # that backup would lead back to the old folder
         self.assertIn(old.as_posix(), back.replace('\\', '/'))
@@ -80,7 +80,7 @@ class TogetherTest(unittest.TestCase):
         agents.write_text(text.replace(first, first + ' Benim cümlem.'), encoding='utf-8', newline='\n')
         package = build_package(self.root / 'paket.zip', VERSION, self.env)
         done = self.beyin('update', '--package', package, '--restore-changed', '--human')
-        self.assertIn('Kurulumdaki haline dondu: AGENTS.md', done)
+        self.assertIn('Kurulumdaki haline döndü: AGENTS.md', done)
         folder = Path(done.split('hali duruyor: ', 1)[1].splitlines()[0])
         self.assertIn('Benim cümlem.', (folder / 'AGENTS.md').read_text(encoding='utf-8'))
         self.assertNotIn('Benim cümlem.', agents.read_text(encoding='utf-8'))
@@ -209,7 +209,10 @@ class SharedTextTest(unittest.TestCase):
     def test_hook_reconcile_and_the_installer_write_one_command(self):
         cli, installer = load('birlikte_cli', ROOT / 'scripts/beyin_v3.py'), load('birlikte_kurucu', ROOT / 'scripts/install_v3.py')
         for argv in (['/opt/py 3/python3', "/tmp/Ali'nin Kasası’/h.py", '--vault', "/tmp/ş 'x"], [r'C:\Py\python.exe', r'C:\Ali B\h.py']):
-            self.assertEqual(cli._hook_commands(argv), installer.commands(argv))
+            for guard in (False, True):
+                self.assertEqual(cli._hook_commands(argv, guard), installer.commands(argv, guard))
+        # one text for both
+        self.assertIs(installer.commands, installer.managed.hook_commands)
 
     def test_every_fix_sync_asks_for_has_a_turkish_text(self):
         entry, sync = load('birlikte_giris', ROOT / 'scripts/beyin_entry.py'), load('birlikte_sync', SCRIPTS / 'beyin_v3_sync.py')

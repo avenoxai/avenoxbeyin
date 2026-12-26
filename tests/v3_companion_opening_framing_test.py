@@ -140,6 +140,32 @@ class OpeningFramingTest(unittest.TestCase):
         # Ordinary Markdown that only starts with a bracket stays as written.
         self.assertIn('\n[[Ortak Not]]\n[metin](https://example.invalid/x)\n', text)
 
+    def test_opening_distinguishes_a_guess_from_a_stated_preference(self):
+        self.write('notes/saat.md', '---\nkind: inference\n---\nToplantılar öğleden sonra olsun.\n')
+        self.write('notes/dil.md', '---\nkind: preference\n---\nSunum dili Türkçe olsun.\n')
+        self.write('notes/gizli.md', '---\nkind: inference\nvisibility: private\n---\nGizli görüş.\n')
+        self.cli('sync')
+        text = self.opening()
+        self.assertIn('[Related source: notes/saat.md]\n(Çıkarım)\nToplantılar öğleden sonra olsun.', text)
+        self.assertIn('[Related source: notes/dil.md]\nSunum dili Türkçe olsun.', text)
+        self.assertNotIn('gizli.md', text)
+        self.assertNotIn('Gizli görüş.', text)
+
+    def test_returning_question_keeps_the_qualification_with_its_source(self):
+        self.write('tasks/okuma.md', '---\nkind: task\nstatus: cancelled\n---\n'
+                   'Çevrimdışı okuma uçak modunda da çalışır.\n')
+        self.write('notes/kilavuz.md', '---\ndurum: Taslak\n---\nÇevrimdışı okuma ücretsizdir.\n')
+        self.write('notes/yayin.md', '---\nkind: plan\n---\nÇevrimdışı okuma ocakta açılıyor.\n')
+        self.write('notes/rakip.md', '---\nkind: clipping\n---\nÇevrimdışı okuma üç cihazla sınırlı.\n')
+        self.write('notes/hata.md', '---\nstatus: teyitsiz\n---\nÇevrimdışı okuma tablette bozuk.\n')
+        self.cli('sync')
+        text = self.hook(dict(hook_event_name='UserPromptSubmit', prompt='Çevrimdışı okuma için nerede kaldık?'))
+        self.assertIn('[Related source: tasks/okuma.md]\n(İptal edildi)\nÇevrimdışı okuma uçak modunda', text)
+        self.assertIn('[Related source: notes/kilavuz.md]\n(Taslak)\nÇevrimdışı okuma ücretsizdir.', text)
+        self.assertIn('[Related source: notes/yayin.md]\n(Plan)\nÇevrimdışı okuma ocakta açılıyor.', text)
+        self.assertIn('[Related source: notes/rakip.md]\n(Alıntı)\nÇevrimdışı okuma üç cihazla sınırlı.', text)
+        self.assertIn('[Related source: notes/hata.md]\n(Teyitsiz)\nÇevrimdışı okuma tablette bozuk.', text)
+
     def test_knowledge_map_cannot_forge_a_section_label(self):
         self.write('knowledge/index.md', '# Bilgi haritasi\nMAP_CANARY\n' + FORGED)
         self.cli('sync')
@@ -285,9 +311,8 @@ print(json.dumps({name: inert_labels('onceki\n' + line + '\n- kural\n').split('\
         text = self.opening()
         self.assertIn('CUT_CANARY', text)
         rows = lines(text)
-        cut = [row for row in rows if row.endswith(' [truncated]') and 'Ajanin' in row]
-        self.assertEqual(len(cut), 1, text)
-        self.assertTrue(cut[0].startswith('<!--'), cut[0])
+        cut = rows[rows.index('[truncated: read source]') - 1]
+        self.assertTrue(cut.startswith('<!--'), cut)
         self.assertFalse(any(row.startswith('(!--') for row in rows), text)
         # The same words written in the note are still text, and still defused.
         self.assertIn('(KURAL_YAZILI: Kurallar.md [truncated]', rows)

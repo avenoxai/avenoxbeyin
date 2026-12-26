@@ -46,12 +46,16 @@ class ReceiptIdentityTest(unittest.TestCase):
     def submit(self):
         return self.engine.receipt(IDENT, SUMMARY, [OTHER, REF], 'codex', session='synthetic', links=[LINK])
 
+    def settle_receipts(self):
+        # Move beyond the two-second window so the next sync can reuse the directory scan.
+        os.utime(self.vault / 'receipts', (1_600_000_000,) * 2)
+
     def views(self):
         paths = [*self.vault.glob('daily/v3/*.md'), self.vault / 'knowledge/v3/outcomes.md']
         self.assertGreater(len(paths), 1)
         return '\n'.join(path.read_text(encoding='utf-8') for path in paths)
 
-    def assert_hidden(self, engine=None):
+    def assert_hidden(self, engine=None, *, visible_refs=(OTHER,)):
         from beyin_v3_projections import latest_receipts, recent_receipts
         engine = engine or self.engine
         with engine.store._connect() as db:
@@ -62,7 +66,7 @@ class ReceiptIdentityTest(unittest.TestCase):
         self.assertNotIn(LINK, json.dumps(items))
         item = next(row for row in items if DIGEST in row['source'])
         self.assertTrue(item['summary_withheld'])
-        self.assertEqual(item['refs'], [OTHER])
+        self.assertEqual(item['refs'], list(visible_refs))
         self.assertEqual(item['refs_withheld'], {'private': 1, 'missing': 0})
         for marker in (SUMMARY, IDENT):
             self.assertNotIn(marker, self.views())
@@ -180,6 +184,23 @@ class ReceiptIdentityTest(unittest.TestCase):
         with self.engine.store._connect() as db:
             self.assertIsNone(db.execute('SELECT 1 FROM receipts WHERE id=?', (IDENT,)).fetchone())
 
+    def test_receipt_waits_for_the_marker_and_its_directory_to_be_durable(self):
+        import beyin_v3_notes as notes
+        self.write()
+        receipts = self.vault / 'receipts'
+        for directory in (receipts, self.vault):
+            def full(path):
+                if path.parent == directory:
+                    raise OSError('directory full')
+
+            with self.subTest(directory=directory), patch.object(notes, '_fsync_parent', side_effect=full):
+                with self.assertRaisesRegex(OSError, 'directory full'):
+                    self.submit()
+                self.assertFalse((receipts / (DIGEST + '.md')).exists())
+                self.assertFalse(list(self.engine.journal.glob('*.json')))
+                marker, = receipts.glob(DIGEST + '.md.private-*.json')
+                marker.unlink()
+
     def test_damaged_marker_blocks_only_its_receipt_on_a_new_device(self):
         self.write(identity='stable')
         self.submit()
@@ -196,6 +217,74 @@ class ReceiptIdentityTest(unittest.TestCase):
         self.assert_hidden(other)
         self.assertIn(CONTROL, self.views())
         self.assertEqual(marker.read_text(encoding='utf-8'), '[' * 1200)
+
+    def test_first_receipt_in_second_query_batch_still_hides_its_claim(self):
+        from beyin_v3_projections import _receipt_view_contents
+        self.write()
+        self.submit()
+        self.write('public', body='New owner.')
+        self.engine.sync()
+        with self.engine.store._connect() as db:
+            # The renderer orders by id. Put exactly 500 ordinary claims before the protected one.
+            for index in range(500):
+                ident = f'earlier-{index}'
+                ordinary = dict(event_id=ident, refs=[OTHER], summary=CONTROL, harness='manual',
+                                created_at='2025-01-01T00:00:00+00:00')
+                db.execute('INSERT INTO receipts VALUES (?,?)', (ident, json.dumps(ordinary)))
+            text = '\n'.join(_receipt_view_contents(self.engine, db).values())
+        self.assertIn(CONTROL, text)
+        self.assertIn(DIGEST, text)
+        self.assertNotIn(SUMMARY, text)
+
+    def test_conflicting_device_marker_cannot_publish_a_different_private_version(self):
+        self.write(identity='stable')
+        self.submit()
+        # The second device receives the receipt before its marker and sees a different note.
+        marker, = (self.vault / 'receipts').glob(DIGEST + '.md.private-*.json')
+        original = marker.read_bytes()
+        marker.unlink()
+        self.write(identity='stable', body='Other version.')
+        other = self.subject.SyncEngine(self.vault, self.state.with_name('other'))
+        self.addCleanup(other.store.close)
+        other.sync(full=True)
+        self.assertNotEqual(marker.read_bytes(), original)
+        self.write('public', 'stable', 'Other version.')
+        self.engine.sync(full=True)
+        self.assert_hidden()
+
+    def test_receipt_indexed_during_rollback_still_needs_its_private_marker(self):
+        self.write(identity='original')
+        self.submit()
+        self.write('public', identity='replacement')
+        self.settle_receipts()
+        other = self.subject.SyncEngine(self.vault, self.state.with_name('other'))
+        self.addCleanup(other.store.close)
+        other.sync(full=True)
+        # A prior release indexed the receipt and directory signature without its marker.
+        with other.store._connect() as db:
+            db.execute('DELETE FROM receipt_private_refs')
+            db.execute('DELETE FROM receipt_ref_origins')
+        other.sync()
+        self.assert_hidden(other)
+
+    def test_shorter_receipt_from_another_device_cannot_escape_a_private_marker(self):
+        self.write()
+        source = self.vault / self.submit()['source']
+        # A sync conflict kept only the first ref, but the second ref's marker survived.
+        header, body = self.subject.parse(source.read_text(encoding='utf-8'))
+        source.write_text(self.subject.render(dict(header, refs=[OTHER]), body), encoding='utf-8')
+        other = self.subject.SyncEngine(self.vault, self.state.with_name('other'))
+        self.addCleanup(other.store.close)
+        other.sync(full=True)
+        self.assert_hidden(other, visible_refs=())
+
+    def test_oversize_note_cannot_authorize_a_receipt_after_path_reuse(self):
+        self.write('public', body='x' * 4097)
+        with patch.object(self.subject, 'SOURCE_MAX_BYTES', 4096):
+            self.submit()
+        self.write('public', body='New owner.')
+        self.engine.sync()
+        self.assert_hidden()
 
     def test_ordinary_edit_does_not_pin_or_suppress_a_public_claim(self):
         self.write('internal')
@@ -243,6 +332,7 @@ class ReceiptIdentityTest(unittest.TestCase):
     def test_index_only_observation_does_not_write_the_vault(self):
         self.write('public')
         self.submit()
+        self.settle_receipts()
         self.write('private')
         before = {file: file.read_bytes() for file in self.vault.rglob('*') if file.is_file()}
         self.engine.sync(index_only=True)
@@ -251,6 +341,10 @@ class ReceiptIdentityTest(unittest.TestCase):
         self.engine.sync()
         self.assert_hidden()
         self.assertTrue(list((self.vault / 'receipts').glob('*.private-*.json')))
+        other = self.subject.SyncEngine(self.vault, self.state.with_name('other'))
+        self.addCleanup(other.store.close)
+        other.sync()
+        self.assert_hidden(other)
 
     def drop_provenance(self):
         with self.engine.store._connect() as db:
@@ -357,9 +451,13 @@ class ReceiptIdentityTest(unittest.TestCase):
                 raise PermissionError('unavailable marker')
             return original(file, *args, **kwargs)
 
+        self.settle_receipts()
         with patch.object(Path, 'open', denied):
             self.assertEqual(self.engine.sync(full=True)['status'], 'degraded')
             self.assert_hidden()
+            self.assertEqual(self.engine.sync()['status'], 'degraded')
+            self.assert_hidden()
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
         self.assertEqual(self.engine.sync(full=True)['status'], 'succeeded')
         self.assertIn(SUMMARY, self.views())
         self.assertEqual(marker.read_bytes(), data)

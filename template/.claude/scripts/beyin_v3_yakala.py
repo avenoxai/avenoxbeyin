@@ -953,10 +953,11 @@ def canonical(url):
     if not url or not isinstance(url, str):
         return ''
     try:
-        parts = urlparse(url.strip())
+        parts = urlsplit(url.strip())  # Keep path parameters such as /urun;id=42 in the page identity.
     except ValueError:
         return 'gecersiz:' + url.strip()
-    parts = parts._replace(path=_encoded(parts.path), query=_encoded(parts.query), fragment=_encoded(parts.fragment))
+    path = re.sub(r';jsessionid=[^/;]*', '', parts.path, flags=re.I)  # differs on every visit to the same page
+    parts = parts._replace(path=_encoded(path), query=_encoded(parts.query), fragment=_encoded(parts.fragment))
     host = (parts.hostname or '').lower().rstrip('.').removeprefix('www.').removeprefix('m.')
     try:
         port = parts.port
@@ -1485,7 +1486,7 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
         for card in sorted(cards(vault, folder=folder), key=lambda card: card['meta'].get('url') != url):
             if card['meta'].get('url') and canonical(card['meta']['url']) == key:
                 body = card['body'].rstrip()
-                addition = '\n\n## Yeniden yakalandi (' + stamp.strftime('%Y-%m-%d %H:%M') + ')\n' + (why or '_(not yok)_')
+                addition = '\n\n## Yeniden yakalandi (' + stamp.strftime('%Y-%m-%d %H:%M') + ')\n' + why
                 if text:
                     addition += '\n\n' + _quote(text)
                 kept = (_stored_list(card['meta'].get('ek_urller')), _stored_list(card['meta'].get('ek_urller_yerel')))
@@ -1541,7 +1542,7 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
             'url': url, 'yakalandi': stamp.isoformat(timespec='seconds'), 'arac': tool, 'uygulama': app,
             'visibility': 'private' if (kind in ('mail', 'metin', 'dosya') or text or files or local_urls or
                                        any(kind_of(value) == 'mail' for value in extra_urls)) else 'internal'}
-    body = ['# ' + _first_line(title, 160), '', '## Neden', '', why or '_(not yok)_']
+    body = ['# ' + _first_line(title, 160), '', '## Neden', '', why]
     if url:
         body += ['', '## Kaynak', '', url]
     if extra_urls:
@@ -3552,7 +3553,7 @@ def finish(vault, card_id, sources=(), summary=None, state=None):
             _safe_vault_file(vault, source)
             links.append('- [[' + source.removesuffix('.md') + ']]')
         meta.update(durum='islendi', islendi=now().isoformat(timespec='seconds'))
-        addition = '\n\n## Islendi\n\n' + ((summary.strip() + '\n\n') if summary else '') + '\n'.join(links or ['_(bilgi notu yok)_'])
+        addition = '\n\n## Islendi\n\n' + ((summary.strip() + '\n\n') if summary else '') + '\n'.join(links)
         write_card(card['path'], meta, body + addition)
         return {'status': 'islendi', 'id': card['id'], 'bilgi': sources}
 
@@ -7603,7 +7604,7 @@ def repair_mojibake(text):
     """UTF-8 bytes that a tool decoded as Mac Roman or cp1252 ('pahalƒ±' for 'pahalı'); else unchanged."""
     if not text or text.isascii():
         return text
-    for codec in ('mac_roman', 'cp1252'):
+    for codec in ('cp1252', 'mac_roman'):
         try:
             fixed = text.encode(codec).decode('utf-8')
         except (UnicodeEncodeError, UnicodeDecodeError):
@@ -10586,8 +10587,18 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         if info is not None and (_is_link(info) or not stat.S_ISREG(info.st_mode)):
             skipped.append(folder_skill.relative_to(vault).as_posix())
             continue
-        if info is not None and SKILL_MARK not in skill.read_text(encoding='utf-8', errors='ignore'):
+        current = b'' if info is None else skill.read_bytes()
+        if info is not None and SKILL_MARK.encode() not in current:
             continue  # the user's own skill with this name stays untouched
+        if current and current.replace(b'\r\n', b'\n') != text.encode('utf-8'):
+            try:  # the user's edits stay in the backup folder, beside the skills root
+                backups = _local_only(vault, skills.parent / '.skill-backups')
+            except _LinkedFolder:
+                skipped.append(folder_skill.relative_to(vault).as_posix())
+                continue
+            backup = Path(tempfile.mkdtemp(prefix='.v3-backup-beyin-yakala-', dir=backups)) / 'SKILL.md'
+            write_file(backup, current)
+            done.setdefault('skill_yedegi', []).append(backup.relative_to(vault).as_posix())
         _atomic_text(skill, text)
         ours = ours or root == '.agents'
         done['skill'].append(skill.relative_to(vault).as_posix())
@@ -12637,9 +12648,15 @@ def _agent_worker(vault, state):
                     if agent_settings(vault, state)['client'] == 'kapali':
                         _agent_end(vault, state, job, 'approval_required', 'Ajan kapali; is baslatilmadi.')
                         continue
+                    try:
+                        _agent_update_card(vault, job, 'ajanda', ajan_asama='calisiyor')
+                    except (OSError, ValueError) as exc:
+                        _agent_end(vault, state, job, 'approval_required',
+                                   'Kart calismaya alinmadan once degisti veya okunamadi: ' +
+                                   type(exc).__name__ + ': ' + str(exc)[:500])
+                        continue
                     job['state'] = 'running'
                     _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
-                    _agent_update_card(vault, job, 'ajanda', ajan_asama='calisiyor')
                 _agent_run_job(vault, state, job)
     except Exception as exc:
         _agent_log(state, 'worker', type(exc).__name__ + ': ' + str(exc))
@@ -14013,7 +14030,7 @@ def _agent_fetch_source(url):
                 self.row_open = True
             attributes = dict(attrs)
             value = attributes.get('href') if tag == 'a' else attributes.get('src') if tag in ('audio', 'video', 'source') else None
-            if tag == 'meta' and attributes.get('property', '').startswith(('og:audio', 'og:video')):
+            if tag == 'meta' and (attributes.get('property') or '').startswith(('og:audio', 'og:video')):
                 value = attributes.get('content')
             if value and len(self.links) < 30:
                 try:
@@ -14761,14 +14778,18 @@ def _agent_music_run(command, folder, timeout, limit, input_bytes=None):
             raise ValueError('Yerel muzik araci basarisiz; guvenlik bayraklari kaldirilmadi.')
         return bytes(output)
     finally:
+        exceeded.set()
         if process.poll() is None:
             process.kill()
         process.wait(timeout=2)
         if feeder:
             feeder.join(0.5)
         reader.join(0.5)
-        process.stdout.close()
-        if process.stdin is not None:
+        # Do not close a buffered stream while its I/O thread still owns the lock
+        # (for example, a descendant process keeping the inherited pipe FD open).
+        if not reader.is_alive():
+            process.stdout.close()
+        if process.stdin is not None and (feeder is None or not feeder.is_alive()):
             process.stdin.close()
 
 
@@ -16145,6 +16166,8 @@ def human(result, command):
         if result.get('skill_atlandi'):
             lines.append('UYARI: skill yazilmadi (sembolik bag ya da vault disina cikan yol, dokunulmadi): ' +
                          ', '.join(result['skill_atlandi']))
+        if result.get('skill_yedegi'):
+            lines.append('Skill yenilendi, onceki hali burada: ' + ', '.join(result['skill_yedegi']))
         if result.get('onceki_klasorde_kalan'):
             lines.append('UYARI: ' + str(result['onceki_klasorde_kalan']) + ' kart eski klasorde kaldi (' + result['onceki_klasor'] +
                          '); tasinmadi. Islenmeleri icin yeni klasore tasi: ' + result['klasor'])

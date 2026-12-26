@@ -371,7 +371,7 @@ _LOGIN_LABEL = (_NAME_START + r"(?:kullan[ıi]c[ıi]|user[ _-]?name|user|login|e
                 r"(?:[ ]ad(?:[ıi]|res[ıi]))?(?:" + _SPACE + "*[/&+,|\u2013-]" + _SPACE + "*|" + _SPACE
                 + "+(?:ve|and|ile)" + _SPACE + "+)")
 _LOGIN_GAP = ("(?:" + _SPACE + "*[,;|]" + _SPACE + "*|" + _SPACE + "+(?:(?:[/&\u2013\u2014-]|ve|and|ile)"
-              + _SPACE + "+|/)?|/" + _SPACE + "+)")
+              + _SPACE + "+|/)?|[/:](?![/:])" + _SPACE + "*)")
 _LOGIN_SECRET = r"(?:(?:şifre|sifre|parola)(?:s[ıi]|n[ıi]z|m|n)?|pass(?:word|wd)?|pwd)"
 _LOGIN_PAIR = _pattern(
     r"""(?i)""" + _LOGIN_LABEL + _LOGIN_SECRET
@@ -1509,7 +1509,9 @@ def _is_login_text(match):
     text = _own_line(value).strip(_MASK_MARKS)
     if _is_marked_text(value) or _EMAIL.fullmatch(text) and '@' not in match['user']:
         return True
-    if match['user'].strip('.:(').lower() in ('bkz', 'bakınız', 'see'):
+    if (match['user'].strip('.:(').lower() in ('bkz', 'bakınız', 'see')
+            or _WEB_ADDRESS.match(match['user'] + gap + value) or match['user'].lower().startswith(('www.', 'localhost'))
+            or gap == '/' and re.fullmatch(r'[a-z]+(?:/[a-z0-9._-]+)+', text)):  # secrets/prod/db1: where it is kept
         return True
     label = _NEXT_LABEL.match(match.string, match.start('redact'))
     if label is not None and label.end() >= match.end('redact'):

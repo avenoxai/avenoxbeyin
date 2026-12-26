@@ -9,7 +9,7 @@ klasörde başlayan oturumda onu kendisi yükler; ayrıca bağlama veya etkinle�
 1. Vault'a özel veri içermeyen bir deneme notu yaz ve `python3 beyin.py sync` çalıştır
    (Windows'ta `py -3 beyin.py sync`).
 2. OMP'de yeni oturum aç, nottaki bilgiyi dosya okumadan sor.
-3. Yanıt gelmezse `python3 beyin.py doctor` ve `python3 beyin.py context "<konu>" --harness omp`
+3. Yanıt gelmezse `python3 beyin.py doctor --human` ve `python3 beyin.py context "<konu>" --harness omp`
    çıktısına bak.
 
 Ajan işin sonunda kaydı `python3 beyin.py receipt --harness omp ...` ile yazar.
@@ -18,7 +18,7 @@ Ajan işin sonunda kaydı `python3 beyin.py receipt --harness omp ...` ile yazar
 
 | OMP olayı | Beyin olayı |
 | --- | --- |
-| `session_start`, `reason: new` olan `session_switch` | `SessionStart`; açılış bağlamı ilk isteme kadar bekletilir |
+| `session_start`, `reason: new` olan `session_switch`, `/clear` sonrası `session_clear` | `SessionStart`; açılış bağlamı ilk isteme kadar bekletilir |
 | `before_agent_start` | `UserPromptSubmit`; bağlam bu istemle birlikte verilir |
 | `edit`, `write`, `ast_edit` için `tool_result` (hata verip dosya değiştirmeyen çağrı hariç) | `PostToolUse` |
 | `session_stop` | `Stop` |

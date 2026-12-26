@@ -15,7 +15,7 @@
 2. **Never destroy.** If a target file or folder exists, show it and ask. Default to merge or
    skip, never a silent clobber. In upgrade mode this is absolute: existing memory files are
    read-only for you.
-3. **Resolve every `{{PLACEHOLDER}}`.** Never leave a literal `{{...}}` in any written file.
+3. **Resolve every `{{PLACEHOLDER}}`.** Never leave a literal `{{...}}` in any written file, except `{{date:YYYY-MM-DD}}` in `📋 Templates/Kisi.md`: Obsidian fills it in.
 4. **Don't block on optional steps** (obsidian-cli, mem0, swift icon). Log it, tell the user,
    continue.
 5. **Verify each phase** with a quick check before moving on. End with the first-run report.
@@ -245,7 +245,7 @@ Replace EVERY placeholder in EVERY file under `{{VAULT_PATH}}` with the resolved
 verify none remain:
 
 ```bash
-grep -rl "{{" "{{VAULT_PATH}}" || echo "✓ tüm placeholder'lar dolduruldu"
+grep -rl "{{[A-Z]" "{{VAULT_PATH}}" || echo "✓ tüm placeholder'lar dolduruldu"
 ```
 
 Also update the structure section of `CLAUDE.md` to list any optional scope folders you created.

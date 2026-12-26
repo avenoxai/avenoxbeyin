@@ -56,7 +56,7 @@ Aradığın konunun yanındaki belgeyi aç.
   - Açma, kapatma, sağlayıcı seçimi, ne gönderildiği: [Jev danışmanı](JEV.md)
   - Sağlayıcı karar notları: [OpenRouter](decisions/jev-openrouter.md) · [Google](decisions/jev-google.md) · [OpenAI](decisions/jev-openai.md)
 - **Geliştirici**
-  - İç yapı: [Runtime](RUNTIME.md) · [Kaynak ve dağıtım sınırları](MODULE-BOUNDARIES.md) · [Parça sözleşmesi](PARTS.md) · [Kanıtın taşınması](EVIDENCE.md)
+  - İç yapı: [Runtime](RUNTIME.md) · [Kaynak ve dağıtım sınırları](MODULE-BOUNDARIES.md) · [Kurucunun güvenceleri](INSTALLER-GUARANTEES.md) · [Parça sözleşmesi](PARTS.md) · [Kanıtın taşınması](EVIDENCE.md)
   - Ölçüm ve test: [Sorgu karşılaştırma](QUERY-EXPERIMENTS.md) · [Kullanım raporu](USAGE-REPORT.md) · [Platform testleri](PLATFORM-TESTS.md) · [Semantik sözleşme](SEMANTIC-TEST-CONTRACT.md)
   - Yakala'nın iç ayrıntıları: [Codex `apply_patch` okuma sınırı](CODEX-APPLY-PATCH.md) · [Windows yakalama ABI haritası](WINDOWS-CAPTURE-ABI.md)
 - **Tarihsel kayıt**

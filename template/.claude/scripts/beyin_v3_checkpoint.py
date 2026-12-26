@@ -292,6 +292,8 @@ def _prepare_card(content, card, session, now):
         if span[2] == revision:
             return None, owner, marker, end, "replayed"
         live = content[span[0]:span[1]]
+        if card.get("body", "") is None and live[:live.rindex(end)].partition("\n")[2].strip():
+            raise ValueError("card body is null; this session's card keeps its text")
         kept = _edited_card(live[:live.rindex(end)], session, owner, (span[2], revision), newline)
         return content[:span[0]] + card_text + kept + content[span[1]:], owner, marker, end, "replace"
     # A legacy eight-character suffix cannot prove ownership. Preserve those cards.
@@ -787,7 +789,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     for name, items, fields in (("card", [card], ("label" if card.get("label") else "title", "body")),
                                 ("threads item", request.get("threads") or [], ("heading", "next_step"))):
         for field in fields:
-            if any(item.get(field) and not isinstance(item[field], str) for item in items):
+            if any(item.get(field) is not None and not isinstance(item[field], str) for item in items):
                 raise ValueError(f"checkpoint {name} {field} must be a text; nothing was written")
 
     steps = {}

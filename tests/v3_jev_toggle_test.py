@@ -201,8 +201,8 @@ class ModeCommandTest(JevToggleTestCase):
         entry = load_module('v3_jev_toggle_entry_notice', ENTRY)
         human_notice = '\n'.join(entry.jev_lines(enabled))
         self.assertNotIn('ilk 600', human_notice.lower())
-        self.assertIn('sorguya gore', human_notice.lower())
-        self.assertIn('herhangi bir bolumunden', human_notice.lower())
+        self.assertIn('sorguya göre', human_notice.lower())
+        self.assertIn('herhangi bir bölümünden', human_notice.lower())
         disabled = self.jev('off')
         self.assertEqual(disabled['mode'], 'off')
         self.assertIs(disabled['features']['auto_context'], True)
@@ -253,8 +253,8 @@ class LayaCommandTest(JevToggleTestCase):
         entry = load_module('v3_jev_toggle_entry_laya_notice', ENTRY)
         human_notice = '\n'.join(entry.jev_lines(enabled))
         self.assertNotIn('ilk 600', human_notice.lower())
-        self.assertIn('sorguya gore', human_notice.lower())
-        self.assertIn('herhangi bir bolumunden', human_notice.lower())
+        self.assertIn('sorguya göre', human_notice.lower())
+        self.assertIn('herhangi bir bölümünden', human_notice.lower())
         back = self.jev('on', '--provider', 'typesafe')
         self.assertIn('TYPESAFE_API_KEY', back['warning'])
         self.assertIn('laya', json.loads((self.state / 'jev.json').read_text(encoding='utf-8')))
@@ -271,7 +271,7 @@ class LayaCommandTest(JevToggleTestCase):
                 self.assertIn(message, json.loads(result.stderr)['message'])
                 self.assertFalse((self.state / 'jev.json').exists())
 
-    def test_on_with_laya_is_refused_with_a_code_and_an_ascii_turkish_hint(self):
+    def test_on_with_laya_is_refused_with_a_code_and_a_turkish_hint(self):
         entry = load_module('v3_jev_toggle_entry_refusal', ENTRY)
         for arguments in (('on', '--provider', 'laya'), ('on', '--provider', 'laya', '--model', 'english', '--enable', 'auto_context')):
             with self.subTest(arguments=arguments):
@@ -281,10 +281,10 @@ class LayaCommandTest(JevToggleTestCase):
                 self.assertEqual(error['message'], 'laya_shadow_only')
                 self.assertIn('jev shadow --provider laya', error['hint'])
                 self.assertIn('jev on --provider typesafe', error['hint'])
-                self.assertEqual(error['hint'], error['hint'].encode('ascii', 'replace').decode('ascii'))
+                self.assertTrue(entry.turkish_to_ascii(error['hint']).isascii())
                 self.assertFalse((self.state / 'jev.json').exists())
                 human = entry.human_result(error, 'jev')
-                self.assertTrue(human.startswith('Islem tamamlanamadi: laya_shadow_only\nLaya yalniz golge modda calisir'), human)
+                self.assertTrue(human.startswith('İşlem tamamlanamadı: laya_shadow_only\nLaya yalnız gölge modda çalışır'), human)
         self.jev('shadow', '--provider', 'laya')
         before = (self.state / 'jev.json').read_bytes()
         result = self.cli('jev', 'on')
@@ -377,7 +377,7 @@ class KillSwitchTest(JevToggleTestCase):
             seen[name] = (current.get('kill_switch_source'), entry.human_result(current, 'jev'),
                           entry.human_result({'status': 'never_seen', 'jev': current}, 'doctor'))
         self.assertEqual((seen['env'][0], seen['file'][0]), ('env', 'file'))
-        self.assertIn('Acil kapatma: acik (yalniz bu kabuk', seen['env'][1])
+        self.assertIn('Acil kapatma: açık (yalnız bu kabuk', seen['env'][1])
         self.assertIn('yalnız bu kabukta', seen['env'][2])
         self.assertNotIn('bu kabuk', seen['file'][1] + seen['file'][2])
 
@@ -402,7 +402,7 @@ class KillSwitchTest(JevToggleTestCase):
             current = client.status(self.state)
         texts = (entry.human_result(current, 'jev'),
                  entry.human_result({'status': 'never_seen', 'jev': current}, 'doctor'))
-        self.assertIn('yalniz onu tasiyan surecleri durdurur', texts[0])
+        self.assertIn('yalnız onu taşıyan süreçleri durdurur', texts[0])
         self.assertIn('yalnız onu taşıyan süreçleri durdurur', texts[1])
         for text in texts:
             self.assertNotIn('devam eder', text)
@@ -482,7 +482,7 @@ class StatusReportTest(JevToggleTestCase):
         self.assertIs(absent['key_present'], False)
         self.assertNotIn(KEY, json.dumps(present))
 
-    def test_human_output_is_ascii_for_jev_and_plain_turkish_for_doctor(self):
+    def test_human_output_is_plain_turkish_for_jev_and_doctor(self):
         import io
         entry = load_module('v3_jev_toggle_entry', ENTRY)
         client.set_mode(self.state, 'on', enable=['auto_context'])
@@ -500,29 +500,27 @@ class StatusReportTest(JevToggleTestCase):
         with patch.dict(os.environ, {}, clear=True):
             edited = client.status(self.state)
         rendered += [entry.human_result(edited, 'jev'), entry.human_result({'status': 'never_seen', 'jev': edited}, 'doctor')]
-        for index in (0, 3, 5):
-            self.assertEqual(rendered[index], rendered[index].encode('ascii', 'replace').decode('ascii'))
         ascii_stream = io.TextIOWrapper(io.BytesIO(), encoding='ascii', errors='strict')
-        for index in (1, 2, 4, 6):
+        for index in range(7):
             # Every non-ASCII letter is one the fallback folds: an ASCII console never sees '?'.
             fallback = entry.safe_stream_text(rendered[index], ascii_stream)
             self.assertEqual(fallback, entry.turkish_to_ascii(rendered[index]))
             self.assertTrue(fallback.isascii())
-        self.assertIn('Jev: acik', rendered[0])
+        self.assertIn('Jev: açık', rendered[0])
         self.assertIn('otomatik bağlam: açık', rendered[1])
         self.assertIn('Akıllı bağlam desteği (Jev): kapalı', rendered[2])
-        self.assertIn('Jev: golge (yalniz)', rendered[3])
-        self.assertIn('Saglayici: laya (yerel, model multilingual)', rendered[3])
+        self.assertIn('Jev: gölge (yalnız)', rendered[3])
+        self.assertIn('Sağlayıcı: laya (yerel, model multilingual)', rendered[3])
         self.assertIn('Anahtar: gerekmez', rendered[3])
-        self.assertIn('Laya yalniz golge modda calisir', rendered[3])
-        self.assertIn('Laya sunucusuna ulasilamadi', rendered[3])
+        self.assertIn('Laya yalnız gölge modda çalışır', rendered[3])
+        self.assertIn('Laya sunucusuna ulaşılamadı', rendered[3])
         self.assertNotIn('TYPESAFE_API_KEY', rendered[3])
-        self.assertNotIn('jev.json acik mod istiyor', rendered[3])
+        self.assertNotIn('jev.json açık mod istiyor', rendered[3])
         self.assertIn('Akıllı bağlam desteği (Jev): gölge (yalnız), sağlayıcı: laya', rendered[4])
-        # A hand-edited `on` is shown as shadow-only, with the reason, never as acik.
-        self.assertIn('Jev: golge (yalniz)', rendered[5])
-        self.assertIn('jev.json acik mod istiyor ama Laya yalniz golge modda calisir', rendered[5])
-        self.assertNotIn('Jev: acik', rendered[5])
+        # A hand-edited `on` is shown as shadow-only, with the reason, never as açık.
+        self.assertIn('Jev: gölge (yalnız)', rendered[5])
+        self.assertIn('jev.json açık mod istiyor ama Laya yalnız gölge modda çalışır', rendered[5])
+        self.assertNotIn('Jev: açık', rendered[5])
         self.assertIn('Akıllı bağlam desteği (Jev): gölge (yalnız), sağlayıcı: laya', rendered[6])
 
     def test_jev_status_and_doctor_report_context_mode_notice_when_not_turn(self):

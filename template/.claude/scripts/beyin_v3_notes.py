@@ -220,7 +220,7 @@ def _source_name(source, *, creating, root=None):
     parts = source.split('/')
     if creating:
         _portable_name(source, parts)
-    if any(not part or part in ('.', '..') or part.startswith('.') for part in parts) or (
+    if any(not part or part.startswith('.') for part in parts) or (
             any(part.endswith((' ', '.')) for part in parts) and
             (os.name == 'nt' or root is None or not os.path.lexists(root / source))):
         raise ValueError('only visible vault-relative sources are supported')
@@ -386,6 +386,7 @@ def _human(text):
     kind = str(metadata.get('kind', '')).casefold()
     if kind in ('task', 'receipt', 'receipt-index') or metadata.get('generated'):
         raise _managed_source({'receipt-index': 'view'}.get(kind, kind if kind in _MANAGED else 'generated'))
+    return metadata
 
 
 def _refuse_tracked_view(engine, source):
@@ -448,6 +449,16 @@ def locked(engine, timeout=15):
         yield folder
 
 
+def _unlock(handle):
+    handle.seek(0)
+    if os.name == 'nt':
+        import msvcrt
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
 @contextmanager
 def vault_locked(vault, timeout=15, *, shared=False):
     """Persistent vault-wide OS lock, also usable without a database/SyncEngine.
@@ -479,11 +490,9 @@ def vault_locked(vault, timeout=15, *, shared=False):
         # Also protects existing installs whose top-level .gitignore is user-owned.
         ignore = folder / '.gitignore'
         _unlinked(ignore)
-        try:
-            with ignore.open('x', encoding='utf-8') as out:
-                out.write('*\n')
-        except FileExistsError:
-            pass
+        # An empty one is left by a writer killed before its line reached the disk.
+        if not os.path.lexists(ignore) or (ignore.is_file() and not ignore.stat().st_size):
+            write_file(ignore, b'*\n')
     lock = folder / 'writer.lock'
     _unlinked(lock)
     deadline = time.monotonic() + timeout
@@ -521,13 +530,7 @@ def vault_locked(vault, timeout=15, *, shared=False):
                 stale = True
 
             if stale:
-                handle.seek(0)
-                if os.name == 'nt':
-                    import msvcrt
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                _unlock(handle)
                 if time.monotonic() >= deadline:
                     raise NoteConflict('writer busy; reread the source and retry')
                 time.sleep(0.05)
@@ -542,13 +545,7 @@ def vault_locked(vault, timeout=15, *, shared=False):
                 finally:
                     held.pop(key, None)
             finally:
-                handle.seek(0)
-                if os.name == 'nt':
-                    import msvcrt
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                _unlock(handle)
 
 
 def _enter_read_lock(stack, engine):
@@ -1047,18 +1044,15 @@ def repeated_rules(store, vault, state, *, with_evidence=False):
     return matched
 
 
-def _header_secret(engine, raw, text):
+def _header_secret(engine, before, fields):
     """True when this request writes a secret the text scan cannot see: a list under `parola`, or a
     recovery phrase with one word per key. A secret the header held before is no reason to refuse."""
-    from beyin_v3_sync import parse
-
-    def header(content):
-        try:
-            return parse(content)[0]
-        except ValueError:
-            return {}  # sync names the unreadable header
+    if fields == before:
+        return False
 
     def values(field):
+        if field == ['REDACTED']:  # YAML reads the filter's unquoted [REDACTED] as a one-item list.
+            return ['[REDACTED]']
         items = field.values() if isinstance(field, dict) else field if isinstance(field, list) else None
         return [field] if items is None else [value for item in items for value in values(item)]
 
@@ -1068,9 +1062,6 @@ def _header_secret(engine, raw, text):
         return {word for value, shown in zip(values(fields), values(masked)) if value != shown
                 for word in set(str(value).split()) - set(str(shown).split()) or {value}}
 
-    before, fields = header(decode_utf8(raw or b'')), header(text)
-    if fields == before:
-        return False
     policy = engine.secret_policy
     try:
         if policy == 'refuse':
@@ -1139,7 +1130,7 @@ def _apply(engine, request, committed, finalize=None):
             refuse_unicode_alias(engine.root, source)
             if 'edits' in request or not has_body or not isinstance(body_value, str):
                 raise ValueError('new source requires content (or text) and expected_sha256:null')
-            text = body_value
+            before, text = {}, body_value
         else:
             if has_body:
                 raise ValueError('existing source requires nonempty targeted edits, not '
@@ -1149,7 +1140,7 @@ def _apply(engine, request, committed, finalize=None):
             if not request.get('edits'):
                 raise ValueError('existing source requires nonempty targeted edits')
             original = text = decode_utf8(raw)
-            _human(text)
+            before = _human(text)
             # Like checkpoint: any CRLF makes new edit text CRLF, so a note mixed by an older
             # LF edit heals instead of mixing further. A note without CRLF keeps exact bytes.
             # The line endings are read once, from the note as it stood before this request:
@@ -1172,7 +1163,7 @@ def _apply(engine, request, committed, finalize=None):
                 if new != old:  # An exact no-op leaves the matched bytes, line endings included.
                     start, end = matches[0]
                     text = _replace_anchor(text, start, end, new, crlf)
-        _human(text)  # Do not create a managed source or convert a human note into one.
+        fields = _human(text)  # Do not create a managed source or convert a human note into one.
         updated = text.encode('utf-8')  # Keeps BOM and untouched CRLF bytes exactly.
         if updated == raw:
             res = {'status': 'unchanged', 'source': source, 'sha256': actual}
@@ -1189,12 +1180,12 @@ def _apply(engine, request, committed, finalize=None):
             beyin_v3_sync._check_source_size(len(updated))
         # Preserve the exact requested bytes. With the opt-in filter enabled,
         # reject a secret-bearing result instead of silently rewriting its anchors.
-        if engine._protect(text)[1] or _header_secret(engine, raw, text):
+        if engine._protect(text)[1] or _header_secret(engine, before, fields):
             engine._refuse_or(text, text, 1)  # outside the vault: with that refusal's own words
             raise ValueError('secret_filter rejected note-edit content; remove secrets before retrying')
         # hasattr: during a mixed-version update an older engine has no id check.
-        if raw is None and hasattr(engine, '_refuse_id_in_use') and not _index_excluded(engine, source):
-            record_id = beyin_v3_sync.parse(text)[0].get('id')
+        if fields.get('id') != before.get('id') and hasattr(engine, '_refuse_id_in_use') and not _index_excluded(engine, source):
+            record_id = fields.get('id')
             if isinstance(record_id, str):
                 with engine.store._connect() as db:
                     engine._refuse_id_in_use(db, source, record_id)
@@ -1211,10 +1202,7 @@ def _apply(engine, request, committed, finalize=None):
                                'bytes_base64': base64.b64encode(raw).decode('ascii')}
                 if refs:
                     backup_dict['evidence_refs'] = refs
-                with backup.open('x', encoding='utf-8', newline='') as out:
-                    json.dump(backup_dict, out)
-                    out.flush()
-                    os.fsync(out.fileno())
+                write_file(backup, json.dumps(backup_dict).encode('ascii'))
             path = source_path(engine, source)
             _refuse_tracked_view(engine, path.relative_to(engine.root).as_posix())
             if _bytes(path) != raw:

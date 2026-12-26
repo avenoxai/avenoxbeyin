@@ -295,6 +295,22 @@ class SilmeKapisiTest(unittest.TestCase):
         self.hepsi(['psql -c "BEGIN; TRUNCATE users; COMMIT"', 'psql -c"TRUNCATE users"', "psql <<'E'\nselect 1;\n  drop schema x;\nE",
                     "pwsh <<'E'\n\n\n  del x\nE"], True)
 
+    def test_emptying_the_trash_stops_but_moving_into_it_passes(self):
+        self.hepsi(['gio trash --empty', 'gio trash --empty 2>&1 | head -2', 'trash-empty', 'trash-empty 30', 'ls && sudo trash-empty -f'], True)
+        self.hepsi(['gio trash a.txt', 'gio trash --list', 'gio trash -- --empty', 'gio list trash:///', 'gio help trash', 'trash-put a',
+                    'trash-list', 'grep -rn "gio trash --empty" .'], False)
+
+    def test_a_windows_command_behind_cmd_stops_only_when_it_destroys(self):
+        self.hepsi(['cmd /c rmdir /s /q klasor', 'cmd //c "rd /s /q data"', 'cmd.exe /c "del /f /q notlar.md"', 'cmd /C erase notlar.md',
+                    'cmd /k rd /s /q data', 'cmd /c "echo ok & del notlar.md"', 'cmd.exe /c rmdir /s /q "C:\\my folder\\data"',
+                    'cmd /c git reset --hard', 'cmd /c "git clean -fd"', 'cmd /c powershell -Command "Remove-Item -Recurse data"',
+                    'cmd /c "if exist build rd /s /q build"', 'cmd /c "cd a & if not exist \\"b c\\" (del x.txt)"',
+                    'cmd /c "for /d %i in (*) do if exist %i rd /s /q %i"'], True)
+        self.hepsi(['cmd /c dir', 'cmd /c git status', 'cmd /c echo del notlar.md', 'cmd //c "mklink /J a b"', 'cmd /c start index.html',
+                    'cmd /c npm run build', 'cmd /c "type del.txt"', 'cmd', 'cmd /c "if exist build echo rd"',
+                    'cmd /c "for %i in (*.txt) do type %i"'], False)
+        self.assertEqual(kapi.neden('cmd /c del notlar.md', CWD), 'Windows komutuyla silme')
+
     def test_harmless_commands_pass(self):
         self.hepsi(['ls -la', 'git status && git log -1', 'git rm --cached a.txt', 'git restore --staged f',
                     'git checkout main', 'git checkout dal -- belge/a.md', 'git branch -d x', 'git worktree remove ../x', 'git stash pop', 'git push origin main', 'rmdir bos',
@@ -304,6 +320,21 @@ class SilmeKapisiTest(unittest.TestCase):
 
     def test_every_deletion_stops_where_it_runs_and_passes_where_it_is_text(self):
         self.assertEqual(tablo_hatalari(kapi.neden, CWD), [])
+
+    def test_checkout_of_a_file_without_dashes_stops(self):
+        """git checkout a.py ile git checkout -- a.py aynı işi yapar; dal adı ve başka daldan dosya alma geçer."""
+        (self.root / 'depo/belge').mkdir(parents=True)
+        for ad in ('a.py', 'belge/b.md'):
+            (self.root / 'depo' / ad).write_text('x', encoding='utf-8')
+        depo = (self.root / 'depo').as_posix()
+        for komut, takilir in (('git checkout a.py', True), ('git checkout -q belge/b.md', True), ('git checkout a.py belge/b.md', True),
+                               ('git checkout belge/', True), ('cd belge && git checkout b.md && ls', True), (f'cd {depo}; git checkout a.py', True),
+                               # klasörle aynı adlı dal günlük iştir; git tek başına yazılan adı önce dal sayar
+                               ('git checkout belge', False), ('git checkout main', False), ('git checkout main a.py', False),
+                               ('git checkout -b yeni', False), ('git checkout --theirs a.py', False), ('git checkout silinmis.py', False), ('ssh ev "git checkout a.py"', False),
+                               ('git commit -m "git checkout a.py"', False), ('cd /yok && git checkout a.py', False)):
+            with self.subTest(komut):
+                self.assertEqual(bool(kapi.neden(komut, depo)), takilir)
 
     def test_temporary_and_just_created_files_pass(self):
         self.hepsi(['rm -rf /tmp/is/a', 'cd /tmp/is && rm -rf b', 'D=$(mktemp -d); cp -r ~/a $D/a; rm -rf $D',

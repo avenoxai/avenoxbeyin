@@ -533,6 +533,11 @@ def shred(args, d, giris):
     raise Durdu('kalıcı silme')
 
 
+def gio(args, d, giris):
+    if [s.yazi for s in args[:2]] == ['trash', '--empty']:  # çöpe taşımak geri alınır, çöpü boşaltmak alınmaz
+        raise Durdu('kalıcı silme')
+
+
 def dd(args, d, giris):
     """Diske ya da başka bir cihaza yazan dd; imaj dosyası yaratmak ve /dev/null serbesttir."""
     if any(re.match(r'of=/dev/(?!(?:null|zero|full|stdout|stderr|tty)$|(?:fd|shm|pts)/)', s.yazi) for s in args):
@@ -560,7 +565,7 @@ def ps_silme(args, d, giris=None):
     # Virgül birden çok hedef yazar, ters tırnak kaçıştır; C: ile başlayan yol bu klasöre göre okunmaz
     if not hedefler or not all(re.match(r'(?:env|alias):', h, re.IGNORECASE)
                                or not re.search(r'^[A-Za-z]:|[,`]', h) and silinebilir(h, d) for h in hedefler):
-        raise Durdu('PowerShell ile silme')
+        raise Durdu('Windows komutuyla silme')
 
 
 def find(args, d, giris):
@@ -646,7 +651,10 @@ def git(args, d, giris):
         # git checkout dal -- yol başka bir daldan dosya alır; HEAD ya da dalsız biçim yerel değişikliği atar
         yollar = sonrasi if son is not None else adlar[1:] if adlar and YEREL_KAYNAK.match(adlar[0]) else []
         kaynak_yerel = not adlar or YEREL_KAYNAK.match(adlar[0])
-        if zorla or adlar and posixpath.normpath(adlar[0]) in ('.', ':/', ':') or kaynak_yerel and (yollar or son is not None):
+        # git checkout a.py de dalsız biçimdir. Klasör adı dal adı olabilir; yalnız / ile bitiyorsa yol sayılır. --ours çakışma çözer
+        dosya = adlar and not d.uzak and not uzun & {'--ours', '--theirs'} and all(
+            os.path.isdir(y) if a.endswith('/') else os.path.isfile(y) for a in adlar for y in [tam_yol(a, d.taban) or ''])
+        if zorla or dosya or adlar and posixpath.normpath(adlar[0]) in ('.', ':/', ':') or kaynak_yerel and (yollar or son is not None):
             islem = 'git değişiklik atma'
     elif alt == 'switch' and (zorla or '--discard-changes' in uzun):
         islem = 'git değişiklik atma'
@@ -767,7 +775,7 @@ def cp(args, d, giris):
 
 
 DURUM_DEGISTIREN = {'read', 'mapfile', 'unset', 'cd', 'pushd', 'popd', 'export', 'declare', 'local', 'readonly', 'typeset'}
-KOMUTLAR = {'rm': rm, 'shred': shred, 'dd': dd, 'find': find, 'fd': fd, 'fdfind': fd, 'git': git, 'systemctl': systemctl, 'crontab': crontab,
+KOMUTLAR = {'rm': rm, 'shred': shred, 'trash-empty': shred, 'gio': gio, 'dd': dd, 'find': find, 'fd': fd, 'fdfind': fd, 'git': git, 'systemctl': systemctl, 'crontab': crontab,
             'ssh': ssh, 'su': su, 'eval': degerlendirici, 'trap': trap, 'tee': tee, 'cd': cd, 'pushd': cd, 'popd': popd,
             'touch': touch, 'cp': cp, 'for': dongu, 'select': dongu, 'case': lambda *_: None, 'read': oku, 'mapfile': oku, 'unset': oku,
             'sqlite3': sqlite, 'at': kabuk, 'batch': kabuk,
@@ -813,7 +821,20 @@ def powershell(args, d, giris):
     giris.calissin(d, govde=False)
 
 
-KOMUTLAR.update(dict.fromkeys(('powershell', 'pwsh'), powershell))
+# cmd'nin komut önüne koyduğu koşul ve döngü: if exist build rd ..., for /d %i in (*) do rd ...
+_CMD_ON = re.compile(r'''(^|[&|(])\s*@?(?:(?:if\s+(?:/i\s+)?(?:not\s+)?exist\s+(?:"[^"]*"|\S+)|for\s[^&|]*?\sdo)\s+)+\(?''',
+                     re.IGNORECASE)
+
+
+def cmd(args, d, giris):
+    """cmd /c ve /k ardındaki komut; Git Bash'te //c yazılır."""
+    yer = next((i for i, s in enumerate(args) if re.fullmatch(r'//?[ck]', s.yazi, re.IGNORECASE)), len(args))
+    _ps_metni_denetle(_CMD_ON.sub(r'\1', ' '.join(s.yazi for s in args[yer + 1:])), d)
+    argumanlari_denetle(args, d)
+    giris.calissin(d, govde=False)
+
+
+KOMUTLAR.update({'powershell': powershell, 'pwsh': powershell, 'cmd': cmd})
 
 
 def neden(komut, cwd=None):

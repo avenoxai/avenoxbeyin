@@ -271,7 +271,7 @@ class PerfBudgetTest(unittest.TestCase):
             )
             for text in samples:
                 with self.subTest(text_type=type(text).__name__, length=len(str(text))):
-                    normalized = unicodedata.normalize('NFKD', str(text).casefold())
+                    normalized = unicodedata.normalize('NFKD', str(text)).casefold()
                     expected = ''.join(c for c in normalized if not unicodedata.combining(c)).replace('ı', 'i')
                     self.assertEqual(modules[0]._fold(text), expected)
 

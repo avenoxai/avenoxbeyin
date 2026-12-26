@@ -36,7 +36,7 @@ python3 beyin.py context --file sorgu.json
 ## İş kaydı: `receipt`
 
 ```sh
-python3 beyin.py receipt --event-id toplanti-2026-11-21 --summary "Toplantı notu doğrulandı." --ref knowledge/toplanti.md --harness claude
+python3 beyin.py receipt --event-id toplanti-notu --summary "Toplantı notu yazıldı." --ref knowledge/toplanti.md --harness claude
 ```
 
 - `--event-id`, `--summary` (ya da UTF-8 `--summary-file DOSYA`) ve en az bir `--ref` gerekir. `--ref` var olan bir vault dosyası olmalı, tekrarlanabilir. Kasa dışı iş için `--ref` yerine `--evidence none --reason "kısa neden"` yaz.
@@ -193,7 +193,7 @@ Sonra vault'u istemcide aç, onayını ver ve yeni oturum başlat:
 | İstemci | Bir kez yap |
 | --- | --- |
 | Claude Code | Yeni oturum aç. |
-| Codex | `/hooks` içinde tanımları incele ve güven. |
+| Codex | Terminalde `/hooks`, masaüstünde `Settings > Hooks` içinde tanımları incele ve güven. |
 | Antigravity | Vault klasörüne güven. Terminalde `--add-dir` ver (aşağıda). |
 | Kiro | Agent Hooks paneli veya CLI `/hooks` ([KIRO.md](KIRO.md)). |
 | Hermes | Eklentiyi bağla ve etkinleştir ([HERMES.md](HERMES.md)). |

@@ -264,11 +264,18 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
         for forbidden in FORBIDDEN_JARGON:
             self.assertNotIn(forbidden, text, f'Forbidden jargon {forbidden!r} appeared in doctor --human')
 
-    def test_git_skipped_and_unavailable_reasons_use_plain_turkish_without_raw_codes(self):
+    def test_a_folder_without_git_or_obsidian_gets_no_line_about_it(self):
+        for reason in ('not_git_repository', 'not_worktree', 'git_unavailable'):
+            with self.subTest(reason=reason):
+                report = dict(healthy_report(), tracked_machine_files={'status': 'skipped', 'reason': reason})
+                text = self.entry.human_result(report, 'doctor', '3.12.0')
+                self.assertNotIn('Git kontrolü', text)
+                self.assertNotIn('.obsidian', text)
+        report['boundary'] = {'findings': ['parent_obsidian_index: parent vault']}
+        self.assertIn('üst klasörde de bir .obsidian var', self.entry.human_result(report, 'doctor', '3.12.0'))
+
+    def test_git_unavailable_reasons_use_plain_turkish_without_raw_codes(self):
         cases = (
-            ({'status': 'skipped', 'reason': 'not_git_repository'}, 'Git deposu değil', 0),
-            ({'status': 'skipped', 'reason': 'not_worktree'}, 'Git çalışma alanı değil', 0),
-            ({'status': 'skipped', 'reason': 'git_unavailable'}, 'Git bulunamadı', 0),
             ({'status': 'unavailable', 'reason': 'git_timeout'}, 'yanıt vermediği', 1),
             ({'status': 'unavailable', 'reason': 'sparse_checkout_or_index'}, 'Kısmi Git çalışma alanı', 1),
             ({'status': 'unavailable', 'reason': 'git_error'}, 'Git bilgisi okunamadığı', 1),
@@ -309,7 +316,7 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
     def test_jev_line_explains_feature_in_plain_turkish(self):
         off_text = self.entry.human_result(healthy_report(), 'doctor', '3.12.0')
         self.assertIn('Akıllı bağlam desteği (Jev): kapalı', off_text)
-        self.assertNotIn('Jev: kapali', off_text)
+        self.assertNotIn('Jev: kapalı', off_text)
 
         on_report = dict(
             healthy_report(),
@@ -454,8 +461,24 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
                 self.assertEqual(lines[0], 'Her şey yolunda; sırada ilk oturumu açmak var.' if expected == 0
                                  else f'Bakmanız gereken {expected} şey var.')
                 new = [line for line in lines[1:] if line not in baseline and not line.startswith('Ajanınıza "beyin doktor"')]
+                # A bare doctor in a terminal: the verdict, the lines to act on, where the rest is.
+                brief = self.entry.human_result(report, 'doctor', '3.12.0', brief=True).splitlines()
+                opening = self.entry.doctor_opening_lines(report, count, self.entry.python_command())
+                self.assertEqual(brief[:len(opening)], opening)
                 if expected:
                     self.assertTrue(new, 'counted but printed nothing: ' + label)
+                    self.assertTrue(set(brief[len(opening):-1]) & set(new), 'counted but left out in a terminal: ' + label)
+                    self.assertFalse(set(brief[len(opening):-1]) & set(baseline), brief)
+                    self.assertTrue(brief[-1].endswith('beyin.py doctor --human'), brief)
+                elif label != 'new release':
+                    self.assertEqual(brief, opening)
+
+    def test_a_step_to_take_is_named_in_the_terminal_too(self):
+        opening = {'status': 'ok', 'identity': 'Core.md', 'files': {'Core.md': {'pinned_omitted': 2}}}
+        for overrides, words in (({'skill_copies_behind': ['beyin']}, 'skill-sync'), ({'companion_opening': opening}, 'Sabitlenmiş'),
+                                 ({'inbox': {'folders': [{'folder': 'Gelen', 'error': 'PermissionError'}]}}, 'okunamadı')):
+            with self.subTest(words):
+                self.assertIn(words, self.entry.human_result(dict(healthy_report(), **overrides), 'doctor', '3.12.0', brief=True))
 
     def test_nothing_to_do_summary_never_sits_above_a_problem_line(self):
         # The reverse direction: under "Her şey yolunda" every line is information, and a
@@ -510,8 +533,8 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
         # UPDATE.md's prefix reads the same on a console that cannot print Turkish letters.
         self.assertEqual(self.entry.turkish_to_ascii('State konumu (bilgi): '), 'State konumu (bilgi): ')
         self.assertIn('`Son bilgi damitmasi: ...`', (ROOT / 'docs/v3/PREFERENCES.md').read_text(encoding='utf-8'))
-        self.assertIn('golge (yalniz)', self.entry.human_result(dict(laya, features={}), 'jev'))
-        self.assertIn('`jev status` insan çıktısında `golge (yalniz)`', (ROOT / 'docs/v3/JEV.md').read_text(encoding='utf-8'))
+        self.assertIn('gölge (yalnız)', self.entry.human_result(dict(laya, features={}), 'jev'))
+        self.assertIn('`jev status` ve `doctor --human` çıktısında `gölge (yalnız)`', (ROOT / 'docs/v3/JEV.md').read_text(encoding='utf-8'))
 
     def test_queue_line_names_the_step_for_each_waiting_record(self):
         lines = {label: self.entry.human_result(dict(healthy_report(), **overrides), 'doctor', '3.12.0')
@@ -689,6 +712,41 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
 
 
 class DoctorHumanInstalledCliTest(unittest.TestCase):
+    def test_a_healthy_vault_answers_a_terminal_in_one_line(self):
+        with ScratchDirectory(prefix='v3-terminal-doctor-') as tmp:
+            root = Path(tmp).resolve()
+            vault, state = root / 'vault', root / 'state'
+            vault.mkdir()
+            env = isolated_env(root / 'home')
+            installed = install(vault, state, env)
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+
+            def terminal(*args):
+                run = 'import runpy, sys; sys.stdout.isatty = lambda: True; runpy.run_path("beyin.py", run_name="__main__")'
+                done = run_python('-c', [run, *args], vault, env)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                return done.stdout.decode('utf-8')
+
+            (vault / 'Günce.md').write_text('---\nvisibility: private\n---\nÖzel.\n', encoding='utf-8')
+            terminal('sync')
+            (state / 'hook-done').mkdir(exist_ok=True)
+            (state / 'hook-done' / ('a' * 64 + '.json')).write_text(
+                json.dumps({'harness': 'claude', 'event': 'SessionStart', 'at': 1}), encoding='utf-8')
+            self.assertEqual(terminal('doktor').strip(), 'Her şey yolunda; yapmanız gereken bir şey yok.')
+            full = terminal('doctor', '--human')
+            for line in ('claude: olay görüldü', 'Özel: 1 not (bilgi).', 'Yedek (bilgi): ', 'Sürüm kontrolü henüz yapılmadı'):
+                self.assertIn(line, full)
+            self.assertEqual(json.loads(terminal('doctor', '--json'))['privacy']['private_notes'], 1)
+            self.assertIn('Proje kuralı sorgu teşhisi', terminal('doctor', '--query', 'Örnek'))
+
+            (vault / 'Eksik.md').write_text('---\ntitle: Açık\n', encoding='utf-8')
+            terminal('sync')
+            brief = terminal('doctor')
+            self.assertIn('Bakmanız gereken 1 şey var.', brief)
+            self.assertIn('Eksik.md', brief)
+            self.assertNotIn('Yedek (bilgi)', brief)
+            self.assertIn('beyin.py doctor --human', brief.splitlines()[-1])
+
     def test_only_managed_root_bytecode_is_exempt_from_code_directory_warning(self):
         with ScratchDirectory(prefix='v3-doctor-bytecode-') as tmp:
             root = Path(tmp)

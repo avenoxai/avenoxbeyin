@@ -322,6 +322,19 @@ class RecoveryExitsTest(unittest.TestCase):
         self.installed()
         self.assertEqual(json.loads(hooks.read_text(encoding='utf-8'))['benim'], 1)
 
+    def test_update_goes_on_after_a_rollback_that_stopped_with_the_older_helpers_back(self):
+        self.installed()
+        self.module.update(self.vault, self.state, self.package)
+        with patch.object(self.module, 'transaction_hook', side_effect=OSError('Synthetic interruption')), \
+                self.assertRaises(OSError):
+            self.module.rollback(self.vault, self.state)
+        # 3.36.0 and older have no installed_vault in beyin_v3_managed.py.
+        with patch.object(self.module, '_managed_helpers', return_value=object()):
+            result = self.module.update(self.vault, self.state, self.package)
+        self.assertEqual((result['status'], result.get('from_version')), ('updated', '3.0.0'))
+        self.assertFalse((self.state / 'update-journal.json').exists())
+        self.assertEqual(self.version(), '3.0.1')
+
     def crash_after_cutover_receipt(self):
         """An update that cuts over again (its receipt was removed) and stops right after
         writing the new receipt, before the journal records it."""
@@ -473,6 +486,11 @@ class RecoveryExitsTest(unittest.TestCase):
         path = self.vault / target
         # git core.autocrlf or an editor on a synced device: line endings only, which is no edit.
         path.write_bytes(path.read_bytes().replace(b'\n', b'\r\n'))
+        # A second stop before writing must leave a journal that accepts the actual CRLF bytes.
+        with patch.object(self.module, '_apply', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.module.rollback(self.vault, self.state)
+        saved = next(item for item in self.journal()['operations'] if item['name'] == target)
+        self.assertEqual(base64.b64decode(saved['old']), path.read_bytes())
         result = run_python(self.vault / 'beyin.py', ['--json', 'rollback'], self.vault, self.env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         result = json.loads(result.stdout)
@@ -497,7 +515,7 @@ class RecoveryExitsTest(unittest.TestCase):
 
     def test_rollback_keeps_the_hooks_of_the_user_when_the_update_rewrote_the_beyin_commands(self):
         def new_command(files):
-            name = 'scripts/install_v3.py'
+            name = 'template/.claude/scripts/beyin_v3_managed.py'
             changed = files[name]
             for old, new in ((b'" ; exit 0"', b'" ; exit 0 "'), (b'"; exit $LASTEXITCODE"', b'"; exit $LASTEXITCODE "')):
                 self.assertIn(old, changed)

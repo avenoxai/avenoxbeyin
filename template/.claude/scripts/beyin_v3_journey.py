@@ -66,8 +66,7 @@ _ISO_STAMP_RE = re.compile(
     r'(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?'
 )
 _SLASH_YMD_RE = re.compile(r'(\d{4})/(\d{2})/(\d{2})')
-_DAY_FIRST_RE = re.compile(r'(\d{2})([-/.])(\d{2})\2(\d{4})')
-_DOT_DMY_INLINE_RE = re.compile(r'(?<!\d)(\d{2})\.(\d{2})\.(\d{4})(?!\d)')
+_DAY_FIRST_RE = re.compile(r'(?<!\d)(\d{2})([-/.])(\d{2})\2(\d{4})(?!\d)')
 _INLINE_ISO_DAY_RE = re.compile(r'(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)')
 
 _NOTE_DATE_KEYS = (
@@ -86,6 +85,10 @@ _COUNT_KEYS = ('notes', 'knowledge_notes', 'completed_tasks', 'closed_threads', 
 
 def _empty_bucket() -> dict[str, int]:
     return {key: 0 for key in _COUNT_KEYS}
+
+
+def _total(counts):
+    return sum(counts[key] for key in _COUNT_KEYS if key != 'knowledge_notes')  # those are among the notes
 
 
 def _verifiable_date(raw) -> date | None:
@@ -151,9 +154,9 @@ def _extract_inline_dates(text: str) -> list[date]:
             found.append((match.start(), date(int(match[3]), month_num, int(match[1]))))
         except ValueError:
             continue
-    for match in _DOT_DMY_INLINE_RE.finditer(normalized):
+    for match in _DAY_FIRST_RE.finditer(normalized):
         try:
-            found.append((match.start(), date(int(match[3]), int(match[2]), int(match[1]))))
+            found.append((match.start(), date(int(match[4]), int(match[3]), int(match[1]))))
         except ValueError:
             continue
     found.sort(key=lambda item: item[0])
@@ -603,14 +606,25 @@ def collect_journey(
             if external_work_reason(event):
                 refs = []  # The compatibility self-reference is not a cited source; recap drops it too.
             candidates.append((filename, source, event, refs))
+        ref_allowed_cache: dict[str, bool] = {}
+
+        def ref_allowed(ref: str, *, reference: bool = True) -> bool:
+            if not reference:
+                return allowed(ref)
+            cached = ref_allowed_cache.get(ref)
+            if cached is None:
+                cached = bool(allowed(ref, reference=True))
+                ref_allowed_cache[ref] = cached
+            return cached
+
         hidden = _hidden_ref_sources(db, [ref for _, source, _, refs in candidates for ref in [source, *refs]])
         import beyin_v3_projections as projections
         protected = (projections.protected_receipt_refs(db, (event for _, _, event, _ in candidates), vault, hidden,
-                                                         source_allowed=allowed)
+                                                         source_allowed=ref_allowed)
                      if hasattr(projections, 'protected_receipt_refs') else {})
         for filename, source, event, refs in candidates:
             if (event['event_id'] in protected or source in hidden or
-                    any(ref in hidden or not allowed(ref, reference=True) for ref in refs)):
+                    any(ref in hidden or not ref_allowed(ref) for ref in refs)):
                 continue
             if filename not in present_names:
                 try:
@@ -654,25 +668,12 @@ def collect_journey(
     totals = _empty_bucket()
     for ym in selected_months:
         counts = buckets[ym]
-        row_total = (
-            counts['notes']
-            + counts['completed_tasks']
-            + counts['closed_threads']
-            + counts['journal_entries']
-            + counts['receipts']
-        )
-        row = {'month': ym, **counts, 'total': row_total}
+        row = {'month': ym, **counts, 'total': _total(counts)}
         month_rows.append(row)
         for key in _COUNT_KEYS:
             totals[key] += counts[key]
 
-    totals_total = (
-        totals['notes']
-        + totals['completed_tasks']
-        + totals['closed_threads']
-        + totals['journal_entries']
-        + totals['receipts']
-    )
+    totals_total = _total(totals)
     undated_total = sum(undated.values())
 
     result = {

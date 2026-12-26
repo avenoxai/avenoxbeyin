@@ -63,11 +63,11 @@ LOG_DAYS = 90
 LOCK_SECONDS = 30  # Allow concurrent windows to finish durable log replacements on slow disks.
 RESERVED, COPIED, FAILED = 'kopyalaniyor', 'panoya_kopyalandi', 'kopyalanamadi'
 CLIP_TIMEOUT = 5
-NO_TK = ('Hatirla penceresi icin bu Python\'da tkinter gerekli; burada pencere acilamiyor. '
-         'Terminalden aramak icin: beyin.py context "iki kelime"')
-NO_TK_START = ('Hatirla penceresi acilamadi: tkinter var ama Tk baslatilamadi. '
-               'Terminalden aramak icin: beyin.py context "iki kelime"')
-NO_CLIPBOARD_TOOL = 'Panoya kopyalamak icin wl-copy, xclip ya da xsel gerekli.'
+NO_TK = ('Hatırla penceresi için bu Python\'da tkinter gerekli; burada pencere açılamıyor. '
+         'Terminalden aramak için: beyin.py context "iki kelime"')
+NO_TK_START = ('Hatırla penceresi açılamadı: tkinter var ama Tk başlatılamadı. '
+               'Terminalden aramak için: beyin.py context "iki kelime"')
+NO_CLIPBOARD_TOOL = 'Panoya kopyalamak için wl-copy, xclip ya da xsel gerekli.'
 
 
 class Changed(ValueError):
@@ -330,7 +330,7 @@ def _change_log(state, change):
         except FileNotFoundError:
             lines = []
         except UnicodeDecodeError as exc:
-            raise OSError('Hatirla kaydi okunamadi: ' + str(exc)) from None
+            raise OSError('Hatırla kaydı okunamadı: ' + str(exc)) from None
         lines = change(lines)
         temporary = path.with_name('.' + path.name + '.' + str(os.getpid()) + '.tmp')
         try:
@@ -375,7 +375,7 @@ def settle(state, operation, action):
         return changed
     _change_log(state, change)
     if len(matched) != 1:
-        raise OSError('Hatirla kaydinda bu islemin satiri bulunamadi.')
+        raise OSError('Hatırla kaydında bu işlemin satırı bulunamadı.')
 
 
 def copy(vault, state, result, clipboard=None, now=None, engine=None):
@@ -385,7 +385,7 @@ def copy(vault, state, result, clipboard=None, now=None, engine=None):
     (nothing is copied then) or when the clipboard refuses the text.
     """
     if not still_current(vault, state, result, engine):
-        raise Changed('Not bulunduktan sonra degisti; yeniden ara.')
+        raise Changed('Not bulunduktan sonra değişti; yeniden ara.')
     operation = reserve(state, result, now)
     # The reservation can wait on another window's lock while a sync lands: ask again, last thing
     # before the text leaves, and record the refusal.
@@ -394,7 +394,7 @@ def copy(vault, state, result, clipboard=None, now=None, engine=None):
             settle(state, operation, FAILED)
         except OSError:
             pass
-        raise Changed('Not bulunduktan sonra degisti; yeniden ara.')
+        raise Changed('Not bulunduktan sonra değişti; yeniden ara.')
     try:
         method = (clipboard or set_clipboard)(result['alinti'])
     except BaseException:
@@ -901,7 +901,7 @@ def window(vault, state, ui, graphical=False):
         pill.bind('<Button-1>', lambda event: do_copy(event))
     else:
         button.pack(side='right')
-    found = {'query': None, 'results': [], 'shown': False}
+    found = {'query': None, 'results': [], 'shown': False, 'searching': False}
 
     def say(text, colour=None):
         status.configure(text=text, fg=colour or P['muted'])
@@ -941,10 +941,13 @@ def window(vault, state, ui, graphical=False):
             found['query'] = query
         if not query:
             if not again:
+                asked['number'] += 1
+                found['searching'] = False
                 clear('Önce bir şey yaz', P['accent'])
             return
         if not again:
-            say('Aranıyor…')
+            found['searching'] = True
+            clear('Aranıyor…')
         asked['number'] += 1
         number, box = asked['number'], {}
 
@@ -960,6 +963,7 @@ def window(vault, state, ui, graphical=False):
             if thread.is_alive():
                 root.after(30, arrived)
             elif number == asked['number']:  # an older answer never replaces a newer question
+                found['searching'] = False
                 apply(query, again, box)
         root.after(30, arrived)
 
@@ -1052,11 +1056,14 @@ def window(vault, state, ui, graphical=False):
         return 'break'
 
     def on_enter(_event=None):
-        if found['results'] and clean_query(entry.get()) == found['query']:
-            if not selected():
-                say('Önce bir sonuç seç.', P['accent'])
+        if clean_query(entry.get()) == found['query']:
+            if found['searching']:
                 return 'break'
-            return do_copy()
+            if found['results']:
+                if not selected():
+                    say('Önce bir sonuç seç.', P['accent'])
+                    return 'break'
+                return do_copy()
         run_search()
         return 'break'
 

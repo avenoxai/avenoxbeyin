@@ -1,12 +1,14 @@
 # Windows'ta kurulum
 
-En kısa yol [README'deki kurulum mesajı](README.md#kurulum): ajan bu adımları senin yerine yapar. Kendin kurmak istersen sırayla:
+**İlk kez deniyorsan** [ana sayfadaki üç adımı](README.md#kurulum) izle. Orada PowerShell açman gerekmez, ajan bu sayfadaki işleri senin yerine yapar. Kendin kurmak istersen sırayla:
 
 1. **Python'u kur.** [python.org](https://www.python.org/downloads/) adresinden 3.11 veya üstünü kur, yeni bir PowerShell penceresi aç ve dene:
 
    ```powershell
    py -3 --version
    ```
+
+   `py` bulunamazsa `python --version` yaz. 3.11 veya üstünü görürsen bu sayfadaki `py -3` yerine `python` yaz.
 
 2. **Pencere normal olsun.** PowerShell'i yönetici olarak açma. O pencerede kurulan klasörü istemcin sonradan açamayabilir (`WinError 5`).
 3. **Not klasörünü hazırla.** Zaten bir not klasörün varsa bu adımı atla. Yoksa kısa bir yol seç ve oluştur, kurucu klasörü kendisi açmaz:
@@ -36,7 +38,7 @@ En kısa yol [README'deki kurulum mesajı](README.md#kurulum): ajan bu adımlar�
    py -3 scripts/install_v3.py --vault "C:\Notlar\Beynim"
    ```
 
-7. **İstemcide aç.** Not klasörünü AI istemcinde aç, güven sorusunu onayla ve yeni oturum başlat. Codex'te `/hooks` ekranındaki Beyin tanımlarını incele; onaya kadar otomatik hafıza çalışmaz.
+7. **İstemcide aç.** Not klasörünü Claude Code, Codex ya da kullandığın uygulamada aç, güven sorusunu onayla ve yeni bir sohbet başlat. Codex'te `/hooks` ekranındaki Beyin tanımlarını incele; onaya kadar otomatik hafıza çalışmaz.
 8. **Dene.** Not klasöründe `py -3 beyin.py doctor` çalıştır, sonra [ilk 5 dakika](README.md#ilk-5-dakika) adımlarına geç.
 
 **Ajanına not:** Bir komuta JSON verecekse onu UTF-8 bir dosyaya yazıp `--file DOSYA` ile versin. Windows PowerShell 5.1, borudan geçirilen Türkçe harfleri bozabilir.

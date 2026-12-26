@@ -699,6 +699,16 @@ class BackfillTest(unittest.TestCase):
         ok = 'Toplantı 2026-09-05 12:30, bütçe 4.500.000 TL, sürüm 3.12.0, #599 ve 1500 karakter sınırı.'
         self.assertEqual(self.backfill.write(self.vault, self.state, self.s1, ok)['backfill'], 'written')
 
+    def test_summary_with_whitespace_split_phone_or_secret_is_rejected_before_any_write(self):
+        self.enable()
+        for text in ('Iletisim: 0532\n123 45 67',
+                     'Iletisim: +90\t532\t123 45 67',
+                     'Iletisim: 0532  123 45 67',
+                     'Destek hatti: +44\n20\t7946  0958'):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, 'secret-like value, an e-mail address or a phone'):
+                self.backfill.write(self.vault, self.state, self.s1, text)
+        self.assertFalse((self.vault / 'knowledge').exists())
+
     def test_digest_masks_phone_numbers(self):
         calls = Transcript('e1e1e1e1-aaaa-4aaa-8aaa-0000000000e1', self.vault, '2026-09-13')
         calls.user('Ada Hanım 0532 123 45 67, ofis (0212) 555 12 34, yurt dışı +1 (415) 555-0100. Fiyat 4.500 TL.')
@@ -708,6 +718,22 @@ class BackfillTest(unittest.TestCase):
         self.assertEqual(result['messages'][0]['text'],
                          'Ada Hanım [telefon], ofis [telefon], yurt dışı [telefon]. Fiyat 4.500 TL.')
         self.assertEqual(result['redacted'], 3)
+
+    def test_a_phone_number_copied_from_a_page_or_a_signature_is_masked(self):
+        calls = Transcript('e2e2e2e2-aaaa-4aaa-8aaa-0000000000e2', self.vault, '2026-09-13')
+        numbers = ('0532\u00a0123\u00a045\u00a067', '0532\u202f123\u202f45\u202f67', '+90\u00a0532\u00a0123\u00a045\u00a067',
+                   '0532.123.45.67', '0212.555.1234', '+90.532.123.45.67',
+                   '+90 532.123.45.67', '+90532.123.45.67', '0532 123.45.67')
+        kept = '212.123.45.67, 10.212.123.45.67, 0.250.000, 10.0.2.15, 05.12.2026, 4.500.000\u00a0TL, 3.37.0, 12\u00a0345\u00a0678 adet'
+        calls.user('; '.join(numbers) + '; ' + kept)
+        session = h(calls.save(self.folder, self.base + 90).stem)
+        self.enable()
+        result = self.backfill.show(self.vault, self.state, session)
+        self.assertEqual(result['messages'][0]['text'], '; '.join(['[telefon]'] * len(numbers)) + '; ' + kept)
+        for number in numbers:
+            with self.subTest(number=number), self.assertRaisesRegex(ValueError, 'a phone'):
+                self.backfill.write(self.vault, self.state, self.s1, f'Usta {number} numarasından arandı.')
+        self.assertFalse((self.vault / 'knowledge').exists())
 
     def test_running_session_is_left_to_receipts_and_live_traces(self):
         self.enable()

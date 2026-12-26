@@ -257,8 +257,9 @@ class ContextRefreshTest(unittest.TestCase):
         self.assertIn('notes/greenhouse-plan.md', [record['source'] for record in found['records']])
 
     def test_unmatched_terms_do_not_use_clipped_text(self):
-        self.write('supplier ' * 2000 + ' zircon')
-        output = json.loads(self.run_cli('context', 'supplier zircon', '--budget-chars', '1500').stdout)
+        # The excerpt shows the place with two of the words; the third stands far behind it.
+        self.write('supplier melamin\n' + 'delivery ' * 2000 + ' zircon')
+        output = json.loads(self.run_cli('context', 'supplier melamin zircon', '--budget-chars', '1500').stdout)
         self.assertTrue(output['records'][0]['text_truncated'])
         self.assertNotIn('zircon', output['records'][0]['text'])
         self.assertEqual(output['unmatched_terms'], ['zircon'])

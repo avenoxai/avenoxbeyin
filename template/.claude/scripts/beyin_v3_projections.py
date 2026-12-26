@@ -10,7 +10,6 @@ import re
 import sqlite3
 import stat
 import time
-import tempfile
 import unicodedata
 import math
 
@@ -655,8 +654,9 @@ def review_health(store, today=None, source_verified=False):
     today = today or datetime.now().date()
     with store._connect() as db:
         # _json() writes compact keys, so every record that sets the field contains this text.
+        # Written as in sync's index records_dates; any other spelling reads the whole table.
         records = [json.loads(row[0]) for row in db.execute(
-            'SELECT payload FROM records WHERE instr(payload, ?) > 0 ORDER BY id', ('"review_at":',))]
+            """SELECT payload FROM records WHERE instr(payload, '"review_at":') > 0 ORDER BY id""")]
     # Triage is a source-facing read without sync: never advertise stale/private
     # indexed metadata. Doctor retains its existing diagnostic index view, private
     # notes counted without their names.
@@ -1227,7 +1227,8 @@ def hermes_without_terminal(db):
                       f"AND (at IS NULL OR at = 0{older_terminal})").fetchone()[0]
 
 
-def receipt_coverage(db, now=None, state=None, *, read_only=False):
+def receipt_coverage(db, now=None, state=None, *, read_only=False, gaps=None):
+    """Counts; gaps, a list, also receives each checkpoint without its receipt."""
     if now is None:
         now = time.time()
     seven_days = now - 7 * 86400
@@ -1270,6 +1271,10 @@ def receipt_coverage(db, now=None, state=None, *, read_only=False):
         threshold = _coverage_threshold(row[2], row[3], row[7])
         matched = latest.get((row[0], row[1]), float('-inf')) >= threshold
         is_no_edit = row[0] in EDIT_OBSERVING_HARNESSES and not bool(row[7])
+        if gaps is not None and not matched:
+            gaps.append({'harness': row[0], 'session': row[1], 'checkpoint_at': chk_at, 'turn_at': row[3],
+                         'scope': 'turn' if row[3] else 'terminal_only', **({'no_observed_edit': True} if is_no_edit else {}),
+                         **({'project': row[4], 'project_id': row[5]} if row[4] and row[5] else {})})
         for w_name, w_active in active:
             if w_active:
                 windows[w_name]['total'] += 1
@@ -1327,31 +1332,11 @@ def _holds_privately(path, text):
 
 def refresh_gaps(engine, db):
     atomic = engine.projection_helpers()[1]
-    _checkpoint_schema(db, state=engine.state)
-    latest = _latest_receipts(db)
     gaps = []
-    for row in db.execute('SELECT harness,session,at,turn_at,project,project_id,edit_at,prompt_at FROM receipt_checkpoints'):
-        if not row[2] or row[2] < row[3] or not row[7]:
-            continue
-        threshold = _coverage_threshold(row[2], row[3], row[6])
-        matched = latest.get((row[0], row[1]), float('-inf')) >= threshold
-        if not matched:
-            gap_item = {
-                'harness': row[0],
-                'session': row[1],
-                'checkpoint_at': row[2],
-                'turn_at': row[3],
-                'scope': 'turn' if row[3] else 'terminal_only'
-            }
-            if row[0] in EDIT_OBSERVING_HARNESSES and not row[6]:
-                gap_item['no_observed_edit'] = True
-            if row[4] and row[5]:
-                gap_item.update(project=row[4], project_id=row[5])
-            gaps.append(gap_item)
-    coverage = receipt_coverage(db, now=time.time(), state=engine.state)
+    coverage = receipt_coverage(db, state=engine.state, gaps=gaps)
     content = json.dumps({
         'potential_missing_receipts': len(gaps),
-        'no_observed_edit': sum(1 for item in gaps if item.get('no_observed_edit')),
+        'no_observed_edit': coverage['missing_no_observed_edit'],
         'receipt_coverage': coverage,
         'checkpoints': gaps,
         'scope_limits': {'missing_prompt_event': 'terminal_only; receipt attribution may be incomplete'},
@@ -1468,6 +1453,7 @@ def _archive_receipt_view(engine, path, expected_hash, _hash):
     archive_dir.mkdir(parents=True, exist_ok=True)
     engine._path((archive_dir / 'probe.md').relative_to(engine.root).as_posix())
     stamp = datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')
+    import tempfile
     fd, filename = tempfile.mkstemp(prefix=path.stem + '-' + stamp + '-', suffix=path.suffix, dir=archive_dir)
     with os.fdopen(fd, 'wb') as out:
         out.write(raw)
@@ -2185,7 +2171,9 @@ def knowledge_freshness(vault, db, now=None):
     if now is None:
         now = time.time()
     from beyin_v3_hygiene import sensitive_source
+    from beyin_v3_index import path_excluded
     vault = Path(vault)
+    excluded = (_excluded_dir_keys(db), _excluded_root_dir_keys(db)) if db is not None else (frozenset(), frozenset())
     latest_mtime = None
     latest_source = latest_header = None
 
@@ -2200,7 +2188,7 @@ def knowledge_freshness(vault, db, now=None):
                 relative = path.relative_to(vault).as_posix()
             except ValueError:
                 continue
-            if not is_distilled_note(relative):
+            if not is_distilled_note(relative) or path_excluded(relative, *excluded):
                 continue
             try:
                 mtime = path.stat().st_mtime

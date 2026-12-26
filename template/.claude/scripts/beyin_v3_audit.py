@@ -10,12 +10,13 @@ Local-first, deterministic, and strictly read-only:
 """
 from __future__ import annotations
 
-from collections import Counter
 from datetime import datetime, timezone
 import functools
+from itertools import count
 import os
 from pathlib import Path
 import re
+import sqlite3
 import stat
 import sys
 
@@ -35,6 +36,7 @@ from beyin_v3 import (
     _link_keys,
     RECENCY_ALIASES,
     RETIRED_STATUSES,
+    iso_date_text,
     resolve_supersedes,
     STOPWORDS,
     _strict_terms,
@@ -200,6 +202,8 @@ _LINKED_PAIR = object()
 _TEMPLATE_PAIR = object()
 
 _MIN_SHARED_TEMPLATE_SLOTS = 3
+# Notes whose shared words are counted together.
+_BLOCK = 4096
 _FENCE_OPEN_RE = re.compile(r'^[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)$')
 _HEADING_RE = re.compile(r'^[ \t]{0,3}#{1,6}[ \t]+(.+)$')
 _FIELD_RE = re.compile(
@@ -362,8 +366,8 @@ def _candidate(path: Path, rel_path: str, meta: dict, body: str) -> dict:
     if not explicit_title:
         explicit_title = _heading_title(body.splitlines(), level=1)
     title = explicit_title or path.stem
-    created_val = meta.get('created') or meta.get('created_at') or meta.get('date')
-    created_ts = parse_date_to_timestamp(created_val)
+    created_ts = next((stamp for key in ('created', 'created_at', 'date', 'tarih')
+                       if (stamp := parse_date_to_timestamp(meta.get(key))) is not None), None)
     # The core's recency keys: Obsidian templates date a change as `updated`, not `updated_at`.
     updated_ts = next((stamp for key in ('updated_at', *RECENCY_ALIASES, 'modified_at')
                        if (stamp := parse_date_to_timestamp(meta.get(key))) is not None), None)
@@ -408,7 +412,7 @@ def parse_date_to_timestamp(val: str | None) -> float | None:
     # The offset may be basic (+0300), as `date +%FT%T%z` and Templater's ZZ write it.
     if not isinstance(val, str):
         return None
-    val_str = val.strip()
+    val_str = iso_date_text(val) or ''  # 20.12.2026 too, as sync reads it
     if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}'
                         r'(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])?)?', val_str):
         return None
@@ -474,53 +478,33 @@ def scan_audit_candidates(vault: Path, state: Path | None = None, *, strict: boo
     return candidates
 
 
+def _status_flip(older, newer):
+    """The status words that turn around between two token sets, or None.
+
+    Only a flip counts: a note that names both sides ("12 passed, 0 failed") states no single
+    status, so it neither starts nor ends a contradiction."""
+    for positive, negative in _STATUS_STEMS:
+        old_pos, old_neg = older & positive.keys(), older & negative.keys()
+        new_pos, new_neg = newer & positive.keys(), newer & negative.keys()
+        if old_pos and new_neg and not old_neg and not new_pos:
+            return {'older_term': positive[min(old_pos)], 'newer_term': negative[min(new_neg)],
+                    'direction': 'positive_to_negative'}
+        if old_neg and new_pos and not old_pos and not new_neg:
+            return {'older_term': negative[min(old_neg)], 'newer_term': positive[min(new_pos)],
+                    'direction': 'negative_to_positive'}
+    return None
+
+
 def _detect_status_conflict(older: dict, newer: dict, allow_body: bool = True) -> dict | None:
     """Detect status or outcome contradiction between an older note and a newer note."""
     older_status_tokens = _tokens(older.get('status', ''))
     newer_status_tokens = _tokens(newer.get('status', ''))
 
     # Check explicit frontmatter status first (authoritative declaration)
-    for positive, negative in _STATUS_STEMS:
-        old_pos, old_neg = older_status_tokens & positive.keys(), older_status_tokens & negative.keys()
-        new_pos, new_neg = newer_status_tokens & positive.keys(), newer_status_tokens & negative.keys()
-        if old_pos and new_neg and not old_neg and not new_pos:
-            return {
-                'older_term': positive[min(old_pos)],
-                'newer_term': negative[min(new_neg)],
-                'direction': 'positive_to_negative',
-            }
-        if old_neg and new_pos and not old_pos and not new_neg:
-            return {
-                'older_term': negative[min(old_neg)],
-                'newer_term': positive[min(new_pos)],
-                'direction': 'negative_to_positive',
-            }
-
-    if not allow_body:
-        return None
-
-    older_tokens = older['tokens'] | older_status_tokens
-    newer_tokens = newer['tokens'] | newer_status_tokens
-
-    for positive, negative in _STATUS_STEMS:
-        old_pos, old_neg = older_tokens & positive.keys(), older_tokens & negative.keys()
-        new_pos, new_neg = newer_tokens & positive.keys(), newer_tokens & negative.keys()
-        # Only a flip counts: a note that names both sides ("12 passed, 0 failed") states no
-        # single status, so it neither starts nor ends a contradiction.
-        if old_pos and new_neg and not old_neg and not new_pos:
-            return {
-                'older_term': positive[min(old_pos)],
-                'newer_term': negative[min(new_neg)],
-                'direction': 'positive_to_negative',
-            }
-        if old_neg and new_pos and not old_pos and not new_neg:
-            return {
-                'older_term': negative[min(old_neg)],
-                'newer_term': positive[min(new_pos)],
-                'direction': 'negative_to_positive',
-            }
-
-    return None
+    found = _status_flip(older_status_tokens, newer_status_tokens)
+    if found or not allow_body:
+        return found
+    return _status_flip(older['tokens'] | older_status_tokens, newer['tokens'] | newer_status_tokens)
 
 
 def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict | None:
@@ -567,8 +551,7 @@ def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict 
             older, newer = b, a
 
     # If newer note explicitly supersedes older note, it is already resolved
-    older_stem = Path(older['path']).stem
-    if any(ref in (older['path'], older_stem) for ref in newer.get('supersedes', [])):
+    if any(ref in (older['path'], Path(older['path']).stem) for ref in newer.get('supersedes', [])):
         return None
 
     # A path tie-break keeps output stable but cannot establish a change over time.
@@ -643,6 +626,52 @@ def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict 
     return finding
 
 
+def _at_least(planes: list[int], least: int, everyone: int) -> int:
+    """Bits of the notes whose count, spread over planes (ones, twos, fours), reaches least."""
+    if least >> len(planes):
+        return 0
+    more, equal = 0, everyone
+    for k in reversed(range(len(planes))):
+        if least >> k & 1:
+            equal &= planes[k]
+        else:
+            more |= equal & planes[k]
+            equal &= ~planes[k]
+    return more | equal
+
+
+def _overlapping(candidates: list[dict], threshold: float, min_shared: int):
+    """For each note: how many others share min_shared words with it, and the pairs that also pass threshold.
+
+    One bit per note: adding the numbers of a note's words counts the shared words of thousands of
+    pairs at once. Larger vocabularies come first, so a row's own size is the smaller one of each of
+    its pairs. A block of notes at a time keeps memory small in a large vault.
+    """
+    order = sorted((c for c in candidates if c['tokens']), key=lambda c: -len(c['tokens']))
+    for start in range(0, len(order), _BLOCK):
+        holders = {}  # word -> bits of the notes of this block that hold it
+        for row in range(start, len(order)):
+            note, planes = order[row], []
+            size, everyone = len(note['tokens']), (1 << min(row - start, _BLOCK)) - 1
+            for word in note['tokens']:
+                carry = holders.get(word, 0)
+                for k, plane in enumerate(planes):
+                    if not carry:
+                        break
+                    planes[k], carry = plane ^ carry, plane & carry
+                if carry:
+                    planes.append(carry)
+                if row < start + _BLOCK:
+                    holders[word] = holders.get(word, 0) | 1 << row - start
+            least = next(n for n in count(min_shared) if n / size >= threshold)
+            found, pairs = _at_least(planes, least, everyone), []
+            while found:
+                last = found.bit_length() - 1
+                found ^= 1 << last
+                pairs.append((order[start + last], note))
+            yield _at_least(planes, min_shared, everyone).bit_count(), pairs
+
+
 def audit_memory(
     vault: Path | str,
     state: Path | str | None = None,
@@ -650,6 +679,7 @@ def audit_memory(
     threshold: float = 0.60,
     min_shared: int = 5,
     limit: int = 20,
+    store: MemoryStore | None = None,
 ) -> dict:
     """Audit vault memory for near-duplicates, staleness, and contradictions."""
     vault = Path(vault).resolve()
@@ -701,6 +731,11 @@ def audit_memory(
     # matches record ids, vault paths with or without .md, [[links]] and unique file names.
     pool = candidates + ([target_candidate] if target_candidate is not None and target_candidate not in candidates else [])
     retired = resolve_supersedes([{'id': c['id'], 'source': c['path'], 'supersedes': c['supersedes']} for c in pool])[0]
+    if state is not None:
+        try:  # the index also knows the links of the private and archived notes the scan leaves out
+            retired |= (store or MemoryStore(state, vault, read_only=True))._superseded_ids()
+        except (OSError, ValueError, sqlite3.Error):
+            pass
     candidates = [c for c in candidates if c['id'] not in retired]
     if target_candidate is not None and target_candidate['id'] in retired:
         raise ValueError("audit target is retired by supersedes")
@@ -724,36 +759,16 @@ def audit_memory(
             elif f:
                 findings.append(f)
     else:
-        # Inverted index for fast candidate selection
-        token_to_cand = {}
-        for idx, c in enumerate(candidates):
-            for t in c['tokens']:
-                token_to_cand.setdefault(t, []).append(idx)
-
-        evaluated_pairs = set()
-        for i, c in enumerate(candidates):
-            shared_with = Counter()
-            for t in c['tokens']:
-                for j in token_to_cand.get(t, []):
-                    if j > i:
-                        shared_with[j] += 1
-            for j, count in shared_with.items():
-                if count >= min_shared:
-                    pair_key = (i, j)
-                    if pair_key not in evaluated_pairs:
-                        evaluated_pairs.add(pair_key)
-                        pairs_compared += 1
-                        # `count` is already the shared-term count, so the overlap gate of
-                        # _evaluate_pair is decided here without building the set again.
-                        if count / min(len(c['tokens']), len(candidates[j]['tokens'])) < threshold:
-                            continue
-                        f = _evaluate_pair(candidates[i], candidates[j], threshold=threshold, min_shared=min_shared)
-                        if f is _LINKED_PAIR:
-                            linked_pairs_skipped += 1
-                        elif f is _TEMPLATE_PAIR:
-                            template_pairs_skipped += 1
-                        elif f:
-                            findings.append(f)
+        for compared, pairs in _overlapping(candidates, threshold, min_shared):
+            pairs_compared += compared
+            for a, b in pairs:
+                f = _evaluate_pair(a, b, threshold=threshold, min_shared=min_shared)
+                if f is _LINKED_PAIR:
+                    linked_pairs_skipped += 1
+                elif f is _TEMPLATE_PAIR:
+                    template_pairs_skipped += 1
+                elif f:
+                    findings.append(f)
 
     # Sort findings: status contradictions first, then highest overlap. A short note inside
     # a long one also overlaps fully, so jaccard puts real copies ahead of it. Pairs come out of set

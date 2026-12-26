@@ -440,13 +440,14 @@ class TestCorpus(unittest.TestCase):
             self.assertIn(word, sent)
 
     def test_a_link_to_a_name_with_turkish_capitals_is_resolved(self):
-        for name in ("Şehir Planı", "Ölçüm", "knowledge/İş Akışı"):
+        for name in ("Şehir Planı", "Ölçüm", "knowledge/İş Akışı", "İstanbul Gezisi"):
             self.note(f"{name}.md", "# Taşınma adımları\nKoliler salı günü gelir.\n")
         self.note("knowledge/Ana.md", "Ayrıntı [[Şehir Planı]] notunda.\n\nTartım [[ölçüm]] notunda.\n\n"
-                  "Sıra [[İş Akışı]] notunda.\n\nEksik [[Çatı Planı]] notunda.")
+                  "Sıra [[İş Akışı]] notunda.\n\nYol [[istanbul gezisi]] notunda.\n\nEksik [[Çatı Planı]] notunda.")
+        self.note("knowledge/Kaynakli.md", "Vapur saatleri kaynağından alınır.", sources=["[[istanbul gezisi]]"])
         self.corpus.refresh()
         sent = " ".join(chunk.text for chunk in self.corpus.chunks(remote=True))
-        for word in ("Ayrıntı", "Tartım", "Sıra"):
+        for word in ("Ayrıntı", "Tartım", "Sıra", "Yol", "Vapur"):
             self.assertIn(word, sent)
         self.assertNotIn("Eksik", sent)
         with self.corpus.read_only() as current:

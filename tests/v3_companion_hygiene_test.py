@@ -304,6 +304,17 @@ class HygieneCliTest(unittest.TestCase):
         self.assertIn('Before other memory writes run:', text)
         self.assertNotIn('--last-session-chars', text)
 
+    def test_compact_human_distinguishes_disabled_limit_from_within_limit(self):
+        self.write('Threads.md', '# Threads\n' + 'x' * 9000)
+        for limit, status, message in (('0', 'limit_off', 'sınır kapalı'),
+                                       ('20000', 'within_limit', 'sınır içinde')):
+            with self.subTest(limit=limit):
+                self.run_cli('preferences', '--threads-chars', limit)
+                plan = self.run_cli('companion-compact', '--dry-run')
+                self.assertEqual(plan['files']['Threads.md']['status'], status)
+                text = human_entry().human_result(plan, 'companion-compact')
+                self.assertIn(f'Threads.md: {message}, değişiklik yok.', text.splitlines())
+
     def test_limits_are_configurable_machine_local_and_validated_before_saving(self):
         self.oversized()
         saved = self.run_cli('preferences', '--last-session-chars', '0', '--threads-chars', '200000')
@@ -434,7 +445,7 @@ class HygieneCliTest(unittest.TestCase):
         # The human dry-run line must not claim a backup that was never written.
         human = human_entry().human_result(result, 'companion-compact')
         self.assertNotIn('yedeklendi', human)
-        self.assertIn('--dry-run olmadan calistir', human)
+        self.assertIn('--dry-run olmadan çalıştır', human)
 
     def test_needs_rewrite_avoids_duplicate_snapshots_on_repeated_runs(self):
         body = '# Threads\n\n## Active Threads\n' + ('### Thread\nAktif konu detay metni.\n' * 300)
@@ -475,7 +486,7 @@ class HygieneCliTest(unittest.TestCase):
         self.assertIn(live, text)
         self.assertIn('OLD_UPDATE_0', text)
         human = human_entry().human_result(first, 'companion-compact')
-        self.assertIn('hala sinirin (8000) ustunde (tam metin arsive yedeklendi: ', human)
+        self.assertIn('hala sınırın (8000) üstünde (tam metin arşive yedeklendi: ', human)
         again = self.run_cli('companion-compact')
         self.assertEqual((again['files']['Threads.md']['status'], again['files']['Threads.md']['backup']),
                          ('needs_rewrite', 'exists'))
@@ -870,29 +881,29 @@ class HumanOutputTest(unittest.TestCase):
         prefs = self.entry.human_result({'preferences': {'auto_sync': True, 'interval_minutes': 0, 'context_mode': 'turn',
                                                          'context_chars': 5000, 'secret_filter': False},
                                          'companion_limits': {'Last-Session.md': 0, 'Threads.md': 8000}}, 'preferences')
-        self.assertIn('Hafiza dosyasi siniri, Last-Session.md: kapali', prefs)
-        self.assertIn('Hafiza dosyasi siniri, Threads.md: 8000 karakter', prefs)
+        self.assertIn('Hafıza dosyası sınırı, Last-Session.md: kapalı', prefs)
+        self.assertIn('Hafıza dosyası sınırı, Threads.md: 8000 karakter', prefs)
         compacted = self.entry.human_result({'status': 'needs_rewrite', 'files': {
             'Last-Session.md': {'status': 'compacted', 'chars': 94000, 'chars_after': 2900, 'moved_chars': 91200,
                                 'limit': 3000, 'within_limit_after': True},
             'Threads.md': {'status': 'needs_rewrite', 'chars': 9000, 'limit': 8000}}}, 'companion-compact')
-        self.assertIn('Last-Session.md: 94000 -> 2900 karakter, 91200 karakter arsive tasindi.', compacted)
-        self.assertIn('Threads.md: tasinacak tarihli eski kayit yok', compacted)
-        self.assertTrue(compacted.endswith('Hicbir metin silinmedi; model cagrilmadi.'))
+        self.assertIn('Last-Session.md: 94000 -> 2900 karakter, 91200 karakter arşive taşındı.', compacted)
+        self.assertIn('Threads.md: taşınacak tarihli eski kayıt yok', compacted)
+        self.assertTrue(compacted.endswith('Hiçbir metin silinmedi; model çağrılmadı.'))
         planned = self.entry.human_result({'status': 'dry_run', 'files': {
             'Threads.md': {'status': 'planned', 'chars': 9000, 'chars_after': 8100, 'moved_chars': 900,
                            'limit': 8000, 'within_limit_after': False}}}, 'companion-compact')
-        self.assertIn('8100 karakter olacak, 900 karakter arsive tasinacak.', planned)
-        self.assertIn('Threads.md hala sinirin (8000) ustunde', planned)
+        self.assertIn('8100 karakter olacak, 900 karakter arşive taşınacak.', planned)
+        self.assertIn('Threads.md hala sınırın (8000) üstünde', planned)
         odd = self.entry.human_result({'status': 'needs_attention', 'files': {
             'Threads.md': {'status': 'needs_attention', 'reason': 'not UTF-8; nothing moved'}}}, 'companion-compact')
         self.assertIn('Threads.md: not UTF-8; nothing moved.', odd)
         refused = self.entry.human_result({'status': 'needs_attention', 'files': {}, 'limits_file': 'invalid'}, 'companion-compact')
-        self.assertIn('Sinir ayari okunamadi', refused)
+        self.assertIn('Sınır ayarı okunamadı', refused)
         deferred = self.entry.human_result({'status': 'deferred_active_sessions', 'files': {
             'Last-Session.md': {'status': 'deferred_active_sessions', 'chars': 3600, 'limit': 3000,
                                 'protected_cards': 3}}}, 'companion-compact')
-        self.assertIn('Last-Session.md: tasinabilir icerik yok; kartlar calisan oturumlara ait (3 kart), oturumlar kapaninca arsivlenecek.', deferred)
+        self.assertIn('Last-Session.md: taşınabilir içerik yok; kartlar çalışan oturumlara ait (3 kart), oturumlar kapanınca arşivlenecek.', deferred)
         for status in ('planned', 'compacted'):
             mixed = self.entry.human_result({'status': status, 'files': {
                 'Last-Session.md': {'status': status, 'chars': 4200, 'chars_after': 3800, 'limit': 3000,

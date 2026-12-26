@@ -195,10 +195,7 @@ def filter_novel(state, harness, session, records, now=None):
         return [], []
     if not is_enabled(state):
         return list(records), []
-    path = _session_file(state, harness, session)
-    if path is None:
-        return list(records), []
-    delivered = _read_ledger(path, now=now)[0]
+    delivered = _read_ledger(_session_file(state, harness, session), now=now)[0]
     if not delivered:
         return list(records), []
     novel, duplicates = [], []
@@ -289,6 +286,18 @@ def _without(context, duplicates):
         value = getattr(context, name, None)
         if isinstance(value, dict):
             setattr(kept, name, {key: item for key, item in value.items() if key in kept_ids})
+    query = getattr(context, 'query', None)
+    if isinstance(query, dict):
+        kept.query = {key: item for key, item in query.items() if key in kept_ids}
+    elif query is not None:
+        kept.query = query
+    if hasattr(context, 'project'):
+        kept.project = context.project
+    if hasattr(context, 'share'):
+        kept.share = context.share
+    scores = getattr(context, 'scores', None)
+    if scores is not None and len(scores) == len(records):
+        kept.scores = tuple(score for score, r in zip(scores, records) if id(r) not in held)
     return kept, duplicates
 
 

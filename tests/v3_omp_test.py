@@ -255,7 +255,7 @@ class OMPHarnessTest(unittest.TestCase):
     @unittest.skipUnless(BUN, 'bun is required to execute the OMP hook')
     def test_omp_hook_maps_lifecycle_to_adapter_events(self):
         result = self.drive()
-        self.assertEqual(result['keys'], ['before_agent_start', 'session_before_compact', 'session_shutdown',
+        self.assertEqual(result['keys'], ['before_agent_start', 'session_before_compact', 'session_clear', 'session_shutdown',
                                           'session_start', 'session_stop', 'session_switch', 'tool_result'])
         self.assertIn('Receipt session=', result['first'], 'First prompt injects the pinned SessionStart context')
         self.assertIn('OMP köprüsü kuruldu', result['first'])
@@ -271,6 +271,30 @@ class OMPHarnessTest(unittest.TestCase):
                          'a partly applied edit counts; read tools, failed edits, the outside session and sub-agents queue nothing')
         for event in done:
             self.assertNotIn('prompt', event, 'Hook metadata must never persist transcript text')
+
+    @unittest.skipUnless(BUN, 'bun is required to execute the OMP hook')
+    def test_clear_restores_the_opening_and_the_recall_once_in_the_same_session(self):
+        (self.state / 'context-dedupe.json').write_text('{"schema":1,"enabled":true}', encoding='utf-8')
+        self.driver.write_text("""
+import { pathToFileURL } from "node:url"
+const handlers = {}
+const mod = await import(pathToFileURL(process.env.PLUGIN_PATH).href)
+mod.default({ on: (name, fn) => { handlers[name] = fn } })
+const ctx = { cwd: process.env.OMP_CWD, agent: { kind: "main", id: "Main", name: "main", depth: 0 },
+  sessionManager: { getSessionId: () => "omp-clear", getEntries: () => [] } }
+const ask = async () => (await handlers.before_agent_start({
+  type: "before_agent_start", reason: "prompt", prompt: "klima kargo DHL", systemPrompt: []
+}, ctx))?.message?.content ?? ""
+await handlers.session_start({ type: "session_start" }, ctx)
+const first = await ask()
+await handlers.session_clear?.({ type: "session_clear" }, ctx)
+console.log(JSON.stringify([first, await ask(), await ask()]))
+""", encoding='utf-8')
+        first, cleared, repeat = self.drive()
+        for marker in ('OMP köprüsü kuruldu', 'notes/klima.md'):
+            self.assertIn(marker, first)
+            self.assertEqual(cleared.count(marker), 1, marker)
+            self.assertNotIn(marker, repeat)
 
     @unittest.skipUnless(BUN, 'bun is required to execute the OMP hook')
     def test_omp_hook_matches_vault_through_path_alias(self):
@@ -397,6 +421,38 @@ class OMPHarnessTest(unittest.TestCase):
             sorted(e['session'] for e in done if e['event'] == 'UserPromptSubmit'),
             sorted([s1_key, s2_key, s2_key, cancel_key, resume_key, fork_key]),
         )
+
+    @unittest.skipUnless(shutil.which('node') or BUN, 'node or bun is required to execute canonical()')
+    def test_canonical_preserves_case_on_posix_and_folds_on_win32(self):
+        runtime = shutil.which('node') or BUN
+        omp = load(ROOT / 'template/.claude/scripts/beyin_v3_omp.py', 'test_omp_canonical')
+        source = omp.plan_plugin(self.vault, self.state)['.omp/hooks/pre/beyin-v3.ts'].decode('utf-8')
+        start = source.index('function canonical(path) {')
+        end = source.index('\n\nconst VAULT_KEY =', start)
+        canonical_src = source[start:end]
+        script = f"""
+const realpathSync = Object.assign((p) => p, {{ native: (p) => p }});
+const resolve = (p) => p;
+{canonical_src}
+const run = (platform, a, b) => {{
+  Object.defineProperty(process, "platform", {{ value: platform, configurable: true }});
+  return [canonical(a), canonical(b), canonical("/")];
+}};
+console.log(JSON.stringify({{
+  linux: run("linux", "/home/user/Vault", "/home/user/vault"),
+  darwin: run("darwin", "/Users/dev/Vault", "/Users/dev/vault"),
+  win32: run("win32", "C:\\\\Users\\\\Dev\\\\Vault", "c:/users/dev/vault"),
+}}));
+"""
+        proc = subprocess.run([runtime, '-e', script], capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = json.loads(proc.stdout.strip())
+        self.assertEqual(data['linux'], ['/home/user/Vault', '/home/user/vault', '/'])
+        self.assertNotEqual(data['linux'][0], data['linux'][1])
+        self.assertEqual(data['darwin'], ['/Users/dev/Vault', '/Users/dev/vault', '/'])
+        self.assertNotEqual(data['darwin'][0], data['darwin'][1])
+        self.assertEqual(data['win32'][0], 'c:/users/dev/vault')
+        self.assertEqual(data['win32'][1], 'c:/users/dev/vault')
 
 
 if __name__ == '__main__':

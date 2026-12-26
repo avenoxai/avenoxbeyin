@@ -1,4 +1,4 @@
-"""Hyphenated identifiers (D-68, ADR-0007) are terms of their own in the strict passage path, on both sides."""
+"""Identifiers (D-68, ADR-0007, 2026/213) are terms of their own in the strict passage path, on both sides."""
 from pathlib import Path
 import sys
 import tempfile
@@ -102,10 +102,45 @@ class StrictIdentifierTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(passage._identifier_tokens(text), codes)
 
-    def _add_note(self, source, text):
+    def _add_note(self, source, text, visibility="internal"):
         (self.vault / source).write_text(text, encoding="utf-8")
         self.store.ingest({"id": Path(source).stem, "source": source, "text": text, "facts": {}, "kind": "note",
-                           "status": "active", "visibility": "internal", "updated_at": "2026-10-11T10:00:00Z"})
+                           "status": "active", "visibility": visibility, "updated_at": "2026-10-11T10:00:00Z"})
+
+    def test_case_number_in_a_question_keeps_the_right_appointment(self):
+        self._add_note("knowledge/su.md", "# Pınar su 2026/213\n\n2 adet steril. 19.01.2027 14.20 laboratuvara numune teslimi")
+        self._add_note("knowledge/depo.md", "# Poyraz depo 2026/481\n\nfotolar kaç tane eksik?")
+        self._add_note("knowledge/eski.md", "# Geçen yıl 2025/213\n\nDuruşma ertelendi.")
+        self._add_note("knowledge/telefon.md", "2026/213 saat kaçta kaç tane lazım?", visibility="private")
+        for prompt in ("2026/213 saat kaçta kaç tane lazım?", "2026/213"):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(self.sources(prompt), ["knowledge/su.md"])
+
+    def test_short_case_number_is_not_just_a_year(self):
+        self._add_note("knowledge/vadi.md", "# Vadi miras 2026/89\n\n17.30 veraset evrakını tarayıcıya ver")
+        self._add_note("knowledge/diger.md", "2026/890 16.00 imza")
+        self.assertEqual(self.sources("2026/89 bugün ne zamana kadar?"), ["knowledge/vadi.md"])
+        self.assertEqual(self.sources("2026/89"), ["knowledge/vadi.md"])
+        self.assertEqual(self.sources("2026/98"), [])
+
+    def test_school_year_and_month_do_not_name_another_case(self):
+        self._add_note("knowledge/lale.md", "Lale okul 2025/418\nFişi taşıma şirketi kesti.")
+        self._add_note("knowledge/tarife.md", "2026/2027 servis ücreti, 2026/12 ödemesi")
+        for prompt in ("2025/418 için 2026/2027 servis ücreti", "2025/418 için 2026/12 ödemesi"):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(self.sources(prompt), ["knowledge/lale.md"])
+
+    def test_archive_reference_keeps_its_letter_and_both_numbers(self):
+        self._add_note("knowledge/dilekce.md", "5 Mayıs 1927, K.12/34. Giriş damgası 8 Mayıs.")
+        self._add_note("knowledge/teslim.md", "K.1/234, K.12/345 ve D.12/34 teslim edildi.")
+        self._add_note("knowledge/esas.md", "Duruşma E.2026/481 dosyasında.")
+        self._add_note("knowledge/ozel.md", "K.12/34 görüşme notu", visibility="private")
+        self._add_note("knowledge/madde.md", "Kira artışı TBK 344. maddeye göre yapılır.")
+        for query, found in (("K.12/34", "dilekce"), ("k.12/34 dün telefonda ne dediler", "dilekce"), ("K.1/234'ü bul", "teslim"),
+                             ("2026/481", "esas"), ("kira artışı m.344/1", "madde")):
+            with self.subTest(query=query):
+                self.assertEqual(self.sources(query), [f"knowledge/{found}.md"])
+        self.assertEqual(self.sources("K.12/3"), [])
 
     def test_multi_letter_and_long_number_identifiers_match_catenated_notes(self):
         self._add_note("knowledge/not_a.md", "Kayıt: ADR0007 kararı kuyruk sistemini sabitler.")

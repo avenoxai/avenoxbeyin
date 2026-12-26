@@ -112,6 +112,7 @@ Varsayılan kapalıdır. Açıkken bir oturumda verilmiş not parçası, son rec
 
 - Mesaj yalnız onaysa (`tamam, devam`) ya da soru kalıbıysa (`ne var`).
 - Çok kelimeli soru ile not en az iki kelime paylaşmıyorsa ya da puan eşiğin altındaysa. `ADR-0007` gibi tam bir kimlik tek başına yeter; `utf-8`, `gpt-4` kimlik sayılmaz.
+- Dörtten çok konu kelimesi olan bir istekle yalnız dağınık birkaç kelime paylaşıyorsa ve bütünüyle o konudan söz eden notlar başkaysa.
 - Not `daily/` ya da `receipts/` altındaysa, özel, güvenilmeyen, eskimiş ya da başka notla değiştirilmişse.
 - Arama 3,8 saniyede bitmezse ([süre sınırı ve önbellek](RUNTIME.md#pasaj-önbelleği-ve-süre-sınırı)). Kanca eşitlemeyi en çok 1,5 saniye bekler; bitmezse eşitleme arkada sürer, son indeks kullanılır.
 
@@ -212,7 +213,7 @@ Varsayılan kapalıdır, profil değiştirmek etkilemez. Açıkken tanınan anah
 | Komut | Süzgeç açıkken |
 |---|---|
 | `receipt` özeti; `note-create`, `task-create` gövdesi; bunların ve `task-update`'in başlık, özet, etiket, takma ad, sahip, `facts` ve kendi eklediğin alanları | Maskeler |
-| Kimlik, proje, bağlantı, tarih ve gizlilik alanları, alan adları, receipt'in event id ve bağlantıları, sayı olarak yazılmış değer | Olduğu gibi yazar |
+| Kimlik, proje, bağlantı, tarih ve gizlilik alanları, alan adları, receipt'in event id ve bağlantıları | Olduğu gibi yazar |
 | `note-edit`, `homepage-create`, `chat-trace write`, `checkpoint`'in kart, Threads ve sohbet izi adımları | Sonuçta sır varsa yazmayı reddeder |
 | `mutation-queue` | `--enqueue` olduğu gibi kuyruğa alır, `--replay` yukarıdaki kurallarla yazar |
 | `learn` adayı | Süzgeç kapalıyken de maskeler |
@@ -438,7 +439,7 @@ Yaş notun `created` tarihinden, yoksa dosya zamanından alınır; klonlama ve e
 | `python3 beyin.py scheduled-check` | `sync`, sonra `doctor` çalıştırır |
 | `python3 beyin.py scheduled-check --notify` | Sonuç değişince masaüstü bildirimi de gösterir |
 
-Otomatik kontroller istemci açılınca çalışır. İstemciler kapalıyken de denetim istersen bu komutu işletim sisteminin zamanlayıcısına sen eklersin; Beyin zamanlayıcı kurmaz. Komut model çağırmaz ve sorun onarmaz. `sync` olağan eşitlemesini yapar.
+Otomatik kontroller istemci açılınca çalışır. İstemciler kapalıyken de denetim istersen bu komutu işletim sisteminin zamanlayıcısına sen eklersin; Beyin zamanlayıcı kurmaz. Komut model çağırmaz. `sync` olağan eşitlemesini yapar, okuyamadığı bozuk bir arama dizinini de notlardan yeniden kurar; başka sorunu onarmaz.
 
 | Çıkış kodu | Anlamı |
 |---|---|
@@ -452,7 +453,7 @@ Otomatik kontroller istemci açılınca çalışır. İstemciler kapalıyken de 
 - Sorun bulununca bir sonraki ajan oturumunun başında bir kez söylenir, `--notify` olmasa da. Düzelirse söylenmemiş satır geri alınır.
 - `--notify` sorun çıkınca ve düzelince bir kez, sürerse 7 günde bir bildirir. Sorun sürerken yeni türde bir sorun eklenirse onu da bir kez söyler; sayının artması yeni sayılmaz. Metinde yalnız tür ve sayı vardır, not adı ve yol yoktur. Bildirimin görüldüğü bilinemez (Odak modu, tam ekran video); oturum satırı bu yüzden ayrıca çıkar.
 - 14 gündür yeni tarih almayan `Threads.md` konuları varsa haftada en çok bir kez sayısı söylenir. Bu çıkış kodunu değiştirmez ve masaüstü bildirimi göndermez; ayrıntı `beyin.py triage`.
-- Bozuk ayar dosyası ve bozuk yerel indeks de `4` verir; dosyanın adı ve onarım adımı `doctor` çıktısındadır.
+- Bozuk ayar dosyası da `4` verir; dosyanın adı ve onarım adımı `doctor` çıktısındadır. Arama dizini yeniden kurulduysa o denetim de bir kez `4` verir.
 - Kayıtlar runtime klasöründedir; her makine kendi sağlığını bildirir.
 
 Aşağıdaki örneklerde yolları değiştir. Beyin Python 3.11 ve üstünü ister. Bildirim yalnız kullanıcı oturumunda çalışan zamanlayıcıdan ekrana gelir.
@@ -520,6 +521,8 @@ Bildirim gerçek masaüstünde yalnız Windows 11'de denendi; macOS ve Linux yal
 ## Stop'ta receipt hatırlatması
 
 Ajan kasada bir not düzenleyip o oturuma receipt yazmadan durursa Stop kancası onu durdurup receipt ister. Claude Code, Codex, Pi ve Antigravity'de çalışır. Her düzenleme dönemi için bir kez hatırlatır; receipt'ten sonraki yeni düzenleme yeni bir dönem açar. Ajan aynı cevapta receipt'ten sonra yalnız oturum kartını, `knowledge/` notunu ya da Claude'un kendi hafızasını yazdıysa yeni receipt istenmez.
+
+Claude Code arka planda çalışan bir alt ajanı ya da iş akışını beklerken Beyin receipt istemez; bunu iş bittikten sonraki ilk duruşta yapar. Bu sırada receipt yazıldıysa ve sonrasında yeni düzenleme olmadıysa hiç istemez.
 
 **Kapatmak ya da ertelemek:**
 

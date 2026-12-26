@@ -227,6 +227,8 @@ def _kurallar(veri):
             raise ValueError("bir kuralın 'ad' ya da 'kanit' alanı eksik ya da geçersiz")
         if mod not in MODLAR:
             raise ValueError(f'{ad}: mod rapor ya da engelle olmalı')
+        if any(not isinstance(kural.get(alan, []), list) for alan in ('niyet', 'haric')):
+            raise ValueError(f"{ad}: 'niyet' ve 'haric' desen listesi olmalı")
         niyet = [re.compile(d, re.I) for d in kural.get('niyet', [])]
         if not niyet:
             raise ValueError(f'{ad}: en az bir niyet deseni gerekli')

@@ -5,6 +5,7 @@ wrong, silent or led nowhere. Synthetic notes, a private HOME and no network.
 """
 import argparse
 import contextlib
+from datetime import date
 import importlib.util
 import io
 import json
@@ -353,10 +354,18 @@ class SyncMessageTest(InstalledCase):
 
 
 class DoctorMessageTest(InstalledCase):
+    def test_manual_profile_does_not_promise_a_skill_sync_on_session_start(self):
+        self.beyin('ayarlar', '--profile', 'manual')
+        self.note('.agents/skills/kahve/SKILL.md', 'Öğütme ayarı.\n')
+        line = next(line for line in self.beyin('doktor', '--human').splitlines() if 'kahve' in line)
+        self.assertIn('beyin.py skill-sync', line)
+        self.assertNotIn('bir sonraki oturum', line)
+
     def test_before_the_first_sync_the_notes_are_not_called_fine(self):
         lines = self.beyin('doctor', '--human').splitlines()
         self.assertEqual(lines[0], 'Notlarınız henüz okunmadı. Okumak için: ' + PY + ' beyin.py sync')
         self.assertIn('/hooks', lines[1])
+        self.assertIn('Settings > Hooks', lines[1])
         report = self.data('doctor')
         self.assertIs(report['first_sync_done'], False)
         self.assertEqual((report['privacy']['private_notes'], report['privacy']['remote_only_notes']), (None, None))
@@ -463,20 +472,20 @@ class UpdateMessageTest(unittest.TestCase):
             {'id': 'refresh-yakala', 'text': 'Yakala dinleyicisini yenile.', 'command': 'beyin.py yakala kur'},
             {'id': 'privacy-remote-flags', 'text': 'Büyük harfle yazılmış işaretleri kontrol et.'}]}
         lines = entry.human_result(result, 'update').splitlines()
-        self.assertEqual(lines[1], 'Gizlilik duzeltmesi: Büyük harfle yazılmış işaretleri kontrol et.')
-        self.assertEqual(lines[2], 'Bu surumde neler degisti: ' + self.NOTES)
-        self.assertEqual(lines[3:], ['Guncelleme sonrasi adimlar:', '  - Yakala dinleyicisini yenile. (beyin.py yakala kur)'])
+        self.assertEqual(lines[1], 'Gizlilik düzeltmesi: Büyük harfle yazılmış işaretleri kontrol et.')
+        self.assertEqual(lines[2], 'Bu sürümde neler değişti: ' + self.NOTES)
+        self.assertEqual(lines[3:], ['Güncelleme sonrası adımlar:', '  - Yakala dinleyicisini yenile. (beyin.py yakala kur)'])
 
     def test_the_available_message_has_the_link_and_a_command_that_runs(self):
         text = entry.human_result({'status': 'available', 'current_version': '3.33.0', 'version': '3.34.0'}, 'update')
         self.assertIn(self.NOTES, text)
-        self.assertIn('Guncellemek icin: ' + PY + ' beyin.py update', text)
+        self.assertIn('Güncellemek için: ' + PY + ' beyin.py update', text)
         self.assertNotIn(' python beyin.py', text)
 
     def test_a_rebound_vault_is_not_called_an_update_to_the_same_version(self):
         text = entry.human_result({'status': 'updated', 'from_version': '3.34.0', 'version': '3.34.0',
                                    'rebound': {'from': '/a/Eski', 'to': '/a/Yeni', 'backup': '/s/yedek.sqlite3'}}, 'update')
-        self.assertIn('Kayitlar bu klasore baglandi: /a/Eski -> /a/Yeni', text)
+        self.assertIn('Kayıtlar bu klasöre bağlandı: /a/Eski -> /a/Yeni', text)
         self.assertNotIn('3.34.0 -> 3.34.0', text)
 
     def test_the_launcher_note_of_a_rebind_is_shown(self):
@@ -495,7 +504,7 @@ class UpdateMessageTest(unittest.TestCase):
     def test_restored_files_name_where_the_users_version_is(self):
         text = entry.human_result({'status': 'updated', 'from_version': '3.34.0', 'version': '3.34.0', 'restored_changed': {
             'folder': '/s/changed-files/1', 'files': ['AGENTS.md'], 'put_back': ['beyin.py']}}, 'update')
-        self.assertIn('Kurulumdaki haline dondu: AGENTS.md. Sizin degistirdiginiz hali duruyor: /s/changed-files/1', text)
+        self.assertIn('Kurulumdaki haline döndü: AGENTS.md. Sizin değiştirdiğiniz hali duruyor: /s/changed-files/1', text)
         self.assertIn('Silinmisti, geri kondu: beyin.py', text)
 
     def test_an_address_outside_the_project_is_never_printed(self):
@@ -536,11 +545,17 @@ class SkillSyncMessageTest(InstalledCase):
 
 
 class HelpTest(InstalledCase):
+    def test_bugun_help_explains_its_json_default(self):
+        help_text = ' '.join(self.beyin('bugün', '--help').split())
+        self.assertIn('bugün yerel saate göre yalnızca bugünü', help_text)
+        self.assertIn('JSON çıktısında son 7 UTC gününü', help_text)
+
     def test_help_is_a_short_turkish_list_and_the_full_one_stays_reachable(self):
         for args in (('--help',), ('-h',), ('yardım',), ('--vault', self.vault, '--help'), ('--human', '--help')):
             with self.subTest(args=args):
                 text = self.beyin(*args)
-                for command in ('doctor', 'sync', 'context', 'web', 'yakala', 'kapi', 'launcher', 'update', 'rollback', 'recover', 'kaldir'):
+                for command in ('ara', 'bugün', 'eşitle', 'doktor', 'ayarlar', 'güncelle', 'web', 'yakala', 'kapi', 'launcher',
+                                'rollback', 'recover', 'kaldir'):
                     self.assertRegex(text, r'(?m)^  ' + re.escape(PY) + r' beyin\.py ' + command + r'\b')
                 self.assertIn('--help --tum', text)
                 self.assertLess(len(text.splitlines()), 22)
@@ -551,8 +566,7 @@ class HelpTest(InstalledCase):
         self.assertIn('--package', self.beyin('update', '--help'))  # a command's own help is untouched
 
     def test_a_mistyped_command_gets_the_closest_one_and_exit_2(self):
-        for typed, meant in (('serach', 'context'), ('docter', 'doctor'), ('eşitle', 'sync'), ('güncelle', 'update'),
-                             ('rolback', 'rollback'), ('receit', 'receipt')):
+        for typed, meant in (('serach', 'ara'), ('docter', 'doktor'), ('eşitlee', 'eşitle'), ('onar', 'doktor'), ('rolback', 'rollback'), ('receit', 'receipt')):
             with self.subTest(typed=typed):
                 done = self.run_beyin(typed)
                 text = done.stderr.decode('utf-8')
@@ -560,6 +574,30 @@ class HelpTest(InstalledCase):
                 self.assertIn("'" + typed + "' diye bir komut yok. Bunu mu demek istediniz: " + PY + ' beyin.py ' + meant, text)
                 self.assertNotIn('homepage-create', text)
         self.assertNotIn('demek istediniz', self.beyin('qqqqqq', code=2))
+
+    def test_the_turkish_names_run_the_same_commands(self):
+        for typed, command in (('ara', 'context'), ('eşitle', 'sync'), ('esitle', 'sync'), ('es\u0327itle', 'sync'),
+                               ('DOKTOR', 'doctor'), ('ayarlar', 'preferences'), ('güncelle', 'update')):
+            with self.subTest(typed=typed):
+                self.assertEqual(self.beyin(typed, '--help'), self.beyin(command, '--help'))
+        self.assertIn('kahve', self.beyin('ara', 'kahve').lower())
+        # Only the command position is a name: a query, a folder and an old command stay what they are.
+        self.assertEqual(entry._with_command_name(['--state', 'ara', 'ara', 'bugün'], 'ara', True),
+                         ['--state', 'ara', 'context', 'bugün'])
+        self.assertEqual(entry._with_command_name(['--v', 'ara', '--state', 'x', 'sync'], 'ara', True), ['--v', 'ara', '--state', 'x', 'sync'])
+        self.assertEqual(entry._with_command_name(['--', 'ara', 'kahve'], 'ara', True), ['--', 'context', 'kahve'])
+        for command in (*entry._CLI_COMMANDS, *entry._ENTRY_COMMANDS):
+            self.assertEqual(entry._with_command_name([command], command, True), [command])
+
+    def test_bugun_is_the_local_day_also_through_a_pipe(self):
+        before = date.today().isoformat()
+        result = self.data('bugün', '--json')
+        self.assertIn(result['from'], (before, date.today().isoformat()))
+        self.assertEqual((result['through'], result['timezone']), (result['from'], 'local'))
+        self.assertEqual(self.data('bugün', '--limit', '5', '--json')['timezone'], 'local')
+        self.assertEqual(self.data('bugün', '--days', '3', '--json')['timezone'], 'UTC')
+        self.assertIn('Bugün yapılanlar', self.beyin('bugun', '--human'))
+        self.assertEqual(self.data('recap', '--json')['timezone'], 'UTC')  # recap itself is as before
 
     def test_the_json_forms_keep_their_contract(self):
         self.assertIn('invalid choice', self.data('--json', 'serach', code=2)['message'])
@@ -610,7 +648,7 @@ class RollbackMessageTest(InstalledCase):
     def test_a_removal_that_took_kapi_along_says_so(self):
         text = entry.human_result({'status': 'uninstalled', 'kapi': {
             'hooks': ['claude'], 'skills': 1, 'links': [], 'kept': ['/h/.codex/hooks.json']}}, 'rollback')
-        self.assertIn('Kapi da istemcilerden kaldirildi.', text)
+        self.assertIn('Kapı da istemcilerden kaldırıldı.', text)
         self.assertIn('/h/.codex/hooks.json', text)
 
     def test_json_mode_keeps_stderr_empty(self):

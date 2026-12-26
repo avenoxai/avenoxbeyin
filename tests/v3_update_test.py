@@ -673,14 +673,14 @@ class OfflineUpdateTest(unittest.TestCase):
         report = {'status': 'updated', 'from_version': '3.0.0', 'version': '3.0.1'}
         self.assertNotIn('flush', entry.human_result(report, 'update'))
         message = entry.human_result(dict(report, orphaned_legacy_state=['a.json', 'b.json']), 'update')
-        self.assertIn('Yarida kesilmis 2 V2 flush kaydi var (durumu inflight', message)
-        self.assertIn('daily/ altina yazilmamis olabilir', message)
-        self.assertTrue(message.isascii())
-        self.assertNotIn('kilit klasoru', message)
+        self.assertIn('Yarıda kesilmiş 2 V2 flush kaydı var (durumu inflight', message)
+        self.assertIn('daily/ altına yazılmamış olabilir', message)
+        self.assertTrue(entry.turkish_to_ascii(message).isascii())
+        self.assertNotIn('kilit klasörü', message)
         message = entry.human_result(dict(report, stale_legacy_locks=['a.lock']), 'update')
-        self.assertIn('Sahipsiz kalmis 1 V2 kilit klasoru var (prompt_count.*.lock, sekiz gunden eski)', message)
+        self.assertIn('Sahipsiz kalmış 1 V2 kilit klasörü var (prompt_count.*.lock, sekiz günden eski)', message)
         self.assertNotIn('flush', message)
-        self.assertTrue(message.isascii())
+        self.assertTrue(entry.turkish_to_ascii(message).isascii())
 
     def test_update_lock_does_not_create_empty_sqlite_file(self):
         import sqlite3
@@ -925,6 +925,24 @@ class OfflineUpdateTest(unittest.TestCase):
         restored = json.loads(config.read_text(encoding='utf-8'))
         self.assertEqual(restored['custom_product_preference'], value['custom_product_preference'])
         self.assertEqual(restored['post_update_user_preference'], after['post_update_user_preference'])
+
+    def test_rollback_keeps_user_hook_edits(self):
+        def group(command, **fields):
+            return {'hooks': [dict(type='command', command=command, **fields)]}
+        name = '.claude/settings.local.json'
+        old = {'SessionStart': [group('old'), group('kept')]}
+        new = {'SessionStart': old['SessionStart'] + [group('beyin-start')], 'Stop': [group('beyin-stop', timeout=5)]}
+        # One operation is the whole update here, so only the merge of this file is under test.
+        texts = [json.dumps({'hooks': hooks}).encode() for hooks in (old, new)]
+        operation = dict(scope='vault', name=name, old=self.module.encode(texts[0]), new=self.module.encode(texts[1]))
+        (self.state / 'last-update.json').write_text(json.dumps(
+            dict(schema=1, vault=str(self.vault.resolve()), direction='update', operations=[operation])), encoding='utf-8')
+        edited = {'SessionStart': [group('kept'), group('beyin-start'), group('new')],
+                  'Stop': [group('beyin-stop', timeout=1), group('mine')]}
+        (self.vault / name).write_text(json.dumps({'hooks': edited}), encoding='utf-8')
+        self.module.rollback(self.vault, self.state)
+        self.assertEqual(json.loads((self.vault / name).read_bytes()),
+                         {'hooks': {'SessionStart': [group('kept'), group('new')], 'Stop': [group('mine')]}})
 
     def test_rollback_keeps_router_text_the_user_added_outside_the_block(self):
         agents, claude = self.vault / 'AGENTS.md', self.vault / 'CLAUDE.md'

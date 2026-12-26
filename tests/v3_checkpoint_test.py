@@ -101,6 +101,21 @@ class CheckpointTest(unittest.TestCase):
         result = run_checkpoint(self.sync, self.vault, self.state, {**empty, "card": card})
         self.assertEqual(result["status"], "succeeded")
 
+    def test_a_null_body_does_not_empty_the_card_of_its_session(self):
+        session = "123456789012345678901234"
+        send = lambda card: run_checkpoint(self.sync, self.vault, self.state, {"card": card},
+                                           harness="claude", session=session)["steps"]["card"]
+        path = self.comp / "Last-Session.md"
+        self.assertEqual(send({"label": "tur", "body": None}), "written")
+        self.assertEqual(send({"label": "yeni ad", "body": None}), "written")  # an empty card loses nothing
+        self.assertEqual(send({"label": "tur", "body": "Fatura gönderildi."}), "written")
+        before = path.read_bytes()
+        for label in ("tur", "başka"):
+            with self.subTest(label=label):
+                answer = send({"label": label, "body": None})
+                self.assertEqual(path.read_bytes(), before)
+                self.assertIn("keeps its text", answer["message"])
+
     def test_single_checkpoint_creates_and_updates(self):
         beyin_v3_chat_trace.configure(self.state, True)
         session_id = "123456789012345678901234"
@@ -131,6 +146,20 @@ class CheckpointTest(unittest.TestCase):
 
         threads_text = (self.comp / "Threads.md").read_text(encoding="utf-8")
         self.assertIn("yeni adım", threads_text)
+
+    def test_non_text_body_cannot_erase_an_existing_handoff(self):
+        def save(body):
+            return run_checkpoint(self.sync, self.vault, self.state,
+                                  {"card": {"label": "Bülten", "body": body}}, session="bulten")
+
+        self.assertEqual(save("Yarın onay al.")["status"], "succeeded")
+        path = self.comp / "Last-Session.md"
+        before = path.read_bytes()
+        for body in (0, False, []):
+            with self.subTest(body=body):
+                with self.assertRaisesRegex(ValueError, "card body"):
+                    save(body)
+                self.assertEqual(path.read_bytes(), before)
 
     def test_a_checkpoint_that_saves_nothing_does_not_say_it_succeeded(self):
         session = "123456789012345678901234"
@@ -1898,7 +1927,7 @@ class CheckpointTest(unittest.TestCase):
         with patch.object(sys, "dont_write_bytecode", True):
             entry = runpy.run_path(str(script_path.with_name("beyin_entry.py")))
         human_text = entry["human_result"](data, "checkpoint")
-        self.assertIn("Oturum kontrol noktasi (succeeded):", human_text)
+        self.assertIn("Oturum kontrol noktası (succeeded):", human_text)
 
     def test_antigravity_checkpoint_with_chat_trace_succeeds(self):
         beyin_v3_chat_trace.configure(self.state, True)

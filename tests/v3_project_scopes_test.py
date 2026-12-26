@@ -408,8 +408,8 @@ class ProjectScopesTest(unittest.TestCase):
         entry = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(entry)
         listed = entry.human_result(report, 'project-scope', '3.12.0')
-        self.assertIn('../Dışarı: project scope folder must be vault-relative (atlandi)', listed)
-        self.assertIn('shared_unscoped: kapali (atlanan girdiler duzeltilene kadar)', listed)
+        self.assertIn('../Dışarı: project scope folder must be vault-relative (atlandı)', listed)
+        self.assertIn('shared_unscoped: kapalı (atlanan girdiler düzeltilene kadar)', listed)
         doctor = entry.human_result({'status': 'needs_attention', 'project_scopes': report}, 'doctor', '3.12.0')
         line = next(line for line in doctor.splitlines() if line.startswith('Proje kapsamları'))
         self.assertNotIn('geçersiz: hata', line)
@@ -992,6 +992,22 @@ class TestResolveActiveProject(unittest.TestCase):
         self.assertIsNone(beyin_v3_projects.resolve_project_from_query(self.vault, "alpha-services paketi"))
         self.assertIsNone(beyin_v3_projects.resolve_project_from_query(self.vault, "genel bir soru bu"))
         self.assertIsNone(beyin_v3_projects.resolve_project_from_query(self.vault, ""))
+
+    def test_an_unmapped_project_folder_sharing_a_mapped_folder_name_is_ambiguous(self):
+        from beyin_v3_projects import diagnose_project_query, resolve_project_from_query
+        def scope(folders):
+            (self.vault / '.beyin-projects.json').write_text(json.dumps({'folders': folders}), encoding='utf-8')
+        for folder in ('clients/web', 'projects/web', 'clients/acme', 'projects/acme'):
+            (self.vault / folder).mkdir(parents=True)
+        scope({'clients/web': 'Acme'})
+        self.assertIsNone(resolve_project_from_query(self.vault, 'web projesinde menüyü düzeltelim'))
+        self.assertEqual(diagnose_project_query(self.vault, 'web projesinde ne var?')['mention']['status'], 'ambiguous')
+        # A folder mapped by the owner does not conflict with itself.
+        scope({'clients/web': 'Acme', 'projects/web': 'Acme'})
+        self.assertEqual(resolve_project_from_query(self.vault, 'web projesinde ne var?'), 'Acme')
+        # A folder that carries the project's own name in another letter case is that project.
+        scope({'clients/acme': 'Acme'})
+        self.assertEqual(resolve_project_from_query(self.vault, 'acme projesinde menüyü düzeltelim'), 'Acme')
 
 
 if __name__ == '__main__':

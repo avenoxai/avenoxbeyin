@@ -617,25 +617,33 @@ def _measure(path):
     return count, {}
 
 
+def _index_excluded(vault, state):
+    """excluded(parts): whether the user keeps a folder with these path parts out of the index."""
+    keys = root = frozenset()
+    if state is not None:
+        try:
+            from beyin_v3_index import exclusions, root_keys
+            found, report = exclusions(state, vault)
+            keys, root = found, root_keys(report)
+        except Exception:
+            pass
+
+    def excluded(parts):
+        from beyin_v3_index import dir_key
+        names = [dir_key(part) for part in parts]
+        return any(name in keys for name in names) or bool(names) and names[0] in root
+    return excluded
+
+
 def _project_companion_dirs(vault, state=None):
     """Find project directories that contain companion files (Threads.md, Last-Session.md, etc.)."""
     vault = Path(vault).resolve()
     dirs = []
     seen_parents = set()
-    excluded_keys = frozenset()
-    root_excluded_keys = frozenset()
-    if state is not None:
-        try:
-            from beyin_v3_index import exclusions, root_keys
-            excluded_keys, report = exclusions(state, vault)
-            root_excluded_keys = root_keys(report)
-        except Exception:
-            excluded_keys = frozenset()
-            root_excluded_keys = frozenset()
+    excluded = _index_excluded(vault, state)
     try:
         from beyin_v3_projects import candidate_project_folders
         from beyin_v3_hygiene import sensitive_source
-        from beyin_v3_index import dir_key
         for parent_name in candidate_project_folders(vault):
             parent = vault / parent_name
             if parent.is_symlink() or not parent.is_dir():
@@ -653,9 +661,7 @@ def _project_companion_dirs(vault, state=None):
                 if not resolved_entry.is_relative_to(vault):
                     continue
                 rel_parts = resolved_entry.relative_to(vault).parts
-                key_parts = tuple(dir_key(p) for p in rel_parts)
-                if (any(dir_key(p) in excluded_keys for p in rel_parts) or key_parts in excluded_keys
-                        or (rel_parts and dir_key(rel_parts[0]) in root_excluded_keys)):
+                if excluded(rel_parts):
                     continue
                 if sensitive_source((resolved_entry / 'Threads.md').relative_to(vault).as_posix()):
                     continue
@@ -1059,8 +1065,8 @@ FOLD = str.maketrans('ıİ', 'iI')
 # text so a keyboard without Turkish letters (donduk, yapmistik) reads the same (#151).
 RETURNING = _pattern(r'\b(?:ne(?:ler)? (?:yaptik|yapmistik|yapiyorduk)|nere?deydik|kaldigimiz (?:yer|konu)'
                        r'|son durum(?:umuz)? (?:ne|nedir|neydi)\b|ne olmustu|(?:tatil|izin)den don(?:dum|duk)\b'
-                       r'|kisilig|what (?:did|have) we (?:do|done|work(?:ed)? on)|what were we (?:doing|working on)'
-                       r'|where were we|catch me up)')
+                       r'|kisilig|(?:what (?:did|have) we (?:do|done|work(?:ed)? on)|what were we (?:doing|working on)'
+                       r'|where were we|catch me up)\b)')
 
 
 def fold(text):
@@ -1072,7 +1078,10 @@ def fold(text):
 # 'nerede kal' only as a first-person continuity question (#145): kargo nerede kaldı is not.
 # (?!l[ae]r) keeps kaldıkları/kaldiklarini (theirs) out; re.I already folds ı/i/I/İ, only
 # ş/s and ğ/g need ASCII spellings.
-_RECALLING = _pattern(r'(?i)(son (oturum|konuş)|geçen (sefer|oturum|konuş)|ner(?:e)?de kal(?:dık|dıydık|mıştık|dığım|dım|dıydım|mıştım|mışız|mışım|dıysak|dıysam|dik|diydik|mistik|digim|dim|diydim|mistim|misiz|misim|diysak|diysam)(?!l[ae]r)|ne (yaptık|yapmıştık)|beni (tanı|hatırla)|kişili|tercihlerim|sen kimsin|kim olduğunu|last (session|time)|previous session|where (did we|we) leave|remember me|personality|my (preferences|name)|who (am i|are you))')
+_RECALLING = _pattern(r'(?i)(son (oturum|konuş)|geçen (sefer|oturum|konuş)|ner(?:e)?de kal(?:dık|dıydık|mıştık|dığım|dım|dıydım|mıştım|mışız|mışım|dıysak|dıysam|dik|diydik|mistik|digim|dim|diydim|mistim|misiz|misim|diysak|diysam)(?!l[ae]r)|ne (yaptık|yapmıştık)|beni (tanı|hatırla)|kişili|tercihlerim|sen kimsin|kim olduğunu'
+                      r'|\b(?:last (session|time)s?|previous sessions?|where (did we|we) leave|remember me|personality|my (preferences|name)|who (am i|are you))\b)')
+# These cues are also what the question is about: "tercihlerim neler" looks for the note on preferences.
+_SUBJECT_CUES = ('kisili', 'tercihlerim', 'personality', 'my ')
 
 
 def relevant(query):
@@ -1087,8 +1096,9 @@ def recall_topic(query):
     letters = [(fold(char), index) for index, char in enumerate(query)]
     folded = ''.join(text for text, _ in letters)
     at = [index for text, index in letters for _ in text] + [len(query)]
-    spans = [match.span() for match in _RECALLING.finditer(query)]
-    spans += [(at[match.start()], at[match.end()]) for match in RETURNING.finditer(folded)]
+    spans = [match.span() for match in _RECALLING.finditer(query) if not fold(match[0]).startswith(_SUBJECT_CUES)]
+    spans += [(at[match.start()], at[match.end()]) for match in RETURNING.finditer(folded)
+              if not match[0].startswith(_SUBJECT_CUES)]
     kept = list(query)
     for start, end in spans:
         while end < len(query) and (query[end].isalnum() or unicodedata.combining(query[end])):
@@ -1433,6 +1443,7 @@ def without_reasons(text):
 
 
 RULE = _pattern(r'^(?:[-*+]|\d+[.)])[ \t]')
+ITEM_MARK = _pattern(r'[ \t]*(?:[-*+]|\d+[.)])[ \t]+')
 # A backtick fence has no backtick after its run: a ```code``` line is an inline span (#228).
 FENCE = _pattern(r'[ \t]{0,3}(`{3,}(?=[^`\n]*$)|~{3,})')
 # A block that opens on the line of its list item, as "- ```sh".
@@ -1497,7 +1508,7 @@ def scope_key(value):
 
 # The rules template shows the tag in backticks, and people copied it so: right at the start it is the tag.
 # A checkbox, a pin and the marks of bold text may stand before it.
-OPENING_TAG = re.compile(r'(?i)^([ \t]*(?:[-*+]|\d+[.)])[ \t]+(?:(?:\[[ x]\]|<!--[ \t]*beyin:pin[ \t]*-->)[ \t]*|\*\*|__)*)(`+)([ \t]*\[(?:scope|kapsam):[^\[\]`]+\][ \t]*)\2(?!`)')
+OPENING_TAG = _pattern(r'(?i)^([ \t]*(?:[-*+]|\d+[.)])[ \t]+(?:(?:\[[ x]\]|<!--[ \t]*beyin:pin[ \t]*-->)[ \t]*|\*\*|__)*)(`+)([ \t]*\[(?:scope|kapsam):[^\[\]`]+\][ \t]*)\2(?!`)')
 
 
 def _masked_item(item):
@@ -1517,15 +1528,47 @@ def rule_scopes(rule_text):
     return scopes
 
 
+def _fence_end(lines, start, mark):
+    """The line that closes the code block opened at `start`, or -1 when it is never closed.
+
+    An indented block ends with its list item at the latest, so it cannot reach over the rules below.
+    A second opening line (```bash) in it shows that the first block was left open."""
+    for index in range(start + 1, len(lines)):
+        line = lines[index]
+        if lines[start][:1] in ' \t' and line.strip() and line[0] not in ' \t':
+            return -1
+        match = FENCE.match(line)
+        if match and match[1][0] == mark[0] and len(match[1]) >= len(mark):
+            words = len(line[match.end():].split())
+            if words < 2:
+                return -1 if words else index
+    return -1
+
+
+def _item_goes_on(item, following):
+    """Whether the line after a blank one is a paragraph of this list item: it reaches the item's
+    text and is no list item itself."""
+    mark = ITEM_MARK.match(item)
+    text = following.expandtabs(4)
+    return bool(mark and text.strip() and len(text) - len(text.lstrip()) >= len(mark[0].expandtabs(4))
+                and not ITEM_MARK.match(following))
+
+
 def filter_scoped_rules(text, active_project=None):
     """Keep global rules and rules matching active_project; filter out rules for other projects.
 
     If active_project is None, all rules are retained for backwards compatibility.
+    Fenced code blocks (including item-line fences) stay whole with their owning rule or
+    surrounding prose so comments, list items, blank lines, and example scope tags inside
+    code never split a rule, leak another project's snippet, or break fence balance. A block
+    that never closes hides no rule below it; an indented paragraph belongs to the rule above.
     """
     if not active_project or not isinstance(active_project, str):
         return text
     active = scope_key(active_project)
     lines = text.split('\n')
+    in_item = item_line_fence(lines)
+    fence_end = -1
     filtered_lines = []
     current_rule = []
     is_rule = False
@@ -1541,13 +1584,29 @@ def filter_scoped_rules(text, active_project=None):
             current_rule = []
             is_rule = False
 
-    for line in lines:
+    for index, line in enumerate(lines):
+        if index <= fence_end:
+            (current_rule if is_rule else filtered_lines).append(line)
+            continue
+        if in_item(index):
+            # Only a new top-level fenced item starts a rule. Nested examples keep their parent's scope.
+            if RULE.match(line) and ITEM_LINE_FENCE.match(line):
+                flush()
+            is_rule = True
+            current_rule.append(line)
+            continue
+        if match := FENCE.match(line):
+            fence_end = _fence_end(lines, index, match[1])
+            if fence_end > index:
+                (current_rule if is_rule else filtered_lines).append(line)
+                continue
         if RULE.match(line):
             flush()
             is_rule = True
             current_rule.append(line)
         elif is_rule:
-            if line.strip() == '' or line.startswith('#'):
+            after = next((later for later in lines[index:index + 9] if later.strip()), '')
+            if line.startswith('#') or not line.strip() and not _item_goes_on(current_rule[0], after):
                 flush()
                 filtered_lines.append(line)
             else:
@@ -1717,7 +1776,7 @@ def pinned_view(body, pin, budget):
     """The identity's pinned items, then as much of the rest from its head as budget allows,
     then the marker (#1239). Pins never repeat in the head part."""
     text, spans, _ = pin
-    if budget <= len(text) + len(CLIP_MARKER):
+    if budget < len(text) + len(CLIP_MARKER):
         return clip(text, budget)
     rest, last = [], 0
     for a, b in spans:
@@ -1888,17 +1947,19 @@ RELATED_WHOLE_NOTES = 13_400_000
 RELATED_LATE = '\n[Related notes: the search ran out of time]\n'
 
 
-def _related_in_large_vault(store, harness, query, project, room, deadline):
-    """The notes related to a recall question, from the prompt search when that is enough.
+def _related_notes(store, harness, query, project, room, deadline):
+    """Search only the topic of a recall question. In large vaults try the prompt search first.
 
     It leaves out what covers too little of the question, so its answer is final only when it holds a
     note the question names. Otherwise whole notes are ranked in the time left; when that ends without
     an answer, the first one stands. A question without a topic of its own is about the handoff."""
     from beyin_v3 import STOPWORDS, ContextDeadlineExceeded, _name_candidates, _name_match_score, _tokens
-    from beyin_v3_passage import second_stems, topicless
+    from beyin_v3_passage import indexed_characters, second_stems, topicless
     topic = recall_topic(query)
     if topicless(topic, project):
         return {'records': []}
+    if indexed_characters(store.state_dir, deadline) <= RELATED_WHOLE_NOTES:
+        return store.context_for(harness, topic, project=project, budget_chars=room, deadline=deadline)
     quick = store.context_for(harness, topic, project=project, budget_chars=room, strict=True, deadline=deadline)
     words = _tokens(topic)
     cases = second_stems(topic, words, STOPWORDS | _tokens(project or '')).values()
@@ -1910,7 +1971,7 @@ def _related_in_large_vault(store, harness, query, project, room, deadline):
         return quick
     store._passage_index = None  # its memory is not needed twice
     try:
-        whole = store.context_for(harness, query, project=project, budget_chars=room, deadline=deadline)
+        whole = store.context_for(harness, topic, project=project, budget_chars=room, deadline=deadline)
         if whole['records']:
             return whole
     except ContextDeadlineExceeded:
@@ -2018,6 +2079,19 @@ def inert_retrieved(record, sources=()):
 def one_line(text):
     """A value printed inside a one-line label (a source path, a person fact), never a new line."""
     return text.translate(_ONE_LINE)
+
+
+def _related_label(record):
+    """Keep explicit qualifiers in the source header, outside the clipped body."""
+    from beyin_v3 import UNDECIDED_STATUSES, _marker, _status_value
+    label = f'\n[Related source: {one_line(record["source"])}]\n'
+    status = _marker(_status_value(record))
+    cue = UNDECIDED_STATUSES.get(status)
+    if status in ('teyitsiz', 'unconfirmed'):
+        cue = 'Teyitsiz'
+    if not cue:
+        cue = {'inference': 'Çıkarım', 'plan': 'Plan', 'clipping': 'Alıntı'}.get(_marker(record.get('kind')))
+    return label + (f'({cue})\n' if cue else '')
 
 
 def _task_line(record, store=None):
@@ -3099,24 +3173,20 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         # The handoff above answers a "where were we" question; related notes are an extra. Past the
         # client's own limit the hook is killed and the handoff is lost with them. So the search stops in time.
         from beyin_v3 import ContextDeadlineExceeded
-        from beyin_v3_passage import indexed_characters
         ranked, room = {'records': []}, max(0, retrieval_budget - 100)
         try:
-            if indexed_characters(store.state_dir, deadline) > RELATED_WHOLE_NOTES:
-                ranked = _related_in_large_vault(store, harness, query, project, room, deadline)
-            else:
-                ranked = store.context_for(harness, query, project=project, budget_chars=room, deadline=deadline)
+            ranked = _related_notes(store, harness, query, project, room, deadline)
         except ContextDeadlineExceeded:
             if room > len(RELATED_LATE):
                 extra += RELATED_LATE
     elif remaining > 200:
         if ambient_snapshot and not companion_clipped:
-            ranked = store.snapshot_context(project=project, budget_chars=min(1500, max(0, remaining - 100)),
+            ranked = store.snapshot_context(project=project, budget_chars=8000,
                                             plain_notes=False)
         else:
             due_fn = getattr(store, 'due_tasks_context', None)
             if due_fn is not None:
-                ranked = due_fn(project=project, budget_chars=min(1500, max(0, remaining - 100)))
+                ranked = due_fn(project=project, budget_chars=8000)
             else:
                 ranked = {'records': []}
     else:
@@ -3141,8 +3211,14 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             pass
     retrieval_used = 0
     retrieval_cap = retrieval_share if companion_clipped else remaining
+    found = ranked.get('records', [])
+    if not query:
+        # Packed as JSON, this room held three short tasks and hid the others due today. They share it as text.
+        # The receipt keeps its place, the tasks share what they need, and notes without a date get the rest.
+        retrieval_cap = min(retrieval_cap, 1500, max(200, remaining - 100 - min(len(receipt), 600)))
+        found = sorted(found, key=lambda record: record.get('kind') != 'task')[:max(1, retrieval_cap // 200)]
     uncut = getattr(ranked, 'sources', ())  # retrieval's copies before it cut a record to its share
-    for record in ranked.get('records', []):
+    for index, record in enumerate(found):
         # An ambient snapshot can otherwise reintroduce the same handoff as an ordinary note.
         if disabled and not query and Path(record['source']).name in NAMES:
             continue
@@ -3152,8 +3228,11 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             record = _parked_part(record, whole.get('Threads.md', ''), parked[record['source']], query)
             if record is None:
                 continue
-        label = f'\n[Related source: {one_line(record["source"])}]\n'
+        label = _related_label(record)
         room = min(budget - len(text) - len(extra) - len(label), retrieval_cap - retrieval_used - len(label))
+        if not query:
+            sharing = sum(1 for other in found[index:] if other.get('kind') == record.get('kind'))
+            room = min(room, max(80, (retrieval_cap - retrieval_used) // sharing - len(label)))
         if room > 40:
             task = _task_line(record, store)
             addition = label + clip(task + inert_retrieved(record, uncut), room)
@@ -3287,19 +3366,9 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
 
     The first max_projects found are returned; report, a dict, receives how many there are."""
     vault = Path(vault).resolve()
-    excluded_keys = frozenset()
-    root_excluded_keys = frozenset()
-    if state is not None:
-        try:
-            from beyin_v3_index import exclusions, root_keys
-            excluded_keys, excl_report = exclusions(state, vault)
-            root_excluded_keys = root_keys(excl_report)
-        except Exception:
-            excluded_keys = frozenset()
-            root_excluded_keys = frozenset()
+    excluded = _index_excluded(vault, state)
     from beyin_v3 import _path_redirected
     from beyin_v3_hygiene import sensitive_source
-    from beyin_v3_index import dir_key
     from beyin_v3_projects import candidate_project_folders, read_project_scopes, _scope_key
 
     raw_dirs = []
@@ -3349,9 +3418,7 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
             if not resolved_dir.is_relative_to(vault):
                 continue
             rel_parts = resolved_dir.relative_to(vault).parts
-            key_parts = tuple(dir_key(p) for p in rel_parts)
-            if (any(dir_key(p) in excluded_keys for p in rel_parts) or key_parts in excluded_keys
-                    or (rel_parts and dir_key(rel_parts[0]) in root_excluded_keys)):
+            if excluded(rel_parts):
                 continue
             p_rel = resolved_dir.relative_to(vault).as_posix()
             # One rule file is counted once; both discovery paths give the directory's on-disk

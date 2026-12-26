@@ -441,7 +441,6 @@ Code **2.1.259** ya da Codex **0.155.1** gerekir.
 ```sh
 python3 beyin.py yakala ajan claude
 python3 beyin.py yakala ajan
-python3 beyin.py yakala ajan kapali
 ```
 
 `codex` de seçebilirsin. `otomatik`, kurulumu yapan ajanın CLI'sini, o belli değilse kurulu tek CLI'yi seçer;
@@ -467,7 +466,7 @@ python3 beyin.py yakala ajan-serbest KART_ID
 `onay-bekliyor` kartını normal `isle`/`bitti` akışına bırakır. Yeniden denemek için önce kısmi sonuçlara bak,
 sonra `ajan-gonder` ile yeni istek ver.
 
-`ajan kapali` `gizli` kipte çalışan işi de durdurur; `pencere` kipinde pencereyi sen kapatırsın. Oluşmuş dosyalar geri alınmaz. İstemciyi değiştirmek sıradaki işlerin
+Kapatmak için `python3 beyin.py yakala ajan kapali` yaz. `gizli` kipte iş durur, `pencere` kipinde pencereyi sen kapatırsın. Dosyalar kalır. İstemciyi değiştirmek sıradaki işlerin
 ayarını değiştirmez, ama `extra_args` ve `executable` değerlerini sıfırlar.
 
 ### Görünüm ve ağ

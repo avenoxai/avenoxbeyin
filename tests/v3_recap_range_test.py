@@ -160,15 +160,15 @@ class RecapRangeProjectionTest(unittest.TestCase):
 
     def test_human_view_names_local_days_and_an_open_start(self):
         text = entry.human_result(self.recap(until=DAY), 'recap')
-        self.assertEqual(text.splitlines()[0], 'Kaynakli etkinlik: baslangic siniri yok - 2026-09-24 '
-                                              '(yerel gun; ajan kayitlari, bagimsiz dogrulanmis olgular degil)')
+        self.assertEqual(text.splitlines()[0], 'Kaynaklı etkinlik: başlangıç sınırı yok - 2026-09-24 '
+                                              '(yerel gün; ajan kayıtları, bağımsız doğrulanmış olgular değil)')
         self.assertIn('\n2026-09-24  day-0001\n', text)  # stamped 2026-09-23 in UTC
         self.assertNotIn('2026-09-23  day-0001', text)
         ranged = entry.human_result(self.recap(since=DAY, until=DAY), 'recap')
-        self.assertTrue(ranged.startswith('Kaynakli etkinlik: 2026-09-24 - 2026-09-24 (yerel gun; '), ranged)
+        self.assertTrue(ranged.startswith('Kaynaklı etkinlik: 2026-09-24 - 2026-09-24 (yerel gün; '), ranged)
         # The --days window keeps its UTC header and UTC item dates.
         window = entry.human_result(projections.recent_receipts(self.db, today=date(2026, 9, 25)), 'recap')
-        self.assertTrue(window.startswith('Kaynakli etkinlik: 2026-09-19 - 2026-09-25 (UTC; '), window)
+        self.assertTrue(window.startswith('Kaynaklı etkinlik: 2026-09-19 - 2026-09-25 (UTC; '), window)
         self.assertIn('\n2026-09-23  day-0001\n', window)
 
 
@@ -178,7 +178,8 @@ class RecapBoundArgumentTest(unittest.TestCase):
         self.assertNotIsInstance(cli.recap_bound('2026-09-24'), datetime)
         instant = datetime(2026, 9, 24, 15, 30, tzinfo=UTC)
         for text in ('2026-09-24T15:30:00Z', '2026-09-24T15:30Z', '2026-09-24T18:30:00+03:00',
-                     '2026-09-24T10:30:00.000000-05:00', '2026-09-24T15:30:00+00:00'):
+                     '2026-09-24T10:30:00.000000-05:00', '2026-09-24T15:30:00+00:00',
+                     '2026-09-24T18:29+02:59'):
             with self.subTest(text=text):
                 parsed = cli.recap_bound(text)
                 self.assertEqual(parsed, instant)
@@ -189,6 +190,7 @@ class RecapBoundArgumentTest(unittest.TestCase):
         for text in ('nonsense', '', '2026-9-24', '20260924', '2026-W39-4', '2026-02-30', '24-09-2026',
                      '2026-09-24T12:00:00', '2026-09-24T12', '2026-09-24 12:00:00+03:00', '2026-09-24T24:00:00Z',
                      '2026-09-24T12:00:00+0300', '2026-09-24t12:00:00z', '2026-09-24T12:60:00Z',
+                     '2026-09-24T00:15:00+02:60', '2026-09-24T12:00-00:99',
                      '2026-09-24T12:00:00+25:00', '2026-09-24\n', ' 2026-09-24', '２０２６-09-24',
                      '0001-01-01T00:00:00+14:00'):
             with self.subTest(text=text):
@@ -284,8 +286,8 @@ class InstalledRecapRange:
         view = (self.vault / 'daily/v3/2026-09-24.md').read_bytes().decode('utf-8')
         self.assertEqual({name for name, stamp in self.stamps.items() if '## ' + stamp in view}, set(self.names(result)))
         lines = self.human('--since', DAY, '--until', DAY)
-        self.assertEqual(lines[0], 'Kaynakli etkinlik: 2026-09-24 - 2026-09-24 '
-                                   '(yerel gun; ajan kayitlari, bagimsiz dogrulanmis olgular degil)')
+        self.assertEqual(lines[0], 'Kaynaklı etkinlik: 2026-09-24 - 2026-09-24 '
+                                   '(yerel gün; ajan kayıtları, bağımsız doğrulanmış olgular değil)')
         self.assertEqual([line for line in lines if line[:4] == '2026'],
                          ['2026-09-24  day-2359', '2026-09-24  ' + TURKISH, '2026-09-24  day-0001'])
 
@@ -295,8 +297,8 @@ class InstalledRecapRange:
         self.assertIsNone(result['from'])
         self.assertEqual(result['through'], '2026-09-23')
         lines = self.human('--until', '2026-09-23')
-        self.assertEqual(lines[0], 'Kaynakli etkinlik: baslangic siniri yok - 2026-09-23 '
-                                   '(yerel gun; ajan kayitlari, bagimsiz dogrulanmis olgular degil)')
+        self.assertEqual(lines[0], 'Kaynaklı etkinlik: başlangıç sınırı yok - 2026-09-23 '
+                                   '(yerel gün; ajan kayıtları, bağımsız doğrulanmış olgular değil)')
         self.assertEqual([line for line in lines if line[:4] == '2026'], ['2026-09-23  prev-2359'])
 
     def test_since_alone_runs_through_today_and_the_days_window_is_unchanged(self):
@@ -333,6 +335,8 @@ class InstalledRecapRange:
             (('--since', 'nonsense', '--human'), "argument --since: invalid date format: 'nonsense'"),
             (('--until', '2026-02-30', '--human'), "argument --until: invalid date format: '2026-02-30'"),
             (('--since', '2026-09-24T12:00:00', '--json'), zoneless),
+            (('--until', '2026-09-24T00:15:00+02:60', '--json'),
+             "argument --until: invalid date format: '2026-09-24T00:15:00+02:60'"),
             (('--days', 3, '--since', DAY, '--human'), combined),
             (('--days', 3, '--until', DAY, '--json'), combined),
             (('--since', '2026-09-25', '--until', DAY, '--json'), inverted),

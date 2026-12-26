@@ -837,6 +837,25 @@ class MutationQueueTest(unittest.TestCase):
         self.assertEqual(path.read_bytes().decode('utf-8'),
                          header.replace('title: Plan ', 'title: "Yeni plan" ') + 'bir\r\niki\r\n')
 
+    def test_note_update_uses_header_crlf_only_when_body_has_no_line_break(self):
+        source = 'notes/plan.md'
+        path = self.vault / source
+        path.parent.mkdir()
+        header = '\ufeff---\r\ntitle: Plan  # başlık\r\n---\r\n'
+        for body, metadata, ending in (('önce', {}, '\r\n'),
+                                       ('önce', {'title': 'İş'}, '\r\n'),
+                                       ('önce\n', {}, '\n')):
+            with self.subTest(body=body, metadata=metadata):
+                before = (header + body).encode('utf-8')
+                path.write_bytes(before)
+                self.sync.sync()
+                payload = {'text': 'İlk\nÖlçü', 'metadata': metadata, 'expected_hash': _hash(before)}
+                mutation.enqueue_mutation(self.state, 'note_update', source, payload)
+                result = mutation.replay_mutations(self.vault, self.state, self.sync)
+                self.assertEqual((result['applied'], result['failed'], result['conflicts']), (1, 0, 0), result)
+                expected = header.replace('Plan', '"İş"') if metadata else header
+                self.assertEqual(path.read_bytes().decode('utf-8'), expected + 'İlk' + ending + 'Ölçü' + ending)
+
     def test_note_update_below_a_bare_header_and_with_windows_text_is_applied_once(self):
         path = self.vault / 'notes/plan.md'
         path.parent.mkdir(exist_ok=True)
@@ -996,12 +1015,12 @@ class MutationQueueTest(unittest.TestCase):
         finally:
             sys.path.remove(str(ROOT / 'scripts'))
         off = beyin_entry.human_result(mutation.status(self.tmp / 'absent-state'), 'mutation-queue')
-        self.assertIn('kapali (acmak icin: beyin.py mutation-queue --enable)', off)
+        self.assertIn('kapalı (açmak için: beyin.py mutation-queue --enable)', off)
         item = mutation.enqueue_mutation(self.state, 'task_update', 'tasks/missing.md',
             {'id': 'missing', 'expected_revision': 1, 'changes': {'status': 'active'}})
         mutation.replay_mutations(self.vault, self.state, self.sync)
         dismissed = beyin_entry.human_result(mutation.resolve(self.state, item['mutation_id']), 'mutation-queue')
-        self.assertEqual(dismissed, 'Kuyruk kaydi ' + item['mutation_id'] + ': dismissed.')
+        self.assertEqual(dismissed, 'Kuyruk kaydı ' + item['mutation_id'] + ': dismissed.')
         lines = beyin_entry.human_result({'status': 'observed_metadata', 'mutation_queue': mutation.doctor(self.state)},
                                          'doctor').splitlines()
         self.assertIn('Çevrimdışı işlem kuyruğu: açık (0 bekleyen, 0 çakışma, 0 başarısız)', lines)
@@ -1420,11 +1439,11 @@ class MutationQueueTest(unittest.TestCase):
         result = mutation.replay_mutations(self.vault, self.state, self.sync)
         self.assertNotIn('source_sync', result)
         self.assertEqual(beyin_entry.human_result(result, 'mutation-queue'),
-                         'Kuyruk yeniden oynatildi: 1 uygulandi, 0 cakisma, 0 basarisiz.')
+                         'Kuyruk yeniden çalıştırıldı: 1 uygulandı, 0 çakışma, 0 başarısız.')
         for status in ('error', 'degraded', 'conflict'):
             with self.subTest(status=status):
                 human = beyin_entry.human_result(dict(result, source_sync={'status': status}), 'mutation-queue')
-                self.assertIn('Kaynak esitlemesi', human)
+                self.assertIn('Kaynak eşitlemesi', human)
                 self.assertIn('beyin.py sync', human)
 
     def test_installed_replay_reports_sync_error_without_exception_contents(self):
@@ -1453,7 +1472,7 @@ class MutationQueueTest(unittest.TestCase):
                     self.assertEqual(result['source_sync']['error'], 'IntegrityError')
                     self.assertEqual((result['applied'], result['failed']), (1, 0))
                 else:
-                    self.assertIn('Kaynak esitlemesi', proc.stdout)
+                    self.assertIn('Kaynak eşitlemesi', proc.stdout)
                 self.assertEqual(path.read_bytes(), written)
                 with self.sync.store._connect() as db:
                     self.assertEqual(db.execute('SELECT COUNT(*) FROM markdown_sources WHERE source=?',

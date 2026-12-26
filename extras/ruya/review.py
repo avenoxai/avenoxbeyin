@@ -122,7 +122,7 @@ def check(preview, candidates, notes):
 def safe_notes(packet):
     notes = packet.get("notes", {})
     if not isinstance(notes,dict) or any(not _plain(k,160) or not isinstance(v,str) or len(v)>4000
-            or not _plain(" ".join(v.splitlines()),4000) for k,v in notes.items()):
+            or not _plain(" ".join(v.split()),4000) for k,v in notes.items()):
         raise ValueError("Use short sanitized local evidence only")
     return notes
 

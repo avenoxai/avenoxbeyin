@@ -59,6 +59,16 @@ class SourceSyncTest(unittest.TestCase):
     def records(self, query='Nebula calibration', **kwargs):
         return self.engine.store.retrieve(query, project='nebula', **kwargs)['records']
 
+    def test_receipt_scans_the_whole_text_for_merge_markers_once(self):
+        event = dict(event_id='shared', harness='codex', refs=['notes/task.md'], summary='Özet\n' * 80)
+        source = 'receipts/' + self.module._hash('shared') + '.md'
+        text = self.module.render_receipt(event)
+        with patch.object(self.module, '_has_conflict_markers', wraps=self.module._has_conflict_markers) as scan:
+            self.assertEqual(self.engine._receipt_event(source, raw=text.encode()), event)
+            scan.assert_called_once_with(text)
+        with self.assertRaisesRegex(ValueError, 'unresolved git conflict'):
+            self.engine._receipt_event(source, raw=(text + '<<<<<<< A\nx\n=======\ny\n>>>>>>> B\n').encode())
+
     def test_add_edit_delete_follow_authoritative_source(self):
         path = self.write()
         result = self.engine.sync()
@@ -217,6 +227,14 @@ class SourceSyncTest(unittest.TestCase):
                 self.assertEqual([w['source'] for w in report['warnings']], ['notes/task.md'])
                 self.assertEqual(self.records(), [])
 
+    def test_oversized_receipt_is_rejected_before_reading_the_body(self):
+        source = 'receipts/' + self.module._hash('large') + '.md'
+        self.write(source, kind='receipt', event_id='large')
+        with patch.object(self.module, 'SOURCE_MAX_BYTES', 64), patch.object(Path, 'read_bytes') as read:
+            with self.assertRaisesRegex(ValueError, 'source too large'):
+                self.engine._receipt_event(source)
+            read.assert_not_called()
+
     def test_receipt_with_conflict_markers_is_not_indexed(self):
         # A device that first sees a receipt after an unresolved add/add merge must not index the markers.
         self.write()
@@ -356,6 +374,20 @@ class SourceSyncTest(unittest.TestCase):
                         'no numbered file is dropped from the index')
         self.assertEqual(before, self.snapshot())
 
+    def test_the_copy_onedrive_names_after_a_computer_is_listed(self):
+        self.note('Companion/Threads.md', 'Nebula boya.\n')
+        self.note('Companion/Threads-DESKTOP-4F7K2QX.md', 'Nebula fatura, yalniz burada.\n')
+        self.note('Companion/Threads-LAPTOP-9QW3ER7T-2.md', 'Nebula boya.\n')
+        self.note('Companion/Threads-eski.md', 'Nebula eski.\n')
+        self.note('Companion/Threads-Laptop-Ayarlar.md', 'Nebula ayar, bir insanin verdigi ad.\n')
+        self.note('Companion/Threads-desktop-kurulum.md', 'Nebula kurulum, bir insanin verdigi ad.\n')
+        self.note('Companion/kurulum-DESKTOP-4F7K2QX.md', 'Nebula kurulum, yaninda asil not yok.\n')
+        report = self.engine.sync()
+        self.assertEqual(report['status'], 'succeeded')
+        self.assertEqual(sorted(report['sync_copy_candidates'], key=lambda c: c['source']), [
+            {'source': 'Companion/Threads-DESKTOP-4F7K2QX.md', 'original': 'Companion/Threads.md', 'same_content': False},
+            {'source': 'Companion/Threads-LAPTOP-9QW3ER7T-2.md', 'original': 'Companion/Threads.md', 'same_content': True}])
+
     def test_writing_a_note_with_a_numbered_name_beside_its_name_succeeds(self):
         # The numbered-copy hint keeps the sync succeeded, so it must not fail the write that made the note.
         self.note('notes/Sezon.md', 'Nebula sezon bir ozeti.\n')
@@ -438,9 +470,22 @@ class SourceSyncTest(unittest.TestCase):
         self.write(name='notes/task.sync-conflict-20261006-120000-ABCDEF7.md', id='other')
         self.note('notes/Sezon.md', 'Bir.\n')
         self.note('notes/Sezon 2.md', 'Iki.\n')
-        text = entry.human_result(self.engine.sync(), 'sync')
-        self.assertIn('Senkron cakisma kopyasi indekse alinmadi: notes/task.sync-conflict-20261006-120000-ABCDEF7.md', text)
-        self.assertIn('Olasi senkron kopyasi: notes/Sezon 2.md / notes/Sezon.md (icerik farkli)', text)
+        report, name = self.engine.sync(), 'notes/task.sync-conflict-20261006-120000-ABCDEF7.md'
+        text = entry.human_result(report, 'sync')
+        # Each side may hold words written on one device only: said once, and never with the advice to delete one.
+        line, = [line for line in text.splitlines() if name in line]
+        reason, = [w['reason'] for w in report['warnings'] if w['source'] == name]
+        from beyin_v3_recap import _format_unreadable_line
+        for advice in (line, _format_unreadable_line(dict(source=name, kind='sync_copy'))):
+            self.assertIn('asıl notta birleştirin', advice)
+            self.assertNotIn('sil', advice)
+        self.assertNotIn('delete', reason)
+        numbered, = [line for line in text.splitlines() if line.startswith('Olası senkron kopyası: notes/Sezon 2.md / notes/Sezon.md')]
+        self.assertIn('(içerik farklı)', numbered)
+        self.assertIn('iki sürümü asıl notta birleştir', numbered)
+        self.assertFalse([w['reason'] for w in report['warnings'] if 'delete' in w['reason']])
+        same = entry.sync_copy_lines({'sync_copy_candidates': [{'source': 'a 2.md', 'original': 'a.md', 'same_content': True}]})
+        self.assertIn('kopyaysa birini sil.', same[0])
 
     def test_history_keeps_deleted_record_audit_trail_behind_last_snapshot(self):
         path = self.write()
@@ -804,6 +849,7 @@ class SourceSyncTest(unittest.TestCase):
             ('kaynak: c#sharp', {'kaynak': 'c#sharp'}),
             ('kaynak: "a # b"', {'kaynak': 'a # b'}),
             ("note: 'it'quote'", {'note': "it'quote"}),
+            ("baslik: 'Rock 'n' Roll'", {'baslik': "Rock 'n' Roll"}),
             ('aliases: ["", \'\', " # literal"]', {'aliases': ['', '', ' # literal']}),
             # A trailing comment never changes the type the bare value would have had.
             ('seviye: 2 # yuksek', {'seviye': 2}),
@@ -881,6 +927,7 @@ class SourceSyncTest(unittest.TestCase):
             'field: {{nested: {value}}}', 'field: "unclosed # comment',
             "field: 'unclosed # comment", 'field: "a" trailing # comment',
             'field: [a, b] # comment',
+            "field: 'a', 'b'", "field: 'a' 'b'", "field: 'a', b, 'c'",
         ]
         source = self.vault / 'unsupported.md'
         for header in headers:
@@ -1021,6 +1068,58 @@ class SourceSyncTest(unittest.TestCase):
                                  ('  yer: Ankara\n', '  yer: Ankara\n  kat: 2\ndue_at: "2027-01-15"\n')):
                     expected = expected.replace(old, new)
                 self.assertEqual(source.read_bytes().decode('utf-8'), (bom + expected + body).replace('\n', newline))
+
+    def test_a_blank_line_or_comment_inside_a_header_list_does_not_keep_the_note_out(self):
+        """Obsidian reads these headers, and the same line between two properties was already fine."""
+        plain = self.module.parse('---\naliases:\n  - Kira\n  - Ev sahibi\nfacts:\n  kira: 5\n  yer: Ankara\ntitle: a\n---\nm\n')
+        for gap in ('\n', '  \n', '# eski\n', '  # eski\n', '\n# eski\n\n'):
+            for text in (f'aliases:\n{gap}  - Kira\n  - Ev sahibi\nfacts:\n  kira: 5\n  yer: Ankara\ntitle: a',
+                         f'aliases:\n  - Kira\n{gap}  - Ev sahibi\nfacts:\n  kira: 5\n{gap}  yer: Ankara\ntitle: a',
+                         f'aliases:\n- Kira\n{gap}- Ev sahibi\n{gap}facts:\n{gap}  kira: 5\n  yer: Ankara\n{gap}title: a'):
+                with self.subTest(text=text):
+                    self.assertEqual(self.module.parse(f'---\n{text}\n---\nm\n'), plain)
+        self.assertEqual(self.module.parse('---\nproje:\n\n# yok\ntitle: a\n---\nm\n')[0], {'proje': None, 'title': 'a'})
+        # The gap opens no way around the other rules, and the reported line is the wrong one.
+        for text, line in (('tags:\n  - a\n\n    - b', 5), ('facts:\n  a: 1\n  # x\n  - b', 5), ('tags:\n  # x\n\t- a', 4),
+                           ('kişisel:\n  # x\n  - yalnız ben', 2)):
+            with self.subTest(refused=text), self.assertRaisesRegex(ValueError, f'line {line}\\b'):
+                self.module.parse(f'---\n{text}\n---\nm\n')
+
+    def test_a_private_hashtag_below_tags_without_a_dash_still_keeps_the_note_out(self):
+        for lines in ('tags:\n  #gizli\n  #sağlık', 'tags:\n  - sağlık\n  #gizli', 'tags:\n#gizli\n  - sağlık', 'etiketler:\n  #özel'):
+            with self.subTest(lines=lines), self.assertRaisesRegex(ValueError, 'private'):
+                self.module.parse(f'---\n{lines}\n---\nm\n')
+        for lines in ('tags:\n  #iş\n  - ev', 'tags:\n  - ev\n  # gizli değil', 'visibility: internal\ntags:\n  #gizli\n  - ev'):
+            with self.subTest(lines=lines):
+                self.assertEqual(self.module.parse(f'---\n{lines}\n---\nm\n')[0]['tags'], ['ev'])
+
+    def test_a_change_keeps_the_comments_and_blank_lines_inside_a_header_list(self):
+        text = ('---\ntags:\n  - iş\n\n  # eski\n  - teklif\nfacts:\n  # Drive\n  kira: 5  # aylık\n\n  yer: Ankara\n'
+                'status: active\n---\nm\n')
+        metadata, body = self.module.parse(text)
+        rewrite = lambda **changes: self.module.rewrite_header(text, body, dict(metadata, **changes)) + body
+        self.assertEqual(rewrite(status='waiting'), text.replace('active', '"waiting"'))
+        self.assertEqual(rewrite(facts={'kira': 6, 'yer': 'Ankara', 'kat': 2}),
+                         text.replace('kira: 5', 'kira: 6').replace('Ankara\n', 'Ankara\n  kat: 2\n'))
+        self.assertEqual(rewrite(tags=['yeni']),
+                         text.replace('tags:\n  - iş\n\n  # eski\n  - teklif\n', 'tags: ["yeni"]\n  # eski\n'))
+
+    def test_a_field_that_goes_takes_only_its_own_lines(self):
+        note = "---\nid: %s\nkind: task\nstatus: %s\nowner: 'Ayla'  # ev\n%stags:\n- iş\n\n- ev\nrevision: %d\n---\nZirkon.\n"
+        for id, newline in (('fatura', '\n'), ('kira', '\r\n')):
+            source = self.vault / (id + '.md')
+            source.write_bytes((note % (id, 'done', 'completed_at: 2026-12-20\n', 1)).replace('\n', newline).encode('utf-8'))
+            self.engine.sync()
+            self.engine.update_task(id, 1, {'status': 'active'})
+            self.assertEqual(source.read_bytes().decode('utf-8'),
+                             (note % (id, '"active"', '', 2)).replace('\n', newline))
+        text = '---\ntitle: a\neski:\n- b\n\n- c\nharita:\n  d: 1\nözet: |\n  # e\n# not\nowner: f\n---\nmetin\n'
+        metadata, body = self.module.parse(text)
+        self.assertEqual(self.module.rewrite_header(text, body, {'title': 'a', 'owner': 'f'}),
+                         '---\ntitle: a\n# not\nowner: f\n---\n')
+        with self.assertRaisesRegex(ValueError, '# comments'):  # its own comment
+            text = text.replace('- c', '- c\n# g\n- h')
+            self.module.rewrite_header(text, body, {'title': 'a', 'owner': 'f'})
 
     def test_a_rewritten_header_never_reads_more_open(self):
         for lines, changes in (('Visibility: private\ntitle: Kira', {'visibility': 'internal'}),

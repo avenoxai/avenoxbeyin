@@ -304,11 +304,8 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
         except Exception:
             return [], True
         if isinstance(meta, dict):
-            vis = str(meta.get('visibility') or '').strip().lower()
-            if vis and vis not in ('public', 'internal'):
-                return [], False
-            from beyin_v3 import _untrusted
-            if _untrusted(meta):
+            from beyin_v3 import _untrusted, effective_visibility
+            if effective_visibility(meta) not in ('public', 'internal') or _untrusted(meta):
                 return [], False
     except (OSError, ValueError, UnicodeError):
         return [], True
@@ -383,9 +380,11 @@ def _unreadable_day(raw) -> str | None:
 def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], list[dict], bool]:
     """Collect visible, trusted, open tasks split into non-overdue and overdue lists."""
     try:
-        from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _status_word, _trusted_record, effective_visibility
+        from beyin_v3 import (CLOSED_TASK_STATUSES, RETIRED_STATUSES, _status_word, _trusted_record,
+                              effective_visibility, iso_date_text)
         from beyin_v3_hygiene import fold
         from beyin_v3_index import turkish_order
+        from beyin_v3_lint import is_moc
         from beyin_v3_triage import _heading_title, _unfenced_thread_lines
     except Exception:
         return [], [], True
@@ -436,6 +435,8 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
 
         status = _status_word(record) or 'active'
         body_text = str(record.get('text') or '')
+        if record.get('kind') != 'task' and is_moc(source, body_text):
+            continue
         if status not in closed_statuses and body_text:
             for line in _unfenced_thread_lines(body_text.splitlines()):
                 if re.match(r'^(?: {4}| {0,3}\t)', line):
@@ -457,7 +458,8 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
             title = Path(source).stem
         title = plain_text(title)
 
-        due_date = _parse_iso_day(record.get('due_at')) or _parse_iso_day(record.get('due'))
+        # The index holds `due_at` as ISO text; a day-first `due: 24.12.2026` is read here.
+        due_date = _parse_iso_day(record.get('due_at')) or _parse_iso_day(iso_date_text(record.get('due')))
         if due_date is not None and due_date < local_today:
             overdue_tasks.append({
                 'title': title,
@@ -579,6 +581,12 @@ def _collect_over_limit_files(vault: Path, state: Path | None, store, allowed,
     seen = set()
     incomplete = False
     directory = None
+
+    def add(label, chars, limit, kind):
+        if label not in seen:
+            seen.add(label)
+            items.append({'path': label, 'chars': int(chars or 0), 'limit': int(limit or 0), 'kind': kind})
+
     try:
         import beyin_v3_companion as companion
         report = companion.hygiene(vault, state, include_projects=True)
@@ -587,29 +595,13 @@ def _collect_over_limit_files(vault: Path, state: Path | None, store, allowed,
         for name, entry in (report.get('files') or {}).items():
             if (isinstance(entry, dict) and entry.get('over_limit')
                     and directory and allowed((Path(directory) / name).as_posix())):
-                label = plain_text(name)
-                if label not in seen:
-                    seen.add(label)
-                    items.append({
-                        'path': label,
-                        'chars': int(entry.get('chars') or 0),
-                        'limit': int(entry.get('limit') or 0),
-                        'kind': 'companion',
-                    })
+                add(plain_text(name), entry.get('chars'), entry.get('limit'), 'companion')
         for proj in report.get('projects') or []:
             proj_dir = proj.get('directory') or ''
             for name, entry in (proj.get('files') or {}).items():
                 if (isinstance(entry, dict) and entry.get('over_limit')
                         and allowed((Path(proj_dir) / name).as_posix())):
-                    label = plain_text((Path(proj_dir) / name).as_posix())
-                    if label not in seen:
-                        seen.add(label)
-                        items.append({
-                            'path': label,
-                            'chars': int(entry.get('chars') or 0),
-                            'limit': int(entry.get('limit') or 0),
-                            'kind': 'companion',
-                        })
+                    add(plain_text((Path(proj_dir) / name).as_posix()), entry.get('chars'), entry.get('limit'), 'companion')
     except Exception:
         incomplete = True
 
@@ -625,28 +617,12 @@ def _collect_over_limit_files(vault: Path, state: Path | None, store, allowed,
                 )
                 rules = companion.rules_opening(store, budget)
                 if rules and rules.get('clipped') and not rules.get('stale') and directory and allowed((Path(directory) / 'Kurallar.md').as_posix()):
-                    label = plain_text(rules.get('source') or 'Kurallar.md')
-                    if label not in seen:
-                        seen.add(label)
-                        items.append({
-                            'path': label,
-                            'chars': int(rules.get('chars') or 0),
-                            'limit': int(rules.get('share') or budget),
-                            'kind': 'rules',
-                        })
+                    add(plain_text(rules.get('source') or 'Kurallar.md'), rules.get('chars'), rules.get('share') or budget, 'rules')
                 opening_report = {}
                 for proj in companion.project_rules_opening(store, budget, max_projects=max_projects,
                                                             report=opening_report) or []:
                     if proj.get('clipped') and not proj.get('stale') and allowed(proj.get('source') or ''):
-                        label = plain_text(proj.get('source') or proj.get('project') or 'Kurallar.md')
-                        if label not in seen:
-                            seen.add(label)
-                            items.append({
-                                'path': label,
-                                'chars': int(proj.get('chars') or 0),
-                                'limit': int(proj.get('share') or budget),
-                                'kind': 'rules',
-                            })
+                        add(plain_text(proj.get('source') or proj.get('project') or 'Kurallar.md'), proj.get('chars'), proj.get('share') or budget, 'rules')
                 if opening_report.get('checked', 0) < opening_report.get('total', 0):
                     # The scan cut project rule files (checked < total): keep the
                     # "lengths not fully checked" warning instead of a false clean result.
@@ -750,7 +726,7 @@ def _format_unreadable_line(item: dict) -> str:
     if kind == 'frontmatter':
         return f'- "{source}" notunun üst bilgi bölümü okunamadı; dosyayı açıp başındaki "---" alanını düzeltin.'
     if kind == 'sync_copy':
-        return f'- "{source}" dosyası eşitleme kopyası gibi görünüyor; asıl notla karşılaştırıp fazlalık olanı silin.'
+        return f'- "{source}" eşitleme çakışma kopyası; iki sürümü asıl notta birleştirin, sonra kopyayı kasanın dışına taşıyın.'
     if kind == 'duplicate_id':
         return (f'- "{source}" notunun kimliği (id) başka bir notta da var; ikisi de aramaya girmiyor. '
                 'Fazla kopyayı silin ya da kopyanın kimliğini değiştirin.')

@@ -302,6 +302,25 @@ class NoteEditTest(unittest.TestCase):
         self.assertNotIn('rule_change', res)
         self.assertEqual((self.vault / source).read_bytes(), (new + '\n').encode())
 
+    def test_a_body_edit_does_not_parse_the_old_note_twice(self):
+        import beyin_v3_sync as sync
+        before = '---\ntitle: Yolculuk\n---\nİzmir gezisi.\n'
+        path = self.write(raw=before.encode())
+        request = self.request('İzmir', 'Aydın')
+        with patch.object(sync, 'parse', wraps=sync.parse) as parse:
+            self.engine.note_edit(request)
+        self.assertEqual(path.read_bytes(), before.replace('İzmir', 'Aydın').encode())
+        self.assertLessEqual(sum(call.args[0] == before for call in parse.call_args_list), 1)
+
+    def test_an_agent_can_replace_a_yaml_value_with_the_filter_mask(self):
+        source = 'notes/İş listesi.md'
+        before = '---\r\nParola: yenilenecek.\r\n---\r\nBugün.\r\n'.encode()
+        path = self.write(source, before)
+        request = self.request('yenilenecek.', '[REDACTED]', source)
+        result = self.run_cli('note-edit', request, cwd=self.temp.name)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(path.read_bytes(), before.replace(b'yenilenecek.', b'[REDACTED]'))
+
     def test_a_secret_only_the_header_fields_show_is_refused(self):
         from beyin_v3_preferences import save
         save(self.vault, {'secret_filter': True})
@@ -495,6 +514,25 @@ class NoteEditTest(unittest.TestCase):
         with self.assertRaises(NoteConflict):
             self.engine.note_edit(request)
         self.assertFalse((self.state / 'receipt-reminders').exists())
+
+    def test_an_edit_may_not_give_a_note_the_id_of_another(self):
+        self.engine.note_create('notes/a.md', 'Zirkon bir', {'id': 'a-id'})
+        note = self.engine.note_create('notes/b.md', 'Zirkon iki', {'id': 'b-id'})
+        path = self.vault / 'notes/b.md'
+        before = path.read_bytes()
+        edit = lambda sha, old, new: self.engine.note_edit(
+            {'source': 'notes/b.md', 'expected_sha256': sha, 'edits': [{'old': old, 'new': new}]})
+        with self.assertRaisesRegex(ValueError, 'record id already in use'):
+            edit(note['sha256'], 'b-id', 'a-id')
+        self.assertEqual(path.read_bytes(), before)
+        self.assertFalse(list(self.vault.rglob('backups/*.json')))
+        self.assertEqual((self.engine.sync()['status'], self.engine.sync()['indexed']), ('succeeded', 2))
+        result = edit(note['sha256'], 'b-id', 'c-id')  # a free id is fine
+        self.assertEqual(result['status'], 'written')
+        # A copy that already shares the id stays editable, and may take its own id.
+        path.write_bytes(path.read_bytes().replace(b'c-id', b'a-id'))
+        result = edit(hashlib.sha256(path.read_bytes()).hexdigest(), 'a-id', 'b-id')
+        self.assertEqual((result['status'], self.engine.sync()['status']), ('written', 'succeeded'))
 
     def test_a_new_note_may_not_take_a_record_id_in_use(self):
         # Two sources with one id are both quarantined: the write would take the old note, or an
@@ -1047,6 +1085,38 @@ class NoteEditTest(unittest.TestCase):
             record = json.loads(db.execute('SELECT payload FROM records').fetchone()[0])
         self.assertEqual(record['source_sha256'], result['sha256'])
 
+    @unittest.skipUnless(os.name == 'posix', 'POSIX permissions')
+    def test_private_backup_directory_with_an_interactive_umask(self):
+        self.addCleanup(os.umask, os.umask(0o022))
+        self.write(raw=b'---\nvisibility: private\n---\nalpha\n')
+        result = self.engine.note_edit(self.request())
+        backup = self.vault / result['backup']
+        self.assertEqual(stat.S_IMODE(backup.parent.stat().st_mode) & 0o077, 0)
+
+    def test_staged_note_and_backup_are_flushed_before_replacement(self):
+        raw = 'ilk satır\r\n'.encode()
+        path = self.write('notes/karar.md', raw)
+        request = self.request('ilk', 'ikinci', 'notes/karar.md')
+        backups = self.vault / LOCAL_DIRECTORY / 'backups'
+        fsync, sizes = os.fsync, []
+
+        def full_at_backup(fd):
+            # A full disk can be reported only when the backup reaches the filesystem.
+            info = os.fstat(fd)
+            if stat.S_ISREG(info.st_mode):
+                for backup in backups.iterdir() if backups.is_dir() else ():
+                    self.assertEqual(base64.b64decode(json.loads(backup.read_bytes())['bytes_base64']), raw)
+                    raise OSError(errno.ENOSPC, 'backup full')
+                sizes.append(info.st_size)
+            return fsync(fd)
+
+        with patch.object(os, 'fsync', side_effect=full_at_backup), self.assertRaises(OSError) as caught:
+            self.engine.note_edit(request)
+        self.assertEqual(caught.exception.errno, errno.ENOSPC)
+        self.assertIn(len('ikinci satır\r\n'.encode()), sizes)
+        self.assertEqual(path.read_bytes(), raw)
+        self.assertEqual(list(path.parent.iterdir()), [path])
+
     def test_stale_hash_and_unique_anchor_leave_bytes_untouched(self):
         path = self.write(raw=b'alpha alpha\nbeta\n')
         request = self.request()
@@ -1134,6 +1204,10 @@ class NoteEditTest(unittest.TestCase):
                     self.engine.note_edit({'source': 'Threads.md',
                                           'expected_sha256': hashlib.sha256(raw).hexdigest(),
                                           'edits': [{'old': 'alpha', 'new': 'changed'}]})
+                # Removing the marker in the edit must not turn a managed file into a human note.
+                with self.assertRaises(ValueError):
+                    self.engine.note_edit({'source': 'Threads.md', 'expected_sha256': hashlib.sha256(raw).hexdigest(),
+                                           'edits': [{'old': header, 'new': 'title: Günlük'}]})
                 with self.assertRaises(ValueError):
                     self.engine.note_edit({'source': 'new.md', 'expected_sha256': None,
                                           'content': raw.decode('utf-8')})
@@ -1234,7 +1308,8 @@ class NoteEditTest(unittest.TestCase):
         original_replace = os.replace
         def change_after(src, dst):
             original_replace(src, dst)
-            path.write_bytes(b'external after')
+            if Path(dst).name == path.name:  # not the backup
+                path.write_bytes(b'external after')
         with patch.object(os, 'replace', side_effect=change_after):
             with self.assertRaisesRegex(NoteConflict, 'after replace'):
                 self.engine.note_edit(request)

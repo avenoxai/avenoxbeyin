@@ -98,6 +98,8 @@ class WebFixture(unittest.TestCase):
         try:
             sent = {'Host': self.host}
             sent.update(headers or {})
+            if 'Cookie' in sent and path not in web.STATIC:
+                path = self.server.app_path + path[1:]
             data = raw if raw is not None else (json.dumps(body).encode('utf-8') if body is not None else None)
             if method == 'POST' and 'Content-Length' not in sent:
                 sent['Content-Length'] = str(len(data or b''))
@@ -162,8 +164,10 @@ class WebGuardTest(WebFixture):
         token = self.server.launch_token
         response, _ = self.request('GET', '/?token=' + token)
         self.assertEqual(response.status, 303)
-        self.assertEqual(response.getheader('Location'), '/')
+        self.assertEqual(response.getheader('Location'), self.server.app_path)
+        self.assertRegex(self.server.app_path, r'^/s/[A-Za-z0-9_-]{16,}/$')
         cookie = response.getheader('Set-Cookie')
+        self.assertIn('Path=' + self.server.app_path, cookie)
         self.assertIn('HttpOnly', cookie)
         self.assertIn('SameSite=Strict', cookie)
         self.assertNotIn(self.server.token, cookie)
@@ -451,6 +455,35 @@ class WebPrivacyTest(WebFixture):
                                    {'id': 'gizli-gorev', 'revizyon': 1, 'durum': 'done'})
         self.assertEqual(response.status, 404)
         self.assertIn('status": "active"', (self.vault / 'tasks/gizli-gorev.md').read_text(encoding='utf-8'))
+
+    def test_a_folder_excluded_since_the_last_sync_is_hidden_at_once(self):
+        self.write('Terapi/seans.md', '---\nid: seans\ntitle: Seans\n---\nZambak konusmasi\n')
+        self.write('Bahce/sula.md', '---\nid: sula\ntitle: Bahce\n---\nZambak sulama\n')
+        self.core.run_json('task-create', {
+            'source': 'tasks/Terapi/ara.md', 'text': 'Zambak randevusu.',
+            'metadata': {'id': 'terapi-ara', 'title': 'Terapisti ara', 'status': 'active', 'owner': 'ben'}})
+        self.core.run('sync')
+
+        def seen():
+            return ({item['id'] for item in self.core.search('zambak')['sonuclar']},
+                    {item['id'] for item in self.core.tasks()['gorevler']})
+
+        self.assertEqual(seen(), ({'seans', 'sula', 'terapi-ara'}, {'acik-gorev', 'terapi-ara'}))
+        self.core.run('preferences', '--index-exclude-dir', 'Terapi')  # no sync yet
+        self.assertEqual(seen(), ({'sula'}, {'acik-gorev'}))
+        for ident in ('seans', 'terapi-ara'):
+            with self.assertRaises(web.WebError):
+                self.core.record(ident)
+        self.assertIsNone(self.core.visible_task('terapi-ara'))
+
+    def test_an_excluded_folder_does_not_use_up_the_result_list(self):
+        for number in range(web.SEARCH_LIMIT + 5):
+            self.write(f'Terapi/s{number}.md', f'---\ntitle: Kiraz {number}\n---\nKiraz kiraz\n')
+        self.write('notes/m.md', '---\nid: m\ntitle: Bahce\n---\nAksam kiraz toplandi, sonra eve donuldu.\n')
+        self.core.run('sync')
+        self.assertEqual(len(self.core.search('kiraz')['sonuclar']), web.SEARCH_LIMIT)
+        self.core.run('preferences', '--index-exclude-dir', 'Terapi')  # no sync yet
+        self.assertEqual([item['id'] for item in self.core.search('kiraz')['sonuclar']], ['m'])
 
     def test_search_snippet_centers_on_turkish_folded_matches(self):
         cookie, _ = self.login()
@@ -913,6 +946,11 @@ class WebAssetTest(unittest.TestCase):
         for page in (ui.index_page('csrf', False), ui.unlock_page(False)):
             self.assertNotRegex(page, r'<script>|<style|\sstyle=|\son[a-z]+=')  # CSP has no unsafe-inline
 
+    def test_the_lock_page_does_not_promise_a_printed_token(self):
+        page = ui.unlock_page(True)
+        self.assertIn('beyin.py web ac', page)
+        self.assertNotIn('yazdırdığı', page)  # the terminal hides it on purpose
+
     def test_csrf_value_is_escaped_into_the_page(self):
         self.assertIn('content="a&quot;b"', ui.index_page('a"b', False))
 
@@ -958,6 +996,11 @@ class WebAssetTest(unittest.TestCase):
         self.assertIn('form.form { display: grid;', ui.APP_CSS)
         self.assertIn("$('yeni-gorev').hidden = SALT_OKUNUR;", ui.APP_JS)
         self.assertIn('[hidden] { display: none !important; }', ui.APP_CSS)
+
+    def test_compact_header_keeps_vault_and_write_mode_visible(self):
+        # With two vaults side by side, these are the only labels identifying each window.
+        for selectors in re.findall(r'([^{}]+)\{[^{}]*\bdisplay:\s*none\b', ui.APP_CSS):
+            self.assertNotRegex(selectors, r'#kasa-adi\b|#mod-rozeti\b|\.yan\b[^,]*\.(?:marka|rozet)\b')
 
     @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
     def test_a_date_without_a_time_is_shown_as_that_day(self):
@@ -1026,6 +1069,8 @@ class WebLifecycleTest(unittest.TestCase):
         self.assertIsNone(web.read_running(self.state))
 
     def test_a_busy_server_is_not_read_as_dead(self):
+        with patch.object(web, '_request', return_value=(503, b'')), patch.object(web, '_owner_alive', return_value=True):
+            self.assertEqual(web.server_state({'pid': 1, 'token': 'test'}), 'busy')
         with patch.object(web, '_request', side_effect=TimeoutError), patch.object(web, '_owner_alive', return_value=True):
             self.assertEqual(web.server_state({'pid': 1}), 'busy')
 
@@ -1515,6 +1560,18 @@ class WebTaskSummaryTest(unittest.TestCase):
             self.assertEqual([row['id'] for row in data['gorevler']], ['active'])
             self.assertEqual(data['acik_sayilari'], {'toplam': 3, 'aktif': 1, 'engellenmis': 1})
 
+    def test_a_dated_open_task_survives_the_cut_also_when_written_with_due(self):
+        with ScratchDirectory() as temp:
+            root = Path(temp)
+            vault = root / 'vault'
+            (vault / 'tasks').mkdir(parents=True)
+            for name, fields in (('a', 'status: active'), ('b', 'status: active\ndue_at: 2026-12-28'), ('c', 'status: waiting\ndue: 2026-12-25')):
+                (vault / 'tasks' / (name + '.md')).write_text(f'---\nid: {name}\nkind: task\n{fields}\n---\n# {name}\n', encoding='utf-8')
+            with patch.dict(os.environ, isolated_env(root / 'home'), clear=True), patch.object(web, 'MAX_TASKS', 1):
+                core = web.Core(vault, root / 'state', CLI)
+                core.run('sync')
+                self.assertEqual([(row['id'], row['bitis']) for row in core.tasks()['gorevler']], [('c', '2026-12-25')])
+
     def test_tasks_of_one_day_follow_the_turkish_alphabet(self):
         words = ['Ada', 'Çilek', 'Demir', 'Işık', 'İzmir', 'Öneri', 'Zeytin']
         with tempfile.TemporaryDirectory() as temp:
@@ -1551,9 +1608,24 @@ NODE_TIMEOUT = 60
 
 
 class WebReviewNavigationTest(unittest.TestCase):
+    def test_page_opens_on_the_home_view_only(self):
+        page = ui.index_page('x', False)
+        sections = re.findall(r'<section id="gorunum-([a-z-]+)" class="[^"]+"( hidden)?>', page)
+        self.assertEqual([name for name, hidden in sections if not hidden], ['bugun'])
+        self.assertEqual(sorted(name for name, _ in sections), sorted(re.findall(r'data-gorunum="([a-z-]+)"', page)))
+
     @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
     def test_review_panel_ignores_obsolete_navigation_responses(self):
         script = Path(__file__).with_name('v3_web_review_navigation_test.js')
+        completed = subprocess.run(
+            ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
+            capture_output=True, timeout=NODE_TIMEOUT,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
+    def test_home_page_shows_the_next_tasks_and_searches_while_typing(self):
+        script = Path(__file__).with_name('v3_web_home_test.js')
         completed = subprocess.run(
             ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
             capture_output=True, timeout=NODE_TIMEOUT,

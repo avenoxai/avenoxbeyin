@@ -260,11 +260,6 @@ def canonical(text):
     return " ".join(unicodedata.normalize("NFKC", text).casefold().replace("\u0307", "").split())
 
 
-def fold(name):
-    """One spelling for a path or title: a file from an old Mac disk or archive may hold "ş" as two characters."""
-    return unicodedata.normalize("NFC", name).casefold()
-
-
 def source_name(text):
     name = path_link(text.strip().removeprefix("[[").removesuffix("]]")).replace("\\", "/")
     return canonical(name).removesuffix(".md").lstrip("/")
@@ -809,9 +804,12 @@ class Survey:
         found = set().union(*(self._paths[path] for path in paths if path in self._paths))
         if found or "/" in link or "\\" in link:
             return found
-        names = {canonical(Path(link).name).removesuffix(".md"), canonical(Path(link).stem)}
-        return set().union(*(self._files.get(name, ()) for name in names)) or set().union(
-            *(self._titles.get(name, ()) for name in names))
+        name = Path(link).name
+        names = {canonical(name).removesuffix(".md")}
+        if FILE_SUFFIX.fullmatch(Path(name).suffix.casefold()):
+            names.add(canonical(Path(name).stem))
+        return set().union(*(self._files.get(key, ()) for key in names)) or set().union(
+            *(self._titles.get(key, ()) for key in names))
 
     def _known(self, rel, entry):
         found = self.targets(rel, entry)
@@ -1206,8 +1204,8 @@ class Corpus(Permissions):
 
     @staticmethod
     def _add_fold(db):
-        # SQLite lower() and LIKE fold ASCII only; "Ş" in a file name would never meet its link.
-        db.create_function("fold", 1, fold, deterministic=True)
+        # SQLite lower() and LIKE fold ASCII only; "Ş" in a file name, also as two characters, would never meet its link.
+        db.create_function("fold", 1, canonical, deterministic=True)
 
     @staticmethod
     def signature(record):
@@ -1779,20 +1777,20 @@ class Corpus(Permissions):
                 return []
         except ValueError:
             return []
-        as_paths = {fold(normalized), fold(link).lstrip("/")}
+        as_paths = {canonical(normalized), canonical(link).lstrip("/")}
         if Path(link).suffix.casefold() not in NOTE_SUFFIXES:
             as_paths.update(path + ".md" for path in tuple(as_paths))
         docs = list(self.db.execute("SELECT * FROM docs WHERE fold(path) IN (%s)" %
                                     ", ".join("?" for _ in as_paths), tuple(as_paths)))
         if docs or "/" in link or "\\" in link:
             return docs
-        name = fold(Path(link).name).removesuffix(".md")
+        name = canonical(Path(link).name).removesuffix(".md")
         # The dot of "26.12 toplantısı" starts no extension: a note titled "26" is not meant.
         title = Path(link).stem if FILE_SUFFIX.fullmatch(Path(link).suffix.casefold()) else Path(link).name
         rows = list(self.db.execute("SELECT * FROM docs WHERE fold(title)=fold(?) OR fold(path) LIKE ?",
                                     (title, "%/" + name + ".md")))
         # The file of that name is meant, not another note with the same title.
-        return [row for row in rows if fold(Path(row["path"]).stem) == name] or rows
+        return [row for row in rows if canonical(Path(row["path"]).stem) == name] or rows
 
     def safe_line(self, doc_id, line, session):
         """Preserve plain source text and suppress lines with unverifiable linked provenance."""

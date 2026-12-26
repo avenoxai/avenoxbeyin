@@ -7,6 +7,7 @@ import re
 import sys
 import unicodedata
 
+from beyin_v3 import _scope_folder_exists, _scope_key, _scope_path  # every release has them there
 try:
     from beyin_v3_preferences import read_settings_bytes
 except ImportError:  # a 3.25.1 beyin_v3_preferences.py beside this file (interrupted update, rollback)
@@ -23,40 +24,6 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
         return lambda read: read
 
 PROJECT_SCOPES_FILE = ".beyin-projects.json"
-
-
-def _scope_path(value):
-    if not isinstance(value, str):
-        raise ValueError("project scope folder must be a string")
-    folder = unicodedata.normalize("NFC", value.replace("\\", "/")).strip().strip("/")
-    parts = folder.split("/")
-    if not folder or value.strip().startswith(("/", "\\")) or re.match(r"[A-Za-z]:", folder) or ".." in parts or "." in parts:
-        raise ValueError("project scope folder must be vault-relative")
-    return folder
-
-
-def _scope_key(value):
-    return unicodedata.normalize("NFC", value.replace("\\", "/")).casefold()
-
-
-def _scope_folder_exists(vault_root, folder):
-    """Every configured folder must name a real vault folder under the matching rule.
-
-    A mistyped or renamed folder would otherwise match nothing, and with shared_unscoped
-    its notes would silently join every other project's scope.
-    """
-    current = Path(vault_root)
-    for part in folder.split("/"):
-        key = _scope_key(part)
-        try:
-            with os.scandir(current) as entries:
-                match = next((entry.name for entry in entries if entry.is_dir() and _scope_key(entry.name) == key), None)
-        except OSError:
-            return False
-        if match is None:
-            return False
-        current = current / match
-    return True
 
 
 def _scope_entry_label(value):
@@ -312,6 +279,13 @@ def _check_before_edit(vault_root, action):
                                  "fix it or run project-scope prune")
 
 
+def _stored_scopes(path):
+    try:
+        return json.loads(read_settings_bytes(path).decode("utf-8-sig"))
+    except Exception as exc:
+        raise ValueError(f"existing {PROJECT_SCOPES_FILE} is invalid JSON: {exc}") from exc
+
+
 def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None):
     """CLI handler for beyin.py project-scope list|add|remove|prune."""
     if shared_unscoped is not None and action != "add":
@@ -336,10 +310,7 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
             raise ValueError("project scope folder not found in the vault: " + folder_norm)
         data = {}
         if path.exists():
-            try:
-                data = json.loads(read_settings_bytes(path).decode("utf-8-sig"))
-            except Exception as exc:
-                raise ValueError(f"existing {PROJECT_SCOPES_FILE} is invalid JSON: {exc}") from exc
+            data = _stored_scopes(path)
             if not isinstance(data, dict):
                 data = {}
         folders = data.get("folders", {})
@@ -366,10 +337,7 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
         folder_norm = _scope_path(folder)
         if not path.exists():
             raise ValueError(f"{PROJECT_SCOPES_FILE} does not exist")
-        try:
-            data = json.loads(read_settings_bytes(path).decode("utf-8-sig"))
-        except Exception as exc:
-            raise ValueError(f"existing {PROJECT_SCOPES_FILE} is invalid JSON: {exc}") from exc
+        data = _stored_scopes(path)
         folders = data.get("folders", {})
         if not isinstance(folders, dict):
             raise ValueError(f"{PROJECT_SCOPES_FILE} folders must be an object")
@@ -389,10 +357,7 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
     if action == "prune":
         if not path.exists():
             return {"status": "ok", "action": "prune", "pruned": [], "message": f"{PROJECT_SCOPES_FILE} absent", "folders": {}}
-        try:
-            data = json.loads(read_settings_bytes(path).decode("utf-8-sig"))
-        except Exception as exc:
-            raise ValueError(f"existing {PROJECT_SCOPES_FILE} is invalid JSON: {exc}") from exc
+        data = _stored_scopes(path)
         folders = data.get("folders", {})
         if not isinstance(folders, dict):
             raise ValueError(f"{PROJECT_SCOPES_FILE} folders must be an object")
@@ -633,8 +598,12 @@ def _collect_known_projects(vault_root):
             try:
                 for cand in p_dir.iterdir():
                     if cand.is_dir() and not cand.is_symlink():
-                        folders.setdefault(_scope_key(cand.relative_to(vault_root).as_posix()), cand.name)
-                        known.setdefault(_scope_key(cand.name), {cand.name})
+                        rel, key = _scope_key(cand.relative_to(vault_root).as_posix()), _scope_key(cand.name)
+                        if rel not in folders:
+                            folders[rel] = cand.name
+                            names = known.setdefault(key, set())
+                            if key not in map(_scope_key, names):
+                                names.add(cand.name)
             except OSError:
                 pass
     return known, folders

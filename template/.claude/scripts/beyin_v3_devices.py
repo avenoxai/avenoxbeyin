@@ -96,10 +96,8 @@ def _sync_lock(state):
     lock_path = Path(state) / SYNC_LOCK_FILE
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open('a+b') as handle:
-        handle.seek(0, os.SEEK_END)
-        if handle.tell() == 0:
-            handle.write(b'0')
-            handle.flush()
+        # Windows can lock byte zero beyond EOF. Do not write a sentinel before
+        # acquisition: another handle may already own that byte of an empty file.
         handle.seek(0)
         try:
             if os.name == 'nt':
@@ -911,6 +909,11 @@ def sync_once(vault, state, *, push=False, sync_callback=None):
 def _dirty_result(vault, state):
     """The refusal when the work tree holds uncommitted changes, else None."""
     status_out = _git(vault, 'status', '--porcelain')
+    if status_out.stdout.strip() and _git(vault, 'diff', '--quiet').returncode == 0:
+        # Under core.autocrlf=true Git lists the LF text an update wrote over a CRLF checkout (AGENTS.md)
+        # as modified, while `git commit` finds nothing in it. Renewing the index entry clears it.
+        _git(vault, 'add', '-u')
+        status_out = _git(vault, 'status', '--porcelain')
     if status_out.returncode != 0:
         raise DevicesError(_short_err(status_out))
     dirty_lines = [line.strip() for line in status_out.stdout.splitlines() if line.strip()]

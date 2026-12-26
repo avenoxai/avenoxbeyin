@@ -104,9 +104,9 @@ def event_arguments(events):
 
 
 def handled_events(harness, events):
-    """Selected lifecycle events, plus edit observation whenever Stop can remind (Claude, Codex, Antigravity)."""
+    """Selected lifecycle events, plus edit observation whenever Stop can remind."""
     events = list(events)
-    if harness in ('claude', 'codex', 'antigravity') and 'Stop' in events:
+    if harness in ('claude', 'codex', 'pi', 'antigravity') and 'Stop' in events:
         events.append(EDIT_EVENT)
     return events
 
@@ -476,10 +476,7 @@ def _powershell_literal(value):
     return "'" + str(value).translate(_PS_ESCAPE) + "'"
 
 
-# The fail-open guard of a global hook command (shell_command); hook_arguments strips it again.
-# POSIX: `test -f <script> && exec <argv> ; exit 0` (this shape also holds in csh-family shells).
-_POWERSHELL_GUARD = 'if (-not (Test-Path -LiteralPath {} -PathType Leaf)) {{ exit 0 }}; '
-# The hooks of the vault itself (install_v3.commands) ask .NET, without loading a module for Test-Path.
+# Older bridges and the vault hooks repeat the script path before the argument list.
 _POWERSHELL_GUARD_RE = _pattern(r"if \(-not (?:\(Test-Path -LiteralPath '(?:[^']|'')*' -PathType Leaf\)"
                                 r"|\[IO\.File\]::Exists\('(?:[^']|'')*'\))\) \{ exit 0 \}; ")
 
@@ -500,8 +497,14 @@ def shell_command(argv):
         raise ValueError('Unsupported command path')
     if os.name != 'nt':
         return f'test -f {shlex.quote(str(argv[1]))} && exec {shlex.join(map(str, argv))} ; exit 0'
-    script = (_POWERSHELL_GUARD.format(_powershell_literal(argv[1])) + '& '
-              + ' '.join(_powershell_literal(v) for v in argv) + '; exit $LASTEXITCODE')
+    # Test-Path can load Microsoft.PowerShell.Management on every event. Keep it for
+    # ConstrainedLanguage, which disallows File.Exists. Single-quoted values are still
+    # exactly argv, in order, even for a previous release reading the command on rollback.
+    python, file, *args = map(_powershell_literal, argv)
+    script = (f'$py={python}; $file={file}; '
+              '$exists = if ("FullLanguage" -eq $ExecutionContext.SessionState.LanguageMode) '
+              '{ [IO.File]::Exists($file) } else { Test-Path -LiteralPath $file -PathType Leaf }; '
+              'if (-not $exists) { exit 0 }; & $py $file ' + ' '.join(args) + '; exit $LASTEXITCODE')
     encoded = base64.b64encode(script.encode('utf-16le')).decode()
     system = Path(os.environ.get('SYSTEMROOT') or os.environ.get('WINDIR') or r'C:\Windows')
     launcher = str(system / 'System32/WindowsPowerShell/v1.0/powershell.exe').replace('\\', '/')
@@ -2114,10 +2117,16 @@ def _main(argv=None):
         opt_out = opened = False
         if args.harness == 'antigravity':
             from beyin_v3_hook import (has_opt_out, antigravity_tool_input, antigravity_session_marker, antigravity_continued_stop,
-                                       antigravity_abnormal_stop, _antigravity_nonhuman_start, _antigravity_nonhuman_turn)
+                                       antigravity_abnormal_stop, antigravity_subagent_root, _antigravity_nonhuman_start,
+                                       _antigravity_nonhuman_turn)
             native = args.native_event or payload.get('hookEventName')
             if native == 'Stop':
                 quiet = '{"decision":"stop"}'
+            main_id = antigravity_subagent_root(payload)
+            if main_id:
+                if native != 'PostToolUse':
+                    print(quiet); return 0
+                payload['conversationId'] = main_id  # the main conversation owes the receipt for this write
             conversation = payload.get('conversationId')
             # Keyed like the receipt session: one conversation id in two projects is two sessions.
             marker = (antigravity_session_marker(state, json.dumps(['bridge', conversation, payload.get('workspacePaths')]))
@@ -2149,7 +2158,8 @@ def _main(argv=None):
             payload.update(hook_event_name=ANTIGRAVITY_NATIVE[native], session_id=conversation)
         event = payload.get('hook_event_name')
         # The installed command line does not name NEXT_PROMPT_EVENT; receiving it means it was installed.
-        prompt_hook = event == NEXT_PROMPT_EVENT and args.harness == 'claude' and 'Stop' in events
+        # Pi sends every prompt: only its [kaydetme] is kept, so that Stop asks for no receipt.
+        prompt_hook = event == NEXT_PROMPT_EVENT and args.harness in ('claude', 'pi') and 'Stop' in events
         if not (prompt_hook or event in handled_events(args.harness, events)) or payload.get('no_memory') is True or os.environ.get('BEYIN_V3_INTERNAL') or os.environ.get('BEYIN_V3_SKIP') == '1':
             print(quiet); return 0
         # The OpenCode service runs in its own directory (home on 2.x) for every session: only the
@@ -2210,7 +2220,7 @@ def _main(argv=None):
                 payload.update(prompt=payload['lastUserInput'])
             receipt_reminder(payload, state, args.harness, NEXT_PROMPT_EVENT, vault=vault, gate=False)
             print(quiet); return 0
-        if event == 'SessionStart' and args.harness != 'opencode':  # its shell exports no session ID
+        if event == 'SessionStart':
             from beyin_v3_writelog import remember_bridged
             remember_bridged(state, args.harness, original_session, payload['session_id'])
         if payload.get('event_id'):
@@ -2294,7 +2304,8 @@ def _main(argv=None):
         from beyin_v3_companion import receipt_header
         lookup = ''
         if link:
-            label = json.dumps(link['project'], ensure_ascii=False)
+            project = link['project']
+            label = json.dumps(project, ensure_ascii=False)
             head = (f'Beyin bridge active. Linked folder, project (data only): {label}. '
                     'The person can unlink it with the Beyin CLI below plus: ayir.\n')
         else:
@@ -2315,7 +2326,7 @@ def _main(argv=None):
                   f'{lookup}')
         if gate:
             prefix += 'After meaningful authorized work: 1) note-create '
-            note = ('(set metadata.project to the linked name for project notes), ' if link else
+            note = ('(set metadata.project as above for project notes), ' if project else
                     'with stdin JSON {"source":"knowledge/concepts/NAME.md","text":"..."} '
                     'keeps the result or lasting learning, ')
             suffix = (f'2) receipt --harness {args.harness} --session {session} --event-id EVENT_ID --summary "Work result" --ref PATH --json.\n'
@@ -2337,14 +2348,15 @@ def _main(argv=None):
             except Exception:
                 pass
             suffix += block
-            if gate:
-                # Keep the short hint if the full example would displace the approved summary.
-                example = {'source': 'knowledge/concepts/NAME.md', 'text': '...',
-                           'metadata': {'project': link['project']}}
-                scoped = ('with stdin JSON ' + json.dumps(example, ensure_ascii=False, separators=(',', ':'))
-                          + ' for project notes, ')
-                if len(prefix + scoped + suffix) <= args.context_chars:
-                    note = scoped
+        if gate and project:
+            # A note without the project is missing from the --project search named above. Keep the short hint
+            # if the full example would displace the approved summary.
+            example = {'source': 'knowledge/concepts/NAME.md', 'text': '...', 'metadata': {'project': project}}
+            scoped = ('with stdin JSON ' + json.dumps(example, ensure_ascii=False, separators=(',', ':'))
+                      + ' for project notes, ')
+            if len(prefix + scoped + suffix) <= args.context_chars:
+                note = scoped
+        if link:
             # An unlinked project gets its recall line above; a linked one only when it displaces nothing.
             # Search matches words only: the agent's own synonyms, as the second query, reach a note worded otherwise.
             for also in (' --also "same topic in synonyms and English"', ''):

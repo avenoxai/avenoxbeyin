@@ -32,38 +32,40 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.38.0** Belgeler yarıya indi, yanlış cümleler düzeltildi. İkinci bilgisayarında eşitlenen iş kayıtların günlük sayfada görünüyor. `aliases: Ali` gibi tek bir takma ad ve `20.12.2026` gibi gün önce yazılan `updated_at` artık aramada işliyor. `doctor`, kopyası eski kalan beceriyi adıyla söylüyor. [Sürüm notu](docs/v3/releases/3.38.0.md) · [Önceki sürüm](docs/v3/releases/3.37.0.md).
+> **V3.39.0** Oturum yarı sürede açılıyor, bugünün ve geciken görevlerin hepsi açılışta görünüyor. Arama Türkçe eklerde ve başlıksız uzun notlarda daha az kaçırıyor, gereksiz notu daha az getiriyor. `etiketler: [özel]` notu gizliyor. `beyin.py ara`, `bugün` ve `doktor` gibi Türkçe adlar çalışıyor. [Sürüm notu](docs/v3/releases/3.39.0.md) · [Önceki sürüm](docs/v3/releases/3.38.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
 
-**Gerekenler:** Python **3.11+** ve desteklenen bir AI istemcisi (kurulumu ve hesabı ayrı). Git, pip, ek API anahtarı veya sürekli açık sunucu gerekmez. Obsidian isteğe bağlıdır.
-
-**Windows:** Bu sayfadaki komutlarda `python3` yerine `py -3`, `~/Beynim` yerine klasörün tam yolunu yaz (`"C:\Notlar\Beynim"`). Adımların tamamı: [Windows'ta kurulum](SETUP-WINDOWS.md).
+Terminale bir şey yazman gerekmez. Bilgisayarında **Claude Code** veya **Codex** kurulu, hesabın açık olsun. [Başka uygulamalar](#istemciler) da olur. Beyin'in çalışması için Python 3.11 veya üstü gerekir, yoksa ajan kurmak için senden izin ister.
 
 ### 1. Bir klasör seç
 
-Yeni bir klasör veya mevcut Obsidian vault'un olabilir. Notlarını başka yere taşıman gerekmez.
+Notların bu klasörde duracak. Yeni başlıyorsan bilgisayarında `Beynim` adında boş bir klasör oluştur. Zaten notların varsa (örneğin Obsidian'da) onların klasörünü kullan. Hiçbir dosyayı taşıman gerekmez, ama önce [bir yedek al](docs/v3/BACKUP.md).
 
-### 2. AI istemcinde o klasörü aç
+### 2. Klasörü uygulamanda aç
 
-Claude Code, Codex veya aşağıdaki [istemcilerden](#istemciler) birini kullan. Kurulumu istediğin klasörde çalıştığından emin ol.
+Uygulamanda **klasör aç** ya da **proje ekle** seçeneğini bul ve bu klasörü seç. Klasöre güvenip güvenmediğini sorarsa adını kontrol et, doğruysa onayla.
 
-### 3. Bu mesajı yapıştır
+### 3. Bu mesajı sohbete yapıştır
 
 ```text
 https://avenox.io/beyin.md adresini oku. Bu klasöre ikinci beynimi kur.
 Mevcut kurulum varsa notlarımı koruyarak güncelle. Gerekli indirme ve
-kurulum adımlarını sen yap. Sonunda örnek bir bilgiyi kaydedip yeni
-oturumda geri okuyarak birlikte doğrulayalım.
+kurulum adımlarını sen yap. Sonunda uydurma bir örnek notu kaydet, aynı
+sohbette Beyin'de ara ve cevabı notun dosya adıyla göster.
 ```
 
-Ajan resmi kararlı paketi indirir, checksum'u doğrular, mevcut bir kurulumu da bu paketin kurucusuyla günceller ve kurulumu kontrol eder. Klasörde zaten duran kodu kurulumdan önce çalıştırmaz. İstemcinin gösterdiği klasör veya hook güven incelemesini tamamla. Ardından **aynı klasörde yeni bir oturum aç**; Codex'te yeni hook tanımlarını `/hooks` ekranında incele.
+Ajan resmi paketi indirir, bozulmadan indiğini kontrol eder ve kurar. İndirme, komut çalıştırma ve dosya yazma için izin isterse oku, uygunsa onayla. Klasörde notların varsa kurmadan önce hangilerinin aranmamasını istediğini sorar.
+
+**Oldu mu?** Aynı sohbette örnek sorunun cevabını ve altında dosyanın adını görürsün, örneğin `notes/ornek-piknik.md`. Görmezsen şunu yaz: “Beyin'i kontrol et. Örnek notu yeniden yazmadan ara, bulamazsan söyle.” Örnek dosyayı sonra silebilirsin.
+
+**Sonraki sohbetler:** Hep aynı klasörü aç, Beyin yeni sohbette ilgili notlarını kendisi getirir. Codex'te bunun için bir kez terminalde `/hooks` yaz ya da masaüstünde `Settings > Hooks` bölümünü aç ve listedeki Beyin komutlarını onayla.
 
 <details>
 <summary><strong>Terminalden kendim kurmak istiyorum</strong></summary>
 
-Aşağıdaki adımlar macOS ve Linux içindir. Windows'ta [bu sayfayı](SETUP-WINDOWS.md) izle.
+Aşağıdaki adımlar macOS ve Linux içindir. Windows'ta [bu sayfayı](SETUP-WINDOWS.md) izle. Git, pip veya API anahtarı gerekmez.
 
 1. **Python'a bak:** `python3 --version` 3.11 veya üstünü göstermeli. Mac'in kendi Python'u 3.9'dur, yetmez. Yenisini [python.org](https://www.python.org/downloads/) adresinden kur, sonra yeni terminal aç.
 2. [Son sürümden](https://github.com/avenoxai/avenoxbeyin/releases/latest) **`beyin-v3-X.Y.Z.zip`** ve yanındaki **`.sha256`** dosyasını indir (**Source code** arşivini değil). Terminalde indirdiğin klasöre geç (`cd ~/Downloads`), `X.Y.Z` yerine indirdiğin sürümü yazıp doğrula, sonuç `OK` olmalı:
@@ -86,23 +88,25 @@ Aşağıdaki adımlar macOS ve Linux içindir. Windows'ta [bu sayfayı](SETUP-WI
    python3 scripts/install_v3.py --vault ~/Beynim
    ```
 
-Sonra vault'u istemcinde aç, güven incelemesini tamamla ve yeni oturum başlat. [Ayrıntılı kurulum](SETUP-V3.md).
+Sonra not klasörünü uygulamanda aç, güven sorusunu yanıtla ve yeni bir sohbet başlat. [Ayrıntılı kurulum](SETUP-V3.md).
 
 </details>
+
+**Windows'ta** bu sayfanın kalanındaki komutlarda `python3` yerine `py -3`, `~/Beynim` yerine klasörün tam yolunu yaz (`"C:\Notlar\Beynim"`).
 
 <a id="ilk-5-dakika"></a>
 ## İlk 5 dakika
 
-Ajanına sırayla şunları söyle. Bunlar örnek mesajlar; kendi bilgilerinle değiştirebilirsin.
+Kurulumdan sonra ajanına şunları söyle. Bunlar örnek mesajlar; kendi bilgilerinle değiştirebilirsin.
 
 | Adım | Ajanına söyle |
 | --- | --- |
-| **Tanış** | “Beyin skill'ini kullan. Beni tanımak için birkaç kısa soru sor ve cevaplarımı notlara kaydet.” |
+| **Tanış** | “Beni tanımak için birkaç kısa soru sor ve cevaplarımı Beyin'e kaydet.” |
 | **Kaydet** | “Örnek proje için Python seçtim, çünkü ekip Python biliyor. Bunu karar notu olarak kaydet.” |
-| **Geri bul** | Yeni oturum aç: “Örnek projede hangi dili seçmiştik, neden? Kaynak notu göster.” |
+| **Geri bul** | Yeni bir sohbet aç: “Örnek projede hangi dili seçmiştik, neden? Kaynak notu göster.” |
 | **Görev oluştur** | “Örnek projenin ilk taslağını hazırlamam için bir görev oluştur.” |
 
-Kaydı dosyada, geri çağırmayı yeni oturumda kontrol et. Böylece kendi istemcinde bağlantının çalıştığını da görürsün.
+Üçüncü adımda cevabı ve notun dosya adını görürsen yeni sohbet notlarına ulaşıyor demektir.
 
 <details>
 <summary><strong>Kurulan beş skill ve isteğe bağlı paketler</strong></summary>
@@ -129,7 +133,8 @@ Kendi skill'lerin sessizce ezilmez. **İsteğe bağlı paketleri** kurucu getirm
 | İstemci | Kurulum sonrası |
 | --- | --- |
 | **Claude Code** | Vault klasöründe yeni oturum aç. |
-| **Codex** | Yeni hook tanımlarını `/hooks` ile incele; yeni oturum aç. |
+| **Codex** | Yeni hook tanımlarını terminalde `/hooks`, masaüstünde `Settings > Hooks` ile incele; yeni oturum aç. |
+| **Cursor masaüstü** | Kasa klasörünü aç. Cursor, Claude ayarlarını kullanabilir. Notların sohbete otomatik geldiği henüz doğrulanmadı. [Ayarı kontrol et](docs/v3/PLATFORM-TESTS.md#cursor) |
 | **Google Antigravity** | Vault'u workspace olarak aç ve klasöre güven. [Kurulum](SETUP-V3.md) |
 | **Kiro** | Hook'ları incele; yeni oturum aç. [Rehber](docs/v3/KIRO.md) |
 | **Hermes Agent** | Profilde `beyin-v3` eklentisini etkinleştir. Normal CLI/TUI için paketle gelen dizin uyarlamasını kur. [Rehber](docs/v3/HERMES.md) |
@@ -242,6 +247,13 @@ Sürekli çalışan bir servis yoktur. Yakala dinleyicisi, web görünümü ve J
 Arama yerel kelime eşleştirmesine dayanır; her soruda doğru hatırlama garantisi yoktur. Önemli kararları nota yazdır, gerektiğinde kaynağını açtır. İş sonucu kaydı da ajanın yazdığı bir iddiadır; bağımsız doğrulama yerine geçmez.
 
 Eski sohbetlerin otomatik alınmaz. İsteğe bağlı sohbet izi ve geçmişten özet: [chat-trace rehberi](docs/v3/CHAT-TRACE.md).
+
+</details>
+
+<details>
+<summary><strong>Claude Code bu klasörde zararsız mesajları bile reddediyor</strong></summary>
+
+Önce aynı mesajı boş bir klasörde dene. Orada geçiyorsa neden, istemcinin bu klasörde topladığı bağlam olabilir. Claude Code'un kendi hafızasını bir kez kapatıp bak: `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 claude -p "naber"`. Ret kesiliyorsa Beyin'i kaldırman gerekmez. Claude Code'un hafızasındaki (`~/.claude/projects/<proje>/memory/`) eski kayıtları arşivle, projeye ait olanları kasadaki nota taşı. Sürerse Claude Code içinde `/feedback` ile bildir. [Bir kullanıcının ölçümü](https://github.com/avenoxai/avenoxbeyin/issues/3103)
 
 </details>
 

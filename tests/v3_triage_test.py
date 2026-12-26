@@ -288,7 +288,7 @@ class TriageTest(unittest.TestCase):
         self.assertEqual((source.read_bytes(), source.stat().st_mtime_ns), before)
 
     def test_bullet_counters_share_active_section_gates(self):
-        for active in ('Active Threads', 'Open topics', 'Aktif konular', 'Açık konular'):
+        for active in ('Active Threads', 'Open topics', 'Aktif konular', 'Açık konular', 'Aktifler', '🟢 Aktifler (2)'):
             for closed in ('Closed Threads', 'Kapalı konular', 'Kapananlar', 'Other'):
                 with self.subTest(active=active, closed=closed):
                     self.thread_source(
@@ -329,7 +329,7 @@ class TriageTest(unittest.TestCase):
                 triage_module.scan_companion(self.vault, self.state, self.now)['active_threads'])
 
     def test_both_counts_of_a_report_close_at_a_decorated_closed_heading(self):
-        for active in ('Aktif Konular', '🟢 Aktif Konular', '1. Açık Konular', 'Open'):
+        for active in ('Aktif Konular', 'Aktifler', '🟢 Aktif Konular', '1. Açık Konular', 'Open'):
             for closed in ('Kapalı Konular', '🔒 Kapalı Konular', '2. Kapalı', '**Closed**', '📦 Arşiv', '🔒 KAPALI'):
                 for topic in ('### ', '- '):
                     with self.subTest(active=active, closed=closed, topic=topic):
@@ -736,6 +736,20 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         digest = triage_module.scan_knowledge_digest(self.vault, self.now, digest_days=7)
         self.assertEqual([item['title'] for item in digest['items']], ['Kavram'])
 
+    def test_a_title_written_as_a_text_block_names_the_note(self):
+        header = '---\ntitle: {}\n  Kira artış oranı\n  nasıl hesaplanır\nstatus: active\nupdated_at: 2026-09-17\n---\nmetin\n'
+        for folder in ('tasks', 'knowledge'):
+            (self.vault / folder).mkdir(parents=True)
+            for number, sign in enumerate(('>-', '|')):
+                note = self.vault / folder / f'n{number}.md'
+                note.write_text(header.format(sign), encoding='utf-8')
+                self.set_age(note, 1)
+        title = 'Kira artış oranı nasıl hesaplanır'
+        report = triage_module.scan_stale_tasks(self.vault, self.now, stale_days=14)
+        self.assertEqual([task['title'] for task in report['stale_tasks']], [title] * 2)
+        digest = triage_module.scan_knowledge_digest(self.vault, self.now, digest_days=30)
+        self.assertEqual([item['title'] for item in digest['items']], [title] * 2)
+
     def test_body_status_is_only_a_legacy_fallback(self):
         tasks = self.vault / 'tasks'
         tasks.mkdir()
@@ -831,7 +845,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         report = triage_module.triage(self.vault, self.state, now=now)
         self.assertEqual(report['digest']['items'], [])
         self.assertEqual(report['digest']['count'], 0)
-        self.assertTrue(any('yeni bilgi/karar notu uretilmedi' in item for item in report['recommendations']))
+        self.assertEqual(report['recommendations'], [])  # a quiet week is no task
 
         paths = ('knowledge/concepts/cache.md', 'decisions/policy.md')
         for relative in paths:
@@ -882,7 +896,9 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         # Presence file
         presence_dir = self.vault / '.presence'
         presence_dir.mkdir(parents=True)
-        (presence_dir / 'agent-1.json').write_text(json.dumps({'heartbeat': self.now - 300}), encoding='utf-8')
+        (presence_dir / ('a' * 24 + '.json')).write_text(json.dumps(
+            {'schema': 1, 'session': 'a' * 24, 'harness': 'codex', 'last_at': self.now - 300, 'state': 'b' * 32}),
+            encoding='utf-8')
 
         report = triage_module.scan_companion(self.vault, now=self.now)
         self.assertEqual(report['rules_count'], 4)
@@ -998,7 +1014,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         human = triage_module.format_human(report)
         self.assertIn('Tarih onceligi: created, yoksa updated, yoksa mtime', human)
         self.assertNotIn('Uretilen/guncellenen', human)
-        self.assertFalse(any('uretildi/guncellendi' in item for item in report['recommendations']))
+        self.assertEqual(report['recommendations'], [])
 
     def test_the_heading_of_a_utf16_task_is_not_read(self):
         # Its `tags: [gizli]` cannot be read either, so the heading must not become text by dropping its NULs.

@@ -54,6 +54,11 @@ from beyin_v3 import (
     sensitive_source as sensitive_source,
 )
 try:
+    from beyin_v3 import iso_date_text
+except ImportError:  # a 3.36.0 beyin_v3.py beside this file (interrupted update, rollback)
+    def iso_date_text(value):
+        return value
+try:
     from beyin_v3_patterns import later as _pattern  # compiled on first use
 except ImportError:  # this file alone, or an update that is not finished
     _pattern = re.compile
@@ -211,17 +216,30 @@ def check_inbox_settings(value):
     return result
 
 
-def read_inbox_settings(state):
-    """(settings, valid), like read_settings: missing is off, damaged reads as off and is reported."""
-    path = Path(state) / INBOX_SETTINGS_FILE
+def _read_checked(path, defaults, check):
+    """(settings, valid): a missing file is the defaults; a damaged one too, reported and never rewritten."""
     if not path.exists() and not path.is_symlink():
-        return dict(INBOX_DEFAULTS), True
+        return dict(defaults), True
     try:
         if path.is_symlink():
             raise ValueError('symlink')
-        return check_inbox_settings(json.loads(path.read_text(encoding='utf-8-sig'))), True
+        return check(json.loads(path.read_text(encoding='utf-8-sig'))), True
     except (ValueError, OSError):
-        return dict(INBOX_DEFAULTS), False
+        return dict(defaults), False
+
+
+def _save_checked(path, read, check, changes):
+    current, valid = read(path.parent)
+    if not valid:
+        raise ValueError(path.name + ' in the runtime state is invalid; fix or remove it first')
+    result = check(dict(current, **changes))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_file(path, _settings_bytes(result))
+    return result
+
+
+def read_inbox_settings(state):
+    return _read_checked(Path(state) / INBOX_SETTINGS_FILE, INBOX_DEFAULTS, check_inbox_settings)
 
 
 def _settings_bytes(result):
@@ -229,42 +247,16 @@ def _settings_bytes(result):
 
 
 def save_inbox_settings(state, changes):
-    current, valid = read_inbox_settings(state)
-    if not valid:
-        raise ValueError(INBOX_SETTINGS_FILE + ' in the runtime state is invalid; fix or remove it first')
-    result = check_inbox_settings(dict(current, **changes))
-    state = Path(state)
-    state.mkdir(parents=True, exist_ok=True)
-    write_file(state / INBOX_SETTINGS_FILE, _settings_bytes(result))
-    return result
+    return _save_checked(Path(state) / INBOX_SETTINGS_FILE, read_inbox_settings, check_inbox_settings, changes)
 
 
 def read_settings(state):
-    """(settings, valid). Machine-local beside the runtime state, never in .beyin-preferences.json.
-
-    A missing file is the default (everything off). A damaged file also reads as
-    everything off, is reported invalid and is never silently rewritten.
-    """
-    path = Path(state) / SETTINGS_FILE
-    if not path.exists() and not path.is_symlink():
-        return dict(SETTINGS_DEFAULTS), True
-    try:
-        if path.is_symlink():
-            raise ValueError('symlink')
-        return check_settings(json.loads(path.read_text(encoding='utf-8-sig'))), True
-    except (ValueError, OSError):
-        return dict(SETTINGS_DEFAULTS), False
+    """(settings, valid). Machine-local beside the runtime state, never in .beyin-preferences.json."""
+    return _read_checked(Path(state) / SETTINGS_FILE, SETTINGS_DEFAULTS, check_settings)
 
 
 def save_settings(state, changes):
-    current, valid = read_settings(state)
-    if not valid:
-        raise ValueError(SETTINGS_FILE + ' in the runtime state is invalid; fix or remove it first')
-    result = check_settings(dict(current, **changes))
-    state = Path(state)
-    state.mkdir(parents=True, exist_ok=True)
-    write_file(state / SETTINGS_FILE, _settings_bytes(result))
-    return result
+    return _save_checked(Path(state) / SETTINGS_FILE, read_settings, check_settings, changes)
 
 
 def _index_excluded(state, vault):
@@ -952,7 +944,7 @@ def _capture_time(path):
     if values.get('tur') == 'yakala' and values.get('durum') == 'islendi':
         return None  # a capture card the agent already processed is no longer waiting
     created = values.get('created') or (values.get('yakalandi', '') if values.get('tur') == 'yakala' else '')
-    match = re.match(r'(\d{4})-(\d{2})-(\d{2})', created)
+    match = re.match(r'(\d{4})-(\d{2})-(\d{2})', iso_date_text(created) or '')  # 01.11.2026 too, as sync reads it
     if not match:
         return modified
     try:
@@ -997,7 +989,8 @@ def inbox_report(vault, state=None, max_items=10, max_days=7, now=None, folders=
 
         for directory, subfolders, files in os.walk(entry, onerror=unreadable):
             subfolders[:] = sorted(sub for sub in subfolders
-                                   if not sub.startswith('.') and not (Path(directory) / sub).is_symlink())
+                                   if not sub.startswith('.') and not (Path(directory) / sub).is_symlink()
+                                   and not sensitive_excluded(sub))
             for file in sorted(files):
                 path = Path(directory) / file
                 if not file.lower().endswith('.md') or file.startswith('.') or path.is_symlink():

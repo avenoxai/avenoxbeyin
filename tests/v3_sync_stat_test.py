@@ -24,6 +24,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -227,6 +228,82 @@ class StatSignatureTest(unittest.TestCase):
         with self.later():
             self.assertEqual(self.oracle.sync(), result)
         self.assertEqual(self.snapshot(self.engine), self.snapshot(self.oracle))
+
+    def test_one_late_edit_scans_and_hashes_each_unchanged_note_once(self):
+        paths = [self.write(f'notes/{i // 10}/n-{i:02d}.md', id=f'n-{i}') for i in range(40)]
+        self.settle()
+        edited = paths[-1]
+        # Replace the last entry without changing file size or the folder's timestamp.
+        stamp, parent = edited.stat(), edited.parent.stat()
+        replacement = edited.with_suffix('.tmp')
+        replacement.write_bytes(edited.read_bytes().replace(b'Alpha', b'Omega'))
+        self.put_back(replacement, stamp)
+        replacement.replace(edited)
+        os.utime(edited.parent, ns=(parent.st_atime_ns, parent.st_mtime_ns))
+        # The largest directory has ten names. A global sort of forty signatures
+        # would be extra work even if the walk only visited each name once.
+        sizes = []
+
+        def ordered(rows, *args, **kwargs):
+            result = sorted(rows, *args, **kwargs)
+            sizes.append(len(result))
+            return result
+
+        with (patch.object(subject, 'source_stat', wraps=subject.source_stat) as stats,
+              patch.object(subject, '_parse_frontmatter', wraps=subject._parse_frontmatter) as parses,
+              patch.object(subject.os, 'scandir', wraps=os.scandir) as listings,
+              patch.object(subject, 'sorted', ordered, create=True),
+              patch.object(subject, '_hash', wraps=subject._hash) as hashes, self.later()):
+            result = self.engine.sync()
+        self.assertEqual(self.record('n-39')['text'], 'Omega calibration.\n')
+        self.assertEqual(sum(str(call.args[0]) == str(edited.parent) for call in listings.call_args_list), 1)
+        self.assertLessEqual(max(sizes, default=0), 10)
+        self.assertLessEqual(stats.call_count, len(paths) + 1)
+        self.assertLessEqual(hashes.call_count, len(paths) + 4)
+        self.assertEqual(parses.call_count, 1)
+        with self.later():
+            self.assertEqual(result, self.oracle.sync())
+        self.assertEqual(self.snapshot(self.engine), self.snapshot(self.oracle))
+
+    def test_edit_without_supersedes_does_not_decode_unrelated_records(self):
+        for i in range(20):
+            self.write(f'notes/n-{i}.md', id=f'n-{i}')
+        path = self.write()
+        self.settle()
+        self.rewrite_same_size(path, b'Alpha', b'Omega')
+        decoded, parse = [], json.loads
+
+        def observe(*args, **kwargs):
+            value = parse(*args, **kwargs)
+            if isinstance(value, dict) and 'source_sha256' in value:
+                decoded.append(value['id'])
+            return value
+
+        with patch.object(json, 'loads', observe), self.later():
+            self.assertEqual(self.engine.sync()['indexed'], 21)
+        self.assertEqual(set(decoded), {'note'})
+        self.write(supersedes=['missing'])
+        self.assertEqual(self.engine.sync()['supersedes_issue_count'], 1)
+        self.write('notes/other.md', id='other')
+        self.assertEqual(self.engine.sync()['supersedes_issue_count'], 1)
+
+    def test_missing_change_time_never_hides_a_private_edit_with_mtime_restored(self):
+        path = self.write(visibility='public')
+        before = path.stat()
+
+        def weak_stat(file, follow_symlinks=True):
+            st = os.stat(file, follow_symlinks=follow_symlinks)
+            return SimpleNamespace(st_size=st.st_size, st_mtime_ns=st.st_mtime_ns,
+                                   st_ctime_ns=before.st_ctime_ns, change_time=False,
+                                   st_ino=st.st_ino, st_mode=st.st_mode)
+
+        with patch.object(subject, 'source_stat', weak_stat):
+            self.settle()
+            path.write_bytes(path.read_bytes().replace(b'public', b'private').replace(b'Alpha', b'Beta'))
+            self.put_back(path, before)
+            self.assertEqual(path.stat().st_size, before.st_size)
+            self.sync_both()
+            self.assertEqual(self.record('note')['visibility'], 'private')
 
     @unittest.skipUnless(HAS_CHANGE_TIME, NO_CHANGE_TIME)
     def test_an_edit_with_its_mtime_put_back_is_indexed(self):

@@ -55,6 +55,37 @@ class Weekly(unittest.TestCase):
         self.assertTrue(done.stderr.startswith("İşlem tamamlanamadı. "), done.stderr)
         return done.stderr
 
+    def test_a_forked_session_repeats_no_message_and_is_no_second_evidence(self):
+        """The fork copies the rows with their IDs and times; only what came after it is new."""
+        history = (dict(text="Tarihi gün ay yıl yaz", uuid="u1", age=3), dict(text="Tamam", role="assistant", uuid="a1", age=2))
+        for original, fork in (("a.jsonl", "b.jsonl"), ("b.jsonl", "a.jsonl")):  # whichever name is read first
+            with self.subTest(original=original):
+                self.setUp()
+                original, fork = self.proj / original, self.proj / fork
+                for row in history:
+                    self.add(path=original, **row)
+                closed = self.view()
+                self.assertEqual(len(closed["messages"]), 2)
+                for row in history:
+                    self.add(path=fork, **row)
+                self.assertEqual(len({m["session"] for m in self.view()["messages"] if m["text"] == history[0]["text"]}), 1)
+                fork.unlink()
+                self.done(closed)
+                for row in history:
+                    self.add(path=fork, **row)
+                self.add("Tabloyu da ekle", path=fork, uuid="u2", age=1)
+                view = self.view()
+                self.assertEqual([m["text"] for m in view["messages"]], ["Tabloyu da ekle"])
+                self.assertEqual(view["chars"], len("Tabloyu da ekle"))
+                parts = list(w.ozet.mesajlar(NOW - timedelta(days=9), self.proj.name, self.root))
+                texts = [text for _, part in parts for _, _, text in part]
+                self.assertEqual(sorted(texts), ["Tabloyu da ekle", "Tamam", "Tarihi gün ay yıl yaz"])
+        # The same words typed again in another session are a repetition, as before.
+        self.setUp()
+        for name, uuid in (("a.jsonl", "u1"), ("b.jsonl", "u9")):
+            self.add("Tarihi gün ay yıl yaz", path=self.proj / name, uuid=uuid, age=1)
+        self.assertEqual(self.view()["sessions"], 2)
+
     def test_the_command_names_a_broken_input_trace_transcript_and_database(self):
         source, scope = self.root/"input.json", ("--enable", "--project", self.proj, "--state", self.state)
         for data, reason in ((b"", "boş"), (b'{"notes":\n"gizli-metin', "(satır 2)"),

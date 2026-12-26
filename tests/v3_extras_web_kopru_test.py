@@ -178,6 +178,35 @@ class WebKopruPackTest(unittest.TestCase):
                 self.assertIn("YENI", written)
                 self.assertNotIn("ESKI", written)
 
+    def test_ozet_leaves_out_parked_topics_under_every_heading_the_core_knows(self):
+        comp = self.vault / "🔮 850-Companion"
+        out = self.base / "BEYIN-OZET.md"
+        parked_cases = {
+            **{
+                h: f"# Threads\n\n## Active Threads\nAKTIF\n\n{h}\nPARKTA\n\n## Closed Threads\nKAPALI\n"
+                for h in ("## Beklemede", "## BEKLEMEDE", "## Parked", "## On hold", "## Beklemede olan konular")
+            },
+            "parked first": "# Threads\n\n## Beklemede\nPARKTA\n\n## Active Threads\nAKTIF\n\n## Closed Threads\nKAPALI\n",
+            "no active heading": "# Threads\n\nAKTIF\n\n## Beklemede\nPARKTA\n\n## Closed Threads\nKAPALI\n",
+        }
+        for name, text in parked_cases.items():
+            with self.subTest(parked=name):
+                (comp / "Threads.md").write_text(text, encoding="utf-8")
+                self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out))
+                written = out.read_text(encoding="utf-8")
+                self.assertIn("AKTIF", written)
+                self.assertNotIn("PARKTA", written)
+                self.assertNotIn("KAPALI", written)
+        (comp / "Threads.md").write_text(
+            "# Threads\n\n## Active Threads\nAKTIF\n\n## Bekleyen işler\nYAPILACAK\n\n## Closed Threads\nKAPALI\n",
+            encoding="utf-8",
+        )
+        self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out))
+        written = out.read_text(encoding="utf-8")
+        self.assertIn("AKTIF", written)
+        self.assertIn("YAPILACAK", written)
+        self.assertNotIn("KAPALI", written)
+
     def test_ozet_reports_an_extra_note_that_does_not_exist(self):
         cfg = self.base / "kopru-config.json"
         cfg.write_text(json.dumps({"ek_notlar": ["knowledge/concepts/ornek-urnu.md",
@@ -267,6 +296,39 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertEqual(text.count("- [open] "), 20)
         self.assertNotIn("Daha eski", text)
         self.assertEqual(info["skipped"], [])
+
+    def test_ozet_lists_tasks_in_subfolders_and_leaves_out_replaced_ones(self):
+        """`beyin.py recap` shows the first and drops the second; the summary did the opposite."""
+        sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "template/.claude/scripts"))
+        from beyin_v3_sync import SyncEngine
+        tasks = self.vault / "tasks"
+        for name, extra, title in (("Bahçe/etiket-kontrol", "", "Etiketi kontrol et"),
+                                   ("Bahçe/2027/sera", "", "Serayi hazirla"),
+                                   ("Bahçe/gizli", "visibility: private\n", "GIZLI_KANARYA"),
+                                   ("Finans/kira", "", "HASSAS_KANARYA"),
+                                   (".taslak/deneme", "", "NOKTA_KANARYA"),
+                                   ("eski-teklif", "id: eski-teklif\n", "Eski teklifi gonder"),
+                                   ("yeni-teklif", "supersedes: eski-teklif\n", "Yeni teklifi gonder")):
+            (tasks / name).parent.mkdir(parents=True, exist_ok=True)
+            (tasks / f"{name}.md").write_text(
+                f"---\nkind: task\nstatus: active\ntitle: {title}\n{extra}---\nGovde.\n", encoding="utf-8")
+        (tasks / "MOC.md").write_text("# HARITA_KANARYA\n", encoding="utf-8")  # `moc --folder tasks` writes it
+        state = self.base / "state"
+        out = self.base / "out" / "BEYIN-OZET.md"
+
+        def listed():
+            self.run_cli("ozet", "--vault", str(self.vault), "--state", str(state), "--out", str(out), "--json")
+            text = out.read_text(encoding="utf-8")
+            self.assertNotIn("KANARYA", text)
+            return set(re.findall(r"^- \[active\] (.+?) \(`", text, re.M))
+
+        state.mkdir()
+        # Without an index nothing tells which note replaces which, so both stay, as before.
+        both = {"Etiketi kontrol et", "Serayi hazirla", "Eski teklifi gonder", "Yeni teklifi gonder"}
+        self.assertEqual(listed(), both)
+        SyncEngine(self.vault, state).sync()
+        self.assertEqual(listed(), both - {"Eski teklifi gonder"})
 
     def test_ozet_never_counts_a_hidden_or_closed_task_past_the_limit(self):
         out = self.base / "out" / "BEYIN-OZET.md"
@@ -383,6 +445,35 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertEqual(reasons["knowledge/concepts/ads.md:stream"], "invalid_path_or_symlink")
         self.assertEqual(reasons["../outside.md"], "invalid_path_or_symlink")
         self.assertEqual(reasons["knowledge/concepts/not-md.txt"], "invalid_path_or_symlink")
+
+    def test_the_identity_folder_is_the_one_the_core_uses(self):
+        usual = "🔮 850-Companion"
+        cases = {
+            "usual, switches file without it": ((usual,), {}, usual),
+            "echo": (("🔮 850-Echo",), None, "🔮 850-Echo"),
+            "own name": (("Yoldas",), None, "Yoldas"),
+            "archive beside it": (("🔮 850-Companion-Archive", "My-Companion"), None, "My-Companion"),
+            "archive alone": (("🔮 850-Companion-Archive",), None, None),
+            "switched off": ((usual,), {"seed/companion": "off"}, None),
+            "two": (("A-Companion", "B-Companion"), None, "ambiguous_companion"),
+            "usual and another": ((usual, "Amazon Echo"), None, usual),
+        }
+        for number, (label, (folders, parts, expected)) in enumerate(cases.items()):
+            with self.subTest(label):
+                vault, out = self.base / f"v{number}", self.base / f"o{number}.md"
+                for folder in folders:
+                    (vault / folder).mkdir(parents=True)
+                    (vault / folder / "Core.md").write_text("KIMLIK\n", encoding="utf-8")
+                if parts is not None:
+                    (vault / ".beyin-parts.json").write_text(json.dumps({"parts": parts}), encoding="utf-8")
+                info = json.loads(self.run_cli("ozet", "--vault", str(vault), "--state", str(self.base), "--out", str(out),
+                                               "--json", ok=False).stdout)
+                check = json.loads(self.run_cli("kontrol", "--vault", str(vault), "--json", ok=False).stdout)
+                self.assertEqual(check["companion_found"], expected in folders)
+                if expected == "ambiguous_companion":
+                    self.assertEqual(info.get("error"), expected)
+                else:
+                    self.assertEqual(info["included"], [f"{expected}/Core.md"] if expected else [])
 
     def test_ozet_leaves_out_a_note_that_is_not_utf8(self):
         vault = make_vault(self.base)
@@ -529,6 +620,26 @@ class WebKopruPackTest(unittest.TestCase):
         cfg.write_text(json.dumps({"ek_notlar": [name]}), encoding="utf-8")
         result = self.run_cli("ozet", "--vault", str(self.vault), "--config", str(cfg), "--out", str(out), "--json")
         self.assertIn("DIS_KANARYA", out.read_text(encoding="utf-8"), result.stdout + result.stderr)
+
+    def test_a_receipt_that_cites_a_private_file_other_than_a_note_stays_out(self):
+        state, out, cfg = self.base / "state", self.base / "OZET.md", self.base / "kopru.json"
+        for folder in (state, self.vault / "receipts"):
+            folder.mkdir()
+        (state / "index.json").write_text(json.dumps({"excluded_dirs": ["arsiv"]}), encoding="utf-8")
+        (self.vault / ".beyin-remote.json").write_text(json.dumps({"local_only_folders": ["private"]}), encoding="utf-8")
+        name = "receipts/" + hashlib.sha256(b"olay-3").hexdigest() + ".md"
+        cfg.write_text(json.dumps({"ek_notlar": [name]}), encoding="utf-8")
+        for ref, shown in (("ek/ok.png", True), ("private/sozlesme.pdf", False), ("sifreler/liste.txt", False),
+                           ("arsiv/dokum.csv", False)):
+            with self.subTest(ref=ref):
+                (self.vault / ref).parent.mkdir()
+                (self.vault / ref).write_bytes(b"x")
+                (self.vault / name).write_text(f'---\nkind: receipt\nevent_id: olay-3\nharness: claude\nrefs: ["{ref}"]\n---\n'
+                                               "EK_KANARYA\n", encoding="utf-8")
+                result = self.run_cli("ozet", "--vault", str(self.vault), "--state", str(state), "--config", str(cfg),
+                                      "--out", str(out), "--json")
+                self.assertEqual("EK_KANARYA" in out.read_text(encoding="utf-8"), shown)
+                self.assertEqual("receipt_source_blocked" in result.stdout, not shown)
 
     @unittest.skipUnless(LINKS, "symlinks unavailable")
     def test_symlinks_rejected_for_ek_notlar_policy_out_parent_and_file(self):

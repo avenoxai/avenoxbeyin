@@ -245,7 +245,8 @@ def _load_core_modules(vault: Path) -> tuple[dict[str, ModuleType] | None, str |
         added = True
     try:
         mods: dict[str, ModuleType] = {}
-        for name in ("beyin_v3", "beyin_v3_secrets", "beyin_v3_sync", "beyin_v3_jev", "beyin_v3_companion", "beyin_v3_index"):
+        for name in ("beyin_v3", "beyin_v3_secrets", "beyin_v3_sync", "beyin_v3_jev", "beyin_v3_parts", "beyin_v3_companion",
+                     "beyin_v3_index"):
             mod_path = scripts_dir / f"{name}.py"
             if _is_link_or_junction(mod_path):
                 return None, f"core_symlink:{name}"
@@ -510,22 +511,19 @@ def _is_local_only(rel_posix: str, policy: dict[str, list[str]] | None, jev_mod:
     return False
 
 
-def _find_companion_dir(vault: Path) -> tuple[Path | None, str | None]:
-    preferred = vault / "🔮 850-Companion"
-    if _is_link_or_junction(preferred):
+def _find_companion_dir(vault: Path, companion_mod: ModuleType) -> tuple[Path | None, str | None]:
+    """The identity folder the core itself opens; none when the user switched the companion off. Beside another
+    folder of that kind ("Amazon Echo") the one with the usual name is meant."""
+    if _is_link_or_junction(vault / companion_mod.DEFAULT_DIRECTORY):
         return None, "companion_symlink"
-    if preferred.is_dir():
-        return preferred, None
-    matches = [
-        c
-        for c in sorted(vault.iterdir())
-        if not _is_link_or_junction(c) and c.is_dir() and "850-Companion" in c.name
-    ]
-    if len(matches) == 1:
-        return matches[0], None
-    if len(matches) > 1:
-        return None, "ambiguous_companion"
-    return None, None
+    found = companion_mod.directory(vault)
+    if found is None and companion_mod.enabled(vault):
+        found = vault / companion_mod.DEFAULT_DIRECTORY
+        if not found.is_dir():
+            return None, "ambiguous_companion"
+    if found is None:
+        return None, None
+    return (vault / found.name if found.is_dir() else None), None
 
 
 def _homepage_sources_allowed(
@@ -588,6 +586,9 @@ def _receipt_sources_allowed(
             continue
         source = _safe_rel_md_path(vault, ref)
         if source is None and isinstance(ref, str) and not ref.lower().endswith(".md") and (vault / ref).is_file():
+            if (core["beyin_v3"].sensitive_source(ref) or _is_local_only(ref, policy, core["beyin_v3_jev"])
+                    or core["beyin_v3_index"].path_excluded(ref, *_load_excluded_dirs(vault, state_dir, core)[0])):
+                return False
             continue
         if source is None or _read_vault_note(vault, source, policy, core, state_dir, [], [], [0])[1] is None:
             return False
@@ -705,6 +706,17 @@ def _trim_heading(text: str, pattern: re.Pattern[str]) -> str:
     return text[: m.start()].strip() if m else text.strip()
 
 
+def _retired_sources(vault: Path, core: dict[str, ModuleType], state_dir: Path) -> frozenset[str]:
+    """Notes another note replaces with `supersedes`, as `recap` leaves them out. Only the index knows them."""
+    try:
+        store = core["beyin_v3"].MemoryStore(state_dir, vault, read_only=True, busy_timeout=2)
+        records = store._records()
+        retired = store._superseded_ids(records)
+        return frozenset(str(r.get("source")) for r in records if r.get("id") in retired)
+    except Exception:  # no index on this machine, a locked or an older one: the note's own status decides
+        return frozenset()
+
+
 def _collect_open_tasks(
     vault: Path,
     policy: dict[str, list[str]] | None,
@@ -719,10 +731,11 @@ def _collect_open_tasks(
     if _is_link_or_junction(tasks_dir) or not tasks_dir.is_dir():
         return []
     entries: list[tuple[float, Path]] = []
-    try:
-        children = list(tasks_dir.iterdir())
-    except OSError:
-        return []
+    children: list[Path] = []
+    for root, dirs, names in os.walk(tasks_dir):  # tasks/<alan>/gorev.md is a task too, as in the core
+        dirs[:] = [d for d in dirs if not d.startswith(".") and not _is_link_or_junction(Path(root) / d)]
+        children += [Path(root) / name for name in names]
+    retired = _retired_sources(vault, core, state_dir)
     for p in children:
         if not p.name.lower().endswith(".md"):
             continue
@@ -750,7 +763,9 @@ def _collect_open_tasks(
         if body is None or rec is None:
             continue
         status_word = core["beyin_v3"]._status_word(rec)
-        if status_word in core["beyin_v3"].CLOSED_TASK_STATUSES | core["beyin_v3"].RETIRED_STATUSES:
+        if (status_word in core["beyin_v3"].CLOSED_TASK_STATUSES | core["beyin_v3"].RETIRED_STATUSES
+                or p.relative_to(vault).as_posix() in retired
+                or p.name.lower() == "moc.md" and rec.get("kind") != "task"):  # the map `moc` writes is no task
             included.pop()
             continue
         # An explicit title wins; else the first H1 outside fenced code (a `# comment` in a
@@ -827,7 +842,7 @@ def cmd_ozet(args: argparse.Namespace) -> int:
     skipped: list[dict[str, str]] = []
     budget = [0]
 
-    companion, comp_err = _find_companion_dir(vault)
+    companion, comp_err = _find_companion_dir(vault, core["beyin_v3_companion"])
     if comp_err:
         print(json.dumps({"status": "error", "error": comp_err}, ensure_ascii=False))
         return 1
@@ -839,8 +854,8 @@ def cmd_ozet(args: argparse.Namespace) -> int:
             kurallar_txt, _ = _read_vault_note(vault, companion / "Kurallar.md", policy, core, state_dir, included, skipped, budget)
             threads_raw, _ = _read_vault_note(vault, companion / "Threads.md", policy, core, state_dir, included, skipped, budget)
             if threads_raw:
-                active, _ = core["beyin_v3_companion"].thread_section(threads_raw)
-                threads_txt = _trim_heading(threads_raw[active or 0 :], CLOSED_THREADS_RE)
+                active, end = core["beyin_v3_companion"].thread_section(threads_raw)
+                threads_txt = _trim_heading(threads_raw[active or 0 : end], CLOSED_THREADS_RE)
             last_raw, _ = _read_vault_note(vault, companion / "Last-Session.md", policy, core, state_dir, included, skipped, budget)
             if last_raw:
                 last_txt = _trim_heading(last_raw, PREVIOUS_SESSIONS_RE)
@@ -961,7 +976,7 @@ def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
     parsed: dict[str, object] = {}
     current_key: str | None = None
     seen_keys: set[str] = set()
-    collapsed_line = False
+    inline_field_lines: list[set[str]] = []
     lines = [
         (line, None if line.startswith(("  ", "\t")) else line_field_re.match(line.strip())) for line in block.splitlines()
     ]
@@ -982,8 +997,9 @@ def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
             seen_keys.add(key)
             current_key = key
             val = m.group(2).strip()
-            if len(inline_field_re.findall(val)) >= 2:
-                collapsed_line = True
+            inline_hits = {hit.lower() for hit in inline_field_re.findall(val)}
+            if len(inline_hits) >= 2:
+                inline_field_lines.append(inline_hits)
             if key in ("ozet", "kararlar"):
                 parsed[key] = [re.sub(r"^[\-\*][ \t]+", "", val)] if val else []
             else:
@@ -1008,7 +1024,7 @@ def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
             prev = str(parsed[current_key])
             parsed[current_key] = f"{prev} {stripped}".strip() if prev else stripped
 
-    if collapsed_line and len(seen_keys) <= 2:
+    if any(len(hits - seen_keys) >= 2 for hits in inline_field_lines):
         return None, "collapsed_line"
     if len(seen_keys) >= 2:
         return parsed, "ok"
@@ -1265,7 +1281,7 @@ def cmd_kontrol(args: argparse.Namespace) -> int:
     vault = Path(os.path.expanduser(args.vault))
     vault_ok = (not _is_link_or_junction(vault)) and vault.is_dir()
     core, core_err = _load_core_modules(vault) if vault_ok else (None, "invalid_vault")
-    companion, comp_err = _find_companion_dir(vault) if vault_ok else (None, "invalid_vault")
+    companion, comp_err = _find_companion_dir(vault, core["beyin_v3_companion"]) if core else (None, core_err)
 
     policy_status = "unknown"
     policy_ok = False

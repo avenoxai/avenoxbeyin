@@ -266,6 +266,22 @@ class InstalledWriteLogTest(unittest.TestCase):
         other = {'OPENCODE_SESSION_ID': 'ses_other'}
         self.assertEqual(evidence('other-session', raw=other)['status'], 'claim_only')
 
+    def test_opencode_bridge_verifies_a_write_after_cd_into_the_vault(self):
+        project = self.root / 'outside'
+        project.mkdir()
+        self.cli('bridge', '--harness', 'opencode', '--project-root', str(project), '--install')
+        bridge = json.loads((self.root / 'home/.config/opencode/beyin-v3-bridge.json').read_text(encoding='utf-8'))
+        start = dict(hook_event_name='SessionStart', session_id='ses_project', cwd=str(project))
+        opened = subprocess.run([bridge['python'], *bridge['command']], cwd=project, env=self.env,
+                                input=json.dumps(start), text=True, encoding='utf-8', capture_output=True,
+                                timeout=HANG_GUARD, check=True)
+        key = json.loads(opened.stdout)['hookSpecificOutput']['additionalContext'].split('Receipt session=')[1][:24]
+        env = {'OPENCODE_SESSION_ID': start['session_id']}
+        self.create('notes/pompa.md', 'pompa testi', env=env)
+        receipt = self.json('receipt', '--harness', 'opencode', '--session', key, '--event-id', 'project-write',
+                            '--summary', 'pompa', '--ref', 'notes/pompa.md', cwd=project, env=env)
+        self.assertEqual(receipt['evidence']['status'], 'verified')
+
     def test_nested_opencode_does_not_attribute_writes_to_either_client(self):
         self.create('notes/seed.md', 'seed', session='seed')  # the log exists before the nested writes
         for name in ('CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'PI_SESSION_ID', 'CODEX_THREAD_ID'):

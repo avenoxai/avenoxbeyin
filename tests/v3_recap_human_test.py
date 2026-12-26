@@ -304,6 +304,29 @@ class RecapHumanDailySummaryTest(unittest.TestCase):
         self.assertIn('2020-01-15', sec_attention)
         self.assertNotIn('Kapalı eski görev', text)
 
+    def test_the_map_moc_writes_into_a_task_folder_is_no_open_task(self):
+        """`moc --folder tasks` made recap and triage announce the map itself as work to do."""
+        _, vault, _, env = self._make_vault()
+        note = '---\nkind: task\ntitle: {}\nstatus: active\nupdated: 2026-12-20\n---\nGövde.\n'
+        for folder in ('tasks', 'Görevler'):
+            (vault / folder).mkdir(parents=True, exist_ok=True)
+            (vault / folder / 'kira.md').write_text(note.format(folder + ' kira'), encoding='utf-8')
+        # The reader's own task keeps its place, whatever its name.
+        (vault / 'Görevler/Harita').mkdir()
+        (vault / 'Görevler/Harita/MOC.md').write_text(note.format('Haritayı düzenle'), encoding='utf-8')
+        for args in (['--folder', 'tasks'], ['--folder', 'Görevler', '--file', 'Liste.md']):
+            done = self._run_entry(vault, ['moc', *args], env)
+            self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
+        done = self._run_entry(vault, ['recap', '--human'], env)
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
+        pending = _section_text(done.stdout.decode('utf-8'), 'Bekleyenler', 'Sizden beklenen')
+        self.assertEqual(sorted(re.findall(r'Açık görev: "([^"]+)"', pending)),
+                         ['Görevler kira', 'Haritayı düzenle', 'tasks kira'])
+        done = self._run_entry(vault, ['triage'], env)
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
+        tasks = json.loads(done.stdout.decode('utf-8'))['tasks']
+        self.assertEqual((tasks['open_count'], tasks['undated_tasks']), (3, []))
+
     def test_a_due_date_that_is_no_iso_date_is_named_instead_of_ignored(self):
         """Such a task never becomes due and the page said nothing needed attention. `24.12.2020` is read."""
         _, vault, _, env = self._make_vault()
@@ -323,6 +346,19 @@ class RecapHumanDailySummaryTest(unittest.TestCase):
         self.assertIn('"Dişçiyi ara" görevinin son tarihi okunamıyor (24 Aralık 2020)', attention)
         self.assertEqual(attention.count('okunamıyor'), 2, attention)
         self.assertNotIn('bir sorun görünmüyor', attention)
+
+    def test_a_day_first_due_is_read_like_due_at(self):
+        _, vault, _, env = self._make_vault()
+        (vault / 'tasks').mkdir(parents=True, exist_ok=True)
+        for name, field in (('Kira öde', 'due_at: 24.12.2020'), ('Dişçiyi ara', 'due: 24.12.2020')):
+            (vault / 'tasks' / (name + '.md')).write_text(
+                f'---\nkind: task\ntitle: {name}\nstatus: active\n{field}\n---\nGövde.\n', encoding='utf-8')
+        done = self._run_entry(vault, ['recap', '--human'], env)
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
+        attention = _section_text(done.stdout.decode('utf-8'), 'Sizden beklenen')
+        for name in ('Kira öde', 'Dişçiyi ara'):
+            self.assertIn(f'"{name}" görevinin son tarihi 2020-12-24 idi', attention)
+        self.assertNotIn('okunamıyor', attention)
 
     def test_tasks_of_one_day_follow_the_turkish_alphabet(self):
         _, vault, _, env = self._make_vault()

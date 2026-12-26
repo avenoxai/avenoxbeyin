@@ -29,7 +29,7 @@ sys.dont_write_bytecode = True
 
 
 
-JEV_MODES = {'off': 'kapali', 'shadow': 'golge', 'on': 'acik'}
+JEV_MODES = {'off': 'kapalı', 'shadow': 'gölge', 'on': 'açık'}
 _DOCTOR_JEV_MODES = {'off': 'kapalı', 'shadow': 'gölge', 'on': 'açık'}
 _TURKISH_SAMPLE = 'çÇğĞıİöÖşŞüÜ'
 _TURKISH_ASCII = str.maketrans({
@@ -51,7 +51,10 @@ INSTALL_URL = REPO_URL + '#kurulum'
 
 def python_command():
     """What a person types before beyin.py on this system."""
-    return 'py -3' if sys.platform == 'win32' else 'python3'
+    if sys.platform != 'win32':
+        return 'python3'
+    import shutil
+    return 'py -3' if shutil.which('py') else 'python'  # Conda, uv and Scoop bring no py launcher
 
 
 def release_notes_url(result):
@@ -66,7 +69,7 @@ def release_notes_url(result):
 def jev_mode(mode, provider):
     """Laya is shadow-only: a saved or hand-edited `on` still runs as shadow."""
     if provider == 'laya' and mode in ('shadow', 'on'):
-        return 'golge (yalniz)'
+        return 'gölge (yalnız)'
     return JEV_MODES.get(mode, 'bilinmiyor')
 
 
@@ -104,12 +107,12 @@ def openrouter_calibration_lines(result):
     model, measured = ascii_text(block.get('model')), ascii_text(block.get('measured_model'))
     calibration = result.get('calibration')
     if calibration == 'measured':
-        return ['OpenRouter: puanlar yalniz olculen model (' + measured + ') cevap verdiginde sonucu degistirir.']
+        return ['OpenRouter: puanlar yalnız ölçülen model (' + measured + ') cevap verdiğinde sonucu değiştirir.']
     if calibration == 'checked_per_answer':
-        return ['OpenRouter modeli ' + model + ' baska bir surume gecebilir: puanlar yalniz cevabi ' + measured +
-                ' verdiginde uygulanir; baska modelin cevabi golge moddaki gibi yalniz kaydedilir.']
-    return ['OpenRouter modeli ' + model + ' olculmedi: puanlari golge moddaki gibi yalniz kaydedilir, sonuclari '
-            'degistirmez. Olculen model: ' + measured + '.']
+        return ['OpenRouter modeli ' + model + ' başka bir sürüme geçebilir: puanlar yalnız cevabı ' + measured +
+                ' verdiğinde uygulanır; başka modelin cevabı gölge moddaki gibi yalnız kaydedilir.']
+    return ['OpenRouter modeli ' + model + ' ölçülmedi: puanları gölge moddaki gibi yalnız kaydedilir, sonuçları '
+            'değiştirmez. Ölçülen model: ' + measured + '.']
 
 
 def google_calibration_lines(result):
@@ -117,11 +120,11 @@ def google_calibration_lines(result):
     block = result.get('google') or {}
     model = ascii_text(block.get('model'))
     if result.get('calibration') == 'measured':
-        return ['Google (Gemini Decisions): esikler ' + model + ' uzerinde olculdu. Cevap modeli bildirmez; '
-                'once kendi notlarinda golge modla bak.']
+        return ['Google (Gemini Decisions): eşikler ' + model + ' üzerinde ölçüldü. Cevap modeli bildirmez; '
+                'önce kendi notlarında gölge modla bak.']
     measured = ', '.join(ascii_text(m) for m in block.get('measured_models') or []) or '?'
-    return ['Google modeli ' + model + ' olculmedi: puanlari golge moddaki gibi yalniz kaydedilir, sonuclari '
-            'degistirmez. Olculen modeller: ' + measured + '.']
+    return ['Google modeli ' + model + ' ölçülmedi: puanları gölge moddaki gibi yalnız kaydedilir, sonuçları '
+            'değiştirmez. Ölçülen modeller: ' + measured + '.']
 
 
 def openai_calibration_lines(result):
@@ -130,9 +133,9 @@ def openai_calibration_lines(result):
     model = ascii_text(block.get('model'))
     measured = ', '.join(ascii_text(m) for m in block.get('measured_models') or []) or 'yok'
     if result.get('calibration') == 'checked_per_answer':
-        return ['OpenAI (Decisions): puanlar yalniz olculen modelin (' + measured + ') cevaplarinda sonucu degistirir.']
-    return ['OpenAI modeli ' + model + ' olculmedi: puanlari jev on iken de golge moddaki gibi yalniz kaydedilir, '
-            'sonuclari degistirmez. Olculen modeller: ' + measured + '.']
+        return ['OpenAI (Decisions): puanlar yalnız ölçülen modelin (' + measured + ') cevaplarında sonucu değiştirir.']
+    return ['OpenAI modeli ' + model + ' ölçülmedi: puanları jev on iken de gölge moddaki gibi yalnız kaydedilir, '
+            'sonuçları değiştirmez. Ölçülen modeller: ' + measured + '.']
 
 
 def missing_policy_paths(policy):
@@ -146,27 +149,27 @@ def jev_lines(result):
     lines = []
     laya = result.get('provider') == 'laya'
     if result.get('automatic_model_calls'):
-        lines.append('Otomatik baglam acik: her turda istemin ve en fazla 8 aday ic/kamu notunun basligi ile'
-                     ' sorguya gore notun herhangi bir bolumunden secilen en fazla 600 karakterlik pasaj gorunumu '
-                     + ('yerel Laya sunucusuna' if laya else 'saglayiciya') +
-                     ' gider. Ozel notlar gonderilmez.')
+        lines.append('Otomatik bağlam açık: her turda istemin ve en fazla 8 aday iç ya da kamu notunun başlığı ile'
+                     ' sorguya göre notun herhangi bir bölümünden seçilen en fazla 600 karakterlik pasaj görünümü '
+                     + ('yerel Laya sunucusuna' if laya else 'sağlayıcıya') +
+                     ' gider. Özel notlar gönderilmez.')
         if result.get('context_mode_notice'):
-            lines.append("Uyari: otomatik baglam yalniz 'context_mode: turn' ile calisir; su anki ayar '" +
-                         ascii_text(result.get('context_mode', '?')) + "' (etkinlestirmek icin: beyin.py preferences --context-mode turn).")
+            lines.append("Uyarı: otomatik bağlam yalnız 'context_mode: turn' ile çalışır; şu anki ayar '" +
+                         ascii_text(result.get('context_mode', '?')) + "' (etkinleştirmek için: beyin.py preferences --context-mode turn).")
         if laya and not result.get('auto_context_applied'):
-            lines.append('Laya yalniz golge modda calisir: otomatik baglam puanlari yalniz kaydedilir, baglami degistirmez.')
+            lines.append('Laya yalnız gölge modda çalışır: otomatik bağlam puanları yalnız kaydedilir, bağlamı değiştirmez.')
     if laya:
         if result.get('mode_refused') == 'laya_shadow_only':
-            lines.append('jev.json acik mod istiyor ama Laya yalniz golge modda calisir; sonuclar degismez.'
-                         ' Acik mod icin: jev on --provider typesafe.')
+            lines.append('jev.json açık mod istiyor ama Laya yalnız gölge modda çalışır; sonuçlar değişmez.'
+                         ' Açık mod için: jev on --provider typesafe.')
         if result.get('mode', 'off') != 'off':
             lines.append('Laya yerel sunucusu: ' + ascii_text(result.get('laya', {}).get('base_url')) +
-                         '; LAYA_HOST=127.0.0.1 ile baslat. Puanlar olcum icin kaydedilir, sonuclari degistirmez.')
+                         '; LAYA_HOST=127.0.0.1 ile başlat. Puanlar ölçüm için kaydedilir, sonuçları değiştirmez.')
     elif result.get('mode', 'off') != 'off' and not result.get('key_present'):
-        lines.append(ascii_text(result.get('key_variable') or 'TYPESAFE_API_KEY') + ' yok: cagrilar yerel sonuca duser.')
+        lines.append(ascii_text(result.get('key_variable') or 'TYPESAFE_API_KEY') + ' yok: çağrılar yerel sonuca düşer.')
     if (result.get('vercel') or {}).get('missing'):
-        lines.append('Vercel icin eksik ya da kullanilamaz: ' + ascii_text(', '.join(result['vercel']['missing'])) +
-                     '. VERCEL_API_KEY ve VERCEL_BASE_URL birlikte verilmeden istek gonderilmez.')
+        lines.append('Vercel için eksik ya da kullanılamaz: ' + ascii_text(', '.join(result['vercel']['missing'])) +
+                     '. VERCEL_API_KEY ve VERCEL_BASE_URL birlikte verilmeden istek gönderilmez.')
     if result.get('provider') == 'openrouter' and result.get('mode', 'off') != 'off':
         lines += openrouter_calibration_lines(result)
     if result.get('provider') == 'google' and result.get('mode', 'off') != 'off':
@@ -175,25 +178,25 @@ def jev_lines(result):
         lines += openai_calibration_lines(result)
     elif (result.get('mode', 'off') != 'off' and result.get('calibration_notice')
           and result.get('provider') not in ('google', 'openrouter', 'laya')):
-        lines.append('Model olculmedi: puanlar jev on iken de yalniz kaydedilir, sonuclari degistirmez.')
+        lines.append('Model ölçülmedi: puanlar jev on iken de yalnız kaydedilir, sonuçları değiştirmez.')
     policy = result.get('remote_policy') or {}
     if policy.get('status') == 'error':
-        lines.append('Uzak paylasim kurali (.beyin-remote.json) gecersiz: ' + ascii_text(policy.get('error')) +
-                     '. Duzeltilene kadar Jev istegi yapilmaz.')
+        lines.append('Uzak paylaşım kuralı (.beyin-remote.json) geçersiz: ' + plain_text(policy.get('error')) +
+                     '. Düzeltilene kadar Jev isteği yapılmaz.')
     elif policy.get('status') == 'ok':
-        lines.append('Yalniz yerelde kalan (.beyin-remote.json): ' + str(len(policy.get('local_only_folders', []))) +
-                     ' klasor, ' + str(len(policy.get('local_only_files', []))) + ' dosya' +
+        lines.append('Yalnız yerelde kalan (.beyin-remote.json): ' + str(len(policy.get('local_only_folders', []))) +
+                     ' klasör, ' + str(len(policy.get('local_only_files', []))) + ' dosya' +
                      missing_policy_paths(policy) + '.')
     server = result.get('server')
     if isinstance(server, dict) and server.get('checked'):
         if server.get('reachable') and server.get('pinned_model_loaded'):
-            lines.append('Laya sunucusu hazir (' + ascii_text(server.get('device')) + ').')
+            lines.append('Laya sunucusu hazır (' + ascii_text(server.get('device')) + ').')
         elif server.get('reachable'):
-            lines.append('Laya sunucusu cevap veriyor ama sabitlenen model yuklu degil.')
+            lines.append('Laya sunucusu cevap veriyor ama sabitlenen model yüklü değil.')
         else:
-            lines.append('Laya sunucusuna ulasilamadi: cagrilar yerel sonuca duser.')
+            lines.append('Laya sunucusuna ulaşılamadı: çağrılar yerel sonuca düşer.')
     elif isinstance(server, dict) and server.get('reason') == 'not_applicable':
-        lines.append('--check yalniz laya saglayicisinda sunucuyu yoklar.')
+        lines.append('--check yalnız laya sağlayıcısında sunucuyu yoklar.')
     return lines
 
 
@@ -369,20 +372,18 @@ def privacy_spelling_count(result):
 
 
 def sync_copy_lines(result):
-    """Sync lines for file-sync copies (#205): a stamped copy is out of the index, a numbered one is only listed."""
+    """Numbered file-sync copies (#205), which are in the index. A stamped one is not: sync_lines names it."""
     lines = []
-    stamped = [w for w in result.get('warnings') or [] if isinstance(w, dict) and str(w.get('reason', '')).startswith('file sync')]
-    for warning in stamped:
-        lines.append('Senkron cakisma kopyasi indekse alinmadi: ' + plain_text(warning.get('source')) +
-                     '. Asil notla karsilastir, dogru tarafi tut, digerini sil.')
     for candidate in result.get('sync_copy_candidates') or []:
         same = candidate.get('same_content')
-        lines.append('Olasi senkron kopyasi: ' + plain_text(candidate.get('source')) + ' / ' + plain_text(candidate.get('original')) +
-                     {True: ' (icerik ayni)', False: ' (icerik farkli)'}.get(same, '') +
-                     '. Ikisi de indekste; gercek bir notsa adini degistir, kopyaysa birini sil.')
+        lines.append('Olası senkron kopyası: ' + plain_text(candidate.get('source')) + ' / ' + plain_text(candidate.get('original')) +
+                     {True: ' (içerik aynı)', False: ' (içerik farklı)'}.get(same, '') +
+                     '. İkisi de indekste; gerçek bir notsa adını değiştir, kopyaysa ' +
+                     ('birini sil.' if same is True else
+                      'iki sürümü asıl notta birleştir, sonra kopyayı kasanın dışına taşı.'))
     extra = (result.get('sync_copy_candidate_count') or 0) - len(result.get('sync_copy_candidates') or [])
     if extra > 0:
-        lines.append('+' + str(extra) + ' olasi kopya daha; ayrinti icin --json.')
+        lines.append('+' + str(extra) + ' olası kopya daha; ayrıntı için --json.')
     return lines
 
 
@@ -390,8 +391,8 @@ def search_index_left_line(result):
     """What a rollback says about a search index it could neither delete nor empty."""
     if not result.get('search_index_left'):
         return ''
-    return ('\nArama dizini silinemedi, baska bir program onu acik tutuyor. Icinde notlarinin kelimeleri var ve bu surum'
-            ' onu temizlemez. Acik istemcileri kapatip bu dosyayi elle sil: ' +
+    return ('\nArama dizini silinemedi, başka bir program onu açık tutuyor. İçinde notlarının kelimeleri var ve bu sürüm'
+            ' onu temizlemez. Açık istemcileri kapatıp bu dosyayı elle sil: ' +
             ', '.join(plain_text(name) for name in result['search_index_left']))
 
 
@@ -470,10 +471,9 @@ def privacy_summary_lines(result):
         names = [plain_text(name) for name in folders[:5]] + ([str(len(folders) - 5) + ' klasör daha'] if len(folders) > 5 else [])
         parts.append('aranmayan klasörler: ' + ' ve '.join(filter(None, (
             ', '.join(names), str(deeper) + ' alt klasör' if deeper else ''))))
-    lines = ['Özel: ' + ', '.join(parts) + ' (bilgi).' + (
+    return ['Özel: ' + ', '.join(parts) + ' (bilgi).' + (
         ' Bu klasörlerin adı yerleşik gizlilik süzgecine takılıyor; içlerindeki notlar aranmaz ve hatırlanmaz. Not başka bir '
         'klasöre taşınırsa ya da klasörün adı değişirse aranır.' if folders or deeper else '')] if parts else []
-    return lines + remote_only_line(privacy.get('remote_only_notes'))
 
 
 def privacy_frontmatter_lines(result):
@@ -590,14 +590,14 @@ def homepage_lines(report, py_cmd):
 
 def lint_lines(result):
     """Lint counts and the first findings; a withheld target is only counted, never named."""
-    lines = [f"Baglanti denetimi: {result['scanned_files_count']} not ve {result['total_links_count']} baglanti tarandi; "
-             f"{result['broken_links_count']} kirik, {result['ambiguous_links_count']} belirsiz baglanti, "
-             f"{result['orphan_count']} yetim not" + (' (liste icin --json).' if result['orphan_count'] else '.')]
+    lines = [f"Bağlantı denetimi: {result['scanned_files_count']} not ve {result['total_links_count']} bağlantı tarandı; "
+             f"{result['broken_links_count']} kırık, {result['ambiguous_links_count']} belirsiz bağlantı, "
+             f"{result['orphan_count']} yetim not" + (' (liste için --json).' if result['orphan_count'] else '.')]
     if result['withheld_targets_count']:
-        lines[0] += (' Taranmayan (gizli, arsiv, emekli, cok buyuk ya da on bilgisi bozuk) notlara giden ' +
-                     str(result['withheld_targets_count']) + ' baglanti kirik sayilmadi.')
-    for key, title in (('broken_links', 'Kirik baglantilar (not, baslik ya da ek bulunamadi):'),
-                       ('ambiguous_links', 'Belirsiz baglantilar (birden cok nota uyuyor):')):
+        lines[0] += (' Taranmayan (gizli, arşiv, emekli, çok büyük ya da ön bilgisi bozuk) notlara giden ' +
+                     str(result['withheld_targets_count']) + ' bağlantı kırık sayılmadı.')
+    for key, title in (('broken_links', 'Kırık bağlantılar (not, başlık ya da ek bulunamadı):'),
+                       ('ambiguous_links', 'Belirsiz bağlantılar (birden çok nota uyuyor):')):
         shown = result[key][:5]
         if shown:
             lines.append(title)
@@ -607,7 +607,7 @@ def lint_lines(result):
                          (f" ({link['candidate_count']} aday)" if 'candidate_count' in link else ''))
         more = result[key + '_count'] - len(shown)
         if more > 0:
-            lines.append(f'+{more} tane daha; ayrinti icin --json (en cok 100 kayit), daraltmak icin --folder.')
+            lines.append(f'+{more} tane daha; ayrıntı için --json (en çok 100 kayıt), daraltmak için --folder.')
     return lines
 
 
@@ -717,10 +717,10 @@ def megabytes(value):
 def rewrite_note(entry):
     """#168: the rewrite instruction, said only once the full text is safe in the archive."""
     if entry.get('backup') in ('written', 'exists'):
-        return ' (tam metin arsive yedeklendi: ' + str(entry.get('archive')) + '); dosyayi sinir icinde yeniden yaz.'
+        return ' (tam metin arşive yedeklendi: ' + str(entry.get('archive')) + '); dosyayı sınır içinde yeniden yaz.'
     if entry.get('backup') == 'planned':
-        return '; once --dry-run olmadan calistir, tam metin arsive yedeklenir; sonra dosyayi sinir icinde yeniden yaz.'
-    return '; dosyayi sinir icinde yeniden yaz.'
+        return '; önce --dry-run olmadan çalıştır, tam metin arşive yedeklenir; sonra dosyayı sınır içinde yeniden yaz.'
+    return '; dosyayı sınır içinde yeniden yaz.'
 
 
 def pinned_overflow(count, source=None):
@@ -858,8 +858,8 @@ def damaged_file_lines(result):
     lines = []
     for item in result.get('damaged_files') or []:
         if isinstance(item, dict) and isinstance(item.get('file'), str):
-            where = 'state klasorundeki ' if item.get('location') == 'state' else ''
-            lines.append('Bozuk dosya: ' + where + plain_text(item['file']) + ' okunamadi (' +
+            where = 'state klasöründeki ' if item.get('location') == 'state' else ''
+            lines.append('Bozuk dosya: ' + where + plain_text(item['file']) + ' okunamadı (' +
                          plain_text(str(item.get('reason') or 'bilinmeyen hata')) + '). ' +
                          plain_text(str(item.get('repair') or '')))
     return lines
@@ -870,9 +870,9 @@ def parts_held_lines(result):
     lines = []
     for entry in result.get('parts_held') or []:
         if isinstance(entry, dict) and isinstance(entry.get('name'), str):
-            lines.append('Parca ayari: .beyin-parts.json icinde ' + plain_text(entry['name'])[:60] +
-                         ' icin bu surumun bilmedigi deger (' + plain_text(str(entry.get('value', '?')))[:60] +
-                         '); parca deger "on" ya da "off" olana kadar calismaz.')
+            lines.append('Parça ayarı: .beyin-parts.json içinde ' + plain_text(entry['name'])[:60] +
+                         ' için bu sürümün bilmediği değer (' + plain_text(str(entry.get('value', '?')))[:60] +
+                         '); parça değer "on" ya da "off" olana kadar çalışmaz.')
     return lines
 
 
@@ -1074,7 +1074,8 @@ def doctor_opening_lines(result, attention_count, py_cmd):
         lines = ['Her şey yolunda; sırada ilk oturumu açmak var.' if unopened else 'Her şey yolunda; yapmanız gereken bir şey yok.']
     if unopened:
         lines.append('İlk adım: bu klasörü Claude Code ya da Codex ile açıp bir mesaj yazın. Codex kancalar için onay ister: '
-                     '/hooks yazıp Beyin kancalarını onaylayın, onaya kadar otomatik hafıza çalışmaz.')
+                     'terminalde /hooks yazıp, masaüstünde Settings > Hooks bölümünü açıp Beyin kancalarını onaylayın, '
+                     'onaya kadar otomatik hafıza çalışmaz.')
     return [line for line in lines if line]
 
 
@@ -1100,6 +1101,7 @@ def _queue_needs_action(queue):
 _SCHEDULED_ISSUES = (('sync_conflict', 'eşitleme çakışması'), ('sync_degraded', 'eşitleme uyarısı'),
                      ('hook', 'kanca uyarısı'), ('skill_or_instruction', 'beceri/talimat çakışması'),
                      ('managed_files', 'yönetilen dosya farkı'), ('damaged_files', 'bozuk dosya'),
+                     ('index_rebuilt', 'yeniden kurulan arama dizini'),
                      ('task', 'görev kaydı sorunu'), ('validity', 'geçerlilik sorunu'))
 
 
@@ -1353,7 +1355,7 @@ def unreadable_note_reason(reason):
     if 'task has embedded frontmatter' in low:
         return "görev gövdesinde ikinci bir '---' üst bilgisi var; düzeltin"
     if low.startswith('file sync conflict copy'):
-        return 'eşitleme çakışma kopyası; asıl notla karşılaştırıp birini silin'
+        return 'eşitleme çakışma kopyası; iki sürümü asıl notta birleştirin, sonra kopyayı kasanın dışına taşıyın'
     if low.startswith('file sync copy of a receipt'):
         return 'oturum kaydının eşitleme çakışma kopyası; asıl kayıtla karşılaştırıp kopyayı silin'
     if 'symlink source rejected' in low:
@@ -1502,6 +1504,9 @@ def sync_lines(result):
         lines.append('Son tarihi okunamayan görev: ' + ', '.join(plain_text(item.get('source')) for item in dates[:5]) +
                      (' ve ' + str(len(dates) - 5) + ' görev daha' if len(dates) > 5 else '') +
                      '. due_at alanını 2026-12-31 ya da 31.12.2026 gibi yazın.')
+    if result.get('index_rebuilt'):
+        lines.insert(0, 'Arama dizini bozulmuştu, notlarınızdan yeniden kuruldu. Eski dosya kayıt klasöründe duruyor: ' +
+                     result['index_rebuilt'])
     status, indexed = result.get('status'), result.get('indexed')
     if status not in (None, 'succeeded') and not lines:
         lines.append('Eşitleme bir uyarıyla bitti (' + plain_text(status) + '). Ayrıntı için: ' + sync + ' --json')
@@ -1633,22 +1638,22 @@ def learning_review_line(review):
             f"Kavram notuna bağlanmamış {review['pending']} farklı öğrenim beyanı var.")
 
 
-def human_result(result, command, installed_version=None):
+def human_result(result, command, installed_version=None, *, brief=False):
     status = result.get('status', '')
     if command == 'scheduled-check' and 'status' in result:
         # Exit 4 (needs attention) prints here like a finished check: the check ran and found something.
-        texts = {'ok': 'Zamanlanmis denetim: saglikli.',
-                 'needs_attention': 'Zamanlanmis denetim: kontrol gerektiren bir sorun var; ayrinti icin beyin.py doctor.',
-                 'already_running': 'Zamanlanmis denetim: baska bir denetim hala calisiyor; bu kosu atlandi.',
-                 'error': 'Zamanlanmis denetim tamamlanamadi (' + ascii_text(result.get('error')) + '); beyin.py doctor ile bak.'}
-        lines = [texts.get(status, 'Zamanlanmis denetim: ' + ascii_text(status))]
-        notification = {'shown': 'Bildirim gonderildi.',
-                        'failed': 'Bildirim gonderilemedi.',
-                        'unavailable': 'Bu makinede bildirim araci yok.'}
+        texts = {'ok': 'Zamanlanmış denetim: sağlıklı.',
+                 'needs_attention': 'Zamanlanmış denetim: kontrol gerektiren bir sorun var; ayrıntı için beyin.py doctor.',
+                 'already_running': 'Zamanlanmış denetim: başka bir denetim hala çalışıyor; bu koşu atlandı.',
+                 'error': 'Zamanlanmış denetim tamamlanamadı (' + plain_text(result.get('error')) + '); beyin.py doctor ile bak.'}
+        lines = [texts.get(status, 'Zamanlanmış denetim: ' + ascii_text(status))]
+        notification = {'shown': 'Bildirim gönderildi.',
+                        'failed': 'Bildirim gönderilemedi.',
+                        'unavailable': 'Bu makinede bildirim aracı yok.'}
         if result.get('notification') in notification:
             lines.append(notification[result['notification']])
         if status == 'needs_attention' and result.get('session_notice_pending') is True:
-            lines.append('Sonraki ajan oturumunun acilisinda da tek satir olarak soylenecek.')
+            lines.append('Sonraki ajan oturumunun açılışında da tek satır olarak söylenecek.')
         lines.extend(map(turkish_to_ascii, _thread_count_lines(result.get('threads'), 'beyin.py')))
         return '\n'.join(lines)
     if result.get('error'):
@@ -1658,7 +1663,7 @@ def human_result(result, command, installed_version=None):
         message = str(result.get('message', result['error']))
         if result.get('hint') and (message.startswith(MOVED_VAULT_ERRORS) or ' blocked: source sync ' in message):
             return 'İşlem tamamlanamadı.\n' + terminal_text(result['hint'])  # the hint says it all, in Turkish
-        return ('Islem tamamlanamadi: ' + message + ('\n' + terminal_text(result['hint']) if result.get('hint') else '') +
+        return ('İşlem tamamlanamadı: ' + message + ('\n' + terminal_text(result['hint']) if result.get('hint') else '') +
                 # The hint names a file by its last part; the place it lies in is said once.
                 ('\nDosya: ' + plain_text(result['file']) if result.get('hint') and result.get('file') and
                  str(result['file']) not in message else ''))
@@ -1684,37 +1689,37 @@ def human_result(result, command, installed_version=None):
         return '\n'.join(lint_lines(result))
     if command == 'moc':
         # Its status "updated" is a rewritten map, not a Beyin version update.
-        action = {'created': 'olusturuldu', 'updated': 'guncellendi', 'unchanged': 'zaten guncel'}.get(status, str(status))
+        action = {'created': 'oluşturuldu', 'updated': 'güncellendi', 'unchanged': 'zaten güncel'}.get(status, str(status))
         skipped = sum((result.get('skipped') or {}).values())
-        return ('Icerik haritasi ' + action + ': ' + plain_text(result.get('file')) + ' (' +
+        return ('İçerik haritası ' + action + ': ' + plain_text(result.get('file')) + ' (' +
                 str(result.get('indexed_notes_count', 0)) + ' not, ' + str(result.get('categories_count', 0)) + ' kategori).' +
-                (' Atlanan not: ' + str(skipped) + '; nedenleri icin --json.' if skipped else ''))
+                (' Atlanan not: ' + str(skipped) + '; nedenleri için --json.' if skipped else ''))
     if command == 'hook-reconcile':
         status = result.get('status')
         kept = result.get('kept_state_pin') or {}
         kept_lines = [] if not kept else [
-            '.beyin-runtime.json icindeki state yolu baska bir isletim sisteminin ozel klasoru, degistirilmedi: ' +
+            '.beyin-runtime.json içindeki state yolu başka bir işletim sisteminin özel klasörü, değiştirilmedi: ' +
             plain_text(kept.get('pinned')),
-            'Bu makinedeki hook komutlari su klasoru kullanir: ' + plain_text(kept.get('hooks_state')),
-            'Kasayi iki isletim sistemi kullaniyorsa bu makinede komutlara --state "' + plain_text(kept.get('hooks_state')) +
-            '" ver. Kasa artik yalniz bu makinedeyse yolu da yenilemek icin: beyin.py --state "' +
+            'Bu makinedeki hook komutları şu klasörü kullanır: ' + plain_text(kept.get('hooks_state')),
+            'Kasayı iki işletim sistemi kullanıyorsa bu makinede komutlara --state "' + plain_text(kept.get('hooks_state')) +
+            '" ver. Kasa artık yalnız bu makinedeyse yolu da yenilemek için: beyin.py --state "' +
             plain_text(kept.get('hooks_state')) + '" hook-reconcile --force']
-        kept_lines += ['Dosya okunamadi ya da hooks alaninin bicimi bozuk, dokunulmadi: ' + plain_text(name) +
-                       '. Dosyayi duzeltin ya da hooks alanini silin, sonra komutu yeniden calistirin.'
+        kept_lines += ['Dosya okunamadı ya da hooks alanının biçimi bozuk, dokunulmadı: ' + plain_text(name) +
+                       '. Dosyayı düzeltin ya da hooks alanını silin, sonra komutu yeniden çalıştırın.'
                        for name in result.get('unreadable_files') or []]
         if status == 'pin_kept':
-            return '\n'.join(['Hicbir dosya degistirilmedi; .beyin-runtime.json hala baska bir isletim sistemini gosteriyor.'] + kept_lines)
+            return '\n'.join(['Hiçbir dosya değiştirilmedi; .beyin-runtime.json hala başka bir işletim sistemini gösteriyor.'] + kept_lines)
         if status in ('ok', 'noop'):
-            return '\n'.join(([] if result.get('unreadable_files') else ['Hook yollari zaten guncel; hicbir dosya degistirilmedi.']) +
+            return '\n'.join(([] if result.get('unreadable_files') else ['Hook yolları zaten güncel; hiçbir dosya değiştirilmedi.']) +
                              kept_lines)
         if status == 'not_installed':
-            return 'Bu vault\'ta kurulu hook dosyasi bulunamadi.'
-        lines = ['Hook mutabakati tamamlandi: ' + str(len(result.get('files', []))) + ' dosya guncellendi (' +
-                 str(result.get('reconciled_count', 0)) + ' hook komutu bu makineye uyarlandi).']
+            return 'Bu vault\'ta kurulu hook dosyası bulunamadı.'
+        lines = ['Hook mutabakatı tamamlandı: ' + str(len(result.get('files', []))) + ' dosya güncellendi (' +
+                 str(result.get('reconciled_count', 0)) + ' hook komutu bu makineye uyarlandı).']
         for entry in result.get('files', []):
             if entry.get('added'):
-                lines.append('- ' + entry['file'] + ': eksik Beyin hook kayitlari geri eklendi (' + ', '.join(entry['added']) + ')' +
-                             (', yedek: ' + entry['backup'] if entry.get('backup') else '') + '. Istemcide yeni oturum acin.')
+                lines.append('- ' + entry['file'] + ': eksik Beyin hook kayıtları geri eklendi (' + ', '.join(entry['added']) + ')' +
+                             (', yedek: ' + entry['backup'] if entry.get('backup') else '') + '. İstemcide yeni oturum açın.')
                 continue
             lines.append('- ' + entry['file'] + ' (yedek: ' + entry.get('backup', '') + ', ' +
                          str(entry.get('reconciled', 0)) + ' hook yenilendi)')
@@ -1723,7 +1728,7 @@ def human_result(result, command, installed_version=None):
                 lines.append('    Eski: ' + plain_text(change.get('old_summary', change.get('old_command', ''))[:80]))
                 lines.append('    Yeni: ' + plain_text(change.get('new_summary', change.get('new_command', ''))[:80]))
         if any(entry.get('changes') for entry in result.get('files', [])):
-            lines.append('Eski komutlar bu makinenin Python ve vault yollariyla degistirildi.')
+            lines.append('Eski komutlar bu makinenin Python ve vault yollarıyla değiştirildi.')
         return '\n'.join(lines + kept_lines)
     if command == 'triage':
         try:
@@ -1734,12 +1739,12 @@ def human_result(result, command, installed_version=None):
     if command == 'selftest':
         status = result.get('status')
         if status == 'error':
-            return ('Oz-denetim tamamlanamadi: ' + plain_text(result.get('message', '')) +
+            return ('Öz-denetim tamamlanamadı: ' + plain_text(result.get('message', '')) +
                     ('\n' + plain_text(result['hint']) if result.get('hint') else ''))
         if result.get('added'):
             return 'Soru eklendi: ' + plain_text(result.get('questions_path', ''))
         if status == 'no_questions':
-            return 'Vault oz-denetim (selftest): soru dosyasi bulunamadi (' + plain_text(result.get('questions_path')) + '). ' + plain_text(result.get('hint', ''))
+            return 'Kasa öz-denetimi (selftest): soru dosyası bulunamadı (' + plain_text(result.get('questions_path')) + '). ' + plain_text(result.get('hint', ''))
         total = result.get('total', 0)
         passed = result.get('passed', 0)
         missed = result.get('missed', [])
@@ -1747,13 +1752,13 @@ def human_result(result, command, installed_version=None):
         ctrl_passed = result.get('controls_passed', 0)
         regressed = result.get('regressed', [])
         lines = [
-            f'Vault oz-denetim (selftest): toplam {total} soru, gecen {passed}, kacan {len(missed)}.',
-            f'Kontroller: {ctrl_passed}/{ctrl_total} basarili.'
+            f'Kasa öz-denetimi (selftest): toplam {total} soru, geçen {passed}, kaçan {len(missed)}.',
+            f'Kontroller: {ctrl_passed}/{ctrl_total} başarılı.'
         ]
         if result.get("mode") == "context":
             lines.append(f'Bağlam bütçesi {result["budget"]} karakter. Kırpılan cevap sayısı {result["truncated"]}.')
         if regressed:
-            lines.append(f'UYARI: {len(regressed)} soru onceki kosuya gore geriledi (eskiden geciyordu, simdi kacti)!')
+            lines.append(f'UYARI: {len(regressed)} soru önceki koşuya göre geriledi (eskiden geçiyordu, şimdi kaçtı)!')
         for m in missed[:3]:
             lines.append(f'  - Soru: "{m.get("query")}" -> Beklenen: {m.get("expected_source")}')
         return '\n'.join(lines)
@@ -1767,65 +1772,66 @@ def human_result(result, command, installed_version=None):
         features = result.get('features', {})
         provider = result.get('provider')
         lines = ['Jev: ' + jev_mode(result.get('mode'), provider) +
-                 (' (kayitli: ' + jev_mode(result.get('saved_mode'), provider) + ')'
+                 (' (kayıtlı: ' + jev_mode(result.get('saved_mode'), provider) + ')'
                   if result.get('kill_switch') else ''),
-                 'Ozellikler: ' + (', '.join(name + ' ' + ('acik' if value else 'kapali')
+                 'Özellikler: ' + (', '.join(name + ' ' + ('açık' if value else 'kapalı')
                                              for name, value in features.items()) or 'yok')]
         if result.get('provider') == 'laya':
-            lines += ['Saglayici: laya (yerel, model ' + ascii_text(result.get('laya', {}).get('model')) + ')',
+            lines += ['Sağlayıcı: laya (yerel, model ' + ascii_text(result.get('laya', {}).get('model')) + ')',
                       'Anahtar: gerekmez' + (' (LAYA_API_KEY var)' if result.get('key_present') else '')]
         elif provider == 'openrouter':
-            lines += ['Saglayici: openrouter (OpenRouter Decisions API, alpha; model ' +
+            lines += ['Sağlayıcı: openrouter (OpenRouter Decisions API, alpha; model ' +
                       ascii_text(result.get('openrouter', {}).get('model')) + ')',
                       'Anahtar (OPENROUTER_API_KEY): ' + ('var' if result.get('key_present') else 'yok')]
         elif provider == 'google' and result.get('google'):
-            lines += ['Saglayici: google (Gemini Decisions API, v1beta; model ' +
+            lines += ['Sağlayıcı: google (Gemini Decisions API, v1beta; model ' +
                       ascii_text(result.get('google', {}).get('model')) + ')',
                       'Anahtar (GEMINI_API_KEY): ' + ('var' if result.get('key_present') else 'yok')]
         elif provider == 'openai' and result.get('openai'):
-            lines += ['Saglayici: openai (OpenAI Decisions API; model ' +
+            lines += ['Sağlayıcı: openai (OpenAI Decisions API; model ' +
                       ascii_text(result.get('openai', {}).get('model')) + ')',
                       'Anahtar (OPENAI_API_KEY): ' + ('var' if result.get('key_present') else 'yok')]
         elif provider and isinstance(result.get(provider), dict) and result.get('key_variable'):
-            lines += ['Saglayici: ' + ascii_text(provider) + ' (model ' + ascii_text(result[provider].get('model')) + ')',
+            lines += ['Sağlayıcı: ' + ascii_text(provider) + ' (model ' + ascii_text(result[provider].get('model')) + ')',
                       'Hedef: ' + ascii_text(result[provider].get('endpoint') or 'yok'),
                       'Anahtar (' + ascii_text(result['key_variable']) + '): ' + ('var' if result.get('key_present') else 'yok')]
         elif provider == 'vercel' and result.get('key_variable'):
-            lines += ['Saglayici: vercel',
+            lines += ['Sağlayıcı: vercel',
                       'Anahtar (' + ascii_text(result['key_variable']) + '): ' + ('var' if result.get('key_present') else 'yok')]
         else:
             lines.append('Anahtar: ' + ('var' if result.get('key_present') else 'yok'))
-        lines += ['Acil kapatma: ' + ('acik' if result.get('kill_switch') else 'kapali') +
-                  (' (yalniz bu kabuk: BEYIN_JEV_DISABLE=1 yalniz onu tasiyan surecleri durdurur)'
+        lines += ['Acil kapatma: ' + ('açık' if result.get('kill_switch') else 'kapalı') +
+                  (' (yalnız bu kabuk: BEYIN_JEV_DISABLE=1 yalnız onu taşıyan süreçleri durdurur)'
                    if result.get('kill_switch_source') == 'env' else ''),
-                  'Son 24 saat: ' + str(result.get('last_24h', {}).get('calls', 0)) + ' cagri']
+                  'Son 24 saat: ' + str(result.get('last_24h', {}).get('calls', 0)) + ' çağrı']
         if result.get('config_issue') == 'provider_not_chosen':
-            lines.append('jev.json icindeki saglayici acikca secilmemis (eski surumden kalan bir ad); secilene kadar Jev kapali.'
-                         ' Secmek icin: jev shadow --provider <ad>')
+            lines.append('jev.json içindeki sağlayıcı açıkça seçilmemiş (eski sürümden kalan bir ad); seçilene kadar Jev kapalı.'
+                         ' Seçmek için: jev shadow --provider <ad>')
         elif result.get('config_issue') == 'credential_in_setting':
-            lines.append('jev.json icindeki adreste ya da model adinda bir anahtar var. Silip yalniz ortam degiskeninde tutun.')
+            lines.append('jev.json içindeki adreste ya da model adında bir anahtar var. Silip yalnız ortam değişkeninde tutun.')
         elif not result.get('config_valid', True):
-            lines.append('Ayar dosyasi bozuk; jev.json elle duzeltilmeli.')
+            lines.append('Ayar dosyası bozuk; jev.json elle düzeltilmeli.')
         return '\n'.join(lines + jev_lines(result))
     if command == 'jev-audit':
         audit = result.get('audit', {})
-        lines = ['Jev auto_context denetimi: ' + ('acik' if audit.get('enabled') else 'kapali'),
-                 'Ayar dosyasi: ' + result.get('path', '?'),
-                 'Log dosyasi: ' + result.get('log_path', '?'),
-                 'Not puanlari: ' + ('dahil' if audit.get('include_scores') else 'haric'),
-                 'Topical puani: ' + ('dahil' if audit.get('include_topical') else 'haric')]
+        lines = ['Jev auto_context denetimi: ' + ('açık' if audit.get('enabled') else 'kapalı'),
+                 'Ayar dosyası: ' + result.get('path', '?'),
+                 'Log dosyası: ' + result.get('log_path', '?'),
+                 'Not puanları: ' + ('dahil' if audit.get('include_scores') else 'hariç'),
+                 'Topical puanı: ' + ('dahil' if audit.get('include_topical') else 'hariç')]
         if result.get('changed'):
-            lines.insert(0, 'Jev auto_context denetimi ' + ('etkinlestirildi' if audit.get('enabled') else 'devre disi birakildi'))
+            lines.insert(0, 'Jev auto_context denetimi ' + ('etkinleştirildi' if audit.get('enabled') else 'devre dışı bırakıldı'))
         return '\n'.join(lines)
     if command == 'preferences':
         prefs = result['preferences']
-        lines = ['Otomatik kontrol: ' + ('acik' if prefs['auto_sync'] else 'kapali'),
-                 'Kontrol araligi: ' + str(prefs['interval_minutes']) + ' dakika (0 = her olay)',
-                 'Otomatik baglam: ' + prefs['context_mode'],
-                 'Baglam ust siniri: ' + str(prefs['context_chars']) + ' karakter',
+        lines = ['Otomatik kontrol: ' + ('açık' if prefs['auto_sync'] else 'kapalı'),
+                 'Kontrol aralığı: ' + str(prefs['interval_minutes']) + ' dakika (0 = her olay)',
+                 'Otomatik bağlam: ' + {'turn': 'her mesajda', 'session': 'yalnız oturum başında', 'off': 'kapalı'}.get(
+                     prefs['context_mode'], str(prefs['context_mode'])),
+                 'Bağlam üst sınırı: ' + str(prefs['context_chars']) + ' karakter',
                  'Sır süzgeci: ' + ('açık' if prefs['secret_filter'] else 'kapalı (vault dışından çalışan CLI not, görev, receipt ve checkpoint yazmalarında sır varsa yazma reddedilir; web sayfası, Yakala ve ingest-server kapsamda değil)'),
-                 'Surum bildirimi: ' + ('acik' if result.get('update_notifications', {}).get('effective') else 'kapali'),
-                 'Proje oturum basi baglami: ' + ('acik' if result.get('project_context') == 'on' else 'kapali')]
+                 'Sürüm bildirimi: ' + ('açık' if result.get('update_notifications', {}).get('effective') else 'kapalı'),
+                 'Proje oturum başı bağlamı: ' + ('açık' if result.get('project_context') == 'on' else 'kapalı')]
         if result.get('update_notifications_notice'):
             lines.append(result['update_notifications_notice'])
         if result.get('project_context_notice'):
@@ -1833,76 +1839,76 @@ def human_result(result, command, installed_version=None):
         if result.get('note_language'):
             lines.append('Not dili: ' + plain_text(result['note_language']))
         if result.get('daily_layout') == 'off':
-            lines.append('Daily duzeni: off (receipt gorunumleri kapali)')
+            lines.append('Daily düzeni: off (receipt görünümleri kapalı)')
         elif result.get('daily_layout') in ('flat', 'v3'):
             layout = result['daily_layout']
-            lines.append('Daily duzeni: ' + layout + ' (' +
+            lines.append('Daily düzeni: ' + layout + ' (' +
                          ('daily/YYYY-MM-DD.md' if layout == 'flat' else 'daily/v3/YYYY-MM-DD.md') + ')')
         if result.get('person_template') in ('seed', 'off'):
-            lines.append('Kisi sablonu: ' + ('otomatik (seed)' if result['person_template'] == 'seed' else 'kapali (off)'))
+            lines.append('Kişi şablonu: ' + ('otomatik (seed)' if result['person_template'] == 'seed' else 'kapalı (off)'))
         opening = (result.get('companion_context') or {}).get('context_chars')
         if opening is not None:
             default = result.get('companion_context_default')
-            lines.append('Oturum basi hafiza baglami: ' + (str(opening) + ' karakter' if opening else
-                         f"Claude Code ve Codex'te {default} karakter (varsayilan), digerlerinde baglam ust siniri kadar" if default else
-                         'baglam ust siniri kadar'))
+            lines.append('Oturum başı hafıza bağlamı: ' + (str(opening) + ' karakter' if opening else
+                         f"Claude Code ve Codex'te {default} karakter (varsayılan), diğerlerinde bağlam üst sınırı kadar" if default else
+                         'bağlam üst sınırı kadar'))
         if result.get('companion_context_notice'):
             lines.append(result['companion_context_notice'])
         for name, value in (result.get('companion_limits') or {}).items():
-            lines.append('Hafiza dosyasi siniri, ' + name + ': ' + (str(value) + ' karakter' if value else 'kapali'))
+            lines.append('Hafıza dosyası sınırı, ' + name + ': ' + (str(value) + ' karakter' if value else 'kapalı'))
         hygiene = result.get('hygiene') or {}
         if hygiene:
-            lines.append('Hijyen sinyalleri (varsayilan kapali): kelime tavani uyarisi ' +
-                         ('acik (' + str(hygiene.get('max_words')) + ' kelime)' if hygiene.get('word_cap_warning') else 'kapali') +
-                         ', klasor sorulari ' + ('acik' if hygiene.get('folder_questions') else 'kapali') +
-                         ', terfi raporu ' + ('acik' if hygiene.get('promotion') else 'kapali'))
+            lines.append('Hijyen sinyalleri (varsayılan kapalı): kelime tavanı uyarısı ' +
+                         ('açık (' + str(hygiene.get('max_words')) + ' kelime)' if hygiene.get('word_cap_warning') else 'kapalı') +
+                         ', klasör soruları ' + ('açık' if hygiene.get('folder_questions') else 'kapalı') +
+                         ', terfi raporu ' + ('açık' if hygiene.get('promotion') else 'kapalı'))
         if result.get('hygiene_notice'):
             lines.append(result['hygiene_notice'])
         inbox = result.get('inbox_report') or {}
         if inbox:
-            lines.append('Gelen kutusu raporu (varsayilan kapali): ' +
-                         ('acik (' + str(inbox.get('max_items')) + ' not / ' + str(inbox.get('max_days')) + ' gun; ' +
-                          ('klasorler: ' + ', '.join(plain_text(name) for name in inbox['folders'])
-                           if inbox.get('folders') else 'klasor adindan tanima') + ')'
-                          if inbox.get('enabled') else 'kapali'))
+            lines.append('Gelen kutusu raporu (varsayılan kapalı): ' +
+                         ('açık (' + str(inbox.get('max_items')) + ' not / ' + str(inbox.get('max_days')) + ' gün; ' +
+                          ('klasörler: ' + ', '.join(plain_text(name) for name in inbox['folders'])
+                           if inbox.get('folders') else 'klasör adından tanıma') + ')'
+                          if inbox.get('enabled') else 'kapalı'))
         if result.get('inbox_report_notice'):
             lines.append(result['inbox_report_notice'])
         if result.get('parallel_sessions'):
-            lines.append('Paralel oturum bildirimi: ' + ('acik' if result['parallel_sessions'] == 'on' else 'kapali'))
+            lines.append('Paralel oturum bildirimi: ' + ('açık' if result['parallel_sessions'] == 'on' else 'kapalı'))
         if result.get('parallel_sessions_notice'):
             lines.append(result['parallel_sessions_notice'])
         if result.get('context_dedupe'):
-            lines.append('Oturum ici tekrar onleme: ' + ('acik' if result['context_dedupe'] == 'on' else 'kapali'))
+            lines.append('Oturum içi tekrar önleme: ' + ('açık' if result['context_dedupe'] == 'on' else 'kapalı'))
         if result.get('context_dedupe_notice'):
             lines.append(result['context_dedupe_notice'])
         if result.get('context_share'):
-            lines.append('Baglam butce paylasimi: ' + ascii_text(result['context_share']))
+            lines.append('Bağlam bütçe paylaşımı: ' + ascii_text(result['context_share']))
         if result.get('context_share_notice'):
             lines.append(result['context_share_notice'])
         if result.get('session_goal'):
-            lines.append('Oturum hedefi: ' + ('acik' if result['session_goal'] == 'on' else 'kapali'))
+            lines.append('Oturum hedefi: ' + ('açık' if result['session_goal'] == 'on' else 'kapalı'))
         if result.get('receipt_notice'):
-            lines.append('Receipt hatirlatma bildirimi: ' + ('acik' if result['receipt_notice'] == 'on' else 'kapali'))
+            lines.append('Receipt hatırlatma bildirimi: ' + ('açık' if result['receipt_notice'] == 'on' else 'kapalı'))
         ctx_fill = result.get('context_fill')
         if isinstance(ctx_fill, dict):
-            lines.append('Baglam doluluk hatirlatmasi: ' +
-                         ('acik (ilk esik ' + str(ctx_fill.get('first_threshold', 150000)) +
+            lines.append('Bağlam doluluk hatırlatması: ' +
+                         ('açık (ilk eşik ' + str(ctx_fill.get('first_threshold', 150000)) +
                           ', tekrar ' + str(ctx_fill.get('repeat_threshold', 75000)) + ' token)'
-                          if ctx_fill.get('enabled') else 'kapali'))
+                          if ctx_fill.get('enabled') else 'kapalı'))
         if result.get('context_fill_notice'):
             lines.append(result['context_fill_notice'])
         hermes_p = result.get('hermes_platforms') or {}
         if hermes_p.get('attended') or hermes_p.get('unattended'):
             h_parts = []
             if hermes_p.get('attended'):
-                h_parts.append('gozetimli: ' + ', '.join(hermes_p['attended']))
+                h_parts.append('gözetimli: ' + ', '.join(hermes_p['attended']))
             if hermes_p.get('unattended'):
-                h_parts.append('gozetimsiz: ' + ', '.join(hermes_p['unattended']))
-            lines.append('Hermes platform ayarlari: ' + '; '.join(h_parts))
+                h_parts.append('gözetimsiz: ' + ', '.join(hermes_p['unattended']))
+            lines.append('Hermes platform ayarları: ' + '; '.join(h_parts))
         if result.get('hermes_platforms_notice'):
             lines.append(result['hermes_platforms_notice'])
         if result.get('excluded_components'):
-            lines.append('Haric tutulan bilesenler: ' + ', '.join(result['excluded_components']))
+            lines.append('Hariç tutulan bileşenler: ' + ', '.join(result['excluded_components']))
         if result.get('exclusion_notice'):
             lines.append(result['exclusion_notice'])
         lines += [plain_text(notice) for notice in result.get('settings_notices') or []]
@@ -1912,8 +1918,8 @@ def human_result(result, command, installed_version=None):
         if result.get('index_include_notice'):
             lines.insert(0, plain_text(result['index_include_notice']))
         lines += env_override_lines(result.get('env_overrides'))
-        lines.append('Acikken gunde en fazla bir kez GitHub surum bilgisi okunur; notlar gonderilmez.')
-        lines.append('Yerel kontroller model cagirmaz. Zamanlayici kurulmaz.')
+        lines.append('Açıkken günde en fazla bir kez GitHub sürüm bilgisi okunur; notlar gönderilmez.')
+        lines.append('Yerel kontroller model çağırmaz. Zamanlayıcı kurulmaz.')
         return '\n'.join(lines)
     if command == 'recap':
         if isinstance(result.get('daily_summary'), dict):
@@ -1921,10 +1927,10 @@ def human_result(result, command, installed_version=None):
             return format_human(result)
         # --since/--until select local calendar days (as daily/v3 is named); the --days window stays UTC.
         local = result.get('timezone') == 'local'
-        lines = ['Kaynakli etkinlik: ' + (result['from'] or 'baslangic siniri yok') + ' - ' + result['through'] +
-                 (' (yerel gun; ' if local else ' (UTC; ') + 'ajan kayitlari, bagimsiz dogrulanmis olgular degil)']
+        lines = ['Kaynaklı etkinlik: ' + (result['from'] or 'başlangıç sınırı yok') + ' - ' + result['through'] +
+                 (' (yerel gün; ' if local else ' (UTC; ') + 'ajan kayıtları, bağımsız doğrulanmış olgular değil)']
         if not result['items']:
-            lines.append('Bu aralikta tarihli kayit yok.')
+            lines.append('Bu aralıkta tarihli kayıt yok.')
         for item in result['items']:
             lines.append('\n' + (item.get('day') or item['created_at'][:10]) + '  ' + plain_text(item['summary']))
             lines.append('Kaynak: ' + plain_text(item['source']))
@@ -1932,20 +1938,20 @@ def human_result(result, command, installed_version=None):
                 lines.append('  - ' + plain_text(ref))
             withheld = item.get('refs_withheld') or {}
             if withheld.get('private'):
-                lines.append('  (' + str(withheld['private']) + ' ozel kaynak baglantisi gizlendi)')
+                lines.append('  (' + str(withheld['private']) + ' özel kaynak bağlantısı gizlendi)')
             if withheld.get('missing'):
-                lines.append('  (' + str(withheld['missing']) + ' kaynak artik yok)')
+                lines.append('  (' + str(withheld['missing']) + ' kaynak artık yok)')
         if result['truncated']:
-            lines.append('Yalniz en yeni ' + str(result['shown']) + '/' + str(result['total']) +
-                         ' kayit gosterildi; --limit ile artirabilirsin.')
+            lines.append('Yalnız en yeni ' + str(result['shown']) + '/' + str(result['total']) +
+                         ' kayıt gösterildi; --limit ile artırabilirsin.')
         if result['undated_omitted']:
-            lines.append(str(result['undated_omitted']) + ' tarihsiz/eski bicimli kayit atlandi.')
+            lines.append(str(result['undated_omitted']) + ' tarihsiz/eski biçimli kayıt atlandı.')
         if result.get('missing_source_omitted'):
-            lines.append(str(result['missing_source_omitted']) + ' kaydin makbuz dosyasi artik yok; atlandi.')
+            lines.append(str(result['missing_source_omitted']) + ' kaydın makbuz dosyası artık yok; atlandı.')
         if result.get('partial') or result.get('source_sync', {}).get('status') == 'degraded':
-            lines.append('Uyari: kaynak esitlemesi kismi; ayrinti icin --json kullan.')
+            lines.append('Uyarı: kaynak eşitlemesi kısmi; ayrıntı için --json kullan.')
         if any(w.get('kind') == 'receipt_view' for w in result.get('source_sync', {}).get('warnings', [])):
-            lines.append('Uyari: receipt view yerel duzenlemesi korundu; arsivleyip yenilemek icin beyin.py sync --recover-views kullan.')
+            lines.append('Uyarı: receipt view yerel düzenlemesi korundu; arşivleyip yenilemek için beyin.py sync --recover-views kullan.')
         return '\n'.join(lines)
     if command == 'journey':
         from beyin_v3_journey import format_human
@@ -1966,56 +1972,58 @@ def human_result(result, command, installed_version=None):
             if entry.get('status') in ('compacted', 'planned'):
                 lines.append(name + ': ' + str(entry.get('chars')) + ' -> ' + str(entry.get('chars_after')) + ' karakter' +
                              (' olacak' if entry['status'] == 'planned' else '') + ', ' + str(entry.get('moved_chars')) +
-                             ' karakter arsive ' + ('tasinacak' if entry['status'] == 'planned' else 'tasindi') + '.')
+                             ' karakter arşive ' + ('taşınacak' if entry['status'] == 'planned' else 'taşındı') + '.')
                 if entry.get('protected_cards'):
-                    lines.append(name + ': calisan oturumlara ait ' + str(entry['protected_cards']) +
-                                 ' kart korunuyor. Arsivlemek icin oturumlarin kapanmasini bekle.')
+                    lines.append(name + ': çalışan oturumlara ait ' + str(entry['protected_cards']) +
+                                 ' kart korunuyor. Arşivlemek için oturumların kapanmasını bekle.')
                 elif not entry.get('within_limit_after'):
-                    lines.append(name + ' hala sinirin (' + str(entry.get('limit')) + ') ustunde' + rewrite_note(entry))
+                    lines.append(name + ' hala sınırın (' + str(entry.get('limit')) + ') üstünde' + rewrite_note(entry))
             elif entry.get('status') == 'needs_rewrite':
-                lines.append(name + ': tasinacak tarihli eski kayit yok' + rewrite_note(entry))
+                lines.append(name + ': taşınacak tarihli eski kayıt yok' + rewrite_note(entry))
             elif entry.get('status') == 'deferred_active_sessions':
                 count = entry.get('protected_cards')
                 detail = f' ({count} kart)' if count else ''
-                lines.append(name + ': tasinabilir icerik yok; kartlar calisan oturumlara ait' + detail + ', oturumlar kapaninca arsivlenecek.')
+                lines.append(name + ': taşınabilir içerik yok; kartlar çalışan oturumlara ait' + detail + ', oturumlar kapanınca arşivlenecek.')
             elif entry.get('status') == 'conflict':
-                lines.append(name + ': islem sirasinda dosya degisti; hicbir sey tasinmadi, tekrar dene.')
+                lines.append(name + ': işlem sırasında dosya değişti; hiçbir şey taşınmadı, tekrar dene.')
             elif entry.get('status') == 'needs_attention':
                 lines.append(name + ': ' + str(entry.get('reason', 'kontrol gerekiyor')) + '.')
-            elif entry.get('status') in ('within_limit', 'limit_off'):
-                lines.append(name + ': sinir icinde, degisiklik yok.')
+            elif entry.get('status') == 'limit_off':
+                lines.append(name + ': sınır kapalı, değişiklik yok.')
+            elif entry.get('status') == 'within_limit':
+                lines.append(name + ': sınır içinde, değişiklik yok.')
         if result.get('status') == 'needs_attention' and not result.get('files'):
-            lines.append('Sinir ayari okunamadi; hicbir sey tasinmadi.' if result.get('limits_file') == 'invalid'
-                         else 'Birden fazla companion klasoru var; hicbir sey tasinmadi.')
-        return '\n'.join(lines + ['Hicbir metin silinmedi; model cagrilmadi.'])
+            lines.append('Sınır ayarı okunamadı; hiçbir şey taşınmadı.' if result.get('limits_file') == 'invalid'
+                         else 'Birden fazla companion klasörü var; hiçbir şey taşınmadı.')
+        return '\n'.join(lines + ['Hiçbir metin silinmedi; model çağrılmadı.'])
     if command == 'state-compact':
         def vault_temp(count):
             # Staging copies a killed write left beside a note; older engines do not report them.
-            return ', vault\'ta yarim kalmis yazim kopyasi: ' + str(count) if isinstance(count, int) else ''
+            return ', vault\'ta yarım kalmış yazım kopyası: ' + str(count) if isinstance(count, int) else ''
 
         if status == 'planned':
-            return ('Eski olay kaydi: ' + str(result.get('events_prunable', 0)) + ' (yaklasik ' +
-                    megabytes(result.get('event_bytes_prunable', 0)) + ' MB), eski gecici dosya: ' +
-                    str(result.get('stale_temp_files', 0)) + ', suresi dolmus Jev onbellegi: ' +
+            return ('Eski olay kaydı: ' + str(result.get('events_prunable', 0)) + ' (yaklaşık ' +
+                    megabytes(result.get('event_bytes_prunable', 0)) + ' MB), eski geçici dosya: ' +
+                    str(result.get('stale_temp_files', 0)) + ', süresi dolmuş Jev önbelleği: ' +
                     str(result.get('expired_jev_cache', 0)) + vault_temp(result.get('stale_vault_temp_files')) +
-                    '. Hicbir sey degismedi.')
+                    '. Hiçbir şey değişmedi.')
         if status == 'busy' and 'events_removed' not in result:
-            return 'Indeks su an kullaniliyor; hicbir sey degismedi. Acik oturumlar bitince tekrar dene.'
-        lines = ['Silinen eski olay kaydi: ' + str(result.get('events_removed', 0)) + ', eski gecici dosya: ' +
-                 str(result.get('temp_files_removed', 0)) + ', suresi dolmus Jev onbellegi: ' +
+            return 'İndeks şu an kullanılıyor; hiçbir şey değişmedi. Açık oturumlar bitince tekrar dene.'
+        lines = ['Silinen eski olay kaydı: ' + str(result.get('events_removed', 0)) + ', eski geçici dosya: ' +
+                 str(result.get('temp_files_removed', 0)) + ', süresi dolmuş Jev önbelleği: ' +
                  str(result.get('jev_cache_removed', 0)) + '.']
         if result.get('vacuum') == 'done':
             lines.append('Yerel indeks ' + megabytes(result.get('database_bytes_before', 0)) + ' MB -> ' +
                          megabytes(result.get('database_bytes_after', 0)) + ' MB.')
         elif status == 'busy':
-            lines.append('Indeks su an kullaniliyor; VACUUM yapilamadi. Acik oturumlar bitince tekrar dene.')
+            lines.append('İndeks şu an kullanılıyor; VACUUM yapılamadı. Açık oturumlar bitince tekrar dene.')
         else:
-            lines.append('VACUUM tamamlanamadi: ' + ascii_text(result.get('vacuum')))
+            lines.append('VACUUM tamamlanamadı: ' + ascii_text(result.get('vacuum')))
         removed = result.get('vault_temp_files_removed')
         if isinstance(removed, int) and removed > 0:
-            return '\n'.join(lines + ["Vault'ta yarim kalmis yazimlardan kalan gecici kopya silindi: " + str(removed) +
-                                       '. Notlara dokunulmadi.'])
-        return '\n'.join(lines + ['Vault dosyalarina dokunulmadi.'])
+            return '\n'.join(lines + ["Vault'ta yarım kalmış yazımlardan kalan geçici kopya silindi: " + str(removed) +
+                                       '. Notlara dokunulmadı.'])
+        return '\n'.join(lines + ['Vault dosyalarına dokunulmadı.'])
     if command == 'feedback':
         if isinstance(result.get('notes'), list):
             return '\n'.join([f"ok'dan çok wrong/stale işaretli not: {len(result['notes'])}"] + [
@@ -2028,8 +2036,8 @@ def human_result(result, command, installed_version=None):
     if command == 'checkpoint':
         steps = result.get('steps') or {}
         parts = [f"{k}={v.get('status') if isinstance(v, dict) else v}" for k, v in steps.items()]
-        summary = ', '.join(parts) if parts else 'adim yok'
-        lines = [f"Oturum kontrol noktasi ({result.get('status', 'tamamlandi')}): {summary}."]
+        summary = ', '.join(parts) if parts else 'adım yok'
+        lines = [f"Oturum kontrol noktası ({result.get('status', 'tamamlandı')}): {summary}."]
         if result.get('message'):
             lines.append('Bu oturumdan hiçbir şey kaydedilmedi: istekte card, threads, learn, receipt ya da chat_trace içeriği yok.')
         if result.get('previous_card_archived') is True:
@@ -2058,20 +2066,20 @@ def human_result(result, command, installed_version=None):
 
     if command == 'mutation-queue':
         if isinstance(result.get('enabled'), bool):
-            return ('Cevrimdisi mutasyon kuyrugu: ' + ('acik' if result['enabled'] else 'kapali (acmak icin: beyin.py mutation-queue --enable)') +
+            return ('Çevrimdışı mutasyon kuyruğu: ' + ('açık' if result['enabled'] else 'kapalı (açmak için: beyin.py mutation-queue --enable)') +
                     '; ' + str(result.get('pending_count', 0)) + ' bekleyen, ' + str(result.get('conflict_count', 0)) +
-                    ' cakisma, ' + str(result.get('failed_count', 0)) + ' basarisiz.')
+                    ' çakışma, ' + str(result.get('failed_count', 0)) + ' başarısız.')
         if 'replayed' in result:
-            text = ('Kuyruk yeniden oynatildi: ' + str(result.get('applied', 0)) + ' uygulandi, ' +
-                    str(result.get('conflicts', 0)) + ' cakisma, ' + str(result.get('failed', 0)) + ' basarisiz.')
+            text = ('Kuyruk yeniden çalıştırıldı: ' + str(result.get('applied', 0)) + ' uygulandı, ' +
+                    str(result.get('conflicts', 0)) + ' çakışma, ' + str(result.get('failed', 0)) + ' başarısız.')
             if result.get('source_sync', {}).get('status') in ('error', 'degraded', 'conflict'):
-                text += ('\nKaynak esitlemesi dikkat gerektiriyor; tanilamak ve indeksi yenilemek icin '
-                         'beyin.py sync calistir. Uygulanan kayitlari yeniden kuyruga ekleme.')
+                text += ('\nKaynak eşitlemesi dikkat gerektiriyor; tanılamak ve indeksi yenilemek için '
+                         'beyin.py sync çalıştır. Uygulanan kayıtları yeniden kuyruğa ekleme.')
             return text
         if 'pruned' in result:
-            return 'Kuyruktan ' + str(result['pruned']) + ' kayit temizlendi; ' + str(result.get('remaining', 0)) + ' kayit kaldi.'
+            return 'Kuyruktan ' + str(result['pruned']) + ' kayıt temizlendi; ' + str(result.get('remaining', 0)) + ' kayıt kaldı.'
         if result.get('mutation_id'):
-            return ('Kuyruk kaydi ' + plain_text(result['mutation_id']) + ': ' + plain_text(result.get('status', '')) +
+            return ('Kuyruk kaydı ' + plain_text(result['mutation_id']) + ': ' + plain_text(result.get('status', '')) +
                     (' (zaten kuyrukta)' if result.get('duplicate') else '') + '.')
     if command == 'doctor':
         py_cmd = python_command()
@@ -2083,26 +2091,32 @@ def human_result(result, command, installed_version=None):
             'pending': 'İşlenmeyi bekleyen oturum olayları var; eşitlemek için: ' + py_cmd + ' beyin.py sync',
             'needs_attention': 'Kontrol gerektiren bir sorun var; ayrıntılar aşağıda listelenmiştir.',
         }
-        lines = [
-            *opening,
-            'Beyin ' + (installed_version or 'sürümü bilinmiyor'),
-            labels.get(status, 'Sağlık kontrolü tamamlandı.'),
-            'Bekleyen iş: ' + str(result.get('pending_events', 0)),
-        ]
+        lines, quiet = list(opening), set()
+
+        def show(*rows):
+            lines.extend(rows)
+
+        def info(*rows):  # states that ask for nothing: a bare doctor in a terminal (brief) leaves them out
+            lines.extend(rows)
+            quiet.update(rows)
+
+        info('Beyin ' + (installed_version or 'sürümü bilinmiyor'))
+        (show if status == 'pending' else info)(labels.get(status, 'Sağlık kontrolü tamamlandı.'))
+        (show if result.get('pending_events') else info)('Bekleyen iş: ' + str(result.get('pending_events', 0)))
         lines += damaged_file_lines(result)
         lines += parts_held_lines(result)
         for name, policy in result.get('hook_ownership', {}).items():
             label = {'off': 'kapalı', 'replaced': 'devralındı', 'held': 'beklemede'}[policy]
-            lines.append(f'Kanca kaydı {name} ({label})')
+            info(f'Kanca kaydı {name} ({label})')
         for row in result.get('hook_registrations_left', []):
             lines.append(f"Bilgi: {row['file']} hala Beyin kancasını çağırıyor ({', '.join(row['events'])}); "
                          'kendi dağıtıcınız da çalışıyorsa iki motor birlikte çalışır. Girdiyi kaldırın '
                          'ya da kaydı off yapıp resmi paketin kurucusunu (scripts/install_v3.py) aynı --vault '
                          've --state ile çalıştırın.')
         if 'jobs/receipt-gate' in result.get('parts_off', ()):
-            lines.append('Bilgi: jobs/receipt-gate kapalı. Eksik receipt sayılmıyor.')
+            info('Bilgi: jobs/receipt-gate kapalı. Eksik receipt sayılmıyor.')
         if result.get('note_language'):
-            lines.append('Not dili: ' + plain_text(result['note_language']))
+            info('Not dili: ' + plain_text(result['note_language']))
         elif result.get('note_language_notice'):
             lines.append(plain_text(result['note_language_notice']))
         if result.get('quarantined_hook_events'):
@@ -2135,13 +2149,13 @@ def human_result(result, command, installed_version=None):
         lines += left_out
         weekly = result.get('weekly_write_evidence')
         if weekly:
-            lines.append('Son 7 gün. ' + weekly['message'])
+            info('Son 7 gün. ' + weekly['message'])
             if weekly.get('truncated'):
-                lines.append('Sayım en güncel 100 kaydı kapsar.')
+                info('Sayım en güncel 100 kaydı kapsar.')
         repeated = result.get('repeated_rules') or []
         if repeated:
             top = repeated[0]
-            lines.append(f"{len(repeated)} kural birden fazla kez düzeltildi. En sık tekrarlanan "
+            info(f"{len(repeated)} kural birden fazla kez düzeltildi. En sık tekrarlanan "
                          f"({top['count']} kez): {plain_text(top['line'])}. Bu kural bir otomatik kontrole aday.")
         lines += missing_companion_lines(result.get('companion_sources'))
         if result.get('hook-error.json'):
@@ -2149,10 +2163,12 @@ def human_result(result, command, installed_version=None):
         timeouts = result.get('context_timeouts')
         if isinstance(timeouts, dict) and timeouts.get('count'):
             from datetime import datetime
-            lines.append(f"Süre sınırı (bilgi): son {timeouts['days']} günde {timeouts['count']} isteme otomatik not bağlamı "
+            info(f"Süre sınırı (bilgi): son {timeouts['days']} günde {timeouts['count']} isteme otomatik not bağlamı "
                          f"yetişmedi, en son {datetime.fromtimestamp(timeouts['last_at']):%d.%m.%Y %H:%M}. O notları "
                          'ajanınıza sorarak getirebilirsiniz.')
-        lines += hook_times_lines(result.get('claude_hook_times'), py_cmd)
+        timing = hook_times_lines(result.get('claude_hook_times'), py_cmd)
+        info(*timing[:1])
+        lines += timing[1:]  # the advice when they are slow
         tc = result.get('task_completion') if isinstance(result.get('task_completion'), dict) else {}
         if tc.get('error'):
             lines.append('Görev tamamlama kontrolü tamamlanamadı; ayrıntı için --json çıktısına bakın.')
@@ -2169,16 +2185,16 @@ def human_result(result, command, installed_version=None):
         if omp_global.get('stale'):
             lines.append('Genel OMP kanca kopyası güncel değil: ' + plain_text(omp_global.get('path')) +
                          '. Eski kopyayı güncelleyin veya kaldırın.')
-        lines += lifecycle_lines(result)
+        info(*lifecycle_lines(result))
         jev = result.get('jev') or {}
         if jev.get('kill_switch_source') == 'env' and jev.get('saved_mode', 'off') != 'off':
-            lines.append('Akıllı bağlam desteği (Jev): yalnız bu kabukta kapalı (BEYIN_JEV_DISABLE=1 yalnız onu '
+            info('Akıllı bağlam desteği (Jev): yalnız bu kabukta kapalı (BEYIN_JEV_DISABLE=1 yalnız onu '
                          'taşıyan süreçleri durdurur); kayıtlı mod: ' +
                          _doctor_jev_mode(jev.get('saved_mode'), jev.get('provider')) + '.')
         elif jev.get('mode', 'off') == 'off':
-            lines.append('Akıllı bağlam desteği (Jev): kapalı (ek işlem gerekmiyor).')
+            info('Akıllı bağlam desteği (Jev): kapalı (ek işlem gerekmiyor).')
         else:
-            lines.append('Akıllı bağlam desteği (Jev): ' + _doctor_jev_mode(jev['mode'], jev.get('provider')) +
+            info('Akıllı bağlam desteği (Jev): ' + _doctor_jev_mode(jev['mode'], jev.get('provider')) +
                          (', sağlayıcı: ' + plain_text(jev['provider']) + ' (' if jev.get('provider') not in (None, 'typesafe', 'vercel')
                           else ' (') + 'otomatik bağlam: ' +
                          ('açık' if jev.get('automatic_model_calls') else 'kapalı') + '), son 24 saat ' +
@@ -2202,16 +2218,16 @@ def human_result(result, command, installed_version=None):
         # Context-fill reminder (issue #685)
         ctx_fill = result.get('context_fill') or {}
         if ctx_fill.get('enabled'):
-            lines.append('Bağlam doluluk hatırlatması: etkin (ilk eşik ' + str(ctx_fill.get('first_threshold', 150000)) +
+            info('Bağlam doluluk hatırlatması: etkin (ilk eşik ' + str(ctx_fill.get('first_threshold', 150000)) +
                          ', tekrar ' + str(ctx_fill.get('repeat_threshold', 75000)) + ' token)')
         elif ctx_fill.get('enabled') is False:
-            lines.append('Bağlam doluluk hatırlatması: kapalı')
+            info('Bağlam doluluk hatırlatması: kapalı')
         elif ctx_fill.get('status') == 'invalid':
             lines.append('Bağlam doluluk hatırlatması: ayar geçersiz (' + plain_text(ctx_fill.get('error', 'bilinmeyen hata')) +
                          '); ayar dosyasını kontrol edin.')
-        lines += env_override_lines(result.get('env_overrides'))
+        info(*env_override_lines(result.get('env_overrides')))
         if result.get('secrets_redacted'):
-            lines.append('Sır süzgeci ' + str(result['secrets_redacted']) + ' gizli bilgi eşleşmesini [REDACTED] olarak yazdı.')
+            info('Sır süzgeci ' + str(result['secrets_redacted']) + ' gizli bilgi eşleşmesini [REDACTED] olarak yazdı.')
         cov = result.get('receipt_coverage')
         if isinstance(cov, dict) and cov.get('total', 0) > 0:
             ratio = cov.get('ratio')
@@ -2224,15 +2240,15 @@ def human_result(result, command, installed_version=None):
             unobserved = cov.get('missing_no_observed_edit')
             unobserved_text = ('; ' + str(unobserved) + ' eksik oturumda düzenleme gözlenmedi'
                                if isinstance(unobserved, int) and unobserved > 0 else '')
-            lines.append('Oturum kaydı kapsamı: %' + str(pct) + ' (' + str(cov['covered']) + '/' + str(cov['total']) + ' oturum' + d7_text + ')'
+            info('Oturum kaydı kapsamı: %' + str(pct) + ' (' + str(cov['covered']) + '/' + str(cov['total']) + ' oturum' + d7_text + ')'
                          + unobserved_text)
         hermes_without_terminal = cov.get('hermes_without_terminal', 0) if isinstance(cov, dict) else 0
         if hermes_without_terminal > 0:
-            lines.append('Hermes: ' + str(hermes_without_terminal) +
+            info('Hermes: ' + str(hermes_without_terminal) +
                          ' oturumda son tur için kapanış sinyali gözlenmedi (oturum kaydı kapsamı dışında).')
         review = result.get('learning_review') or {}
         if review.get('pending') or review.get('missing_label') or review.get('empty_label'):
-            lines.append(learning_review_line(review) + ' İncelemek için ' + py_cmd + ' beyin.py learn --review')
+            info(learning_review_line(review) + ' İncelemek için ' + py_cmd + ' beyin.py learn --review')
         kf = result.get('knowledge_freshness')
         if isinstance(kf, dict) and kf.get('status') == 'unavailable':
             lines.append('Son bilgi damıtması: ölçülemedi (' + plain_text(kf.get('error') or 'hata') + '); daha sonra tekrar deneyin.')
@@ -2240,17 +2256,17 @@ def human_result(result, command, installed_version=None):
             if kf.get('last_distilled_at') is not None:
                 days = kf.get('days_ago', 0)
                 time_text = 'bugün' if days == 0 else ('1 gün önce' if days == 1 else str(days) + ' gün önce')
-                lines.append('Son bilgi damıtması: ' + time_text + ' (o tarihten beri ' + str(kf.get('receipts_since', 0)) + ' oturum kaydı)')
+                info('Son bilgi damıtması: ' + time_text + ' (o tarihten beri ' + str(kf.get('receipts_since', 0)) + ' oturum kaydı)')
             else:
-                lines.append('Son bilgi damıtması: henüz kavram notu damıtılmadı (toplam ' + str(kf.get('receipts_since', 0)) + ' oturum kaydı; çalıştıkça oluşur)')
+                info('Son bilgi damıtması: henüz kavram notu damıtılmadı (toplam ' + str(kf.get('receipts_since', 0)) + ' oturum kaydı; çalıştıkça oluşur)')
         gone = result.get('receipt_refs') or {}
         if gone.get('missing'):
-            lines.append(f"Oturum kayıtlarındaki yollar (bilgi): {gone['refs']} bağlantıdan {gone['missing']} tanesinin dosyası "
+            info(f"Oturum kayıtlarındaki yollar (bilgi): {gone['refs']} bağlantıdan {gone['missing']} tanesinin dosyası "
                          f"bulunamadı ({gone['receipts']} kayıtta). Not taşınmış, adı değişmiş ya da silinmiş olabilir; "
                          'eski kayıtlar değiştirilmez, bir şey yapmanıza gerek yok.')
         scheduled = result.get('scheduled_check') or {}
         if scheduled.get('status') == 'ok':
-            lines.append('Zamanlanmış denetim (bilgi): son kontrol ' + str(scheduled.get('age_hours', '?')) + ' saat önce, sağlıklı.')
+            info('Zamanlanmış denetim (bilgi): son kontrol ' + str(scheduled.get('age_hours', '?')) + ' saat önce, sağlıklı.')
         elif scheduled.get('status') in ('needs_attention', 'error'):
             # Its sync findings come from a sync this report does not run: name them, how to see them and how to clear the record.
             found = scheduled.get('issues') if isinstance(scheduled.get('issues'), dict) else {}
@@ -2262,7 +2278,7 @@ def human_result(result, command, installed_version=None):
                           else 'denetim tamamlanamadı') +
                          '. Ayrıntı için: ' + py_cmd + ' beyin.py ' + detail + '; düzelttikten sonra kaydı yenilemek için: ' +
                          py_cmd + ' beyin.py scheduled-check')
-        lines.extend(_thread_count_lines(scheduled.get('threads'), py_cmd + ' beyin.py'))
+        info(*_thread_count_lines(scheduled.get('threads'), py_cmd + ' beyin.py'))
         for conflict in result.get('instruction_conflicts', []):
             lines.append('Talimat çelişkisi: ' + plain_text(conflict['file']) + ' içinde V2 derleyici ifadesi var ("' +
                          plain_text(conflict.get('snippet', '')) + '"). Bu metin V3 ajan damıtmasıyla çelişiyor; eski derleyici talimatlarını kaldırın.')
@@ -2275,24 +2291,23 @@ def human_result(result, command, installed_version=None):
                          ('. ' + plain_text(row['hint']) if row.get('hint') else ''))
         additions = result.get('katman', {}).get('skill_ekleri', [])
         if additions:
-            lines.append('Yerel beceri ekleri (.agents/skills-local/): ' + ', '.join(
+            info('Yerel beceri ekleri (.agents/skills-local/): ' + ', '.join(
                 plain_text(row['skill']) + (' (beceri bulunamadı)' if row['yetim'] else '') for row in additions))
         other_hooks = result.get('katman', {}).get('diger_hooklar', [])
         if other_hooks:
-            lines.append('Başka kancalar (bilgi): ' + ', '.join(
+            info('Başka kancalar (bilgi): ' + ', '.join(
                 plain_text(row['file']) + ' ' + plain_text(row['event']) + ' (' + plain_text(row['handler']) + ')'
                 for row in other_hooks) + '. ' + plain_text(result['katman'].get('diger_hooklar_notu', '')))
         if result.get('skill_conflicts'):
             lines.append(skill_conflict_line(result['skill_conflicts'], py_cmd))
         if result.get('skill_copies_behind'):
-            lines.append('Kopyası geride kalan beceriler (bilgi): ' + ', '.join(plain_text(x) for x in result['skill_copies_behind']) +
-                         '. İstemciler eski metni okuyor olabilir; kasada açılan bir sonraki oturum eşitler, hemen eşitlemek için: ' +
-                         py_cmd + ' beyin.py skill-sync')
+            show('Kopyası geride kalan beceriler (bilgi): ' + ', '.join(plain_text(x) for x in result['skill_copies_behind']) +
+                         '. İstemciler eski metni okuyor olabilir. Eşitlemek için ' + py_cmd + ' beyin.py skill-sync çalıştırın.')
         if result.get('skill_unmanaged'):
-            lines.append('Beceri klasöründeki yönetilmeyen girdiler (bilgi): ' + ', '.join(plain_text(x) for x in result['skill_unmanaged']) +
+            info('Beceri klasöründeki yönetilmeyen girdiler (bilgi): ' + ', '.join(plain_text(x) for x in result['skill_unmanaged']) +
                          '; bir şey yapmanıza gerek yok.')
         if result.get('excluded_components'):
-            lines.append('Hariç tutulan bileşenler: ' + ', '.join(plain_text(x) for x in result['excluded_components']) + '.')
+            info('Hariç tutulan bileşenler: ' + ', '.join(plain_text(x) for x in result['excluded_components']) + '.')
         if result.get('pending_exclusions') or result.get('exclusions_pending'):
             lines.append('Hariç tutma değişikliği bekliyor (' + ', '.join(plain_text(x) for x in result.get('pending_exclusions', [])) +
                          '): daha yeni bir sürüme güncellenince uygulanır; aynı sürümde beyin.py update bunu uygulamaz. '
@@ -2335,11 +2350,11 @@ def human_result(result, command, installed_version=None):
                              ' beyin.py companion-compact" çalıştırmasını söyleyin; eski kayıtlar arşive taşınır, metin silinmez.')
         threads_size = (hygiene.get('files') or {}).get('Threads.md') or {}
         if threads_size.get('parked'):
-            lines.append(f'Beklemede (bilgi): Threads.md içinde {threads_size["parked"]} konu, {threads_size.get("parked_chars", "?")} '
+            info(f'Beklemede (bilgi): Threads.md içinde {threads_size["parked"]} konu, {threads_size.get("parked_chars", "?")} '
                          'karakter; açılışta gösterilmez, arşive taşınmaz.')
         storage = result.get('state_storage') or {}
         if storage.get('compact_suggested'):
-            lines.append('Yerel indeks (bilgi): ' + megabytes(storage['database_bytes']) + ' MB, bunun ' +
+            info('Yerel indeks (bilgi): ' + megabytes(storage['database_bytes']) + ' MB, bunun ' +
                          megabytes(storage['free_bytes']) + ' MB boş alan. Diske geri vermek için: ' +
                          py_cmd + ' beyin.py state-compact')
         rules_opening = result.get('companion_rules_opening') or {}
@@ -2385,9 +2400,12 @@ def human_result(result, command, installed_version=None):
                     lines.append(pinned_overflow(proj['pinned_omitted'], source))
         checked, total = rules_opening.get('project_rules_checked'), rules_opening.get('project_rules_total')
         if isinstance(checked, int) and isinstance(total, int) and checked < total:
-            lines.append(f'Proje Kurallar.md ölçümü ilk {checked} dosyayla sınırlı (bilgi): {total} dosyanın '
+            info(f'Proje Kurallar.md ölçümü ilk {checked} dosyayla sınırlı (bilgi): {total} dosyanın '
                          f'{total - checked} tanesi ölçülmedi.')
-        lines += companion_opening_lines(result.get('companion_opening'))
+        companion = result.get('companion_opening')
+        starved = isinstance(companion, dict) and companion.get('status') == 'warn'
+        for line in companion_opening_lines(companion):
+            (show if starved or line.startswith('Sabitlenmiş') else info)(line)
         lines += project_rule_diagnosis_lines(result.get('project_rule_diagnosis'))
         references = result.get('instruction_references') or {}
         if references.get('status') == 'unavailable':
@@ -2401,12 +2419,9 @@ def human_result(result, command, installed_version=None):
                          (' ve ' + str(more) + ' tane daha' if more > 0 else '') + '.')
         supersedes = result.get('supersedes') or {}
         lines += supersedes_lines(supersedes.get('dead'), supersedes.get('dead_count'), supersedes.get('dead_private_count'))
-        lines += privacy_summary_lines(result)
+        info(*privacy_summary_lines(result))
+        lines += remote_only_line((result.get('privacy') or {}).get('remote_only_notes'))
         boundary_report = result.get('boundary') or {}
-        boundary_lines = {
-            'parent_obsidian_index': 'Kök sınırı (bilgi): üst klasörde de bir .obsidian var; Obsidian üst klasörü açıp bu kasayı alt klasör sayabilir.',
-            'no_root_obsidian': 'Kök sınırı (bilgi): kasa kökünde .obsidian yok; Obsidian\'da tam olarak bu klasörü açın.',
-        }
         for finding in boundary_report.get('findings') or []:
             code = str(finding).split(':', 1)[0]
             if code == 'code_inside_vault':  # kasa_excluded: privacy_summary_lines names those folders
@@ -2417,8 +2432,8 @@ def human_result(result, command, installed_version=None):
             elif code == 'backup_artifacts':
                 lines.append('Kök sınırı (bilgi): kökte yedek ya da eşitleme kopyası var (' + ', '.join(plain_text(name) for name in boundary_report.get('backup_artifacts', [])[:5]) +
                              '); özel bir kopya taşıyor olabilir.')
-            elif code in boundary_lines:
-                lines.append(boundary_lines[code])
+            elif code == 'parent_obsidian_index':
+                lines.append('Kök sınırı (bilgi): üst klasörde de bir .obsidian var; Obsidian üst klasörü açıp bu kasayı alt klasör sayabilir.')
         review = result.get('review') or {}
         if review.get('due_count'):
             lines.append('Yeniden bakma tarihi gelen not (review_at, bilgi): ' + named_rows(
@@ -2430,42 +2445,43 @@ def human_result(result, command, installed_version=None):
                 review.get('invalid_private_count')) + '.')
         closed = result.get('closed_tasks') or {}
         if closed.get('closed_count'):
-            lines.append(str(closed.get('days', 30)) + ' günden eski kapalı görev tasks/ altında duruyor (bilgi, taşıma sizin kararınız): ' +
+            info(str(closed.get('days', 30)) + ' günden eski kapalı görev tasks/ altında duruyor (bilgi, taşıma sizin kararınız): ' +
                          named_rows([plain_text(entry['source']) + ' (' + str(entry['days_old']) + ' gün)' for entry in closed.get('closed') or []],
                                     closed['closed_count'], closed.get('closed_private_count')) + '.')
         cap = result.get('word_cap') or {}
         if cap.get('over_count'):
-            lines.append('Kelime tavanını (' + str(cap['cap']) + ') aşan not (bilgi): ' + named_rows(
+            info('Kelime tavanını (' + str(cap['cap']) + ') aşan not (bilgi): ' + named_rows(
                 [plain_text(entry['file']) + ' (' + str(entry['words']) + ' kelime)' for entry in cap.get('over') or []],
                 cap['over_count'], cap.get('over_private_count')) + '.')
         promo = result.get('promotion') or {}
         if promo.get('hot'):
-            lines.append('Sıcak klasörler (son ' + str(promo.get('window_days', 30)) + ' gün dokunma): ' +
+            info('Sıcak klasörler (son ' + str(promo.get('window_days', 30)) + ' gün dokunma): ' +
                          ', '.join(plain_text(entry['folder']) + ' (' + str(entry['touches']) + ')' for entry in promo['hot'][:3]))
         if promo.get('cold'):
-            lines.append('Soğuk klasörler (terfi kararı sizin): ' +
+            info('Soğuk klasörler (terfi kararı sizin): ' +
                          ', '.join(plain_text(entry['folder']) + ' (' + str(entry['days_quiet']) + ' gün)' for entry in promo['cold'][:3]))
         waiting = [entry for entry in (result.get('inbox') or {}).get('folders') or []
                    if entry.get('attention') or entry.get('error')]
         if waiting:
-            lines.append('Gelen kutusunda bekleyen (bilgi, işleme kararı sizin): ' + ', '.join(
+            (show if any(entry.get('error') for entry in waiting) else info)(
+                'Gelen kutusunda bekleyen (bilgi, işleme kararı sizin): ' + ', '.join(
                 plain_text(entry['folder']) + (' (okunamadı: ' + plain_text(entry['error']) + ')' if entry.get('error') else
                                                ' (' + str(entry['notes']) + ' not, en eskisi ' + str(entry['oldest_days']) + ' gün)')
                 for entry in waiting[:3]) + (' ve ' + str(len(waiting) - 3) + ' klasör daha' if len(waiting) > 3 else '') + '.')
         parallel = result.get('parallel_sessions') or {}
         if parallel.get('enabled'):
-            lines.append('Paralel oturum bildirimi: açık (son 45 dakikada etkin ' + str(parallel.get('active', 0)) + ' oturum işareti)')
+            info('Paralel oturum bildirimi: açık (son 45 dakikada etkin ' + str(parallel.get('active', 0)) + ' oturum işareti)')
         elif parallel.get('valid') is False:
             lines.append('parallel-sessions.json geçersiz; paralel oturum bildirimi kapalı sayılıyor, dosyayı kontrol edin.')
         dedupe = result.get('context_dedupe') or {}
         if dedupe.get('enabled'):
-            lines.append('Oturum içi tekrar önleme: açık (' + str(dedupe.get('sessions', 0)) + ' oturum defteri)')
+            info('Oturum içi tekrar önleme: açık (' + str(dedupe.get('sessions', 0)) + ' oturum defteri)')
         elif dedupe.get('valid') is False:
             lines.append('context-dedupe.json geçersiz; oturum içi tekrar önleme kapalı sayılıyor, dosyayı kontrol edin.')
         usage = result.get('note_usage') or {}
         if isinstance(usage, dict) and usage.get('tracked', 0) > 0:
             totals = usage.get('feedback_totals', {})
-            lines.append(
+            info(
                 f"Not kullanım takibi: {usage.get('tracked', 0)} kayıt, "
                 f"{usage.get('dead_weight_count', 0)} hiç kullanılmayan not, "
                 f"geri bildirim [faydalı: {totals.get('ok', 0)}, yanlış: {totals.get('wrong', 0)}, eskimiş: {totals.get('stale', 0)}]"
@@ -2484,7 +2500,7 @@ def human_result(result, command, installed_version=None):
                     steps.append('incelemek için: ' + py_cmd + ' beyin.py mutation-queue --list' +
                                  (' --status ' + reviewed[0] if len(reviewed) == 1 else '') +
                                  '; inceledikten sonra kayıt kimliğiyle --retry ya da --dismiss')
-            lines.append('Çevrimdışı işlem kuyruğu: ' + ('açık' if queue.get('enabled') else 'kapalı') +
+            (show if _queue_needs_action(queue) else info)('Çevrimdışı işlem kuyruğu: ' + ('açık' if queue.get('enabled') else 'kapalı') +
                          (' (kuyruk dosyası okunamadı)' if queue.get('status') == 'invalid' else
                           ' (' + str(queue.get('pending_count', 0)) + ' bekleyen, ' + str(queue.get('conflict_count', 0)) +
                           ' çakışma, ' + str(queue.get('failed_count', 0)) + ' başarısız)') +
@@ -2493,7 +2509,7 @@ def human_result(result, command, installed_version=None):
         if devices.get('valid') is False:
             lines.append('devices.json geçersiz; çoklu cihaz düzeni kapalı sayılıyor, dosyayı kontrol edin.')
         elif devices.get('enabled'):
-            lines.append('Çoklu cihaz: ' + plain_text(devices.get('level')) +
+            info('Çoklu cihaz: ' + plain_text(devices.get('level')) +
                          (' / ' + plain_text(devices['phone_sync']) if devices.get('phone_sync') else ''))
             stash_count = devices.get('stash_count')
             if isinstance(stash_count, int) and not isinstance(stash_count, bool) and stash_count > 0:
@@ -2523,7 +2539,8 @@ def human_result(result, command, installed_version=None):
                     lines.append('Çoklu cihaz uyarısı: .gitattributes içinde eksik kurallar var (' +
                                  ', '.join(missing) + '); önerilen kuralları ekleyin (bkz. ' + DOCS_URL + 'MULTI-MACHINE.md).')
         index_scope = result.get('index_exclusions') or {}
-        lines += index_exclusion_lines(index_scope)
+        broken = index_scope.get('error') or index_scope.get('status') == 'unavailable'
+        (show if broken else info)(*index_exclusion_lines(index_scope))
         hint = index_scope.get('vendored_hint') or {}
         if hint.get('notes'):
             more = len(hint.get('dirs') or []) - 3
@@ -2548,9 +2565,9 @@ def human_result(result, command, installed_version=None):
         lines += receipt_line_endings_lines(result.get('receipt_line_endings'))
         backup = result.get('backup') or {}
         if backup.get('status') == 'remote_configured':
-            lines.append('Yedek (bilgi): Git uzak adresi ayarlı; güncel ve geri yüklenebilir ikinci kopya doğrulanmadı. ' + DOCS_URL + 'BACKUP.md')
+            info('Yedek (bilgi): Git uzak adresi ayarlı; güncel ve geri yüklenebilir ikinci kopya doğrulanmadı. ' + DOCS_URL + 'BACKUP.md')
         elif backup:
-            lines.append('Yedek (bilgi): Bu kasanın ikinci kopyası doğrulanamadı; başka yolla aldığınız yedek burada görünmez. Disk arızasına karşı ayrı bir kopya tutun. Nasıl yapılır: ' + DOCS_URL + 'BACKUP.md')
+            info('Yedek (bilgi): Bu kasanın ikinci kopyası doğrulanamadı; başka yolla aldığınız yedek burada görünmez. Disk arızasına karşı ayrı bir kopya tutun. Nasıl yapılır: ' + DOCS_URL + 'BACKUP.md')
 
         paths = result.get('hook_paths') or {}
         for row in paths.get('missing') or []:
@@ -2610,14 +2627,6 @@ def human_result(result, command, installed_version=None):
                          ', '.join(plain_text(name) for name in tracked.get('tracked', [])) +
                          '. Her makinenin kendi yedeğini koruyarak bu rehberi inceleyin, otomatik değişiklik yapılmadı: ' +
                          DOCS_URL + 'MULTI-MACHINE.md')
-        elif tracked.get('status') == 'skipped':
-            skip_reasons = {
-                'not_git_repository': 'Bu klasör bir Git deposu değil; ek bir işlem gerekmiyor.',
-                'not_worktree': 'Bu klasör bir Git çalışma alanı değil; ek bir işlem gerekmiyor.',
-                'git_unavailable': 'Bu bilgisayarda Git bulunamadı; ek bir işlem gerekmiyor.',
-            }
-            lines.append('Git kontrolü (bilgi): ' + skip_reasons.get(
-                tracked.get('reason'), 'Bu klasörde Git kontrolü uygulanmadı; ek bir işlem gerekmiyor.'))
         elif tracked.get('status') == 'unavailable':
             unavail_reasons = {
                 'sparse_checkout_or_index': 'Kısmi Git çalışma alanı olduğu için kurulum dosyaları denetlenemedi; sorun yaşıyorsanız Git ayarlarını kontrol edin.',
@@ -2644,12 +2653,19 @@ def human_result(result, command, installed_version=None):
             lines.append('Proje kapsamları (.beyin-projects.json) dikkat gerektiriyor: ' + '; '.join(details) +
                          '. Düzenlemek veya temizlemek için: ' + py_cmd + ' beyin.py project-scope prune')
         if attention_count > 0:
-            lines.append('Ajanınıza "beyin doktor" diyerek ayrıntıyı inceletebilirsiniz.')
-        return '\n'.join(lines + update_lines(result.get('updates', {})))
+            info('Ajanınıza "beyin doktor" diyerek ayrıntıyı inceletebilirsiniz.')
+        updates = update_lines(result.get('updates', {}))
+        lines += updates
+        quiet.update(row for row in updates if not row.startswith(('Yeni sürüm: ', 'Güncellemek için: ', 'Tamamlanmamış ')))
+        if brief and 'project_rule_diagnosis' not in result:  # doctor --query asked for that part
+            lines = [line for line in lines if line not in quiet]
+            if attention_count or len(lines) > len(opening):
+                lines.append('Tüm ayrıntılar için: ' + py_cmd + ' beyin.py doctor --human')
+        return '\n'.join(lines)
     if status == 'recovery_required':
         return '\n'.join(update_lines(result))
     if result.get('verification') == 'metadata_only':
-        return '\n'.join(update_lines(result) + ['Yalniz surum bilgisi kontrol edildi; paket kurulumu denenmedi.'])
+        return '\n'.join(update_lines(result) + ['Yalnız sürüm bilgisi kontrol edildi; paket kurulumu denenmedi.'])
     if command == 'update' and status == 'plan':
         lines = [f"Güncelleme önizlemesi {result['current_version']} -> {result['version']}"]
         rebind = result.get('rebind')
@@ -2678,12 +2694,12 @@ def human_result(result, command, installed_version=None):
         return '\n'.join(lines)
     if status == 'updated':
         changed = result.get('from_version') != result['version']
-        message = ('Beyin guncellendi: ' + str(result.get('from_version', installed_version or '?')) + ' -> ' + str(result['version'])
-                   if changed else 'Beyin onarildi; surum ayni: ' + str(result['version']))
+        message = ('Beyin güncellendi: ' + str(result.get('from_version', installed_version or '?')) + ' -> ' + str(result['version'])
+                   if changed else 'Beyin onarıldı; sürüm aynı: ' + str(result['version']))
         rebound = result.get('rebound')
         if isinstance(rebound, dict):  # update --rebind-state
-            message += ('\nKayitlar bu klasore baglandi: ' + plain_text(rebound.get('from')) + ' -> ' + plain_text(rebound.get('to')) +
-                        ('\nEski dizinin yedegi: ' + plain_text(rebound['backup']) if rebound.get('backup') else ''))
+            message += ('\nKayıtlar bu klasöre bağlandı: ' + plain_text(rebound.get('from')) + ' -> ' + plain_text(rebound.get('to')) +
+                        ('\nEski dizinin yedeği: ' + plain_text(rebound['backup']) if rebound.get('backup') else ''))
         launcher = result.get('launcher')
         if isinstance(launcher, dict) and launcher.get('message'):  # the `beyin` command of a moved vault
             message += '\n' + plain_text(launcher['message'])
@@ -2692,8 +2708,8 @@ def human_result(result, command, installed_version=None):
         restored = result.get('restored_changed')
         if isinstance(restored, dict):  # update --restore-changed
             if restored.get('files'):
-                message += ('\nKurulumdaki haline dondu: ' + ', '.join(plain_text(name) for name in restored['files']) +
-                            '. Sizin degistirdiginiz hali duruyor: ' + plain_text(restored.get('folder', '')))
+                message += ('\nKurulumdaki haline döndü: ' + ', '.join(plain_text(name) for name in restored['files']) +
+                            '. Sizin değiştirdiğiniz hali duruyor: ' + plain_text(restored.get('folder', '')))
             if restored.get('put_back'):
                 message += '\nSilinmisti, geri kondu: ' + ', '.join(plain_text(name) for name in restored['put_back'])
 
@@ -2703,106 +2719,106 @@ def human_result(result, command, installed_version=None):
         steps = result.get('after_update_steps') or []
         privacy = [step for step in steps if is_privacy_step(step)]
         for step in privacy:  # before everything else: it says what may already have left the vault
-            message += '\nGizlilik duzeltmesi: ' + step_text(step)
+            message += '\nGizlilik düzeltmesi: ' + step_text(step)
         if changed:
-            message += '\nBu surumde neler degisti: ' + release_notes_url(result)
+            message += '\nBu sürümde neler değişti: ' + release_notes_url(result)
         others = [step for step in steps if step not in privacy]
         if others:
-            message += '\n' + '\n'.join(['Guncelleme sonrasi adimlar:'] + ['  - ' + step_text(step) for step in others])
+            message += '\n' + '\n'.join(['Güncelleme sonrası adımlar:'] + ['  - ' + step_text(step) for step in others])
         if result.get('removed'):
-            message += '\nHaric tutulan ya da artik kullanilmayan dosyalar kaldirildi: ' + ', '.join(result['removed']) + '.'
+            message += '\nHariç tutulan ya da artık kullanılmayan dosyalar kaldırıldı: ' + ', '.join(result['removed']) + '.'
         if result.get('preserved_excluded'):
-            message += '\nHaric tutulan ya da artik kullanilmayan, ancak degistirilmis dosyalar korundu: ' + ', '.join(result['preserved_excluded']) + '.'
+            message += '\nHariç tutulan ya da artık kullanılmayan, ancak değiştirilmiş dosyalar korundu: ' + ', '.join(result['preserved_excluded']) + '.'
         if result.get('orphaned_legacy_state'):
-            message += ('\nYarida kesilmis ' + str(len(result['orphaned_legacy_state'])) + ' V2 flush kaydi var (durumu inflight,'
-                        ' yazan surec artik calismiyor); engel sayilmadi, dosyalara dokunulmadi.'
-                        ' O oturumlarin ozeti daily/ altina yazilmamis olabilir.')
+            message += ('\nYarıda kesilmiş ' + str(len(result['orphaned_legacy_state'])) + ' V2 flush kaydı var (durumu inflight,'
+                        ' yazan süreç artık çalışmıyor); engel sayılmadı, dosyalara dokunulmadı.'
+                        ' O oturumların özeti daily/ altına yazılmamış olabilir.')
         if result.get('stale_legacy_locks'):
-            message += ('\nSahipsiz kalmis ' + str(len(result['stale_legacy_locks'])) + ' V2 kilit klasoru var (prompt_count.*.lock,'
-                        ' sekiz gunden eski); engel sayilmadi, dokunulmadi.')
+            message += ('\nSahipsiz kalmış ' + str(len(result['stale_legacy_locks'])) + ' V2 kilit klasörü var (prompt_count.*.lock,'
+                        ' sekiz günden eski); engel sayılmadı, dokunulmadı.')
     elif status == 'available':
-        message = ('Yeni surum var: ' + str(result.get('current_version', '?')) + ' -> ' + str(result['version']) +
-                   '\nBu surumde neler degisti: ' + release_notes_url(result) +
-                   '\nGuncellemek icin: ' + python_command() + ' beyin.py update')
+        message = ('Yeni sürüm var: ' + str(result.get('current_version', '?')) + ' -> ' + str(result['version']) +
+                   '\nBu sürümde neler değişti: ' + release_notes_url(result) +
+                   '\nGüncellemek için: ' + python_command() + ' beyin.py update')
     elif status == 'noop':
-        message = 'Beyin guncel: ' + str(result.get('version', installed_version or '?'))
+        message = 'Beyin güncel: ' + str(result.get('version', installed_version or '?'))
     elif status == 'dismissed':
-        message = 'Bu surumun oturum bildirimi susturuldu: ' + result['version']
+        message = 'Bu sürümün oturum bildirimi susturuldu: ' + result['version']
     elif status in ('uninstalled', 'rolled_back'):
-        message = ('Kurulum geri alindi: Beyin bu klasorden kaldirildi. Notlariniz duruyor.\nYeniden kurmak icin: ' + INSTALL_URL +
+        message = ('Kurulum geri alındı: Beyin bu klasörden kaldırıldı. Notlarınız duruyor.\nYeniden kurmak için: ' + INSTALL_URL +
                    ('\n' + kept_state_text(result['state_folder']) if result.get('state_folder') else '')
-                   if status == 'uninstalled' else 'Onceki surume donuldu: ' + str(result.get('version', '?')))
+                   if status == 'uninstalled' else 'Önceki sürüme dönüldü: ' + str(result.get('version', '?')))
         kapi = result.get('kapi') if isinstance(result.get('kapi'), dict) else {}
         if kapi.get('hooks') or kapi.get('skills'):
-            message += '\nKapi da istemcilerden kaldirildi.'
+            message += '\nKapı da istemcilerden kaldırıldı.'
         if kapi.get('kept'):
-            message += '\nKapidan geride kalan dosyalar: ' + ', '.join(plain_text(name) for name in kapi['kept'])
+            message += '\nKapıdan geride kalan dosyalar: ' + ', '.join(plain_text(name) for name in kapi['kept'])
         if result.get('notice'):  # the hooks that came back name a folder the vault has left
             message += '\n' + plain_text(result['notice'])
         if result.get('kept_user_text'):
-            message += '\nKendi eklediginiz satirlar bu dosyalarda kaldi: ' + ', '.join(
+            message += '\nKendi eklediğiniz satırlar bu dosyalarda kaldı: ' + ', '.join(
                 plain_text(name) for name in result['kept_user_text'])
         if result.get('kept_conflicts'):
-            message += ('\nYarim kalan islemden sonra degismis oldugu icin dokunulmayan dosyalar: ' +
+            message += ('\nYarım kalan işlemden sonra değişmiş olduğu için dokunulmayan dosyalar: ' +
                         ', '.join(plain_text(name) for name in result['kept_conflicts']) +
-                        '. Islem kaydi state klasorunde saklandi: ' + plain_text(str(result.get('abandoned_journal', ''))))
+                        '. İşlem kaydı state klasöründe saklandı: ' + plain_text(str(result.get('abandoned_journal', ''))))
         if result.get('memory_left_in'):
             folder = plain_text(result['memory_left_in'])
-            message += ('\nHafiza su klasorde duruyor, ama kasa eski yerini gosteriyor: ' + folder +
-                        '. Baglamak icin kurucuyu --state "' + folder + '" ile calistir.')
+            message += ('\nHafıza şu klasörde duruyor, ama kasa eski yerini gösteriyor: ' + folder +
+                        '. Bağlamak için kurucuyu --state "' + folder + '" ile çalıştır.')
         message += search_index_left_line(result)
     elif status == 'recovered':
-        message = ('Yarim kalan islem kurtarildi. Surum: ' + str(result.get('version', '?')) +
+        message = ('Yarım kalan işlem kurtarıldı. Sürüm: ' + str(result.get('version', '?')) +
                    search_index_left_line(result))
     elif command == 'context':
         records = result.get('records', [])
         message = '\n\n'.join(plain_text(r.get('source', '')) + '\n' + terminal_text(r.get('text', ''))
-                                for r in records) or 'Eslesen kaynak bulunamadi.'
+                                for r in records) or 'Eşleşen not bulunamadı. Daha az sözcükle ya da notun başlığıyla yeniden arayın.'
         if result.get('hint'):
             message += '\n' + plain_text(result['hint'])
     elif command == 'project-scope':
         action = result.get('action', 'list')
         if action == 'list':
             if result.get('status') == 'absent':
-                return 'Proje kapsamlari (.beyin-projects.json) bulunamadi.'
+                return 'Proje kapsamları (.beyin-projects.json) bulunamadı.'
             if result.get('error'):
-                return 'Proje kapsamlari (.beyin-projects.json) gecersiz: ' + plain_text(result['error'])
-            lines = ['Proje kapsamlari (.beyin-projects.json):']
+                return 'Proje kapsamları (.beyin-projects.json) geçersiz: ' + plain_text(result['error'])
+            lines = ['Proje kapsamları (.beyin-projects.json):']
             folders = result.get('folders', {})
             missing = set(result.get('missing_folders', []))
             for f, p in sorted(folders.items()):
-                extra = ' (kasada bulunamadi)' if f in missing else ''
+                extra = ' (kasada bulunamadı)' if f in missing else ''
                 lines.append('  ' + plain_text(f) + ' -> ' + plain_text(p) + extra)
             for f in result.get('missing_folders', []):
                 if f not in folders:
-                    lines.append('  ' + plain_text(f) + ' (kasada bulunamadi)')
+                    lines.append('  ' + plain_text(f) + ' (kasada bulunamadı)')
             # Skipped entries (#419): named here, closed to every project until fixed.
             for entry in result.get('invalid_entries', []) + result.get('duplicate_folders', []):
-                lines.append('  ' + plain_text(entry) + ' (atlandi)')
+                lines.append('  ' + plain_text(entry) + ' (atlandı)')
             shared = result.get('shared_unscoped')
             if shared and result.get('shared_unscoped_effective') is False:
-                lines.append('  shared_unscoped: kapali (atlanan girdiler duzeltilene kadar)')
+                lines.append('  shared_unscoped: kapalı (atlanan girdiler düzeltilene kadar)')
             else:
-                lines.append('  shared_unscoped: ' + ('acik' if shared else 'kapali'))
+                lines.append('  shared_unscoped: ' + ('açık' if shared else 'kapalı'))
             return '\n'.join(lines)
         elif action == 'add':
             # add is the only command that changes shared_unscoped (#607): show the saved value.
-            return ('Klasor proje kapsamina eklendi: ' + plain_text(result.get('folder', '')) + ' -> ' +
+            return ('Klasör proje kapsamına eklendi: ' + plain_text(result.get('folder', '')) + ' -> ' +
                     plain_text(result.get('project', '')) +
-                    '\n  shared_unscoped: ' + ('acik' if result.get('shared_unscoped') else 'kapali'))
+                    '\n  shared_unscoped: ' + ('açık' if result.get('shared_unscoped') else 'kapalı'))
         elif action == 'remove':
-            return 'Klasor proje kapsamindan cikarildi: ' + plain_text(result.get('folder', ''))
+            return 'Klasör proje kapsamından çıkarıldı: ' + plain_text(result.get('folder', ''))
         elif action == 'prune':
             pruned = result.get('pruned', [])
             if not pruned:
-                return 'Temizlenecek eksik klasor bulunmadi; tum klasorler kasada mevcut.'
+                return 'Temizlenecek eksik klasör bulunmadı; tüm klasörler kasada mevcut.'
             invalid = result.get('pruned_invalid', [])
             if not invalid:
-                return 'Kasada bulunmayan ' + str(len(pruned)) + ' klasor kapsamdan cikarildi: ' + ', '.join(plain_text(f) for f in pruned)
+                return 'Kasada bulunmayan ' + str(len(pruned)) + ' klasör kapsamdan çıkarıldı: ' + ', '.join(plain_text(f) for f in pruned)
             # An entry the scope reader skipped (#419) is named with the reason it was skipped.
-            lines = [str(len(pruned)) + ' girdi kapsamdan cikarildi:']
-            lines += ['  ' + plain_text(entry) + ' (gecersiz)' for entry in invalid]
-            lines += ['  ' + plain_text(f) + ' (kasada bulunamadi)' for f in result.get('pruned_missing', [])]
+            lines = [str(len(pruned)) + ' girdi kapsamdan çıkarıldı:']
+            lines += ['  ' + plain_text(entry) + ' (geçersiz)' for entry in invalid]
+            lines += ['  ' + plain_text(f) + ' (kasada bulunamadı)' for f in result.get('pruned_missing', [])]
             return '\n'.join(lines)
     elif command == 'bridge':
         status = result.get('status')
@@ -2823,20 +2839,20 @@ def human_result(result, command, installed_version=None):
                 lines.append('  Sağlayıcı köprüsü önerisi: ' + plain_text(cmd))
             return '\n'.join(lines)
         if status == 'installed':
-            lines = ['Global kopru kuruldu (' + harness + '):']
+            lines = ['Global köprü kuruldu (' + harness + '):']
             if result.get('hook_file'):
-                lines.append('  Hook ayari: ' + plain_text(result['hook_file']))
+                lines.append('  Hook ayarı: ' + plain_text(result['hook_file']))
             if result.get('gemini_md'):
-                lines.append('  Global yonerge: ' + plain_text(result['gemini_md']))
+                lines.append('  Genel yönerge: ' + plain_text(result['gemini_md']))
             if result.get('gemini_md_manual_cleanup'):
                 lines.append('  GEMINI.md elle temizlenmeli: ' + plain_text(result['gemini_md_manual_cleanup']) +
                              ' (eşi olmayan köprü işareti ya da eski vault satırı; dosyaya dokunulmadı)')
             if result.get('project_roots'):
-                lines.append('  Kapsanan proje kokleri: ' + ', '.join(plain_text(r) for r in result['project_roots']))
+                lines.append('  Kapsanan proje kökleri: ' + ', '.join(plain_text(r) for r in result['project_roots']))
             if result.get('replaced_owner'):
-                lines.append('Baska bir kasaya ait kopru ezildi (' + plain_text(result['replaced_owner']) + '); .bak yedegi alindi.')
+                lines.append('Başka bir kasaya ait köprü ezildi (' + plain_text(result['replaced_owner']) + '); .bak yedeği alındı.')
             else:
-                lines.append('Mevcut kullanici ayarlari korundu; .bak yedegi alindi.')
+                lines.append('Mevcut kullanıcı ayarları korundu; .bak yedeği alındı.')
             return '\n'.join(lines)
         elif status == 'uninstalled':
             if harness == 'openbot':
@@ -2850,21 +2866,21 @@ def human_result(result, command, installed_version=None):
                 lines.append('  Kaldırılan öğe sayısı: ' + str(result.get('removed_count', 0)))
                 lines.append('Kullanıcıya ait talimat ve skill dosyaları korundu.')
                 return '\n'.join(lines)
-            lines = ['Global kopru kaldirildi (' + harness + '):']
+            lines = ['Global köprü kaldırıldı (' + harness + '):']
             if result.get('hook_file'):
-                lines.append('  Hook ayari: ' + plain_text(result['hook_file']))
-            lines.append('  Kaldirilan kopru girdisi sayisi: ' + str(result.get('removed_count', 0)))
+                lines.append('  Hook ayarı: ' + plain_text(result['hook_file']))
+            lines.append('  Kaldırılan köprü girdisi sayısı: ' + str(result.get('removed_count', 0)))
             if result.get('gemini_md_manual_cleanup'):
                 lines.append('  GEMINI.md elle temizlenmeli: ' + plain_text(result['gemini_md_manual_cleanup']) +
                              ' (eşi olmayan köprü işareti ya da eski vault satırı; dosyaya dokunulmadı)')
-            lines.append('Kullaniciya ait diger ayarlar korundu.')
+            lines.append('Kullanıcıya ait diğer ayarlar korundu.')
             return '\n'.join(lines)
     else:
         message = ('\n'.join(sync_lines(result)) if command in ('sync', 'recover-views') and status else
-                   'Islem sonucu: ' + str(status or 'tamamlandi'))
+                   'İşlem sonucu: ' + str(status or 'tamamlandı'))
         if command in ('sync', 'recover-views'):
             if result.get('recovered_views'):
-                recovered_lines = ['Cakisan receipt gorunumleri arsivlendi ve yeniden uretildi:']
+                recovered_lines = ['Çakışan receipt görünümleri arşivlendi ve yeniden üretildi:']
                 for item in result['recovered_views']:
                     recovered_lines.append('  - ' + plain_text(item['source']) + ' -> ' + plain_text(item['archive']))
                 message = '\n'.join([message] + recovered_lines)
@@ -2874,7 +2890,7 @@ def human_result(result, command, installed_version=None):
                                 (remote_only_line(result['remote_only_notes'].get('count'), result['remote_only_notes'].get('sources') or ())
                                  if command == 'sync' and isinstance(result.get('remote_only_notes'), dict) else []) +
                                 supersedes_lines(result.get('supersedes_issues'), result.get('supersedes_issue_count')) +
-                                homepage_lines(result.get('workspace_homepages'), 'py -3' if sys.platform == 'win32' else 'python3') +
+                                homepage_lines(result.get('workspace_homepages'), python_command()) +
                                 (passage_cache_lines(result['passages']) if command == 'sync' and
                                  isinstance(result.get('passages'), dict) else []))
     if command == 'skill-sync' and status == 'off' and result.get('note'):
@@ -2889,15 +2905,15 @@ def human_result(result, command, installed_version=None):
     if result.get('trust_review_required'):
         message += '\n' + trust_review_line(result.get('trust_review_files'))
     if result.get('view_conflicts'):
-        message += '\nReceipt gorunumleri korundu: ' + ', '.join(plain_text(c['source']) for c in result['view_conflicts']) + '. Kurtarma: beyin.py sync --recover-views'
+        message += '\nReceipt görünümleri korundu: ' + ', '.join(plain_text(c['source']) for c in result['view_conflicts']) + '. Kurtarma: beyin.py sync --recover-views'
     return message
 
 
 # Hook definition file -> the step its client needs before the new hooks run (SETUP-V3.md step 5).
 TRUST_REVIEW = {
-    '.codex/hooks.json': 'Codex: /hooks guven incelemesi',
+    '.codex/hooks.json': 'Codex: /hooks (masaüstünde Settings > Hooks) güven incelemesi',
     '.kiro/hooks/beyin-v3.json': 'Kiro: Agent Hooks paneli veya CLI /hooks incelemesi',
-    '.agents/hooks.json': 'Antigravity: vault klasorune guven',
+    '.agents/hooks.json': 'Antigravity: vault klasörüne güven',
     '.claude/settings.local.json': 'Claude Code: ek inceleme yok',
 }
 
@@ -2906,17 +2922,17 @@ def trust_review_line(files):
     """Name only the clients whose hook definitions changed; an older updater gives no list."""
     changed = [name for name in TRUST_REVIEW if name in (files or ())]
     if not changed:
-        return 'Hook tanimi degisti: kullandigin istemcide guven incelemesini tamamla ve yeni oturum ac.'
-    return ('Hook tanimi degisti (' + ', '.join(changed) + '). ' +
-            '; '.join(TRUST_REVIEW[name] for name in changed) + '. Ardindan yeni oturum ac.')
+        return 'Hook tanımı değişti: kullandığın istemcide güven incelemesini tamamla ve yeni oturum aç.'
+    return ('Hook tanımı değişti (' + ', '.join(changed) + '). ' +
+            '; '.join(TRUST_REVIEW[name] for name in changed) + '. Ardından yeni oturum aç.')
 
 
-_RECOVERY_REQUIRED_HINT = ('Tamamlanmamis guncelleme veya geri alma var; Beyin dosyalari iki surum arasinda kalmis olabilir. '
-                           'Kurtarmak icin: beyin.py recover')
+_RECOVERY_REQUIRED_HINT = ('Tamamlanmamış güncelleme veya geri alma var; Beyin dosyaları iki sürüm arasında kalmış olabilir. '
+                           'Kurtarmak için: beyin.py recover')
 
 
-_MISSING_FILES_HINT = ("Kasadaki .claude/scripts klasorunde Beyin dosyalari eksik. Geri getirmek icin resmi paketin kurucusunu "
-                       "(scripts/install_v3.py) ayni --vault ve --state ile calistirin; notlariniza dokunmaz.")
+_MISSING_FILES_HINT = ("Kasadaki .claude/scripts klasöründe Beyin dosyaları eksik. Geri getirmek için resmi paketin kurucusunu "
+                       "(scripts/install_v3.py) aynı --vault ve --state ile çalıştırın; notlarınıza dokunmaz.")
 
 
 def is_privacy_step(step):
@@ -2999,14 +3015,14 @@ def read_runtime_pin(vault):
     import stat
     path = os.path.join(vault, '.beyin-runtime.json')
     if not stat.S_ISREG(os.stat(path).st_mode):
-        raise OSError('.beyin-runtime.json normal bir dosya degil')
+        raise OSError('.beyin-runtime.json normal bir dosya değil')
     descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0))
     with open(descriptor, 'rb') as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise OSError('.beyin-runtime.json normal bir dosya degil')
+            raise OSError('.beyin-runtime.json normal bir dosya değil')
         data = stream.read(RUNTIME_PIN_BYTES + 1)
     if len(data) > RUNTIME_PIN_BYTES:
-        raise ValueError('.beyin-runtime.json beklenenden buyuk')
+        raise ValueError('.beyin-runtime.json beklenenden büyük')
     try:
         return json.loads(data.decode('utf-8-sig'))
     except RecursionError:  # as beyin_v3.load_json: nesting past the decoder's limit is malformed JSON
@@ -3130,7 +3146,7 @@ def _leading_values(argv):
                 break  # a flag without its value: argparse reports it
             value = argv[i]
         if not value:
-            raise UsageError(flag + ' bos olamaz.')
+            raise UsageError(flag + ' boş olamaz.')
         values[flag] = value
         i += 1
     return values, short_json + argv[i:]
@@ -3165,9 +3181,9 @@ def _refuse_other_vaults_state(cli, vault, state):
                 if str(exc) == 'runtime belongs to another vault':
                     mine = False
     if mine is False:
-        raise ValueError('Bu state klasoru baska bir kasaya ait, hicbir sey yazilmadi: ' + str(state) +
-                         '. Kasa tasindiysa kurucuyu ayni --state ve --rebind-state ile calistirin; degilse bos '
-                         'bir klasor ya da bu kasanin klasorunu verin.')
+        raise ValueError('Bu state klasörü başka bir kasaya ait, hiçbir şey yazılmadı: ' + str(state) +
+                         '. Kasa taşındıysa kurucuyu aynı --state ve --rebind-state ile çalıştırın; değilse boş '
+                         'bir klasör ya da bu kasanın klasörünü verin.')
 
 
 def _known_command(cli, name):
@@ -3183,20 +3199,23 @@ def _known_command(cli, name):
 
 # `--help`: what a person uses from day to day. `--help --tum` lists every command.
 _EVERYDAY = (
-    ('doctor', 'doctor', 'Bir sorun var mı, sıradaki adım ne?'),
-    ('sync', 'sync', 'Notları yeniden oku'),
-    ('context', 'context "aradığım konu"', 'Notlarda ara'),
-    ('recap', 'recap', 'Bugün ne yapıldığını özetle'),
+    ('context', 'ara "aradığım konu"', 'Notlarda ara'),
+    ('recap', 'bugün', 'Bugün ne yapıldığını özetle'),
+    ('sync', 'eşitle', 'Notları yeniden oku'),
+    ('doctor', 'doktor', 'Bir sorun var mı, sıradaki adım ne?'),
     ('web', 'web ac', 'Notları tarayıcıda göster'),
     ('yakala', 'yakala --help', 'Video, makale ya da dosyayı gelen kutusuna al'),
     ('kapi', 'kapi --help', 'Başka proje klasörlerini bu beyne bağla'),
     ('launcher', 'launcher', 'Her klasörden çalışan `beyin` komutunun durumu'),
-    ('preferences', 'preferences', 'Ayarları göster ya da değiştir'),
-    ('update', 'update', 'Yeni sürüme geç'),
+    ('preferences', 'ayarlar', 'Ayarları göster ya da değiştir'),
+    ('update', 'güncelle', 'Yeni sürüme geç'),
     ('rollback', 'rollback', 'Son güncellemeyi geri al'),
     ('recover', 'recover', 'Yarıda kalan güncellemeyi tamamla'),
     ('kaldir', 'kaldir', "Beyin'in nasıl kaldırılacağını anlat"),
 )
+# Second names of the same commands, also accepted without Turkish letters and with capitals.
+_TURKISH_NAMES = {'ara': 'context', 'bugun': 'recap', 'esitle': 'sync', 'doktor': 'doctor', 'ayarlar': 'preferences',
+                  'guncelle': 'update'}
 # Dispatched here, so the installed CLI's own command list does not hold them.
 _ENTRY_ONLY = (('launcher', 'her klasörden çalışan `beyin` komutu: install, status, uninstall'),
                ('update / rollback / recover', 'güncelle, geri al, yarım kalan işlemi tamamla'),
@@ -3215,9 +3234,9 @@ _CLI_COMMANDS = frozenset((
     'recover-views', 'rehber', 'scheduled-check', 'selftest', 'session-undo', 'session-writes', 'skill-import', 'skill-sync',
     'state-compact', 'sync', 'task-create', 'task-update', 'triage', 'workspace'))
 # Words people try first, for the suggestion only.
-_MEANT = {'ara': 'context', 'arama': 'context', 'search': 'context', 'bul': 'context', 'esitle': 'sync', 'senkron': 'sync',
-          'doktor': 'doctor', 'status': 'doctor', 'guncelle': 'update', 'upgrade': 'update', 'ozet': 'recap', 'ayar': 'preferences',
-          'ayarlar': 'preferences', 'settings': 'preferences', 'geri-al': 'rollback', 'gerial': 'rollback', 'kurtar': 'recover',
+_MEANT = {**_TURKISH_NAMES, 'arama': 'context', 'search': 'context', 'bul': 'context', 'senkron': 'sync', 'onar': 'doctor',
+          'status': 'doctor', 'upgrade': 'update', 'ozet': 'recap', 'ayar': 'preferences',
+          'settings': 'preferences', 'geri-al': 'rollback', 'gerial': 'rollback', 'kurtar': 'recover',
           'remove': 'kaldir', 'sil': 'kaldir', 'bagla': 'bagla', 'ayir': 'ayir', 'durum': 'durum'}
 
 
@@ -3298,6 +3317,28 @@ def _confirm_removal(human, state):
     return False
 
 
+def _with_command_name(argv, typed, human):
+    """argv with a Turkish command name replaced by the command it stands for."""
+    command = _TURKISH_NAMES.get(turkish_to_ascii(typed).lower())
+    if command is None:
+        return argv
+    try:
+        tail = _leading_values(argv)[1]  # knows the short flags too, so `--v ara sync` keeps its folder
+    except UsageError:
+        return argv  # reported where the flags are read
+    while tail[:1] and tail[0] in ('--', '--j', '--js', '--jso'):
+        tail = tail[1:]
+    if tail[:1] != [typed]:
+        return argv
+    at, rest = len(argv) - len(tail), tail[1:]
+    if command == 'recap' and not human and not any(item.startswith(('--s', '--u', '--d', '--h', '-h')) for item in rest):
+        # On a terminal recap shows today. Through a pipe it shows seven UTC days, which `bugün` does not promise.
+        from datetime import date
+        today = date.today().isoformat()
+        rest = ['--since', today, '--until', today, *rest]
+    return [*argv[:at], command, *rest]
+
+
 def _print_version(as_json):
     """The installed version from .beyin-version, nothing else: no state, index or network (#1374)."""
     import re
@@ -3308,8 +3349,8 @@ def _print_version(as_json):
     # Only the stamp the installer and updater write and accept. A damaged one (BOM, extra
     # lines, control characters) is unknown, not echoed to a terminal or a legacy code page.
     if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version):
-        print(json.dumps({'error': 'VersionUnknown', 'message': 'Beyin surumu bilinmiyor: .beyin-version okunamadi veya gecersiz.'})
-              if as_json else 'Beyin surumu bilinmiyor: .beyin-version okunamadi veya gecersiz.', file=sys.stderr)
+        print(json.dumps({'error': 'VersionUnknown', 'message': 'Beyin sürümü bilinmiyor: .beyin-version okunamadı veya geçersiz.'})
+              if as_json else 'Beyin sürümü bilinmiyor: .beyin-version okunamadı veya geçersiz.', file=sys.stderr)
         return 1
     print(json.dumps({'version': version}) if as_json else 'Beyin ' + version)
     return 0
@@ -3329,11 +3370,15 @@ def main(argv=None):
         spec.loader.exec_module(module)
         return module.entry(vault, argv if argv[0] == 'launcher' else argv[1:])
     force_json = '--json' in argv or '--print-config' in argv
-    human = ('--human' in argv or sys.stdout.isatty()) and not force_json
+    brief = '--human' not in argv
+    human = (not brief or sys.stdout.isatty()) and not force_json
     argv = [arg for arg in argv if arg not in ('--human', '--json')]
     if argv == ['--version']:
         return _print_version(force_json)
     found_command, default_doctor = _scan_leading_argv(argv)
+    if found_command:
+        argv = _with_command_name(argv, found_command, human)
+        found_command = _scan_leading_argv(argv)[0]
     command = found_command if found_command is not None else 'doctor'
     if command in _ALWAYS_JSON_COMMANDS:
         human = False  # These commands have a JSON contract, including on a terminal.
@@ -3379,11 +3424,11 @@ def main(argv=None):
         config_path = vault / '.beyin-runtime.json'
         try:
             if not config_path.is_file():
-                raise ValueError('Kurulum ayari eksik; resmi V3 installer ile bu vault kurulumunu tamamlayin.')
+                raise ValueError('Kurulum ayarı eksik; resmi V3 installer ile bu vault kurulumunu tamamlayın.')
             try:
                 config = read_runtime_pin(vault)
             except ValueError as exc:  # JSONDecodeError, UnicodeDecodeError or too large: name the file (#587)
-                raise ValueError('Kurulum ayari okunamadi: .beyin-runtime.json gecerli JSON degil (' + str(exc) + ').') from None
+                raise ValueError('Kurulum ayarı okunamadı: .beyin-runtime.json geçerli JSON değil (' + str(exc) + ').') from None
         except (OSError, ValueError) as exc:
             if config_path.is_symlink() or config_path.exists():  # a missing one is an unfinished installation
                 exc.beyin_file = str(config_path)
@@ -3396,14 +3441,14 @@ def main(argv=None):
         given, rest = _leading_values(argv)
         leading = command if given and rest[:1] == [command] else None
         if leading in ('yakala', 'web'):
-            raise UsageError(command + ' komutu --state ve --vault almaz; bu beyin.py dosyasinin kasasini ve onun state '
-                             'klasorunu kullanir. Bayraklari cikarip yeniden calistirin.')
+            raise UsageError(command + ' komutu --state ve --vault almaz; bu beyin.py dosyasının kasasını ve onun state '
+                             'klasörünü kullanır. Bayrakları çıkarıp yeniden çalıştırın.')
         if '--vault' in given and (leading in _ENTRY_COMMANDS or '--state' not in given):
             # Without --state the pin read here would serve the other vault with this vault's state.
             named = Path(given['--vault']).expanduser().resolve()
             if (named.is_dir() or leading in _ENTRY_COMMANDS) and not (named.is_dir() and named.samefile(vault)):
-                raise ValueError('--vault bu kasayi gostermiyor: ' + str(named) +
-                                 '. Baska bir kasa icin o kasadaki beyin.py dosyasini calistirin.')
+                raise ValueError('--vault bu kasayı göstermiyor: ' + str(named) +
+                                 '. Başka bir kasa için o kasadaki beyin.py dosyasını çalıştırın.')
         if '--state' in given:
             state = Path(given['--state'])  # chosen for this run: the pin is not used, so nothing to warn about
         elif pinned_here:
@@ -3416,8 +3461,8 @@ def main(argv=None):
             if state != pinned_state and command in ('receipt-forget-preview', 'receipt-forget'):
                 print("Receipt preview uses this machine's default state directory.", file=sys.stderr)
             elif state != pinned_state:
-                print('Uyari: yabanci varsayilan state yolu bu makinenin yerel state klasorune cozumlendi: ' +
-                      plain_text(state) + '. Kalici duzeltme: bu makinede install_v3.py ile kur.', file=sys.stderr)
+                print('Uyarı: yabancı varsayılan state yolu bu makinenin yerel state klasörüne çözümlendi: ' +
+                      plain_text(state) + '. Kalıcı düzeltme: bu makinede install_v3.py ile kur.', file=sys.stderr)
         else:
             # The installer always pins a resolved absolute path. A pin that is not absolute
             # here came from another OS through a synced vault (a Windows C:\ path on POSIX,
@@ -3430,11 +3475,11 @@ def main(argv=None):
             if command in ('receipt-forget-preview', 'receipt-forget'):
                 print("Receipt preview uses this machine's default state directory.", file=sys.stderr)
             else:
-                print('Uyari: .beyin-runtime.json icindeki state yolu (' + plain_text(raw_state) + ') bu makinede '
-                      'mutlak bir yol degil; vault baska bir isletim sisteminden esitlenmis olabilir. Bu makinenin '
-                      'varsayilan state klasoru kullaniliyor: ' + plain_text(state) + '. Kalici duzeltme: bu makinede '
-                      'install_v3.py ile kur; hook komutlari da boylece bu makineye baglanir. Ayni kasa klasorunu '
-                      'iki isletim sistemi kullaniyorsa kurma, komutlara --state ver: ' + DOCS_URL + 'MULTI-MACHINE.md', file=sys.stderr)
+                print('Uyarı: .beyin-runtime.json içindeki state yolu (' + plain_text(raw_state) + ') bu makinede '
+                      'mutlak bir yol değil; vault başka bir işletim sisteminden eşitlenmiş olabilir. Bu makinenin '
+                      'varsayılan state klasörü kullanılıyor: ' + plain_text(state) + '. Kalıcı düzeltme: bu makinede '
+                      'install_v3.py ile kur; hook komutları da böylece bu makineye bağlanır. Aynı kasa klasörünü '
+                      'iki işletim sistemi kullanıyorsa kurma, komutlara --state ver: ' + DOCS_URL + 'MULTI-MACHINE.md', file=sys.stderr)
         if leading in _ENTRY_COMMANDS:
             argv = rest
             if '--state' in given:
@@ -3451,8 +3496,8 @@ def main(argv=None):
                 own = cli.resolve_state(vault, Path(raw_state)) if pinned_here else cli.default_state(vault)
                 if (command == 'bagla' or rest[:2] == ['kapi', 'kur']) and state != own.resolve():
                     # The bridge messages and the skill Kapi writes name beyin.py without a state.
-                    raise UsageError('Kapinin yazdigi komutlar --state tasimaz; ' + ' '.join(rest[:2 if command == 'kapi' else 1]) +
-                                     ' yalniz bu makinede beyin.py komutunun kendi sectigi klasorle calisir: ' + str(own))
+                    raise UsageError('Kapının yazdığı komutlar --state taşımaz; ' + ' '.join(rest[:2 if command == 'kapi' else 1]) +
+                                     ' yalnız bu makinede beyin.py komutunun kendi seçtiği klasörle çalışır: ' + str(own))
             _refuse_other_vaults_state(cli, vault, state)
         if removing:
             text = '\n'.join(removal_lines(vault, state))
@@ -3536,11 +3581,11 @@ def main(argv=None):
         if hasattr(cli, 'main') and 'return_result' in getattr(getattr(cli, 'main'), '__code__', {}).co_varnames:
             result, code = cli.main(cli_args, return_result=True)
             try:
-                message = human_result(result, command, installed_version)
+                message = human_result(result, command, installed_version, brief=brief)
             except (ValueError, TypeError, AttributeError):
                 # A result human_result cannot shape (history returns a list) prints as the JSON
                 # the captured path below shows, not as a failed command.
-                message = ('Islem tamamlanamadi; ayrinti icin ayni komutu --json ile calistir.' if code
+                message = ('İşlem tamamlanamadı; ayrıntı için aynı komutu --json ile çalıştır.' if code
                            else json.dumps(result, ensure_ascii=True, indent=2))
         else:
             from contextlib import redirect_stdout, redirect_stderr
@@ -3551,9 +3596,9 @@ def main(argv=None):
             value = output.getvalue() if not code else error.getvalue()
             try:
                 result = json.loads(value)
-                message = human_result(result, command, installed_version)
+                message = human_result(result, command, installed_version, brief=brief)
             except (ValueError, TypeError, AttributeError):
-                message = 'Islem tamamlanamadi; ayrinti icin ayni komutu --json ile calistir.' if code else value.strip()
+                message = 'İşlem tamamlanamadı; ayrıntı için aynı komutu --json ile çalıştır.' if code else value.strip()
         print_human(message, sys.stderr if code else sys.stdout)
         return code
     except Exception as exc:

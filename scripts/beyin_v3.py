@@ -720,8 +720,8 @@ def note_reader(vault, state):
         return SyncEngine(vault, state)
 
 
-INDEX_LOCKED_HINT = ("Yerel indeksi su an baska bir islem kullaniyor, buyuk olasilikla suren bir esitleme. Birkac saniye "
-                     "sonra komutu yeniden calistir. Surerse: beyin.py doctor.")
+INDEX_LOCKED_HINT = ("Yerel indeksi şu an başka bir işlem kullanıyor, büyük olasılıkla süren bir eşitleme. Birkaç saniye "
+                     "sonra komutu yeniden çalıştır. Sürerse: beyin.py doctor.")
 # The tables a listing's read-only open relies on, as MemoryStore creates them.
 INDEX_SCHEMA = {"records": ["id", "payload"], "receipts": ["id", "payload"], "metadata": ["key", "value"],
                 "events": ["sequence", "event_type", "record_id", "revision", "record"]}
@@ -817,32 +817,32 @@ LAYA_NOTICE = ("provider laya: calls go only to the local laya-serve at {base_ur
                "Laya is shadow-only: scores are logged for measurement and never change results.")
 # Coded refusals that deserve a next step. ASCII Turkish, like the other human lines.
 ERROR_HINTS = {
-    "laya_shadow_only": ("Laya yalniz golge modda calisir: puanlari olcum icin kaydedilir, gordugun sonucu degistirmez. "
-                         "Laya icin: jev shadow --provider laya. Acik mod icin: jev on --provider typesafe."),
-    "provider_not_chosen": ("jev.json icindeki saglayici adi eski surumde yalniz bir etiketti, bu servise veri gonderme secimi "
-                            "degildi; Jev secim yapilana kadar kapali. Bu servis icin: jev shadow --provider <ad>. "
-                            "TypeSafe icin: jev shadow --provider typesafe."),
-    "credential_in_setting": ("Adreste ya da model adinda bir anahtar gorunuyor; bu degerler jev.json'a yazilir ve durum "
-                              "ciktisinda gorunur. Anahtari saglayicinin ortam degiskenine koyun, adresi anahtarsiz verin."),
-    "google_model_invalid": ("Google modeli bir Gemini Decisions modeli olmali: gemini-decision-2 (varsayilan, olculen), "
-                             "gemini-decision-1 (olculen) ya da gemini-decision-N[-surum]."),
-    "openai_model_invalid": ("OpenAI modeli bir Decisions modeli olmali: gpt-6-luna (varsayilan, olculmedi) "
+    "laya_shadow_only": ("Laya yalnız gölge modda çalışır: puanları ölçüm için kaydedilir, gördüğün sonucu değiştirmez. "
+                         "Laya için: jev shadow --provider laya. Açık mod için: jev on --provider typesafe."),
+    "provider_not_chosen": ("jev.json içindeki sağlayıcı adı eski sürümde yalnız bir etiketti, bu servise veri gönderme seçimi "
+                            "değildi; Jev seçim yapılana kadar kapalı. Bu servis için: jev shadow --provider <ad>. "
+                            "TypeSafe için: jev shadow --provider typesafe."),
+    "credential_in_setting": ("Adreste ya da model adında bir anahtar görünüyor; bu değerler jev.json'a yazılır ve durum "
+                              "çıktısında görünür. Anahtarı sağlayıcının ortam değişkenine koyun, adresi anahtarsız verin."),
+    "google_model_invalid": ("Google modeli bir Gemini Decisions modeli olmalı: gemini-decision-2 (varsayılan, ölçülen), "
+                             "gemini-decision-1 (ölçülen) ya da gemini-decision-N[-surum]."),
+    "openai_model_invalid": ("OpenAI modeli bir Decisions modeli olmalı: gpt-6-luna (varsayılan, ölçülmedi) "
                              "ya da gpt-N-luna[-YYYY-AA-GG]."),
-    "openrouter_model_invalid": ("OpenRouter modeli bir Jev modeli olmali: typesafe/jev-1.14-20261014 (varsayilan, olculen), "
+    "openrouter_model_invalid": ("OpenRouter modeli bir Jev modeli olmalı: typesafe/jev-1.14-20261014 (varsayılan, ölçülen), "
                                  "~typesafe/jev-latest ya da typesafe/jev-X.Y[-YYYYMMDD]."),
 }
 # A sandboxed client (a workspace-write profile, a restricted Windows token) can run the CLI in the
 # vault but not write the runtime state outside it. The hook already answers that case from the
 # previous index (2614eab); the CLI names the refusal instead of leaving a bare PermissionError.
 STATE_WRITE_REFUSED_HINT = (
-    "State klasoru bu istemcide yazilamiyor (sandbox ya da izin); komutun state'e yazan adimi burada "
-    "tamamlanamadi. Komutu state klasorune yazabilen bir istemciden ya da normal bir terminalden yeniden "
-    "calistir. State konumu: beyin.py doctor -> state_location.")
+    "State klasörü bu istemcide yazılamıyor (sandbox ya da izin); komutun state'e yazan adımı burada "
+    "tamamlanamadı. Komutu state klasörüne yazabilen bir istemciden ya da normal bir terminalden yeniden "
+    "çalıştır. State konumu: beyin.py doctor -> state_location.")
 # Without the folder's contents every check reads "missing" or "damaged" (or raises, before Python 3.14),
 # and following that advice would reinstall or delete a healthy state (#1680).
 STATE_LISTING_REFUSED_HINT = (
-    "Bu istemci state klasorunu listeleyemiyor (sandbox ya da izin); saglik raporu burada cikarilamaz. Yeniden "
-    "kurmayin, dosya silmeyin, izinleri genisletmeyin; komutu sandbox disinda ya da normal bir terminalde calistirin.")
+    "Bu istemci state klasörünü listeleyemiyor (sandbox ya da izin); sağlık raporu burada çıkarılamaz. Yeniden "
+    "kurmayın, dosya silmeyin, izinleri genişletmeyin; komutu sandbox dışında ya da normal bir terminalde çalıştırın.")
 # The hook's permission_refused: "this client may not write here", not a full disk or an I/O error.
 STATE_PERMISSION_REFUSALS = frozenset({errno.EPERM, errno.EACCES, errno.EROFS})
 # An update or rollback replaces the runtime one file at a time. Until recover finishes an interrupted
@@ -850,47 +850,48 @@ STATE_PERMISSION_REFUSALS = frozenset({errno.EPERM, errno.EACCES, errno.EROFS})
 # then names the recovery step, in the shape doctor's update check reports it (recovery_status).
 RECOVERY_REQUIRED = {"status": "recovery_required", "command": "beyin.py recover"}
 RECOVERY_REQUIRED_HINT = (
-    "Tamamlanmamis guncelleme veya geri alma var; Beyin dosyalari iki surum arasinda kalmis olabilir. "
-    "Kurtarmak icin: beyin.py recover")
+    "Tamamlanmamış güncelleme veya geri alma var; Beyin dosyaları iki sürüm arasında kalmış olabilir. "
+    "Kurtarmak için: beyin.py recover")
 # Kept equal to beyin_entry._MISSING_FILES_HINT, which covers what fails before this module runs.
 MISSING_FILES_HINT = (
-    "Kasadaki .claude/scripts klasorunde Beyin dosyalari eksik. Geri getirmek icin resmi paketin kurucusunu "
-    "(scripts/install_v3.py) ayni --vault ve --state ile calistirin; notlariniza dokunmaz.")
+    "Kasadaki .claude/scripts klasöründe Beyin dosyaları eksik. Geri getirmek için resmi paketin kurucusunu "
+    "(scripts/install_v3.py) aynı --vault ve --state ile çalıştırın; notlarınıza dokunmaz.")
 # The way out for each settings or state file doctor can find damaged. Never a key of the file itself.
 DAMAGED_REPAIRS = {
-    '.beyin-preferences.json': ('Dosyayi duzeltin ya da yerine bir profil yazin: beyin.py preferences --profile normal '
-                                '(eski dosya yanina saklanir). Duzelene kadar otomatik vault baglami verilmez.'),
-    '.beyin-workspaces.json': 'Dosyayi duzeltin; duzelene kadar beyin.py context calismaz.',
-    '.beyin-person-template.json': 'Dosyayi duzeltin ya da silin (silinirse varsayilan seed kullanilir).',
-    '.beyin-daily-layout.json': 'Dosyayi duzeltin; duzelene kadar daily oturum ozeti gorunumleri oldugu gibi kalir.',
-    '.beyin-parts.json': ('Dosyayi duzeltin. Hangi parcayi kapattiginiz okunamadigi icin bu dosyanin acip kapattigi '
+    '.beyin-preferences.json': ('Dosyayı düzeltin ya da yerine bir profil yazın: beyin.py preferences --profile normal '
+                                '(eski dosya yanına saklanır). Düzelene kadar otomatik vault bağlamı verilmez.'),
+    '.beyin-workspaces.json': 'Dosyayı düzeltin; düzelene kadar beyin.py context çalışmaz.',
+    '.beyin-person-template.json': 'Dosyayı düzeltin ya da silin (silinirse varsayılan seed kullanılır).',
+    '.beyin-daily-layout.json': 'Dosyayı düzeltin; düzelene kadar daily oturum özeti görünümleri olduğu gibi kalır.',
+    '.beyin-parts.json': ('Dosyayı düzeltin. Hangi parçayı kapattığınız okunamadığı için bu dosyanın açıp kapattığı '
                           'hooks/claude, hooks/codex, seed/person-template, seed/companion, jobs/skill-mirror ve '
-                          "jobs/receipt-gate bekler. Kisi sablonu ve companion notlari ekilmez, skill'ler kokler arasinda "
-                          'esitlenmez, kanca kayitlari oldugu gibi korunur, receipt kapisi bekler. Dosyayi silerseniz bu '
+                          "jobs/receipt-gate bekler. Kişi şablonu ve companion notları ekilmez, skill'ler kökler arasında "
+                          'eşitlenmez, kanca kayıtları olduğu gibi korunur, receipt kapısı bekler. Dosyayı silerseniz bu '
                           'dosyadaki kararlar kalkar.'),
-    'hook-health.json': ('Bir sonraki kanca calismasi bu dosyayi yeniden yazar; hemen temizlemek icin state '
-                         'klasorunden silebilirsiniz.'),
-    'hook-error.json': ('Basarili bir sonraki kanca calismasi bu dosyayi kaldirir; hemen temizlemek icin state '
-                        'klasorunden silebilirsiniz.'),
-    'release-preferences.json': ('State klasorundeki dosyayi duzeltin veya bir yedege tasiyin. Dosya yokken surum bildirimi '
-                                 'aciktir; kapali kalsin istiyorsaniz tasidiktan sonra beyin.py preferences '
-                                 '--update-notifications off calistirin.'),
-    'receipt-gaps.json': 'Bir sonraki beyin.py sync bu dosyayi yeniden yazar; state klasorunden silebilirsiniz.',
-    'v3-install.json': ('Kurulum kaydi okunamiyor; dosyayi state klasorunun yedeginden geri yukleyin. Yedek yoksa dosyayi '
-                        'state klasorunden baska bir yere tasiyin ve kasadaki surumle ayni paketin install_v3.py '
-                        'kurucusunu ayni vault ve state ile calistirin; notlariniza dokunmaz. Kurucu kaydi son '
-                        'islemin yedeginden (last-update.json) geri kurar; o yedek de yoksa sonraki --uninstall '
-                        'Beyin dosyalarini yerinde birakir, elle temizlemeniz gerekir.'),
-    'v2-migration.json': ('Dosyayi state klasorunun yedeginden geri yukleyin; duzelene kadar guncelleme durur ve daily '
-                          'oturum ozeti gorunumleri oldugu gibi kalir, kayit ve arama calisir. Yedek yoksa ve kasa '
-                          "V2'den gecmediyse dosyayi state klasorunden baska bir yere tasimak yeterlidir."),
-    'memory.sqlite3': ('Yerel indeks bozuk; Markdown notlarindan yeniden kurulur: state klasorundeki memory.sqlite3 '
-                       'dosyasini yedege tasiyin (ornegin memory.sqlite3.bozuk), sonra beyin.py sync ve '
-                       'beyin.py sync --recover-views calistirin.'),
+    'hook-health.json': ('Bir sonraki kanca çalışması bu dosyayı yeniden yazar; hemen temizlemek için state '
+                         'klasöründen silebilirsiniz.'),
+    'hook-error.json': ('Başarılı bir sonraki kanca çalışması bu dosyayı kaldırır; hemen temizlemek için state '
+                        'klasöründen silebilirsiniz.'),
+    'release-preferences.json': ('State klasöründeki dosyayı düzeltin veya bir yedeğe taşıyın. Dosya yokken sürüm bildirimi '
+                                 'açıktır; kapalı kalsın istiyorsanız taşıdıktan sonra beyin.py preferences '
+                                 '--update-notifications off çalıştırın.'),
+    'receipt-gaps.json': 'Bir sonraki beyin.py sync bu dosyayı yeniden yazar; state klasöründen silebilirsiniz.',
+    'v3-install.json': ('Kurulum kaydı okunamıyor; dosyayı state klasörünün yedeğinden geri yükleyin. Yedek yoksa dosyayı '
+                        'state klasöründen başka bir yere taşıyın ve kasadaki sürümle aynı paketin install_v3.py '
+                        'kurucusunu aynı vault ve state ile çalıştırın; notlarınıza dokunmaz. Kurucu kaydı son '
+                        'işlemin yedeğinden (last-update.json) geri kurar; o yedek de yoksa sonraki --uninstall '
+                        'Beyin dosyalarını yerinde bırakır, elle temizlemeniz gerekir.'),
+    'v2-migration.json': ('Dosyayı state klasörünün yedeğinden geri yükleyin; düzelene kadar güncelleme durur ve daily '
+                          'oturum özeti görünümleri olduğu gibi kalır, kayıt ve arama çalışır. Yedek yoksa ve kasa '
+                          "V2'den geçmediyse dosyayı state klasöründen başka bir yere taşımak yeterlidir."),
+    'memory.sqlite3': 'Arama dizini bozuk, notlarınız sağlam. Dizini notlarınızdan yeniden kurmak için: beyin.py sync --full',
 }
 def python_command():
     """What a person types before beyin.py on this system."""
-    return "py -3" if os.name == "nt" else "python3"
+    if os.name != "nt":
+        return "python3"
+    import shutil
+    return "py -3" if shutil.which("py") else "python"
 
 
 def refuse_unscanned_copy(state, vault):
@@ -1010,6 +1011,8 @@ def unsearched_hint(folders, deeper):
 # How a state folder this client may not write to shows in a context answer (source_sync.reason).
 STATE_NOT_WRITABLE_CONTEXT = ("Bu ortamda Beyin'in kayıt klasörüne yazılamıyor (sandbox ya da izin). Arama son okunan "
                               "notlarla yapıldı; o zamandan beri değişen notlar eksik olabilir.")
+STATE_HELD_CONTEXT = ("Beyin'in bir kayıt dosyasını şu an başka bir program kullanıyor (virüs tarayıcı, OneDrive). Arama son "
+                      "okunan notlarla yapıldı; yeni değişiklikler için biraz sonra yeniden deneyin.")
 
 
 def state_writable(state):
@@ -1093,53 +1096,8 @@ def sync_blocked(message):
     return exc
 
 
-def skill_backups(vault):
-    """Every parked skill copy beside the three skill roots, vault-relative."""
-    found = set()
-    for root in (".agents", ".claude", ".kiro"):
-        try:
-            found.update(root + "/.skill-backups/" + name for name in os.listdir(vault / root / ".skill-backups")
-                         if name.startswith(".v3-backup-"))
-        except OSError:
-            pass
-    return found
-
-
-def skill_overwrites(vault, before, present, relocated=()):
-    """What a skill sync replaced: the copy, the folder its new content came from and the old copy.
-
-    sync_skills parks each replaced folder as <root>/.skill-backups/.v3-backup-<name>-<32 hex>; a
-    backup that was not there before is therefore one overwritten copy. `present` holds the real
-    skill folders seen before the sync, the only possible sources."""
-    made = {}
-    for backup in sorted(skill_backups(vault) - before):
-        root, _, parked = backup.split("/")
-        match = re.fullmatch(r"\.v3-backup-(.+)-[0-9a-f]{32}", parked)
-        if match and parked not in relocated:
-            made.setdefault(match[1], []).append((root + "/skills/" + match[1], backup))
-    rows = []
-    for name, copies in sorted(made.items()):
-        replaced = {copy for copy, _ in copies}
-        source = next((root + "/skills/" + name for root in (".agents", ".claude", ".kiro")
-                       if root + "/skills/" + name in present and root + "/skills/" + name not in replaced), None)
-        rows += [{"skill": name, "copy": copy, "source": source, "backup": backup} for copy, backup in copies]
-    return rows
-
-
-def skill_folders(vault):
-    """The real (not linked) skill folders of the three roots, vault-relative."""
-    found = set()
-    for root in (".agents", ".claude", ".kiro"):
-        try:
-            with os.scandir(vault / root / "skills") as entries:
-                found.update(root + "/skills/" + entry.name for entry in entries if entry.is_dir(follow_symlinks=False))
-        except OSError:
-            pass
-    return found
-
-
-GIT_CONFLICT_REPAIR = ('Dosyada git cakisma isaretleri var: iki surumu birlestirip <<<<<<<, ======= ve >>>>>>> '
-                       'satirlarini kaldirin. ')
+GIT_CONFLICT_REPAIR = ('Dosyada git çakışma işaretleri var: iki sürümü birleştirip <<<<<<<, ======= ve >>>>>>> '
+                       'satırlarını kaldırın. ')
 
 
 def _has_conflict_markers(path):
@@ -1185,7 +1143,7 @@ def doctor_state_json(path, damaged):
 
 def damaged_index(state):
     """True when SQLite itself finds memory.sqlite3 damaged. Only called after a DatabaseError, so
-    a healthy index never pays for the check; a busy or locked one is not reported as damaged."""
+    a healthy index never pays for the check (sync --full does); a busy or locked one is not reported as damaged."""
     database = Path(state) / 'memory.sqlite3'
     try:
         if database.is_symlink() or not database.is_file():
@@ -1200,6 +1158,44 @@ def damaged_index(state):
         return type(exc) is sqlite3.DatabaseError
     except (OSError, ValueError):
         return False
+
+
+def set_index_aside(state, vault):
+    """Give a damaged index another name, so that the sync somebody asked for builds a new one from the notes.
+
+    Returns that name, or None when another sync was faster. The index alone remembers which folders an
+    unreadable exclusion list kept out, so it stays until that list is readable again."""
+    replace_file = getattr(_files(), "replace_file", None)
+    if replace_file is None:
+        raise OSError("an update stopped halfway")  # `recover` comes first
+    from beyin_v3_index import exclusions
+    state = Path(state)
+    report = exclusions(state, vault)[1] or {}
+    if report.get("error"):
+        raise ValueError("Arama dizini bozuk, dışarıda tuttuğunuz klasörlerin listesi de okunamıyor (" + str(report["error"]) +
+                         "). O klasörler aramaya karışmasın diye dizin yeniden kurulmadı. Kayıt klasöründeki index.json ya da "
+                         "index-root.json dosyasını düzeltin, sonra: beyin.py sync --full")
+    try:
+        owner = json.loads((state / "last-update.json").read_text(encoding="utf-8-sig")).get("vault")
+        if isinstance(owner, str) and not (owner == str(vault) or Path(owner).samefile(vault)):
+            raise OSError("runtime belongs to another vault")
+    except (ValueError, AttributeError, FileNotFoundError):
+        pass
+    lock = sqlite3.connect(state / "update-lock.sqlite3", timeout=30)
+    try:
+        lock.execute("BEGIN IMMEDIATE")  # an update holds the same lock
+        if not damaged_index(state):
+            return None
+        name, number = "memory.sqlite3.bozuk", 1
+        while (state / name).exists():
+            number += 1
+            name = "memory.sqlite3.bozuk-" + str(number)
+        for suffix in ("-journal", "-wal", "-shm", ""):  # the index last: a new one must never meet an old journal
+            if (state / ("memory.sqlite3" + suffix)).exists():
+                replace_file(state / ("memory.sqlite3" + suffix), state / (name + suffix))
+        return name
+    finally:
+        lock.close()
 
 
 def _at_or_around(path, root):
@@ -1338,8 +1334,11 @@ def jev_audit_config(state: Path, mode: str, include_scores: bool, no_include_sc
     return {"audit": cfg, "path": str(jev._audit_config_path(state)), "log_path": str(jev._audit_log_path(state))}
 
 
-HOOK_FILES = (".claude/settings.local.json", ".codex/hooks.json", ".agents/hooks.json",
-              ".kiro/hooks/beyin-v3.json")
+ANTIGRAVITY_FILE, KIRO_FILE = ".agents/hooks.json", ".kiro/hooks/beyin-v3.json"
+HOOK_FILES = (".claude/settings.local.json", ".codex/hooks.json", ANTIGRAVITY_FILE, KIRO_FILE)
+# The events of the two clients whose every command names its own event.
+OWN_EVENTS = {ANTIGRAVITY_FILE: ("SessionStart", "PreInvocation", "PostToolUse", "Stop"),
+              KIRO_FILE: ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop")}
 ADAPTER_FILES = (
     (".claude/hermes-plugin/__init__.py", "beyin_v3_hermes.py"),
     (".opencode/plugins/beyin-v3.js", "beyin_v3_opencode.py"),
@@ -1469,6 +1468,22 @@ def _windows_side_hook(command) -> bool:
         for argument in _hook_arguments(command))
 
 
+def _hook_handlers(name, data):
+    """(event, the object with the command, the object with the timeout) of each handler in one parsed hook file."""
+    events = data.get("beyin-v3" if name == ANTIGRAVITY_FILE else "hooks")
+    if name == KIRO_FILE:
+        return [(item.get("trigger", ""), item["action"], item) for item in (events if isinstance(events, list) else ())
+                if isinstance(item, dict) and isinstance(item.get("action"), dict)]
+    found = []
+    for event, groups in (events.items() if isinstance(events, dict) else ()):
+        for group in groups if isinstance(groups, list) else ():
+            # A matcher group holds a list; most Antigravity events hold the handler itself (#903).
+            handlers = group.get("hooks", [group]) if isinstance(group, dict) else ()
+            found += [(event, handler, handler) for handler in (handlers if isinstance(handlers, list) else ())
+                      if isinstance(handler, dict)]
+    return found
+
+
 def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20) -> dict:
     """Read-only (#204): hook commands that still name another install location.
 
@@ -1500,29 +1515,14 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
             error = ValueError(name + " must hold a JSON object")
             error.beyin_file = str(path)
             raise error
-        handlers = []
-        if name == ".kiro/hooks/beyin-v3.json":
-            for item in data.get("hooks", []) if isinstance(data.get("hooks"), list) else ():
-                if isinstance(item, dict) and isinstance(item.get("action"), dict):
-                    command = item["action"].get("command")
-                    if isinstance(command, str):
-                        handlers.append((item.get("trigger", ""), command))
-        else:
-            events = data.get("beyin-v3", {}) if name == ".agents/hooks.json" else data.get("hooks", {})
-            for event, groups in (events.items() if isinstance(events, dict) else ()):
-                for group in groups if isinstance(groups, list) else ():
-                    if not isinstance(group, dict):
-                        continue
-                    grouped = group.get("hooks", [group])
-                    for handler in grouped if isinstance(grouped, list) else ():
-                        for field in ("command", "commandWindows"):  # Codex runs commandWindows on Windows
-                            if isinstance(handler, dict) and isinstance(handler.get(field), str):
-                                if field == "commandWindows" and _windows_side_hook(handler[field]):
-                                    continue  # a shared vault's Windows side (#1768)
-                                handlers.append((event, handler[field]))
-        for event, command in handlers:
+        commands = [(event, handler[field]) for event, handler, _ in _hook_handlers(name, data)
+                    for field in ("command", "commandWindows")[:1 if name == KIRO_FILE else 2]  # Codex runs both
+                    if isinstance(handler.get(field), str)
+                    # Not a shared vault's Windows side (#1768).
+                    and not (field == "commandWindows" and _windows_side_hook(handler[field]))]
+        for event, command in commands:
             arguments = _hook_arguments(command)
-            expected = "/beyin_v3_kiro.py" if name == ".kiro/hooks/beyin-v3.json" else "/beyin_v3_hook.py"
+            expected = "/beyin_v3_kiro.py" if name == KIRO_FILE else "/beyin_v3_hook.py"
             script = next((a for a in arguments if a.replace("\\", "/").endswith(expected)), None)
             if script is None:
                 continue
@@ -1635,29 +1635,9 @@ def antigravity_pointer(state: Path, vault: Path | None = None) -> dict | None:
 
 
 def _hook_commands(argv, guard=False):
-    """Build POSIX and Windows command strings for hook invocations, the same as install_v3.commands."""
-    import shlex
-    if any(any(c in str(value) for c in "\n\r\x00") for value in argv):
-        raise ValueError("Newlines or NUL in command paths are unsupported")
-    portable_argv = [str(value).replace("\\", "/") if os.name == "nt" else str(value) for value in argv]
-    posix = shlex.join(portable_argv)
-    if guard:
-        posix = "test -f " + shlex.quote(portable_argv[1]) + " && exec " + posix + " ; exit 0"
-    # PowerShell recognizes typographic single quotes as delimiters too.
-    quote_map = str.maketrans({quote: quote * 2 for quote in "'‘’‚‛"})
-    script = "& " + " ".join("'" + str(value).translate(quote_map) + "'" for value in argv)
-    script += "; exit $LASTEXITCODE"
-    if guard:
-        # Not Test-Path: a cmdlet loads its module first, and this runs before every message.
-        script = "if (-not [IO.File]::Exists('" + str(argv[1]).translate(quote_map) + "')) { exit 0 }; " + script
-    encoded = base64.b64encode(script.encode("utf-16le")).decode()
-    launcher = "powershell.exe"
-    if os.name == "nt":
-        windows_root = os.environ.get("SYSTEMROOT") or os.environ.get("WINDIR") or r"C:\Windows"
-        launcher_path = str(Path(windows_root) / "System32/WindowsPowerShell/v1.0/powershell.exe").replace("\\", "/")
-        launcher = subprocess.list2cmdline([launcher_path])
-    windows = launcher + " -NoProfile -NonInteractive -EncodedCommand " + encoded
-    return posix, windows
+    _ensure_scripts_path()
+    from beyin_v3_managed import hook_commands
+    return hook_commands(argv, guard)
 
 
 def _local_hook_file(root, path):
@@ -1905,112 +1885,40 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
 
     def rewrite(name, data):
         """Point the managed handlers of one parsed hook file at this vault, state and interpreter."""
-        file_reconciled = 0
-        changes = []
-
-        if name == ".kiro/hooks/beyin-v3.json":
-            for item in data.get("hooks", []) if isinstance(data.get("hooks"), list) else ():
-                if not isinstance(item, dict) or not isinstance(item.get("action"), dict):
-                    continue
-                event = item.get("trigger")
-                old_cmd = item["action"].get("command")
-                if event not in ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop") or not isinstance(old_cmd, str):
-                    continue
-                args = _hook_arguments(old_cmd)
-                if not any(a.replace("\\", "/").endswith("/beyin_v3_kiro.py") for a in args):
-                    continue
-                posix, windows = _hook_commands([sys.executable, kiro_script, "--vault", vault, "--state", state,
-                                                  "--event", event], guard=True)
-                all_new_commands.extend([posix, windows])
-                target_cmd = windows if os.name == "nt" else posix
-                if old_cmd != target_cmd or force:
-                    changes.append({"event": event, "old_command": old_cmd, "new_command": target_cmd,
-                                    "old_summary": " ".join(args[:2]),
-                                    "new_summary": f"{sys.executable} {kiro_script}"})
-                    item["action"]["command"] = target_cmd
-                    item["timeout"] = 25 if os.name == "nt" else 10
-                    file_reconciled += 1
-        elif name == ".agents/hooks.json":
-            managed = data.get("beyin-v3")
-            if isinstance(managed, dict):
-                for event in ("SessionStart", "PreInvocation", "PostToolUse", "Stop"):
-                    if event in managed and isinstance(managed[event], list):
-                        posix, windows = _hook_commands([sys.executable, hook_script, "--vault", vault, "--state", state,
-                                                         "--harness", "antigravity", "--event", event])
-                        all_new_commands.extend([posix, windows])
-                        target_cmd = windows if os.name == "nt" else posix
-                        timeout = 20 if os.name == "nt" else 5
-                        # PostToolUse handlers sit in matcher groups (#903); the other events are flat.
-                        handlers = [handler for group in managed[event] if isinstance(group, dict)
-                                    for handler in (group.get("hooks") if isinstance(group.get("hooks"), list) else [group])]
-                        for handler in handlers:
-                            if isinstance(handler, dict):
-                                old_cmd = handler.get("command", "")
-                                if not isinstance(old_cmd, str):
-                                    continue
-                                args = _hook_arguments(old_cmd)
-                                if not any(a.replace("\\", "/").endswith("/beyin_v3_hook.py") for a in args):
-                                    continue
-                                if old_cmd != target_cmd or force:
-                                    old_args = _hook_arguments(old_cmd)
-                                    changes.append({
-                                        "event": event,
-                                        "old_command": old_cmd,
-                                        "new_command": target_cmd,
-                                        "old_summary": " ".join(old_args[:2]) if len(old_args) >= 2 else old_cmd[:60],
-                                        "new_summary": f"{sys.executable} {hook_script}",
-                                    })
-                                    handler["command"] = target_cmd
-                                    handler["timeout"] = timeout
-                                    file_reconciled += 1
-        else:
-            harness = "claude" if "claude" in name else "codex"
-            hooks_map = data.get("hooks", {})
-            if isinstance(hooks_map, dict):
-                posix, windows = _hook_commands([sys.executable, hook_script, "--vault", vault, "--state", state,
-                                                 "--harness", harness], guard=harness == "claude")
-                all_new_commands.extend([posix, windows])
-                target_cmd = windows if os.name == "nt" else posix
-
-                for event, groups in hooks_map.items():
-                    if not isinstance(groups, list):
-                        continue
-                    timeout = 3 if event == "SessionEnd" else (20 if os.name == "nt" else 5)
-                    number = 0
-                    for group in groups:
-                        if not isinstance(group, dict):
-                            continue
-                        handlers = group.get("hooks", [group])
-                        for handler in handlers if isinstance(handlers, list) else ():
-                            if not isinstance(handler, dict):
-                                continue
-                            old_cmd = handler.get("command", "")
-                            if not isinstance(old_cmd, str):
-                                continue
-                            args = _hook_arguments(old_cmd)
-                            script = next((a for a in args if a.replace("\\", "/").endswith("/beyin_v3_hook.py")), None)
-                            if script is None:
-                                continue
-                            number += 1
-                            if harness == "codex" and not force and _windows_side_hook(handler.get("commandWindows")):
-                                kept_windows[event, number] = handler["commandWindows"]
-                            shell = kept_windows.get((event, number), windows)
-                            needs_update = (old_cmd != target_cmd or force or
-                                            (harness == "codex" and handler.get("commandWindows") != shell))
-                            if needs_update:
-                                changes.append({
-                                    "event": event,
-                                    "old_command": old_cmd,
-                                    "new_command": target_cmd,
-                                    "old_summary": " ".join(args[:2]) if len(args) >= 2 else old_cmd[:60],
-                                    "new_summary": f"{sys.executable} {hook_script}",
-                                })
-                                handler["command"] = target_cmd
-                                handler["timeout"] = timeout
-                                if harness == "codex":
-                                    handler["commandWindows"] = shell
-                                file_reconciled += 1
-        return file_reconciled, changes
+        kiro, codex = name == KIRO_FILE, name == ".codex/hooks.json"
+        script = kiro_script if kiro else hook_script
+        client = [] if kiro else ["--harness", "antigravity" if name == ANTIGRAVITY_FILE else "codex" if codex else "claude"]
+        changes, pairs, numbers = [], {}, {}
+        for event, handler, owner in _hook_handlers(name, data):
+            old = handler.get("command")
+            if not isinstance(old, str) or event not in OWN_EVENTS.get(name, (event,)):
+                continue
+            args = _hook_arguments(old)
+            if not any(a.replace("\\", "/").endswith("/" + script.name) for a in args):
+                continue
+            own = ["--event", event] if name in OWN_EVENTS else []
+            if tuple(own) not in pairs:
+                pairs[tuple(own)] = _hook_commands([sys.executable, script, "--vault", vault, "--state", state, *client, *own],
+                                                   guard=kiro or client[-1] == "claude")
+                all_new_commands.extend(pairs[tuple(own)])
+            posix, windows = pairs[tuple(own)]
+            target = windows if os.name == "nt" else posix
+            fields = {"command": target}
+            if codex:
+                number = numbers[event] = numbers.get(event, 0) + 1
+                if not force and _windows_side_hook(handler.get("commandWindows")):
+                    kept_windows[event, number] = handler["commandWindows"]
+                fields["commandWindows"] = kept_windows.get((event, number), windows)
+            if not force and all(handler.get(key) == value for key, value in fields.items()):
+                continue
+            changes.append({"event": event, "old_command": old, "new_command": target,
+                            "old_summary": " ".join(args[:2]) if len(args) >= 2 else old[:60],
+                            "new_summary": f"{sys.executable} {script}"})
+            handler["command"] = target
+            owner["timeout"] = (3 if event == "SessionEnd" else
+                                (25 if kiro else 20) if os.name == "nt" else 10 if kiro else 5)
+            handler.update(fields)
+        return len(changes), changes
 
     for name in HOOK_FILES:
         if name in skipped:
@@ -2461,7 +2369,7 @@ def load_skills():
 # (datetime.fromisoformat alone also takes 20260924, 2026-W39-4, a zone-less time or, on newer
 # versions, 24:00).
 RECAP_BOUND = (r"\d{4}-\d{2}-\d{2}"
-               r"(T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2}))?")
+               r"(T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:[0-5]\d))?")
 
 
 def recap_bound(value: str):
@@ -2529,7 +2437,7 @@ def ingest_token_file(value: str) -> str:
         except FileExistsError:
             fd = None
         except OSError as exc:
-            raise argparse.ArgumentTypeError(f"token dosyasi olusturulamadi: {path} ({exc.strerror or exc})") from None
+            raise argparse.ArgumentTypeError(f"token dosyası oluşturulamadı: {path} ({exc.strerror or exc})") from None
         if fd is not None:
             token = secrets.token_urlsafe(32)
             with os.fdopen(fd, "w", encoding="ascii", newline="\n") as output:
@@ -2537,40 +2445,40 @@ def ingest_token_file(value: str) -> str:
             utf8_output()  # argparse runs this before main() switches the streams (#594)
             # The switched stream is strict: a Linux file name that is not UTF-8 would stop the server here.
             shown = str(path).encode("utf-8", "backslashreplace").decode("utf-8")
-            sys.stderr.write(f"Yeni ingest token'i olusturuldu: {shown}\n"
-                             "Telefondaki Authorization basligina 'Bearer ' ve bu dosyadaki degeri yazin.\n")
+            sys.stderr.write(f"Yeni ingest token'i oluşturuldu: {shown}\n"
+                             "Telefondaki Authorization başlığına 'Bearer ' ve bu dosyadaki değeri yazın.\n")
             return token
         try:
             fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | binary)
         except OSError as exc:
-            raise argparse.ArgumentTypeError(f"token dosyasi okunamadi: {path} ({exc.strerror or exc})") from None
+            raise argparse.ArgumentTypeError(f"token dosyası okunamadı: {path} ({exc.strerror or exc})") from None
         # Inspect the descriptor before wrapping it: a directory opens fine on POSIX but cannot be
         # wrapped or read, and every refusal must close the descriptor.
         try:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode):
-                raise argparse.ArgumentTypeError(f"token dosyasi duz bir dosya olmali: {path}")
+                raise argparse.ArgumentTypeError(f"token dosyası düz bir dosya olmalı: {path}")
             if os.name != "nt" and info.st_uid != os.geteuid():
-                raise argparse.ArgumentTypeError(f"token dosyasi baska bir hesaba ait: {path}")
+                raise argparse.ArgumentTypeError(f"token dosyası başka bir hesaba ait: {path}")
             if os.name != "nt" and info.st_mode & 0o077:
                 raise argparse.ArgumentTypeError(
-                    f"token dosyasini baska hesaplar da okuyabiliyor; once su komutu calistirin: chmod 600 {path}")
+                    f"token dosyasını başka hesaplar da okuyabiliyor; önce şu komutu çalıştırın: chmod 600 {path}")
             with os.fdopen(fd, "rb") as handle:
                 fd = None
                 raw = handle.read(INGEST_TOKEN_FILE_MAX_BYTES + 1)
         except OSError as exc:
-            raise argparse.ArgumentTypeError(f"token dosyasi okunamadi: {path} ({exc.strerror or exc})") from None
+            raise argparse.ArgumentTypeError(f"token dosyası okunamadı: {path} ({exc.strerror or exc})") from None
         finally:
             if fd is not None:
                 os.close(fd)
         if len(raw) > INGEST_TOKEN_FILE_MAX_BYTES:
-            raise argparse.ArgumentTypeError(f"token dosyasi cok buyuk: {path}")
+            raise argparse.ArgumentTypeError(f"token dosyası çok büyük: {path}")
         try:
             token = raw.decode("utf-8-sig").strip()
         except UnicodeDecodeError:
-            raise argparse.ArgumentTypeError(f"token dosyasi UTF-8 metin degil: {path}") from None
+            raise argparse.ArgumentTypeError(f"token dosyası UTF-8 metin değil: {path}") from None
     if not token or "\n" in token or "\r" in token:
-        raise argparse.ArgumentTypeError("token dosyasi tek satirlik bir token icermeli")
+        raise argparse.ArgumentTypeError("token dosyası tek satırlık bir token içermeli")
     return token
 
 
@@ -2666,9 +2574,11 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     hook_rec = sub.add_parser("hook-reconcile", help="Reconcile stale hook paths with backup")
     hook_rec.add_argument("--force", action="store_true", help="Reconcile hook paths even if not reported stale, and replace "
                                "a state pin and Windows commands that belong to another operating system")
-    recap = sub.add_parser("recap", help="Read recent source-linked outcomes without a model call")
-    recap.add_argument("--days", type=int, help="Calendar days including today (1..366): human summary uses local days (default 1), JSON uses UTC (default 7); "
-                                                "not allowed with --since/--until")
+    recap = sub.add_parser("recap", help="Read recent source-linked outcomes without a model call",
+                           description="Aralık belirtmezseniz beyin.py bugün yerel saate göre yalnızca bugünü gösterir. "
+                                       "beyin.py recap ise --human ile bugünü, JSON çıktısında son 7 UTC gününü gösterir.")
+    recap.add_argument("--days", type=int, help="Bugün dahil gün sayısı (1 ile 366). Günler --human ile yerel saate, JSON çıktısında "
+                                                "UTC'ye göre sayılır. --since veya --until ile birlikte kullanılamaz.")
     recap.add_argument("--limit", type=int, default=20, help="Maximum recent receipts to return (1..100)")
     recap.add_argument("--since", type=recap_bound, metavar="DATE",
                        help="Explicit range start: YYYY-MM-DD (local calendar day, as daily/v3 is named) or an "
@@ -3344,7 +3254,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 try:
                     return read(vault)
                 except (ValueError, OSError, RecursionError) as exc:
-                    settings_notices.append(name + ' gecersiz, bu ayar okunamadi; dosyayi duzeltin ya da silin: ' +
+                    settings_notices.append(name + ' geçersiz, bu ayar okunamadı; dosyayı düzeltin ya da silin: ' +
                                             (type(exc).__name__ + ': ' + str(exc))[:240])
                     return None
 
@@ -3429,7 +3339,7 @@ def main(argv=None, return_result=False, outside_check=True):
                         'invalid_update_preferences: release-preferences.json in the runtime state is invalid; '
                         'fix or remove it first') from exc
                 update_notifications = {'effective': False}
-                release_notice = 'release-preferences.json gecersiz; surum bildirimi kapali sayiliyor.'
+                release_notice = 'release-preferences.json geçersiz; sürüm bildirimi kapalı sayılıyor.'
             # Context-fill config (issue #685): machine-local in state/context-fill.json
             import beyin_v3_context_fill as context_fill
             fill_changes = {}
@@ -3481,14 +3391,14 @@ def main(argv=None, return_result=False, outside_check=True):
                 current_excluded = set(exclusions.read_exclusions(vault))
                 current_excluded.update(exclude_args)
                 current_excluded.difference_update(include_args)
-                exclusion_notice = ('Haric tutma tercihleri kaydedildi; daha yeni bir surume guncellenince ya da '
-                                    'kurucu (scripts/install_v3.py) yeniden calistirilinca uygulanir.')
+                exclusion_notice = ('Hariç tutma tercihleri kaydedildi; daha yeni bir sürüme güncellenince ya da '
+                                    'kurucu (scripts/install_v3.py) yeniden çalıştırılınca uygulanır.')
             else:
                 # A hand-edited typo must not block unrelated preference changes.
                 try:
                     result_excluded = exclusions.read_exclusions(vault)
                 except (ValueError, OSError) as exc:
-                    result_excluded, exclusion_notice = [], 'Haric tutma dosyasi gecersiz: ' + str(exc)
+                    result_excluded, exclusion_notice = [], 'Hariç tutma dosyası geçersiz: ' + str(exc)
             set_aside = settings = None
             opening_was_default = companion.default_opening(state, vault)
             try:
@@ -3516,7 +3426,7 @@ def main(argv=None, return_result=False, outside_check=True):
                       'model_calls': False, 'timer_installed': False}
             for path in filter(None, damaged):
                 settings_notices.append(path.name + ' bozuktu; eski hali ' + preferences._keep_beside(path, link=False).name +
-                                        ' adiyla yaninda saklandi.')
+                                        ' adıyla yanında saklandı.')
             if fill_changes:
                 cfg = dict(current_fill, **fill_changes)
                 context_fill.save_config(state, cfg)
@@ -3524,7 +3434,7 @@ def main(argv=None, return_result=False, outside_check=True):
             else:
                 result['context_fill'], fill_valid = context_fill.read_config(state)
                 if not fill_valid:
-                    result['context_fill_notice'] = 'context-fill.json gecersiz; baglam doluluk hatirlatmasi kapali sayiliyor.'
+                    result['context_fill_notice'] = 'context-fill.json geçersiz; bağlam doluluk hatırlatması kapalı sayılıyor.'
             result['note_language'] = note_language
             if args.note_language is not None:
                 result['note_language'] = preferences.save_note_language(vault, args.note_language)
@@ -3539,8 +3449,8 @@ def main(argv=None, return_result=False, outside_check=True):
                 result['status'] = 'saved'
             if set_aside is not None:
                 result['preferences_set_aside'] = set_aside
-                settings_notices.append('Bozuk .beyin-preferences.json ' + set_aside + ' adiyla saklandi; secilen profil '
-                                        'yerine yazildi. Sir suzgeci: ' + ('acik' if settings['secret_filter'] else 'kapali') + '.')
+                settings_notices.append('Bozuk .beyin-preferences.json ' + set_aside + ' adıyla saklandı; seçilen profil '
+                                        'yerine yazıldı. Sır süzgeci: ' + ('açık' if settings['secret_filter'] else 'kapalı') + '.')
             if settings_notices:
                 result['settings_notices'] = settings_notices
             if exclusion_notice:
@@ -3556,18 +3466,18 @@ def main(argv=None, return_result=False, outside_check=True):
             else:
                 result['companion_context'], context_valid = companion.read_context(state)
                 if not context_valid:
-                    result['companion_context_notice'] = companion.CONTEXT_FILE + ' gecersiz; oturum basi baglami context_chars ile sinirli.'
+                    result['companion_context_notice'] = companion.CONTEXT_FILE + ' geçersiz; oturum başı bağlamı context_chars ile sınırlı.'
                 if companion.default_opening(state, vault):
                     result['companion_context_default'] = companion.DEFAULT_OPENING
                 elif opening_was_default and args.context_chars is None and settings['context_mode'] != 'off':  # never shrink it silently
                     result['companion_context_notice'] = (
-                        f"Tercih dosyasi olustu: Claude Code ve Codex'te oturum basi baglami artik {settings['context_chars']} karakter. "
-                        f'{companion.DEFAULT_OPENING} icin: beyin.py preferences --companion-context-chars {companion.DEFAULT_OPENING}')
+                        f"Tercih dosyası oluştu: Claude Code ve Codex'te oturum başı bağlamı artık {settings['context_chars']} karakter. "
+                        f'{companion.DEFAULT_OPENING} için: beyin.py preferences --companion-context-chars {companion.DEFAULT_OPENING}')
             widest = max(result['companion_context']['context_chars'], settings['context_chars'])
             if companion.client_budget('claude', widest) < widest:  # #175: say so instead of silently using less
-                result['client_context_notice'] = (f"Claude Code ve Codex oturumlarinda otomatik baglam {companion.client_budget('claude', widest)} "
-                                                   'karakterde tutulur: Claude Code 10.000 karakteri, Codex yaklasik 10.000 bayti '
-                                                   'asan hook baglamini dosyaya tasiyip modele yalniz bir onizleme gosterir.')
+                result['client_context_notice'] = (f"Claude Code ve Codex oturumlarında otomatik bağlam {companion.client_budget('claude', widest)} "
+                                                   'karakterde tutulur: Claude Code 10.000 karakteri, Codex yaklaşık 10.000 baytı '
+                                                   'aşan hook bağlamını dosyaya taşıyıp modele yalnız bir önizleme gösterir.')
             if args.update_notifications is not None:
                 update_notifications = releases.preferences(state, args.update_notifications == 'on')
                 result['status'] = 'saved'
@@ -3581,7 +3491,7 @@ def main(argv=None, return_result=False, outside_check=True):
             project_on, project_valid = project_context_settings(state)
             result['project_context'] = 'on' if project_on else 'off'
             if not project_valid:
-                result['project_context_notice'] = 'project-context.json gecersiz; proje oturum basi baglami kapali sayiliyor.'
+                result['project_context_notice'] = 'project-context.json geçersiz; proje oturum başı bağlamı kapalı sayılıyor.'
             # Machine-local and rollback-safe like companion limits: never a .beyin-preferences.json key.
             if hygiene_changes:
                 result['hygiene'] = hygiene.save_settings(state, hygiene_changes)
@@ -3589,14 +3499,14 @@ def main(argv=None, return_result=False, outside_check=True):
             else:
                 result['hygiene'], hygiene_valid = hygiene.read_settings(state)
                 if not hygiene_valid:
-                    result['hygiene_notice'] = 'hygiene.json gecersiz; tum hijyen sinyalleri kapali sayiliyor.'
+                    result['hygiene_notice'] = 'hygiene.json geçersiz; tüm hijyen sinyalleri kapalı sayılıyor.'
             if inbox_changes:
                 result['inbox_report'] = hygiene.save_inbox_settings(state, inbox_changes)
                 result['status'] = 'saved'
             else:
                 result['inbox_report'], inbox_valid = hygiene.read_inbox_settings(state)
                 if not inbox_valid:
-                    result['inbox_report_notice'] = 'inbox-report.json gecersiz; gelen kutusu raporu kapali sayiliyor.'
+                    result['inbox_report_notice'] = 'inbox-report.json geçersiz; gelen kutusu raporu kapalı sayılıyor.'
             # Machine-local index settings (state/index.json and state/index-root.json);
             # a release before either file ignores it.
             if index_changes:
@@ -3607,7 +3517,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 result['index_exclusions'] = {key: value for key, value in index_report.items()
                                               if key not in ('pruned', 'pruned_dirs')}
             if index_changes:
-                result['index_exclusions_notice'] = 'Klasor haric tutma listesi kaydedildi; bir sonraki sync ile uygulanir.'
+                result['index_exclusions_notice'] = 'Klasör hariç tutma listesi kaydedildi; bir sonraki sync ile uygulanır.'
                 result['status'] = 'saved'
             elif index_report is not None and 'error' in index_report:
                 root_error, error = index_report.get('root_error'), index_report['error']
@@ -3616,8 +3526,8 @@ def main(argv=None, return_result=False, outside_check=True):
                             if error == f'{index_settings.ROOT_CONFIG_NAME}: {root_error}'
                             else f'{index_settings.CONFIG_NAME} / {index_settings.ROOT_CONFIG_NAME}')
                 result['index_exclusions_notice'] = (
-                    bad_file + ' gecersiz; listede okunabilen adlar ve son taramanin '
-                    'disarida tuttugu klasorler indeks disinda kalmaya devam ediyor.')
+                    bad_file + ' geçersiz; listede okunabilen adlar ve son taramanın '
+                    'dışarıda tuttuğu klasörler indeks dışında kalmaya devam ediyor.')
             if filtered_names:
                 result['index_include_blocked'] = filtered_names
                 result['index_include_notice'] = (
@@ -3632,7 +3542,7 @@ def main(argv=None, return_result=False, outside_check=True):
             parallel_on, parallel_valid = parallel.read_settings(state)
             result['parallel_sessions'] = 'on' if parallel_on else 'off'
             if not parallel_valid:
-                result['parallel_sessions_notice'] = 'parallel-sessions.json gecersiz; paralel oturum bildirimi kapali sayiliyor.'
+                result['parallel_sessions_notice'] = 'parallel-sessions.json geçersiz; paralel oturum bildirimi kapalı sayılıyor.'
             from beyin_v3_checkpoint import goal_setting
             result['session_goal'] = 'on' if goal_setting(state, args.session_goal) else 'off'
             if args.session_goal is not None:
@@ -3645,7 +3555,7 @@ def main(argv=None, return_result=False, outside_check=True):
             dedupe_on, dedupe_valid = dedupe.read_settings(state)
             result['context_dedupe'] = 'on' if dedupe_on else 'off'
             if not dedupe_valid:
-                result['context_dedupe_notice'] = 'context-dedupe.json gecersiz; oturum ici tekrar onleme kapali sayiliyor.'
+                result['context_dedupe_notice'] = 'context-dedupe.json geçersiz; oturum içi tekrar önleme kapalı sayılıyor.'
             # Machine-local context budget sharing (#975); never a .beyin-preferences.json key.
             if args.context_share is not None:
                 result['context_share'] = preferences.save_context_share(state, args.context_share)
@@ -3654,7 +3564,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 share_mode, share_valid = preferences.read_context_share(state)
                 result['context_share'] = share_mode
                 if not share_valid:
-                    result['context_share_notice'] = 'context-share.json gecersiz; baglam paylasimi varsayilan (top) olarak kullaniliyor.'
+                    result['context_share_notice'] = 'context-share.json geçersiz; bağlam paylaşımı varsayılan (top) olarak kullanılıyor.'
             result['receipt_notice'] = 'on' if preferences.receipt_notice(state, args.receipt_notice) else 'off'
             if args.receipt_notice is not None:
                 result['status'] = 'saved'
@@ -3674,7 +3584,7 @@ def main(argv=None, return_result=False, outside_check=True):
                     effective = sorted(hermes_settings.resolve_unattended_platforms(vault, state))
                     result['hermes_platforms'] = {**h_conf, 'effective_unattended': effective}
                     if not h_valid:
-                        result['hermes_platforms_notice'] = 'hermes-platforms.json gecersiz; varsayilan platformlar kullaniliyor.'
+                        result['hermes_platforms_notice'] = 'hermes-platforms.json geçersiz; varsayılan platformlar kullanılıyor.'
             except ImportError:
                 if args.hermes_attended_platform or args.hermes_unattended_platform or args.hermes_reset_platforms:
                     raise ValueError("Hermes platform settings module is unavailable; reinstall the vault")
@@ -4122,8 +4032,7 @@ def main(argv=None, return_result=False, outside_check=True):
             result['skill_conflicts'] = health.get('sync', {}).get('skill_conflicts', [])
             # Entries beside the skills that this vault never owned. Information only.
             result['skill_unmanaged'] = health.get('sync', {}).get('skill_unmanaged', [])
-            # The two above are what the last hook run saw. An edit made since then, or outside a vault
-            # session, leaves clients on the old copy until the next one. Information only: it heals itself.
+            # The last hook run can predate an edit. Copies stay behind until the next skill sync.
             try:
                 result['skill_copies_behind'] = ([] if skill_mirror_stopped(vault)
                                                  else load_skills().copies_behind(vault, state))
@@ -4406,11 +4315,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 result = {'status': 'off', 'part': 'jobs/skill-mirror', 'synced': [], 'conflicts': [],
                           'note': 'jobs/skill-mirror .beyin-parts.json ile kapalı; skill kökleri eşitlenmedi.'}
             else:
-                backups, folders = skill_backups(vault), skill_folders(vault)
                 result = load_skills().sync_skills(vault, state)
-                overwritten = skill_overwrites(vault, backups, folders, result.get('relocated_backups') or ())
-                if overwritten:
-                    result['overwritten'] = overwritten
         elif skill_plan:
             _ensure_scripts_path()
             import beyin_v3_imports as imports
@@ -4498,6 +4403,8 @@ def main(argv=None, return_result=False, outside_check=True):
                 result = (chat_trace.settings(state) if args.action == 'status' else
                           chat_trace.configure(state, args.action == 'on'))
         elif args.command in ("sync", "recover-views"):
+            if getattr(args, "full", False) and damaged_index(state):  # damage that a plain sync never reads
+                raise sqlite3.DatabaseError("database disk image is malformed")
             recover = getattr(args, "recover_views", False) or args.command == "recover-views"
             result = sync.sync(full=getattr(args, "full", False), recover_views=recover)
             # Doctor sends queued hook events here; with auto sync off no worker takes the leftovers.
@@ -4699,6 +4606,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 threshold=args.threshold,
                 min_shared=args.min_shared,
                 limit=args.limit,
+                store=store,
             )
         elif args.command == "ingest":
             payload = read_json(args.file)
@@ -4903,7 +4811,7 @@ def main(argv=None, return_result=False, outside_check=True):
             if params["audience"] not in ("internal", "public"):
                 raise ValueError("context audience must be internal or public")
             if not isinstance(params["query"], str) or not params["query"].strip():
-                raise ValueError("context requires a nonempty query")
+                raise ValueError('Ne arayacağınızı da yazın, örneğin: beyin.py ara "toplantı kararı"')
             named_workspaces = []
             also = args.also[0] if args.also else None
             if params["project"] is None:
@@ -4996,18 +4904,23 @@ def main(argv=None, return_result=False, outside_check=True):
                     return ' '.join(delivered_text(item) for item in value)
                 return str(value) if value is not None else ''
 
-            covered = set()
+            covered, delivered = set(), []
             for record in result.get('records', []):
+                delivered.append(delivered_text([record.get('text', ''), record.get('title', '')]))
                 keys = ('text', 'title', 'facts', 'aliases')
                 if not args.jev and engine._is_task(record):
                     keys += engine.TASK_SEARCH_FIELDS
                 covered.update(engine._tokens(' '.join(
                     delivered_text(record.get(key, '')) for key in keys)))
             def unmatched(wording):
-                return sorted({word for word in re.findall(r'[a-z0-9]+', engine._fold(wording))
-                               if engine._stem(word) not in engine.STOPWORDS | covered})
+                words = set(re.findall(r'[a-z0-9]+', engine._fold(wording)))
+                written = {stem for stem, (_, spells) in engine.second_stem_tests(wording, set(map(engine._stem, words))).items()
+                           if any(map(spells, delivered))}  # 18500 where the text says 18.500
+                return sorted(word for word in words
+                              if engine._stem(word) not in engine.STOPWORDS | covered | written)
 
-            hints = [STATE_NOT_WRITABLE_CONTEXT] if context_refusal is not None else []
+            hints = [] if context_refusal is None else [
+                STATE_HELD_CONTEXT if getattr(context_refusal, "winerror", None) in (32, 33) else STATE_NOT_WRITABLE_CONTEXT]
             if not args.jev and also is None and result.get('abstained'):
                 import beyin_v3_preferences as preferences
                 try:
@@ -5258,6 +5171,21 @@ def main(argv=None, return_result=False, outside_check=True):
             print(json.dumps(result, ensure_ascii=True, indent=2))
         return exit_code
     except Exception as exc:
+        if args.command == "sync" and type(exc) is sqlite3.DatabaseError and state is not None and damaged_index(state):
+            try:
+                aside = set_index_aside(state, vault)
+            except ValueError as refused:
+                exc = refused
+            except (OSError, sqlite3.Error):
+                pass  # another program holds it, or it is another vault's: the error below names the file
+            else:
+                result, code = main(argv, return_result=True, outside_check=outside_check)
+                if aside:
+                    result["index_rebuilt"] = aside
+                if return_result:
+                    return result, code
+                print(json.dumps(result, ensure_ascii=True, indent=2))
+                return code
         # No traceback or raw input dump: callers retain their local source files.
         error = {"error": type(exc).__name__, "message": str(exc)}
         if args.command in ("receipt-forget", "receipt-forget-preview"):

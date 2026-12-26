@@ -68,13 +68,12 @@ PRIVACY_ALIAS_KEYS = ("private", "gizli", "özel", "ozel")
 # `private: 1`, `on`, `y` or `doğru` must not leave the note open. An empty property says nothing.
 # Folded spellings: `hayır`/`HAYIR` fold to "hayir", `yanlış`/`YANLIŞ` to "yanliş".
 PRIVACY_FALSY_VALUES = ("", "false", "no", "n", "off", "0", "hayir", "yok", "yanlis", "yanli\u015f")
-PRIVACY_TAG_KEYS = ("tags", "tag")
+PRIVACY_TAG_KEYS = ("tags", "tag", "etiketler", "etiket")
 _PRIVACY_GATE_KEYS = frozenset(("visibility", *PRIVACY_ALIAS_KEYS, *PRIVACY_TAG_KEYS))
 _TRUST_GATE_KEYS = frozenset(("trust", "status", "durum", "kind", "trusted", "untrusted"))
 # What people write for the same wish. These hide nothing; sync says so (_unread_privacy_wish).
 _PRIVACY_WISH_FLAGS = frozenset(("isprivate", "gizlinot", "confidential", "secret", "sensitive", "hassas", "mahrem",
                                  "kişisel", "kisisel"))
-_PRIVACY_WISH_TAG_KEYS = {"etiket": "tag", "etiketler": "tags"}
 _PRIVACY_WISH_NAMES = frozenset(("gizlilik", "privacy", "görünürlük", "gorunurluk", "erişim", "erisim", "access"))
 _PRIVACY_WISH_VALUES = frozenset(("private", "gizli", "özel", "ozel", "secret", "confidential"))
 
@@ -125,11 +124,14 @@ def _privacy_tag_match(entries):
         if _fold_privacy_token(key) not in PRIVACY_TAG_KEYS:
             continue
         if isinstance(value, str):
-            items = [part.strip() for part in value.split(",")] if "," in value else [value.strip()]
+            items = [value]
         elif isinstance(value, list):
-            items = [item.strip() for item in value if isinstance(item, str)]
+            items = [item for item in value if isinstance(item, str)]
         else:
             continue
+        items = [part.strip() for item in items for part in re.split("[,;]", item)]
+        # A quoted "#ev #gizli" is two tags. Without a second # the spaces belong to the label ("özel gün").
+        items += [word for item in items if "#" in item.lstrip("#") for word in item.split() if word[0] == "#"]
         for item in items:
             token = _fold_privacy_token(item.lstrip("#"))
             if token.partition("/")[0] in PRIVACY_ALIAS_KEYS:
@@ -163,8 +165,7 @@ def _unread_privacy_wish(metadata):
                 or name in _PRIVACY_WISH_NAMES and _fold_privacy_token(value) in _PRIVACY_WISH_VALUES
                 or _near_visibility(name) and _fold_privacy_token(value) not in ("public", "internal")
                 or name in PRIVACY_TAG_KEYS and isinstance(value, str)
-                and any(tag in ("gizli", "#gizli", "#özel", "#ozel", "#private") for tag in _fold_privacy_token(value).split())
-                or name in _PRIVACY_WISH_TAG_KEYS and _privacy_tag_match({_PRIVACY_WISH_TAG_KEYS[name]: value})):
+                and any(tag in ("gizli", "#gizli", "#özel", "#ozel", "#private") for tag in _fold_privacy_token(value).split())):
             return key
     return None
 
@@ -190,7 +191,7 @@ def _normalize_remote_flags(metadata, entries):
         # The type too: 1 == True, but `remote_allowed: 1` does not open a note.
         closed = [v for _, v in found if v not in allowed or type(v) is not type(allowed[0])]
         # Two answers that differ are a plain no: Yakala reads `remote_allowed: yes` as a yes.
-        plain_no = field == "remote_allowed" and closed and (len(found) > 1 or any(v is False for v in closed))
+        plain_no = field == "remote_allowed" and closed and len(found) > 1
         value = False if plain_no else closed[0] if closed else found[0][1]
         result = {}
         for key, old in metadata.items():
@@ -230,67 +231,52 @@ def normalize_privacy_metadata(metadata, *, pairs=None):
             and vis_entries[0][1] in VALID_VISIBILITIES):
         return metadata, warnings, False
 
+    # The early returns leave an explicit visibility (even null), an alias or a tag.
     conflict = False
-    valid_visibility = None
+    final = None
     has_invalid_visibility = False
-
-    # `final` may legitimately be None (`visibility:` left empty stays invalid), so track presence.
-    final, has_final = None, False
     if vis_entries:
-        normalized_values = []
-        for _, v in vis_entries:
-            if isinstance(v, str):
-                folded = _fold_privacy_token(v)
-                if folded in VALID_VISIBILITIES:
-                    normalized_values.append(folded)
-                    continue
-            has_invalid_visibility = True
-            normalized_values.append(v)
-
+        normalized_values = [_fold_privacy_token(v) for _, v in vis_entries]
+        has_invalid_visibility = any(v not in VALID_VISIBILITIES for v in normalized_values)
         if len(vis_entries) > 1:
-            unique_valid = {v for v in normalized_values if isinstance(v, str) and v in VALID_VISIBILITIES}
             key_names = ", ".join(str(k) for k, _ in vis_entries)
-            if has_invalid_visibility or len(unique_valid) > 1:
+            if has_invalid_visibility or len(set(normalized_values)) > 1:
                 conflict = True
-                valid_visibility = "private"
-                has_invalid_visibility = False
-                final, has_final = "private", True
+                final = "private"
                 warnings.append(
                     f"conflicting visibility keys ({key_names}); treating note as private "
                     "- keep a single lowercase 'visibility: private' key"
                 )
             else:
-                valid_visibility = next(iter(unique_valid))
-                final, has_final = valid_visibility, True
+                final = normalized_values[0]
                 warnings.append(
-                    f"duplicate visibility keys ({key_names}); using 'visibility: {valid_visibility}' "
+                    f"duplicate visibility keys ({key_names}); using 'visibility: {final}' "
                     "- keep a single lowercase 'visibility' key"
                 )
         else:
             raw_key, raw_value = vis_entries[0]
             if not has_invalid_visibility:
-                valid_visibility = normalized_values[0]
-                final, has_final = valid_visibility, True
-                if raw_key != "visibility" or raw_value != valid_visibility:
+                final = normalized_values[0]
+                if raw_key != "visibility" or raw_value != final:
                     # Older releases ignore `Visibility:` and refuse `visibility: Private`;
                     # a rollback would open or drop the note, so name the canonical form.
                     warnings.append(
                         f"non-standard visibility spelling '{raw_key}: {raw_value}'; reading it as "
-                        f"'visibility: {valid_visibility}' - write the lowercase 'visibility: {valid_visibility}'"
+                        f"'visibility: {final}' - write the lowercase 'visibility: {final}'"
                     )
             else:
-                final, has_final = raw_value, True
+                final = raw_value
 
-    if not has_invalid_visibility and valid_visibility != "private":
+    if not has_invalid_visibility and final != "private":
         if alias_key is not None:
-            final, has_final = "private", True
+            final = "private"
             warnings.append(
                 f"privacy frontmatter alias '{alias_key}' is non-standard; treating note as private "
                 "- use 'visibility: private' instead"
             )
         elif tag_match is not None:
             tag_key, tag_val = tag_match
-            final, has_final = "private", True
+            final = "private"
             # Only the root of a nested tag: `private/terapi` would say what the hidden note is
             # about in sync output and hook-health.json, which agents read.
             root, nested, _ = tag_val.partition("/")
@@ -305,12 +291,12 @@ def normalize_privacy_metadata(metadata, *, pairs=None):
     placed = False
     for key, value in metadata.items():
         if _fold_privacy_token(key) == "visibility":
-            if not placed and has_final:
+            if not placed:
                 result["visibility"] = final
                 placed = True
             continue
         result[key] = value
-    if not placed and has_final:
+    if not placed:
         result["visibility"] = final
     return result, warnings, conflict
 
@@ -425,7 +411,7 @@ def effective_visibility(record):
             continue
         folded = _fold_privacy_token(key)
         if folded == "visibility":
-            if not isinstance(value, str) or _fold_privacy_token(value) != vis:
+            if _fold_privacy_token(value) != vis:
                 return "private"
         elif folded in PRIVACY_ALIAS_KEYS and _is_privacy_truthy(value):
             return "private"
@@ -668,6 +654,13 @@ def _rejected_inference(record):
 # allow-list of `active` alone silently hid most real vaults' notes from per-turn context.
 RETIRED_STATUSES = frozenset(("superseded", "retired", "archived", "archive", "deprecated", "obsolete",
                               "replaced", "arsiv", "arsivlendi", "eski", "emekli", "gecersiz"))
+# These statuses keep a decision out of the weekly summary. When a related note
+# is shown in plain text, keep the qualification that would otherwise disappear.
+UNDECIDED_STATUSES = {
+    "draft": "Taslak", "taslak": "Taslak", "proposed": "Öneri", "oneri": "Öneri",
+    "rejected": "Reddedildi", "reddedildi": "Reddedildi",
+    "cancelled": "İptal edildi", "canceled": "İptal edildi", "iptal": "İptal edildi",
+}
 _STATUS_FOLD = str.maketrans("ŞşĞğÜüÇçÖöİIı", "SsGgUuCcOoiii")
 
 
@@ -1069,7 +1062,7 @@ def rejected_dependents(records):
     return ([dependents[key] for key in sorted(dependents)], [ambiguous[key] for key in sorted(ambiguous)])
 
 
-# Opt-in project scope for vaults organized by folder. Without this file an explicit
+# Opt-in project scope for vaults organized by folder. Without .beyin-projects.json an explicit
 # project matches only a record's own project field, so a vault that never writes that
 # field has an empty scope for every explicit-project command.
 PROJECT_SCOPES_FILE = ".beyin-projects.json"
@@ -1110,132 +1103,11 @@ def _scope_folder_exists(vault_root, folder, scope_key=_scope_key):
     return True
 
 
-def _scope_entry_label(value):
-    """A bounded, quoted spelling of one configured entry for warnings."""
-    text = value if isinstance(value, str) else repr(value)
-    return repr(text[:120] + ("..." if len(text) > 120 else ""))
-
-
-def _skipped_scope_targets(vault_root, value):
-    """Scope keys of the vault folders a skipped entry may have meant; empty outside the vault.
-
-    "" stands for the whole vault. A key only ever blocks records for every project (#419)
-    and never grants a scope, so a generous guess cannot widen anything.
-    """
-    if not isinstance(value, str):
-        return set()
-    raw = unicodedata.normalize("NFC", value.replace("\\", "/")).strip()
-    root = Path(vault_root)
-    joined = raw if raw.startswith("/") or re.match(r"[A-Za-z]:", raw) else str(root).replace("\\", "/") + "/" + raw
-    targets = [joined]
-    # Follow links read-only, such as /var -> /private/var. Only an absolute path of this OS:
-    # never a network share, nor a drive or root-relative path resolved against the process cwd.
-    if os.path.isabs(joined) and not joined.startswith("//"):
-        try:
-            targets.append(os.path.realpath(joined))
-        except (OSError, RuntimeError, ValueError):
-            pass
-    bases = [root]
-    try:
-        bases.append(root.resolve())
-    except (OSError, RuntimeError, ValueError):
-        pass
-    keys = set()
-    for base in bases:
-        base = posixpath.normpath(_scope_key(str(base))).rstrip("/")
-        for target in targets:
-            target = posixpath.normpath(_scope_key(target))
-            if target == base:
-                keys.add("")
-            elif target.startswith(base + "/"):
-                keys.add(target[len(base) + 1:])
-    return keys
-
-
-def _scope_warning(message):
-    try:
-        print("Warning: " + message, file=sys.stderr)
-    except Exception:
-        pass
-
-
-def _settings_bytes(path):
-    """A vault settings file read as beyin_v3_preferences.read_settings_bytes reads it: a pipe or
-    device under the name raises ValueError instead of blocking the hook. A 3.25.1 copy of that
-    module beside this one (interrupted update, rollback) lacks the reader; the file is then read
-    as before."""
-    try:
-        from beyin_v3_preferences import read_settings_bytes
-    except ImportError:
-        return Path(path).read_bytes()
-    return read_settings_bytes(path)
-
-
-@names_file(PROJECT_SCOPES_FILE)
+# beyin_v3_projects reads the file; it is imported where it is used, so an update that stopped between
+# the two modules still leaves every other command working.
 def read_project_scopes(vault_root):
-    """None when the vault has no scope file: every gate keeps its exact-field behavior.
-
-    folders maps a vault-relative folder to a project; a record's own non-empty project
-    field wins. shared_unscoped lets a project query also see records no folder or field
-    assigns to any project. Another project's records never enter a project's scope.
-    Missing folders are skipped with a warning so unrelated projects remain fully functional (#317).
-    An invalid entry (escaping or absolute path, empty project, a folder assigned twice) is
-    skipped with a warning instead of failing every explicit project (#419): the folder it
-    may name is blocked for every project, and shared_unscoped stays off until it is fixed.
-    A malformed file still fails closed.
-    """
-    path = Path(vault_root) / PROJECT_SCOPES_FILE
-    if path.is_symlink():
-        raise ValueError("project scopes must be a regular vault-local file")
-    if not path.exists():
-        return None
-    try:
-        # Match the project-scope helper and doctor, including UTF-8 BOM files.
-        data = load_json(_settings_bytes(path).decode("utf-8-sig"))
-    except (ValueError, OSError) as exc:
-        raise ValueError("invalid project scopes file; expected JSON in .beyin-projects.json") from exc
-    if not isinstance(data, dict) or set(data) - {"folders", "shared_unscoped"}:
-        raise ValueError("project scopes accept only folders and shared_unscoped: .beyin-projects.json")
-    folders = data.get("folders", {})
-    shared = data.get("shared_unscoped", False)
-    if not isinstance(folders, dict) or not isinstance(shared, bool):
-        raise ValueError("folders must be an object and shared_unscoped a boolean: .beyin-projects.json")
-    mapped = {}
-    blocked = set()
-    skipped = 0
-    for raw, project in folders.items():
-        try:
-            folder = _scope_path(raw)
-        except ValueError as exc:
-            skipped += 1
-            _scope_warning(f"skipped project scope entry {_scope_entry_label(raw)} in {PROJECT_SCOPES_FILE}: {exc}")
-            blocked.update(_skipped_scope_targets(vault_root, raw))
-            continue
-        key = _scope_key(folder)
-        if not isinstance(project, str) or not project.strip():
-            skipped += 1
-            _scope_warning(f"skipped project scope entry {_scope_entry_label(raw)} in {PROJECT_SCOPES_FILE}: "
-                           "project scope names must be non-empty strings")
-            blocked.add(key)
-            continue
-        if not _scope_folder_exists(vault_root, folder):
-            print(f"Warning: project scope folder not found in the vault: {folder}", file=sys.stderr)
-            # Keep the boundary for stale indexed rows used by explicit --no-sync.
-            # Dropping it would expose the other project's notes as shared_unscoped.
-        if mapped.get(key, project) != project:
-            skipped += 1
-            _scope_warning(f"skipped project scope entry {_scope_entry_label(raw)} in {PROJECT_SCOPES_FILE}: "
-                           "project scope folder is assigned twice")
-            blocked.add(key)
-        mapped[key] = project
-    for key in blocked:
-        mapped.pop(key, None)
-    if skipped and shared:
-        _scope_warning(f"shared_unscoped stays off until the skipped {PROJECT_SCOPES_FILE} entries are fixed")
-    # Longest folder first, so a nested folder can belong to a different project.
-    return {"folders": sorted(mapped.items(), key=lambda item: -len(item[0])),
-            "shared_unscoped": shared and not skipped,
-            "blocked": sorted(blocked, key=len, reverse=True)}
+    from beyin_v3_projects import read_project_scopes as read
+    return read(vault_root)
 
 
 # record_scope result for a folder named only by a skipped scope entry: equal to no project
@@ -1314,7 +1186,7 @@ _SUFFIXES = (
     ("masin", 4, "verb"), ("mesin", 4, "verb"), ("mali", 5, "verb"), ("meli", 5, "verb"),
     ("acak", 4, "verb"), ("ecek", 4, "verb"), ("acag", 4, "verb"), ("eceg", 4, "verb"),
     ("mis", 4, "verb"), ("mus", 4, "verb"),
-    ("ir", 5, "aorist"), ("ur", 5, "aorist"),
+    ("ir", 5, "aorist"), ("ur", 5, "aorist"), ("er", 5, "ed"),
     ("imiz", 4, "consonant"), ("umuz", 4, "consonant"), ("iniz", 4, "consonant"), ("unuz", 4, "consonant"),
     ("nden", 5, "vowel"), ("ndan", 5, "buffer"),
     ("ten", 4, "voiceless"), ("tan", 4, "voiceless"), ("den", 4, "voiced"), ("dan", 4, "voiced"),
@@ -1403,6 +1275,8 @@ def _attaches(stem, gate):
         return previous not in _VOWELS and previous not in "lnm"
     if gate == "aorist":
         return previous not in _VOWELS and previous not in "lnmd" and stem[-2] in _VOWELS
+    if gate == "ed":  # kaydeder, reddeder
+        return stem.endswith("ed")
     return True
 
 
@@ -1433,11 +1307,22 @@ def _stem(word):
             stem = word[:-len(suffix)]
             if len(stem) < floor or not _attaches(stem, gate) or not _harmonizes(stem, suffix):
                 continue
-            if gate in ("verb", "aorist"):
+            if gate in ("verb", "aorist", "ed"):
+                # A negative jussive (-masin/-mesin) cannot take a case vowel (-i/-a/-e).
+                # When one was already peeled, this is a -ma/-me verbal noun with 3sg
+                # possessive + buffer-n + case (yapilandirmasini, sozlesmesini): peel
+                # back to the -ma/-me form so it joins the noun stem instead of becoming
+                # a past-tense verb stem (yapilandird, sozlest).
+                if gate == "verb" and ((suffix == "masin" and last in ("i", "a"))
+                                       or (suffix == "mesin" and last in ("i", "e"))):
+                    word, last = stem + suffix[:2], suffix + last
+                    break
                 # The past tense stem: t after a voiceless consonant, d otherwise. A d before
                 # a vowel suffix is a softened t (kaydediyor, kaydetti).
                 if stem[-1] == "d" and suffix[0] in _VOWELS:
                     stem = stem[:-1] + "t"
+                if stem[-1] == "y" and stem[-2] in _VOWELS and suffix[0] in "ae":
+                    stem = stem[:-1]  # hazırlayacak, hazırladı
                 return stem + ("t" if stem[-1] in _VOICELESS else "d")
             word, last = stem, suffix
             break
@@ -1488,7 +1373,7 @@ _CASE_AFTER_POSSESSIVE = _pattern(
 # The genitive of a four-letter vowel root is one letter short of the "nin" floor: kiranın -> "kiran",
 # beside kira. Folded it also reads as a consonant stem (balonun, balon+un), so the passage search
 # tries the root only where more passages use it than the inflected stem (as _query_roots does).
-_GENITIVE_ON_FOUR = re.compile("(?<![\\w\u2010-])([^\\W\\d_]{3}[aeıioöuü])n[ıiuü]n(?!\\w)")
+_GENITIVE_ON_FOUR = _pattern("(?<![\\w\u2010-])([^\\W\\d_]{3}[aeıioöuü])n[ıiuü]n(?!\\w)")
 # Here the root itself ends in n (gold, not six; novel, not Rome), however often the vault writes the other.
 _ROOTS_IN_N = frozenset(("altın altin kadın kadin yarın yarin yakın yakin insan zaman roman koyun neden düzen "
                          "duzen kalan gelen bayan aslan yılan yilan yasin selin baran turan").split())
@@ -1512,7 +1397,7 @@ def _case_roots(query):
 
 # A root that ends in a vowel and s or ş meets its own possessive on another stem: _stem reads
 # adresi as adre+si, like kapısı, while adres and adresini stay "adres". Only a question tries both.
-_ROOT_IN_S = re.compile("(?<![\\w\u2010-])([^\\W\\d_]{2,60}[aeıioöuü][sş])([^\\W\\d_]{0,12})(?!\\w)")
+_ROOT_IN_S = _pattern("(?<![\\w\u2010-])([^\\W\\d_]{2,60}[aeıioöuü][sş])([^\\W\\d_]{0,12})(?!\\w)")
 
 
 # Spelled with a plain s, these are other words with -su/-si (kurusu, yarısı, karısı, kendisi, birisi, başkası),
@@ -1537,13 +1422,22 @@ def _s_roots(query):
 # A note writes 18.500 and is read as 18 and 500; the question says 18500. Its last group stands in,
 # where the text spells the whole number.
 # A year is not grouped; 2000 may also be a price, but not in "2000 yılı" or "2000 model".
-_PLAIN_NUMBER = re.compile("(?<![\\w.,/:-])(?!(?:19[0-9]{2}|20(?:0[1-9]|[1-9][0-9]))(?![0-9]))(?!2000[ \\t]+(?:[yY][ıiIİ]l|[mM]odel))[1-9][0-9]{3,8}(?![\\w/:-]|[.,][0-9])")
+_PLAIN_NUMBER = _pattern("(?<![\\w.,/:-])(?!(?:19[0-9]{2}|20(?:0[1-9]|[1-9][0-9]))(?![0-9]))(?!2000[ \\t]+(?:[yY][ıiIİ]l|[mM]odel))[1-9][0-9]{3,8}(?![\\w/:-]|[.,][0-9])")
 
 
 def _grouped_numbers(query):
     """{number: (last group, grouped spelling)}: 18500 -> {"18500": ("500", "18.500")}."""
     return {number: (number[-3:], f"{int(number):,}".replace(",", "."))
             for number in _PLAIN_NUMBER.findall(str(query))}
+
+
+def second_stem_tests(query, terms):
+    """second_stems for the command. A genitive (kiranın) stays out: it needs the counts of the passage index."""
+    try:
+        from beyin_v3_passage import second_stems
+    except ImportError:
+        return {}
+    return {stem: found for stem, found in second_stems(query, terms, STOPWORDS).items() if stem != found[0] + "n"}
 
 
 def _question_roots(query):
@@ -1569,7 +1463,8 @@ def _fold(text):
     text = str(text)
     if text.isascii():
         return text.lower()
-    text = unicodedata.normalize("NFKD", text.casefold())
+    # In this order: 𝐏𝐋𝐀𝐍, the bold letters of social media posts, becomes PLAN first and plan then.
+    text = unicodedata.normalize("NFKD", text).casefold()
     if text.isascii():
         return text
     # A long body usually repeats a handful of combining marks. Remove
@@ -1698,7 +1593,7 @@ _STRICT_FILLER_SURFACES = frozenset((
     "notlarimizdaki", "notlardaki", "kayitlarda", "kayitlarimda",
 ))
 # Topics on their own ("var" is a keyword), wrappers only right after "ne"/"neler".
-_STRICT_QUESTION_ENDINGS = frozenset(("var", "yaziyor"))
+_STRICT_QUESTION_ENDINGS = frozenset("var yaziyor yazmisim yazmistim yazmistik yazdim yazdik biliyorsun".split())
 _NOTE_SURFACES = frozenset(word for word in _STRICT_FILLER_SURFACES if word.startswith(("notlar", "kayitlar")))
 _ABOUT_SURFACES = frozenset(("hakkinda", "hakkindaki", "konusunda", "konusundaki"))
 # bu, şu, o and their case forms, unfolded: "su" is water and Suna is a name.
@@ -1960,10 +1855,11 @@ def _link_topic(query, terms=frozenset()):
     return query, frozenset()
 
 
-_ATTACHED_CASE = _pattern(r"(?<=[a-z0-9])['’](?:[dt][ae]n?|y?[aeiu]|n?[iu]n|y?l[ae])\b(?![.-][a-z0-9])")
+_CASE_ENDING = r"['’](?:[dt][ae](?:n|ki)?|y?[aeiu]|n?[iu]n|y?l[ae])\b(?![.-][a-z0-9])"
+_ATTACHED_CASE = _pattern(r"(?<=[a-z0-9])" + _CASE_ENDING)
 
 
-_LONG_NAME_CASE = re.compile(r"(?<=[a-z0-9]{3})" + _ATTACHED_CASE.pattern.partition(")")[2])  # not A'la, Ta'un
+_LONG_NAME_CASE = _pattern(r"(?<=[a-z0-9]{3})" + _CASE_ENDING)  # not A'la, Ta'un
 
 
 def drop_name_endings(folded):
@@ -2456,7 +2352,7 @@ def source_stat(path, follow_symlinks=True):
         changed = _windows_change_time()(path, follow_symlinks)
     except (ImportError, OSError, AttributeError, ValueError):
         changed = 0
-    return SimpleNamespace(st_mode=st.st_mode, st_size=st.st_size, st_mtime_ns=st.st_mtime_ns, st_ino=st.st_ino,
+    return SimpleNamespace(st_mode=st.st_mode, st_size=st.st_size, st_mtime_ns=st.st_mtime_ns, st_ino=st.st_ino, st_dev=st.st_dev,
                            st_ctime_ns=changed or st.st_ctime_ns, st_reparse_tag=getattr(st, 'st_reparse_tag', 0),
                            change_time=bool(changed))
 
@@ -2479,6 +2375,19 @@ def signature_epoch(*modules):
         st = os.stat(module)
         parts.append(f'{st.st_size}:{st.st_mtime_ns}:{st.st_ino}')
     return '|'.join(parts)
+
+
+def _certified_map(db):
+    """What the last sync certified about the index, or None once anything wrote to it since.
+
+    'directory': markdown_sources names every record. 'independent': also no record supersedes another.
+    Opens the read transaction, so the caller's next statement sees the state that was certified."""
+    db.execute("BEGIN")
+    try:
+        from beyin_v3_learning import _verified_map
+        return _verified_map(db)
+    except (ImportError, sqlite3.Error):
+        return None  # an older index or a mixed installation: read every record, as before
 
 
 class MemoryStore:
@@ -2542,9 +2451,13 @@ class MemoryStore:
             if not binding and db.execute("SELECT COUNT(*) FROM records").fetchone()[0]:
                 raise ValueError("unbound existing runtime requires explicit migration")
             db.execute("INSERT OR IGNORE INTO metadata VALUES ('vault_root',?)", (root,))
+            # Another vault can have claimed this new index since the look above.
+            binding = binding or db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
+            if not same_vault_spelling(binding[0], root):
+                raise ValueError("runtime belongs to another vault")
             # The recorded spelling stays as it is: the bound logs and the installer's rebind
             # carry that exact text, and a rewrite would flip it on every open from the other side.
-            self.vault_binding = binding[0] if binding else root
+            self.vault_binding = binding[0]
             # Stable across a supported vault move, distinct for a new index at the same path.
             # total_changes, not rowcount: Python 3.12 under a Turkish locale reports -1 for an ignored INSERT.
             before = db.total_changes
@@ -2569,7 +2482,11 @@ class MemoryStore:
         if deadline is not None:
             timeout = min(timeout, max(0, deadline - time.monotonic()))
         if self.read_only:
-            db = sqlite3.connect(self.database.resolve().as_uri() + "?mode=ro", uri=True, timeout=timeout)
+            try:
+                from beyin_v3_files import sqlite_uri
+            except ImportError:  # an older one or none beside this file (interrupted update, rollback)
+                sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
+            db = sqlite3.connect(sqlite_uri(self.database.resolve()), uri=True, timeout=timeout)
             db.execute("PRAGMA query_only=ON")
         else:
             db = sqlite3.connect(self.database, timeout=timeout)
@@ -2606,12 +2523,10 @@ class MemoryStore:
                 pass  # a real failure or a still-building index keeps the note-level path
         return shared_context(self, harness, query, **kwargs)
 
-    def _source(self, value, plain=None, *, _resolved=None):
-        """The canonical vault-relative name. None when `plain` (_plain_sources) vouches for it."""
+    def _source(self, value, *, _resolved=None):
+        """The canonical vault-relative name."""
         if not isinstance(value, str) or not value:
             raise ValueError("source must be an existing vault-relative file")
-        if plain is not None and plain(value):
-            return None
         # Canonical POSIX names need no extra Path just to parse and return
         # the same spelling. Both paths below use the original fresh resolver,
         # containment, file and checkout checks, even on consecutive reads.
@@ -2647,7 +2562,7 @@ class MemoryStore:
             raise ValueError("source is under a sensitive directory excluded from the memory index")
         return relative
 
-    def _validate(self, record, *, _resolved_source=None):
+    def _validate(self, record, *, _resolved_source=None, _written=True):
         if not isinstance(record, dict):
             raise ValueError("record must be an object")
         _check_record_depth(record)
@@ -2656,10 +2571,11 @@ class MemoryStore:
             raise ValueError("record id required")
         if not isinstance(record.get("text"), str):
             raise ValueError("record text required")
-        # Sync shares its checked realpath; still recheck existence/type and reread
-        # the source here so edits during the scan cannot validate stale bytes.
-        record["source"] = self._source(record.get("source"), _resolved=_resolved_source)
-        record["source_sha256"] = hashlib.sha256((self.vault_root / record["source"]).read_bytes()).hexdigest()
+        if _written:  # note_create checks its fields before there is a file
+            # Sync shares its checked realpath; still recheck existence/type and reread
+            # the source here so edits during the scan cannot validate stale bytes.
+            record["source"] = self._source(record.get("source"), _resolved=_resolved_source)
+            record["source_sha256"] = hashlib.sha256((self.vault_root / record["source"]).read_bytes()).hexdigest()
         current = record.get("updated_at")
         if current is None or (isinstance(current, str) and not current.strip()):
             # Obsidian templates date notes as updated/modified, so without these the
@@ -2671,8 +2587,9 @@ class MemoryStore:
                     break
         elif (written := iso_date_text(current)) is not None:
             record["updated_at"] = written  # `20.12.2026` as text sorts before every ISO date
-        if (due := iso_date_text(record.get("due_at"))) is not None:
-            record["due_at"] = due  # every reader of the index compares ISO text; the note keeps its own
+        for field in ("due_at", "created_at", "review_at"):
+            if (written := iso_date_text(record.get(field))) is not None:
+                record[field] = written  # every reader of the index compares ISO text; the note keeps its own
         for field in ("project", "kind", "status", "updated_at"):
             # Obsidian writes a property nobody filled in as "project:": unset, not a wrong type.
             if field in record and record[field] is None:
@@ -2855,9 +2772,29 @@ class MemoryStore:
 
     def retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, strict=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False, term_dictionary=False):
         # explicit=True is the `beyin.py context` command: see the unscoped explicit rules below.
-        return self._retrieve(query, project, audience, statuses, limit, budget_chars, strict=strict, today=today,
-                              explicit=explicit, share=share, list_mode=list_mode, also=also, near_name=near_name,
-                              term_dictionary=term_dictionary)
+        return self._checked(query, project, audience, statuses=statuses, limit=limit, budget_chars=budget_chars,
+                             strict=strict, today=today, explicit=explicit, share=share, list_mode=list_mode,
+                             also=also, near_name=near_name, term_dictionary=term_dictionary)
+
+    def _checked(self, query, project, audience, **options):
+        """_retrieve without reading every note: rank with the signatures sync settled, then read what is
+        about to be delivered, as passage search does. If one of those changed, read them all."""
+        try:
+            records, unchanged = self._signed_records()
+        except (AttributeError, KeyError, TypeError):  # one odd old row must not cost the whole opening
+            records, unchanged = self._records(), None
+        superseded = self._superseded_ids(records)
+        for trusted in (unchanged, None):
+            eligible, stale_count = self._eligible(audience, project, records=records, unchanged=trusted)
+            result = self._retrieve(query, project, audience, **options, _verified=(eligible, stale_count, superseded))
+            if trusted is None:
+                return result
+            used = {r["id"] for r in result["records"]}
+            if options.get("term_dictionary"):  # it widens the question without being among the results
+                used |= {r["id"] for r in eligible if r["source"] == TERM_DICTIONARY_SOURCE}
+            current, _stale = self._eligible(audience, project, records=[r for r in records if r["id"] in used])
+            if {r["id"] for r in current} == used:
+                return result
 
     def candidates(self, query, project=None, audience="internal", statuses=None, limit=32, strict=False, today=None,
                    *, due_tiebreak=False):
@@ -2880,9 +2817,8 @@ class MemoryStore:
         plain_notes=False leaves out notes with neither a date, a status nor a kind. Nothing orders
         those but their id, the hash of the path: every session would open with the same few old ones.
         """
-        return self._retrieve("", project=project, audience=audience, statuses=("active", "waiting", "inbox"),
-                              limit=limit, budget_chars=budget_chars, snapshot=True if plain_notes else "marked",
-                              today=today)
+        return self._checked("", project, audience, statuses=("active", "waiting", "inbox"), limit=limit,
+                             budget_chars=budget_chars, snapshot=True if plain_notes else "marked", today=today)
 
     def due_tasks_context(self, audience="internal", budget_chars=1500, limit=5, project=None, today=None):
         """Bounded due task snapshot when ambient snapshot is skipped."""
@@ -2890,7 +2826,8 @@ class MemoryStore:
             raise ValueError("invalid audience")
         today_iso = str(today)[:10] if today else date.today().isoformat()
         with self._connect() as db:
-            rows = db.execute("SELECT payload FROM records WHERE payload LIKE '%\"due_at\"%' ORDER BY id")
+            # Written as in sync's index records_dates; any other spelling reads the whole table.
+            rows = db.execute("""SELECT payload FROM records WHERE instr(payload, '"due_at"') > 0 ORDER BY id""")
             records = [json.loads(row[0]) for row in rows]
         records = [record for record in records if is_due_task(record, today_iso)]
         # Most openings have no due task: do not decode the whole index on that path.
@@ -2919,15 +2856,22 @@ class MemoryStore:
         # Other records (ingest): every writer stores _json() payloads, so a matching
         # source contains the name exactly as _json() serializes it (Unicode, escapes).
         # Both are supersets of the matches; anything unusual keeps the full scan.
+        # A named folder in a certified index needs neither: its paths are looked up as they are.
         needles = list(dict.fromkeys(_json(name)[1:-1] for name in source_names))
         wanted = set(source_names)
         with self._connect() as db:
+            exact = source_directory is not None and len(wanted) <= 128 and _certified_map(db)
             try:
-                owned = db.execute("SELECT id, source FROM markdown_sources").fetchall()
+                owned = [] if exact else db.execute("SELECT id, source FROM markdown_sources").fetchall()
             except sqlite3.OperationalError:
                 owned = None  # a store that never synced Markdown has no ownership table
             ids = None if owned is None else sorted(id for id, source in owned if Path(source).name in wanted)
-            if ids is None or len(needles) > 128 or len(ids) > 512:
+            if exact:
+                prefix = "" if source_directory == "." else source_directory + "/"
+                query = ("SELECT payload FROM records WHERE id IN (SELECT id FROM markdown_sources WHERE source IN ("
+                         + ",".join("?" * len(wanted)) + ")) ORDER BY id")
+                params = [prefix + name for name in wanted]
+            elif ids is None or len(needles) > 128 or len(ids) > 512:
                 query, params = "SELECT payload FROM records ORDER BY id", ()
             else:
                 other = "id NOT IN (SELECT id FROM markdown_sources) AND (" + (
@@ -3305,11 +3249,10 @@ class MemoryStore:
                 raise  # a lock: the caller's fallback waits for it once more, not twice
             return self._records(), None
 
-        def unchanged(record, path):
+        def unchanged(record, st):
             known = signatures.get(record['id'])
             if known is None:
                 return False
-            st = source_stat(path)
             return _has_change_time(st) and known == _stat_signature(st)
         # The digest of each row as read, by record object: the passage index recognises a record by it.
         unchanged.payloads = payloads
@@ -3359,17 +3302,17 @@ class MemoryStore:
         return check
 
     def _plain_sources(self):
-        """plain(source): True for an ordinary note, which _source and _link_check would both pass.
+        """Return the stat of an ordinary note that _source and _link_check would both pass.
 
         They walk every parent folder of every note, and most notes share a few hundred folders.
         One pass over the index looks at each folder once here, and at each note itself: no link
-        on the way and no nested checkout. Any other shape, a link included, is False and gets
+        on the way and no nested checkout. Any other shape, a link included, returns None and gets
         the full checks. A folder swapped during the pass goes unseen, so only a caller that
         checks what it delivers again may use this."""
         root = str(self.vault_root)
         # A vault at a drive or filesystem root has no parent for plain_folder to stop below.
         if os.path.realpath(root) != root or os.path.dirname(root) == root:
-            return lambda source: False
+            return lambda source: None
 
         @functools.lru_cache(maxsize=None)
         def plain_folder(folder):
@@ -3378,17 +3321,18 @@ class MemoryStore:
 
         def plain(source):
             if not isinstance(source, str) or not {"", ".", ".."}.isdisjoint(source.split("/")):
-                return False
+                return None
             # Windows reads these as another path: a separator, a drive, a stream, a trimmed name.
             if os.name != "posix" and _WINDOWS_ODD_PATH.search(source):
-                return False
+                return None
             path = root + "/" + source
             try:
-                info = os.lstat(path)
-                return (stat.S_ISREG(info.st_mode) and not getattr(info, "st_reparse_tag", 0)
-                        and plain_folder(os.path.dirname(path)))
+                info = source_stat(path, follow_symlinks=False)
+                if (stat.S_ISREG(info.st_mode) and not getattr(info, "st_reparse_tag", 0)
+                        and plain_folder(os.path.dirname(path))):
+                    return info
             except (OSError, ValueError):
-                return False
+                return None
         return plain
 
     def _eligible(self, audience="internal", project=None, rejected_only=False, records=None, max_read=None, unchanged=None):
@@ -3400,7 +3344,7 @@ class MemoryStore:
         the full index, never just that subset. Ordinary subsets need no table scan.
         max_read bounds the bytes the freshness gate reads in total; past it the gate
         raises ReadBudgetExceeded instead of returning a partial answer.
-        unchanged(record, path) may vouch for a source without reading it. A caller that
+        unchanged(record, stat) may vouch for a source without reading it. A caller that
         passes it must check what it delivers again without it.
         """
         if audience not in ("public", "internal", "private"):
@@ -3418,7 +3362,6 @@ class MemoryStore:
         remaining = max_read
         check_link = self._link_check()
         plain = self._plain_sources() if unchanged is not None else None
-        root = str(self.vault_root)
         for record in records:
             _check_deadline()
             # Old indexes can still hold these notes until the next sync. Never deliver them.
@@ -3436,16 +3379,17 @@ class MemoryStore:
                             and not workspace_read_grant(record, project, scopes)):
                         continue
             try:
-                if self._source(record["source"], plain) is not None:
-                    check_link(record["source"])
-                    path = self.vault_root / record["source"]
-                else:  # plain: no part that a Path would rewrite
-                    path = os.path.join(root, record["source"])
-                if unchanged is not None and unchanged(record, path):
+                source = record["source"]
+                info = plain(source) if plain else None
+                if info is None:
+                    self._source(source)
+                    check_link(source)
+                if unchanged is not None and unchanged(record, info or source_stat(self.vault_root / source)):
                     eligible.append(record)
                     continue
+                path = self.vault_root / source
                 if remaining is None:
-                    raw = Path(path).read_bytes()
+                    raw = path.read_bytes()
                 else:
                     with open(path, "rb") as handle:
                         raw = handle.read(remaining + 1)
@@ -3465,6 +3409,9 @@ class MemoryStore:
     def _superseded_ids(self, records=None):
         """Ids retired by any trusted record, not only by the ones this reader may see (#201)."""
         if records is None:
+            with self._connect() as db:
+                if _certified_map(db) == "independent":
+                    return set()  # sync looked at every record, the private ones too
             records = self._records()
         # Common case: there is no edge to resolve. Avoid constructing path/name
         # maps or rechecking trust for the entire vault. Even one hidden or stale
@@ -3627,6 +3574,7 @@ class MemoryStore:
         methods = {}
         if terms and count_cache is None:
             count_cache = _CountCache(self.state_dir)
+        seconds = second_stem_tests(query, terms) if terms and explicit and not strict else {}
         for record in scanned:
             _check_deadline()
             # Aliases are source metadata, never a shortcut around eligibility gates.
@@ -3666,6 +3614,9 @@ class MemoryStore:
                     counts.update(count_cache.counts(fields))
             for stopword in STOPWORDS & counts.keys():
                 del counts[stopword]
+            for term, (second, spells) in seconds.items():
+                if second in counts and term not in counts and spells(search_body + "\n" + title_text):
+                    counts[term] = 1  # asked as 18500 or faturasını, written as 18.500 or fatura, as in the strict search
             term_counts[record["id"]] = counts
             if name_score:
                 name_scores[record["id"]] = name_score
@@ -3914,7 +3865,7 @@ def _locate_matching_passage(text, query, project=None, reach=0):
         if not terms:
             return None
         blocks = split_blocks(text)
-        if not blocks or not any(head for head, _, _ in blocks):
+        if not blocks:
             return None
         vocabulary = _tokens(text)
         roots = _query_roots(terms, lambda token: int(token in vocabulary), ignored)
@@ -3938,11 +3889,18 @@ def _locate_matching_passage(text, query, project=None, reach=0):
                      if (matched := _tokens(word.group()) & wanted)]
             hit, best_count = (start + end) // 2, 0
             reach = max(reach, MIN_CONTEXT_TEXT // 2)
-            for position, (low, high, _) in enumerate(found):
-                near = [item for item in found[position:] if item[1] - low <= reach]
-                count = len(set().union(*(item[2] for item in near))) if near else 0
-                if count > best_count:
-                    hit, best_count = (low + near[-1][1]) // 2, count
+            counts = Counter()
+            left = 0
+            for right, (_rlow, rhigh, rmatched) in enumerate(found):
+                counts.update(rmatched)
+                while left < right and rhigh - found[left][0] > reach:
+                    for term in found[left][2]:
+                        counts[term] -= 1
+                        if counts[term] == 0:
+                            del counts[term]
+                    left += 1
+                if rhigh - found[left][0] <= reach and len(counts) > best_count:
+                    hit, best_count = (found[left][0] + rhigh) // 2, len(counts)
             return start, end, hit
     except Exception:
         pass
@@ -4239,7 +4197,6 @@ def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None,
             if even == 0:
                 for item in active[:rem]:
                     item[3] += 1
-                    spare -= 1
                 break
             saturated = False
             next_active = []
@@ -4253,9 +4210,7 @@ def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None,
                     next_active.append(item)
             if not saturated:
                 for pos, item in enumerate(active):
-                    give = even + (1 if pos < rem else 0)
-                    item[3] += give
-                    spare -= give
+                    item[3] += even + (1 if pos < rem else 0)
                 break
             active = next_active
         # An even share is only worth it while every clipped source still keeps a real excerpt.
@@ -4447,7 +4402,8 @@ def render_context(context, budget_chars, prefix="", suffix=""):
 
     Return the delivered projection as well so continuity cannot remember an omitted
     source. Auxiliary receipt text yields to complete source identities and citations.
-    The envelope carries _delivery_view records; the projection keeps the full records
+    The envelope carries _delivery_view records, each with its own source, and names a cut,
+    omitted or stale source only when there is one. The projection keeps the full records
     (clipped like the envelope), since continuity and dedupe identify sources by revision.
     """
     if type(budget_chars) is not int or budget_chars < 0:
@@ -4491,7 +4447,11 @@ def render_context(context, budget_chars, prefix="", suffix=""):
         packed["omitted_count"] += context.get("omitted_count", 0)
         packed["truncated"] = packed["truncated"] or bool(context.get("truncated"))
         packed.update(extra)
-        text = json.dumps(packed, ensure_ascii=False)
+        envelope = {"records": [{k: v for k, v in r.items() if k != "text_truncated" or v} for r in packed["records"]],
+                    "abstained": packed["abstained"]}
+        envelope.update({k: packed[k] for k in ("truncated", "omitted_count", "stale_count") if packed[k]})
+        envelope.update(extra)
+        text = json.dumps(envelope, ensure_ascii=False)
         overflow = len(text) - available
         if overflow <= 0:
             tail = suffix if len(prefix) + len(text) + len(suffix) <= budget_chars else ""
@@ -4507,6 +4467,10 @@ def render_context(context, budget_chars, prefix="", suffix=""):
             delivered.scores = packed.scores
             delivered.evidence = {r['id']: getattr(context, 'evidence', {})[r['id']]
                                   for r in delivered['records'] if r['id'] in getattr(context, 'evidence', {})}
+            if local_feedback:
+                kept_ids = {r['id'] for r in delivered['records']}
+                delivered.local_feedback = {key: verdict for key, verdict in local_feedback.items()
+                                            if key in kept_ids}
             return prefix + text + tail, delivered
         if payload_budget == 0:
             # A nonsensically small budget cannot carry even an empty envelope.

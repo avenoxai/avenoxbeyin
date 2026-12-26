@@ -652,7 +652,7 @@ class WarmSyncRootExclusionTest(unittest.TestCase):
         with patch.object(engine, '_settled_id', wraps=engine._settled_id) as checked:
             engine.sync()
             self.assertIn('notlar/gercek.md', [call.args[1] for call in checked.call_args_list])
-        self.assertEqual(index_settings.last_applied(self.state), frozenset())
+        self.assertEqual(index_settings._last_applied_rows(self.state)[0], frozenset())
 
     def test_an_abandoned_fast_walk_does_not_count_the_root_folder_twice(self):
         self.write_note('a-notlar/gercek.md', 'real')

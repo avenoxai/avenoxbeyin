@@ -509,6 +509,23 @@ class Delivery(unittest.TestCase):
         self.assertEqual((ref['start'],ref['source_hash']),(2,q.digest(path.read_bytes())))
         self.assertEqual(self.answer('uygula')['state'],'accepted')
 
+    def test_a_quote_with_blank_edges_survives_an_unrelated_edit(self):
+        from freshness import anchor
+        path=self.dir/'s.md'
+        text='  \n'+self.refs['s']['text']+'\n\t\n'
+        path.write_bytes(text.encode('utf8'))
+        self.refs['s'].update(text=text,start=1,end=3,source_hash=q.digest(path.read_bytes()))
+        self.card.update(target='Deniz ışıkları')
+        key=self.publish()['ids'][0]
+        path.write_bytes((text+'## Kitaplar\nÖdünç listesi.').encode('utf8'))
+        self.daily()
+        self.assertEqual(self.inspect(key)['reason'],'fresh')
+        path.write_bytes(text.replace('iyi','kötü').encode('utf8'))
+        self.daily()
+        self.assertEqual(self.inspect(key)['reason'],'source')
+        self.assertIsNone(anchor([' ',''],1,2))
+        self.assertIsNone(anchor(['# A','','not','','# A','','not',''],2,4))
+
     def unreadable(self):
         """One note as Windows PowerShell 5.1 or an old Turkish editor leaves it."""
         text='Alışveriş listesi, süt ve şeker\r\n'

@@ -259,6 +259,17 @@ class KesinSinirlarTest(unittest.TestCase):
         self.assertIsNone(self.bak('(cd ../kasa && ls); echo x > a.py', cwd=self.proje))
         self.assertEqual(self.bak('(cd ../proje && ls); echo x > a.py'), 'no-code-in-vault')
 
+    def test_text_or_a_file_that_a_command_reads_is_no_target(self):
+        self.hepsi(None, (
+            'tee -a notlar/gunluk.md <<< "Değişen dosya: beyin_v3.py"', 'tee notlar/kopya.md < a.py', 'tee notlar/kopya.md <a.py',
+            'tee 0< a.py notlar/kopya.md', 'cat < a.py > notlar/kopya.md', 'touch notlar/a.md < a.py',
+            'tee notlar/a.md <<EOF\nbeyin_v3.py\nEOF'))
+        self.hepsi('no-code-in-vault', (
+            'tee a.py <<< metin', 'tee < girdi.md a.py', 'cat < girdi.md > a.py', 'tee notlar/a.md < girdi.md; echo x > a.py',
+            'cat 3<> a.py', 'tee a.py <<EOF\nx\nEOF', 'tee b.md <<< $(cat x.md) a.py', 'tee b.md <<< $(echo x > a.py)'))
+        self.hepsi('git-destructive', ('cat <<< $(git push --force)', 'cat < <(git push --force)', 'git push < a.md --force',
+                                       'git < a.md push --force', 'cat <<< `git push --force`'))
+
     def test_tee_object_writes_like_tee(self):
         self.hepsi('no-code-in-vault', ("'x' | Tee-Object a.py", "'x' | Tee-Object -FilePath notlar/a.ps1",
                                         'Tee-Object -InputObject x -LiteralPath a.py', 'gc a.md | tee-object -Append a.py'),

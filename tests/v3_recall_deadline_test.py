@@ -84,6 +84,8 @@ class RecallDeadlineTest(unittest.TestCase):
 
     def test_a_slow_vault_still_gets_the_handoff(self):
         # Reading every note would take four seconds; the hook has one. A large vault has no saved passages yet.
+        # A disk that keeps no change time (FAT, exFAT): no signature is trusted there and every note is read.
+        self.enterContext(patch.object(runtime, '_has_change_time', return_value=False))
         for harness, question in [*((client, QUESTIONS[0]) for client in CLIENTS), *(('claude', q) for q in QUESTIONS[1:])]:
             with self.subTest(harness=harness, question=question):
                 text, read = self.ask(question, harness, budget=1.0, delay=0.05)
@@ -139,6 +141,43 @@ class RecallDeadlineTest(unittest.TestCase):
                 self.assertEqual(companion.recall_topic(question), topic)
                 self.assertEqual(companion.relevant(question), topic != question)
 
+    def test_recall_does_not_offer_unrelated_notes_matching_we_or_time(self):
+        self.addCleanup(sync.SyncEngine(self.vault, self.state).sync)
+        for name, text in (('market', 'We owe Derya €14 for tape.'),
+                           ('cake', 'Pear cake next time: 90g sugar.'),
+                           ('billing', 'Subject line: Uferraum invoice and test print receipt.')):
+            path = self.vault / f'notes/{name}.md'
+            path.write_text(text, encoding='utf-8')
+            self.addCleanup(path.unlink)
+        sync.SyncEngine(self.vault, self.state).sync()
+        for large in (False, True):
+            with self.subTest(large=large):
+                text, related, _ = self.related('Where were we?', large=large)
+                self.assertIn(HANDOFF, text)
+                self.assertEqual(related, [])
+                _, related, _ = self.related('What wording did I use for the subject line last time?', large=large)
+                self.assertIn('notes/billing.md', related)
+                self.assertNotIn('notes/cake.md', related)
+
+    def test_english_recall_preserves_words_that_start_like_a_cue(self):
+        for question, word in (('What did we download last time?', 'download'),
+                               ('What was my namespace last session?', 'namespace')):
+            with self.subTest(question):
+                self.assertIn(word, companion.recall_topic(question))
+
+    def test_a_question_about_my_preferences_still_finds_them(self):
+        self.addCleanup(sync.SyncEngine(self.vault, self.state).sync)
+        for name, text in (('tercihler', '# Tercihler\n\nTercihlerim: kısa cevap, koyu tema.'),
+                           ('prefs', '# Preferences\n\nMy preferences: dark theme.')):
+            path = self.vault / f'notes/{name}.md'
+            path.write_text(text, encoding='utf-8')
+            self.addCleanup(path.unlink)
+        sync.SyncEngine(self.vault, self.state).sync()
+        for question, name in (('tercihlerim neler', 'tercihler'), ('what are my preferences', 'prefs')):
+            for large in (False, True):
+                with self.subTest(question, large=large):
+                    self.assertIn(f'notes/{name}.md', self.related(question, large=large)[1])
+
     def test_a_large_vault_delivers_the_note_a_question_names_as_a_small_one_does(self):
         delivered = 0
         for name in NAMED:
@@ -169,10 +208,10 @@ class RecallDeadlineTest(unittest.TestCase):
         self.assertEqual([strict for _, strict in calls], [True])
         question = 'son oturumda mercek ile hangi bütçeyi konuştuk'
         _, _, calls = self.related(question, deadline=time.monotonic() + 60)
-        self.assertEqual(calls, [('mercek ile hangi bütçeyi konuştuk', True), (question, False)])
+        self.assertEqual(calls, [('mercek ile hangi bütçeyi konuştuk', strict) for strict in (True, False)])
         for large in (False, True):  # nothing to look up: the handoff is the answer
             text, related, calls = self.related('nerede kalmıştık', large=large)
-            self.assertEqual(calls, [] if large else [('nerede kalmıştık', False)])
+            self.assertEqual(calls, [])
             self.assertIn(HANDOFF, text)
             self.assertNotIn('ran out of time', text)
 

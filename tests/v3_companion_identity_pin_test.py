@@ -78,6 +78,19 @@ class IdentityPinTest(unittest.TestCase):
                 for canary in ('PIN_NAME', 'PIN_TONE', 'Devam satırı', 'PIN_LANG'):
                     self.assertIn(canary, after['Core.md'])
 
+    def test_pins_and_truncation_marker_exactly_fill_the_identity_share(self):
+        body = identity()
+        store = self.store({'Core.md': body})
+        budget = 3200
+        pins, _, _ = companion.identity_pins(body, int(budget * companion.IDENTITY_PIN_SHARE))
+        report = {}
+        text = companion.context(store, budget, '0' * 24, 'claude', report=report)
+        entry = report['files']['Core.md']
+        self.assertTrue(entry['clipped'])
+        self.assertEqual(entry['share'], len(pins) + len(companion.CLIP_MARKER))
+        self.assertEqual(sections(text)['Core.md'], pins + companion.CLIP_MARKER)
+        self.assertLessEqual(len(text), budget)
+
     def test_pins_never_cost_a_rule_or_the_newest_card(self):
         pinned, plain = self.store({'Core.md': identity()}), self.store({'Core.md': identity(False)})
         for budget in (2000, 3000, 4000, *BUDGETS):

@@ -67,7 +67,7 @@ _CHANGE_DIR = _pattern(_CHANGE + r'[^\s;&|()<>]+)', re.I)
 _POSIX_CHANGE_DIR = _pattern(_CHANGE + r'((?:\\.|[^\s;&|()<>\\])+))', re.I)
 MAX_DIRS = 4
 # `Set-Location -Path x` / `-LiteralPath x`: the folder follows the parameter name.
-_LOCATION_OPTION = re.compile(r'\b(cd|pushd|Set-Location|sl)[ \t]+-(?:LiteralPath|Path)(?:[ \t]+|:)', re.I)
+_LOCATION_OPTION = _pattern(r'\b(cd|pushd|Set-Location|sl)[ \t]+-(?:LiteralPath|Path)(?:[ \t]+|:)', re.I)
 # Git Bash and Cygwin name C:\x as /c/x or /cygdrive/c/x; Python's Windows paths do not.
 _MSYS_DRIVE = _pattern(r'^/(?:cygdrive/)?([A-Za-z])(?:/|$)')
 # Antigravity cuts a long run_command argument to its quoted prefix followed by this marker.

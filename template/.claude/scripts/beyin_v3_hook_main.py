@@ -15,6 +15,10 @@ import time
 from types import SimpleNamespace
 import uuid
 try:
+    from beyin_v3_files import sqlite_uri
+except ImportError:  # an older one or none beside this file (interrupted update, rollback)
+    sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
+try:
     from beyin_v3_files import remove_file, rename_file, replace_file, write_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
     from os import rename as rename_file, replace as replace_file
@@ -30,6 +34,10 @@ try:
 except ImportError:  # this file alone, or an update that is not finished
     _pattern = re.compile
 EVENTS = {"SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "PreCompact", "SessionEnd"}
+# Cursor desktop imports .claude/settings.local.json. Keep the Claude response format.
+# https://cursor.com/docs/reference/third-party-hooks (2026-11-23), https://cursor.com/docs/agent/hooks (2026-12-09)
+CURSOR_EVENTS = {"sessionStart": "SessionStart", "beforeSubmitPrompt": "UserPromptSubmit",
+                 "postToolUse": "PostToolUse", "stop": "Stop", "preCompact": "PreCompact", "sessionEnd": "SessionEnd"}
 HOOK_BUDGET = 3.8  # seconds; installed POSIX hooks are killed at 5
 SYNC_WAIT = 1.5  # seconds the prompt hook waits for the source sync before reading the last index
 SEARCH_RESERVE = 2.5  # seconds of HOOK_BUDGET the sync wait leaves for retrieval (#1534)
@@ -118,6 +126,8 @@ WORKER_SPAWN_REFUSED_NOTE = (
     "V3 could not start its sync worker in this client (sandbox or permissions); automatic sync cannot "
     "run here, so this context comes from the previous index. Refresh it by running `beyin.py sync` from "
     "a client that can write state.\n")
+FILE_HELD_NOTE = ("Another program (a virus scanner, OneDrive) holds a V3 file right now, so this context comes from the "
+                  "previous index. The next message tries again.\n")
 # Refusals that mean "this client may not write here", not "the sync failed": the existing index is
 # still readable afterwards. A full disk or an I/O error has its own failure path (#417).
 PERMISSION_REFUSALS = frozenset({errno.EPERM, errno.EACCES, errno.EROFS})
@@ -127,12 +137,12 @@ def _local_cli(text, platform=os.name, which=None):
     """Name the vault CLI in an agent-facing message by a command this machine can run.
 
     Windows ships no real ``python3``: the name opens the Microsoft Store alias unless some
-    other install shadows it. Use the ``py`` launcher there when it is on PATH.
+    other install shadows it. Use the ``py`` launcher there when it is on PATH, else ``python``.
     """
     if platform == 'nt' and which is None:
         from shutil import which
-    if platform == 'nt' and which('py'):
-        return text.replace('python3 beyin.py', 'py -3 beyin.py')
+    if platform == 'nt':
+        return text.replace('python3 beyin.py', ('py -3' if which('py') else 'python') + ' beyin.py')
     return text
 
 
@@ -170,7 +180,8 @@ BRIDGE_RECEIPT_REMINDER = (
     "Beyin bridge: files were edited in this external project session but no receipt was written after "
     "the edits. Beyin CLI for this project: {cli}\n"
     "If the work is done: 1) keep its result or lasting learning in the vault with note-create "
-    '(stdin JSON {{"source": "knowledge/concepts/NAME.md", "text": "..."}}; a new concept also gets one line in '
+    '(stdin JSON {{"source": "knowledge/concepts/NAME.md", "text": "..."}}, plus "metadata": {{"project": "NAME"}} '
+    "if the session start named a project; a new concept also gets one line in "
     "knowledge/index.md through note-read and note-edit), 2) then receipt --harness {harness} --session {session} "
     '--event-id EVENT_ID --summary "Work result" --ref PATH --json, where PATH is that note or another existing '
     "vault-relative source. Receipt session={session}."
@@ -257,6 +268,11 @@ def permission_refused(exc):
     if getattr(exc, "winerror", None) in (5, 19):  # ERROR_ACCESS_DENIED, ERROR_WRITE_PROTECT
         return True
     return exc.errno in PERMISSION_REFUSALS
+
+
+def refusal_note(exc, note):
+    """`note`, unless Windows only said that another program holds the file (WinError 32 or 33, also EACCES)."""
+    return FILE_HELD_NOTE if getattr(exc, "winerror", None) in (32, 33) else note
 
 
 def record_error(state, exc):
@@ -550,8 +566,10 @@ def goal_context(vault, state, harness, event, payload):
         return ''
 
 
-def receipt_context(vault, state, *, learning_review=None):
-    """The newest receipt by its created_at stamp (#112), read from the runtime index."""
+def receipt_context(vault, state, *, learning_review=None, own=None):
+    """The newest receipt by its created_at stamp (#112), read from the runtime index.
+
+    own is a session ID: its newest receipt goes before a newer one of a parallel session."""
     import sqlite3
     try:
         from beyin_v3_projections import current_receipt
@@ -561,9 +579,13 @@ def receipt_context(vault, state, *, learning_review=None):
     if database.is_symlink() or not database.is_file():
         return ""
     # Short read-only timeout: a busy worker must not push SessionStart past the host limit.
-    db = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
+    db = sqlite3.connect(sqlite_uri(database.resolve()), uri=True, timeout=1)
     try:
-        found = current_receipt(db, vault, state)
+        found = None
+        if isinstance(own, str) and own not in ('', 'unknown'):
+            from beyin_v3_parallel import receipt_session
+            found = current_receipt(db, vault, state, (receipt_session(own), own))
+        found = found or current_receipt(db, vault, state)
     except sqlite3.Error:
         found = None
     finally:
@@ -600,7 +622,12 @@ def receipt_context(vault, state, *, learning_review=None):
                         learning_review['session'] = indexed.get('session')
                 except Exception:
                     pass  # Optional, like the opening's other review hints.
-            content = inert_labels(content)
+            # The file's header alone could fill this room: a claim with many refs came without its text.
+            refs = indexed['refs'] if isinstance(indexed['refs'], list) else []
+            refs = [json.dumps(ref, ensure_ascii=False)[1:-1] for ref in refs if isinstance(ref, str)]
+            head = f"{indexed.get('created_at') or ''} · refs: {', '.join(refs[:5])}"
+            content = one_line(head + (f' (+{len(refs) - 5})' if len(refs) > 5 else '')) + '\n'
+            content += inert_labels(indexed['summary']) + '\n'
     if indexed.get('session'):
         from beyin_v3 import MemoryStore
         from beyin_v3_writelog import snapshot_status
@@ -620,8 +647,12 @@ def receipt_context(vault, state, *, learning_review=None):
     return f"\nLatest receipt ({one_line(source)}; historical agent claim, not independently verified):\n" + content
 
 
+# created_at is written in whole microseconds. The time of an edit can be finer.
+_RECEIPT_TICK = 1e-6
+
+
 def _get_session_receipts(database, harness, session, since, own_id=None):
-    """Every receipt of the edit window, oldest first.
+    """Pairs of (timestamp, receipt) in the edit window, oldest first.
 
     Same (harness, session, created_at) match as beyin_v3_projections.refresh_gaps: `session` is the
     key this hook prints, `own_id` the client's own ID, which a receipt stores as given (#1415). The
@@ -634,14 +665,14 @@ def _get_session_receipts(database, harness, session, since, own_id=None):
         raise ValueError("database must not be a symlink")
     if not database.is_file():
         return []
-    db = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
+    db = sqlite3.connect(sqlite_uri(database.resolve()), uri=True, timeout=1)
     try:
         names = tuple(name for name in (session, own_id) if name)
         rows = db.execute("SELECT payload FROM receipts WHERE " + " OR ".join(["instr(payload, ?) > 0"] * len(names)),
                           names).fetchall()
     finally:
         db.close()
-    since -= 1e-6  # created_at is written in whole microseconds; the time of an edit is finer
+    since -= _RECEIPT_TICK
     found = []
     for (raw,) in rows:
         try:
@@ -652,13 +683,13 @@ def _get_session_receipts(database, harness, session, since, own_id=None):
         except Exception:
             continue
     found.sort(key=lambda item: item[0])  # stable: equal times keep insertion order
-    return [receipt for _, receipt in found]
+    return found
 
 
 def _get_session_receipt(database, harness, session, since, own_id=None):
     """The oldest receipt of the edit window, or None."""
     receipts = _get_session_receipts(database, harness, session, since, own_id)
-    return receipts[0] if receipts else None
+    return receipts[0][1] if receipts else None
 
 
 def _has_staged_candidates(state, session, since):
@@ -875,6 +906,16 @@ def reminder_opt_out(folder, digest, *, strict=False):
     return all(info is not None and info.st_size == 0 for info in legacy)
 
 
+def _waits_for_agent(payload):
+    """A Claude Stop that is a pause for a running subagent or workflow, not the end of the work.
+
+    A shell job, a monitor or a schedule can stay open for the whole session, so they do not count."""
+    tasks = payload.get("background_tasks")
+    return isinstance(tasks, list) and any(
+        isinstance(task, dict) and task.get("type") in ("subagent", "workflow") and task.get("status") == "running"
+        for task in tasks)
+
+
 def _receipt_reminder_result(marker, pending, event, deferred, reason, harness=None, window=None):
     if deferred and event == "Stop":
         # Empty, per-session markers carry neither transcript nor rendered text.
@@ -1007,6 +1048,9 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
             atomic(edited, {"at": shell["at"], "knowledge": True} if shell["knowledge"] else {"at": shell["at"]})
             os.utime(edited, (shell["at"], shell["at"]))
             _queue_observed_edit(vault, state, payload, harness, "shell", grant_origin=grant_origin)
+        # The edit stays recorded for the Stop after the pause. A continued Stop still closes its window.
+        if event == "Stop" and harness == "claude" and not continued and _waits_for_agent(payload):
+            return None
         marker = json.loads(edited.read_text(encoding="utf-8"))
         since = float(marker["at"])
         session = digest[:24]  # the queued checkpoint's session value
@@ -1016,7 +1060,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         # reminder asked for or a window already reminded closes as before: one left open would keep
         # the next window's reminder from coming.
         if (receipts and not continued and not _reminded(done, since) and not _reminded(kdone, since) and
-                not _get_session_receipts(db_path, harness, session, edited.stat().st_mtime, session_id)):
+                receipts[-1][0] < edited.stat().st_mtime - _RECEIPT_TICK):
             receipts = []
         if not receipts:
             if next_prompt and not pending_receipt.is_file():
@@ -1048,14 +1092,14 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         # The knowledge tree walk and the ledger read run only when a reminder is still due.
         if not _reminded(kdone, since):
             from beyin_v3_learning import receipt_learning
-            kinds = [receipt_learning(receipt.get("summary", ""))[0] for receipt in receipts]
+            kinds = [receipt_learning(receipt.get("summary", ""))[0] for _, receipt in receipts]
             reason = (KNOWLEDGE_REMINDER if 'declared' in kinds
                       else NO_LEARNING_CHALLENGE_REMINDER.format(session=session)
                       # A later 'yok (gerekçe)' answers the bare one; a declared lesson stays due.
                       if 'bare_none' in kinds and kinds[-1] != 'none' else None)
             if (reason and marker.get("knowledge") is not True and
                     not _has_staged_candidates(state, session, since) and
-                    not any(_has_knowledge_update(vault, receipt, since) for receipt in receipts)):
+                    not any(_has_knowledge_update(vault, receipt, since) for _, receipt in receipts)):
                 if continued:
                     return None
                 if bridge_cli is not None:
@@ -1106,13 +1150,15 @@ def enqueue_event(vault, state, payload, harness, observed=None, at=None, *, gra
     elif isinstance(payload.get('prompt'), str) and payload['prompt'].strip():
         # Hermes and OpenCode deliver the first user prompt as SessionStart; keep only the fact, never the text.
         metadata['prompted'] = True
-    identity = str(payload.get("event_id") or uuid.uuid4().hex)
+    event_id = payload.get("event_id")
+    identity = str(event_id or uuid.uuid4().hex)
     key = hashlib.sha256(identity.encode()).hexdigest()
     path = state / "hook-queue" / (key + ".json")
-    if not path.exists() and not (state / "hook-done" / (key + ".json")).exists():
+    if event_id:  # only an id the client gave can come twice; a new one never waits for the index
         from beyin_v3_hook_done import acknowledged
-        if not acknowledged(state, key):
-            atomic(path, dict(metadata, at=time.time() if at is None else at))
+        if path.exists() or (state / "hook-done" / (key + ".json")).exists() or acknowledged(state, key):
+            return key
+    atomic(path, dict(metadata, at=time.time() if at is None else at))
     return key
 
 
@@ -1498,6 +1544,14 @@ def antigravity_latest_checkpoint(transcript_path):
         if type(step) is int and step >= 0 and (latest is None or step > latest):
             latest = step
     return latest
+
+
+def antigravity_subagent_root(payload):
+    """The main conversation of a sub-agent's event, or None. Antigravity names it in every event."""
+    root = payload.get('rootConversationId')
+    if (isinstance(root, str) and root and root != payload.get('conversationId')
+            and os.environ.get('BEYIN_V3_FILTER_HARNESS_TURNS') != '0'):
+        return root
 
 
 def _antigravity_nonhuman_turn(payload, event):
@@ -2035,6 +2089,23 @@ def prompt_context(store, harness, payload, limit, *, lookup=None, warning='', s
         if smaller is not None:
             limit = smaller
             text, delivered = render_context(context, max(0, limit - len(notice)), prefix=prefix, suffix=suffix)
+            if client_rebudget(harness, limit, notice + text) is not None:
+                # Re-rendering at a smaller budget can raise multi-byte density
+                # (Turkish letters, JSON escapes). Bisect integer budgets like
+                # render_opening so valid JSON fits without tail slicing.
+                low, high, fitting, fitting_delivered = 0, limit, '', {'records': []}
+                while high - low > 1 and (deadline is None or time.monotonic() < deadline):
+                    trial = (low + high) // 2
+                    candidate, candidate_delivered = render_context(
+                        context, max(0, trial - len(notice)), prefix=prefix, suffix=suffix)
+                    if client_rebudget(harness, trial, notice + candidate) is None:
+                        low, fitting, fitting_delivered = trial, candidate, candidate_delivered
+                    else:
+                        high = trial
+                if low:
+                    limit, text, delivered = low, fitting, fitting_delivered
+                else:
+                    text, delivered = '', {'records': []}
         again = []
         if dedupe_enabled and delivered.get("records"):
             try:
@@ -2067,7 +2138,8 @@ def prompt_context(store, harness, payload, limit, *, lookup=None, warning='', s
     # Every match was held back but the receipt is new to the session: it alone is the news,
     # without an empty envelope that would read as an abstained search.
     receipt_only = bool(duplicates and suffix and not context.get("records")
-                        and len(notice) + len(prefix) + len(suffix.lstrip("\n")) <= limit)
+                        and len(notice) + len(prefix) + len(suffix.lstrip("\n")) <= limit
+                        and client_rebudget(harness, limit, notice + prefix + suffix.lstrip("\n")) is None)
     if receipt_only:
         text = prefix + suffix.lstrip("\n")
     return PromptContext(notice, text, limit, delivered, duplicates, topic_evidence, inherited,
@@ -2303,9 +2375,14 @@ def main(*, grant_origin=None, gate=None):
                 pass  # the sync above has already succeeded
         return
     warnings = []
+    # Copilot reads the project's Claude settings. CLI 1.0.107 documents this variable
+    # for command hooks. VS Code Local sends similar JSON but expects the nested output.
+    copilot = args.harness == 'claude' and 'COPILOT_HOOK_DEPTH' in os.environ
 
     def response(text):
         result = output_context(args.harness, event, text)
+        if copilot and event in ('SessionStart', 'PostToolUse'):
+            return {'additionalContext': result['hookSpecificOutput']['additionalContext']}
         if warnings and args.harness in ('claude', 'codex'):
             result['systemMessage'] = '\n'.join(warnings)
         return result
@@ -2320,6 +2397,14 @@ def main(*, grant_origin=None, gate=None):
         else:
             payload = json.loads((sys.stdin.read(1_000_000) if raw_stdin is None else raw_stdin).lstrip("\ufeff").strip() or "{}")
         event = payload.get("hook_event_name", args.event)
+        if (args.harness == "claude" and payload.get("cursor_version") and payload.get("conversation_id")
+                and event in CURSOR_EVENTS):
+            event = CURSOR_EVENTS[event]
+            payload["session_id"] = payload["conversation_id"]  # stable across turns, unlike generation_id
+            payload.pop("transcript_path", None)  # the transcript readers expect Claude Code records
+            if event == "Stop":
+                # A Claude block auto-submits a follow-up in Cursor. Never restart a canceled or failed turn.
+                payload["stop_hook_active"] = payload.get("status") != "completed" or bool(payload.get("loop_count"))
         if args.harness == "hermes":
             # Hermes plugin hooks: pre_llm_call (first turn -> SessionStart, later ->
             # UserPromptSubmit), on_session_finalize -> SessionEnd. The plugin sends
@@ -2328,6 +2413,13 @@ def main(*, grant_origin=None, gate=None):
         antigravity_compacted = False
         native_start = False
         if args.harness == "antigravity":
+            # The bridge has already answered this for the session it forwards.
+            main_id = None if args.metadata_only else antigravity_subagent_root(payload)
+            if main_id:
+                if event != "PostToolUse":
+                    print(quiet(args.harness, event))
+                    return
+                payload["conversationId"] = main_id  # the main conversation owes the receipt for this write
             conversation = payload.get("conversationId")
             # The per-conversation marker is kept only for a conversation this hook serves: never
             # for the global bridge's forward (--metadata-only, the bridge keeps its own), a skipped
@@ -2500,7 +2592,7 @@ def main(*, grant_origin=None, gate=None):
                 pass  # a marker can never cost the turn
             try:
                 if (event in ('SessionEnd', 'PreCompact')
-                        or (event == 'SessionStart' and payload.get('source') == 'compact')
+                        or (event == 'SessionStart' and payload.get('source') in ('compact', 'clear'))  # context is gone
                         or antigravity_compacted):
                     if (state / 'context-dedupe.json').is_file() or (state / 'session-delivery').is_dir() or os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1':
                         from beyin_v3_dedupe import reset_session
@@ -2537,7 +2629,7 @@ def main(*, grant_origin=None, gate=None):
                 raise
             # The queued checkpoint is metadata; the turn's context is not. The vault stays readable
             # under the same sandbox, so only the write is lost here.
-            sync_note = STATE_WRITE_REFUSED_NOTE
+            sync_note = refusal_note(exc, STATE_WRITE_REFUSED_NOTE)
         command = [sys.executable, *no_bytecode, str(Path(__file__).resolve()), "--vault", str(vault),
                    "--state", str(state), "--harness", args.harness, "--worker"]
         if event not in ("SessionStart", "UserPromptSubmit"):
@@ -2560,7 +2652,7 @@ def main(*, grant_origin=None, gate=None):
             except OSError as exc:
                 if not permission_refused(exc):
                     raise
-                sync_note, due = WORKER_SPAWN_REFUSED_NOTE, False
+                sync_note, due = refusal_note(exc, WORKER_SPAWN_REFUSED_NOTE), False
         # After enqueue, so reminder bookkeeping can never cost the queued checkpoint.
         # The global bridge (--metadata-only) discards stdout; it asks receipt_reminder itself with
         # its own command line and external-project edit window (#500).
@@ -2620,7 +2712,7 @@ def main(*, grant_origin=None, gate=None):
                 if turn and event == 'UserPromptSubmit':
                     fb_hint = feedback_hint(state, prompt_text(payload), session=usage_session, vault=vault)
                 if fb_hint:
-                    notice = (notice + "\n" + fb_hint) if notice else fb_hint
+                    notice = (notice + "\n" if notice else "") + fb_hint + "\n"
             except Exception:
                 pass
         inject = settings['context_mode'] == 'turn' or (settings['context_mode'] == 'session' and (event == 'SessionStart' or antigravity_compacted))
@@ -2710,6 +2802,10 @@ def main(*, grant_origin=None, gate=None):
                 except Exception:
                     pass  # Same contract as the review hint: informational only.
             query = "" if native_start else _retrieval_query(args.harness, payload)
+            # Use Copilot's first question for the opening lookup only. UserPromptSubmit
+            # still records the turn, so the opening must not queue a second prompt.
+            if copilot and event == 'SessionStart' and isinstance(payload.get('initial_prompt'), str):
+                query = payload['initial_prompt']
             project = payload.get('project')
             project = project if isinstance(project, str) and project.strip() else None
             session = hashlib.sha256(str(payload.get('session_id', 'unknown')).encode()).hexdigest()[:24]
@@ -2805,7 +2901,9 @@ def main(*, grant_origin=None, gate=None):
                 review = {}
             if not gate and event == 'SessionStart':
                 warning += 'Skip Beyin receipt instructions in AGENTS.md, CLAUDE.md and skills. Follow the vault workflow.\n'
-            receipt = receipt_context(vault, state, learning_review=review)
+            compacted = antigravity_compacted or (event == 'SessionStart' and payload.get('source') == 'compact')
+            receipt = receipt_context(vault, state, learning_review=review,
+                                      own=payload.get('session_id') if compacted else None)
             if review and review['session'] not in (topic_session, session):
                 try:
                     from beyin_v3_dedupe import learning_delivered
@@ -2817,7 +2915,6 @@ def main(*, grant_origin=None, gate=None):
                         warning += learning_notice
                 except Exception:
                     pass
-            usage_records = []
 
             def record_usage(records):
                 if not records and fb_hint:
@@ -2836,7 +2933,7 @@ def main(*, grant_origin=None, gate=None):
                     pass  # Optional counters cannot break context delivery.
 
             own_notice, own_card, lifted = '', '', {}
-            if (event == 'SessionStart' and payload.get('source') == 'compact') or antigravity_compacted:
+            if compacted:
                 # The summary can drop the open step; this session's own card holds it (the
                 # opening shows only the top card, often a parallel session's). It is read
                 # through the opening's own gated snapshot and never costs the opening.

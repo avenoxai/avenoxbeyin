@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -111,6 +112,63 @@ class Case(unittest.TestCase):
         return json.loads(done.stdout)
 
 
+def plain(text):
+    """Turkish text as beyin.md spells it: ASCII letters, no line breaks, no quote marks of Markdown."""
+    text = text.translate(str.maketrans('\u0131\u0130\u015f\u015e\u011f\u011e\u00fc\u00dc\u00f6\u00d6\u00e7\u00c7',
+                                        'iIsSgGuUoOcC'))
+    return ' '.join(text.replace('\n>', ' ').split())
+
+
+class FirstAnswerTest(Case):
+    """The first answer comes from a saved note, in the chat that installed Beyin."""
+
+    def test_the_page_and_the_recipe_ask_for_the_same_thing(self):
+        readme = (ROOT / 'README.md').read_text(encoding='utf-8')
+        message = plain(readme.split('```text\n', 1)[1].split('```', 1)[0])
+        request = message[message.index('Bu klasore'):]
+        self.assertIn(request, plain((ROOT / 'beyin.md').read_text(encoding='utf-8')))
+        self.assertIn('ayni sohbette', request)
+        before = (ROOT / 'beyin.md').read_text(encoding='utf-8').split('\n## 5.', 1)[0]
+        self.assertNotIn('Ardindan yeni bir istemci oturumu', before)  # it would come before the first answer
+
+    def test_the_commands_of_the_recipe_find_the_example_with_its_source(self):
+        recipe = (ROOT / 'beyin.md').read_text(encoding='utf-8')
+        commands = [line for line in recipe[recipe.index('\n## 5.'):].split('```text\n', 1)[1].split('```', 1)[0].splitlines()]
+        self.install()
+        self.assertFalse((self.old / 'notes').exists())
+        request = self.base / 'istek.json'
+        request.write_text(json.dumps({'source': 'notes/ornek-piknik.md', 'text': '# \u00d6rnek not (uydurma)\n\nPiknik '
+                                       'i\u00e7in \u00c7\u0131nar Park\u0131 se\u00e7ildi, \u00e7\u00fcnk\u00fc '
+                                       'g\u00f6lgelik masalar\u0131 var.'}, ensure_ascii=False), encoding='utf-8')
+        for line in commands:
+            python, entry, *args = shlex.split(line)
+            self.assertEqual((python, entry), ('<python>', 'beyin.py'))
+            found = self.ok(self.old / 'beyin.py', *(str(request) if arg == 'NOTE_JSON' else arg for arg in args), cwd=self.old)
+        record = next(item for item in found['records'] if item['source'] == 'notes/ornek-piknik.md')
+        self.assertIn('g\u00f6lgelik masalar\u0131', record['text'])
+
+    def test_only_a_new_identity_gets_the_first_message(self):
+        installer = load(INSTALLER, 'ilk_mesaj_kurucu')
+
+        def suggestions(vault, state):
+            with installer.runtime_modules():
+                companion = installer._seed_companion(vault, state)
+            lines = installer.install_lines({'companion': companion}, vault)
+            return sum('Beni tan\u0131mak' in line for line in lines)
+
+        self.assertEqual(suggestions(self.old, self.state), 1)
+        self.assertEqual(suggestions(self.old, self.state), 0)
+        (self.old / 'Echo').mkdir()  # two possible identity folders
+        self.assertEqual(suggestions(self.old, self.base / 'ambiguous'), 0)
+        # On another computer the notes arrive without the local state folder.
+        for identity in ('Core.md', 'Soul.md'):
+            with self.subTest(identity=identity):
+                vault = self.base / identity / 'Kasa'
+                (vault / 'Companion').mkdir(parents=True)
+                (vault / 'Companion' / identity).write_text('Bana Ece de.\n', encoding='utf-8')
+                self.assertEqual(suggestions(vault, vault.parent / 'state'), 0)
+
+
 class HookAfterRenameTest(Case):
     def test_a_missing_hook_script_ends_every_command_quietly(self):
         self.install()
@@ -146,16 +204,40 @@ class HookAfterRenameTest(Case):
         posix, windows = installer.commands(argv, guard=True)
         script = base64.b64decode(windows.split(' -EncodedCommand ')[1]).decode('utf-16le')
         name = bridge._powershell_literal(argv[1])
-        own, bridges = f'if (-not [IO.File]::Exists({name})) {{ exit 0 }}; ', bridge._POWERSHELL_GUARD.format(name)
+        own = f'if (-not [IO.File]::Exists({name})) {{ exit 0 }}; '
         self.assertTrue(script.startswith(own + '& '), script)
-        if os.name == 'nt':  # only the guard differs: this one loads no module before every message
-            other = base64.b64decode(bridge.shell_command(argv).split(' -EncodedCommand ')[1]).decode('utf-16le')
-            self.assertEqual(script, other.replace(bridges, own))
+        if os.name == 'nt':  # same launcher and arguments, different missing-file checks
+            other = bridge.shell_command(argv)
+            self.assertEqual(windows.split(' -EncodedCommand ')[0], other.split(' -EncodedCommand ')[0])
+            self.assertEqual(bridge.hook_arguments(other), bridge.hook_arguments(windows))
         else:
             self.assertEqual(posix, bridge.shell_command(argv))
         self.assertEqual(bridge.hook_arguments(posix), [str(value).replace('\\', '/') if os.name == 'nt' else str(value)
                                                         for value in argv])
         self.assertEqual(bridge.hook_arguments(windows), [str(value) for value in argv])
+
+    def test_windows_bridge_runs_without_the_management_module_in_full_language(self):
+        bridge = load(SCRIPTS / 'beyin_v3_bridge.py', 'windows_bridge')
+        path = self.old / "Çağrı'nın [iş] klasörü" / 'beyin_v3_bridge.py'
+        argv = [sys.executable, str(path), '--vault', str(self.old), '--state', str(self.state)]
+        with mock.patch.object(bridge, 'os') as windows:
+            windows.name, windows.environ = 'nt', os.environ
+            command = bridge.shell_command(argv)
+        launcher, encoded = command.split(' -EncodedCommand ')
+        script = base64.b64decode(encoded).decode('utf-16le')
+        self.assertEqual(bridge.hook_arguments(command), argv)
+        self.assertIn('[IO.File]::Exists(', script)
+        self.assertEqual(script.count(path.name), 1)  # check and launch the very same path
+        if os.name != 'nt':
+            return
+        path.parent.mkdir()
+        path.write_text('import json, sys\nprint(json.dumps(sys.argv))\nsys.exit(7)\n', encoding='utf-8')
+        for setup in ('function Test-Path { exit 91 }; ',
+                      '$ExecutionContext.SessionState.LanguageMode = "ConstrainedLanguage"; '):
+            code = base64.b64encode((setup + script).encode('utf-16le')).decode()
+            done = subprocess.run(launcher + ' -EncodedCommand ' + code, capture_output=True, env=self.env, timeout=120)
+            self.assertEqual(done.returncode, 7, done.stderr)
+            self.assertEqual(json.loads(done.stdout), argv[1:])
 
     def test_an_older_registration_is_recognised_replaced_and_rolled_back(self):
         installer = load(INSTALLER, 'ilk_installer_old_form')
@@ -779,7 +861,7 @@ class FirstMessagesTest(Case):
         code, said = terminal()
         self.assertEqual(code, 0, said)
         self.assertNotIn('{', said)
-        for part in ('Beyin kuruldu: ' + str(self.old), 'Aranmayan klas\u00f6rler: Finans', '/hooks', 'istemcinde a\u00e7'):
+        for part in ('Beyin kuruldu: ' + str(self.old), 'Aranmayan klas\u00f6rler: Finans', '/hooks', 'Settings > Hooks', 'uygulamada a\u00e7'):
             self.assertIn(part, said)
         code, said = terminal('--uninstall')
         self.assertEqual(code, 0, said)

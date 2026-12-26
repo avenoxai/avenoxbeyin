@@ -298,7 +298,7 @@ def _relocate_parked(skills_root, vault):
     return moved, refused
 
 
-def _copy(source, target, expected, vault, source_root=None, cache=None):
+def _copy(source, target, expected, vault, source_root=None, cache=None, report=None):
     # Rechecked by a fresh walk: an edit since the first look must still stop the copy.
     if target.exists() and _tree(target, vault, cache, True) != expected:
         raise ValueError('skill changed concurrently')
@@ -316,6 +316,12 @@ def _copy(source, target, expected, vault, source_root=None, cache=None):
             try: rename_file(stage, target)
             except BaseException:
                 rename_file(backup, target);raise
+            if report is not None:
+                # Only this copy's backup belongs to the caller, even if another agent also ran.
+                report.setdefault('overwritten', []).append({
+                    'skill': target.name, 'copy': target.relative_to(vault).as_posix(),
+                    'source': str(source) if source_root else source.relative_to(vault).as_posix(),
+                    'backup': backup.relative_to(vault).as_posix()})
         else: rename_file(stage, target)
     finally:
         if cache is not None:cache.forget(target)
@@ -399,7 +405,7 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
                 if _entry_identity(root/name) is not None:
                     suffix='' if harness=='.agents' else ' in '+harness
                     raise ValueError('skill name already exists'+suffix)
-            _copy(source,roots[0]/name,None,vault,source_root=source,cache=cache)
+            _copy(source,roots[0]/name,None,vault,source_root=source,cache=cache,report=result)
             # Only an accepted import can replace the stale baseline.
             db.execute('DELETE FROM skills WHERE name=?',(name,))
         # Under the lock, so two syncs never race for the same parked folder.
@@ -466,13 +472,15 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
                 if not h:
                     raise ValueError('skill source missing')
                 source=next(p for p,value in zip(paths,hashes) if value==h)
-                for target in paths:
+                # Claude can link to Kiro. Update real folders first, including on resume.
+                targets = sorted(paths, key=Path.is_symlink) if previous and changed else paths
+                for target in targets:
                     current=_tree(target,vault,cache) if target.exists() or target.is_symlink() else None
                     if current==h:continue
                     if current is None and mode=='symlink' and target!=paths[0]:
                         try:target.symlink_to(os.path.relpath(source,target.parent),target_is_directory=True)
                         except OSError:_copy(source,target,None,vault,cache=cache)
-                    else:_copy(source,target,current,vault,cache=cache)
+                    else:_copy(source,target,current,vault,cache=cache,report=result)
                 if h!=previous:  # an unchanged row would cost every sync a commit and its disk flushes
                     db.execute('INSERT OR REPLACE INTO skills VALUES (?,?)',(name,h));existing[name]=h
                 result['synced'].append(name)

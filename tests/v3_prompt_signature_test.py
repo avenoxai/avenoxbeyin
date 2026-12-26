@@ -108,6 +108,45 @@ class PromptSignatureTest(unittest.TestCase):
         self.assertEqual(sorted(read), ['second', 'target'])
         self.assertSameAsFull(result)
 
+    def opening(self, **options):
+        """The notes an opening shows and the notes that were read for it."""
+        read, original = [], Path.read_bytes
+
+        def counted(path):
+            if path.suffix == '.md':
+                read.append(path.stem)
+            return original(path)
+        with patch.object(Path, 'read_bytes', counted):
+            result = self.store.snapshot_context(limit=2, **options)
+        return result, read
+
+    def test_an_opening_reads_only_what_it_delivers(self):
+        result, read = self.opening()
+        self.assertEqual(len(result['records']), 2)
+        self.assertEqual(sorted(read), sorted(self.ids(result)))
+        with patch.object(self.store, '_signed_records', lambda: (self.store._records(), None)):
+            full, everything = self.opening()
+        self.assertEqual(len(everything), 14)
+        self.assertEqual(json.dumps(result, sort_keys=True), json.dumps(full, sort_keys=True))
+
+    def test_one_odd_row_does_not_cost_the_opening(self):
+        shown = self.ids(self.opening()[0])
+        for payload in (b'{"id":"odd","source":"gone.md","visibility":"internal"}', '{"source":"gone.md"}'):
+            with self.subTest(payload):
+                with self.store._connect() as db:
+                    db.execute("INSERT OR REPLACE INTO records VALUES ('odd',?)", (payload,))
+                self.assertEqual(self.ids(self.opening()[0]), shown)
+
+    def test_an_opening_shows_no_note_that_changed_or_became_private(self):
+        shown = sorted(self.ids(self.opening()[0]))
+        first, second = (self.vault / f'{id}.md' for id in shown)
+        self.rewrite(first, 'visibility: internal', 'visibility: private ')
+        second.unlink()
+        result, _read = self.opening()
+        self.assertEqual(len(result['records']), 2)
+        self.assertFalse(self.ids(result) & set(shown))
+        self.assertEqual(result['stale_count'], 2)
+
     def test_rewrite_with_same_size_and_times_is_not_delivered(self):
         self.rewrite(self.note, 'mercek', 'filtre')
         result, _read = self.search()
@@ -131,6 +170,31 @@ class PromptSignatureTest(unittest.TestCase):
         result, _read = self.search()
         self.assertEqual(result['records'], [])
         self.assertSameAsFull(result)
+
+    def test_the_context_command_and_the_opening_read_only_what_they_deliver(self):
+        # The same rule for whole notes: an explicit search, the opening's search and its open notes.
+        def whole(call):
+            read, original = [], Path.read_bytes
+            with patch.object(Path, 'read_bytes', lambda path: read.append(path.stem) or original(path)):
+                result = call()
+            with patch.object(self.store, '_signed_records', lambda: (self.store._records(), None)):
+                self.assertEqual(json.dumps(result, sort_keys=True), json.dumps(call(), sort_keys=True))
+            return self.ids(result), {stem for stem in read if (self.vault / f'{stem}.md').exists()}
+        calls = {'command': lambda: self.store.retrieve(QUERY, explicit=True, limit=2),
+                 'list': lambda: self.store.retrieve(QUERY, explicit=True, limit=2, list_mode=True),
+                 'opening': lambda: self.store.context_for('claude', QUERY, limit=2),
+                 'open notes': lambda: self.store.snapshot_context(limit=2)}
+        for name, call in calls.items():
+            with self.subTest(name):
+                shown, read = whole(call)
+                self.assertEqual(len(shown), 2)
+                self.assertEqual(read, shown)
+        self.rewrite(self.note, 'visibility: internal', 'visibility: private ')
+        for name, call in calls.items():
+            with self.subTest(name + ' after a note became private'):
+                shown, _read = whole(call)
+                self.assertTrue(shown)
+                self.assertNotIn('target', shown)
 
     def test_deleted_note_is_not_delivered(self):
         self.note.unlink()

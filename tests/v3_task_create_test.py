@@ -67,6 +67,34 @@ class TaskCreateTest(unittest.TestCase):
         self.assertTrue((self.vault/'notes/good.md').is_file())
         self.assertTrue((self.vault/'tasks/good.md').is_file())
 
+    def test_task_create_rejects_unreadable_markdown_before_writing(self):
+        for name, body, facts, reason in (
+            ('nested', 'Task body', {'visibility': 'internal'}, 'nested visibility'),
+            ('markers', '<<<<<<< HEAD\nfirst\n=======\nsecond\n>>>>>>> branch', {}, 'unresolved git conflict'),
+        ):
+            with self.subTest(reason=reason):
+                source = f'tasks/{name}.md'
+                metadata = dict(self.metadata, id=name, facts=facts)
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.engine.task_create(source, body, metadata)
+                self.assertFalse((self.vault / source).exists())
+                self.assertEqual(self.engine.sync()['status'], 'succeeded')
+                self.assertFalse((self.vault / source).exists())
+                task = self.engine.task_create(source, 'Corrected body', dict(self.metadata, id=name))
+                self.assertEqual(task['revision'], 1)
+
+    def test_task_update_keeps_the_readable_revision_when_new_frontmatter_is_invalid(self):
+        task = self.engine.task_create('tasks/atlas.md', 'Original body', self.metadata)
+        path = self.vault / task['source']
+        before = path.read_bytes()
+        with self.assertRaisesRegex(ValueError, 'nested visibility'):
+            self.engine.update_task(task['id'], 1, {'facts': {'visibility': 'internal'}})
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        self.assertEqual(path.read_bytes(), before)
+        updated = self.engine.update_task(task['id'], 1, {'status': 'waiting'})
+        self.assertEqual((updated['revision'], updated['status']), (2, 'waiting'))
+
     def test_invalid_required_task_metadata_never_writes(self):
         for patch in ({'id': ''}, {'owner': ''}, {'status': 'almost-done'}, {'revision': 2}):
             with self.subTest(patch=patch):

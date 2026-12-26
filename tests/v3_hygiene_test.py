@@ -644,6 +644,12 @@ class InboxReportTest(unittest.TestCase):
         (folder / 'bozuk.md').write_text('---\ncreated: 2026-13-40\n---\n# bozuk\n', encoding='utf-8')
         rows = {row['folder']: row for row in hygiene.inbox_report(self.vault, now=self.now)['folders']}
         self.assertEqual((rows['Inbox']['notes'], rows['Inbox']['oldest_days']), (2, 20))
+        for form in ('%d.%m.%Y', '%d/%m/%Y', '%Y/%m/%d', '%d.%m.%Y 08:30'):  # as Turkish templates write it
+            with self.subTest(form=form):
+                day = time.strftime(form, time.localtime(self.now - 20 * 86400))
+                (folder / 'kopya.md').write_text(f'---\ncreated: {day}\n---\n# kopya\n', encoding='utf-8')
+                rows = {row['folder']: row for row in hygiene.inbox_report(self.vault, now=self.now)['folders']}
+                self.assertEqual((rows['Inbox']['oldest_days'], rows['Inbox']['attention']), (20, True))
         (folder / 'kopya.md').unlink()
         rows = {row['folder']: row for row in hygiene.inbox_report(self.vault, now=self.now)['folders']}
         self.assertEqual(rows['Inbox']['oldest_days'], 0, 'a malformed date falls back to the mtime')
@@ -665,6 +671,24 @@ class InboxReportTest(unittest.TestCase):
         doctor_rows = {row['folder']: row for row in json.loads(self.cli('doctor').stdout)['inbox']['folders']}
         self.assertEqual((doctor_rows['Inbox']['notes'], doctor_rows['Inbox']['oldest_days']), (1, 20))
         self.assertTrue(doctor_rows['Inbox']['attention'])
+
+    def test_skips_nested_sensitive_subfolders(self):
+        folder = self.vault / '000-Inbox'
+        normal = folder / 'normal.md'
+        normal.parent.mkdir(parents=True, exist_ok=True)
+        normal.write_text('# normal\n', encoding='utf-8')
+        os.utime(normal, (self.now, self.now))
+        for relative in ('Kasa/sifreler.md', 'Alt/Şifreler/gizli.md'):
+            secret = folder / relative
+            secret.parent.mkdir(parents=True, exist_ok=True)
+            secret.write_text('---\ncreated: 2025-01-01\n---\n# gizli\n', encoding='utf-8')
+            old = self.now - 60 * 86400
+            os.utime(secret, (old, old))
+        report = hygiene.inbox_report(self.vault, self.state, max_items=10, max_days=7, now=self.now)
+        rows = {row['folder']: row for row in report['folders']}
+        self.assertEqual(rows['000-Inbox']['notes'], 1)
+        self.assertEqual(rows['000-Inbox']['oldest_days'], 0)
+        self.assertFalse(rows['000-Inbox']['attention'])
 
     def test_doctor_shows_it_only_after_opt_in_and_keeps_hygiene_json_untouched(self):
         default = json.loads(self.cli('doctor').stdout)
@@ -750,7 +774,7 @@ class InboxReportTest(unittest.TestCase):
                  'secret_filter': True}
         shown = entry.human_result({'preferences': prefs, 'inbox_report': {
             'enabled': True, 'max_items': 10, 'max_days': 7, 'folders': ['Yakalama']}}, 'preferences')
-        self.assertIn('Gelen kutusu raporu (varsayilan kapali): acik (10 not / 7 gun; klasorler: Yakalama)', shown)
+        self.assertIn('Gelen kutusu raporu (varsayılan kapalı): açık (10 not / 7 gün; klasörler: Yakalama)', shown)
 
 
 if __name__ == '__main__':

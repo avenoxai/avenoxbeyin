@@ -78,13 +78,18 @@ class FolderMemoryTest(unittest.TestCase):
     def test_each_folder_is_looked_at_once(self):
         folders = ['a', 'a/b', 'a/b/c', 'a/b/c/d']
         self.index(*(f'a/b/c/d/n{number}.md' for number in range(40)))
-        looked, lstat = [], os.lstat
+        records, unchanged = self.store._signed_records()
+        self.assertIsNotNone(unchanged)
+        looked = []
 
-        def counted(path, *args, **kwargs):
-            looked.append(os.fspath(path).replace(os.sep, '/'))
-            return lstat(path, *args, **kwargs)
-        with patch.object(os, 'lstat', counted):
-            found, stale = self.eligible()
+        def counted(read):
+            def record(path, *args, **kwargs):
+                looked.append(os.fspath(path).replace(os.sep, '/'))
+                return read(path, *args, **kwargs)
+            return record
+
+        with patch.object(os, 'lstat', counted(os.lstat)), patch.object(os, 'stat', counted(os.stat)):
+            found, stale = self.eligible(records, unchanged)
         self.assertEqual((len(found), stale), (40, 0))
         for folder in folders:
             self.assertEqual(looked.count((self.vault / folder).as_posix()), 1, folder)
@@ -209,12 +214,11 @@ class FolderMemoryTest(unittest.TestCase):
         link_folder(self.vault / 'konu', private / 'konu')
 
     def test_a_folder_swapped_in_the_middle_of_a_pass(self):
-        """The prompt search remembers the folder but checks again before delivery. A search without that
-        second check looks at the folder for every note, so what comes after the swap is left out."""
+        """A search remembers the folder but checks again before delivery, so nothing behind the swap arrives."""
         self.index(*(f'konu/n{number}.md' for number in range(6)))
         outside, folder = self.root / 'dis', self.vault / 'konu'
         judge = runtime.effective_visibility
-        for strict, delivered in ((True, 0), (False, 3)):
+        for strict in (True, False):
             seen = []
 
             def swapping(record):
@@ -225,7 +229,7 @@ class FolderMemoryTest(unittest.TestCase):
                 return judge(record)
             with self.subTest(strict=strict), patch.object(runtime, 'effective_visibility', swapping):
                 result = self.store.context_for('claude', QUERY, strict=strict, limit=20, budget_chars=20000)
-                self.assertEqual(len(result['records']), delivered)
+                self.assertEqual(result['records'], [])
             unlink_folder(folder)
             os.replace(outside, folder)
 

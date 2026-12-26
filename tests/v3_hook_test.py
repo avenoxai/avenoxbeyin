@@ -84,6 +84,21 @@ class HookInstallerTest(unittest.TestCase):
             self.assertIsNone(matcher.search(tool))
         self.assertIn('--event PostToolUse', decoded_command(group['hooks'][0]['command']).replace("'", '').replace('"', ''))
 
+    def test_reinstall_keeps_the_antigravity_on_off_switch_but_still_protects_the_commands(self):
+        self.install()
+        path = self.vault / '.agents/hooks.json'
+        data = json.loads(path.read_bytes())
+        for enabled in (False, True):
+            data['beyin-v3']['enabled'] = enabled
+            path.write_text(json.dumps(data), encoding='utf-8')
+            self.install()
+            self.assertEqual(json.loads(path.read_bytes()), data)
+        data['beyin-v3']['Stop'][0]['command'] = 'custom-command'
+        path.write_text(json.dumps(data), encoding='utf-8')
+        refused = run_installer(self.vault, self.state, self.env, cwd=self.vault, text=True)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual(json.loads(path.read_bytes()), data)
+
     def setUp(self):
         self.tmp = ScratchDirectory(prefix='v3-hook-test-')
         self.addCleanup(self.tmp.cleanup)
@@ -389,8 +404,26 @@ class HookInstallerTest(unittest.TestCase):
             with self.subTest(case=case):
                 path.write_bytes(data)
                 context = self.hook.receipt_context(str(self.vault), str(self.state))
-                self.assertIn(original.decode('utf-8'), context)
+                self.assertIn(' · refs: notes/task.md\n' + summary + '\n', context)
                 self.assertNotIn('Receipt source', context)
+
+    def test_receipt_with_odd_refs_still_shows_its_text(self):
+        # An index edited by hand: one odd field must not cost the whole opening.
+        import beyin_v3_projections as projections
+        engine = self.seed()
+        engine.receipt('odd', 'The claim stays.', ['notes/task.md'], 'codex')
+        with sqlite3.connect(self.state / 'memory.sqlite3') as db:
+            source, indexed = projections.current_receipt(db, self.vault, self.state)
+        db.close()
+        for refs in (None, 5, 'plan.md', [7, 'a\x1bb.md']):
+            with self.subTest(refs=refs):
+                event = dict(indexed, refs=refs)
+                with patch.object(projections, 'current_receipt', return_value=(source, event)), \
+                        patch.object(projections, 'render_receipt', return_value=(self.vault / source).read_text(encoding='utf-8')):
+                    context = self.hook.receipt_context(str(self.vault), str(self.state))
+                self.assertIn('\nThe claim stays.\n', context)
+                self.assertNotIn('\x1b', context)
+                self.assertNotIn('refs: p, l', context)
 
     def test_receipt_read_failure_reports_unavailable_source(self):
         engine = self.seed()
@@ -406,15 +439,19 @@ class HookInstallerTest(unittest.TestCase):
         engine.receipt('short', 'Short summary.', ['notes/task.md'], 'codex')
         short = 'receipts/' + hashlib.sha256(b'short').hexdigest() + '.md'
         context = self.hook.receipt_context(str(self.vault), str(self.state))
-        self.assertIn((self.vault / short).read_text(encoding='utf-8'), context)
+        self.assertIn(' · refs: notes/task.md\nShort summary.\n', context)
         self.assertNotIn('[truncated:', context)
+        self.assertNotIn('event_id', context)
         self.assertIn(f'Latest receipt ({short}; ', context)
 
         refs = []
         for i in range(60):
             (self.vault / f'notes/ref_{i:03d}.md').write_text(f'Ref {i}.\n', encoding='utf-8')
             refs.append(f'notes/ref_{i:03d}.md')
-        engine.receipt('long', 'Long summary.', refs, 'codex')
+        engine.receipt('refs', 'Many notes, one claim.', refs, 'codex')
+        context = self.hook.receipt_context(str(self.vault), str(self.state))
+        self.assertIn('notes/ref_004.md (+55)\nMany notes, one claim.\n', context)
+        engine.receipt('long', 'Long summary. ' * 100, refs, 'codex')
         long = 'receipts/' + hashlib.sha256(b'long').hexdigest() + '.md'
         self.assertGreater(len((self.vault / long).read_text(encoding='utf-8')), 1200)
         context = self.hook.receipt_context(str(self.vault), str(self.state))
@@ -602,7 +639,7 @@ class HookInstallerTest(unittest.TestCase):
         hook, text = load_hook(), 'run python3 beyin.py receipt'
         found, missing = (lambda name: name), (lambda name: None)
         self.assertEqual(hook._local_cli(text, 'nt', found), 'run py -3 beyin.py receipt')
-        self.assertEqual(hook._local_cli(text, 'nt', missing), text)
+        self.assertEqual(hook._local_cli(text, 'nt', missing), 'run python beyin.py receipt')
         self.assertEqual(hook._local_cli(text, 'posix', found), text)
 
     def test_installed_stop_receipt_reminder_includes_learning_line(self):
@@ -1376,6 +1413,24 @@ class HookInstallerTest(unittest.TestCase):
         # One reminder per session.
         self.assertEqual(self.invoke(stop, 'antigravity', extra=['--event', 'Stop']), {'decision': 'stop'})
 
+    def test_antigravity_subagents_stay_silent_and_the_main_conversation_owes_the_receipt(self):
+        # rootConversationId names the main conversation in every event; it equals conversationId only there.
+        self.seed()
+        base = {'rootConversationId': 'agy-main', 'lastUserInput': 'write the plan'}
+        self.assertIn('injectSteps', self.invoke(dict(base, hookEventName='SessionStart', conversationId='agy-main'),
+                                                 'antigravity', extra=['--event', 'SessionStart']))
+        note = str((self.vault / 'notes/task.md').resolve())
+        stop = dict(base, hookEventName='Stop', fullyIdle=True, continuationActive=False)
+        for child in ('agy-child-1', 'agy-child-2'):
+            for event, fields in (('SessionStart', {}), ('PreInvocation', {'invocationNum': 0})):
+                self.assertEqual(self.invoke(dict(base, hookEventName=event, conversationId=child, **fields),
+                                             'antigravity', extra=['--event', event]), {}, event)
+            self.assertEqual(self.agy_tool(child, 'write_file', {'Path': note, 'Content': 'x'}, **base), {})
+            self.assertEqual(self.invoke(dict(stop, conversationId=child), 'antigravity', extra=['--event', 'Stop']),
+                             {'decision': 'stop'})
+        asked = self.invoke(dict(stop, conversationId='agy-main'), 'antigravity', extra=['--event', 'Stop'])
+        self.assertEqual(asked['decision'], 'continue')
+
     def test_antigravity_continued_stop_by_execution_num_asks_nothing_more_that_turn(self):
         # Recorded on Antigravity CLI 1.5.18: the Stop right after {"decision":"continue"} came with
         # continuationActive false and executionNum 1; the next user message's first Stop has 0 again.
@@ -1593,9 +1648,10 @@ class HookInstallerTest(unittest.TestCase):
         self.hook.antigravity_abnormal_stop(payload)
         self.hook.antigravity_continued_stop(payload)
         self.hook._antigravity_nonhuman_turn(payload, 'Stop')
+        self.hook.antigravity_subagent_root(payload)
         fields = payload.read | {'fullyIdle'}  # main() reads fullyIdle inline
         self.assertLessEqual({'error', 'terminationReason', 'executionNum', 'continuationActive',
-                              'initialNumSteps', 'lastUserInput', 'transcriptPath'}, fields)
+                              'initialNumSteps', 'lastUserInput', 'transcriptPath', 'rootConversationId'}, fields)
         # A field may be written `name` or `name: value`.
         names = [r'`%s[`:]' % re.escape(field) for field in sorted(fields)]
         names += [r'`%s`' % re.escape(value) for value in self.hook.ANTIGRAVITY_NORMAL_TERMINATIONS]
@@ -3804,8 +3860,8 @@ runpy.run_path({str(self.launcher)!r}, run_name='__main__')
         self.assertIn('could not start its sync worker', context)
         self.assertFalse((self.state / 'hook-error.json').exists())
 
-    def failed_enqueue_hook(self, code, label):
-        """The real hook where enqueueing fails with an error that is not a permission refusal."""
+    def failed_enqueue_hook(self, code, label, winerror=None):
+        """The real hook where enqueueing fails with this error."""
         wrapper = self.root / f'{label}_hook.py'
         wrapper.write_text(f'''import importlib.util, sys
 sys.path.insert(0, {str(SCRIPTS)!r})
@@ -3814,11 +3870,24 @@ spec = importlib.util.spec_from_file_location('hook_under_test', {str(HOOK)!r})
 hook = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hook)
 def refused(*args, **kwargs):
-    raise OSError({code}, {label!r})
+    error = OSError({code}, {label!r})
+    error.winerror = {winerror!r}
+    raise error
 hook.enqueue_event = refused
 hook.main()
 ''', encoding='utf-8')
         return wrapper
+
+    def test_a_file_another_program_holds_is_not_called_a_sandbox(self):
+        # Windows gives a sharing violation the errno of a refused permission.
+        self.seed()
+        context = self.context(self.run_hook({'hook_event_name': 'UserPromptSubmit', 'session_id': 'busy',
+                                              'event_id': 'busy-1', 'cwd': str(self.vault),
+                                              'prompt': 'Nebula calibration owner'},
+                                             script=self.failed_enqueue_hook(errno.EACCES, 'held', winerror=32)))
+        self.assertIn('Synthetic Reviewer', context)
+        self.assertIn('Another program', context)
+        self.assertNotIn('sandbox', context)
 
     def test_non_permission_write_failure_keeps_the_417_notice(self):
         # A full disk is a real sync failure, not a read-only client: it must not claim that a

@@ -55,11 +55,15 @@ def _front_values(text: str, keys: tuple[str, ...], fold_values: bool = True) ->
         except Exception:
             return {}
     from beyin_v3_hygiene import flat_front_value
+    from beyin_v3_sync import _BLOCK_START, _block_text
     found = {}
-    for line in lines[1:end]:
+    for number, line in enumerate(lines[1:end], 2):
         m = re.fullmatch(r'([^\W\d][\w-]*):[ \t]*(.*)', line.rstrip())
         if m and m[1] in keys and m[1] not in found:
-            value = flat_front_value(m[2])
+            if _BLOCK_START.fullmatch(m[2]):  # `title: >-` with its text on the lines below
+                value = ' '.join((_block_text(lines[:end], number, m[2][0] == '>')[0] or '').split())
+            else:
+                value = flat_front_value(m[2])
             if value is not None:
                 found[m[1]] = fold(value).strip() if fold_values else value.strip()
     return found
@@ -329,8 +333,8 @@ def _scan_front_values(path, keys):
                         metadata, _ = parse(''.join(lines) if line.startswith('---') else note_text(path.read_bytes()[:limit]))
                     except (TypeError, ValueError, RecursionError):
                         return None
-                    return {key: fold(str(metadata[key])).strip() for key in keys
-                            if key in metadata and metadata[key] is not None}
+                    return {key: None if metadata[key] is None else fold(str(metadata[key])).strip()
+                            for key in keys if key in metadata and (metadata[key] is not None or key == 'visibility')}
     return None
 
 
@@ -349,13 +353,10 @@ def _scan_allowed(path, vault, excluded, onerror=None, *, index_walk_skips=(), r
         values = _scan_front_values(path, ('visibility', 'trust', 'trusted', 'status', 'durum', 'kind'))
         if values is None:
             return False
-        # Missing visibility keeps the internal default. Anything else must be public or internal:
-        # secret, restricted, private, and a list such as ["private"] are invalid to sync and stay out.
-        visibility = values.get('visibility')
-        if visibility not in (None, 'public', 'internal'):
-            return False
-        from beyin_v3 import _untrusted
-        if _untrusted(values):
+        from beyin_v3 import _untrusted, effective_visibility
+        # Missing visibility keeps the internal default. Explicit null, empty, private, restricted,
+        # and non-string values such as ["private"] are invalid to sync and stay out.
+        if effective_visibility(values) not in ('public', 'internal') or _untrusted(values):
             return False
         return True
     except OSError as exc:
@@ -376,6 +377,7 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
     """
     from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _path_redirected, _status_word
     from beyin_v3_index import dir_key
+    from beyin_v3_lint import is_moc
     from beyin_v3_sync import parse
     not_open = CLOSED_TASK_STATUSES | RETIRED_STATUSES  # as in recap
     vault = Path(vault).resolve()
@@ -454,6 +456,8 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
                     front, body = _front_values(text, ('status', 'durum'), fold_values=False), text
                 if not isinstance(front, dict):
                     front = {}
+                if front.get('kind') != 'task' and is_moc(f, body):
+                    continue
                 record = dict(front, kind='task')
                 status = _status_word(record) or 'open'
                 closed = status in not_open
@@ -675,7 +679,7 @@ def _thread_bullet_topics(lines):
             section = []
             level, label = heading
             word = _heading_word(label)
-            active = (word in ('active', 'aktif', 'acik', 'open') if level == 2
+            active = (word.startswith('aktif') or word in ('active', 'acik', 'open') if level == 2
                       else not (word == 'closed' or word.startswith(('kapan', 'kapali'))))
         elif not heading and active:
             section.append(line)
@@ -705,7 +709,7 @@ def _thread_topics(text):
             level, label = heading
             if level < 3:
                 word = _heading_word(label)
-                active = (word in ('active', 'aktif', 'acik', 'open') if level == 2
+                active = (word.startswith('aktif') or word in ('active', 'acik', 'open') if level == 2
                           else not (word == 'closed' or word.startswith(('kapan', 'kapali'))))
             elif active:
                 title, body = label or None, [label]
@@ -968,7 +972,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
                 else:
                     legacy_count = len(re.findall(
                         r'(?i)\*\*(?:status|durum):\*\*[ \t]*(?:[^\w\n]*)[ \t]*(?:active|aktif)',
-                        active_text or text
+                        active_text if has_active_section else text
                     ))
                     if legacy_count:
                         # Existing headingless records may contain action bullets.
@@ -994,22 +998,22 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
     if unreadable:
         info.update(status='partial', unreadable_sources=sorted(unreadable))
 
-    # Presence check for active sessions across devices
+    # Presence check for active sessions across devices (aligned with beyin_v3_parallel)
     presence_dir = vault / '.presence'
     if presence_dir.is_dir() and not presence_dir.is_symlink():
+        from beyin_v3_parallel import ACTIVE_SECONDS, _load_presence, _state_key
         active = 0
         now_ts = time.time() if now is None else now
+        current_state_key = _state_key(state) if state is not None else None
         try:
             for p_file in presence_dir.glob('*.json'):
                 if not _is_safe_file(p_file):
                     continue
-                try:
-                    data = json.loads(p_file.read_text(encoding='utf-8'))
-                    heartbeat = data.get('heartbeat') or p_file.stat().st_mtime
-                    if now_ts - heartbeat < 2700:  # < 45 minutes
-                        active += 1
-                except Exception:
-                    pass
+                pdata = _load_presence(p_file)
+                if (pdata is not None and p_file.name == pdata['session'] + '.json'
+                        and (current_state_key is None or pdata['state'] != current_state_key)
+                        and -60 <= now_ts - pdata['last_at'] <= ACTIVE_SECONDS):
+                    active += 1
         except OSError:
             pass
         info['active_presence'] = active
@@ -1050,16 +1054,6 @@ def generate_recommendations(inbox: dict, tasks: dict, digest: dict, companion: 
         )
     if digest.get('status') == 'partial':
         recs.append('Bilgi notu taramasi eksik; sayi yalniz okunabilen kaynaklari kapsiyor. Dosya/klasor erisimini kontrol edip triage komutunu yeniden calistirin.')
-    elif digest.get('count', 0) == 0:
-        recs.append(
-            f"Son {digest['digest_days']} gunde yeni bilgi/karar notu uretilmedi. Ogrenilenleri knowledge/ altina damitin."
-        )
-    else:
-        mtime_count = digest.get('mtime_count', 0)
-        mtime_note = f" ({mtime_count} notta mtime'a dayandi)" if mtime_count > 0 else ""
-        recs.append(
-            f"Son {digest['digest_days']} gunde {digest['count']} bilgi notu tarih onceligine gore yeni sayildi{mtime_note}; ritim saglikli."
-        )
     return recs
 
 
