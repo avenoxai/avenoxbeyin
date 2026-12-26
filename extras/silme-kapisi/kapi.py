@@ -565,7 +565,7 @@ def ps_silme(args, d, giris=None):
     # Virgül birden çok hedef yazar, ters tırnak kaçıştır; C: ile başlayan yol bu klasöre göre okunmaz
     if not hedefler or not all(re.match(r'(?:env|alias):', h, re.IGNORECASE)
                                or not re.search(r'^[A-Za-z]:|[,`]', h) and silinebilir(h, d) for h in hedefler):
-        raise Durdu('PowerShell ile silme')
+        raise Durdu('Windows komutuyla silme')
 
 
 def find(args, d, giris):
@@ -821,7 +821,15 @@ def powershell(args, d, giris):
     giris.calissin(d, govde=False)
 
 
-KOMUTLAR.update(dict.fromkeys(('powershell', 'pwsh'), powershell))
+def cmd(args, d, giris):
+    """cmd /c ve /k ardındaki komut; Git Bash'te //c yazılır."""
+    yer = next((i for i, s in enumerate(args) if re.fullmatch(r'//?[ck]', s.yazi, re.IGNORECASE)), len(args))
+    _ps_metni_denetle(' '.join(s.yazi for s in args[yer + 1:]), d)
+    argumanlari_denetle(args, d)
+    giris.calissin(d, govde=False)
+
+
+KOMUTLAR.update({'powershell': powershell, 'pwsh': powershell, 'cmd': cmd})
 
 
 def neden(komut, cwd=None):
