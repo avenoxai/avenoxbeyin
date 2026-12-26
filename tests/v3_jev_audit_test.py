@@ -79,7 +79,7 @@ class JevAuditTest(unittest.TestCase):
 
         res, out = self.run_cli('jev-audit', 'off')
         self.assertFalse(res['audit']['enabled'])
-        self.assertIn('Jev auto_context denetimi devre disi birakildi', entry.human_result(res, 'jev-audit'))
+        self.assertIn('Jev auto_context denetimi devre dışı bırakıldı', entry.human_result(res, 'jev-audit'))
 
     def test_audit_logging_behavior(self):
         # 1. Audit disabled -> no log created

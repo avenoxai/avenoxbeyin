@@ -894,7 +894,7 @@ class HumanOutputTest(unittest.TestCase):
             'Threads.md': {'status': 'planned', 'chars': 9000, 'chars_after': 8100, 'moved_chars': 900,
                            'limit': 8000, 'within_limit_after': False}}}, 'companion-compact')
         self.assertIn('8100 karakter olacak, 900 karakter arşive taşınacak.', planned)
-        self.assertIn('Threads.md hala sinirin (8000) üstünde', planned)
+        self.assertIn('Threads.md hala sınırın (8000) üstünde', planned)
         odd = self.entry.human_result({'status': 'needs_attention', 'files': {
             'Threads.md': {'status': 'needs_attention', 'reason': 'not UTF-8; nothing moved'}}}, 'companion-compact')
         self.assertIn('Threads.md: not UTF-8; nothing moved.', odd)

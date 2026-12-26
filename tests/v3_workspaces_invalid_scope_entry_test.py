@@ -137,7 +137,7 @@ class WorkspaceRegistryInvalidScopeEntryTest(unittest.TestCase):
                 self.assertIs(saved["shared_unscoped"], True)
                 human = human_result(result, "project-scope")
                 self.assertIn(repr(folder)[:20], human)
-                self.assertIn("gecersiz", human)
+                self.assertIn("geçersiz", human)
                 workspaces.connect_source(self.vault, "alpha", "notes/beta")
                 self.assertEqual(json.loads(self.scopes.read_text(encoding="utf-8"))["folders"]["notes/beta"], "alpha")
         # A file the reader rejects as a whole is still never rewritten by prune.
