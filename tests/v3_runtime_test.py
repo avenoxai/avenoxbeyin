@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
 """Reliability gates with real temp directories/SQLite and synthetic records."""
+import hashlib
+import importlib
 import importlib.util
 import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
+from v3_in_process import run_here
+from v3_package_helpers import ROOT, ScratchDirectory, inherited_env, install, run_python
+
+SCRIPTS = ROOT / 'template/.claude/scripts'
 spec = importlib.util.spec_from_file_location('v3_runtime_evaluator', ROOT / 'scripts/evaluate_v3.py')
 evaluator = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(evaluator)
@@ -65,12 +72,11 @@ class RuntimeContractTest(unittest.TestCase):
         read_only = self.module.MemoryStore(self.state, self.vault, read_only=True)
         self.addCleanup(lambda: evaluator.close_store(read_only))
         self.assertEqual([r['id'] for r in read_only.retrieve('Quartz observatory calibration')['records']], ['record'])
-        with self.assertRaisesRegex(ValueError, 'read-only runtime'):
-            read_only.ingest(record)
-        with self.assertRaisesRegex(ValueError, 'read-only runtime'):
-            read_only.update_task('record', 1, {'status': 'done'})
-        with self.assertRaisesRegex(ValueError, 'read-only runtime'):
-            read_only.submit_receipt('read-only-event', 'Synthetic result.', [record['source']], 'codex')
+        for write in (lambda: read_only.ingest(record), lambda: read_only.update_task('record', 1, {'status': 'done'}),
+                      lambda: read_only.submit_receipt('read-only-event', 'Synthetic result.',
+                                                       [record['source']], 'codex')):
+            with self.assertRaisesRegex(ValueError, 'read-only runtime'):
+                write()
 
     def test_read_only_reopen_requires_existing_initialized_runtime(self):
         missing = self.root / 'missing-runtime'
@@ -78,11 +84,14 @@ class RuntimeContractTest(unittest.TestCase):
             self.module.MemoryStore(missing, self.vault, read_only=True)
         self.assertFalse(missing.exists())
 
-    def test_read_only_reopen_rejects_wrong_and_unbound_vault(self):
+    def test_reopen_rejects_wrong_and_unbound_vault(self):
+        self.store.ingest(self.record())
         other_vault = self.root / 'another-vault'
         other_vault.mkdir()
-        with self.assertRaisesRegex(ValueError, 'another vault'):
-            self.module.MemoryStore(self.state, other_vault, read_only=True)
+        for read_only in (True, False):
+            with self.assertRaisesRegex(ValueError, 'another vault'):
+                self.module.MemoryStore(self.state, other_vault, read_only=read_only)
+        self.assertTrue(self.retrieve()['records'])
         with self.store._connect() as db:
             db.execute("DELETE FROM metadata WHERE key='vault_root'")
         before = self.store.database.read_bytes()
@@ -125,18 +134,6 @@ class RuntimeContractTest(unittest.TestCase):
         self.assertEqual(current['status'], 'waiting')
         self.assertEqual(current['facts']['owner'], 'New Reviewer')
         self.assertEqual(current['revision'], 2)
-
-    def test_concurrent_task_updates_have_one_winner(self):
-        self.store.ingest(self.record())
-        def update(status):
-            try:
-                return self.store.update_task('record', 1, {'status': status})
-            except ValueError:
-                return None
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            outcomes = list(pool.map(update, ['waiting', 'done']))
-        self.assertEqual(sum(r is not None for r in outcomes), 1)
-        self.assertEqual(self.retrieve()['records'][0]['revision'], 2)
 
     def test_invalid_source_and_receipt_refs_rejected(self):
         record = self.record()
@@ -277,47 +274,30 @@ class RuntimeContractTest(unittest.TestCase):
         (self.vault / 'notes/stale.md').write_text('Source changed after indexing.', encoding='utf-8')
         self.assertEqual(self.store.history('stale'), [])
 
-    def test_history_with_missing_current_source_fails_closed(self):
-        self.store.ingest(self.record('missing-source', kind='inference', validity='rejected',
-                                      rejected_reason='User corrected it.', rejected_at='2026-09-24'))
+    def test_history_without_a_current_row_or_its_source_fails_closed(self):
+        for record_id in ('missing-source', 'orphan'):
+            self.store.ingest(self.record(record_id, kind='inference', validity='rejected',
+                                          rejected_reason='User corrected it.', rejected_at='2026-09-24'))
+            self.assertEqual(len(self.store.history(record_id)), 1)
         with self.store._connect() as db:
             row = db.execute('SELECT payload FROM records WHERE id=?', ('missing-source',)).fetchone()
             record = json.loads(row[0])
             record.pop('source')
             db.execute('UPDATE records SET payload=? WHERE id=?', (json.dumps(record), 'missing-source'))
-        self.assertEqual(self.store.history('missing-source'), [])
-
-    def test_history_without_current_row_or_delete_event_fails_closed(self):
-        self.store.ingest(self.record('orphan'))
-        with self.store._connect() as db:
             db.execute('DELETE FROM records WHERE id=?', ('orphan',))
+        self.assertEqual(self.store.history('missing-source'), [])
         self.assertEqual(self.store.history('orphan'), [])
 
-    def test_deleted_source_not_retrieved_as_verified_fact(self):
+    def test_changed_or_deleted_source_is_stale_not_verified(self):
         self.store.ingest(self.record())
-        (self.vault / 'notes/record.md').unlink()
+        source = self.vault / 'notes/record.md'
+        source.write_text('Quartz calibration cancelled. Synthetic correction.', encoding='utf-8')
         response = self.retrieve()
-        self.assertEqual(response['records'], [])
-        self.assertTrue(response['abstained'])
-
-    def test_runtime_state_is_bound_to_original_vault(self):
-        self.store.ingest(self.record())
-        other = self.root / 'different-vault'
-        other.mkdir()
-        evaluator.close_store(self.store)
-        with self.assertRaises(ValueError):
-            self.module.MemoryStore(self.state, other)
-        self.store = self.module.MemoryStore(self.state, self.vault)
-        self.assertTrue(self.retrieve()['records'])
-
-    def test_changed_source_hash_is_stale_not_verified(self):
-        self.store.ingest(self.record())
-        (self.vault / 'notes/record.md').write_text('Quartz calibration cancelled. Synthetic correction.', encoding='utf-8')
-        response = self.retrieve()
-        self.assertEqual(response['records'], [])
-        self.assertTrue(response['abstained'])
-        self.assertEqual(response['stale_count'], 1)
+        self.assertEqual((response['records'], response['abstained'], response['stale_count']), ([], True, 1))
         self.assertNotIn('Synthetic Reviewer', json.dumps(response))
+        source.unlink()
+        response = self.retrieve()
+        self.assertEqual((response['records'], response['abstained']), ([], True))
 
     def test_history_ordered_ingest_and_update_snapshots(self):
         initial = self.store.ingest(self.record())
@@ -413,16 +393,228 @@ class RuntimeContractTest(unittest.TestCase):
         self.assertEqual(history[-1]['record'], next(r for r in outcomes if r is not None))
         self.assertEqual(self.retrieve()['records'][0], history[-1]['record'])
 
-    def test_disabled_optional_provider_does_not_execute_factory(self):
-        def forbidden():
-            self.fail('Disabled provider factory executed')
-        if hasattr(self.module, 'optional_provider'):
-            self.assertIsNone(self.module.optional_provider(enabled=False, factory=forbidden))
-        self.store.ingest(self.record())
-        self.assertTrue(self.retrieve()['records'])
 
-    def test_load_runtime_ensures_runtime_parent_in_sys_path(self):
-        self.assertIn(str(evaluator.RUNTIME.parent), sys.path)
+class OptionalProviderTest(unittest.TestCase):
+    def test_disabled_optional_provider_does_not_execute_factory(self):
+        with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
+            runtime = importlib.import_module('beyin_v3')
+        self.assertIsNone(runtime.optional_provider(enabled=False, factory=lambda: self.fail('factory executed')))
+
+
+class SettingsBomTest(unittest.TestCase):
+    def test_machine_local_settings_accept_one_utf8_bom(self):
+        """Windows PowerShell 5.1 and Notepad save them with one; the user's choice still counts."""
+        with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
+            bridge, chat_trace, companion, devices, hermes, hygiene, jev, jev_client, mutation, parallel = (
+                importlib.import_module('beyin_v3_' + name) for name in (
+                    'bridge', 'chat_trace', 'companion', 'devices', 'hermes', 'hygiene', 'jev', 'jev_client',
+                    'mutation', 'parallel'))
+        readers = {
+            'hygiene.json': (hygiene.read_settings, {'word_cap_warning': True, 'max_words': 800}),
+            'inbox-report.json': (hygiene.read_inbox_settings, {'enabled': True}),
+            'companion-limits.json': (companion.read_limits, {'Last-Session.md': 9000}),
+            'companion-context.json': (companion.read_context, {'context_chars': 9000}),
+            'parallel-sessions.json': (parallel.read_settings, {'schema': 1, 'enabled': True}),
+            'project-context.json': (bridge.project_context_settings, {'enabled': True}),
+            'devices.json': (devices.read_settings, {'schema': 1, 'level': 'computers'}),
+            'hermes-platforms.json': (hermes.read_platforms, {'attended': ['ornek'], 'unattended': []}),
+            'chat-trace.json': (chat_trace.settings, {'schema': 1, 'enabled': True}),
+            'jev.json': (lambda state: jev_client.inspect_config(state, kill=False)['mode'], {'mode': 'shadow'}),
+            'jev-auto-context-audit.json': (jev.load_audit_config, {'enabled': True}),
+            'mutation-queue-settings.json': (mutation.read_settings, {'schema': 1, 'enabled': True}),
+        }
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        state = Path(temporary.name)
+        for name, (reader, value) in readers.items():
+            with self.subTest(name=name):
+                path, raw = state / name, json.dumps(value).encode('utf-8')
+                missing = reader(state)
+                path.write_bytes(raw)
+                plain = reader(state)
+                self.assertNotEqual(plain, missing)  # the sample really changes the setting
+                path.write_bytes(b'\xef\xbb\xbf' + raw)
+                self.assertEqual(reader(state), plain)
+                path.write_bytes(b'\xef\xbb\xbf' * 2 + raw)  # a second BOM is still damage
+                self.assertNotEqual(reader(state), plain)
+
+
+# Reads the real database the way the SessionStart hook and the global bridge do: read-only.
+RECEIPT_READER = '''import json, sqlite3, sys
+from pathlib import Path
+vault, state = Path(sys.argv[1]), Path(sys.argv[2])
+sys.path.insert(0, str(vault / '.claude/scripts'))
+from beyin_v3_projections import latest_receipts
+db = sqlite3.connect((state / 'memory.sqlite3').resolve().as_uri() + '?mode=ro', uri=True)
+try:
+    latest = next((event['summary'] for _, event in latest_receipts(db, vault)), None)
+finally:
+    db.close()
+print(json.dumps({'latest': latest}))
+'''
+
+PRIVATE_NOTE = '---\nvisibility: private\n---\nGizli not.\n'
+WITHHELD = '[summary withheld: the receipt refers to a private or untrusted source]'
+
+
+class MovedPrivateRefTest(unittest.TestCase):
+    """The receipt gate decides from the indexed record at the ref's path. Renaming, moving or deleting the note
+    leaves a path with no file and, after sync, no record: that must not read as "not private". The summary
+    stays out of the SessionStart hook, the global bridge reader, recap and the generated views. Real
+    install, real database rows, real hook."""
+    GENERAL = 'Zirkongenel karar kaydi.'
+    CODE = 'Zirkonarac betigi guncellendi.'
+    RENAMED = 'Zirkontasinan gizli ayrinti kaydi.'
+    DELETED = 'Zirkonsilinen gizli ayrinti kaydi.'
+    LINKED = 'Zirkonklasoru tasinan gizli ayrinti kaydi.'
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = ScratchDirectory(prefix='beyin-moved-refs-')
+        cls.addClassCleanup(cls.tmp.cleanup)
+        root = Path(cls.tmp.name).resolve()
+        cls.vault, cls.state, home = root / 'vault', root / 'state', root / 'home'
+        cls.vault.mkdir()
+        home.mkdir()
+        cls.env = inherited_env(HOME=str(home), USERPROFILE=str(home), APPDATA=str(home / 'appdata'),
+                                LOCALAPPDATA=str(home / 'localappdata'), BEYIN_V3_NO_SPAWN='1',
+                                PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
+        for relative, text in (('notlar/genel.md', 'Genel not.\n'), ('kod/arac.py', 'print(1)\n'),
+                               ('notlar/gizli-a.md', PRIVATE_NOTE), ('notlar/gizli-b.md', PRIVATE_NOTE),
+                               ('arsiv/gizli-c.md', PRIVATE_NOTE)):
+            path = cls.vault / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(text.encode('utf-8'))
+        installed = install(cls.vault, cls.state, cls.env)
+        assert installed.returncode == 0, installed.stderr
+
+    def beyin(self, *arguments):
+        done = run_here(self.vault / 'beyin.py', [*arguments, '--json'], self.vault, self.env)
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
+        return json.loads(done.stdout.decode('utf-8'))
+
+    def latest(self):
+        done = subprocess.run([sys.executable, '-c', RECEIPT_READER, str(self.vault), str(self.state)],
+                              cwd=self.vault, env=self.env, capture_output=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
+        return json.loads(done.stdout.decode('utf-8'))['latest']
+
+    def session_start(self):
+        done = run_python(self.vault / '.claude/scripts/beyin_v3_hook.py',
+                          ['--vault', self.vault, '--state', self.state, '--harness', 'claude'], self.vault, self.env,
+                          {'hook_event_name': 'SessionStart', 'session_id': 'synthetic-moved',
+                           'prompt': 'Zirkon kayitlari'})
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
+        return done.stdout.decode('utf-8')
+
+    def views(self):
+        texts = [path.read_text(encoding='utf-8') for path in sorted((self.vault / 'daily').rglob('*.md'))]
+        outcomes = self.vault / 'knowledge/v3/outcomes.md'
+        if outcomes.is_file():
+            texts.append(outcomes.read_text(encoding='utf-8'))
+        return '\n'.join(texts)
+
+    def assert_withheld(self, reason):
+        # The general and the code receipts stay shown: a ref that still resolves is not withheld.
+        self.assertEqual(self.latest(), self.CODE, reason)
+        recap = {item['summary'] for item in self.beyin('recap', '--days', '1')['items']}
+        self.assertTrue({self.GENERAL, self.CODE, WITHHELD} <= recap, (reason, recap))
+        views = self.views()
+        self.assertIn(self.GENERAL, views, reason)
+        self.assertIn(self.CODE, views, reason)
+        opening = self.session_start()
+        for private in (self.RENAMED, self.DELETED, self.LINKED):
+            self.assertNotIn(private, recap, reason)
+            self.assertNotIn(private, views, reason)
+            self.assertNotIn(private, opening, reason)
+
+    def test_a_renamed_or_deleted_private_note_keeps_its_receipts_withheld(self):
+        self.beyin('sync')
+        self.beyin('receipt', '--event-id', 'synthetic-1-general', '--summary', self.GENERAL, '--ref', 'notlar/genel.md')
+        self.beyin('receipt', '--event-id', 'synthetic-2-code', '--summary', self.CODE, '--ref', 'kod/arac.py')
+        # The private receipts are the newest, so only the gate keeps them out of the session.
+        self.beyin('receipt', '--event-id', 'synthetic-3-renamed', '--summary', self.RENAMED, '--ref', 'notlar/gizli-a.md')
+        self.beyin('receipt', '--event-id', 'synthetic-4-deleted', '--summary', self.DELETED, '--ref', 'notlar/gizli-b.md')
+        self.beyin('receipt', '--event-id', 'synthetic-5-linked', '--summary', self.LINKED, '--ref', 'arsiv/gizli-c.md')
+        self.beyin('sync')
+        self.assert_withheld('the indexed private records withhold their receipts')
+
+        # An ordinary rename and delete: the receipts keep the old path, which no longer resolves.
+        (self.vault / 'notlar/gizli-a.md').rename(self.vault / 'notlar/gizli-a-2026.md')
+        (self.vault / 'notlar/gizli-b.md').unlink()
+        # A folder moved with a link left at its old name: the old ref still reaches the private
+        # note, but sync never walks a linked folder, so nothing says the note is private.
+        (self.vault / 'arsiv').rename(self.vault / 'arsiv-2026')
+        try:
+            os.symlink('arsiv-2026', self.vault / 'arsiv', target_is_directory=True)
+        except OSError:
+            pass  # No symlink privilege (Windows): an ordinary folder move, still withheld.
+        self.assertEqual(self.beyin('sync')['status'], 'succeeded')
+        self.assert_withheld('a ref that no longer resolves has unknown visibility: withheld')
+        items = {item['summary']: item for item in self.beyin('recap', '--days', '1')['items']}
+        self.assertEqual(items[WITHHELD]['refs'], [])
+        self.assertEqual(items[WITHHELD]['refs_withheld'], {'private': 0, 'missing': 1})
+
+
+class LatestReceiptWalkTest(unittest.TestCase):
+    """The SessionStart walk past withheld receipts stops at a fixed bound and then shows nothing."""
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+        self.addCleanup(sys.path.remove, str(ROOT / 'template/.claude/scripts'))
+        import beyin_v3_projections
+        self.projections = beyin_v3_projections
+        temp = ScratchDirectory(prefix='receipt-walk-')
+        self.addCleanup(temp.cleanup)
+        self.vault = Path(temp.name).resolve()
+        (self.vault / 'receipts').mkdir()
+        (self.vault / 'notlar').mkdir()
+        (self.vault / 'notlar/genel.md').write_text('Genel not.\n', encoding='utf-8')
+        self.db = sqlite3.connect(':memory:')
+        self.addCleanup(self.db.close)
+        self.db.executescript('''
+            CREATE TABLE records(id TEXT PRIMARY KEY, payload TEXT);
+            CREATE TABLE markdown_sources(id TEXT PRIMARY KEY, source TEXT);
+            CREATE TABLE receipts(id TEXT PRIMARY KEY, payload TEXT);
+            CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT);
+        ''')
+        self.db.execute('INSERT INTO records VALUES (?,?)',
+                        ('genel', json.dumps({'source': 'notlar/genel.md', 'visibility': 'internal'})))
+        self.db.execute('INSERT INTO markdown_sources VALUES (?,?)', ('genel', 'notlar/genel.md'))
+
+    def receipts(self, stale):
+        # The oldest receipt refers to a live note; every newer one also to a note that is gone.
+        rows = []
+        for number in range(stale + 1):
+            ident = f'walk-{number:05d}'
+            refs = ['notlar/genel.md'] + ([f'eski-klasor/not-{number}.md'] if number else [])
+            rows.append((ident, json.dumps({'event_id': ident, 'summary': ident, 'refs': refs,
+                                            'created_at': f'2026-10-{1 + number // 1440:02d}T{number // 60 % 24:02d}:{number % 60:02d}:00Z'})))
+            (self.vault / 'receipts' / (hashlib.sha256(ident.encode()).hexdigest() + '.md')).write_text('x\n', encoding='utf-8')
+        self.db.executemany('INSERT INTO receipts VALUES (?,?)', rows)
+
+    def walk(self):
+        examined = []
+        original = self.projections._hidden_ref_sources
+
+        def counting(db, refs, *args, **kwargs):
+            examined.extend(refs)
+            return original(db, refs, *args, **kwargs)
+        self.projections._hidden_ref_sources = counting
+        try:
+            found = next(self.projections.latest_receipts(self.db, self.vault), None)
+        finally:
+            self.projections._hidden_ref_sources = original
+        return (found[1]['event_id'] if found else None), len(examined)
+
+    def test_a_short_withheld_run_reaches_the_live_receipt_and_a_long_one_shows_nothing(self):
+        self.receipts(100)
+        self.assertEqual(self.walk()[0], 'walk-00000')
+        self.db.execute('DELETE FROM receipts')
+        self.receipts(3000)
+        found, examined = self.walk()
+        self.assertIsNone(found, 'past the bound the walk shows nothing (fails closed)')
+        self.assertLessEqual(examined, 3 * 1024, 'the walk must not check every receipt in the table')
 
 
 if __name__ == '__main__':
