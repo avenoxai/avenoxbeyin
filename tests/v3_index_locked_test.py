@@ -11,6 +11,7 @@ from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -155,6 +156,22 @@ class IndexLockedTest(unittest.TestCase):
                 self.assertEqual(self.run_cli(*args, '--no-wait')[1], 0)
                 self.assertEqual(self.run_cli(*args)[1], 0)
         self.assertEqual(timeouts, [0, 50] * 3)
+
+    def test_the_wait_for_the_index_ends_by_the_clock(self):
+        self.index()
+        for read_only in (True, False):
+            store = runtime.MemoryStore(self.state, self.vault, read_only=read_only, busy_timeout=0.5)
+            waits = []
+            with self.subTest(read_only=read_only), self.locked('EXCLUSIVE'):
+                for _ in range(3):
+                    started = time.monotonic()
+                    with self.assertRaisesRegex(sqlite3.OperationalError, 'locked'), store._connect() as db:
+                        db.execute('SELECT 1 FROM records').fetchone()
+                    waits.append(time.monotonic() - started)
+                # The quickest of three: a busy machine is not the subject.
+                self.assertGreaterEqual(min(waits), 0.45)
+                # SQLite's own busy timeout needs about 1.1 seconds here on Windows.
+                self.assertLess(min(waits), 0.9)
 
     def test_a_lock_taken_after_the_index_was_opened(self):
         self.index()
