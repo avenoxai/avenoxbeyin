@@ -540,7 +540,7 @@ class KeyAndLedgerTest(Hives, unittest.TestCase):
         self.assertEqual(self.raw("defter/ayse.md").decode("utf-8"), MINE + "\nYeni bir olgu.\n")
         self.assert_clean(self.hive(self.a, "defter").stdout, self.hive(self.a, "durum").stdout)
         # Reading and the status line rewrite the local record; the ledger entry survives them.
-        self.hive(self.b, "gonder", "--taslak", draft_id(self.hive(self.b, "yaz", "--dosya", "-", stdin="merhaba").stdout))
+        self.send(self.b, "plan", "merhaba")
         self.hive(self.a, "oku")
         self.assert_clean(self.hive(self.a, "defter").stdout, self.hive(self.a, "durum").stdout)
 

@@ -939,7 +939,8 @@ class HivemindPackTest(Hives, unittest.TestCase):
             self.assert_secret(text, "")
         for text in ("**Şifre:** Ankara1923x", "- **Wi-Fi şifresi:** `Ankara1923x`", "**Parola**: Ankara1923x",
                      "- `token`: abcd1234efgh", "__API_KEY__ = abcd1234efgh", "***parola*** : **Ankara1923x**",
-                     "| parola | Ankara1923x |", "| **Modem şifresi** | `Ankara1923x` |", "| Modem | parola | Ankara1923x |",
+                     "| parola | Ankara1923x |", "| **Modem şifresi** | `Ankara1923x` |",
+                     "| Modem | parola | Ankara1923x |",
                      "**Şifre:** 19231923", "Token: 1.250.000abC!9", "Şifre: 1990-05-12", "parola = 12.345.678"):
             self.assert_secret(text, "anahtar ya da parola ataması var")
         key = "sk-" + "proj-" + "a1B2" * 5
@@ -1282,7 +1283,8 @@ class HivemindPackTest(Hives, unittest.TestCase):
         self.assertEqual(skills.import_skill(vault, state, PACK, mode="copy")["conflicts"], [])
         for side in (".agents", ".claude"):
             for name in PACK_FILES:
-                self.assertEqual((vault / side / "skills/hivemind" / name).read_bytes(), (PACK / name).read_bytes(), side)
+                imported = vault / side / "skills/hivemind" / name
+                self.assertEqual(imported.read_bytes(), (PACK / name).read_bytes(), side)
         self.assertFalse((PACK / "__pycache__").exists())
 
 
