@@ -4911,10 +4911,10 @@ def main(argv=None, return_result=False, outside_check=True):
                     delivered_text(record.get(key, '')) for key in keys)))
             def unmatched(wording):
                 words = set(re.findall(r'[a-z0-9]+', engine._fold(wording)))
-                written = {number for number, (_, spells) in engine.grouped_number_tests(wording, words).items()
+                written = {stem for stem, (_, spells) in engine.second_stem_tests(wording, set(map(engine._stem, words))).items()
                            if any(map(spells, delivered))}  # 18500 where the text says 18.500
-                return sorted(word for word in words - written
-                              if engine._stem(word) not in engine.STOPWORDS | covered)
+                return sorted(word for word in words
+                              if engine._stem(word) not in engine.STOPWORDS | covered | written)
 
             hints = [STATE_NOT_WRITABLE_CONTEXT] if context_refusal is not None else []
             if not args.jev and also is None and result.get('abstained'):

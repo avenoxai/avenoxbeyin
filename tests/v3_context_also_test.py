@@ -52,6 +52,17 @@ class AlternateContextTest(unittest.TestCase):
         found = self.search('ofis aidatı', '--also', 'ofis 18500')
         self.assertEqual((found['unmatched_terms'], found['also_unmatched_terms']), (['aidati'], []))
 
+    def test_a_case_ending_after_the_possessive_finds_the_plain_word(self):
+        """The hook found the note for "faturasını" and the command did not."""
+        for rid, text in (('fatura', 'Fatura tarihi her ayın beşi.'), ('sunucu', 'Sunucu Ankara ofisinde duruyor.'),
+                          ('tez', 'Tez konusu: arılar.'), ('liste', 'Toplantıda üç konu konuşuldu.')):
+            self.note(rid, text)
+        for query, ids, missing in (('faturasını', ['fatura'], []), ('müşterinin faturasını bul', ['fatura'], ['musterinin']),
+                                    ('sunucusunu', ['sunucu'], []), ('konusunu', ['tez'], []), ('kasasını', [], ['kasasini'])):
+            with self.subTest(query=query):
+                found = self.search(query)
+                self.assertEqual(([r['id'] for r in found['records']], found['unmatched_terms']), (ids, missing))
+
     def test_reported_boiler_search_and_single_query_contract(self):
         self.note('schedule', 'The boiler is serviced in October.')
         primary, alternate = 'Kombi bakımı ne zaman', 'boiler service'

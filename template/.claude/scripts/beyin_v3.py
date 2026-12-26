@@ -1446,13 +1446,13 @@ def _grouped_numbers(query):
             for number in _PLAIN_NUMBER.findall(str(query))}
 
 
-def grouped_number_tests(query, terms):
-    """{number: (last group, test)}; test(text) says whether the text spells the whole number with dots."""
-    numbers = _grouped_numbers(query).keys() & terms
-    if not numbers:
+def second_stem_tests(query, terms):
+    """second_stems for the command. A genitive (kiranın) stays out: it needs the counts of the passage index."""
+    try:
+        from beyin_v3_passage import second_stems
+    except ImportError:
         return {}
-    from beyin_v3_passage import second_stems
-    return {number: found for number, found in second_stems(query, numbers, frozenset()).items() if number in numbers}
+    return {stem: found for stem, found in second_stems(query, terms, STOPWORDS).items() if stem != found[0] + "n"}
 
 
 def _question_roots(query):
@@ -3587,7 +3587,7 @@ class MemoryStore:
         methods = {}
         if terms and count_cache is None:
             count_cache = _CountCache(self.state_dir)
-        numbers = grouped_number_tests(query, terms) if explicit and not strict else {}
+        seconds = second_stem_tests(query, terms) if terms and explicit and not strict else {}
         for record in scanned:
             _check_deadline()
             # Aliases are source metadata, never a shortcut around eligibility gates.
@@ -3627,9 +3627,9 @@ class MemoryStore:
                     counts.update(count_cache.counts(fields))
             for stopword in STOPWORDS & counts.keys():
                 del counts[stopword]
-            for number, (last_group, spells) in numbers.items():
-                if last_group in counts and number not in counts and spells(search_body + "\n" + title_text):
-                    counts[number] = 1  # asked as 18500, written as 18.500; the strict search reads it too
+            for term, (second, spells) in seconds.items():
+                if second in counts and term not in counts and spells(search_body + "\n" + title_text):
+                    counts[term] = 1  # asked as 18500 or faturasını, written as 18.500 or fatura, as in the strict search
             term_counts[record["id"]] = counts
             if name_score:
                 name_scores[record["id"]] = name_score
