@@ -373,3 +373,55 @@ class WindowsNpmLauncherTest(unittest.TestCase):
                 native = run(shim, '--version')
                 self.assertIn(release, native)
                 self.assertEqual(run(command, client, '--version'), native)
+
+    def test_windows_path_normalizes_trailing_slash_quotes_and_case(self):
+        sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+        import beyin_v3_user_launcher as ul
+
+        class FakeKey:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        class FakeRegistry:
+            HKEY_CURRENT_USER = 1
+            REG_EXPAND_SZ = 2
+            def __init__(self, initial):
+                self.value = initial
+                self.writes = 0
+                self.deleted = False
+            def CreateKey(self, *_):
+                return FakeKey()
+            def QueryValueEx(self, _, name):
+                if self.value is None:
+                    raise FileNotFoundError()
+                return self.value, self.REG_EXPAND_SZ
+            def SetValueEx(self, _, name, __, kind, val):
+                self.value = val
+                self.writes += 1
+            def DeleteValue(self, _, name):
+                self.value = None
+                self.deleted = True
+
+        target = Path(r'C:\Users\Test\AppData\Local\Beyin\bin')
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / 'beyin-launcher.json'
+            for existing in (
+                r'C:\Windows\System32;C:\Users\Test\AppData\Local\Beyin\bin' + '\\',
+                r'C:\Windows\System32;"C:\Users\Test\AppData\Local\Beyin\bin"',
+                r'C:\Windows\System32; "c:\users\test\appdata\local\beyin\bin\" ',
+            ):
+                with self.subTest(existing=existing):
+                    reg = FakeRegistry(existing)
+                    ul.register_windows_path(reg, target, {}, cfg, remove=False)
+                    self.assertEqual(reg.writes, 0, f'duplicate entry added: {reg.value}')
+
+                    reg_rm = FakeRegistry(existing)
+                    ul.register_windows_path(reg_rm, target, {'had_registry_path': True}, cfg, remove=True)
+                    self.assertEqual(reg_rm.value, r'C:\Windows\System32')
+
+            # Empty segments must not match '.' or break removal
+            reg_empty = FakeRegistry(r'C:\Windows\System32;;"C:\Users\Test\AppData\Local\Beyin\bin\"')
+            ul.register_windows_path(reg_empty, target, {'had_registry_path': True}, cfg, remove=True)
+            self.assertEqual(reg_empty.value, r'C:\Windows\System32;')
