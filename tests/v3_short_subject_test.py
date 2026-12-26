@@ -37,11 +37,12 @@ class ShortSubjectTest(v3_passage_test.Vault):
         for source, text in (('Ev/internet.md', 'Kurulum cuma sabah 9 oldu. Modem bizde kalacak.'),
                              ('Ev/Faturalar.md', 'internet eski ev 480, elektrik 642 lira. ' + 'Ödenen tutar yazıldı. ' * 60),
                              ('Ev/Alışveriş.md', 'İki ampul alınmış, çekmecede.'),
-                             ('Ev/Sigorta.md', 'Kasko şubatta.'), ('İş/Sigorta.md', 'Yenileme mayısta.')):
+                             ('Ev/KVKK.md', 'Başvuru süresi otuz gün.'), ('Ev/Sigorta.md', 'Kasko şubatta.'), ('İş/Sigorta.md', 'Yenileme mayısta.')):
             self.ingest(source, text, source, title=source.rsplit('/', 1)[-1][:-3])
         self.ingest('gift', 'Sürpriz uçurtma.', 'Ev/Hediye.md', title='Hediye', visibility='private')
         for query, expected in (('internet notunu göster', ['Ev/internet.md']), ('alışveriş notum', ['Ev/Alışveriş.md']),
                                 ('Faturalar notumu açar mısın?', ['Ev/Faturalar.md']), ('faturalar.md dosyasını aç', ['Ev/Faturalar.md']),
+                                ('KVKK notunu göster', ['Ev/KVKK.md']), ('kvkk notunu göster', ['Ev/KVKK.md']),
                                 ('Hediye notunu göster', []), ('sigorta notunu açar mısın', []), ('Modem notunu aç', []),
                                 ('internet hızını ölç', []), ('internet göster', [])):
             with self.subTest(query=query):

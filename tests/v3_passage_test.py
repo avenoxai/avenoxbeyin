@@ -177,11 +177,19 @@ class SplitTest(unittest.TestCase):
 class PassageContextTest(Vault):
     def test_stray_words_of_a_longer_request_bring_no_note(self):
         for key, text in (('saat', 'Saat geri kalıyor, pil al.'), ('salon', 'Tablo salona asılacak.'), ('odev', 'Rapor cuma teslim.'),
-                          ('okul', 'Tarih dersi pazartesi.'), ('gezi', 'Tarih ve saat belli oldu. Rapor yarın gelecek.\n\n' + FILLER)):
+                          ('okul', 'Tarih dersi pazartesi.'), ('gezi', 'Tarih ve saat belli oldu. Bilet yarın gelecek.\n\n' + FILLER)):
             self.ingest(key, text, f'notes/{key}.md')
         for _ in range(2):  # newly split passages, then the stored ones
             self.assertEqual(self.sources('Rapor ekranında tablo için tarih ve saat değerlerini ayrı sütun yapan fonksiyon yaz'), [])
-        self.assertEqual(self.sources('Gezi için tarih ve saat belli oldu mu, rapor ne zaman gelecek'), ['notes/gezi.md'])
+        self.assertEqual(self.sources('Gezi için tarih ve saat belli oldu mu, bilet ne zaman gelecek'), ['notes/gezi.md'])
+
+    def test_one_section_of_a_long_note_answers_a_long_request(self):
+        rooms = [f'## Oda {n}\n\nKeşif yapıldı, ölçüler alındı ve malzeme listesi çıkarıldı. Kalan parçalar sonraya bırakıldı.\n' for n in range(20)]
+        rooms.insert(9, '## Mutfak\n\nDolap menteşesi gevşedi. Selim ustayı çağırdık, dolap kapakları ayarlandı.\n')
+        self.ingest('tadilat', '# Ev tadilatı\n\n' + '\n'.join(rooms), 'notes/tadilat.md')
+        for key, text in (('ay', 'Geçen ay su faturası geldi.'), ('telefon', 'Telefonu şarja tak.'), ('kira', 'Geçen kira ödendi.')):
+            self.ingest(key, text, f'notes/{key}.md')
+        self.assertIn('notes/tadilat.md', self.sources('Geçen ay mutfak dolabının menteşesi gevşeyince kimi çağırmıştık, telefonu var mıydı'))
 
     def test_a_question_naming_the_note_gets_the_section_that_answers_it(self):
         # Every passage carries the title, so a question in the title's words matches all of

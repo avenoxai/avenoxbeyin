@@ -166,7 +166,7 @@ _STRICT_PARTICLE_SURFACES = frozenset((
 
 def _particle_stripped_tokens(query):
     """_tokens(query) without the particle surfaces (removed before stemming; punctuation is kept)."""
-    query = re.sub(r"\bbi\b", " ", query)  # a dictated "bir"; BI is a topic
+    query = re.sub(r"\b[Bb]i\b", " ", query)  # a dictated "bir"; BI is a topic
     return _tokens(re.sub(r"[a-z0-9]+", lambda m: " " if m.group() in _STRICT_PARTICLE_SURFACES else m.group(),
                           drop_name_endings(_fold(query))))
 
@@ -1308,9 +1308,10 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
     ranked = [(rank + 10.0 * names.get(key, 0), passage) for key, (rank, passage) in best.items()]
     ranked.sort(key=lambda item: (item[0], item[1][0]["id"] in due_ids,
                                   item[1][0].get("updated_at", ""), item[1][0]["id"]), reverse=True)
-    if (ranked and len(details) > COVERAGE_CAP and min_shared == MIN_SHARED and max(matches.values(), default=0) < COVERAGE_CAP
+    if (ranked and len(details) > COVERAGE_CAP and min_shared == MIN_SHARED and max(matches.values(), default=0) < COVERAGE_CAP - 1
             and not (named or dotted_names or any(names.values()))):
-        # A few stray words of a longer request: one of the best passages must stand in a note that speaks of it as a whole.
+        # Two stray words of a longer request: one of the best passages must stand in a note that speaks of it as a whole.
+        # Three shared words stay an answer: a long note may hold it in one section only.
         bodies = index.bodies(source_idf)
         if len(bodies) >= 3 and not {passage[0]["id"] for _rank, passage in ranked[:3]}.intersection(bodies[:3]):
             return []
@@ -1425,7 +1426,8 @@ def _named_request(index, candidates, query, terms, ignored, floor, adjustments)
     reduced, compounds = _query_terms(name.removesuffix('.md'), ignored)
     if not reduced < terms or reduced <= ACK_WORDS:
         return []
-    owners = [r['id'] for r in candidates if _dotted_text(r['source'].rsplit('/', 1)[-1]) == _dotted_text(name)]
+    wanted = _dotted_text(name).removesuffix('.md')  # "KVKK notunu göster" names the file without its ending
+    owners = [r['id'] for r in candidates if _dotted_text(r['source'].rsplit('/', 1)[-1]).removesuffix('.md') == wanted]
     if len(owners) == 1 and owners[0] not in adjustments:
         return search(index, reduced, 1, 0.0, min_shared=1, ignored=ignored, compounds=compounds, with_runner_up=True,
                       passage_filter=lambda row: row[0]['id'] == owners[0])
