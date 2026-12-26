@@ -492,6 +492,42 @@ class Delivery(unittest.TestCase):
         self.assertIn('1 yanıtsız',prompt())
         self.assertFalse(prompt())
 
+    def test_waiting_notice_does_not_spend_a_later_source_warning(self):
+        self.put('previous_offer',time.time()-15)
+        def greeting():
+            return take(self.v,self.s,self.h,'codex',greeting=True)
+        self.assertIn('Özet bekliyor',greeting())
+        self.put('previous_offer',0)
+        (self.dir/'s.md').write_text('Değişti',encoding='utf8')
+        self.assertIn('Kaynak kontrolü',greeting())
+        self.assertFalse(greeting())
+
+    def test_reminder_distinguishes_inbox_from_source_check_without_card_text(self):
+        with self.c:
+            self.c.execute("UPDATE cards SET state='small'")
+        msg=take(self.v,self.s,self.h,'codex',greeting=True)
+        self.assertIn('Yalnız inceleme sayfası',msg)
+        self.assertIn(self.k,msg)
+        self.assertNotIn('kaynak',msg.casefold())
+        self.assertNotIn(self.card['target'],msg)
+        self.assertEqual(self.c.execute("SELECT state,shown FROM cards").fetchone(),('small',None))
+
+    def test_reminder_logs_only_ids_that_fit_and_leaves_the_rest_pending(self):
+        keys=['1234567800000001','1234567800000002']
+        with self.c:
+            self.c.execute("UPDATE cards SET state='stale',id=?",(keys[0],))
+            self.c.execute("INSERT INTO cards SELECT ?,?,created+1,state,body,snapshot,shown,due,run FROM cards",
+                           (keys[1],'another'))
+        for i,key in enumerate(keys):
+            msg=take(self.v,self.s,self.h,'codex',room=115,greeting=True)
+            self.assertLessEqual(len(msg.encode()),115)
+            self.assertIn(key,msg)
+            self.assertIn('Kaynak kontrolü',msg)
+            self.assertNotIn(keys[1-i],msg)
+            logged=self.c.execute("SELECT data FROM delivery_log WHERE kind='review_notice' ORDER BY rowid DESC LIMIT 1").fetchone()
+            self.assertEqual(json.loads(logged[0])['ids'],[key])
+        self.assertFalse(take(self.v,self.s,self.h,'codex',greeting=True))
+
     def daily(self):
         with self.c:
             return q.publish(self.c,self.v,self.h,'daily',[],self.refs)

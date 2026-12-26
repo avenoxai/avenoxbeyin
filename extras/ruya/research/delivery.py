@@ -32,35 +32,57 @@ def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False)
             reviewed={row[0] for row in c.execute(
                 "SELECT json_extract(data,'$.id') FROM delivery_log WHERE kind='review_only'")}
             spacing = 48*3600 if meta.get('interval_hours') == 48 else 24*3600
-            def notice(blocked):
-                blocked=[key for key in blocked if key not in reviewed]
-                if not blocked or time.monotonic()-start>3:return ''
+            reasons={'source':'Kaynak kontrolü','small':'Yalnız inceleme sayfası','ready':'Özet bekliyor'}
+            def notice(items):
+                if not items or room<=0 or time.monotonic()-start>3:return ''
                 if not greeting and c.execute("SELECT 1 FROM delivery_log WHERE kind='review_notice' AND at>? LIMIT 1",(now-spacing,)).fetchone():
                     return ''
-                prior={i for (row,) in c.execute("SELECT data FROM delivery_log WHERE kind='review_notice'")
-                       for i in json.loads(row)['ids']}
-                new=[i for i in blocked if i not in prior and re.fullmatch('[0-9a-f]{16}',i)]
-                if not new:return ''
-                msg=f"Rüya · {len(new)} yanıtsız kart için kaynakları kontrol et. Bekleyen Öneriler sayfasına bak.\n"
-                if len(msg.encode())>room or not permitted():return ''
-                c.execute("INSERT INTO delivery_log VALUES(?,?,?)",(now,'review_notice',json.dumps(dict(ids=new,client=client))))
+                prior=set()
+                for row, in c.execute("SELECT data FROM delivery_log WHERE kind='review_notice'"):
+                    entry=json.loads(row)
+                    # Legacy notices used a single source-check message for every ID.
+                    for key in entry['ids']:
+                        prior.add((key,entry.get('reasons',{}).get(key,'source')))
+                # Only opaque IDs are safe here. Do not spend a notification for
+                # cards that do not fit into this prompt's byte budget.
+                ids=[]
+                lines=[]
+                for key,reason in items:
+                    if (not isinstance(key,str) or not re.fullmatch('[0-9a-f]{16}',key)
+                            or key in reviewed or (key,reason) in prior or key in ids):
+                        continue
+                    line=f'{reasons[reason]} · {key}\n'
+                    candidate=f'Rüya · {len(ids)+1} yanıtsız kart · Bekleyen Öneriler\n'+''.join(lines)+line
+                    if len(candidate.encode())>room:
+                        break
+                    lines.append(line)
+                    ids.append(key)
+                    msg=candidate
+                    if len(ids)==8:
+                        break
+                if not ids or time.monotonic()-start>3 or not permitted():return ''
+                c.execute("INSERT INTO delivery_log VALUES(?,?,?)",(now,'review_notice',json.dumps(dict(ids=ids,client=client,reasons={k:r for k,r in items if k in ids}))))
                 return msg
             waiting=((meta.get('previous_offer') or 0)>now-spacing or
                      c.execute("SELECT 1 FROM delivery_log WHERE kind='offered' AND at>? LIMIT 1",(now-spacing,)).fetchone())
             if waiting:
-                # On greeting, only signal the new count. Never expose old text or spend an offer.
+                # On greeting, only signal new card IDs by reason. Never expose card text or spend an offer.
                 if not greeting:return ''
-                return notice([key for (key,) in c.execute(
-                    "SELECT id FROM cards WHERE state IN ('ready','small','stale') AND shown IS NULL")])
+                return notice([(key,'source' if st=='stale' else st) for key,st in c.execute(
+                    "SELECT id,state FROM cards WHERE state IN ('ready','small','stale') AND shown IS NULL "
+                    "ORDER BY CASE state WHEN 'stale' THEN 0 WHEN 'small' THEN 1 ELSE 2 END,created,id")])
             rows=c.execute("""SELECT id,body,snapshot FROM cards WHERE state='ready' OR (state='hold' AND due<=?)
                               ORDER BY json_extract(body,'$.important') DESC,created,id""",(now,)).fetchall()
             # A reminder has no card content and is never counted as a delivery.
             blocked=[]
             if notify_review or greeting:
-                blocked=[key for (key,) in c.execute("SELECT id FROM cards WHERE state='stale' AND shown IS NULL")]
+                blocked=[(key,'source') for (key,) in c.execute(
+                    "SELECT id FROM cards WHERE state='stale' AND shown IS NULL ORDER BY created,id")]
+            small=[]
             if greeting:
-                blocked.extend(key for (key,) in c.execute("SELECT id FROM cards WHERE state='small' AND shown IS NULL"))
-            if not rows:return notice(blocked)
+                small=[(key,'small') for (key,) in c.execute(
+                    "SELECT id FROM cards WHERE state='small' AND shown IS NULL ORDER BY created,id")]
+            if not rows:return notice(blocked+small)
             if not permitted():return ''
             selected=[]
             check=_ruya3_guard(c,vault,state)
@@ -73,7 +95,7 @@ def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False)
                 if time.monotonic()-start>2.5:return ''
                 if ident in reviewed and check.inspect(ident,p,snap)['reason']!='fresh':continue
                 if not check(p,snap):
-                    if notify_review or greeting:blocked.append(ident)
+                    if notify_review or greeting:blocked.append((ident,'source'))
                     continue
                 # Only sanitized, reviewed summaries. Never paste source text or feedback.
                 title=p['title']
@@ -85,7 +107,7 @@ def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False)
                 msg+='\nUygula / Düzenle / Beklet / Reddet · '+(home/'INCELEME.md').as_posix()+'\n'
                 if len(msg.encode())<=room:break
                 selected.pop()
-            if not selected:return notice(blocked)
+            if not selected:return notice(blocked+small)
             # check has just read the sources of every selected card. The grants come last.
             if time.monotonic()-start>3 or not permitted():return ''
             ids=[key for key,_ in selected]
