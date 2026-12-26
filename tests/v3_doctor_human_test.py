@@ -12,7 +12,7 @@ import unittest
 
 from v3_package_helpers import ROOT, ScratchDirectory, inherited_env
 
-sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.append(str(ROOT / 'scripts'))
 import beyin_entry as entry
 
 NOTHING_TO_DO = 'Her şey yolunda; sırada ilk oturumu açmak var.'

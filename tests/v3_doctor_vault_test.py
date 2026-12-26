@@ -24,7 +24,8 @@ from v3_package_helpers import (INSTALLER, ROOT, ScratchDirectory, inherited_env
 
 CLI = ROOT / 'scripts/beyin_v3.py'
 SCRIPTS = ROOT / 'template/.claude/scripts'
-sys.path[:0] = [str(SCRIPTS), str(ROOT / 'scripts')]
+sys.path.insert(0, str(SCRIPTS))
+sys.path.append(str(ROOT / 'scripts'))  # after the runtime: both folders have a beyin_v3
 import beyin_entry as entry
 import beyin_v3_companion as companion
 import beyin_v3_managed as managed
@@ -497,7 +498,7 @@ class BareVaultTest(VaultCase):
                     except OSError as error:
                         if getattr(error, 'winerror', None) != 1314:  # ERROR_PRIVILEGE_NOT_HELD
                             raise
-                        continue
+                        self.skipTest(f'symlink not permitted here: {error}')
                 if core == 'mocked':
                     with mock.patch.object(Path, 'is_symlink', lambda path: path.name == 'Core.md' or is_symlink(path)):
                         found = companion.sources_health(self.vault, self.state)
