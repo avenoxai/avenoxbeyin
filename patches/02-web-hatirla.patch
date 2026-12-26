@@ -1,4 +1,4 @@
-What: web view, its page and the Hatırla window: dead helpers, second copies of _which and the runtime pin reader, doubled guards and old stories go.
+What: web view, its page and the Hatırla window: dead helpers, a second copy of the runtime pin reader, doubled guards and old stories go.
 Safe: server differential, function differentials, three synthetic vaults and a real browser give equal results.
 Untested: real Windows and macOS clipboards and windows (only with test doubles).
 
