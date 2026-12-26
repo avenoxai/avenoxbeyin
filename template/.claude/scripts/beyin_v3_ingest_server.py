@@ -357,11 +357,21 @@ class IngestHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
 
+    def _header_values(self, name: str) -> list[str]:
+        get_all = getattr(self.headers, "get_all", None)
+        if get_all is not None:
+            return get_all(name) or []
+        value = self.headers.get(name)
+        return [] if value is None else [value]
+
     def _browser_write_forbidden(self):
         # Native local captures carry no Origin. Browser sites cannot write to a
         # tokenless loopback listener, including sandboxed origins ("null").
-        return not self.token and (self.headers.get("Origin") is not None or
-                                   self.headers.get("Sec-Fetch-Site", "").lower() == "cross-site")
+        if self.token:
+            return False
+        origins = self._header_values("Origin")
+        sites = self._header_values("Sec-Fetch-Site")
+        return bool(origins) or any(site.strip().lower() == "cross-site" for site in sites)
 
     def do_OPTIONS(self):
         if self._browser_write_forbidden():
@@ -405,7 +415,14 @@ class IngestHandler(BaseHTTPRequestHandler):
                 self._send_json(429, {"error": "too_many_attempts",
                                       "message": "Too many failed Bearer token attempts; try again later"})
                 return
-            auth_header = self.headers.get("Authorization")
+            auth_headers = self._header_values("Authorization")
+            if len(auth_headers) > 1:
+                self._record_auth(client, failed=True)
+                sys.stderr.write(f"[ingest-server] {client} coklu authorization basligi reddedildi\n")
+                self.close_connection = True
+                self._send_json(401, {"error": "unauthorized", "message": "Invalid or missing Bearer token"})
+                return
+            auth_header = auth_headers[0] if auth_headers else None
             # http.server reads header bytes as Latin-1: compare the bytes that were on the wire,
             # with every form a client may send them in. Each form is compared, none is skipped.
             presented = (auth_header or "").encode("latin-1", "replace")
@@ -421,24 +438,30 @@ class IngestHandler(BaseHTTPRequestHandler):
                 self._send_json(401, {"error": "unauthorized", "message": "Invalid or missing Bearer token"})
                 return
 
-        # Read and bound request body
-        cl_header = self.headers.get("Content-Length")
-        if cl_header is None:
+        # Read and bound request body (reject Transfer-Encoding and ambiguous Content-Length).
+        if self._header_values("Transfer-Encoding"):
+            self.close_connection = True
+            self._send_json(400, {"error": "bad_request", "message": "Transfer-Encoding is not supported"})
+            return
+        cl_headers = self._header_values("Content-Length")
+        if not cl_headers:
             self.close_connection = True
             self._send_json(411, {"error": "length_required", "message": "Content-Length header required"})
             return
-
-        try:
-            length = int(cl_header)
-        except ValueError:
+        if len(cl_headers) != 1:
             self.close_connection = True
-            self._send_json(400, {"error": "bad_request", "message": "Invalid Content-Length"})
+            self._send_json(400, {"error": "bad_request", "message": "Duplicate Content-Length header"})
             return
-
-        if length < 0:
+        cl_value = cl_headers[0].strip()
+        if cl_value.startswith("-") and cl_value[1:].isascii() and cl_value[1:].isdecimal():
             self.close_connection = True
             self._send_json(400, {"error": "bad_request", "message": "Negative Content-Length"})
             return
+        if not cl_value or not cl_value.isascii() or not cl_value.isdecimal():
+            self.close_connection = True
+            self._send_json(400, {"error": "bad_request", "message": "Invalid Content-Length"})
+            return
+        length = int(cl_value)
         if length > MAX_PAYLOAD_BYTES:
             self.close_connection = True
             self._send_json(413, {"error": "payload_too_large", "message": "Payload exceeds 1MB limit"})
