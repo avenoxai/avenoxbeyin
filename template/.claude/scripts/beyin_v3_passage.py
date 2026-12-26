@@ -249,9 +249,15 @@ def _dotted_subparts(name):
 
 
 def _compile_dotted_patterns(dotted_names):
+    # (exact, partial). partial opens with the name itself, not with a lookbehind: only then does re jump to it.
     return [(re.compile(r"(?<![\w.-])(?:www\.)?" + re.escape(n) + r"(?![\w-]|\.[\w-])"),
-             re.compile(r"(?<![\w-])(?:" + "|".join(re.escape(p) for p in (*_dotted_subparts(n), n)) + r")(?![\w-])"))
+             re.compile("(?:" + "|".join(rf"{p}(?<![\w-]{p})" for p in map(re.escape, (*_dotted_subparts(n), n))) + r")(?![\w-])"))
             for n in (dotted_names or ())[:8] if isinstance(n, str) and "." in n and len(n) <= 128]
+
+
+def _dotted_hit(text, exact, partial):
+    """2 for the whole name, 1 for a part of it. Every exact match is a partial one, so most texts need one look."""
+    return 0 if not partial.search(text) else 2 if exact.search(text) else 1
 
 
 def _dotted_match_score(passage, patterns, meta_cache):
@@ -265,11 +271,9 @@ def _dotted_match_score(passage, patterns, meta_cache):
         title = str(record.get("title", ""))[:META_CHARS]
         # Bound metadata work to one scan per source even when many passages qualify.
         fields = _dotted_text(f"{source}\n{title}\n{aka}")
-        meta = meta_cache[record["id"]] = tuple(2 if exact.search(fields) else 1 if partial.search(fields) else 0
-                                               for exact, partial in patterns)
+        meta = meta_cache[record["id"]] = tuple(_dotted_hit(fields, *pair) for pair in patterns)
     hay = _dotted_text(f"{head}\n{record['text'][start:end]}")
-    return sum(2 if score == 2 or exact.search(hay) else 1 if score or partial.search(hay) else 0
-               for score, (exact, partial) in zip(meta, patterns))
+    return sum(max(score, _dotted_hit(hay, *pair)) for score, pair in zip(meta, patterns))
 
 
 def dotted_record_scores(query, ranked):

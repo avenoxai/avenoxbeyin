@@ -61,6 +61,30 @@ class SearchDottedNamePriorityTest(v3_passage_test.Vault):
             self.assertEqual(passage._dotted_match_score((record, '', 0, end, ''), patterns, cache), expected)
         self.assertEqual(cache, {'guide': (1,)})
 
+    def test_a_passage_without_the_name_costs_one_look_per_name(self):
+        looks = []
+
+        class Pattern:
+            def __init__(self, pattern):
+                self.pattern = pattern
+
+            def search(self, text):
+                looks.append(text)
+                return self.pattern.search(text)
+
+        patterns = [tuple(map(Pattern, pair)) for pair in passage._compile_dotted_patterns(('next.config.ts', 'rapor.sonra'))]
+        record = {'id': 'guide', 'title': 'Rehber', 'text': 'Burada o adlardan hiçbiri geçmiyor.'}
+        self.assertEqual(passage._dotted_match_score((record, '', 0, len(record['text']), ''), patterns, {'guide': (0, 0)}), 0)
+        self.assertEqual(len(looks), 2)
+
+    def test_a_name_is_told_from_its_parts_and_from_longer_names(self):
+        for text, expected in (('bak next.config.ts dosyasına', 2), ('www.next.config.ts', 2), ('next.config.ts.', 2),
+                               ('next.config', 1), ('config.ts', 1), ('sub.next.config.ts', 1), ('next.config.ts.bak', 1),
+                               ('xnext.configs', 0), ('my-config.ts2', 0), ('config-ts', 0)):
+            patterns = passage._compile_dotted_patterns(('next.config.ts',))
+            record = {'id': 'x', 'text': text}
+            self.assertEqual(passage._dotted_match_score((record, '', 0, len(text), ''), patterns, {}), expected, text)
+
     def test_attached_link_cannot_steal_a_thematic_query(self):
         self.ingest('guide', 'İşlemci sıcaklık ölçümü için iki dakika bekle.', 'notes/a.md')
         self.ingest('media', 'İşlemci https://www.example.com/play/foo', 'notes/b.md', title='Example')
