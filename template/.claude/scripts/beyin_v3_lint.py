@@ -1,9 +1,4 @@
-"""Obsidian-Native Knowledge Organization & Lint (RFC #368 P0-E).
-
-ReDoS-safe wikilink parser, vault link linting (broken links, orphans),
-backlink graph analysis, and human-friendly MOC (Maps of Content) generation.
-Pure stdlib, zero external dependencies.
-"""
+"""Vault lint (broken links, orphans, link graph) and Maps of Content (MOC). Standard library only."""
 from collections import defaultdict
 import codecs
 import hashlib
@@ -27,8 +22,7 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
             before_replace(path)
         atomic(path, data)
 
-# ReDoS-safe wikilink pattern: bounded character class prevents catastrophic backtracking.
-# Matches [[target]], [[target|display]], [[target#heading]], [[target#heading|display]], and embeds ![[...]]
+# [[target#heading|display]] and ![[embed]]; the bounded class prevents catastrophic backtracking.
 WIKILINK_PATTERN = re.compile(r"!?\[\[([^\[\]\r\n]{1,500})\]\]")
 
 EXCLUDED_DIR_NAMES = {
@@ -195,44 +189,24 @@ def _heading_anchors(text):
 
 
 def extract_wikilinks(text):
-    """Extract all wikilinks from markdown text safely.
-
-    Returns list of dicts: target, heading, display, is_embed, raw, line.
-    """
-    if not isinstance(text, str) or not text:
+    """The wikilinks of a Markdown text: dicts with raw, file_target, heading, display, is_embed, line."""
+    if not isinstance(text, str):
         return []
 
     results = []
     for line_idx, line in _lines_outside_code(text):
         for match in WIKILINK_PATTERN.finditer(line):
-            raw_inside = match.group(1).strip()
-            is_embed = match.group(0).startswith("!")
-
-            # Split display text: [[target|display]]
-            if "|" in raw_inside:
-                target_part, display_part = raw_inside.split("|", 1)
+            target, alias, display = match.group(1).strip().partition("|")
+            if alias:
                 # A table row escapes the alias pipe as \| ([[note#heading\|alias]]), as Obsidian writes it.
-                target_part = target_part.removesuffix("\\").strip()
-                display_part = display_part.strip()
-            else:
-                target_part = raw_inside
-                display_part = None
-
-            # Split heading: [[target#heading]]
-            if "#" in target_part:
-                file_target, heading_part = target_part.split("#", 1)
-                file_target = file_target.strip()
-                heading_part = heading_part.strip()
-            else:
-                file_target = target_part
-                heading_part = None
-
+                target = target.removesuffix("\\").strip()
+            file_target, fragment, heading = target.partition("#")
             results.append({
                 "raw": match.group(0),
-                "file_target": file_target,
-                "heading": heading_part,
-                "display": display_part,
-                "is_embed": is_embed,
+                "file_target": file_target.strip(),
+                "heading": heading.strip() if fragment else None,
+                "display": display.strip() if alias else None,
+                "is_embed": match.group(0).startswith("!"),
                 "line": line_idx,
             })
     return results
@@ -249,65 +223,38 @@ MARKDOWN_LINK_PATTERN = re.compile(r"(!?)\s*\[([^\]\r\n]{1,500})\]\("
 
 
 def extract_markdown_links(text):
-    """Extract all local markdown links from text safely.
-
-    Returns list of dicts: file_target, heading, display, is_embed, raw, line.
-    """
-    if not isinstance(text, str) or not text:
+    """The local Markdown links of a text, as extract_wikilinks returns them; no URLs, no bare #anchors."""
+    if not isinstance(text, str):
         return []
 
     results = []
     for line_idx, line in _lines_outside_code(text):
         for match in MARKDOWN_LINK_PATTERN.finditer(line):
-            is_embed = bool(match.group(1))
-            display_part = match.group(2).strip()
             if match.group(3) is not None:
-                # <...> may hold spaces and parentheses; a title may follow the closing >.
-                raw_target = match.group(3).strip()
+                target = match.group(3).strip()
             else:
-                raw_target = match.group(4).strip()
+                target = match.group(4).strip()
                 # An unclosed <draft.md is not a destination in CommonMark (an unfinished edit).
-                if raw_target.startswith("<"):
+                if target.startswith("<"):
                     continue
                 # Trim title attribute if present (e.g. target.md "title")
-                parts = raw_target.split(None, 1)
-                if len(parts) == 2 and (parts[1].startswith('"') or parts[1].startswith("'") or parts[1].startswith("(")):
-                    raw_target = parts[0]
-
-            if not raw_target:
+                parts = target.split(None, 1)
+                if len(parts) == 2 and parts[1].startswith(('"', "'", "(")):
+                    target = parts[0]
+            if not target or target.startswith(("#", "//")) or re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", target):
                 continue
 
-            # Ignore pure anchor-only links (#section)
-            if raw_target.startswith("#"):
-                continue
-
-            # Ignore external URLs (http://, https://, mailto:, ftp:, etc., i.e. ^[a-zA-Z][a-zA-Z0-9+.-]*: schemes)
-            if raw_target.startswith("//") or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", raw_target):
-                continue
-
-            # Separate #heading fragment if present
-            if "#" in raw_target:
-                file_target, heading_part = raw_target.split("#", 1)
-                file_target = file_target.strip()
-                heading_part = urllib.parse.unquote(heading_part.strip())
-            else:
-                file_target = raw_target
-                heading_part = None
-
+            file_target, fragment, heading = target.partition("#")
             # Strip the URI query before unquoting so %3F remains part of the filename.
-            file_target = file_target.partition("?")[0]
+            file_target = file_target.strip().partition("?")[0]
             if not file_target:
                 continue
-
-            # URL-unquote %20 etc. safely
-            file_target = urllib.parse.unquote(file_target)
-
             results.append({
                 "raw": match.group(0),
-                "file_target": file_target,
-                "heading": heading_part,
-                "display": display_part,
-                "is_embed": is_embed,
+                "file_target": urllib.parse.unquote(file_target),
+                "heading": urllib.parse.unquote(heading.strip()) if fragment else None,
+                "display": match.group(2).strip(),
+                "is_embed": bool(match.group(1)),
                 "line": line_idx,
             })
     return results
@@ -432,18 +379,11 @@ def build_vault_index(vault_root):
             if f.startswith("."):
                 continue
             full_path = Path(root) / f
+            rel_path = full_path.relative_to(vault_root).as_posix()
             if not f.lower().endswith(".md"):
                 # Images, PDFs and other attachments: Obsidian finds them by name anywhere.
-                try:
-                    rel_path = full_path.relative_to(vault_root).as_posix()
-                except ValueError:
-                    continue
                 if not full_path.is_symlink():
                     (withheld_attachments if _withheld_path(rel_path) else attachments)[_norm_key(f)].append(rel_path)
-                continue
-            try:
-                rel_path = full_path.relative_to(vault_root).as_posix()
-            except ValueError:
                 continue
             if f.casefold() in EXCLUDED_FILE_NAMES:
                 # Never read here, but a link to an existing AGENTS.md or Codex.md is not broken.
@@ -462,8 +402,8 @@ def build_vault_index(vault_root):
                 record['id'] = 'md-' + _hash(rel_path)[:24]
             records.append(record)
 
-    # A trusted replacement retires its target even when the replacement belongs to another
-    # scope or is private (#201). Only the resulting eligibility is exposed to the reader.
+    # A trusted replacement retires its target even when it belongs to another scope or is private;
+    # only the resulting eligibility is exposed to the reader.
     from beyin_v3 import resolve_supersedes
     candidates = [r for r in records if r.get("generated") is not True and r.get("kind") != "receipt"]
     retired = resolve_supersedes(candidates)[0]
@@ -493,12 +433,7 @@ def build_vault_index(vault_root):
 
 
 def _receipt_targets(vault_root):
-    """Receipt files a generated view may link to by their exact vault path.
-
-    Receipts stay out of the scan (they are engine records, not notes to lint), but the
-    daily and outcomes views link every entry as [[receipts/<sha256>.md]]: those links
-    resolve when the file exists. Only names are listed; no receipt is read here.
-    """
+    """Receipt files by name, never read: generated views link them as [[receipts/<sha256>.md]]."""
     receipts = Path(vault_root) / "receipts"
     if receipts.is_symlink() or not receipts.is_dir():
         return {}
@@ -536,68 +471,45 @@ def _attachment_exists(vault_index, target, source_file=None):
 
 
 def resolve_wikilink(vault_root, link_target, source_file=None, vault_index=None):
-    """Resolve a wikilink target to a vault-relative path.
+    """Resolve a wikilink target to a vault-relative path: exact, relative to its note, then by name.
 
-    Supports exact path, parent-relative path, and Obsidian-style basename lookup.
-    Fallbacks retain their original choice and report the size of the candidate set.
+    The lookup by name keeps the first match and reports how many there were.
     """
     if vault_index is None:
         vault_index = build_vault_index(vault_root)
 
-    by_rel = vault_index.get("by_rel", {})
-    by_basename = vault_index.get("by_basename", {})
-
-    # 1. Internal link within same file: [[#Heading]]
+    # [[#Heading]] points into its own note.
     if not link_target:
-        if source_file:
-            return {"exists": True, "resolved_path": source_file, "is_internal": True}
-        return {"exists": False, "resolved_path": None, "is_internal": True}
+        return {"exists": bool(source_file), "resolved_path": source_file or None, "is_internal": True}
 
+    by_rel = vault_index.get("by_rel", {})
+    receipts = vault_index.get("receipts", {})
     norm_target = link_target.replace("\\", "/").strip().strip("/")
-    target_has_ext = norm_target.lower().endswith(".md")
-    target_with_ext = norm_target if target_has_ext else f"{norm_target}.md"
     # Only ".md" is a note extension: "Sürüm v1.2" is the note "Sürüm v1.2.md" and
     # "diagram.png" is never the note "diagram.md".
-    target_stem = posixpath.basename(target_with_ext)[:-3]
+    target_with_ext = norm_target if norm_target.lower().endswith(".md") else f"{norm_target}.md"
 
-    # 2. Check exact relative path from vault root
-    k_ext = _norm_key(target_with_ext)
-    if k_ext in by_rel:
-        return {"exists": True, "resolved_path": by_rel[k_ext]}
-    receipts = vault_index.get("receipts", {})
-    if k_ext in receipts:
-        return {"exists": True, "resolved_path": receipts[k_ext]}
-
-    # 3. Check relative to source_file parent folder if source_file provided ("./x" from a root note too)
+    key = _norm_key(target_with_ext)
+    if key in by_rel:
+        return {"exists": True, "resolved_path": by_rel[key]}
+    if key in receipts:
+        return {"exists": True, "resolved_path": receipts[key]}
     if source_file:
-        source_parent = Path(source_file).parent.as_posix()
-        base = "" if source_parent in ("", ".") else source_parent + "/"
-        candidate_rel = posixpath.normpath(base + target_with_ext)
-        k_cand = _norm_key(candidate_rel)
-        if k_cand in by_rel:
-            return {"exists": True, "resolved_path": by_rel[k_cand]}
+        beside = _norm_key(posixpath.normpath(posixpath.join(posixpath.dirname(source_file), target_with_ext)))
+        if beside in by_rel:
+            return {"exists": True, "resolved_path": by_rel[beside]}
 
-    if "/" in norm_target:
+    candidates = vault_index.get("by_basename", {}).get(_norm_key(posixpath.basename(target_with_ext)[:-3]), [])
+    if norm_target.startswith(("./", "../")):
+        candidates = []  # relative only
+    elif "/" in norm_target:
         # Obsidian resolves a partial path by its ending ("kavramlar/temel" ->
         # "knowledge/kavramlar/temel.md"), never by the file name alone, so a
-        # missing "missing/note" stays broken. "./" and "../" stay relative only.
-        if norm_target.startswith(("./", "../")):
-            return {"exists": False, "resolved_path": None}
-        suffix = "/" + _norm_key(target_with_ext)
-        matches = sorted((path for path in by_basename.get(_norm_key(target_stem), [])
-                          if ("/" + _norm_key(path)).endswith(suffix)),
-                         key=lambda path: (path.count("/"), path))
-        if matches:
-            return {"exists": True, "resolved_path": matches[0], "candidate_count": len(matches)}
-        return {"exists": False, "resolved_path": None}
-
-    # 4. Check basename lookup (Obsidian standard shortest path)
-    k_stem = _norm_key(target_stem)
-    if k_stem in by_basename:
-        candidates = by_basename[k_stem]
-        if candidates:
-            return {"exists": True, "resolved_path": candidates[0], "candidate_count": len(candidates)}
-
+        # missing "missing/note" stays broken.
+        candidates = sorted((path for path in candidates if ("/" + _norm_key(path)).endswith("/" + key)),
+                            key=lambda path: (path.count("/"), path))
+    if candidates:
+        return {"exists": True, "resolved_path": candidates[0], "candidate_count": len(candidates)}
     return {"exists": False, "resolved_path": None}
 
 
@@ -631,9 +543,8 @@ def lint_vault(vault_root, folder=None, *, state=None):
     outgoing_links = defaultdict(set)
     incoming_links = defaultdict(set)
     all_extracted_count = 0
-    # One read and one parse per target and run: [text, headings, anchors, block ids, heading paths],
-    # or None when unreadable.
-    # Re-parsing per link made many links to one large note cost links x target size.
+    # One read and one parse per target and run, however many links it has:
+    # [text, headings, anchors, block ids, heading paths], or None when unreadable.
     target_headings = {}
 
     def has_heading(resolved_path, heading, markdown):
@@ -670,14 +581,22 @@ def lint_vault(vault_root, folder=None, *, state=None):
             entry[2] = _heading_anchors(entry[0])
         return unicodedata.normalize('NFC', heading).lower() in entry[2]
 
+    def report_broken(source, link, kind):
+        if source in target_set:
+            broken_links.append({
+                "source": source,
+                "line": link["line"],
+                "target": link["file_target"][:MAX_RAW_LINK_CHARS],
+                "raw": link["raw"][:MAX_RAW_LINK_CHARS],
+                "type": kind,
+            })
+
     for rel_path in all_files:
-        full_path = vault_root / rel_path
         try:
-            content = full_path.read_text(encoding="utf-8-sig")
+            content = (vault_root / rel_path).read_text(encoding="utf-8-sig")
         except (OSError, UnicodeError):
-            # The index admitted this source. Losing it before link extraction
-            # makes the report incomplete, not clean. Do not expose the path or
-            # exception text (which can contain private note bytes).
+            # Without this source the report is incomplete, not clean. The path and the
+            # exception text (which can hold private note bytes) are not exposed.
             raise OSError('lint source read failed') from None
 
         wikilinks = extract_wikilinks(content)
@@ -721,13 +640,7 @@ def lint_vault(vault_root, folder=None, *, state=None):
                                    resolve_wikilink(vault_root, file_target, rel_path, withheld_index)["exists"]):
                     withheld_count += int(rel_path in target_set)
                 elif not exists:
-                    broken_links.append({
-                        "source": rel_path,
-                        "line": link["line"],
-                        "target": file_target[:MAX_RAW_LINK_CHARS],
-                        "raw": link["raw"][:MAX_RAW_LINK_CHARS],
-                        "type": "embed" if link["is_embed"] else link_type,
-                    })
+                    report_broken(rel_path, link, "embed" if link["is_embed"] else link_type)
                 continue
 
             public_target = res["exists"]
@@ -740,19 +653,10 @@ def lint_vault(vault_root, folder=None, *, state=None):
                 resolved = res["resolved_path"]
                 outgoing_links[rel_path].add(resolved)
                 incoming_links[resolved].add(rel_path)
+            elif link_type == "wikilink" and not public_target and resolve_wikilink(vault_root, file_target, rel_path, withheld_index)["exists"]:
+                withheld_count += int(rel_path in target_set)
             else:
-                if link_type == "wikilink" and not public_target and resolve_wikilink(vault_root, file_target, rel_path, withheld_index)["exists"]:
-                    withheld_count += int(rel_path in target_set)
-                else:
-                    broken_links.append({
-                        "source": rel_path,
-                        "line": link["line"],
-                        "target": file_target[:MAX_RAW_LINK_CHARS],
-                        "raw": link["raw"][:MAX_RAW_LINK_CHARS],
-                        "type": link_type,
-                    })
-
-    broken_links = [link for link in broken_links if link["source"] in target_set]
+                report_broken(rel_path, link, link_type)
 
     # Keep excluded notes in the graph, but omit their orphan/unlinked findings.
     from beyin_v3_index import applied_keys, exclusions, root_applied_keys, root_keys
@@ -773,17 +677,9 @@ def lint_vault(vault_root, folder=None, *, state=None):
 
     classification_files = [path for path in target_files if classified(path)]
 
-    # Identify orphans (no incoming and no outgoing)
-    orphans = []
-    for f in classification_files:
-        if len(outgoing_links[f]) == 0 and len(incoming_links[f]) == 0:
-            orphans.append(f)
-
-    # Identify unlinked notes (has outgoing but no incoming)
-    unlinked = []
-    for f in classification_files:
-        if len(incoming_links[f]) == 0 and f not in orphans:
-            unlinked.append(f)
+    # An orphan has no link at all; an unlinked note links out, but nothing links to it.
+    orphans = [f for f in classification_files if not incoming_links[f] and not outgoing_links[f]]
+    unlinked = [f for f in classification_files if not incoming_links[f] and outgoing_links[f]]
 
     lists = {"broken_links": broken_links, "ambiguous_links": ambiguous_links,
              "orphans": sorted(orphans), "unlinked": sorted(unlinked)}
@@ -867,9 +763,8 @@ class MocConflict(ValueError):
     """The MOC file changed outside this command; nothing of the user's text was replaced."""
 
 
-# A wikilink cannot carry these in its target: brackets and "|" end or split it, "#" and
-# "^" start a heading or block reference, and a line break or the MOC markers would break
-# the generated block itself. Obsidian refuses such names for the same reason.
+# A wikilink target cannot hold these: they end or split it, start a heading or block reference,
+# or break the generated block itself.
 _UNLINKABLE_PATH = re.compile(r"[\[\]|#^\x00-\x1f\x7f\x85\u2028\u2029]")
 
 
@@ -888,11 +783,7 @@ def _link_title(title, fallback):
 
 
 def _moc_reader(metadata, relative, scopes):
-    """(scope, visibility rank) of the MOC exactly as retrieval will gate it.
-
-    retrieval delivers a record to an explicit --project only inside its scope
-    (beyin_v3.record_scope) and to an audience only by its visibility.
-    """
+    """(scope, visibility rank) of the MOC exactly as retrieval will gate it."""
     from beyin_v3 import record_scope
     project = metadata.get("project")
     if project is not None and not isinstance(project, str):
@@ -918,13 +809,6 @@ def _moc_skip_reason(metadata, relative, scopes, moc_scope, moc_rank):
     return None
 
 
-def _plain_folder_parts(vault_root, folder_path):
-    relative = folder_path.relative_to(vault_root)
-    for part in relative.parts:
-        if part.startswith(".") or part.casefold() in EXCLUDED_DIR_NAMES:
-            raise ValueError("MOC folder must be a regular note folder")
-
-
 def _moc_name(moc_filename):
     from beyin_v3_companion import NAMES as COMPANION_NAMES
     name = moc_filename if isinstance(moc_filename, str) else ""
@@ -939,15 +823,11 @@ def _moc_name(moc_filename):
 
 
 def _display_name(text):
-    """'iş-planı' -> 'İş planı': only the first letter is raised, with Turkish i rules.
-
-    str.title() turns 'KİŞİSEL' into 'Ki̇şi̇sel' and 'iş' into 'Iş'.
-    """
+    """'iş-planı' -> 'İş planı': only the first letter is raised, with Turkish i rules."""
     text = text.replace("-", " ")
-    if not text:
-        return text
-    first = {"i": "İ", "ı": "I"}.get(text[0], text[0].upper())
-    return (first if len(first) == 1 else text[0]) + text[1:]
+    letter = text[:1]
+    first = {"i": "İ", "ı": "I"}.get(letter, letter.upper())
+    return (first if len(first) == 1 else letter) + text[1:]
 
 
 def _snapshot(path):
@@ -966,14 +846,9 @@ def _snapshot(path):
 def _read_held(fd):
     """((mtime, size), bytes) of the file behind an open descriptor."""
     after = os.fstat(fd)
-    os.lseek(fd, 0, os.SEEK_SET)
-    chunks = []
-    while True:
-        chunk = os.read(fd, 1 << 16)
-        if not chunk:
-            break
-        chunks.append(chunk)
-    return (after.st_mtime_ns, after.st_size), b"".join(chunks)
+    with open(fd, "rb", closefd=False) as handle:
+        handle.seek(0)
+        return (after.st_mtime_ns, after.st_size), handle.read()
 
 
 def _replace_if_unchanged(path, data, expected):
@@ -1051,7 +926,7 @@ def generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
         return _generate_moc(vault_root, target_folder, moc_filename)
 
 
-def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
+def _generate_moc(vault_root, target_folder, moc_filename):
     """Generate or update an Obsidian Map of Content (MOC) note.
 
     Only a file this command created, or one carrying exactly one marker pair, is
@@ -1063,7 +938,9 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
         raise ValueError("MOC folder must remain inside the vault")
     if not folder_path.is_dir():
         raise ValueError(f"target folder not found in vault: {target_folder}")
-    _plain_folder_parts(vault_root, folder_path)
+    for part in folder_path.relative_to(vault_root).parts:
+        if part.startswith(".") or part.casefold() in EXCLUDED_DIR_NAMES:
+            raise ValueError("MOC folder must be a regular note folder")
 
     moc_path = folder_path / _moc_name(moc_filename)
     # realpath, not resolve(): a looping link raises RuntimeError there on Python 3.11/3.12.
@@ -1072,8 +949,7 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
         raise ValueError("MOC output must remain inside the vault")
     moc_rel = moc_path.relative_to(vault_root).as_posix()
 
-    # One snapshot: the MOC's own scope and visibility, the marker check and the final
-    # replace all use exactly these bytes.
+    # The MOC's own scope and visibility, the marker check and the final replace use one snapshot.
     from beyin_v3 import read_project_scopes
     from beyin_v3_sync import parse
     scopes = read_project_scopes(vault_root) or {"folders": [], "shared_unscoped": False}
@@ -1117,7 +993,7 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
             if not f.lower().endswith(".md") or f.startswith("."):
                 continue
             f_path = Path(root) / f
-            if f_path == moc_path or os.path.realpath(f_path) == moc_real:
+            if os.path.realpath(f_path) == moc_real:
                 continue
             note = _note_metadata(vault_root, f_path, include_content=True)
             if note is None:
@@ -1139,39 +1015,21 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
             if _unlinkable_path(rel_to_vault):
                 skipped["unlinkable"] += 1
                 continue
-            rel_to_folder = f_path.relative_to(folder_path).as_posix()
             title = _link_title(_note_title(f_path.stem, metadata, body, content), f_path.stem)
+            folder = f_path.relative_to(folder_path).parent.as_posix()
+            category = "Genel" if folder == "." else _display_name(folder)
+            notes_by_category[category].append((title, rel_to_vault))
 
-            category = Path(rel_to_folder).parent.as_posix()
-            if category == ".":
-                category = "Genel"
-            else:
-                category = _display_name(category)
-
-            notes_by_category[category].append({
-                "rel_path": rel_to_vault,
-                "title": title,
-                "stem": f_path.stem,
-            })
-
-    # Sort categories and notes
-    generated_lines = []
-    generated_lines.append(f"{MOC_START_MARKER}")
-    total_notes = 0
-
+    generated_lines = [MOC_START_MARKER]
     if not notes_by_category:
         generated_lines.append("_Bu klasörde henüz indekslenecek not bulunmuyor._")
-    else:
-        for cat in sorted(notes_by_category, key=lambda name: (turkish_order(name), name)):
-            cat_notes = sorted(notes_by_category[cat], key=lambda x: (turkish_order(x["title"]), x["rel_path"]))
-            generated_lines.append(f"### {cat}")
-            for n in cat_notes:
-                generated_lines.append(f"- [[{n['rel_path']}|{n['title']}]]")
-                total_notes += 1
-            generated_lines.append("")
-
-    generated_lines.append(f"{MOC_END_MARKER}")
-    generated_block = "\n".join(generated_lines).strip()
+    for category in sorted(notes_by_category, key=lambda name: (turkish_order(name), name)):
+        generated_lines.append(f"### {category}")
+        for title, rel_path in sorted(notes_by_category[category], key=lambda note: (turkish_order(note[0]), note[1])):
+            generated_lines.append(f"- [[{rel_path}|{title}]]")
+        generated_lines.append("")
+    generated_lines.append(MOC_END_MARKER)
+    generated_block = "\n".join(generated_lines)
 
     if snapshot is not None:
         newline = "\r\n" if "\r\n" in existing_text else "\n"
@@ -1183,7 +1041,6 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
             _replace_if_unchanged(moc_path, bom + new_text.encode("utf-8"), identity)
             action_status = "updated"
     else:
-        # Create fresh MOC file
         folder_display = _display_name(target_folder)
         new_text = f"""# {folder_display} — Map of Content (MOC)
 
@@ -1205,7 +1062,7 @@ Bu not, `{target_folder}` altındaki notların navigasyon ve içerik haritasıd�
         "status": action_status,
         "action": "moc",
         "file": moc_rel,
-        "indexed_notes_count": total_notes,
+        "indexed_notes_count": sum(map(len, notes_by_category.values())),
         "categories_count": len(notes_by_category),
         # Notes this MOC's readers may not read: another project's scope, a narrower
         # visibility than the MOC's own, untrusted ingested text, or a title kept from remote models.
@@ -1216,11 +1073,8 @@ Bu not, `{target_folder}` altındaki notların navigasyon ve içerik haritasıd�
 
 def manage(vault_root, action, folder=None, moc_file="MOC.md", *, state=None):
     """CLI dispatcher for beyin.py lint and moc commands."""
-    vault_root = Path(vault_root)
     if action == "lint":
         return lint_vault(vault_root, folder=folder, state=state)
-    elif action == "moc":
-        target = folder or "knowledge"
-        return generate_moc(vault_root, target_folder=target, moc_filename=moc_file)
-    else:
-        raise ValueError(f"unknown lint/moc action: {action}")
+    if action == "moc":
+        return generate_moc(vault_root, target_folder=folder or "knowledge", moc_filename=moc_file)
+    raise ValueError(f"unknown lint/moc action: {action}")

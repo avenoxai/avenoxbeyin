@@ -1,16 +1,12 @@
-"""Explicit, opt-in backfill of older Claude Code sessions into short chat traces (#599).
+"""Explicit, opt-in backfill of older Claude Code sessions into short chat traces.
 
-Claude Code deletes local transcripts after `cleanupPeriodDays` (30 by default). Nothing here
-runs from a hook or in the background. The default call is a dry run: it streams the transcripts
-of this vault (or of one explicitly chosen Claude Code project folder) and reports only counts,
-session hashes and dates. `show` hands one session's bounded, cleaned and secret-filtered digest
-to the caller and stores none of it. Only a short summary that the user or agent writes explicitly
-becomes a source, through beyin_v3_chat_trace.write and dated to the session's first day. A small
-ledger in state remembers which session hashes were written or skipped; raw session ids, paths
-and transcript text are never stored. Claude Code's transcript format is undocumented: records
-that are not recognised are skipped and counted, never guessed.
+Never runs from a hook or in the background. `plan` (the default) reports only counts, session hashes
+and dates; `show` returns one bounded, cleaned and secret-filtered digest and stores none of it; only an
+explicitly written summary becomes a source. The ledger in state holds session hashes, never raw ids,
+paths or transcript text. Claude Code's transcript format is undocumented: records that are not
+recognised are skipped and counted, never guessed.
 
-`hook_times` is separate: doctor's read-only summary of how long the hooks took, numbers only (#1534).
+`hook_times` is separate: doctor's read-only summary of how long the hooks took, numbers only.
 """
 import base64
 from collections import Counter
@@ -41,7 +37,7 @@ MAX_SCAN_BYTES = 256 << 20     # per transcript; a larger one is never offered (
 OPT_OUT_BYTES = tuple(tag.encode() for tag in OPT_OUT_TAGS)
 USER_CHARS, ASSISTANT_CHARS = 1_500, 700
 # Secrets are looked for this far past the cut: more than any bounded built-in pattern or the
-# 1,000-character custom literals. Private key blocks are handled whole, see _without_private_keys.
+# 1,000-character custom literals. Private key blocks are handled whole, see PRIVATE_KEY_BLOCK.
 REDACT_MARGIN = 8_192
 # A page is measured as the CLI prints it (indented JSON, UTF-16 units like Claude Code counts) so
 # `--show` output stays below Claude Code's 30,000-character tool output cap with the envelope.
@@ -66,10 +62,11 @@ WRAPPER = re.compile(
 CLIENT_NOTES = ('[Request interrupted by user',)
 # Wrappers around text the person typed (slash command arguments, ! shell input); the hook sees it.
 TYPED_WRAPPERS = ('command-args', 'bash-input')
-# PEM and PGP private key blocks; the shared secret patterns only cover a PEM block that ends
-# inside the text they see.
+# PEM and PGP private keys, from the header to the END line or, if none follows, to the end of the text;
+# the shared secret patterns only cover a PEM block that ends inside the text they see.
 PRIVATE_KEY = re.compile(r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----')
-PRIVATE_KEY_END = re.compile(r'-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----')
+PRIVATE_KEY_BLOCK = re.compile(
+    PRIVATE_KEY.pattern + r'.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\Z)', re.S)
 EMAIL = re.compile(r'(?<![\w.+-])[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![\w-])')
 # Common phone spellings: + and 10 to 15 digits, or a Turkish number (optional 0, area or mobile
 # code 2xx-5xx, seven digits in 3-2-2 or 3-4 groups). Dates, amounts and versions do not match.
@@ -159,7 +156,7 @@ def _vault_keys(vault):
 
 
 def _folders(vault, projects_dir):
-    """This vault's folders (cwd checked per transcript) or one explicitly chosen folder."""
+    """(this vault's folders, False) or (one explicitly chosen folder, True)."""
     if projects_dir is not None:
         folder = Path(projects_dir).expanduser()
         if folder.is_symlink() or not folder.is_dir():
@@ -315,7 +312,7 @@ NOT_TYPED = (*CLIENT_ROWS, 'hostSaysNotTyped')
 
 def _not_typed(record):
     """The client says that no person typed this text: the rule of extras/silme-kapisi/kapi.py. A message typed
-    on the phone carries both text marks (#1832); one alone is also on a button's or an agent's text."""
+    on the phone carries both text marks; one alone is also on a button's or an agent's text."""
     marks = record.get('textNotTyped'), record.get('mayNotBeTyped')
     return any(record.get(flag) for flag in NOT_TYPED) or any(marks) and not all(mark is True for mark in marks)
 
@@ -338,7 +335,7 @@ def _queued(record, counts):
 
 
 def _same_message(before, now):
-    """Whether two consecutive turns, each (queued, record, text), are the two rows one message can leave."""
+    """Whether two consecutive turns, each (queued, record, text), are the two rows of one message."""
     if before is None or before[0] == now[0] or before[2] != now[2] or before[1].get('sessionId') != now[1].get('sessionId'):
         return False
     try:
@@ -368,21 +365,6 @@ def _day(stamp):
     return (moment.astimezone() if moment.tzinfo else moment).date()
 
 
-def _without_private_keys(text):
-    """Replace each private key block, from its header to its END line or, if none follows, to the end."""
-    parts, position, found = [], 0, 0
-    while True:
-        opening = PRIVATE_KEY.search(text, position)
-        if opening is None:
-            break
-        closing = PRIVATE_KEY_END.search(text, opening.end())
-        parts.append(text[position:opening.start()] + '[REDACTED]')
-        found += 1
-        position = closing.end() if closing else len(text)
-    parts.append(text[position:])
-    return ''.join(parts), found
-
-
 def _phones(text):
     """Mask phone numbers; returns (text, count)."""
     found = 0
@@ -401,7 +383,7 @@ def _filtered(text, limit, state, counts):
     from beyin_v3_secrets import redact
     # Only the start that can be shown is filtered, plus a margin so that a secret cut by the limit
     # still matches whole. A key block whose END lies past the margin is dropped from its header on.
-    text, keys = _without_private_keys(text[:limit + REDACT_MARGIN])
+    text, keys = PRIVATE_KEY_BLOCK.subn('[REDACTED]', text[:limit + REDACT_MARGIN])
     text, found = redact(text, state)
     # The replacement can also introduce new matches in the displayed text.
     display = text.encode('utf-8', 'replace').decode('utf-8')
@@ -487,9 +469,8 @@ def _read_ledger(state):
     except ValueError:
         value = None
     sessions = value.get('sessions') if isinstance(value, dict) else None
-    if (not isinstance(value, dict) or set(value) != {'schema', 'sessions'} or value['schema'] != 1
-            or type(value['schema']) is not int or not isinstance(sessions, dict)
-            or len(sessions) > MAX_LEDGER
+    if (not isinstance(sessions, dict) or set(value) != {'schema', 'sessions'} or value['schema'] != 1
+            or type(value['schema']) is not int or len(sessions) > MAX_LEDGER
             or any(not isinstance(k, str) or not SESSION.fullmatch(k) or v not in ('written', 'skipped')
                    for k, v in sessions.items())):
         raise ValueError('chat trace backfill ledger is invalid; it was preserved, review ' + LEDGER + ' in state')
@@ -510,12 +491,6 @@ def _record_locked(state, session, status):
     _unlinked(path)
     atomic(path, json.dumps({'schema': 1, 'sessions': dict(sorted(sessions.items()))}) + '\n')
     return status
-
-
-def _record(state, session, status):
-    import beyin_v3_chat_trace as trace
-    with trace._lock(state):
-        return _record_locked(state, session, status)
 
 
 def _marker_suppressed(state, stem, session):
@@ -670,7 +645,7 @@ def write(vault, state, session, text, projects_dir=None):
         raise ValueError('summary contains a secret-like value, an e-mail address or a phone number; '
                          'remove it and retry')
     info = _locate(vault, state, session, projects_dir, collect=False)
-    # #766: the ledger entry is made under the note write's own lock, so another process cannot slip in between.
+    # The ledger entry is made under the note write's own lock, so another process cannot slip in between.
     recorded = {}
     result = trace.write(vault, state, 'claude', session, text, day=info['date'],
                          record=lambda: recorded.update(status=_record_locked(state, session, 'written')))
@@ -680,15 +655,17 @@ def write(vault, state, session, text, projects_dir=None):
 
 def skip(vault, state, session, projects_dir=None):
     """Remember that an eligible session has nothing worth keeping; a written one stays written."""
+    import beyin_v3_chat_trace as trace
     _require_enabled(state)
     _locate(vault, state, session, projects_dir, collect=False)
-    return {'status': 'recorded', 'session': session, 'backfill': _record(state, session, 'skipped')}
+    with trace._lock(state):
+        status = _record_locked(state, session, 'skipped')
+    return {'status': 'recorded', 'session': session, 'backfill': status}
 
 
-# How long the Claude Code hooks took, for doctor (#1534). Seen in 2.1.107 to 2.1.358: `hook_success`
-# and `hook_cancelled` carry `durationMs`. A prompt hook that delivered context leaves only
-# `hook_additional_context`, so the gap since the prompt is used, an upper bound. One that delivered
-# nothing, a repeated timeout included, leaves no record: context-timeouts.json tells those two apart.
+# How long the Claude Code hooks took. `hook_success` and `hook_cancelled` carry `durationMs`. A prompt
+# hook that delivered context leaves only `hook_additional_context`, so the gap since the prompt is used,
+# an upper bound. One that delivered nothing leaves no record: context-timeouts.json names the timeouts.
 HOOK_DAYS = 7
 HOOK_MAX_FILES = 200           # newest first
 HOOK_MAX_BYTES = 32 << 20      # for one report, over all files

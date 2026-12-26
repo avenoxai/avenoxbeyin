@@ -115,7 +115,7 @@ class Case(unittest.TestCase):
 
     def requests(self):
         """(purpose, query, candidates, facets) for every purpose the client accepts."""
-        return [('retrieval', QUERY, self.cards(), None), ('memory_review', QUERY, self.cards(), ['Requested relationship']),
+        return [('retrieval', QUERY, self.cards(), None),
                 ('evidence_review', QUERY, self.cards(1), ['Do the quotes support the claim?']),
                 ('auto_context', QUERY, self.notes(), None), ('answer_check', '', self.items(), None),
                 ('memory_assessment', '', self.memory(), None)]

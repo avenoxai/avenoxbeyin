@@ -1,30 +1,15 @@
 #!/usr/bin/env python3
 """Hatırla: the second verb on the Yakala hotkey. Search privately, preview one passage, copy it.
 
-Yakala brings a selection into the vault; Hatırla gives one remembered passage back to the
-app in front of the person, with no agent and no plugin in between.
-
 - Opening the window shows an empty field: no recent titles, no counts (it may be on a shared screen).
-- Opening the window brings the index up to date in the background with the vault's own sync
-  (the engine `beyin.py sync` and the hooks run), then runs the current query again: a person who
-  uses no agent still finds what Yakala captured a minute ago. If that refresh cannot run, the
-  window says so in one line and searches the index it has.
-- Search is the existing read-only retrieval with its trust, sensitive-folder, rejection and
-  freshness gates: no second index, no counters, no worker. The person at the window
-  owns the vault, so the audience is the owner's: notes marked private, which include what
-  Yakala captured from the clipboard, are found and carry an "özel" tag.
-- What this promises, and what it does not: Beyin's supported doors (the `context` CLI, which
-  still accepts only public and internal; the hooks; the listener's IPC) never return private
-  records, and a release through this window is logged. These functions are ordinary Python in
-  the vault: a program running as the same user with file access can import them, or simply
-  read the private Markdown files, which are plain text. Hatırla neither adds to nor removes
-  from that reach. A real boundary needs the vault outside that program's sandbox, not a hidden
-  helper here.
+  The vault's own sync then runs in the background and the current query is asked again.
+- Search is the existing read-only retrieval with its gates. The person at the window owns the
+  vault, so the audience is the owner's: private notes are found and carry an "özel" tag. No other
+  door (the `context` CLI, the hooks, the listener's IPC) may return private records.
 - Kopyala is a release. It re-checks the record through the engine's current eligibility,
   reserves a durable line in a machine-local log, puts exactly the shown passage on the clipboard
-  and marks the line copied: opaque record id, content hash, time, "copied to clipboard". Never the
-  passage, the query or the note's path (Yakala names a card after the captured text). Beyin
-  cannot know where the text is pasted and does not claim to.
+  and marks the line copied. The log never holds the passage, the query or the note's path
+  (Yakala names a card after the captured text).
 
 Everything above the window section is plain functions, tested without a GUI.
 """
@@ -118,9 +103,8 @@ def _around(text, start, end):
 def excerpt(engine, record, query, shown=''):
     """The passage around the snippet the engine already matched for this row.
 
-    The row snippet is centred on the engine's own terms (typo fixes and roots included), so the
-    passage widens that snippet instead of matching the raw query again. Without a usable
-    snippet the passage is centred on the query, as `context --list` centres its rows.
+    The row snippet is centred on the engine's own terms (typo fixes and roots included). Without a
+    usable snippet the passage is centred on the query, as `context --list` centres its rows.
     """
     text = str(record.get('text') or '')
     words = str(shown or '').strip()
@@ -172,10 +156,8 @@ def refresh(vault, state, engine=None):
     """Bring the index up to date with the vault's own sync engine. Never raises.
 
     Returns {'status': 'guncel'}, {'status': 'kismen', 'neden': ...} when the sync ran but skipped
-    something (a note it could not read, unresolved merge markers: `degraded`), or
-    {'status': 'guncellenemedi', 'neden': ...}: a state folder that cannot be written, a sync another
-    process holds past the database's busy timeout, or any other error leaves the existing index in
-    place for the search.
+    something (`degraded`), or {'status': 'guncellenemedi', 'neden': ...}: the search then uses the
+    existing index.
     """
     try:
         _engine() if engine is None else engine
@@ -270,8 +252,7 @@ def _kept(lines, now):
     """Lines that stay: an entry older than LOG_DAYS goes, then the newest LOG_KEEP - 1 remain.
 
     A reservation younger than LOG_DAYS is never cut by the count limit: another window may be
-    between its reservation and its settlement. A line that cannot be read is not dropped for
-    being unreadable; only the count limit removes it.
+    about to settle it. Only the count limit removes a line that cannot be read.
     """
     oldest, kept, live = now - timedelta(days=LOG_DAYS), [], set()
     for index, line in enumerate(lines):
@@ -515,12 +496,9 @@ def _which(*names):
 
 OSASCRIPT = '/usr/bin/osascript'
 # The text never goes on the command line: every local account can read another process's argv on
-# macOS (`ps -axww`), and the passage can come from a private note. Nor on stdin: AppleScript's
-# `read` is documented for files and descriptors from `open for access`, not for osascript's own
-# stdin (its man page names stdin only as a place to read the script from); on the macOS 26 CI
-# runner the clipboard came back empty after `read (POSIX file "/dev/stdin")`. The script reads a
-# 0600 file in a 0700 folder of its own, named by path in argv (only the path is visible), and
-# refuses an empty read, so text lost on the way is a failed copy, never a reported one.
+# macOS, and the passage can come from a private note. Nor on stdin: AppleScript's `read` does not see
+# osascript's own stdin and the clipboard came back empty. The script reads a 0600 file in a 0700
+# folder of its own and refuses an empty read, so lost text is a failed copy, never a reported one.
 # Not pbcopy either: see _clipboard_command.
 _MAC_COPY = ['-e', 'on run argv',
              '-e', 'set copied to (read (POSIX file (item 1 of argv)) as «class utf8»)',
@@ -555,18 +533,18 @@ def _remove_private_text_file(folder, path):
 
 
 def _clipboard_command():
-    """(argv, environment) for the platform's own copy tool, or None."""
+    """The argv of the platform's own copy tool, or None."""
     if sys.platform == 'darwin':
         # Not pbcopy: it publishes input that starts with an RTF or EPS header as that format, so a
         # rich-text app would paste a formatted document instead of the shown text. AppleScript's
         # `set the clipboard to` with a string publishes plain text only.
-        return [OSASCRIPT] + _MAC_COPY, None
+        return [OSASCRIPT] + _MAC_COPY
     if os.environ.get('WAYLAND_DISPLAY') and _which('wl-copy'):
-        return [_which('wl-copy')], None
+        return [_which('wl-copy')]
     if _which('xclip'):
-        return [_which('xclip'), '-selection', 'clipboard'], None
+        return [_which('xclip'), '-selection', 'clipboard']
     if _which('xsel'):
-        return [_which('xsel'), '--clipboard', '--input'], None
+        return [_which('xsel'), '--clipboard', '--input']
     return None
 
 
@@ -574,10 +552,9 @@ def set_clipboard(text):
     """Put `text` on the system clipboard and return the method used. Raises on failure."""
     if os.name == 'nt' and sys.platform == 'win32':
         return _windows_set_clipboard(text)
-    found = _clipboard_command()
-    if not found:
+    argv = _clipboard_command()
+    if not argv:
         raise OSError(NO_CLIPBOARD_TOOL)
-    argv, env = found
     data, private = None, None
     if argv[0] == OSASCRIPT:
         text = text.replace('\0', '')
@@ -592,7 +569,7 @@ def set_clipboard(text):
     feed = {'input': data} if data is not None else {'stdin': subprocess.DEVNULL}
     try:
         # The X11 and Wayland tools leave a child behind that serves the selection; it must not hold a pipe.
-        done = subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+        done = subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               timeout=CLIP_TIMEOUT, **feed)
     finally:
         if private:
@@ -629,9 +606,8 @@ def launch(vault, state, popen=None, env=None, return_process=False):
         return None if return_process else False
     options = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL,
                'close_fds': True}
-    # The user's home, never the vault (a process standing there blocks moves and renames) and never
-    # the state pin: a synced pin can name another user's folder this user cannot enter. The
-    # installed entry resolves the state itself.
+    # The user's home: never the vault (a process standing there blocks moves and renames), never the
+    # state pin (a synced one can name another user's folder).
     options['cwd'] = str(Path.home())
     if env:
         child_env = dict(os.environ)
@@ -650,7 +626,7 @@ def launch(vault, state, popen=None, env=None, return_process=False):
         proc = (popen or subprocess.Popen)(argv, **options)
     except OSError:
         return None if return_process else False
-    return (proc if proc is not None else True) if return_process else True
+    return proc if return_process else True
 
 
 def tell(message):
@@ -675,13 +651,8 @@ def tell(message):
 
 def _parse_side_anchor(raw):
     """Parse `x,y,width,height` passed via BEYIN_HATIRLA_YANINDA, or None if invalid."""
-    if not raw:
-        return None
-    parts = str(raw).split(',')
-    if len(parts) != 4:
-        return None
     try:
-        x, y, width, height = (int(part) for part in parts)
+        x, y, width, height = (int(part) for part in str(raw).split(','))
     except ValueError:
         return None
     if width <= 0 or height <= 0:
@@ -691,8 +662,6 @@ def _parse_side_anchor(raw):
 
 def _parse_owner_hwnd(raw):
     """Parse a positive Windows HWND passed via BEYIN_HATIRLA_YAKALA_HWND, or None."""
-    if not raw:
-        return None
     try:
         hwnd = int(str(raw).strip())
     except ValueError:
@@ -770,15 +739,15 @@ def window(vault, state, ui, graphical=False):
     side_anchor = _parse_side_anchor(os.environ.pop('BEYIN_HATIRLA_YANINDA', '')) if windows else None
     owner_hwnd = _parse_owner_hwnd(os.environ.pop('BEYIN_HATIRLA_YAKALA_HWND', '')) if windows else None
     owner_pid = _parse_owner_hwnd(os.environ.pop('BEYIN_HATIRLA_YAKALA_PID', '')) if windows else None
-    side_mode = bool(windows and (side_anchor or owner_hwnd))
+    side_mode = bool(side_anchor or owner_hwnd)
     work = None
-    if windows and owner_hwnd and hasattr(ui, '_win_monitor'):
+    if owner_hwnd:
         try:
             candidate = ui._win_monitor(owner_hwnd)
             if isinstance(candidate, tuple) and len(candidate) == 4 and all(type(v) is int for v in candidate):
                 work = candidate
         except Exception:
-            work = None
+            pass
     if not work:
         work = (0, 0, root.winfo_screenwidth(), root.winfo_screenheight())
     W, _height = ui._popup_bounds(work)
@@ -1017,7 +986,6 @@ def window(vault, state, ui, graphical=False):
     def background():
         refreshing['answer'] = refresh(vault, state)
 
-    # Not a daemon: closing the window lets a running sync finish and commit instead of cutting it.
     worker = threading.Thread(target=background, name='hatirla-dizin')
 
     def refreshed():
@@ -1097,8 +1065,7 @@ def window(vault, state, ui, graphical=False):
     entry.bind('<Down>', move(1))
     entry.bind('<Up>', move(-1))
     def close_escape(_event=None):
-        if windows and owner_hwnd and owner_pid:
-            _focus_window_if_visible(owner_hwnd, ui, owner_pid)
+        _focus_window_if_visible(owner_hwnd, ui, owner_pid)
         root.destroy()
     root.bind('<Escape>', close_escape)
     if side_mode:
@@ -1144,7 +1111,5 @@ def window(vault, state, ui, graphical=False):
     worker.start()
     root.after(150, refreshed)
     root.mainloop()
-    # A sync must not be cut in the middle because the window closed: the process, with no window
-    # left, waits for it to commit. It is usually done long before the window closes.
-    worker.join()
+    worker.join()  # a sync must not be cut in the middle because the window closed
     return {'status': 'kapandi'}

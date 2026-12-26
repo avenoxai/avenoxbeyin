@@ -103,7 +103,7 @@ class Case(unittest.TestCase):
                      prior=[dict(statement='Eski karar.', updated_at='2026-09-01')])]
 
     def requests(self):
-        return [('retrieval', QUERY, self.cards(), None), ('memory_review', QUERY, self.cards(), ['Requested relationship']),
+        return [('retrieval', QUERY, self.cards(), None),
                 ('evidence_review', QUERY, self.cards(1), ['Do the quotes support the claim?']),
                 ('auto_context', QUERY, self.notes(), None), ('answer_check', '', self.items(), None),
                 ('memory_assessment', '', self.memory(), None)]

@@ -157,18 +157,16 @@ class ClientTests(unittest.TestCase):
 
     def test_purpose_profiles_and_cache_separation(self):
         self.config()
-        for purpose in ('retrieval','memory_review','evidence_review'):
+        for purpose in ('retrieval','evidence_review'):
             result=self.run_client(purpose=purpose,facets=['Requested relationship'])
             self.assertFalse(result['degraded']);self.assertFalse(result['cache_hit'])
             self.assertEqual(result['purpose'],purpose)
             self.assertTrue(self.run_client(purpose=purpose,facets=['Requested relationship'])['cache_hit'])
-        self.assertEqual(len(self.calls),3)
+        self.assertEqual(len(self.calls),2)
         self.assertEqual(self.calls[0]['questions']['f0_c0']['criteria'],j.CRITERIA)
         self.assertEqual(self.calls[1]['questions']['f0_c0']['criteria'],j.REVIEW_CRITERIA)
-        self.assertIn('anchor record',self.calls[1]['questions']['f0_c0']['instructions'])
-        self.assertIn('unapproved proposal',self.calls[1]['questions']['f0_c0']['instructions'])
-        self.assertIn('exact evidence quotes',self.calls[2]['questions']['f0_c0']['instructions'])
-        self.assertNotEqual(self.calls[1]['questions'],self.calls[2]['questions'])
+        self.assertIn('exact evidence quotes',self.calls[1]['questions']['f0_c0']['instructions'])
+        self.assertNotEqual(self.calls[0]['questions'],self.calls[1]['questions'])
 
     def answer_items(self):
         return [dict(id='k0',claim='Notes are short.',quotes=['prefers short notes'],context=['Quartz prefers short notes. Agreed in March.']),

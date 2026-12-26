@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opt-in local web view for one Beyin vault (#371, #423).
+"""Opt-in local web view for one Beyin vault.
 
 Only `beyin.py web` starts it; install, update and hooks never do. It listens on 127.0.0.1
 alone and answers only when the Host names this listener (DNS rebinding) and any Origin or
@@ -8,11 +8,8 @@ which the browser reaches from a private redirect file). A single-use launch tok
 browser session: the session cookie is HttpOnly and SameSite=Strict, and every write also
 carries that session's CSRF token. No CORS header is ever sent.
 
-Reads come from the core index through MemoryStore's own gates (visibility, trust, sensitive
-folders, index exclusions, source freshness, supersession), so a private or excluded note is
-never served. Writes are the CLI's own commands run in-process (task-create, task-update,
-companion-compact, sync) under the CLI's locks; this module never writes a vault file itself.
-The page is served from this package and fetches nothing from the network.
+Reads pass MemoryStore's own gates, so a private or excluded note is never served. Writes are the
+CLI's own commands run in-process under its locks; this module never writes a vault file itself.
 """
 import sys
 if __name__ == '__main__' and sys.path and not getattr(sys.flags, 'safe_path', False):
@@ -53,7 +50,6 @@ import os
 from pathlib import Path
 import re
 import secrets
-import sys
 import tempfile
 import threading
 import time
@@ -78,14 +74,13 @@ MAX_BODY = 64 * 1024
 # A whole request (request line, headers, body) must arrive within this many seconds, however
 # slowly its bytes drip in; a browser on this computer sends it at once.
 REQUEST_SECONDS = 10
-SOCKET_SECONDS = 10  # one blocking socket operation, also while the response is written
 MAX_SESSIONS = 16
 MAX_TASKS = 500
 MAX_RECORD_CHARS = 20000
 SEARCH_LIMIT = 20
 RECEIPT_DAYS = 14
 RECEIPT_LIMIT = 30
-# Agent shells export these to subprocesses; the CLI attributes a write to that session with them (#212).
+# Agent shells export these to subprocesses; the CLI attributes a write to that session with them.
 SESSION_VARIABLES = ('CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'PI_SESSION_ID',
                      'CODEX_THREAD_ID', 'OPENCODE_SESSION_ID')
 RUNNING = 'running.json'
@@ -167,8 +162,7 @@ def _snippet(text, query, width=240):
     words = [word for word in re.findall(r'\w+', unicodedata.normalize('NFC', query)) if len(word) >= 2]
     match = None
     for word in sorted(words, key=len, reverse=True):
-        # _TURKISH_FOLD is strictly 1-to-1, so match offsets stay aligned with text; re.IGNORECASE
-        # then handles ASCII case without str.lower() expanding dotted capitals like 'İ'.
+        # The fold is 1-to-1 and str.lower() is not ('İ'), so match offsets stay aligned with text.
         match = re.search(re.escape(word.translate(_TURKISH_FOLD)), folded, re.IGNORECASE)
         if match:
             break
@@ -192,8 +186,7 @@ def _is_open_task(record):
 
 
 def task_view(record):
-    # Read the status as the core does (`durum` alias, case and Turkish letters folded): a hand-written
-    # `Active` sits in its column, and `acik` counts an unknown word (`todo`) as open like triage does.
+    # The core's reading of the status: a hand-written `Active` sits in its column, `todo` counts as open.
     from beyin_v3 import _status_value, _status_word
     from beyin_v3_sync import TASK_STATUSES
     word = _status_word(record)
@@ -237,17 +230,13 @@ class Core:
     def run(self, *arguments):
         """One CLI command in this process, exactly as `beyin.py <command>` would run it.
 
-        A server started from a Claude Code, Antigravity, Pi, Codex, or OpenCode shell tool inherits
-        that client's session ID (SESSION_VARIABLES), and the CLI would take a write from this page as
-        that agent session's (the Stop receipt reminder, #212; the write log).
-        The page is a person's, not the session's, so these variables are out of view meanwhile;
-        the server runs one request's work at a time (WebServer.work_lock), so no other command
-        sees the gap.
+        A write from the page is a person's: the session ID of the agent whose shell started the
+        server (SESSION_VARIABLES) is out of view meanwhile. WebServer.work_lock keeps every other
+        command out of that gap.
         """
         sessions = {name: os.environ.pop(name) for name in SESSION_VARIABLES if name in os.environ}
         try:
-            # The page is the owner's own door, like Yakala: wherever the server was started, its
-            # writes follow the secret_filter preference alone (docs/v3/PREFERENCES.md).
+            # The owner's own door, like Yakala: writes follow the secret_filter preference alone.
             result, code = self.cli.main(['--vault', str(self.vault), '--state', str(self.state), *arguments],
                                          return_result=True, outside_check=False)
         finally:
@@ -293,14 +282,12 @@ class Core:
         roots = root_keys(report)
         return store._eligible('internal', records=[r for r in records if not path_excluded(r['source'], keys, roots)])
 
-    def visible_task(self, ident):
-        """A task only when retrieval itself would deliver it: never a private or stale one."""
+    def _visible(self, ident):
+        """The record only when retrieval itself would deliver it: never a private or stale one."""
         store = self.store()
         record = self._row(store, ident) if isinstance(ident, str) else None
-        if not record or record.get('kind') != 'task':
-            return None
-        eligible, _ = self._eligible(store, [record])
-        return eligible[0] if eligible and record['id'] not in store._superseded_ids() else None
+        eligible, _ = self._eligible(store, [record]) if record else ([], 0)
+        return record if eligible and record['id'] not in store._superseded_ids() else None
 
     def tasks(self):
         store = self.store()
@@ -334,12 +321,10 @@ class Core:
                               'ozet': _snippet(r.get('text'), query)} for r in found]}
 
     def record(self, ident):
-        store = self.store()
-        record = self._row(store, ident) if isinstance(ident, str) and ident else None
-        eligible, _ = self._eligible(store, [record]) if record else ([], 0)
-        if not eligible or record['id'] in store._superseded_ids():
+        record = self._visible(ident)
+        if not record:
             raise WebError(404, 'Kayıt bulunamadı ya da bu görünümde gösterilmiyor')
-        text = str(eligible[0].get('text') or '')
+        text = str(record.get('text') or '')
         return {'id': record['id'], 'baslik': _title(record), 'kaynak': record.get('source'),
                 'tur': _text(record.get('kind')), 'metin': text[:MAX_RECORD_CHARS],
                 'kisaltildi': len(text) > MAX_RECORD_CHARS}
@@ -375,11 +360,8 @@ class Core:
                     for row in rows]
 
         from beyin_v3 import _status_value  # `durum` stands in for a missing status, as in the core
-        drafts = []
-        for r in eligible:
-            status = str(_status_value(r) or '').strip().casefold()
-            if status in ('taslak', 'draft', 'proposed'):
-                drafts.append(r)
+        drafts = [r for r in eligible
+                  if str(_status_value(r) or '').strip().casefold() in ('taslak', 'draft', 'proposed')]
         drafts.sort(key=lambda r: str(r.get('created_at') or r.get('updated_at') or '9999'))
         taslaklar = [{
             'id': r['id'],
@@ -427,7 +409,6 @@ class Core:
             raise WebError(400, 'Kullanım ambarı için kasa dışında bir state klasörü gerekli.')
         args = [sys.executable, '-I', str(folder / 'panel.py'), 'ac', '--state', str(self.state)]
         if os.name == 'nt':
-            # PowerShell also closes a literal at U+2018..U+201B; the shared helper doubles all five.
             from beyin_v3_launchers import _powershell_literal
             command = '& ' + ' '.join(_powershell_literal(arg) for arg in args)
         else:
@@ -486,7 +467,7 @@ class Core:
         ident, revision, status = data.get('id'), data.get('revizyon'), data.get('durum')
         if type(revision) is not int or status not in self.statuses:
             raise WebError(400, 'Görev, revizyon ve geçerli durum gerekli')
-        if not self.visible_task(ident):
+        if (self._visible(ident) or {}).get('kind') != 'task':
             raise WebError(404, 'Görev bulunamadı ya da bu görünümde gösterilmiyor')
         record = self.run_json('task-update', {'id': ident, 'expected_revision': revision, 'changes': {'status': status}})
         return {'durum': 'guncellendi', 'gorev': task_view(record)}
@@ -508,10 +489,10 @@ class WebServer(LocalHTTPServer):
     def deadlines(self):
         return REQUEST_SECONDS, REQUEST_SECONDS
 
-    def __init__(self, port, core, read_only=False, token=None):
+    def __init__(self, port, core, read_only=False):
         self.core = core
         self.read_only = bool(read_only)
-        self.token = token or secrets.token_urlsafe(32)
+        self.token = secrets.token_urlsafe(32)
         self.launch_token = secrets.token_urlsafe(32)
         # Browsers scope cookies by host and path, not by port.
         self.app_path = '/s/' + secrets.token_urlsafe(18) + '/'
@@ -556,7 +537,6 @@ class Handler(LocalHandler):
     server_version = 'BeyinWeb'
     sys_version = ''
     response_headers = LocalHandler.response_headers + SECURITY_HEADERS
-    timeout = SOCKET_SECONDS
     _working = False
 
     def handle_one_request(self):
@@ -580,9 +560,7 @@ class Handler(LocalHandler):
                 return False
         self.server.work_lock.acquire()
         self._working = True
-        if self.server.closing:
-            return False
-        return True
+        return not self.server.closing
 
     def log_message(self, format, *args):
         pass  # a request line can carry the launch token
@@ -608,9 +586,8 @@ class Handler(LocalHandler):
         return {f'127.0.0.1:{self.server.port}', f'localhost:{self.server.port}'}
 
     def _launch_navigation(self, url):
-        """A top-level page load of the one-time launch link. The CLI hands the browser a private
-        file that redirects here, and a page from file:// navigates cross-site; only the token
-        opens a session, so this one navigation may come from any site."""
+        """A top-level page load of the one-time launch link. The private redirect file (file://)
+        navigates cross-site; only the token opens a session, so this one may come from any site."""
         return (url.path == '/' and 'token' in urllib.parse.parse_qs(url.query)
                 and (self.headers.get('Sec-Fetch-Mode') or '').strip().lower() == 'navigate'
                 and (self.headers.get('Sec-Fetch-Dest') or '').strip().lower() == 'document')
@@ -833,10 +810,10 @@ def write_running(state, server):
     write_file(path, json.dumps(data).encode('utf-8'), mode=0o600, durable=False)
 
 
-def clear_running(state, token=None):
-    """Remove the record; with a token, only when it still names that server."""
+def clear_running(state, token):
+    """Remove the record only when it still names that server."""
     current = read_running(state)
-    if token is not None and (current is None or not hmac.compare_digest(current['token'].encode(), token.encode())):
+    if current is None or not hmac.compare_digest(current['token'].encode(), token.encode()):
         return
     try:
         _running_path(state).unlink()
@@ -867,10 +844,9 @@ def clear_launch_files(state):
 
 
 def write_launch_file(state, url):
-    """The one-time link goes into a file only this user can read, never onto a command line:
-    a browser launcher's arguments are visible to every local user on Linux (/proc/*/cmdline).
-    Returns the file:// address to open; minting a link spends every earlier one, so older
-    files go."""
+    """The one-time link goes into a file only this user can read, never onto a command line, which
+    every local user can read on Linux. Returns the file:// address to open. Minting a link spends
+    every earlier one, so older files go."""
     folder = Path(state) / 'web'
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     clear_launch_files(state)
@@ -909,22 +885,14 @@ def _proven(running):
     return isinstance(proof, str) and hmac.compare_digest(proof.encode(), server_proof(running['token'], nonce).encode())
 
 
-def alive(running):
-    try:
-        return _proven(running)
-    except (OSError, http.client.HTTPException):
-        return False
-
-
 # A full listen backlog resets new connections on macOS instead of queueing them.
 _BUSY_ERRORS = (BlockingIOError, TimeoutError, ConnectionResetError, ConnectionAbortedError, BrokenPipeError)
 
 
 def server_state(running):
-    """'running' proves it holds the record's token; 'busy' takes the connection but does not
-    answer in time or resets it (the server serves one request at a time) while the process that
-    wrote the record lives; 'dead' when that process is gone, the port refuses, or the listener
-    is another program."""
+    """'running' proves it holds the record's token; 'busy' does not answer in time or resets the
+    connection while the process that wrote the record lives; 'dead' when that process is gone,
+    the port refuses, or the listener is another program."""
     if not _owner_alive(running):
         return 'dead'  # never ask a port whose writer is gone: another program may hold it now
     try:  # one probe: each extra connection would wait in the single-threaded server's queue
@@ -999,8 +967,7 @@ def serve(core, port=None, read_only=False, open_browser=True, as_json=False):
             # The mode is fixed at start: reopening would hand out a write-enabled page.
             raise WebError(409, 'Yazma açık bir web görünümü çalışıyor; salt okunur açmak için önce beyin.py web durdur')
         url = launch_url(running)
-        # Don't expose launch token in human output (#691.1)
-        display_url = f'http://127.0.0.1:{running["port"]}/'
+        display_url = f'http://127.0.0.1:{running["port"]}/'  # text for a person never shows the token
         _say(as_json, {'durum': 'zaten_calisiyor', 'adres': url, 'salt_okunur': bool(running.get('read_only'))},
              'Web görünümü zaten çalışıyor: ' + display_url
              + (_launch_file_help() if open_browser else '\n' + _manual_launch_help()))
@@ -1012,8 +979,7 @@ def serve(core, port=None, read_only=False, open_browser=True, as_json=False):
         write_running(core.state, server)
         url = f'http://127.0.0.1:{server.port}/?token={server.launch_token}'
         launch = write_launch_file(core.state, url) if open_browser else None
-        # Don't expose launch token in human output (#691.1); it's single-use and consumed on first browser visit
-        display_url = f'http://127.0.0.1:{server.port}/'
+        display_url = f'http://127.0.0.1:{server.port}/'  # text for a person never shows the token
         _say(as_json, {'durum': 'basladi', 'adres': url, 'salt_okunur': server.read_only},
              '\n'.join(('Beyin web görünümü açıldı (yalnız bu bilgisayar).',
                          ('Tarayıcıda açılıyor: ' + display_url + ' (tek kullanımlık bağlantı, terminallerde gösterilmiyor)'
@@ -1105,47 +1071,19 @@ def _human(result):
 
 
 def _say(as_json, data, text):
-    # JSON stays ASCII, as the CLI's own, so it reads the same under any code page; text for a
-    # person relies on main() having set errors='replace' on stdout.
+    # JSON stays ASCII, so it reads the same under any code page.
     print(json.dumps(data, ensure_ascii=True) if as_json else text, flush=True)
 
 
 def _replace_unprintable(stream):
-    """A piped or redirected Windows stdout writes the ANSI code page, and cp1252 has no ı or ş:
-    a character it cannot show prints as '?' instead of failing the command (as beyin.py, #268)."""
+    """A redirected Windows stdout may have no ı or ş: print '?' instead of failing the command."""
     if hasattr(stream, 'reconfigure'):
         stream.reconfigure(errors='replace')
 
 
-RUNTIME_PIN_BYTES = 64 * 1024  # the installer writes about a hundred bytes
-
-
-def _runtime_pin(vault):
-    """The parsed .beyin-runtime.json, read like `beyin.py` reads it (scripts/beyin_entry.py).
-
-    Only a regular file of at most RUNTIME_PIN_BYTES is read, and a pipe or device never blocks
-    the reader. A UTF-8 BOM (Notepad, PowerShell 5) is accepted, as the installer accepts it.
-    Raises OSError or ValueError (a JSONDecodeError for nesting past the decoder limit too).
-    """
-    import stat
-    path = os.path.join(vault, '.beyin-runtime.json')
-    if not stat.S_ISREG(os.stat(path).st_mode):
-        raise OSError('.beyin-runtime.json normal bir dosya degil')
-    descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0))
-    with open(descriptor, 'rb') as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise OSError('.beyin-runtime.json normal bir dosya degil')
-        data = stream.read(RUNTIME_PIN_BYTES + 1)
-    if len(data) > RUNTIME_PIN_BYTES:
-        raise ValueError('.beyin-runtime.json beklenenden buyuk')
-    try:
-        return json.loads(data.decode('utf-8-sig'))
-    except RecursionError:  # as beyin_v3.load_json: nesting past the decoder's limit is malformed JSON
-        raise json.JSONDecodeError('JSON nested too deeply', '', 0) from None
-
-
 def _state_for(vault, cli):
     """The state root beyin.py itself would use for this vault."""
+    from beyin_v3_yakala import _runtime_pin  # bounded, never blocks on a pipe, accepts a BOM
     try:
         raw = _runtime_pin(vault).get('state')
     except (OSError, ValueError, AttributeError):
