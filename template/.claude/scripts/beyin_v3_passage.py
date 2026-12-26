@@ -166,6 +166,7 @@ _STRICT_PARTICLE_SURFACES = frozenset((
 
 def _particle_stripped_tokens(query):
     """_tokens(query) without the particle surfaces (removed before stemming; punctuation is kept)."""
+    query = re.sub(r"\bbi\b", " ", query)  # a dictated "bir"; BI is a topic
     return _tokens(re.sub(r"[a-z0-9]+", lambda m: " " if m.group() in _STRICT_PARTICLE_SURFACES else m.group(),
                           drop_name_endings(_fold(query))))
 
@@ -178,7 +179,9 @@ def _particle_stripped_tokens(query):
 # encoding or version designator, not an identifier: the two-term gate stays for it (#430). Plain letter+digit words (d68, s2) and hex ids already tokenize.
 # A date or a project name may stand before it: 2026-12-01-GÖREV-42.md, proje-ADR-0007.md.
 _IDENTIFIER = re.compile(r"(?<![a-z0-9])[a-z]{1,10}-[0-9]{2,10}(?:-[0-9]{1,10})*(?![a-z0-9])")
-_FILE_NUMBER = re.compile(r"(?<![a-z0-9/])((?:19|20)[0-9]{2})/([1-9][0-9]{1,9})(?![a-z0-9/])")
+# 2026/481, or K.12/34 in an archive; E.2026/481 is read as the first.
+_FILE_NUMBER = re.compile(r"(?<![a-z0-9/])(?:((?:19|20)[0-9]{2})/([1-9][0-9]{1,9})"
+                          r"|[a-z]{1,10}\.(?!(?:19|20)[0-9]{2}/)[0-9]{1,10}/[0-9]{1,10})(?![a-z0-9/])")
 
 
 def _identifier_tokens(text):
@@ -194,7 +197,7 @@ def _folded_identifiers(text):
     if "/" in text:
         for match in _FILE_NUMBER.finditer(text):
             # Keep months (2026/12) and school years (2026/2027) as ordinary date words.
-            if int(match[2]) > 12 and int(match[2]) != int(match[1]) + 1:
+            if not match[2] or int(match[2]) > 12 and int(match[2]) != int(match[1]) + 1:
                 out.add(match[0])
     for match in _IDENTIFIER.finditer(text.replace("\u2010", "-")):
         out.add(match.group())
@@ -255,9 +258,15 @@ def _dotted_subparts(name):
 
 
 def _compile_dotted_patterns(dotted_names):
+    # (exact, partial). partial opens with the name, not with a lookbehind: only then does re jump to it.
     return [(re.compile(r"(?<![\w.-])(?:www\.)?" + re.escape(n) + r"(?![\w-]|\.[\w-])"),
-             re.compile(r"(?<![\w-])(?:" + "|".join(re.escape(p) for p in (*_dotted_subparts(n), n)) + r")(?![\w-])"))
+             re.compile("(?:" + "|".join(rf"{p}(?<![\w-]{p})" for p in map(re.escape, (*_dotted_subparts(n), n))) + r")(?![\w-])"))
             for n in (dotted_names or ())[:8] if isinstance(n, str) and "." in n and len(n) <= 128]
+
+
+def _dotted_hit(text, exact, partial):
+    """2 for the whole name, 1 for a part of it. A whole name is a partial match too: most texts need one look."""
+    return 0 if not partial.search(text) else 2 if exact.search(text) else 1
 
 
 def _dotted_match_score(passage, patterns, meta_cache):
@@ -271,11 +280,9 @@ def _dotted_match_score(passage, patterns, meta_cache):
         title = str(record.get("title", ""))[:META_CHARS]
         # Bound metadata work to one scan per source even when many passages qualify.
         fields = _dotted_text(f"{source}\n{title}\n{aka}")
-        meta = meta_cache[record["id"]] = tuple(2 if exact.search(fields) else 1 if partial.search(fields) else 0
-                                               for exact, partial in patterns)
+        meta = meta_cache[record["id"]] = tuple(_dotted_hit(fields, *pair) for pair in patterns)
     hay = _dotted_text(f"{head}\n{record['text'][start:end]}")
-    return sum(2 if score == 2 or exact.search(hay) else 1 if score or partial.search(hay) else 0
-               for score, (exact, partial) in zip(meta, patterns))
+    return sum(max(score, _dotted_hit(hay, *pair)) for score, pair in zip(meta, patterns))
 
 
 def dotted_record_scores(query, ranked):
@@ -867,8 +874,9 @@ def _passages(record):
 # No earlier probe word has the Azerbaijani ə, so its folding needs məktəb. An identifier with a
 # Turkish letter needs GÖREV-42, one after a date 2026-12-01-ADR-42.
 # The rules for -ki and what follows it need kutudakini. Capitals that are no letters need 𝐏𝐋𝐀𝐍.
+# The future after a vowel needs başlayacak, the aorist of -etmek kaydeder, an archive number K.12/34.
 _PROBE = ("Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude"
-          " çalışıyor devri claude-mem məktəb GÖREV-42 2026-12-01-ADR-42 𝐏𝐋𝐀𝐍 2026/89")
+          " çalışıyor devri claude-mem məktəb GÖREV-42 2026-12-01-ADR-42 𝐏𝐋𝐀𝐍 2026/89 başlayacak kaydeder K.12/34")
 _PARAMS = [BLOCK_TARGET, BLOCK_OVERLAP, hashlib.sha256(" ".join(sorted(_passage_tokens(_PROBE + " D-68"))).encode()).hexdigest()[:16]]
 
 
@@ -1005,6 +1013,20 @@ class Index:
                 numbers.update(part)
         return self._ordered(self._tokens_of(numbers), range(len(self.passages)))
 
+    def bodies(self, idf):
+        """Record ids by BM25 of the words in `idf` over whole notes, without title and headings. Blocks are counted, not words."""
+        from beyin_v3 import MemoryStore
+        k1, b = MemoryStore.BM25_K1, MemoryStore.BM25_B
+        scores, average = Counter(), sum(len(record["text"]) for record in self.records) / self.sources
+        for word, weight in idf.items():
+            _check_deadline()
+            held = Counter(self._stored[number >> index_store.BLOCK_BITS] for number in self._postings.get(word, ((),))[0])
+            held.update(place[0] for place, passage, head_only in zip(self._places, self.passages, self.head_only)
+                        if f" {word} " in passage[4] and f" {word} " not in head_only)
+            for position, count in held.items():
+                scores[position] += weight * count / (count + k1 * (1 - b + b * len(self.records[position]["text"]) / average))
+        return [self.records[position]["id"] for position, _score in scores.most_common()]
+
     def passage(self, reference):
         """The passage behind a reference; the same object on every call."""
         if reference < 0:
@@ -1050,7 +1072,7 @@ def _query_lookups(query, terms, compounds, ignored, project=None):
     (_named_request) and the project's own notes (_project_request)."""
     words = _lookups(terms, compounds)
     words.update(second for second, _root in _case_roots(query).values())  # _query_cases
-    for other in (_requested_name(query), _without_case_endings(query) if project else ""):
+    for other in ((_requested_name(query) or "").removesuffix(".md"), _without_case_endings(query) if project else ""):
         if other:
             words |= _lookups(*_query_terms(other, ignored))
     return words
@@ -1184,10 +1206,8 @@ def warm(store):
             "seconds": round(time.monotonic() - started, 2)}
 
 
-def _weight(shared, frequency, total, size):
-    idf_max = math.log((total + 1) / 2) + 1
-    weight = sum(math.log((total + 1) / (frequency.get(token, 0) + 1)) + 1 for token in shared)
-    return weight / idf_max / math.log(10 + size)
+def _weight(shared, idf, total, size):
+    return sum(idf[token] for token in shared) / (math.log((total + 1) / 2) + 1) / math.log(10 + size)
 
 
 def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=STOPWORDS,
@@ -1213,8 +1233,9 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
     sources_total = max(1, index.sources)
     wanted = min(len(terms), COVERAGE_CAP)
     probes = [(term, " " + term + " ") for term in sorted(terms)]
-    file_numbers = {term for term in terms if "/" in term}
-    exact = file_numbers | {term for term in terms if _IDENTIFIER.fullmatch(term)}
+    # Not m.344/1: another note may spell the article its own way.
+    file_numbers = {term for term in terms if "/" in term and term[0].isdigit()}
+    exact = {term for term in terms if "/" in term or _IDENTIFIER.fullmatch(term)}
     named = exact | {term.replace("-", "") for term in exact}
     # In a long paste a joined spelling counts toward the minimum like any other rare term.
     minimum_exempt = exact if needs_long_minimum else named
@@ -1239,11 +1260,13 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
     owner.update({second: term for term, (second, _test) in (cases or {}).items() if term in terms})
     best, matches, dotted_meta = {}, {}, {}
     looked_up = [row[0] for row in probes] + [row[1] for row in roots + cased] + [row[2] for row in joined]
+    block_idf, source_idf = ({word: math.log((total + 1) / (frequency.get(word, 0) + 1)) + 1 for word in looked_up}
+                             for frequency, total in ((index.block_df, passages_total), (index.source_df, sources_total)))
     for reference, tokens in index.candidates(looked_up, min_shared, minimum_exempt):
         _check_deadline()
         if passage_filter is not None and not passage_filter(index.passage(reference)):
             continue
-        shared = [term for term, probe in probes if probe in tokens]
+        shared = sorted(terms.intersection(tokens.split()))
         if file_numbers and file_numbers.isdisjoint(shared):
             continue  # A different file can match the rest of the question verbatim.
         shared += [root for term_probe, root, probe in roots if term_probe not in tokens and probe in tokens]
@@ -1262,9 +1285,9 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
         if named.intersection(shared):
             coverage = 1.0  # the identifier names the thing; the other words of the prompt do not dilute it
         # A weight is never negative, so a floor at or below zero admits without computing it.
-        if floor > 0 and not named.intersection(shared) and _weight(shared, index.block_df, passages_total, size) * coverage < floor:
+        if floor > 0 and not named.intersection(shared) and _weight(shared, block_idf, passages_total, size) * coverage < floor:
             continue
-        rank = _weight(shared, index.source_df, sources_total, size) * coverage
+        rank = _weight(shared, source_idf, sources_total, size) * coverage
         if link_terms:
             rank *= _link_weight(shared, link_terms)
         passage = index.passage(reference)
@@ -1286,6 +1309,12 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
     ranked = [(rank + 10.0 * names.get(key, 0), passage) for key, (rank, passage) in best.items()]
     ranked.sort(key=lambda item: (item[0], item[1][0]["id"] in due_ids,
                                   item[1][0].get("updated_at", ""), item[1][0]["id"]), reverse=True)
+    if (ranked and len(details) > COVERAGE_CAP and min_shared == MIN_SHARED and max(matches.values(), default=0) < COVERAGE_CAP
+            and not (named or dotted_names or any(names.values()))):
+        # A few stray words of a longer request: one of the best passages must stand in a note that speaks of it as a whole.
+        bodies = index.bodies(source_idf)
+        if len(bodies) >= 3 and not {passage[0]["id"] for _rank, passage in ranked[:3]}.intersection(bodies[:3]):
+            return []
     ranked = ranked[:limit]
     if not with_runner_up:
         return ranked
@@ -1297,12 +1326,11 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
             continue
         if passage[0]["id"] in chosen and passage is not chosen[passage[0]["id"]]:
             siblings.setdefault(passage[0]["id"], []).append((passage, head_only))
-    return [(rank, passage, _runner_up(siblings.get(passage[0]["id"], ()), probes, index.block_df,
-                                       passages_total, roots, joined))
+    return [(rank, passage, _runner_up(siblings.get(passage[0]["id"], ()), probes, block_idf, roots, joined))
             for rank, passage in ranked]
 
 
-def _runner_up(siblings, probes, frequency, total, roots=(), joined=()):
+def _runner_up(siblings, probes, idf, roots=(), joined=()):
     """The other passage of a delivered source whose own text matches the query best, or None.
 
     Every passage of a note carries the note's title, heading and tags, so a question that names
@@ -1322,7 +1350,7 @@ def _runner_up(siblings, probes, frequency, total, roots=(), joined=()):
                  if term_probe not in tokens and root_probe not in tokens and probe in tokens and probe not in head_only]
         if not body:
             continue
-        score = (len(body), sum(math.log((total + 1) / (frequency.get(token, 0) + 1)) + 1 for token in body))
+        score = (len(body), sum(idf[token] for token in body))
         if score > best_score:
             best, best_score = passage, score
     return best
@@ -1349,15 +1377,17 @@ def pool(store, eligible, statuses=None, exclude=DEFAULT_EXCLUDE, superseded=Non
 # A request can contain several words but only one literal name. This is a
 # closed set of *whole* surfaces for a second attempt after normal abstention.
 # No new global stopwords, stemming or changes to the indexed vocabulary.
-_REQUEST_WORDS = frozenset("""
+_NOTE_WORDS = frozenset(("notu", "notum", "notunu", "notumu"))
+_REQUEST_WORDS = _NOTE_WORDS | frozenset("""
     tamam peki ya olur evet lütfen teşekkürler şimdi sonra yine tekrar bir biraz daha
     de da şu bu için ile ne mi mı mu mü misin mısın neler var aynı şekilde
     aç açar açabilir bak bakar kontrol et göster gösterir anlat anlatır açıkla açıklar
     anlatabilir açıklayabilir kısaca özetle özetler bilgi ver verir detay detayı
-    hakkında konusunda ilgili notu notunu dosyası dosyasını güncelle düzelt
+    hakkında konusunda ilgili dosyası dosyasını güncelle düzelt
     geç geçelim devam edelim tarafında ilerle dener dene neydi nedir durumdayız
 """.split())
-_CASE_SUFFIX = frozenset('i ı u ü yi yı yu yü a e ya ye da de ta te dan den tan ten ın in un ün nın nin nun nün'.split())
+_CASE_SUFFIX = frozenset('i ı u ü yi yı yu yü ni nı nu nü a e ya ye na ne da de ta te nda nde dan den tan ten ndan nden '
+                         'ın in un ün nın nin nun nün la le yla yle'.split())
 
 
 def _requested_name(query):
@@ -1367,7 +1397,7 @@ def _requested_name(query):
     if not 2 <= len(words) <= 10:
         return None
     name = None
-    for word in words:
+    for word, following in zip(words, (*words[1:], '')):
         word = word.removesuffix(',')
         lower = word.replace('İ', 'i').lower()
         if lower in _REQUEST_WORDS and (word.islower() or word.istitle()):
@@ -1380,7 +1410,9 @@ def _requested_name(query):
         if base.isalnum() and any(c.isalpha() for c in base):
             if not (any(c.isupper() or c.isdigit() for c in base[1:]) or
                     (mark and base.istitle())):
-                return None
+                if following.lower() not in _NOTE_WORDS:
+                    return None
+                base += '.md'  # "internet notunu göster" asks for the file of that name
         elif not re.fullmatch(r'\.[\w-]+|[\w.-]+\.(?:md|txt|py|js|ts|json|toml|yaml|yml|ini)', base):
             return None
         name = base
@@ -1391,9 +1423,13 @@ def _named_request(index, candidates, query, terms, ignored, floor, adjustments)
     name = _requested_name(query)
     if not name:
         return []
-    reduced, compounds = _query_terms(name, ignored)
+    reduced, compounds = _query_terms(name.removesuffix('.md'), ignored)
     if not reduced < terms or reduced <= ACK_WORDS:
         return []
+    owners = [r['id'] for r in candidates if _dotted_text(r['source'].rsplit('/', 1)[-1]) == _dotted_text(name)]
+    if len(owners) == 1 and owners[0] not in adjustments:
+        return search(index, reduced, 1, 0.0, min_shared=1, ignored=ignored, compounds=compounds, with_runner_up=True,
+                      passage_filter=lambda row: row[0]['id'] == owners[0])
     # Match an entire literal, including in decomposed Markdown. Use
     # separators, not \b: a dot, a path separator or a combining mark
     # must not turn one part of a different identifier into this name.

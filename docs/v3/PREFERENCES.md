@@ -112,6 +112,7 @@ Varsayılan kapalıdır. Açıkken bir oturumda verilmiş not parçası, son rec
 
 - Mesaj yalnız onaysa (`tamam, devam`) ya da soru kalıbıysa (`ne var`).
 - Çok kelimeli soru ile not en az iki kelime paylaşmıyorsa ya da puan eşiğin altındaysa. `ADR-0007` gibi tam bir kimlik tek başına yeter; `utf-8`, `gpt-4` kimlik sayılmaz.
+- Dörtten çok konu kelimesi olan bir istekle yalnız dağınık birkaç kelime paylaşıyorsa ve bütünüyle o konudan söz eden notlar başkaysa.
 - Not `daily/` ya da `receipts/` altındaysa, özel, güvenilmeyen, eskimiş ya da başka notla değiştirilmişse.
 - Arama 3,8 saniyede bitmezse ([süre sınırı ve önbellek](RUNTIME.md#pasaj-önbelleği-ve-süre-sınırı)). Kanca eşitlemeyi en çok 1,5 saniye bekler; bitmezse eşitleme arkada sürer, son indeks kullanılır.
 

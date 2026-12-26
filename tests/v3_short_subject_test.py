@@ -21,6 +21,8 @@ class ShortSubjectTest(v3_passage_test.Vault):
             ('station', 'İETT', 'İETT hakkında bilgi verir misin?'),
             ('config', '.gitignore', ".gitignore'u güncelle"),
             ('fmt', 'guide.md', 'guide.md dosyasını düzelt'),
+            ('chat', 'ChatGPT', "ChatGPT'yle ilgili bilgi ver"),
+            ('summary', 'KasaÖzeti', "KasaÖzeti'ni göster"),
         ):
             with self.subTest(query=query):
                 self.seed(key, name)
@@ -30,6 +32,20 @@ class ShortSubjectTest(v3_passage_test.Vault):
                 self.assertEqual(context['records'][0]['source'], 'notes/' + key + '.md')
                 self.assertEqual(context.evidence[key]['source_sha256'], context['records'][0]['source_sha256'])
                 self.assertEqual(context.evidence[key]['channel'], 'strict')
+
+    def test_a_note_asked_for_by_its_file_name_is_found(self):
+        for source, text in (('Ev/internet.md', 'Kurulum cuma sabah 9 oldu. Modem bizde kalacak.'),
+                             ('Ev/Faturalar.md', 'internet eski ev 480, elektrik 642 lira. ' + 'Ödenen tutar yazıldı. ' * 60),
+                             ('Ev/Alışveriş.md', 'İki ampul alınmış, çekmecede.'),
+                             ('Ev/Sigorta.md', 'Kasko şubatta.'), ('İş/Sigorta.md', 'Yenileme mayısta.')):
+            self.ingest(source, text, source, title=source.rsplit('/', 1)[-1][:-3])
+        self.ingest('gift', 'Sürpriz uçurtma.', 'Ev/Hediye.md', title='Hediye', visibility='private')
+        for query, expected in (('internet notunu göster', ['Ev/internet.md']), ('alışveriş notum', ['Ev/Alışveriş.md']),
+                                ('Faturalar notumu açar mısın?', ['Ev/Faturalar.md']), ('faturalar.md dosyasını aç', ['Ev/Faturalar.md']),
+                                ('Hediye notunu göster', []), ('sigorta notunu açar mısın', []), ('Modem notunu aç', []),
+                                ('internet hızını ölç', []), ('internet göster', [])):
+            with self.subTest(query=query):
+                self.assertEqual(self.sources(query), expected)
 
     def test_real_second_topic_unknown_terms_and_urls_never_count_as_padding(self):
         self.seed()

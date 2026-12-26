@@ -1201,7 +1201,7 @@ _SUFFIXES = (
     ("masin", 4, "verb"), ("mesin", 4, "verb"), ("mali", 5, "verb"), ("meli", 5, "verb"),
     ("acak", 4, "verb"), ("ecek", 4, "verb"), ("acag", 4, "verb"), ("eceg", 4, "verb"),
     ("mis", 4, "verb"), ("mus", 4, "verb"),
-    ("ir", 5, "aorist"), ("ur", 5, "aorist"),
+    ("ir", 5, "aorist"), ("ur", 5, "aorist"), ("er", 5, "ed"),
     ("imiz", 4, "consonant"), ("umuz", 4, "consonant"), ("iniz", 4, "consonant"), ("unuz", 4, "consonant"),
     ("nden", 5, "vowel"), ("ndan", 5, "buffer"),
     ("ten", 4, "voiceless"), ("tan", 4, "voiceless"), ("den", 4, "voiced"), ("dan", 4, "voiced"),
@@ -1290,6 +1290,8 @@ def _attaches(stem, gate):
         return previous not in _VOWELS and previous not in "lnm"
     if gate == "aorist":
         return previous not in _VOWELS and previous not in "lnmd" and stem[-2] in _VOWELS
+    if gate == "ed":  # kaydeder, reddeder
+        return stem.endswith("ed")
     return True
 
 
@@ -1320,7 +1322,7 @@ def _stem(word):
             stem = word[:-len(suffix)]
             if len(stem) < floor or not _attaches(stem, gate) or not _harmonizes(stem, suffix):
                 continue
-            if gate in ("verb", "aorist"):
+            if gate in ("verb", "aorist", "ed"):
                 # A negative jussive (-masin/-mesin) cannot take a case vowel (-i/-a/-e).
                 # When one was already peeled, this is a -ma/-me verbal noun with 3sg
                 # possessive + buffer-n + case (yapilandirmasini, sozlesmesini): peel
@@ -1334,6 +1336,8 @@ def _stem(word):
                 # a vowel suffix is a softened t (kaydediyor, kaydetti).
                 if stem[-1] == "d" and suffix[0] in _VOWELS:
                     stem = stem[:-1] + "t"
+                if stem[-1] == "y" and stem[-2] in _VOWELS and suffix[0] in "ae":
+                    stem = stem[:-1]  # hazırlayacak, hazırladı
                 return stem + ("t" if stem[-1] in _VOICELESS else "d")
             word, last = stem, suffix
             break
@@ -1442,13 +1446,13 @@ def _grouped_numbers(query):
             for number in _PLAIN_NUMBER.findall(str(query))}
 
 
-def grouped_number_tests(query, terms):
-    """{number: (last group, test)}; test(text) says whether the text spells the whole number with dots."""
-    numbers = _grouped_numbers(query).keys() & terms
-    if not numbers:
+def second_stem_tests(query, terms):
+    """second_stems for the command. A genitive (kiranın) stays out: it needs the counts of the passage index."""
+    try:
+        from beyin_v3_passage import second_stems
+    except ImportError:
         return {}
-    from beyin_v3_passage import second_stems
-    return {number: found for number, found in second_stems(query, numbers, frozenset()).items() if number in numbers}
+    return {stem: found for stem, found in second_stems(query, terms, STOPWORDS).items() if stem != found[0] + "n"}
 
 
 def _question_roots(query):
@@ -1604,7 +1608,7 @@ _STRICT_FILLER_SURFACES = frozenset((
     "notlarimizdaki", "notlardaki", "kayitlarda", "kayitlarimda",
 ))
 # Topics on their own ("var" is a keyword), wrappers only right after "ne"/"neler".
-_STRICT_QUESTION_ENDINGS = frozenset(("var", "yaziyor"))
+_STRICT_QUESTION_ENDINGS = frozenset("var yaziyor yazmisim yazmistim yazmistik yazdim yazdik biliyorsun".split())
 _NOTE_SURFACES = frozenset(word for word in _STRICT_FILLER_SURFACES if word.startswith(("notlar", "kayitlar")))
 _ABOUT_SURFACES = frozenset(("hakkinda", "hakkindaki", "konusunda", "konusundaki"))
 # bu, şu, o and their case forms, unfolded: "su" is water and Suna is a name.
@@ -1866,7 +1870,7 @@ def _link_topic(query, terms=frozenset()):
     return query, frozenset()
 
 
-_CASE_ENDING = r"['’](?:[dt][ae]n?|y?[aeiu]|n?[iu]n|y?l[ae])\b(?![.-][a-z0-9])"
+_CASE_ENDING = r"['’](?:[dt][ae](?:n|ki)?|y?[aeiu]|n?[iu]n|y?l[ae])\b(?![.-][a-z0-9])"
 _ATTACHED_CASE = _pattern(r"(?<=[a-z0-9])" + _CASE_ENDING)
 
 
@@ -3585,7 +3589,7 @@ class MemoryStore:
         methods = {}
         if terms and count_cache is None:
             count_cache = _CountCache(self.state_dir)
-        numbers = grouped_number_tests(query, terms) if explicit and not strict else {}
+        seconds = second_stem_tests(query, terms) if terms and explicit and not strict else {}
         for record in scanned:
             _check_deadline()
             # Aliases are source metadata, never a shortcut around eligibility gates.
@@ -3625,9 +3629,9 @@ class MemoryStore:
                     counts.update(count_cache.counts(fields))
             for stopword in STOPWORDS & counts.keys():
                 del counts[stopword]
-            for number, (last_group, spells) in numbers.items():
-                if last_group in counts and number not in counts and spells(search_body + "\n" + title_text):
-                    counts[number] = 1  # asked as 18500, written as 18.500; the strict search reads it too
+            for term, (second, spells) in seconds.items():
+                if second in counts and term not in counts and spells(search_body + "\n" + title_text):
+                    counts[term] = 1  # asked as 18500 or faturasını, written as 18.500 or fatura, as in the strict search
             term_counts[record["id"]] = counts
             if name_score:
                 name_scores[record["id"]] = name_score

@@ -1965,8 +1965,8 @@ class SyncEngine:
                 if stamped_copy(name):
                     # Never indexed; a name that is not UTF-8 is shown printable, as below.
                     warnings.append(_source_warning(_printable_source(relative_directory, name),
-                                                    'file sync conflict copy; compare it with the original, '
-                                                    'keep the right side and delete the other', Path(directory) / name))
+                                                    'file sync conflict copy; merge both versions into the original, '
+                                                    'then move the copy out of the vault', Path(directory) / name))
                     continue
                 if not _utf8_name(name):
                     warnings.append({'source': _printable_source(relative_directory, name),

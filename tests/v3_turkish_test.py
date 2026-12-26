@@ -55,7 +55,7 @@ NEGATIVES = (
     # #430 review: so does the infinitive, how a prompt asks for an action ("değiştirmek gerekiyor").
     ('çalıştı', 'çalışmak'), ('gönderdi', 'göndermek'), ('değiştirdi', 'değiştirmek'),
     # #430 a negation keeps its own stem (the audit pairs the two), and so does the noun.
-    ('çalışıyor', 'çalışmıyor'), ('çalışıyor', 'çalışma'),
+    ('çalışıyor', 'çalışmıyor'), ('çalışıyor', 'çalışma'), ('başladı', 'başlamayacak'), ('güncelledi', 'güncellemeyecek'),
     # #430 the suffix that reaches a short vowel-loss form decides: devrim, karne and Emre stay.
     ('devri', 'devrim'), ('karnı', 'karne'), ('emri', 'Emre'),
     # -ki without a locative before it is part of the word.
@@ -78,7 +78,11 @@ ACTIVE_VERB_GROUPS = (
     ('gönderir', 'gönderdi', 'gönderiyor', 'göndermeli', 'gönderecek'),
     ('değişir', 'değişti', 'değişiyor', 'değişmeli', 'değişecek'),
     ('anlatır', 'anlattı', 'anlatıyor', 'anlatmalı'),
-    ('kaydediyor', 'kaydetti', 'kaydetmeli', 'kaydedecek'),
+    ('kaydediyor', 'kaydetti', 'kaydetmeli', 'kaydedecek', 'kaydeder', 'kaydederim'), ('bahsetti', 'bahseder'),
+    ('reddetti', 'reddeder'),
+    # After a vowel the future takes a y.
+    ('başladı', 'başlayacak', 'başlayacağı'), ('hazırladı', 'hazırlayacak'), ('güncelledi', 'güncelleyecek'),
+    ('başlamadı', 'başlamayacak'),
 )
 
 # Issue #430: roots that lose their last vowel before a vowel suffix.
@@ -106,6 +110,8 @@ GUARDS = (
     # Folded, the ş of these roots looks like the possessive of sitesini: no stem rule may cut it.
     ('sipariş', 'siparişini'), ('giriş', 'girişine'), ('satış', 'satışını'), ('arkadaş', 'arkadaşını'),
     ('polis', 'polisini'), ('adres', 'adresini'),
+    # Only -etmek takes -eder.
+    ('keder', 'kederi'), ('lider', 'lideri'),
 )
 
 # A possessive on a three-letter root stays on the word, because _stem keeps four letters.

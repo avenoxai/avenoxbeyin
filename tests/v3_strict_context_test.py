@@ -55,7 +55,9 @@ class StrictRetrieveTest(unittest.TestCase):
 
     def test_common_turkish_question_forms_leave_only_the_topic(self):
         for query in ('Quartz hakkında ne var', 'Quartz hakkında NELER VAR?', 'Quartz hakkındaki notlar neler',
-                      'notlarımda Quartz ile ilgili ne yazıyor', 'kayıtlarda Quartz konusundaki notlarımızdaki'):
+                      'notlarımda Quartz ile ilgili ne yazıyor', 'kayıtlarda Quartz konusundaki notlarımızdaki',
+                      'Quartz hakkında ne yazmıştım', 'Quartz ile ilgili ne yazmışım', 'Quartz hakkında ne yazdım',
+                      'Quartz hakkında ne biliyorsun'):
             with self.subTest(query=query):
                 terms = self.module._strict_query_tokens(query) - self.module.STOPWORDS
                 self.assertEqual(terms - {'not'}, {'quartz'})
@@ -104,6 +106,7 @@ class StrictRetrieveTest(unittest.TestCase):
         self.ingest('column', '# Ne Var Ne Yok\n\nKöşe yazısı cuma günü çıkıyor.', 'notes/kose.md')
         for query, expected in (('klasörde ne var', []), ('klasörde neler var', []), ('neler klasörlendi', []),
                                 ('bu hata hakkında ne biliyoruz', []), ('hatada ne yazıyor', []),
+                                ('bu hata hakkında ne yazmıştım', []), ('ne yazmıştım', []),
                                 ('neler var', []), ('ne var ne yok', []), ('notlarda neler var', []),
                                 ('klasör hakkında ne var', ['notes/klasor.md']),
                                 ('Neler', ['notes/neler.md']),

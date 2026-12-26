@@ -175,6 +175,14 @@ class SplitTest(unittest.TestCase):
 
 
 class PassageContextTest(Vault):
+    def test_stray_words_of_a_longer_request_bring_no_note(self):
+        for key, text in (('saat', 'Saat geri kalıyor, pil al.'), ('salon', 'Tablo salona asılacak.'), ('odev', 'Rapor cuma teslim.'),
+                          ('okul', 'Tarih dersi pazartesi.'), ('gezi', 'Tarih ve saat belli oldu. Rapor yarın gelecek.\n\n' + FILLER)):
+            self.ingest(key, text, f'notes/{key}.md')
+        for _ in range(2):  # newly split passages, then the stored ones
+            self.assertEqual(self.sources('Rapor ekranında tablo için tarih ve saat değerlerini ayrı sütun yapan fonksiyon yaz'), [])
+        self.assertEqual(self.sources('Gezi için tarih ve saat belli oldu mu, rapor ne zaman gelecek'), ['notes/gezi.md'])
+
     def test_a_question_naming_the_note_gets_the_section_that_answers_it(self):
         # Every passage carries the title, so a question in the title's words matches all of
         # them alike; the short update section used to win on size alone.
@@ -415,7 +423,7 @@ class PassageContextTest(Vault):
 
         def block_rank(p):
             shared = [t for t in terms if ' ' + t + ' ' in p[4]]
-            return passage._weight(shared, index.block_df, len(index.passages), p[4].count(' ') - 1)
+            return passage._weight(shared, {t: 1 / index.block_df[t] for t in terms}, len(index.passages), p[4].count(' ') - 1)
         self.assertGreater(block_rank(by_id['b']), block_rank(by_id['a']))
 
     def test_frontmatter_is_metadata_never_passage_text(self):
