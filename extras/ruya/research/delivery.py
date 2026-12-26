@@ -302,10 +302,17 @@ def _ruya3_conflict(item,path,parts,sibling):
                 # An explicit time scopes a schedule change. Avoid inferring that it
                 # revokes an unrelated sentence or every topic in the same document.
                 clock=r'(?<!\d)(?:[01]?\d|2[0-3])[:.][0-5]\d(?!\d)'
+                # A cited notebook's own filename is always an alias. For a
+                # time change alone, look for an actual mention in the note.
+                mentions=scope
+                if (any(ref['path']==path for ref in item.get('refs',()))
+                        and re.search(r'(?i)\bdeğişti\b',sentence)
+                        and not re.search(overrides,re.sub(r'(?i)\bdeğişti\b','',scope))):
+                    mentions=scope.removeprefix(name+' ')
                 if (re.search(clock,sentence) and re.search(r'(?i)\b(?:plan\w*|saat\w*|randevu\w*|tetik\w*|program\w*|takvim\w*|schedule\w*|meeting\w*)',sentence)
                         and not re.search(wide,scope) and not re.search(clock,item['target'])
                         and not re.search(r'(?i)(?:plan|saat|randevu|tetik|takvim|program|schedule|meeting)',item['target'])
-                        and not any(n in scope.casefold() for n in aliases)
+                        and not any(n in mentions.casefold() for n in aliases)
                         and not ((distinct or subject) & _ruya3_words(heading+' '+name))):
                     scope=sentence
                 scoped=_ruya3_words(scope)

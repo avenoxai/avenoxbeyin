@@ -581,6 +581,24 @@ class Delivery(unittest.TestCase):
         self.assertEqual(self.publish()['published'],0)
         self.assertNotIn(sentence,self.page())
 
+    def test_source_filename_alone_does_not_link_an_unrelated_meeting(self):
+        path=self.dir/'deney-defteri.md'
+        evidence=self.refs['s']['text']
+        base='## Aydınlatma\n'+evidence+'\n'
+        path.write_text(base,encoding='utf8')
+        self.refs['s'].update(path='knowledge/'+path.name,start=2,end=2,source_hash=q.digest(path.read_bytes()))
+        self.card.update(target='Fener ayarı')
+        key=self.publish()['ids'][0]
+        path.write_text(base+'## Takvim\n14:00 toplantı saati değişti.',encoding='utf8')
+        self.daily()
+        self.assertEqual(self.inspect(key)['reason'],'fresh')
+        for line in ('Fener ayarı iptal.', '14:00 toplantısında fener ayarı iptal.',
+                     '14:00 toplantısında tüm eski kararlar iptal.', 'deney-defteri artık kullanılmayacak.'):
+            with self.subTest(line=line):
+                path.write_text(base+'## Takvim\n'+line,encoding='utf8')
+                self.daily()
+                self.assertNotEqual(self.inspect(key)['reason'],'fresh')
+
     def test_daily_refresh_passes_an_undecodable_note(self):
         for name,raw in self.unreadable().items():
             with self.subTest(encoding=name):
