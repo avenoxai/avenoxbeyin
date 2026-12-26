@@ -1435,27 +1435,38 @@ class SyncEngine:
                     return redacted, count
 
                 for k, v in facts_dict.items():
+                    out_k, probe_k = k, k
+                    if isinstance(k, str):
+                        masked_k, k_count = redact_secrets(k, self.state)
+                        if k_count > 0:
+                            total_redacted += k_count
+                            out_k = probe_k = masked_k
+                            if out_k in result or out_k in facts_dict:
+                                suffix = 2
+                                while f'{masked_k}_{suffix}' in result or f'{masked_k}_{suffix}' in facts_dict:
+                                    suffix += 1
+                                out_k = f'{masked_k}_{suffix}'
                     if isinstance(v, str):
-                        result[k], count = _redact_scalar(v, k)
+                        result[out_k], count = _redact_scalar(v, probe_k)
                         total_redacted += count
                     elif isinstance(v, dict):
-                        result[k] = _walk_facts(v, prose)
+                        result[out_k] = _walk_facts(v, prose)
                     elif isinstance(v, list):
                         new_list = []
                         for item in v:
                             if isinstance(item, str):
-                                item_redacted, count = _redact_scalar(item, k)
+                                item_redacted, count = _redact_scalar(item, probe_k)
                                 new_list.append(item_redacted)
                                 total_redacted += count
                             elif isinstance(item, dict):
                                 new_list.append(_walk_facts(item, prose))
                             elif isinstance(item, list):
-                                new_list.append(_walk_facts({k: item}, prose)[k])
+                                new_list.append(next(iter(_walk_facts({probe_k: item}, prose).values())))
                             else:
                                 new_list.append(item)
-                        result[k] = new_list
+                        result[out_k] = new_list
                     else:
-                        result[k] = v
+                        result[out_k] = v
                 return result
 
             for field in fields:
