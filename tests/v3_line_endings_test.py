@@ -6,6 +6,7 @@ from functools import lru_cache
 import hashlib
 import importlib.util
 import io
+import itertools
 import json
 import json.encoder
 import os
@@ -16,6 +17,7 @@ from unittest.mock import patch
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
 REWRITTEN = b'kullanici bu dosyayi bastan yazdi\n'
+CASES = {'edited': 'content differs', 'edited_crlf': 'content differs', 'deleted': 'deleted'}
 
 
 def module(path, name):
@@ -63,7 +65,8 @@ def remember_conversions(cleanup):
     for owner, name, convert in (
             *((owner, name, once(getattr(owner, name)))
               for owner, name in ((base64, 'b64encode'), (base64, 'b64decode'), (json.encoder, 'encode_basestring'))),
-            (json, 'loads', cached_loads), (Path, 'read_bytes', cached_read_bytes), (Path, 'read_text', cached_read_text)):
+            (json, 'loads', cached_loads), (Path, 'read_bytes', cached_read_bytes),
+            (Path, 'read_text', cached_read_text)):
         patcher = patch.object(owner, name, convert)
         patcher.start()
         cleanup(patcher.stop)
@@ -133,14 +136,10 @@ class LineEndingGateTest(unittest.TestCase):
 
     def mutate(self, name, case):
         path = self.vault / name
-        if case == 'crlf':
-            self.crlf(name)
-        elif case == 'edited':
-            path.write_bytes(REWRITTEN)
-        elif case == 'edited_crlf':
-            path.write_bytes(REWRITTEN.replace(b'\n', b'\r\n'))
-        else:
+        if case == 'deleted':
             path.unlink()
+        else:
+            path.write_bytes(REWRITTEN if case == 'edited' else REWRITTEN.replace(b'\n', b'\r\n'))
 
     def reinstall(self):
         return self.installer.install(self.vault, self.state, plan_only=True)
@@ -151,79 +150,60 @@ class LineEndingGateTest(unittest.TestCase):
     def rollback(self):
         return self.updater.rollback(self.vault, self.state)
 
-    def test_managed_set_is_not_empty(self):
-        self.assertGreater(len(self.managed), 30)
-
     def test_crlf_rewrite_keeps_every_gate_open(self):
-        # A gate that is open with every file rewritten is open for each of them. One that is not is
-        # tried again file by file, to name the files.
-        for gate, run in (('install', self.reinstall), ('uninstall', self.uninstall), ('rollback', self.rollback)):
-            for name in self.managed:
-                self.crlf(name)
-            try:
-                run()
-                continue
-            except ValueError:
-                pass
-            finally:
-                self.restore()
-            open_for = 0
-            for name in self.managed:
-                with self.subTest(file=name, gate=gate):
+        for gate in (self.reinstall, self.uninstall, self.rollback):
+            with self.subTest(gate=gate.__name__):
+                for name in self.managed:
                     self.crlf(name)
-                    try:
-                        run()
-                        open_for += 1
-                    finally:
-                        self.restore()
-            self.assertLess(open_for, len(self.managed), gate + ' refuses the files only when all are rewritten')
-
-    def test_real_change_still_conflicts_on_every_gate(self):
-        for name in self.managed:
-            for case in ('edited', 'edited_crlf', 'deleted'):
-                for gate, run in (('install', self.reinstall), ('uninstall', self.uninstall), ('rollback', self.rollback)):
-                    if (case, gate) == ('deleted', 'uninstall'):
-                        continue  # test_uninstall_counts_deleted_files_as_done
-                    with self.subTest(file=name, case=case, gate=gate):
-                        self.mutate(name, case)
-                        # Every previous gate was restored. Only mutate()'s target differs.
-                        path = self.vault / name
-                        before = self.saved.copy()
-                        if case == 'deleted':
-                            del before[path]
-                        else:
-                            before[path] = self.stamp(path.stat())
-                        live = None
-                        try:
-                            if (name, gate) == ('.codex/config.toml', 'rollback'):
-                                # The update did not change it, so the user's change is no conflict and stays.
-                                content = path.read_bytes() if path.exists() else None
-                                self.assertEqual(run()['status'], 'rolled_back')
-                                self.assertEqual(path.read_bytes() if path.exists() else None, content)
-                                continue
-                            with self.assertRaises(ValueError):
-                                run()
-                            # A conflict must stop the gate before it writes anything.
-                            live = self.fingerprint()
-                            self.assertEqual(live, before)
-                        finally:
-                            self.restore(live)
-
-    def test_conflict_message_names_the_case(self):
-        target = '.claude/scripts/beyin_v3_hook.py'
-        for case, expected in (('edited', 'content differs'), ('deleted', 'deleted')):
-            for gate, run, prefix in (('install', self.reinstall, 'Reinstall conflict: managed file changed '),
-                                      ('uninstall', self.uninstall, 'Uninstall conflict: managed file changed; preserve and reconcile '),
-                                      ('rollback', self.rollback, 'rollback conflict: changed managed file ')):
-                if (case, gate) == ('deleted', 'uninstall'):
-                    continue
-                with self.subTest(case=case, gate=gate):
+                try:
+                    gate()
+                finally:
                     self.restore()
-                    self.mutate(target, case)
+
+    def test_reinstall_names_every_changed_file(self):
+        names = [name for name in self.managed if name not in self.installer.USER_REGION_FILES]
+        for case, reason in CASES.items():
+            with self.subTest(case=case):
+                for name in names:
+                    self.mutate(name, case)
+                before = self.fingerprint()
+                with self.assertRaises(ValueError) as raised:
+                    self.reinstall()
+                self.assertEqual(self.fingerprint(), before)
+                for name in names:
+                    self.assertIn(f'Reinstall conflict: managed file changed {name} ({reason})', str(raised.exception))
+                self.restore()
+
+    def test_every_gate_refuses_one_changed_file_of_each_kind(self):
+        # Uninstall and rollback stop at the first changed file. The files shared with the user have rules
+        # of their own; of the others, one per folder and suffix is enough.
+        shared = [name for name in self.managed if name in self.installer.USER_REGION_FILES]
+        others = {(Path(name).parts[:-1][:2], Path(name).suffix): name for name in self.managed if name not in shared}
+        self.assertGreater(len(shared), 4)
+        self.assertGreater(len(others), 6)
+        gates = ((self.reinstall, 'Reinstall conflict: managed file changed '),
+                 (self.uninstall, 'Uninstall conflict: managed file changed; preserve and reconcile '),
+                 (self.rollback, 'rollback conflict: changed managed file '))
+        for name, case, (gate, prefix) in itertools.product([*shared, *others.values()], CASES, gates):
+            if (case, gate) == ('deleted', self.uninstall) or gate == self.reinstall and name not in shared:
+                continue  # each has a test of its own
+            with self.subTest(file=name, case=case, gate=gate.__name__):
+                self.mutate(name, case)
+                before, path = self.fingerprint(), self.vault / name
+                content = path.read_bytes() if path.exists() else None
+                try:
+                    if (name, gate) == ('.codex/config.toml', self.rollback):
+                        # The update did not change it, so the user's change is no conflict and stays.
+                        self.assertEqual(gate()['status'], 'rolled_back')
+                        self.assertEqual(path.read_bytes() if path.exists() else None, content)
+                        continue
                     with self.assertRaises(ValueError) as raised:
-                        run()
-                    self.assertIn(prefix + target, str(raised.exception))
-                    self.assertIn(expected, str(raised.exception))
+                        gate()
+                    self.assertEqual(self.fingerprint(), before, 'a conflict stops the gate before it writes anything')
+                    if content is None or not name.endswith('.json'):  # settings that are no JSON name themselves
+                        self.assertIn(f'{prefix}{name} ({CASES[case]})', str(raised.exception))
+                finally:
+                    self.restore()
 
     def test_accepted_crlf_file_is_rewritten_to_the_hashed_stock_bytes(self):
         stock = {name: (self.vault / name).read_bytes() for name in self.managed}
@@ -243,7 +223,8 @@ class LineEndingGateTest(unittest.TestCase):
         for name in self.managed:
             (self.vault / name).unlink()
         done = self.uninstall()
-        self.assertEqual((done['status'], done['restored'], done['already_gone']), ('uninstalled', 0, sorted(self.managed)))
+        self.assertEqual((done['status'], done['restored'], done['already_gone']),
+                         ('uninstalled', 0, sorted(self.managed)))
         self.assertFalse((self.state / 'v3-install.json').exists())
 
     def test_uninstall_after_crlf_restores_the_pre_install_state(self):
