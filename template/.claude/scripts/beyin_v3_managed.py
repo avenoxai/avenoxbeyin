@@ -288,8 +288,7 @@ def owned_text_unchanged(name, baseline, current, user_excluded):
                     return True
             except (RuntimeError, ValueError, OSError):
                 pass
-            return False
-    except (ValueError, UnicodeError, TypeError):
+    except (ValueError, TypeError):
         pass
     return False
 
@@ -566,9 +565,9 @@ def text_without_beyin(name, current, original, installed=None):
     """AGENTS.md, CLAUDE.md or .codex/config.toml without Beyin's part: `original` (None: no file) when
     the user added nothing, otherwise the file as it is with only that part taken out. `installed` is
     what the install wrote, when the caller knows it."""
+    if line_endings_only(original, current):
+        return original  # nothing of V3's in it, whatever marker lines it carried before install
     if name in ("AGENTS.md", "CLAUDE.md"):
-        if line_endings_only(original, current):
-            return original  # nothing of V3's in it, whatever marker lines it carried before install
         outside = without_block(current.decode("utf-8"), name)
         if original is not None:
             same = comparable(outside) == comparable(without_block(original.decode("utf-8", errors="replace"), name))
@@ -577,11 +576,9 @@ def text_without_beyin(name, current, original, installed=None):
         if blank(outside) or (name == "CLAUDE.md" and outside.replace("\ufeff", "").strip() == "@AGENTS.md"):
             return None
         return outside.encode("utf-8")
-    if original is not None and line_endings_only(original, current):
-        return original
     prior = original.decode("utf-8") if original is not None else ""
     already_on = hooks_already_on(toml_loads(prior.removeprefix("\ufeff")))
-    if already_on and installed is not None and line_endings_only(original, installed):
+    if already_on and line_endings_only(original, installed):
         return current  # install added nothing (older versions rewrote the line), so all of it is the user's
     bom, text, doubled = without_bom(current.decode("utf-8"))
     reverted = text if doubled else unmanaged_toml(text, prior.removeprefix("\ufeff"))

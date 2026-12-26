@@ -2204,7 +2204,7 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
         # A managed file that already holds the planned bytes (line endings aside) has nothing to
         # lose: another machine synced it here (#112, #189), so this install's record differs.
         # Any other byte, BOM or whitespace included, still goes through the conflict check.
-        already = planned[name] is not None and line_endings_only(planned[name], current)
+        already = line_endings_only(planned[name], current)
         if path in deleted:
             if planned[name] is not None: restored.append(name)
         elif item and current is None and restore_deleted and name not in USER_REGION_FILES:
@@ -2220,7 +2220,7 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
             else:
                 conflicts.append("Reinstall conflict: managed file changed " + name +
                                  " (" + conflict_case(current) + ")")
-        elif not item and current is not None and not line_endings_only(planned[name], current):
+        elif not item and current is not None and not already:
             semantic = name in ("AGENTS.md", "CLAUDE.md", ".claude/settings.local.json", ".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json", ".codex/config.toml", ".beyin-version")
             legacy = (current_hash in legacy_skill_hashes.get(name, []) or
                       stock_legacy_runner(name, current_hash, legacy_hashes.get(name)))
