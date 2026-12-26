@@ -882,14 +882,19 @@ def sureci_bitir(surec):
             if os.name == "nt":
                 # Tam yol: çıplak ad önce bulunduğun klasörde (not kasası) aranır.
                 taskkill = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "taskkill.exe")
-                subprocess.run([taskkill, "/F", "/T", "/PID", str(surec.pid)], capture_output=True, check=False)
+                subprocess.run([taskkill, "/F", "/T", "/PID", str(surec.pid)],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=5, check=False)
             else:
                 surec.terminate()
             surec.wait(5)
         except (OSError, subprocess.TimeoutExpired):
             pass
     surec.kill()
-    surec.wait()
+    try:
+        surec.wait(5)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def agy_cagir(komut, cwd, log, err, zaman_asimi, girdi=None):
@@ -1229,9 +1234,13 @@ def codex_sunucu_sor(codex, istekler, zaman_asimi=30):
     satirlar = queue.Queue()
 
     def oku():
-        for satir in surec.stdout:
-            satirlar.put(satir)
-        satirlar.put(None)
+        try:
+            for satir in surec.stdout:
+                satirlar.put(satir)
+        except (OSError, ValueError):
+            pass
+        finally:
+            satirlar.put(None)
 
     okuyucu = threading.Thread(target=oku, daemon=True)
     okuyucu.start()
@@ -1262,11 +1271,20 @@ def codex_sunucu_sor(codex, istekler, zaman_asimi=30):
     except OSError:
         pass
     finally:
-        for bitir in (surec.stdin.close, lambda: sureci_bitir(surec), lambda: okuyucu.join(5), surec.stdout.close):
+        try:
+            surec.stdin.close()
+        except (OSError, ValueError):
+            pass  # ölen sürece yazılamayan son baytlar
+        try:
+            sureci_bitir(surec)
+        except OSError:
+            pass
+        okuyucu.join(5)
+        if not okuyucu.is_alive():
             try:
-                bitir()
-            except OSError:
-                pass  # ölen sürece yazılamayan son baytlar
+                surec.stdout.close()
+            except (OSError, ValueError):
+                pass
     return sonuclar
 
 
