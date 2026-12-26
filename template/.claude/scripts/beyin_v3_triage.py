@@ -1054,16 +1054,6 @@ def generate_recommendations(inbox: dict, tasks: dict, digest: dict, companion: 
         )
     if digest.get('status') == 'partial':
         recs.append('Bilgi notu taramasi eksik; sayi yalniz okunabilen kaynaklari kapsiyor. Dosya/klasor erisimini kontrol edip triage komutunu yeniden calistirin.')
-    elif digest.get('count', 0) == 0:
-        recs.append(
-            f"Son {digest['digest_days']} gunde yeni bilgi/karar notu uretilmedi. Ogrenilenleri knowledge/ altina damitin."
-        )
-    else:
-        mtime_count = digest.get('mtime_count', 0)
-        mtime_note = f" ({mtime_count} notta mtime'a dayandi)" if mtime_count > 0 else ""
-        recs.append(
-            f"Son {digest['digest_days']} gunde {digest['count']} bilgi notu tarih onceligine gore yeni sayildi{mtime_note}; ritim saglikli."
-        )
     return recs
 
 

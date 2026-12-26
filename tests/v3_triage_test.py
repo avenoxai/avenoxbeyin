@@ -845,7 +845,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         report = triage_module.triage(self.vault, self.state, now=now)
         self.assertEqual(report['digest']['items'], [])
         self.assertEqual(report['digest']['count'], 0)
-        self.assertTrue(any('yeni bilgi/karar notu uretilmedi' in item for item in report['recommendations']))
+        self.assertEqual(report['recommendations'], [])  # a quiet week is no task
 
         paths = ('knowledge/concepts/cache.md', 'decisions/policy.md')
         for relative in paths:
@@ -1014,7 +1014,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         human = triage_module.format_human(report)
         self.assertIn('Tarih onceligi: created, yoksa updated, yoksa mtime', human)
         self.assertNotIn('Uretilen/guncellenen', human)
-        self.assertFalse(any('uretildi/guncellendi' in item for item in report['recommendations']))
+        self.assertEqual(report['recommendations'], [])
 
     def test_the_heading_of_a_utf16_task_is_not_read(self):
         # Its `tags: [gizli]` cannot be read either, so the heading must not become text by dropping its NULs.

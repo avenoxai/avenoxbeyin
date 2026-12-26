@@ -7,7 +7,7 @@ Bu işlerin çoğunu ajanına söyleyerek de yaptırabilirsin. Terminalde komutl
 | Notlarımda ara | `python3 beyin.py ara "örnek projede hangi dil"` |
 | Bugün ne yaptık, ne bekliyor? | `python3 beyin.py bugün` |
 | Yeni ya da değişen notları hemen tanıt | `python3 beyin.py eşitle` |
-| Beyin çalışıyor mu? | `python3 beyin.py doktor` |
+| Beyin çalışıyor mu? | `python3 beyin.py doktor` (her ayrıntı için `--human` ekle) |
 | Yeni sürüm var mı, kur | `python3 beyin.py güncelle --check`, sonra `python3 beyin.py güncelle` |
 | Son güncellemeyi geri al (yalnız bir sürüm) | `python3 beyin.py rollback` |
 | Tarayıcıda bak | `python3 beyin.py web ac` ([ayrıntı](WEB.md)) |

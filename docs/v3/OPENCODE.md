@@ -12,7 +12,7 @@ yönetilen dosyada durur).
 1. Vault'a özel veri içermeyen bir deneme notu yaz ve `python3 beyin.py sync` çalıştır
    (Windows'ta `py -3 beyin.py sync`).
 2. OpenCode'da yeni oturum aç, nottaki bilgiyi dosya okumadan sor.
-3. Yanıt gelmezse `python3 beyin.py doctor` ve `python3 beyin.py context "<konu>" --harness opencode`
+3. Yanıt gelmezse `python3 beyin.py doctor --human` ve `python3 beyin.py context "<konu>" --harness opencode`
    çıktısına bak.
 
 Ajan işin sonunda kaydı `python3 beyin.py receipt --harness opencode ...` ile yazar.
