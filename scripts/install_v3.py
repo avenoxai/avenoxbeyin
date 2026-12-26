@@ -1731,14 +1731,13 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     # Flags are validated here and saved to exclusions after a successful install.
     exclusions = load_module('beyin_install_exclusions', ENGINE / 'beyin_v3_exclusions.py')
     stored_excluded = exclusions.read_exclusions(vault)
-    norm_exclude = [name.replace('\\', '/') for name in exclude_components]
-    norm_include = [name.replace('\\', '/') for name in include_components]
-    exclusions.validate_exclusions(norm_exclude + norm_include)
+    exclusions.validate_exclusions([*exclude_components, *include_components])
     # A lost list is no wish to have everything back: every save writes the file, an empty list too.
     lost_excluded = (manifest.get("excluded_components") or [] if restore_deleted and
                      not os.path.lexists(exclusions.exclusions_path(vault)) else [])
-    user_excluded = (set(stored_excluded) | set(lost_excluded) | set(norm_exclude)) - set(norm_include)
-    exclusions.validate_exclusions(sorted(user_excluded))
+    user_excluded = ({*stored_excluded, *lost_excluded, *exclusions.validate_exclusions(exclude_components)}
+                     - set(exclusions.validate_exclusions(include_components)))
+    exclusions.validate_exclusions(user_excluded)
 
     stamp_target = (vault / ".beyin-version").resolve()
     # What each deleted managed file held by the install record. A run that puts files back plans over
@@ -2104,7 +2103,6 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
             add(name, text.encode())
     conflicts, changed_copies, restored = [], {}, [".beyin-exclusions.json"] if lost_excluded and user_excluded else []
     if lost_parts: restored.append(".beyin-parts.json")
-    preimage_hashes = {}
     seen = {}  # what each planned file held when it was checked; the journal's `old`
     for name in planned:
         item = manifest["files"].get(name)
@@ -2114,7 +2112,6 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
         if path in merge_inputs and current != merge_inputs[path]:
             conflicts.append("Reinstall conflict: managed target changed during planning " + name)
             continue
-        preimage_hashes[name] = current_hash
         # A managed file that already holds the planned bytes (line endings aside) has nothing to
         # lose: another machine synced it here (#112, #189), so this install's record differs.
         # Any other byte, BOM or whitespace included, still goes through the conflict check.
@@ -2207,7 +2204,6 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
         content = switched_off_content(name, item, current, manifest.get("commands", []), user_owned, vault)
         if content != current:
             planned[name] = content
-            preimage_hashes[name] = digest(current)
             seen[name] = current
             removed.append(name)
     if "agents_block" in user_excluded:
@@ -2236,12 +2232,10 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
         except (OSError, RuntimeError):  # RuntimeError: a loop of links, before Python 3.13
             preserved_excluded.append(name)
             continue
-        current_hash = digest(current)
-        if current_hash == item["installed_hash"] or line_endings_only(installed_content(item), current):
+        if digest(current) == item["installed_hash"] or line_endings_only(installed_content(item), current):
             original = decode(item["original"])
             # A second machine found the synced module in place and recorded it as the user's own file.
             planned[name] = None if gone and line_endings_only(original, current) else original
-            preimage_hashes[name] = current_hash
             seen[name] = current
             removed.append(name)
         else:
@@ -2252,7 +2246,6 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
         path = vault / name
         if name not in planned and name not in inactive and path in deleted:
             planned[name] = seen[name] = deleted[path]
-            preimage_hashes[name] = digest(deleted[path])
             restored.append(name)
     for name, content in planned.items():
         if name == PERSON_TEMPLATE_PATH or name in removed: continue
@@ -2302,13 +2295,9 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
             ", .beyin-parts.json yalnız kapattığın istemci kancalarıyla geri yazıldı" if lost_parts else
             ", .beyin-parts.json ile kapattığın parçalar yeniden açıldı")
     if plan_only:
-        # Information only, read from the merged files: handlers of other tools that will run on
-        # the same events as Beyin's. The install keeps them as they are.
         found_other_hooks = managed.other_hooks(hook_views, next_manifest["commands"], kept)
-        # The updater that applies this plan may be an older release that sets these modes as
-        # they are. Ask for no group or other bit an existing file does not already have, the
-        # same rule the current updater applies; a new file keeps its planned mode. Nor for a write
-        # bit on a file the user locked: an older updater that recovers a stopped update sets it.
+        # An older updater sets these modes as they are: ask for no group or other bit an existing file
+        # does not already have, and for no write bit on a file the user locked.
         for name, content in planned.items() if os.name != "nt" else ():
             try:
                 info = (vault / name).lstat()
@@ -2316,14 +2305,11 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
                 continue
             if content is not None and stat.S_ISREG(info.st_mode):
                 wanted = modes.get(name, 0o644)
-                kept = (wanted & ~0o077) | (wanted & stat.S_IMODE(info.st_mode) & 0o077)
+                allowed = wanted & (info.st_mode | 0o700)
                 if not info.st_mode & stat.S_IWUSR:
-                    kept &= ~0o222
-                if kept != wanted:
-                    modes[name] = kept
-        plan = {"planned": planned, "manifest": next_manifest, "modes": modes, "removed": removed,
-                "preserved_excluded": preserved_excluded, "preimage_hashes": preimage_hashes,
-                "other_hooks": found_other_hooks}
+                    allowed &= ~0o222
+                if allowed != wanted:
+                    modes[name] = allowed
         for entry in ownership.values():
             for name in entry["files"]:
                 if name in planned:
@@ -2334,19 +2320,16 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
                 left = managed.beyin_registrations_in(vault, [name for name in entry["files"] if name not in planned], manifest)
                 if left:
                     entry["registered"] = {row["file"]: row["events"] for row in left}
-        plan["hook_ownership"] = ownership
+        plan = {"planned": planned, "manifest": next_manifest, "modes": modes, "removed": removed,
+                "preserved_excluded": preserved_excluded,
+                "preimage_hashes": {name: digest(data) if data is not None else None for name, data in seen.items()},
+                "other_hooks": found_other_hooks, "hook_ownership": ownership}
         prior_release = updater.previous_release(vault, state, installed, version)
-        if prior_release is not None:
-            plan["preserved_rollback_version"] = prior_release["from_version"]
-        if rebind is not None:
-            plan["rebind"] = {"from": rebind, "to": str(vault)}
-        if changed_copies:
-            plan["restore_changed"] = sorted(changed_copies)
-        if restored:
-            plan["restored_deleted"] = sorted(restored)
-        if settings_notice:
-            plan["settings_notice"] = settings_notice
-        return plan
+        notes = {"preserved_rollback_version": prior_release and prior_release["from_version"],
+                 "rebind": rebind and {"from": rebind, "to": str(vault)},
+                 "restore_changed": sorted(changed_copies), "restored_deleted": sorted(restored),
+                 "settings_notice": settings_notice}
+        return {**plan, **{key: value for key, value in notes.items() if value}}
     # Every conflict check above has passed. vault_rebind proved the old binding serves no other
     # vault, so a rerun after a failure below finds it already moved and needs no flag.
     rebound, repaired = None, []
@@ -2375,8 +2358,7 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
     for name, content in planned.items():
         if name == stamp_name: continue
         path = vault / name
-        old = seen[name] if name in seen else (path.read_bytes() if path.exists() else None)
-        operations.append({'scope':'vault','name':name,'old':encode(old),'new':encode(content),
+        operations.append({'scope':'vault','name':name,'old':encode(seen[name]),'new':encode(content),
                            'old_mode':stat.S_IMODE(path.stat().st_mode) if path.exists() else None,
                            'new_mode':modes.get(name,0o644)})
     operations.append({'scope':'state','name':'v3-install.json',
@@ -2434,41 +2416,25 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
     if kept_user_skills:
         # The user's own skill under a shipped name: left as it is, never mirrored over.
         result['skills']['kept_user_skills'] = kept_user_skills
-    if stale_bytecode:
-        result['removed_bytecode'] = sorted(path.relative_to(vault).as_posix() for path in stale_bytecode)
-    if changed_copies:
-        result['restored_changed'] = restored_changed
-    if restored:
-        result['restored_deleted'] = sorted(restored)
-    if settings_notice:
-        result['settings_notice'] = settings_notice
-    if rebound:
-        result['rebound'] = rebound
+    steps = launcher = None
     if rebind_state:
         # Also when an earlier run moved the binding and was stopped before it came this far.
         former = [rebind] if rebound else sorted({path for path, _ in former_vaults(state) if path and _gone(path)})
         steps = steps_after_rebind(vault, state, None if rebound else former)
-        if steps:
-            result['rebound_next'] = steps
         # The user's `beyin` command still opens the old path. The vault itself is done either way.
         try:
-            launcher_result = next(filter(None, (user_launcher().renew_bound(vault, path) for path in former)), None)
+            launcher = next(filter(None, (user_launcher().renew_bound(vault, path) for path in former)), None)
         except (OSError, ValueError) as exc:
-            launcher_result = {'status': 'needs_attention', 'message': str(exc)}
-        if launcher_result is not None:
-            result['launcher'] = launcher_result
-    if repaired:
-        result['rebind_repaired'] = repaired
-    # V2 flush sentinels whose writer provably died: the cutover went ahead, and the summaries
-    # they were writing most likely never reached daily/.
-    if migration_plan and migration_plan.get('orphaned_legacy_state'):
-        result['orphaned_legacy_state'] = migration_plan['orphaned_legacy_state']
-    # Prompt-counter lock directories old enough for V2's own sweep: left where they are.
-    if migration_plan and migration_plan.get('stale_legacy_locks'):
-        result['stale_legacy_locks'] = migration_plan['stale_legacy_locks']
-    if retired_foreign:
-        result['retired_foreign_hooks'] = retired_foreign
-    return result
+            launcher = {'status': 'needs_attention', 'message': str(exc)}
+    migrated = migration_plan or {}
+    notes = {'removed_bytecode': sorted(path.relative_to(vault).as_posix() for path in stale_bytecode),
+             'restored_changed': restored_changed, 'restored_deleted': sorted(restored),
+             'settings_notice': settings_notice, 'rebound': rebound, 'rebound_next': steps, 'launcher': launcher,
+             'rebind_repaired': repaired,
+             # V2 flush runs that died: what they were summarizing most likely never reached daily/.
+             'orphaned_legacy_state': migrated.get('orphaned_legacy_state'),
+             'stale_legacy_locks': migrated.get('stale_legacy_locks'), 'retired_foreign_hooks': retired_foreign}
+    return {**result, **{key: value for key, value in notes.items() if value}}
 
 
 def package_defaults():
@@ -2549,23 +2515,14 @@ def index_scope(vault, state, add=(), root_add=()):
     return report
 
 
-def index_exclusions(vault, state, add, write=False, root_add=()):
-    """The <state>/index.json and <state>/index-root.json lists with the added names, through the
-    runtime's own validator and writer.
-
-    write=False only validates: a refused name stops the install before anything is changed.
-    """
+def save_index_exclusions(vault, state, add, root_add):
+    """Add names to <state>/index.json and <state>/index-root.json; both lists, for the install result."""
     with runtime_modules():
         import beyin_v3_index as index_settings
-        return (index_settings.save if write else index_settings.plan)(
-            Path(state).resolve(), Path(vault).resolve(), add, (), root_add)
-
-
-def index_root_exclusions(vault, state):
-    """The root-only names in <state>/index-root.json; none when the vault never used the list."""
-    with runtime_modules():
-        import beyin_v3_index as index_settings
-        return index_settings.read_root(Path(state).resolve(), Path(vault).resolve())[0]
+        vault, state = Path(vault).resolve(), Path(state).resolve()
+        saved = {'excluded_dirs': index_settings.save(state, vault, add, (), root_add)}
+        root_names = index_settings.read_root(state, vault)[0]
+    return {**saved, 'root_excluded_dirs': root_names} if root_names else saved
 
 
 def _junction(path):
@@ -2611,8 +2568,7 @@ def _seed_companion(vault, state):
     return initialize(vault, state)
 
 
-def _finish_resumed_install(vault, state, exclusions, exclude_components, include_components,
-                            accept_customized, keep_customized, rebind_state, restore_changed=False):
+def _finish_resumed_install(vault, state, exclusions, options):
     """The steps an install takes after its journal, for a journal that recover() finished instead.
 
     The exclusions the journal applied are recorded only in this machine's v3-install.json, while
@@ -2626,11 +2582,10 @@ def _finish_resumed_install(vault, state, exclusions, exclude_components, includ
     manifest = json.loads(manifest_path.read_text(encoding='utf-8')) if manifest_path.is_file() else {}
     applied = manifest.get('excluded_components') if isinstance(manifest, dict) else None
     applied = applied if isinstance(applied, list) else []
-    norm_exclude = [name.replace('\\', '/') for name in exclude_components]
-    norm_include = [name.replace('\\', '/') for name in include_components]
+    asked, included = map(exclusions.validate_exclusions, (options['exclude_components'], options['include_components']))
     try:
         stored = exclusions.read_exclusions(vault)
-        wanted = exclusions.validate_exclusions(sorted((set(stored) | set(applied) | set(norm_exclude)) - set(norm_include)))
+        wanted = exclusions.validate_exclusions({*stored, *applied, *asked} - set(included))
         if wanted != stored:
             exclusions.save_exclusions(vault, wanted)
         found['excluded_components'] = wanted
@@ -2642,10 +2597,10 @@ def _finish_resumed_install(vault, state, exclusions, exclude_components, includ
         found['exclusions_error'] = str(exc)
     with runtime_modules():
         found['companion'] = _seed_companion(vault, state)
-    skipped = [flag for flag, given in (('--accept-customized-legacy', accept_customized),
-                                        ('--keep-customized-legacy', keep_customized),
-                                        ('--rebind-state', rebind_state),
-                                        ('--restore-changed', restore_changed)) if given]
+    skipped = [flag for flag, name in (('--accept-customized-legacy', 'accept_customized'),
+                                       ('--keep-customized-legacy', 'keep_customized'),
+                                       ('--rebind-state', 'rebind_state'),
+                                       ('--restore-changed', 'restore_changed')) if options[name]]
     if skipped:
         found['options_not_applied'] = skipped
     if skipped or found.get('pending_exclusions') or found.get('exclusions_error'):
@@ -2677,11 +2632,12 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
         version = version or (ROOT / 'VERSION').read_text(encoding='utf-8-sig').strip()
         if not re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', version):
             raise ValueError('Invalid source VERSION')
+    options = dict(version=version, legacy_hashes=legacy_hashes, legacy_skill_hashes=legacy_skill_hashes,
+                   accept_customized=accept_customized, keep_customized=keep_customized,
+                   exclude_components=exclude_components, include_components=include_components,
+                   rebind_state=rebind_state, restore_changed=restore_changed, restore_deleted=restore_deleted)
     if plan_only or uninstall:
-        return _install(vault, state, uninstall, plan_only, version, legacy_hashes, legacy_skill_hashes,
-                        accept_customized=accept_customized, keep_customized=keep_customized,
-                        exclude_components=exclude_components, include_components=include_components,
-                        rebind_state=rebind_state, restore_changed=restore_changed, restore_deleted=restore_deleted)
+        return _install(vault, state, uninstall, plan_only, **options)
     if (Path(state).resolve() / 'update-journal.json').exists():
         updater = load_module('beyin_install_recovery', ENGINE / 'beyin_v3_update.py')
         pending = updater._read_journal(Path(state).resolve() / 'update-journal.json')
@@ -2689,7 +2645,7 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
         if pending.get('direction') == 'update':
             exclusions = load_module('beyin_install_exclusions', ENGINE / 'beyin_v3_exclusions.py')
             # A misspelt component stops the rerun before the journal is touched, as it stops an install.
-            exclusions.validate_exclusions([name.replace('\\', '/') for name in (*exclude_components, *include_components)])
+            exclusions.validate_exclusions([*exclude_components, *include_components])
         # A stopped rollback may already have taken beyin.py away, and recover refuses a file edited since:
         # rollback finishes its own journal and keeps such a file, so this rerun is always a way out.
         finish = updater.rollback if pending.get('direction') == 'rollback' else updater.recover
@@ -2697,20 +2653,13 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
         if pending.get('direction') != 'uninstall':
             result = dict(result, install_resumed=True)
             if exclusions is not None:
-                result.update(_finish_resumed_install(vault, state, exclusions, exclude_components,
-                                                      include_components, accept_customized, keep_customized,
-                                                      rebind_state, restore_changed))
+                result.update(_finish_resumed_install(vault, state, exclusions, options))
             return result
         # A stopped uninstall is finished first; the install that was asked for runs below.
     with runtime_modules():
         module = load_module('beyin_install_migration', ENGINE / 'beyin_v3_migrate.py')
         with module.migration_guard(vault, state) as plan:
-            return _install(vault, state, version=version, legacy_hashes=legacy_hashes,
-                            legacy_skill_hashes=legacy_skill_hashes, migration=module, migration_plan=plan,
-                            accept_customized=accept_customized, keep_customized=keep_customized,
-                            exclude_components=exclude_components, include_components=include_components,
-                            rebind_state=rebind_state, restore_changed=restore_changed,
-                            restore_deleted=restore_deleted)
+            return _install(vault, state, migration=module, migration_plan=plan, **options)
 
 
 ELEVATED_SHELL_WARNING = (
@@ -2728,14 +2677,6 @@ def elevated_windows():
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
     except Exception:  # asked after the installation is done: nothing here may turn it into a failure
         return False
-
-
-def folder_argument(value):
-    """A folder option as typed; a quoted "~/Beynim" reaches Python with its ~ still in it."""
-    try:
-        return Path(value).expanduser()
-    except RuntimeError:  # no home folder is known: the path stays as it is
-        return Path(value)
 
 
 def check_folders(vault, state, uninstall=False):
@@ -2892,8 +2833,8 @@ def plan_report(plan):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--vault", required=True, type=folder_argument)
-    parser.add_argument("--state", type=folder_argument)
+    parser.add_argument("--vault", required=True, type=Path)
+    parser.add_argument("--state", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--uninstall", action="store_true")
     mode.add_argument("--plan", action="store_true", help="report what an install would do; change nothing")
@@ -2967,37 +2908,29 @@ def main():
             return 0
         accepted = tuple(name.replace("\\", "/") for name in args.accept_customized_legacy)
         kept = tuple(name.replace("\\", "/") for name in args.keep_customized_legacy)
-        excluded = tuple(name.replace("\\", "/") for name in args.exclude_component)
-        included = tuple(name.replace("\\", "/") for name in args.include_component)
         selected_state = args.state or state_for(args.vault.resolve(), defaults.default_state(args.vault.resolve()),
                                                  args.uninstall)
         if not (args.uninstall or args.rebind_state):
             stop_moved_vault(args.vault.resolve(), Path(selected_state).resolve())
         saved = None
         if (args.index_exclude_dir or args.index_exclude_root_dir) and not args.plan:
-            # Written, durably, before install() creates or keeps a single hook: a hook is what
-            # starts the first scan, so no crash or full disk may leave hooks without the list.
-            # A refused name raises before anything is written. An install that fails later
-            # leaves the list in place: it only narrows the index and the same command adds
-            # the same names again.
+            # Before install() writes a single hook: a hook starts the first scan, so no crash or full disk
+            # may leave hooks without the list. After a failed install the list only narrows the index.
             try:
-                saved = index_exclusions(args.vault, selected_state, args.index_exclude_dir, write=True,
-                                         root_add=args.index_exclude_root_dir)
+                saved = save_index_exclusions(args.vault, selected_state, args.index_exclude_dir,
+                                              args.index_exclude_root_dir)
             except OSError as exc:
                 raise ValueError('The index exclusion list was not written (' + type(exc).__name__ +
                                  '); nothing was installed') from exc
         result = install(args.vault, selected_state, args.uninstall,
                          version=args.version,
                          plan_only=args.plan, accept_customized=accepted, keep_customized=kept,
-                         exclude_components=excluded, include_components=included,
+                         exclude_components=args.exclude_component, include_components=args.include_component,
                          # Whoever runs the installer asks for a whole installation; `beyin.py update`
                          # still stops at a managed file that somebody removed.
                          rebind_state=args.rebind_state, restore_changed=args.restore_changed, restore_deleted=True)
         if saved is not None:
-            result['index_exclusions'] = {'excluded_dirs': saved}
-            root_names = index_root_exclusions(args.vault, selected_state)
-            if root_names:
-                result['index_exclusions']['root_excluded_dirs'] = root_names
+            result['index_exclusions'] = saved
         if args.launcher_default:
             options = ['install', '--default', args.launcher_default]
             if args.launcher_add_path:
