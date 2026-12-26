@@ -780,7 +780,7 @@ class SourceSyncTest(unittest.TestCase):
     def test_inline_json_and_plain_values_keep_existing_behaviour(self):
         body = 'Nebula calibration inline JSON fixture.\n'
         header = ('id: inline-json\nfacts: {"nested": [1, true]}\ntags: [["a"], {"b": "c"}]\n'
-                  "title: Karar: V3\nnote: 'it'quote'")
+                  "title: Karar: V3\nnote: 'it''quote'")
         expected = {'id': 'inline-json', 'facts': {'nested': [1, True]}, 'tags': [['a'], {'b': 'c'}],
                     'title': 'Karar: V3', 'note': "it'quote"}
         self.assertEqual(self.module.parse('---\n' + header + '\n---\n' + body), (expected, body))
@@ -803,7 +803,7 @@ class SourceSyncTest(unittest.TestCase):
             ("kaynak: 'Ali''nin' \nseviye: 2", {'kaynak': "Ali'nin", 'seviye': 2}),
             ('kaynak: c#sharp', {'kaynak': 'c#sharp'}),
             ('kaynak: "a # b"', {'kaynak': 'a # b'}),
-            ("note: 'it'quote'", {'note': "it'quote"}),
+            ("note: 'it''quote'", {'note': "it'quote"}),
             ('aliases: ["", \'\', " # literal"]', {'aliases': ['', '', ' # literal']}),
             # A trailing comment never changes the type the bare value would have had.
             ('seviye: 2 # yuksek', {'seviye': 2}),
@@ -881,6 +881,7 @@ class SourceSyncTest(unittest.TestCase):
             'field: {{nested: {value}}}', 'field: "unclosed # comment',
             "field: 'unclosed # comment", 'field: "a" trailing # comment',
             'field: [a, b] # comment',
+            "field: '", "field: ' ", "field: 'a' 'b'", "field: 'hello'world'", "field: 'it'quote'", "field: 'a''",
         ]
         source = self.vault / 'unsupported.md'
         for header in headers:

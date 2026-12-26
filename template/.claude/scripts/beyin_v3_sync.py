@@ -269,7 +269,7 @@ def _parse_yaml_value(value):
         return _json_value(value)
     except json.JSONDecodeError:
         # A comment may end in a quote too: `status: 'done'  # was 'waiting'`.
-        if re.fullmatch(r"'(?:.*')?\s*", value) and not re.match(r"'(?:[^']|'')*'\s+#", value):
+        if re.fullmatch(r"'(?:[^']|'')*'\s*", value):
             return value.rstrip()[1:-1].replace("''", "'")
         elif value.startswith('['):
             return _yaml_sequence(value.rstrip())
