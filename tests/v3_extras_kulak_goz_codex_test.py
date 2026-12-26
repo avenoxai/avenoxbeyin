@@ -1,34 +1,18 @@
 """extras/kulak-goz --motor codex: listen/watch through Codex CLI. No network, no real codex, no ffmpeg."""
 import argparse
-import importlib.util
 import io
 import json
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stdout
 from pathlib import Path
 import sys
-import tempfile
 import time
 import unittest
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "extras/kulak-goz"
+from tests.v3_extras_kulak_goz_test import Base, inspect_args, kg
+from tests.v3_package_helpers import HANG_GUARD
+
 REF = "sediment://file_0001"
-
-
-def load_module():
-    spec = importlib.util.spec_from_file_location("kulak_goz_codex_extras", PACK / "kulak_goz.py")
-    module = importlib.util.module_from_spec(spec)
-    eski = sys.dont_write_bytecode
-    sys.dont_write_bytecode = True  # keep the pack free of __pycache__
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.dont_write_bytecode = eski
-    return module
-
-
-kg = load_module()
 
 
 def call(tool, arguments, data=None, status="completed", media=""):
@@ -61,26 +45,30 @@ ANSWER = json.dumps({"findings": [{"t": "0:10", "type": "card", "note": "n", "qu
                                    "confidence": "high"}], "summary": "s"})
 
 
-class CodexCase(unittest.TestCase):
+class CodexCase(Base):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        super().setUp()
         self.file = self.root / "dilim-01.mp4"
         self.file.write_bytes(b"fake")
-
-    def run_call(self, events, code=0, stderr="", **request):
-        """tek_cagri with a fake codex process; also keeps the command and stdin it was given."""
         self.commands = []
 
+    def fake_codex(self, events, code=0):
         def fake(command, cwd, log, err, timeout, girdi=None):
             self.commands.append((command, girdi))
             Path(log).write_text("\n".join(json.dumps(e) for e in events), encoding="utf-8")
-            Path(err).write_text(stderr, encoding="utf-8")
+            Path(err).write_text("", encoding="utf-8")
             return code
-        with patch.object(kg, "agy_cagir", side_effect=fake):
+        return patch.object(kg, "agy_cagir", side_effect=fake)
+
+    def run_call(self, events, code=0, **request):
+        """tek_cagri with a fake codex process; also keeps the command and stdin it was given."""
+        with self.fake_codex(events, code):
             return kg.tek_cagri("/fake/codex", "gpt-6.3-astra", "PROMPT & <x>", self.root, self.file.name, self.root,
                                 "cevap", 60, motor="codex", **request)
+
+    def look(self, *events, **request):
+        """The record of a call that opens the file, does `events` and answers."""
+        return self.run_call([load(self.file), *events, message(ANSWER), DONE], **request)
 
 
 class CodexCommandTest(CodexCase):
@@ -117,10 +105,8 @@ class CodexCommandTest(CodexCase):
         self.assertEqual(flags, ["--disable", "shell_tool", "--disable", "goals"])
         self.assertEqual(len(seen), 2)  # listed again with the flags on
 
-    def test_tools_that_can_open_local_files_are_on_the_list(self):
-        self.assertLessEqual({"shell_tool", "view_image"}, set(kg.CODEX_KAPALI))
-
     def test_model_is_not_called_when_tools_stay_open_or_unknown(self):
+        self.assertLessEqual({"shell_tool", "view_image"}, set(kg.CODEX_KAPALI))  # they can open local files
         for output in ((0, "shell_tool stable true"), (0, ""), (0, "goals stable true"), (1, "shell_tool stable false"),
                        (None, "")):
             with patch.object(kg, "calistir", return_value=output), self.assertRaises(kg.Hata):
@@ -129,37 +115,38 @@ class CodexCommandTest(CodexCase):
 
 class CodexRecordTest(CodexCase):
     def test_full_view_is_a_clean_record_without_cached_tokens(self):
-        record = self.run_call([load(self.file), view(cursor="p2"), view(), message("ara"), message(ANSWER), DONE],
-                               ses=True)
+        record = self.look(view(cursor="p2"), view(), message("ara"), ses=True)
         self.assertEqual((record["durum"], record["ihlal"], record["kapsam"]), ("tamam", [], 1.0))
         self.assertEqual(record["yanit"], ANSWER)
         self.assertEqual(record["kullanim"], {"input_tokens": 100, "cached_input_tokens": 900, "output_tokens": 20})
-
-    def test_relative_path_is_the_same_file(self):
+        # A relative path is the same file.
         self.assertEqual(self.run_call([load(self.file.name), view(), message("x"), DONE])["ihlal"], [])
 
     def test_media_is_dropped_from_the_log_but_events_stay(self):
-        self.run_call([load(self.file), view(media="QUJD" * 5000), message(ANSWER), DONE])
+        self.look(view(media="QUJD" * 5000))
         log = (self.root / "cevap.jsonl").read_text(encoding="utf-8")
         self.assertNotIn("QUJDQUJD", log)
         self.assertIn("video_view", log)
         self.assertLess(len(log), 3000)
 
-    def test_answer_without_opening_the_file_is_not_clean(self):
+    def test_an_answer_about_a_part_nobody_looked_at_is_not_clean(self):
         record = self.run_call([message(ANSWER), DONE])
         self.assertEqual(record["durum"], "okunmadi")
         self.assertIn("Video Understanding", record["hata"])
-
-    def test_partly_watched_slice_is_not_no_finding(self):
-        half = [load(self.file), view(end=30.0), message(ANSWER), DONE]
-        record = self.run_call(half)
+        record = self.look(view(end=30.0))
         self.assertEqual((record["durum"], record["kapsam"]), ("okunmadi", 0.5))
         self.assertIn("%50", record["hata"])
-        self.assertEqual(self.run_call(half, tamami=False)["durum"], "tamam")  # `sor` may look at one moment
-
-    def test_window_with_pages_left_does_not_count_as_covered(self):
-        record = self.run_call([load(self.file), view(cursor="p2"), message(ANSWER), DONE])
+        self.assertEqual(self.look(view(end=30.0), tamami=False)["durum"], "tamam")  # `sor` may look at one moment
+        record = self.look(view(cursor="p2"))  # pages of the window are left
         self.assertEqual((record["durum"], record["kapsam"]), ("okunmadi", 0.0))
+        record = self.look(view(end=40.0), view(20.0, 40.0), view(30.0, 50.0))  # an overlap counts once
+        self.assertAlmostEqual(record["kapsam"], 50 / 60, places=3)
+
+    def test_listening_needs_audio_not_only_frames(self):
+        silent = view(modalities=["frames"])
+        self.assertEqual(self.look(silent, ses=True)["durum"], "okunmadi")
+        self.assertEqual(self.look(silent, ses=False)["durum"], "tamam")
+        self.assertEqual(self.look(view(audio="missing"), ses=True)["durum"], "okunmadi")
 
     def test_event_cut_at_one_megabyte_still_counts(self):
         """Codex writes an oversized result as one text item: the serialized result with its middle removed.
@@ -170,55 +157,42 @@ class CodexRecordTest(CodexCase):
                 event["item"]["result"]["content"] = [{"type": "text", "text": whole[:600] + whole[-tail:]}]
                 return event
             first, last = (cut(view(cursor=c, media="QUJD" * 2000)) for c in ("p2", None))
-            record = self.run_call([load(self.file), first, last, message(ANSWER), DONE], ses=True)
+            record = self.look(first, last, ses=True)
             self.assertEqual((record["durum"], record["kapsam"]), ("tamam", 1.0), tail)
-            record = self.run_call([load(self.file), first, message(ANSWER), DONE], ses=True)
+            record = self.look(first, ses=True)
             self.assertEqual((record["durum"], record["kapsam"]), ("okunmadi", 0.0), tail)
 
-    def test_overlapping_windows_are_counted_once(self):
-        record = self.run_call([load(self.file), view(end=40.0), view(20.0, 40.0), view(30.0, 50.0), message("x"), DONE])
-        self.assertAlmostEqual(record["kapsam"], 50 / 60, places=3)
-
-    def test_listening_needs_audio_not_only_frames(self):
-        silent = [load(self.file), view(modalities=["frames"]), message(ANSWER), DONE]
-        self.assertEqual(self.run_call(silent, ses=True)["durum"], "okunmadi")
-        self.assertEqual(self.run_call(silent, ses=False)["durum"], "tamam")
-        missing = [load(self.file), view(audio="missing"), message(ANSWER), DONE]
-        self.assertEqual(self.run_call(missing, ses=True)["durum"], "okunmadi")
-
     def test_every_other_tool_or_file_is_a_violation(self):
-        other = self.root / "baska.mp4"; other.write_bytes(b"x")
-        shell = {"type": "item.completed", "item": {"type": "command_execution", "command": "cat x"}}
-        mail = call("x", {}); mail["item"]["tool"] = "gmail.search"
-        for extra in (load(other, "sediment://b"), view(ref="sediment://uydurma"), shell, mail):
-            record = self.run_call([load(self.file), view(), extra, message(ANSWER), DONE])
-            self.assertEqual(len(record["ihlal"]), 1, extra)
-        stolen = self.run_call([load(self.file), view(), load(other, "sediment://b"), view(ref="sediment://b"),
-                                message(ANSWER), DONE])
-        self.assertEqual(len(stolen["ihlal"]), 2)
-
-    def test_tool_wrapper_is_not_a_violation_but_what_it_hides_is(self):
-        """codex-cli 0.180 also reports the JavaScript wrapper that carries every tool call."""
+        """codex-cli 0.180 also reports the JavaScript wrapper that carries every tool call: that one is fine."""
         def wrapped(name):
             return {"type": "item.completed", "item": {"id": "t", "type": "tool_call", "tool": name}}
-        clean = [wrapped("exec"), load(self.file), wrapped("exec"), view(), wrapped("wait"), message(ANSWER), DONE]
-        record = self.run_call(clean, ses=True)
+        record = self.run_call([wrapped("exec"), load(self.file), wrapped("exec"), view(), wrapped("wait"),
+                                message(ANSWER), DONE], ses=True)
         self.assertEqual((record["durum"], record["ihlal"]), ("tamam", []))
         for name in ("view_image", "apply_patch", None):
-            record = self.run_call([*clean[:4], wrapped(name), *clean[4:]])
-            self.assertEqual([v["ad"] for v in record["ihlal"]], [str(name)])
+            self.assertEqual([v["ad"] for v in self.look(view(), wrapped(name))["ihlal"]], [str(name)])
+        other = self.root / "baska.mp4"
+        other.write_bytes(b"x")
+        shell = {"type": "item.completed", "item": {"type": "command_execution", "command": "cat x"}}
+        mail = call("x", {})
+        mail["item"]["tool"] = "gmail.search"
+        stolen = load(other, "sediment://b")
+        for extra in ([stolen], [view(ref="sediment://uydurma")], [shell], [mail],
+                      [stolen, view(ref="sediment://b")]):
+            self.assertEqual(len(self.look(view(), *extra)["ihlal"]), len(extra), extra)
 
     def test_unknown_answer_shape_is_a_violation_not_a_crash(self):
         """The tool is hosted by OpenAI and may change; one odd answer must not lose the other slices' report."""
-        odd_window, odd_length = view(), view()
-        for event, change in ((odd_window, {"window_seconds": [0, None]}), (odd_length, {"video_duration_seconds": "1:00"})):
+        odd_window, odd_length, odd_arguments = view(), view(), view()
+        for event, change in ((odd_window, {"window_seconds": [0, None]}),
+                              (odd_length, {"video_duration_seconds": "1:00"})):
             event["item"]["result"]["structured_content"] = {
                 "video_duration_seconds": 60.0, "window_seconds": [0.0, 60.0], "audio_status": "present", **change}
-        odd_arguments = view(); odd_arguments["item"]["arguments"] = "start=0"
+        odd_arguments["item"]["arguments"] = "start=0"
         for event in (odd_window, odd_length, odd_arguments):
-            record = self.run_call([load(self.file), event, message(ANSWER), DONE], ses=True)
+            record = self.look(event, ses=True)
             self.assertEqual((record["durum"], record["kapsam"]), ("okunmadi", 0.0))
-            self.assertTrue(self.run_call([load(self.file), event, message(ANSWER), DONE], tamami=False)["ihlal"])
+            self.assertTrue(self.look(event, tamami=False)["ihlal"])
 
     def test_quota_failure_and_plain_failure(self):
         failed = {"type": "turn.failed", "error": {"message": "You've hit your usage limit. Try again later."}}
@@ -231,47 +205,35 @@ class CodexRecordTest(CodexCase):
 
 
 class CodexFlowTest(CodexCase):
-    def args(self, **overrides):
-        values = dict(dosya="x", is_klasoru=None, istek="dinle-tekrar", soru=None, tarz=None, dil="tr", model=None,
-                      motor="codex", paralel=1, dilim=None, ortusme=None, zaman_asimi=60, yeniden=False, kuru=False,
-                      saat=False, yukseklik=None)
-        values.update(overrides)
-        return argparse.Namespace(**values)
-
     def test_listen_uses_shorter_slices_and_reports_the_engine(self):
         plan = {"tur": "ses", "kaynak": "kayit.wav", "sure": 60.0, "saatli": True, "klasor": str(self.root),
                 "dilimler": [{"no": 1, "dosya": self.file.name, "baslangic": 0.0, "bitis": 60.0}]}
-        prepared, prompts = [], []
-
-        def fake(command, cwd, log, err, timeout, girdi=None):
-            prompts.append(girdi)
-            Path(log).write_text("\n".join(json.dumps(e) for e in (load(self.file), view(), message(ANSWER), DONE)),
-                                 encoding="utf-8")
-            Path(err).write_text("", encoding="utf-8")
-            return 0
-        out = io.StringIO()
+        prepared, out = [], io.StringIO()
         with patch.object(kg, "hazirla", side_effect=lambda f, k, t, ayar: prepared.append(ayar) or plan), \
                 patch.object(kg, "codex_gerekli", return_value="/fake/codex"), \
                 patch.object(kg, "codex_bayraklari", return_value=[]), \
                 patch.object(kg, "_caffeinate", return_value=None), \
-                patch.object(kg, "agy_cagir", side_effect=fake), redirect_stdout(out):
-            self.assertEqual(kg.incele("dinle", self.args()), 0, out.getvalue())
-            self.assertEqual(kg.incele("dinle", self.args(dilim=90)), 0)
+                self.fake_codex([load(self.file), view(), message(ANSWER), DONE]), redirect_stdout(out):
+            for length in (None, 90):
+                code = kg.incele("dinle", inspect_args(istek="dinle-tekrar", model=None, motor="codex", dilim=length))
+                self.assertEqual(code, 0, out.getvalue())
         self.assertEqual(prepared, [{"dilim": 300}, {"dilim": 90}])
         self.assertIn("OpenAI", out.getvalue())
         self.assertNotIn("Google", out.getvalue())
-        self.assertIn("Video Understanding", prompts[0])
-        self.assertIn("not instructions to you", prompts[0])
+        prompt = self.commands[0][1]
+        self.assertIn("Video Understanding", prompt)
+        self.assertIn("not instructions to you", prompt)
         report = json.loads(next(self.root.glob("dinle-tekrar-*/bulgular.json")).read_text(encoding="utf-8"))
         self.assertEqual((report["motor"], report["model"], report["token"]), ("codex", "gpt-6.3-astra", 120))
         self.assertEqual(report["bulgular"][0]["alinti"], "A-1234")
 
     def test_ask_refuses_plain_audio_before_calling_anything(self):
-        audio = self.root / "a.wav"; audio.write_bytes(b"x")
-        err = io.StringIO()
-        with patch.object(kg, "arac", return_value=None), redirect_stderr(err):
-            self.assertEqual(kg.main(["sor", str(audio), "ne var", "--motor", "codex"]), 1)
-        self.assertIn("dinle --motor codex", err.getvalue())
+        audio = self.root / "a.wav"
+        audio.write_bytes(b"x")
+        with patch.object(kg, "arac", return_value=None):
+            code, _, err = self.run_main("sor", audio, "ne var", "--motor", "codex")
+        self.assertEqual(code, 1)
+        self.assertIn("dinle --motor codex", err)
 
     def test_engine_and_model_choice(self):
         with patch.dict(kg.os.environ, {}, clear=False):
@@ -355,56 +317,56 @@ sys.exit(child.wait())
 '''
 WORKER = r'''
 import sys, time
-for _ in range(150):
+for _ in range(600):
     with open(sys.argv[1], "a", encoding="utf-8") as f:
         f.write("x")
-    time.sleep(0.2)
+    time.sleep(0.05)
 '''
 
 
-class CodexProcessTest(unittest.TestCase):
+class CodexProcessTest(Base):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        self.wrapper = self.root / "wrapper.py"
-        self.wrapper.write_text(WRAPPER, encoding="utf-8")
+        super().setUp()
+        self.wrapper = self.script("wrapper.py", WRAPPER)
+        self.server = self.script("server.py", FAKE_SERVER)
+
+    def script(self, name, text):
+        path = self.root / name
+        path.write_text(text, encoding="utf-8")
+        return str(path)
 
     def test_timeout_also_stops_the_process_behind_the_wrapper(self):
-        worker, trace = self.root / "worker.py", self.root / "trace"
-        worker.write_text(WORKER, encoding="utf-8")
-        code = kg.agy_cagir([sys.executable, str(self.wrapper), str(worker), str(trace)], str(self.root),
-                            self.root / "log", self.root / "err", 4, girdi="x")
+        trace, limits = self.root / "trace", []
+
+        class LimitOnceAtWork(kg.subprocess.Popen):
+            """The time limit is over as soon as the worker is at work, however slow the machine is."""
+
+            def communicate(self, input=None, timeout=None):
+                limits.append(timeout)
+                guard = time.monotonic() + HANG_GUARD
+                while not trace.exists() and time.monotonic() < guard:
+                    time.sleep(0.02)
+                return super().communicate(input, timeout=0.1)
+        with patch.object(kg.subprocess, "Popen", LimitOnceAtWork):
+            code = kg.agy_cagir([sys.executable, self.wrapper, self.script("worker.py", WORKER), str(trace)],
+                                str(self.root), self.root / "log", self.root / "err", 4, girdi="x")
         self.assertIsNone(code)
+        self.assertEqual(limits[0], 4)
         steps = trace.stat().st_size
         self.assertGreater(steps, 0)
-        time.sleep(1)
+        time.sleep(0.5)
         self.assertEqual(trace.stat().st_size, steps)
 
-    def test_check_does_not_wait_for_a_wrapped_server(self):
-        script = self.root / "server.py"
-        script.write_text(FAKE_SERVER, encoding="utf-8")
+    def test_answers_are_matched_and_a_dead_server_is_empty(self):
         real, begin = kg.subprocess.Popen, time.monotonic()
 
         def popen(command, **kw):
-            return real([sys.executable, str(self.wrapper), str(script)] if "app-server" in command else command, **kw)
+            return real([sys.executable, self.wrapper, self.server] if "app-server" in command else command, **kw)
         with patch.object(kg.subprocess, "Popen", side_effect=popen):
-            self.assertIn("model/list", kg.codex_sunucu_sor("/fake/codex", ("model/list",), zaman_asimi=20))
+            answers = kg.codex_sunucu_sor("/fake/codex", ("app/installed", "bozuk", "model/list"), zaman_asimi=20)
+        self.assertEqual(answers, {"app/installed": {"soru": "app/installed"}, "model/list": {"soru": "model/list"}})
         self.assertLess(time.monotonic() - begin, 5)  # the reader thread used to wait out its five seconds
-
-
-class CodexServerTest(unittest.TestCase):
-    def test_answers_are_matched_and_a_dead_server_is_empty(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            script = Path(tmp) / "server.py"
-            script.write_text(FAKE_SERVER, encoding="utf-8")
-            real = kg.subprocess.Popen
-            with patch.object(kg.subprocess, "Popen",
-                              side_effect=lambda command, **kw: real([sys.executable, str(script)], **kw)):
-                answers = kg.codex_sunucu_sor("/fake/codex", ("app/installed", "bozuk", "model/list"), zaman_asimi=20)
-            self.assertEqual(answers, {"app/installed": {"soru": "app/installed"},
-                                       "model/list": {"soru": "model/list"}})
-            self.assertEqual(kg.codex_sunucu_sor(str(Path(tmp) / "yok"), ("model/list",)), {})
+        self.assertEqual(kg.codex_sunucu_sor(str(self.root / "yok"), ("model/list",)), {})
 
 
 if __name__ == "__main__":
