@@ -530,6 +530,57 @@ class WebKopruPackTest(unittest.TestCase):
         result = self.run_cli("ozet", "--vault", str(self.vault), "--config", str(cfg), "--out", str(out), "--json")
         self.assertIn("DIS_KANARYA", out.read_text(encoding="utf-8"), result.stdout + result.stderr)
 
+    def test_a_receipt_blocks_non_md_refs_that_are_private_sensitive_excluded_or_outside(self):
+        state, out, cfg = self.base / "state", self.base / "OZET.md", self.base / "kopru.json"
+        state.mkdir(parents=True, exist_ok=True)
+        (self.vault / "receipts").mkdir(exist_ok=True)
+        (self.vault / "attachments").mkdir(exist_ok=True)
+        (self.vault / "attachments" / "ok.png").write_bytes(b"png")
+        (self.vault / "private").mkdir(exist_ok=True)
+        (self.vault / "private" / "contract.pdf").write_bytes(b"pdf")
+        (self.vault / ".claude").mkdir(exist_ok=True)
+        (self.vault / ".claude" / "settings.json").write_text("{}", encoding="utf-8")
+        (self.vault / "sifreler").mkdir(exist_ok=True)
+        (self.vault / "sifreler" / "keys.txt").write_text("secret", encoding="utf-8")
+        (self.vault / ".env").write_text("TOKEN=1", encoding="utf-8")
+        (self.vault / "archive-excl").mkdir(exist_ok=True)
+        (self.vault / "archive-excl" / "dump.csv").write_text("a,b\n", encoding="utf-8")
+        (self.vault / ".beyin-remote.json").write_text(json.dumps({"local_only_folders": ["private"]}), encoding="utf-8")
+        (state / "index.json").write_text(json.dumps({"excluded_dirs": ["archive-excl"]}), encoding="utf-8")
+        outside = self.base / "outside.txt"
+        outside.write_text("OUTSIDE", encoding="utf-8")
+        cases = [
+            ("ok", "attachments/ok.png", True),
+            ("local_only", "private/contract.pdf", False),
+            ("dotdir", ".claude/settings.json", False),
+            ("dotfile", ".env", False),
+            ("sensitive", "sifreler/keys.txt", False),
+            ("excluded_dir", "archive-excl/dump.csv", False),
+            ("traversal", "../outside.txt", False),
+            ("absolute", str(outside), False),
+            ("missing", "attachments/missing.png", False),
+        ]
+        if LINKS:
+            link_path = self.vault / "attachments" / "link.txt"
+            os.symlink(outside, link_path)
+            cases.append(("symlink", "attachments/link.txt", False))
+        for label, ref, shown in cases:
+            with self.subTest(case=label, ref=ref):
+                event_id = f"olay-nonmd-{label}"
+                name = "receipts/" + hashlib.sha256(event_id.encode("utf-8")).hexdigest() + ".md"
+                canary = f"NONMD_KANARYA_{label.upper()}"
+                (self.vault / name).write_text(
+                    f"---\nkind: receipt\nevent_id: {event_id}\nharness: claude\n"
+                    f"refs: {json.dumps([ref])}\n---\n{canary}\n",
+                    encoding="utf-8",
+                )
+                cfg.write_text(json.dumps({"ek_notlar": [name]}), encoding="utf-8")
+                result = self.run_cli("ozet", "--vault", str(self.vault), "--state", str(state),
+                                      "--config", str(cfg), "--out", str(out), "--json")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(canary in out.read_text(encoding="utf-8"), shown, f"{label}: {result.stdout}")
+                self.assertEqual("receipt_source_blocked" in result.stdout, not shown, f"{label}: {result.stdout}")
+
     @unittest.skipUnless(LINKS, "symlinks unavailable")
     def test_symlinks_rejected_for_ek_notlar_policy_out_parent_and_file(self):
         outside = self.base / "outside.md"
