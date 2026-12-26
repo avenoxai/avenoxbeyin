@@ -1,6 +1,6 @@
 Problem: the automatic search sends useless notes to most prompts, finds the right one for too few, and slows down with the vault.
 Fix: one index of passages in search.sqlite3, kept by triggers; one score; silence unless the prompt speaks of something the notes hold. Behind BEYIN_SEARCH=new, off by default.
-Untested: Windows and macOS; vaults of other languages than Turkish and English.
+Untested: Windows and macOS; vaults of other languages than Turkish and English; the advisor (Jev) end to end.
 
 diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
 index 6cfd43d5..202e6bb1 100644
@@ -89,7 +89,7 @@ index 6cfd43d5..202e6bb1 100644
          if multi and today is None:
              today = date.today()
 diff --git a/template/.claude/scripts/beyin_v3_passage.py b/template/.claude/scripts/beyin_v3_passage.py
-index 81b62649..7cc42f4b 100644
+index 81b62649..d35bae11 100644
 --- a/template/.claude/scripts/beyin_v3_passage.py
 +++ b/template/.claude/scripts/beyin_v3_passage.py
 @@ -27,8 +27,12 @@ from collections import Counter
@@ -109,9 +109,9 @@ index 81b62649..7cc42f4b 100644
      an index that cannot be written ends the run. "pending" is then the honest answer.
      """
      started = time.monotonic()
-+    if os.environ.get("BEYIN_SEARCH") == "new" and not store.read_only:
++    if os.environ.get("BEYIN_SEARCH") == "new":
 +        from beyin_v3_search import fill
-+        fill(store)
++        fill(type(store)(store.state_dir, store.vault_root))  # the caller's store may only read
      config = settings(store.state_dir)
      records, best, spare, complete = None, -1, WARM_SPARE_STEPS, False
      while spare and not complete:
