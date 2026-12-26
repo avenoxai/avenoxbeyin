@@ -473,6 +473,7 @@ _HEADING = re.compile(r" {0,3}(#{1,6})(?=[ \t]|$)")
 # It may stand after the marker of a list item: "- ```sh".
 _FENCE = re.compile(r"([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(`{3,}(?=[^`\n]*$)|~{3,})")
 _QUOTE = re.compile(r"(?:[ \t]*>)+ ?")
+_LINE = re.compile(r"[^\r\n]*(?:\r\n|\n|\r|$)")
 _SENTENCE = re.compile(r"[.!?…][\"')\]]*\s+")
 
 
@@ -728,7 +729,9 @@ def split_blocks(text, target=BLOCK_TARGET, overlap=BLOCK_OVERLAP):
             units.append((" > ".join(title for _, title in heads[-2:]), start, last))
         start = last = None
 
-    lines = text.splitlines(keepends=True)
+    # Split only on CR/LF line endings (matches CommonMark and beyin_v3_lint.LINE_END_PATTERN),
+    # never on Unicode separators such as U+2028 or form feed which would inject fake headings/fences.
+    lines = [match.group() for match in _LINE.finditer(text) if match.group()]
     if lines:
         lines[0] = lines[0].removeprefix("\ufeff")  # Notepad's BOM is no part of the first heading
         offset = len(text) - sum(map(len, lines))
