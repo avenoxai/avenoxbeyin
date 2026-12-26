@@ -174,7 +174,7 @@ def son_istek(dokum):
     kayit = dokum[indeks]
     yazi = yazilan(metin((kayit.get('message') or {}).get('content')))
     yanit = ' '.join(metin((k.get('message') or {}).get('content'))
-                     for k in dokum[indeks + 1:] if k.get('type') == 'assistant')
+                     for k in dokum[indeks + 1:] if k.get('type') == 'assistant' and k.get('isSidechain') is not True)
     return yazi, zaman(kayit.get('timestamp')), yanit
 
 
@@ -186,7 +186,7 @@ def kuyruktakiler(dokum):
     sonuc = []
     for kayit in dokum:
         ek = kayit.get('attachment')
-        if kayit.get('type') != 'attachment' or not isinstance(ek, dict) or ek.get('type') != 'queued_command':
+        if kayit.get('type') != 'attachment' or kayit.get('isSidechain') is True or not isinstance(ek, dict) or ek.get('type') != 'queued_command':
             continue
         koken = ek.get('origin')
         if (koken.get('kind') if isinstance(koken, dict) else koken) != 'human' or kayit.get('isMeta') or ek.get('isMeta'):
