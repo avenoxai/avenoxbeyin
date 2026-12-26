@@ -311,10 +311,11 @@ class CommandLineTest(unittest.TestCase):
         ]
         self.files = {7: [f(ENGINE), f(ENGINE_TEST)], 5: [f('.github/workflows/v3.yml')]}
 
-    def saved_input(self):
+    def saved_input(self, change=lambda data: data):
         path = self.root / 'input.json'
-        data = [dict(pull, files=self.files[pull['number']]) for pull in self.pulls]
-        path.write_text(json.dumps({'repo': 'example/repo', 'pulls': data}, ensure_ascii=False), encoding='utf-8')
+        pulls = [dict(pull, files=self.files[pull['number']]) for pull in self.pulls]
+        data = change({'repo': 'example/repo', 'pulls': pulls})
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
         return path
 
     def run_main(self, argv, runner):
@@ -364,69 +365,40 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_label_rate_limit_returns_three_and_stops(self):
+        self.pulls[1]['labels'] = []
         for message in ('HTTP 403: API rate limit exceeded', 'gh: Too Many Requests (HTTP 429)'):
             with self.subTest(message=message):
-                path = self.saved_input()
-                data = json.loads(path.read_text(encoding='utf-8'))
-                data['pulls'][1]['labels'] = []
-                path.write_text(json.dumps(data), encoding='utf-8', newline='\n')
                 runner = mock.Mock(return_value=subprocess.CompletedProcess([], 1, '', message))
-                code, _ = self.run_main(['--from-json', str(path), '--apply-labels'], runner)
+                code, _ = self.run_main(['--from-json', str(self.saved_input()), '--apply-labels'], runner)
                 self.assertEqual(code, 3)
                 runner.assert_called_once()
                 self.assertEqual(runner.call_args.args[0][1:4], ['pr', 'edit', '5'])
 
-    def test_offline_labels_require_the_snapshot_repository(self):
-        path = self.saved_input()
-        runner = mock.Mock(return_value=subprocess.CompletedProcess([], 0, '', ''))
-        data = json.loads(path.read_text(encoding='utf-8'))
-        for payload, extra in ((data, ['--repo', 'other/repo']), (data['pulls'], [])):
-            with self.subTest(extra=extra):
-                path.write_text(json.dumps(payload), encoding='utf-8', newline='\n')
-                code, _ = self.run_main(['--from-json', str(path), '--apply-labels', *extra], runner)
-                self.assertEqual(code, 2)
-        runner.assert_not_called()
-
-    def test_incomplete_live_diff_cannot_label_pulls(self):
-        pulls = [dict(self.pulls[0], changedFiles=3)]
-        runner, calls = gh_runner(pulls, self.files)
-        code, out = self.run_main(['--repo', 'example/repo', '--apply-labels'], runner)
-        self.assertEqual((code, out), (2, ''))
-        self.assertFalse(any(call[1:3] == ['pr', 'edit'] for call in calls), calls)
-
-    def test_duplicate_files_from_live_pages_cannot_label_pulls(self):
-        file = self.files[7][0]
-        runner, calls = gh_runner([dict(self.pulls[0], changedFiles=2)], {7: [file, file]})
-        self.assertEqual(self.run_main(['--repo', 'example/repo', '--apply-labels'], runner), (2, ''))
-        self.assertFalse(any(call[1:3] == ['pr', 'edit'] for call in calls), calls)
-
-    def test_incomplete_snake_case_snapshot_cannot_label_pulls(self):
-        path = self.saved_input()
-        data = json.loads(path.read_text(encoding='utf-8'))
-        data['pulls'][0]['changed_files'] = 3
-        path.write_text(json.dumps(data), encoding='utf-8', newline='\n')
-        runner = mock.Mock(return_value=subprocess.CompletedProcess([], 0, '', ''))
-        self.assertEqual(self.run_main(['--from-json', str(path), '--apply-labels'], runner), (2, ''))
-        runner.assert_not_called()
-
-    def test_save_cannot_reassign_a_snapshot_to_another_repo(self):
-        path = self.saved_input()
+    def test_a_snapshot_of_another_repository_or_with_missing_files_is_refused(self):
+        def missing_file(data):
+            data['pulls'][0]['changed_files'] = 3
+            return data
         output = self.root / 'output.json'
-        runner = mock.Mock()
-        args = ['--from-json', str(path), '--repo', 'other/repo', '--save-input', str(output)]
-        self.assertEqual(self.run_main(args, runner), (2, ''))
+        for change, options in (
+                (missing_file, ['--apply-labels']),
+                (lambda data: data, ['--apply-labels', '--repo', 'other/repo']),
+                (lambda data: data['pulls'], ['--apply-labels']),  # no repository named
+                (lambda data: dict(data, repo={'name': 'example/repo'}), ['--apply-labels', '--repo', 'example/repo']),
+                (lambda data: data, ['--repo', 'other/repo', '--save-input', str(output)])):
+            with self.subTest(options=options):
+                runner = mock.Mock(return_value=subprocess.CompletedProcess([], 0, '', ''))
+                args = ['--from-json', str(self.saved_input(change)), *options]
+                self.assertEqual(self.run_main(args, runner), (2, ''))
+                runner.assert_not_called()
         self.assertFalse(output.exists())
-        runner.assert_not_called()
 
-    def test_snapshot_repository_must_be_a_string(self):
-        path = self.saved_input()
-        data = json.loads(path.read_text(encoding='utf-8'))
-        data['repo'] = {'name': 'example/repo'}
-        path.write_text(json.dumps(data), encoding='utf-8', newline='\n')
-        runner = mock.Mock()
-        args = ['--from-json', str(path), '--repo', 'example/repo', '--apply-labels']
-        self.assertEqual(self.run_main(args, runner), (2, ''))
-        runner.assert_not_called()
+    def test_an_incomplete_or_repeated_live_diff_cannot_label_pulls(self):
+        file = self.files[7][0]
+        for changed, files in ((3, self.files[7]), (2, [file, file])):
+            with self.subTest(changed=changed):
+                runner, calls = gh_runner([dict(self.pulls[0], changedFiles=changed)], {7: files})
+                self.assertEqual(self.run_main(['--repo', 'example/repo', '--apply-labels'], runner), (2, ''))
+                self.assertFalse(any(call[1:3] == ['pr', 'edit'] for call in calls), calls)
 
     def test_save_failure_preserves_the_previous_snapshot(self):
         path = self.root / 'output.json'
@@ -479,6 +451,19 @@ class CommandLineTest(unittest.TestCase):
                 self.assertIn('fix(çekirdek): İğdır ışığı şöyle gösterilsin', text)
         self.assertIn('ci: x \\| y', text)  # a pipe in a title cannot break the Markdown table
         self.assertIn('Lanes: owner 1, deep 0, fast 1.', text)
+
+    def test_a_tilde_names_the_home_folder(self):
+        self.saved_input()
+        workdir = self.root / 'cwd'
+        workdir.mkdir()
+        env = inherited_env(HOME=str(self.root), USERPROFILE=str(self.root), PYTHONIOENCODING='')
+        result = subprocess.run([sys.executable, str(SCRIPT), '--from-json', '~/input.json',
+                                 '--save-input', '~/saved.json', '--format', 'json'],
+                                cwd=workdir, capture_output=True, env=env, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout.decode('utf-8'))['repo'], 'example/repo')
+        self.assertTrue((self.root / 'saved.json').is_file())
+        self.assertFalse((workdir / '~').exists())
 
     def test_parse_pages_joins_concatenated_arrays(self):
         self.assertEqual(triage.parse_pages('[1, 2]\n[3][]\n'), [1, 2, 3])
