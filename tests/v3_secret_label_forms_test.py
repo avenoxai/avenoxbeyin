@@ -82,6 +82,10 @@ LOGINS = (
     'user/pass = root {v}', 'Hesap, parola: admin, {v}', 'Kullanıcı adı - şifre: administrator - {v}',
     'Kullanıcı adı / şifre (panel): admin / {v}', 'Kullanıcı adı / şifre:\nadmin / {v}\nPanel: ev',
     'Panel kuruldu. Kullanıcı adı / şifre: administrator / {v}, adres notta',
+    'user/pass: admin/{v}', 'user/pass: admin:{v}', 'user/pwd: admin/{v}',
+    'login/pass: admin/{v}', 'user/password: admin/{v}', 'user/password: admin:{v}',
+    'Kullanıcı adı / şifre: ahmet/{v}', 'Kullanıcı adı / şifre: ahmet:{v}',
+    'user/pass: domain/admin / {v}',
 )
 LOGIN_TEXT = (
     'kullanıcı adı ve şifre: ikisi de Bitwarden içinde duruyor', 'Kullanıcı adı ve şifre: ortak 1Password kasasında',
@@ -99,6 +103,8 @@ LOGIN_TEXT = (
     'Kullanıcı adı ve şifre: panel sunucu2.example.com', 'Kullanıcı adı ve şifre: detay [hesaplar](hesap-2026.md)',
     "Kullanıcı adı / şifre: ahmet / Bitwarden'da", 'Kullanıcı adı ve şifre: panel GitHubActions gizlisinde',
     'Kullanıcı adı / parti: ahmet / ' + V, 'self.authenticated(user, password == sim_auth[12])',
+    'user/pass: http://example.com/path12345', 'user/pass: https://example.com:8443/path12345',
+    'user/pass: http://example.com:LongPath123',
 )
 
 STATEMENTS = (
@@ -268,7 +274,8 @@ class SecretLabelFormsTest(unittest.TestCase):
                 self.assertEqual(redact(shown, self.state), (shown, 0))
         self.check_linear(('', 'user/pass: '), ('', 'user/pass: a / '), ('', 'user/pass:a/'), ('user', ' '),
                           ('user/pass', ' '), ('user/pass:', ' '), ('user/pass: ', 'a'), ('user/pass: a', ' '),
-                          ('user/pass: a / ', '`'), ('user/pass: a / ', 'a1'), ('', 'user/pass: a / ' + MASK + ' '))
+                          ('user/pass: a / ', '`'), ('user/pass: a / ', 'a1'), ('', 'user/pass: a / ' + MASK + ' '),
+                          ('', 'user/pass: a:'), ('user/pass: ', 'a:'))
 
     def test_the_password_of_wp_config_and_of_a_database_user_is_masked(self):
         self.check(STATEMENTS, STATEMENT_TEXT)
