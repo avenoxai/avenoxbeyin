@@ -138,7 +138,8 @@ adlarını yazar, kasanın geri kalanı çalışır. Fazla kopyayı sil ya da `i
 özeti de tek `id` kalana kadar gizlenir.
 
 Düzenleme, silme ve taşıma bir sonraki `sync` ile işlenir. `sync`, boyutu ve zaman damgası değişmeyen dosyayı yeniden
-okumaz. Zaman damgasını eski haline getiren bir araç kullandıysan `python3 beyin.py sync --full` her notu okur.
+okumaz. exFAT gibi değişiklik zamanı tutmayan disklerde her notu okur. Zaman damgasını eski haline getiren bir araç kullandıysan
+`python3 beyin.py sync --full` her notu okur.
 
 <a id="supersedes-references"></a>
 ## Eski notu yenisiyle değiştirme

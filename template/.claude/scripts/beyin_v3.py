@@ -2362,7 +2362,7 @@ def source_stat(path, follow_symlinks=True):
         changed = _windows_change_time()(path, follow_symlinks)
     except (ImportError, OSError, AttributeError, ValueError):
         changed = 0
-    return SimpleNamespace(st_mode=st.st_mode, st_size=st.st_size, st_mtime_ns=st.st_mtime_ns, st_ino=st.st_ino,
+    return SimpleNamespace(st_mode=st.st_mode, st_size=st.st_size, st_mtime_ns=st.st_mtime_ns, st_ino=st.st_ino, st_dev=st.st_dev,
                            st_ctime_ns=changed or st.st_ctime_ns, st_reparse_tag=getattr(st, 'st_reparse_tag', 0),
                            change_time=bool(changed))
 
@@ -2385,6 +2385,19 @@ def signature_epoch(*modules):
         st = os.stat(module)
         parts.append(f'{st.st_size}:{st.st_mtime_ns}:{st.st_ino}')
     return '|'.join(parts)
+
+
+def _certified_map(db):
+    """What the last sync certified about the index, or None once anything wrote to it since.
+
+    'directory': markdown_sources names every record. 'independent': also no record supersedes another.
+    Opens the read transaction, so the caller's next statement sees the state that was certified."""
+    db.execute("BEGIN")
+    try:
+        from beyin_v3_learning import _verified_map
+        return _verified_map(db)
+    except (ImportError, sqlite3.Error):
+        return None  # an older index or a mixed installation: read every record, as before
 
 
 class MemoryStore:
@@ -2787,10 +2800,24 @@ class MemoryStore:
 
         plain_notes=False leaves out notes with neither a date, a status nor a kind. Nothing orders
         those but their id, the hash of the path: every session would open with the same few old ones.
+
+        Every opening asks this, so like the prompt search it reads from disk only what it delivers.
+        If one of those changed since the last sync, it reads every note, as an unsigned index does.
         """
-        return self._retrieve("", project=project, audience=audience, statuses=("active", "waiting", "inbox"),
-                              limit=limit, budget_chars=budget_chars, snapshot=True if plain_notes else "marked",
-                              today=today)
+        try:
+            records, unchanged = self._signed_records()
+        except (AttributeError, KeyError, TypeError):  # one odd old row must not cost the whole opening
+            records, unchanged = self._records(), None
+        superseded = self._superseded_ids(records)
+        for trusted in (unchanged, None):
+            eligible, stale_count = self._eligible(audience, project, records=records, unchanged=trusted)
+            result = self._retrieve("", project=project, audience=audience, statuses=("active", "waiting", "inbox"),
+                                    limit=limit, budget_chars=budget_chars, snapshot=True if plain_notes else "marked",
+                                    today=today, _verified=(eligible, stale_count, superseded))
+            delivered = {record["id"] for record in result["records"]}
+            if trusted is None or len(self._eligible(
+                    audience, project, records=[r for r in records if r["id"] in delivered])[0]) == len(delivered):
+                return result
 
     def due_tasks_context(self, audience="internal", budget_chars=1500, limit=5, project=None, today=None):
         """Bounded due task snapshot when ambient snapshot is skipped."""
@@ -2798,7 +2825,8 @@ class MemoryStore:
             raise ValueError("invalid audience")
         today_iso = str(today)[:10] if today else date.today().isoformat()
         with self._connect() as db:
-            rows = db.execute("SELECT payload FROM records WHERE payload LIKE '%\"due_at\"%' ORDER BY id")
+            # Written as in sync's index records_dates; any other spelling reads the whole table.
+            rows = db.execute("""SELECT payload FROM records WHERE instr(payload, '"due_at"') > 0 ORDER BY id""")
             records = [json.loads(row[0]) for row in rows]
         records = [record for record in records if is_due_task(record, today_iso)]
         # Most openings have no due task: do not decode the whole index on that path.
@@ -2827,15 +2855,22 @@ class MemoryStore:
         # Other records (ingest): every writer stores _json() payloads, so a matching
         # source contains the name exactly as _json() serializes it (Unicode, escapes).
         # Both are supersets of the matches; anything unusual keeps the full scan.
+        # A named folder in a certified index needs neither: its paths are looked up as they are.
         needles = list(dict.fromkeys(_json(name)[1:-1] for name in source_names))
         wanted = set(source_names)
         with self._connect() as db:
+            exact = source_directory is not None and len(wanted) <= 128 and _certified_map(db)
             try:
-                owned = db.execute("SELECT id, source FROM markdown_sources").fetchall()
+                owned = [] if exact else db.execute("SELECT id, source FROM markdown_sources").fetchall()
             except sqlite3.OperationalError:
                 owned = None  # a store that never synced Markdown has no ownership table
             ids = None if owned is None else sorted(id for id, source in owned if Path(source).name in wanted)
-            if ids is None or len(needles) > 128 or len(ids) > 512:
+            if exact:
+                prefix = "" if source_directory == "." else source_directory + "/"
+                query = ("SELECT payload FROM records WHERE id IN (SELECT id FROM markdown_sources WHERE source IN ("
+                         + ",".join("?" * len(wanted)) + ")) ORDER BY id")
+                params = [prefix + name for name in wanted]
+            elif ids is None or len(needles) > 128 or len(ids) > 512:
                 query, params = "SELECT payload FROM records ORDER BY id", ()
             else:
                 other = "id NOT IN (SELECT id FROM markdown_sources) AND (" + (
@@ -3373,6 +3408,9 @@ class MemoryStore:
     def _superseded_ids(self, records=None):
         """Ids retired by any trusted record, not only by the ones this reader may see (#201)."""
         if records is None:
+            with self._connect() as db:
+                if _certified_map(db) == "independent":
+                    return set()  # sync looked at every record, the private ones too
             records = self._records()
         # Common case: there is no edge to resolve. Avoid constructing path/name
         # maps or rechecking trust for the entire vault. Even one hidden or stale
