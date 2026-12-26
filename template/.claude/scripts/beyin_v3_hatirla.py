@@ -222,7 +222,8 @@ def still_current(vault, state, result, engine=None):
         return False
     return bool(result.get('surum')) and any(
         record.get('source') == result.get('kaynak') and record.get('source_sha256') == result['surum']
-        and record.get('revision') == result.get('revizyon') for record in eligible)
+        and record.get('revision') == result.get('revizyon') and engine._status_allowed(record, None)
+        for record in eligible)
 
 
 def log_path(state):
