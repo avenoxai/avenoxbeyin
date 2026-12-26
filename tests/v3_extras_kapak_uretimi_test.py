@@ -691,6 +691,24 @@ class ApiPathTest(Base):
             self.assertIn('name="image[]"; filename="ref.png"', post["body"])
             self.assertIn("gpt-image-2.6-flare", post["body"])
 
+    def test_multipart_sanitizes_header_injection_in_filename_and_name(self):
+        ref = self.tmp / "ref.png"
+        ref.write_bytes(png_bytes(8, 8))
+        evil_name = 'ref\r\nX-Injected: yes\r\n\r\n"\\a\x00\x1f\x7f.png'
+        evil_field = 'f\r\nX-Field: yes"\\\x00'
+        with mock.patch.object(Path, "name", new_callable=mock.PropertyMock, return_value=evil_name):
+            body, content_type = uret.multipart([(evil_field, "val")], [(evil_field, ref)])
+        self.assertTrue(content_type.startswith("multipart/form-data; boundary="))
+        self.assertNotIn(b"\r\nX-Injected: yes", body)
+        self.assertNotIn(b"\r\nX-Field: yes", body)
+        dispositions = [line.rstrip(b"\r") for line in re.findall(rb"^Content-Disposition: .*$", body, flags=re.MULTILINE)]
+        self.assertEqual(len(dispositions), 2)
+        for line in dispositions:
+            self.assertNotRegex(line, rb"[\x00-\x1f\x7f\\]")
+        self.assertIn(b'filename="ref__X-Injected: yes______a___.png"', dispositions[1])
+        self.assertIn(b'name="f__X-Field: yes___"', dispositions[0])
+        self.assertIn(b'name="f__X-Field: yes___"', dispositions[1])
+
     def test_invalid_key_stops_the_batch_and_is_never_echoed(self):
         masked = "Incorrect API key provided: s" + "k-proj-abc1234567890xyz. You can find your key..."
         with FakeApi() as api:

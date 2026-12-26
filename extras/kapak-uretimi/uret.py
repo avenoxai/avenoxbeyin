@@ -867,18 +867,22 @@ def api_url_dogrula(base):
     die('API adresi https olmalı (http yalnız bu makinedeki yerel test sunucusu için: localhost, 127.0.0.1 ya da [::1])')
 
 
+def _multipart_ad(value):
+    return re.sub(r'["\\\r\n\x00-\x1f\x7f]', '_', str(value))
+
+
 def multipart(fields, files):
     boundary = uuid.uuid4().hex
     parts = []
     for name, value in fields:
-        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'.encode()
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{_multipart_ad(name)}"\r\n\r\n'.encode()
                      + str(value).encode('utf-8') + b'\r\n')
     for name, path in files:
         data = Path(path).read_bytes()
         # Tür içerikten: .jfif, uzantısız ya da yanlış uzantılı görsel yanlış türle gidince API reddeder.
         kind = gorsel_turu(data) or 'application/octet-stream'
-        filename = Path(path).name.replace('"', '_')
-        head = (f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; filename="{filename}"\r\n'
+        filename = _multipart_ad(Path(path).name)
+        head = (f'--{boundary}\r\nContent-Disposition: form-data; name="{_multipart_ad(name)}"; filename="{filename}"\r\n'
                 f'Content-Type: {kind}\r\n\r\n')
         parts.append(head.encode('utf-8') + data + b'\r\n')
     parts.append(f'--{boundary}--\r\n'.encode())
