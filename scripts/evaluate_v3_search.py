@@ -130,7 +130,17 @@ def rerank_candidates(query: str, candidates: List[Dict[str, Any]], runtime: Any
     return [x[3] for x in scored]
 
 
-MODES = ("explicit", "non_strict", "non_strict_no_daily", "strict", "reranked", "context")
+DEFAULT_MODES = ("non_strict", "non_strict_no_daily", "strict", "reranked", "context")
+MODES = ("explicit", *DEFAULT_MODES)
+
+
+def recall(ranks: List[Optional[int]], reciprocals: List[float]) -> Dict[str, float]:
+    """Recall@1, @3, @5 and MRR of one set of cases."""
+    count = len(ranks)
+    metrics = {f"recall_at_{top}": round(sum(bool(rank and rank <= top) for rank in ranks) / count, 3) if count else 0.0
+               for top in (1, 3, 5)}
+    metrics["mrr"] = round(sum(reciprocals) / count, 3) if count else 0.0
+    return metrics
 
 
 def evaluate_mode(store, cases: List[Dict[str, Any]], mode: str, limit: int = 10, runtime: Any = None) -> Dict[str, Any]:
@@ -138,19 +148,6 @@ def evaluate_mode(store, cases: List[Dict[str, Any]], mode: str, limit: int = 10
     runtime = runtime or load_runtime()
     timings: List[float] = []
     case_results: List[Dict[str, Any]] = []
-
-    category_stats: Dict[str, Dict[str, Any]] = {}
-    for case in cases:
-        cat = case.get("category", "unclassified")
-        if cat not in category_stats:
-            category_stats[cat] = {
-                "count": 0,
-                "r1": 0,
-                "r3": 0,
-                "r5": 0,
-                "reciprocal_ranks": [],
-                "misses": []
-            }
 
     for case in cases:
         query = case["query"]
@@ -191,64 +188,36 @@ def evaluate_mode(store, cases: List[Dict[str, Any]], mode: str, limit: int = 10
         if target_id in retrieved_ids:
             rank = retrieved_ids.index(target_id) + 1
 
-        reciprocal_rank = 1.0 / rank if rank else 0.0
-        hit_1 = 1 if rank == 1 else 0
-        hit_3 = 1 if (rank and rank <= 3) else 0
-        hit_5 = 1 if (rank and rank <= 5) else 0
-
-        # Track category stats
-        category_stats[category]["count"] += 1
-        category_stats[category]["r1"] += hit_1
-        category_stats[category]["r3"] += hit_3
-        category_stats[category]["r5"] += hit_5
-        category_stats[category]["reciprocal_ranks"].append(reciprocal_rank)
-
         top_id = retrieved_ids[0] if retrieved_ids else None
         top_title = records[0].get("title", "") if records else None
         top_source = records[0].get("source", "") if records else None
 
-        case_res = {
+        case_results.append({
             "case_id": case["id"],
             "query": query,
             "category": category,
             "target_id": target_id,
             "rank": rank,
-            "reciprocal_rank": round(reciprocal_rank, 4),
+            "reciprocal_rank": round(1.0 / rank, 4) if rank else 0.0,
             "top_retrieved_id": top_id,
             "top_retrieved_title": top_title,
             "top_retrieved_source": top_source,
             "elapsed_ms": round(elapsed_ms, 2)
-        }
-        case_results.append(case_res)
-
-        if rank != 1:
-            category_stats[category]["misses"].append(case_res)
-
-    total_cases = len(cases)
-    total_r1 = sum(c["rank"] == 1 for c in case_results)
-    total_r3 = sum(bool(c["rank"] and c["rank"] <= 3) for c in case_results)
-    total_r5 = sum(bool(c["rank"] and c["rank"] <= 5) for c in case_results)
-    mrr = sum(c["reciprocal_rank"] for c in case_results) / total_cases if total_cases else 0.0
+        })
 
     cat_breakdown = {}
-    for cat, stats in sorted(category_stats.items()):
-        c_count = stats["count"]
+    for cat in sorted({c["category"] for c in case_results}):
+        ranks = [c["rank"] for c in case_results if c["category"] == cat]
         cat_breakdown[cat] = {
-            "count": c_count,
-            "recall_at_1": round(stats["r1"] / c_count, 3) if c_count else 0.0,
-            "recall_at_3": round(stats["r3"] / c_count, 3) if c_count else 0.0,
-            "recall_at_5": round(stats["r5"] / c_count, 3) if c_count else 0.0,
-            "mrr": round(sum(stats["reciprocal_ranks"]) / c_count, 3) if c_count else 0.0,
-            "miss_count": len(stats["misses"])
+            "count": len(ranks),
+            **recall(ranks, [1.0 / rank if rank else 0.0 for rank in ranks]),
+            "miss_count": sum(rank != 1 for rank in ranks)
         }
 
     return {
         "mode": mode,
-        "total_cases": total_cases,
-        "recall_at_1": round(total_r1 / total_cases, 3) if total_cases else 0.0,
-        "recall_at_3": round(total_r3 / total_cases, 3) if total_cases else 0.0,
-        "recall_at_5": round(total_r5 / total_cases, 3) if total_cases else 0.0,
-        "mrr": round(mrr, 3),
+        "total_cases": len(cases),
+        **recall([c["rank"] for c in case_results], [c["reciprocal_rank"] for c in case_results]),
         "median_latency_ms": percentile(timings, 0.50),
         "p95_latency_ms": percentile(timings, 0.95),
         "categories": cat_breakdown,
@@ -260,7 +229,7 @@ def evaluate(fixture_path: Optional[Path] = None, limit: int = 10, modes: Option
     """Execute complete benchmark across requested modes."""
     fixture, digest = read_fixture(fixture_path)
     runtime = load_runtime()
-    modes = modes or ["non_strict", "non_strict_no_daily", "strict", "reranked", "context"]
+    modes = modes or DEFAULT_MODES
 
     with tempfile.TemporaryDirectory(prefix="beyin-search-bench-") as tmp:
         store, cold_index_ms = seed_store(runtime, Path(tmp), fixture)
@@ -286,10 +255,7 @@ def format_markdown(report: Dict[str, Any]) -> str:
     lines.append("# V3 Search Benchmark Report (Issue #94)")
     lines.append("")
     lines.append(f"- **Corpus**: {report['corpus_records']} sanitized technical records")
-    cat_count = report.get("benchmark_categories")
-    if cat_count is None:
-        cat_count = max((len(m.get("categories", {})) for m in report.get("modes", {}).values()), default=0)
-    lines.append(f"- **Test Cases**: {report['benchmark_cases']} queries across {cat_count} failure/salience categories")
+    lines.append(f"- **Test Cases**: {report['benchmark_cases']} queries across {report['benchmark_categories']} failure/salience categories")
     lines.append(f"- **Cold Ingestion Time**: `{report['cold_index_ms']} ms` (SQLite store init & tokenization)")
     lines.append(f"- **Fixture SHA-256**: `{report['fixture_digest'][:16]}...`")
     lines.append("")
@@ -341,36 +307,23 @@ def format_markdown(report: Dict[str, Any]) -> str:
             lines.append(f"| `{cat}` | {stats['count']} | **{stats['recall_at_1']:.1%}** | {stats['recall_at_3']:.1%} | {stats['recall_at_5']:.1%} | {stats['mrr']:.3f} | {stats['miss_count']} | {desc} |")
         lines.append("")
 
-    # Detailed Misses Section for non_strict
-    if "non_strict" in report["modes"]:
-        non_strict_data = report["modes"]["non_strict"]
-        misses = [c for c in non_strict_data["case_results"] if c["rank"] != 1]
-        lines.append(f"## {section_idx}. Standard Search (`strict=False`) Sub-optimal Rankings (Where current search fails)")
+    # The standard search lists its misses even when there are none.
+    for mode, heading, source_column in (
+            ("non_strict", "Standard Search (`strict=False`) Sub-optimal Rankings (Where current search fails)", "Distractor Source"),
+            ("reranked", "Field-Weighted Reranked Sub-optimal Rankings", "Winner Source")):
+        misses = [c for c in report["modes"].get(mode, {}).get("case_results", []) if c["rank"] != 1]
+        if mode not in report["modes"] or (mode == "reranked" and not misses):
+            continue
+        lines.append(f"## {section_idx}. {heading}")
         section_idx += 1
         lines.append("")
-        lines.append("| Case ID | Category | Query | Target Doc | Actual Rank | Top Returned Doc (Winner) | Distractor Source |")
+        lines.append(f"| Case ID | Category | Query | Target Doc | Actual Rank | Top Returned Doc (Winner) | {source_column} |")
         lines.append("|---|---|---|---|:---:|---|---|")
         for m in misses:
             rank_str = str(m["rank"]) if m["rank"] else "Not Found"
             source_str = f"`{m['top_retrieved_source']}`" if m.get("top_retrieved_source") else "-"
             lines.append(f"| `{m['case_id']}` | `{m['category']}` | *{m['query']}* | `{m['target_id']}` | **{rank_str}** | `{m['top_retrieved_id']}` ({m['top_retrieved_title']}) | {source_str} |")
         lines.append("")
-
-    # Detailed Misses Section for reranked if present
-    if "reranked" in report["modes"]:
-        reranked_data = report["modes"]["reranked"]
-        reranked_misses = [c for c in reranked_data["case_results"] if c["rank"] != 1]
-        if reranked_misses:
-            lines.append(f"## {section_idx}. Field-Weighted Reranked Sub-optimal Rankings")
-            section_idx += 1
-            lines.append("")
-            lines.append("| Case ID | Category | Query | Target Doc | Actual Rank | Top Returned Doc (Winner) | Winner Source |")
-            lines.append("|---|---|---|---|:---:|---|---|")
-            for m in reranked_misses:
-                rank_str = str(m["rank"]) if m["rank"] else "Not Found"
-                source_str = f"`{m['top_retrieved_source']}`" if m.get("top_retrieved_source") else "-"
-                lines.append(f"| `{m['case_id']}` | `{m['category']}` | *{m['query']}* | `{m['target_id']}` | **{rank_str}** | `{m['top_retrieved_id']}` ({m['top_retrieved_title']}) | {source_str} |")
-            lines.append("")
 
     return "\n".join(lines)
 
@@ -379,7 +332,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--fixture", type=Path, default=DEFAULT_FIXTURE, help="Path to benchmark fixture JSON")
     parser.add_argument("--limit", type=int, default=10, help="Retrieval candidate limit")
-    parser.add_argument("--modes", nargs="+", choices=MODES, default=["non_strict", "non_strict_no_daily", "strict", "reranked", "context"], help="Modes to evaluate")
+    parser.add_argument("--modes", nargs="+", choices=MODES, default=list(DEFAULT_MODES), help="Modes to evaluate")
     parser.add_argument("--json", action="store_true", help="Output machine-readable JSON")
     args = parser.parse_args()
 

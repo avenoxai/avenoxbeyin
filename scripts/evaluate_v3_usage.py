@@ -304,92 +304,107 @@ class Scope:
         self.names = collections.defaultdict(row)
 
 
-def _record_context_items(items, event, prompt, position, scope, injections, injected):
-    synthetic = False
-    if event == 'UserPromptSubmit':
-        if prompt is None:
-            scope.counts['contexts_without_prompt'] += 1
-        synthetic = prompt is not None and synthetic_turn(prompt)
-    label = 'UserPromptSubmit_synthetic' if synthetic else event
-    scope.counts['contexts_' + label] += 1
-    if not any(item[0] == 'ranked' for item in items):
-        scope.counts['contexts_without_ranked_sources_' + label] += 1
-    for item_kind, source, detail in items:
-        injected.add(source)
-        if synthetic:
-            keys = ['synthetic_turns']
-        elif item_kind == 'ranked':
-            keys = ['ranked', 'ranked.' + event, 'ranked.rank_' + (str(detail) if detail <= 3 else '4+')]
-        elif item_kind == 'companion':
-            name = posixpath.basename(source)
-            keys = ['companion.' + detail, f'companion.{detail}.{name}']
-        else:
-            keys = [{'map': 'knowledge_map', 'receipt': 'latest_receipt'}[item_kind]]
-        injections.append((position, keys, source))
+class Session:
+    """What one transcript injected and opened so far, for the Claude Code and the Hermes reader."""
 
+    def __init__(self, roots, scope, errors):
+        self.roots, self.scope, self.errors = roots, scope, errors
+        self.position = 0
+        self.injections = []  # (position, row keys, source)
+        self.last = {'read_grep': {}, 'with_shell': {}}  # source -> last open position
+        self.last_note_read = {}
+        self.injected = set()
+        self.has_context = False
+        scope.counts['transcripts'] += 1
 
-def _record_shell_command(command, roots, cwd, powershell, position, scope, last_note_read, injected):
-    scope.counts['shell_commands'] += 1
-    attempted = note_read_source(command, roots, cwd, powershell=powershell)
-    if attempted is not None:
-        last_note_read[attempted] = position
-        scope.counts['note_read_attempts'] += 1
-        return None
-    if WRITE.search(command):
-        scope.counts['shell_commands_write_excluded'] += 1
-        return None
-    opened = set()
-    moves = CHANGES_DIR.search(command) is not None
-    for token in shell_paths(command, powershell=powershell):
-        relative = roots.relative(token, cwd)
-        tail = clean_source(token)
-        # Inside the vault, or after a cd in the same command, a file may be named by its tail
-        # only: match sources injected so far by whole path components, and then do not also
-        # count the cwd-joined guess. An absolute path names exactly one file.
-        matches = set() if ABSOLUTE.match(tail) or (relative is None and not moves) else \
-            {s for s in injected if s == tail or s.endswith('/' + tail)}
-        if relative is not None and (relative in injected or not matches):
-            opened.add(relative)
-        opened |= matches
-    return opened
+    def context(self, items, event, prompt):
+        scope = self.scope
+        self.has_context = True
+        synthetic = False
+        if event == 'UserPromptSubmit':
+            if prompt is None:
+                scope.counts['contexts_without_prompt'] += 1
+            synthetic = prompt is not None and synthetic_turn(prompt)
+        label = 'UserPromptSubmit_synthetic' if synthetic else event
+        scope.counts['contexts_' + label] += 1
+        if not any(item[0] == 'ranked' for item in items):
+            scope.counts['contexts_without_ranked_sources_' + label] += 1
+        for item_kind, source, detail in items:
+            self.injected.add(source)
+            if synthetic:
+                keys = ['synthetic_turns']
+            elif item_kind == 'ranked':
+                keys = ['ranked', 'ranked.' + event, 'ranked.rank_' + (str(detail) if detail <= 3 else '4+')]
+            elif item_kind == 'companion':
+                name = posixpath.basename(source)
+                keys = ['companion.' + detail, f'companion.{detail}.{name}']
+            else:
+                keys = [{'map': 'knowledge_map', 'receipt': 'latest_receipt'}[item_kind]]
+            self.injections.append((self.position, keys, source))
 
+    def read(self, path, cwd, *, search):
+        """A read of one file, or a search whose path is one note."""
+        relative = self.roots.relative(path, cwd)
+        if relative is not None and (not search or relative.lower().endswith('.md')):
+            self._opened({relative}, ('read_grep', 'with_shell'))
 
-def _record_opened(opened, bounds, position, has_context, injected, last, scope):
-    for relative in opened:
-        for bound in bounds:
-            last[bound][relative] = position
-        if is_note(relative):
+    def shell(self, command, cwd, *, powershell=False):
+        if not isinstance(command, str):
+            self.errors['unrecognized_tool_inputs'] += 1
+            return
+        counts, roots = self.scope.counts, self.roots
+        counts['shell_commands'] += 1
+        attempted = note_read_source(command, roots, cwd, powershell=powershell)
+        if attempted is not None:
+            self.last_note_read[attempted] = self.position
+            counts['note_read_attempts'] += 1
+            return
+        if WRITE.search(command):
+            counts['shell_commands_write_excluded'] += 1
+            return
+        opened = set()
+        moves = CHANGES_DIR.search(command) is not None
+        for token in shell_paths(command, powershell=powershell):
+            relative = roots.relative(token, cwd)
+            tail = clean_source(token)
+            # Inside the vault, or after a cd in the same command, a file may be named by its tail
+            # only: match sources injected so far by whole path components, and then do not also
+            # count the cwd-joined guess. An absolute path names exactly one file.
+            matches = set() if ABSOLUTE.match(tail) or (relative is None and not moves) else \
+                {s for s in self.injected if s == tail or s.endswith('/' + tail)}
+            if relative is not None and (relative in self.injected or not matches):
+                opened.add(relative)
+            opened |= matches
+        self._opened(opened, ('with_shell',))
+
+    def _opened(self, opened, bounds):
+        for relative in opened:
             for bound in bounds:
-                scope.note_opens[bound] += 1
-            if has_context and relative not in injected:
-                for bound in bounds:
-                    scope.unsuggested[bound][relative] += 1
+                self.last[bound][relative] = self.position
+                if is_note(relative):
+                    self.scope.note_opens[bound] += 1
+                    if self.has_context and relative not in self.injected:
+                        self.scope.unsuggested[bound][relative] += 1
 
-
-def _finalize_injections(injections, last, last_note_read, scope):
-    for position, keys, source in injections:
-        strict = last['read_grep'].get(source, 0) > position
-        broad = last['with_shell'].get(source, 0) > position
-        for target in [scope.rows[key] for key in keys] + [scope.names[source]]:
-            target['suggested'] += 1
-            target['opened_read_grep'] += strict
-            target['opened_with_shell'] += broad
-            target['attempted_note_read'] += last_note_read.get(source, 0) > position
+    def finish(self):
+        self.scope.counts['transcripts_with_v3_context'] += self.has_context
+        for position, keys, source in self.injections:
+            strict = self.last['read_grep'].get(source, 0) > position
+            broad = self.last['with_shell'].get(source, 0) > position
+            for target in [self.scope.rows[key] for key in keys] + [self.scope.names[source]]:
+                target['suggested'] += 1
+                target['opened_read_grep'] += strict
+                target['opened_with_shell'] += broad
+                target['attempted_note_read'] += self.last_note_read.get(source, 0) > position
 
 
 def analyse(path, roots, scope, errors):
     """Stream one transcript; update scope counters in place."""
-    injections = []  # (position, row keys, source)
-    last = {'read_grep': {}, 'with_shell': {}}  # source -> last open position
-    last_note_read = {}
-    injected = set()
-    has_context = False
+    session = Session(roots, scope, errors)
     prompt = None
-    position = 0
-    scope.counts['transcripts'] += 1
     with open(path, encoding='utf-8', errors='replace') as handle:
         for line in handle:
-            position += 1
+            session.position += 1
             if not ('hook_additional_context' in line or 'tool_use' in line or '"user"' in line):
                 continue
             try:
@@ -418,8 +433,7 @@ def analyse(path, roots, scope, errors):
                     if items is None or event not in EVENTS:
                         errors['unrecognized_contexts'] += 1
                         continue
-                    has_context = True
-                    _record_context_items(items, event, prompt, position, scope, injections, injected)
+                    session.context(items, event, prompt)
                 continue
             if kind == 'user':
                 message = record.get('message')
@@ -450,27 +464,11 @@ def analyse(path, roots, scope, errors):
                 if not isinstance(data, dict):
                     errors['unrecognized_tool_inputs'] += 1
                     continue
-                opened = set()
                 if name in READ_TOOLS:
-                    relative = roots.relative(data.get('file_path') if name == 'Read' else data.get('path'), cwd)
-                    if relative is not None and (name == 'Read' or relative.lower().endswith('.md')):
-                        opened.add(relative)
-                    bounds = ('read_grep', 'with_shell')
+                    session.read(data.get('file_path' if name == 'Read' else 'path'), cwd, search=name == 'Grep')
                 else:
-                    command = data.get('command')
-                    if not isinstance(command, str):
-                        errors['unrecognized_tool_inputs'] += 1
-                        continue
-                    shell_opened = _record_shell_command(command, roots, cwd, name == 'PowerShell',
-                                                         position, scope, last_note_read, injected)
-                    if shell_opened is None:
-                        continue
-                    opened |= shell_opened
-                    bounds = ('with_shell',)
-                _record_opened(opened, bounds, position, has_context, injected, last, scope)
-    if has_context:
-        scope.counts['transcripts_with_v3_context'] += 1
-    _finalize_injections(injections, last, last_note_read, scope)
+                    session.shell(data.get('command'), cwd, powershell=name == 'PowerShell')
+    session.finish()
 
 
 def rate(part, whole):
@@ -526,8 +524,6 @@ def scope_report(scope, names):
 
 def _decode_hermes_content(raw):
     """Decode a Hermes messages.content / api_content column to plain text."""
-    if raw is None:
-        return None
     if not isinstance(raw, str):
         return None
     if raw.startswith(HERMES_CONTENT_JSON_PREFIX):
@@ -536,10 +532,8 @@ def _decode_hermes_content(raw):
         except ValueError:
             return raw
         if isinstance(parsed, list):
-            parts = [item.get('text') for item in parsed
-                     if isinstance(item, dict) and item.get('type') == 'text' and isinstance(item.get('text'), str)]
-            return '\n\n'.join(parts)
-        return raw
+            return '\n\n'.join(item['text'] for item in parsed if isinstance(item, dict) and item.get('type') == 'text'
+                               and isinstance(item.get('text'), str))
     return raw
 
 
@@ -564,20 +558,14 @@ def _verify_hermes_schema(conn):
 def _analyse_hermes_session(conn, session_row, roots, scope, errors):
     session_id = session_row['id']
     cwd = session_row['cwd'] if isinstance(session_row['cwd'], str) and session_row['cwd'].strip() else None
-    injections = []
-    last = {'read_grep': {}, 'with_shell': {}}
-    last_note_read = {}
-    injected = set()
-    has_context = False
-    position = 0
-    scope.counts['transcripts'] += 1
+    session = Session(roots, scope, errors)
     rows = conn.execute(
         'SELECT id, role, content, tool_calls, timestamp, active, compacted, api_content '
         'FROM messages WHERE session_id = ? AND (active = 1 OR compacted = 1) ORDER BY id',
         (session_id,),
     )
     for row in rows:
-        position += 1
+        session.position += 1
         role = row['role']
         if role not in HERMES_KNOWN_ROLES:
             errors['unrecognized_records'] += 1
@@ -592,11 +580,10 @@ def _analyse_hermes_session(conn, session_row, roots, scope, errors):
             if items is None:
                 errors['unrecognized_contexts'] += 1
                 continue
-            has_context = True
             start = text.find(MARKER)
             event = 'SessionStart' if 'companion protocol' in text[start:start + 200] else 'UserPromptSubmit'
             prompt = {'prompt': content_text} if content_text is not None else None
-            _record_context_items(items, event, prompt, position, scope, injections, injected)
+            session.context(items, event, prompt)
             continue
         if role != 'assistant' or not row['tool_calls']:
             continue
@@ -631,29 +618,12 @@ def _analyse_hermes_session(conn, session_row, roots, scope, errors):
             if not isinstance(data, dict):
                 errors['unrecognized_tool_inputs'] += 1
                 continue
-            opened = set()
-            if name in ('read_file', 'search_files'):
-                relative = roots.relative(data.get('path'), cwd)
-                if relative is not None and (name == 'read_file' or relative.lower().endswith('.md')):
-                    opened.add(relative)
-                bounds = ('read_grep', 'with_shell')
-            else:
-                command = data.get('command')
-                if not isinstance(command, str):
-                    errors['unrecognized_tool_inputs'] += 1
-                    continue
+            if name == 'terminal':
                 workdir = data.get('workdir')
-                cmd_cwd = workdir if isinstance(workdir, str) and workdir.strip() else cwd
-                shell_opened = _record_shell_command(command, roots, cmd_cwd, False,
-                                                      position, scope, last_note_read, injected)
-                if shell_opened is None:
-                    continue
-                opened |= shell_opened
-                bounds = ('with_shell',)
-            _record_opened(opened, bounds, position, has_context, injected, last, scope)
-    if has_context:
-        scope.counts['transcripts_with_v3_context'] += 1
-    _finalize_injections(injections, last, last_note_read, scope)
+                session.shell(data.get('command'), workdir if isinstance(workdir, str) and workdir.strip() else cwd)
+            else:
+                session.read(data.get('path'), cwd, search=name == 'search_files')
+    session.finish()
 
 
 # The copy of state.db and its -wal together: larger databases are skipped, not copied.
@@ -670,6 +640,12 @@ class HermesSnapshotUnstable(Exception):
     pass
 
 
+def _hermes_open(path):
+    """Open for reading; never follow a link or wait for a pipe."""
+    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    return open(os.open(path, flags), 'rb')
+
+
 def _hermes_mark(path):
     """Identity, size, mtime and header bytes of one file, or None when it does not exist."""
     try:
@@ -678,8 +654,7 @@ def _hermes_mark(path):
         return None
     if not stat.S_ISREG(info.st_mode):
         raise OSError('not a regular file')
-    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
-    with open(os.open(path, flags), 'rb') as stream:
+    with _hermes_open(path) as stream:
         header = stream.read(100)  # the database header, or the WAL header and first frame header
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, header
 
@@ -698,8 +673,7 @@ def _hermes_copy_once(db_path, copied):
             raise
         if not stat.S_ISREG(info.st_mode):
             raise OSError('not a regular file')
-        flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
-        with open(os.open(source, flags), 'rb') as stream, open(target, 'xb') as out:
+        with _hermes_open(source) as stream, open(target, 'xb') as out:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 raise OSError('not a regular file')
             while chunk := stream.read(1 << 20):
