@@ -1960,7 +1960,17 @@ def _link_topic(query, terms=frozenset()):
     return query, frozenset()
 
 
-_ATTACHED_CASE = _pattern(r"(?<=[a-z0-9])['’](?:[dt][ae]n?|y?[aeiu]|n?[iu]n|y?l[ae])\b(?![.-][a-z0-9])")
+_ATTACHED_CASE = _pattern(
+    r"(?<=[a-z0-9])['’](?:"
+    r"[dt][ae]ki(?:n[aei]|nd[ae]n?|ler(?:i(?:n(?:d[ae]n?|e|i)?)?)?)?"
+    r"|[dt][ae]n[dt][iu]r"
+    r"|s[iu](?:n[iu]n|n[aeiu]|nd[ae]n?|yl[ae])?"
+    r"|[dt][ae]n?"
+    r"|y?[aeiu]"
+    r"|n?[iu]n"
+    r"|y?l[ae]"
+    r")\b(?![.-][a-z0-9])"
+)
 
 
 _LONG_NAME_CASE = re.compile(r"(?<=[a-z0-9]{3})" + _ATTACHED_CASE.pattern.partition(")")[2])  # not A'la, Ta'un
