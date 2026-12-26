@@ -2673,6 +2673,8 @@ class MemoryStore:
             record["updated_at"] = written  # `20.12.2026` as text sorts before every ISO date
         if (due := iso_date_text(record.get("due_at"))) is not None:
             record["due_at"] = due  # every reader of the index compares ISO text; the note keeps its own
+        if (created := iso_date_text(record.get("created_at"))) is not None:
+            record["created_at"] = created  # keep draft ordering and display consistent with updated_at/due_at
         for field in ("project", "kind", "status", "updated_at"):
             # Obsidian writes a property nobody filled in as "project:": unset, not a wrong type.
             if field in record and record[field] is None:
