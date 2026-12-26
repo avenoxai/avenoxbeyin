@@ -19,11 +19,11 @@ index 65115afdd68c83cb7b2cfb0a9095e1f7a2d12d91..6faa5b3db9f9ed1d02ec2062d8f843a2
          def scalar(raw):
              raw = re.split(r'\s#', raw.strip(), maxsplit=1)[0].strip()
 diff --git a/tests/v3_yakala_ajan_test.py b/tests/v3_yakala_ajan_test.py
-index a677eac3921fe216d6eba31440b1fa43dd36fd99..cc4f0f408a6abec2deb4b439c2e83764d7efab66 100644
+index a677eac3921fe216d6eba31440b1fa43dd36fd99..482c909e048e1d9d466c9fd3b777ca63e06f740e 100644
 --- a/tests/v3_yakala_ajan_test.py
 +++ b/tests/v3_yakala_ajan_test.py
-@@ -1345,6 +1345,15 @@ class AgentRecoveryTest(AgentFiles):
-         self.assertEqual(yakala._agent_load_job(self.vault, self.state, next_job['id'])['state'], 'approval_required')
+@@ -2693,6 +2693,15 @@ class FakeAgentResponse:
+         self.closed = True
  
  
 +class AgentPrivateJsonHeaderTest(AgentFiles):
@@ -35,6 +35,6 @@ index a677eac3921fe216d6eba31440b1fa43dd36fd99..cc4f0f408a6abec2deb4b439c2e83764
 +                yakala._agent_read_note(note)
 +
 +
- class AgentFinalizationTest(AgentFiles):
-     TRACK = b'ID3\x04\0\0\0\0\0\0a deterministic public test track'
- 
+ class AgentBridgeNetworkTest(unittest.TestCase):
+     def run_get(self, responses, url='https://example.com/page', answers=None, **kwargs):
+         sockets, requests, tls_hosts = [], [], []
