@@ -719,6 +719,8 @@ def _iter_candidates(state, session, status, scope, since, *, strict, include_cl
                     continue
                 try:
                     item = json.loads(line)
+                    if not isinstance(item, dict):
+                        continue
                     if not _matches_session(item, target_sess, include_cli_fallback=include_cli_fallback):
                         continue
                     if status and item.get("status") != status:
