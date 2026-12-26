@@ -1153,6 +1153,19 @@ class SourceSyncTest(unittest.TestCase):
         self.assertEqual(self.module.rewrite_header(text, body, dict(metadata, tags=['c'])),
                          '---\n# sözleşme 2027\ntags: ["c"]\ntitle: Kira\n---\n')
 
+    def test_a_text_block_of_several_paragraphs_moves_as_one(self):
+        for marker in ('|', '|-', '>-'):
+            for gap, above in (('', ''), ('\n', '# üst yorum\n')):
+                with self.subTest(marker=marker, above=above):
+                    text = (f'---\nid: t2\nkind: task\nnext_action: {marker}\n  İlk paragraf\n\n  # blok içi metin\n\n'
+                            f'  Son paragraf\n{gap}{above}status: open\n---\nGövde\n')
+                    metadata, body = self.module.parse(text)
+                    self.assertEqual(self.module.rewrite_header(text, body, dict(metadata, next_action='Yeni')),
+                                     f'---\nid: t2\nkind: task\nnext_action: "Yeni"\n{gap}{above}status: open\n---\n')
+                    del metadata['next_action']
+                    self.assertEqual(self.module.rewrite_header(text, body, metadata),
+                                     f'---\nid: t2\nkind: task\n{gap}{above}status: open\n---\n')
+
     def test_receipt_has_immutable_iso_created_at(self):
         self.write()
         self.engine.sync()

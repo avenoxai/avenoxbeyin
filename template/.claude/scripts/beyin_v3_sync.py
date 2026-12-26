@@ -910,8 +910,7 @@ def rewrite_header(text, body, wanted):
         inside = lambda i: i < end and re.match(r'[ \t]|-(?:\s|$)', lines[i])
         stop = at + 1
         if _BLOCK_START.fullmatch(lines[at].partition(':')[2].strip()):
-            while inside(stop):  # a # is text there
-                stop += 1
+            stop += len(_block_text(lines[:end], stop, False)[1])  # as the reader takes it: a # or a blank line is text
         else:
             while inside(after := _past_gap(lines, stop)):
                 stop = after + 1
