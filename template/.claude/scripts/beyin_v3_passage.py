@@ -1346,7 +1346,31 @@ _REQUEST_WORDS = frozenset("""
     hakkında konusunda ilgili notu notunu dosyası dosyasını güncelle düzelt
     geç geçelim devam edelim tarafında ilerle dener dene neydi nedir durumdayız
 """.split())
-_CASE_SUFFIX = frozenset('i ı u ü yi yı yu yü a e ya ye da de ta te dan den tan ten ın in un ün nın nin nun nün'.split())
+_CASE_SUFFIX = frozenset(
+    'i ı u ü yi yı yu yü ni nı nu nü a e ya ye na ne da de ta te nda nde '
+    'dan den tan ten ndan nden ın in un ün nın nin nun nün la le yla yle'.split()
+)
+
+
+def _folded_case_suffix(suffix):
+    """Fold a Turkish apostrophe suffix so İ/I/i/ı match case-insensitively."""
+    return unicodedata.normalize('NFC', suffix).replace('İ', 'i').replace('I', 'ı').lower()
+
+
+def _case_suffix_pattern():
+    """Longest-first Turkish case-insensitive alternation for _CASE_SUFFIX."""
+    def char_class(ch):
+        if ch in ('i', 'İ'):
+            return '[iİ]'
+        if ch in ('ı', 'I'):
+            return '[ıI]'
+        up, lo = ch.upper(), ch.lower()
+        return f'[{lo}{up}]' if up != lo else re.escape(ch)
+    return '|'.join(''.join(char_class(ch) for ch in item)
+                    for item in sorted(_CASE_SUFFIX, key=lambda item: (-len(item), item)))
+
+
+_CASE_SUFFIX_PATTERN = _case_suffix_pattern()
 
 
 def _requested_name(query):
@@ -1362,7 +1386,7 @@ def _requested_name(query):
         if lower in _REQUEST_WORDS and (word.islower() or word.istitle()):
             continue
         base, mark, suffix = word.replace('’', "'").partition("'")
-        if name is not None or not 2 <= len(base) <= 64 or (mark and suffix not in _CASE_SUFFIX):
+        if name is not None or not 2 <= len(base) <= 64 or (mark and _folded_case_suffix(suffix) not in _CASE_SUFFIX):
             return None
         # Acronyms, mixed-case names, letter/digit codes and inflected
         # proper nouns. A bare sentence-initial capital is insufficient.
@@ -1395,10 +1419,9 @@ def _named_request(index, candidates, query, terms, ignored, floor, adjustments)
     # A single word may mix precomposed and decomposed characters. Match
     # on the original text so all offsets still address the actual source.
     literal = ''.join(map(spelling, name))
-    suffix = '|'.join(sorted(_CASE_SUFFIX))
     left = r"""(?<![^\s(“"'‘\[`])"""
     right = r"""[.,:;!?…]{0,4}(?:$|[\s)\]”"`])"""
-    pattern = re.compile(left + literal + r"(?=(?:['’](?:" + suffix + r")?)?" + right + ")")
+    pattern = re.compile(left + literal + r"(?=(?:['’](?:" + _CASE_SUFFIX_PATTERN + r")?)?" + right + ")")
     owner = None
     for record in candidates:
         title = record.get('title')
@@ -1421,7 +1444,7 @@ def _named_request(index, candidates, query, terms, ignored, floor, adjustments)
         if record['id'] != owner:
             return None
         stop = min(end, start + 4096)
-        found = pattern.search(record['text'], start, stop + 12)  # include suffix and punctuation lookahead
+        found = pattern.search(record['text'], start, stop + 16)  # include suffix and punctuation lookahead
         return found if found and found.end() <= stop else None
 
     for rank, match in search(index, reduced, 1, floor, ignored=ignored, compounds=compounds,
