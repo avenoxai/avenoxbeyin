@@ -67,7 +67,7 @@ class TogetherTest(unittest.TestCase):
         plan = self.beyin('update', '--plan', '--package', package, '--rebind-state', '--human')
         self.assertIn(f'Kayıtlar bu klasöre bağlanacak: {old} -> {self.vault}', plan)
         done = self.beyin('update', '--package', package, '--rebind-state', '--human')
-        self.assertIn(f'Kayitlar bu klasore baglandi: {old} -> {self.vault}', done)
+        self.assertIn(f'Kayıtlar bu klasöre bağlandı: {old} -> {self.vault}', done)
         self.assertIn('kahve.md', self.beyin('context', 'kahve', '--human'))
         back = self.beyin('rollback', '--human', code=1)  # that backup would lead back to the old folder
         self.assertIn(old.as_posix(), back.replace('\\', '/'))
@@ -80,7 +80,7 @@ class TogetherTest(unittest.TestCase):
         agents.write_text(text.replace(first, first + ' Benim cümlem.'), encoding='utf-8', newline='\n')
         package = build_package(self.root / 'paket.zip', VERSION, self.env)
         done = self.beyin('update', '--package', package, '--restore-changed', '--human')
-        self.assertIn('Kurulumdaki haline dondu: AGENTS.md', done)
+        self.assertIn('Kurulumdaki haline döndü: AGENTS.md', done)
         folder = Path(done.split('hali duruyor: ', 1)[1].splitlines()[0])
         self.assertIn('Benim cümlem.', (folder / 'AGENTS.md').read_text(encoding='utf-8'))
         self.assertNotIn('Benim cümlem.', agents.read_text(encoding='utf-8'))

@@ -142,7 +142,7 @@ class UpdateAfterStepsTest(unittest.TestCase):
         ]
         result = {'status': 'updated', 'from_version': '3.0.0', 'version': '3.0.1', 'after_update_steps': steps}
         output = beyin_entry.human_result(result, 'update')
-        self.assertIn('Guncelleme sonrasi adimlar:', output)
+        self.assertIn('Güncelleme sonrası adımlar:', output)
         self.assertIn('Run migration command (python3 migrate.py)', output)
         self.assertIn('Check docs', output)
 

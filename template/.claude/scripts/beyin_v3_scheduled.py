@@ -62,6 +62,7 @@ STATUSES = ('ok', 'needs_attention', 'error')
 ISSUE_LABELS = (('sync_conflict', 'sync cakismasi'), ('sync_degraded', 'sync uyarisi'),
                 ('hook', 'hook uyarisi'), ('skill_or_instruction', 'skill/talimat cakismasi'),
                 ('managed_files', 'yonetilen dosya farki'), ('damaged_files', 'bozuk dosya'),
+                ('index_rebuilt', 'yeniden kurulan arama dizini'),
                 ('task', 'gorev kaydi sorunu'), ('validity', 'gecerlilik sorunu'))
 ISSUE_KINDS = tuple(kind for kind, _ in ISSUE_LABELS)
 DELIVERIES = ('shown', 'failed', 'unavailable')
@@ -131,6 +132,8 @@ def issues(sync_result, doctor_result):
     changes = (doctor_result.get('katman') or {}).get('degisen_yonetilen')
     if changes:
         found['managed_files'] = len(changes)
+    if sync_result.get('index_rebuilt'):
+        found['index_rebuilt'] = 1  # repaired, and still said once: a disk that damages files must not go unseen
     damaged = doctor_result.get('damaged_files')
     if damaged:
         found['damaged_files'] = len(damaged)

@@ -505,18 +505,18 @@ class RemotePolicyCliTest(unittest.TestCase):
             spec = importlib.util.spec_from_file_location('v3_remote_policy_entry', ROOT / 'scripts/beyin_entry.py')
             entry = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(entry)
-            self.assertIn('(.beyin-remote.json) gecersiz', entry.human_result(status, 'jev'))
+            self.assertIn('(.beyin-remote.json) geçersiz', entry.human_result(status, 'jev'))
 
     def test_human_status_counts_missing_folders(self):
         spec = importlib.util.spec_from_file_location('v3_remote_policy_entry', ROOT / 'scripts/beyin_entry.py')
         entry = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(entry)
         policy = dict(status='ok', local_only_folders=['Yerell'], local_only_files=[], missing_folders=['Yerell'])
-        self.assertIn('Yalniz yerelde kalan (.beyin-remote.json): 1 klasor, 0 dosya; bulunamayan: 1.',
+        self.assertIn('Yalnız yerelde kalan (.beyin-remote.json): 1 klasör, 0 dosya; bulunamayan: 1.',
                       entry.jev_lines(dict(remote_policy=policy)))
         # Nothing missing: the line is the same as before.
         policy['missing_folders'] = []
-        self.assertIn('Yalniz yerelde kalan (.beyin-remote.json): 1 klasor, 0 dosya.',
+        self.assertIn('Yalnız yerelde kalan (.beyin-remote.json): 1 klasör, 0 dosya.',
                       entry.jev_lines(dict(remote_policy=policy)))
 
 

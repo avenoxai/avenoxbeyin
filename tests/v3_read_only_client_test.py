@@ -177,7 +177,7 @@ class NoteReadWithoutWritingTest(_Case):
         with writes_refused():
             result, status = self.read()
         self.assertEqual((status, result['error'], result['status']), (1, 'PermissionError', 'error'))
-        self.assertIn('state klasorune yazabilen bir istemciden', result.get('hint', ''))
+        self.assertIn('state klasörüne yazabilen bir istemciden', result.get('hint', ''))
 
     @unittest.skipIf(ROOTED, 'POSIX permissions and a non-root user')
     def test_an_unlistable_lock_folder_does_not_hide_the_note(self):
@@ -276,7 +276,7 @@ class DoctorRefusalTest(_Case):
         # An OSError quotes its path as a literal: Windows separators are doubled in the text.
         self.assertIn(str(self.state), result['message'].replace('\\\\', '\\'))
         self.assertIn('listeleyemiyor', result['hint'])
-        self.assertIn('Yeniden kurmayin', result['hint'])
+        self.assertIn('Yeniden kurmayın', result['hint'])
 
     @unittest.skipIf(ROOTED, 'POSIX permissions and a non-root user')
     def test_the_same_refusal_from_the_file_system(self):

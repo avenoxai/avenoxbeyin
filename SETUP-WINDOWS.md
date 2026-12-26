@@ -8,6 +8,8 @@
    py -3 --version
    ```
 
+   `py` bulunamazsa `python --version` yaz. 3.11 veya üstünü görürsen bu sayfadaki `py -3` yerine `python` yaz.
+
 2. **Pencere normal olsun.** PowerShell'i yönetici olarak açma. O pencerede kurulan klasörü istemcin sonradan açamayabilir (`WinError 5`).
 3. **Not klasörünü hazırla.** Zaten bir not klasörün varsa bu adımı atla. Yoksa kısa bir yol seç ve oluştur, kurucu klasörü kendisi açmaz:
 

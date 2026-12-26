@@ -830,7 +830,7 @@ class PopupWiringTest(ScreenshotFiles, unittest.TestCase):
         result, root, _ = self.popup('', self.bitmap, [('key', '<Tab>'), ('look', None), ('key', '<Return>')])
         self.assertEqual(result['kaynak_turu'], 'dosya')
         self.assertEqual(len(self.saved_files()), 1)
-        self.assertIn('_(not yok)_', self.card(result)['body'])
+        self.assertNotIn('not yok', self.card(result)['body'])
         _, texts, placeholder = root.seen[0]
         self.assertEqual(placeholder, 'Neden kaydediyorsun?')
         self.assertIn('Panodaki görüntü', texts)
@@ -841,7 +841,7 @@ class PopupWiringTest(ScreenshotFiles, unittest.TestCase):
         result, root, _ = self.popup(self.shot_file(age=40), self.bitmap, script)
         self.assertEqual(result['kaynak_turu'], 'dosya')
         self.assertEqual(len(self.saved_files()), 1)
-        self.assertIn('_(not yok)_', self.card(result)['body'])
+        self.assertNotIn('not yok', self.card(result)['body'])
         self.assertEqual(root.seen[0][2], 'Neden kaydediyorsun?')
 
     def test_placeholder_is_outside_the_entry_and_reappears_after_edits(self):
@@ -862,7 +862,7 @@ class PopupWiringTest(ScreenshotFiles, unittest.TestCase):
         self.assertEqual([(value, hint) for value, _, hint in root.seen],
                          [('', 'Neden kaydediyorsun?'), ('yapıştırılan taslak', None),
                           ('', 'Neden kaydediyorsun?')])
-        self.assertIn('_(not yok)_', self.card(result)['body'])
+        self.assertNotIn('not yok', self.card(result)['body'])
 
     def test_picture_switched_off_and_nothing_typed_saves_nothing(self):
         # Off from the start (unknown age), or taken off by hand (fresh screenshot): Enter has nothing to save.

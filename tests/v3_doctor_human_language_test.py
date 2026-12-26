@@ -309,7 +309,7 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
     def test_jev_line_explains_feature_in_plain_turkish(self):
         off_text = self.entry.human_result(healthy_report(), 'doctor', '3.12.0')
         self.assertIn('Akıllı bağlam desteği (Jev): kapalı', off_text)
-        self.assertNotIn('Jev: kapali', off_text)
+        self.assertNotIn('Jev: kapalı', off_text)
 
         on_report = dict(
             healthy_report(),
@@ -510,8 +510,8 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
         # UPDATE.md's prefix reads the same on a console that cannot print Turkish letters.
         self.assertEqual(self.entry.turkish_to_ascii('State konumu (bilgi): '), 'State konumu (bilgi): ')
         self.assertIn('`Son bilgi damitmasi: ...`', (ROOT / 'docs/v3/PREFERENCES.md').read_text(encoding='utf-8'))
-        self.assertIn('golge (yalniz)', self.entry.human_result(dict(laya, features={}), 'jev'))
-        self.assertIn('`jev status` insan çıktısında `golge (yalniz)`', (ROOT / 'docs/v3/JEV.md').read_text(encoding='utf-8'))
+        self.assertIn('gölge (yalnız)', self.entry.human_result(dict(laya, features={}), 'jev'))
+        self.assertIn('`jev status` ve `doctor --human` çıktısında `gölge (yalnız)`', (ROOT / 'docs/v3/JEV.md').read_text(encoding='utf-8'))
 
     def test_queue_line_names_the_step_for_each_waiting_record(self):
         lines = {label: self.entry.human_result(dict(healthy_report(), **overrides), 'doctor', '3.12.0')
