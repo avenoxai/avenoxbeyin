@@ -409,9 +409,13 @@ def _ruya3_guard(c,vault,state):
                        for path,parts in changes(snapshot))
 
     reviews={}
+    # A later similarity score is not a decision to lift a scope review.
+    needs_review=set()
     for raw, in c.execute("SELECT data FROM delivery_log WHERE kind='review_only' ORDER BY rowid"):
         row=json.loads(raw)
         reviews[row['id']]=row
+        if row['reason'] in ('scope','recorded','duplicate','conflict'):
+            needs_review.add(row['id'])
 
     def inspect(key,item,snapshot):
         # No excerpt is persisted. A result authorizes neither delivery nor application.
@@ -428,7 +432,7 @@ def _ruya3_guard(c,vault,state):
         if key in reviews:
             row=reviews[key]
             if row['token']!=token:
-                if not hits and row['reason'] in ('scope','recorded','duplicate','conflict'):
+                if not hits and key in needs_review:
                     reason='changed'
             elif row['reason'] in _ruya3_labels():
                 reason=row['reason']

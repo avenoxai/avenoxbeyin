@@ -788,6 +788,19 @@ class Delivery(unittest.TestCase):
         self.assertEqual(self.inspect()['reason'],'changed')
         self.assertFalse(self.call())
 
+    def test_later_similarity_check_cannot_clear_a_scope_review(self):
+        path=self.dir/'ledger.md'
+        path.write_text('Fener kontrolü için biletler artık ayrı sayılıyor.',encoding='utf8')
+        self.review('scope')
+        path.write_text('Fener kontrolü için fişler artık ayrı sayılıyor.',encoding='utf8')
+        self.assertEqual(self.inspect()['reason'],'overlap')
+        self.review('distant')
+        path.write_text('Fişler sayıldı.',encoding='utf8')
+        self.assertEqual(self.inspect()['reason'],'changed')
+        self.assertFalse(self.call())
+        with self.assertRaisesRegex(ValueError,'stale'):
+            self.answer('uygula')
+
     def test_review_blocks_approval_but_not_closing_without_application(self):
         path=self.dir/'ledger.md'
         path.write_text('Fener kontrolü için biletler artık ayrı sayılıyor.',encoding='utf8')
