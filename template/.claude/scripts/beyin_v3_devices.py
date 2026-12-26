@@ -373,7 +373,7 @@ def _gitattributes_summary(vault):
         text, exists = '', False
     except OSError:
         text, exists, unavailable = '', True, True
-    receipts_no_text = archive_no_text = archive_union_conflict = False
+    receipts_text = receipts_eol = archive_text = archive_merge = None
     archive_pattern = '**/Arşiv/*.md'
     quoted_archive = '"' + archive_pattern + '"'
     union_patterns = {rule.split(' ', 1)[0]: rule for rule in _UNION_RULES}
@@ -391,15 +391,30 @@ def _gitattributes_summary(vault):
         else:
             pattern, _, values = line.partition(' ')
         attributes = values.split(' ')
-        # In Git the last merge attribute counts, and `binary` also switches merging off.
+        # In Git the last matching line and last token per attribute win; `binary` implies `-diff -merge -text`.
         merge = [item for item in attributes if item.lstrip('-!').partition('=')[0] in ('merge', 'binary')]
         if pattern in union_patterns and merge:
             (union_rules.add if merge[-1] == 'merge=union' else union_rules.discard)(union_patterns[pattern])
         if pattern == 'receipts/**':
-            receipts_no_text = receipts_no_text or '-text' in attributes or 'eol=lf' in attributes
+            for item in attributes:
+                if item == 'binary':
+                    receipts_text = '-text'
+                elif item in ('text', '-text', '!text', 'text=auto'):
+                    receipts_text = item
+                elif item in ('-eol', '!eol') or item.startswith('eol='):
+                    receipts_eol = item
         elif pattern == archive_pattern:
-            archive_no_text = archive_no_text or '-text' in attributes
-            archive_union_conflict = archive_union_conflict or 'merge=union' in attributes
+            for item in attributes:
+                if item == 'binary':
+                    archive_text = '-text'
+                    archive_merge = '-merge'
+                elif item in ('text', '-text', '!text', 'text=auto'):
+                    archive_text = item
+                elif item.lstrip('-!').partition('=')[0] == 'merge':
+                    archive_merge = item
+    receipts_no_text = receipts_text == '-text' or receipts_eol == 'eol=lf'
+    archive_no_text = archive_text == '-text'
+    archive_union_conflict = archive_merge == 'merge=union'
     missing_union = [rule for rule in _UNION_RULES if rule not in union_rules]
     return {
         'exists': exists,
