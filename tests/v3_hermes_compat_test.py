@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -51,18 +52,18 @@ class CompatTest(unittest.TestCase):
         self.source.write_bytes(b"patched\r\n")
         (self.root / "new").write_bytes(b"addition\r\n")
         self.git("add", ".")
-        (assets / "hermes-agent-fixture.patch").write_bytes(self.git("diff", "--cached", "--full-index"))
-        digest = hashlib.sha256((assets / "hermes-agent-fixture.patch").read_bytes()).hexdigest()
-        manifest = self.root / "node_modules/esbuild/package.json"
-        manifest.parent.mkdir(parents=True)
-        manifest.touch()
+        self.asset = assets / "hermes-agent-fixture.patch"
+        self.asset.write_bytes(self.git("diff", "--cached", "--full-index"))
+        digest = hashlib.sha256(self.asset.read_bytes()).hexdigest()
+        self.dependency = self.root / "node_modules/esbuild/package.json"
+        self.dependency.parent.mkdir(parents=True)
+        self.dependency.touch()
         self.git("reset", "--hard", "HEAD")
-        for override in [patch.object(compat, "ASSETS", assets), patch.object(compat, "RELEASES", {head: "fixture"}),
+        for override in (patch.object(compat, "ASSETS", assets), patch.object(compat, "RELEASES", {head: "fixture"}),
                          patch.object(compat, "DIGESTS", {"fixture": digest}),
                          patch.object(compat.shutil, "which", return_value=sys.executable),
-                         patch.dict(os.environ, {"HERMES_TUI_DIR": ""})]:
-            override.start()
-            self.addCleanup(override.stop)
+                         patch.dict(os.environ, {"HERMES_TUI_DIR": ""})):
+            self.enterContext(override)
 
     def git(self, *args):
         return compat.git(self.root, *args)
@@ -70,13 +71,17 @@ class CompatTest(unittest.TestCase):
     def run_action(self, action):
         compat.operate(action, self.root)
 
+    def assert_refused(self, action, reason):
+        with self.assertRaisesRegex(ValueError, reason) as caught:
+            self.run_action(action)
+        return str(caught.exception)
+
     def test_apply_retry_remove_preserve_index_and_rebuild(self):
         (self.root / "unrelated").touch()
         self.git("add", "unrelated")
         self.run_action("check")
         (self.root / "fail").touch()
-        with self.assertRaisesRegex(ValueError, "Source is applied"):
-            self.run_action("apply")
+        self.assert_refused("apply", "Source is applied")
         (self.root / "fail").unlink()
         self.run_action("apply")
         bundle = self.root / "ui-tui/dist/entry.js"
@@ -89,60 +94,66 @@ class CompatTest(unittest.TestCase):
     def test_preserves_local_changes_and_new_file_collisions(self):
         new = self.root / "new"
         new.write_text("my file")
-        with self.assertRaisesRegex(ValueError, "local changes"):
-            self.run_action("apply")
+        self.assert_refused("apply", "local changes")
         self.assertEqual(new.read_text(), "my file")
         new.unlink()
         self.run_action("apply")
         self.source.write_text("my edits")
-        with self.assertRaisesRegex(ValueError, "local changes"):
-            self.run_action("remove")
+        self.assert_refused("remove", "local changes")
         self.git("add", "existing")
-        with self.assertRaisesRegex(ValueError, "staged"):
-            self.run_action("remove")
+        self.assert_refused("remove", "staged")
 
-    def test_checksum_failure_preserves_source(self):
-        asset = compat.ASSETS / "hermes-agent-fixture.patch"
-        asset.write_bytes(asset.read_bytes() + b"unexpected content")
-        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
-            self.run_action("apply")
-        self.assertEqual(self.source.read_text(), "stock\n")
+    def test_an_unsupported_checkout_is_refused_before_mutation(self):
+        original = self.asset.read_bytes()
+        self.asset.write_bytes(original + b"unexpected content")
+        self.assert_refused("apply", "checksum mismatch")
+        self.asset.write_bytes(original)
 
-    def test_missing_dependency_is_detected_before_mutation(self):
-        (self.root / "node_modules/esbuild/package.json").unlink()
-        with self.assertRaisesRegex(ValueError, "node-deps.mjs"):
-            self.run_action("apply")
-        self.assertEqual(self.source.read_text(), "stock\n")
+        self.dependency.unlink()
+        self.assert_refused("apply", "node-deps.mjs")
+        self.dependency.touch()
 
-    def test_checkout_tui_can_override_bundled_product(self):
+        with patch.dict(os.environ, {"HERMES_TUI_DIR": "other"}):
+            self.assert_refused("apply", "prebuilt")
+
         bundled = self.root / "hermes_cli/tui_dist/entry.js"
         bundled.parent.mkdir(parents=True)
         bundled.touch()
-        with self.assertRaisesRegex(ValueError, "bundled TUI"):
-            self.run_action("apply")
+        self.assert_refused("apply", "bundled TUI")
+        self.assertEqual(self.source.read_text(), "stock\n")
+        # The checkout's own TUI can override the bundled product.
         with patch.dict(os.environ, {"HERMES_TUI_DIR": str(self.root / "ui-tui")}):
             self.run_action("apply")
-
-    def test_rejects_unknown_head_and_prebuilt_override(self):
-        with patch.dict(os.environ, {"HERMES_TUI_DIR": "other"}):
-            with self.assertRaisesRegex(ValueError, "prebuilt"):
-                self.run_action("apply")
-        self.git("commit", "--allow-empty", "-m", "different commit")
-        with self.assertRaisesRegex(ValueError, "Unsupported Hermes commit"):
-            self.run_action("apply")
-        self.assertEqual(self.source.read_text(), "stock\n")
-
+        self.assertEqual(self.source.read_text(), "patched\n")
 
     def test_unsupported_head_explains_what_still_works(self):
         self.git("commit", "--allow-empty", "-m", "unpackaged build")
-        with self.assertRaises(ValueError) as caught:
-            self.run_action("check")
-        message = str(caught.exception)
-        self.assertIn("Supported builds", message)
-        self.assertIn("enabled in the active Hermes profile", message)
-        self.assertIn("docs/v3/HERMES.md", message)
-        self.assertIn("CLI and TUI", message)
+        for action in ("check", "apply"):
+            message = self.assert_refused(action, "Unsupported Hermes commit")
+            for part in ("Supported builds", "enabled in the active Hermes profile", "docs/v3/HERMES.md",
+                         "CLI and TUI"):
+                self.assertIn(part, message)
         self.assertEqual(self.source.read_text(), "stock\n")
+
+
+class StdioTest(unittest.TestCase):
+    def test_cp1252_pipe_preserves_turkish_checkout_path_in_stderr(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout = Path(tmp) / "hermes-\u015eule"
+            checkout.mkdir()
+            env = dict(os.environ, PYTHONIOENCODING="cp1252", PYTHONUTF8="0", HOME=str(Path(tmp) / "home"),
+                       USERPROFILE=str(Path(tmp) / "home"), APPDATA=str(Path(tmp) / "appdata"))
+            code = ("import sys\nfrom unittest.mock import patch\n"
+                    f"sys.path.insert(0, {str(SCRIPT.parent)!r})\n"
+                    "import beyin_v3_hermes_compat as compat\n"
+                    f"checkout = {str(checkout)!r}\n"
+                    "sys.argv = ['beyin_v3_hermes_compat.py', 'apply', '--checkout', checkout]\n"
+                    "error = ValueError('Set HERMES_TUI_DIR to ' + checkout)\n"
+                    "with patch.object(compat, 'operate', side_effect=error):\n"
+                    "    raise SystemExit(compat.main())\n")
+            done = subprocess.run([sys.executable, "-c", code], capture_output=True, env=env)
+            self.assertEqual(done.returncode, 1)
+            self.assertIn("hermes-\u015eule", done.stderr.decode("utf-8"))
 
 
 if __name__ == "__main__":
