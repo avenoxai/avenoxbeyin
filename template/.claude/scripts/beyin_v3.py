@@ -1334,6 +1334,8 @@ def _stem(word):
                 # a vowel suffix is a softened t (kaydediyor, kaydetti).
                 if stem[-1] == "d" and suffix[0] in _VOWELS:
                     stem = stem[:-1] + "t"
+                if stem[-1] == "y" and stem[-2] in _VOWELS and suffix[0] in "ae":
+                    stem = stem[:-1]  # hazırlayacak, hazırladı
                 return stem + ("t" if stem[-1] in _VOICELESS else "d")
             word, last = stem, suffix
             break
