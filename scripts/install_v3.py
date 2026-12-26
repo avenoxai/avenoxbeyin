@@ -111,15 +111,25 @@ LEGACY_HOOK_FILES = tuple(name + suffix for name in ("session-start", "session-e
 LEGACY = tuple(".claude/hooks/" + name for name in LEGACY_HOOK_FILES)
 LEGACY_RUNNERS = LEGACY + (".claude/scripts/flush.py", ".claude/scripts/compile.py")
 STARTER_SKILLS = ("beyin", "beyin-doktor", "beyin-guncelle")
-# The planner mirrors the .agents template bytes into each client root. Without its
-# state manifest the reinstall sees plain
-# unmanaged files, which is why every (root, skill) pair carries the released digests.
-MANAGED_SKILL_PATHS = tuple(root + "/skills/" + name + "/SKILL.md"
-                            for root in SKILL_ROOTS for name in STARTER_SKILLS)
+# The untouched starter skills an install without a state record may replace, at every skill root: the
+# planner mirrors them there, and V2's Windows installer copied .claude\skills\* into .agents\skills.
 RELEASED_SKILL_HASHES = {
     "beyin": ("91bfb90440ea4b727e6b579fe0d6bb156124343b9704f1180cd4659da4ebe59f",   # v3.0.0
               "7e13537cebaa001d7eb8e2b814b400e1ec6d898df3194bac789a12a2f1aa877f"),  # v3.0.1, v3.0.2
-    "beyin-doktor": ("53ce40e622c22d0869fcd064f5bd9cfc75d8de0b666b992ab31f5722b611117b",),  # v3.0.0-v3.0.2
+    "beyin-doktor": (
+        "53ce40e622c22d0869fcd064f5bd9cfc75d8de0b666b992ab31f5722b611117b",  # v3.0.0-v3.0.2
+        # V2's own doctor: every version of template/.claude/skills/beyin-doktor/SKILL.md on main
+        "04f7fb4f4f4a5c27c7860eeebd38c88330d31835320a8761519839f778ca2c33",  # 2026-08-22
+        "ec97cdc8c3d0a55d4cc9de14ff29bcf03960965be7c6385a8a7f52b46d0dfe97",  # 2026-08-24
+        "cd143814fb0d5b1ae1186e92a709fe5ee7b318f333421245fc72aa3ef9024e27",  # 2026-08-29
+        "1b818b6ad9e3103c8d69eeda1613bd290d4fb82021325d6653deccef3595c2a1",  # 2026-09-03
+        "1a07918cabe2177c2b8e0a6405e57eb7d5ac6a9d5bd910c7500c92105a0d55d8",  # v3.0.0, v3.0.1
+        "fd7919c86d140314de82660b2b6f428e2804c4e4d5df35e68d9904dc0ab50df5",  # v3.0.2
+        "78682ba527ea0c43d91674fffc47b895881edf62ba47e38ab16e77c98f05178b",  # POSIX health.json + python3-missing fix
+        # scripts/skill.beyin-doktor.windows.md, which install.ps1 swaps in
+        "4b0e9aeae1067ae084380f7f179f12b9090213f3990c2973adbef999321e9a87",  # v3.0.2-v3.4.0
+        "187d22395e621b15b9aa797413d098c1e2ca855ed56a1f36d3d1718513237539",  # health.json + agy + python3-missing fix
+        "26aa6e9a473004dfaba981e1827deec7b99e92335423f9db9ccf1d90a51b85f7"),  # an existing vault goes to V3
     "beyin-guncelle": ("21f6e3f0427fcca81e0f114009b805133731d79f4ffc6bd793ab555a8823b0e3",),  # v3.0.0-v3.0.2
 }
 # SHA-256 of the default AGENTS.md block of every release since 3.7.0, when the block stopped carrying a
@@ -137,20 +147,11 @@ RELEASED_AGENTS_BLOCKS = frozenset((
     "2fa6c34239afe896c5aaf5ba15b790fd0c8e3dad2c6182f59a3fe9f877c8b39f",  # v3.37.0
     "2dee6c819c27bc7afe8ecaaa7a392640dc98f44671d8e63808c2b3c8e5153187",  # v3.39.0
 ))
-# template/.claude/skills/beyin-doktor/SKILL.md: shipped in the tree but never written by the
-# planner, so an upgraded vault can still hold it at the .claude path.
-OLDER_STOCK_DOCTOR_HASH = "1a07918cabe2177c2b8e0a6405e57eb7d5ac6a9d5bd910c7500c92105a0d55d8"  # v3.0.0, v3.0.1
-STOCK_DOCTOR_HASH = "fd7919c86d140314de82660b2b6f428e2804c4e4d5df35e68d9904dc0ab50df5"  # v3.0.2
-# scripts/skill.beyin-doktor.windows.md: from v3.0.2 on, install.ps1 swaps this edition in at
-# .claude before copying .claude\skills\* to .agents\skills, so a Windows V2 vault holds it twice.
-WINDOWS_STOCK_DOCTOR_HASH = "4b0e9aeae1067ae084380f7f179f12b9090213f3990c2973adbef999321e9a87"  # v3.0.2-v3.4.0
-# V1 and V2 were never tagged: SETUP.md installed them by cloning main and copying template/, so an
-# untouched vault holds whatever bytes main had on its install day (#155). The release manifest's
-# legacy_hashes, built from template/, and the doctor digests above cover only the last of them;
-# these are the earlier ones, every other blob these paths had on main's first-parent history.
+# V1 and V2 were installed by cloning main, so an untouched vault holds whatever bytes main had that day
+# (#155). The release manifest's legacy_hashes covers only the last version; these are the earlier ones.
 # Regenerate per template path from `git log --first-parent --reverse --format=%H main -- <path>`
 # and the sha256 of `git show <commit>:<path>`; tests/v3_install_legacy_test.py walks that history
-# and names any version missing here.
+# and names any version missing here or among the doctor digests above.
 V2_STOCK_RUNNER_HASHES = {
     ".claude/hooks/session-start.sh": (
         "fe0c7a6c3cb429a2594e5536bd8bc0de63331f431545cc617166df10f1d0ed05",  # 2026-06-28 (V1)
@@ -179,17 +180,6 @@ V2_STOCK_RUNNER_HASHES = {
         "097e09699fd51a9672781d354393f10be0cf01387f7c941e06258f9f2a30ca26",  # 2026-08-28
         "455864c25f6331ff6da4fa0aceeff9e503590d253426394a05fdadf54c40f072"),  # 2026-08-29
 }
-# template/.claude/skills/beyin-doktor/SKILL.md before OLDER_STOCK_DOCTOR_HASH. Like that one, these
-# are exempt at every skill root, since V2's Windows installer copied .claude\skills to .agents.
-V2_STOCK_DOCTOR_HASHES = (
-    "04f7fb4f4f4a5c27c7860eeebd38c88330d31835320a8761519839f778ca2c33",  # 2026-08-22
-    "ec97cdc8c3d0a55d4cc9de14ff29bcf03960965be7c6385a8a7f52b46d0dfe97",  # 2026-08-24
-    "cd143814fb0d5b1ae1186e92a709fe5ee7b318f333421245fc72aa3ef9024e27",  # 2026-08-29
-    "1b818b6ad9e3103c8d69eeda1613bd290d4fb82021325d6653deccef3595c2a1",  # 2026-09-03
-    "78682ba527ea0c43d91674fffc47b895881edf62ba47e38ab16e77c98f05178b",  # POSIX health.json + python3-missing fix
-    "187d22395e621b15b9aa797413d098c1e2ca855ed56a1f36d3d1718513237539",  # Windows health.json + agy + python3-missing fix
-    "26aa6e9a473004dfaba981e1827deec7b99e92335423f9db9ccf1d90a51b85f7",  # Windows: an existing vault goes to V3
-)
 RETIRED_STUB = b"# BEYIN_V3_LEGACY_RETIRED: canonical source runtime owns new outcomes.\n"
 
 
@@ -675,18 +665,8 @@ def stock_legacy_runner(name, current, expected):
 
 
 def default_skill_hashes():
-    """Exempt only the starter-skill bytes released tags actually left at each managed path."""
-    hashes = {root + "/skills/" + name + "/SKILL.md": list(RELEASED_SKILL_HASHES[name])
-              for root in SKILL_ROOTS for name in STARTER_SKILLS}
-    # V2's Windows installer (scripts/install.ps1) copied .claude\skills\* into .agents\skills
-    # instead of linking it, so the stock doctor bytes were left at both roots there.
-    for root in SKILL_ROOTS:
-        hashes[root + "/skills/beyin-doktor/SKILL.md"] += [OLDER_STOCK_DOCTOR_HASH, STOCK_DOCTOR_HASH,
-                                                           WINDOWS_STOCK_DOCTOR_HASH, *V2_STOCK_DOCTOR_HASHES]
-    source = ROOT / "template/.claude/skills/beyin-doktor/SKILL.md"
-    if source.exists():
-        hashes[".claude/skills/beyin-doktor/SKILL.md"].append(digest(source.read_bytes()))
-    return {name: sorted(set(values)) for name, values in hashes.items()}
+    return {root + "/skills/" + name + "/SKILL.md": sorted(RELEASED_SKILL_HASHES[name])
+            for root in SKILL_ROOTS for name in STARTER_SKILLS}
 
 
 def encode(data):
@@ -1725,24 +1705,11 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     planned = {}
     modes = {}
     if legacy_hashes is None:
-        legacy_hashes = {}
-        legacy_sources = [ROOT/'template/.claude/scripts'/name for name in ('flush.py','compile.py')] + [ROOT/'template/.claude/hooks'/(name+suffix) for name in ('session-start','session-end','pre-compact','prompt-counter') for suffix in ('.sh','.ps1')]
-        for source in legacy_sources:
-            if source.exists(): legacy_hashes[source.relative_to(ROOT/'template').as_posix()] = digest(source.read_bytes())
-    if legacy_skill_hashes is None:
-        legacy_skill_hashes = default_skill_hashes()
-    if not isinstance(legacy_skill_hashes, dict) or any(
-            name not in MANAGED_SKILL_PATHS or not isinstance(values, list) or
-            not all(isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value) for value in values)
-            for name, values in legacy_skill_hashes.items()):
-        raise ValueError('invalid legacy skill hashes')
-    # The manifest keeps the original one-path schema for older validators.
-    # Released starter bytes are also pinned in this checksum-listed installer;
-    # retain those exemptions when an old updater supplies only the wire subset.
-    known_skill_hashes = default_skill_hashes()
-    legacy_skill_hashes = {name: sorted(set(known_skill_hashes.get(name, [])) |
-                                      set(legacy_skill_hashes.get(name, [])))
-                           for name in known_skill_hashes.keys() | legacy_skill_hashes.keys()}
+        legacy_hashes = {name: digest((ROOT / 'template' / name).read_bytes())
+                         for name in LEGACY_RUNNERS[-2:] + LEGACY if (ROOT / 'template' / name).exists()}
+    # The release manifest names one path only, for older validators; the rest is pinned here.
+    given = legacy_skill_hashes or {}
+    legacy_skill_hashes = {name: {*values, *given.get(name, ())} for name, values in default_skill_hashes().items()}
     # An accepted path only supplies its own file's digest, so every other runner still needs review.
     if accept_customized:
         legacy_hashes = dict(legacy_hashes)
@@ -1847,14 +1814,12 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     add(".beyin-version", (version + "\n").encode())
     disabled = parts.stopped(parts.read_switches(vault))
     companion_off = 'seed/companion' in disabled
-    for name in ("beyin", "beyin-doktor", "beyin-guncelle"):
-        source = ROOT / "template/.agents/skills" / name / "SKILL.md"
-        if source.exists():
-            content = source.read_bytes()
-            if companion_off and name == "beyin":
-                content = without_identity_protocol(content.decode('utf-8')).encode('utf-8')
-            for root in SKILL_ROOTS:
-                add(root + "/skills/" + name + "/SKILL.md", content)
+    for name in STARTER_SKILLS:
+        content = (ROOT / "template/.agents/skills" / name / "SKILL.md").read_bytes()
+        if companion_off and name == "beyin":
+            content = without_identity_protocol(content.decode('utf-8')).encode('utf-8')
+        for root in SKILL_ROOTS:
+            add(root + "/skills/" + name + "/SKILL.md", content)
     kept_user_skills = []
     for skill_name, skill_text in EMBEDDED_SKILLS:
         if companion_off and skill_name == AUDIT_SKILL:
@@ -2183,7 +2148,7 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
                                  " (" + conflict_case(current) + ")")
         elif not item and current is not None and not line_endings_only(planned[name], current):
             semantic = name in ("AGENTS.md", "CLAUDE.md", ".claude/settings.local.json", ".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json", ".codex/config.toml", ".beyin-version")
-            legacy = (current_hash in legacy_skill_hashes.get(name, []) or
+            legacy = (current_hash in legacy_skill_hashes.get(name, ()) or
                       stock_legacy_runner(name, current_hash, legacy_hashes.get(name)))
             if not semantic and not legacy:
                 conflicts.append("Unmanaged file conflict " + name)
@@ -2480,7 +2445,7 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
               'removed': removed, 'preserved_excluded': preserved_excluded,
               'companion': companion,
               'update_notice': 'New releases are checked on GitHub at most daily; notes are not sent. Disable with beyin.py preferences --update-notifications off.',
-              'skills':{'synced':[s for s in ('beyin','beyin-doktor','beyin-guncelle', *(n for n, _ in EMBEDDED_SKILLS))
+              'skills':{'synced':[s for s in (*STARTER_SKILLS, *(n for n, _ in EMBEDDED_SKILLS))
                                   if s not in kept_user_skills and not is_component_excluded(f'.agents/skills/{s}/', user_excluded)],
                         'conflicts':[], 'mode':'managed'}}
     if kept_user_skills:
