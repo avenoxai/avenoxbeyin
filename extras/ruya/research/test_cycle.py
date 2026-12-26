@@ -51,8 +51,8 @@ class StubEmbedding:
             key=lambda row: (-row[1], row[0]),
         )[:limit]
 
-    def search_batch(self, queries, limit):
-        return [self.search(query, limit) for query in queries]
+    def search_batch(self, queries, limit, allowed_ids=None):
+        return [self.search(query, limit, allowed_ids=allowed_ids) for query in queries]
 
 
 def payload(prompt, label):
@@ -308,7 +308,8 @@ class DailyCycle(unittest.TestCase):
         StubEmbedding.seen.clear()
         self.scenario = "quiet"
         queries = []
-        with patch.object(StubEmbedding, "search_batch", lambda worker, asked, limit: queries.extend(asked) or [[] for _ in asked]):
+        with patch.object(StubEmbedding, "search_batch",
+                          lambda worker, asked, limit, allowed_ids=None: queries.extend(asked) or [[] for _ in asked]):
             self.assertEqual(engine.cycle()["status"], "ok")
         for read, own in (("\n".join(StubEmbedding.seen), "düşük basınç"), ("\n".join(queries), "u")):
             self.assertIn(own, read)
