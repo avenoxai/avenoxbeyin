@@ -49,9 +49,9 @@ The 0 % is a number of the hook alone, not of what the person gets.
 - Steps 2, 3 and 5 (design, field, package command, attack) hung on the 40 %. Nothing was built, so there was nothing to attack.
 - If somebody takes the line up again: unknown header keys go to the model with the note today, so the field must be taken out of the
   delivered record; index it as one passage of its own in `_passages` (a note may then have one passage less than 1,024).
-
 ## Tests
-The full suite on 3.13 is still running; this line will say how it ended.
+Full suite on 3.13: 654 modules, 1 failure (`v3_extras_kapak_codex_sandbox_test`), the same one on the untouched base. The three
+modules nearest to the change also pass on 3.11 and 3.12; 3.14 was not run.
 
 ## Not checked
 - Weaker models: all writers and agents were Opus. A small model may not search again by itself. This is the open risk.
