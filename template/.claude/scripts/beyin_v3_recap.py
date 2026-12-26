@@ -294,7 +294,7 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
         if not _safe_regular_file(source, vault, max_bytes=MAX_THREADS_BYTES):
             return [], True
         read_errors = []
-        excluded, root_excluded = _scan_exclusion_keys(vault, state)
+        excluded, root_excluded = _scan_exclusion_keys(vault, state, strict=True)
         if not _scan_allowed(source, vault, excluded, onerror=read_errors.append, root_excluded=root_excluded):
             return [], bool(read_errors)
         text = unicodedata.normalize('NFC', source.read_text(encoding='utf-8').lstrip('\ufeff'))
