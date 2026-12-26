@@ -3,7 +3,7 @@ Why safe: same texts in the same order; the dropped row-error check is the one s
 Untested: a database without the records table (it exists since 3.0.0).
 
 diff --git a/template/.claude/scripts/beyin_v3_recap.py b/template/.claude/scripts/beyin_v3_recap.py
-index 21fe42935864ff066b21a48445439f8245713cbb..f6d66cb5169c17ca3c2fd9544921dd54f21cdf7a 100644
+index 21fe42935864ff066b21a48445439f8245713cbb..a486ed6811f431fc16f3b47762525c0a779dbec7 100644
 --- a/template/.claude/scripts/beyin_v3_recap.py
 +++ b/template/.claude/scripts/beyin_v3_recap.py
 @@ -1,6 +1,7 @@
@@ -295,7 +295,7 @@ index 21fe42935864ff066b21a48445439f8245713cbb..f6d66cb5169c17ca3c2fd9544921dd54
      except Exception:
          return [], [], True
  
-@@ -398,86 +340,61 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
+@@ -398,86 +340,60 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
      open_tasks = []
      overdue_tasks = []
      seen_sources = set()
@@ -377,7 +377,6 @@ index 21fe42935864ff066b21a48445439f8245713cbb..f6d66cb5169c17ca3c2fd9544921dd54
 +            'title': plain_text(title),
 +            'source': plain_text(source),
 +            'due_date': due_date.isoformat() if due_date is not None else None,
-+            'status': status,
 +        }
          if due_date is not None and due_date < local_today:
 -            overdue_tasks.append({
@@ -397,16 +396,16 @@ index 21fe42935864ff066b21a48445439f8245713cbb..f6d66cb5169c17ca3c2fd9544921dd54
 -                'due_unreadable': None if due_date is not None else
 -                                  _unreadable_day(record.get('due_at')) or _unreadable_day(record.get('due')),
 -            })
-+            overdue_tasks.append(dict(task, days_overdue=(local_today - due_date).days))
++            overdue_tasks.append(dict(task, days_overdue=(local_today - due_date).days, status=status))
 +            continue
 +        unreadable = None
 +        if due_date is None:
 +            unreadable = _unreadable_day(record.get('due_at')) or _unreadable_day(record.get('due'))
-+        open_tasks.append(dict(task, due_today=due_date == local_today, due_unreadable=unreadable))
++        open_tasks.append(dict(task, due_today=due_date == local_today, status=status, due_unreadable=unreadable))
  
      overdue_tasks.sort(key=lambda item: (item['due_date'], turkish_order(item['title'])))
      open_tasks.sort(key=lambda item: (item['due_date'] is None, item['due_date'] or '', turkish_order(item['title'])))
-@@ -512,20 +429,10 @@ def _collect_inbox(vault: Path, state: Path | None, now_ts: float, allowed) -> d
+@@ -512,20 +428,10 @@ def _collect_inbox(vault: Path, state: Path | None, now_ts: float, allowed) -> d
      except Exception:
          return {'count': 0, 'folders': [], 'scan_error': True, **waiting}
  
@@ -431,7 +430,7 @@ index 21fe42935864ff066b21a48445439f8245713cbb..f6d66cb5169c17ca3c2fd9544921dd54
  
  
  def _classify_warning_kind(warning: dict) -> str | None:
-@@ -553,84 +460,65 @@ def _collect_unreadable_notes(sync_result: dict | None, allowed) -> list[dict]:
+@@ -553,84 +459,65 @@ def _collect_unreadable_notes(sync_result: dict | None, allowed) -> list[dict]:
          return []
      from beyin_v3 import agent_sync_warnings
      visible, _held = agent_sync_warnings(sync_result.get('warnings'))
@@ -550,7 +549,7 @@ index 21fe42935864ff066b21a48445439f8245713cbb..f6d66cb5169c17ca3c2fd9544921dd54
  
  
  def collect_daily_summary(
-@@ -682,236 +570,154 @@ def collect_daily_summary(
+@@ -682,236 +569,154 @@ def collect_daily_summary(
  
  
  def _format_session_line(session: dict, *, multi_day: bool) -> str:
