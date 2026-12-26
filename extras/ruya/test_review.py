@@ -96,6 +96,13 @@ class Review(unittest.TestCase):
         self.item.update(action="file:///deneme")
         self.assertTrue(review.prepare(self.view,self.packet)[0]["excluded"])
 
+    def test_a_task_indented_with_a_tab_keeps_the_packet(self):
+        notes = {"n":"- [ ] Fenerleri say\n\t- [ ] Kırık olanı ayır\n"}
+        self.assertEqual(review.safe_notes(dict(notes=notes)),notes)
+        for mark in ("\0","\x1b"):
+            with self.subTest(mark=mark), self.assertRaises(ValueError):
+                review.safe_notes(dict(notes={"n":f"Fener {mark} say"}))
+
     def test_changed_packet_or_answer(self):
         result,rows,_ = review.prepare(self.view,self.packet)
         choice = dict(topic="Kol rengi",decision="accept",reason="İki düzeltme")

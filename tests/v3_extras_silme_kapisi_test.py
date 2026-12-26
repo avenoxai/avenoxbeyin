@@ -295,6 +295,19 @@ class SilmeKapisiTest(unittest.TestCase):
         self.hepsi(['psql -c "BEGIN; TRUNCATE users; COMMIT"', 'psql -c"TRUNCATE users"', "psql <<'E'\nselect 1;\n  drop schema x;\nE",
                     "pwsh <<'E'\n\n\n  del x\nE"], True)
 
+    def test_emptying_the_trash_stops_but_moving_into_it_passes(self):
+        self.hepsi(['gio trash --empty', 'gio trash --empty 2>&1 | head -2', 'trash-empty', 'trash-empty 30', 'ls && sudo trash-empty -f'], True)
+        self.hepsi(['gio trash a.txt', 'gio trash --list', 'gio trash -- --empty', 'gio list trash:///', 'gio help trash', 'trash-put a',
+                    'trash-list', 'grep -rn "gio trash --empty" .'], False)
+
+    def test_a_windows_command_behind_cmd_stops_only_when_it_destroys(self):
+        self.hepsi(['cmd /c rmdir /s /q klasor', 'cmd //c "rd /s /q data"', 'cmd.exe /c "del /f /q notlar.md"', 'cmd /C erase notlar.md',
+                    'cmd /k rd /s /q data', 'cmd /c "echo ok & del notlar.md"', 'cmd.exe /c rmdir /s /q "C:\\my folder\\data"',
+                    'cmd /c git reset --hard', 'cmd /c "git clean -fd"', 'cmd /c powershell -Command "Remove-Item -Recurse data"'], True)
+        self.hepsi(['cmd /c dir', 'cmd /c git status', 'cmd /c echo del notlar.md', 'cmd //c "mklink /J a b"', 'cmd /c start index.html',
+                    'cmd /c npm run build', 'cmd /c "type del.txt"', 'cmd'], False)
+        self.assertEqual(kapi.neden('cmd /c del notlar.md', CWD), 'Windows komutuyla silme')
+
     def test_harmless_commands_pass(self):
         self.hepsi(['ls -la', 'git status && git log -1', 'git rm --cached a.txt', 'git restore --staged f',
                     'git checkout main', 'git checkout dal -- belge/a.md', 'git branch -d x', 'git worktree remove ../x', 'git stash pop', 'git push origin main', 'rmdir bos',

@@ -266,7 +266,10 @@ def _tree(root):
     for folder, names, files in os.walk(root):
         for name in names + files:
             path = os.path.join(folder, name)
-            info = os.lstat(path)
+            try:
+                info = os.lstat(path)
+            except FileNotFoundError:  # Git's background maintenance removed its lock since the listing
+                continue
             kind = 'link' if stat.S_ISLNK(info.st_mode) else 'folder' if stat.S_ISDIR(info.st_mode) else 'file'
             found[path] = (kind, info.st_mtime_ns, info.st_mode,
                            os.readlink(path) if kind == 'link' else info.st_size if kind == 'file' else None)

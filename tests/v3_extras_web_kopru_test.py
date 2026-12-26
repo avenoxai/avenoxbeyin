@@ -446,6 +446,34 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertEqual(reasons["../outside.md"], "invalid_path_or_symlink")
         self.assertEqual(reasons["knowledge/concepts/not-md.txt"], "invalid_path_or_symlink")
 
+    def test_the_identity_folder_is_the_one_the_core_uses(self):
+        usual = "🔮 850-Companion"
+        cases = {
+            "usual, switches file without it": ((usual,), {}, usual),
+            "echo": (("🔮 850-Echo",), None, "🔮 850-Echo"),
+            "own name": (("Yoldas",), None, "Yoldas"),
+            "archive beside it": (("🔮 850-Companion-Archive", "My-Companion"), None, "My-Companion"),
+            "archive alone": (("🔮 850-Companion-Archive",), None, None),
+            "switched off": ((usual,), {"seed/companion": "off"}, None),
+            "two": (("A-Companion", "B-Companion"), None, "ambiguous_companion"),
+        }
+        for number, (label, (folders, parts, expected)) in enumerate(cases.items()):
+            with self.subTest(label):
+                vault, out = self.base / f"v{number}", self.base / f"o{number}.md"
+                for folder in folders:
+                    (vault / folder).mkdir(parents=True)
+                    (vault / folder / "Core.md").write_text("KIMLIK\n", encoding="utf-8")
+                if parts is not None:
+                    (vault / ".beyin-parts.json").write_text(json.dumps({"parts": parts}), encoding="utf-8")
+                info = json.loads(self.run_cli("ozet", "--vault", str(vault), "--state", str(self.base), "--out", str(out),
+                                               "--json", ok=False).stdout)
+                check = json.loads(self.run_cli("kontrol", "--vault", str(vault), "--json", ok=False).stdout)
+                self.assertEqual(check["companion_found"], expected in folders)
+                if expected == "ambiguous_companion":
+                    self.assertEqual(info.get("error"), expected)
+                else:
+                    self.assertEqual(info["included"], [f"{expected}/Core.md"] if expected else [])
+
     def test_ozet_leaves_out_a_note_that_is_not_utf8(self):
         vault = make_vault(self.base)
         header = "---\nözel: true\nkind: task\nid: t\nrevision: 1\nstatus: active\nowner: a\ntitle: GIZLI_BASLIK\n---\nGIZLI_GOVDE\n"
@@ -591,6 +619,26 @@ class WebKopruPackTest(unittest.TestCase):
         cfg.write_text(json.dumps({"ek_notlar": [name]}), encoding="utf-8")
         result = self.run_cli("ozet", "--vault", str(self.vault), "--config", str(cfg), "--out", str(out), "--json")
         self.assertIn("DIS_KANARYA", out.read_text(encoding="utf-8"), result.stdout + result.stderr)
+
+    def test_a_receipt_that_cites_a_private_file_other_than_a_note_stays_out(self):
+        state, out, cfg = self.base / "state", self.base / "OZET.md", self.base / "kopru.json"
+        for folder in (state, self.vault / "receipts"):
+            folder.mkdir()
+        (state / "index.json").write_text(json.dumps({"excluded_dirs": ["arsiv"]}), encoding="utf-8")
+        (self.vault / ".beyin-remote.json").write_text(json.dumps({"local_only_folders": ["private"]}), encoding="utf-8")
+        name = "receipts/" + hashlib.sha256(b"olay-3").hexdigest() + ".md"
+        cfg.write_text(json.dumps({"ek_notlar": [name]}), encoding="utf-8")
+        for ref, shown in (("ek/ok.png", True), ("private/sozlesme.pdf", False), ("sifreler/liste.txt", False),
+                           ("arsiv/dokum.csv", False)):
+            with self.subTest(ref=ref):
+                (self.vault / ref).parent.mkdir()
+                (self.vault / ref).write_bytes(b"x")
+                (self.vault / name).write_text(f'---\nkind: receipt\nevent_id: olay-3\nharness: claude\nrefs: ["{ref}"]\n---\n'
+                                               "EK_KANARYA\n", encoding="utf-8")
+                result = self.run_cli("ozet", "--vault", str(self.vault), "--state", str(state), "--config", str(cfg),
+                                      "--out", str(out), "--json")
+                self.assertEqual("EK_KANARYA" in out.read_text(encoding="utf-8"), shown)
+                self.assertEqual("receipt_source_blocked" in result.stdout, not shown)
 
     @unittest.skipUnless(LINKS, "symlinks unavailable")
     def test_symlinks_rejected_for_ek_notlar_policy_out_parent_and_file(self):

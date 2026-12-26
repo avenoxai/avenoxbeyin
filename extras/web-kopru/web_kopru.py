@@ -245,7 +245,8 @@ def _load_core_modules(vault: Path) -> tuple[dict[str, ModuleType] | None, str |
         added = True
     try:
         mods: dict[str, ModuleType] = {}
-        for name in ("beyin_v3", "beyin_v3_secrets", "beyin_v3_sync", "beyin_v3_jev", "beyin_v3_companion", "beyin_v3_index"):
+        for name in ("beyin_v3", "beyin_v3_secrets", "beyin_v3_sync", "beyin_v3_jev", "beyin_v3_parts", "beyin_v3_companion",
+                     "beyin_v3_index"):
             mod_path = scripts_dir / f"{name}.py"
             if _is_link_or_junction(mod_path):
                 return None, f"core_symlink:{name}"
@@ -510,22 +511,14 @@ def _is_local_only(rel_posix: str, policy: dict[str, list[str]] | None, jev_mod:
     return False
 
 
-def _find_companion_dir(vault: Path) -> tuple[Path | None, str | None]:
-    preferred = vault / "🔮 850-Companion"
-    if _is_link_or_junction(preferred):
+def _find_companion_dir(vault: Path, companion_mod: ModuleType) -> tuple[Path | None, str | None]:
+    """The identity folder the core itself opens; none when the user switched the companion off."""
+    if _is_link_or_junction(vault / companion_mod.DEFAULT_DIRECTORY):
         return None, "companion_symlink"
-    if preferred.is_dir():
-        return preferred, None
-    matches = [
-        c
-        for c in sorted(vault.iterdir())
-        if not _is_link_or_junction(c) and c.is_dir() and "850-Companion" in c.name
-    ]
-    if len(matches) == 1:
-        return matches[0], None
-    if len(matches) > 1:
-        return None, "ambiguous_companion"
-    return None, None
+    found = companion_mod.directory(vault)
+    if found is None:
+        return None, "ambiguous_companion" if companion_mod.enabled(vault) else None
+    return (vault / found.name if found.is_dir() else None), None
 
 
 def _homepage_sources_allowed(
@@ -588,6 +581,9 @@ def _receipt_sources_allowed(
             continue
         source = _safe_rel_md_path(vault, ref)
         if source is None and isinstance(ref, str) and not ref.lower().endswith(".md") and (vault / ref).is_file():
+            if (core["beyin_v3"].sensitive_source(ref) or _is_local_only(ref, policy, core["beyin_v3_jev"])
+                    or core["beyin_v3_index"].path_excluded(ref, *_load_excluded_dirs(vault, state_dir, core)[0])):
+                return False
             continue
         if source is None or _read_vault_note(vault, source, policy, core, state_dir, [], [], [0])[1] is None:
             return False
@@ -841,7 +837,7 @@ def cmd_ozet(args: argparse.Namespace) -> int:
     skipped: list[dict[str, str]] = []
     budget = [0]
 
-    companion, comp_err = _find_companion_dir(vault)
+    companion, comp_err = _find_companion_dir(vault, core["beyin_v3_companion"])
     if comp_err:
         print(json.dumps({"status": "error", "error": comp_err}, ensure_ascii=False))
         return 1
@@ -1280,7 +1276,7 @@ def cmd_kontrol(args: argparse.Namespace) -> int:
     vault = Path(os.path.expanduser(args.vault))
     vault_ok = (not _is_link_or_junction(vault)) and vault.is_dir()
     core, core_err = _load_core_modules(vault) if vault_ok else (None, "invalid_vault")
-    companion, comp_err = _find_companion_dir(vault) if vault_ok else (None, "invalid_vault")
+    companion, comp_err = _find_companion_dir(vault, core["beyin_v3_companion"]) if core else (None, core_err)
 
     policy_status = "unknown"
     policy_ok = False

@@ -130,6 +130,8 @@ class WeeklyAuto(unittest.TestCase):
         with self.assertRaises(ValueError):
             w.build(self.view,[note("m1","Deneme")],ask)
         self.assertFalse(ask.called)
+        rows=[note("n1","- [ ] Fenerleri say\n\t- [ ] Kırık olanı ayır"),note("n2","Fener \x1b say")]
+        self.assertEqual(w._select(self.view,rows)[3]["skipped"],{"notes_filtered":1})
         notes=[dict(note("n1","deneme"),date="date-unknown")]
         _,out=w.build(self.view,notes,ask)
         self.assertEqual(out["coverage"]["skipped"],{"notes_invalid":1})
