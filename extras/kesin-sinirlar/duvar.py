@@ -418,7 +418,13 @@ def kabuk_nedeni(komut, cwd, acik, kasa, serbest=(), powershell=False, derinlik=
                         break  # kalanı betiğin kendi argümanıdır
                     # -exec bypass ve -ec <base64> komut metni değildir
                     if (len(a) > 1 and '-command'.startswith(a.lower())) if ps else re.fullmatch(r'-[a-z]*c', a, re.IGNORECASE):
-                        ic = ' '.join(argumanlar[i + 1:]) if ps else argumanlar[i + 1]
+                        if ps:
+                            ic = ' '.join(argumanlar[i + 1:])
+                        else:
+                            j = i + 1 + (argumanlar[i + 1] == '--')
+                            if j >= len(argumanlar):
+                                break
+                            ic = argumanlar[j]
                         neden = kabuk_nedeni(ic, cwd, acik, kasa, serbest, ps, derinlik + 1)
                         if neden:
                             return neden
