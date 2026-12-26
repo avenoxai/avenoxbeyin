@@ -980,10 +980,10 @@ def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
     lines = [
         (line, None if line.startswith(("  ", "\t")) else line_field_re.match(line.strip())) for line in block.splitlines()
     ]
-    plain_keys = {m.group(1).lower() for _, m in lines if m and not m.group(0).startswith(bullet)}
+    plain_keys = {_field_name(m.group(1)) for _, m in lines if m and not m.group(0).startswith(bullet)}
 
     for raw_line, m in lines:
-        key = m.group(1).lower() if m else ""
+        key = _field_name(m.group(1)) if m else ""
         # In a block with bullet-free fields, `- Proje: ...` under a list is an item of that list when the
         # field stands bullet-free elsewhere or belongs before the lists; any other `- field:` line is a field.
         # Where every field carries a bullet, only a field before the lists that was already given is an item.
@@ -997,7 +997,7 @@ def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
             seen_keys.add(key)
             current_key = key
             val = m.group(2).strip()
-            inline_hits = {hit.lower() for hit in inline_field_re.findall(val)}
+            inline_hits = {_field_name(hit) for hit in inline_field_re.findall(val)}
             if len(inline_hits) >= 2:
                 inline_field_lines.append(inline_hits)
             if key in ("ozet", "kararlar"):
@@ -1044,10 +1044,10 @@ def _parse_singleline_docs_block(block: str, *, spelled: bool = False) -> dict[s
         # Who writes `baslik:` as asked writes `tur:` so too: a `tür:` between them is a word of the text.
         if {m.group(1).lower() for m in found} & set(NOTE_FIELDS) - {"tarih", "proje", "kararlar"}:
             return None
-        if all(m.group(1).lower() in NOTE_FIELDS for m in found):
+        if all(_ASKED_FIELD.fullmatch(m.group(1)) for m in found):
             return None
     for m in found:
-        key = _field_name(m.group(1)) if spelled else m.group(1).lower()
+        key = _field_name(m.group(1))
         if key in seen:
             return None  # yinelenen alan reddedilir
         seen.add(key)
@@ -1071,6 +1071,7 @@ def _parse_singleline_docs_block(block: str, *, spelled: bool = False) -> dict[s
 
 
 # The field names as a Turkish-writing model spells them: `özet`, `Başlık`, `İlgili not`.
+_ASKED_FIELD = re.compile(r"(?:" + "|".join(NOTE_FIELDS) + r")", re.IGNORECASE)
 FIELD_SPELLINGS = r"tarih|proje|t[uü]r|ba[sş]lik|[oö]zet|kararlar|sonraki(?:[ ]|\\?_)adim|ilgili(?:[ ]|\\?_)not"
 SPELLED_FIELD = re.compile(rf"([-*][ \t]+)?(\*\*)?({FIELD_SPELLINGS})(\*\*)?[ \t]*:(\*\*)?(.*)", re.IGNORECASE)
 NEEDED_FIELDS = frozenset(NOTE_FIELDS[:5])
@@ -1109,7 +1110,7 @@ def _parse_spelled_lines(block: str) -> dict[str, object] | None:
     if names.count("tarih") > 1 and names.count("ozet") > 1:
         return None  # two notes in one block
     taken = {number for number, field in zip(fields, _in_place(names)) if field}
-    if all(found[number][3].lower() in NOTE_FIELDS and not found[number][2] for number in taken):
+    if all(_ASKED_FIELD.fullmatch(found[number][3]) and not found[number][2] for number in taken):
         return None  # spelled as asked: refused above for its own reason
     for number, m in enumerate(found):
         if number in taken:
