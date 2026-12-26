@@ -48,16 +48,19 @@ def context(vault, state, event, payload):
     command = [sys.executable, *no_bytecode, str(hook), "--vault", str(vault), "--state", str(state),
                "--harness", "kiro", "--event", event]
     try:
-        result = subprocess.run(command, input=json.dumps(payload), text=True,
-                                encoding="utf-8", capture_output=True,
+        # Bytes, decoded here: on Windows subprocess decodes text output in a reader thread,
+        # where a codec error prints a stray traceback and leaves stdout as None.
+        result = subprocess.run(command, input=json.dumps(payload).encode("utf-8"),
+                                capture_output=True,
                                 timeout=18 if os.name == "nt" else 7)
-        if result.returncode:
+        if result.returncode or not isinstance(result.stdout, (bytes, bytearray)):
             return ""
-        output = json.loads(result.stdout)
+        stdout = result.stdout.decode("utf-8")
+        output = json.loads(stdout)
         specific = output.get("hookSpecificOutput") if isinstance(output, dict) else None
         value = specific.get("additionalContext") if isinstance(specific, dict) else None
         return value if isinstance(value, str) else ""
-    except (OSError, ValueError, RecursionError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, TypeError, RecursionError, subprocess.TimeoutExpired):
         # A hook transport failure cannot block a prompt or leak runtime JSON into context.
         return ""
 
