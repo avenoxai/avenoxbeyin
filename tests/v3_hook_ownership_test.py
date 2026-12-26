@@ -156,7 +156,7 @@ class OwnershipTest(unittest.TestCase):
                 self.assertIn("skill'lerdeki Beyin receipt adımlarını atla", block)
         self.parts.unlink()
         self.cli()
-        self.assertIn('receipt gönder', (self.vault / 'AGENTS.md').read_text(encoding='utf-8'))
+        self.assertIn('receipt en son', (self.vault / 'AGENTS.md').read_text(encoding='utf-8'))
 
     def test_held_and_independent(self):
         self.switches('future', 'on')
