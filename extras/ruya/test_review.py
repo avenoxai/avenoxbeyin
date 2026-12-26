@@ -354,6 +354,38 @@ class AutomaticReview(unittest.TestCase):
         self.assertEqual([(d["topic"],d["decision"]) for d in last],[("Kule rengi","reject")])
         self.assertRegex(*printed("preview","rejected"),"^Gizli konu ")
 
+    def test_a_deferred_note_topic_can_be_rejected_when_the_note_is_absent_from_the_next_packet(self):
+        import json
+        from datetime import timedelta
+        note = review.note_key("n1", self.packet["notes"]["n1"])
+        early = weekly.preview(self.project, self.state, enabled=True, now=self.at - timedelta(days=3))
+        weekly.close(self.project, self.state, early["batch"],
+                     [dict(topic="Kule rengi", kind="learning", decision="defer",
+                           reason="Örnek bekleniyor", source_ids=[note])],
+                     note_ids=[note], enabled=True, confirmed=True, now=self.at - timedelta(days=3))
+        view = weekly.preview(self.project, self.state, enabled=True, now=self.at)
+        self.packet["batch"] = view["batch"]
+        self.packet["notes"] = {}
+        self.packet["automation"].update(messages=[m["id"] for m in view["messages"]],
+                                         chat_hash=review.digest(view["messages"]),
+                                         notes=[], mapping={})
+        self.resave()
+        path = self.folder / "status.json"
+        status = json.loads(path.read_text(encoding="utf8"))
+        status["counts"]["selected_notes"] = 0
+        path.write_text(json.dumps(status), encoding="utf8")
+        self.check.survey.return_value.allows.return_value = False
+        row = self.invoke()
+        label, = row["decision_order"]
+        self.assertRegex(label, "^Gizli konu [0-9a-f]{12}$")
+        self.args.command = "close"
+        self.args.answers.write_text(json.dumps(dict(review_id=row["review_id"], decisions=[
+            dict(topic=label, decision="reject", reason="Artık gerekmiyor")])), encoding="utf8")
+        self.invoke()
+        last = weekly.history(self.project, self.state, enabled=True)[-1]["decisions"]
+        self.assertEqual([(d["topic"], d["decision"]) for d in last], [("Kule rengi", "reject")])
+        self.assertFalse(weekly.preview(self.project, self.state, enabled=True)["pending"])
+
     def test_a_packet_is_checked_under_the_scope_it_was_chosen_in(self):
         import json
         for chosen,granted,opens in ((False,False,True),(False,True,True),(True,True,True),(True,False,False)):
