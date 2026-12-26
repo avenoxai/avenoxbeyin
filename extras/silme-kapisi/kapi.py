@@ -365,7 +365,11 @@ def komutu_denetle(sozler, d, giris):
         komutu_denetle(list(args), d.kopya(), giris)
     if re.search(r'\s', program.yazi):
         yaziyi_denetle(program.yazi, d)
-    ad = posixpath.basename(program.yazi).removesuffix('.exe')
+    ad = posixpath.basename(program.yazi)
+    if ad.lower().endswith('.exe'):
+        ad = ad[:-4].lower()
+    elif ad.lower() in ('powershell', 'pwsh'):
+        ad = ad.lower()
     if re.fullmatch(r'python[\d.]*|py', ad):
         if ad == 'py' and args and re.match(r'-(?:\d|V:)', args[0].yazi):  # Windows: py -3.12 beyin.py
             args = args[1:]
@@ -777,9 +781,14 @@ KOMUTLAR = {'rm': rm, 'shred': shred, 'dd': dd, 'find': find, 'fd': fd, 'fdfind'
 
 # İfadenin başındaki silme komutu ve ifadenin kalanı
 _PS_SILME = re.compile(
-    r'(?:^|[;\n|&{][^\S\n]*)(?:remove-item|ri|del|erase|rd|rmdir|clear-content|clc)(?![\w-])([^;\n|&}]*)', re.IGNORECASE)
+    r'(?:^|[;\n|&{(][^\S\n]*)(?:[\w.]+\\)?(?:remove-item|ri|del|erase|rd|rmdir|clear-content|clc)(?![\w-])([^;\n|&})]*)', re.IGNORECASE)
 _PS_ENC_FLAG = re.compile(r'^-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)$', re.IGNORECASE)
 _PS_CMD_FLAG = re.compile(r'^-(?:c|co|com|comm|comma|comman|command)$', re.IGNORECASE)
+_PS_DEGER_FLAG = {
+    '-executionpolicy', '-ep', '-ex', '-inputformat', '-if', '-outputformat', '-of',
+    '-windowstyle', '-w', '-workingdirectory', '-wd', '-settingsfile',
+    '-configurationname', '-configurationfile', '-version', '-custompipename',
+}
 
 
 def _ps_metni_denetle(metin, d):
@@ -789,9 +798,13 @@ def _ps_metni_denetle(metin, d):
 
 
 def powershell(args, d, giris):
-    """-Command ve -EncodedCommand metni; kod verilmediyse ya da '-' ise boru, <<< ve heredoc çalışır."""
+    """-Command, -EncodedCommand ve bayraksız pozisyonel kod; verilmediyse ya da '-' ise boru, <<< ve heredoc çalışır."""
     girdiden = True
+    deger_atla = False
     for i, soz in enumerate(args):
+        if deger_atla:
+            deger_atla = False
+            continue
         deger = args[i + 1].yazi if i + 1 < len(args) else ''
         if _PS_ENC_FLAG.match(soz.yazi):
             girdiden = False
@@ -799,12 +812,19 @@ def powershell(args, d, giris):
                 _ps_metni_denetle(base64.b64decode(deger, validate=True).decode('utf-16le'), d)
             except ValueError:  # base64 ya da UTF-16 değil; PowerShell de çalıştırmaz
                 pass
+            deger_atla = True
         elif _PS_CMD_FLAG.match(soz.yazi):
             girdiden = deger == '-'
             _ps_metni_denetle(' '.join(s.yazi for s in args[i + 1:]), d)
             break
         elif re.search(r'^-f(?:ile)?$|\.ps1$', soz.yazi, re.IGNORECASE):
             girdiden = deger == '-'
+            break
+        elif soz.yazi.lower() in _PS_DEGER_FLAG:
+            deger_atla = True
+        elif not soz.yazi.startswith('-'):
+            girdiden = False
+            _ps_metni_denetle(' '.join(s.yazi for s in args[i:]), d)
             break
     if girdiden:
         for yazi in giris.yazilar + giris.govdeler:

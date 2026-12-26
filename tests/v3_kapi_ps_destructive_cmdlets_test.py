@@ -1,4 +1,5 @@
 """Tests for PowerShell Remove-Item calls in extras/silme-kapisi/kapi.py."""
+import base64
 import importlib.util
 from pathlib import Path
 import sys
@@ -53,6 +54,39 @@ class PsDestructiveCmdletsTest(unittest.TestCase):
     def test_blocks_whatif_false(self):
         cmd = 'Remove-Item /home/user/kasa-ornek/not.md -WhatIf:$false'
         self.assertIsNotNone(kapi.neden(cmd, CWD))
+
+    def test_blocks_exe_case_variants_module_qualified_parens_and_positional_code(self):
+        enc_recurse = base64.b64encode('Remove-Item -Recurse C:/important'.encode('utf-16le')).decode('ascii')
+        enc_simple = base64.b64encode('Remove-Item C:/important'.encode('utf-16le')).decode('ascii')
+        for cmd in (
+            'PowerShell.exe -c "del C:/important"',
+            f'PWSH -NoProfile -ec {enc_recurse}',
+            f'PowerShell.exe -ec {enc_simple}',
+            f'PWSH.EXE -ec {enc_simple}',
+            r'powershell -Command "Microsoft.PowerShell.Management\Remove-Item -Recurse C:/important"',
+            r'pwsh -c "Microsoft.PowerShell.Management\Clear-Content C:/important.txt"',
+            'pwsh -NoProfile "del /s /q C:/important"',
+            'pwsh -NoProfile "ri -Recurse -Force C:/important"',
+            'pwsh -NoProfile "rd /s /q C:/important"',
+            'pwsh -NoProfile "rmdir C:/important"',
+            'pwsh -NoProfile "clc C:/important.txt"',
+            'pwsh -NoProfile -ExecutionPolicy Bypass "del C:/important"',
+            'pwsh -c "(del C:/important.txt)"',
+            'GIT.EXE reset --hard',
+            'RM.EXE -rf ~/onemli',
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertIsNotNone(kapi.neden(cmd, CWD), f'expected block for: {cmd}')
+
+    def test_allows_benign_positional_and_execution_policy_file_calls(self):
+        for cmd in (
+            'pwsh -NoProfile "Get-Date"',
+            'pwsh -ExecutionPolicy Bypass -File script.ps1',
+            'pwsh -NoProfile "Remove-Item /tmp/gecici.txt"',
+            r'pwsh -c "Microsoft.PowerShell.Management\Remove-Item /tmp/gecici.txt"',
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(kapi.neden(cmd, CWD), f'unexpected block for: {cmd}')
 
 
 if __name__ == '__main__':
