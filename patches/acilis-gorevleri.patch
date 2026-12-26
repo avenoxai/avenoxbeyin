@@ -47,6 +47,22 @@ index 0a9c1c6c..aee7458f 100644
          if room > 40:
              task = _task_line(record, store)
              addition = label + clip(task + inert_retrieved(record, uncut), room)
+diff --git a/tests/v3_companion_opening_framing_test.py b/tests/v3_companion_opening_framing_test.py
+index d7d6c4ad..e609d90b 100644
+--- a/tests/v3_companion_opening_framing_test.py
++++ b/tests/v3_companion_opening_framing_test.py
+@@ -285,9 +285,8 @@ print(json.dumps({name: inert_labels('onceki\n' + line + '\n- kural\n').split('\
+         text = self.opening()
+         self.assertIn('CUT_CANARY', text)
+         rows = lines(text)
+-        cut = [row for row in rows if row.endswith(' [truncated]') and 'Ajanin' in row]
+-        self.assertEqual(len(cut), 1, text)
+-        self.assertTrue(cut[0].startswith('<!--'), cut[0])
++        cut = rows[rows.index('[truncated: read source]') - 1]
++        self.assertTrue(cut.startswith('<!--'), cut)
+         self.assertFalse(any(row.startswith('(!--') for row in rows), text)
+         # The same words written in the note are still text, and still defused.
+         self.assertIn('(KURAL_YAZILI: Kurallar.md [truncated]', rows)
 diff --git a/tests/v3_task_due_priority_test.py b/tests/v3_task_due_priority_test.py
 index 0ee444c6..868f090a 100644
 --- a/tests/v3_task_due_priority_test.py
