@@ -164,7 +164,8 @@ class StrategyTests(unittest.TestCase):
         snapshot = path.read_bytes()
         result = report({}, trial_home=home)
         metrics = result["memory"]["metrics"]["trial"]
-        expected = dict(created=1, outcomes={"faydali": 1}, final=2, accept_pct=50, edit=1, defer=1, reject_with_reason=1)
+        expected = dict(created=1, outcomes={"faydali": 1}, final=2, accept_pct=50, edit=1, defer=1,
+                        reject_with_reason=1)
         self.assertEqual({k: metrics[k] for k in expected}, expected)
         self.assertNotIn("do-not-echo", json.dumps(result))
         self.assertEqual(snapshot, path.read_bytes())

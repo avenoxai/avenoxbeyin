@@ -171,7 +171,8 @@ class TestGardenSampler(unittest.TestCase):
         ]
         rows += [
             _row("dusuk-skor-onemli", "Bostanda nadir mantar ilacı denemesi başarısız oldu, yapraklarda yanık ve "
-                 "zarar görüldü; mevcut uygulama durduruldu.", "bostan", "2026-05-15", "deney", event_id="ev-deney-ozel"),
+                 "zarar görüldü; mevcut uygulama durduruldu.", "bostan", "2026-05-15", "deney",
+                 event_id="ev-deney-ozel"),
             _row("yuksek-skor-sakin", "Meyvelik kenar çitleri kontrol edildi, sıradan bir bahar günü geçti.",
                  "meyvelik", "2026-04-01", event_id="ev-sakin-hi"),
         ]

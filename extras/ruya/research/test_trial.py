@@ -328,7 +328,8 @@ class Evaluation(Home):
         c.close()
         run = home / RUN
         run.mkdir()
-        trial.save(run / "selection.json", {"seed_ids": [BOTH], "blind_ids": [BOTH], "missed_areas": ["privacy-marker"]})
+        trial.save(run / "selection.json", {"seed_ids": [BOTH], "blind_ids": [BOTH],
+                                            "missed_areas": ["privacy-marker"]})
         trial.save(run / "ranking.json", {
             "ids": [WORDS, VECTOR, BOTH, WITHHELD], "retry_ids": [VECTOR],
             "report": {"lanes": {BOTH: {"text": [WORDS, BOTH], "semantic": {VECTOR: .9, BOTH: .8}}},
