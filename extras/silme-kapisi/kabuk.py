@@ -120,8 +120,27 @@ class Ayristirici:
             if ad in ('for', 'select', 'case'):
                 self.bosluk()
                 while self.i < self.n and self.k[self.i] not in ';\n':
-                    if self.k[self.i] in '()<>&|':  # for ((i=0; i<3; i++))
-                        self.i = self.k.find('))', self.i) + 2 if self.bak('((') and '))' in self.k[self.i:] else self.i + 1
+                    if self.bak('(('):  # for ((i=0; i<3; i++))
+                        self.i += 2
+                        derin, parcalar = 2, []
+                        while self.i < self.n and derin > 0:
+                            c = self.k[self.i]
+                            if c in '$`':
+                                self.dolar(parcalar, False)
+                            elif c == '\\':
+                                self.i += 2
+                            elif c == '(':
+                                derin += 1
+                                self.i += 1
+                            elif c == ')':
+                                derin -= 1
+                                self.i += 1
+                            else:
+                                self.i += 1
+                        if parcalar:
+                            bas.append(Kayit(parcalar=parcalar))
+                    elif self.k[self.i] in '()<>&|':
+                        self.i += 1
                     else:
                         bas.append(self.sozcuk())
                         if ad == 'case' and self.k[self.i - 3:self.i] in (' in', '\tin'):
