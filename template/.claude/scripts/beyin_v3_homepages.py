@@ -522,6 +522,7 @@ def _create_locked(engine, request):
             base = bindings[(source, field, editable)].get('base')
             try:
                 proposed = shown[(source, field, editable)] if isinstance(base, str) else _binding(shown[(source, field, editable)])
+                _display(proposed)
             except ValueError:
                 raise NoteConflict(UNCONFIRMED) from None
             if not _same(proposed, base) and not _same(proposed, value):
