@@ -2511,6 +2511,11 @@ class MemoryStore:
             return self._context_for(harness, query, write_passages=write_passages, **kwargs)
 
     def _context_for(self, harness, query, *, write_passages=True, **kwargs):
+        if True:
+            if _MODULE_DIR not in sys.path:
+                sys.path.insert(0, _MODULE_DIR)
+            from beyin_v3_search import context_for
+            return context_for(self, harness, query, write=write_passages, **kwargs)
         if kwargs.get("strict") is True and self.STRICT_PASSAGES and not kwargs.get("list_mode"):
             try:
                 if _MODULE_DIR not in sys.path:
@@ -2522,6 +2527,30 @@ class MemoryStore:
             except Exception:
                 pass  # a real failure or a still-building index keeps the note-level path
         return shared_context(self, harness, query, **kwargs)
+
+    def task_screen(self):
+        """A function that takes secrets out of the fields of a task before an explicit search shows them."""
+        redact = None
+        try:
+            from beyin_v3_preferences import read as read_preferences
+            if not read_preferences(self.vault_root)["secret_filter"]:
+                return lambda record: record
+            from beyin_v3_secrets import redact
+        except (ImportError, OSError, ValueError):
+            pass  # standalone readers and invalid settings cannot safely expose these fields
+
+        def screen(record):
+            if not _is_task(record):
+                return record
+            # Hand-edited Markdown can carry unscreened metadata in an existing index.
+            record = dict(record)
+            for key in TASK_SEARCH_FIELDS:
+                if redact is None:
+                    record.pop(key, None)
+                elif isinstance(record.get(key), str):
+                    record[key] = redact(record[key], self.state_dir, preserve_status=True)[0]
+            return record
+        return screen
 
     def _source(self, value, *, _resolved=None):
         """The canonical vault-relative name."""

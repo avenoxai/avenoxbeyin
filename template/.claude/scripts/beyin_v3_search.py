@@ -1,0 +1,541 @@
+"""The search: which notes answer a question. One index, one ranking, for the hook, the command and the panel.
+
+A note is cut into passages of about 900 characters. Every word of a passage is one row of `postings`, with the
+value that word has there (BM25: how often, in how long a passage; a word of the note's own name counts three times,
+one of its folder or project once). A question adds up the rows of its words. A word counts more the fewer notes hold
+it, and little when everybody says it all day (EVERYDAY): in a small vault "acaba" is as rare as a customer's name.
+SQLite does the adding, so a question reads a handful of notes and never the whole vault.
+
+An automatic turn stays silent below CERTAIN, and earlier when the prompt does not sound like a question about
+something of the person ("ne konuşmuştuk", "kaçtaydı", "did we ..."): code and small talk share words with some note
+as well. Every number here was measured with bench/search_eval.py.
+
+The index is search.sqlite3 beside memory.sqlite3: derived data, and nothing that happens to it can harm the notes.
+memory.sqlite3 is only read here. Its `events` table, which every release writes in the transaction of the change
+itself, says which notes changed since the index was last complete, and each note keeps the digest of the row it was
+read from: a passage whose row is another one by now is never delivered.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import hashlib
+import json
+import math
+import os
+from pathlib import PurePosixPath
+import re
+import sqlite3
+import time
+
+from beyin_v3 import (HARNESSES, STOPWORDS, TERM_DICTIONARY_SOURCE, TASK_SEARCH_FIELDS, _allowed_statuses, _check_deadline,
+                      _context_deadline, _dictation_aliases, _dictionary_expansion, _fold, _folded_counts, _is_closed_task,
+                      _is_task, _name_candidates, _rejected_inference, _short_root, _status_allowed, _stem, _term_dictionary,
+                      _tokens, _untrusted, blank_person_form, effective_visibility, is_due_task, pack_context,
+                      pack_list_context, pack_widened, resolve_supersedes, sensitive_source)
+from beyin_v3_files import remove_file, sqlite_uri
+from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _IDENTIFIER, _compile_dotted_patterns,
+                              _dotted_match_score, _folded_identifiers, _query_dotted_names, _query_terms, pool,
+                              second_stems, settings, split_blocks)
+
+# What people say to each other and to an assistant in any conversation, whatever it is about.
+EVERYDAY = frozenset(map(_stem, """
+    hatirla hatirlat hatirlatir konusunu konusuna sectik sectim secmistik secmistim zamandi
+    eder edilir ediyor yapilir yapilacak yapiliyor yapmaliyim
+    abi abla acaba acil adam adet ait aklima aksam alan aldim aldik aliyor alir almak alsana ama anda anladim anlat anlatti
+    ara arada arasinda arkadas artik asil aslinda asagi atalim ay ayni ayri az bak bakalim baksana baska basla basladi bazi
+    belki belli ben bence benden beni beri bey bile bilgi bilmiyorum biraz birisi birkac birlikte bitti biz bizde bize bizi
+    bos boyle bugun buldum bulur buna bunda bundan bunlar bunu bunun bura buyuk butun canim cevap cabuk calis calisiyor cikar
+    cikti cok cunku daha dakika dedi dedik dedim degil demek demisti den der devam disari diger diye diyor dogru dolayi durum
+    dun dusun eger eksik eski et etmek etti evet fakat falan fark fazla filan fikir galiba gece gecen gel geldi geliyor gelir
+    gene genel gerek gerekiyor gercekten geri gibi gidecegim git gitti gonderecegim gonder gor gore gorunuyor gun guzel hadi
+    hafta hala halde halletmek hani hanim hatirla hatirlat hatirliyorum hayir hazir hem hemen henuz hep hepsi her herhalde
+    herkes hic hoca iki ikinci ilgili ilk ise iste istiyor iyi kac kaca kacta kadar kalan kaldi kalsin kanka karar kendi kez
+    kisa kisaca kimden kime kisi konu konus konustuk konusmustuk koy kotu kucuk lazim lutfen mesaj mesela neden nerede neyse
+    nihayet niye normal not oldugu olmaz olsun olur oluyor ona onlar onu onun ora orada orta obur once onceki oyle ozet ogren
+    para peki resmen saat sabah sadece sakin sana sanirim sen senin sence sey seyi simdi suna surada siz size sonra sonuc
+    sor sordu soruyor soru soyledi soylemisti sure sart tam tamam tane tarih tek tekrar tum tut tutar ugras unuttum uzun uc
+    uzerinde ustune vakit var vardi ver verdi veriyor ya yahu yan yani yap yapacagim yaptik yapiyor yapar yarin yaz yazacagim
+    yazar yazdi yazi yaziyor yeni yer yerine yerde yoksa yukari yuzden zaman zaten zor yazsana soylesene bakar misin olmus
+    olacak olmasi yapmak yapmasi istemiyorum bilmem birden ariyor arayacagim bekle buradaki suradaki yardim liste basina
+    sonuna sira ornek kontrol metin cumle acikla cevir duzelt ekle sil degistir dosya
+    actually after again all also always another any anything as ask back be because been before being best better between but
+    by call can change check come could day doing don done down each english even ever every explain first fix give go going
+    good got had help here him his i if into just keep know last less let like little long look made make many maybe me mean
+    more most much need new next note now off old one only other out over own put quick really right run said same see send set
+    she should since so some something still such take text than thanks their them then there these they thing things think
+    those time today tomorrow too two under up update us use very want way we week well went while will without work would
+    write yes yesterday yet you your
+""".split()))
+CODE = frozenset(map(_stem, """
+    api app array async backend bash bug build button branch cache class cli code commit component config console container css
+    database debug deploy docker endpoint error export file form framework frontend function github hook html http import index
+    input install interface issue java javascript js json kod kodu kodlama key kubernetes lib library link linux log loop main
+    merge method modal module node npm null object output package page parse patch php pr python push query react refactor regex
+    release repo repository request response route script server sql state string sunucu table tablo terminal test token type
+    typescript uygulama url user value variable veri veritabani version web yaml fonksiyon hata satir sutun sayfa buton klasor
+    ekran degisken dizi sorgu derle calistir yukle kur kurulum ayar
+""".split()))
+_LIGHT = EVERYDAY | CODE
+# The person means something that was said, done or decided before.
+_REMEMBERED = re.compile(r"\b(?!(?:artik|plastik|klasik|otomatik|grafik|pratik|elastik|mantik|sandik|yastik|bitik|acik)\b)"
+                         r"(?:\w{2,}[dt][iu]k|\w{2,}m[iu]s(?:t[iu]k?|[iu][mz])|\w+[iu]yordu\w*|\w+[ae]cakt[iu]\w*|ney[dt]i|kimdi|"
+                         r"hangisiydi|neresiydi|nere[dy]e?ydi|zamandi|kacti|kactaydi|kadardi|did (?:we|i)|our)\b")
+
+INDEX = "search.sqlite3"
+# Another way to read words is another index: the version holds what this release makes of a few. Not the Unicode
+# version: with two Pythons on one computer each would build the index of the other again.
+_PROBE = "Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests İstanbul ŞEHİR 2026 kurulmalı D-68"
+PASSAGE = 900  # characters
+TEXT_CHARS = 3_600_000  # leading text of a note that is searched
+BITS = 13  # a passage is note << BITS | its number
+QUERY_WORDS = 32  # the rarest words of a prompt
+# Pasted text (LONG_CHARS, LONG_TERMS) holds every common word of the vault: only its rarest words ask, and several
+# of them have to stand together.
+LONG_WORDS, LONG_TOGETHER, LONG_COMMON = 12, 4, 0.25
+LEVELS = {"public": 0, "internal": 1, "private": 2}
+NOBODY = 9  # the level of a note that no search may bring
+CERTAIN = 2.0  # below this an automatic turn stays silent
+UNASKED = 0.6  # more is needed when nothing says that the person asks about something of theirs
+CODED = 1.0  # and more again when it speaks of code, in two words or more
+EVERYDAY_WEIGHT = 0.3
+SPELLED_WEIGHT = 0.6  # of a word one letter away from the one that was written
+WHOLE = 0.66  # a passage that holds this share of what a short question names is certain as well
+WEAKER = 0.55  # an automatic turn leaves out notes below this share of the best one
+MOST = 4  # notes with one automatic turn
+STEP = 0.3  # seconds of one write: a prompt that wants to index its own change waits no longer
+_SCHEMA = (
+    "CREATE TABLE state(made_for TEXT NOT NULL, sequence INTEGER NOT NULL, event TEXT NOT NULL)",
+    "CREATE TABLE notes(note INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, digest BLOB NOT NULL, level INTEGER NOT NULL, "
+    "replaces INTEGER NOT NULL, retired INTEGER NOT NULL DEFAULT 0, updated TEXT NOT NULL, words TEXT NOT NULL)",
+    "CREATE TABLE postings(word TEXT, passage INTEGER, value INTEGER, PRIMARY KEY(word, passage)) WITHOUT ROWID",
+)
+_GROUPED = re.compile(r"(?<![\w.,])[1-9]\d{0,2}(?:\.\d{3})+(?![\w]|[.]\d)")
+
+
+def passages(record):
+    """[(start, end)] of about PASSAGE characters, cut after a line, else after a word."""
+    text = "" if blank_person_form(record) else record["text"]
+    if record.get("chat_trace"):  # a month of other conversations: one summary never brings the next one along
+        return [match.span() for match in re.finditer(r"(?s)\S.*?(?=\n[ \t]*\n|\Z)", text[:TEXT_CHARS])][:1 << BITS] or [(0, 0)]
+    spans, start, size = [], 0, min(len(text), TEXT_CHARS)
+    while size - start > PASSAGE:
+        half, full = start + PASSAGE // 2, start + PASSAGE
+        end = max(text.rfind("\n", half, full), text.rfind(" ", half, full) if "\n" not in text[half:full] else -1) + 1 or full
+        spans.append((start, end))
+        start = end
+    return spans + [(start, size)]
+
+
+def _counts(text):
+    folded = _fold(text)
+    counts = _folded_counts(folded)
+    for word in _folded_identifiers(folded):  # D-68 is one word more
+        counts.setdefault(word, 1)
+    for number in _GROUPED.findall(text):
+        counts[number.replace(".", "")] = 1  # 18.500 is asked for as 18500
+    return counts
+
+
+VERSION = "8:" + hashlib.sha256(" ".join(sorted(_counts(_PROBE))).encode()).hexdigest()[:16]
+
+
+@contextmanager
+def _open(store, mode):
+    """The index with the notes beside it. mode: "rwc", "ro" or "memory" for one that is gone with the connection."""
+    path, timeout = store.state_dir / INDEX, min(store.busy_timeout, 2.0)
+    if _context_deadline.get() is not None:
+        timeout = min(timeout, max(0, _context_deadline.get() - time.monotonic()))
+    if mode != "memory" and path.is_symlink():
+        raise OSError("the search index is a link")
+    if mode == "rwc":
+        os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+    db = sqlite3.connect(":memory:" if mode == "memory" else sqlite_uri(path, mode), uri=True, timeout=timeout, isolation_level=None)
+    try:
+        db.execute("ATTACH ? AS vault", (sqlite_uri(store.database.resolve()),))
+        yield db
+    finally:
+        db.close()
+
+
+def _made_for(db):
+    return VERSION + " " + (db.execute("SELECT value FROM vault.metadata WHERE key='index_id'").fetchone() or ("",))[0]
+
+
+def _newest(db):
+    """(sequence, event) of the last change of a note. A copy of memory.sqlite3 from yesterday has another one there."""
+    return db.execute("SELECT sequence, record_id || ' ' || revision FROM vault.events ORDER BY sequence DESC LIMIT 1").fetchone() or (0, "")
+
+
+def _sound(db):
+    """Whether this index is ours and was made from these notes."""
+    try:
+        made_for, sequence, event = db.execute("SELECT made_for, sequence, event FROM state").fetchone()
+        there = db.execute("SELECT record_id || ' ' || revision FROM vault.events WHERE sequence=?", (sequence,)).fetchone()
+        return made_for == _made_for(db) and sequence <= _newest(db)[0] and (there is None or there[0] == event)
+    except (sqlite3.OperationalError, TypeError) as error:
+        if "no such" in str(error) or isinstance(error, TypeError):
+            return False
+        raise
+
+
+def _waiting(db):
+    """The notes whose passages are missing or may be old, the latest ones first."""
+    changed = [id for id, in db.execute("SELECT record_id FROM vault.events WHERE sequence > (SELECT sequence FROM state) "
+                                        "GROUP BY record_id ORDER BY MAX(sequence) DESC")]
+    lost = db.execute("SELECT id FROM vault.records WHERE id NOT IN (SELECT id FROM notes) UNION ALL "
+                      "SELECT id FROM notes WHERE id NOT IN (SELECT id FROM vault.records)")
+    return list(dict.fromkeys([*changed, *(id for id, in lost)]))
+
+
+def _step(db, seconds, rebuild=False):
+    """One write of at most about `seconds`. Returns how many notes still wait."""
+    until = time.monotonic() + seconds
+    db.execute("PRAGMA secure_delete=ON")  # the words of a deleted note do not live on in free pages
+    db.execute("BEGIN IMMEDIATE")
+    if rebuild or not _sound(db):
+        for table in ("state", "notes", "postings"):
+            db.execute("DROP TABLE IF EXISTS " + table)
+        for statement in _SCHEMA:
+            db.execute(statement)
+        db.execute("INSERT INTO state VALUES (?, ?, ?)", (_made_for(db), *_newest(db)))
+    waiting, rows, done, edges = _waiting(db), [], 0, 0
+    for done, id in enumerate(waiting, 1):
+        payload = (db.execute("SELECT payload FROM vault.records WHERE id=?", (id,)).fetchone() or (None,))[0]
+        digest = hashlib.sha256(payload.encode("utf-8", "surrogatepass")).digest() if payload is not None else None
+        old = db.execute("SELECT note, digest, replaces, words FROM notes WHERE id=?", (id,)).fetchone()
+        if old and old[1] == digest:
+            continue
+        if old:
+            count, *words = old[3].split(" ")
+            db.executemany("DELETE FROM postings WHERE word=? AND passage BETWEEN ? AND ?",
+                           [(word, old[0] << BITS, old[0] << BITS | int(count)) for word in words])
+            db.execute("DELETE FROM notes WHERE id=?", (id,))
+        if payload is not None:
+            _add(db, id, json.loads(payload), digest, rows)
+        edges += 1
+        if time.monotonic() >= until:
+            break
+    db.executemany("INSERT INTO postings VALUES (?,?,?)", sorted(rows))
+    if edges:
+        # Superseded notes leave the search; one hidden replacement needs the whole graph.
+        db.execute("UPDATE notes SET retired=0 WHERE retired")
+        if db.execute("SELECT 1 FROM notes WHERE replaces LIMIT 1").fetchone():
+            records = [json.loads(payload) for payload, in db.execute("SELECT payload FROM vault.records")]
+            db.executemany("UPDATE notes SET retired=1 WHERE id=?", [(id,) for id in resolve_supersedes(records)[0]])
+    if done == len(waiting):
+        db.execute("UPDATE state SET sequence=?, event=?", _newest(db))
+    db.execute("COMMIT")
+    return len(waiting) - done
+
+
+def _add(db, id, record, digest, rows):
+    hidden = _untrusted(record) or _rejected_inference(record) or sensitive_source(record.get("source"))
+    level = NOBODY if hidden else LEVELS.get(effective_visibility(record), NOBODY)
+    spans, counts, beside, name = passages(record), [], set(), set()
+    if level != NOBODY:
+        source = PurePosixPath(str(record.get("source", "")))
+        # 2026-12-01-GÖREV-42 is named in the raw stem only
+        name = set(_counts(" ".join(_name_candidates(record)))) | _folded_identifiers(_fold(source.stem))
+        # Of the folder the part a person named: without the numbered shelves of the vault.
+        shelf = [part for part in source.parts[:-1] if not re.search(r"\d00-", part)]
+        place = set(_counts(" ".join(shelf[-2:]) + " " + str(record.get("project") or ""))) - STOPWORDS - name
+        beside = name | place
+        counts = [_counts(record["text"][start:end]) for start, end in spans]
+        more = json.dumps(record["facts"], ensure_ascii=False)[:META_CHARS] if record.get("facts") else ""
+        if _is_task(record):
+            more += " " + " ".join(record[key] for key in TASK_SEARCH_FIELDS if isinstance(record.get(key), str))
+        for word, often in _counts(more).items() if more.strip() else ():
+            counts[0][word] = counts[0].get(word, 0) + often
+    note = db.execute("INSERT INTO notes(id, digest, level, replaces, updated, words) VALUES (?,?,?,?,?,?)", (
+        id, digest, level, bool(record.get("supersedes")), str(record.get("updated_at") or ""),
+        " ".join([str(len(spans)), *sorted(beside.union(*counts))]))).lastrowid
+    for number, found in enumerate(counts):
+        length = 1.2 * (0.25 + 0.75 * sum(found.values()) / 100)
+        for word in beside.union(found):
+            often = found.get(word, 0) + 3 * (word in name) + (word in beside and word not in name)
+            rows.append((word, note << BITS | number, round(2200 * often / (often + length))))
+
+
+def _refused(error):
+    """Another process writes, or this one may not: neither says anything about the index itself."""
+    return isinstance(error, OSError) or getattr(error, "sqlite_errorcode", 0) & 255 in (
+        sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_FULL,
+        sqlite3.SQLITE_IOERR, sqlite3.SQLITE_PERM)
+
+
+def forget_index(state, names=(INDEX,)):
+    """Delete a search index with all that SQLite keeps beside it. Returns the files that stay with their contents."""
+    left = []
+    for path in (state / (name + end) for name in names for end in ("", "-journal", "-wal", "-shm")):
+        try:
+            remove_file(path)
+        except OSError:  # Windows, while another process reads it: an empty one is as harmless
+            try:
+                os.truncate(path, 0)
+            except OSError:
+                left.append(path)
+    return left
+
+
+# What releases before 3.40.0 kept: words of notes that nobody would ever clean again.
+OLD_FILES = ("passages.sqlite3", "passages.json", "token-counts.json", "passage-warm.json")
+
+
+def fill(store, seconds=600.0, rebuild=False):
+    """Bring the index up to date in short writes, so that nobody waits long. Returns how many notes still wait, None when
+    it could not write. A damaged index is thrown away and begun again; the notes themselves are safe without it."""
+    until, left, again = time.monotonic() + seconds, None, True
+    while True:
+        try:
+            with _open(store, "rwc") as db:
+                left = _step(db, min(STEP, max(0.0, until - time.monotonic())), rebuild)
+                rebuild = False
+        except (sqlite3.DatabaseError, TypeError, ValueError, OSError) as error:
+            if _refused(error) or not again:
+                return left
+            again = False
+            forget_index(store.state_dir)
+            continue
+        if left == 0 or time.monotonic() >= until:
+            if left == 0 and any((store.state_dir / name).exists() for name in OLD_FILES):
+                forget_index(store.state_dir, OLD_FILES)
+            return left
+        time.sleep(0.02)  # for whoever else wants to write
+
+
+def _spelled(db, word, level):
+    """The words of visible notes one letter away from a word the vault does not hold."""
+    letters, near = "abcdefghijklmnopqrstuvwxyz", set()
+    for i in range(len(word) + 1):
+        left, right = word[:i], word[i:]
+        near |= {left + right[1:], left + right[1:2] + right[:1] + right[2:]}
+        near |= {left + letter + rest for letter in letters for rest in (right, right[1:])}
+    near = sorted(near - {word, ""})
+    return [found for at in range(0, len(near), 900) for found, in db.execute(  # an older SQLite takes 999 values
+        f"SELECT DISTINCT word FROM postings AS p WHERE word IN ({','.join('?' * len(near[at:at + 900]))}) AND EXISTS("
+        "SELECT 1 FROM notes WHERE note = p.passage >> ? AND level <= ? AND NOT retired)", [*near[at:at + 900], BITS, level])]
+
+
+def rank(db, words, level, long=False, beside=frozenset(), light=_LIGHT):
+    """([[score, note id, digest, passage number, the note's second passage or None, share]], {word: spellings}), best first.
+
+    words: {word: its other spellings}; the best spelling counts. A score is counted in words that only one note
+    holds: 1.0 is one such word, met once. share: how much of what was asked, the light words aside, the passage holds;
+    9 when it holds a code like D-68. beside: words that rank and are no part of what was asked.
+    """
+    # Three notes say nothing about which words are rare, so a small vault counts as one of a hundred.
+    # Only the notes this reader may see count: private ones must not change what the others bring.
+    notes = db.execute("SELECT COUNT(*) FROM notes WHERE level <= ? AND NOT retired", (level,)).fetchone()[0]
+    total, common = max(100, notes), max(3, LONG_COMMON * notes) if long else notes
+    asked, fixes = [], {}
+
+    def ask(word, spellings, share=1.0):
+        rows = [(spelled, db.execute("SELECT COUNT(DISTINCT note) FROM postings CROSS JOIN notes ON note = passage >> ? "
+                                     "WHERE word=? AND level <= ? AND NOT retired", (BITS, spelled, level)).fetchone()[0]) for spelled in spellings]
+        for spelled, found in rows:
+            if 0 < found <= common:
+                weight = share * math.log(1 + (total - found + 0.5) / (found + 0.5)) / math.log(2 * total + 2)
+                asked.append((weight * (EVERYDAY_WEIGHT if word in light else 1), spelled, word,
+                              99 if _IDENTIFIER.fullmatch(word) else word in subject))
+        return any(found for _, found in rows)
+    subject = words.keys() - light - beside
+    if beside and not subject:  # "Lale Bahçe kararlar": beside the name of the project an everyday word is a subject
+        subject = words.keys()
+    for word in sorted(words, key=lambda word: (-len(word), word)):
+        if not ask(word, sorted({word, *words[word]})) and len(fixes) < 12 and 5 <= len(word) <= 24 and word.isalpha():
+            fixes[word] = [near for near in _spelled(db, word, level) if near not in words]
+            ask(word, fixes[word], SPELLED_WEIGHT)
+    asked = sorted(asked, key=lambda row: (-row[0], row[1]))[:LONG_WORDS if long else QUERY_WORDS]
+    if not asked:
+        return [], fixes
+    best = {}
+    for score, id, digest, number, held in db.execute(
+            f"WITH asked(weight, word, meant, subject) AS (VALUES {','.join(['(?,?,?,?)'] * len(asked))}), "
+            "held AS (SELECT passage, subject, MAX(weight * value) AS score FROM asked CROSS JOIN postings "
+            "USING (word) GROUP BY passage, meant), "
+            "added AS (SELECT passage, ROUND(SUM(score) / 1000, 6) AS score, SUM(subject) AS held FROM held "
+            "GROUP BY passage HAVING COUNT(*) >= ? OR MAX(subject) = 99) "
+            "SELECT score, id, digest, passage & ?, held FROM added JOIN notes ON note = passage >> ? "
+            "WHERE level <= ? AND NOT retired ORDER BY score DESC, updated DESC, id, passage",
+            [value for row in asked for value in row] + [LONG_TOGETHER if long else 1, (1 << BITS) - 1, BITS, level]):
+        if id not in best:
+            best[id] = [score, id, digest, number, None, 9 if held >= 99 else held / len(subject) if subject else 0]
+        elif best[id][4] is None:
+            best[id][4] = number
+    return list(best.values()), fixes
+
+
+def _question(query, project, automatic):
+    """({word: its other spellings}, the words that only name the project). Empty: nothing was asked."""
+    own = _tokens(project or "")
+    terms, joined = _query_terms(query, STOPWORDS, loose=not automatic)
+    if automatic and terms - own <= ACK_WORDS or terms <= own:
+        return {}, own
+    second = second_stems(query, terms, STOPWORDS)
+    return {term: {other for other in (joined.get(term), _short_root(term), second.get(term, (None,))[0]) if other}
+            for term in terms}, own & terms
+
+
+def _users_words(store, db, words, audience):
+    """The user's own spellings: knowledge/Sozluk.md and the dictation aliases."""
+    rows = db.execute("SELECT payload FROM vault.records JOIN notes USING (id) WHERE NOT retired AND instr(payload, ?)",
+                      (TERM_DICTIONARY_SOURCE,)).fetchall()
+    records = [record for record in (json.loads(payload) for payload, in rows) if record["source"] == TERM_DICTIONARY_SOURCE]
+    meant = {}
+    if records:
+        _dictionary_expansion(_term_dictionary(store._eligible(audience, records=records)[0]), set(words), meant)
+    for heard, name in _dictation_aliases(store.vault_root).items():
+        meant.setdefault(_stem(heard), set()).add(_stem(name))
+    for word in words.keys() & meant.keys():
+        words[word] |= meant[word]
+
+
+def _find(store, db, query, project, audience, statuses, automatic, wanted, gone):
+    """([[score, record, passage number, second one]], {word: spellings}, notes changed since the sync), best first:
+    fresh, visible, of the statuses asked for, and `wanted` of them at most."""
+    (words, own), allowed, config = _question(query, project, automatic), _allowed_statuses(statuses), settings(store.state_dir)
+    if not automatic:
+        _users_words(store, db, words, audience)
+    found, fixes = rank(db, words, LEVELS[audience], long=len(query) > LONG_CHARS or len(words) > LONG_TERMS, beside=own)
+    certain = whole = stale = 0
+    if automatic:  # strict_floor of the user's settings moves the line in the same proportion
+        remembered = _REMEMBERED.search(_fold(query))
+        certain = CERTAIN + (0 if remembered else UNASKED + CODED * (len(CODE.intersection(words)) >= 2))
+        certain *= config["floor"] / FLOOR
+        whole = min(1, WHOLE * max(1, config["floor"] / FLOOR))  # the strictest wish: every word is there
+    dotted, chosen = _compile_dotted_patterns(_query_dotted_names(query)), []
+    size = 24 if dotted else 8
+    while found and len(chosen) < wanted:
+        _check_deadline()
+        part, found = found[:size], found[size:]
+        records = []
+        for _, id, digest, *_ in part:
+            row = db.execute("SELECT payload FROM vault.records WHERE id=?", (id,)).fetchone()
+            if row and id not in gone and hashlib.sha256(row[0].encode("utf-8", "surrogatepass")).digest() == digest:
+                records.append(json.loads(row[0]))
+        fresh, old = store._eligible(audience, project, records=records)
+        stale += old
+        if automatic:
+            fresh = pool(store, fresh, statuses, config["exclude"], superseded=(), strict_keep=config.get("strict_keep", ()))
+        fresh = {r["id"]: r for r in fresh if _status_allowed(r, allowed)}
+        if dotted:  # mavi.example.com is one name, not three words
+            for row in part:
+                if row[1] in fresh:
+                    start, end = passages(fresh[row[1]])[row[3]]
+                    row[0] += _dotted_match_score((fresh[row[1]], "", start, end, ""), dotted, {})
+            part.sort(key=lambda row: -row[0])
+        for score, id, _, number, second, share in part:
+            if id in fresh:
+                if score < certain and share < whole:  # the best note a reader may get decides, not the best one there is
+                    return chosen, fixes, stale
+                certain = 0
+                if automatic and chosen and score < WEAKER * chosen[0][0]:
+                    return chosen, fixes, stale
+                chosen.append([score, fresh[id], number, second])
+    return chosen[:wanted], fixes, stale
+
+
+def _ask(store, seconds, write, ask):
+    """ask(db, waiting) with an index that is as complete as `seconds` allow; in memory when the file cannot be used."""
+    tried, damaged = not write, False
+    deadline = _context_deadline.get()
+    if deadline is not None:
+        seconds = min(seconds, max(0, (deadline - time.monotonic()) / 2))
+    while True:
+        try:
+            with _open(store, "ro") as db:
+                if deadline is not None:
+                    db.set_progress_handler(lambda: time.monotonic() >= deadline, 1000)
+                waiting = _waiting(db) if _sound(db) else None
+                if waiting == [] or tried and waiting is not None:
+                    return ask(db, len(waiting))
+        except (sqlite3.DatabaseError, OSError) as error:
+            _check_deadline()
+            damaged = not _refused(error)
+        if tried:
+            break
+        tried = True
+        fill(store, seconds, rebuild=damaged)
+    with _open(store, "memory") as db:
+        return ask(db, _step(db, seconds))
+
+
+def context_for(store, harness, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000,
+                strict=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False,
+                term_dictionary=False, write=True):
+    """The records that answer `query`, packed. strict: an automatic turn, which may stay silent."""
+    if harness not in HARNESSES:
+        raise ValueError("unsupported harness")
+    if (audience not in LEVELS or not isinstance(query, str) or type(limit) is not int or limit < 0
+            or type(budget_chars) is not int or budget_chars < 0 or type(list_mode) is not bool):
+        raise ValueError("invalid query, audience or budget")
+    if also is not None and (not explicit or strict or not isinstance(also, str) or not also.strip()):
+        raise ValueError("also requires a nonempty alternate for explicit local context")
+    if strict:
+        limit = min(limit, MOST)
+    statuses, wordings = [statuses] if isinstance(statuses, str) else statuses, [query] + [also] * (also is not None)
+
+    def ask(db, waiting):
+        gone = store._superseded_ids() if waiting else ()  # a waiting note may replace one that would still be delivered
+        return [_find(store, db, wording, project, audience, statuses, strict, limit if strict else 2 * limit, gone)
+                for wording in wordings], waiting
+    answers, waiting = _ask(store, 1.0 if strict else 20.0, write, ask)
+    stale = max(old for _, _, old in answers)
+    chosen = answers[0][0] if also is None else _both(*(rows for rows, _, _ in answers))
+    # Closed tasks last; of two that match alike, the one that is due first.
+    chosen.sort(key=lambda row: (statuses is None and _is_closed_task(row[1]), -row[0], not is_due_task(row[1], today)))
+    chosen = chosen[:limit]
+    # A note can move or turn private while others were read: look once more before it leaves.
+    still = {r["id"] for r in store._eligible(audience, project, records=[row[1] for row in chosen])[0]}
+    chosen = [row for row in chosen if row[1]["id"] in still]
+    if strict:
+        return _strict_pack(chosen, limit, budget_chars, stale)
+    if explicit:
+        screen = store.task_screen()
+        chosen = [[row[0], screen(row[1]), *row[2:]] for row in chosen]
+    wording = query if also is None else {row[1]["id"]: row[4] for row in chosen}
+    if list_mode:
+        result = pack_list_context([dict(row[1], score=round(row[0], 3)) for row in chosen], limit, budget_chars, stale, wording, project)
+    else:
+        result = pack_context([row[1] for row in chosen], limit, budget_chars, stale, query=wording, project=project,
+                              share=share, scores=[row[0] for row in chosen])
+    return result
+
+
+def _both(first, second):
+    """Two wordings of one question."""
+    rows = {}
+    for wording, answer in enumerate((first, second)):
+        for place, row in enumerate(answer):
+            kept = rows.setdefault(row[1]["id"], [0, *row[1:], wording])
+            kept[0] += 1 / (3 + place)
+    return sorted(rows.values(), key=lambda row: -row[0])
+
+
+def _strict_pack(chosen, limit, budget_chars, stale):
+    from beyin_v3_evidence import reference
+    excerpts, evidence, seconds, wider = [], {}, {}, {}
+    for _, record, *numbers in chosen:
+        spans = passages(record)
+        blocks = split_blocks(record["text"]) if len(record["text"]) < 100_000 else []
+
+        def cut(numbers):
+            """The record with these passages only, each under its heading, and where they stand in the note."""
+            places = []
+            for start, end in (spans[min(number, len(spans) - 1)] for number in sorted(numbers)):
+                heading = next((head for head, _, stop in blocks if stop > start), "")
+                shown = heading.split(" > ")[-1] in record["text"][start:end]
+                places.append(("" if shown else heading, start, end))
+            proof = reference(record, places, "strict")
+            evidence.setdefault(record["id"], dict(proof, variants=[]))["variants"] += proof["variants"]
+            return dict(record, text=proof["variants"][0]["text"], text_truncated=len(spans) > len(numbers))
+        first, second = numbers
+        excerpts.append(cut([first]))
+        if second is not None:
+            # For a conversation that was given the first one already, and where the room is left for both.
+            seconds[record["id"]] = cut([second])
+            wider[record["id"]] = cut([first, second])
+    packed = pack_widened(excerpts, wider, limit, budget_chars, stale)
+    packed.evidence = {r["id"]: evidence[r["id"]] for r in packed["records"]}
+    packed.seconds = seconds
+    return packed

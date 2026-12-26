@@ -2641,6 +2641,9 @@ class SyncEngine:
                 pass  # Mixed versions use the full scan.
             else:
                 remember_verified_map(db, records, indexed, independent=independent)
+        _find_siblings()
+        from beyin_v3_search import fill
+        fill(self.store, 3.0, rebuild=full)
         for entry in completed:
             remove_file(entry)
         result = {'status': sync_status, 'indexed': len(records), 'deleted': deleted, 'warnings': warnings, 'conflicts': conflicts}

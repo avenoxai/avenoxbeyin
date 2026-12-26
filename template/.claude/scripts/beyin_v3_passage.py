@@ -36,7 +36,7 @@ import unicodedata
 from beyin_v3 import (
     HARNESSES, MIN_CONTEXT_TEXT, STOPWORDS, _allowed_statuses, _fold, _json,
     _name_candidates, _name_match_score, _query_compounds, _query_roots, _short_root, _status_allowed,
-    _pattern, _strict_terms, _tokens, pack_context, pack_widened,
+    _explicit_query_tokens, _pattern, _strict_terms, _tokens, pack_context, pack_widened,
 )
 import beyin_v3_passage_store as index_store
 
@@ -184,6 +184,9 @@ _FILE_NUMBER = re.compile(r"(?<![a-z0-9/])(?:((?:19|20)[0-9]{2})/([1-9][0-9]{1,9
                           r"|[a-z]{1,10}\.(?!(?:19|20)[0-9]{2}/)[0-9]{1,10}/[0-9]{1,10})(?![a-z0-9/])")
 
 
+_SYMBOL = re.compile(r"(?<![a-z0-9])[a-z](?:\+\+|#)(?![a-z0-9])")  # C++, C#
+
+
 def _identifier_tokens(text):
     """File numbers and hyphenated identifiers, the latter also in their catenated spelling.
 
@@ -193,7 +196,7 @@ def _identifier_tokens(text):
 
 
 def _folded_identifiers(text):
-    out = set()
+    out = set(_SYMBOL.findall(text))
     if "/" in text:
         for match in _FILE_NUMBER.finditer(text):
             # Keep months (2026/12) and school years (2026/2027) as ordinary date words.
@@ -339,13 +342,18 @@ def _clean_query_urls(query):
     return pattern.sub(clean, re.sub(r"\S+", trim, query))
 
 
-def _query_terms(query, ignored):
-    """(terms, compounds) of a strict query: _query_compounds plus the query's identifiers."""
+def _query_terms(query, ignored, loose=False):
+    """(terms, compounds) of a question: _query_compounds plus the question's identifiers.
+
+    loose: somebody asked for a search, so a single letter, a short number and a particle count as well."""
     query = _clean_query_urls(query)
     if empty_question(query):
         return set(), {}
-    topic = _particle_stripped_tokens(strip_query_fillers(query) if asks_about_topic(query) else query)
-    terms, compounds = _query_compounds(query, _strict_terms(topic - ignored))
+    if loose:
+        terms, compounds = _query_compounds(query, _explicit_query_tokens(query) - ignored, prefer_topic=True)
+    else:
+        topic = _particle_stripped_tokens(strip_query_fillers(query) if asks_about_topic(query) else query)
+        terms, compounds = _query_compounds(query, _strict_terms(topic - ignored))
     owner = {value: key for key, value in compounds.items()}
     for identifier in sorted(_identifier_tokens(query)):
         if "/" in identifier:
@@ -1166,6 +1174,13 @@ def _standing(store, rows, ids):
 
 
 def warm(store):
+    """Finish the search index, without a hook's budget."""
+    from beyin_v3_search import fill
+    started, left = time.monotonic(), fill(store)
+    return {"status": "complete" if left == 0 else "pending", "seconds": round(time.monotonic() - started, 2)}
+
+
+def old_warm(store):
     """Bring the passage index up to date for the per-turn pool, without a hook budget.
 
     For the hook's background worker, whose prompts cannot finish a large pool within their own
