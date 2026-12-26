@@ -230,10 +230,7 @@ def _source_name(source, *, creating, root=None):
 
 
 def _portable_name(source, parts):
-    try:
-        size = len(source.encode('utf-8'))
-    except UnicodeEncodeError:
-        raise ValueError('source name is not valid Unicode text') from None
+    size = len(source.encode('utf-8'))
     for part in parts:
         if not part or part in ('.', '..'):
             continue  # reported by the shared visible-path check
@@ -442,11 +439,9 @@ def _bytes(path):
         return handle.read()
 
 
-@contextmanager
 def locked(engine, timeout=15):
     """Engine entry point; all human-note writers share the vault protocol."""
-    with vault_locked(engine.root, timeout=timeout) as folder:
-        yield folder
+    return vault_locked(engine.root, timeout=timeout)
 
 
 def _unlock(handle):
@@ -494,7 +489,6 @@ def vault_locked(vault, timeout=15, *, shared=False):
         if not os.path.lexists(ignore) or (ignore.is_file() and not ignore.stat().st_size):
             write_file(ignore, b'*\n')
     lock = folder / 'writer.lock'
-    _unlinked(lock)
     deadline = time.monotonic() + timeout
     while True:
         _unlinked(lock)
@@ -519,13 +513,10 @@ def vault_locked(vault, timeout=15, *, shared=False):
                         raise NoteConflict('writer busy; reread the source and retry') from exc
                     time.sleep(0.05)
 
-            stale = False
             try:
-                st1 = os.fstat(handle.fileno())
+                opened = os.fstat(handle.fileno())
                 _unlinked(lock)
-                st2 = os.stat(lock)
-                if st1.st_dev != st2.st_dev or st1.st_ino != st2.st_ino:
-                    stale = True
+                stale = not os.path.samestat(opened, os.stat(lock))
             except OSError:
                 stale = True
 
@@ -539,12 +530,10 @@ def vault_locked(vault, timeout=15, *, shared=False):
             try:
                 if not shared:  # a shared hold never stands in for the writer's lock
                     held[key] = folder
-                try:
-                    yield folder
-                    return
-                finally:
-                    held.pop(key, None)
+                yield folder
+                return
             finally:
+                held.pop(key, None)
                 _unlock(handle)
 
 
@@ -646,8 +635,6 @@ def evidence_refs(engine, refs, own_source=None, existing=True):
 
 def _index_excluded(engine, source):
     from beyin_v3_index import exclusions as index_exclusions, path_excluded, root_keys
-    if not engine.state:
-        return False
     excluded_keys, report = index_exclusions(engine.state, engine.root)
     return path_excluded(source, excluded_keys, root_keys(report))
 
@@ -670,19 +657,17 @@ def _request_digest(request):
 
 
 def _save_idempotency(path, details, fingerprint):
-    _unlinked(path.parent)
-    _unlinked(path)
-
-    def unlinked_still(_):
+    def unlinked(_=None):
         _unlinked(path.parent)
         _unlinked(path)
+    unlinked()
     write_file(path, json.dumps(dict(details, request_sha256=fingerprint), ensure_ascii=False).encode('utf-8'),
-               before_replace=unlinked_still)
+               before_replace=unlinked)
 
 
-def _prune_idempotency(directory, keep, now=None):
+def _prune_idempotency(directory, keep):
     """Keep at most IDEMPOTENCY_MAX_RECORDS recent records; the caller holds the writer lock."""
-    now = time.time() if now is None else now
+    now = time.time()
     records = []
     try:
         names = os.listdir(directory)
@@ -729,7 +714,6 @@ def _seal_idempotency(path, details, fingerprint, output):
         _save_idempotency(path, dict(details, state='committed'), fingerprint)
     except (OSError, ValueError):
         output['idempotency_journal'] = 'pending'
-    return output
 
 
 def _finalize_write(finalize, details, path, fingerprint):
@@ -750,7 +734,6 @@ def _finalize_write(finalize, details, path, fingerprint):
 def _replay_idempotency(engine, path, source, fingerprint, source_path, refs=(), finalize=None):
     """Answer a retry from the journal, or None when the keyed request never replaced the source."""
     from beyin_v3_sync import _hash
-    _unlinked(path)
     raw = _bytes(path)
     if raw is None:
         return None
