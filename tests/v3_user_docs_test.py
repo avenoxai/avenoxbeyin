@@ -137,7 +137,7 @@ class ShownCommandsTest(unittest.TestCase):
                     if not command.startswith(NOT_RUN)]
         self.assertGreater(len(commands), 7)
         # Everything the short help lists, and the page's removal steps, have a line here.
-        for name in ('doktor', 'eşitle', 'ara', 'bugün', 'hafta', 'web', 'yakala', 'kapi', 'launcher', 'ayarlar', 'güncelle',
+        for name in ('doktor', 'eşitle', 'ara', 'bugün', 'web', 'yakala', 'kapi', 'launcher', 'ayarlar', 'güncelle',
                      'rollback', 'recover', 'kaldir', '--help --tum'):
             self.assertIn('`python3 beyin.py ' + name, page)
         options = self.python('beyin.py', 'update', '--help').stdout.decode()

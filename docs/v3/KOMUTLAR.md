@@ -6,7 +6,6 @@ Bu işlerin çoğunu ajanına söyleyerek de yaptırabilirsin. Terminalde komutl
 | --- | --- |
 | Notlarımda ara | `python3 beyin.py ara "örnek projede hangi dil"` |
 | Bugün ne yaptık, ne bekliyor? | `python3 beyin.py bugün` |
-| Bu hafta ne oldu? | `python3 beyin.py hafta` |
 | Yeni ya da değişen notları hemen tanıt | `python3 beyin.py eşitle` |
 | Beyin çalışıyor mu? | `python3 beyin.py doktor` |
 | Yeni sürüm var mı, kur | `python3 beyin.py güncelle --check`, sonra `python3 beyin.py güncelle` |

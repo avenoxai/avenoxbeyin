@@ -375,16 +375,6 @@ def summarize_usage(state, *, window_days=30, now=None):
     return result
 
 
-@_names_database
-def shown_between(state, start, through):
-    """IDs of notes shown on this device during the inclusive range of local days."""
-    if not (state / DATABASE).is_file():
-        return set()
-    with _connect(state, mode="ro") as db:
-        return {ident for ident, recent in db.execute("SELECT id, recent FROM notes")
-                if any(start <= datetime.fromtimestamp(at).date() <= through for at in json.loads(recent))}
-
-
 # SessionStart budget for the flagged-note hint, as for the learning candidate scan (#1126).
 OPENING_MAX_FLAGGED_NOTES = 64
 OPENING_MAX_FLAGGED_BYTES = 512 * 1024

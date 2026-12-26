@@ -1923,9 +1923,6 @@ def human_result(result, command, installed_version=None):
         lines.append('Açıkken günde en fazla bir kez GitHub sürüm bilgisi okunur; notlar gönderilmez.')
         lines.append('Yerel kontroller model çağırmaz. Zamanlayıcı kurulmaz.')
         return '\n'.join(lines)
-    if command == 'hafta':
-        from beyin_v3_recap import format_week
-        return format_week(result)
     if command == 'recap':
         if isinstance(result.get('daily_summary'), dict):
             from beyin_v3_recap import format_human
@@ -3197,7 +3194,6 @@ def _known_command(cli, name):
 _EVERYDAY = (
     ('context', 'ara "aradığım konu"', 'Notlarda ara'),
     ('recap', 'bugün', 'Bugün ne yapıldığını özetle'),
-    ('hafta', 'hafta', 'Son yedi günü özetle'),
     ('sync', 'eşitle', 'Notları yeniden oku'),
     ('doctor', 'doktor', 'Bir sorun var mı, sıradaki adım ne?'),
     ('web', 'web ac', 'Notları tarayıcıda göster'),
@@ -3224,7 +3220,7 @@ _ALL_FLAGS = ('--tum', '--tüm')
 # The installed CLI's commands (kept equal to its parser by a test). A name outside this list is asked
 # of the real parser before it is called unknown: after an interrupted update the two can differ.
 _CLI_COMMANDS = frozenset((
-    'audit', 'bridge', 'chat-trace', 'checkpoint', 'companion-compact', 'context', 'devices', 'doctor', 'feedback', 'goal', 'hafta',
+    'audit', 'bridge', 'chat-trace', 'checkpoint', 'companion-compact', 'context', 'devices', 'doctor', 'feedback', 'goal',
     'history', 'homepage-create', 'hook', 'hook-reconcile', 'ingest', 'ingest-server', 'init', 'jev', 'jev-answer', 'jev-audit',
     'jev-memory', 'jev-review', 'journey', 'learn', 'lint', 'moc', 'mutation-queue', 'note-create', 'note-edit', 'note-read',
     'observation', 'parts', 'preferences', 'project-scope', 'recap', 'receipt', 'receipt-forget', 'receipt-forget-preview',
@@ -3232,7 +3228,7 @@ _CLI_COMMANDS = frozenset((
     'state-compact', 'sync', 'task-create', 'task-update', 'triage', 'workspace'))
 # Words people try first, for the suggestion only.
 _MEANT = {**_TURKISH_NAMES, 'arama': 'context', 'search': 'context', 'bul': 'context', 'senkron': 'sync', 'onar': 'doctor',
-          'status': 'doctor', 'upgrade': 'update', 'ozet': 'recap', 'haftalik': 'hafta', 'ayar': 'preferences',
+          'status': 'doctor', 'upgrade': 'update', 'ozet': 'recap', 'ayar': 'preferences',
           'settings': 'preferences', 'geri-al': 'rollback', 'gerial': 'rollback', 'kurtar': 'recover',
           'remove': 'kaldir', 'sil': 'kaldir', 'bagla': 'bagla', 'ayir': 'ayir', 'durum': 'durum'}
 

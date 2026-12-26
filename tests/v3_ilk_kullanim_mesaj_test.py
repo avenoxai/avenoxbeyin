@@ -553,7 +553,7 @@ class HelpTest(InstalledCase):
         for args in (('--help',), ('-h',), ('yardım',), ('--vault', self.vault, '--help'), ('--human', '--help')):
             with self.subTest(args=args):
                 text = self.beyin(*args)
-                for command in ('ara', 'bugün', 'hafta', 'eşitle', 'doktor', 'ayarlar', 'güncelle', 'web', 'yakala', 'kapi', 'launcher',
+                for command in ('ara', 'bugün', 'eşitle', 'doktor', 'ayarlar', 'güncelle', 'web', 'yakala', 'kapi', 'launcher',
                                 'rollback', 'recover', 'kaldir'):
                     self.assertRegex(text, r'(?m)^  ' + re.escape(PY) + r' beyin\.py ' + command + r'\b')
                 self.assertIn('--help --tum', text)
