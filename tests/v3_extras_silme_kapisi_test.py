@@ -462,6 +462,26 @@ class SilmeKapisiTest(unittest.TestCase):
         self.kos('', '--dene', f'rm {hedef.as_posix()}')
         self.assertTrue(hedef.exists())
 
+    def test_shell_plus_options_do_not_bypass_gate(self):
+        self.hepsi([
+            "bash +o errexit -s <<'E'\nrm -rf ~/important\nE",
+            'echo "rm -rf ~/important" | bash +o errexit',
+            'echo "git reset --hard" | sh +o pipefail -s',
+            "bash +e -s <<'E'\nrm -rf ~/important\nE",
+            "bash +x -s <<'E'\nrm -rf ~/important\nE",
+            "bash +eo pipefail -s <<'E'\nrm -rf ~/important\nE",
+            "bash +O extglob -s <<'E'\nrm -rf ~/important\nE",
+            "bash +o errexit -c 'rm -rf ~/important'",
+            "bash +e -c 'git reset --hard'",
+        ], True)
+        self.hepsi([
+            "bash +o errexit -s <<'E'\nls -la\nE",
+            'echo "ls -la" | bash +o errexit',
+            "bash +o errexit -c 'ls -la'",
+            "bash +e betik.sh <<'E'\nrm -rf ~/important\nE",
+            "bash + <<'E'\nrm -rf ~/important\nE",
+        ], False)
+
     def test_long_commands_stay_fast(self):
         for komut in ('echo ' + 'a ' * 20000, 'x=1 ' * 5000 + 'rm b', "cat <<'E'\n" + 'satır\n' * 5000,
                       'git ' + '--a ' * 5000, 'sudo -n 10 ' * 3000, 'A=1 -n 10 ' * 3000, '\n' * 20000, 'echo ' + '"a" ' * 20000, 'echo "' + 'a ' * 50000, 'echo ' + '"$(' * 3000, 'echo ' + '`' * 9999, '(' * 9999, 'rm {' * 5000, 'if ' * 9999, '${' * 9999, 'cd a; ' * 3000,
