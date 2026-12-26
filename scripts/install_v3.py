@@ -1948,35 +1948,16 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         for name, content in module.plan_launchers(vault, state).items():
             add(name, content)
             if name.endswith((".command", ".sh", ".desktop")): modes[name] = 0o755
-    hermes = ROOT / "template/.claude/scripts/beyin_v3_hermes.py"
-    if hermes.exists():
-        # Hermes has no project-local hook file; it loads plugins from ~/.hermes/plugins.
-        # Plan the shim inside the vault so install/rollback own it and the user links it once.
-        spec = importlib.util.spec_from_file_location("beyin_release_hermes", hermes)
-        module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
-        for name, content in module.plan_plugin(vault, state).items():
-            add(name, content)
-    opencode = ROOT / "template/.claude/scripts/beyin_v3_opencode.py"
-    if opencode.exists():
-        # OpenCode has no hook JSON; it loads <project>/.opencode/plugins/*.js on start.
-        spec = importlib.util.spec_from_file_location("beyin_release_opencode", opencode)
-        module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
-        for name, content in module.plan_plugin(vault, state).items():
-            add(name, content)
-    omp = ROOT / "template/.claude/scripts/beyin_v3_omp.py"
-    if omp.exists():
-        # OMP loads <project>/.omp/hooks/pre/*.ts when the session cwd matches the vault.
-        spec = importlib.util.spec_from_file_location("beyin_release_omp", omp)
-        module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
-        for name, content in module.plan_plugin(vault, state).items():
-            add(name, content)
-    pi = ROOT / "template/.claude/scripts/beyin_v3_pi.py"
-    if pi.exists():
-        # Pi discovers vault-local extensions after project trust; no global settings are changed.
-        spec = importlib.util.spec_from_file_location("beyin_release_pi", pi)
-        module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
-        for name, content in module.plan_plugin(vault, state).items():
-            add(name, content)
+    # None of these clients reads a hook JSON. Hermes loads plugins from ~/.hermes/plugins: its shim is planned inside
+    # the vault, so install and rollback own it, and the user links it once. OpenCode, OMP and Pi load theirs from the
+    # vault itself; no global settings are changed.
+    for client in ("hermes", "opencode", "omp", "pi"):
+        planner = ROOT / f"template/.claude/scripts/beyin_v3_{client}.py"
+        if planner.exists():
+            spec = importlib.util.spec_from_file_location("beyin_release_" + client, planner)
+            module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+            for name, content in module.plan_plugin(vault, state).items():
+                add(name, content)
     add(".claude/scripts/beyin_v3_cli.py", (ROOT / "scripts/beyin_v3.py").read_bytes())
     hook = vault / ".claude/scripts/beyin_v3_hook.py"
     kiro_adapter = vault / ".claude/scripts/beyin_v3_kiro.py"

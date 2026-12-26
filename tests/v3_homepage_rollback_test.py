@@ -32,6 +32,8 @@ class HomepageRollbackTest(unittest.TestCase):
 
     def test_bound_or_malformed_projection_blocks_before_any_restore(self):
         for marker in ('<!-- beyin-field:{broken', '<!-- beyin-homepage-create:broken',
+                       '---\n---\n<!-- beyin-field:{bound}\n---\n',
+                       '---\n{"workspace_homepage": true,}\n---\nOld copied value',
                        '---\n{"workspace_homepage": true}\n---\nOld copied value'):
             with self.subTest(marker=marker):
                 self.note.write_text(marker)
@@ -91,7 +93,7 @@ class HomepageRollbackTest(unittest.TestCase):
                 raise PermissionError('synthetic unreadable note')
             return original(path, *args, **kwargs)
         with patch.object(os, 'open', fail):
-            with self.assertRaisesRegex(ValueError, 'cannot verify homepage safety'):
+            with self.assertRaisesRegex(ValueError, r'cannot verify homepage safety.*notes/Page\.md'):
                 self.updater.rollback(self.vault, self.state)
         self.assertTrue(self.module.exists())
         self.assertFalse((self.state / 'update-journal.json').exists())

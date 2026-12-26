@@ -9,6 +9,7 @@ import errno
 import functools
 import hashlib
 import importlib.util
+import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -283,6 +284,58 @@ class RenameAndRemoveTest(Folder):
             files.remove_file(first)
         self.assertEqual((len(calls), self.names()), (3, []))
         files.remove_file(first)  # already gone is fine
+
+
+class FirstWriteTest(Folder):
+    """The places below replace existing files. A first save must also survive a short hold."""
+
+    def test_settings_are_readable_after_a_retry(self):
+        import beyin_v3_exclusions as exclusions
+        import beyin_v3_index as index
+        import beyin_v3_parallel as parallel
+        import beyin_v3_projects as projects
+        import beyin_v3_scheduled as scheduled
+
+        def retried(write, *args, **kwargs):
+            with held(2) as (calls, _):
+                result = write(*args, **kwargs)
+            self.assertEqual(len(calls), 3, write)
+            return result
+
+        vault, state = self.folder, self.folder / 'state'
+        self.assertEqual(retried(exclusions.save_exclusions, vault, ['launchers']), ['launchers'])
+        self.assertEqual(exclusions.read_exclusions(vault), ['launchers'])
+        self.assertTrue(retried(parallel.save_settings, state, True))
+        self.assertEqual(parallel.read_settings(state), (True, True))
+        self.assertTrue(retried(parallel._write, state / 'marker.json', {'schema': 1, 'session': 'abc'}))
+        self.assertTrue((state / 'marker.json').is_file())
+        self.assertEqual(retried(index.save, state, vault, add=('vendor',)), ['vendor'])
+        self.assertEqual(index.read(state, vault)[0], ['vendor'])
+        record = {'schema': 1, 'status': 'ok'}
+        retried(scheduled._write, state / scheduled.RECORD_FILE, record)
+        self.assertEqual(scheduled._read(state / scheduled.RECORD_FILE), record)
+        scopes = {'folders': {'alpha': 'alpha'}, 'shared_unscoped': False}
+        retried(projects._save_project_scopes, vault, scopes)
+        self.assertEqual(json.loads((vault / projects.PROJECT_SCOPES_FILE).read_bytes()), scopes)
+
+    def test_a_failed_first_save_leaves_no_file(self):
+        import beyin_v3_exclusions as exclusions
+        import beyin_v3_parallel as parallel
+        import beyin_v3_projects as projects
+        import beyin_v3_scheduled as scheduled
+
+        save = lambda: exclusions.save_exclusions(self.folder, ['launchers'])
+        schedule = lambda: scheduled._write(self.folder / scheduled.RECORD_FILE, {'schema': 1, 'status': 'ok'})
+        for write, code in ((save, 33), (schedule, 33), (save, 5), (schedule, 5),
+                            (lambda: parallel.save_settings(self.folder, True), 5),
+                            (lambda: projects._save_project_scopes(self.folder, {'folders': {}}), None)):
+            with self.subTest(write=write, code=code), held(99, code=code) as (calls, waits), \
+                    patch.object(files, '_read_only', return_value=code == 5):
+                with self.assertRaises(PermissionError):
+                    write()
+                self.assertEqual(waits, list(files.WAITS) if code == 33 else [])
+                self.assertEqual(len(calls), len(waits) + 1)
+                self.assertEqual(self.names(), [])
 
 
 PLACES = {}
@@ -635,6 +688,8 @@ def private_observations(state, vault, busy):
     busy()
     module._moved_to_private(path)
     assert path.stat().st_ino != before
+    assert path.read_bytes() == b'{}\n'
+    assert not list(state.glob(f'.{module.LEDGER}.*.private'))
     path.write_bytes(b'{}\n{}\n')  # what the caller does next
     return path
 
