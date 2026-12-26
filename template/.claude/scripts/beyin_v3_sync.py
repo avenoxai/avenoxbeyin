@@ -2275,10 +2275,7 @@ class SyncEngine:
         # Forgetting can validate the originally captured bytes after an interrupted rename;
         # those bytes obey the same cap as a file read here.
         _check_source_size(len(raw))
-        text = raw.decode('utf-8')
-        if _has_conflict_markers(text):
-            raise ValueError('unresolved git conflict markers; resolve the merge before sync')
-        metadata, body = parse(text)
+        metadata, body = parse(raw.decode('utf-8'))  # refuses merge markers too
         event_id, harness, refs = metadata.get('event_id'), metadata.get('harness', 'manual'), metadata.get('refs')
         if metadata.get('kind') != 'receipt' or not isinstance(event_id, str) or not event_id.strip():
             raise ValueError('missing kind receipt or event_id')

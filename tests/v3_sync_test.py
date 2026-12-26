@@ -59,6 +59,16 @@ class SourceSyncTest(unittest.TestCase):
     def records(self, query='Nebula calibration', **kwargs):
         return self.engine.store.retrieve(query, project='nebula', **kwargs)['records']
 
+    def test_receipt_scans_the_whole_text_for_merge_markers_once(self):
+        event = dict(event_id='shared', harness='codex', refs=['notes/task.md'], summary='Özet\n' * 80)
+        source = 'receipts/' + self.module._hash('shared') + '.md'
+        text = self.module.render_receipt(event)
+        with patch.object(self.module, '_has_conflict_markers', wraps=self.module._has_conflict_markers) as scan:
+            self.assertEqual(self.engine._receipt_event(source, raw=text.encode()), event)
+            scan.assert_called_once_with(text)
+        with self.assertRaisesRegex(ValueError, 'unresolved git conflict'):
+            self.engine._receipt_event(source, raw=(text + '<<<<<<< A\nx\n=======\ny\n>>>>>>> B\n').encode())
+
     def test_add_edit_delete_follow_authoritative_source(self):
         path = self.write()
         result = self.engine.sync()
