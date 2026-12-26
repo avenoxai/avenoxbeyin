@@ -114,7 +114,23 @@ def _scan_error(_error):
     raise OSError('audit source scan failed') from None
 
 
-def _auditable(path: Path, rel_path: str, *, strict: bool = False) -> tuple[dict, str] | None:
+def _supersedes_record(rel_path: str, meta: dict) -> dict:
+    """Minimal identity and supersedes links for retirement resolution."""
+    supersedes = meta.get('supersedes', [])
+    if isinstance(supersedes, str):
+        supersedes = [supersedes]
+    elif not isinstance(supersedes, list):
+        supersedes = []
+    note_id = meta.get('id')
+    return {
+        'id': note_id if isinstance(note_id, str) and note_id else 'md-' + _hash(rel_path)[:24],
+        'source': rel_path,
+        'supersedes': [str(s).strip() for s in supersedes if s],
+    }
+
+
+def _auditable(path: Path, rel_path: str, *, strict: bool = False,
+               supersedes_pool: list[dict] | None = None) -> tuple[dict, str] | None:
     """(metadata, body) when a note may appear in the report, else None.
 
     The context boundary, not a looser copy of it: no symlink (the folder check would name
@@ -137,9 +153,13 @@ def _auditable(path: Path, rel_path: str, *, strict: bool = False) -> tuple[dict
         return None
     except ValueError:
         return None
-    if meta.get('visibility', 'internal') not in ('public', 'internal') or not _trusted_record(meta):
+    if not _trusted_record(meta) or meta.get('kind') == 'receipt' or meta.get('generated') is True:
         return None
-    if meta.get('kind') == 'receipt' or meta.get('generated') is True or _status_word(meta) in RETIRED_STATUSES:
+    # A trusted private or retired note never enters candidates or findings, yet its supersedes
+    # links still retire older notes across all read routes (matching beyin_v3_lint #201).
+    if meta.get('visibility', 'internal') not in ('public', 'internal') or _status_word(meta) in RETIRED_STATUSES:
+        if supersedes_pool is not None:
+            supersedes_pool.append(_supersedes_record(rel_path, meta))
         return None
     if MemoryStore._homepage_dependent([dict(meta, text=body)]):
         # A workspace homepage repeats values of other notes: no duplicate of them, and a source
@@ -433,7 +453,8 @@ def _index_excluded_predicate(state: Path | None, vault: Path):
     return lambda name, at_root=False: dir_key(name) in keys or (at_root and dir_key(name) in rkeys)
 
 
-def scan_audit_candidates(vault: Path, state: Path | None = None, *, strict: bool = False) -> list[dict]:
+def scan_audit_candidates(vault: Path, state: Path | None = None, *, strict: bool = False,
+                          supersedes_pool: list[dict] | None = None) -> list[dict]:
     """Scan eligible notes; strict reads report incomplete file reads or directory enumeration."""
     vault = Path(vault).resolve()
     candidates = []
@@ -466,7 +487,7 @@ def scan_audit_candidates(vault: Path, state: Path | None = None, *, strict: boo
             except ValueError:
                 rel_path = full_path.as_posix()
 
-            checked = _auditable(full_path, rel_path, strict=strict)
+            checked = _auditable(full_path, rel_path, strict=strict, supersedes_pool=supersedes_pool)
             if checked is None:
                 continue
             candidates.append(_candidate(full_path, rel_path, *checked))
@@ -662,7 +683,8 @@ def audit_memory(
     if limit < 0:
         raise ValueError("limit must be nonnegative")
 
-    candidates = scan_audit_candidates(vault, state=state, strict=True)
+    supersedes_pool: list[dict] = []
+    candidates = scan_audit_candidates(vault, state=state, strict=True, supersedes_pool=supersedes_pool)
     target_rel = None
     target_candidate = None
 
@@ -700,7 +722,9 @@ def audit_memory(
     # A note another trusted note supersedes is history for every read route. The core resolver
     # matches record ids, vault paths with or without .md, [[links]] and unique file names.
     pool = candidates + ([target_candidate] if target_candidate is not None and target_candidate not in candidates else [])
-    retired = resolve_supersedes([{'id': c['id'], 'source': c['path'], 'supersedes': c['supersedes']} for c in pool])[0]
+    supersedes_records = [{'id': c['id'], 'source': c['path'], 'supersedes': c['supersedes']} for c in pool]
+    supersedes_records.extend(supersedes_pool)
+    retired = resolve_supersedes(supersedes_records)[0]
     candidates = [c for c in candidates if c['id'] not in retired]
     if target_candidate is not None and target_candidate['id'] in retired:
         raise ValueError("audit target is retired by supersedes")
