@@ -482,15 +482,7 @@ diff --git a/template/.claude/scripts/beyin_v3_lint.py b/template/.claude/script
  
  
  def _replace_if_unchanged(path, data, expected):
-@@ -1045,13 +920,12 @@
- 
- 
- def generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
--    from types import SimpleNamespace
--    from beyin_v3_notes import locked
--    with locked(SimpleNamespace(root=Path(vault_root).resolve())):
-+    from beyin_v3_notes import vault_locked
-+    with vault_locked(vault_root):
+@@ -1051,7 +926,7 @@
          return _generate_moc(vault_root, target_folder, moc_filename)
  
  
@@ -499,7 +491,7 @@ diff --git a/template/.claude/scripts/beyin_v3_lint.py b/template/.claude/script
      """Generate or update an Obsidian Map of Content (MOC) note.
  
      Only a file this command created, or one carrying exactly one marker pair, is
-@@ -1063,7 +937,9 @@
+@@ -1063,7 +938,9 @@
          raise ValueError("MOC folder must remain inside the vault")
      if not folder_path.is_dir():
          raise ValueError(f"target folder not found in vault: {target_folder}")
@@ -510,7 +502,7 @@ diff --git a/template/.claude/scripts/beyin_v3_lint.py b/template/.claude/script
  
      moc_path = folder_path / _moc_name(moc_filename)
      # realpath, not resolve(): a looping link raises RuntimeError there on Python 3.11/3.12.
-@@ -1072,8 +948,7 @@
+@@ -1072,8 +949,7 @@
          raise ValueError("MOC output must remain inside the vault")
      moc_rel = moc_path.relative_to(vault_root).as_posix()
  
@@ -520,7 +512,7 @@ diff --git a/template/.claude/scripts/beyin_v3_lint.py b/template/.claude/script
      from beyin_v3 import read_project_scopes
      from beyin_v3_sync import parse
      scopes = read_project_scopes(vault_root) or {"folders": [], "shared_unscoped": False}
-@@ -1117,7 +992,7 @@
+@@ -1117,7 +993,7 @@
              if not f.lower().endswith(".md") or f.startswith("."):
                  continue
              f_path = Path(root) / f
@@ -529,7 +521,7 @@ diff --git a/template/.claude/scripts/beyin_v3_lint.py b/template/.claude/script
                  continue
              note = _note_metadata(vault_root, f_path, include_content=True)
              if note is None:
-@@ -1139,39 +1014,21 @@
+@@ -1139,39 +1015,21 @@
              if _unlinkable_path(rel_to_vault):
                  skipped["unlinkable"] += 1
                  continue
@@ -581,7 +573,7 @@ diff --git a/template/.claude/scripts/beyin_v3_lint.py b/template/.claude/script
  
      if snapshot is not None:
          newline = "\r\n" if "\r\n" in existing_text else "\n"
-@@ -1183,7 +1040,6 @@
+@@ -1183,7 +1041,6 @@
              _replace_if_unchanged(moc_path, bom + new_text.encode("utf-8"), identity)
              action_status = "updated"
      else:
@@ -589,7 +581,7 @@ diff --git a/template/.claude/scripts/beyin_v3_lint.py b/template/.claude/script
          folder_display = _display_name(target_folder)
          new_text = f"""# {folder_display} — Map of Content (MOC)
  
-@@ -1205,7 +1061,7 @@
+@@ -1205,7 +1062,7 @@
          "status": action_status,
          "action": "moc",
          "file": moc_rel,
@@ -598,7 +590,7 @@ diff --git a/template/.claude/scripts/beyin_v3_lint.py b/template/.claude/script
          "categories_count": len(notes_by_category),
          # Notes this MOC's readers may not read: another project's scope, a narrower
          # visibility than the MOC's own, untrusted ingested text, or a title kept from remote models.
-@@ -1216,11 +1072,8 @@
+@@ -1216,11 +1073,8 @@
  
  def manage(vault_root, action, folder=None, moc_file="MOC.md", *, state=None):
      """CLI dispatcher for beyin.py lint and moc commands."""
@@ -718,7 +710,7 @@ diff --git a/template/.claude/scripts/beyin_v3_projects.py b/template/.claude/sc
          "shared_unscoped_effective": shared and not skipped,
          "blocked_folders": sorted(key or "." for key in entries["blocked"]),
          "missing_folders": missing_folders,
-@@ -238,52 +226,49 @@
+@@ -238,8 +226,7 @@
  
  def manage(vault_root, action, folder=None, project=None, shared_unscoped=None):
      # Only real edits take the writer lock, which creates .beyin-note-write/ in the vault.
@@ -727,11 +719,8 @@ diff --git a/template/.claude/scripts/beyin_v3_projects.py b/template/.claude/sc
 +    # _manage answers or refuses everything else before any write.
      if action not in ('add', 'remove', 'prune') or (shared_unscoped is not None and action != 'add'):
          return _manage(vault_root, action, folder, project, shared_unscoped)
--    from types import SimpleNamespace
--    from beyin_v3_notes import locked
--    with locked(SimpleNamespace(root=Path(vault_root).resolve())):
-+    from beyin_v3_notes import vault_locked
-+    with vault_locked(vault_root):
+     from types import SimpleNamespace
+@@ -248,42 +235,41 @@
          return _manage(vault_root, action, folder, project, shared_unscoped)
  
  
@@ -804,7 +793,7 @@ diff --git a/template/.claude/scripts/beyin_v3_projects.py b/template/.claude/sc
  
  
  def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None):
-@@ -293,14 +278,13 @@
+@@ -293,14 +279,13 @@
                           "use project-scope add --folder <existing-folder> --project <project> "
                           "--shared-unscoped on|off")
      vault_root = Path(vault_root)
@@ -820,7 +809,7 @@ diff --git a/template/.claude/scripts/beyin_v3_projects.py b/template/.claude/sc
  
      if action == "add":
          if not folder or not isinstance(project, str) or not project.strip():
-@@ -308,25 +292,18 @@
+@@ -308,25 +293,18 @@
          folder_norm = _scope_path(folder)
          if not _scope_folder_exists(vault_root, folder_norm):
              raise ValueError("project scope folder not found in the vault: " + folder_norm)
@@ -850,7 +839,7 @@ diff --git a/template/.claude/scripts/beyin_v3_projects.py b/template/.claude/sc
          _save_project_scopes(vault_root, data)
          return {"status": "saved", "action": "add", "folder": folder_norm, "project": project.strip(),
                  "folders": folders, "shared_unscoped": data["shared_unscoped"]}
-@@ -335,55 +312,36 @@
+@@ -335,55 +313,36 @@
          if not folder:
              raise ValueError("project-scope remove requires --folder")
          folder_norm = _scope_path(folder)
@@ -917,7 +906,7 @@ diff --git a/template/.claude/scripts/beyin_v3_projects.py b/template/.claude/sc
              _save_project_scopes(vault_root, data)
              return {"status": "saved", "action": "prune", "pruned": pruned, "pruned_invalid": invalid,
                      "pruned_missing": missing, "folders": folders,
-@@ -394,52 +352,29 @@
+@@ -394,52 +353,29 @@
      raise ValueError("unknown project-scope action: " + str(action))
  
  
@@ -978,7 +967,7 @@ diff --git a/template/.claude/scripts/beyin_v3_projects.py b/template/.claude/sc
  
  
  def _vault_spelling(parent, name):
-@@ -458,10 +393,9 @@
+@@ -458,10 +394,9 @@
  
  
  def resolve_active_project(vault, cwd):
@@ -992,7 +981,7 @@ diff --git a/template/.claude/scripts/beyin_v3_projects.py b/template/.claude/sc
      """
      if vault is None or cwd is None:
          return None
-@@ -478,15 +412,8 @@
+@@ -478,15 +413,8 @@
          scopes = None
  
      if not current.is_relative_to(vault_root):
@@ -1010,7 +999,7 @@ diff --git a/template/.claude/scripts/beyin_v3_projects.py b/template/.claude/sc
              cand_key = _scope_key(cand)
              mapped = {project for folder, project in (scopes or {}).get("folders", [])
                        if cand_key in (_scope_key(project), _scope_key(folder.split("/")[-1]))}
-@@ -498,26 +425,21 @@
+@@ -498,26 +426,21 @@
                      return _vault_spelling(target.parent, cand)
          return None
  
@@ -1043,7 +1032,7 @@ diff --git a/template/.claude/scripts/beyin_v3_projects.py b/template/.claude/sc
      return None
  
  
-@@ -584,13 +506,10 @@
+@@ -584,13 +507,10 @@
  
      known = {}
      folders = {}
@@ -1061,7 +1050,7 @@ diff --git a/template/.claude/scripts/beyin_v3_projects.py b/template/.claude/sc
  
      for folder in candidate_project_folders(vault_root):
          p_dir = vault_root / folder
-@@ -605,81 +524,49 @@
+@@ -605,81 +525,49 @@
      return known, folders
  
  
@@ -1192,43 +1181,16 @@ diff --git a/template/.claude/scripts/beyin_v3_workspaces.py b/template/.claude/
  """
  from datetime import datetime, timezone
  from functools import wraps
-@@ -67,8 +63,6 @@
+@@ -66,8 +62,6 @@
+     "general",
      "custom",
  )
+-
+-
  
--
--
  # A record left by an interrupted or failed provisioning; `workspace provision <id>` resumes it.
  RESUMABLE_PROVISION_STATES = ("pending", "failed")
- 
-@@ -94,11 +88,10 @@
- 
-     @wraps(function)
-     def wrapped(vault_root, *args, **kwargs):
--        from types import SimpleNamespace
--        from beyin_v3_notes import locked
-+        from beyin_v3_notes import vault_locked
-         if call_signature.bind(vault_root, *args, **kwargs).arguments.get('dry_run'):
-             return function(vault_root, *args, **kwargs)
--        with locked(SimpleNamespace(root=Path(vault_root).resolve())):
-+        with vault_locked(vault_root):
-             return function(vault_root, *args, **kwargs)
-     return wrapped
- 
-@@ -166,11 +159,8 @@
- 
- 
- def _save_registry(vault_root, registry):
--    path = Path(vault_root) / WORKSPACES_FILE
--    if path.is_symlink():
--        raise ValueError("workspace registry must be a regular vault-local file")
-     content = (json.dumps(registry, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
--    write_file(path, content, keep_edits=True)
-+    write_file(Path(vault_root) / WORKSPACES_FILE, content, keep_edits=True)
- 
- 
- def _read_scopes(vault_root):
-@@ -194,7 +184,7 @@
+@@ -194,7 +188,7 @@
  
  
  def _binding_problem(folder, project):
@@ -1237,7 +1199,7 @@ diff --git a/template/.claude/scripts/beyin_v3_workspaces.py b/template/.claude/
      try:
          _scope_path(folder)
      except ValueError as exc:
-@@ -210,7 +200,7 @@
+@@ -210,7 +204,7 @@
  
  
  def _writable_folders(scopes):
@@ -1246,7 +1208,7 @@ diff --git a/template/.claude/scripts/beyin_v3_workspaces.py b/template/.claude/
      folders = _folders(scopes)
      for folder, project in folders.items():
          problem = _binding_problem(folder, project)
-@@ -268,11 +258,7 @@
+@@ -268,11 +262,7 @@
  
  
  def _project_parent(vault_root):
@@ -1259,7 +1221,7 @@ diff --git a/template/.claude/scripts/beyin_v3_workspaces.py b/template/.claude/
      from beyin_v3_projects import candidate_project_folders
      try:
          with os.scandir(vault_root) as entries:
-@@ -527,11 +513,6 @@
+@@ -527,11 +517,6 @@
      return _set_lifecycle(vault_root, workspace_id, "active")
  
  
@@ -1271,7 +1233,7 @@ diff --git a/template/.claude/scripts/beyin_v3_workspaces.py b/template/.claude/
  def _workspace_path(vault_root, relative, planned):
      """Use the unique on-disk spelling for each component of a case-folded binding."""
      current = Path(vault_root)
-@@ -555,7 +536,9 @@
+@@ -555,7 +540,9 @@
      return "/".join(parts)
  
  
@@ -1282,7 +1244,7 @@ diff --git a/template/.claude/scripts/beyin_v3_workspaces.py b/template/.claude/
      workspace_id = _validate_id(workspace_id)
      _validate_kind(kind)
  
-@@ -565,30 +548,17 @@
+@@ -565,30 +552,17 @@
      display_name = name.strip() if isinstance(name, str) and name.strip() else workspace_id.replace("-", " ").title()
      desc = description.strip() if isinstance(description, str) and description.strip() else f"{display_name} çalışma alanı"
  
@@ -1319,7 +1281,7 @@ diff --git a/template/.claude/scripts/beyin_v3_workspaces.py b/template/.claude/
      rules_file_path = _workspace_path(vault_root, f"{default_project_dir}/Kurallar.md", planned)
      rules_body = rules.strip() if isinstance(rules, str) and rules.strip() else "- Bu çalışma alanına ait kararlar ve tercihler yerinde tutulur.\n- Genel vault kuralları geçerlidir."
  
-@@ -640,7 +610,7 @@
+@@ -640,7 +614,7 @@
          "rules_file": rules_file_path,
          "note_roots": [default_note_dir],
          "memory_policy": "selective",
@@ -1328,7 +1290,7 @@ diff --git a/template/.claude/scripts/beyin_v3_workspaces.py b/template/.claude/
          "files": files_to_create,
          "bindings": bindings,
      }
-@@ -709,8 +679,7 @@
+@@ -709,8 +683,7 @@
              if path.is_symlink() or not path.is_file():
                  continue
              current = path.read_bytes()
@@ -1338,7 +1300,7 @@ diff --git a/template/.claude/scripts/beyin_v3_workspaces.py b/template/.claude/
                  def ours():
                      if path.read_bytes() != current:
                          raise OSError("changed meanwhile")
-@@ -771,17 +740,14 @@
+@@ -771,17 +744,14 @@
  
  @_serialized_write
  def provision_workspace(vault_root, workspace_id, kind=None, name=None, description=None, sources=None, rules=None, dry_run=False):
@@ -1361,7 +1323,7 @@ diff --git a/template/.claude/scripts/beyin_v3_workspaces.py b/template/.claude/
      """
      vault_root = Path(vault_root)
      workspace_id = _validate_id(workspace_id)
-@@ -790,8 +756,8 @@
+@@ -790,8 +760,8 @@
                and (previous.get("provision") or {}).get("status") in RESUMABLE_PROVISION_STATES)
      requested = dict(kind=kind, name=name, description=description, sources=sources, rules=rules)
      if resume:
@@ -1372,7 +1334,7 @@ diff --git a/template/.claude/scripts/beyin_v3_workspaces.py b/template/.claude/
          saved = previous["provision"].get("plan")
          fields = {"kind", "name", "description", "sources", "rules", "project_parent"}
          if (not isinstance(saved, dict) or set(saved) != fields
-@@ -800,13 +766,12 @@
+@@ -800,13 +770,12 @@
                  or not isinstance(saved["sources"], list) or not saved["sources"]
                  or not all(isinstance(source, str) for source in saved["sources"])):
              raise ValueError("workspace provision cannot resume without a valid saved plan; inspect the workspace registry")
@@ -1390,7 +1352,7 @@ diff --git a/template/.claude/scripts/beyin_v3_workspaces.py b/template/.claude/
          saved = {
              "kind": plan["kind"], "name": plan["name"], "description": plan["description"],
              "sources": plan["sources"], "rules": rules if isinstance(rules, str) else None,
-@@ -871,7 +836,7 @@
+@@ -871,7 +840,7 @@
              content = fspec["content"].encode("utf-8")
              try:
                  create_note(file_path, fspec["content"])
@@ -1399,7 +1361,7 @@ diff --git a/template/.claude/scripts/beyin_v3_workspaces.py b/template/.claude/
              except FileExistsError:
                  written_files.append({"path": fspec["path"], "status": "preserved"})
              else:
-@@ -932,68 +897,39 @@
+@@ -932,68 +901,39 @@
      dry_run=False,
      include_archived=False,
  ):

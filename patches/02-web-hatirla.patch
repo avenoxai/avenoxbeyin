@@ -77,37 +77,7 @@ diff --git a/template/.claude/scripts/beyin_v3_hatirla.py b/template/.claude/scr
      """
      oldest, kept, live = now - timedelta(days=LOG_DAYS), [], set()
      for index, line in enumerate(lines):
-@@ -489,38 +470,18 @@
- def _which(*names):
-     """The first of `names` found in an absolute PATH folder, as a full path; None without one.
- 
--    Hatırla may run with the vault as its working folder, so a program planted in the current
--    folder or reachable only through an empty or relative PATH entry must never be chosen.
-+    Never a program in the current folder, which may be the vault. Only Yakala opens Hatırla, so its
-+    module is there.
-     """
--    import shutil
--    windows = sys.platform == 'win32'
--    folders = []
--    for folder in os.environ.get('PATH', os.defpath).split(os.pathsep):
--        folder = folder.strip().strip('"') if windows else folder
--        if folder and os.path.isabs(folder) and folder not in folders:
--            folders.append(folder)
--    suffixes = [ext for ext in (os.environ.get('PATHEXT') or '.COM;.EXE;.BAT;.CMD').split(os.pathsep) if ext]
--    for name in names:
--        if windows and not any(name.lower().endswith(ext.lower()) for ext in suffixes):
--            candidates = [name + ext for ext in suffixes]  # 3.11's which() skips PATHEXT for a full path
--        else:
--            candidates = [name]
--        for folder in folders:
--            for candidate in candidates:
--                found = shutil.which(os.path.join(folder, candidate))
--                if found:
--                    return found
--    return None
-+    from beyin_v3_yakala import _which as which
-+    return which(*names)
- 
+@@ -515,12 +496,9 @@
  
  OSASCRIPT = '/usr/bin/osascript'
  # The text never goes on the command line: every local account can read another process's argv on
@@ -123,7 +93,7 @@ diff --git a/template/.claude/scripts/beyin_v3_hatirla.py b/template/.claude/scr
  # Not pbcopy either: see _clipboard_command.
  _MAC_COPY = ['-e', 'on run argv',
               '-e', 'set copied to (read (POSIX file (item 1 of argv)) as «class utf8»)',
-@@ -555,18 +516,18 @@
+@@ -555,18 +533,18 @@
  
  
  def _clipboard_command():
@@ -147,7 +117,7 @@ diff --git a/template/.claude/scripts/beyin_v3_hatirla.py b/template/.claude/scr
      return None
  
  
-@@ -574,10 +535,9 @@
+@@ -574,10 +552,9 @@
      """Put `text` on the system clipboard and return the method used. Raises on failure."""
      if os.name == 'nt' and sys.platform == 'win32':
          return _windows_set_clipboard(text)
@@ -160,7 +130,7 @@ diff --git a/template/.claude/scripts/beyin_v3_hatirla.py b/template/.claude/scr
      data, private = None, None
      if argv[0] == OSASCRIPT:
          text = text.replace('\0', '')
-@@ -592,7 +552,7 @@
+@@ -592,7 +569,7 @@
      feed = {'input': data} if data is not None else {'stdin': subprocess.DEVNULL}
      try:
          # The X11 and Wayland tools leave a child behind that serves the selection; it must not hold a pipe.
@@ -169,7 +139,7 @@ diff --git a/template/.claude/scripts/beyin_v3_hatirla.py b/template/.claude/scr
                                timeout=CLIP_TIMEOUT, **feed)
      finally:
          if private:
-@@ -629,9 +589,8 @@
+@@ -629,9 +606,8 @@
          return None if return_process else False
      options = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL,
                 'close_fds': True}
@@ -181,7 +151,7 @@ diff --git a/template/.claude/scripts/beyin_v3_hatirla.py b/template/.claude/scr
      options['cwd'] = str(Path.home())
      if env:
          child_env = dict(os.environ)
-@@ -650,7 +609,7 @@
+@@ -650,7 +626,7 @@
          proc = (popen or subprocess.Popen)(argv, **options)
      except OSError:
          return None if return_process else False
@@ -190,7 +160,7 @@ diff --git a/template/.claude/scripts/beyin_v3_hatirla.py b/template/.claude/scr
  
  
  def tell(message):
-@@ -675,13 +634,8 @@
+@@ -675,13 +651,8 @@
  
  def _parse_side_anchor(raw):
      """Parse `x,y,width,height` passed via BEYIN_HATIRLA_YANINDA, or None if invalid."""
@@ -206,7 +176,7 @@ diff --git a/template/.claude/scripts/beyin_v3_hatirla.py b/template/.claude/scr
      except ValueError:
          return None
      if width <= 0 or height <= 0:
-@@ -691,8 +645,6 @@
+@@ -691,8 +662,6 @@
  
  def _parse_owner_hwnd(raw):
      """Parse a positive Windows HWND passed via BEYIN_HATIRLA_YAKALA_HWND, or None."""
@@ -215,7 +185,7 @@ diff --git a/template/.claude/scripts/beyin_v3_hatirla.py b/template/.claude/scr
      try:
          hwnd = int(str(raw).strip())
      except ValueError:
-@@ -770,15 +722,15 @@
+@@ -770,15 +739,15 @@
      side_anchor = _parse_side_anchor(os.environ.pop('BEYIN_HATIRLA_YANINDA', '')) if windows else None
      owner_hwnd = _parse_owner_hwnd(os.environ.pop('BEYIN_HATIRLA_YAKALA_HWND', '')) if windows else None
      owner_pid = _parse_owner_hwnd(os.environ.pop('BEYIN_HATIRLA_YAKALA_PID', '')) if windows else None
@@ -234,7 +204,7 @@ diff --git a/template/.claude/scripts/beyin_v3_hatirla.py b/template/.claude/scr
      if not work:
          work = (0, 0, root.winfo_screenwidth(), root.winfo_screenheight())
      W, _height = ui._popup_bounds(work)
-@@ -1017,7 +969,6 @@
+@@ -1017,7 +986,6 @@
      def background():
          refreshing['answer'] = refresh(vault, state)
  
@@ -242,7 +212,7 @@ diff --git a/template/.claude/scripts/beyin_v3_hatirla.py b/template/.claude/scr
      worker = threading.Thread(target=background, name='hatirla-dizin')
  
      def refreshed():
-@@ -1097,8 +1048,7 @@
+@@ -1097,8 +1065,7 @@
      entry.bind('<Down>', move(1))
      entry.bind('<Up>', move(-1))
      def close_escape(_event=None):
@@ -252,7 +222,7 @@ diff --git a/template/.claude/scripts/beyin_v3_hatirla.py b/template/.claude/scr
          root.destroy()
      root.bind('<Escape>', close_escape)
      if side_mode:
-@@ -1144,7 +1094,5 @@
+@@ -1144,7 +1111,5 @@
      worker.start()
      root.after(150, refreshed)
      root.mainloop()
