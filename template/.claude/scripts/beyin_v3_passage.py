@@ -34,7 +34,7 @@ import time
 import unicodedata
 
 from beyin_v3 import (
-    HARNESSES, MIN_CONTEXT_TEXT, STOPWORDS, _allowed_statuses, _fold, _json,
+    HARNESSES, MIN_CONTEXT_TEXT, STOPWORDS, _alias_list, _allowed_statuses, _fold, _json,
     _name_candidates, _name_match_score, _query_compounds, _query_roots, _short_root, _status_allowed,
     _strict_terms, _tokens, pack_context, pack_widened,
 )
@@ -765,8 +765,7 @@ def split_blocks(text, target=BLOCK_TARGET, overlap=BLOCK_OVERLAP):
 
 
 def _meta(record):
-    aliases = record.get("aliases", [])
-    aliases = aliases if isinstance(aliases, list) else []
+    aliases = _alias_list(record)
     alias_text = " ".join(a[:160] for a in aliases[:32] if isinstance(a, str))
     facts = record.get("facts") or {}
     name = record["source"] + " " + str(record.get("title", ""))[:META_CHARS]
