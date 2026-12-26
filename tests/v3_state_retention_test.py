@@ -668,6 +668,35 @@ class StateRetentionTest(unittest.TestCase):
         self.assertEqual(plan['write_log_prunable'], real['write_log_removed'])
         self.assertEqual(plan['write_log_prunable'], 0)
 
+    def test_receipt_write_context_uses_window_start_jump_guard(self):
+        import beyin_v3_writelog as writelog
+        jump = T0 + 200 * DAY
+        with writelog.connect_log(self.store, write=True) as log:
+            log.execute('CREATE TABLE IF NOT EXISTS write_log '
+                        '(session TEXT, harness TEXT, at REAL, kind TEXT, source TEXT, '
+                        'before_sha256 TEXT, after_sha256 TEXT)')
+            log.execute('CREATE TABLE IF NOT EXISTS receipt_write_context '
+                        '(fingerprint TEXT PRIMARY KEY, session TEXT NOT NULL, cutoff REAL NOT NULL)')
+            log.execute("INSERT INTO write_log VALUES ('s1','claude',?,'cli','a','','b')", (T0 - 10,))
+            log.execute("INSERT INTO receipt_write_context VALUES ('f1', ?, ?)", ('a' * 24, T0 - 10))
+        plan = retention.compact(self.store, dry_run=True, now=jump)
+        real = retention.compact(self.store, dry_run=False, now=jump)
+        self.assertEqual(plan['write_log_prunable'], 0)
+        self.assertEqual(real['write_log_removed'], 0)
+        with writelog.connect_log(self.store, write=False) as log:
+            self.assertEqual(log.execute('SELECT COUNT(*) FROM write_log').fetchone()[0], 1)
+            self.assertEqual(log.execute('SELECT COUNT(*) FROM receipt_write_context').fetchone()[0], 1)
+        # With a fresh row after the jump, it waits for one day and then expires the old context row.
+        with writelog.connect_log(self.store, write=True) as log:
+            log.execute("INSERT INTO receipt_write_context VALUES ('f2', ?, ?)", ('b' * 24, jump))
+        self.assertEqual(retention.compact(self.store, dry_run=True, now=jump + 3600)['write_log_prunable'], 0)
+        self.assertEqual(retention._write_log_retention(self.store, jump + 3600, limit=5000, dry_run=False), 0)
+        self.assertEqual(retention.compact(self.store, dry_run=True, now=jump + DAY)['write_log_prunable'], 1)
+        self.assertEqual(retention._write_log_retention(self.store, jump + DAY, limit=5000, dry_run=False), 1)
+        with writelog.connect_log(self.store, write=False) as log:
+            rows = [row[0] for row in log.execute('SELECT fingerprint FROM receipt_write_context ORDER BY fingerprint')]
+        self.assertEqual(rows, ['f2'])
+
 
 class WorkerMaintenanceTest(unittest.TestCase):
     def setUp(self):

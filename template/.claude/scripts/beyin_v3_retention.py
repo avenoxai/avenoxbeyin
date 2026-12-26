@@ -292,7 +292,8 @@ def _write_log_retention(store, now, limit=None, dry_run=False):
             if log.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_write_context'").fetchone():
                 removed += log.execute('DELETE FROM receipt_write_context WHERE rowid IN (SELECT rowid FROM '
                                        'receipt_write_context WHERE cutoff < ? LIMIT ?)',
-                                       (now - EVENT_RETENTION_DAYS * 86400, -1 if limit is None else int(limit))).rowcount
+                                       (window_start(log, 'receipt_write_context', 'cutoff', now),
+                                        -1 if limit is None else int(limit))).rowcount
             return removed
     except (sqlite3.Error, OSError, ValueError):
         return 0
@@ -301,10 +302,10 @@ def _write_log_retention(store, now, limit=None, dry_run=False):
 def prunable_write_log(db, now):
     """Expired write_log rows plus expired receipt contexts, as `state-compact --dry-run` reports them."""
     tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    cutoff = now - EVENT_RETENTION_DAYS * 86400
     rows = db.execute('SELECT COUNT(*) FROM write_log WHERE at < ?', (window_start(db, 'write_log', 'at', now),)).fetchone()[0] if 'write_log' in tables else 0
     if 'receipt_write_context' in tables:
-        rows += db.execute('SELECT COUNT(*) FROM receipt_write_context WHERE cutoff < ?', (cutoff,)).fetchone()[0]
+        rows += db.execute('SELECT COUNT(*) FROM receipt_write_context WHERE cutoff < ?',
+                           (window_start(db, 'receipt_write_context', 'cutoff', now),)).fetchone()[0]
     return rows
 
 
