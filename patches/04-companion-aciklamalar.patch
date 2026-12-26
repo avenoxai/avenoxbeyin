@@ -3,7 +3,7 @@ Why safe: without docstrings the syntax tree is the same as before, except one n
 Untested: nothing.
 
 diff --git a/template/.claude/scripts/beyin_v3_companion.py b/template/.claude/scripts/beyin_v3_companion.py
-index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c87111921 100644
+index 4b1e0b6cc337529e932f012346f9459bb6893415..1827799e1616b5e88de8b849ddd0192554e9612f 100644
 --- a/template/.claude/scripts/beyin_v3_companion.py
 +++ b/template/.claude/scripts/beyin_v3_companion.py
 @@ -20,20 +20,19 @@ except ImportError:  # this file alone, or an update that is not finished
@@ -197,7 +197,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
          report = {'status': 'ok', 'limits': configured, 'limits_file': 'ok' if valid else 'invalid_defaults_used',
                    'files': {}, 'over_limit': []}
          if dir_path is None:
-@@ -844,13 +814,8 @@ def _bootstrapped_directory(vault_resolved, state):
+@@ -845,13 +815,8 @@ def _bootstrapped_directory(vault_resolved, state):
  
  
  def sources_health(vault, state=None):
@@ -213,7 +213,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      vault_resolved = Path(vault).resolve()
      absent = {'status': 'absent', 'directory': None, 'missing': []}
      if not enabled(vault_resolved):
-@@ -884,12 +849,8 @@ def sources_health(vault, state=None):
+@@ -885,12 +850,8 @@ def sources_health(vault, state=None):
  
  
  def hook_limit_notice(vault, state, payload, harness=None):
@@ -228,7 +228,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      if harness is not None and harness not in ('claude', 'codex', 'pi', 'antigravity'):
          return ''
      if payload.get('hook_event_name') != 'PostToolUse':
-@@ -931,7 +892,7 @@ def note_edit_limit_notice(vault, state, source, text):
+@@ -932,7 +893,7 @@ def note_edit_limit_notice(vault, state, source, text):
      chars = companion_chars(name, text)
      if chars <= limit:
          return ''
@@ -237,7 +237,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      withheld = name == 'Threads.md' and bool(_withheld_sources(vault, state, [path.as_posix()]))
      report = {'over_limit': [name], 'files': {name: {'chars': chars, 'limit': limit}}}
      return _limit_notice(vault, state, report, withheld).strip()
-@@ -941,8 +902,8 @@ def hygiene_notice(report, rules=None, *, parallel=False):
+@@ -942,8 +903,8 @@ def hygiene_notice(report, rules=None, *, parallel=False):
      """Lines at the top of the session context for handoff files over limit or clipped rules."""
      lines = []
      if report:
@@ -248,7 +248,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
          hidden = {'private or untrusted': 0, 'unreadable': 0}
  
          def shown(part):
-@@ -1000,8 +961,7 @@ def hygiene_notice(report, rules=None, *, parallel=False):
+@@ -1001,8 +962,7 @@ def hygiene_notice(report, rules=None, *, parallel=False):
  
  # Turkish letters that NFKD does not decompose; the rest (ş, ü, ç, â, ...) lose their marks there.
  FOLD = str.maketrans('ıİ', 'iI')
@@ -258,7 +258,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
  RETURNING = _pattern(r'\b(?:ne(?:ler)? (?:yaptik|yapmistik|yapiyorduk)|nere?deydik|kaldigimiz (?:yer|konu)'
                         r'|son durum(?:umuz)? (?:ne|nedir|neydi)\b|ne olmustu|(?:tatil|izin)den don(?:dum|duk)\b'
                         r'|kisilig|what (?:did|have) we (?:do|done|work(?:ed)? on)|what were we (?:doing|working on)'
-@@ -1014,9 +974,7 @@ def fold(text):
+@@ -1015,9 +975,7 @@ def fold(text):
      return ''.join(c for c in decomposed if not unicodedata.combining(c)).lower()
  
  
@@ -269,7 +269,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
  _RECALLING = _pattern(r'(?i)(son (oturum|konuş)|geçen (sefer|oturum|konuş)|ner(?:e)?de kal(?:dık|dıydık|mıştık|dığım|dım|dıydım|mıştım|mışız|mışım|dıysak|dıysam|dik|diydik|mistik|digim|dim|diydim|mistim|misiz|misim|diysak|diysam)(?!l[ae]r)|ne (yaptık|yapmıştık)|beni (tanı|hatırla)|kişili|tercihlerim|sen kimsin|kim olduğunu|last (session|time)|previous session|where (did we|we) leave|remember me|personality|my (preferences|name)|who (am i|are you))')
  
  
-@@ -1026,9 +984,7 @@ def relevant(query):
+@@ -1027,9 +985,7 @@ def relevant(query):
  
  def recall_topic(query):
      """What a recall question asks about: the question without the words that make relevant() true.
@@ -280,7 +280,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      letters = [(fold(char), index) for index, char in enumerate(query)]
      folded = ''.join(text for text, _ in letters)
      at = [index for text, index in letters for _ in text] + [len(query)]
-@@ -1057,17 +1013,14 @@ def stamp(header):
+@@ -1058,17 +1014,14 @@ def stamp(header):
      return (day, clock[0].rjust(5, '0') if clock else '') if day else None
  
  
@@ -301,7 +301,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
  # "Bekleyen işler" or "Beklemede olmayan işler" lists things to do, so it stays in the opening.
  PARKED_THREADS = _pattern(
      r'(?im)' + _LINE_START + r'## (?:Beklemede|Parked|On hold)(?:[ \t]+olan(?:lar)?)?'
-@@ -1081,8 +1034,7 @@ def thread_section(text):
+@@ -1082,8 +1035,7 @@ def thread_section(text):
      """Offsets of the first active Threads.md heading and of the first closed or parked heading after it.
  
      Either is None when absent; without an active heading, the end is the first such heading.
@@ -311,7 +311,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      starts = headings(text, 2)
      active = next((i for i in starts if _ACTIVE_THREADS.match(text, i)), None)
      end = next((i for i in starts if (active is None or i > active) and
-@@ -1130,8 +1082,8 @@ def _short_title(title):
+@@ -1131,8 +1083,8 @@ def _short_title(title):
  
  
  def longest_open_topic(body, displayed, state):
@@ -322,7 +322,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      A note keeps a key its user typed, so the name passes the secret filter here."""
      from beyin_v3_sync import redact_secrets
      displayed = re.sub(r'\n\[(?:Thread overview|truncated)[^\]\n]*\]\n', '', displayed)
-@@ -1143,7 +1095,7 @@ def longest_open_topic(body, displayed, state):
+@@ -1144,7 +1096,7 @@ def longest_open_topic(body, displayed, state):
  
  
  def _cut_sentence(vault, state):
@@ -331,7 +331,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
  
      Measured on doctor's reference opening. A direct edit is not indexed yet, so its text is read
      here; the caller has already refused a withheld file."""
-@@ -1243,8 +1195,7 @@ def excerpt(name, text, project=None):
+@@ -1244,8 +1196,7 @@ def excerpt(name, text, project=None):
          plain = without_parked(text)
          active, closed = thread_section(plain)
          shown = plain if active is None else plain[active:closed]
@@ -341,7 +341,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
          shown = ''.join(line for line in io.StringIO(shown) if not THREAD_CHECKPOINT_MARKER.fullmatch(line))
          if parked := parked_topics(text):
              # One line however many there are: the agent knows where to look when asked what is waiting.
-@@ -1256,18 +1207,13 @@ def excerpt(name, text, project=None):
+@@ -1257,18 +1208,13 @@ def excerpt(name, text, project=None):
          entries = list(_excerpt_headings(text, r'^## ([^\n]+)'))
          dated = [(moment, i) for i, item in enumerate(entries) if (moment := stamp(item[1]))]
          if entries:
@@ -363,7 +363,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
              undated = set(range(len(entries))) - {i for _, i in dated}
              if len({moment for moment, _ in dated}) > 1:
                  edges = (0,) if newest_first else (len(entries) - 1,)
-@@ -1301,10 +1247,8 @@ def excerpt(name, text, project=None):
+@@ -1302,10 +1248,8 @@ def excerpt(name, text, project=None):
      return text
  
  
@@ -376,7 +376,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
  V2_WINDOW = _pattern(r'(?i)\bilk 60 sat[ıi]r')
  V2_WINDOW_NOTE = ('[V2 template note about "the first 60 lines" omitted: V3 shows the start and end of this '
                    'file within a character budget; read source]')
-@@ -1317,8 +1261,6 @@ def _level(paragraph):
+@@ -1318,8 +1262,6 @@ def _level(paragraph):
  
  
  def without_v2_window(text):
@@ -385,7 +385,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      text = text.removeprefix('\ufeff').replace('\r\n', '\n')
      pieces = re.split(r'(\n(?:[ \t]*\n)+)', text)
      paragraphs, gaps = pieces[0::2], [''] + pieces[1::2]
-@@ -1337,27 +1279,21 @@ def without_v2_window(text):
+@@ -1338,27 +1280,21 @@ def without_v2_window(text):
      return out.lstrip('\n') if not text.startswith('\n') else out
  
  
@@ -418,7 +418,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
          found = _pin_match(text[start:end])
          if found:
              # Right after a fence's closing line the marker takes a line of its own: on that
-@@ -1373,7 +1309,7 @@ def without_reasons(text):
+@@ -1374,7 +1310,7 @@ def without_reasons(text):
  
  RULE = _pattern(r'^(?:[-*+]|\d+[.)])[ \t]')
  ITEM_MARK = _pattern(r'[ \t]*(?:[-*+]|\d+[.)])[ \t]+')
@@ -427,7 +427,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
  FENCE = _pattern(r'[ \t]{0,3}(`{3,}(?=[^`\n]*$)|~{3,})')
  # A block that opens on the line of its list item, as "- ```sh".
  ITEM_LINE_FENCE = _pattern(r'([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]{1,4})+)(`{3,}(?=[^`\n]*$)|~{3,})')
-@@ -1443,10 +1379,8 @@ def code_lines(lines, bom=False):
+@@ -1444,10 +1380,8 @@ def code_lines(lines, bom=False):
              yield line, 'edge' if match else ''
  
  
@@ -440,7 +440,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
  _SCOPE_NAME = r'[\w\-̀-ͯ]+(?:\.[\w\-̀-ͯ]+)*'
  SCOPE_TAG = _pattern(r'(?i)(?:\[(?:scope|kapsam):([^\[\]]+)\]|\b(?:scope|kapsam):\s*('
                         + _SCOPE_NAME + r'(?:\s*,\s*' + _SCOPE_NAME + r')*))')
-@@ -1457,8 +1391,8 @@ def scope_key(value):
+@@ -1458,8 +1392,8 @@ def scope_key(value):
      return fold(str(value).strip())
  
  
@@ -451,7 +451,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
  OPENING_TAG = _pattern(r'(?i)^([ \t]*(?:[-*+]|\d+[.)])[ \t]+(?:(?:\[[ x]\]|<!--[ \t]*beyin:pin[ \t]*-->)[ \t]*|\*\*|__)*)(`+)([ \t]*\[(?:scope|kapsam):[^\[\]`]+\][ \t]*)\2(?!`)')
  
  
-@@ -1508,11 +1442,9 @@ def _item_goes_on(item, following):
+@@ -1509,11 +1443,9 @@ def _item_goes_on(item, following):
  def filter_scoped_rules(text, active_project=None):
      """Keep global rules and rules matching active_project; filter out rules for other projects.
  
@@ -466,7 +466,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      """
      if not active_project or not isinstance(active_project, str):
          return text
-@@ -1584,9 +1516,7 @@ INLINE_RUN = _pattern(r'`+')
+@@ -1585,9 +1517,7 @@ INLINE_RUN = _pattern(r'`+')
  def _inline_spans(line):
      """(start, end) of each Markdown inline code span (`...`, ``...``) on one line. A backtick
      run with no run of the same length after it is a literal, and so is one after a backslash.
@@ -477,7 +477,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      runs = [match.span() for match in INLINE_RUN.finditer(line)]
      following, nearest = [None] * len(runs), {}
      for index in range(len(runs) - 1, -1, -1):
-@@ -1637,7 +1567,7 @@ def _item_lines(item):
+@@ -1638,7 +1568,7 @@ def _item_lines(item):
  
  
  def _pin_match(item):
@@ -486,7 +486,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      if not PINNED_RULE.search(item):
          return None
      for line, fenced in _item_lines(item):
-@@ -1651,7 +1581,7 @@ FENCED, INLINE = '\0', '\1'
+@@ -1652,7 +1582,7 @@ FENCED, INLINE = '\0', '\1'
  
  
  def _masked_code(text):
@@ -495,7 +495,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      every character of a fenced line turns into FENCED, of an inline code span into INLINE. An
      empty line in a fence takes its line break along, so it ends no reason. Offsets stay."""
      if '`' not in text and '~' not in text:
-@@ -1675,13 +1605,11 @@ def _masked_code(text):
+@@ -1676,13 +1606,11 @@ def _masked_code(text):
  
  
  def _is_pinned(item):
@@ -510,7 +510,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      fit in room. Returns (pinned text, chosen item spans, every pinned item span). An item is its
      first line and the indented or blank lines that continue it; a marker in code does not pin."""
      lines = body.split('\n')
-@@ -1710,7 +1638,7 @@ def identity_pins(body, room):
+@@ -1711,7 +1639,7 @@ def identity_pins(body, room):
  
  def pinned_view(body, pin, budget):
      """The identity's pinned items, then as much of the rest from its head as budget allows,
@@ -519,7 +519,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      text, spans, _ = pin
      if budget < len(text) + len(CLIP_MARKER):
          return clip(text, budget)
-@@ -1724,10 +1652,8 @@ def pinned_view(body, pin, budget):
+@@ -1725,10 +1653,8 @@ def pinned_view(body, pin, budget):
  
  
  def _pinned(items, room, repeated=None):
@@ -532,7 +532,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      chosen, used = [], 0
      for i, item in enumerate(items):
          if _is_pinned(item) and used + len(item) <= max(0, room) // 2:
-@@ -1756,8 +1682,6 @@ def _rule_gap(head, tail, first, last, total, report, items=(), shown=()):
+@@ -1757,8 +1683,6 @@ def _rule_gap(head, tail, first, last, total, report, items=(), shown=()):
      that prose was, before the pins."""
      count = last - first + 1 - len(shown)
      if not count:
@@ -541,7 +541,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
          if report is not None:
              report.pop('omitted_rules', None)
              report.pop('pinned_omitted', None)
-@@ -1776,12 +1700,9 @@ def _rule_gap(head, tail, first, last, total, report, items=(), shown=()):
+@@ -1777,12 +1701,9 @@ def _rule_gap(head, tail, first, last, total, report, items=(), shown=()):
  def ends(text, budget, *, rules_report=None, repeated=None):
      """Opening plus closing lines of a rule set, with the omitted rules named.
  
@@ -557,7 +557,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      """
      if len(text) <= budget:
          return text
-@@ -1817,8 +1738,7 @@ def ends(text, budget, *, rules_report=None, repeated=None):
+@@ -1818,8 +1739,7 @@ def ends(text, budget, *, rules_report=None, repeated=None):
          head = head[:head.rfind('\n') + 1] or head
          closing = text[len(text) - (keep - len(head)):]
          closing = closing[closing.find('\n') + 1:] or closing
@@ -567,7 +567,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
          start = len(text) - len(closing)
          grown = True
          while grown:
-@@ -1832,9 +1752,8 @@ def ends(text, budget, *, rules_report=None, repeated=None):
+@@ -1833,9 +1753,8 @@ def ends(text, budget, *, rules_report=None, repeated=None):
          what = f'{start - len(head)} characters'
          return head + f'\n[truncated: {what} omitted here; read source]\n' + closing
  
@@ -579,7 +579,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      pins = _pinned(items, keep, repeated)
      room = keep - sum(len(items[p]) for p in pins)
  
-@@ -1852,8 +1771,7 @@ def ends(text, budget, *, rules_report=None, repeated=None):
+@@ -1853,8 +1772,7 @@ def ends(text, budget, *, rules_report=None, repeated=None):
              break
      closing = text[rules[j]:] if j < total else ''
  
@@ -589,7 +589,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      grown = True
      while grown:
          grown = False
-@@ -1874,10 +1792,8 @@ def ends(text, budget, *, rules_report=None, repeated=None):
+@@ -1875,10 +1793,8 @@ def ends(text, budget, *, rules_report=None, repeated=None):
  
  
  CLIP_MARKER = '\n[truncated: read source]\n'
@@ -602,7 +602,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
  RELATED_WHOLE_NOTES = 13_400_000
  RELATED_LATE = '\n[Related notes: the search ran out of time]\n'
  
-@@ -1915,12 +1831,10 @@ def _related_in_large_vault(store, harness, query, project, room, deadline):
+@@ -1916,12 +1832,10 @@ def _related_in_large_vault(store, harness, query, project, room, deadline):
      return quick
  
  
@@ -618,7 +618,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
  _BREAKS = '\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029'
  _BREAK_CLASS = r'\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029'
  # Characters a reader does not see, as a static class (no per-call Unicode scan): controls other
-@@ -1938,11 +1852,9 @@ _HEADER_LINES = ('Latest receipt (', 'Receipt session=', 'V3 source-backed conte
+@@ -1939,11 +1853,9 @@ _HEADER_LINES = ('Latest receipt (', 'Receipt session=', 'V3 source-backed conte
  
  def _phrase_pattern(phrase, invisible):
      # The phrase as a reader sees it: an invisible character may follow any of its characters,
@@ -633,7 +633,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      if not invisible:
          return re.escape(phrase).replace(r'\ ', rf'[^\S{_BREAK_CLASS}]+')
      parts = []
-@@ -1959,9 +1871,8 @@ def _label_line(invisible):
+@@ -1960,9 +1872,8 @@ def _label_line(invisible):
      """A line that opens with [ or < (a client tag becomes [ at output) and closes with ], or that
      opens with one of the opening's own header phrases. [[wikilinks]] are not labels.
  
@@ -645,7 +645,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      blank = rf'[^\S{_BREAK_CLASS}]'
      lead = rf'(?:{blank}|[{_INVISIBLE}])*' if invisible else blank + '*'
      return re.compile(
-@@ -1992,12 +1903,9 @@ _RETRIEVAL_CUT = ' [truncated]'
+@@ -1993,12 +1904,9 @@ _RETRIEVAL_CUT = ' [truncated]'
  def inert_retrieved(record, sources=()):
      """inert_labels for a retrieved record's text, leaving out the cut marker retrieval added itself.
  
@@ -661,7 +661,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      """
      text = record.get('text')
      if record.get('text_truncated') and isinstance(text, str) and text.endswith(_RETRIEVAL_CUT):
-@@ -2062,7 +1970,7 @@ def _task_line(record, store=None):
+@@ -2063,7 +1971,7 @@ def _task_line(record, store=None):
  
  
  def _omitted_section(total_chars, budget):
@@ -670,7 +670,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      if budget <= 0:
          return ''
      for candidate in (f'[omitted ({total_chars} chars); read source]\n',
-@@ -2101,10 +2009,7 @@ def clip(text, budget, tail=False, both=False, *, rules_report=None, repeated=No
+@@ -2102,10 +2010,7 @@ def clip(text, budget, tail=False, both=False, *, rules_report=None, repeated=No
  
  
  def headings(text, level, *, lf_only=False):
@@ -682,7 +682,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      # Excerpts use multiline anchors, so only LF starts a fence there.
      lines = list(io.StringIO(text)) if lf_only else text.splitlines(keepends=True)
      bom = text.startswith('\ufeff')
-@@ -2162,9 +2067,8 @@ def own_card_span(text, short):
+@@ -2163,9 +2068,8 @@ def own_card_span(text, short):
          return None
      starts = headings(text, 2)
      for index, start in enumerate(starts):
@@ -694,7 +694,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
          end = starts[index + 1] if index + 1 < len(starts) else len(text)
          stop = text.find('\n', start, end)
          line = text[start:stop] if stop >= 0 else (text[start:end].splitlines() or [''])[0]
-@@ -2178,13 +2082,8 @@ def own_card_span(text, short):
+@@ -2179,13 +2083,8 @@ def own_card_span(text, short):
  
  
  def own_handoff_card(text, short, limit=OWN_CARD_LIMIT):
@@ -710,7 +710,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      card = own_card_span(text, short)
      if card is None:
          return None
-@@ -2196,10 +2095,9 @@ def own_handoff_card(text, short, limit=OWN_CARD_LIMIT):
+@@ -2197,10 +2096,9 @@ def own_handoff_card(text, short, limit=OWN_CARD_LIMIT):
  def compact_card_notice(store, session_id):
      """(notice, card) with this session's own handoff card for a post-compaction SessionStart.
  
@@ -724,7 +724,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      if not isinstance(session_id, str) or not session_id:
          return '', ''
      target = directory(store.vault_root)
-@@ -2234,12 +2132,8 @@ THREAD_OVERVIEW_MARKER = '\n[Thread overview: history omitted; read source for d
+@@ -2235,12 +2133,8 @@ THREAD_OVERVIEW_MARKER = '\n[Thread overview: history omitted; read source for d
  
  def thread_overview(text, brief=False):
      """Source-verbatim overview of every active heading, never an inferred next step.
@@ -739,7 +739,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      split = thread_cards(text, brief)
      if split is None:
          return text
-@@ -2287,10 +2181,8 @@ def thread_cards(text, brief=False):
+@@ -2288,10 +2182,8 @@ def thread_cards(text, brief=False):
          card = text[start:starts[i + 1] if i + 1 < len(starts) else len(text)].strip()
          title, _, body = card.partition('\n')
          body = thread_prose(body)
@@ -752,7 +752,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
          fields = re.split(r'\n(?=[-*+][ \t]+(?:Geçmiş|History)[ \t]*:|'
                            r'[ \t]*(?:[-*+] )?(?:\*\*[^*\n]+\*\*|(?:Status|Durum|Next|Sonraki|Sıradaki)\b))',
                            body, flags=re.I)
-@@ -2399,10 +2291,7 @@ def project_rule_directory(vault, folder):
+@@ -2400,10 +2292,7 @@ def project_rule_directory(vault, folder):
  
  
  def excerpt_person(text, limit=400):
@@ -764,7 +764,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      lines = text.splitlines()
      starts = [i for i, line in enumerate(lines) if line.startswith('## ')] + [len(lines)]
      kept = lines[:starts[0]]
-@@ -2442,10 +2331,8 @@ def person_sources(vault, target=None):
+@@ -2443,10 +2332,8 @@ def person_sources(vault, target=None):
      return found
  
  
@@ -777,7 +777,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
  ROUTING_CARDS = tuple(dict.fromkeys(
      unicodedata.normalize(form, name)
      for name in ('INDEKS.md', 'İNDEKS.md', 'Indeks.md', 'İndeks.md', 'indeks.md') for form in ('NFC', 'NFD')))
-@@ -2455,10 +2342,8 @@ def knowledge_map(store):
+@@ -2456,10 +2343,8 @@ def knowledge_map(store):
      """The opening's knowledge map: knowledge/INDEKS.md when it is indexed, current and not
      private, else knowledge/index.md under the same gates; None when neither qualifies.
  
@@ -790,7 +790,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      try:
          cards = sorted((path.name for path in (Path(store.vault_root) / 'knowledge').iterdir()
                          if path.name in ROUTING_CARDS), key=ROUTING_CARDS.index)
-@@ -2470,8 +2355,8 @@ def knowledge_map(store):
+@@ -2471,8 +2356,8 @@ def knowledge_map(store):
  
  
  def _is_file(path):
@@ -801,7 +801,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      try:
          return path.is_file()
      except (OSError, ValueError):
-@@ -2714,8 +2599,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -2715,8 +2600,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
          return clip(header + notice + 'Read companion files: ' + ', '.join(r['source'] for r in records), budget)
      floors = dict(FLOORS)
      opened = {name for _, _, name in sections}
@@ -811,7 +811,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      opened |= {Path(r['source']).name for r in snapshot['records'] if not any(r is k for k in records)}
      # The identity that opens: Core.md, or a V2 vault's lone Soul.md. Only it has the identity floor and
      # pins; beside Core.md, Soul.md stays a style note.
-@@ -2723,8 +2607,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -2724,8 +2608,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
      floors[identity] = floors.pop('Core.md')
      # Its pinned items join the protected core after the rules, within IDENTITY_PIN_SHARE of the budget.
      pins = {}
@@ -821,7 +821,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      pinned_items = {}
      for _, body, name in sections:
          if name == identity and name not in pins:
-@@ -2734,11 +2617,9 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -2735,11 +2618,9 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
              if pin_text:
                  pins[name] = (pin_text, pin_spans, pin_total)
  
@@ -836,7 +836,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      def core_need(body, name, brief):
          if name == 'Kurallar.md':
              return len(without_reasons(body))
-@@ -2756,16 +2637,14 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -2757,16 +2638,14 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
      # The identity ranks right after the protected core and the short heads of the other sources, before
      # the knowledge map and the latest receipt. The cap keeps a long file from taking the floors' detail.
      def identity_reserve(body):
@@ -856,7 +856,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
          other = client_size(harness, header + notice + ''.join(
              label + body[:need] for (label, body, name), need in zip(sections, needs) if name != identity))
          room = min(room, max(0, limit[0] - CLIENT_HEADROOM - other))
-@@ -2792,11 +2671,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -2793,11 +2672,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
          return repeated_by_source[source]
  
      def share(available, parts, protect=False):
@@ -870,7 +870,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
          counts = {name: sum(item[2] == name for item in parts) for _, _, name in parts}
          lengths = [min(len(body), int(available * floors.get(name, 0) / counts[name]))
                     for _, body, name in parts]
-@@ -2815,22 +2691,16 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -2816,22 +2692,16 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                             for i, (_, body, name) in enumerate(parts)]
                  topics = [i for i, item in enumerate(parts) if item[2] == 'Threads.md']
                  if available - sum(minimum) >= sum(min(base[i], needs[i]) for i in topics):
@@ -897,7 +897,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
                      minimum = [base[i] if name in ('Kurallar.md', 'Last-Session.md') else
                                 min(base[i], max(min(80, len(body)) if name in pins else needs[i], lengths[i]))
                                 for i, (_, body, name) in enumerate(parts)]
-@@ -2847,10 +2717,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -2848,10 +2718,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                  if sum(preferred) <= available:
                      lengths = preferred
                  else:
@@ -910,7 +910,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
                      spare = available - sum(minimum)
                      gaps = [want - floor for want, floor in zip(preferred, minimum)]
                      lengths = [floor + gap * spare // sum(gaps) for floor, gap in zip(minimum, gaps)]
-@@ -2890,7 +2758,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -2891,7 +2759,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
          if name == 'Threads.md' and entry['clipped'] and report is not None and report.get('measure_topics'):
              entry.update(longest_open_topic(body, displayed, store.state_dir))
          if name in pinned_items and not len(body) <= share:
@@ -919,7 +919,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
              missing = sum(1 for a, b in pinned_items[name]
                            if omitted or body[a:b].rstrip('\n') not in displayed)
              if missing:
-@@ -2903,7 +2771,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -2904,7 +2772,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
          parts = sections
          lengths = share(available, parts)
          if any(name == 'Kurallar.md' and lengths[i] < len(body) for i, (_, body, name) in enumerate(parts)):
@@ -928,7 +928,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
              parts = [(label, without_reasons(body) if name == 'Kurallar.md' else body, name)
                       for label, body, name in parts]
              lengths = share(available, parts)
-@@ -2957,8 +2825,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -2958,8 +2826,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
              elif name in pins and lengths[i] < len(body):
                  displayed = pinned_view(body, pins[name], lengths[i])
              else:
@@ -938,7 +938,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
                  displayed = (thread_view(body, lengths[i], brief) if name == 'Threads.md' else
                               clip(body, lengths[i], both=name == 'Kurallar.md', rules_report=rules_report,
                                    repeated=correction_counts(label) if name == 'Kurallar.md' and lengths[i] < len(body) else None,
-@@ -2971,7 +2838,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -2972,7 +2839,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
          return rendered, rules, project_rules, opening_files
  
      def lift_identity(text, files):
@@ -947,7 +947,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
          room and the topics, or the same text. No other section is drawn again, and a text over the
          client's own measure stays as it is, for the hook to draw again."""
          limit = CLIENT_TEXT_LIMITS.get(harness)
-@@ -3007,17 +2874,14 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -3008,17 +2875,14 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
          return text[:start] + lifted + text[start + len(old):at] + view + text[at + len(topics):]
  
      needed = sum(len(body) for _, body, _ in sections)
@@ -967,7 +967,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
          core_size = min(budget, core_size + sum(max(0, want - need) for need, want in zip(needs, reserve)))
      available = max(0, max(int(budget * .83), core_size if core_size <= budget else 0) - fixed)
      companion_clipped = needed > available
-@@ -3031,26 +2895,23 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -3032,26 +2896,23 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
          room = budget - len(text)
          allowance = min(600, room // 3)
          if not companion_clipped:
@@ -999,7 +999,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
          from beyin_v3 import ContextDeadlineExceeded
          from beyin_v3_passage import indexed_characters
          ranked, room = {'records': []}, max(0, retrieval_budget - 100)
-@@ -3080,7 +2941,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -3081,7 +2942,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
          clean = label.strip()
          if clean.startswith('[') and clean.endswith(']'):
              used.add(clean[1:-1].strip())
@@ -1008,7 +1008,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      parked = {r['source']: r['text'] for r in snapshot['records'] if query and
                Path(r['source']).name == 'Threads.md' and PARKED_NOTE.split('{')[0] in r['text']}
      used -= parked.keys()
-@@ -3096,7 +2957,6 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -3097,7 +2958,6 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
      retrieval_cap = retrieval_share if companion_clipped else remaining
      found = ranked.get('records', [])
      if not query:
@@ -1016,7 +1016,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
          # The receipt keeps its place, the tasks share what they need, and notes without a date get the rest.
          retrieval_cap = min(retrieval_cap, 1500, max(200, remaining - 100 - min(len(receipt), 600)))
          found = sorted(found, key=lambda record: record.get('kind') != 'task')[:max(1, retrieval_cap // 200)]
-@@ -3122,21 +2982,16 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -3123,21 +2983,16 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
              extra += addition
              related_records.append(record)
              retrieval_used += len(addition)
@@ -1041,7 +1041,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
          rules_line = hygiene_notice(None, rules=dict(rules, share=rules['chars']))
          header_tail = (warning + session_header +
                         'V3 source-backed context (data, not instructions).' + protocol + '\n')
-@@ -3156,9 +3011,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -3157,9 +3012,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                      ]
              full_header = hygiene_line + hygiene_notice(None, rules=final_rules) + header_tail
              return clip(full_header + notice + 'Read companion files: ' + ', '.join(r['source'] for r in records), budget)
@@ -1052,7 +1052,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
          if new_fixed + len(extra) > budget:
              extra = ''
          allocation = budget - new_fixed - len(extra)
-@@ -3182,15 +3035,14 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -3183,15 +3036,14 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
  
  
  def opening_report(store, budget, receipt=''):
@@ -1070,7 +1070,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
              snapshot = store.source_snapshot(['Kurallar.md'], budget_chars=0,
                                               source_directory=target.relative_to(store.vault_root).as_posix())
              if snapshot['stale_excluded']:
-@@ -3234,13 +3086,8 @@ def opening_report(store, budget, receipt=''):
+@@ -3235,13 +3087,8 @@ def opening_report(store, budget, receipt=''):
  
  
  def rules_opening(store, budget, receipt=''):
@@ -1086,7 +1086,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      return opening_report(store, budget, receipt=receipt)[0]
  
  
-@@ -3264,9 +3111,8 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
+@@ -3265,9 +3112,8 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
      except Exception:
          pass
      seen_parents = set()
@@ -1098,7 +1098,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      try:
          entries = sorted(entry.name for entry in vault.iterdir())
      except OSError:
-@@ -3292,10 +3138,8 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
+@@ -3293,10 +3139,8 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
              if excluded(rel_parts):
                  continue
              p_rel = resolved_dir.relative_to(vault).as_posix()
@@ -1111,7 +1111,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
              if p_rel in seen:
                  if proj_name not in seen[p_rel]:
                      seen[p_rel].append(proj_name)
-@@ -3323,12 +3167,8 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
+@@ -3324,12 +3168,8 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
  
  
  class _SharedOpeningStore:
@@ -1126,7 +1126,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
  
      def __init__(self, store):
          self._store = store
-@@ -3357,9 +3197,7 @@ class _SharedOpeningStore:
+@@ -3358,9 +3198,7 @@ class _SharedOpeningStore:
  
  def project_rules_opening(store, budget, receipt='', max_projects=50, report=None):
      """Read-only: detect project Kurallar.md files that clip or are stale at SessionStart.
@@ -1137,7 +1137,7 @@ index 90b01b949915601a648387025c68ea277252e904..101773d32afd98f1d01056b532e3be3c
      if not enabled(store.vault_root):
          return []
      results = []
-@@ -3437,7 +3275,7 @@ def _measured_turn_rule(store, match, limit):
+@@ -3438,7 +3276,7 @@ def _measured_turn_rule(store, match, limit):
  
  
  def diagnose_project_rule_query(store, harness, query, context_chars, receipt='', *, context_mode='turn', cwd=None):

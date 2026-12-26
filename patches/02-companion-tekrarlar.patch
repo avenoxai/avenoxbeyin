@@ -1,9 +1,9 @@
 What: companion doubles are merged: settings read/check/save, project folder walks, vault entry checks, hidden-file counting, link checks, person excerpt, rule flag.
-Why safe: each merged pair had the same conditions; is_symlink() before an lstat() type test and after resolve() could never decide anything.
+Why safe: each merged pair had the same conditions; is_symlink() stays before the type test in the vault entry check (a test on link protection patches it); the one after resolve() goes, resolve() returns no link.
 Untested: Windows junctions (same _path_redirected calls as before), a file replaced between two checks.
 
 diff --git a/template/.claude/scripts/beyin_v3_companion.py b/template/.claude/scripts/beyin_v3_companion.py
-index d7a842f4de22056d44e192d1d5feff91011425d0..90b01b949915601a648387025c68ea277252e904 100644
+index d7a842f4de22056d44e192d1d5feff91011425d0..4b1e0b6cc337529e932f012346f9459bb6893415 100644
 --- a/template/.claude/scripts/beyin_v3_companion.py
 +++ b/template/.claude/scripts/beyin_v3_companion.py
 @@ -180,36 +180,43 @@ def check_limits(value):
@@ -136,7 +136,7 @@ index d7a842f4de22056d44e192d1d5feff91011425d0..90b01b949915601a648387025c68ea27
                  resolved_entry = entry.resolve()
                  if not resolved_entry.is_relative_to(vault):
                      continue
-@@ -798,64 +789,26 @@ def hygiene(vault, state=None, names=NAMES, target=None, include_projects=False)
+@@ -798,64 +789,27 @@ def hygiene(vault, state=None, names=NAMES, target=None, include_projects=False)
              if _front_matter_fault(vault / source):
                  over[source]['unreadable'] = True
  
@@ -211,11 +211,12 @@ index d7a842f4de22056d44e192d1d5feff91011425d0..90b01b949915601a648387025c68ea27
 -        if not stat.S_ISDIR(st.st_mode):
 -            return False
 -        return path.resolve().is_relative_to(vault_resolved)
-+        return is_kind(os.lstat(path).st_mode) and path.resolve().is_relative_to(vault_resolved)
++        return (not path.is_symlink() and is_kind(os.lstat(path).st_mode)
++                and path.resolve().is_relative_to(vault_resolved))
      except (OSError, ValueError, RuntimeError):
          return False
  
-@@ -866,8 +819,6 @@ def _bootstrapped_directory(vault_resolved, state):
+@@ -866,8 +820,6 @@ def _bootstrapped_directory(vault_resolved, state):
          return None
      marker = Path(state) / 'companion-bootstrap.json'
      try:
@@ -224,7 +225,7 @@ index d7a842f4de22056d44e192d1d5feff91011425d0..90b01b949915601a648387025c68ea27
          st = os.lstat(marker)
          if not stat.S_ISREG(st.st_mode) or st.st_size > 65536:
              return None
-@@ -901,34 +852,32 @@ def sources_health(vault, state=None):
+@@ -901,34 +853,32 @@ def sources_health(vault, state=None):
      are treated as alternative identity files, matching context() semantics.
      """
      vault_resolved = Path(vault).resolve()
@@ -274,7 +275,7 @@ index d7a842f4de22056d44e192d1d5feff91011425d0..90b01b949915601a648387025c68ea27
          'identity_missing': identity_missing,
          'missing': missing,
      }
-@@ -990,25 +939,22 @@ def note_edit_limit_notice(vault, state, source, text):
+@@ -990,25 +940,22 @@ def note_edit_limit_notice(vault, state, source, text):
  
  def hygiene_notice(report, rules=None, *, parallel=False):
      """Lines at the top of the session context for handoff files over limit or clipped rules."""
@@ -313,7 +314,7 @@ index d7a842f4de22056d44e192d1d5feff91011425d0..90b01b949915601a648387025c68ea27
          if over:
              python = 'py -3' if sys.platform == 'win32' else 'python3'
              if parallel and any(item.startswith('Last-Session.md is ') for item in over):
-@@ -1027,24 +973,17 @@ def hygiene_notice(report, rules=None, *, parallel=False):
+@@ -1027,24 +974,17 @@ def hygiene_notice(report, rules=None, *, parallel=False):
                               '(moves old entries verbatim to a private archive, deletes nothing). Do not read the whole file; '
                               'afterwards rewrite in place, never append.\n')
          for proj in report.get('projects', []):
@@ -341,7 +342,7 @@ index d7a842f4de22056d44e192d1d5feff91011425d0..90b01b949915601a648387025c68ea27
              if count:
                  noun = 'file is over its limit' if count == 1 else 'files are over their limits'
                  pronoun = 'it' if count == 1 else 'them'
-@@ -1109,11 +1048,10 @@ def stamp(header):
+@@ -1109,11 +1049,10 @@ def stamp(header):
      if not (day := date and date[0]):
          # The dates companion-compact also reads: `25 Aralık 2026`, `25.12.2026`. They date the entry they
          # open; a plan for a coming day is not the newest one (a day ahead may be another time zone's today).
@@ -354,7 +355,7 @@ index d7a842f4de22056d44e192d1d5feff91011425d0..90b01b949915601a648387025c68ea27
              day = None
      clock = re.search(r'(?<!\d)([01]?\d|2[0-3]):[0-5]\d(?!\d)', header)
      return (day, clock[0].rjust(5, '0') if clock else '') if day else None
-@@ -1393,14 +1331,9 @@ def without_v2_window(text):
+@@ -1393,14 +1332,9 @@ def without_v2_window(text):
          after = next((j for j in range(i + 1, len(paragraphs)) if j not in drop), None)
          if i and _level(paragraphs[i - 1]) and (after is None or 0 < _level(paragraphs[after].split('\n', 1)[0]) <= _level(paragraphs[i - 1])):
              drop.add(i - 1)
@@ -372,7 +373,7 @@ index d7a842f4de22056d44e192d1d5feff91011425d0..90b01b949915601a648387025c68ea27
      return out.lstrip('\n') if not text.startswith('\n') else out
  
  
-@@ -1588,41 +1521,36 @@ def filter_scoped_rules(text, active_project=None):
+@@ -1588,41 +1522,36 @@ def filter_scoped_rules(text, active_project=None):
      in_item = item_line_fence(lines)
      fence_end = -1
      filtered_lines = []
@@ -419,7 +420,7 @@ index d7a842f4de22056d44e192d1d5feff91011425d0..90b01b949915601a648387025c68ea27
              after = next((later for later in lines[index:index + 9] if later.strip()), '')
              if line.startswith('#') or not line.strip() and not _item_goes_on(current_rule[0], after):
                  flush()
-@@ -1757,28 +1685,26 @@ def identity_pins(body, room):
+@@ -1757,28 +1686,26 @@ def identity_pins(body, room):
      fit in room. Returns (pinned text, chosen item spans, every pinned item span). An item is its
      first line and the indented or blank lines that continue it; a marker in code does not pin."""
      lines = body.split('\n')
@@ -457,7 +458,7 @@ index d7a842f4de22056d44e192d1d5feff91011425d0..90b01b949915601a648387025c68ea27
      return text, chosen, pinned
  
  
-@@ -1788,12 +1714,11 @@ def pinned_view(body, pin, budget):
+@@ -1788,12 +1715,11 @@ def pinned_view(body, pin, budget):
      text, spans, _ = pin
      if budget < len(text) + len(CLIP_MARKER):
          return clip(text, budget)
@@ -473,7 +474,7 @@ index d7a842f4de22056d44e192d1d5feff91011425d0..90b01b949915601a648387025c68ea27
      keep = budget - len(text) - len(CLIP_MARKER)
      return text + rest[:keep] + CLIP_MARKER
  
-@@ -2449,6 +2374,13 @@ def clip_threads(text, budget):
+@@ -2449,6 +2375,13 @@ def clip_threads(text, budget):
      return whole + marker if complete > shown else result + marker
  
  
@@ -487,7 +488,7 @@ index d7a842f4de22056d44e192d1d5feff91011425d0..90b01b949915601a648387025c68ea27
  def project_rule_directory(vault, folder):
      """Find the real spelling of one mapped path without walking the vault tree."""
      from beyin_v3 import _path_redirected
-@@ -2471,33 +2403,14 @@ def excerpt_person(text, limit=400):
+@@ -2471,33 +2404,14 @@ def excerpt_person(text, limit=400):
  
      Preserves title, Beyan, Temaslar and key facts, while omitting empty template placeholders.
      """
@@ -529,7 +530,7 @@ index d7a842f4de22056d44e192d1d5feff91011425d0..90b01b949915601a648387025c68ea27
  
  
  def person_sources(vault, target=None):
-@@ -2510,21 +2423,17 @@ def person_sources(vault, target=None):
+@@ -2510,21 +2424,17 @@ def person_sources(vault, target=None):
              rel = target.relative_to(vault).as_posix()
              candidates.extend([f'{rel}/kisiler', f'{rel}/notes/kisiler'])
      found = []
@@ -554,7 +555,7 @@ index d7a842f4de22056d44e192d1d5feff91011425d0..90b01b949915601a648387025c68ea27
                          found.append(p_file)
                          if len(found) >= 50:
                              return found
-@@ -2611,18 +2520,14 @@ def project_rule_record(store, rules_project, budget=200000):
+@@ -2611,18 +2521,14 @@ def project_rule_record(store, rules_project, budget=200000):
              except Exception:
                  pass
  
@@ -576,7 +577,7 @@ index d7a842f4de22056d44e192d1d5feff91011425d0..90b01b949915601a648387025c68ea27
                              p_rel = candidate.relative_to(store.vault_root.resolve()).parent.as_posix()
                              project_snapshot = store.source_snapshot(
                                  [p_name], source_directory=p_rel, budget_chars=budget,
-@@ -2812,19 +2717,17 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -2812,19 +2718,17 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
      # A Codex identity moved to its own block still opens: Soul.md beside a separated Core.md
      # stays the unfloored style note (#316), never Core.md's floor and reservation.
      opened |= {Path(r['source']).name for r in snapshot['records'] if not any(r is k for k in records)}
@@ -602,7 +603,7 @@ index d7a842f4de22056d44e192d1d5feff91011425d0..90b01b949915601a648387025c68ea27
              pin_text, pin_spans, pin_total = identity_pins(body, int(budget * IDENTITY_PIN_SHARE))
              if pin_total:
                  pinned_items[name] = pin_total
-@@ -2850,12 +2753,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -2850,12 +2754,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
  
      brief = fixed + sum(core_need(body, name, False) for _, body, name in sections) > budget
      needs = [core_need(body, name, brief) for _, body, name in sections]
@@ -617,7 +618,7 @@ index d7a842f4de22056d44e192d1d5feff91011425d0..90b01b949915601a648387025c68ea27
      def identity_reserve(body):
          # The share is held in the client's own measure: Codex counts a CJK letter or an emoji
          # as three or four bytes, and a character share then overgrows the hook's one re-render.
-@@ -3046,15 +2945,13 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -3046,15 +2946,13 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
              rules_report = None
              omitted = i in omitted_stubs
              if name == 'Kurallar.md':
@@ -638,7 +639,7 @@ index d7a842f4de22056d44e192d1d5feff91011425d0..90b01b949915601a648387025c68ea27
              if omitted:
                  displayed = omitted_stubs[i]
              elif name in pins and lengths[i] < len(body):
-@@ -3353,7 +3250,6 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
+@@ -3353,7 +3251,6 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
      The first max_projects found are returned; report, a dict, receives how many there are."""
      vault = Path(vault).resolve()
      excluded = _index_excluded(vault, state)
@@ -646,7 +647,7 @@ index d7a842f4de22056d44e192d1d5feff91011425d0..90b01b949915601a648387025c68ea27
      from beyin_v3_hygiene import sensitive_source
      from beyin_v3_projects import candidate_project_folders, read_project_scopes, _scope_key
  
-@@ -3379,20 +3275,9 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
+@@ -3379,20 +3276,9 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
          name for wanted in ['projects', 'Projeler', 'projeler', *candidate_project_folders(vault)]
          for name in entries if _scope_key(name) == _scope_key(wanted)))
      for parent_name in parent_names:
@@ -669,7 +670,7 @@ index d7a842f4de22056d44e192d1d5feff91011425d0..90b01b949915601a648387025c68ea27
          except OSError:
              continue
  
-@@ -3417,11 +3302,10 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
+@@ -3417,11 +3303,10 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
                  continue
              for p_name in ('Kurallar.md', '.rules.md', 'rules.md'):
                  lexical = cand_dir / p_name
@@ -683,7 +684,7 @@ index d7a842f4de22056d44e192d1d5feff91011425d0..90b01b949915601a648387025c68ea27
                      continue
                  rel_source = f'{p_rel}/{p_name}'
                  if sensitive_source(rel_source):
-@@ -3453,25 +3337,22 @@ class _SharedOpeningStore:
+@@ -3453,25 +3338,22 @@ class _SharedOpeningStore:
      def __getattr__(self, name):
          return getattr(self._store, name)
  

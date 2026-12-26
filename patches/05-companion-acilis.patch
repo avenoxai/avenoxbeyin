@@ -73,7 +73,7 @@ index 9158c8ed1a2851399301fc3ca7ba55e2a62f9c92..457823884e77edc1c7ec33a53c61943f
          if follows and _wraps(single[-1], line):
              values[-1].append(body)
 diff --git a/template/.claude/scripts/beyin_v3_companion.py b/template/.claude/scripts/beyin_v3_companion.py
-index 101773d32afd98f1d01056b532e3be3c87111921..42cc8f1307a10897f99d502f6c9721f4a6d9f19b 100644
+index 1827799e1616b5e88de8b849ddd0192554e9612f..d7160b535b2d6f1624469d6148d61e64ef32a851 100644
 --- a/template/.claude/scripts/beyin_v3_companion.py
 +++ b/template/.claude/scripts/beyin_v3_companion.py
 @@ -315,15 +315,7 @@ MD_TAGS = (_pattern(r'''<[A-Za-z/!](?:[^<>"']|"[^"]*"|'[^']*')*>'''), _pattern(r
@@ -93,7 +93,7 @@ index 101773d32afd98f1d01056b532e3be3c87111921..42cc8f1307a10897f99d502f6c9721f4
  
  
  def _markdown_text(text):
-@@ -1226,22 +1218,18 @@ def excerpt(name, text, project=None):
+@@ -1227,22 +1219,18 @@ def excerpt(name, text, project=None):
          previous = next((found for found in _excerpt_headings(text, r'(?i)^## (?:Previous|Önceki)')
                           if not _in_checkpoint_card(text, found.start())), None)
          if previous:
@@ -122,7 +122,7 @@ index 101773d32afd98f1d01056b532e3be3c87111921..42cc8f1307a10897f99d502f6c9721f4
      if name == 'Kurallar.md':
          return filter_scoped_rules(without_v2_window(text), active_project=project)
      return text
-@@ -2098,10 +2086,8 @@ def compact_card_notice(store, session_id):
+@@ -2099,10 +2087,8 @@ def compact_card_notice(store, session_id):
      The card comes from the same gated snapshot the opening reads, so a private Last-Session.md gives
      nothing here either. card is the whole unbounded span, for the caller to drop the notice when the
      rendered opening already shows it in full; ('', '') when there is nothing to add."""
@@ -134,7 +134,7 @@ index 101773d32afd98f1d01056b532e3be3c87111921..42cc8f1307a10897f99d502f6c9721f4
          return '', ''
      snapshot = store.source_snapshot(['Last-Session.md'], budget_chars=200000,
                                       source_directory=target.relative_to(store.vault_root).as_posix())
-@@ -2506,10 +2492,10 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -2507,10 +2493,10 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                                            parallel=parallel_enabled(store.state_dir))
          except Exception:
              hygiene_line = ''  # A size check must never cost the session its context.
@@ -147,7 +147,7 @@ index 101773d32afd98f1d01056b532e3be3c87111921..42cc8f1307a10897f99d502f6c9721f4
      if target is None and not disabled:
          return clip(header + 'Multiple companion directories: read the user-selected identity sources.\n', budget)
      whole = {}  # the companion files before the opening's excerpt
-@@ -2632,6 +2618,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -2633,6 +2619,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
              return min(len(body), len(pins[name][0]) + len(CLIP_MARKER))
          return min(80, len(body))
  
@@ -155,7 +155,7 @@ index 101773d32afd98f1d01056b532e3be3c87111921..42cc8f1307a10897f99d502f6c9721f4
      brief = fixed + sum(core_need(body, name, False) for _, body, name in sections) > budget
      needs = [core_need(body, name, brief) for _, body, name in sections]
      # The identity ranks right after the protected core and the short heads of the other sources, before
-@@ -2653,22 +2640,18 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -2654,22 +2641,18 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
  
      reserve = [identity_reserve(body) if name == identity else 0 for _, body, name in sections]
  
@@ -188,7 +188,7 @@ index 101773d32afd98f1d01056b532e3be3c87111921..42cc8f1307a10897f99d502f6c9721f4
  
      def share(available, parts, protect=False):
          # Rules and the handoff get a floor first, the rest water-fills. A floor belongs to a category:
-@@ -2729,11 +2712,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -2730,11 +2713,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
          while spare > 0 and remaining:
              rounds = int(min(spare // len(remaining), min(len(parts[i][1]) - lengths[i] for i in remaining)))
              if not rounds:
@@ -201,7 +201,7 @@ index 101773d32afd98f1d01056b532e3be3c87111921..42cc8f1307a10897f99d502f6c9721f4
                  break
              for i in remaining:
                  lengths[i] += rounds
-@@ -2771,16 +2751,12 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -2772,16 +2752,12 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
          parts = sections
          lengths = share(available, parts)
          if any(name == 'Kurallar.md' and lengths[i] < len(body) for i, (_, body, name) in enumerate(parts)):
@@ -220,7 +220,7 @@ index 101773d32afd98f1d01056b532e3be3c87111921..42cc8f1307a10897f99d502f6c9721f4
              lengths = share(available, parts, protect=True)
              for i, (label, body, name) in enumerate(parts):
                  if name == 'Threads.md' and lengths[i] < len(body):
-@@ -2876,8 +2852,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -2877,8 +2853,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
      needed = sum(len(body) for _, body, _ in sections)
      # The protected core comes before maps, receipts and retrieval, as far as the budget can hold it.
      core_size = fixed + sum(needs)
@@ -230,7 +230,7 @@ index 101773d32afd98f1d01056b532e3be3c87111921..42cc8f1307a10897f99d502f6c9721f4
      if core_size > budget and rules_size <= budget:
          core_size = budget
      if core_size <= budget:
-@@ -2905,6 +2880,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -2906,6 +2881,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                  shown_map.update((index['source'], 'knowledge/index.md'))
              elif len(index['text']) <= allowance - len(label):
                  shown_map.add(index['source'])
@@ -238,7 +238,7 @@ index 101773d32afd98f1d01056b532e3be3c87111921..42cc8f1307a10897f99d502f6c9721f4
      remaining = budget - len(text) - len(extra)
      # Retrieval must never starve clipped companion sources.
      retrieval_share = max(0, budget - int(budget * .83) - len(extra))
-@@ -2914,7 +2890,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -2915,7 +2891,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
          # lost with them, so the search stops in time.
          from beyin_v3 import ContextDeadlineExceeded
          from beyin_v3_passage import indexed_characters
@@ -247,7 +247,7 @@ index 101773d32afd98f1d01056b532e3be3c87111921..42cc8f1307a10897f99d502f6c9721f4
          try:
              if indexed_characters(store.state_dir, deadline) > RELATED_WHOLE_NOTES:
                  ranked = _related_in_large_vault(store, harness, query, project, room, deadline)
-@@ -2927,20 +2903,10 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -2928,20 +2904,10 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
          if ambient_snapshot and not companion_clipped:
              ranked = store.snapshot_context(project=project, budget_chars=8000,
                                              plain_notes=False)
@@ -272,7 +272,7 @@ index 101773d32afd98f1d01056b532e3be3c87111921..42cc8f1307a10897f99d502f6c9721f4
      # The opening holds only the count of the parked topics: a question about one still finds it.
      parked = {r['source']: r['text'] for r in snapshot['records'] if query and
                Path(r['source']).name == 'Threads.md' and PARKED_NOTE.split('{')[0] in r['text']}
-@@ -2993,22 +2959,17 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -2994,22 +2960,17 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
      if rules and rules.get('clipped'):
          # Room for the widest number the notice can hold: reclaiming its spare digits can oscillate.
          rules_line = hygiene_notice(None, rules=dict(rules, share=rules['chars']))
