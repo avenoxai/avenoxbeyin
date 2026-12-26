@@ -367,8 +367,7 @@ class PinnedProxyWireTest(unittest.TestCase):
                 wire = self.Wire() if scheme == 'http' else self.Wire(b'\x05\x00\x05\x00\x00\x01' + bytes(6))
                 with patch.object(socket, 'create_connection', return_value=wire) as dial:
                     result, early = yakala._proxy_open((scheme, 'proxy.example', 1234, '', ''),
-                                                       'origin.example:443', 'origin.example', 443,
-                                                       [self.answer(address)], timeout=7)
+                                                       443, [self.answer(address)], timeout=7)
                 self.assertIs(result, wire)
                 self.assertEqual(early, b'')
                 dial.assert_called_once_with(('proxy.example', 1234), 7)
@@ -377,38 +376,34 @@ class PinnedProxyWireTest(unittest.TestCase):
                 else:
                     self.assertEqual(wire.sent, b'\x05\x01\x00\x05\x01\x00\x04'
                                      + socket.inet_pton(socket.AF_INET6, address) + (443).to_bytes(2, 'big'))
-                self.assertNotIn(b'origin.example', wire.sent)
 
     def test_socks4a_with_only_ipv6_fails_before_proxy_dial(self):
         with patch.object(socket, 'create_connection') as dial:
             with self.assertRaises(OSError):
-                yakala._proxy_open(('socks4a', 'proxy.example', 1234, '', ''), None,
-                                   'origin.example', 80, [self.answer('2606:4700:4700::1111')])
+                yakala._proxy_open(('socks4a', 'proxy.example', 1234, '', ''), 80,
+                                   [self.answer('2606:4700:4700::1111')])
         dial.assert_not_called()
 
     def test_rejected_numeric_tunnels_try_only_other_validated_addresses(self):
         first, second = self.Wire(b'HTTP/1.1 403 Denied\r\n\r\n'), self.Wire()
         with patch.object(socket, 'create_connection', side_effect=[first, second]) as dial:
-            result, _ = yakala._proxy_open(('http', 'proxy.example', 1234, '', ''), None,
-                                           'origin.example', 80,
+            result, _ = yakala._proxy_open(('http', 'proxy.example', 1234, '', ''), 80,
                                            [self.answer(PUBLIC), self.answer('1.1.1.1')])
         self.assertIs(result, second)
         self.assertTrue(first.closed)
         self.assertEqual(dial.call_count, 2)
         self.assertIn(b'CONNECT 8.8.8.8:80 ', first.sent)
         self.assertIn(b'CONNECT 1.1.1.1:80 ', second.sent)
-        self.assertNotIn(b'origin.example', first.sent + second.sent)
 
     def test_plain_http_refused_tunnel_has_no_forward_or_direct_fallback(self):
         wire = self.Wire(b'HTTP/1.1 403 Denied\r\n\r\n')
         with patch.object(socket, 'create_connection', return_value=wire) as dial:
             with self.assertRaises(OSError):
-                yakala._proxy_open(('http', 'proxy.example', 1234, '', ''), None,
-                                   'origin.example', 80, [self.answer(PUBLIC)])
+                yakala._proxy_open(('http', 'proxy.example', 1234, '', ''), 80,
+                                   [self.answer(PUBLIC)])
         self.assertTrue(wire.closed)
         dial.assert_called_once()
         self.assertNotIn(b'GET ', wire.sent)
-        self.assertNotIn(b'origin.example', wire.sent)
 
 
 class UserProxyChainTest(unittest.TestCase):
@@ -682,7 +677,7 @@ class HelperEnvironmentTest(unittest.TestCase):
                 patch.object(socket, 'getaddrinfo', return_value=public):
             for function, args in calls:
                 if os.name == 'nt' and sys.platform == 'win32':
-                    with patch.object(yakala, '_windows_run', return_value=(1, '', '')) as run:
+                    with patch.object(yakala, '_run_to_files', return_value=(1, '', '')) as run:
                         function(*args, **({'state': state} if function is yakala.via_defuddle else {}))
                     envs[function.__name__] = run.call_args_list[0].args[3]
                 else:

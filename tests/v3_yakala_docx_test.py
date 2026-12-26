@@ -90,34 +90,21 @@ class YakalaDocxTest(unittest.TestCase):
             self.assertIn(expected, warning)
             self.assertIn(expected, row['not'])
 
-    def test_image_only_document_keeps_agent_review_fallback(self):
-        raw = document('<w:p><w:r><w:drawing/></w:r></w:p>',
-                       {'word/media/image1.png': b'fake image'})
-        (text, method, note), _, card_id = self.capture_and_extract(raw)
-        self.assertIsNone(text)
-        self.assertEqual(method, 'ajan-okusun')
-        self.assertIn('no_extractable_text', note)
-        with patch.object(yakala, 'tools', return_value={}):
-            result = yakala.process(self.vault, [card_id])
-        self.assertEqual(result['kartlar'][0]['yontem'], 'ajan-okusun')
-        self.assertIn('no_extractable_text', result['kartlar'][0]['not'])
-
-    def test_scanned_docx_with_page_break_or_spaces_keeps_agent_review_fallback(self):
-        raw = document(
-            '<w:p><w:r><w:drawing/></w:r></w:p>'
-            '<w:p><w:r><w:br w:type="page"/></w:r></w:p>'
-            '<w:p><w:r><w:t xml:space="preserve">   \u00a0  </w:t></w:r></w:p>'
-            '<w:p><w:r><w:drawing/></w:r></w:p>',
-            {'word/media/image1.png': b'fake1', 'word/media/image2.png': b'fake2'},
-        )
-        (text, method, note), _, card_id = self.capture_and_extract(raw)
-        self.assertIsNone(text)
-        self.assertEqual(method, 'ajan-okusun')
-        self.assertIn('no_extractable_text', note)
-        with patch.object(yakala, 'tools', return_value={}):
-            result = yakala.process(self.vault, [card_id])
-        self.assertEqual(result['kartlar'][0]['yontem'], 'ajan-okusun')
-        self.assertIn('no_extractable_text', result['kartlar'][0]['not'])
+    def test_document_without_text_keeps_agent_review_fallback(self):
+        drawing = '<w:p><w:r><w:drawing/></w:r></w:p>'
+        scanned = (drawing + '<w:p><w:r><w:br w:type="page"/></w:r></w:p>'
+                   '<w:p><w:r><w:t xml:space="preserve">   \u00a0  </w:t></w:r></w:p>' + drawing)
+        for name, xml in (('image only', drawing), ('scan with a page break and spaces', scanned)):
+            with self.subTest(name):
+                raw = document(xml, {'word/media/image1.png': b'fake1', 'word/media/image2.png': b'fake2'})
+                (text, method, note), _, card_id = self.capture_and_extract(raw)
+                self.assertIsNone(text)
+                self.assertEqual(method, 'ajan-okusun')
+                self.assertIn('no_extractable_text', note)
+                with patch.object(yakala, 'tools', return_value={}):
+                    result = yakala.process(self.vault, [card_id])
+                self.assertEqual(result['kartlar'][0]['yontem'], 'ajan-okusun')
+                self.assertIn('no_extractable_text', result['kartlar'][0]['not'])
 
     def test_partial_text_keeps_its_warning_on_the_card_until_a_clean_rerun(self):
         raw = document('<w:p><w:r><w:t>Görünen metin</w:t></w:r><w:r><w:drawing/></w:r></w:p>',

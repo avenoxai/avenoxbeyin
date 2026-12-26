@@ -6,6 +6,7 @@ popup/hotkey paths are never started.
 import ast
 from contextlib import contextmanager
 from email.message import Message
+from functools import partial
 import io
 import itertools
 import json
@@ -507,13 +508,14 @@ class YakalaUnitTest(unittest.TestCase):
         self.assertIn('ikinci bakış', body)
         self.assertEqual(yakala.pending(self.vault), 1)
 
+    def cli(self, state, *argv):
+        with patch('sys.stdout', new_callable=io.StringIO) as out:
+            self.assertEqual(yakala.main(['--json', *argv], vault=self.vault, state=state), 0)
+        return json.loads(out.getvalue())
+
     def test_recapture_keeps_each_card_state_and_says_how_to_reprocess(self):
         state = Path(self.tmp.name) / 'state'
-
-        def cli(*argv):
-            with patch('sys.stdout', new_callable=io.StringIO) as out:
-                self.assertEqual(yakala.main(['--json', *argv], vault=self.vault, state=state), 0)
-            return json.loads(out.getvalue())
+        cli = partial(self.cli, state)
 
         for index, before in enumerate(('islendi', 'cikarildi', 'hata', 'bekliyor', 'ajanda', 'onay-bekliyor')):
             with self.subTest(before=before):
@@ -594,11 +596,7 @@ class YakalaUnitTest(unittest.TestCase):
 
     def test_recapture_then_bulk_isle_keeps_the_first_raw_output(self):
         state = Path(self.tmp.name) / 'state'
-
-        def cli(*argv):
-            with patch('sys.stdout', new_callable=io.StringIO) as out:
-                self.assertEqual(yakala.main(['--json', *argv], vault=self.vault, state=state), 0)
-            return json.loads(out.getvalue())
+        cli = partial(self.cli, state)
 
         def isle(*ids, text):
             with patch.object(yakala, 'tools', return_value={}),                     patch.object(yakala, 'extract', return_value=(text, 'metin', None)):

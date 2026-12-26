@@ -59,7 +59,7 @@ class Helpers:
         if WINDOWS:
             def windows(command, timeout, cwd, env, *args, **kwargs):
                 return self.answer([str(part) for part in command])
-            return patch.object(yakala, '_windows_run', side_effect=windows)
+            return patch.object(yakala, '_run_to_files', side_effect=windows)
 
         def posix(command, **kwargs):
             code, out, err = self.answer([str(part) for part in command])

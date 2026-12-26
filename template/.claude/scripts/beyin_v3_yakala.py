@@ -36,6 +36,7 @@ import argparse
 import errno
 import ipaddress
 import socket
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 import json
 import os
@@ -216,9 +217,8 @@ class _LocalAddress(ValueError):
     """A well-formed HTTP(S) URL whose host is a local or private network address (#486)."""
 
 
-# IPv6 forms that carry an IPv4 address in their low 32 bits: NAT64 (RFC 6052 well-known prefix),
-# IPv4-compatible, IPv4-mapped and IPv4-translated. A NAT64 gateway or translator delivers the
-# connection to that IPv4 address, and Python judges only the IPv6 prefix.
+# IPv6 forms that carry an IPv4 address in their low 32 bits (NAT64, compatible, mapped, translated): a gateway
+# or translator delivers the connection to that address, and Python judges only the IPv6 prefix.
 _EMBEDDED_IPV4 = tuple(ipaddress.ip_network(net) for net in ('64:ff9b::/96', '::/96', '::ffff:0:0/96',
                                                                '::ffff:0:0:0/96'))
 _SITE_LOCAL = ipaddress.ip_network('fec0::/10')  # deprecated, yet Python calls it global
@@ -239,10 +239,9 @@ def _public_ip(address):
 
 
 def _safe_source_url(url):
-    """Accept a public HTTP(S) URL, never a helper option or a local file address.
+    """Accept a public HTTP(S) URL, never a helper option or a local file address. No network I/O.
 
-    Pure syntax/IP-literal validation: capture() intentionally does no network I/O. A clean URL
-    that only names a local or private host raises _LocalAddress, still a ValueError.
+    A clean URL that only names a local or private host raises _LocalAddress, still a ValueError.
     """
     if not isinstance(url, str) or not url or any(c.isspace() or ord(c) < 32 or c == '\\' for c in url):
         raise ValueError('Yakala URL gecersiz: bosluk veya kontrol karakteri var.')
@@ -288,10 +287,9 @@ def _public_answers(host, port):
 
 
 def _safe_network_url(url):
-    """Reject private DNS answers before extraction helpers and stdlib retrieval (including redirects).
+    """Reject private DNS answers before a helper or a stdlib request, redirects included.
 
-    The connections themselves are pinned to a checked address: the stdlib path by _public_opener,
-    Defuddle and yt-dlp by _EgressGuard.
+    The connections themselves are pinned to a checked address: _public_opener and _EgressGuard.
     """
     _safe_source_url(url)
     parsed = urlparse(url)
@@ -300,9 +298,8 @@ def _safe_network_url(url):
 
 
 def _public_connection(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None):
-    """socket.create_connection for the stdlib path: the name is resolved and checked once more here and
-    the socket opens to that checked literal IP, so a DNS answer that changes after _safe_network_url
-    (rebinding) cannot point the connection at a local address. TLS still verifies the original host name."""
+    """socket.create_connection to a literal IP checked here, so a DNS answer that changes after
+    _safe_network_url (rebinding) cannot reach a local address. TLS still verifies the host name."""
     host, port = address[:2]
     error = None
     for item in _public_answers(host, port):
@@ -316,8 +313,7 @@ def _public_connection(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_a
 def _public_opener(*handlers):
     """Keep origin Host/TLS identity while pinning every direct or proxied destination.
 
-    Proxy selection and NO_PROXY retain urllib's OS/environment behavior, but a selected proxy
-    gets a checked numeric tunnel target, never a hostname to resolve a second time.
+    The proxy choice stays urllib's; a proxy gets a checked numeric tunnel target, never a host name.
     """
     import http.client
     from urllib.request import HTTPHandler, HTTPSHandler, ProxyHandler, build_opener, proxy_bypass
@@ -339,7 +335,7 @@ def _public_opener(*handlers):
                     self._create_connection = _public_connection
                     return super().connect()
                 answers = _public_answers(self.host, self.port)
-                sock, early = _proxy_open(proxy, True, self.host, self.port, answers, timeout=self.timeout)
+                sock, early = _proxy_open(proxy, self.port, answers, timeout=self.timeout)
                 try:
                     if early:
                         raise OSError('Yakala: proxy tunel cevabindan sonra beklenmeyen veri.')
@@ -357,22 +353,18 @@ def _public_opener(*handlers):
 
     class PublicHTTPS(HTTPSHandler):
         def https_open(self, request):
-            extra = {'check_hostname': self._check_hostname} if hasattr(self, '_check_hostname') else {}
-            return self.do_open(pinned(http.client.HTTPSConnection, request), request, context=self._context, **extra)
+            return self.do_open(pinned(http.client.HTTPSConnection, request), request, context=self._context)
 
     return build_opener(PinnedProxy(), PublicHTTP(), PublicHTTPS(), *handlers)
 
 
 # ---------------------------------------------------------------- helper egress guard
 
-# Defuddle and yt-dlp fetch by themselves. Without a guard they follow a public page's redirect to
-# a local address and resolve its name again after our check (#299). Each helper run therefore gets
-# a loopback proxy as its only proxy: every connection it opens, every redirect hop included, names
-# its target here and goes through the same public-address gate as the stdlib path, dialled to the
-# checked IP. A proxy the user configured stays in use behind the guard (_proxy_open): the gate runs
-# first, then the user's proxy carries the connection. Loopback is shared by every local account and
-# process, so the guard serves only a client that presents its per-run login; the helper gets that
-# login through its environment or a private config file, never on a command line (`ps` shows those).
+# Defuddle and yt-dlp fetch by themselves: they would follow a public page's redirect to a local address and
+# resolve its name again after our check (#299). Each run therefore gets a loopback proxy as its only proxy:
+# every connection, redirects included, passes the public-address gate and is dialled to the checked IP, through
+# the user's own proxy when there is one. Every local account can reach loopback, so the guard asks for a login
+# made for this run; the helper gets it by environment or private file, never on a command line (`ps`).
 _PROXY_VARIABLES = ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY')
 _PROXY_SCHEMES = ('http', 'socks4', 'socks4a', 'socks5', 'socks5h')
 _HOP_HEADERS = frozenset(('connection', 'proxy-connection', 'keep-alive', 'proxy-authorization', 'te',
@@ -381,9 +373,8 @@ _HELPER_NETWORK = threading.local()
 
 
 def _user_proxies(system):
-    """The proxies the helper would have used, for the guard to chain to: the environment (all Defuddle
-    reads) and, for a urllib-based helper such as yt-dlp (`system`), the OS proxy settings when the
-    environment names none. {'http'|'https'|'all'|'no': value}; empty for direct connections."""
+    """The proxies the helper would have used, for the guard to chain to: the environment and, for a
+    helper that also reads the OS settings (`system`: yt-dlp), those. {'http'|'https'|'all'|'no': value}."""
     import urllib.request
     try:
         proxies = urllib.request.getproxies() if system else urllib.request.getproxies_environment()
@@ -394,9 +385,8 @@ def _user_proxies(system):
 
 
 def _guarded_env(env, proxy):
-    """The guard as the helper's only proxy. A NO_PROXY list (often localhost,127.0.0.1) would let the
-    helper go around it. npm ignores ALL_PROXY and keeps the user's proxies and bypass list for its own
-    registry requests through npm_config_*, so npx still reaches its registry as before."""
+    """The guard as the helper's only proxy, without a NO_PROXY list that would go around it. npm ignores
+    ALL_PROXY and keeps the user's own settings for its registry through npm_config_*."""
     def first(*names):
         return next((value for name in names for key, value in env.items() if key.upper() == name and value.strip()), None)
     npm = {'npm_config_noproxy': first('NO_PROXY'), 'npm_config_https_proxy': first('HTTPS_PROXY', 'HTTP_PROXY'),
@@ -410,9 +400,8 @@ def _guarded_env(env, proxy):
 
 
 def _proxy_address(value):
-    """(scheme, host, port, user, password) of a proxy setting; a value without a scheme is an HTTP
-    proxy, as for curl and urllib. OSError for one the guard cannot chain to (an https:// proxy).
-    The value may carry a password: it never goes into a message."""
+    """(scheme, host, port, user, password) of a proxy setting; without a scheme it is an HTTP proxy.
+    OSError for one the guard cannot chain to. The value may carry a password: never put it in a message."""
     try:
         parsed = urlparse(value if '://' in value else 'http://' + value)
         scheme, host, port = parsed.scheme.lower(), parsed.hostname, parsed.port
@@ -433,17 +422,15 @@ def _recv_exact(sock, size):
     return data
 
 
-def _proxy_login(user, password):
-    if not user:
-        return []
-    import base64
-    return ['Proxy-Authorization: Basic ' + base64.b64encode((user + ':' + password).encode('utf-8')).decode('ascii')]
-
-
 def _http_tunnel(sock, authority, user, password):
     """CONNECT through the user's HTTP proxy; the bytes it sent past its answer."""
-    sock.sendall(('\r\n'.join(['CONNECT ' + authority + ' HTTP/1.1', 'Host: ' + authority,
-                               *_proxy_login(user, password), '', ''])).encode('latin-1'))
+    login = []
+    if user:
+        import base64
+        secret = base64.b64encode((user + ':' + password).encode('utf-8')).decode('ascii')
+        login = ['Proxy-Authorization: Basic ' + secret]
+    head = ['CONNECT ' + authority + ' HTTP/1.1', 'Host: ' + authority, *login, '', '']
+    sock.sendall('\r\n'.join(head).encode('latin-1'))
     try:
         head, rest = _proxy_head(sock)
     except ValueError as exc:
@@ -454,21 +441,11 @@ def _http_tunnel(sock, authority, user, password):
     return rest
 
 
-def _socks_tunnel(sock, scheme, name, port, user, password):
-    """SOCKS4/4a/5/5h CONNECT to name:port; `name` is a checked IP, or a host name the proxy resolves."""
-    try:
-        address = ipaddress.ip_address(name)
-    except ValueError:
-        address = None
-    encoded = name.encode('ascii')
-    if len(encoded) > 255:
-        raise OSError('Yakala: sunucu adi SOCKS icin cok uzun.')
+def _socks_tunnel(sock, scheme, address, port, user, password):
+    """SOCKS4/4a/5/5h CONNECT to a checked IP literal (SOCKS4: IPv4, see _proxy_open)."""
+    address = ipaddress.ip_address(address)
     if scheme.startswith('socks4'):
-        if address is not None and address.version != 4:
-            raise OSError('Yakala: SOCKS4 yalniz IPv4 adresine baglanir.')
-        target = address.packed if address is not None else b'\x00\x00\x00\x01'
-        sock.sendall(b'\x04\x01' + port.to_bytes(2, 'big') + target + user.encode('utf-8') + b'\x00'
-                     + (encoded + b'\x00' if address is None else b''))
+        sock.sendall(b'\x04\x01' + port.to_bytes(2, 'big') + address.packed + user.encode('utf-8') + b'\x00')
         if _recv_exact(sock, 8)[1] != 0x5A:
             raise OSError('Yakala: SOCKS4 proxy baglantiyi reddetti.')
         return
@@ -482,8 +459,7 @@ def _socks_tunnel(sock, scheme, name, port, user, password):
         sock.sendall(b'\x01' + bytes([len(login)]) + login + bytes([len(secret)]) + secret)
         if _recv_exact(sock, 2)[1] != 0:
             raise OSError('Yakala: SOCKS5 proxy girisi reddetti.')
-    target = b'\x03' + bytes([len(encoded)]) + encoded if address is None else \
-        (b'\x01' if address.version == 4 else b'\x04') + address.packed
+    target = (b'\x01' if address.version == 4 else b'\x04') + address.packed
     sock.sendall(b'\x05\x01\x00' + target + port.to_bytes(2, 'big'))
     version, status, _, kind = _recv_exact(sock, 4)
     if version != 5 or status != 0:
@@ -496,13 +472,11 @@ def _socks_tunnel(sock, scheme, name, port, user, password):
     _recv_exact(sock, size + 2)
 
 
-def _proxy_open(proxy, tunnel, host, port, answers, timeout=30):
+def _proxy_open(proxy, port, answers, timeout=30):
     """Open a tunnel to a checked numeric address through the user's proxy.
 
-    Even remote-DNS proxy schemes receive only IP literals: resolving host again at the proxy
-    would invalidate the gate. HTTP uses CONNECT for plain HTTP too, never absolute-form URLs.
-    A proxy that cannot tunnel the checked target fails closed; no direct/name-based fallback.
-    Host and TLS/SNI remain in the caller's untouched application stream.
+    Remote-DNS schemes get IP literals too: a second lookup at the proxy would undo the gate. HTTP uses
+    CONNECT for plain HTTP as well. A proxy that cannot tunnel the checked target fails closed.
     """
     scheme, proxy_host, proxy_port, user, password = proxy
     family = (socket.AF_INET,) if scheme.startswith('socks4') else (socket.AF_INET, socket.AF_INET6)
@@ -531,10 +505,10 @@ def _socket_end(sock, how=socket.SHUT_RDWR):
         pass
 
 
-def _proxy_head(sock, limit=65536):
+def _proxy_head(sock):
     data = b''
     while b'\r\n\r\n' not in data:
-        if len(data) > limit:
+        if len(data) > 65536:
             raise ValueError('Yakala proxy istegi cok uzun.')
         chunk = sock.recv(4096)
         if not chunk:
@@ -564,11 +538,8 @@ def _proxy_login_matches(head, expected):
 
 
 def _ytdlp_proxy_file(folder, url, *options):
-    """A yt-dlp config file in `folder` (a private one) that sets each of `options` to `url`; its path,
-    for `--config-locations`, which yt-dlp reads even under --ignore-config. The proxy URL carries a
-    login, and a command line is readable by every local account. Created 0600, never replaced."""
-    if not re.fullmatch(r'[A-Za-z0-9:/@.\[\]_-]+', url):
-        raise ValueError('Yakala proxy adresi ayar dosyasina yazilamaz.')
+    """A 0600 yt-dlp config file in the private `folder` that sets each of `options` to `url`, for
+    `--config-locations`: the URL carries a login, and every local account can read a command line."""
     handle, path = tempfile.mkstemp(prefix='vekil-', suffix='.conf', dir=folder)
     with os.fdopen(handle, 'w', encoding='utf-8', newline='\n') as config:
         config.write(''.join(option + ' ' + url + '\n' for option in options))
@@ -577,9 +548,8 @@ def _ytdlp_proxy_file(folder, url, *options):
 
 class _EgressGuard:
     """Loopback proxy for one helper run: CONNECT tunnels (TLS stays end to end) and plain HTTP
-    GET/HEAD, one request per connection. Nothing reaches a local or private address. `proxies`
-    (_user_proxies) are the user's own: a target that passes the gate goes on through them.
-    `url` carries a per-run login; a request without it gets 407 before anything is opened."""
+    GET/HEAD, one request per connection. Nothing reaches a local or private address; a target that
+    passes goes on through the user's `proxies`. A request without the login in `url` gets 407."""
 
     def __init__(self, proxies=None):
         import base64
@@ -606,13 +576,8 @@ class _EgressGuard:
 
     def ytdlp_config(self):
         """Path of a private config file that names this guard, login included, as yt-dlp's --proxy."""
-        with self.lock:
-            if self.closed:  # close() already removed the folder; a new one would be left behind
-                raise OSError('Yakala koruma proxy\'si kapandi.')
-            if self.folder is None:
-                self.folder = tempfile.mkdtemp(prefix='beyin-yakala-vekil-')  # 0700
-            folder = self.folder
-        return _ytdlp_proxy_file(folder, self.url, '--proxy')
+        self.folder = self.folder or tempfile.mkdtemp(prefix='beyin-yakala-vekil-')  # 0700
+        return _ytdlp_proxy_file(self.folder, self.url, '--proxy')
 
     def _track(self, sock, keep=True):
         with self.lock:
@@ -624,8 +589,7 @@ class _EgressGuard:
             _socket_end(sock)
 
     def _upstream(self, scheme, host):
-        """The user's proxy for this target, picked as Defuddle and yt-dlp pick it (the scheme's own,
-        then for HTTPS the HTTP one, then `all`), or None: no proxy, or the host is on the bypass list."""
+        """The user's proxy for this target, picked as Defuddle and yt-dlp pick it, or None."""
         value = self.proxies.get(scheme) or (self.proxies.get('http') if scheme == 'https' else None) \
             or self.proxies.get('all')
         if not value:
@@ -668,7 +632,7 @@ class _EgressGuard:
                 self.blocked.append(url)
             raise
         if proxy is not None:
-            upstream, early = _proxy_open(proxy, target if method == 'CONNECT' else None, host, port, answers)
+            upstream, early = _proxy_open(proxy, port, answers)
         if method == 'CONNECT':
             return upstream, None, early
         path = (parsed.path or '/') + ('?' + parsed.query if parsed.query else '')
@@ -695,11 +659,11 @@ class _EgressGuard:
                 client.sendall(_proxy_reply(502, 'hedefe baglanilamadi.'))
                 return
             self._track(upstream)
-            if start is not None and early:
-                client.sendall(early)
             if start is None:
-                client.sendall(b'HTTP/1.1 200 Connection established\r\n\r\n' + early)
+                early = b'HTTP/1.1 200 Connection established\r\n\r\n' + early
                 start = b''
+            if early:
+                client.sendall(early)
             upstream.sendall(start + rest)
             client.settimeout(None)
             upstream.settimeout(None)
@@ -753,24 +717,16 @@ class _EgressGuard:
             shutil.rmtree(self.folder, ignore_errors=True)
 
 
-class _HelperNetwork:
-    """`with _HelperNetwork(system):` around one helper run. `_run` hands a helper started inside
-    it a fresh _EgressGuard as its only proxy; a proxy the user configured sits behind the guard.
-    `system`: the helper also reads the OS proxy settings (yt-dlp), see _user_proxies."""
-
-    def __init__(self, system=False):
-        self.system, self.guard, self.outer = system, None, None
-
-    def __enter__(self):
-        self.outer = getattr(_HELPER_NETWORK, 'guard', None)
-        self.guard = _EgressGuard(_user_proxies(self.system))
-        _HELPER_NETWORK.guard = self.guard
-        return self.guard
-
-    def __exit__(self, *_):
-        _HELPER_NETWORK.guard = self.outer
-        if self.guard is not None:
-            self.guard.close()
+@contextmanager
+def _HelperNetwork(system=False):
+    """Around one helper run: `_run` gives a helper started inside it a fresh _EgressGuard as its only
+    proxy. `system`: the helper also reads the OS proxy settings (yt-dlp), see _user_proxies."""
+    guard = _HELPER_NETWORK.guard = _EgressGuard(_user_proxies(system))
+    try:
+        yield guard
+    finally:
+        _HELPER_NETWORK.guard = None
+        guard.close()
 
 
 # ---------------------------------------------------------------- cards
@@ -806,11 +762,8 @@ def _inbox_name(name):
 
 
 def chosen_inbox(vault, spec):
-    """A folder the user named (`kur --klasor`) as a vault-relative path; ValueError unless it stays inside the vault.
-
-    Resolved first, so '..', an absolute path and a link that leaves the vault are all caught
-    before anything is created.
-    """
+    """A folder the user named (`kur --klasor`) as a vault-relative path; ValueError unless it stays inside the
+    vault. Resolved first, so '..', an absolute path and a link out of the vault are caught."""
     vault = Path(vault).resolve()
     text = str(spec or '').strip().replace('\\', '/')
     target = (vault / text).resolve() if text else vault
@@ -846,12 +799,10 @@ def _saved_inbox(vault, state=None):
 def find_inbox(vault, state=None):
     """Vault-relative folder that holds the cards; cards that already exist outrank a name.
 
-    The folder `kur` saved wins while it exists. Otherwise, when exactly one inbox (the starter
-    folder '📥 000-Inbox' included) already holds 'Yakala/', that one; else the starter folder
-    when the vault has it; else the only top-level folder named like an inbox. Anything less
-    certain is not guessed: the starter path is used, as before. An inbox is told by word; dot
-    folders, links (symlinks, junctions, also below the top level), archives and kasa-class names
-    are never picked. The fallback starter path may still be a link; writers refuse it then.
+    The folder `kur` saved wins while it exists. Then the only inbox that already holds 'Yakala/' (the
+    starter first), then the starter folder, then the only top-level folder named like an inbox; anything
+    less certain falls back to the starter path. Dot folders, links, archives and kasa-class names are never
+    picked. The fallback may still be a link; writers refuse it then.
     """
     vault = Path(vault)
 
@@ -896,7 +847,7 @@ def now():
 
 def slug(text, limit=48):
     text = str(text or '').replace('ı', 'i').replace('İ', 'I')
-    text = unicodedata.normalize('NFKD', str(text or '')).encode('ascii', 'ignore').decode('ascii').lower()
+    text = unicodedata.normalize('NFKD', text).encode('ascii', 'ignore').decode('ascii').lower()
     text = re.sub(r'[^a-z0-9]+', '-', text).strip('-')
     return (text[:limit].rstrip('-') or 'not')
 
@@ -941,14 +892,9 @@ def _encoded(part):
 def canonical(url):
     """Same video or page captured twice must land on one card; different pages never share one.
 
-    One rule on every system, since a synced vault is read from several. YouTube and X keep their
-    video/post identity across URL forms, matched on the exact domain (notyoutube.com is not YouTube).
-    Other pages ignore scheme, www/m and a trailing slash, as before, but keep a non-default port and a
-    routing fragment (#/..., #!...), which name different pages. Webmail and Telegram Web name the open
-    message or chat in any fragment, so theirs is kept; of Gmail's (#inbox/<id>) only the id is.
-
-    Never raises: a hand-edited or synced card value ('http://[oops', a YAML list) names only itself,
-    so one broken card cannot stop the `isle` queue or a new capture.
+    Other pages than YouTube and X ignore scheme, www/m and a trailing slash, but keep a non-default port
+    and a routing fragment (#/..., #!...). Webmail and Telegram Web name the open message or chat in the
+    fragment, so theirs is kept. Never raises: a broken value in a card names only itself.
     """
     if not url or not isinstance(url, str):
         return ''
@@ -979,8 +925,7 @@ def canonical(url):
         if match:
             return 'x:' + match.group(1)
     if default and host == 'mail.google.com':
-        # Gmail names the open thread only in the fragment (#inbox/<id>, #search/words/<id>): without it
-        # every message of the account would share one card, and its text would be filed under another mail.
+        # Gmail names the open thread only in the fragment (#inbox/<id>, #search/words/<id>).
         thread = re.search(r'/([A-Za-z0-9]{16,})(?:\?|$)', parts.fragment)
         if thread:
             return host + parts.path.rstrip('/') + '#' + thread.group(1)
@@ -996,9 +941,8 @@ def canonical(url):
 def _value(raw):
     raw = raw.strip()
     if raw.startswith(('"', '[')):
-        # A fixed nesting cap, not the caller's stack depth, keeps a deep value as text, so the
-        # reader and the card rewrite always agree on a field's type. One pass over the line: each
-        # escape, quote and bracket is looked at once, so an unclosed string costs no more than json.
+        # A fixed nesting cap, not the caller's stack depth, keeps a deep value as text, so the reader and
+        # the card rewrite always agree on a field's type. One pass over the line, however broken it is.
         depth, quoted = 0, False
         for match in re.finditer(r'\\.|["\[\]{}]', raw):
             token = match.group()
@@ -1025,10 +969,9 @@ CARD_BYTES = 16 * 1024 * 1024  # a card is a note; a larger inbox file is not re
 
 
 def _card_bytes(path, limit):
-    """At most limit + 1 bytes of a regular card file, read without following a link.
+    """At most limit + 1 bytes of a regular file, read without following a link.
 
-    A cloned or synced vault can put a link, pipe, device or huge file under a card name.
-    Such an entry raises OSError before any read, so no reader blocks or streams without end.
+    A synced vault can put a link, pipe, device or huge file under a card name: OSError before any read.
     """
     import stat
     if not stat.S_ISREG(os.lstat(path).st_mode):
@@ -1104,12 +1047,8 @@ _LINE_ENDS = {0x85: '\\u0085', 0x2028: '\\u2028', 0x2029: '\\u2029'}
 
 
 def _json_line(value):
-    """A frontmatter value as JSON that stays on one line for every reader.
-
-    json.dumps escapes the ASCII controls but leaves NEL, U+2028 and U+2029 raw; str.splitlines(),
-    which the card parser and sync use, ends a line at each of them. Such a character in page text
-    would start a new key. JSON allows them only inside strings, so the escape keeps the value.
-    """
+    """A frontmatter value as JSON on one line. json.dumps leaves NEL, U+2028 and U+2029 raw, where
+    str.splitlines() ends a line: such a character in page text would start a new key."""
     return json.dumps(value, ensure_ascii=False).translate(_LINE_ENDS)
 
 
@@ -1118,11 +1057,8 @@ def _field_line(key, value):
 
 
 def _dump(meta, body, original=None):
-    """Card text. With the card's current text, an unchanged field keeps its own lines.
-
-    The card parser reads one line per field. An Obsidian list or flow property (tags,
-    aliases, a private tag) or a comment would otherwise be lost on every status update.
-    """
+    """Card text. With the card's current text, an unchanged field keeps its own lines: an Obsidian
+    list, a flow property or a comment would otherwise be lost on every status update."""
     lines = _kept_header(meta, original) if original is not None else None
     if lines is None:
         lines = [_field_line(key, value) for key, value in meta.items() if value is not None and value != '']
@@ -1133,9 +1069,7 @@ def _dump(meta, body, original=None):
 
 
 def _kept_header(meta, original):
-    if not original.startswith('---'):
-        return None
-    end = original.find('\n---', 3)
+    end = original.find('\n---', 3) if original.startswith('---') else -1
     if end < 0:
         return None
     before, _ = _parse_card_text(original)
@@ -1217,21 +1151,17 @@ def _card_head_status(head):
 
 
 def pending(vault, state=None):
-    """Cheap for SessionStart: one directory listing, a 600-byte head read per card."""
-    folder = inbox(vault, state)
-    count = 0
+    """Cheap: one directory listing, a 600-character head read per card."""
+    folder, count = inbox(vault, state), 0
     try:
-        entries = list(os.scandir(folder))
-    except OSError:
+        names = os.listdir(folder)
+    except OSError:  # not there, not readable or a drive that is away: nothing to announce
         return 0
-    for entry in entries:
-        if entry.name.endswith('.md'):
-            try:
-                head = _card_head(entry.path)
-            except OSError:
-                continue
-            if _card_head_status(head) == 'bekliyor':
-                count += 1
+    for name in names:
+        try:
+            count += name.endswith('.md') and _card_head_status(_card_head(folder / name)) == 'bekliyor'
+        except OSError:
+            pass
     return count
 
 
@@ -1247,20 +1177,17 @@ def _is_link(info):
 def _confined_folder(vault, folder):
     """`folder` as a real directory inside the vault, created when missing; _LinkedFolder otherwise.
 
-    Every part from the vault down is checked without following it: a symlink or junction that a
-    synced, cloned or shared vault carries (`.ham`, `dosyalar`, the inbox itself) never takes a
-    Yakala write outside the vault or onto another note. The vault folder itself may be a link;
-    that is the user's choice. Pair it with a writer that never follows the last name
-    (`_atomic_text` replaces it, `_new_file` refuses it).
+    Every part from the vault down is checked without following it: a symlink or junction that a synced or
+    shared vault carries never takes a write outside the vault or onto another note. The vault folder itself
+    may be a link. Pair it with a writer that never follows the last name (`_atomic_text`, `_new_file`).
     """
-    given = Path(folder)
-    base, target = Path(vault).absolute(), given.absolute()
+    base, target = Path(vault).absolute(), Path(folder).absolute()
     try:
         parts = target.relative_to(base).parts
     except ValueError:
         parts = ()
     if not parts or '..' in parts:
-        raise _LinkedFolder('Yakala klasoru vault\'un icinde olmali: ' + str(given))
+        raise _LinkedFolder('Yakala klasoru vault\'un icinde olmali: ' + str(Path(folder)))
     current = base
     for part in parts:
         current = current / part
@@ -1275,11 +1202,10 @@ def _confined_folder(vault, folder):
         if _is_link(info) or not stat.S_ISDIR(info.st_mode):
             raise _LinkedFolder('Yakala klasoru sembolik bag veya junction olamaz, yazilmadi: ' +
                                 Path(*parts).as_posix())
-    root = base.resolve()
-    real = target.resolve()
-    if real != root and root not in real.parents:
+    root, real = base.resolve(), target.resolve()  # a part swapped meanwhile, a reparse point lstat does not name
+    if root not in real.parents:
         raise _LinkedFolder('Yakala klasoru vault\'un disina cikiyor, yazilmadi: ' + Path(*parts).as_posix())
-    return given
+    return Path(folder)
 
 
 def _new_file(path):
@@ -1289,11 +1215,7 @@ def _new_file(path):
 
 
 def _local_only(vault, folder):
-    """Raw text and captured files stay out of a versioned vault, whichever folder holds the cards.
-
-    The folder is a real one inside the vault (`_confined_folder`); its `.gitignore` is created,
-    never written through a planted link.
-    """
+    """Raw text and captured files stay out of a versioned vault, whichever folder holds the cards."""
     _confined_folder(vault, folder)
     ignore = folder / '.gitignore'
     if not os.path.lexists(ignore):
@@ -1321,12 +1243,10 @@ _CAPTURE_LOCK = threading.RLock()
 
 
 def _capture_lock_path(vault):
-    """One machine-local lock for a vault directory, regardless of its path spelling.
+    """One machine-local lock for a vault directory, regardless of its path spelling; never in the vault.
 
-    Capture and the worker must not switch lock domains when the optional agent is
-    enabled, disabled or moved to another state folder. Never create a lock in the vault.
-    POSIX realpath preserves case aliases on macOS, so use the same device/inode identity
-    as samefile and keep the lock above the path-hashed per-vault state directories.
+    Capture and the worker must not switch locks when the agent is enabled, disabled or moved to another
+    state folder. macOS realpath keeps case aliases, so the device and inode name the vault, as in samefile.
     """
     vault = Path(vault).resolve()
     info = vault.stat()
@@ -1334,51 +1254,37 @@ def _capture_lock_path(vault):
             ('vault-%x-%x.lock' % (info.st_dev, info.st_ino)))
 
 
-class _WindowsCommitLock:
+@contextmanager
+def _WindowsCommitLock(vault):
     """Serialise local card commits; never hold this lock during browser/network/model work."""
-
-    def __init__(self, vault):
-        self.vault, self.kernel, self.handle, self.acquired = vault, None, None, False
-        self.file_lock = None
-
-    def __enter__(self):
-        _CAPTURE_LOCK.acquire()
-        try:
-            if os.name == 'nt' and sys.platform == 'win32':
-                import ctypes as C
-                import hashlib
-                K = self.kernel = C.WinDLL('kernel32', use_last_error=True)
-                K.CreateMutexW.argtypes, K.CreateMutexW.restype = [C.c_void_p, C.c_int, C.c_wchar_p], C.c_void_p
-                K.WaitForSingleObject.argtypes = [C.c_void_p, C.c_uint32]
-                K.ReleaseMutex.argtypes = K.CloseHandle.argtypes = [C.c_void_p]
-                name = hashlib.sha256(str(Path(self.vault).resolve()).casefold().encode('utf-8')).hexdigest()
-                self.handle = K.CreateMutexW(None, False, 'Local\\AvenoxCapture-' + name)
-                if not self.handle or K.WaitForSingleObject(self.handle, 4000) not in (0, 0x80):
+    with _CAPTURE_LOCK:
+        if os.name == 'nt' and sys.platform == 'win32':
+            import ctypes as C
+            import hashlib
+            K = C.WinDLL('kernel32', use_last_error=True)
+            K.CreateMutexW.argtypes, K.CreateMutexW.restype = [C.c_void_p, C.c_int, C.c_wchar_p], C.c_void_p
+            K.WaitForSingleObject.argtypes = [C.c_void_p, C.c_uint32]
+            K.ReleaseMutex.argtypes = K.CloseHandle.argtypes = [C.c_void_p]
+            name = hashlib.sha256(str(Path(vault).resolve()).casefold().encode('utf-8')).hexdigest()
+            handle, acquired = K.CreateMutexW(None, False, 'Local\\AvenoxCapture-' + name), False
+            try:
+                acquired = handle and K.WaitForSingleObject(handle, 4000) in (0, 0x80)
+                if not acquired:
                     raise OSError('Baska bir yakalama kaydi tamamlanamadi; yeniden deneyin.')
-                self.acquired = True
-            elif os.name != 'nt':
-                # POSIX capture can create a new vault. Establish its directory identity
-                # before choosing the lock, so a second process cannot use another key.
-                Path(self.vault).mkdir(parents=True, exist_ok=True)
-                self.file_lock = _AgentFileLock(_capture_lock_path(self.vault))
-                self.file_lock.__enter__()
-            return self
-        except BaseException:
-            self.__exit__()
-            raise
-
-    def __exit__(self, *_):
-        try:
-            if self.file_lock:
-                self.file_lock.__exit__()
-                self.file_lock = None
-            if self.handle:
-                if self.acquired:
-                    self.kernel.ReleaseMutex(self.handle)
-                self.kernel.CloseHandle(self.handle)
-                self.handle = None
-        finally:
-            _CAPTURE_LOCK.release()
+                yield
+            finally:
+                if acquired:
+                    K.ReleaseMutex(handle)
+                if handle:
+                    K.CloseHandle(handle)
+        elif os.name != 'nt':
+            # POSIX capture can create a new vault. Establish its directory identity
+            # before choosing the lock, so a second process cannot use another key.
+            Path(vault).mkdir(parents=True, exist_ok=True)
+            with _AgentFileLock(_capture_lock_path(vault)):
+                yield
+        else:
+            yield
 
 
 # Frontmatter list of the store files Yakala copied for a card. Only the host writes it: a Web
@@ -1429,33 +1335,34 @@ def capture(vault, url=None, text=None, files=(), why='', app=None, title=None, 
         return _capture(vault, url, text, files, why, app, title, tool, state, capture_id, extra_urls, left_out)
 
 
+def _forget_copies(paths):
+    """Windows: a failed capture leaves no copied file behind."""
+    for path in paths if os.name == 'nt' else ():
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
 def _write_capture_card(path, meta, body, vault, copied):
     try:
         _confined_folder(vault, Path(path).parent)  # a linked inbox never receives the card
         write_card(path, meta, body)
     except BaseException:
-        if os.name == 'nt':
-            for item in copied:
-                try:
-                    (Path(vault) / item).unlink()
-                except OSError:
-                    pass
+        _forget_copies(Path(vault) / item for item in copied)
         raise
 
 
-def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None, tool='masaustu', state=None, capture_id=None, extra_urls=(), left_out=0):
+def _capture(vault, url, text, files, why, app, title, tool, state, capture_id, extra_urls, left_out):
     """Write one card; a repeated URL gains notes and explicitly selected attachments. No network.
-
-    `left_out` is how many selected files the desktop reader did not hand over; the card says so.
-    """
+    `left_out`: how many selected files the desktop reader did not hand over; the card says so."""
     vault = Path(vault)
     if os.name == 'nt' and not vault.is_dir():
         raise ValueError('Vault bulunamadi; tasindiysa yeni konumunda yakala kur komutunu calistir: ' + str(vault))
-    # Text from native UTF-16 sources (window titles, accessibility names) may hold a lone surrogate
-    # half; the card is UTF-8, so such a half is replaced visibly instead of failing the save.
+    # Native UTF-16 text (window titles, accessibility names) may hold a lone surrogate half; the card is
+    # UTF-8, so it is replaced visibly instead of failing the save.
     url, text, why, app, title, tool = (_extracted_unicode(value) for value in (url, text, why, app, title, tool))
-    if isinstance(extra_urls, (list, tuple)):
-        extra_urls = [_extracted_unicode(value) for value in extra_urls]
+    extra_urls = [_extracted_unicode(value) for value in extra_urls]
     url = (url or '').strip() or None
     text = (text or '').strip() or None
     if not url and text and re.fullmatch(r'https?://\S+', text):  # a copied link is a source, not a selection
@@ -1574,16 +1481,10 @@ LOCAL_LINKS_NOTE = '_Yerel veya özel ağ adresi: Yakala bu adresleri açmaz, ka
 def _extra_urls(url, values, stored=False):
     """(public, local) attachments, validated offline; the primary URL's identity stays stable.
 
-    A well-formed HTTP(S) link to a local or private network address no longer cancels the whole
-    capture (#486): it is kept apart (`ek_urller_yerel`) as a reference that `isle` never opens,
-    and its card is private. An option, a non-HTTP scheme, credentials or an obfuscated host are
-    still refused. Values read back from a card (`stored`) are skipped instead, so a hand-edited
-    or synced card can never block a new capture of its page.
+    A local or private address does not cancel the capture (#486): it is kept apart as a reference that
+    `isle` never opens. Anything else unsafe is refused, or skipped when it was read back from a card
+    (`stored`), so a hand-edited or synced card can never block a new capture of its page.
     """
-    if stored:
-        values = _stored_list(values)
-    elif not isinstance(values, (list, tuple)):
-        raise ValueError('Ek bağlantılar bir liste olmalı.')
     seen, public, local = {canonical(url)}, [], []
     for value in values:
         try:
@@ -1603,10 +1504,7 @@ def _extra_urls(url, values, stored=False):
 
 
 def _other_addresses(given, held):
-    """Given links that name a page the card already has but are written differently: another `t=` or `#` part.
-
-    They are no source of their own, so the page is not opened twice; the card still shows every one.
-    """
+    """Given links to a page the card already has, only written differently (another `t=` or `#` part)."""
     return [value for value in dict.fromkeys(given) if value not in held]
 
 
@@ -1671,12 +1569,7 @@ def _capture_files(vault, folder, files):
             copied.append(target.relative_to(vault).as_posix())
         return copied
     except BaseException:
-        if os.name == 'nt':
-            for path in [Path(vault) / item for item in copied] + ([target] if target else []):
-                try:
-                    path.unlink()
-                except OSError:
-                    pass
+        _forget_copies([Path(vault) / item for item in copied] + ([target] if target else []))
         raise
 
 
@@ -1708,11 +1601,9 @@ def _quote(text):
 def _which(*names):
     """The first of `names` found in an absolute PATH folder, as a full path; None without one.
 
-    `isle` runs from the vault root, so a program there must never be chosen: Windows (and
-    shutil.which there, even with path=) looks in the current folder before PATH, and an empty or
-    relative PATH entry does the same on every platform. Each absolute PATH folder is therefore
-    asked by full path and the current folder never is. The rule lives here and is not imported,
-    because the hotkey listener runs this file alone."""
+    `isle` runs from the vault root, so a program there must never be chosen. Windows (shutil.which too)
+    looks in the current folder first, and an empty or relative PATH entry does the same everywhere:
+    each absolute PATH folder is therefore asked by full path."""
     windows = sys.platform == 'win32'
     folders = []
     for folder in os.environ.get('PATH', os.defpath).split(os.pathsep):
@@ -1733,13 +1624,9 @@ def _which(*names):
     return None
 
 
-# On Windows a helper resolved to a batch file (.cmd/.bat) is launched through cmd.exe, which
-# acts on & | < > ^ ( ) " and % in the arguments before the batch script ever sees them. Python's
-# list2cmdline only quotes whitespace, so those characters reach cmd.exe unquoted and a captured
-# URL (clipboard, Web Clipper card or shared link) can be truncated or run as a command. We never
-# let an argument reach cmd.exe: an npm .cmd shim is rewritten to the node.exe call it stands for
-# (CreateProcess, no interpreter), and any other batch helper is declined for that input so the
-# caller falls back. A real executable (CreateProcess) and every non-Windows platform are untouched.
+# On Windows a batch file (.cmd/.bat) runs through cmd.exe, which acts on & | < > ^ ( ) " and % in arguments that
+# list2cmdline leaves unquoted, so a captured URL could run as a command. An npm .cmd shim is rewritten to the
+# node.exe call it stands for; any other batch helper is declined for such an argument and the caller falls back.
 _CMD_METACHARACTERS = frozenset('&|<>^%"()') | {'\r', '\n'}
 
 
@@ -1748,26 +1635,19 @@ class _UnsafeBatchArgument(OSError):
 
 
 def _node_shim_rewrite(command):
-    """An npm npx.cmd/npm.cmd launcher runs `node.exe <...>\\node_modules\\npm\\bin\\<name>-cli.js`.
-    Calling node.exe directly passes the same arguments through CreateProcess, so nothing goes
-    through cmd.exe. The layout holds for the official Node installer, nvm-windows and fnm (a real
-    Node directory on PATH), and for scoop/choco when they put that directory on PATH; a bare shim
-    with no sibling node.exe is not rewritten and falls through to the decline path."""
+    """npx.cmd/npm.cmd as the `node.exe <...>\\npm\\bin\\<name>-cli.js` they run, when both files lie beside the
+    launcher (the official installer, nvm-windows, fnm); None otherwise."""
     launcher = Path(command[0])
-    cli = {'npx': 'npx-cli.js', 'npm': 'npm-cli.js'}.get(launcher.stem.lower())
-    if not cli:
-        return None
+    name = launcher.stem.lower()
     node = launcher.with_name('node.exe')
-    script = launcher.parent / 'node_modules' / 'npm' / 'bin' / cli
-    if node.is_file() and script.is_file():
+    script = launcher.parent / 'node_modules' / 'npm' / 'bin' / (name + '-cli.js')
+    if name in ('npx', 'npm') and node.is_file() and script.is_file():
         return [str(node), str(script), *command[1:]]
     return None
 
 
 def _windows_safe_command(command):
-    """Choke point: keep a child process's arguments away from cmd.exe on Windows. A real
-    executable is launched by CreateProcess and is returned unchanged; only a .cmd/.bat launcher
-    would reach cmd.exe, so it is either rewritten to bypass the interpreter or declined."""
+    """Choke point: keep a child process's arguments away from cmd.exe on Windows."""
     command = [str(part) for part in command]
     if Path(command[0]).suffix.lower() not in ('.cmd', '.bat'):
         return command
@@ -1794,7 +1674,10 @@ def _head_text(data, encoding='utf-8', errors='replace', final=False):
 
 
 def _wait_bounded(process, timeout, out, limit):
-    """process.wait(timeout) that also returns True as soon as the file `out` grows past `limit`."""
+    """process.wait(timeout) that also returns True as soon as the file `out` grows past `limit` (None: no limit)."""
+    if limit is None:
+        process.wait(timeout=timeout)
+        return False
     deadline = time.monotonic() + timeout
     while True:
         if os.fstat(out.fileno()).st_size > limit:
@@ -1823,44 +1706,35 @@ _HELPER_GROUP_LEADER = ('import os, signal\n'
                         '    os.killpg(os.getpgrp(), signal.SIGKILL)\n')
 
 
-class _HelperGroup:
-    """POSIX: `with _HelperGroup() as options:` puts a helper started with `options` in a process
-    group of its own, and nothing in that group outlives the block: a timeout, a stopped output
-    flood or a normal exit ends npx's node, yt-dlp's ffmpeg and every other descendant too.
+@contextmanager
+def _helper_group():
+    """POSIX: Popen options that put a helper in a process group of its own; nothing in that group (npx's
+    node, yt-dlp's ffmpeg) outlives the block, however the helper ends.
 
-    A small leader process owns the group. The group stays in the caller's session, so a closed
-    terminal still reaches the engine, and the engine's end (Ctrl-C, a kill) closes the leader's
-    stdin, so the leader ends the group. The leader is our unreaped child until the group is
-    killed, so its group ID can never belong to anyone else. Without a leader (no interpreter,
-    no process groups) the options are empty and the helper runs as before."""
-
-    def __init__(self):
-        self.leader = None
-
-    def __enter__(self):
-        if os.name == 'nt' or not hasattr(os, 'killpg'):
-            return {}
+    A small leader process owns the group. The group stays in the caller's session, so a closed terminal
+    still reaches it, and the engine's end closes the leader's stdin, so the leader ends the group. The
+    leader is our unreaped child until the group is killed: its ID can never belong to anyone else.
+    Without a leader the options are empty and the helper runs as before."""
+    import signal
+    leader = None
+    if os.name != 'nt' and hasattr(os, 'killpg'):
         try:
-            self.leader = subprocess.Popen([sys.executable, '-I', '-S', '-c', _HELPER_GROUP_LEADER],
-                                           stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                           stderr=subprocess.DEVNULL, process_group=0)
+            leader = subprocess.Popen([sys.executable, '-I', '-S', '-c', _HELPER_GROUP_LEADER],
+                                      stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL, process_group=0)
         except (OSError, ValueError, subprocess.SubprocessError):
-            return {}
-        return {'process_group': self.leader.pid}
-
-    def __exit__(self, *_):
-        leader, self.leader = self.leader, None
-        if leader is None:
-            return
-        import signal
+            pass
+    if leader is None:
+        yield {}
+        return
+    try:
+        yield {'process_group': leader.pid}
+    finally:
         try:
             os.killpg(leader.pid, signal.SIGKILL)  # before the leader is reaped, never after
         except OSError:
             pass
-        try:
-            leader.stdin.close()
-        except OSError:
-            pass
+        leader.stdin.close()  # nothing was ever written, so there is nothing to flush
         try:
             leader.wait(timeout=5)
         except subprocess.TimeoutExpired:
@@ -1868,50 +1742,43 @@ class _HelperGroup:
             leader.wait()
 
 
-def _posix_run_bounded(command, timeout, cwd, env, limit, **group):
+def _run_to_files(command, timeout, cwd, env, limit, **group):
+    """One helper with its output in files: a pipe would wait for descendants that keep it open."""
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        process = subprocess.Popen(command, stdout=out, stderr=err, stdin=subprocess.DEVNULL,
-                                   cwd=cwd, env=env, creationflags=NO_WINDOW, **group)
+        owned = _OwnedProcess(command, stdout=out, stderr=err, stdin=subprocess.DEVNULL, cwd=cwd, env=env, **group)
         try:
-            exceeded = _wait_bounded(process, timeout, out, limit)
+            exceeded = _wait_bounded(owned.process, timeout, out, limit)
         finally:
-            if process.poll() is None:
-                process.kill()
-            process.wait(timeout=5)
+            owned.close()
         out.seek(0)
         err.seek(0)
         if exceeded:
             raise _HelperOutputLimit(_head_text(out.read(limit)))
-        return process.returncode, out.read().decode('utf-8', 'replace'), err.read(limit).decode('utf-8', 'replace')
+        return (owned.process.returncode, out.read().decode('utf-8', 'replace'),
+                err.read(-1 if limit is None else limit).decode('utf-8', 'replace'))
 
 
 def _run(command, timeout, cwd=None, limit=None):
     """(returncode, stdout, stderr) of one helper.
 
-    Without `cwd` the helper starts in a new empty private folder, never in the caller's: `isle`
-    runs from the vault root, and yt-dlp (yt-dlp.conf), npm (node_modules, .npmrc, package.json) and
-    Windows' own program and DLL search read files from the working folder. `limit` bounds stdout
-    in bytes: past it the helper is stopped and _HelperOutputLimit carries the text before it."""
+    Without `cwd` the helper starts in a new empty private folder, never in the caller's: `isle` runs from the
+    vault root, and yt-dlp, npm and Windows' own program and DLL search read files from the working folder.
+    `limit` bounds stdout in bytes: past it the helper is stopped and _HelperOutputLimit carries the text before it."""
     if os.name == 'nt':
         command = _windows_safe_command(command)
-    if cwd is None:
-        with tempfile.TemporaryDirectory(prefix='beyin-yakala-arac-', ignore_cleanup_errors=True) as private:
-            return _launch(command, timeout, private, limit)
-    return _launch(command, timeout, cwd, limit)
-
-
-def _launch(command, timeout, cwd, limit):
     env = dict(os.environ, PYTHONIOENCODING='utf-8', NO_COLOR='1')
     guard = getattr(_HELPER_NETWORK, 'guard', None)
     if guard is not None:  # a network helper inside `with _HelperNetwork()`
         env = _guarded_env(env, guard.url)
-    if os.name == 'nt' and sys.platform == 'win32':
-        return _windows_run(command, timeout, cwd, env, **({'limit': limit} if limit is not None else {}))
-    with _HelperGroup() as group:  # the helper's descendants end with this run
-        if limit is not None:
-            return _posix_run_bounded(command, timeout, cwd, env, limit, **group)
-        result = subprocess.run(command, capture_output=True, timeout=timeout, cwd=cwd, env=env,
-                                stdin=subprocess.DEVNULL, creationflags=NO_WINDOW, **group)
+    with (nullcontext(cwd) if cwd is not None else
+          tempfile.TemporaryDirectory(prefix='beyin-yakala-arac-', ignore_cleanup_errors=True)) as folder:
+        if os.name == 'nt' and sys.platform == 'win32':
+            return _run_to_files(command, timeout, folder, env, limit)
+        with _helper_group() as group:  # the helper's descendants end with this run
+            if limit is not None:
+                return _run_to_files(command, timeout, folder, env, limit, **group)
+            result = subprocess.run(command, capture_output=True, timeout=timeout, cwd=folder, env=env,
+                                    stdin=subprocess.DEVNULL, creationflags=NO_WINDOW, **group)
     return result.returncode, result.stdout.decode('utf-8', 'replace'), result.stderr.decode('utf-8', 'replace')
 
 
@@ -1982,42 +1849,6 @@ def _windows_resume(pid):
         kernel32.CloseHandle(snapshot)
 
 
-def _windows_run(command, timeout, cwd, env, limit=None):
-    import ctypes
-    kernel32, job = _windows_job()
-    process = None
-    exceeded = False
-    try:
-        # Files avoid inherited-pipe EOF waits when a helper leaves descendants behind.
-        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-            try:
-                process = subprocess.Popen(command, stdout=out, stderr=err, stdin=subprocess.DEVNULL,
-                                           cwd=cwd, env=env, creationflags=NO_WINDOW | 4)  # CREATE_SUSPENDED
-                if not kernel32.AssignProcessToJobObject(job, int(process._handle)):
-                    raise ctypes.WinError(ctypes.get_last_error())
-                _windows_resume(process.pid)  # no helper code can run before assignment
-                if limit is None:
-                    process.wait(timeout=timeout)
-                else:
-                    exceeded = _wait_bounded(process, timeout, out, limit)
-            finally:
-                kernel32.CloseHandle(job)
-                job = None
-                if process is not None:
-                    if process.poll() is None:
-                        process.kill()  # also covers a failure to assign the suspended process
-                    process.wait(timeout=5)
-            out.seek(0)
-            err.seek(0)
-            if exceeded:
-                raise _HelperOutputLimit(_head_text(out.read(limit)))
-            return (process.returncode, out.read().decode('utf-8', 'replace'),
-                    err.read(-1 if limit is None else limit).decode('utf-8', 'replace'))
-    finally:
-        if job:
-            kernel32.CloseHandle(job)
-
-
 def tools():
     """Optional helpers; each one only widens what `isle` can do."""
     whisper = _which('mlx_whisper', 'whisper-ctranslate2', 'whisper')
@@ -2026,28 +1857,14 @@ def tools():
 
 
 def _defuddle_approval_path(state):
-    """Path to the defuddle approval file in state directory."""
     return Path(state) / 'yakala' / 'defuddle-approval.json'
 
 
 def _defuddle_approval_granted(state):
-    """Check if user has approved defuddle (npx defuddle@0.19.4) execution."""
-    if state is None:
-        return False
+    """Whether the user has approved running this pinned release with npx."""
     try:
-        path = _defuddle_approval_path(state)
-        if not stat.S_ISREG(path.lstat().st_mode):
-            return False
-        descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) |
-                             getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
-        with os.fdopen(descriptor, 'rb') as source:
-            info = os.fstat(source.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
-                return False
-            raw = source.read(4097)
-        if len(raw) > 4096:
-            return False
-        data = json.loads(raw.decode('utf-8'))
+        raw = _card_bytes(_defuddle_approval_path(state), 4096)
+        data = json.loads(raw.decode('utf-8')) if len(raw) <= 4096 else None
         return (isinstance(data, dict) and type(data.get('schema')) is int and data['schema'] == 1
                 and data.get('approved') is True and data.get('version') == DEFUDDLE)
     except (OSError, ValueError, RecursionError):
@@ -2055,17 +1872,13 @@ def _defuddle_approval_granted(state):
 
 
 def _grant_defuddle_approval(state):
-    """Persist user's approval for defuddle execution."""
-    path = _defuddle_approval_path(state)
-    path.parent.mkdir(parents=True, exist_ok=True)
     from beyin_v3_sync import atomic
-    atomic(path, json.dumps({'schema': 1, 'approved': True, 'version': DEFUDDLE}, ensure_ascii=False))
+    atomic(_defuddle_approval_path(state),
+           json.dumps({'schema': 1, 'approved': True, 'version': DEFUDDLE}, ensure_ascii=False))
 
 
 def _prompt_defuddle_approval(state):
-    """Prompt user for approval to run npx defuddle. Returns True if granted."""
-    if state is None:
-        return False
+    """Ask the person at the terminal; True and saved when granted."""
     try:
         # Never consume piped/agent input or wait for an open pipe. Saved consent still
         # permits headless use; the first approval requires a person's terminal.
@@ -2082,9 +1895,8 @@ def _prompt_defuddle_approval(state):
             _grant_defuddle_approval(state)
             return True
     except (EOFError, KeyboardInterrupt, OSError, ValueError):
-        return False
+        pass
     return False
-
 
 PAGE_META_CHARS = 160  # page title, author, site and date: a label, not a place for page text
 PAGE_META_KEYS = (('author', 'yazar'), ('published', 'yayin'), ('site', 'site'))
@@ -2095,54 +1907,41 @@ def _page_meta(value):
     return ' '.join(str(value).split())[:PAGE_META_CHARS]
 
 
-def _page_meta_copy(value, page):
-    """Whether a card's field is a copy of this run's page value (as an earlier release wrote it).
-
-    A value the user or their Web Clipper template wrote differs and stays on the card.
-    """
-    return bool(page) and isinstance(value, str) and _page_meta(value) == page
-
 
 def via_defuddle(url, found, info=None, lang=None, state=None):
     """Main text as Markdown; title, author, date and language go into `info` when given.
 
     `lang` asks for a video transcript in that language; `language` in the answer is the track it took.
-    Requires user approval for npx defuddle execution on first use (#691.5).
+    The first use asks the person for approval (#691.5).
     """
-    _safe_source_url(url)
+    info = {} if info is None else info
     if not found['npx']:
         return None
     if state is None:
-        _safe_network_url(url)  # Retain the public helper's URL/DNS validation contract.
-        if info is not None:
-            info['uyari'] = 'Defuddle için açık state ve kullanıcı onayı gerekli; npx defuddle çalıştırılmadı.'
+        _safe_network_url(url)
+        info['uyari'] = 'Defuddle için açık state ve kullanıcı onayı gerekli; npx defuddle çalıştırılmadı.'
         return None
     if not _defuddle_approval_granted(state) and not _prompt_defuddle_approval(state):
-        if info is not None:
-            info['uyari'] = 'Defuddle onayı verilmedi; npx defuddle çalıştırılmadı.'
+        info['uyari'] = 'Defuddle onayı verilmedi; npx defuddle çalıştırılmadı.'
         return None
-    _safe_network_url(url)
+    _safe_network_url(url)  # after the consent: a refused page is not even looked up
     try:
-        # npm takes its project (node_modules, .npmrc, package.json) from the working folder or the
-        # first parent that has node_modules or package.json. A private folder holding only an empty
-        # node_modules ends that walk there, so no project in the vault or the temp folder's parent
-        # reaches npx; the user's own and global npmrc still apply. (`--prefix` would also move the
-        # global npmrc and put the temp path on a Windows batch command line.)
+        # npm takes its project from the working folder or the first parent that has node_modules or
+        # package.json. A private folder holding only an empty node_modules ends that walk, so no project
+        # in the vault or above the temp folder reaches npx. (`--prefix` would also move the global npmrc.)
         with tempfile.TemporaryDirectory(prefix='beyin-defuddle-', ignore_cleanup_errors=True) as project, \
                 _HelperNetwork() as guard:  # Defuddle reads ALL_PROXY for the page and each redirect
             os.mkdir(os.path.join(project, 'node_modules'))
             code, out, _ = _run([found['npx'], '-y', DEFUDDLE, 'parse', '--json', '--markdown']
                                 + (['--lang', lang] if lang else []) + ['--', url], timeout=180, cwd=project)
-        if info is not None and guard is not None and guard.blocked:
+        if guard is not None and guard.blocked:
             info['ag_engeli'] = True
         data = json.loads(out) if code == 0 else {}
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return None
-    if info is not None:
-        # The page sets these: one line each (any line break or control folds to a space), short.
-        page = {key: _page_meta(data[key]) for key in
-                ('title', 'author', 'published', 'site', 'language') if data.get(key)}
-        info.update({key: value for key, value in page.items() if value})
+    for key in ('title', 'author', 'published', 'site', 'language'):
+        if data.get(key) and _page_meta(data[key]):
+            info[key] = _page_meta(data[key])
     text = str(data.get('content') or '').strip()
     # A few words are often the error of a page that needs JavaScript. An X post, which Defuddle answers
     # with its @handle and nothing but the post's own text, can be that short.
@@ -2212,12 +2011,9 @@ def _spoken(data, recognised):
 
 
 def _ytdlp(executable, guard, *args):
-    """yt-dlp argv for `isle`. yt-dlp also takes options from config files, one of them in its
-    working folder; such a file could add --exec or a --proxy, and a --proxy outranks the guard's
-    ALL_PROXY. No config file of the user or the folder is read and --exec is cleared. The guard is
-    named as --proxy (which yt-dlp also hands to ffmpeg) in the guard's own private config file:
-    its address carries the run's login, and a command line is readable by other local users.
-    A proxy the user set still applies: the guard chains to it."""
+    """yt-dlp argv for `isle`. No config file of the user or the working folder is read and --exec is cleared:
+    such a file could add --exec, or a --proxy that outranks the guard's ALL_PROXY. The guard is named as
+    --proxy in its own private config file, because its address carries the run's login."""
     config = guard.ytdlp_config() if isinstance(guard, _EgressGuard) else None
     return [executable, '--ignore-config', '--no-exec', *(['--config-locations', config] if config else []), *args]
 
@@ -2225,13 +2021,11 @@ def _ytdlp(executable, guard, *args):
 def youtube_tracks(url, found, workdir):
     """One yt-dlp metadata request: {'dil': spoken language or None, 'dublaj': bool, 'adaylar': [(track, automatic), ...]}.
 
-    `-orig` is the speech recognition of one audio track. An auto-dubbed video has one per dub, and
-    its plain `en`/`tr` tracks are machine translations of a dub, so a track name alone does not say
-    what is spoken (#277). `dublaj` is that evidence: audio or `-orig` tracks in more than one language.
-    Candidates are the tracks in the spoken language, a manual one first; when the language is unknown
-    they are a best effort. Returns None without yt-dlp or without an answer.
+    `-orig` is the speech recognition of one audio track; an auto-dubbed video has one per dub, and its plain
+    `en`/`tr` tracks are machine translations, so a track name alone does not say what is spoken (#277).
+    Candidates are the tracks in the spoken language, a manual one first; when the language is unknown they
+    are a best effort. None without yt-dlp or without an answer.
     """
-    _safe_source_url(url)
     if not found['yt_dlp']:
         return None
     _safe_network_url(url)
@@ -2278,11 +2072,9 @@ DAMGA = re.compile(r'\*\*(?:(\d+):)?(\d+):(\d+)\*\*')
 
 
 def bozuk_altyazi(text, duration=None):
-    """Why a transcript looks unusable, or None. Cheap checks only; a false alarm costs a Whisper run.
-
-    Catches what YouTube really serves now and then: captions that are mostly [Music] tags, one
-    phrase looping, a track that stops a few minutes in, or a handful of letters for a long talk.
-    `duration` (seconds, from yt-dlp) enables the last two checks; without it they are skipped.
+    """Why a transcript looks unusable (mostly [Music] tags, a looping phrase, a track that stops early,
+    hardly any letters), or None. Cheap checks only; a false alarm costs a Whisper run.
+    `duration` in seconds, from yt-dlp; without it the last two checks are skipped.
     """
     stamps = [int(h or 0) * 3600 + int(m) * 60 + int(s) for h, m, s in DAMGA.findall(text or '')]
     body = DAMGA.sub(' ', text or '')
@@ -2331,13 +2123,9 @@ def via_subtitles(found, workdir, track, automatic):
 
 
 def _whisper_options(lang):
-    """`--model` from BEYIN_WHISPER_MODEL and `--language` for a spoken language yt-dlp named.
-
-    whisper-ctranslate2 defaults to `small`, which garbles many non-English words; the variable lets
-    the user pick a larger model without editing code. The language is taken only as a plain ISO 639
-    code: it comes from video metadata, and skipping Whisper's own guess from the first 30 seconds
-    (often music or an intro) keeps the transcript in the language actually spoken.
-    """
+    """`--model` from BEYIN_WHISPER_MODEL (the default `small` garbles many non-English words) and
+    `--language` for the spoken language, only as a plain ISO 639 code: it comes from video metadata.
+    Whisper's own guess hears just the first 30 seconds, often music."""
     model = os.environ.get('BEYIN_WHISPER_MODEL', '').strip()
     lang = _base(lang)
     return ((['--model', model] if model else []), (['--language', lang] if re.fullmatch(r'[a-z]{2,3}', lang) else []))
@@ -2370,21 +2158,16 @@ def _live_stream(workdir):
 def via_audio(url, found, workdir, lang=None, problems=None):
     """Last resort: download only the audio, transcribe locally, delete the audio.
 
-    A live or upcoming stream is never downloaded: it does not end, so the download would only spend
-    the whole helper budget pulling the stream and leave no transcript. The metadata `youtube_tracks`
-    wrote says so; without it yt-dlp's own filter skips such a video. The card then names the reason.
-    `lang` is the spoken language when yt-dlp could tell it; see `_whisper_options`. whisper-ctranslate2
-    picks CUDA by itself on an NVIDIA machine, and a CUDA library it cannot load (cuBLAS is not in the
-    ctranslate2 wheel) fails the run while the tool still exits 0. That run is tried once more on the
-    CPU. What went wrong is added to `problems` so the card names Whisper's own error.
+    A live or upcoming stream does not end, so it is never downloaded: the metadata of `youtube_tracks`
+    says so, without it yt-dlp's own filter. whisper-ctranslate2 picks CUDA by itself and exits 0 when a
+    CUDA library is missing; that run is tried once more on the CPU. `problems` gains what went wrong.
     """
-    _safe_source_url(url)
+    problems = [] if problems is None else problems
     if not (found['yt_dlp'] and found['whisper']):
         return None
     _safe_network_url(url)
     if _live_stream(workdir):
-        if problems is not None:
-            problems.append(LIVE_SKIPPED)
+        problems.append(LIVE_SKIPPED)
         return None
     audio = Path(workdir) / 'ses'
     try:
@@ -2394,7 +2177,7 @@ def via_audio(url, found, workdir, lang=None, problems=None):
                                    timeout=900)
         files = sorted(Path(workdir).glob('ses.*'))
         if not files:
-            if 'does not pass filter' in out + err and problems is not None:
+            if 'does not pass filter' in out + err:
                 problems.append(LIVE_SKIPPED)
             return None
         whisper = Path(found['whisper']).name.lower()
@@ -2405,23 +2188,20 @@ def via_audio(url, found, workdir, lang=None, problems=None):
         else:
             command = [found['whisper'], str(files[0]), *model, '--output_format', 'txt', '--output_dir', str(workdir)]
         command += language
-        _code, _out, err = _run(command, timeout=7200)
-        def transcript():
-            for path in sorted(Path(workdir).glob('ses*.txt')):
-                words = path.read_text(encoding='utf-8', errors='replace').strip()
-                if words:
-                    return words
-            return None
+        def transcribe(*device):
+            err = _run(command + list(device), timeout=7200)[2]
+            texts = (path.read_text(encoding='utf-8', errors='replace').strip()
+                     for path in sorted(Path(workdir).glob('ses*.txt')))
+            return next(filter(None, texts), None), err
 
-        words = transcript()
+        words, err = transcribe()
         gpu = _last_line(err, GPU_FAILURE)
         if not words and gpu and whisper.startswith('whisper-ctranslate2'):
-            _code, _out, err = _run(command + ['--device', 'cpu'], timeout=7200)
-            words = transcript()
-            if words and problems is not None:
+            words, err = transcribe('--device', 'cpu')
+            if words:
                 problems.append('GPU (CUDA) kullanilamadi, ses CPU ile yaziya dokuldu: ' + gpu +
                                 ' Hizlandirmak icin eksik CUDA kutuphanesini kur (or. nvidia-cublas-cu12).')
-        if not words and problems is not None:
+        if not words:
             problems.append('Whisper metin uretmedi: ' + (_last_line(err) or 'hata ciktisi yok') + '.')
         return words
     except (OSError, subprocess.TimeoutExpired):
@@ -2432,27 +2212,22 @@ def via_audio(url, found, workdir, lang=None, problems=None):
                 remove_file(path)
 
 
-def via_youtube(url, found, allow_audio=True, info=None, state=None):
+def via_youtube(url, found, allow_audio, info, state):
     """(text, method, note) for a video, the transcript in the spoken language where that can be told.
 
-    yt-dlp names the spoken language, Defuddle is asked for that language and its answer is checked.
-    A transcript in another language (a dub, a translation) gives way to the yt-dlp track; when that
-    cannot be had it is kept. Audio stays the last resort for a video with no transcript, and without
-    yt-dlp Defuddle's own pick stands as before. `info` gains `dil` (language of the stored transcript)
-    and `altyazi` (yt-dlp track). `uyari` is set only on evidence of a problem: a transcript known to be
-    in another language, or a dubbed video whose spoken language is unknown. An unknown language alone
-    (no yt-dlp, no metadata, one audio language without a `language` field) is no such evidence.
+    yt-dlp names the spoken language and Defuddle is asked for it. A transcript in another language (a dub,
+    a translation) gives way to the yt-dlp track; when that cannot be had it is kept. Audio is the last
+    resort. `info` gains `dil` (language of the stored transcript), `altyazi` (yt-dlp track) and `uyari`, set
+    only on evidence of a problem: an unknown language alone is none.
     """
-    info = {} if info is None else info
     info.update(dil=None, altyazi=None, uyari=None)
     with tempfile.TemporaryDirectory(prefix='beyin-yakala-') as workdir:
-        tracks = youtube_tracks(url, found, workdir)
-        spoken = tracks['dil'] if tracks else None
-        unsure = 'Video dublajli gorunuyor ve konusulan dil belirlenemedi; ' if tracks and tracks['dublaj'] and not spoken else None
+        tracks = youtube_tracks(url, found, workdir) or {}
+        spoken, duration = tracks.get('dil'), tracks.get('sure')
+        unsure = 'Video dublajli gorunuyor ve konusulan dil belirlenemedi; ' if tracks.get('dublaj') and not spoken else ''
         text = via_defuddle(url, found, info, spoken, state)
         section = re.search(r'^## Transcript', text or '', re.M)
         took = info.get('language', '')[:20] if section else None
-        duration = tracks.get('sure') if tracks else None
         broken = None  # (text, method, reason, language, track): a transcript that looked unusable, kept as a last resort
         matched = section and (not spoken or _base(took) == _base(spoken))
         reason = bozuk_altyazi(text[section.end():], duration) if matched else None
@@ -2465,26 +2240,28 @@ def via_youtube(url, found, allow_audio=True, info=None, state=None):
             return text, 'defuddle', info['uyari']
         lead = (text[:section.start()].rstrip() if section else text) or ''
         lead += '\n\n## Transcript\n\n' if lead else ''
-        for track, automatic in (tracks['adaylar'] if tracks else ()):
+        for track, automatic in tracks.get('adaylar', ()):
             subtitles = via_subtitles(found, workdir, track, automatic)
-            reason = bozuk_altyazi(subtitles, duration) if subtitles else None
-            if reason:
-                broken = broken or (lead + subtitles, 'yt-dlp-altyazi', reason, track.removesuffix('-orig'),
-                                    track + (' (otomatik)' if automatic else ' (elle)'))
+            if not subtitles:
                 continue
-            if subtitles:
-                info.update(dil=track.removesuffix('-orig'), altyazi=track + (' (otomatik)' if automatic else ' (elle)'))
-                if unsure:
-                    info['uyari'] = unsure + 'kullanilan altyazi izi: ' + info['altyazi'] + '.'
-                return lead + subtitles, 'yt-dlp-altyazi', info['uyari']
+            language, label = track.removesuffix('-orig'), track + (' (otomatik)' if automatic else ' (elle)')
+            reason = bozuk_altyazi(subtitles, duration)
+            if reason:
+                broken = broken or (lead + subtitles, 'yt-dlp-altyazi', reason, language, label)
+                continue
+            info.update(dil=language, altyazi=label)
+            if unsure:
+                info['uyari'] = unsure + 'kullanilan altyazi izi: ' + label + '.'
+            return lead + subtitles, 'yt-dlp-altyazi', info['uyari']
         problems = []
         if allow_audio and (not section or broken):
             words = via_audio(url, found, workdir, spoken, problems)
             if words:
-                info['dil'] = spoken
-                notes = ([unsure + 'yaziya dokulen ses asil dilde olmayabilir.'] if unsure else []) + problems
-                notes = (['Altyazi bozuk gorunuyordu (' + broken[2] + '); ses Whisper ile yaziya dokuldu.'] if broken else []) + notes
-                info['uyari'] = ' '.join(notes) or None
+                if unsure:
+                    problems.insert(0, unsure + 'yaziya dokulen ses asil dilde olmayabilir.')
+                if broken:
+                    problems.insert(0, 'Altyazi bozuk gorunuyordu (' + broken[2] + '); ses Whisper ile yaziya dokuldu.')
+                info.update(dil=spoken, uyari=' '.join(problems) or None)
                 return lead + words, 'ses-whisper', info['uyari']
     whisper_failed = (' ' + problems[0]) if problems else ''
     if broken:  # Whisper could not run: a doubtful transcript still beats none, the card says why
@@ -2499,12 +2276,11 @@ def via_youtube(url, found, allow_audio=True, info=None, state=None):
                          ' (dublaj ya da ceviri izi). Konusma dilindeki altyazi alinamadi; sonra `yakala isle <kart>` ile yeniden dene.')
         return text, 'defuddle', info['uyari']
     if text:
-        if whisper_failed:
-            return text, 'defuddle', 'Altyazi bulunamadi; yalniz baslik ve aciklama var.' + whisper_failed
-        return text, 'defuddle', 'Altyazi bulunamadi; yalniz baslik ve aciklama var. Ses yolu icin yt-dlp ve whisper gerekir.'
-    if whisper_failed:
-        return None, None, 'YouTube icerigi alinamadi.' + whisper_failed
-    return None, None, 'YouTube icerigi alinamadi: npx (Node), yt-dlp ya da whisper bulunamadi veya video erisilemez.'
+        return text, 'defuddle', ('Altyazi bulunamadi; yalniz baslik ve aciklama var.' +
+                                  (whisper_failed or ' Ses yolu icin yt-dlp ve whisper gerekir.'))
+    return None, None, 'YouTube icerigi alinamadi' + (
+        '.' + whisper_failed if whisper_failed else
+        ': npx (Node), yt-dlp ya da whisper bulunamadi veya video erisilemez.')
 
 
 CHECK_TIMEOUT = 15  # seconds per connect/read of the optional completeness check
@@ -2516,11 +2292,9 @@ FETCH_BUDGET = 60  # seconds for the fallback's whole request, generous for a 5 
 def _fetch_html(url, complete=False, *, budget, info=None):
     """One bounded, guarded HTML request, shared by the check and the fallback.
 
-    Every request has a total deadline (`budget`, in seconds): name
-    lookup, the connection, every redirect, the headers and the body all count against it, so a
-    server that drips bytes just under the per-read timeout cannot hold `isle`. A request that runs
-    out of time answers None (unknown), never partial text or partial evidence. A
-    file (a PDF, a document) answers None too; `info`, when given, then gets `dosya`.
+    `budget` (seconds) covers the whole request: name lookup, connection, redirects, headers and body, so a
+    server that drips bytes cannot hold `isle`. A request that runs out of time answers None, never partial
+    text. A file (a PDF, a document) answers None too; `info` then gets `dosya`.
     """
     from urllib.request import HTTPRedirectHandler, Request
 
@@ -2571,10 +2345,8 @@ def _fetch_html(url, complete=False, *, budget, info=None):
         except Exception:
             pass
 
-    # urllib reads the status line and headers before any check above can run, and a byte every few
-    # seconds keeps each socket read alive, so only a wait outside the request bounds that phase. A
-    # request still running at the deadline is abandoned (a daemon thread): it stops at its next
-    # redirect or body read, or when the server stops sending.
+    # urllib reads the status line and headers before any check above can run, so only a wait outside the
+    # request bounds that phase. A request still running at the deadline is abandoned (a daemon thread).
     _safe_network_url(url)
     answer, files = [], []
     worker = threading.Thread(target=run, name='beyin-yakala-fetch', daemon=True)
@@ -2588,12 +2360,10 @@ def _fetch_html(url, complete=False, *, budget, info=None):
 def _completeness_check(html, markdown):
     """Conservative evidence of dropped content, not a proof of complete extraction.
 
-    Only an unambiguous main/article region is compared. Two signals, both seen with the
-    pinned Defuddle (#600): h2/h3 sections removed by its id/class word rules, and blocks with
-    the Tailwind class `empty:hidden`, which are visible whenever they have content but are
-    removed as hidden. Text may appear anywhere in Markdown (including setext headings or
-    prose), so formatting changes do not warn. An empty result means unknown; only matching
-    every eligible heading with no lost block clears a warning.
+    Only an unambiguous main/article region is compared. Two signals, both seen with the pinned Defuddle
+    (#600): h2/h3 sections removed by its id/class word rules, and blocks with the Tailwind class
+    `empty:hidden`, visible whenever they have content. Text may appear anywhere in the Markdown. An empty
+    result means unknown; only every eligible heading found and no lost block clear a warning.
     """
     from html import unescape
     from html.parser import HTMLParser
@@ -2605,9 +2375,7 @@ def _completeness_check(html, markdown):
         skip = {'script', 'style', 'nav', 'footer', 'header', 'noscript', 'svg', 'form', 'aside', 'template',
                 'textarea', 'xmp', 'iframe', 'title', 'plaintext'}
         void = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'}
-        block = {'address', 'article', 'blockquote', 'dd', 'details', 'div', 'dl', 'dt', 'figcaption', 'figure', 'h1',
-                 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'li', 'main', 'ol', 'p', 'pre', 'section', 'summary', 'table',
-                 'td', 'th', 'tr', 'ul'}
+        block = _BLOCKS | {'hr', 'table', 'td', 'th', 'tr'}
 
         def __init__(self):
             super().__init__()
@@ -2639,15 +2407,15 @@ def _completeness_check(html, markdown):
             attrs = dict(attrs)
             role = (attrs.get('role') or '').lower()
             style = attrs.get('style') or ''
+            tokens = (attrs.get('class') or '').split()
             hidden = ((self.stack and self.stack[-1]['hidden']) or tag in self.skip or
                       'hidden' in attrs or 'inert' in attrs or (attrs.get('aria-hidden') or '').lower() == 'true' or
                       role in ('navigation', 'complementary', 'contentinfo', 'banner', 'dialog') or
                       bool({'sidebar', 'toc', 'table-of-contents', 'related-posts', 'comments'} &
-                           set((attrs.get('class') or '').lower().split())) or
+                           {token.lower() for token in tokens}) or
                       bool(re.search(r'(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|$)',
                                      style, re.I)))
             # Defuddle's class rule, case-sensitive like it: a responsive show class keeps the element.
-            tokens = (attrs.get('class') or '').split()
             dropped = bool(self.stack and self.stack[-1]['dropped']) or (
                 any(token in ('empty:hidden', 'empty:invisible') for token in tokens) and not any(
                     re.match(r'(?:sm|md|lg|xl|2xl|min-\[|max-\[):(?:block|flex|grid|inline|table|contents)', token)
@@ -2659,11 +2427,6 @@ def _completeness_check(html, markdown):
                 self.regions.append((tag if tag in ('main', 'article') else role, region, parents))
             heading = [] if not hidden and tag in ('h2', 'h3') else None
             self.stack.append({'tag': tag, 'hidden': hidden, 'region': region, 'heading': heading, 'dropped': dropped})
-
-        def handle_startendtag(self, tag, attrs):
-            self.handle_starttag(tag, attrs)
-            if tag not in self.void:
-                self.handle_endtag(tag)
 
         def handle_endtag(self, tag):
             if self.invalid:
@@ -2726,7 +2489,7 @@ def _completeness_check(html, markdown):
     lost = sum(' ' + block + ' ' not in text for block in blocks)
     found = len(headings) - missing  # same-page evidence: the extraction shares the region's headings
     notes = []
-    if len(headings) >= 6 and found >= 3 and missing >= 3 and missing * 4 >= len(headings):
+    if found >= 3 and missing >= 3 and missing * 4 >= len(headings):
         notes.append('kaynak HTML ana icerigindeki %d farkli h2/h3 basliginin %d tanesi cikarilan metinde bulunamadi' %
                      (len(headings), missing))
     if lost and found >= 3:
@@ -2767,15 +2530,6 @@ _KEEP = str.maketrans(' \t', '\x01\x02')
 _KEPT = str.maketrans('\x01\x02', ' \t')
 
 
-def _code_kept(fetch):
-    """Give the blanks of <pre> back once the fetched page's text is folded."""
-    def read(url, info=None):
-        text = fetch(url, info)
-        return text and text.translate(_KEPT)
-    return read
-
-
-@_code_kept
 def via_stdlib(url, info=None):
     """No helper installed: plain HTTP fetch and a rough HTML-to-text. `info`: see _fetch_html."""
     from html.parser import HTMLParser
@@ -2796,10 +2550,9 @@ def via_stdlib(url, info=None):
             self.regions, self.headers = 0, []  # open article/main tags; for each open header, skipped or not
 
         def end_form(self, closed=True):
-            """Leave a form out unless something shows that it holds the page: the state field of ASP.NET, which
-            wraps the whole body in one form, an article or main inside it, or no end tag (an old search form).
-            Its length shows nothing, a login or consent page has a long privacy text. A form that asks for a
-            password, an e-mail address or a phone number stays out even then: the page may be the login page."""
+            """Leave a form out unless something shows that it holds the page: the state field of ASP.NET, an
+            article or main inside it, or no end tag (an old search form). Its length shows nothing. A form that
+            asks for a password, an e-mail address or a phone number stays out even then: a login page."""
             self.end_fields()
             form = self.forms.pop()
             if form['asks'] or closed and not form['page'] or self.size - form['size'] <= 200:
@@ -2807,8 +2560,7 @@ def via_stdlib(url, info=None):
                 self.size = form['size']
 
         def end_fields(self):
-            """A button ends a group of fields. Next to a message box they are a comment or contact form, which
-            asks for an e-mail address or a captcha on a public page too; a login never has such a box."""
+            """A button ends a group of fields. Next to a message box they are a comment or contact form."""
             form = self.forms[-1]
             form['asks'] = form['asks'] or form['field'] and not form['message']
             form['field'] = form['message'] = False
@@ -2914,10 +2666,11 @@ def via_stdlib(url, info=None):
 
     read = _ROW.join(re.sub(r'(?<=[^\s\x03])\x03+(?=[^\s\x03])', gap(row), row)
                      for row in ''.join(parser.parts).split(_ROW))
-    parser.parts = [read.replace(_EDGE, '')]
-    text = re.sub(r'\n\s*\n+', '\n\n', re.sub(r'[ \t]+', ' ', _table_text(parser.parts))).strip()
+    text = re.sub(r'\n\s*\n+', '\n\n', re.sub(r'[ \t]+', ' ', _table_text([read.replace(_EDGE, '')]))).strip()
+    if len(re.sub(r'[\s\x01\x02]+', ' ', text)) <= 200:
+        return None
     title = ' '.join(parser.title.split())  # a heading is one line
-    return (('# ' + title + '\n\n') if title else '') + text if len(re.sub(r'[\s\x01\x02]+', ' ', text)) > 200 else None
+    return ((('# ' + title + '\n\n') if title else '') + text).translate(_KEPT)
 
 
 def _section(body, name):
@@ -2947,14 +2700,12 @@ _CLIPPER_PRESERVED = object()
 
 
 def _clipper_text(vault, card, clipped):
-    """Return (page text, note) for the `## Icerik` section of a card that may already be processed.
+    """(page text, note) for the `## Icerik` section of a card that may already be processed.
 
-    After `isle`, the section holds only the pointer to the raw file; when that pointer still
-    matches this card's intact `web-clipper` raw file, re-running `isle <id>` preserves it
-    instead of falling through to network fetchers and overwriting the clipped text. Before
-    3.18.0 (#908) `isle` cut the page at its first `##` heading: the intro went to the raw file and
-    the rest stayed in the card under the pointer. Such a card is rebuilt from both halves, so a
-    second `isle` repairs it instead of overwriting the raw intro with the leftover sections.
+    After `isle` the section holds only the pointer to the raw file; while that pointer matches this card's
+    intact `web-clipper` raw file, another run keeps it instead of fetching over the clipped text. Before
+    3.18.0 (#908) `isle` cut the page at its first `##` heading and left the rest in the card under the
+    pointer: such a card is rebuilt from both halves.
     """
     pointer = _CLIPPER_POINTER.match(clipped)
     if not pointer:
@@ -2965,7 +2716,7 @@ def _clipper_text(vault, card, clipped):
         if pointer.group(1) != raw.relative_to(vault).as_posix() or raw.is_symlink() or not raw.is_file():
             return '', None
         stored = raw.read_text(encoding='utf-8').replace('\r\n', '\n')
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, ValueError):
         return '', None
     head = stored.split('\n---\n', 1)[0] + '\n'
     kart = card['path'].relative_to(vault).as_posix()
@@ -3062,29 +2813,16 @@ def _without_clipper_section(body, replacement):
 
 
 def _windows_reserved_name(part):
-    """Windows device names on every host, including after pathlib removes its API."""
-    native = getattr(os.path, 'isreserved', None)
-    if callable(native):
-        return native(part)
-    legacy = getattr(PureWindowsPath(part), 'is_reserved', None)
-    if callable(legacy):
-        import warnings
-        # POSIX has no os.path.isreserved; keep the requested legacy check there
-        # without its deprecation warning breaking callers using -W error.
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore', DeprecationWarning)
-            return legacy()
-    # Python 3.15+ on POSIX may have neither API. Match pathlib's device-name rule.
-    name = part.partition('.')[0].partition(':')[0].rstrip(' ').upper()
-    return name in ('CON', 'PRN', 'AUX', 'NUL', 'CONIN$', 'CONOUT$') or bool(
-        re.fullmatch(r'(?:COM|LPT)[1-9¹²³]', name))
+    """Windows device names, on every host."""
+    import ntpath
+    if hasattr(ntpath, 'isreserved'):  # Python 3.13; pathlib's method is deprecated since then
+        return ntpath.isreserved(part)
+    return PureWindowsPath(part).is_reserved()
 
 
 def _safe_vault_file(vault_root, link):
-    """Reject Windows anchors/UNC and traversal before resolve can initiate SMB I/O.
-
-    Yakala writes links with `/`. A backslash is a separator only on Windows; elsewhere it is part
-    of a file name, so it never splits a link into folders there.
+    """Reject Windows anchors/UNC and traversal before resolve can initiate SMB I/O. Yakala writes links
+    with `/`; outside Windows a backslash is part of a file name and never splits a link into folders.
     """
     windows = PureWindowsPath(link)
     if (windows.drive or windows.anchor or not windows.parts or (os.name != 'nt' and '\\' in link) or any(
@@ -3114,12 +2852,9 @@ def _fold_path(path):
 
 
 def _card_file(vault_root, card, link):
-    """A `## Dosyalar` link of a file card names only a file captured into that card's `dosyalar/`.
-
-    Any other vault file stays out (#299): a hand-edited or synced card cannot have a kasa-class
-    folder or `.obsidian/` copied into `.ham/`. The spelling (Unicode form, case) of a synced link
-    does not decide it; the resolved location does.
-    """
+    """A `## Dosyalar` link names only a file captured into that card's `dosyalar/` (#299): a hand-edited or
+    synced card cannot have a kasa-class folder or `.obsidian/` copied into `.ham/`. The resolved location
+    decides, not the spelling (Unicode form, case) of the link."""
     path = _safe_vault_file(vault_root, link)  # syntax first: no resolve for UNC, drives or `..`
     folder = _card_files(vault_root, card)
     if folder is None or not _fold_path(path).startswith(_fold_path(folder).rstrip('\\/') + os.sep):
@@ -3145,16 +2880,8 @@ def _card_attachment_links(meta, body):
 
 
 def _docx_reader():
-    """The stdlib DOCX reader ships beside this file; None when this file runs alone.
-
-    The hotkey listener runs a copy of this file alone from the state folder (#501), and
-    `python -I` leaves the script folder off sys.path. A missing reader is the agent fallback.
-    """
-    try:
-        import beyin_v3_docx
-        return beyin_v3_docx
-    except ImportError:
-        pass
+    """The stdlib DOCX reader beside this file, by path: `python -I` leaves the script folder off sys.path.
+    None when this file runs alone (the hotkey listener's copy, #501): the agent reads the file then."""
     source = Path(__file__).resolve().with_name('beyin_v3_docx.py')
     if not source.is_file():
         return None
@@ -3217,6 +2944,7 @@ def _with_clip(clipped, text):
 
 def extract(vault, card, found, allow_audio=True, info=None, state=None):
     """Return (text, method, note). Prefer what is already captured, then the cheapest fetch."""
+    info = {} if info is None else info
     meta, body = card['meta'], card['body']
     url, kind = meta.get('url'), meta.get('kaynak_turu') or kind_of(meta.get('url'))
     if url:
@@ -3231,7 +2959,7 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
             return None, 'web-clipper-mevcut', legacy
         clipped, legacy = '', None  # a YouTube card is transcribed, as before #926; the marker has no length
     if clipped and len(clipped) > 200 and kind != 'youtube':
-        if info is not None and _page_missing(meta):
+        if _page_missing(meta):
             info['uyari'] = _other_warning(meta)  # the user has put the longer text in the card since
         return clipped, 'web-clipper', legacy
     if kind == 'youtube' and url:
@@ -3328,8 +3056,7 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
         if document_issues:
             detail = '; '.join(document_issues) + '; cikarilan metin eksik olabilir, kalan icerik icin dosyayi ajan incelesin.'
             note = ' '.join(filter(None, (note, detail)))
-        if info is not None:
-            info['uyari'] = note
+        info['uyari'] = note
         if parts:
             return '\n\n'.join(parts), 'dosya', note
         return None, 'ajan-okusun', note or 'Dosyayi ajan dogrudan okusun (gorsel, PDF ya da ikili dosya).'
@@ -3337,7 +3064,6 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
         # A clip of 200 characters or fewer may be only a part, so the page is tried first. When it cannot
         # be had the clip is the text, unless an earlier run already stored the page. The site may only be
         # down: `process` leaves this clip in the card, and `isle <id>` or `isle --tekrar` tries the page again.
-        info = {} if info is None else info
         clip = None
         if clipped and (not meta.get('ham') or meta.get('yontem') == 'web-clipper'):
             warning = _PAGE_MISSING + _PAGE_RETRY
@@ -3349,28 +3075,25 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
                 raise  # no DNS answer: this computer may be offline, a later run can still get the page
             info['uyari'] = ' '.join(filter(None, (_other_warning(meta), warning)))
             return clip
-        text = via_defuddle(url, found, info, state=state)
+        check = {}
+        text, method = via_defuddle(url, found, info, state=state), 'defuddle'
         if text:
-            check = {}
             try:
-                # Defuddle's CLI fetches the URL itself and does not return the HTML, so the check
-                # needs its own guarded request. Bounded in time and size; any failure means unknown.
+                # Defuddle's CLI does not return the HTML it fetched, so the check needs its own guarded
+                # request. Bounded in time and size; any failure means unknown.
                 html = _fetch_html(url, complete=True, budget=CHECK_BUDGET)
                 if html is not None:
                     check = _completeness_check(html, text)
             except Exception:  # DNS refusal, parser edge cases: an optional check never discards a page
-                check = {}
+                pass
             info.update(check)
+        else:
+            text, method = via_stdlib(url, info), 'http'
+        if text:
             if _page_missing(meta):
                 info.setdefault('uyari', _other_warning(meta))  # the page is here now
             text, note = _with_clip(clipped, text)
-            return text, 'defuddle', ' '.join(filter(None, (check.get('uyari'), note))) or None
-        text = via_stdlib(url, info)
-        if text:
-            if _page_missing(meta):
-                info.setdefault('uyari', _other_warning(meta))
-            text, note = _with_clip(clipped, text)
-            return text, 'http', note
+            return text, method, ' '.join(filter(None, (check.get('uyari'), note))) or None
         if clip:
             if kind == 'pdf' or info.get('dosya'):  # trying again would only find the file again
                 warning, clip = _FILE_LINK, (clipped, 'web-clipper', ' '.join(filter(None, (legacy, _FILE_LINK))))
@@ -3434,6 +3157,8 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
             clean_info['uyari'] = ' '.join(filter(None, (clean_info.get('uyari'), notice)))
             clean_note = ' '.join(filter(None, (clean_note, notice)))
         text, info, note = cleaned, clean_info, clean_note
+        raw = card['path'].parent / RAW / (card['id'] + '.md')
+        raw_rel = raw.relative_to(vault).as_posix()
         entry = {'id': card['id'], 'kart': card['path'].relative_to(vault).as_posix(),
                  'kaynak_turu': meta.get('kaynak_turu'), 'baslik': meta.get('baslik'),
                  'neden': _section(body, 'Neden'), 'url': meta.get('url')}
@@ -3448,7 +3173,7 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
                 body = re.sub(r'^# .*$', lambda _m: '# ' + _first_line(info['title'], 160), body, count=1, flags=re.M)
                 meta['baslik'] = entry['baslik'] = _first_line(info['title'], 160)
             if text:
-                raw = _local_only(vault, card['path'].parent / RAW) / (card['id'] + '.md')
+                _local_only(vault, raw.parent)
                 # The page's author, date and site are page text: they go to the private record that is
                 # marked untrusted, after its own markers, never into the internal card.
                 page = [_field_line(target, info[source]).rstrip('\n') for source, target in PAGE_META_KEYS
@@ -3459,10 +3184,10 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
                           'yontem: ' + json.dumps(method), 'cikarildi: ' + json.dumps(now().isoformat(timespec='seconds')),
                           'visibility: private', 'kaynak_guveni: guvenilmeyen', 'trust: untrusted', *page, '---', '']
                 for source, target in PAGE_META_KEYS:
-                    # Drop only the copy an earlier release put on the card (it is in the record now);
+                    # Drop only the copy that 3.9.0 to 3.25.1 put on the card (it is in the record now);
                     # the user's own value, or a Web Clipper template property, stays.
-                    if _page_meta_copy(meta.get(target), info.get(source)):
-                        meta.pop(target, None)
+                    if info.get(source) and isinstance(meta.get(target), str) and _page_meta(meta[target]) == info[source]:
+                        del meta[target]
                 boundary = secrets.token_hex(16)
                 opening = '<!-- yakala-kaynak:' + boundary + ':baslangic -->'
                 closing = '<!-- yakala-kaynak:' + boundary + ':bitis -->'
@@ -3477,8 +3202,8 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
                     # A short clip stays in the card: a later run that gets the page, or a mail with a new
                     # selection, replaces the raw file.
                     body = _without_clipper_section(body, text.strip() if len(text.strip()) <= 200 else
-                                                    'Tam metin ham dosyaya tasindi: `' + raw.relative_to(vault).as_posix() + '`')
-                meta.update(durum='cikarildi', yontem=method, ham=raw.relative_to(vault).as_posix())
+                                                    'Tam metin ham dosyaya tasindi: `' + raw_rel + '`')
+                meta.update(durum='cikarildi', yontem=method, ham=raw_rel)
                 meta.pop('hata', None)
                 # Video, DOCX and the web completeness check report these; only explicit
                 # evidence replaces an earlier warning, an unknown check keeps it.
@@ -3487,23 +3212,20 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
                         meta.pop(key, None)
                         if info[key]:
                             meta[key] = info[key]
-                entry.update(durum='cikarildi', yontem=method, ham=meta['ham'], karakter=len(text))
+                entry.update(durum='cikarildi', yontem=method, ham=raw_rel, karakter=len(text))
                 entry.update({key: info[key] for key in ('dil', 'altyazi') if info.get(key)})
                 if meta.get('uyari') and not note:
                     note = meta['uyari']  # an unavailable check does not silently hide an earlier warning
             elif method == 'web-clipper-mevcut':
-                raw_rel = (card['path'].parent / RAW / (card['id'] + '.md')).relative_to(vault).as_posix()
                 meta.update(durum='cikarildi', yontem='web-clipper', ham=raw_rel)
                 meta.pop('hata', None)
                 entry.update(durum='cikarildi', yontem='web-clipper', ham=raw_rel)
-            elif method == 'ajan-okusun':
+            elif method == 'ajan-okusun':  # a file card without readable text
+                for key in ('ham', 'hata', 'uyari'):
+                    meta.pop(key, None)
                 meta.update(durum='cikarildi', yontem=method)
-                if meta.get('kaynak_turu') == 'dosya':
-                    meta.pop('ham', None)
-                    meta.pop('hata', None)
-                    meta.pop('uyari', None)
-                    if info.get('uyari'):
-                        meta['uyari'] = info['uyari']
+                if info.get('uyari'):
+                    meta['uyari'] = info['uyari']
                 entry.update(durum='cikarildi', yontem=method)
             else:
                 meta.update(durum='hata', hata=note or 'icerik alinamadi')
@@ -3516,8 +3238,7 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
                 except OSError:
                     current = None  # a link, pipe or oversized entry is not the card that was read
                 if current != expected:
-                    entry.update(durum='hata', not_='Kart islenirken degisti; uzerine yazilmadi.')
-                    entry['not'] = entry.pop('not_')
+                    entry.update({'durum': 'hata', 'not': 'Kart islenirken degisti; uzerine yazilmadi.'})
                 else:
                     _confined_folder(vault, card['path'].parent)  # checked again right before writing
                     if raw_write:

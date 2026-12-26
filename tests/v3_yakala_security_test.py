@@ -2,6 +2,7 @@
 from pathlib import Path, PureWindowsPath
 from contextlib import ExitStack
 import json
+import ntpath
 import os
 import re
 import subprocess
@@ -159,48 +160,23 @@ class YakalaSecurityTest(unittest.TestCase):
         finally:
             sys.path[:] = original_path
 
-    def test_file_cards_reject_reserved_names_when_both_apis_are_removed(self):
+    def test_file_cards_refuse_windows_device_names_without_the_deprecated_api(self):
         valid = yakala.inbox(self.vault) / yakala.FILES / 'valid.txt'  # a file card reads its own folder only
         valid.parent.mkdir(parents=True)
         valid.write_text('VALID-FILE-CONTENT', encoding='utf-8')
         with ExitStack() as stack:
-            stack.enter_context(patch.dict(os.path.__dict__))
-            os.path.__dict__.pop('isreserved', None)
-            for owner in PureWindowsPath.__mro__:
-                if 'is_reserved' in owner.__dict__:
-                    stack.enter_context(patch.object(owner, 'is_reserved'))
-                    delattr(owner, 'is_reserved')
-            self.assertFalse(hasattr(os.path, 'isreserved'))
-            self.assertFalse(hasattr(PureWindowsPath, 'is_reserved'))
+            stack.enter_context(warnings.catch_warnings())
+            warnings.simplefilter('error', DeprecationWarning)
+            if hasattr(ntpath, 'isreserved'):
+                stack.enter_context(patch.object(PureWindowsPath, 'is_reserved', create=True,
+                                                 side_effect=AssertionError('deprecated API used')))
             for name in ('CON', 'nul.txt', 'COM1.md', 'LPT9.txt', 'COM¹.md', 'CONOUT$'):
                 card = {'meta': {'kaynak_turu': 'dosya'}, 'body': '## Dosyalar\n\n[[' + name + ']]'}
-                with self.subTest(name=name), self.assertRaises(ValueError):
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'vault disinda veya gecersiz'):
                     yakala.extract(self.vault, card, self.no_tools)
             link = valid.relative_to(self.vault).as_posix()
             card = {'meta': {'kaynak_turu': 'dosya'}, 'body': '## Dosyalar\n\n[[' + link + ']]'}
             self.assertIn('VALID-FILE-CONTENT', yakala.extract(self.vault, card, self.no_tools)[0])
-
-    def test_file_cards_prefer_native_reserved_check_over_deprecated_pathlib(self):
-        with patch.object(os.path, 'isreserved', return_value=True, create=True) as native, \
-                patch.object(PureWindowsPath, 'is_reserved', side_effect=AssertionError('deprecated API used'), create=True):
-            for name in ('CON', 'NUL.txt', 'COM1.md'):
-                card = {'meta': {'kaynak_turu': 'dosya'}, 'body': '## Dosyalar\n\n[[' + name + ']]'}
-                with self.subTest(name=name), self.assertRaises(ValueError):
-                    yakala.extract(self.vault, card, self.no_tools)
-                native.assert_called_with(name)
-
-    def test_legacy_reserved_check_remains_warning_free_for_posix_hosts(self):
-        def legacy(path):
-            warnings.warn('PurePath.is_reserved is deprecated', DeprecationWarning)
-            return path.name.upper().split('.')[0] in ('CON', 'NUL', 'COM1')
-
-        with patch.dict(os.path.__dict__), \
-                patch.object(PureWindowsPath, 'is_reserved', legacy, create=True), warnings.catch_warnings():
-            os.path.__dict__.pop('isreserved', None)
-            warnings.simplefilter('error', DeprecationWarning)
-            for name in ('CON', 'NUL.txt', 'COM1.md'):
-                with self.subTest(name=name), self.assertRaises(ValueError):
-                    yakala._safe_vault_file(self.vault, name)
 
     def test_capture_public_urls_remains_offline(self):
         with patch.object(socket, 'getaddrinfo', side_effect=AssertionError('capture cannot use DNS')):
@@ -441,6 +417,15 @@ class YakalaSecurityTest(unittest.TestCase):
         self.assertIn('DNS adresi cozumlenemedi', result[0]['not'])
         self.assertEqual(result[1]['durum'], 'cikarildi')
 
+    def serve(self, handler):
+        server = HTTPServer(('127.0.0.1', 0), handler)
+        self.addCleanup(server.server_close)
+        worker = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 5)
+        self.addCleanup(server.shutdown)
+        return server.server_port
+
     def test_real_http_redirect_never_fetches_local_target(self):
         import urllib.request
         seen = []
@@ -454,26 +439,21 @@ class YakalaSecurityTest(unittest.TestCase):
 
             def log_message(self, *_):
                 pass
-        server = HTTPServer(('127.0.0.1', 0), Handler)
-        self.addCleanup(server.server_close)
-        worker = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
-        worker.start()
-        self.addCleanup(worker.join, 5)
-        self.addCleanup(server.shutdown)
+        port = self.serve(Handler)
         dns, connect = socket.getaddrinfo, socket.create_connection
 
-        def answer(host, port, *args, **kwargs):
+        def answer(host, port_, *args, **kwargs):
             if host == 'example.com':
-                return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('8.8.8.8', port))]
-            return dns(host, port, *args, **kwargs)
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('8.8.8.8', port_))]
+            return dns(host, port_, *args, **kwargs)
 
         def local_transport(address, timeout=30, source_address=None):
             self.assertEqual(address[0], '8.8.8.8')  # the checked answer, not a fresh lookup
-            return connect(('127.0.0.1', server.server_port), timeout, source_address)
+            return connect(('127.0.0.1', port), timeout, source_address)
         with patch.object(socket, 'getaddrinfo', side_effect=answer), \
                 patch.object(socket, 'create_connection', side_effect=local_transport), \
                 patch.object(urllib.request, 'getproxies', return_value={}):
-            url = f'http://example.com:{server.server_port}/start'
+            url = f'http://example.com:{port}/start'
             self.assertIsNone(yakala.via_stdlib(url))
             card = {'meta': {'url': url}, 'body': ''}
             with patch.object(yakala, 'via_defuddle', return_value='already extracted page'):
@@ -494,13 +474,7 @@ class YakalaSecurityTest(unittest.TestCase):
 
             def log_message(self, *_):
                 pass
-        server = HTTPServer(('127.0.0.1', 0), Handler)
-        self.addCleanup(server.server_close)
-        worker = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
-        worker.start()
-        self.addCleanup(worker.join, 5)
-        self.addCleanup(server.shutdown)
-        return server.server_port
+        return self.serve(Handler)
 
     def no_proxy(self):
         import urllib.request
@@ -669,7 +643,7 @@ class YakalaSecurityTest(unittest.TestCase):
                         patch.object(socket, 'getaddrinfo', return_value=public) as dns:
                     del seen[:]
                     if os.name == 'nt' and sys.platform == 'win32':
-                        with patch.object(yakala, '_windows_run', side_effect=started) as run:
+                        with patch.object(yakala, '_run_to_files', side_effect=started) as run:
                             function(*args, **({'state': state} if function is yakala.via_defuddle else {}))
                         env = run.call_args.args[3]
                     else:

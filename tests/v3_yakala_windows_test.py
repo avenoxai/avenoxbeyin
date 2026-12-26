@@ -525,11 +525,12 @@ class WindowsCaptureModelTest(unittest.TestCase):
         events = []
         kernel.AssignProcessToJobObject.side_effect = lambda *_: events.append('assign') or True
         kernel.CloseHandle.side_effect = lambda *_: events.append('close')
-        with patch.object(yakala, '_windows_job', return_value=(kernel, 42)), \
+        with patch.object(yakala.os, 'name', 'nt'), patch.object(yakala.sys, 'platform', 'win32'), \
+                patch.object(yakala, '_windows_job', return_value=(kernel, 42)), \
                 patch.object(yakala, '_windows_resume', side_effect=lambda _pid: events.append('resume')), \
                 patch.object(yakala.subprocess, 'Popen', return_value=process) as popen:
             with self.assertRaises(subprocess.TimeoutExpired):
-                yakala._windows_run(['helper'], 1, None, {})
+                yakala._run_to_files(['helper'], 1, None, {}, None)
         self.assertEqual(events, ['assign', 'resume', 'close'])
         self.assertTrue(popen.call_args.kwargs['creationflags'] & 4)
         process.kill.assert_called_once()
@@ -540,10 +541,11 @@ class WindowsCaptureModelTest(unittest.TestCase):
         read.assert_called_once_with('clipboard', {'snapshot': True}, 1.0, None)
 
     def test_job_creation_failure_does_not_start_a_helper(self):
-        with patch.object(yakala, '_windows_job', side_effect=OSError('job refused')), \
+        with patch.object(yakala.os, 'name', 'nt'), patch.object(yakala.sys, 'platform', 'win32'), \
+                patch.object(yakala, '_windows_job', side_effect=OSError('job refused')), \
                 patch.object(yakala.subprocess, 'Popen') as popen:
             with self.assertRaises(OSError):
-                yakala._windows_run(['helper'], 1, None, {})
+                yakala._run_to_files(['helper'], 1, None, {}, None)
         popen.assert_not_called()
 
     @unittest.skipUnless(WINDOWS, 'ctypes callback ABI; Win32 itself is mocked')
@@ -576,7 +578,7 @@ class WindowsJobTest(unittest.TestCase):
                       'creationflags=subprocess.CREATE_NO_WINDOW); '
                       'Path(sys.argv[1]).write_text(str(p.pid)); time.sleep(60)')
             with self.assertRaises(subprocess.TimeoutExpired):
-                yakala._windows_run([sys.executable, '-c', script, str(pid_file)], 3, directory, dict(os.environ))
+                yakala._run_to_files([sys.executable, '-c', script, str(pid_file)], 3, directory, dict(os.environ), None)
             self.assertTrue(pid_file.exists(), 'helper must start before the timeout')
             kernel = ctypes.WinDLL('kernel32')
             kernel.OpenProcess.argtypes, kernel.OpenProcess.restype = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32], ctypes.c_void_p
