@@ -657,6 +657,68 @@ class MemoryAuditorTest(unittest.TestCase):
             audit_module.audit_memory(self.vault, state=self.state,
                                       target_file='knowledge/kuyruk.md', min_shared=3)
 
+    def test_private_or_archived_trusted_note_supersedes_old_note_without_leaking(self):
+        """A trusted private or archived note retires its supersedes target without entering the report."""
+        for label, front in (
+            ('private', 'visibility: private'),
+            ('archived', 'status: archived'),
+        ):
+            with self.subTest(label=label):
+                old = self.knowledge / 'old.md'
+                dup = self.knowledge / 'dup.md'
+                repl = self.knowledge / f'repl-{label}.md'
+                old.write_text(
+                    '---\nid: old-1\nvisibility: internal\nupdated_at: 2026-09-01\n---\n' + self.SHARED,
+                    encoding='utf-8',
+                )
+                dup.write_text(
+                    '---\nid: dup-1\nvisibility: internal\nupdated_at: 2026-09-02\n---\n' + self.SHARED,
+                    encoding='utf-8',
+                )
+                repl.write_text(
+                    f'---\nid: new-{label}\n{front}\nsupersedes: [old-1]\n---\n'
+                    + self.SHARED + f'zzgizli{label}\n',
+                    encoding='utf-8',
+                )
+                try:
+                    report = audit_module.audit_memory(self.vault, state=self.state, min_shared=3)
+                    self.assertEqual(report['notes_scanned'], 1)
+                    self.assertEqual(report['findings'], [])
+                    dumped = json.dumps(report)
+                    self.assertNotIn(f'zzgizli{label}', dumped)
+                    self.assertNotIn(f'repl-{label}.md', dumped)
+                    with self.assertRaisesRegex(ValueError, 'audit target is retired by supersedes'):
+                        audit_module.audit_memory(self.vault, state=self.state,
+                                                  target_file='knowledge/old.md', min_shared=3)
+                finally:
+                    repl.unlink()
+
+    def test_untrusted_generated_or_receipt_private_note_does_not_retire_target(self):
+        """Only trusted non-receipt, non-generated notes may retire a target via supersedes."""
+        (self.knowledge / 'old.md').write_text(
+            '---\nid: old-1\nvisibility: internal\nupdated_at: 2026-09-01\n---\n' + self.SHARED,
+            encoding='utf-8',
+        )
+        (self.knowledge / 'dup.md').write_text(
+            '---\nid: dup-1\nvisibility: internal\nupdated_at: 2026-09-02\n---\n' + self.SHARED,
+            encoding='utf-8',
+        )
+        repl = self.knowledge / 'skip-repl.md'
+        for label, extra in (
+            ('untrusted', 'trusted: false'),
+            ('generated', 'generated: true'),
+            ('receipt', 'kind: receipt'),
+        ):
+            with self.subTest(label=label):
+                repl.write_text(
+                    f'---\nid: skip-{label}\nvisibility: private\n{extra}\nsupersedes: [old-1]\n---\n'
+                    + self.SHARED,
+                    encoding='utf-8',
+                )
+                report = audit_module.audit_memory(self.vault, state=self.state, min_shared=3)
+                self.assertEqual(report['notes_scanned'], 2)
+                self.assertEqual(len(report['findings']), 1)
+
     def test_negative_limit_is_rejected_and_zero_limit_is_empty(self):
         self._public_twin()
         (self.knowledge / 'yeni.md').write_text(self.SHARED, encoding='utf-8')
