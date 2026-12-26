@@ -90,6 +90,8 @@ class Vault:
             head = [f"{key}: {json.dumps(row[key], ensure_ascii=False)}" for key in HEADER if row.get(key)]
             path = self.path / row["folder"] / row["file"]
             path.parent.mkdir(parents=True, exist_ok=True)
+            if path.exists():  # two people wrote the notes: ten names occur twice
+                path = path.with_name(f"{path.stem} {row['id']}.md")
             path.write_text("---\n" + "\n".join(head) + "\n---\n" + row["body"] + "\n", encoding="utf-8")
         start = time.perf_counter()
         result = json.loads(self.command("sync")[0])
