@@ -1757,6 +1757,91 @@ class SecretFilterTest(unittest.TestCase):
         clean = dict(id='c', title='t', statement='Setup notes\nrotate the password monthly', scope='s', domains=['d'])
         self.assertIsNone(_safe(store, ['query', [clean]]))
 
+    def test_metadata_object_keys_holding_secrets_are_redacted_and_refused(self):
+        from beyin_v3_secrets import OutsideSecretRefused
+        save(self.vault, {'secret_filter': True})
+        secret_a = 'sk-' + 'a' * 24 + '12345678'
+        secret_b = 'sk-' + 'b' * 24 + '12345678'
+        labeled_key = 'api_key=SyntheticKeyVal99'
+
+        # Single secret key in facts, innocent value preserved
+        res = self.engine.note_create(
+            'notes/key-secret-single.md',
+            'Clean body.',
+            metadata={'facts': {secret_a: 'ok', 'plain_key': 'plain_val'}},
+        )
+        content = (self.vault / 'notes/key-secret-single.md').read_text(encoding='utf-8')
+        self.assertNotIn(secret_a, content)
+        self.assertIn('[REDACTED]', content)
+        self.assertIn('ok', content)
+        self.assertIn('plain_key', content)
+        self.assertIn('plain_val', content)
+        self.assertGreaterEqual(res['redacted'], 1)
+
+        # Colliding secret keys and literal [REDACTED] key in both orders preserve every value
+        res_col1 = self.engine.note_create(
+            'notes/key-secret-collide-1.md',
+            'Clean body.',
+            metadata={'facts': {secret_a: 'first', secret_b: 'second', '[REDACTED]': 'existing'}},
+        )
+        col1_text = (self.vault / 'notes/key-secret-collide-1.md').read_text(encoding='utf-8')
+        self.assertNotIn(secret_a, col1_text)
+        self.assertNotIn(secret_b, col1_text)
+        self.assertEqual(res_col1['redacted'], 2)
+        col1_facts = self.engine._protect_metadata(
+            {'facts': {secret_a: 'first', secret_b: 'second', '[REDACTED]': 'existing'}}
+        )[0]['facts']
+        self.assertEqual(col1_facts['[REDACTED]'], 'existing')
+        self.assertEqual(sorted(col1_facts.values()), ['existing', 'first', 'second'])
+
+        col2_facts, col2_count = self.engine._protect_metadata(
+            {'facts': {'[REDACTED]': 'existing', secret_a: 'first'}}
+        )
+        self.assertEqual(col2_count, 1)
+        self.assertEqual(col2_facts['facts']['[REDACTED]'], 'existing')
+        self.assertEqual(sorted(col2_facts['facts'].values()), ['existing', 'first'])
+
+        # Nested list under a secret key masks key once without KeyError
+        nested_meta, nested_count = self.engine._protect_metadata(
+            {'facts': {secret_a: [['inner_ok']]}}
+        )
+        self.assertEqual(nested_count, 1)
+        self.assertEqual(nested_meta['facts'], {'[REDACTED]': [['inner_ok']]})
+
+        # Masked key probe does not falsely redact an innocent value
+        labeled_meta, labeled_count = self.engine._protect_metadata(
+            {'facts': {labeled_key: 'harmless'}}
+        )
+        self.assertEqual(labeled_count, 1)
+        self.assertNotIn(labeled_key, json.dumps(labeled_meta))
+        self.assertEqual(list(labeled_meta['facts'].values()), ['harmless'])
+
+        # Non-facts metadata dict field also redacts keys
+        custom_meta, custom_count = self.engine._protect_metadata(
+            {'custom_map': {secret_a: 'ok'}}
+        )
+        self.assertEqual(custom_count, 1)
+        self.assertEqual(custom_meta['custom_map'], {'[REDACTED]': 'ok'})
+
+        # Innocent keys remain untouched
+        clean_meta, clean_count = self.engine._protect_metadata(
+            {'facts': {'api_label': 'ok', 'note': 'plain'}}
+        )
+        self.assertEqual(clean_count, 0)
+        self.assertEqual(clean_meta['facts'], {'api_label': 'ok', 'note': 'plain'})
+
+        # secret_policy='refuse' rejects secret keys before writing (even when secret_filter is off)
+        save(self.vault, {'secret_filter': False})
+        refusing = SyncEngine(self.vault, self.state)
+        refusing.secret_policy = 'refuse'
+        with self.assertRaises(OutsideSecretRefused):
+            refusing.note_create(
+                'notes/key-secret-refused.md',
+                'Clean body.',
+                metadata={'facts': {secret_a: 'ok'}},
+            )
+        self.assertFalse((self.vault / 'notes/key-secret-refused.md').exists())
+
 
 # Every quoted-value regression example from the maintainer review of #76:
 # (planted text, secret). _tail() is an escape-free fragment that must not survive JSON frontmatter.
