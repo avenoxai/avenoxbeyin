@@ -1746,15 +1746,34 @@ def install_bridge(vault, state, harness, roots, events=None, context_chars=1500
         for event, group in wanted.items():
             hooks_map.setdefault(event, []).append(group)
 
+    previous_bytes = settings_file.read_bytes() if settings_file.is_file() else None
+    wrote_hooks = False
+    written_snapshot = None
     new_bytes = (json.dumps(data, indent=2, ensure_ascii=False) + '\n').encode('utf-8')
-    if not settings_file.is_file() or settings_file.read_bytes() != new_bytes:
+    if not settings_file.is_file() or previous_bytes != new_bytes:
         _write_global_json(target, data, expected=snapshot)
+        wrote_hooks = True
+        written_snapshot = _global_json_snapshot(target)
     else:
         _check_snapshot(target, snapshot)
 
     gemini_path = None
     if harness == 'antigravity' and roots:  # a Kapı-only install writes no GEMINI.md pointer
-        gemini_path = update_gemini_md(home=home)
+        try:
+            gemini_path = update_gemini_md(home=home)
+        except BaseException:
+            if wrote_hooks:
+                try:
+                    if (_global_json_snapshot(target) == written_snapshot
+                            and settings_file.read_bytes() == new_bytes):
+                        if previous_bytes is None:
+                            if not target.is_symlink() and target.stat().st_nlink <= 1:
+                                remove_file(settings_file, recheck=lambda: _check_snapshot(target, written_snapshot))
+                        else:
+                            _write_global_json(target, None, text=previous_bytes.decode('utf-8'))
+                except (OSError, ValueError):
+                    pass
+            raise
 
     result = {
         'status': 'installed',
