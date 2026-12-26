@@ -281,11 +281,17 @@ def scan_inbox(vault: Path, now: float, state: Path | None = None, *, include_no
         return _inbox_unavailable('inbox_scan_failed', type(exc).__name__)
 
 
-def _scan_exclusion_keys(vault, state):
+def _scan_exclusion_keys(vault, state, *, strict=False):
     if state is None:
         return frozenset(), frozenset()
-    from beyin_v3_index import exclusions, root_keys
+    from beyin_v3_index import READ_BACK, exclusions, root_keys
     keys, report = exclusions(state, vault)
+    if strict and report:
+        err = report.get('error')
+        rerr = report.get('root_error')
+        if (err and not str(err).startswith((READ_BACK, 'index-root.json: ' + READ_BACK))) or (
+                rerr and not str(rerr).startswith(READ_BACK)):
+            raise ValueError('index_exclusions_invalid')
     return keys, root_keys(report)
 
 
@@ -379,7 +385,13 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
     from beyin_v3_sync import parse
     not_open = CLOSED_TASK_STATUSES | RETIRED_STATUSES  # as in recap
     vault = Path(vault).resolve()
-    excluded, root_excluded = _scan_exclusion_keys(vault, state)
+    try:
+        excluded, root_excluded = _scan_exclusion_keys(vault, state, strict=True)
+    except (OSError, ValueError, RecursionError):
+        return {'status': 'unavailable', 'reason': 'index_exclusions_invalid',
+                'stale_days_threshold': stale_days, 'open_count': 0, 'stale_count': 0,
+                'undated_count': 0, 'stale_tasks': [], 'undated_tasks': [],
+                'errors': ['index_exclusions_invalid']}
     open_tasks = []
     stale_tasks = []
     undated_tasks = []
@@ -740,7 +752,10 @@ def scan_stale_threads(vault: Path, now: float, stale_days: int = 14, state: Pat
     try:
         if not source.exists():
             return dict(report, status='absent')
-        excluded, root_excluded = _scan_exclusion_keys(vault, state)
+        try:
+            excluded, root_excluded = _scan_exclusion_keys(vault, state, strict=True)
+        except (OSError, ValueError, RecursionError):
+            return dict(report, status='unavailable', reason='index_exclusions_invalid')
         if not _scan_allowed(source, vault, excluded, root_excluded=root_excluded):
             return dict(report, status='unavailable', reason='excluded_or_unreadable_source')
         text = source.read_text(encoding='utf-8').lstrip('\ufeff')
@@ -786,7 +801,11 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
     from beyin_v3_index import dir_key
 
     vault = Path(vault).resolve()
-    excluded, root_excluded = _scan_exclusion_keys(vault, state)
+    try:
+        excluded, root_excluded = _scan_exclusion_keys(vault, state, strict=True)
+    except (OSError, ValueError, RecursionError):
+        return {'status': 'unavailable', 'reason': 'index_exclusions_invalid',
+                'digest_days': digest_days, 'count': 0, 'mtime_count': 0, 'items': []}
     recent_items = []
     seen_files = set()
     errors = set()  # exception classes only, as in scan_stale_tasks: a source name may be private
@@ -1145,26 +1164,30 @@ def format_human(report: dict) -> str:
     undated_count = tasks.get('undated_count', 0)
     stale_thresh = tasks.get('stale_days_threshold', 14)
     lines.append(f"[Hareketsiz Gorevler] (>{stale_thresh} gun)")
-    if tasks.get('status') == 'partial':
-        lines.append('  Gorev taramasi eksik; sayilar yalniz okunabilen kaynaklari kapsiyor.')
-        summary_parts = [f"Taranabilen acik gorev: {tasks.get('open_count', 0)}", f"Hareketsiz: {stale_count}"]
+    if tasks.get('status') == 'unavailable':
+        lines.append('  Taranamadi: ' + _strip_terminal_controls(tasks.get('reason', 'unavailable')))
+        lines.append('')
     else:
-        summary_parts = [f"Acik gorev: {tasks.get('open_count', 0)}", f"Hareketsiz: {stale_count}"]
-    if undated_count > 0:
-        summary_parts.append(f"Tarihsiz: {undated_count}")
-    lines.append('  ' + ', '.join(summary_parts))
+        if tasks.get('status') == 'partial':
+            lines.append('  Gorev taramasi eksik; sayilar yalniz okunabilen kaynaklari kapsiyor.')
+            summary_parts = [f"Taranabilen acik gorev: {tasks.get('open_count', 0)}", f"Hareketsiz: {stale_count}"]
+        else:
+            summary_parts = [f"Acik gorev: {tasks.get('open_count', 0)}", f"Hareketsiz: {stale_count}"]
+        if undated_count > 0:
+            summary_parts.append(f"Tarihsiz: {undated_count}")
+        lines.append('  ' + ', '.join(summary_parts))
 
-    for t in tasks.get('stale_tasks', [])[:5]:
-        title = _strip_terminal_controls(t.get('title', ''))
-        st = t.get('status', 'open')
-        st_label = f" [{st}]" if st not in ('open', 'active') else ""
-        path = _strip_terminal_controls(t.get('path'))
-        lines.append(f"  - {path}: {title}{st_label} ({t.get('age_days', 0)} gun once)")
-    if stale_count > 5:
-        lines.append(f"  ... ve {stale_count - 5} gorev daha")
-    if undated_count > 0:
-        lines.append(f"  (Not: {undated_count} gorevde frontmatter tarih alani yok; mtime yerine tarihsiz sayildi)")
-    lines.append('')
+        for t in tasks.get('stale_tasks', [])[:5]:
+            title = _strip_terminal_controls(t.get('title', ''))
+            st = t.get('status', 'open')
+            st_label = f" [{st}]" if st not in ('open', 'active') else ""
+            path = _strip_terminal_controls(t.get('path'))
+            lines.append(f"  - {path}: {title}{st_label} ({t.get('age_days', 0)} gun once)")
+        if stale_count > 5:
+            lines.append(f"  ... ve {stale_count - 5} gorev daha")
+        if undated_count > 0:
+            lines.append(f"  (Not: {undated_count} gorevde frontmatter tarih alani yok; mtime yerine tarihsiz sayildi)")
+        lines.append('')
 
     if 'threads' in report and report['threads'].get('status') != 'off':
         threads = report['threads']
@@ -1207,19 +1230,23 @@ def format_human(report: dict) -> str:
     digest_count = digest.get('count', 0)
     mtime_count = digest.get('mtime_count', 0)
     lines.append(f"[Bilgi ve Karar Ozeti] (son {digest_days} gun)")
-    lines.append("  Tarih onceligi: created, yoksa updated, yoksa mtime; eski created varsa yeni updated sayilmaz.")
-    if digest.get('status') == 'partial':
-        lines.append('  Bilgi notu taramasi eksik; sayi yalniz okunabilen kaynaklari kapsiyor.')
-    if mtime_count > 0:
-        lines.append(f"  Tarih onceligine gore yeni sayilan not: {digest_count} ({mtime_count} notta mtime'a dayanildi)")
+    if digest.get('status') == 'unavailable':
+        lines.append('  Taranamadi: ' + _strip_terminal_controls(digest.get('reason', 'unavailable')))
+        lines.append('')
     else:
-        lines.append(f"  Tarih onceligine gore yeni sayilan not: {digest_count}")
-    for k in digest.get('items', [])[:5]:
-        title = _strip_terminal_controls(k.get('title', ''))
-        lines.append(f"  - {_strip_terminal_controls(k.get('path'))}: {title}")
-    if digest_count > 5:
-        lines.append(f"  ... ve {digest_count - 5} not daha")
-    lines.append('')
+        lines.append("  Tarih onceligi: created, yoksa updated, yoksa mtime; eski created varsa yeni updated sayilmaz.")
+        if digest.get('status') == 'partial':
+            lines.append('  Bilgi notu taramasi eksik; sayi yalniz okunabilen kaynaklari kapsiyor.')
+        if mtime_count > 0:
+            lines.append(f"  Tarih onceligine gore yeni sayilan not: {digest_count} ({mtime_count} notta mtime'a dayanildi)")
+        else:
+            lines.append(f"  Tarih onceligine gore yeni sayilan not: {digest_count}")
+        for k in digest.get('items', [])[:5]:
+            title = _strip_terminal_controls(k.get('title', ''))
+            lines.append(f"  - {_strip_terminal_controls(k.get('path'))}: {title}")
+        if digest_count > 5:
+            lines.append(f"  ... ve {digest_count - 5} not daha")
+        lines.append('')
 
     comp = report.get('companion', {})
     if comp.get('status') != 'off':
