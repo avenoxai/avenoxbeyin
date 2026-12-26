@@ -121,8 +121,7 @@ Bu bağı tanımayan eski bir sürüme dönüş engellenir: [Bağlı ana sayfala
 
 ## Testler ve sınırlar
 
-- `tests/v3_homepage_boundaries_test.py`: güven işaretleri, kapsam, anahtarlı `note-edit` tekrarı ve kesinti sonrası toparlanma.
-- `tests/v3_homepage_policy_test.py`: kaynak politikası daralınca yerel arama ve uzak gönderim.
+- `tests/v3_homepage_boundaries_test.py`: güven işaretleri, kapsam, anahtarlı `note-edit` tekrarı, kesinti sonrası toparlanma, kaynak politikası daralınca yerel arama ve uzak gönderim.
 - `tests/v3_homepage_binding_authority_test.py`: geri yazma yetkisi, taşınan sayfa ve benimseme.
 
 Sayfa ve kaynak ayrı yazılır; çok dosyalı atomik işlem yoktur. Gerçek Obsidian arayüzü ve bir ajanın konuşmadan sayfa kurması bu testlerin kapsamında değildir.

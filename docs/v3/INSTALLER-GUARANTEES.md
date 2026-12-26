@@ -27,7 +27,7 @@ Kurucu, günlükten önce yalnız şunları yapar: istenen indeks dışlama list
 - **Dosya izni içerik sayılmaz.** Kullanıcı izni değiştirdi ya da sürücü izin tutmuyor diye işlem durmaz. Özel dosya özel,
   salt okunur dosya salt okunur kalır (`v3_update_file_modes_test`).
 - **Satır sonu düzenleme sayılmaz.** Geri alma, CRLF'ye çevrilmiş dosyayı kabul eder (`v3_update_recovery_exits_test`).
-- **Gizlilik geri almada azalmaz.** Bağlı ana sayfa varken onu korumayan sürüme dönülmez (`v3_homepage_rollback_test`).
+- **Gizlilik geri almada azalmaz.** Bağlı ana sayfa varken onu korumayan sürüme dönülmez (`v3_homepages_test`).
   Silinemeyen arama dizini boşaltılır ve kullanıcıya söylenir.
 
 ## Durursa ne olur?
