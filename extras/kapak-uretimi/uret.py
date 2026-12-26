@@ -320,6 +320,17 @@ def _kos(command, timeout=120):
     return result.returncode == 0, (result.stderr or result.stdout or '').strip()[-300:]
 
 
+def _reparse_mi(path):
+    """Yol bir sembolik bağ ya da Windows NTFS junction/reparse point ise True."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, 'st_reparse_tag', 0))
+
+
 def jpg_yap(src, dst, width, height, alpha, kirp=False, zemin='0a0a0a', sinir=None):
     """src -> dst (WxH opak JPG). (True, araç) ya da (False, Türkçe neden)."""
     tool, binary = donusturucu()
@@ -327,39 +338,48 @@ def jpg_yap(src, dst, width, height, alpha, kirp=False, zemin='0a0a0a', sinir=No
         return False, 'JPG dönüştürücü yok (ffmpeg ya da macOS sips); PNG olduğu gibi bırakıldı'
     dst = Path(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
-    if tool == 'ffmpeg':
-        fit = (f'scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}'
-               if kirp else f'scale={width}:{height}')
-        graph = (f'[0:v]{fit},format=rgba[f];color=c=0x{zemin}:s={width}x{height}:d=1[z];'
-                 f'[z][f]overlay=format=auto:shortest=1,format=yuvj420p[o]')
-        for quality in (2, 4, 7, 10):
-            ok, err = _kos([binary, '-loglevel', 'error', '-y', '-i', str(src), '-filter_complex', graph,
-                            '-map', '[o]', '-frames:v', '1', '-q:v', str(quality), str(dst)])
+    tmp = dst.with_name(f'.{dst.name}.{uuid.uuid4().hex[:12]}.jpg')
+    try:
+        if tool == 'ffmpeg':
+            fit = (f'scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}'
+                   if kirp else f'scale={width}:{height}')
+            graph = (f'[0:v]{fit},format=rgba[f];color=c=0x{zemin}:s={width}x{height}:d=1[z];'
+                     f'[z][f]overlay=format=auto:shortest=1,format=yuvj420p[o]')
+            for quality in (2, 4, 7, 10):
+                ok, err = _kos([binary, '-loglevel', 'error', '-y', '-i', str(src), '-filter_complex', graph,
+                                '-map', '[o]', '-frames:v', '1', '-q:v', str(quality), str(tmp)])
+                if not ok:
+                    return False, 'ffmpeg hatası: ' + err
+                if not sinir or tmp.stat().st_size <= sinir:
+                    _patiently(os.replace, tmp, dst)
+                    return True, 'ffmpeg'
+            return False, f'JPG {sinir // 1024} KB sınırının altına inmedi'
+        if alpha:
+            return False, ('görselde saydamlık (alfa) var; sips bunu düzleştiremez ve gri leke bırakabilir. '
+                           'ffmpeg kur, sonra yeniden dene')
+        for quality in (88, 75, 60, 45):
+            if kirp:
+                info = gorsel_bilgi(src)
+                scale = max(width / info['genislik'], height / info['yukseklik'])
+                sw, sh = math.ceil(info['genislik'] * scale), math.ceil(info['yukseklik'] * scale)
+                ok, err = _kos([binary, '-s', 'format', 'jpeg', '-s', 'formatOptions', str(quality),
+                                '-z', str(sh), str(sw), str(src), '--out', str(tmp)])
+                if ok:
+                    ok, err = _kos([binary, '-c', str(height), str(width), str(tmp), '--out', str(tmp)])
+            else:
+                ok, err = _kos([binary, '-s', 'format', 'jpeg', '-s', 'formatOptions', str(quality),
+                                '-z', str(height), str(width), str(src), '--out', str(tmp)])
             if not ok:
-                return False, 'ffmpeg hatası: ' + err
-            if not sinir or dst.stat().st_size <= sinir:
-                return True, 'ffmpeg'
+                return False, 'sips hatası: ' + err
+            if not sinir or tmp.stat().st_size <= sinir:
+                _patiently(os.replace, tmp, dst)
+                return True, 'sips'
         return False, f'JPG {sinir // 1024} KB sınırının altına inmedi'
-    if alpha:
-        return False, ('görselde saydamlık (alfa) var; sips bunu düzleştiremez ve gri leke bırakabilir. '
-                       'ffmpeg kur, sonra yeniden dene')
-    for quality in (88, 75, 60, 45):
-        if kirp:
-            info = gorsel_bilgi(src)
-            scale = max(width / info['genislik'], height / info['yukseklik'])
-            sw, sh = math.ceil(info['genislik'] * scale), math.ceil(info['yukseklik'] * scale)
-            ok, err = _kos([binary, '-s', 'format', 'jpeg', '-s', 'formatOptions', str(quality),
-                            '-z', str(sh), str(sw), str(src), '--out', str(dst)])
-            if ok:
-                ok, err = _kos([binary, '-c', str(height), str(width), str(dst), '--out', str(dst)])
-        else:
-            ok, err = _kos([binary, '-s', 'format', 'jpeg', '-s', 'formatOptions', str(quality),
-                            '-z', str(height), str(width), str(src), '--out', str(dst)])
-        if not ok:
-            return False, 'sips hatası: ' + err
-        if not sinir or dst.stat().st_size <= sinir:
-            return True, 'sips'
-    return False, f'JPG {sinir // 1024} KB sınırının altına inmedi'
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1652,10 +1672,16 @@ def agy_gorseli(brain, conversation, wall):
     if not re.fullmatch(r'[0-9A-Za-z-]{8,64}', conversation or ''):  # JSON'dan gelen değer klasör adı olur
         return None
     folder = brain / conversation
-    if folder.is_symlink():  # sembolik bağ izlenmez: görsel yalnız agy'nin kendi klasöründen alınır
+    # Sembolik bağ ve Windows NTFS junction/reparse point izlenmez.
+    if _reparse_mi(folder):
+        return None
+    try:
+        if not folder.is_dir() or not folder.resolve().is_relative_to(brain.resolve()):
+            return None
+    except (OSError, RuntimeError, ValueError):
         return None
     files = [p for p in folder.glob('*')
-             if p.suffix.lower() in ('.png', '.jpg', '.jpeg') and not p.is_symlink() and p.is_file()
+             if p.suffix.lower() in ('.png', '.jpg', '.jpeg') and not _reparse_mi(p) and p.is_file()
              and p.stat().st_mtime >= wall - 2]
     return max(files, key=lambda p: p.stat().st_mtime) if files else None
 
@@ -1963,8 +1989,12 @@ def cmd_denetle(args):
     manifest = {}
     if (folder / 'manifest.json').is_file():
         try:
-            manifest = {r['id']: r for r in json.loads((folder / 'manifest.json').read_text(encoding='utf-8-sig'))['isler']
-                        if isinstance(r['id'], str)}
+            veri = json.loads((folder / 'manifest.json').read_text(encoding='utf-8-sig'))
+            isler = veri.get('isler') if isinstance(veri, dict) else None
+            if not isinstance(isler, list):
+                raise ValueError('isler listesi yok')
+            manifest = {r['id']: r for r in isler
+                        if isinstance(r, dict) and isinstance(r.get('id'), str) and r['id']}
         except (OSError, ValueError, KeyError, TypeError, RecursionError):
             print('uyarı: manifest.json okunamadı, yalnız dosyalar denetlenir', file=sys.stderr)
     findings = []  # (seviye, id, mesaj)
@@ -2077,7 +2107,12 @@ def cmd_teslim(args):
             failed += 1
             continue
         src = folder / f'{rid}.png'
-        if not src.is_file():
+        folder_real = folder.resolve()
+        if _reparse_mi(src):
+            print(f'  {rid}: HATA kaynak dosya bağlantı ya da özel dosya ({src.name})')
+            failed += 1
+            continue
+        if not src.is_file() or not src.resolve().is_relative_to(folder_real):
             print(f'  {rid}: HATA dosya yok ({src.name})')
             failed += 1
             continue
@@ -2093,7 +2128,16 @@ def cmd_teslim(args):
                   'Esnetmem; ortadan kırpmak istiyorsan --kirp ekle')
             failed += 1
             continue
-        dst = folder / 'teslim' / f'{rid}.jpg'
+        teslim_dir = folder / 'teslim'
+        if _reparse_mi(teslim_dir) or (teslim_dir.exists() and not teslim_dir.resolve().is_relative_to(folder_real)):
+            print(f'  {rid}: HATA teslim klasörü bağlantı ya da klasör dışını gösteriyor')
+            failed += 1
+            continue
+        dst = teslim_dir / f'{rid}.jpg'
+        if _reparse_mi(dst) or (dst.exists() and not dst.resolve().is_relative_to(folder_real)):
+            print(f'  {rid}: HATA hedef dosya bağlantı ya da klasör dışını gösteriyor')
+            failed += 1
+            continue
         ok, why = jpg_yap(src, dst, width, height, info['alfa'], kirp=args.kirp, zemin=args.zemin,
                           sinir=YUKLEME_SINIRI)
         if not ok:
