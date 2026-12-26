@@ -1,27 +1,22 @@
 """One invalid .beyin-projects.json entry must not break the workspace registry (#419 follow-up).
 
-The scope reader skips an entry it cannot use (an absolute or escaping folder, a folder spelled
-with `./`, a project that is not a non-empty string) and keeps every other project working. The
-workspace registry and the implicit workspace scoping of `beyin.py context` must agree: read paths
-skip the same entries, and write paths refuse with a message that names the entry and change
-nothing. A malformed registry file as a whole still fails closed, with its own message.
+Read paths and the implicit scoping of `beyin.py context` skip the entries the scope reader skips and keep every
+other project working; write paths refuse with a message that names the entry and change nothing. A malformed
+registry file as a whole still fails closed, with its own message.
 """
 import json
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
+from v3_in_process import run_here
+from v3_package_helpers import ROOT, inherited_env, run_python
 
-import beyin_v3_projects as projects
-import beyin_v3_workspaces as workspaces
-if str(ROOT / "scripts") not in sys.path:
-    sys.path.append(str(ROOT / "scripts"))
+sys.path[:0] = [str(ROOT / "template/.claude/scripts"), str(ROOT / "scripts")]
+import beyin_v3_projects as projects  # noqa: E402
+import beyin_v3_workspaces as workspaces  # noqa: E402
 from beyin_entry import human_result  # noqa: E402
-from v3_package_helpers import inherited_env
 
 BAD_ENTRIES = (
     ("absolute", "/Users/someone/elsewhere", "beta"),
@@ -52,30 +47,26 @@ class WorkspaceRegistryInvalidScopeEntryTest(unittest.TestCase):
         self.scopes.write_text(json.dumps({"folders": {"notes/alpha": "alpha", folder: project},
                                            "shared_unscoped": False}), encoding="utf-8")
 
-    def run_cli(self, *args):
-        return subprocess.run(
-            [sys.executable, str(ROOT / "scripts/beyin_v3.py"), "--vault", str(self.vault),
-             "--state", str(self.state), *args],
-            env=inherited_env(), capture_output=True, text=True, encoding="utf-8",
-            stdin=subprocess.DEVNULL, timeout=600)
+    def run_cli(self, *args, run=run_here):
+        done = run(ROOT / "scripts/beyin_v3.py", ["--vault", self.vault, "--state", self.state, *args], ROOT,
+                   inherited_env(PYTHONIOENCODING="utf-8"))
+        return done.returncode, (done.stdout if not done.returncode else done.stdout + done.stderr).decode("utf-8")
+
+    def answer(self, *args, **options):
+        code, said = self.run_cli(*args, **options)
+        self.assertEqual(code, 0, said)
+        return json.loads(said)
 
     def test_context_and_workspace_list_survive_one_invalid_entry(self):
         for label, folder, project in BAD_ENTRIES[:2] + BAD_ENTRIES[3:4]:
             with self.subTest(entry=label):
                 self.write_scopes(folder, project)
-                done = self.run_cli("context", "launch checklist")
-                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-                result = json.loads(done.stdout)
+                result = self.answer("context", "launch checklist", run=run_python)
                 self.assertIsNone(result["project"])
-                self.assertIn("notes/alpha/plan.md", done.stdout)
-
-                named = self.run_cli("context", "alpha launch checklist", "--no-sync")
-                self.assertEqual(named.returncode, 0, named.stdout + named.stderr)
-                self.assertEqual(json.loads(named.stdout)["project"], "alpha")
-
-                listed = self.run_cli("workspace", "list")
-                self.assertEqual(listed.returncode, 0, listed.stdout + listed.stderr)
-                views = {item["id"]: item for item in json.loads(listed.stdout)["workspaces"]}
+                self.assertIn("notes/alpha/plan.md", json.dumps(result))
+                named = self.answer("context", "alpha launch checklist", "--no-sync")
+                self.assertEqual(named["project"], "alpha")
+                views = {item["id"]: item for item in self.answer("workspace", "list")["workspaces"]}
                 self.assertEqual(sorted(views), ["alpha"])
                 self.assertEqual(views["alpha"]["sources"], ["notes/alpha"])
 
@@ -114,8 +105,6 @@ class WorkspaceRegistryInvalidScopeEntryTest(unittest.TestCase):
                 self.assertFalse((self.vault / "projects" / "omega").exists())
 
     def test_the_prune_the_refusal_names_removes_the_entry_and_keeps_the_rest(self):
-        # The write paths say "fix it or run project-scope prune"; prune refused an empty or
-        # non-string project with the same error, so only a hand edit got the user out.
         for label, folder, project in BAD_ENTRIES:
             with self.subTest(entry=label):
                 self.scopes.write_text(
@@ -125,9 +114,7 @@ class WorkspaceRegistryInvalidScopeEntryTest(unittest.TestCase):
                 kept = {"notes/alpha": "alpha", "notes/Gamma/": " Gamma proje "}
                 with self.assertRaisesRegex(ValueError, "project-scope prune"):
                     workspaces.connect_source(self.vault, "alpha", "notes/gamma")
-                done = self.run_cli("project-scope", "prune")
-                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-                result = json.loads(done.stdout)
+                result = self.answer("project-scope", "prune")
                 self.assertEqual(result["pruned"], [folder])
                 self.assertEqual(len(result["pruned_invalid"]), 1)
                 self.assertIn(repr(folder), result["pruned_invalid"][0])
@@ -143,8 +130,7 @@ class WorkspaceRegistryInvalidScopeEntryTest(unittest.TestCase):
         # A file the reader rejects as a whole is still never rewritten by prune.
         self.scopes.write_text('{"folders": [], "shared_unscoped": false}', encoding="utf-8")
         original = self.scopes.read_bytes()
-        done = self.run_cli("project-scope", "prune")
-        self.assertNotEqual(done.returncode, 0)
+        self.assertNotEqual(self.run_cli("project-scope", "prune")[0], 0)
         self.assertEqual(self.scopes.read_bytes(), original)
 
     def test_deeply_nested_registry_fails_closed_as_an_invalid_registry(self):
@@ -155,10 +141,10 @@ class WorkspaceRegistryInvalidScopeEntryTest(unittest.TestCase):
             workspaces.read_workspaces(self.vault)
         with self.assertRaisesRegex(ValueError, named):
             workspaces.create_workspace(self.vault, "delta")
-        done = self.run_cli("context", "alpha launch checklist")
-        self.assertNotEqual(done.returncode, 0)
-        self.assertRegex(done.stdout + done.stderr, named)
-        self.assertNotIn("RecursionError", done.stdout + done.stderr)
+        code, said = self.run_cli("context", "alpha launch checklist", run=run_python)
+        self.assertNotEqual(code, 0)
+        self.assertRegex(said, named)
+        self.assertNotIn("RecursionError", said)
 
     def test_scope_file_nested_past_the_decoder_is_invalid_as_a_whole_not_one_skipped_entry(self):
         deep = "[" * DEEP + "]" * DEEP

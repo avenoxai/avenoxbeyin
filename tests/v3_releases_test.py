@@ -1,6 +1,5 @@
 """Offline release discovery, notification and download-integrity contracts."""
 from concurrent.futures import ThreadPoolExecutor
-import copy
 import hashlib
 import importlib.util
 import io
@@ -17,6 +16,7 @@ import unittest
 from unittest.mock import patch
 import urllib.error
 
+from v3_in_process import beyin_here, run_here
 from v3_package_helpers import ROOT, ScratchDirectory, clean_environ, install, isolated_env, run_python, snapshot
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_releases as releases
@@ -119,14 +119,12 @@ class ReleasesTest(unittest.TestCase):
         for slug in ('avenoxai/beyin-evil', 'avenoxai/avenoxbeyin2', 'someone/beyin', 'someone/avenoxbeyin', 'AVENOXAI/beyin'):
             with self.subTest(slug=slug), self.assertRaisesRegex(releases.ReleaseError, 'invalid_asset'):
                 releases.release_metadata(with_checksum('https://github.com/' + slug + '/releases/'))
-        mixed = with_checksum('https://github.com/avenoxai/beyin/releases/')
-        mixed['assets'][1]['browser_download_url'] = releases.OFFICIAL_WEBS[0] + 'download/v3.1.0/beyin-v3-3.1.0.zip.sha256'
-        with self.assertRaisesRegex(releases.ReleaseError, 'invalid_checksum_asset'):
-            releases.release_metadata(mixed)
-        mixed = with_checksum(releases.OFFICIAL_WEBS[0])
-        mixed['assets'][1]['browser_download_url'] = 'https://github.com/avenoxai/beyin/releases/download/v3.1.0/beyin-v3-3.1.0.zip.sha256'
-        with self.assertRaisesRegex(releases.ReleaseError, 'invalid_checksum_asset'):
-            releases.release_metadata(mixed)
+        old, new = releases.OFFICIAL_WEBS[0], 'https://github.com/avenoxai/beyin/releases/'
+        for package, checksum in ((new, old), (old, new)):
+            mixed = with_checksum(package)
+            mixed['assets'][1]['browser_download_url'] = checksum + 'download/v3.1.0/beyin-v3-3.1.0.zip.sha256'
+            with self.subTest(package=package), self.assertRaisesRegex(releases.ReleaseError, 'invalid_checksum_asset'):
+                releases.release_metadata(mixed)
 
     def test_renamed_repository_api_redirect_is_followed_with_json_accept(self):
         request = releases.urllib.request.Request(releases.OFFICIAL, headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'avenoxbeyin-updater'})
@@ -206,23 +204,6 @@ class ReleasesTest(unittest.TestCase):
         self.seed_cache(v='3.3.0')
         self.assertIn('3.3.0', releases.notification(self.vault, self.state, now=1001))
 
-    def test_notice_repeats_after_a_day(self):
-        self.seed_cache()
-        self.assertIn('3.1.0', releases.notification(self.vault, self.state, now=1001))
-        self.assertEqual(releases.notification(self.vault, self.state, now=1001 + 3600), '')
-        self.assertIn('3.1.0', releases.notification(self.vault, self.state, now=1001 + releases.DAY))
-
-    def test_dismiss_stops_daily_reminders(self):
-        self.seed_cache()
-        self.assertTrue(releases.notification(self.vault, self.state, now=1001))
-        with releases.coordination(self.state) as db:
-            self.assertEqual(db.execute('SELECT * FROM notices').fetchall(), [])
-        releases.dismiss(self.vault, self.state, '3.1.0')
-        for days in (1, 30):
-            now = 1001 + days * releases.DAY
-            self.seed_cache(now=now)
-            self.assertEqual(releases.notification(self.vault, self.state, now=now), '')
-
     def test_installed_target_stops_daily_reminders(self):
         self.seed_cache()
         self.assertTrue(releases.notification(self.vault, self.state, now=1001))
@@ -231,12 +212,20 @@ class ReleasesTest(unittest.TestCase):
         with releases.coordination(self.state) as db:
             self.assertEqual(db.execute('SELECT shown_at FROM reminders').fetchall(), [(1001,)])
 
-    def test_only_one_client_gets_daily_reminder(self):
+    def test_one_client_reminds_once_a_day_until_the_version_is_dismissed(self):
         self.seed_cache()
-        self.assertTrue(releases.notification(self.vault, self.state, now=1001))
+        self.assertIn('3.1.0', releases.notification(self.vault, self.state, now=1001))
+        self.assertEqual(releases.notification(self.vault, self.state, now=1001 + 3600), '')
         with ThreadPoolExecutor(max_workers=4) as pool:
             notices = list(pool.map(lambda _: releases.notification(self.vault, self.state, now=1001 + releases.DAY), range(4)))
-        self.assertEqual(sum(bool(x) for x in notices), 1)
+        self.assertEqual(sum('3.1.0' in x for x in notices), 1)
+        with releases.coordination(self.state) as db:
+            self.assertEqual(db.execute('SELECT * FROM notices').fetchall(), [])
+        releases.dismiss(self.vault, self.state, '3.1.0')
+        for days in (2, 30):
+            now = 1001 + days * releases.DAY
+            self.seed_cache(now=now)
+            self.assertEqual(releases.notification(self.vault, self.state, now=now), '')
 
     def test_reminder_clock_is_read_after_taking_the_lock(self):
         # A client that read the clock before the lock could store an older time than a client
@@ -383,15 +372,19 @@ class ReleasesTest(unittest.TestCase):
         os.utime(stamp, (stamped + 3600, stamped + 3600))
         self.assertEqual(releases.status(self.vault, self.state, now=stamped + 1)['status'], 'ahead')
 
+    def beyin(self, *args):
+        result = beyin_here(self.vault, self.env, *args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
     def test_installed_preferences_hook_no_memory_and_no_sync(self):
         result = install(self.vault, self.state, self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
-        entry = self.vault / 'beyin.py'
-        result = run_python(entry, ['preferences', '--profile', 'manual', '--update-notifications', 'on'], self.vault, self.env)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.beyin('preferences', '--profile', 'manual', '--update-notifications', 'on')
         self.assertNotIn('update', (self.vault / '.beyin-preferences.json').read_text())
         self.seed_cache(now=time.time())
         hook = self.vault / '.claude/scripts/beyin_v3_hook.py'
+
         def invoke(no_memory=False):
             response = run_python(hook, ['--vault', self.vault, '--state', self.state, '--harness', 'codex'], self.vault, self.env,
                                   {'hook_event_name': 'SessionStart', 'no_memory': no_memory})
@@ -400,25 +393,25 @@ class ReleasesTest(unittest.TestCase):
         before = snapshot(self.root)
         self.assertEqual(invoke(True), {})
         self.assertEqual(snapshot(self.root), before)
-        result = run_python(entry, ['context', 'synthetic', '--no-sync'], self.vault, self.env)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.beyin('context', 'synthetic', '--no-sync')
         self.assertEqual(snapshot(self.root), before)
         # Manual memory profile still allows the independent update preference.
         self.assertIn('3.1.0', invoke()['hookSpecificOutput']['additionalContext'])
         self.assertEqual(invoke(), {})
-        doctor = run_python(entry, ['doctor', '--human'], self.vault, self.env)
-        self.assertEqual(doctor.returncode, 0, doctor.stderr)
-        self.assertIn(b'3.1.0', doctor.stdout)
-        self.assertIn(b'Son kontrol:', doctor.stdout)
-        self.assertNotIn(b'UNTRUSTED', doctor.stdout)
+        doctor = self.beyin('doctor', '--human')
+        self.assertIn(b'3.1.0', doctor)
+        self.assertIn(b'Son kontrol:', doctor)
+        self.assertNotIn(b'UNTRUSTED', doctor)
 
     def test_invalid_cli_combinations_leave_vault_and_state_unchanged(self):
         self.assertEqual(install(self.vault, self.state, self.env).returncode, 0)
         before = snapshot(self.root)
+        run = run_python  # the first as a real process
         for args in (['update', '--metadata-only'], ['update', '--check', '--metadata-only', '--package', 'x'],
                      ['update', '--check', '--dismiss', '3.1.0'], ['rollback', '--check']):
-            result = run_python(self.vault / 'beyin.py', args, self.vault, self.env)
-            self.assertNotEqual(result.returncode, 0)
+            with self.subTest(args=args):
+                self.assertNotEqual(run(self.vault / 'beyin.py', args, self.vault, self.env).returncode, 0)
+                run = run_here
         self.assertEqual(snapshot(self.root), before)
 
     def test_installed_version_accepts_utf8_bom(self):

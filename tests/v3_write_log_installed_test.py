@@ -1,6 +1,7 @@
 """Write log through an installed vault: the installed CLI and the real hook worker (#771 item 4, #967, #968)."""
 from contextlib import closing
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -11,10 +12,10 @@ import sys
 import time
 import unicodedata
 import unittest
+from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'tests'))
-from v3_package_helpers import HANG_GUARD, ScratchDirectory, install, isolated_env  # noqa: E402
+from v3_in_process import run_here
+from v3_package_helpers import HANG_GUARD, INSTALLER, ROOT, ScratchDirectory, install, isolated_env, run_python
 
 # Loaded only by a child that names this folder in PYTHONPATH: it slows the reads of one note,
 # as a slow or remote disk would, without touching the installed runtime.
@@ -30,7 +31,14 @@ pathlib.Path.read_bytes = read_bytes
 '''
 
 
+def key(raw):
+    """The receipt session a client's own session ID stands for."""
+    return hashlib.sha256(raw.encode()).hexdigest()[:24]
+
+
 class InstalledWriteLogTest(unittest.TestCase):
+    own_process = False  # a test that sets it starts beyin.py as a process, as a client's shell does
+
     def setUp(self):
         self.temp = ScratchDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -45,17 +53,19 @@ class InstalledWriteLogTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', 'replace'))
         return vault.resolve(), state.resolve()
 
-    def cli(self, *args, request=None, session=None, vault=None, cwd=None, env=None, check=True):
+    def cli(self, *args, request=None, session=None, vault=None, cwd=None, env=None, prepare=None):
         vault = vault or self.vault
         environment = dict(self.env, **(env or {}))
         if session:
             environment['CLAUDE_CODE_SESSION_ID'] = session
-        done = subprocess.run([sys.executable, str(vault / 'beyin.py'), *args], cwd=str(cwd or vault), env=environment,
-                              input=None if request is None else json.dumps(request), text=True, encoding='utf-8',
-                              capture_output=True, timeout=120)
-        if check:
-            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        options = {} if self.own_process else {'prepare': prepare}
+        done = (run_python if self.own_process else run_here)(vault / 'beyin.py', args, cwd or vault, environment,
+                                                              request, **options)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         return done
+
+    def rebind(self, vault, state=None):
+        return run_here(INSTALLER, ['--vault', vault, '--state', state or self.state, '--rebind-state'], ROOT, self.env)
 
     def json(self, *args, **kwargs):
         return json.loads(self.cli(*args, **kwargs).stdout)
@@ -68,10 +78,15 @@ class InstalledWriteLogTest(unittest.TestCase):
                          request={'event_id': event_id, 'summary': 'synthetic work', 'refs': refs}, **kwargs)
 
     def hook(self, *args, payload=None):
-        return subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_hook.py'), '--vault', str(self.vault),
-                               '--state', str(self.state), '--harness', 'claude', *args], env=self.env, cwd=str(self.vault),
-                              input=None if payload is None else json.dumps(payload), text=True, encoding='utf-8',
-                              capture_output=True, timeout=120)
+        done = run_python(self.vault / '.claude/scripts/beyin_v3_hook.py',
+                          ['--vault', self.vault, '--state', self.state, '--harness', 'claude', *args],
+                          self.vault, self.env, payload)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def edited(self, session, path, tool='Write'):
+        """The client's own editor wrote this file."""
+        self.hook(payload={'hook_event_name': 'PostToolUse', 'session_id': session, 'cwd': str(self.vault),
+                           'tool_name': tool, 'tool_input': {'file_path': str(path)}})
 
     def test_a_slow_reader_never_blocks_a_note_write(self):
         self.create('notes/slow.md', 'slow body', session='reader-s')
@@ -103,16 +118,17 @@ class InstalledWriteLogTest(unittest.TestCase):
         self.create('notes/local.md', 'inside the vault', session='shared-raw')
         project = self.root / 'project'
         project.mkdir()
-        receipt = subprocess.Popen([sys.executable, str(self.vault / 'beyin.py'), 'receipt', '--harness', 'claude',
-                                    '--file', '-'], cwd=str(project), env=dict(self.env, CLAUDE_CODE_SESSION_ID='shared-raw'),
-                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.addCleanup(receipt.kill)
-        time.sleep(2)  # the CLI is waiting for its request; its project directory goes away
-        project.rmdir()
-        out, err = receipt.communicate(json.dumps({'event_id': 'lost-project', 'summary': 'synthetic',
-                                                   'refs': ['notes/local.md']}), timeout=120)
-        self.assertEqual(receipt.returncode, 0, out + err)
-        result = json.loads(out)
+        request = json.dumps({'event_id': 'lost-project', 'summary': 'synthetic', 'refs': ['notes/local.md']})
+
+        class Request(io.BytesIO):
+            def read(self, *args):  # the CLI has started and asks for its request: its project directory goes away
+                if project.exists():
+                    project.rmdir()
+                return super().read(*args)
+
+        result = self.json('receipt', '--harness', 'claude', '--file', '-', cwd=project, session='shared-raw',
+                           prepare=lambda: setattr(sys, 'stdin', io.TextIOWrapper(Request(request.encode()), 'utf-8')))
+        self.assertFalse(project.exists())
         # The raw session also names the vault-local write; without the project key it proves nothing.
         self.assertEqual((result['status'], result['evidence']['status']), ('succeeded', 'unknown'))
 
@@ -128,19 +144,19 @@ class InstalledWriteLogTest(unittest.TestCase):
         # The supported move: the index and its log follow the vault to its new root.
         moved = self.root / 'moved'
         os.replace(self.vault, moved)
-        def rebind():
-            return subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(moved),
-                                   '--state', str(self.state), '--rebind-state', '--version', '3.0.0'],
-                                  env=self.env, cwd=str(ROOT), capture_output=True, text=True, timeout=120)
+        connect = sqlite3.connect
 
-        with closing(sqlite3.connect(self.state / 'writes.sqlite3')) as locked:
+        def impatient(*args, **options):  # how long the installer waits for a lock is not the subject
+            return connect(*args, **dict(options, timeout=0.1))
+
+        with closing(connect(self.state / 'writes.sqlite3')) as locked, patch.object(sqlite3, 'connect', impatient):
             locked.execute('BEGIN EXCLUSIVE')
-            refused = rebind()
+            refused = self.rebind(moved)
         self.assertNotEqual(refused.returncode, 0)
-        self.assertIn('retry', refused.stderr)
+        self.assertIn(b'retry', refused.stderr)
         with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
             self.assertEqual(db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()[0], str(self.vault))
-        done = rebind()
+        done = self.rebind(moved)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         result = self.json('session-writes', '--source', 'notes/same.md', vault=moved.resolve())
         self.assertEqual((result['log'], len(result['writes'])), ('present', 1))
@@ -187,31 +203,29 @@ class InstalledWriteLogTest(unittest.TestCase):
         self.vault.rename(moved)
         with closing(sqlite3.connect(original_log)) as locked:
             locked.execute('BEGIN EXCLUSIVE')
-            done = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(moved),
-                                   '--state', str(self.state), '--rebind-state'], env=self.env, cwd=str(ROOT),
-                                  capture_output=True, text=True, timeout=120)
+            done = self.rebind(moved)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         rows = self.json('session-writes', '--session', 'fresh-writer', vault=moved)['writes']
         self.assertEqual([r['source'] for r in rows], ['notes/rebuilt.md'])
         self.assertEqual(original_log.read_bytes(), original_bytes)
 
     def test_codex_thread_matches_hook_key_and_verifies_receipt(self):
+        self.own_process = True
         env = {'CODEX_THREAD_ID': 'synthetic-thread'}
-        key = hashlib.sha256(b'synthetic-thread').hexdigest()[:24]
+        thread = key('synthetic-thread')
         source = 'notes/example.md'
         self.json('note-edit', '--file', '-', env=env,
                   request={'source': source, 'expected_sha256': None, 'content': 'first body'})
-        rows = self.json('session-writes', '--session-key', key, '--client', 'codex')['writes']
+        rows = self.json('session-writes', '--session-key', thread, '--client', 'codex')['writes']
         self.assertEqual([(r['source'], r['kind']) for r in rows], [(source, 'cli')])
         self.assertEqual(self.json('session-writes', '--harness', 'codex', env=env)['writes'], rows)
-        for event, session in [('from-env', {}), ('from-hook', {'session': key})]:
+        for event, session in [('from-env', {}), ('from-hook', {'session': thread})]:
             receipt = self.json('receipt', '--harness', 'codex', '--file', '-', env=env,
                                 request={'event_id': event, 'summary': 'synthetic', 'refs': [source], **session})
             self.assertEqual(receipt['evidence']['status'], 'verified')
 
     def test_an_omp_receipt_is_verified_only_by_the_write_of_its_own_shell(self):
         # OMP's shell exports PI_SESSION_ID, so its rows carry `pi`; its receipts say `omp` (#1736).
-        key = lambda raw: hashlib.sha256(raw.encode()).hexdigest()[:24]
         self.create('notes/omp.md', 'written in OMP', env={'PI_SESSION_ID': 'omp-one'})
         self.create('notes/diger-istemci.md', 'written in Claude', session='omp-one')
 
@@ -243,13 +257,13 @@ class InstalledWriteLogTest(unittest.TestCase):
     def test_an_opencode_shell_logs_its_writes_and_verifies_its_receipt(self):
         # OpenCode's shell tool exports OPENCODE_SESSION_ID, the ID its plugin hands to the hook (#1385, #1487).
         env = {'OPENCODE_SESSION_ID': 'ses_synthetic'}
-        key = hashlib.sha256(b'ses_synthetic').hexdigest()[:24]
+        opened = key('ses_synthetic')
         source = 'notes/opencode.md'
         self.create(source, 'first body', env=env)
         expected = hashlib.sha256((self.vault / source).read_bytes()).hexdigest()
         self.json('note-edit', '--file', '-', env=env, request={
             'source': source, 'expected_sha256': expected, 'edits': [{'old': 'first body', 'new': 'second body'}]})
-        rows = self.json('session-writes', '--session-key', key, '--client', 'opencode')['writes']
+        rows = self.json('session-writes', '--session-key', opened, '--client', 'opencode')['writes']
         self.assertEqual([(row['source'], row['harness'], row['kind']) for row in rows],
                          [(source, 'opencode', 'cli')] * 2)
         self.assertEqual(self.json('session-writes', '--harness', 'opencode', env=env)['writes'], rows)
@@ -257,7 +271,7 @@ class InstalledWriteLogTest(unittest.TestCase):
         def evidence(event_id, *session, raw=env):
             return self.json('receipt', '--harness', 'opencode', *session, '--event-id', event_id,
                              '--summary', 'synthetic', '--ref', source, env=raw)['evidence']
-        for name, session, raw in (('from-hook', ('--session', key), env), ('from-env', (), env),
+        for name, session, raw in (('from-hook', ('--session', opened), env), ('from-env', (), env),
                                    # A named OpenCode receipt never takes the ID of a Claude Code shell around it.
                                    ('nested', (), dict(env, CLAUDE_CODE_SESSION_ID='outer'))):
             with self.subTest(name):
@@ -266,13 +280,15 @@ class InstalledWriteLogTest(unittest.TestCase):
         other = {'OPENCODE_SESSION_ID': 'ses_other'}
         self.assertEqual(evidence('other-session', raw=other)['status'], 'claim_only')
 
-    def test_nested_opencode_does_not_attribute_writes_to_either_client(self):
+    def test_a_nested_client_does_not_attribute_writes_to_either_client(self):
         self.create('notes/seed.md', 'seed', session='seed')  # the log exists before the nested writes
-        for name in ('CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'PI_SESSION_ID', 'CODEX_THREAD_ID'):
-            with self.subTest(name=name):
-                source = 'notes/nested-' + name + '.md'
-                self.create(source, 'synthetic', env={name: 'outer', 'OPENCODE_SESSION_ID': 'inner'})
-                self.assertEqual(self.json('session-writes', '--source', source)['writes'], [])
+        clients = ('CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'PI_SESSION_ID', 'CODEX_THREAD_ID')
+        for inner, outers in (('OPENCODE_SESSION_ID', clients), ('CODEX_THREAD_ID', clients[:3])):
+            for outer in outers:
+                with self.subTest(inner=inner, outer=outer):
+                    source = 'notes/' + inner + '-in-' + outer + '.md'
+                    self.create(source, 'synthetic', env={outer: 'outer', inner: 'inner'})
+                    self.assertEqual(self.json('session-writes', '--source', source)['writes'], [])
 
     def bridge_hook(self, event, cwd, session):
         """The installed global bridge command, run through the shell as Claude Code runs it."""
@@ -302,13 +318,14 @@ class InstalledWriteLogTest(unittest.TestCase):
     def test_a_bridged_session_that_writes_from_the_vault_root_is_still_that_session(self):
         # #1738: `cd <vault> && beyin.py note-create` in a session opened in an outside project.
         mine, other = self.bridged_projects()
-        key = self.bridged_start(mine, 'raw-one')
+        opened = self.bridged_start(mine, 'raw-one')
         self.create('notes/pompa.md', 'pompa testi', session='raw-one')
         reminder = self.bridge_hook('Stop', mine, 'raw-one')
         self.assertEqual(reminder.get('decision'), 'block')
-        self.assertIn(key, reminder['reason'])
-        self.assertEqual(self.evidence('from-vault', key, 'notes/pompa.md', session='raw-one'), 'verified')
-        self.assertEqual(self.evidence('from-project', key, 'notes/pompa.md', session='raw-one', cwd=mine), 'verified')
+        self.assertIn(opened, reminder['reason'])
+        self.assertEqual(self.evidence('from-vault', opened, 'notes/pompa.md', session='raw-one'), 'verified')
+        read = self.evidence('from-project', opened, 'notes/pompa.md', session='raw-one', cwd=mine)
+        self.assertEqual(read, 'verified')
         # No other session, project or client earns it.
         second = self.bridged_start(mine, 'raw-two')
         self.assertEqual(self.evidence('second', second, 'notes/pompa.md', session='raw-two'), 'claim_only')
@@ -316,21 +333,18 @@ class InstalledWriteLogTest(unittest.TestCase):
         self.create('notes/codex-notu.md', 'codex', env={'CODEX_THREAD_ID': 'raw-one'})
         rows = self.json('session-writes', '--source', 'notes/codex-notu.md')['writes']
         self.assertEqual([(row['session'], row['harness']) for row in rows],
-                         [(hashlib.sha256(b'raw-one').hexdigest()[:24], 'codex')])
+                         [(key('raw-one'), 'codex')])
         # A session the bridge never opened keeps the vault's own key.
         self.create('notes/yerel.md', 'yerel', session='raw-local')
-        self.assertEqual(self.evidence('local', hashlib.sha256(b'raw-local').hexdigest()[:24], 'notes/yerel.md',
-                                       session='raw-local'), 'verified')
+        self.assertEqual(self.evidence('local', key('raw-local'), 'notes/yerel.md', session='raw-local'), 'verified')
 
     def test_a_bridged_session_resumed_inside_the_vault_uses_the_vault_key_again(self):
         mine, _ = self.bridged_projects()
         outside = self.bridged_start(mine, 'moved')
-        started = self.hook(payload={'hook_event_name': 'SessionStart', 'session_id': 'moved', 'source': 'resume',
-                                     'cwd': str(self.vault)})
-        self.assertEqual(started.returncode, 0, started.stderr)
+        self.hook(payload={'hook_event_name': 'SessionStart', 'session_id': 'moved', 'source': 'resume',
+                           'cwd': str(self.vault)})
         self.create('notes/tasinan.md', 'kasada yazildi', session='moved')
-        inside = hashlib.sha256(b'moved').hexdigest()[:24]
-        self.assertEqual(self.evidence('inside', inside, 'notes/tasinan.md', session='moved'), 'verified')
+        self.assertEqual(self.evidence('inside', key('moved'), 'notes/tasinan.md', session='moved'), 'verified')
         self.assertEqual(self.evidence('outside', outside, 'notes/tasinan.md', session='moved'), 'claim_only')
 
     def test_implicit_nested_receipt_does_not_claim_a_prior_codex_write(self):
@@ -348,13 +362,6 @@ class InstalledWriteLogTest(unittest.TestCase):
         named = self.json('receipt', '--harness', 'codex', '--file', '-', env=env,
                           request=dict(payload, event_id='named'))
         self.assertEqual(named['evidence']['status'], 'verified')
-
-    def test_nested_codex_does_not_attribute_writes_to_either_client(self):
-        for name in ('CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'PI_SESSION_ID'):
-            with self.subTest(name=name):
-                source = 'notes/nested-' + name + '.md'
-                self.create(source, 'synthetic', env={name: 'outer', 'CODEX_THREAD_ID': 'inner'})
-                self.assertEqual(self.json('session-writes', '--source', source)['writes'], [])
 
     def test_nested_antigravity_writes_never_verify_an_outer_clients_receipt(self):
         self.create('notes/seed.md', 'seed', session='seed')
@@ -374,9 +381,7 @@ class InstalledWriteLogTest(unittest.TestCase):
         fork, fork_state = self.root / 'fork', self.root / 'fork-state'
         shutil.copytree(self.vault, fork, symlinks=True)
         shutil.copytree(self.state, fork_state)
-        done = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(fork),
-                               '--state', str(fork_state), '--rebind-state'], env=self.env, cwd=str(ROOT),
-                              capture_output=True, text=True, timeout=120)
+        done = self.rebind(fork, fork_state)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.create('notes/same.md', 'identical body', session='after-fork')
         self.create('notes/same.md', 'identical body', vault=fork)
@@ -389,18 +394,14 @@ class InstalledWriteLogTest(unittest.TestCase):
             path = self.vault / 'notes' / (name + '.md')
             path.parent.mkdir(exist_ok=True)
             path.write_bytes(b'# ' + name.encode() + b'\n')
-            self.assertEqual(self.hook(payload={'hook_event_name': 'PostToolUse', 'session_id': 'editor-' + name,
-                                                'cwd': str(self.vault), 'tool_name': 'Write',
-                                                'tool_input': {'file_path': str(path)}}).returncode, 0)
-        damaged_key = hashlib.sha256(b'notes/damaged.md').hexdigest()[:24]
+            self.edited('editor-' + name, path)
         damaged = [p for p in (self.state / 'hook-queue').glob('*.json')
-                   if json.loads(p.read_text(encoding='utf-8'))['writes'][0]['source'] == damaged_key]
+                   if json.loads(p.read_text(encoding='utf-8'))['writes'][0]['source'] == key('notes/damaged.md')]
         self.assertEqual(len(damaged), 1)
         entry = json.loads(damaged[0].read_text(encoding='utf-8'))
         entry['writes'] = [{'source': 'notes/damaged.md', 'sha256': 'private text'}, 'not a fact', None]
         damaged[0].write_text(json.dumps(entry), encoding='utf-8')
-        done = self.hook('--drain-queue')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.hook('--drain-queue')
         self.assertEqual(list((self.state / 'hook-queue').glob('*.json')), [])
         kept = self.json('session-writes', '--session', 'editor-kept')
         self.assertEqual([(row['source'], row['kind']) for row in kept['writes']], [('notes/kept.md', 'editor')])
@@ -463,6 +464,7 @@ for write in (True, False):
             self.assertLess(waited, 0.9)
 
     def test_compaction_ages_out_receipt_contexts_too(self):
+        self.own_process = True
         self.create('notes/r.md', 'receipt target', session='context-s')
         for event_id in ('first', 'second'):
             self.receipt(event_id, ['notes/r.md'], 'context-s')
@@ -495,9 +497,8 @@ for write in (True, False):
 
         def edit(session, source):
             (self.vault / source).write_bytes(b'# Sulama\n' + session.encode() + b'\n')
-            self.assertEqual(self.hook(payload={'hook_event_name': 'PostToolUse', 'session_id': session, 'cwd': str(self.vault),
-                                                'tool_name': 'Edit', 'tool_input': {'file_path': str(self.vault / source)}}).returncode, 0)
-            self.assertEqual(self.hook('--drain-queue').returncode, 0)
+            self.edited(session, self.vault / source, 'Edit')
+            self.hook('--drain-queue')
 
         for number, (path, ref) in enumerate(((typed, typed), (stored, typed), (typed, stored))):
             session = f'editor-{number}'
@@ -520,12 +521,11 @@ for write in (True, False):
         spelled = self.vault / 'NOTES' / 'İş Planı.md'
         if not spelled.exists():
             self.skipTest('case-sensitive volume: the two spellings are different files')
-        self.assertEqual(self.hook(payload={'hook_event_name': 'PostToolUse', 'session_id': 'case-s', 'cwd': str(self.vault),
-                                            'tool_name': 'Write', 'tool_input': {'file_path': str(spelled)}}).returncode, 0)
+        self.edited('case-s', spelled)
         entries = [json.loads(p.read_text(encoding='utf-8')) for p in (self.state / 'hook-queue').glob('*.json')]
         self.assertTrue(entries)
         self.assertTrue(all('writes' not in entry for entry in entries))
-        self.assertEqual(self.hook('--drain-queue').returncode, 0)
+        self.hook('--drain-queue')
         self.assertEqual(self.json('session-writes', '--session', 'case-s')['writes'], [])
         with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
             self.assertGreater(db.execute('SELECT COUNT(*) FROM markdown_sources').fetchone()[0], 0)
