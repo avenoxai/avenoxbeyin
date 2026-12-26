@@ -145,6 +145,17 @@ class TimeAndDrawingTest(unittest.TestCase):
         self.assertEqual(kg.agy_komutu("/bin/agy", "m", "a\nb", 900)[-1], "a\nb")
         self.assertIn("900s", kg.agy_komutu("/bin/agy", "m", "x", 900))
 
+    def test_agy_command_validates_model_name(self):
+        for good in ("m", "gemini-4-neon-high", "model.v2:fast_1"):
+            cmd = kg.agy_komutu("C:/tools/agy.cmd", good, "merhaba", 60)
+            self.assertEqual(cmd[:3], ["C:/tools/agy.cmd", "--model", good])
+        for bad in ("", "-x", "g&echo(PWNED", "g|echo(PWNED", "g-%KULAK_SECRET%",
+                    "g m", "g\"x", "g\nx", "a" * 81):
+            for binary in ("C:/tools/agy.cmd", "C:/tools/agy.bat", "/bin/agy"):
+                with self.subTest(bad=bad, binary=binary):
+                    with self.assertRaises(kg.Hata):
+                        kg.agy_komutu(binary, bad, "merhaba", 60)
+
 
 class PlanAndPromptTest(unittest.TestCase):
     def test_slice_plan_overlaps_and_covers(self):
