@@ -424,7 +424,7 @@ def check_size(size):
         w, h = (int(x) for x in size.lower().split('x'))
     except ValueError:
         die(f'boyut GENİŞLİKxYÜKSEKLİK ya da auto olmalı: {size}')
-    if w % 16 or h % 16 or max(w, h) > 3840 or max(w, h) / min(w, h) > 3 or not 655_360 <= w * h <= 8_294_400:
+    if min(w, h) <= 0 or w % 16 or h % 16 or max(w, h) > 3840 or max(w, h) / min(w, h) > 3 or not 655_360 <= w * h <= 8_294_400:
         die(f'geçersiz boyut {size}: kenarlar 16 katı, en uzun 3840, oran en çok 3:1, 655.360-8.294.400 piksel')
 
 
