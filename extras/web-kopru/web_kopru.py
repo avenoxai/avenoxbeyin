@@ -961,7 +961,7 @@ def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
     parsed: dict[str, object] = {}
     current_key: str | None = None
     seen_keys: set[str] = set()
-    collapsed_line = False
+    inline_field_lines: list[set[str]] = []
     lines = [
         (line, None if line.startswith(("  ", "\t")) else line_field_re.match(line.strip())) for line in block.splitlines()
     ]
@@ -982,8 +982,9 @@ def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
             seen_keys.add(key)
             current_key = key
             val = m.group(2).strip()
-            if len(inline_field_re.findall(val)) >= 2:
-                collapsed_line = True
+            inline_hits = {hit.lower() for hit in inline_field_re.findall(val)}
+            if len(inline_hits) >= 2:
+                inline_field_lines.append(inline_hits)
             if key in ("ozet", "kararlar"):
                 parsed[key] = [re.sub(r"^[\-\*][ \t]+", "", val)] if val else []
             else:
@@ -1008,7 +1009,7 @@ def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
             prev = str(parsed[current_key])
             parsed[current_key] = f"{prev} {stripped}".strip() if prev else stripped
 
-    if collapsed_line and len(seen_keys) <= 2:
+    if any(len(hits - seen_keys) >= 2 for hits in inline_field_lines):
         return None, "collapsed_line"
     if len(seen_keys) >= 2:
         return parsed, "ok"
