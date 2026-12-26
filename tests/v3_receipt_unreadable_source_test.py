@@ -68,6 +68,7 @@ class UnreadablePrivateRefTest(ReceiptVault):
         # The private receipt is the newest one, so only the gate keeps it out of a session.
         self.receipt('synthetic-general', self.GENERAL)
         self.receipt('synthetic-private', self.PRIVATE, self.SOURCE)
+        os.utime(self.vault / 'receipts', (10**9, 10**9))  # unchanged for long: a sync may skip what it proved
         self.assert_withheld('the indexed private record withholds its receipt')
 
     def check_unreadable(self, sync, warned, reason):
