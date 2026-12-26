@@ -40,6 +40,7 @@ import zipfile
 sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[1]
+ENGINE = ROOT / "template/.claude/scripts"
 # Release archives embed these files in this checksum-listed module so older updaters
 # can validate the existing ZIP member allowlist before loading the new installer.
 HERMES_COMPAT_ASSETS = None
@@ -52,12 +53,27 @@ def person_python():
     return "py -3" if shutil.which("py") else "python"
 
 
-def user_launcher():
-    path = ROOT / 'template/.claude/scripts/beyin_v3_user_launcher.py'
-    spec = importlib.util.spec_from_file_location('beyin_install_user_launcher', path)
+def load_module(alias, path):
+    """A file of this package under a name of its own: an older updater can have its own copy in sys.modules."""
+    spec = importlib.util.spec_from_file_location(alias, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@contextmanager
+def runtime_modules():
+    """Import this package's own runtime modules by name inside the block; nothing comes from the vault."""
+    directory = str(ENGINE)
+    sys.path.insert(0, directory)
+    try:
+        yield
+    finally:
+        sys.path.remove(directory)
+
+
+def user_launcher():
+    return load_module('beyin_install_user_launcher', ENGINE / 'beyin_v3_user_launcher.py')
 
 
 def hermes_compat_assets():
@@ -68,14 +84,8 @@ def hermes_compat_assets():
     return {path.name: path.read_bytes() for path in paths}
 
 
-# Load the incoming release's rules even when an older updater already imported its own runtime.
-_managed_spec = importlib.util.spec_from_file_location("beyin_install_managed",
-    ROOT / "template/.claude/scripts/beyin_v3_managed.py")
-managed = importlib.util.module_from_spec(_managed_spec)
-_managed_spec.loader.exec_module(managed)
-_files_spec = importlib.util.spec_from_file_location("beyin_install_files", ROOT / "template/.claude/scripts/beyin_v3_files.py")
-file_errors = importlib.util.module_from_spec(_files_spec)
-_files_spec.loader.exec_module(file_errors)
+managed = load_module("beyin_install_managed", ENGINE / "beyin_v3_managed.py")
+file_errors = load_module("beyin_install_files", ENGINE / "beyin_v3_files.py")
 about = file_errors.about  # names the settings or state file an error is about
 START, END = managed.START, managed.END
 AGENTS_IMPORT, CLAUDE_IMPORT = managed.AGENTS_IMPORT, managed.CLAUDE_IMPORT
@@ -823,16 +833,7 @@ def foreign_skill(vault, manifest, name, content):
     return False
 
 
-def hook_policy(vault):
-    # An older updater can already have its own (S2) reader in sys.modules.
-    directory = ROOT / "template/.claude/scripts"
-    spec = importlib.util.spec_from_file_location("beyin_install_parts", directory / "beyin_v3_parts.py")
-    parts = importlib.util.module_from_spec(spec)
-    sys.path.insert(0, str(directory))
-    try:
-        spec.loader.exec_module(parts)
-    finally:
-        sys.path.remove(str(directory))
+def hook_policy(parts, vault):
     states = parts.hook_states(parts.read_switches(vault))
     return {key: {"state": states.get(key, "on"), "files": dict.fromkeys(paths, "skip")}
             for key, paths in parts.HOOK_PARTS.items()}
@@ -989,8 +990,7 @@ def uninstalled_content(name, item, current, previous, kept, vault=None):
             return original
         # Put back what install retired from the original (legacy entries) next to the user's later
         # edits: the same three-way merge rollback applies to these files.
-        spec = importlib.util.spec_from_file_location("beyin_uninstall_merge", ROOT / "template/.claude/scripts/beyin_v3_update.py")
-        updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
+        updater = load_module("beyin_uninstall_merge", ENGINE / "beyin_v3_update.py")
         try:
             return updater._merge_json(jbytes(before), jbytes(rest), original)
         except ValueError:
@@ -1033,17 +1033,6 @@ def restored_mode(path):
     lost its execute bit to the retired stub and gets it back."""
     mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644
     return mode | (mode & 0o444) >> 2 if path.suffix == ".sh" else mode
-
-
-@contextmanager
-def runtime_modules():
-    """Import this package's own runtime modules by name inside the block; nothing comes from the vault."""
-    directory = str(ROOT / "template/.claude/scripts")
-    sys.path.insert(0, directory)
-    try:
-        yield
-    finally:
-        sys.path.remove(directory)
 
 
 def stop_for_yakala(vault, state, moved_from):
@@ -1383,9 +1372,7 @@ def _attach_bound_logs(connection, state):
     """Attach every existing regular file bound to this index and vault (the write log and the
     session goals) to the rebind transaction; never create a missing one. Returns their aliases
     and the names of files whose log_binding table cannot hold a binding (left as they are)."""
-    spec = importlib.util.spec_from_file_location("beyin_install_writelog", ROOT / "template/.claude/scripts/beyin_v3_writelog.py")
-    writelog = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(writelog)
+    writelog = load_module("beyin_install_writelog", ENGINE / "beyin_v3_writelog.py")
     generation = connection.execute("SELECT value FROM metadata WHERE key='write_log_generation'").fetchone()
     bound = [("observations", writelog.log_path(state, generation[0] if generation else None))]
     index_id = connection.execute("SELECT value FROM metadata WHERE key='index_id'").fetchone()
@@ -1531,8 +1518,7 @@ def backed_up_record(vault, state):
     """v3-install.json as the last install or update of this vault wrote it, from last-update.json; None
     without one. Doctor's way out of a damaged record is to move it aside and run the installer: planned
     without any record, every Beyin file counted as the user's own and a later uninstall left them all."""
-    spec = importlib.util.spec_from_file_location("beyin_install_record", ROOT / "template/.claude/scripts/beyin_v3_update.py")
-    updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
+    updater = load_module("beyin_install_record", ENGINE / "beyin_v3_update.py")
     try:
         journal = updater._read_journal(state / "last-update.json")
         if journal.get("direction") != "update" or not updater._this_vault(journal.get("vault"), vault):
@@ -1592,12 +1578,13 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         manifest = json.loads(manifest_bytes.decode("utf-8")) if manifest_bytes is not None else {"files": {}}
         if not isinstance(manifest.get("files"), dict):
             raise ValueError("invalid install record")
-    ownership = hook_policy(vault)
+    with runtime_modules():
+        parts = load_module("beyin_install_parts", ENGINE / "beyin_v3_parts.py")
+    ownership = hook_policy(parts, vault)
     inactive = {path: entry["state"] for entry in ownership.values() if entry["state"] != "on"
                 for path in entry["files"]}
     if uninstall:
-        spec = importlib.util.spec_from_file_location("beyin_uninstall_transaction", ROOT / "template/.claude/scripts/beyin_v3_update.py")
-        updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
+        updater = load_module("beyin_uninstall_transaction", ENGINE / "beyin_v3_update.py")
         journal_path = state / "update-journal.json"
         if not manifest_path.exists() and not journal_path.exists():
             raise nothing_to_uninstall(vault, state)
@@ -1786,8 +1773,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     # .beyin-exclusions.json is the persistent source, so `beyin.py preferences` and the
     # installer flags cannot disagree; the manifest only records what this install applied.
     # Flags are validated here and saved to exclusions after a successful install.
-    spec = importlib.util.spec_from_file_location('beyin_install_exclusions', ROOT / 'template/.claude/scripts/beyin_v3_exclusions.py')
-    exclusions = importlib.util.module_from_spec(spec); spec.loader.exec_module(exclusions)
+    exclusions = load_module('beyin_install_exclusions', ENGINE / 'beyin_v3_exclusions.py')
     stored_excluded = exclusions.read_exclusions(vault)
     norm_exclude = [name.replace('\\', '/') for name in exclude_components]
     norm_include = [name.replace('\\', '/') for name in include_components]
@@ -1852,23 +1838,14 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
             if not line_endings_only(stub, current) and not stock_legacy_runner(name, digest(current), expected):
                 raise ValueError('Customized legacy runner requires review ' + name)
             add(name, stub)
-    for source in sorted((ROOT / "template/.claude/scripts").glob("beyin_v3*.py")):
+    for source in sorted(ENGINE.glob("beyin_v3*.py")):
         add(".claude/scripts/" + source.name, source.read_bytes())
     for name, data in hermes_compat_assets().items():
         add(".claude/hermes-compat/" + name, data)
     add("beyin.py", (ROOT / "scripts/beyin_entry.py").read_bytes())
     add(".beyin-runtime.json", jbytes({"state": str(state), "schema": 1}))
     add(".beyin-version", (version + "\n").encode())
-    # The running updater may have cached an older registry. Plan with the incoming release.
-    scripts = ROOT / 'template/.claude/scripts'
-    sys.path.insert(0, str(scripts))
-    try:
-        spec = importlib.util.spec_from_file_location('beyin_install_parts', scripts / 'beyin_v3_parts.py')
-        parts = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(parts)
-        disabled = parts.stopped(parts.read_switches(vault))
-    finally:
-        sys.path.remove(str(scripts))
+    disabled = parts.stopped(parts.read_switches(vault))
     companion_off = 'seed/companion' in disabled
     for name in ("beyin", "beyin-doktor", "beyin-guncelle"):
         source = ROOT / "template/.agents/skills" / name / "SKILL.md"
@@ -1889,28 +1866,21 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
             for root in SKILL_ROOTS:
                 add(root + "/skills/" + skill_name + "/SKILL.md", skill_bytes)
     # Seed once; a customized template is never a managed upgrade target.
-    prefs_spec = importlib.util.spec_from_file_location('beyin_install_preferences', ROOT / 'template/.claude/scripts/beyin_v3_preferences.py')
-    prefs_module = importlib.util.module_from_spec(prefs_spec); prefs_spec.loader.exec_module(prefs_module)
-    if ('seed/person-template' not in disabled and prefs_module.read_person_template(vault) == 'seed'
+    preferences = load_module('beyin_install_preferences', ENGINE / 'beyin_v3_preferences.py')
+    if ('seed/person-template' not in disabled and preferences.read_person_template(vault) == 'seed'
             and not person_template_present(vault)):
         add(PERSON_TEMPLATE_PATH, PERSON_TEMPLATE.encode("utf-8"))
-    launcher = ROOT / "template/.claude/scripts/beyin_v3_launchers.py"
-    if launcher.exists():
-        spec = importlib.util.spec_from_file_location("beyin_release_launchers", launcher)
-        module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
-        for name, content in module.plan_launchers(vault, state).items():
-            add(name, content)
-            if name.endswith((".command", ".sh", ".desktop")): modes[name] = 0o755
+    launchers = load_module("beyin_release_launchers", ENGINE / "beyin_v3_launchers.py")
+    for name, content in launchers.plan_launchers(vault, state).items():
+        add(name, content)
+        if name.endswith((".command", ".sh", ".desktop")): modes[name] = 0o755
     # None of these clients reads a hook JSON. Hermes loads plugins from ~/.hermes/plugins: its shim is planned inside
     # the vault, so install and rollback own it, and the user links it once. OpenCode, OMP and Pi load theirs from the
     # vault itself; no global settings are changed.
     for client in ("hermes", "opencode", "omp", "pi"):
-        planner = ROOT / f"template/.claude/scripts/beyin_v3_{client}.py"
-        if planner.exists():
-            spec = importlib.util.spec_from_file_location("beyin_release_" + client, planner)
-            module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
-            for name, content in module.plan_plugin(vault, state).items():
-                add(name, content)
+        planner = load_module("beyin_release_" + client, ENGINE / f"beyin_v3_{client}.py")
+        for name, content in planner.plan_plugin(vault, state).items():
+            add(name, content)
     add(".claude/scripts/beyin_v3_cli.py", (ROOT / "scripts/beyin_v3.py").read_bytes())
     hook = vault / ".claude/scripts/beyin_v3_hook.py"
     kiro_adapter = vault / ".claude/scripts/beyin_v3_kiro.py"
@@ -2373,8 +2343,7 @@ Search notes with `python3 beyin.py context "subject"` (`--list` for many), then
     # never leaves a module beside it without the new one it imports.
     planned = dict(sorted(planned.items(), key=lambda item: 1 if not item[0].startswith('.claude/scripts/')
                           else 2 if item[1] is None else 0 if seen.get(item[0]) is None else 1))
-    spec = importlib.util.spec_from_file_location('beyin_install_transaction', ROOT / 'template/.claude/scripts/beyin_v3_update.py')
-    updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
+    updater = load_module('beyin_install_transaction', ENGINE / 'beyin_v3_update.py')
     # A missing stamp does not make the vault a new one: read as version 0.0.0, it would replace the
     # backup of the previous release.
     installed = manifest["version"] if stamp_target in deleted else updater.current_version(vault)
@@ -2562,12 +2531,10 @@ def package_defaults():
     manifest = json.loads(raw)
     files = manifest.get('files') if isinstance(manifest, dict) else None
     if not isinstance(files, dict): raise ValueError('Invalid extracted package manifest')
-    updater_name = 'template/.claude/scripts/beyin_v3_update.py'
-    updater_path = ROOT / updater_name
-    if digest(updater_path.read_bytes()) != files.get(updater_name):
+    updater_path = ENGINE / 'beyin_v3_update.py'
+    if digest(updater_path.read_bytes()) != files.get('template/.claude/scripts/beyin_v3_update.py'):
         raise ValueError('Extracted updater checksum mismatch')
-    spec = importlib.util.spec_from_file_location('beyin_extract_validator', updater_path)
-    updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
+    updater = load_module('beyin_extract_validator', updater_path)
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, 'w') as output:
         output.writestr('manifest.json', raw)
@@ -2577,7 +2544,7 @@ def package_defaults():
             if path.is_symlink() or not path.resolve().is_relative_to(ROOT.resolve()):
                 raise ValueError('Extracted package path escapes root')
             output.writestr(name, path.read_bytes())
-    for path in (ROOT / 'template/.claude/scripts').glob('beyin_v3*.py'):
+    for path in ENGINE.glob('beyin_v3*.py'):
         if path.relative_to(ROOT).as_posix() not in files:
             raise ValueError('Unlisted extracted runtime module')
     archive.seek(0)
@@ -2592,9 +2559,7 @@ def index_scope(vault, state, add=(), root_add=()):
     `--index-exclude-root-dir` do. Writes nothing. Without added names an invalid file is reported,
     not raised, so a plain --plan is not refused.
     """
-    directory = str(ROOT / 'template/.claude/scripts')
-    sys.path.insert(0, directory)
-    try:
+    with runtime_modules():
         import beyin_v3_index as index_settings
         vault, state = Path(vault).resolve(), Path(state).resolve()
         if add or root_add:
@@ -2605,8 +2570,6 @@ def index_scope(vault, state, add=(), root_add=()):
             names, error, _present = index_settings.read(state, vault)
             root_names, root_error, _root_present = index_settings.read_root(state, vault)
         found = index_settings.sensitive_folders(vault, names + root_names)
-    finally:
-        sys.path.remove(directory)
     report = {}
     if names:
         report['excluded_dirs'] = names
@@ -2644,26 +2607,17 @@ def index_exclusions(vault, state, add, write=False, root_add=()):
 
     write=False only validates: a refused name stops the install before anything is changed.
     """
-    directory = str(ROOT / 'template/.claude/scripts')
-    sys.path.insert(0, directory)
-    try:
+    with runtime_modules():
         import beyin_v3_index as index_settings
         return (index_settings.save if write else index_settings.plan)(
             Path(state).resolve(), Path(vault).resolve(), add, (), root_add)
-    finally:
-        sys.path.remove(directory)
 
 
 def index_root_exclusions(vault, state):
     """The root-only names in <state>/index-root.json; none when the vault never used the list."""
-    directory = str(ROOT / 'template/.claude/scripts')
-    sys.path.insert(0, directory)
-    try:
+    with runtime_modules():
         import beyin_v3_index as index_settings
-        root_names, _error, _present = index_settings.read_root(Path(state).resolve(), Path(vault).resolve())
-        return root_names
-    finally:
-        sys.path.remove(directory)
+        return index_settings.read_root(Path(state).resolve(), Path(vault).resolve())[0]
 
 
 def _junction(path):
@@ -2709,7 +2663,7 @@ def _seed_companion(vault, state):
     return initialize(vault, state)
 
 
-def _finish_resumed_install(vault, state, directory, exclusions, exclude_components, include_components,
+def _finish_resumed_install(vault, state, exclusions, exclude_components, include_components,
                             accept_customized, keep_customized, rebind_state, restore_changed=False):
     """The steps an install takes after its journal, for a journal that recover() finished instead.
 
@@ -2738,11 +2692,8 @@ def _finish_resumed_install(vault, state, directory, exclusions, exclude_compone
     except (OSError, ValueError) as exc:
         # The journal is already finished: reported, not raised over a recovery that succeeded.
         found['exclusions_error'] = str(exc)
-    sys.path.insert(0, str(directory))
-    try:
+    with runtime_modules():
         found['companion'] = _seed_companion(vault, state)
-    finally:
-        sys.path.remove(str(directory))
     skipped = [flag for flag, given in (('--accept-customized-legacy', accept_customized),
                                         ('--keep-customized-legacy', keep_customized),
                                         ('--rebind-state', rebind_state),
@@ -2783,15 +2734,12 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
                         accept_customized=accept_customized, keep_customized=keep_customized,
                         exclude_components=exclude_components, include_components=include_components,
                         rebind_state=rebind_state, restore_changed=restore_changed, restore_deleted=restore_deleted)
-    directory = ROOT / 'template/.claude/scripts'
     if (Path(state).resolve() / 'update-journal.json').exists():
-        spec = importlib.util.spec_from_file_location('beyin_install_recovery', directory / 'beyin_v3_update.py')
-        updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
+        updater = load_module('beyin_install_recovery', ENGINE / 'beyin_v3_update.py')
         pending = updater._read_journal(Path(state).resolve() / 'update-journal.json')
         exclusions = None
         if pending.get('direction') == 'update':
-            spec = importlib.util.spec_from_file_location('beyin_install_exclusions', directory / 'beyin_v3_exclusions.py')
-            exclusions = importlib.util.module_from_spec(spec); spec.loader.exec_module(exclusions)
+            exclusions = load_module('beyin_install_exclusions', ENGINE / 'beyin_v3_exclusions.py')
             # A misspelt component stops the rerun before the journal is touched, as it stops an install.
             exclusions.validate_exclusions([name.replace('\\', '/') for name in (*exclude_components, *include_components)])
         # A stopped rollback may already have taken beyin.py away, and recover refuses a file edited since:
@@ -2801,15 +2749,13 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
         if pending.get('direction') != 'uninstall':
             result = dict(result, install_resumed=True)
             if exclusions is not None:
-                result.update(_finish_resumed_install(vault, state, directory, exclusions, exclude_components,
+                result.update(_finish_resumed_install(vault, state, exclusions, exclude_components,
                                                       include_components, accept_customized, keep_customized,
                                                       rebind_state, restore_changed))
             return result
         # A stopped uninstall is finished first; the install that was asked for runs below.
-    sys.path.insert(0, str(directory))
-    try:
-        spec = importlib.util.spec_from_file_location('beyin_install_migration', directory / 'beyin_v3_migrate.py')
-        module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+    with runtime_modules():
+        module = load_module('beyin_install_migration', ENGINE / 'beyin_v3_migrate.py')
         with module.migration_guard(vault, state) as plan:
             return _install(vault, state, version=version, legacy_hashes=legacy_hashes,
                             legacy_skill_hashes=legacy_skill_hashes, migration=module, migration_plan=plan,
@@ -2817,8 +2763,6 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
                             exclude_components=exclude_components, include_components=include_components,
                             rebind_state=rebind_state, restore_changed=restore_changed,
                             restore_deleted=restore_deleted)
-    finally:
-        sys.path.remove(str(directory))
 
 
 ELEVATED_SHELL_WARNING = (
@@ -3056,9 +3000,7 @@ def main():
         check_folders(args.vault, args.state, args.uninstall)
         # An explicit state path needs no CLI defaults during a regular install.
         if args.state is None or args.reconcile_hooks:
-            spec = importlib.util.spec_from_file_location("beyin_cli_defaults", ROOT / "scripts/beyin_v3.py")
-            defaults = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(defaults)
+            defaults = load_module("beyin_cli_defaults", ROOT / "scripts/beyin_v3.py")
         if args.reconcile_hooks:
             selected_state = args.state
             if selected_state is None:
