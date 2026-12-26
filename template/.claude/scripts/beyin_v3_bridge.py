@@ -1685,17 +1685,38 @@ def install_bridge(vault, state, harness, roots, events=None, context_chars=1500
                 _check_snapshot(path, expected)
 
         check_files()
-        # Settings first: a running plugin reads them on the next event.
-        for path, previous, _, content in files:
-            if previous[1] is None or path.read_bytes() != content.encode('utf-8'):
-                check_files()
-                _backup_file(path)
-                atomic(path, content, before_replace=check_files)
-                new_snapshot = _global_json_snapshot(path)
-                if path.read_bytes() != content.encode('utf-8'):
-                    raise OSError('Global bridge path changed after write')
-                _check_snapshot(path, new_snapshot)
-                snapshots[path] = new_snapshot
+        # Settings first: a running plugin reads them on the next event. Roll back
+        # earlier writes on failure so a partial install never leaves an orphaned
+        # settings file or switches ownership behind a stale plugin module.
+        applied = []
+        try:
+            for path, previous, _, content in files:
+                encoded = content.encode('utf-8')
+                original_bytes = path.read_bytes() if previous[1] is not None else None
+                if previous[1] is None or original_bytes != encoded:
+                    check_files()
+                    _backup_file(path)
+                    atomic(path, content, before_replace=check_files)
+                    new_snapshot = _global_json_snapshot(path)
+                    if path.read_bytes() != encoded:
+                        raise OSError('Global bridge path changed after write')
+                    _check_snapshot(path, new_snapshot)
+                    snapshots[path] = new_snapshot
+                    applied.append((path, original_bytes, encoded, new_snapshot))
+        except (OSError, ValueError):
+            for prev_path, original_bytes, written_bytes, written_snapshot in reversed(applied):
+                try:
+                    if prev_path.is_symlink() or prev_path.read_bytes() != written_bytes:
+                        continue
+                    _check_snapshot(prev_path, written_snapshot)
+                    if original_bytes is None:
+                        remove_file(prev_path, recheck=lambda p=prev_path, s=written_snapshot: _check_snapshot(p, s))
+                    else:
+                        write_file(prev_path, original_bytes, mode=0o600,
+                                   before_replace=lambda _p, p=prev_path, s=written_snapshot: _check_snapshot(p, s))
+                except (OSError, ValueError):
+                    pass
+            raise
         result = {
             'status': 'installed',
             'harness': harness,
@@ -1798,15 +1819,16 @@ def uninstall_bridge(harness, home=None, *, state=None, roots=None, vault=None):
         _check_snapshot(settings_path, snapshot)
         _check_snapshot(target, plugin_snapshot)
         # Preserve foreign or linked files. Scoped removal requires proof from the settings
-        # before removing the adapter even when its managed marker is present.
-        if settings_managed and not settings_path.is_symlink():
-            remove_file(settings_path, recheck=lambda: _check_snapshot(settings_path, snapshot))
+        # before removing the adapter even when its managed marker is present. Remove the
+        # plugin first so a failed removal leaves the ownership record intact for retry.
+        if plugin_managed and not target.is_symlink() and (state is None or settings_managed):
+            remove_file(target, recheck=lambda: _check_snapshot(target, plugin_snapshot))
             removed_count += 1
-            snapshot = (snapshot[0], None)
-        if plugin_managed and not target.is_symlink() and (state is None or removed_count):
+            plugin_snapshot = (plugin_snapshot[0], None)
+        if settings_managed and not settings_path.is_symlink():
             _check_snapshot(settings_path, snapshot)
             _check_snapshot(target, plugin_snapshot)
-            remove_file(target, recheck=lambda: _check_snapshot(target, plugin_snapshot))
+            remove_file(settings_path, recheck=lambda: _check_snapshot(settings_path, snapshot))
             removed_count += 1
         return {
             'status': 'uninstalled', 'harness': harness, 'hook_file': str(target), 'removed_count': removed_count,
