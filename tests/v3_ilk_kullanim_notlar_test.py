@@ -36,8 +36,9 @@ class NotesCase(unittest.TestCase):
         return path
 
     def script(self, path, *args, code=0, payload=None, process=False):
+        """Run from outside the vault, where a write is also checked for secrets."""
         done = as_text((run_python if process else run_here)(
-            path, ['--vault', self.vault, '--state', self.state, *args], self.vault,
+            path, ['--vault', self.vault, '--state', self.state, *args], self.root,
             inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONIOENCODING='utf-8'), payload))
         self.assertEqual(done.returncode, code, done.stdout + done.stderr)
         return done

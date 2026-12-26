@@ -653,8 +653,8 @@ class LeadingGlobalOptionsTest(InstalledCase):
         def terminal():
             sys.stdout.isatty = lambda: True
 
-        def answer(*args):
-            done = self.beyin('--vault', self.vault, *args, prepare=terminal)
+        def answer(*args):  # from outside the vault, where a write is also checked for secrets
+            done = self.beyin('--vault', self.vault, *args, cwd=self.root, prepare=terminal)
             self.assertEqual(done.stderr, '')
             return json.loads(done.stdout)
 
