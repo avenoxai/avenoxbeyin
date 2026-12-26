@@ -5,6 +5,7 @@ Durum: salt okunur jev.json / jev.disabled denetimi; sağlayıcı kimliğine (en
 """
 from datetime import datetime
 import json
+import math
 import os
 from pathlib import Path
 import time
@@ -37,7 +38,14 @@ def _median(values):
 
 
 def _num(value):
-    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
+
+
+def _local_dt(ts):
+    try:
+        return datetime.fromtimestamp(ts)
+    except (ValueError, OverflowError, OSError):
+        return None
 
 
 class DosyaHatasi(Exception):
@@ -59,7 +67,8 @@ def read_calls(state):
             row = json.loads(line)
         except (ValueError, RecursionError):
             continue
-        if isinstance(row, dict) and _num(row.get('at')) is not None and row.get('purpose'):
+        at = _num(row.get('at')) if isinstance(row, dict) else None
+        if at is not None and _local_dt(at) is not None and row.get('purpose'):
             calls.append(row)
     return calls
 
