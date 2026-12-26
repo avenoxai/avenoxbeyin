@@ -1786,13 +1786,28 @@ class Corpus(Permissions):
                                     ", ".join("?" for _ in as_paths), tuple(as_paths)))
         if docs or "/" in link or "\\" in link:
             return docs
-        name = fold(Path(link).name).removesuffix(".md")
+        raw_name = fold(Path(link).name)
+        explicit_suffix = Path(link).suffix.casefold() in NOTE_SUFFIXES
+        name = fold(Path(link).stem) if explicit_suffix else raw_name
         # The dot of "26.12 toplantısı" starts no extension: a note titled "26" is not meant.
         title = Path(link).stem if FILE_SUFFIX.fullmatch(Path(link).suffix.casefold()) else Path(link).name
-        rows = list(self.db.execute("SELECT * FROM docs WHERE fold(title)=fold(?) OR fold(path) LIKE ?",
-                                    (title, "%/" + name + ".md")))
+        if explicit_suffix:
+            suffixes = (Path(link).suffix.casefold(),)
+        else:
+            suffixes = tuple(sorted(NOTE_SUFFIXES))
+        escaped = name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        like_clauses = " OR ".join("fold(path) LIKE ? ESCAPE '\\' OR fold(path) = ?" for _ in suffixes)
+        params = [title]
+        for suffix in suffixes:
+            params.extend(("%/" + escaped + suffix, name + suffix))
+        rows = list(self.db.execute(
+            f"SELECT * FROM docs WHERE fold(title)=fold(?) OR {like_clauses}",
+            tuple(params),
+        ))
         # The file of that name is meant, not another note with the same title.
-        return [row for row in rows if fold(Path(row["path"]).stem) == name] or rows
+        exact = [row for row in rows if (fold(Path(row["path"]).name) == raw_name
+                                         if explicit_suffix else fold(Path(row["path"]).stem) == name)]
+        return exact or rows
 
     def safe_line(self, doc_id, line, session):
         """Preserve plain source text and suppress lines with unverifiable linked provenance."""
@@ -1822,10 +1837,15 @@ class Corpus(Permissions):
         for target in json.loads(doc["links"]):
             for candidate in self._link_targets(doc, target):
                 candidates[candidate["id"]] = (candidate, "linked")
+        def backlink_name(raw_link):
+            parsed = Path(path_link(raw_link))
+            return canonical(parsed.stem if parsed.suffix.casefold() in NOTE_SUFFIXES else parsed.name)
+
         for candidate in self.db.execute("SELECT * FROM docs WHERE links <> '[]' AND id <> ?", (doc_id,)):
             names = {canonical(Path(doc["path"]).stem), canonical(doc["title"])}
-            if any(canonical(Path(path_link(link)).name).removesuffix(".md") in names for link in json.loads(candidate["links"])):
-                for link in json.loads(candidate["links"]):
+            candidate_links = json.loads(candidate["links"])
+            if any(backlink_name(link) in names for link in candidate_links):
+                for link in candidate_links:
                     matches = self._link_targets(candidate, link)
                     if any(target["id"] == doc_id for target in matches):
                         candidates.setdefault(candidate["id"], (candidate, "backlink"))
