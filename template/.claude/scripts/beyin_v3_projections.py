@@ -2186,6 +2186,10 @@ def knowledge_freshness(vault, db, now=None):
         now = time.time()
     from beyin_v3_hygiene import sensitive_source
     vault = Path(vault)
+    excluded = _excluded_dir_keys(db) if db is not None else frozenset()
+    root_excluded = _excluded_root_dir_keys(db) if db is not None else frozenset()
+    if excluded or root_excluded:
+        from beyin_v3_index import path_excluded
     latest_mtime = None
     latest_source = latest_header = None
 
@@ -2201,6 +2205,8 @@ def knowledge_freshness(vault, db, now=None):
             except ValueError:
                 continue
             if not is_distilled_note(relative):
+                continue
+            if (excluded or root_excluded) and path_excluded(relative, excluded, root_excluded):
                 continue
             try:
                 mtime = path.stat().st_mtime
@@ -2222,10 +2228,21 @@ def knowledge_freshness(vault, db, now=None):
                 latest_mtime = mtime
                 latest_source, latest_header = relative, frontmatter
 
-    if latest_header:
-        from beyin_v3_hygiene import private_note
-        if private_note('---' + latest_header + '\n---\n'):
-            latest_source = None  # the date is enough; doctor does not name a private note
+    if latest_source:
+        if latest_header:
+            from beyin_v3_hygiene import private_note
+            if private_note('---' + latest_header + '\n---\n'):
+                latest_source = None  # the date is enough; doctor does not name a private note
+        else:
+            try:
+                with (vault / latest_source).open('rb') as handle:
+                    prefix = handle.read(16)
+            except OSError:
+                latest_source = None
+            else:
+                from beyin_v3_hygiene import note_text
+                if note_text(prefix).startswith(('---\n', '---\r')):
+                    latest_source = None  # unclosed header cannot confirm visibility
 
     total_receipts = 0
     receipts_since = 0
