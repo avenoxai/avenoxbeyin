@@ -3,10 +3,10 @@ Safe: 2,500 to 20,000 inputs per function against fake Windows, macOS and AT-SPI
 Untested: real browsers. Please try Chrome, Opera, Firefox (also a private window) on Windows once. Seen differently: a COM reference that leaked on a failed call is released; a program path over 1,024 characters is read.
 
 diff --git a/template/.claude/scripts/beyin_v3_yakala.py b/template/.claude/scripts/beyin_v3_yakala.py
-index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e05d4b63a2 100644
+index 537202384b1d07881f87476e2a393ffe31b8a0de..d2d1fe5ea4b00c8e7b4af58d040ca527588fea73 100644
 --- a/template/.claude/scripts/beyin_v3_yakala.py
 +++ b/template/.claude/scripts/beyin_v3_yakala.py
-@@ -3377,11 +3377,7 @@ MAC_AX_NODES = 256
+@@ -3381,11 +3381,7 @@ MAC_AX_NODES = 256
  
  
  def _mac_window_cursor(pid, objc, send):
@@ -19,7 +19,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      import ctypes as C
      cg = C.CDLL('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics')
      cf = C.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
-@@ -3438,26 +3434,22 @@ def _mac_identity(front):
+@@ -3442,26 +3438,22 @@ def _mac_identity(front):
  
  def _mac_url(value):
      """An exact absolute provider URL. Do not trim, repair, resolve or add a scheme."""
@@ -56,7 +56,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
  
  
  def _mac_inside(point, rectangle):
-@@ -3468,8 +3460,7 @@ def _mac_inside(point, rectangle):
+@@ -3472,8 +3464,7 @@ def _mac_inside(point, rectangle):
  class _MacAX:
      """Small, read-only ApplicationServices binding, used only in the killable AX child.
  
@@ -66,7 +66,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      """
  
      def __init__(self, pid):
-@@ -3798,9 +3789,8 @@ def _mac_script_result(out, front):
+@@ -3802,9 +3793,8 @@ def _mac_script_result(out, front):
  
  
  def _osascript(script, timeout=2.5, exact=False, args=()):
@@ -78,7 +78,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      if not isinstance(args, (tuple, list)) or any(not isinstance(arg, str) or '\x00' in arg for arg in args):
          return None
      argv, feed = ['/usr/bin/osascript', '-e', script], {'stdin': subprocess.DEVNULL}
-@@ -3821,34 +3811,31 @@ def _osascript(script, timeout=2.5, exact=False, args=()):
+@@ -3825,34 +3815,31 @@ def _osascript(script, timeout=2.5, exact=False, args=()):
          return None
  
  
@@ -127,7 +127,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      if bundle == 'com.apple.finder':
          out = _osascript('tell application "Finder"\nset picked to (selection as alias list)\n'
                           'set out to (count of picked) as text\nrepeat with f in picked\n'
-@@ -3862,10 +3849,8 @@ def mac_context(front=None, timeout=MAC_BROWSER_TIMEOUT):
+@@ -3866,10 +3853,8 @@ def mac_context(front=None, timeout=MAC_BROWSER_TIMEOUT):
  def _finder_selection(out):
      """Absolute paths of the Finder script's output; [] unless every selected item is accounted for.
  
@@ -140,7 +140,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      """
      if not isinstance(out, str) or not out:
          return []
-@@ -3899,56 +3884,55 @@ def windows_context(read_url=True):
+@@ -3903,56 +3888,55 @@ def windows_context(read_url=True):
      import ctypes
      from ctypes import wintypes
      try:
@@ -227,7 +227,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
  ADDRESS_TIMEOUT = 1.0  # seconds; a cold first read takes ~0.5 s, a hung browser must not hold the listener longer
  
  
-@@ -3971,77 +3955,106 @@ def _uia_types():
+@@ -3975,77 +3959,106 @@ def _uia_types():
          _fields_ = [('vt', ctypes.c_ushort), ('r1', ctypes.c_ushort), ('r2', ctypes.c_ushort), ('r3', ctypes.c_ushort),
                      ('v1', ctypes.c_void_p), ('v2', ctypes.c_void_p)]
  
@@ -399,7 +399,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
  
  
  POST_PERMALINKS = (
-@@ -4071,8 +4084,7 @@ POST_SITES = ('x.com', 'twitter.com', 'instagram.com')
+@@ -4075,8 +4088,7 @@ POST_SITES = ('x.com', 'twitter.com', 'instagram.com')
  def _post_site(url):
      """True when the committed page itself is X/Twitter or Instagram.
  
@@ -409,7 +409,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      """
      try:
          host = (urlparse(url or '').hostname or '').lower().rstrip('.')
-@@ -4084,8 +4096,8 @@ def _post_site(url):
+@@ -4088,8 +4100,8 @@ def _post_site(url):
  def _post_title(post, article, link=''):
      """A short card title for a post read from its article.
  
@@ -420,7 +420,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      """
      text = re.sub(r'\s+', ' ', article or '').strip()
      link = re.sub(r'\s+', ' ', link or '').strip()
-@@ -4094,10 +4106,9 @@ def _post_title(post, article, link=''):
+@@ -4098,10 +4110,9 @@ def _post_title(post, article, link=''):
          at = text.find(link)
          mention = re.search(r'@' + re.escape(handle.group(1)) + r'(?![A-Za-z0-9_])', text, re.I)
          if mention:
@@ -434,7 +434,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
              after = text.find(link, mention.end())
              header = after >= 0 and not text[mention.end():after].strip(' ·')
              if header or not 0 < at < mention.start():
-@@ -4108,23 +4119,19 @@ def _post_title(post, article, link=''):
+@@ -4112,23 +4123,19 @@ def _post_title(post, article, link=''):
      return text[:200]
  
  
@@ -464,7 +464,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      user32 = ctypes.WinDLL('user32')
      try:
          user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
-@@ -4141,139 +4148,54 @@ def _uia_link_at_cursor(window, at=None, limit=4000, root=None, posts=False):
+@@ -4145,139 +4152,54 @@ def _uia_link_at_cursor(window, at=None, limit=4000, root=None, posts=False):
      under = user32.WindowFromPoint(point)
      if not under or user32.GetAncestor(under, 2) != window:  # GA_ROOT: the pointer must be over this window
          return None
@@ -639,7 +639,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
  
  
  def _opera_renderer(window):
-@@ -4320,7 +4242,6 @@ def _opera_renderer(window):
+@@ -4324,7 +4246,6 @@ def _opera_renderer(window):
      return found[0], owner.value
  
  
@@ -647,7 +647,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
  def _opera_url(value):
      """Opera's document/link provider must supply an explicit public HTTP(S) URL."""
      if not isinstance(value, str) or not re.match(r'https?://', value, re.I):
-@@ -4334,8 +4255,7 @@ def _opera_url(value):
+@@ -4338,8 +4259,7 @@ def _opera_url(value):
  def _msaa_document(window):
      """Committed renderer document only: MSAA CHILDID_SELF, never editable address text.
  
@@ -657,7 +657,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      """
      import ctypes as C
      from ctypes import wintypes as W
-@@ -4395,51 +4315,22 @@ OPERA_TIMEOUT = 1.8  # the reader process start, the warm-up and the bracketing
+@@ -4399,51 +4319,22 @@ OPERA_TIMEOUT = 1.8  # the reader process start, the warm-up and the bracketing
  
  
  def _uia_touch(window):
@@ -718,7 +718,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      """
      identity = _opera_renderer(window)
      if not identity:
-@@ -4461,8 +4352,7 @@ def _opera_snapshot(window, at=None):
+@@ -4465,8 +4356,7 @@ def _opera_snapshot(window, at=None):
      posts = _post_site(first['value'])
      try:
          hovered = _uia_link_at_cursor(window, at, root=identity[0], posts=posts) or {}
@@ -728,7 +728,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
          if hovered and _uia_link_at_cursor(window, at, root=identity[0], posts=posts) != hovered:
              hovered = {}
      except Exception:
-@@ -4481,20 +4371,11 @@ def _opera_snapshot(window, at=None):
+@@ -4485,20 +4375,11 @@ def _opera_snapshot(window, at=None):
      return result
  
  
@@ -751,7 +751,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      user.GetForegroundWindow.restype = C.c_void_p
      for method in ('IsWindow', 'IsHungAppWindow'):
          getattr(user, method).argtypes = [C.c_void_p]
-@@ -4502,12 +4383,7 @@ def _win_document_identity(window, app):
+@@ -4506,12 +4387,7 @@ def _win_document_identity(window, app):
      user.GetClassNameW.argtypes = [C.c_void_p, C.c_wchar_p, C.c_int32]
      user.GetWindowThreadProcessId.argtypes = [C.c_void_p, C.POINTER(C.c_uint32)]
      user.GetWindowThreadProcessId.restype = C.c_uint32
@@ -765,7 +765,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
          return None
      name, pid = C.create_unicode_buffer(256), C.c_uint32()
      user.GetClassNameW(window, name, len(name))
-@@ -4515,22 +4391,13 @@ def _win_document_identity(window, app):
+@@ -4519,22 +4395,13 @@ def _win_document_identity(window, app):
          return None
      if not user.GetWindowThreadProcessId(window, C.byref(pid)) or not pid.value:
          return None
@@ -794,7 +794,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
  
  
  def _win_msaa_types(pointer_type=None):
-@@ -4539,9 +4406,6 @@ def _win_msaa_types(pointer_type=None):
+@@ -4543,9 +4410,6 @@ def _win_msaa_types(pointer_type=None):
      from types import SimpleNamespace
      pointer_type = pointer_type or C.c_void_p
  
@@ -804,7 +804,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      class RECORD(C.Structure):
          _fields_ = [('v1', pointer_type), ('v2', pointer_type)]
  
-@@ -4558,20 +4422,19 @@ def _win_msaa_types(pointer_type=None):
+@@ -4562,20 +4426,19 @@ def _win_msaa_types(pointer_type=None):
      class POINT(C.Structure):
          _fields_ = [('x', C.c_int32), ('y', C.c_int32)]
  
@@ -828,7 +828,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
          self.owned, self.identities = [], {}
          self.ole, self.auto, self.access = C.WinDLL('ole32'), C.WinDLL('oleaut32'), C.WinDLL('oleacc')
          self.ole.CoInitializeEx.argtypes, self.ole.CoInitializeEx.restype = [C.c_void_p, C.c_uint32], C.c_int32
-@@ -4579,14 +4442,14 @@ class _WindowsMSAA:
+@@ -4583,14 +4446,14 @@ class _WindowsMSAA:
          self.auto.VariantClear.argtypes, self.auto.VariantClear.restype = [C.POINTER(self.T.VARIANT)], C.c_int32
          self.auto.SysFreeString.argtypes, self.auto.SysFreeString.restype = [C.c_void_p], None
          self.auto.SysStringLen.argtypes, self.auto.SysStringLen.restype = [C.c_void_p], C.c_uint32
@@ -846,7 +846,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
          self.started = self.ole.CoInitializeEx(None, 0)
          if self.started < 0:
              raise OSError('msaa-init')
-@@ -4612,7 +4475,7 @@ class _WindowsMSAA:
+@@ -4616,7 +4479,7 @@ class _WindowsMSAA:
          C = self.C
          obj = self._output()
          hr = _com_call(dispatch, 0, C.byref(iid or self.iid), C.byref(obj),
@@ -855,7 +855,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
          if hr != 0 or not obj:
              raise OSError('msaa-interface')
          return obj
-@@ -4731,8 +4594,7 @@ def _gecko_ordinary_window(title, app):
+@@ -4735,8 +4598,7 @@ def _gecko_ordinary_window(title, app):
  def _gecko_sight(provider, node):
      """One read of a visible document: (address, title, rectangle), or None.
  
@@ -865,7 +865,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      """
      if provider.integer(node, 13) != 15 or provider.integer(node, 14) & (0x800 | 0x8000 | 0x10000):
          return None  # not a DOCUMENT, or BUSY, INVISIBLE, OFFSCREEN
-@@ -4818,7 +4680,7 @@ def _gecko_hover(provider, target, at):
+@@ -4822,7 +4684,7 @@ def _gecko_hover(provider, target, at):
  def _gecko_snapshot(window, app, at=None):
      """Two document selections bracket two hit-tests, all inside the existing reader deadline."""
      identity = _win_document_identity(window, app)
@@ -874,7 +874,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
          return {}
      provider = _WindowsMSAA()
      try:
-@@ -4853,30 +4715,28 @@ def _document_browser_snapshot(window, app, at=None):
+@@ -4857,30 +4719,28 @@ def _document_browser_snapshot(window, app, at=None):
      if app in WIN_GECKO:
          return _gecko_snapshot(window, app, at)
      identity = _win_document_identity(window, app)
@@ -916,7 +916,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      """
      if _win_foreground({'hwnd': window}) != window:
          return None
-@@ -4902,10 +4762,8 @@ def _chromium_committed_url(window, class_name):
+@@ -4906,10 +4766,8 @@ def _chromium_committed_url(window, class_name):
      if not value:
          return None
      displayed = value.partition('://')[2]
@@ -929,7 +929,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      document = urlparse(value)
      root_slash = document.path == '/' and not document.query and not document.fragment
      shown = (displayed, displayed[4:]) if displayed.startswith('www.') else (displayed,)
-@@ -4921,11 +4779,10 @@ def tab_url(value):
+@@ -4925,11 +4783,10 @@ def tab_url(value):
      return _opera_url(value.strip()) if isinstance(value, str) else None
  
  
@@ -943,7 +943,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
          return None
      try:
          import ctypes
-@@ -4935,48 +4792,34 @@ def windows_browser_url(window, app, timeout=None, cancel=None):
+@@ -4939,48 +4796,34 @@ def windows_browser_url(window, app, timeout=None, cancel=None):
              return None
      except AttributeError:
          pass
@@ -1010,7 +1010,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
  
  
  WIN_BROWSERS = {'opera': 'Opera', 'chrome': 'Google Chrome', 'msedge': 'Microsoft Edge', 'brave': 'Brave',
-@@ -4989,26 +4832,21 @@ def _win_browser(app):
+@@ -4993,26 +4836,21 @@ def _win_browser(app):
      return next((key for key in WIN_BROWSERS if name == key or name.startswith(key + '_') or name.startswith(key + '-')), None)
  
  
@@ -1041,7 +1041,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      front = user32.GetForegroundWindow() or 0
      if context.get('hwnd'):
          if front != context['hwnd']:
-@@ -5047,13 +4885,12 @@ def windows_enrich(context, cancel=None):
+@@ -5051,13 +4889,12 @@ def windows_enrich(context, cancel=None):
      app = context.get('uygulama')
      if context.get('dosyalar') or not _win_browser(app):
          return context
@@ -1059,7 +1059,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
          context['url'] = _opera_url(snapshot.get('value'))
          hovered = _opera_url(snapshot.get('hover_value'))
          hovered_title = re.sub(r'\s+', ' ', str(snapshot.get('hover_name') or '')).strip() or None
-@@ -5067,7 +4904,7 @@ def windows_enrich(context, cancel=None):
+@@ -5071,7 +4908,7 @@ def windows_enrich(context, cancel=None):
                                                            posts=_post_site(context.get('url')))
          except Exception:
              hovered = hovered_title = None
@@ -1068,7 +1068,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      if hovered and hovered != context.get('url'):
          context['url_imlec'], context['baslik_imlec'] = hovered, hovered_title
      if quote and quote not in (hovered, context.get('url')):
-@@ -5084,18 +4921,11 @@ def windows_enrich(context, cancel=None):
+@@ -5088,18 +4925,11 @@ def windows_enrich(context, cancel=None):
                  context.pop(key, None)
          elif context.get('url'):
              context['baslik'] = title
@@ -1089,7 +1089,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
  def _win_window_png(hwnd):
      """The window's rendered pixels as (PNG, width, height), or None. Per-monitor DPI so the frame is exact."""
      import ctypes
-@@ -5164,7 +4994,7 @@ def _win_window_png(hwnd):
+@@ -5168,7 +4998,7 @@ def _win_window_png(hwnd):
              user32.SetThreadDpiAwarenessContext(previous)
  
  
@@ -1098,7 +1098,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      """WGC then PrintWindow, never a desktop rectangle. All native waits live in disposable children."""
      folder = None
      try:
-@@ -5183,9 +5013,8 @@ def window_image(context, at=None, cancel=None):
+@@ -5187,9 +5017,8 @@ def window_image(context, at=None, cancel=None):
                  continue
              if _win_foreground(context) != hwnd or (cancel and cancel.is_set()):
                  return None
@@ -1109,7 +1109,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
              path.write_bytes(raw[:info[2]])
              method = 'WGC' if kind == 'wgc' else 'PrintWindow'
              return dict(path=str(path), folder=folder, width=info[0], height=info[1], age=None,
-@@ -5277,14 +5106,12 @@ def windows_sources(context, clip, fresh, image=None, shot=None):
+@@ -5281,14 +5110,12 @@ def windows_sources(context, clip, fresh, image=None, shot=None):
                                            for source in sources):
              return
          if value:
@@ -1127,7 +1127,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      add('url', hovered, 'İmlecin altındaki bağlantı', True, 'i', context.get('baslik_imlec'))
      add('url', page, 'Etkin sayfa', not hovered, 's', context.get('baslik'))
      add('url', context.get('url_alinti'), 'Alıntılanan gönderi', False, 'a')
-@@ -5295,20 +5122,17 @@ def windows_sources(context, clip, fresh, image=None, shot=None):
+@@ -5299,20 +5126,17 @@ def windows_sources(context, clip, fresh, image=None, shot=None):
      elif same and fresh:
          same['clipboard'] = True  # the copied link is this source, whatever its position
      if clip and not copied_url and fresh:
@@ -1151,7 +1151,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      return sources
  
  
-@@ -5364,12 +5188,9 @@ def _source_shortcut(event):
+@@ -5368,12 +5192,9 @@ def _source_shortcut(event):
  def _typed_char(char, keysym_num, windows=None):
      """The character a Windows key press really typed when Tk delivered it as '?', else None (#994).
  
@@ -1167,7 +1167,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      """
      if not (os.name == 'nt' if windows is None else windows) or char != '?':
          return None
-@@ -5393,11 +5214,7 @@ def _source_row_layout(count, room):
+@@ -5397,11 +5218,7 @@ def _source_row_layout(count, room):
  
  
  def _source_list_heights(content_height, room):
@@ -1180,7 +1180,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      return min(content_height, room) + 2, content_height + 2
  
  
-@@ -5408,8 +5225,7 @@ CHECK_BOX, CHECK_BOX_CHECKED = '\ue739', '\ue73d'  # Checkbox, CheckboxComposite
+@@ -5412,8 +5229,7 @@ CHECK_BOX, CHECK_BOX_CHECKED = '\ue739', '\ue73d'  # Checkbox, CheckboxComposite
  def _check_glyph_font(families, windows=None):
      """The Windows icon font that draws a check box, or None.
  
@@ -1190,7 +1190,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      """
      if not (os.name == 'nt' if windows is None else windows):
          return None
-@@ -5419,8 +5235,7 @@ def _check_glyph_font(families, windows=None):
+@@ -5423,8 +5239,7 @@ def _check_glyph_font(families, windows=None):
  def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt', entry=None, reveal=None, layout=(58, 8)):
      """Independent source cards with a check box and a shortcut badge; consume shortcuts before Entry's class bindings.
  
@@ -1200,7 +1200,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      """
      import tkinter.font as tkfont
      tiles, shortcuts = [], {}
-@@ -5452,7 +5267,6 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
+@@ -5456,7 +5271,6 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
      for index, source in enumerate(sources):
          middle = y + height / 2
          card = _round_rect(canvas, pad, y, width - pad, y + height, 12, fill=P['card'], outline=P['card_line'])
@@ -1208,7 +1208,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
          cx = pad + 18 + mark
          if icons:
              fill = canvas.create_text(cx, middle, text=CHECK_BOX_CHECKED, font=(icons, 15), fill=P['accent'], state='hidden')
-@@ -5472,11 +5286,10 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
+@@ -5476,11 +5290,10 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
              right -= badge_w + 14
          picture = source.get('image')
          thumb = _image_thumb(root, picture, (56, height - 16 if compact else 38)) if picture else None
@@ -1221,7 +1221,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
              right -= thumb.width() + 12
          # A link shows the address itself, so what will be saved can be checked before Enter.
          value = source['value'] if source['kind'] == 'url' else (source.get('title') or source['value'])
-@@ -5511,7 +5324,7 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
+@@ -5515,7 +5328,7 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
              tile['hover'] = entered
              canvas.configure(cursor='hand2' if entered else '')
              paint()
@@ -1230,7 +1230,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
              if item is None:
                  continue
              canvas.tag_bind(item, '<Button-1>', toggle)
-@@ -5569,8 +5382,7 @@ def _recall_process_alive(proc):
+@@ -5573,8 +5386,7 @@ def _recall_process_alive(proc):
  def _recall_starting(data, now=None):
      """Whether the side-by-side Hatırla launched last is still coming up: alive, window never seen, in grace.
  
@@ -1240,7 +1240,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      """
      started = data.get('_recall_started')
      if data.get('_recall_seen') or not isinstance(started, (int, float)):
-@@ -5580,6 +5392,17 @@ def _recall_starting(data, now=None):
+@@ -5584,6 +5396,17 @@ def _recall_starting(data, now=None):
      return (time.monotonic() if now is None else now) - started < RECALL_STARTUP_GRACE
  
  
@@ -1258,7 +1258,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
  def _find_recall_window(pid, user32=None, *, configure=True):
      """Return the HWND of our visible Hatırla Tk window owned by `pid` on Windows, or None."""
      if type(pid) is not int or pid <= 0:
-@@ -5588,28 +5411,19 @@ def _find_recall_window(pid, user32=None, *, configure=True):
+@@ -5592,28 +5415,19 @@ def _find_recall_window(pid, user32=None, *, configure=True):
          import ctypes
          if user32 is None:
              user32 = ctypes.WinDLL('user32')
@@ -1291,7 +1291,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
              if actual.value == pid:
                  return hwnd
          return None
-@@ -5620,11 +5434,8 @@ def _find_recall_window(pid, user32=None, *, configure=True):
+@@ -5624,11 +5438,8 @@ def _find_recall_window(pid, user32=None, *, configure=True):
  def _focus_existing_recall(pid):
      """Bring our already-open Hatırla window to the foreground on Windows; return its HWND or None.
  
@@ -1304,7 +1304,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      hwnd = None
      try:
          import ctypes
-@@ -5632,12 +5443,10 @@ def _focus_existing_recall(pid):
+@@ -5636,12 +5447,10 @@ def _focus_existing_recall(pid):
          hwnd = _find_recall_window(pid, user32)
          if not hwnd:
              return None
@@ -1321,7 +1321,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
          user32.SetForegroundWindow.argtypes, user32.SetForegroundWindow.restype = [ctypes.c_void_p], ctypes.c_int
          user32.SetForegroundWindow(hwnd)
      except (AttributeError, OSError, TypeError, ValueError):
-@@ -5650,18 +5459,16 @@ def _escape_own_windows(root, user32=None, *, configure=True):
+@@ -5654,18 +5463,16 @@ def _escape_own_windows(root, user32=None, *, configure=True):
      data = getattr(root, '__dict__', {})
      handles = set(data.get('_preview_windows') or ())
      if data.get('_recall_side_active'):
@@ -1343,7 +1343,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      try:
          vals = (root.winfo_rootx(), root.winfo_rooty(), root.winfo_width(), root.winfo_height())
          if all(type(v) is int for v in vals) and vals[2] > 0 and vals[3] > 0:
-@@ -5672,9 +5479,7 @@ def _recall_side_env(root, tcl_error=()):
+@@ -5676,9 +5483,7 @@ def _recall_side_env(root, tcl_error=()):
          hwnd = _win_hwnd(root)
          if type(hwnd) is int and hwnd > 0:
              env['BEYIN_HATIRLA_YAKALA_HWND'] = str(hwnd)
@@ -1354,7 +1354,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      except errors:
          pass
      return env
-@@ -5683,9 +5488,8 @@ def _recall_side_env(root, tcl_error=()):
+@@ -5687,9 +5492,8 @@ def _recall_side_env(root, tcl_error=()):
  def _win_escape_modified(event):
      """Whether an Esc that reached the popup carries Shift, Ctrl, Alt or Win: the hook's rule for Tk.
  
@@ -1366,7 +1366,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      """
      if getattr(event, 'state', 0) & 0x20005:
          return True
-@@ -5701,8 +5505,7 @@ def _win_escape_modified(event):
+@@ -5705,8 +5509,7 @@ def _win_escape_modified(event):
  def _win_escape_guard(root, popup, source, dismiss):
      """Esc closes the open popup wherever the keyboard focus went, until the popup closes.
  
@@ -1376,7 +1376,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      """
      import ctypes
      user32 = ctypes.WinDLL('user32', use_last_error=True)
-@@ -5713,15 +5516,7 @@ def _win_escape_guard(root, popup, source, dismiss):
+@@ -5717,15 +5520,7 @@ def _win_escape_guard(root, popup, source, dismiss):
      user32.UnhookWindowsHookEx.argtypes = [handle]
      user32.GetForegroundWindow.restype = handle
      user32.GetAsyncKeyState.argtypes, user32.GetAsyncKeyState.restype = [ctypes.c_int], ctypes.c_short
@@ -1393,7 +1393,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      pressed, hook = threading.Event(), None
      active = {'on': True}
      modifiers = set()
-@@ -6215,11 +6010,11 @@ def _linux_document(api, frame, attribute):
+@@ -6219,11 +6014,11 @@ def _linux_document(api, frame, attribute):
      return node, url, title, rect
  
  
@@ -1407,7 +1407,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      for _ in range(32):
          if node in seen or not _linux_visible(api.states(node)) or not _linux_contains(api.rect(node), point):
              return None
-@@ -6307,25 +6102,24 @@ def _linux_reader_main(kind):
+@@ -6311,25 +6106,24 @@ def _linux_reader_main(kind):
      return 0
  
  
@@ -1441,7 +1441,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      return context
  
  
-@@ -6395,8 +6189,8 @@ def _tk_clipboard_targets(root):
+@@ -6399,8 +6193,8 @@ def _tk_clipboard_targets(root):
  def _clipboard_concealed(root=None):
      """True when the macOS or Linux clipboard carries a password manager's "do not capture" marker.
  
@@ -1452,7 +1452,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      """
      if sys.platform == 'darwin':
          return bool(MAC_CONCEALED_TYPES & _mac_pasteboard_types())
-@@ -6407,13 +6201,8 @@ def _clipboard_concealed(root=None):
+@@ -6411,13 +6205,8 @@ def _clipboard_concealed(root=None):
      return False
  
  
@@ -1468,7 +1468,7 @@ index da3f78c47b84758a55438de920356fc51eacec7f..64a6c0fa6bb2a12cea93746500daa0e0
      if not targets:
          return None
      read, offered = targets
-@@ -6422,7 +6211,7 @@ def _linux_clipboard_files(targets=None):
+@@ -6426,7 +6215,7 @@ def _linux_clipboard_files(targets=None):
          return None
      # One URI per line (CRLF in text/uri-list); a URI is percent-encoded, so no other separator counts.
      lines = [line.strip(' \t') for line in re.split(r'\r?\n', _tool_text(read + [kind]))]

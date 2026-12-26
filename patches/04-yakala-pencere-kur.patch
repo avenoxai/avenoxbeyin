@@ -3,10 +3,10 @@ Safe: 2,000 to 20,000 inputs per function (820 for the pipe) without a differenc
 Untested: real Windows and macOS (GDI+, COM, clipboard, hooks, shortcuts ran against fakes). Run the Windows and macOS CI.
 
 diff --git a/template/.claude/scripts/beyin_v3_yakala.py b/template/.claude/scripts/beyin_v3_yakala.py
-index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e0da4c75d 100644
+index 866cf8ceb99c103f7e17d1610f03e2b6330e7b4d..04d266d5fe4cf656fc5811bffffa6ecea6e6c802 100644
 --- a/template/.claude/scripts/beyin_v3_yakala.py
 +++ b/template/.claude/scripts/beyin_v3_yakala.py
-@@ -6295,9 +6295,7 @@ KIND_LABEL = {'youtube': 'VİDEO', 'x': 'TWEET', 'mail': 'MAİL', 'github': 'REP
+@@ -6299,9 +6299,7 @@ KIND_LABEL = {'youtube': 'VİDEO', 'x': 'TWEET', 'mail': 'MAİL', 'github': 'REP
  def _aa_round_rect_rows(w, h, r, fill, outline, width, bg):
      """Rows of '#rrggbb' strings for an anti-aliased rounded rectangle, pre-blended over `bg`.
  
@@ -17,7 +17,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      """
      hexrgb = lambda c: tuple(int(c.lstrip('#')[k:k + 2], 16) for k in (0, 2, 4))
      B, F, O = hexrgb(bg), hexrgb(fill), hexrgb(outline)
-@@ -6341,11 +6339,7 @@ def _aa_round_rect(canvas, w, h, r, fill, outline, width, bg):
+@@ -6345,11 +6343,7 @@ def _aa_round_rect(canvas, w, h, r, fill, outline, width, bg):
  
  
  def _win_dwm(hwnd):
@@ -30,7 +30,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      import ctypes as C
      try:
          dwm = C.WinDLL('dwmapi')
-@@ -6361,121 +6355,70 @@ def _win_dwm(hwnd):
+@@ -6365,121 +6359,70 @@ def _win_dwm(hwnd):
  def _win_resize_png(data, width, height):
      """PNG bytes scaled to width x height with GDI+ high-quality bicubic, as PNG bytes; None on any failure.
  
@@ -200,7 +200,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      try:
          with open(picture['path'], 'rb') as stream:
              data = stream.read(IMAGE_LIMIT + 1)
-@@ -6498,12 +6441,17 @@ def _preview_fit(width, height, room_w, room_h):
+@@ -6502,12 +6445,17 @@ def _preview_fit(width, height, room_w, room_h):
  def _preview_photo(root, picture, scale):
      """A PhotoImage of the picture at `scale`, or None; kept on the picture, so reopening it is instant.
  
@@ -221,7 +221,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      cached = picture.get('preview')
      if cached and cached[0] == scale:
          return cached[1]
-@@ -6516,21 +6464,15 @@ def _preview_photo(root, picture, scale):
+@@ -6520,21 +6468,15 @@ def _preview_photo(root, picture, scale):
          small = _win_resize_png(data, width, height)
          info = png_info(small)
          if info and info[:2] == (width, height):
@@ -249,7 +249,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
              width, height = max(1, int(fw * scale)), max(1, int(fh * scale))
              best = (1, max(2, -(-fw // width), -(-fh // height)))
              for up in (2, 3):
-@@ -6540,15 +6482,14 @@ def _preview_photo(root, picture, scale):
+@@ -6544,15 +6486,14 @@ def _preview_photo(root, picture, scale):
                  if up / down > best[0] / best[1]:
                      best = (up, down)
              up, down = best
@@ -267,7 +267,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      The preview windows are listed on `root._preview_windows` so the global Esc guard leaves them alone.
      """
      import tkinter as tk
-@@ -6558,7 +6499,7 @@ def _image_preview(root, picture, entry=None):
+@@ -6562,7 +6503,7 @@ def _image_preview(root, picture, entry=None):
          try:
              work = _win_monitor(_win_hwnd(root))
          except (AttributeError, OSError, tk.TclError):
@@ -276,7 +276,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      L, T, R, B = work or (0, 0, root.winfo_screenwidth(), root.winfo_screenheight())
      MW, MH = R - L, B - T
      width, height = picture.get('width') or 1, picture.get('height') or 1
-@@ -6605,9 +6546,7 @@ def _image_preview(root, picture, entry=None):
+@@ -6609,9 +6550,7 @@ def _image_preview(root, picture, entry=None):
          return 'break'
      for win in (dim, view):
          win.bind('<Escape>', close)
@@ -287,7 +287,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      dim.bind('<Button-1>', close)
      canvas.bind('<Button-1>', close)
      view.update_idletasks()
-@@ -6708,11 +6647,9 @@ def _fit(canvas, text, font, width):
+@@ -6712,11 +6651,9 @@ def _fit(canvas, text, font, width):
      return text[:low].rstrip() + '…'
  
  
@@ -301,7 +301,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
  IMAGE_PIXEL_LIMIT = 16_777_216  # decoded pixels, checked before any Tk decode
  IMAGE_LIMIT = 64 * 1024 * 1024  # bytes taken from the clipboard; two 4K screens side by side fit as a bitmap
  PNG_MAGIC = b'\x89PNG\r\n\x1a\n'
-@@ -6759,10 +6696,8 @@ def _png_chunk(kind, body):
+@@ -6763,10 +6700,8 @@ def _png_chunk(kind, body):
  def dib_to_png(data, level=2):
      """Packed DIB (CF_DIB: header, optional masks and colour table, pixels) -> (PNG bytes, width, height).
  
@@ -314,7 +314,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      """
      import struct
      import zlib
-@@ -6808,14 +6743,12 @@ def snip_path(text):
+@@ -6812,14 +6747,12 @@ def snip_path(text):
      return text if SNIP_TEMP.fullmatch(text.replace('\\', '/')) else None
  
  
@@ -334,7 +334,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      """
      import ctypes
      from ctypes import wintypes
-@@ -6828,23 +6761,23 @@ def _win_clipboard_payload(limit=IMAGE_LIMIT, tries=6, snapshot=False):
+@@ -6832,23 +6765,23 @@ def _win_clipboard_payload(limit=IMAGE_LIMIT, tries=6, snapshot=False):
      kernel32.GlobalSize.argtypes, kernel32.GlobalSize.restype = [wintypes.HGLOBAL], ctypes.c_size_t
      kernel32.GlobalLock.argtypes, kernel32.GlobalLock.restype = [wintypes.HGLOBAL], wintypes.LPVOID
      kernel32.GlobalUnlock.argtypes, kernel32.GlobalUnlock.restype = [wintypes.HGLOBAL], wintypes.BOOL
@@ -367,7 +367,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
          if not pointer:
              return None
          try:
-@@ -6852,64 +6785,56 @@ def _win_clipboard_payload(limit=IMAGE_LIMIT, tries=6, snapshot=False):
+@@ -6856,64 +6789,56 @@ def _win_clipboard_payload(limit=IMAGE_LIMIT, tries=6, snapshot=False):
          finally:
              kernel32.GlobalUnlock(handle)
  
@@ -473,7 +473,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      finally:
          user32.CloseClipboard()
      return found
-@@ -6955,28 +6880,19 @@ def _linux_image_payload(limit=IMAGE_LIMIT):
+@@ -6959,28 +6884,19 @@ def _linux_image_payload(limit=IMAGE_LIMIT):
  
  
  def _clipboard_payload():
@@ -509,7 +509,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      """
      folder = None
      try:
-@@ -6986,83 +6902,56 @@ def clipboard_image(clip, context, at=None, payload=None, offered=False):
+@@ -6990,83 +6906,56 @@ def clipboard_image(clip, context, at=None, payload=None, offered=False):
          payload = payload if payload is not None else _clipboard_payload()
          if not payload or not payload.get('image'):
              return None
@@ -624,7 +624,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      items = [_round_rect(canvas, pad, y, width - pad, y + height, 12, fill=P['card'], outline=P['card_line'])]
      right = width - pad - 16
      thumb = _image_thumb(root, image)
-@@ -7070,17 +6959,14 @@ def _image_card(canvas, root, image, y, width, pad, changed):
+@@ -7074,17 +6963,14 @@ def _image_card(canvas, root, image, y, width, pad, changed):
          image['thumb'] = thumb  # Tk drops a picture nothing refers to
          items.append(canvas.create_image(right, y + height / 2, image=thumb, anchor='e'))
          right -= thumb.width() + 14
@@ -646,7 +646,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
          canvas.itemconfigure(chip, fill=P['chip'] if on else P['key'], outline='' if on else P['key_line'])
          canvas.itemconfigure(label, fill=P['chip_text'] if on else P['muted'])
          canvas.itemconfigure(headline, text=_fit(canvas, first, _font(14, 'bold'), right - text_x), fill=P['text'] if on else P['muted'])
-@@ -7126,11 +7012,7 @@ CLIP_CUT = '\n\n[Pano metni 1 MB sınırında kesildi.]'
+@@ -7130,11 +7016,7 @@ CLIP_CUT = '\n\n[Pano metni 1 MB sınırında kesildi.]'
  
  
  def _tool_text(command):
@@ -659,7 +659,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      try:
          result = subprocess.run(command, capture_output=True, timeout=CLIP_TIMEOUT, stdin=subprocess.DEVNULL)
      except (OSError, subprocess.SubprocessError):
-@@ -7142,13 +7024,9 @@ def _tool_text(command):
+@@ -7146,13 +7028,9 @@ def _tool_text(command):
  
  
  def _wl_paste():
@@ -675,7 +675,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      return _tool_text([tool, '--no-newline', '--type', 'text']) if tool else None
  
  
-@@ -7166,7 +7044,7 @@ def _clipboard(root):
+@@ -7170,7 +7048,7 @@ def _clipboard(root):
  
  
  def _clipboard_warning():
@@ -684,7 +684,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      if sys.platform.startswith('linux') and os.environ.get('WAYLAND_DISPLAY') and not _which('wl-paste'):
          return 'Wayland panosu icin wl-paste yok; baglanti/metin gelmeyebilir. wl-clipboard kur.'
      return None
-@@ -7177,10 +7055,7 @@ def _empty_capture_hint(vault, state=None):
+@@ -7181,10 +7059,7 @@ def _empty_capture_hint(vault, state=None):
  
  
  def _hotkey_hint(vault, state=None):
@@ -696,7 +696,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      return (label + ' ile her yerden açılır') if label else 'İkinci beynine kaydedilir'
  
  
-@@ -7198,9 +7073,8 @@ def popup(vault, context=None, state=None, root=None, session=None):
+@@ -7202,9 +7077,8 @@ def popup(vault, context=None, state=None, root=None, session=None):
          import tkinter as tk
      except ImportError:
          return _popup_fallback(vault, context, state)
@@ -708,7 +708,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      capture_id = session.capture_id if session else (secrets.token_hex(16) if windows else None)
      if root is None:
          if windows:
-@@ -7209,9 +7083,8 @@ def popup(vault, context=None, state=None, root=None, session=None):
+@@ -7213,9 +7087,8 @@ def popup(vault, context=None, state=None, root=None, session=None):
          root.withdraw()
  
      def leave_window():
@@ -720,7 +720,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
          else:
              root.destroy()
  
-@@ -7219,11 +7092,11 @@ def popup(vault, context=None, state=None, root=None, session=None):
+@@ -7223,11 +7096,11 @@ def popup(vault, context=None, state=None, root=None, session=None):
          prepared = _windows_prepare(root, context, vault, state, session)
          if prepared is None:
              if not session:
@@ -736,7 +736,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
          clip = _clipboard(root).strip()
          image = clipboard_image(clip, context)
          if image:
-@@ -7357,14 +7230,8 @@ def popup(vault, context=None, state=None, root=None, session=None):
+@@ -7361,14 +7234,8 @@ def popup(vault, context=None, state=None, root=None, session=None):
              kind, headline, detail = 'METİN', _first_line(clip_text, 200), ''
          card_h = 78 if detail and detail != headline else 56
          _round_rect(canvas, pad, y, W - pad, y + card_h, 12, fill=P['card'], outline=P['card_line'])
@@ -753,7 +753,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
                             anchor='w', fill=P['text'], font=_font(14, 'bold'))
          if card_h > 56:
              canvas.create_text(pad + 16, y + card_h - 20, text=_fit(canvas, detail, _font(12), W - 2 * pad - 32),
-@@ -7389,8 +7256,7 @@ def popup(vault, context=None, state=None, root=None, session=None):
+@@ -7393,8 +7260,7 @@ def popup(vault, context=None, state=None, root=None, session=None):
          root.bind('<Tab>', toggle)
          y += 30
  
@@ -763,7 +763,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
          def image_changed(on):
              files[:] = [image['path']] if on else []
              hint.configure(text='Neden kaydediyorsun?' if on else 'Aklındakini yaz…')
-@@ -7439,19 +7305,17 @@ def popup(vault, context=None, state=None, root=None, session=None):
+@@ -7443,19 +7309,17 @@ def popup(vault, context=None, state=None, root=None, session=None):
      stop_escape = lambda: None
  
      def close():
@@ -791,7 +791,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
          fade(1.0)
  
      def save(_event=None, send_agent=False):
-@@ -7525,19 +7389,16 @@ def popup(vault, context=None, state=None, root=None, session=None):
+@@ -7529,19 +7393,16 @@ def popup(vault, context=None, state=None, root=None, session=None):
      root.bind('<Control-Return>', send_agent)
      root.bind('<Control-KP_Enter>', send_agent)
  
@@ -819,7 +819,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
              root.bind('<Activate>', restore_entry_focus, add='+')
  
      def watch_recall_window(proc, pid):
-@@ -7579,14 +7440,13 @@ def popup(vault, context=None, state=None, root=None, session=None):
+@@ -7583,14 +7444,13 @@ def popup(vault, context=None, state=None, root=None, session=None):
              # the old process ends on its own.
              for key in ('_recall_process', '_recall_pid', '_recall_seen', '_recall_started'):
                  vars(root).pop(key, None)
@@ -839,7 +839,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
          except ImportError:  # a listener copy without the vault's modules
              opened = False
          if not opened:
-@@ -7668,12 +7528,11 @@ def popup(vault, context=None, state=None, root=None, session=None):
+@@ -7672,12 +7532,11 @@ def popup(vault, context=None, state=None, root=None, session=None):
          pass
      root.deiconify()
      if sys.platform == 'darwin':
@@ -857,7 +857,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      if windows:
          try:
              _win_managed_chrome(root)
-@@ -7709,17 +7568,9 @@ def popup(vault, context=None, state=None, root=None, session=None):
+@@ -7713,17 +7572,9 @@ def popup(vault, context=None, state=None, root=None, session=None):
          if alpha < 1.0:
              root.after(10, fade_in, alpha)
      fade_in()
@@ -877,7 +877,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
              root.mainloop()
      finally:
          stop_escape()
-@@ -7749,10 +7600,8 @@ def _linux_window():
+@@ -7753,10 +7604,8 @@ def _linux_window():
  def _linux_described(url=None, files=(), text=''):
      """What the Linux dialog says will be saved: a kind and a size, never the value itself.
  
@@ -890,7 +890,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      """
      if url:
          try:
-@@ -7768,11 +7617,9 @@ def _linux_described(url=None, files=(), text=''):
+@@ -7772,11 +7621,9 @@ def _linux_described(url=None, files=(), text=''):
  def _linux_ask(shown=''):
      """Reason typed in kdialog or zenity; None when cancelled. Neither tool: an error, nothing is saved unseen.
  
@@ -905,7 +905,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      """
      shown = re.sub(r'[\x00-\x1f\x7f]+', ' ', str(shown)).strip()[:120].replace('\\', '\\\\')
      kdialog, zenity = _which('kdialog'), _which('zenity')
-@@ -7801,65 +7648,6 @@ def _window_chrome(root):
+@@ -7805,65 +7652,6 @@ def _window_chrome(root):
      root._chrome = True
  
  
@@ -971,7 +971,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
  _MAC_FALLBACK_SCRIPT = ('return text returned of (display dialog (item 1 of argv) default answer "" '
                          'with title "Beyne at" buttons {"Vazgec", "Kaydet"} '
                          'default button "Kaydet" cancel button "Vazgec")')
-@@ -7912,7 +7700,7 @@ MAC_NAMED = {'space': 49, 'bosluk': 49, 'return': 36, 'enter': 36, 'tab': 48, 'e
+@@ -7916,7 +7704,7 @@ MAC_NAMED = {'space': 49, 'bosluk': 49, 'return': 36, 'enter': 36, 'tab': 48, 'e
               'f9': 101, 'f10': 109, 'f11': 103, 'f12': 111}
  # ANSI positions, used only when the live keyboard layout cannot be read.
  MAC_ANSI = dict(zip('asdfhgzxcv bqweryt123465=97-80]ou[ip lj\'k;\\,/nm.', range(50)))
@@ -980,7 +980,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
  
  
  def parse_hotkey(spec):
-@@ -7920,8 +7708,8 @@ def parse_hotkey(spec):
+@@ -7924,8 +7712,8 @@ def parse_hotkey(spec):
      text = str(spec or '').strip()
      if not text:
          raise ValueError('Kisayol bos olamaz; ornek: ctrl+alt+k')
@@ -991,7 +991,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      parts = text.split('+')
      if text.endswith('++'):  # the key itself is '+'
          parts = parts[:-2] + ['+']
-@@ -7946,7 +7734,6 @@ def parse_hotkey(spec):
+@@ -7950,7 +7738,6 @@ def parse_hotkey(spec):
  
  
  KEYPAD = {65, 67, 69, 71, 75, 76, 78, 81, 82, 83, 84, 85, 86, 87, 88, 89, 91, 92}
@@ -999,7 +999,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
  
  
  def _mac_layout_keycode(char):
-@@ -7985,7 +7772,6 @@ def mac_hotkey(spec):
+@@ -7989,7 +7776,6 @@ def mac_hotkey(spec):
      if key in MAC_NAMED:
          code = MAC_NAMED[key]
      else:
@@ -1007,7 +1007,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
          try:
              found = _mac_layout_keycode(key)
          except (OSError, AttributeError, ValueError):
-@@ -8025,27 +7811,23 @@ GNOME_MODS = {'ctrl': '<Control>', 'alt': '<Alt>', 'shift': '<Shift>', 'cmd': '<
+@@ -8029,27 +7815,23 @@ GNOME_MODS = {'ctrl': '<Control>', 'alt': '<Alt>', 'shift': '<Shift>', 'cmd': '<
  def linux_hotkey(spec):
      """-> (KDE text, Qt key int, GNOME accelerator, label); letter, digit, F1-F12 or space."""
      mods, key = parse_hotkey(spec)
@@ -1043,7 +1043,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
  
  
  # ---------------------------------------------------------------- hotkey listeners (macOS & Windows)
-@@ -8112,9 +7894,8 @@ def listen_mac(vault, script, keycode=11, modifiers=0x1000 | 0x800):
+@@ -8116,9 +7898,8 @@ def listen_mac(vault, script, keycode=11, modifiers=0x1000 | 0x800):
              context = mac_context()
              # Prefer the vault copy so an update reaches the window without reinstalling the listener.
              current = Path(vault) / '.claude/scripts' / Path(script).name
@@ -1055,7 +1055,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
              window = subprocess.Popen([sys.executable, str(current if current.is_file() else script), 'pencere', '--vault', str(vault)],
                                        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                        start_new_session=True, env=dict(os.environ, **{WINDOW_CONTEXT_PIPE: '1'}))
-@@ -8140,25 +7921,12 @@ def _windows_hotkey_vk(spec):
+@@ -8144,25 +7925,12 @@ def _windows_hotkey_vk(spec):
      mods, key = parse_hotkey(spec)
      if 'cmd' in mods:
          raise ValueError('Windows kisayolunda Win/Cmd tusu kullanilamaz; ctrl, alt ve shift kullan')
@@ -1087,7 +1087,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
  
  
  WIN_LISTENER = 'Beyne At Dinleyici'
-@@ -8168,9 +7936,8 @@ _WIN32 = None
+@@ -8172,9 +7940,8 @@ _WIN32 = None
  def _win32():
      """(user32, kernel32) with declared prototypes.
  
@@ -1099,7 +1099,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      """
      global _WIN32
      if _WIN32 is None:
-@@ -8206,8 +7973,7 @@ def _windows_digest(path):
+@@ -8210,8 +7977,7 @@ def _windows_digest(path):
  
  
  def _windows_mutex(vault):
@@ -1109,7 +1109,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      return 'Local\\AvenoxBeyinYakala_' + _windows_digest(vault)
  
  
-@@ -8217,8 +7983,7 @@ def _windows_ready_event(vault):
+@@ -8221,8 +7987,7 @@ def _windows_ready_event(vault):
  
  
  def _windows_stop_event():
@@ -1119,7 +1119,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      return 'Local\\AvenoxBeyinYakalaDur_' + _windows_digest(_windows_dirs()[2])
  
  
-@@ -8237,11 +8002,10 @@ WM_BROKER_FAILED = 0x8001  # WM_APP + 1, posted to the listener thread by the wi
+@@ -8241,11 +8006,10 @@ WM_BROKER_FAILED = 0x8001  # WM_APP + 1, posted to the listener thread by the wi
  
  
  def listen_windows(vault, script, spec=None, state=None):
@@ -1134,7 +1134,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      """
      import ctypes
      from ctypes import wintypes
-@@ -8257,23 +8021,11 @@ def listen_windows(vault, script, spec=None, state=None):
+@@ -8261,23 +8025,11 @@ def listen_windows(vault, script, spec=None, state=None):
          _listener_log(state, reason)
          raise SystemExit(reason)
  
@@ -1158,7 +1158,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      def pressed():
          try:
              context = windows_context(read_url=False)
-@@ -8284,17 +8036,13 @@ def listen_windows(vault, script, spec=None, state=None):
+@@ -8288,17 +8040,13 @@ def listen_windows(vault, script, spec=None, state=None):
          if not broker.press(context) and broker.error:
              leave(broker.error)
  
@@ -1177,7 +1177,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      try:
          if error == 183:  # ERROR_ALREADY_EXISTS
              if _windows_listener_running(vault_path):
-@@ -8307,7 +8055,11 @@ def listen_windows(vault, script, spec=None, state=None):
+@@ -8311,7 +8059,11 @@ def listen_windows(vault, script, spec=None, state=None):
              # Created only now, so `durum` and `kur` never see a listener whose key was refused.
              mutex = kernel32.CreateMutexW(None, False, _windows_mutex(vault_path))
              ready = kernel32.CreateEventW(None, True, False, _windows_ready_event(vault_path))
@@ -1190,7 +1190,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
              handles = (wintypes.HANDLE * 1)(stop)
              msg = wintypes.MSG()
              while True:
-@@ -8323,10 +8075,11 @@ def listen_windows(vault, script, spec=None, state=None):
+@@ -8327,10 +8079,11 @@ def listen_windows(vault, script, spec=None, state=None):
                          return 0
                      if msg.message == 0x0312:  # WM_HOTKEY
                          pressed()
@@ -1204,7 +1204,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
              user32.UnregisterHotKey(None, hotkey_id)
      finally:
          if ready:
-@@ -8359,10 +8112,9 @@ def _windows_console(executable):
+@@ -8363,10 +8116,9 @@ def _windows_console(executable):
  def _windows_launch():
      """(interpreter, environment additions) for a Python helper child.
  
@@ -1218,7 +1218,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      """
      current = _windows_console(sys.executable)
      base = getattr(sys, '_base_executable', None)
-@@ -8393,7 +8145,7 @@ class _OwnedProcess:
+@@ -8397,7 +8149,7 @@ class _OwnedProcess:
          try:
              native = os.name == 'nt' and sys.platform == 'win32'
              if native:
@@ -1227,7 +1227,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
              flags = options.pop('creationflags', 0) | (NO_WINDOW | 4 if native else 0)
              self.process = subprocess.Popen(command, creationflags=flags, **options)
              if native:
-@@ -8511,43 +8263,31 @@ def _windows_reader_main(kind):
+@@ -8515,43 +8267,31 @@ def _windows_reader_main(kind):
          request = json.loads(raw)
          if not isinstance(request, dict) or os.name != 'nt':
              raise ValueError('request-platform')
@@ -1283,7 +1283,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
              made = _win_wgc_png(hwnd, 1.5) if kind == 'wgc' else _win_window_png(hwnd)
              result = dict(png=made[0], width=made[1], height=made[2],
                            method='WGC' if kind == 'wgc' else 'PrintWindow') if made else {}
-@@ -8664,13 +8404,11 @@ class _ComScope:
+@@ -8668,13 +8408,11 @@ class _ComScope:
                  continue
              try:
                  if closable:
@@ -1299,7 +1299,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
              except OSError:
                  pass  # one failed Close must not skip any remaining Release
              finally:
-@@ -8728,7 +8466,7 @@ class _WGCSession:
+@@ -8732,7 +8470,7 @@ class _WGCSession:
          import ctypes as C
          self.types = T = _win_abi_types()
          self.combase = B = C.WinDLL('combase')
@@ -1308,7 +1308,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
          void, out = C.c_void_p, C.POINTER(C.c_void_p)
          for function, restype, types in (
                  (B.RoInitialize, C.c_int32, [C.c_uint32]), (B.RoUninitialize, None, []),
-@@ -8870,21 +8608,11 @@ class _JsonPipe:
+@@ -8874,21 +8612,11 @@ class _JsonPipe:
          self.write_thread.start()
  
      def _read(self):
@@ -1331,7 +1331,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
                  if not line or len(line) > WIN_MESSAGE_LIMIT or not line.endswith(b'\n'):
                      break
                  message = json.loads(line)
-@@ -8939,26 +8667,19 @@ class _JsonPipe:
+@@ -8943,26 +8671,19 @@ class _JsonPipe:
          # The owner kills/reaps its child first; EOF/broken pipe releases the native wait.
          for thread in (self.read_thread, self.write_thread):
              thread.join(timeout=0.2)
@@ -1365,7 +1365,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      user.GetWindowThreadProcessId(hwnd, C.byref(actual))
      return actual.value == pid
  
-@@ -9089,10 +8810,18 @@ class _WindowsPopupBroker:
+@@ -9093,10 +8814,18 @@ class _WindowsPopupBroker:
              except Exception:
                  pass
  
@@ -1385,7 +1385,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
          while not self.stopping.is_set():
              # Consume queued final packets before classifying pipe EOF/process exit.
              while True:
-@@ -9122,7 +8851,7 @@ class _WindowsPopupBroker:
+@@ -9126,7 +8855,7 @@ class _WindowsPopupBroker:
                  elif message['type'] == 'DONE':
                      if stage not in ('active', 'activating') or message.get('capture_id') != capture_id:
                          raise ValueError('Gecersiz DONE')
@@ -1394,7 +1394,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
              child = self.owned.process
              if child.poll() is not None:
                  if not exit_seen:
-@@ -9134,7 +8863,7 @@ class _WindowsPopupBroker:
+@@ -9138,7 +8867,7 @@ class _WindowsPopupBroker:
                      continue
                  if stage in ('warming', 'ready'):
                      raise _WindowsPopupTransientError('Hazir pencere beklenmedik bicimde kapandi (asama: %s)' % stage)
@@ -1403,7 +1403,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
                      # No DONE (a closed pipe is not one): the result is unknown, so say so and never retry it.
                      self.log('Yakalama penceresi DONE olmadan kapandi (cikis kodu %s); kaydin sonucu bilinmiyor.'
                               % child.returncode)
-@@ -9151,7 +8880,7 @@ class _WindowsPopupBroker:
+@@ -9155,7 +8884,7 @@ class _WindowsPopupBroker:
                      continue
              if ((stage in ('warming', 'activating', 'closing') and time.monotonic() >= deadline)
                      or (pipe_deadline is not None and stage != 'closing' and time.monotonic() >= pipe_deadline)):
@@ -1412,7 +1412,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
                      self.log('Yakalama penceresi DONE olmadan zaman asimina ugradi; kaydin sonucu bilinmiyor, '
                               'bu yakalama tekrar denenmeyecek.')
                  raise _WindowsPopupTransientError('Pencere el sikisma zaman asimi (asama: %s)' % stage)
-@@ -9159,23 +8888,11 @@ class _WindowsPopupBroker:
+@@ -9163,23 +8892,11 @@ class _WindowsPopupBroker:
                  request, number, latest = self.request, self.focus_number, self.latest_context
              if stage == 'ready' and request:
                  capture_id, context = request
@@ -1438,7 +1438,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
                      raise _WindowsPopupTransientError('FOCUS iletilemedi')
                  sent_focus = number
              self.wake.wait(0.015)
-@@ -9201,9 +8918,8 @@ def _win_hwnd(root):
+@@ -9205,9 +8922,8 @@ def _win_hwnd(root):
  def _win_dpi():
      """Set this GUI thread before Tk creates any HWND. Reader helpers set their own context.
  
@@ -1450,7 +1450,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      """
      try:
          import ctypes as C
-@@ -9400,9 +9116,9 @@ def _windows_prepare(root, context, vault, state, session=None):
+@@ -9404,9 +9120,9 @@ def _windows_prepare(root, context, vault, state, session=None):
      return box.get('value')
  
  
@@ -1463,7 +1463,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
          raise ValueError('Gecersiz pencere instance kimligi')
      root = session = pipe = None
      result = {'status': 'vazgecildi'}
-@@ -9421,7 +9137,7 @@ def _windows_warm_popup(vault, state, instance=None):
+@@ -9425,7 +9141,7 @@ def _windows_warm_popup(vault, state, instance=None):
          return result
      except (ImportError, OSError, ValueError):
          if pipe:
@@ -1472,7 +1472,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
          return result
      finally:
          try:
-@@ -9572,6 +9288,15 @@ def _state_path(state):
+@@ -9576,6 +9292,15 @@ def _state_path(state):
      return Path(state) / STATE_FILE
  
  
@@ -1488,7 +1488,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
  def _recall_side_path(state):
      return Path(state) / RECALL_SIDE_STATE_FILE
  
-@@ -9585,14 +9310,11 @@ def read_recall_side(state):
+@@ -9589,14 +9314,11 @@ def read_recall_side(state):
          return False
      path = _recall_side_path(state)
      try:
@@ -1505,7 +1505,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      except (OSError, ValueError, RecursionError):
          return False
      return (isinstance(data, dict) and type(data.get('schema')) is int
-@@ -9602,36 +9324,24 @@ def read_recall_side(state):
+@@ -9606,36 +9328,24 @@ def read_recall_side(state):
  def configure_recall_side(state, mode=None):
      """Show or update state/yakala-hatirla.json without touching yakala.json or the listener."""
      state = Path(state).resolve()
@@ -1552,7 +1552,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      for attempt in range(retries):
          proc = subprocess.run(['launchctl', 'bootstrap', domain, str(agent)], capture_output=True)
          if proc.returncode == 0:
-@@ -9690,21 +9400,20 @@ def _windows_listener_running(vault):
+@@ -9694,21 +9404,20 @@ def _windows_listener_running(vault):
      handle = kernel32.OpenMutexW(0x00100000, False, _windows_mutex(vault))  # SYNCHRONIZE
      if handle:
          kernel32.CloseHandle(handle)
@@ -1582,7 +1582,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
  
  
  def _windows_listener_ready(vault):
-@@ -9719,11 +9428,9 @@ def _windows_listener_ready(vault):
+@@ -9723,11 +9432,9 @@ def _windows_listener_ready(vault):
  
  
  def _windows_stop_listener(vault=None, timeout=5.0):
@@ -1596,7 +1596,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      """
      if vault is not None and not _windows_listener_running(vault):
          return
-@@ -9761,21 +9468,6 @@ def _shell_arg(value):
+@@ -9765,21 +9472,6 @@ def _shell_arg(value):
      return value if re.fullmatch(r'[\w.-]+', value) else _ps_quote(value)
  
  
@@ -1618,7 +1618,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
  def _windows_powershell():
      """Windows PowerShell by its absolute System32 path. A bare `powershell.exe` is looked up in the
      current folder (usually the vault) before System32, so a file planted there would run instead."""
-@@ -9783,47 +9475,32 @@ def _windows_powershell():
+@@ -9787,47 +9479,32 @@ def _windows_powershell():
                          'v1.0', 'powershell.exe')
  
  
@@ -1684,7 +1684,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      finally:
          remove_file(path)
  
-@@ -9916,12 +9593,8 @@ def _kde_active():
+@@ -9920,12 +9597,8 @@ def _kde_active():
  
  
  def _linux_tk_python():
@@ -1699,7 +1699,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      if not sys.platform.startswith('linux'):
          return sys.executable
      # The engine needs Python 3.11+: an older system Python (Ubuntu 22.04 ships 3.10) must not take
-@@ -10001,13 +9674,7 @@ def _saved_hotkey_choice(vault, state):
+@@ -10005,13 +9678,7 @@ def _saved_hotkey_choice(vault, state):
      """Whether `kur` without a key flag sets up the hotkey: a fresh install does, and an earlier
      --kisayol-yok stays off. A saved null key with this vault's listener still in place (a Linux
      desktop that could not be bound, an older opt-out that left it running) keeps it refreshed."""
@@ -1714,7 +1714,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
  
  
  def install(vault, state, hotkey=True, spec=None, folder_spec=None):
-@@ -10100,22 +9767,26 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
+@@ -10104,22 +9771,26 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
          done['skill'].append(skill.relative_to(vault).as_posix())
      if skipped:
          done['skill_atlandi'] = skipped
@@ -1749,7 +1749,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
          agent.parent.mkdir(parents=True, exist_ok=True)
          _launch_log().parent.mkdir(parents=True, exist_ok=True)
          domain = 'gui/' + str(os.getuid())
-@@ -10125,14 +9796,9 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
+@@ -10129,14 +9800,9 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
          done['kisayol'] = label
          done['kisayol_calisiyor'] = _listener_ok()
      elif hotkey and sys.platform.startswith('linux'):
@@ -1766,7 +1766,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
          entry.parent.mkdir(parents=True, exist_ok=True)
          write_file(entry.resolve(), _desktop_entry(argv, vault).encode('utf-8'))  # a link into dotfiles stays one
          import shlex
-@@ -10150,21 +9816,19 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
+@@ -10154,21 +9820,19 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
          pythonw = Path(sys.executable).with_name('pythonw.exe')
          target = pythonw if pythonw.is_file() else Path(sys.executable)
          programs, sendto, startup = _windows_dirs()
@@ -1795,7 +1795,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
          listener = subprocess.Popen([str(target)] + command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL, cwd=str(runner.parent), creationflags=NO_WINDOW)
          done.update(kisayol=label, gonder_menusu=True)
-@@ -10182,14 +9846,14 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
+@@ -10186,14 +9850,14 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
  def uninstall(vault, state):
      if (_agent_root(state) / 'config.json').exists():
          configure_agent(vault, state, 'kapali')
@@ -1814,7 +1814,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
          remove_file(_desktop_file())
          removed.append(DESKTOP_NAME)
          desktop = _linux_desktop()
-@@ -10205,8 +9869,8 @@ def uninstall(vault, state):
+@@ -10209,8 +9873,8 @@ def uninstall(vault, state):
                  _gnome_set_list([p for p in paths if p != GNOME_PATH])
              _try(['gsettings', 'reset-recursively', _gnome_schema()])
      elif os.name == 'nt':
@@ -1825,7 +1825,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
          _windows_stop_listener(vault)
          programs, sendto, startup = _windows_dirs()
          own = _windows_listener_link(vault)
-@@ -10215,7 +9879,10 @@ def uninstall(vault, state):
+@@ -10219,7 +9883,10 @@ def uninstall(vault, state):
              if link.exists():
                  remove_file(link)
                  removed.append(str(link.name))
@@ -1837,7 +1837,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
      canonical = vault_root / '.agents/skills/beyin-yakala'
      for root in ('.claude', '.kiro', '.agents'):
          folder = vault_root / root / 'skills/beyin-yakala'
-@@ -10223,14 +9890,12 @@ def uninstall(vault, state):
+@@ -10227,14 +9894,12 @@ def uninstall(vault, state):
              continue
          if folder.is_symlink():
              # Only a link to Yakala's own skill: one to the user's unmarked skill of this name stays.
@@ -1854,7 +1854,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
              remove_file(skill)
              try:
                  folder.rmdir()
-@@ -10239,25 +9904,21 @@ def uninstall(vault, state):
+@@ -10243,25 +9908,21 @@ def uninstall(vault, state):
              removed.append(root + '/skills/beyin-yakala')
      owns_state = True
      if os.name == 'nt' and sys.platform == 'win32':
@@ -1892,7 +1892,7 @@ index 66f672fd6893567b2e863cf6fe084d1954d7c811..fddb35ced5eb3aa7d08105afcede1c3e
          return {'status': 'kismen_kaldirildi', 'kaldirilan': removed, 'notlar_korundu': True,
                  'not': 'Paylasilan durum klasoru baska bir vault\'a ait olabilir; dinleyici kopyasi ve ayarlar korundu.'}
      result = {'status': 'kaldirildi', 'kaldirilan': removed, 'notlar_korundu': True}
-@@ -10273,20 +9934,18 @@ def uninstall(vault, state):
+@@ -10277,20 +9938,18 @@ def uninstall(vault, state):
  
  
  def status(vault, state):

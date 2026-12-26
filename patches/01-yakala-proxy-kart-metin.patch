@@ -3,7 +3,7 @@ Safe: old and new module gave equal results on 2,000 to 8,000 random inputs per 
 Untested: real Windows and macOS, Python 3.14, real pages. Seen differently: a killed helper is waited for 2 s, not 5 s.
 
 diff --git a/template/.claude/scripts/beyin_v3_yakala.py b/template/.claude/scripts/beyin_v3_yakala.py
-index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc51eacec7f 100644
+index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..537202384b1d07881f87476e2a393ffe31b8a0de 100644
 --- a/template/.claude/scripts/beyin_v3_yakala.py
 +++ b/template/.claude/scripts/beyin_v3_yakala.py
 @@ -36,6 +36,7 @@ import argparse
@@ -483,18 +483,21 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
      if end < 0:
          return None
      before, _ = _parse_card_text(original)
-@@ -1217,21 +1151,13 @@ def _card_head_status(head):
+@@ -1217,21 +1151,17 @@ def _card_head_status(head):
  
  
  def pending(vault, state=None):
 -    """Cheap for SessionStart: one directory listing, a 600-byte head read per card."""
 -    folder = inbox(vault, state)
+-    count = 0
 +    """Cheap: one directory listing, a 600-character head read per card."""
-     count = 0
--    try:
++    folder, count = inbox(vault, state), 0
+     try:
 -        entries = list(os.scandir(folder))
 -    except OSError:
--        return 0
++        names = os.listdir(folder)
++    except OSError:  # not there, not readable or a drive that is away: nothing to announce
+         return 0
 -    for entry in entries:
 -        if entry.name.endswith('.md'):
 -            try:
@@ -503,15 +506,15 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
 -                continue
 -            if _card_head_status(head) == 'bekliyor':
 -                count += 1
-+    for path in inbox(vault, state).glob('*.md'):
-+        try:  # glob also finds .MD on Windows
-+            count += path.name.endswith('.md') and _card_head_status(_card_head(path)) == 'bekliyor'
++    for name in names:
++        try:
++            count += name.endswith('.md') and _card_head_status(_card_head(folder / name)) == 'bekliyor'
 +        except OSError:
 +            pass
      return count
  
  
-@@ -1247,20 +1173,17 @@ def _is_link(info):
+@@ -1247,20 +1177,17 @@ def _is_link(info):
  def _confined_folder(vault, folder):
      """`folder` as a real directory inside the vault, created when missing; _LinkedFolder otherwise.
  
@@ -537,7 +540,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
      current = base
      for part in parts:
          current = current / part
-@@ -1275,11 +1198,10 @@ def _confined_folder(vault, folder):
+@@ -1275,11 +1202,10 @@ def _confined_folder(vault, folder):
          if _is_link(info) or not stat.S_ISDIR(info.st_mode):
              raise _LinkedFolder('Yakala klasoru sembolik bag veya junction olamaz, yazilmadi: ' +
                                  Path(*parts).as_posix())
@@ -552,7 +555,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
  
  
  def _new_file(path):
-@@ -1289,11 +1211,7 @@ def _new_file(path):
+@@ -1289,11 +1215,7 @@ def _new_file(path):
  
  
  def _local_only(vault, folder):
@@ -565,7 +568,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
      _confined_folder(vault, folder)
      ignore = folder / '.gitignore'
      if not os.path.lexists(ignore):
-@@ -1321,12 +1239,10 @@ _CAPTURE_LOCK = threading.RLock()
+@@ -1321,12 +1243,10 @@ _CAPTURE_LOCK = threading.RLock()
  
  
  def _capture_lock_path(vault):
@@ -581,7 +584,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
      """
      vault = Path(vault).resolve()
      info = vault.stat()
-@@ -1334,51 +1250,37 @@ def _capture_lock_path(vault):
+@@ -1334,51 +1254,37 @@ def _capture_lock_path(vault):
              ('vault-%x-%x.lock' % (info.st_dev, info.st_ino)))
  
  
@@ -662,7 +665,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
  
  
  # Frontmatter list of the store files Yakala copied for a card. Only the host writes it: a Web
-@@ -1429,33 +1331,34 @@ def capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
+@@ -1429,33 +1335,34 @@ def capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
          return _capture(vault, url, text, files, why, app, title, tool, state, capture_id, extra_urls, left_out)
  
  
@@ -711,7 +714,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
      url = (url or '').strip() or None
      text = (text or '').strip() or None
      if not url and text and re.fullmatch(r'https?://\S+', text):  # a copied link is a source, not a selection
-@@ -1574,16 +1477,10 @@ LOCAL_LINKS_NOTE = '_Yerel veya özel ağ adresi: Yakala bu adresleri açmaz, ka
+@@ -1574,16 +1481,10 @@ LOCAL_LINKS_NOTE = '_Yerel veya özel ağ adresi: Yakala bu adresleri açmaz, ka
  def _extra_urls(url, values, stored=False):
      """(public, local) attachments, validated offline; the primary URL's identity stays stable.
  
@@ -731,7 +734,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
      seen, public, local = {canonical(url)}, [], []
      for value in values:
          try:
-@@ -1603,10 +1500,7 @@ def _extra_urls(url, values, stored=False):
+@@ -1603,10 +1504,7 @@ def _extra_urls(url, values, stored=False):
  
  
  def _other_addresses(given, held):
@@ -743,7 +746,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
      return [value for value in dict.fromkeys(given) if value not in held]
  
  
-@@ -1671,12 +1565,7 @@ def _capture_files(vault, folder, files):
+@@ -1671,12 +1569,7 @@ def _capture_files(vault, folder, files):
              copied.append(target.relative_to(vault).as_posix())
          return copied
      except BaseException:
@@ -757,7 +760,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
          raise
  
  
-@@ -1708,11 +1597,9 @@ def _quote(text):
+@@ -1708,11 +1601,9 @@ def _quote(text):
  def _which(*names):
      """The first of `names` found in an absolute PATH folder, as a full path; None without one.
  
@@ -772,7 +775,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
      windows = sys.platform == 'win32'
      folders = []
      for folder in os.environ.get('PATH', os.defpath).split(os.pathsep):
-@@ -1733,13 +1620,9 @@ def _which(*names):
+@@ -1733,13 +1624,9 @@ def _which(*names):
      return None
  
  
@@ -789,7 +792,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
  _CMD_METACHARACTERS = frozenset('&|<>^%"()') | {'\r', '\n'}
  
  
-@@ -1748,26 +1631,19 @@ class _UnsafeBatchArgument(OSError):
+@@ -1748,26 +1635,19 @@ class _UnsafeBatchArgument(OSError):
  
  
  def _node_shim_rewrite(command):
@@ -822,7 +825,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
      command = [str(part) for part in command]
      if Path(command[0]).suffix.lower() not in ('.cmd', '.bat'):
          return command
-@@ -1794,7 +1670,10 @@ def _head_text(data, encoding='utf-8', errors='replace', final=False):
+@@ -1794,7 +1674,10 @@ def _head_text(data, encoding='utf-8', errors='replace', final=False):
  
  
  def _wait_bounded(process, timeout, out, limit):
@@ -834,7 +837,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
      deadline = time.monotonic() + timeout
      while True:
          if os.fstat(out.fileno()).st_size > limit:
-@@ -1823,44 +1702,35 @@ _HELPER_GROUP_LEADER = ('import os, signal\n'
+@@ -1823,44 +1706,35 @@ _HELPER_GROUP_LEADER = ('import os, signal\n'
                          '    os.killpg(os.getpgrp(), signal.SIGKILL)\n')
  
  
@@ -901,7 +904,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
          try:
              leader.wait(timeout=5)
          except subprocess.TimeoutExpired:
-@@ -1868,50 +1738,43 @@ class _HelperGroup:
+@@ -1868,50 +1742,43 @@ class _HelperGroup:
              leader.wait()
  
  
@@ -971,7 +974,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
      return result.returncode, result.stdout.decode('utf-8', 'replace'), result.stderr.decode('utf-8', 'replace')
  
  
-@@ -1982,42 +1845,6 @@ def _windows_resume(pid):
+@@ -1982,42 +1849,6 @@ def _windows_resume(pid):
          kernel32.CloseHandle(snapshot)
  
  
@@ -1014,7 +1017,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
  def tools():
      """Optional helpers; each one only widens what `isle` can do."""
      whisper = _which('mlx_whisper', 'whisper-ctranslate2', 'whisper')
-@@ -2026,28 +1853,14 @@ def tools():
+@@ -2026,28 +1857,14 @@ def tools():
  
  
  def _defuddle_approval_path(state):
@@ -1046,7 +1049,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
          return (isinstance(data, dict) and type(data.get('schema')) is int and data['schema'] == 1
                  and data.get('approved') is True and data.get('version') == DEFUDDLE)
      except (OSError, ValueError, RecursionError):
-@@ -2055,17 +1868,13 @@ def _defuddle_approval_granted(state):
+@@ -2055,17 +1872,13 @@ def _defuddle_approval_granted(state):
  
  
  def _grant_defuddle_approval(state):
@@ -1067,7 +1070,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
      try:
          # Never consume piped/agent input or wait for an open pipe. Saved consent still
          # permits headless use; the first approval requires a person's terminal.
-@@ -2082,10 +1891,9 @@ def _prompt_defuddle_approval(state):
+@@ -2082,10 +1895,9 @@ def _prompt_defuddle_approval(state):
              _grant_defuddle_approval(state)
              return True
      except (EOFError, KeyboardInterrupt, OSError, ValueError):
@@ -1079,7 +1082,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
  PAGE_META_CHARS = 160  # page title, author, site and date: a label, not a place for page text
  PAGE_META_KEYS = (('author', 'yazar'), ('published', 'yayin'), ('site', 'site'))
  
-@@ -2095,54 +1903,41 @@ def _page_meta(value):
+@@ -2095,54 +1907,41 @@ def _page_meta(value):
      return ' '.join(str(value).split())[:PAGE_META_CHARS]
  
  
@@ -1147,7 +1150,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
      text = str(data.get('content') or '').strip()
      # A few words are often the error of a page that needs JavaScript. An X post, which Defuddle answers
      # with its @handle and nothing but the post's own text, can be that short.
-@@ -2212,12 +2007,9 @@ def _spoken(data, recognised):
+@@ -2212,12 +2011,9 @@ def _spoken(data, recognised):
  
  
  def _ytdlp(executable, guard, *args):
@@ -1163,7 +1166,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
      config = guard.ytdlp_config() if isinstance(guard, _EgressGuard) else None
      return [executable, '--ignore-config', '--no-exec', *(['--config-locations', config] if config else []), *args]
  
-@@ -2225,13 +2017,11 @@ def _ytdlp(executable, guard, *args):
+@@ -2225,13 +2021,11 @@ def _ytdlp(executable, guard, *args):
  def youtube_tracks(url, found, workdir):
      """One yt-dlp metadata request: {'dil': spoken language or None, 'dublaj': bool, 'adaylar': [(track, automatic), ...]}.
  
@@ -1181,7 +1184,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
      if not found['yt_dlp']:
          return None
      _safe_network_url(url)
-@@ -2278,11 +2068,9 @@ DAMGA = re.compile(r'\*\*(?:(\d+):)?(\d+):(\d+)\*\*')
+@@ -2278,11 +2072,9 @@ DAMGA = re.compile(r'\*\*(?:(\d+):)?(\d+):(\d+)\*\*')
  
  
  def bozuk_altyazi(text, duration=None):
@@ -1196,7 +1199,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
      """
      stamps = [int(h or 0) * 3600 + int(m) * 60 + int(s) for h, m, s in DAMGA.findall(text or '')]
      body = DAMGA.sub(' ', text or '')
-@@ -2331,13 +2119,9 @@ def via_subtitles(found, workdir, track, automatic):
+@@ -2331,13 +2123,9 @@ def via_subtitles(found, workdir, track, automatic):
  
  
  def _whisper_options(lang):
@@ -1213,7 +1216,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
      model = os.environ.get('BEYIN_WHISPER_MODEL', '').strip()
      lang = _base(lang)
      return ((['--model', model] if model else []), (['--language', lang] if re.fullmatch(r'[a-z]{2,3}', lang) else []))
-@@ -2370,21 +2154,16 @@ def _live_stream(workdir):
+@@ -2370,21 +2158,16 @@ def _live_stream(workdir):
  def via_audio(url, found, workdir, lang=None, problems=None):
      """Last resort: download only the audio, transcribe locally, delete the audio.
  
@@ -1240,7 +1243,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
          return None
      audio = Path(workdir) / 'ses'
      try:
-@@ -2394,7 +2173,7 @@ def via_audio(url, found, workdir, lang=None, problems=None):
+@@ -2394,7 +2177,7 @@ def via_audio(url, found, workdir, lang=None, problems=None):
                                     timeout=900)
          files = sorted(Path(workdir).glob('ses.*'))
          if not files:
@@ -1249,7 +1252,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
                  problems.append(LIVE_SKIPPED)
              return None
          whisper = Path(found['whisper']).name.lower()
-@@ -2405,23 +2184,20 @@ def via_audio(url, found, workdir, lang=None, problems=None):
+@@ -2405,23 +2188,20 @@ def via_audio(url, found, workdir, lang=None, problems=None):
          else:
              command = [found['whisper'], str(files[0]), *model, '--output_format', 'txt', '--output_dir', str(workdir)]
          command += language
@@ -1282,7 +1285,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
              problems.append('Whisper metin uretmedi: ' + (_last_line(err) or 'hata ciktisi yok') + '.')
          return words
      except (OSError, subprocess.TimeoutExpired):
-@@ -2432,27 +2208,22 @@ def via_audio(url, found, workdir, lang=None, problems=None):
+@@ -2432,27 +2212,22 @@ def via_audio(url, found, workdir, lang=None, problems=None):
                  remove_file(path)
  
  
@@ -1318,7 +1321,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
          broken = None  # (text, method, reason, language, track): a transcript that looked unusable, kept as a last resort
          matched = section and (not spoken or _base(took) == _base(spoken))
          reason = bozuk_altyazi(text[section.end():], duration) if matched else None
-@@ -2465,26 +2236,28 @@ def via_youtube(url, found, allow_audio=True, info=None, state=None):
+@@ -2465,26 +2240,28 @@ def via_youtube(url, found, allow_audio=True, info=None, state=None):
              return text, 'defuddle', info['uyari']
          lead = (text[:section.start()].rstrip() if section else text) or ''
          lead += '\n\n## Transcript\n\n' if lead else ''
@@ -1360,7 +1363,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
                  return lead + words, 'ses-whisper', info['uyari']
      whisper_failed = (' ' + problems[0]) if problems else ''
      if broken:  # Whisper could not run: a doubtful transcript still beats none, the card says why
-@@ -2499,12 +2272,11 @@ def via_youtube(url, found, allow_audio=True, info=None, state=None):
+@@ -2499,12 +2276,11 @@ def via_youtube(url, found, allow_audio=True, info=None, state=None):
                           ' (dublaj ya da ceviri izi). Konusma dilindeki altyazi alinamadi; sonra `yakala isle <kart>` ile yeniden dene.')
          return text, 'defuddle', info['uyari']
      if text:
@@ -1378,7 +1381,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
  
  
  CHECK_TIMEOUT = 15  # seconds per connect/read of the optional completeness check
-@@ -2516,11 +2288,9 @@ FETCH_BUDGET = 60  # seconds for the fallback's whole request, generous for a 5
+@@ -2516,11 +2292,9 @@ FETCH_BUDGET = 60  # seconds for the fallback's whole request, generous for a 5
  def _fetch_html(url, complete=False, *, budget, info=None):
      """One bounded, guarded HTML request, shared by the check and the fallback.
  
@@ -1393,7 +1396,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
      """
      from urllib.request import HTTPRedirectHandler, Request
  
-@@ -2571,10 +2341,8 @@ def _fetch_html(url, complete=False, *, budget, info=None):
+@@ -2571,10 +2345,8 @@ def _fetch_html(url, complete=False, *, budget, info=None):
          except Exception:
              pass
  
@@ -1406,7 +1409,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
      _safe_network_url(url)
      answer, files = [], []
      worker = threading.Thread(target=run, name='beyin-yakala-fetch', daemon=True)
-@@ -2588,12 +2356,10 @@ def _fetch_html(url, complete=False, *, budget, info=None):
+@@ -2588,12 +2360,10 @@ def _fetch_html(url, complete=False, *, budget, info=None):
  def _completeness_check(html, markdown):
      """Conservative evidence of dropped content, not a proof of complete extraction.
  
@@ -1423,7 +1426,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
      """
      from html import unescape
      from html.parser import HTMLParser
-@@ -2605,9 +2371,7 @@ def _completeness_check(html, markdown):
+@@ -2605,9 +2375,7 @@ def _completeness_check(html, markdown):
          skip = {'script', 'style', 'nav', 'footer', 'header', 'noscript', 'svg', 'form', 'aside', 'template',
                  'textarea', 'xmp', 'iframe', 'title', 'plaintext'}
          void = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'}
@@ -1434,7 +1437,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
  
          def __init__(self):
              super().__init__()
-@@ -2639,15 +2403,15 @@ def _completeness_check(html, markdown):
+@@ -2639,15 +2407,15 @@ def _completeness_check(html, markdown):
              attrs = dict(attrs)
              role = (attrs.get('role') or '').lower()
              style = attrs.get('style') or ''
@@ -1452,7 +1455,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
              dropped = bool(self.stack and self.stack[-1]['dropped']) or (
                  any(token in ('empty:hidden', 'empty:invisible') for token in tokens) and not any(
                      re.match(r'(?:sm|md|lg|xl|2xl|min-\[|max-\[):(?:block|flex|grid|inline|table|contents)', token)
-@@ -2660,11 +2424,6 @@ def _completeness_check(html, markdown):
+@@ -2660,11 +2428,6 @@ def _completeness_check(html, markdown):
              heading = [] if not hidden and tag in ('h2', 'h3') else None
              self.stack.append({'tag': tag, 'hidden': hidden, 'region': region, 'heading': heading, 'dropped': dropped})
  
@@ -1464,7 +1467,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
          def handle_endtag(self, tag):
              if self.invalid:
                  return
-@@ -2726,7 +2485,7 @@ def _completeness_check(html, markdown):
+@@ -2726,7 +2489,7 @@ def _completeness_check(html, markdown):
      lost = sum(' ' + block + ' ' not in text for block in blocks)
      found = len(headings) - missing  # same-page evidence: the extraction shares the region's headings
      notes = []
@@ -1473,7 +1476,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
          notes.append('kaynak HTML ana icerigindeki %d farkli h2/h3 basliginin %d tanesi cikarilan metinde bulunamadi' %
                       (len(headings), missing))
      if lost and found >= 3:
-@@ -2767,15 +2526,6 @@ _KEEP = str.maketrans(' \t', '\x01\x02')
+@@ -2767,15 +2530,6 @@ _KEEP = str.maketrans(' \t', '\x01\x02')
  _KEPT = str.maketrans('\x01\x02', ' \t')
  
  
@@ -1489,7 +1492,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
  def via_stdlib(url, info=None):
      """No helper installed: plain HTTP fetch and a rough HTML-to-text. `info`: see _fetch_html."""
      from html.parser import HTMLParser
-@@ -2796,10 +2546,9 @@ def via_stdlib(url, info=None):
+@@ -2796,10 +2550,9 @@ def via_stdlib(url, info=None):
              self.regions, self.headers = 0, []  # open article/main tags; for each open header, skipped or not
  
          def end_form(self, closed=True):
@@ -1503,7 +1506,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
              self.end_fields()
              form = self.forms.pop()
              if form['asks'] or closed and not form['page'] or self.size - form['size'] <= 200:
-@@ -2807,8 +2556,7 @@ def via_stdlib(url, info=None):
+@@ -2807,8 +2560,7 @@ def via_stdlib(url, info=None):
                  self.size = form['size']
  
          def end_fields(self):
@@ -1513,7 +1516,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
              form = self.forms[-1]
              form['asks'] = form['asks'] or form['field'] and not form['message']
              form['field'] = form['message'] = False
-@@ -2914,10 +2662,11 @@ def via_stdlib(url, info=None):
+@@ -2914,10 +2666,11 @@ def via_stdlib(url, info=None):
  
      read = _ROW.join(re.sub(r'(?<=[^\s\x03])\x03+(?=[^\s\x03])', gap(row), row)
                       for row in ''.join(parser.parts).split(_ROW))
@@ -1528,7 +1531,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
  
  
  def _section(body, name):
-@@ -2947,14 +2696,12 @@ _CLIPPER_PRESERVED = object()
+@@ -2947,14 +2700,12 @@ _CLIPPER_PRESERVED = object()
  
  
  def _clipper_text(vault, card, clipped):
@@ -1549,7 +1552,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
      """
      pointer = _CLIPPER_POINTER.match(clipped)
      if not pointer:
-@@ -2965,7 +2712,7 @@ def _clipper_text(vault, card, clipped):
+@@ -2965,7 +2716,7 @@ def _clipper_text(vault, card, clipped):
          if pointer.group(1) != raw.relative_to(vault).as_posix() or raw.is_symlink() or not raw.is_file():
              return '', None
          stored = raw.read_text(encoding='utf-8').replace('\r\n', '\n')
@@ -1558,7 +1561,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
          return '', None
      head = stored.split('\n---\n', 1)[0] + '\n'
      kart = card['path'].relative_to(vault).as_posix()
-@@ -3062,29 +2809,16 @@ def _without_clipper_section(body, replacement):
+@@ -3062,29 +2813,16 @@ def _without_clipper_section(body, replacement):
  
  
  def _windows_reserved_name(part):
@@ -1595,7 +1598,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
      """
      windows = PureWindowsPath(link)
      if (windows.drive or windows.anchor or not windows.parts or (os.name != 'nt' and '\\' in link) or any(
-@@ -3114,12 +2848,9 @@ def _fold_path(path):
+@@ -3114,12 +2852,9 @@ def _fold_path(path):
  
  
  def _card_file(vault_root, card, link):
@@ -1611,7 +1614,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
      path = _safe_vault_file(vault_root, link)  # syntax first: no resolve for UNC, drives or `..`
      folder = _card_files(vault_root, card)
      if folder is None or not _fold_path(path).startswith(_fold_path(folder).rstrip('\\/') + os.sep):
-@@ -3145,16 +2876,8 @@ def _card_attachment_links(meta, body):
+@@ -3145,16 +2880,8 @@ def _card_attachment_links(meta, body):
  
  
  def _docx_reader():
@@ -1630,7 +1633,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
      source = Path(__file__).resolve().with_name('beyin_v3_docx.py')
      if not source.is_file():
          return None
-@@ -3217,6 +2940,7 @@ def _with_clip(clipped, text):
+@@ -3217,6 +2944,7 @@ def _with_clip(clipped, text):
  
  def extract(vault, card, found, allow_audio=True, info=None, state=None):
      """Return (text, method, note). Prefer what is already captured, then the cheapest fetch."""
@@ -1638,7 +1641,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
      meta, body = card['meta'], card['body']
      url, kind = meta.get('url'), meta.get('kaynak_turu') or kind_of(meta.get('url'))
      if url:
-@@ -3231,7 +2955,7 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
+@@ -3231,7 +2959,7 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
              return None, 'web-clipper-mevcut', legacy
          clipped, legacy = '', None  # a YouTube card is transcribed, as before #926; the marker has no length
      if clipped and len(clipped) > 200 and kind != 'youtube':
@@ -1647,7 +1650,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
              info['uyari'] = _other_warning(meta)  # the user has put the longer text in the card since
          return clipped, 'web-clipper', legacy
      if kind == 'youtube' and url:
-@@ -3328,8 +3052,7 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
+@@ -3328,8 +3056,7 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
          if document_issues:
              detail = '; '.join(document_issues) + '; cikarilan metin eksik olabilir, kalan icerik icin dosyayi ajan incelesin.'
              note = ' '.join(filter(None, (note, detail)))
@@ -1657,7 +1660,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
          if parts:
              return '\n\n'.join(parts), 'dosya', note
          return None, 'ajan-okusun', note or 'Dosyayi ajan dogrudan okusun (gorsel, PDF ya da ikili dosya).'
-@@ -3337,7 +3060,6 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
+@@ -3337,7 +3064,6 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
          # A clip of 200 characters or fewer may be only a part, so the page is tried first. When it cannot
          # be had the clip is the text, unless an earlier run already stored the page. The site may only be
          # down: `process` leaves this clip in the card, and `isle <id>` or `isle --tekrar` tries the page again.
@@ -1665,7 +1668,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
          clip = None
          if clipped and (not meta.get('ham') or meta.get('yontem') == 'web-clipper'):
              warning = _PAGE_MISSING + _PAGE_RETRY
-@@ -3349,28 +3071,25 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
+@@ -3349,28 +3075,25 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
                  raise  # no DNS answer: this computer may be offline, a later run can still get the page
              info['uyari'] = ' '.join(filter(None, (_other_warning(meta), warning)))
              return clip
@@ -1703,7 +1706,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
          if clip:
              if kind == 'pdf' or info.get('dosya'):  # trying again would only find the file again
                  warning, clip = _FILE_LINK, (clipped, 'web-clipper', ' '.join(filter(None, (legacy, _FILE_LINK))))
-@@ -3434,6 +3153,8 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
+@@ -3434,6 +3157,8 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
              clean_info['uyari'] = ' '.join(filter(None, (clean_info.get('uyari'), notice)))
              clean_note = ' '.join(filter(None, (clean_note, notice)))
          text, info, note = cleaned, clean_info, clean_note
@@ -1712,7 +1715,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
          entry = {'id': card['id'], 'kart': card['path'].relative_to(vault).as_posix(),
                   'kaynak_turu': meta.get('kaynak_turu'), 'baslik': meta.get('baslik'),
                   'neden': _section(body, 'Neden'), 'url': meta.get('url')}
-@@ -3448,7 +3169,7 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
+@@ -3448,7 +3173,7 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
                  body = re.sub(r'^# .*$', lambda _m: '# ' + _first_line(info['title'], 160), body, count=1, flags=re.M)
                  meta['baslik'] = entry['baslik'] = _first_line(info['title'], 160)
              if text:
@@ -1721,7 +1724,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
                  # The page's author, date and site are page text: they go to the private record that is
                  # marked untrusted, after its own markers, never into the internal card.
                  page = [_field_line(target, info[source]).rstrip('\n') for source, target in PAGE_META_KEYS
-@@ -3459,10 +3180,10 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
+@@ -3459,10 +3184,10 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
                            'yontem: ' + json.dumps(method), 'cikarildi: ' + json.dumps(now().isoformat(timespec='seconds')),
                            'visibility: private', 'kaynak_guveni: guvenilmeyen', 'trust: untrusted', *page, '---', '']
                  for source, target in PAGE_META_KEYS:
@@ -1735,7 +1738,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
                  boundary = secrets.token_hex(16)
                  opening = '<!-- yakala-kaynak:' + boundary + ':baslangic -->'
                  closing = '<!-- yakala-kaynak:' + boundary + ':bitis -->'
-@@ -3477,8 +3198,8 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
+@@ -3477,8 +3202,8 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
                      # A short clip stays in the card: a later run that gets the page, or a mail with a new
                      # selection, replaces the raw file.
                      body = _without_clipper_section(body, text.strip() if len(text.strip()) <= 200 else
@@ -1746,7 +1749,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
                  meta.pop('hata', None)
                  # Video, DOCX and the web completeness check report these; only explicit
                  # evidence replaces an earlier warning, an unknown check keeps it.
-@@ -3487,23 +3208,20 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
+@@ -3487,23 +3212,20 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
                          meta.pop(key, None)
                          if info[key]:
                              meta[key] = info[key]
@@ -1776,7 +1779,7 @@ index d7b56b15c5b42befc2505eb1aba90d7b8701e5b4..da3f78c47b84758a55438de920356fc5
                  entry.update(durum='cikarildi', yontem=method)
              else:
                  meta.update(durum='hata', hata=note or 'icerik alinamadi')
-@@ -3516,8 +3234,7 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
+@@ -3516,8 +3238,7 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
                  except OSError:
                      current = None  # a link, pipe or oversized entry is not the card that was read
                  if current != expected:

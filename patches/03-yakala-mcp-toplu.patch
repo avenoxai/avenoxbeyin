@@ -3,10 +3,10 @@ Safe: 6,000 random MCP sessions (21,509 answers) and 6,000 bulk calls equal betw
 Untested: a real Claude or Codex client.
 
 diff --git a/template/.claude/scripts/beyin_v3_yakala.py b/template/.claude/scripts/beyin_v3_yakala.py
-index 64a6c0fa6bb2a12cea93746500daa0e05d4b63a2..66f672fd6893567b2e863cf6fe084d1954d7c811 100644
+index d2d1fe5ea4b00c8e7b4af58d040ca527588fea73..866cf8ceb99c103f7e17d1610f03e2b6330e7b4d 100644
 --- a/template/.claude/scripts/beyin_v3_yakala.py
 +++ b/template/.claude/scripts/beyin_v3_yakala.py
-@@ -14532,12 +14532,9 @@ def _agent_music_sample(vault, state, job, data, deadline):
+@@ -14536,12 +14536,9 @@ def _agent_music_sample(vault, state, job, data, deadline):
  
  
  def _agent_music_streamable_mp4(data):
@@ -21,7 +21,7 @@ index 64a6c0fa6bb2a12cea93746500daa0e05d4b63a2..66f672fd6893567b2e863cf6fe084d19
      """
      import struct
      if not 12 <= len(data) <= _AGENT_MUSIC_SOURCE_BYTES:
-@@ -14825,16 +14822,14 @@ def _agent_music_identify(vault, state, job, deadline):
+@@ -14829,16 +14826,14 @@ def _agent_music_identify(vault, state, job, deadline):
                            'message': 'Kisa ses ornegi yalniz yerelde cikarildi ve kalici tutulmadi. Tani icin '
                                       'yeni ise --ses-isle --tani-servise-gonder ve AudD anahtari gerekir.'}
              else:
@@ -41,7 +41,7 @@ index 64a6c0fa6bb2a12cea93746500daa0e05d4b63a2..66f672fd6893567b2e863cf6fe084d19
                              _agent_music_permissions(current) != consent or current_settings['client'] == 'kapali' or
                              not _agent_open_network(current_settings)):
                          raise ValueError('Is bitti/izni degisti; ses yuklemesi baslatilmadi.')
-@@ -14844,8 +14839,6 @@ def _agent_music_identify(vault, state, job, deadline):
+@@ -14848,8 +14843,6 @@ def _agent_music_identify(vault, state, job, deadline):
                      # Durable debit BEFORE sending. Unknown outcome (timeout/crash) is never billed again.
                      _agent_create_json(folder / 'music-provider-attempt.json', {'schema': 1, 'provider': 'audd',
                          'attempted': True, 'sample_bytes': len(sample), 'maximum_seconds': _AGENT_MUSIC_SAMPLE_SECONDS})
@@ -50,7 +50,7 @@ index 64a6c0fa6bb2a12cea93746500daa0e05d4b63a2..66f672fd6893567b2e863cf6fe084d19
                      _agent_require_live_job(_agent_load_job(vault, state, job['id']))
                      result = _agent_music_audd(sample, fresh_token, min(deadline, time.monotonic() + 7))
              del sample
-@@ -14865,7 +14858,7 @@ def _agent_music_tool(vault, state, job, name):
+@@ -14869,7 +14862,7 @@ def _agent_music_tool(vault, state, job, name):
      with _AgentFileLock(folder / 'music.lock'):
          job = _agent_load_job(vault, state, job['id'])
          _agent_require_live_job(job)
@@ -59,7 +59,7 @@ index 64a6c0fa6bb2a12cea93746500daa0e05d4b63a2..66f672fd6893567b2e863cf6fe084d19
              raise ValueError('Bu is artik calismiyor; muzik araclari kapali.')
          # Maximum stages: page 7 + yt-dlp 18 + media 10 + ffmpeg 5 + AudD 7 seconds (< MCP 60).
          deadline = min(time.monotonic() + 50, job['runtime_deadline_ns'] / 1000000000)
-@@ -14915,12 +14908,9 @@ def _agent_tool_call(vault, state, job_id, name, arguments):
+@@ -14919,12 +14912,9 @@ def _agent_tool_call(vault, state, job_id, name, arguments):
      folder = _agent_job_folder(vault, state, job_id)
      with _AgentFileLock(folder / 'tools.lock'):
          value = _agent_dispatch_tool(vault, state, job_id, name, arguments)
@@ -74,7 +74,7 @@ index 64a6c0fa6bb2a12cea93746500daa0e05d4b63a2..66f672fd6893567b2e863cf6fe084d19
          return value
  
  
-@@ -14968,20 +14958,14 @@ def _agent_dispatch_tool(vault, state, job_id, name, arguments):
+@@ -14972,20 +14962,14 @@ def _agent_dispatch_tool(vault, state, job_id, name, arguments):
  
  
  def _agent_mcp_main(vault, state, job_id):
@@ -98,7 +98,7 @@ index 64a6c0fa6bb2a12cea93746500daa0e05d4b63a2..66f672fd6893567b2e863cf6fe084d19
          try:
              outgoing.write(line.encode('ascii') if getattr(sys.stdout, 'buffer', None) is outgoing else line)
              outgoing.flush()
-@@ -14989,89 +14973,76 @@ def _agent_mcp_main(vault, state, job_id):
+@@ -14993,89 +14977,76 @@ def _agent_mcp_main(vault, state, job_id):
              return False
          return True
  
@@ -244,7 +244,7 @@ index 64a6c0fa6bb2a12cea93746500daa0e05d4b63a2..66f672fd6893567b2e863cf6fe084d19
  def release_agent_card(vault, state, card_id):
      with _AgentFileLock(_agent_root(state) / 'queue.lock'):
          if any(job['card_id'] == card_id and job['state'] in AGENT_ACTIVE for job in _agent_jobs(vault, state)):
-@@ -15150,12 +15121,7 @@ def _agent_batch_jobs(vault, state):
+@@ -15154,12 +15125,7 @@ def _agent_batch_jobs(vault, state):
  
  
  def _agent_batch_cards(vault, state):
@@ -258,7 +258,7 @@ index 64a6c0fa6bb2a12cea93746500daa0e05d4b63a2..66f672fd6893567b2e863cf6fe084d19
      import hashlib
      folder = _agent_no_links(inbox(vault, state))
      found, unreadable = [], []
-@@ -15184,8 +15150,6 @@ def _agent_batch_cards(vault, state):
+@@ -15188,8 +15154,6 @@ def _agent_batch_cards(vault, state):
                  try:
                      _agent_parts(path.name)
                  except ValueError:
@@ -267,7 +267,7 @@ index 64a6c0fa6bb2a12cea93746500daa0e05d4b63a2..66f672fd6893567b2e863cf6fe084d19
                      unreadable.append({'id': path.stem, 'neden': 'Kart dosya adi ajan icin desteklenmiyor; '
                                         'yeniden adlandir. Toplu ise alinmadi.'})
                      continue
-@@ -15221,28 +15185,25 @@ def _agent_batch_new_job(vault, card, item, config, batch, created_ns, session_i
+@@ -15225,28 +15189,25 @@ def _agent_batch_new_job(vault, card, item, config, batch, created_ns, session_i
  
  def _agent_batch_plan(vault, state, ids=(), request=None, use_why=False, kinds=(), domains=(), limit=10):
      import hashlib
@@ -305,7 +305,7 @@ index 64a6c0fa6bb2a12cea93746500daa0e05d4b63a2..66f672fd6893567b2e863cf6fe084d19
              raise ValueError('Alan adi filtresi yalniz sunucu adi olmali.')
          _safe_source_url('https://' + domain)
          normalized_domains.add(domain.lower().rstrip('.').removeprefix('www.').removeprefix('m.'))
-@@ -15277,8 +15238,7 @@ def _agent_batch_plan(vault, state, ids=(), request=None, use_why=False, kinds=(
+@@ -15281,8 +15242,7 @@ def _agent_batch_plan(vault, state, ids=(), request=None, use_why=False, kinds=(
                  _safe_source_url(source)
              host = (urlparse(source).hostname or '').lower().rstrip('.').removeprefix('www.').removeprefix('m.')
          except ValueError as exc:
@@ -315,7 +315,7 @@ index 64a6c0fa6bb2a12cea93746500daa0e05d4b63a2..66f672fd6893567b2e863cf6fe084d19
              if not normalized_domains:
                  excluded.append({'id': card['id'], 'neden': 'Kaynak adresi ajan icin izinli degil: ' + str(exc)[:160]})
              continue
-@@ -15289,8 +15249,7 @@ def _agent_batch_plan(vault, state, ids=(), request=None, use_why=False, kinds=(
+@@ -15293,8 +15253,7 @@ def _agent_batch_plan(vault, state, ids=(), request=None, use_why=False, kinds=(
              continue
          candidates.append(card)
      chosen, rows = candidates[:limit], []
@@ -325,7 +325,7 @@ index 64a6c0fa6bb2a12cea93746500daa0e05d4b63a2..66f672fd6893567b2e863cf6fe084d19
      probe_id = '00000000-0000-4000-8000-000000000000'
      probe_batch = {'id': probe_id, 'created': now().isoformat(timespec='seconds')}
      probe_created_ns = _agent_next_created_ns(jobs)
-@@ -15385,12 +15344,11 @@ def _agent_batch_commit(vault, state, batch, chosen, config, created_ns):
+@@ -15389,12 +15348,11 @@ def _agent_batch_commit(vault, state, batch, chosen, config, created_ns):
          batch['state'] = 'submitted'
          _agent_json(_agent_batch_path(state, batch['id']), batch)
      except Exception as exc:
@@ -339,7 +339,7 @@ index 64a6c0fa6bb2a12cea93746500daa0e05d4b63a2..66f672fd6893567b2e863cf6fe084d19
          return False
      return True
  
-@@ -15400,22 +15358,17 @@ def enqueue_agent_batch(vault, state, ids=(), request=None, use_why=False, kinds
+@@ -15404,22 +15362,17 @@ def enqueue_agent_batch(vault, state, ids=(), request=None, use_why=False, kinds
      """Only an explicit send commits. A preview neither creates state nor starts any process."""
      import uuid
      vault, state = Path(vault).resolve(), Path(state).resolve()
@@ -365,7 +365,7 @@ index 64a6c0fa6bb2a12cea93746500daa0e05d4b63a2..66f672fd6893567b2e863cf6fe084d19
              raise ValueError('Onizleme plani degisti; kartlari ve ayarlari yeniden incele.')
          if config['client'] == 'kapali':
              raise ValueError('Ajan kapali; toplu is gonderilmedi.')
-@@ -15439,7 +15392,6 @@ def enqueue_agent_batch(vault, state, ids=(), request=None, use_why=False, kinds
+@@ -15443,7 +15396,6 @@ def enqueue_agent_batch(vault, state, ids=(), request=None, use_why=False, kinds
          try:
              _agent_spawn_worker(vault, state)
          except Exception as exc:
@@ -373,7 +373,7 @@ index 64a6c0fa6bb2a12cea93746500daa0e05d4b63a2..66f672fd6893567b2e863cf6fe084d19
              with _AgentFileLock(_agent_root(state) / 'queue.lock'):
                  batch = _agent_batch_load(vault, state, batch_id)
                  batch['worker_error'] = 'Kuyruk uyandirilamadi; kayitli isler korundu. ajan-devam kullan. ' + type(exc).__name__
-@@ -15466,9 +15418,8 @@ def _agent_end_cancelled(vault, state, job, reason):
+@@ -15470,9 +15422,8 @@ def _agent_end_cancelled(vault, state, job, reason):
      current, _body = read_card(_agent_card_path(vault, job))
      named = current.get('ajan_isi')
      if job['state'] == 'cancelled' and isinstance(named, str) and named and not _agent_owns_card(current, job):
@@ -385,7 +385,7 @@ index 64a6c0fa6bb2a12cea93746500daa0e05d4b63a2..66f672fd6893567b2e863cf6fe084d19
          job['card_reconcile'] = False
          _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
          return
-@@ -15607,10 +15558,8 @@ def resolve_state(vault):
+@@ -15611,10 +15562,8 @@ def resolve_state(vault):
      # A pin from another OS through a synced vault is not absolute here (#249).
      if not pinned or not pinned.is_absolute():
          return local
@@ -398,7 +398,7 @@ index 64a6c0fa6bb2a12cea93746500daa0e05d4b63a2..66f672fd6893567b2e863cf6fe084d19
      portable = str(Path(raw_state)).replace('\\', '/')
      conventional = re.fullmatch(
          r'(?:[A-Za-z]:/Users/[^/]+/AppData/Local|/home/[^/]+/\.local/state|'
-@@ -15694,14 +15643,8 @@ def human(result, command):
+@@ -15698,14 +15647,8 @@ def human(result, command):
  
  
  def _json_text(result, stream):
@@ -415,7 +415,7 @@ index 64a6c0fa6bb2a12cea93746500daa0e05d4b63a2..66f672fd6893567b2e863cf6fe084d19
      import codecs
      try:
          # .closed raises on a detached stream, which still reports the encoding it once had.
-@@ -15979,8 +15922,6 @@ def main(argv=None, vault=None, state=None):
+@@ -15983,8 +15926,6 @@ def main(argv=None, vault=None, state=None):
      if sys.stdout is None:
          return 0
      if as_json or command in ('sablon', 'hatirla-yaninda'):

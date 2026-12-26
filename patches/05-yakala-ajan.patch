@@ -3,10 +3,10 @@ Safe: 25 function groups with 2,500 to 30,000 inputs each, 160 runs of the real 
 Untested: real Claude and Codex, real toasts and consoles. Seen differently: a link in the jobs folder is logged as unreadable.
 
 diff --git a/template/.claude/scripts/beyin_v3_yakala.py b/template/.claude/scripts/beyin_v3_yakala.py
-index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb991671637b8c 100644
+index 04d266d5fe4cf656fc5811bffffa6ecea6e6c802..f73b6e82ec299561b3d6a2b4a95d6302ce2fb7f5 100644
 --- a/template/.claude/scripts/beyin_v3_yakala.py
 +++ b/template/.claude/scripts/beyin_v3_yakala.py
-@@ -9956,25 +9956,22 @@ def status(vault, state):
+@@ -9960,25 +9960,22 @@ def status(vault, state):
  
  AGENT_SCHEMA = 1
  AGENT_VIEWS = ('gizli', 'pencere')  # hidden headless run, or a visible interactive client window
@@ -37,7 +37,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      """
      if type(pid) is not int or not 0 < pid < 2 ** 31:
          return None
-@@ -10007,8 +10004,7 @@ def _agent_process_identity(pid):
+@@ -10011,8 +10008,7 @@ def _agent_process_identity(pid):
      # Termux reports 'android' (Python 3.13+); its kernel serves the same procfs fields.
      if sys.platform.startswith('linux') or sys.platform == 'android':
          try:
@@ -47,7 +47,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
              raw = Path('/proc', str(pid), 'stat').read_text(encoding='ascii', errors='replace')
              if raw.split(' ', 1)[0] != str(pid):
                  raise OSError('Ajan /proc PID ad alani eslesmiyor.')
-@@ -10020,9 +10016,7 @@ def _agent_process_identity(pid):
+@@ -10024,9 +10020,7 @@ def _agent_process_identity(pid):
              birth = str(int(fields[19]))
              boot = _agent_uuid(Path('/proc/sys/kernel/random/boot_id').read_text(encoding='ascii').strip())
          except (FileNotFoundError, ProcessLookupError):
@@ -58,7 +58,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
          except (IndexError, ValueError) as exc:
              raise OSError('Ajan /proc surec kimligi gecersiz.') from exc
          return {'pid': pid, 'kind': 'linux-starttime', 'birth': birth, 'boot': boot}
-@@ -10044,7 +10038,6 @@ def _agent_process_identity(pid):
+@@ -10048,7 +10042,6 @@ def _agent_process_identity(pid):
          C.set_errno(0)
          count = library.proc_pidinfo(pid, 3, 0, C.byref(info), C.sizeof(info))  # PROC_PIDTBSDINFO
          if count != C.sizeof(info):
@@ -66,7 +66,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
              code = C.get_errno()
              if code == errno.ESRCH:
                  return None
-@@ -10058,12 +10051,7 @@ def _agent_process_identity(pid):
+@@ -10062,12 +10055,7 @@ def _agent_process_identity(pid):
  
  
  def _agent_same_process(identity):
@@ -80,7 +80,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
  
  
  def _agent_require_live_job(job):
-@@ -10086,18 +10074,16 @@ def _agent_prepare_runtime(vault, state, job):
+@@ -10090,18 +10078,16 @@ def _agent_prepare_runtime(vault, state, job):
      identity = _agent_process_identity(os.getpid())
      if identity is None:
          raise ValueError('Ajan calisaninin surec kimligi dogrulanamadi.')
@@ -105,7 +105,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      """
  
      def __init__(self, command, *, deadline_ns, **options):
-@@ -10110,11 +10096,8 @@ class _AgentPosixProcess:
+@@ -10114,11 +10100,8 @@ class _AgentPosixProcess:
              self.process = subprocess.Popen(helper, pass_fds=(reader, result_writer),
                                              start_new_session=True, **options)
              payload = json.dumps({'command': command, 'deadline_ns': deadline_ns}, ensure_ascii=True).encode('ascii') + b'\n'
@@ -118,7 +118,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
          except BaseException:
              self.close()
              raise
-@@ -10164,44 +10147,26 @@ def _agent_guard_main(control, result_fd):
+@@ -10168,44 +10151,26 @@ def _agent_guard_main(control, result_fd):
      for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
          signal.signal(sig, stopped)
      try:
@@ -172,7 +172,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
                  break
      except BaseException as exc:
          result = {'status': 'error', 'reason': type(exc).__name__}
-@@ -10270,17 +10235,14 @@ class _AgentFileLock:
+@@ -10274,17 +10239,14 @@ class _AgentFileLock:
  
  
  def _agent_root(state):
@@ -193,7 +193,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      """
      text = str(text).replace('/', '\\')
      if text.startswith('\\\\?\\'):
-@@ -10290,11 +10252,10 @@ def _agent_local_path(text):
+@@ -10294,11 +10256,10 @@ def _agent_local_path(text):
  
  
  def _agent_no_links(path):
@@ -208,7 +208,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      """
      path = Path(path).absolute()
      if not _agent_local_path(path):
-@@ -10345,12 +10306,7 @@ def _agent_job_dir(vault, state, job_id):
+@@ -10349,12 +10310,7 @@ def _agent_job_dir(vault, state, job_id):
  
  
  def _agent_extra_source_urls(values, primary=''):
@@ -222,7 +222,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      if not isinstance(primary, str) or not isinstance(values, (list, tuple)) or len(values) > 63:
          raise ValueError('Ek kaynak URL listesi gecersiz veya cok buyuk.')
      result = []
-@@ -10366,16 +10322,14 @@ def _agent_extra_source_urls(values, primary=''):
+@@ -10370,16 +10326,14 @@ def _agent_extra_source_urls(values, primary=''):
  
  
  def _agent_load_job(vault, state, job_id, check_card=True):
@@ -241,7 +241,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      if (job.get('state') not in (*AGENT_ACTIVE, 'completed', 'failed', 'approval_required', 'cancelled') or
              type(job.get('created_ns')) is not int or job['created_ns'] < 0 or
              not isinstance(job.get('request'), str) or not job['request'].strip() or
-@@ -10406,10 +10360,13 @@ def _agent_load_job(vault, state, job_id, check_card=True):
+@@ -10410,10 +10364,13 @@ def _agent_load_job(vault, state, job_id, check_card=True):
      return job
  
  
@@ -258,7 +258,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      size = len((json.dumps(job, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
      if size > 96 * 1024:
          raise ValueError('Ajan is kaydi cok buyuk; istek veya ek kaynak listesini kisalt.')
-@@ -10435,12 +10392,9 @@ def _agent_downloads():
+@@ -10439,12 +10396,9 @@ def _agent_downloads():
      """Use the OS download folder where available; never expand shell text from user-dirs.dirs."""
      if os.name == 'nt' and sys.platform == 'win32':
          import ctypes as C
@@ -273,7 +273,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
          shell.SHGetKnownFolderPath.restype = C.c_long
          result = C.c_wchar_p()
          if shell.SHGetKnownFolderPath(C.byref(folder), 0, None, C.byref(result)) == 0:
-@@ -10498,8 +10452,7 @@ def _agent_validate_settings(config, vault):
+@@ -10502,8 +10456,7 @@ def _agent_validate_settings(config, vault):
      destination = config.get('downloads_dir')
      if not isinstance(destination, str) or not Path(destination).is_absolute():
          raise ValueError('downloads_dir mutlak bir klasor yolu olmali.')
@@ -283,7 +283,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      config.pop('last_session_path', None)
      return config
  
-@@ -10537,9 +10490,7 @@ def _agent_window_supported():
+@@ -10541,9 +10494,7 @@ def _agent_window_supported():
  
  
  def _agent_windowed(config):
@@ -294,7 +294,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
  
  
  def _agent_open_network(config):
-@@ -10552,16 +10503,13 @@ def configure_agent(vault, state, client, config_file=None, view=None, network=N
+@@ -10556,16 +10507,13 @@ def configure_agent(vault, state, client, config_file=None, view=None, network=N
      except ValueError:
          if client != 'kapali' or config_file or view or network:
              raise
@@ -314,7 +314,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
          config.update(extra_args=[], executable=None)
      if config_file:
          path = Path(config_file)
-@@ -10591,21 +10539,10 @@ def configure_agent(vault, state, client, config_file=None, view=None, network=N
+@@ -10595,21 +10543,10 @@ def configure_agent(vault, state, client, config_file=None, view=None, network=N
  
  
  def _agent_jobs(vault, state):
@@ -340,7 +340,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
  
  
  def _agent_card_path(vault, job):
-@@ -10683,15 +10620,13 @@ def _agent_update_card(vault, job, status, reason='', **fields):
+@@ -10687,15 +10624,13 @@ def _agent_update_card(vault, job, status, reason='', **fields):
  
  def _agent_queue_job(vault, state, card, job):
      """Record the prepared job, hand it the card, then mark it queued; a crash between leaves 'preparing'."""
@@ -358,7 +358,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
  
  
  def enqueue_agent(vault, state, card_id, request, delivery_id=None, *, music=None):
-@@ -10706,8 +10641,6 @@ def enqueue_agent(vault, state, card_id, request, delivery_id=None, *, music=Non
+@@ -10710,8 +10645,6 @@ def enqueue_agent(vault, state, card_id, request, delivery_id=None, *, music=Non
      if delivery_id is not None and not re.fullmatch(r'[a-f0-9]{32}', delivery_id):
          raise ValueError('Gecersiz teslim kimligi.')
      music = _agent_music_permissions({'music': music}) if music is not None else None
@@ -367,7 +367,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      with _AgentFileLock(_agent_root(state) / 'queue.lock'):
          config = agent_settings(vault, state)  # the off switch may have changed while waiting
          if config['client'] == 'kapali':
-@@ -10774,21 +10707,17 @@ def enqueue_agent(vault, state, card_id, request, delivery_id=None, *, music=Non
+@@ -10778,21 +10711,17 @@ def enqueue_agent(vault, state, card_id, request, delivery_id=None, *, music=Non
  
  
  def _agent_env(state, job_id=None):
@@ -394,7 +394,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
          env.pop(name, None)
      if job_id:
          env['BEYIN_YAKALA_JOB'] = job_id
-@@ -10807,11 +10736,9 @@ def _agent_spawn_worker(vault, state):
+@@ -10811,11 +10740,9 @@ def _agent_spawn_worker(vault, state):
                                  **({} if os.name == 'nt' else {'start_new_session': True}))
  
  
@@ -409,7 +409,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
  CODEX_MIN_VERSION = (0, 155, 1)
  CODEX_DISABLED = ('shell_tool', 'unified_exec', 'view_image', 'apps', 'multi_agent', 'multi_agent_v2', 'plugins',
                    'remote_plugin', 'computer_use', 'browser_use', 'browser_use_external', 'in_app_browser',
-@@ -10819,8 +10746,7 @@ CODEX_DISABLED = ('shell_tool', 'unified_exec', 'view_image', 'apps', 'multi_age
+@@ -10823,8 +10750,7 @@ CODEX_DISABLED = ('shell_tool', 'unified_exec', 'view_image', 'apps', 'multi_age
  
  
  def _agent_codex_flags(mcp_off=()):
@@ -419,7 +419,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      flags = ['-a', 'never', '-c', 'agents.enabled=false']
      for feature in CODEX_DISABLED:
          flags += ['--disable', feature]
-@@ -10830,19 +10756,12 @@ def _agent_codex_flags(mcp_off=()):
+@@ -10834,19 +10760,12 @@ def _agent_codex_flags(mcp_off=()):
  
  
  def _agent_codex_permissions():
@@ -445,7 +445,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      """
      if os.name == 'nt':
          return ['-s', 'read-only']
-@@ -10852,23 +10771,19 @@ def _agent_codex_permissions():
+@@ -10856,23 +10775,19 @@ def _agent_codex_permissions():
  
  
  def _agent_codex_home(vault):
@@ -473,7 +473,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      for folder in dict.fromkeys(path.parent for path, _ in files):
          try:
              with os.scandir(folder) as entries:
-@@ -10886,11 +10801,10 @@ def _agent_codex_config_files(vault):
+@@ -10890,11 +10805,10 @@ def _agent_codex_config_files(vault):
  
  
  def _agent_codex_profile_preflight(vault):
@@ -488,7 +488,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      """
      if os.name == 'nt':
          return
-@@ -10922,7 +10836,10 @@ def _agent_codex_profile_preflight(vault):
+@@ -10926,7 +10840,10 @@ def _agent_codex_profile_preflight(vault):
              raise ValueError('Codex izin yapilandirmasi okunamadi; guvenli kok reddi dogrulanamadi, '
                               'ajan baslatilmadi. Config dosyalarini ve erisim izinlerini incele.') from exc
  
@@ -500,7 +500,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
          try:
              value = tomllib.loads(data.decode('utf-8'))
          except (UnicodeError, ValueError) as exc:
-@@ -10930,7 +10847,7 @@ def _agent_codex_profile_preflight(vault):
+@@ -10934,7 +10851,7 @@ def _agent_codex_profile_preflight(vault):
                               'ajan baslatilmadi. Config TOML dosyalarini incele.') from exc
          # Codex burada yalnızca metin değerli ortam değişkenleri okur (0.179.0).
          # Requirements ve biçimi belirsiz tablolar için özyinelemeli denetimi koru.
@@ -509,7 +509,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
          if isinstance(servers, dict):
              for server in servers.values():
                  env = server.get('env') if isinstance(server, dict) else None
-@@ -10938,22 +10855,14 @@ def _agent_codex_profile_preflight(vault):
+@@ -10942,22 +10859,14 @@ def _agent_codex_profile_preflight(vault):
                      del server['env']
          check(value, managed)
  
@@ -534,7 +534,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
              raise ValueError('Codex yonetilen bulut config onbellegi var; '
                               'guvenli kok reddi dogrulanamadi, ajan baslatilmadi. '
                               'Normal Codex oturumunda yonetici ayarlarini incele.')
-@@ -10963,9 +10872,8 @@ def _agent_codex_profile_preflight(vault):
+@@ -10967,9 +10876,8 @@ def _agent_codex_profile_preflight(vault):
  
  
  def _agent_codex_mdm_preflight():
@@ -546,7 +546,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      import ctypes
      try:
          cf = ctypes.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
-@@ -10998,15 +10906,17 @@ def _agent_codex_mdm_preflight():
+@@ -11002,15 +10910,17 @@ def _agent_codex_mdm_preflight():
                           'Normal Codex oturumunda yonetici ayarlarini incele.') from exc
  
  
@@ -570,7 +570,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      if rc or not output.strip() or len(output) > 128 * 1024:
          raise ValueError('Codex ozellik listesi dogrulanamadi; codex features list ciktisini incele.')
      features = {}
-@@ -11028,19 +10938,15 @@ def _agent_codex_features(prefix, vault, *, restricted=False):
+@@ -11032,19 +10942,15 @@ def _agent_codex_features(prefix, vault, *, restricted=False):
          raise ValueError('Codex guvenlik ozellikleri kaldirilmis: ' + ', '.join(removed) +
                           '; bu CLI surumu icin Yakala uyumlulugunu incele.')
      if restricted:
@@ -592,7 +592,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      try:
          value = json.loads(output) if not rc else None
          entries = value if noun == 'mcp' else value['installed']
-@@ -11052,62 +10958,49 @@ def _agent_codex_inventory(prefix, vault, noun, mcp_off=()):
+@@ -11056,62 +10962,49 @@ def _agent_codex_inventory(prefix, vault, noun, mcp_off=()):
          raise ValueError('Codex ' + noun + ' envanteri dogrulanamadi; normal oturumda yapilandirmayi incele.') from exc
  
  
@@ -685,7 +685,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      encoded = subprocess.list2cmdline(command).encode('utf-16-le', errors='surrogatepass')
      if len(encoded) // 2 + 1 > 32767:  # includes the terminating UTF-16 NUL
          raise ValueError('Istek Windows pencere komut satiri sinirini asiyor; '
-@@ -11122,14 +11015,8 @@ def _agent_claude_tools(config):
+@@ -11126,14 +11019,8 @@ def _agent_claude_tools(config):
  
  
  def _agent_toml_value(value):
@@ -702,7 +702,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      return json.dumps(value, ensure_ascii=False).replace('\x7f', '\\u007f')
  
  
-@@ -11141,34 +11028,25 @@ def _agent_command(vault, state, job, config):
+@@ -11145,34 +11032,25 @@ def _agent_command(vault, state, job, config):
      if job['client'] == 'claude':
          mcp = {'mcpServers': {'yakala': {'type': 'stdio', 'command': helper[0], 'args': helper[1:]}}}
          _agent_json(folder / 'mcp.json', mcp)
@@ -745,7 +745,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      command = [*prefix, '--strict-config', *_agent_codex_flags(job.get('codex_mcp_off') or ()),
                 *_agent_codex_permissions()]
      for key, value in settings:
-@@ -11294,11 +11172,7 @@ def _agent_events(path, client):
+@@ -11298,11 +11176,7 @@ def _agent_events(path, client):
  
  
  def _agent_receipt(vault, state, job, summary, refs):
@@ -758,7 +758,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      entry = _agent_vault_file(vault, 'beyin.py')
      prefix = [_windows_python(), str(entry), 'receipt']
      rc, help_text, error = _run([*prefix, '--help'], 15, cwd=str(vault))
-@@ -11315,9 +11189,7 @@ def _agent_receipt(vault, state, job, summary, refs):
+@@ -11319,9 +11193,7 @@ def _agent_receipt(vault, state, job, summary, refs):
          raise ValueError('Receipt kaydedilemedi; sonuc dosyalari korundu. ' + error[-300:])
      try:
          receipt = json.loads(output)
@@ -769,7 +769,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
          if (not isinstance(receipt, dict) or receipt.get('event_id') != event_id or
                  receipt.get('status') != 'succeeded'):
              raise ValueError('Receipt olay kimligi veya durumu dogrulanamadi.')
-@@ -11349,15 +11221,14 @@ def _agent_publish_downloads(vault, state, job, manifest):
+@@ -11353,15 +11225,14 @@ def _agent_publish_downloads(vault, state, job, manifest):
              raise ValueError('Indirme dosyasi degismis.')
          # A Downloads folder the user moved behind a link is accepted; links below it are not.
          destination = _agent_private_dir(Path(job['config']['downloads_dir']).resolve())
@@ -789,7 +789,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
          with source.open('rb') as incoming, _agent_create_binary(partial) as outgoing:
              info = os.fstat(outgoing.fileno())
              identity = (info.st_dev, info.st_ino)
-@@ -11374,13 +11245,9 @@ def _agent_publish_downloads(vault, state, job, manifest):
+@@ -11378,13 +11249,9 @@ def _agent_publish_downloads(vault, state, job, manifest):
          _agent_publish_file(partial, target, identity)
          published.append({'path': str(target), 'sha256': item['sha256'], 'bytes': item['bytes'], 'source_url': item['source_url']})
          intent['state'] = 'published'
@@ -805,7 +805,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
          except OSError as exc:
              _agent_log(state, job['card_id'], 'Gecici indirme kopyasi korundu: ' + str(exc))
      return published
-@@ -11388,8 +11255,7 @@ def _agent_publish_downloads(vault, state, job, manifest):
+@@ -11392,8 +11259,7 @@ def _agent_publish_downloads(vault, state, job, manifest):
  
  def _agent_finalize(vault, state, job):
      vault = Path(vault).resolve()  # note paths below are compared with the resolved bridge paths
@@ -815,7 +815,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      if path.stat().st_size > 512 * 1024:
          raise ValueError('Sonuc manifesti gecersiz.')
      manifest = json.loads(path.read_text(encoding='utf-8'))
-@@ -11405,21 +11271,21 @@ def _agent_finalize(vault, state, job):
+@@ -11409,21 +11275,21 @@ def _agent_finalize(vault, state, job):
      if not isinstance(notes, list) or len(notes) > 30:
          raise ValueError('Sonuc notlari gecersiz.')
      for reference in notes:
@@ -842,7 +842,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      _agent_job_notes(vault, state, job)
      lines = ['# Yakala sonuc kaydi', '', '- Durum: ' + terminal, '', summary, '', '- Kart: [[' + job['card_path'] + ']]',
               '- Istemci: ' + job['client'], '- Oturum: ' + job['session_id'], '- Is: ' + job['id'],
-@@ -11430,28 +11296,22 @@ def _agent_finalize(vault, state, job):
+@@ -11434,28 +11300,22 @@ def _agent_finalize(vault, state, job):
      lines += ['', '## Notlar', ''] + ['- [[' + note + ']]' for note in notes]
      _agent_create_bytes(outcome, _dump({'tur': 'yakala-ajan-sonucu', 'visibility': 'private',
                                        'ajan_isi': job['id']}, '\n'.join(lines)).encode('utf-8'))
@@ -877,7 +877,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      marker = '<!-- yakala-ajan:' + job['id'] + ' -->'
      with _AgentFileLock(_agent_root(state) / 'memory.lock'):
          _agent_no_links(journal)
-@@ -11465,20 +11325,16 @@ def _agent_write_journal(vault, state, job, terminal):
+@@ -11469,20 +11329,16 @@ def _agent_write_journal(vault, state, job, terminal):
          if marker.encode('utf-8') not in before:
              entry = _agent_journal_entry(vault, journal, job, terminal, stamp, marker)
              updated = _agent_insert_journal(before, entry)
@@ -901,7 +901,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      return journal
  
  
-@@ -11521,42 +11377,30 @@ def _agent_insert_journal(before, entry):
+@@ -11525,42 +11381,30 @@ def _agent_insert_journal(before, entry):
  def _agent_end(vault, state, job, status, reason):
      if status == 'cancelled':
          return _agent_end_cancelled(vault, state, job, reason)
@@ -950,7 +950,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
          prefix = _agent_executable(job['client'], config.get('executable'))
          job['codex_mcp_off'] = list(_agent_preflight(job['client'], prefix, vault))
          if job['url']:
-@@ -11566,19 +11410,18 @@ def _agent_run_job(vault, state, job):
+@@ -11570,19 +11414,18 @@ def _agent_run_job(vault, state, job):
          _atomic_text(prompt_path, _agent_prompt(vault, job))
          _agent_prepare_runtime(vault, state, job)
          if _agent_windowed(config):
@@ -974,7 +974,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
              while owned.process.poll() is None:
                  if time.monotonic() - started >= config['timeout_seconds']:
                      raise TimeoutError('Ajan zaman asimina ugradi; olusan dosyalar korundu, otomatik tekrar yok.')
-@@ -11586,14 +11429,13 @@ def _agent_run_job(vault, state, job):
+@@ -11590,14 +11433,13 @@ def _agent_run_job(vault, state, job):
                      raise ValueError('Ajan kapatildi; calisan is durduruldu, kismi dosyalar korundu.')
                  if sum((folder / name).stat().st_size for name in ('events.jsonl', 'stderr.log')) > AGENT_OUTPUT_LIMIT:
                      raise ValueError('Ajan ciktisi boyut sinirini asti.')
@@ -996,7 +996,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
                  time.sleep(0.1)
              returncode = owned.process.wait(timeout=5)
              if isinstance(owned, _AgentPosixProcess):
-@@ -11617,7 +11459,7 @@ def _agent_run_job(vault, state, job):
+@@ -11621,7 +11463,7 @@ def _agent_run_job(vault, state, job):
          terminal, reason = 'failed', type(exc).__name__ + ': ' + str(exc)[:900]
      finally:
          if owned is not None:
@@ -1005,7 +1005,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
          for name in ('stderr.log', 'events.jsonl'):
              try:
                  with (folder / name).open('r', encoding='utf-8', errors='replace') as output:
-@@ -11634,13 +11476,11 @@ def _agent_run_job(vault, state, job):
+@@ -11638,13 +11480,11 @@ def _agent_run_job(vault, state, job):
  
  def _agent_codex_window_session(vault, started_ns):
      """Match one new rollout using only its bounded first-line session metadata."""
@@ -1022,7 +1022,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      lower, upper = started_ns // 1000000, time.time_ns() // 1000000
      candidates = set()
  
-@@ -11662,11 +11502,9 @@ def _agent_codex_window_session(vault, started_ns):
+@@ -11666,11 +11506,9 @@ def _agent_codex_window_session(vault, started_ns):
                  continue
              try:
                  row = json.loads(line)
@@ -1036,7 +1036,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
                  session = _agent_uuid(meta.get('id'))
                  stamp = datetime.fromisoformat(meta['timestamp'].replace('Z', '+00:00'))
                  stamp_ms = int(stamp.timestamp()) * 1000 + stamp.microsecond // 1000
-@@ -11685,20 +11523,16 @@ def _agent_codex_window_session(vault, started_ns):
+@@ -11689,20 +11527,16 @@ def _agent_codex_window_session(vault, started_ns):
  def _agent_run_window(vault, state, job, command):
      """Visible interactive client: the job ends when its complete tool writes result.json.
  
@@ -1061,7 +1061,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      _agent_update_card(vault, job, 'ajanda', ajan_oturum=job.get('session_id'), ajan_asama='calisiyor')
      _agent_log(state, job['card_id'], 'Pencerede basladi: ' + job['id'] + ' (' + job['client'] + ')')
      _agent_notify(state, job['card_id'], 'started', job['card_path'], vault=vault)
-@@ -11709,7 +11543,7 @@ def _agent_run_window(vault, state, job, command):
+@@ -11713,7 +11547,7 @@ def _agent_run_window(vault, state, job, command):
              if not result.is_file():
                  return 'approval_required', 'Pencere kapandi; ajan complete ile sonuc birakmadi, tamamlandi sayilmadi.'
              break
@@ -1070,7 +1070,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
              return 'approval_required', 'Ajan sure icinde sonuc birakmadi; pencere acik birakildi, otomatik tekrar yok.'
          if agent_settings(vault, state)['client'] == 'kapali':
              return 'approval_required', 'Ajan kapatildi; pencere acik birakildi, is tamamlandi sayilmadi.'
-@@ -11723,12 +11557,42 @@ def _agent_run_window(vault, state, job, command):
+@@ -11727,12 +11561,42 @@ def _agent_run_window(vault, state, job, command):
          if not session:
              return 'approval_required', ('Codex pencere oturum kimligi bulunamadi; CODEX_HOME/sessions '
                                           'meta verisini incele. Sonuc korundu, hafizaya kayit yapilmadi.')
@@ -1115,7 +1115,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
  def _agent_worker(vault, state):
      """Every submission starts a waiter. Holding the OS lock through the final scan avoids a lost wake-up."""
      try:
-@@ -11737,53 +11601,21 @@ def _agent_worker(vault, state):
+@@ -11741,53 +11605,21 @@ def _agent_worker(vault, state):
                  with _AgentFileLock(_agent_root(state) / 'queue.lock'):
                      jobs = _agent_jobs(vault, state)
                      for job in jobs:
@@ -1175,7 +1175,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
                                      reason = 'Onceki ajan surec kimligi dogrulanamadi; '
                                      break
                                  if not same:
-@@ -11810,8 +11642,7 @@ def _agent_worker(vault, state):
+@@ -11814,8 +11646,7 @@ def _agent_worker(vault, state):
                                     'Kart calismaya alinmadan once degisti veya okunamadi: ' +
                                     type(exc).__name__ + ': ' + str(exc)[:500])
                          continue
@@ -1185,7 +1185,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
                  _agent_run_job(vault, state, job)
      except Exception as exc:
          _agent_log(state, 'worker', type(exc).__name__ + ': ' + str(exc))
-@@ -11913,11 +11744,9 @@ AGENT_TOAST_LINK = 'Beyin Yakala Ajan.lnk'
+@@ -11917,11 +11748,9 @@ AGENT_TOAST_LINK = 'Beyin Yakala Ajan.lnk'
  
  
  def _agent_executable(client, configured=None):
@@ -1199,7 +1199,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      """
      scripts = {'claude': ('@anthropic-ai', 'claude-code', 'cli.js'),
                 'codex': ('@openai', 'codex', 'bin', 'codex.js')}
-@@ -11925,12 +11754,9 @@ def _agent_executable(client, configured=None):
+@@ -11929,12 +11758,9 @@ def _agent_executable(client, configured=None):
          raise ValueError('Ajan istemcisi claude ya da codex olmali.')
      windows = sys.platform == 'win32'
      if configured is not None:
@@ -1214,7 +1214,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      else:
          names = (client + '.exe', client + '.cmd', client) if windows else (client,)
          found = _which(*names)  # PATH folders only, never the current folder
-@@ -11944,8 +11770,6 @@ def _agent_executable(client, configured=None):
+@@ -11948,8 +11774,6 @@ def _agent_executable(client, configured=None):
      suffix = launcher.suffix.lower()
      if windows and suffix in ('.exe', '.com'):
          return [str(launcher)]
@@ -1223,7 +1223,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      if not windows and suffix not in ('.cmd', '.bat'):
          if not os.access(launcher, os.X_OK):
              raise PermissionError('Ajan dosyasi calistirilabilir degil.')
-@@ -11999,39 +11823,20 @@ def _agent_toast_registered(state):
+@@ -12003,39 +11827,20 @@ def _agent_toast_registered(state):
  def _agent_write_toast_shortcut(path, target, arguments, working_directory):
      """Write an AUMID-bearing shell link with Unicode COM APIs, using ctypes only.
  
@@ -1268,7 +1268,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
  
      ole = C.WinDLL('ole32')
      ole.CoInitializeEx.argtypes, ole.CoInitializeEx.restype = [C.c_void_p, C.c_uint32], C.c_int32
-@@ -12040,50 +11845,42 @@ def _agent_write_toast_shortcut(path, target, arguments, working_directory):
+@@ -12044,50 +11849,42 @@ def _agent_write_toast_shortcut(path, target, arguments, working_directory):
                                       C.POINTER(GUID), C.POINTER(C.c_void_p)]
      ole.CoCreateInstance.restype = C.c_int32
      result = ole.CoInitializeEx(None, 2)  # COINIT_APARTMENTTHREADED
@@ -1346,7 +1346,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
              return False
          vault = Path(vault).resolve(strict=True)
          if not vault.is_dir():
-@@ -12136,7 +11933,6 @@ def _agent_notify(state, card_id, event, target=None, *, vault=None):
+@@ -12140,7 +11937,6 @@ def _agent_notify(state, card_id, event, target=None, *, vault=None):
      """Send fixed status text and a checked note URI; failure never changes job status.
  
      True means the notification API accepted the call, not that the user saw it.
@@ -1354,7 +1354,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      """
      import base64
      from html import escape
-@@ -12148,17 +11944,11 @@ def _agent_notify(state, card_id, event, target=None, *, vault=None):
+@@ -12152,17 +11948,11 @@ def _agent_notify(state, card_id, event, target=None, *, vault=None):
      }
  
      def log(message):
@@ -1373,7 +1373,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
          title, body = messages[event]
          options = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL,
                     'stderr': subprocess.DEVNULL, 'timeout': 5, 'check': True,
-@@ -12320,13 +12110,9 @@ def _agent_checked_path(root, parts, create=False):
+@@ -12324,13 +12114,9 @@ def _agent_checked_path(root, parts, create=False):
  
  
  def _agent_job_folder(vault, state, job_id):
@@ -1390,7 +1390,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
  
  
  def _agent_job_notes(vault, state, job):
-@@ -12337,13 +12123,8 @@ def _agent_job_notes(vault, state, job):
+@@ -12341,13 +12127,8 @@ def _agent_job_notes(vault, state, job):
  
  
  def _agent_note_origin(vault, path, job):
@@ -1406,7 +1406,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      if not job:
          return 'vault'
      path = Path(path)
-@@ -12373,26 +12154,19 @@ def _agent_local_capture_store(path):
+@@ -12377,26 +12158,19 @@ def _agent_local_capture_store(path):
      try:
          if _agent_reparse(marker):
              return True  # Never follow a substituted privacy marker to authorize reading.
@@ -1438,7 +1438,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      """
      vault, folder = Path(vault).resolve(), Path(folder)
      if _agent_local_capture_store(folder / store_name):
-@@ -12496,12 +12270,10 @@ _AGENT_HEADING = re.compile(r'#{1,6}(?:[ \t]|$)')
+@@ -12500,12 +12274,10 @@ _AGENT_HEADING = re.compile(r'#{1,6}(?:[ \t]|$)')
  
  
  def _agent_card_attachments(text, claims=False):
@@ -1454,7 +1454,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      `claims`: every listed line counts, so a rival card's claim is never missed.
      """
      meta, body = _agent_card_text(text)
-@@ -12538,10 +12310,8 @@ def _agent_capture_identity(meta):
+@@ -12542,10 +12314,8 @@ def _agent_capture_identity(meta):
  def _agent_attachment_elsewhere(vault, card, target, text):
      """True when another capture in this card's folder lists the same stored file.
  
@@ -1467,7 +1467,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      """
      own, wanted = os.lstat(card), os.lstat(target)
      ids, stamp = _agent_capture_identity(_agent_card_text(text)[0])
-@@ -12615,11 +12385,9 @@ def _agent_yaml_scalar(raw):
+@@ -12619,11 +12389,9 @@ def _agent_yaml_scalar(raw):
  def _agent_read_note(path, own=False, trust=None):
      """Honor explicit scalar privacy metadata, in addition to the filename/path deny rules.
  
@@ -1482,7 +1482,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      `trust`, a dict, receives `untrusted`: the note carries a marker the store keeps out of context.
      """
      text = _agent_read_text(path)
-@@ -12771,18 +12539,16 @@ _AGENT_LIST_END = re.compile(r'\s*+(?:$|(?<=\s)#)')
+@@ -12775,18 +12543,16 @@ _AGENT_LIST_END = re.compile(r'\s*+(?:$|(?<=\s)#)')
  
  
  def _agent_alias_private(text):
@@ -1508,7 +1508,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      else:
          def scalar(raw):
              raw = re.split(r'\s#', raw.strip(), maxsplit=1)[0].strip()
-@@ -12889,8 +12655,6 @@ def _agent_public_addresses(url):
+@@ -12893,8 +12659,6 @@ def _agent_public_addresses(url):
          address = ipaddress.ip_address(endpoint[0].split('%')[0])
          if not _public_ip(address) or '%' in endpoint[0]:
              raise ValueError('A source resolves to a private or non-public address.')
@@ -1517,7 +1517,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
          pair = (family, str(address), port)
          if pair not in addresses:
              addresses.append(pair)
-@@ -12903,11 +12667,9 @@ _AGENT_FETCH_SECONDS = 10  # one fetch_source/download call: every lookup, conne
+@@ -12907,11 +12671,9 @@ _AGENT_FETCH_SECONDS = 10  # one fetch_source/download call: every lookup, conne
  
  
  def _agent_public_addresses_until(url, deadline):
@@ -1531,7 +1531,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      """
      if deadline <= time.monotonic() or not _AGENT_MUSIC_DNS_SLOTS.acquire(blocking=False):
          raise TimeoutError('Source name lookup exceeded its time or concurrency limit.')
-@@ -12931,14 +12693,12 @@ def _agent_public_addresses_until(url, deadline):
+@@ -12935,14 +12697,12 @@ def _agent_public_addresses_until(url, deadline):
  
  
  def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
@@ -1552,7 +1552,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      """
      import hashlib
      import http.client
-@@ -12948,7 +12708,7 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
+@@ -12952,7 +12712,7 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
      if not isinstance(url, str) or len(url) > 8192:
          raise ValueError('Source URL is missing or too long.')
      deadline = time.monotonic() + _AGENT_FETCH_SECONDS
@@ -1561,7 +1561,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
  
      def timeout():
          return TimeoutError('Public source transfer exceeded ten seconds.')
-@@ -12959,21 +12719,13 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
+@@ -12963,21 +12723,13 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
              raise timeout()
          return remaining
  
@@ -1588,7 +1588,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
              except OSError:
                  pass
  
-@@ -12986,7 +12738,7 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
+@@ -12990,7 +12742,7 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
              family, address, port = self.address
              channel = socket.socket(family, socket.SOCK_STREAM)
              try:
@@ -1597,7 +1597,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
                  channel.settimeout(left())
                  channel.connect((address, port, 0, 0) if family == socket.AF_INET6 else (address, port))
                  if self.tls:
-@@ -12994,7 +12746,7 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
+@@ -12998,7 +12750,7 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
                      # the plain one, and shutting that down would no longer reach the connection.
                      channel = ssl.create_default_context().wrap_socket(channel, server_hostname=self.host,
                                                                          do_handshake_on_connect=False)
@@ -1606,7 +1606,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
                      channel.settimeout(left())
                      channel.do_handshake()
                  channel.settimeout(left())
-@@ -13037,11 +12789,9 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
+@@ -13041,11 +12793,9 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
                      destination = response.getheader('Location')
                      if not destination or redirect == 5:
                          raise ValueError('Source has a missing or excessive redirect.')
@@ -1620,7 +1620,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
                      continue
                  if not 200 <= response.status < 300:
                      raise ValueError('Source returned HTTP ' + str(response.status) + '; no login/cookies are used.')
-@@ -13053,9 +12803,7 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
+@@ -13057,9 +12807,7 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
                  pieces, total, digest = [], 0, hashlib.sha256()
                  while True:
                      left()
@@ -1631,7 +1631,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
                      try:
                          chunk = response.read1(min(65536, byte_limit + 1 - total))
                      except (OSError, http.client.HTTPException) as exc:
-@@ -13080,7 +12828,6 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
+@@ -13084,7 +12832,6 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
              finally:
                  response.close()
                  connection.close()
@@ -1639,7 +1639,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      finally:
          guard.cancel()
  
-@@ -13100,8 +12847,7 @@ _WEB_SUPERSETS = {'iso8859-9': 'cp1254', 'iso8859-1': 'cp1252', 'ascii': 'cp1252
+@@ -13104,8 +12851,7 @@ _WEB_SUPERSETS = {'iso8859-9': 'cp1254', 'iso8859-1': 'cp1252', 'ascii': 'cp1252
  def _web_charset(name):
      """The codec for a charset a source names, or utf-8 when it is not a web text encoding.
  
@@ -1649,7 +1649,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      """
      import codecs
      try:
-@@ -13153,11 +12899,8 @@ def _agent_fetch_source(url):
+@@ -13157,11 +12903,8 @@ def _agent_fetch_source(url):
          raise ValueError('This source is not text; use download for a media file.')
      charset = re.search(r'charset\s*=\s*[\"\']?([A-Za-z0-9._-]+)', fetched['content_type'], re.I)
      named = charset.group(1) if charset else None
@@ -1663,7 +1663,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      if '\0' in text:
          raise ValueError('The source body is not plain text.')
  
-@@ -13221,6 +12964,16 @@ def _agent_fetch_source(url):
+@@ -13225,6 +12968,16 @@ def _agent_fetch_source(url):
              'content_type': fetched['content_type'], 'source_trust': 'untrusted'}
  
  
@@ -1680,7 +1680,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
  def _agent_create_binary(path):
      """Create, never replace. This file remains private until the worker promotes it."""
      flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
-@@ -13228,55 +12981,44 @@ def _agent_create_binary(path):
+@@ -13232,55 +12985,44 @@ def _agent_create_binary(path):
  
  
  def _agent_rename_noreplace(source, target):
@@ -1758,7 +1758,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      unsupported = {errno.ENOSYS, errno.EINVAL, errno.EPERM, errno.EXDEV,
                     errno.ENOTSUP, getattr(errno, 'EOPNOTSUPP', errno.ENOTSUP)}
      try:
-@@ -13286,14 +13028,8 @@ def _agent_publish_file(source, target, identity):
+@@ -13290,14 +13032,8 @@ def _agent_publish_file(source, target, identity):
      except (OSError, NotImplementedError) as exc:
          if isinstance(exc, OSError) and exc.errno not in unsupported and getattr(exc, 'winerror', None) not in (1, 50):
              raise
@@ -1775,7 +1775,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      if os.name != 'nt':
          directory = os.open(target.parent, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
          try:
-@@ -13303,11 +13039,7 @@ def _agent_publish_file(source, target, identity):
+@@ -13307,11 +13043,7 @@ def _agent_publish_file(source, target, identity):
  
  
  def _agent_create_bytes(path, data):
@@ -1788,7 +1788,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
      path = _agent_no_links(Path(path))
      descriptor, temporary = tempfile.mkstemp(prefix='.ajan-new-', dir=path.parent)
      identity = None
-@@ -13320,12 +13052,7 @@ def _agent_create_bytes(path, data):
+@@ -13324,12 +13056,7 @@ def _agent_create_bytes(path, data):
              os.fsync(handle.fileno())
          _agent_publish_file(temporary, path, identity)
      finally:
@@ -1802,7 +1802,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
  
  
  def _agent_create_json(path, value):
-@@ -13389,14 +13116,10 @@ def _agent_download(vault, state, job, url, filename):
+@@ -13393,14 +13120,10 @@ def _agent_download(vault, state, job, url, filename):
          _agent_create_json(registry / (filename + '.json'), result)
          return result
      except BaseException:
@@ -1821,7 +1821,7 @@ index fddb35ced5eb3aa7d08105afcede1c3e0da4c75d..1aecbb44d0c674e2dd598721c1fb9916
          raise
  
  
-@@ -13486,12 +13209,10 @@ def _agent_complete(vault, state, job, status, summary, notes=(), downloads=()):
+@@ -13490,12 +13213,10 @@ def _agent_complete(vault, state, job, status, summary, notes=(), downloads=()):
  
  
  def _agent_source_urls(vault, state, job):
