@@ -477,6 +477,19 @@ def build_package(path, version, env):
     return path
 
 
+def released_skills():
+    """{name: text} of the skills that ride inside the installer of a built release package."""
+    with ScratchDirectory() as folder:
+        package = build_package(Path(folder) / 'release.zip', '3.99.0', inherited_env())
+        with zipfile.ZipFile(package) as archive:
+            archive.extractall(Path(folder) / 'release')
+        script = Path(folder) / 'release/scripts/install_v3.py'
+        spec = importlib.util.spec_from_file_location('beyin_released_installer', script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return dict(module.EMBEDDED_SKILLS)
+
+
 def snapshot(root):
     root = Path(root)
     return {p.relative_to(root).as_posix(): ('symlink:' + os.readlink(p) if p.is_symlink()
