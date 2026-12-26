@@ -208,11 +208,11 @@ class CustomizationTest(unittest.TestCase):
         pkg_one = build_package(self.vault.parent / 'bom-seq-1.zip', '9.9.9', self.env)
         pkg_two = build_package(self.vault.parent / 'bom-seq-2.zip', '9.9.10', self.env)
         cases = [
-            ('bom_dot_slash', b'\xef\xbb\xbf@./AGENTS.md\r\n', b'\xef\xbb\xbf@./AGENTS.md\n', b'\xef\xbb\xbf\r\n'),
+            ('bom_dot_slash', b'\xef\xbb\xbf@./AGENTS.md\r\n', b'\xef\xbb\xbf\r\n'),
             ('bom_local_para', b'\xef\xbb\xbf@AGENTS.md\r\nYerel paragraf\r\n',
-             b'\xef\xbb\xbf@AGENTS.md\nYerel paragraf\n', b'\xef\xbb\xbfYerel paragraf\r\n'),
+             b'\xef\xbb\xbfYerel paragraf\r\n'),
         ]
-        for label, initial_bytes, expected_installed, removed_bytes in cases:
+        for label, initial_bytes, removed_bytes in cases:
             with self.subTest(case=label):
                 tmp = ScratchDirectory()
                 self.addCleanup(tmp.cleanup)
@@ -230,7 +230,7 @@ class CustomizationTest(unittest.TestCase):
 
                 manifest = json.loads((state / 'v3-install.json').read_text(encoding='utf-8'))
                 recorded = base64.b64decode(manifest['files']['CLAUDE.md']['installed_content'])
-                self.assertEqual(recorded, expected_installed)
+                self.assertEqual(recorded, initial_bytes)  # the user's line endings stay
 
                 claude.write_bytes(removed_bytes)
                 doc = run_python(vault / 'beyin.py', ['doctor', '--json'], vault, env)
