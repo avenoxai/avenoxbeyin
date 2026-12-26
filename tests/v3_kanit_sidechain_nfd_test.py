@@ -107,6 +107,63 @@ class TestKanitSidechainAndNfd(unittest.TestCase):
         self.assertEqual(res.get('decision'), 'block')
         self.assertIn('Outlook', res.get('reason', ''))
 
+    def test_sidechain_assistant_does_not_mask_unreported_failed_part(self):
+        (self.durum / kanit.KANIT_DOSYASI).write_text(
+            json.dumps({
+                'zaman': '2026-12-25T10:00:05+00:00',
+                'ad': 'posta-kontrol',
+                'parcalar': {'Gmail': 'tamam', 'Outlook': 'hata'},
+            }) + '\n',
+            encoding='utf-8',
+        )
+        transcript = self._write_transcript([
+            {
+                'type': 'user',
+                'timestamp': '2026-12-25T10:00:00+00:00',
+                'message': {'content': 'mail geldi mi'},
+            },
+            {
+                'type': 'assistant',
+                'isSidechain': True,
+                'timestamp': '2026-12-25T10:00:07+00:00',
+                'message': {'content': 'Outlook baglanti hatasi'},
+            },
+            {
+                'type': 'assistant',
+                'timestamp': '2026-12-25T10:00:10+00:00',
+                'message': {'content': 'Yeni mail yok.'},
+            },
+        ])
+        res = kanit.stop({'transcript_path': str(transcript), 'session_id': 's4'}, self.kurallar, self.durum)
+        self.assertEqual(res.get('decision'), 'block')
+        self.assertIn('Outlook', res.get('reason', ''))
+
+    def test_sidechain_queued_command_is_ignored(self):
+        transcript = self._write_transcript([
+            {
+                'type': 'user',
+                'timestamp': '2026-12-25T10:00:00+00:00',
+                'message': {'content': 'dosyalari ozetle'},
+            },
+            {
+                'type': 'attachment',
+                'isSidechain': True,
+                'timestamp': '2026-12-25T10:00:05+00:00',
+                'attachment': {
+                    'type': 'queued_command',
+                    'prompt': 'mail geldi mi',
+                    'origin': {'kind': 'human'},
+                },
+            },
+            {
+                'type': 'assistant',
+                'timestamp': '2026-12-25T10:00:10+00:00',
+                'message': {'content': 'Tamam, ozetledim.'},
+            },
+        ])
+        res = kanit.stop({'transcript_path': str(transcript), 'session_id': 's5'}, self.kurallar, self.durum)
+        self.assertEqual(res, {})
+
 
 if __name__ == '__main__':
     unittest.main()
