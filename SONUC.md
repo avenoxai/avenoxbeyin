@@ -36,7 +36,7 @@ equal). Apply them in order with `git apply`. No test changes; the add and rever
 
 ## For the owner (not done, no patch ready)
 
-- **Mutation queue**, about 930 lines plus its CLI, 2 test modules and a section of MULTI-MACHINE.md. Off by default; scripts
+- **Mutation queue**, 886 lines plus its CLI, 2 test modules and a section of MULTI-MACHINE.md. Off by default; scripts
   that queue writes would notice. Records still waiting hold note text, so it needs a release that asks for a last `--replay`,
   and `receipt-forget` must still clean the queue file. That is why there is no patch.
 - **Levels of `devices`**, up to about 1,090 lines: opt-in, used by people with several computers on one Git remote.
