@@ -415,7 +415,7 @@ class PassageContextTest(Vault):
 
         def block_rank(p):
             shared = [t for t in terms if ' ' + t + ' ' in p[4]]
-            return passage._weight(shared, index.block_df, len(index.passages), p[4].count(' ') - 1)
+            return passage._weight(shared, {t: 1 / index.block_df[t] for t in terms}, len(index.passages), p[4].count(' ') - 1)
         self.assertGreater(block_rank(by_id['b']), block_rank(by_id['a']))
 
     def test_frontmatter_is_metadata_never_passage_text(self):
