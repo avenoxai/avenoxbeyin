@@ -284,12 +284,15 @@ class YakalaUnitTest(unittest.TestCase):
         self.assertIn('Mavi model', bodies[second])
         self.assertIn('Stokta', bodies[second])
 
-    def test_a_session_id_in_the_path_names_no_other_page(self):
-        page = 'https://kurum.example/duyuru.do'
-        for other in (page + ';jsessionid=A1B2.node1?id=5', page + ';JSESSIONID=C3D4?id=5'):
-            self.assertEqual(yakala.canonical(other), yakala.canonical(page + '?id=5'))
-        self.assertEqual(yakala.canonical(page + ';jsessionid=A1;id=41'), yakala.canonical(page + ';id=41'))
-        self.assertNotEqual(yakala.canonical(page + ';id=41'), yakala.canonical(page + ';id=42'))
+    def test_capture_ignores_servlet_session_ids_but_keeps_other_parameters(self):
+        url = 'https://example.org/app/urun;id=42?q=1'
+        self.assertEqual(yakala.capture(self.vault, url=url)['status'], 'yakalandi')
+        for path in ('app;jsessionid=AAA/urun;id=42', 'app/urun;id=42;JSESSIONID=BBB',
+                     'app;jsessionid=CCC/urun;jsessionid=DDD;id=42'):
+            variant = 'https://example.org/' + path + '?q=1'
+            self.assertEqual(yakala.capture(self.vault, url=variant)['status'], 'mevcut_karta_eklendi')
+        for other in (url.replace('42', '41'), url + '&jsessionid=A', url.replace(';id', ';myjsessionid')):
+            self.assertNotEqual(yakala.canonical(url), yakala.canonical(other))
 
     def test_canonical_merges_url_forms(self):
         self.assertEqual(yakala.canonical('https://youtu.be/abc123?t=40'), yakala.canonical('https://www.youtube.com/watch?v=abc123&list=x'))
