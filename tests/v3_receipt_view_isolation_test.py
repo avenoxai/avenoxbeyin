@@ -225,10 +225,11 @@ class ReceiptViewIsolationTest(unittest.TestCase):
         os.utime(self.vault / 'receipts', ns=(old_ns, old_ns))
 
     def reads(self):
-        """Receipt files the next sync parses, with its report."""
-        with patch.object(self.engine, '_receipt_event', wraps=self.engine._receipt_event) as read:
+        """Receipt files the next sync compares or parses, with its report."""
+        with patch.object(self.engine, '_receipt_event', wraps=self.engine._receipt_event) as read, \
+                patch.object(subject, '_as_written', wraps=subject._as_written) as compared:
             report = self.engine.sync()
-        return read.call_count, report
+        return read.call_count + compared.call_count, report
 
     def test_a_kept_view_edit_rescans_the_receipts_once(self):
         self.damage_view()

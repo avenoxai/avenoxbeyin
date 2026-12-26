@@ -1,11 +1,16 @@
-"""sync --full bypasses receipt_scan_signature so in-place receipt changes are caught."""
+"""Which receipt files a sync reads again: --full all of them, a scan for a new one only what changed."""
 from contextlib import closing
 import json
+import os
 import sqlite3
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python
+from v3_sync_test import load_module
+
+subject = load_module()
 
 
 class ReceiptFullSyncRescanTest(unittest.TestCase):
@@ -151,6 +156,68 @@ class ReceiptFullSyncRescanTest(unittest.TestCase):
                 full = self.cli('sync', '--full')
                 self.assertEqual([item.get('kind') for item in full['conflicts']
                                   if item['source'] == created['source']], ['receipt_divergence'], full)
+
+
+class ReceiptRescanWorkTest(unittest.TestCase):
+    """Every new receipt scans the folder; the ones already indexed must not be parsed again for it."""
+
+    def setUp(self):
+        tmp = ScratchDirectory(prefix='v3-receipt-rescan-')
+        self.addCleanup(tmp.cleanup)
+        self.vault = Path(tmp.name).resolve() / 'vault'
+        (self.vault / 'notes').mkdir(parents=True)
+        (self.vault / 'notes/a.md').write_text('# Synthetic source\n', encoding='utf-8')
+        self.engine = subject.SyncEngine(self.vault, Path(tmp.name).resolve() / 'state')
+        self.sources = [self.receipt(index) for index in range(12)]
+        self.engine.sync()
+
+    def receipt(self, index, **fields):
+        return self.engine.receipt(f'event-{index}', f'Özet {index}', ['notes/a.md'], 'claude', **fields)['source']
+
+    def parsed(self, action):
+        with patch.object(self.engine, '_receipt_event', wraps=self.engine._receipt_event) as calls:
+            result = action()
+        return [call.args[0] for call in calls.call_args_list], result
+
+    def test_a_new_receipt_parses_only_itself(self):
+        parsed, source = self.parsed(lambda: self.receipt('new'))
+        self.assertEqual(set(parsed), {source})
+        # Written a moment ago: its folder time cannot vouch for it yet, so the next sync scans too.
+        self.assertEqual(self.parsed(self.engine.sync)[0], [])
+        self.assertLessEqual({*self.sources, source}, set(self.parsed(lambda: self.engine.sync(full=True))[0]))
+
+    def test_an_edited_receipt_is_still_read_with_the_same_verdict(self):
+        path = self.vault / self.sources[3]
+        original = path.read_bytes()
+        info = path.stat()
+        for name, content in (('other text', original.replace('Özet 3'.encode(), 'Özet 4'.encode())),
+                              ('private', original.replace(b'"internal"', b'"private"')),
+                              ('unclosed', original.replace(b'}\n---', b'}\n')), ('CRLF', original.replace(b'\n', b'\r\n'))):
+            with self.subTest(name):
+                self.assertNotEqual(content, original)
+                path.write_bytes(content)
+                os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+                self.receipt(name)
+                parsed, warm = self.parsed(self.engine.sync)
+                self.assertIn(self.sources[3], parsed)
+                full = self.engine.sync(full=True)
+                self.assertEqual([warm[key] for key in ('status', 'warnings', 'conflicts')],
+                                 [full[key] for key in ('status', 'warnings', 'conflicts')])
+                path.write_bytes(original)
+                self.engine.sync(full=True)
+
+    def test_other_code_reads_every_receipt_once_more(self):
+        with patch.object(subject, '_signature_epoch', return_value='another release'):
+            self.assertLessEqual(set(self.sources), set(self.parsed(lambda: self.receipt('new'))[0]))
+            self.assertEqual(self.parsed(self.engine.sync)[0], [])
+
+    def test_a_receipt_with_links_or_inside_a_checkout_is_always_parsed(self):
+        linked = self.receipt('linked', links=['https://example.com/x'])
+        self.assertEqual(self.parsed(self.engine.sync)[0], [linked])
+        (self.vault / 'receipts/.git').mkdir()
+        parsed, report = self.parsed(self.engine.sync)
+        self.assertLessEqual(set(self.sources), set(parsed))
+        self.assertTrue(any('nested Git repository' in warning['reason'] for warning in report['warnings']), report)
 
 
 if __name__ == '__main__':

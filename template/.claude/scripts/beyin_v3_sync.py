@@ -1219,7 +1219,19 @@ RACY_WINDOW_NS = 2_000_000_000
 
 def _signature_epoch():
     """Identify the code that turns bytes into a record; an install, update or rollback rewrites it."""
-    return signature_epoch(__file__, sys.modules[MemoryStore.__module__].__file__)
+    try:
+        return signature_epoch(__file__, sys.modules[MemoryStore.__module__].__file__)
+    except (OSError, AttributeError, KeyError, TypeError):
+        return None
+
+
+def _as_written(path, event):
+    """The receipt file is byte for byte what this engine writes for its indexed row: nothing to parse or compare.
+
+    Not with links: the secret filter that judges them has a version of its own."""
+    written, info = render_receipt(event).encode('utf-8'), os.lstat(path)
+    return ('links' not in event and stat.S_ISREG(info.st_mode) and not getattr(info, 'st_reparse_tag', 0)
+            and info.st_size == len(written) and path.read_bytes() == written)
 
 
 def _map_kind(db):
@@ -1260,10 +1272,7 @@ class _SignatureCache:
         self.rows, self.kept, self.pending = {}, set(), {}
         self.reasons = {}
         self.full = full
-        try:
-            epoch = _signature_epoch()
-        except (OSError, AttributeError, KeyError, TypeError):
-            epoch = None
+        epoch = _signature_epoch()
         self.enabled = epoch is not None
         stored = dict(db.execute("SELECT key, value FROM metadata WHERE key IN ('source_signature_epoch',?,?,?)",
                                  (EXCLUDED_DIRS_ROW, EXCLUDED_ROOT_DIRS_ROW, self.REASONS)))
@@ -2297,6 +2306,11 @@ class SyncEngine:
             return [{'source': 'receipts', 'reason': str(exc)}], []
         warnings, conflicts, relinked = [], [], {}
         known = {_hash(row[0]) + '.md': json.loads(row[1]) for row in db.execute('SELECT id, payload FROM receipts')}
+        # Every new receipt brings a scan. Once this very code has read each indexed source without an issue,
+        # a file that still is what it writes for its row needs no second reading.
+        code = _signature_epoch()
+        proven = not full and '.git' not in names and db.execute(
+            "SELECT 1 FROM metadata WHERE key='receipt_scan_code' AND value=?", (code,)).fetchone()
         forgotten = set()
         for name in names:
             marker = re.fullmatch(r'([0-9a-f]{64})\.forgotten', name)
@@ -2347,6 +2361,8 @@ class SyncEngine:
                 continue
             rel = 'receipts/' + name
             try:
+                if proven and name in known and _as_written(receipts_dir / name, known[name]):
+                    continue
                 header = {}
                 event = self._receipt_event(rel, known.get(name, {}).get('summary'), header=header)
                 if effective_visibility(header) not in ('public', 'internal') or _untrusted(header):
@@ -2375,6 +2391,9 @@ class SyncEngine:
         import beyin_v3_projections as projections
         if relinked and hasattr(projections, 'follow_relinked_views'):  # interrupted upgrade
             projections.follow_relinked_views(self, db, relinked)
+        db.execute("DELETE FROM metadata WHERE key='receipt_scan_code'")
+        if code and not any(issue['source'].removeprefix('receipts/') in known for issue in warnings + conflicts):
+            db.execute("INSERT INTO metadata VALUES ('receipt_scan_code',?)", (code,))
         # Rescan while a source is invalid, and while an entry added in the same timestamp tick
         # (up to 2 s on FAT, 1 s on HFS+) could still hide behind an unchanged mtime.
         if warnings or time.time_ns() - stat.st_mtime_ns <= 2_000_000_000:
