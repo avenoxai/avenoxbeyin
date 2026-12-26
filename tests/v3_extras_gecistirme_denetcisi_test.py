@@ -17,7 +17,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from v3_package_helpers import inherited_env  # noqa: E402
+from v3_package_helpers import HANG_GUARD, inherited_env  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 BETIK = ROOT / 'extras/gecistirme-denetcisi/gecistirme.py'
@@ -32,9 +32,11 @@ kok = pathlib.Path(__file__).parent
 (kok / 'girdi.txt').write_bytes(sys.stdin.buffer.read())
 (kok / 'ortam.txt').write_text(os.environ.get('BEYIN_V3_SKIP', '') + ' ' + os.environ.get('CLAUDE_CODE_EFFORT_LEVEL', ''))
 assert 'KARAR' in pathlib.Path('istem.txt').read_text(encoding='utf-8')
-time.sleep(float(os.environ.get('SAHTE_UYKU', '0')))
+for _ in range(int(os.environ.get('SAHTE_ADIM', '0'))):
+    with open(kok / 'iz.txt', 'a') as iz:
+        iz.write('x')
+    time.sleep(0.05)
 sys.stdout.buffer.write((kok / 'cevap.txt').read_bytes())
-(kok / 'bitti.txt').write_text('x')
 '''
 
 
@@ -121,19 +123,48 @@ class GecistirmeDenetcisiTest(unittest.TestCase):
         sahte_claude(self.bin, DUR)
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(BETIK.parent)
-        cikti = io.StringIO()
-        with mock.patch.object(gecistirme, 'SURE', 2), contextlib.redirect_stdout(cikti), \
-                mock.patch.dict(os.environ, inherited_env(PATH=str(self.bin), SAHTE_UYKU='4'), clear=True):
+        cikti, sureler, iz = io.StringIO(), [], self.bin / 'iz.txt'
+
+        class YargicBaslayincaSureDolar(subprocess.Popen):
+            def communicate(self, input=None, timeout=None):
+                sureler.append(timeout)
+                son = time.monotonic() + HANG_GUARD
+                while True:
+                    try:
+                        return super().communicate(input, timeout=0.05)
+                    except subprocess.TimeoutExpired:
+                        if iz.exists() or time.monotonic() > son:
+                            raise
+                        input = None  # already on its way
+
+        with mock.patch.object(gecistirme.subprocess, 'Popen', YargicBaslayincaSureDolar), \
+                contextlib.redirect_stdout(cikti), \
+                mock.patch.dict(os.environ, inherited_env(PATH=str(self.bin), SAHTE_ADIM='600'), clear=True):
             gecistirme.stop({'last_assistant_message': MESAJ}, self.durum, 'engelle')
         self.assertEqual(cikti.getvalue(), '')
         self.assertEqual([o['sonuc'] for o in self.olaylar()], ['TimeoutExpired'])
-        time.sleep(4)
-        self.assertFalse((self.bin / 'bitti.txt').exists())
+        self.assertEqual(sureler, [gecistirme.SURE])
+        boy = iz.stat().st_size
+        time.sleep(0.5)
+        self.assertEqual(iz.stat().st_size, boy)
 
     def test_yazilamayan_kayit_dosyayi_ve_sonraki_adimi_soyler(self):
         (self.durum / 'olaylar.jsonl').mkdir(parents=True)
         self.assertEqual(self.calistir(), '')  # karar eskisi gibi: tur bitmeye devam eder
         self.assertIn('olaylar.jsonl bir dosya değil, klasör. Klasörü başka yere taşı.', self.hata)
+
+    def test_durum_yolundaki_tilde_ev_klasorudur(self):
+        ev = self.root / 'ev'
+        ev.mkdir()
+        self.calistir('--durum', '~/.claude/kayit', ortam={'HOME': str(ev), 'USERPROFILE': str(ev)})
+        self.assertTrue((ev / '.claude/kayit/olaylar.jsonl').is_file())
+        self.assertFalse((self.root / '~').exists())
+
+    def test_yerel_kod_sayfasinda_turkce_hata_yolu_yazilir(self):
+        dosya = self.root / 'kasa-Şule-engel'
+        dosya.write_text('dosya', encoding='utf-8')
+        self.calistir('--durum', str(dosya), ortam={'PYTHONIOENCODING': 'cp1252', 'PYTHONUTF8': '0'})
+        self.assertIn('kasa-Şule-engel', self.hata)
 
     def test_kapali_klasorde_olmayan_kaydin_izni_suclanmaz(self):
         self.durum.mkdir(parents=True, exist_ok=True)
