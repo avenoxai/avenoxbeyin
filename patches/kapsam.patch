@@ -1,12 +1,12 @@
 Sorun: .beyin-projects.json dosyasını okuyan kod iki modülde ayrı ayrı yazılıydı (motor ve beyin_v3_projects).
-Çözüm: Tek okuyucu kaldı; motor onu kullandığı yerde yükler, yarım kalan bir güncellemede arama çalışmaya devam eder. 156 satır eksildi.
+Çözüm: Tek okuyucu kaldı; motor onu kullandığı yerde yükler, yarım kalan bir güncellemede arama çalışmaya devam eder. 153 satır eksildi.
 Denenmeyen: Windows ve macOS üzerinde çalıştırılmadı. Çok derin iç içe JSON için hatanın iç nedeni değişir, görünen metin aynıdır.
 
 diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
-index 9a4dca92..cdfe5968 100644
+index 9a4dca92..0fe597f9 100644
 --- a/template/.claude/scripts/beyin_v3.py
 +++ b/template/.claude/scripts/beyin_v3.py
-@@ -1069,173 +1069,14 @@ def rejected_dependents(records):
+@@ -1069,173 +1069,17 @@ def rejected_dependents(records):
      return ([dependents[key] for key in sorted(dependents)], [ambiguous[key] for key in sorted(ambiguous)])
  
  
@@ -14,9 +14,9 @@ index 9a4dca92..cdfe5968 100644
 +# Opt-in project scope for vaults organized by folder. Without .beyin-projects.json an explicit
  # project matches only a record's own project field, so a vault that never writes that
  # field has an empty scope for every explicit-project command.
--PROJECT_SCOPES_FILE = ".beyin-projects.json"
--
--
+ PROJECT_SCOPES_FILE = ".beyin-projects.json"
+ 
+ 
 -def _scope_path(value):
 -    if not isinstance(value, str):
 -        raise ValueError("project scope folder must be a string")
@@ -185,7 +185,7 @@ index 9a4dca92..cdfe5968 100644
  
  
  # record_scope result for a folder named only by a skipped scope entry: equal to no project
-@@ -1252,6 +1093,7 @@ def record_scope(record, scopes):
+@@ -1252,6 +1096,7 @@ def record_scope(record, scopes):
      project = record.get("project")
      if isinstance(project, str) and project.strip():
          return project
@@ -289,3 +289,16 @@ index 00000000..a587b3c7
 +
 +if __name__ == '__main__':
 +    unittest.main()
+diff --git a/tests/v3_project_scopes_test.py b/tests/v3_project_scopes_test.py
+index 8abbed23..e33b4f96 100644
+--- a/tests/v3_project_scopes_test.py
++++ b/tests/v3_project_scopes_test.py
+@@ -148,7 +148,7 @@ class ProjectScopesTest(unittest.TestCase):
+         # Exercise actual persisted rows with the deleted folder, as --no-sync does.
+         self.assertEqual(self.ids('oyun'), ['game'])
+         import beyin_v3_projects as projects
+-        self.assertIn((runtime._scope_key(ARCHIVE), 'arsiv'), projects.read_project_scopes(self.vault)['folders'])
++        self.assertIn((projects._scope_key(ARCHIVE), 'arsiv'), projects.read_project_scopes(self.vault)['folders'])
+ 
+     def test_management_preserves_invalid_or_symlinked_user_configuration(self):
+         import beyin_v3_projects as projects

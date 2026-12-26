@@ -1,39 +1,7 @@
-Sorun: On iki modülde aynı işi yapan ikinci bir kopya, üç yerde de hiç çağrılmayan işlev vardı.
-Çözüm: Her dosyada kopyalar tek işleve indi, çağrılmayanlar silindi; yeni bir modül bağı yok. 148 satır eksildi.
+Sorun: On bir modülde aynı işi yapan ikinci bir kopya, iki yerde de hiç çağrılmayan işlev vardı.
+Çözüm: Her dosyada kopyalar tek işleve indi, çağrılmayanlar silindi; yeni bir modül bağı yok. 140 satır eksildi.
 Denenmeyen: Davranış değişmediği için yeni test yok; var olan testler ile eski ve yeni çıktının karşılaştırması tutuyor. Windows ve macOS denenmedi.
 
-diff --git a/docs/v3/SEMANTIC-TEST-CONTRACT.md b/docs/v3/SEMANTIC-TEST-CONTRACT.md
-index c453963b..5b8bb526 100644
---- a/docs/v3/SEMANTIC-TEST-CONTRACT.md
-+++ b/docs/v3/SEMANTIC-TEST-CONTRACT.md
-@@ -19,7 +19,7 @@ Komut, dondurulmuş sentetik örnekte kaynak bulmayı ve durum bilgisini ölçer
- - Yasak kayıt ve özel deneme metni sızıntısı sıfır
- - Yanıt olmayan soruda boş sonuç, olanda en az bir kayıt
- - Beklenen `facts` değerleri ve kaynak atıfları korunmuş
--- `codex_context` ve `claude_context` çıktıları `retrieve` ile aynı
-+- `shared_context` çıktısı her istemcide `retrieve` ile aynı
- - En çok 5 kayıt, yinelenen yok
- 
- `precision_at_5` yalnız bilgidir, kapı değildir. Geliştirme ve ayrılmış sonuçlar ayrı raporlanır. Bu küçük sentetik ölçüm genel dil anlama başarısını kanıtlamaz.
-diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
-index 9a4dca92..a74e77ac 100644
---- a/template/.claude/scripts/beyin_v3.py
-+++ b/template/.claude/scripts/beyin_v3.py
-@@ -4426,14 +4426,6 @@ def shared_context(store, harness, query, **kwargs):
-     return store.retrieve(query, **kwargs)
- 
- 
--def codex_context(store, query, **kwargs):
--    return shared_context(store, "codex", query, **kwargs)
--
--
--def claude_context(store, query, **kwargs):
--    return shared_context(store, "claude", query, **kwargs)
--
--
- def optional_provider(enabled=False, factory=None):
-     """No provider code is imported or called unless explicitly enabled."""
-     if not enabled:
 diff --git a/template/.claude/scripts/beyin_v3_audit.py b/template/.claude/scripts/beyin_v3_audit.py
 index 4882faf5..2350dbec 100644
 --- a/template/.claude/scripts/beyin_v3_audit.py
@@ -886,7 +854,7 @@ index f977d69a..c80a7c7d 100644
      """How to rerun a pending plan: its own session, client, audience and note, not the current ones."""
      try:
 diff --git a/tests/v3_root_excluded_dirs_test.py b/tests/v3_root_excluded_dirs_test.py
-index 68da92fe..734c48d9 100644
+index 68da92fe..5c74537b 100644
 --- a/tests/v3_root_excluded_dirs_test.py
 +++ b/tests/v3_root_excluded_dirs_test.py
 @@ -652,7 +652,7 @@ class WarmSyncRootExclusionTest(unittest.TestCase):
@@ -894,7 +862,7 @@ index 68da92fe..734c48d9 100644
              engine.sync()
              self.assertIn('notlar/gercek.md', [call.args[1] for call in checked.call_args_list])
 -        self.assertEqual(index_settings.last_applied(self.state), frozenset())
-+        self.assertEqual(index_settings._last_applied_rows(self.state), (frozenset(), frozenset()))
++        self.assertEqual(index_settings._last_applied_rows(self.state)[0], frozenset())
  
      def test_an_abandoned_fast_walk_does_not_count_the_root_folder_twice(self):
          self.write_note('a-notlar/gercek.md', 'real')
