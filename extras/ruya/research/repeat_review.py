@@ -88,7 +88,7 @@ def match(current, previous, alias=False):
             _similar(current['objects'],previous['objects']))
 
 
-def relation(c,item,feedback):
+def relation(c,item,feedback_ids):
     """Return (id, disposition). Changed evidence is review-only, not a renewed offer."""
     current = profile(item)
     proof = item['proof']
@@ -99,7 +99,7 @@ def relation(c,item,feedback):
         previous_paths={r['path'] for r in old['refs']}
         if item['refs'][0]['path'] not in previous_paths:
             continue
-        alias = key == feedback
+        alias = key in feedback_ids
         if not match(current,profile(old),alias):
             continue
         if old.get('proof'):
@@ -128,9 +128,9 @@ def relation(c,item,feedback):
         if row['origin']=='card':
             continue
         if row.get('profile'):
-            if not match(current,row['profile'],row['id']==feedback):
+            if not match(current,row['profile'],row['id'] in feedback_ids):
                 continue
-        elif row['id']!=feedback:
+        elif row['id'] not in feedback_ids:
             continue
         if row.get('proof') == proof:
             return row['id'],'duplicate'
