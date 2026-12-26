@@ -23,7 +23,7 @@ _MODULE_DIR = str(Path(__file__).resolve().parent)
 if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 
-from beyin_v3 import (MAX_RECORD_DEPTH, MAX_REVISION, _check_record_depth,  # the bounds MemoryStore._validate applies
+from beyin_v3 import (MAX_RECORD_DEPTH, _check_record_depth,  # the bound MemoryStore._validate applies
                       _has_change_time, _stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json, effective_visibility,
                       _near_visibility, _status_word, _untrusted, unread_due_date, PRIVACY_TAG_KEYS,
                       _receipt_lf, _receipt_same_summary, inside_nested_checkout, sensitive_fold,
@@ -3177,23 +3177,11 @@ class SyncEngine:
                 raise ValueError(field + ' must be a string')
         if 'id' in metadata and (not isinstance(metadata['id'], str) or not metadata['id'].strip()):
             raise ValueError('record id must be nonempty text')
-        if 'facts' in metadata and not isinstance(metadata['facts'], dict):
-            raise ValueError('facts must be an object')
-        if 'revision' in metadata and (type(metadata['revision']) is not int or
-                                       not 1 <= metadata['revision'] <= MAX_REVISION):
-            raise ValueError('positive revision required (at most %d)' % MAX_REVISION)
         # Refused before the file is written: sync would not index it.
         _check_record_depth(metadata, 'frontmatter')
         metadata, _, privacy_conflict = normalize_privacy_metadata(metadata)
         if privacy_conflict or metadata.get('visibility', 'internal') not in VALID_VISIBILITIES:
             raise ValueError('invalid visibility')
-        supersedes = metadata.get('supersedes', [])
-        if isinstance(supersedes, str):
-            supersedes = [supersedes]
-        if not isinstance(supersedes, list) or not all(isinstance(value, str) for value in supersedes):
-            raise ValueError('supersedes must contain record ids')
-        if metadata.get('id') in supersedes:
-            raise ValueError('record cannot supersede itself')
         if metadata.get('kind') == 'task':
             raise ValueError('use task-create for new tasks')
         if metadata.get('generated') or metadata.get('kind') == 'receipt':
@@ -3209,6 +3197,10 @@ class SyncEngine:
         # Scan measures the final bytes, including frontmatter, redaction and
         # the terminating newline. Refuse before creating an idempotency record.
         _check_source_size(len(intended.encode('utf-8')))
+        # So are fields sync would refuse: the file would stay out of the index and the key would be used up.
+        record_id = metadata.get('id', 'md-' + _hash(source)[:24])
+        fields, body = parse(intended)
+        self.store._validate({'id': record_id, **fields, 'text': body}, _written=False)
         # All participating note writers share this vault-local lock, even when
         # clients use different state roots. Acquire it before the DB transaction.
         with note_locked(self) as folder:
@@ -3228,7 +3220,6 @@ class SyncEngine:
                 db.execute('BEGIN IMMEDIATE')
                 if path.exists():
                     raise ValueError('source exists; preserve and edit deliberately')
-                record_id = metadata.get('id', 'md-' + _hash(source)[:24])
                 self._refuse_id_in_use(db, source, record_id)
                 if idempotency_file:
                     _journal_idempotency(idempotency_file, journal, fingerprint, 'pending')
