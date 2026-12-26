@@ -1136,7 +1136,6 @@ OWN_WAY = {
     'extras/hivemind/hivemind.py:yerine_koy': 'its own sabirla() waits around it',
     'extras/ruya/upgrade.py': 'swaps whole folders and finishes an interrupted swap on the next run',
     'extras/ruya/e5.py': 'moves a new download into place; the setup can be run again',
-    'scripts/triage_round.py': 'a maintainer tool',
     'scripts/evaluate_v3_answers.py': 'a maintainer tool',
 }
 # A file written in place is lost when the disk is full. These functions write only a new file.
