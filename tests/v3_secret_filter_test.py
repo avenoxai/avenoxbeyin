@@ -1757,6 +1757,21 @@ class SecretFilterTest(unittest.TestCase):
         clean = dict(id='c', title='t', statement='Setup notes\nrotate the password monthly', scope='s', domains=['d'])
         self.assertIsNone(_safe(store, ['query', [clean]]))
 
+    def test_a_number_under_a_secrets_name_is_masked_and_refused(self):
+        from beyin_v3_sync import OutsideSecretRefused
+        save(self.vault, {'secret_filter': True})
+        counts = {'port': 8080, 'telefon': 5321234567, 'oran': 0.75, 'toplam_token': 12500000, 'max_tokens': [12500000],
+                  'sifre_tarihi': 20261220, 'parola': None, 'sifre': True}
+        payload = {'modem_sifre': 12345678, 'facts': {'api_key': 987654321, 'wifi': {'parola': [112233445]}, **counts}}
+        protected, redacted = self.engine._protect_metadata(payload)
+        self.assertEqual(protected, {'modem_sifre': '[REDACTED]', 'facts': {
+            'api_key': '[REDACTED]', 'wifi': {'parola': ['[REDACTED]']}, **counts}})
+        self.assertEqual(redacted, 3)
+        self.engine.secret_policy = 'refuse'
+        with self.assertRaises(OutsideSecretRefused):
+            self.engine._protect_metadata(payload)
+        self.assertEqual(self.engine._protect_metadata({'facts': counts}), ({'facts': counts}, 0))
+
 
 # Every quoted-value regression example from the maintainer review of #76:
 # (planted text, secret). _tail() is an escape-free fragment that must not survive JSON frontmatter.

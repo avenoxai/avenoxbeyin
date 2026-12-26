@@ -1459,6 +1459,10 @@ class SyncEngine:
                 result = {}
 
                 def _redact_scalar(value, key):
+                    if not isinstance(value, str):  # `modem_sifre: 12345678`; under `token` a number is a count
+                        probe = f'{key}: {json.dumps(value)}'
+                        count = 0 if 'token' in probe.casefold() else redact_secrets(probe, self.state, preserve_status=prose)[1]
+                        return '[REDACTED]' if count else value, count
                     redacted, count = redact_secrets(value, self.state, preserve_status=prose)
                     # A rule that runs last masks its own part only (`_authToken=...`, `sqlcmd -P ...`). Alone it does
                     # not settle the value: under a secret's name the whole value goes, as it did without that rule.
@@ -1477,27 +1481,23 @@ class SyncEngine:
                     return redacted, count
 
                 for k, v in facts_dict.items():
-                    if isinstance(v, str):
-                        result[k], count = _redact_scalar(v, k)
-                        total_redacted += count
-                    elif isinstance(v, dict):
+                    if isinstance(v, dict):
                         result[k] = _walk_facts(v, prose)
                     elif isinstance(v, list):
                         new_list = []
                         for item in v:
-                            if isinstance(item, str):
-                                item_redacted, count = _redact_scalar(item, k)
-                                new_list.append(item_redacted)
-                                total_redacted += count
-                            elif isinstance(item, dict):
+                            if isinstance(item, dict):
                                 new_list.append(_walk_facts(item, prose))
                             elif isinstance(item, list):
                                 new_list.append(_walk_facts({k: item}, prose)[k])
                             else:
-                                new_list.append(item)
+                                item_redacted, count = _redact_scalar(item, k)
+                                new_list.append(item_redacted)
+                                total_redacted += count
                         result[k] = new_list
                     else:
-                        result[k] = v
+                        result[k], count = _redact_scalar(v, k)
+                        total_redacted += count
                 return result
 
             for field in fields:
