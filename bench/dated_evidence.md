@@ -12,7 +12,7 @@ Depo kökünde Python 3.11 veya üstüyle çalıştırın.
 
 ```sh
 python -B bench/dated_evidence.py
-python -B tests/v3_dated_evidence_test.py
+python -B tests/v3_dedupe_evidence_test.py
 ```
 
 Her koşul ayrı bir geçici kasa, kullanıcı dizini ve indeks kullanır. Yalnızca
