@@ -1,0 +1,251 @@
+Sorun: de0547e9 sonrası on iki modül sqlite_uri adını korumasız içe aktarıyor; yarım kalmış bir güncelleme veya geri dönüşte kancalar bağlam vermiyor ve iki test modülü kırmızı.
+Çözüm: kancanın geçtiği yedi yerde eski yola düşen koruma, kalan yedi yerde eski satır; ürün kodu 10 satır artar. ÖNCE BU PATCH UYGULANMALI.
+Denenmeyen: gerçek Windows ve macOS.
+
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 19b2622..5de721a 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -2571,7 +2571,10 @@ class MemoryStore:
+         if deadline is not None:
+             timeout = min(timeout, max(0, deadline - time.monotonic()))
+         if self.read_only:
+-            from beyin_v3_files import sqlite_uri
++            try:
++                from beyin_v3_files import sqlite_uri
++            except ImportError:  # an older one or none beside this file (interrupted update, rollback)
++                sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
+             db = sqlite3.connect(sqlite_uri(self.database.resolve()), uri=True, timeout=timeout)
+             db.execute("PRAGMA query_only=ON")
+         else:
+diff --git a/template/.claude/scripts/beyin_v3_bridge.py b/template/.claude/scripts/beyin_v3_bridge.py
+index b320037..faf7ef7 100644
+--- a/template/.claude/scripts/beyin_v3_bridge.py
++++ b/template/.claude/scripts/beyin_v3_bridge.py
+@@ -370,8 +370,7 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
+     if database.is_symlink() or not database.is_file():
+         return ''
+     # Short read-only timeout: a busy worker must not push SessionStart past the host limit.
+-    from beyin_v3_files import sqlite_uri
+-    db = sqlite3.connect(sqlite_uri(database.resolve()), uri=True, timeout=1)
++    db = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
+     try:
+         db.execute('PRAGMA query_only=ON')
+         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+diff --git a/template/.claude/scripts/beyin_v3_companion.py b/template/.claude/scripts/beyin_v3_companion.py
+index c2288b6..42eea53 100644
+--- a/template/.claude/scripts/beyin_v3_companion.py
++++ b/template/.claude/scripts/beyin_v3_companion.py
+@@ -740,8 +740,7 @@ def _withheld_sources(vault, state, sources):
+             from contextlib import closing
+             try:
+                 from beyin_v3_projections import _hidden_ref_sources
+-                from beyin_v3_files import sqlite_uri
+-                with closing(sqlite3.connect(sqlite_uri(database.resolve()), uri=True, timeout=1)) as db:
++                with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
+                     withheld |= _hidden_ref_sources(db, sources, vault)
+             except Exception:
+                 return set(sources)
+diff --git a/template/.claude/scripts/beyin_v3_hook_done.py b/template/.claude/scripts/beyin_v3_hook_done.py
+index 1ed9216..0e01bc5 100644
+--- a/template/.claude/scripts/beyin_v3_hook_done.py
++++ b/template/.claude/scripts/beyin_v3_hook_done.py
+@@ -35,8 +35,7 @@ def recover_index(state):
+     if database.is_symlink() or not database.is_file():
+         return
+     try:
+-        from beyin_v3_files import sqlite_uri
+-        with closing(sqlite3.connect(sqlite_uri(database.resolve(), 'rw'), uri=True, timeout=0)) as db:
++        with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=rw', uri=True, timeout=0)) as db:
+             db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+     except sqlite3.Error:
+         pass  # the read that follows reports what is wrong
+@@ -51,7 +50,10 @@ def _reader(state):
+     if not database.is_file():
+         yield None
+         return
+-    from beyin_v3_files import sqlite_uri
++    try:
++        from beyin_v3_files import sqlite_uri
++    except ImportError:  # an older one or none beside this file (interrupted update, rollback)
++        sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
+     with closing(sqlite3.connect(sqlite_uri(database.resolve()),
+                                  uri=True, timeout=1)) as db:
+         yield db
+diff --git a/template/.claude/scripts/beyin_v3_hook_main.py b/template/.claude/scripts/beyin_v3_hook_main.py
+index 2ad2634..95a8f8f 100644
+--- a/template/.claude/scripts/beyin_v3_hook_main.py
++++ b/template/.claude/scripts/beyin_v3_hook_main.py
+@@ -14,6 +14,10 @@ sys.dont_write_bytecode = True
+ import time
+ from types import SimpleNamespace
+ import uuid
++try:
++    from beyin_v3_files import sqlite_uri
++except ImportError:  # an older one or none beside this file (interrupted update, rollback)
++    sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
+ try:
+     from beyin_v3_files import remove_file, rename_file, replace_file, write_file
+ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+@@ -561,7 +565,6 @@ def receipt_context(vault, state, *, learning_review=None):
+     if database.is_symlink() or not database.is_file():
+         return ""
+     # Short read-only timeout: a busy worker must not push SessionStart past the host limit.
+-    from beyin_v3_files import sqlite_uri
+     db = sqlite3.connect(sqlite_uri(database.resolve()), uri=True, timeout=1)
+     try:
+         found = current_receipt(db, vault, state)
+@@ -635,7 +638,6 @@ def _get_session_receipts(database, harness, session, since, own_id=None):
+         raise ValueError("database must not be a symlink")
+     if not database.is_file():
+         return []
+-    from beyin_v3_files import sqlite_uri
+     db = sqlite3.connect(sqlite_uri(database.resolve()), uri=True, timeout=1)
+     try:
+         names = tuple(name for name in (session, own_id) if name)
+diff --git a/template/.claude/scripts/beyin_v3_index.py b/template/.claude/scripts/beyin_v3_index.py
+index 3d1faac..90cb6b7 100644
+--- a/template/.claude/scripts/beyin_v3_index.py
++++ b/template/.claude/scripts/beyin_v3_index.py
+@@ -264,8 +264,7 @@ def _last_applied_rows(state):
+     import sqlite3
+     rows = 'index_excluded_dirs', 'index_root_excluded_dirs'
+     try:
+-        from beyin_v3_files import sqlite_uri
+-        db = sqlite3.connect(sqlite_uri(database.resolve()), uri=True, timeout=2)
++        db = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=2)
+         try:
+             stored = dict(db.execute('SELECT key, value FROM metadata WHERE key IN (?,?)', rows))
+         finally:
+diff --git a/template/.claude/scripts/beyin_v3_learning.py b/template/.claude/scripts/beyin_v3_learning.py
+index 323b1e8..d2a8de7 100644
+--- a/template/.claude/scripts/beyin_v3_learning.py
++++ b/template/.claude/scripts/beyin_v3_learning.py
+@@ -510,8 +510,7 @@ def _hidden_sources(state: Path, sources, *, vault=None, opening=False) -> set[s
+             from contextlib import closing
+             import sqlite3
+             from beyin_v3 import _untrusted, effective_visibility
+-            from beyin_v3_files import sqlite_uri
+-            uri = sqlite_uri(db_path.resolve())
++            uri = db_path.resolve().as_uri() + '?mode=ro'
+             with closing(sqlite3.connect(uri, uri=True, timeout=0 if opening else 5)) as db:
+                 if opening:
+                     rows = db.execute("SELECT payload FROM records WHERE id IN (SELECT value FROM json_each(?)) "
+diff --git a/template/.claude/scripts/beyin_v3_parallel.py b/template/.claude/scripts/beyin_v3_parallel.py
+index f7fc674..8f0595b 100644
+--- a/template/.claude/scripts/beyin_v3_parallel.py
++++ b/template/.claude/scripts/beyin_v3_parallel.py
+@@ -359,8 +359,7 @@ def _prompted_session_keys(state, now):
+     database = Path(state) / 'memory.sqlite3'
+     if database.is_symlink() or not database.is_file():
+         return set()
+-    from beyin_v3_files import sqlite_uri
+-    db = sqlite3.connect(sqlite_uri(database.resolve()), uri=True, timeout=1)
++    db = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
+     try:
+         db.execute('PRAGMA query_only=ON')
+         columns = {row[1] for row in db.execute('PRAGMA table_info(receipt_checkpoints)')}
+diff --git a/template/.claude/scripts/beyin_v3_passage_store.py b/template/.claude/scripts/beyin_v3_passage_store.py
+index e0df74b..5637047 100644
+--- a/template/.claude/scripts/beyin_v3_passage_store.py
++++ b/template/.claude/scripts/beyin_v3_passage_store.py
+@@ -181,7 +181,10 @@ class Snapshot:
+ def _reading(path, read_only, wait=None):
+     wait = WAIT if wait is None else wait
+     if read_only:
+-        from beyin_v3_files import sqlite_uri
++        try:
++            from beyin_v3_files import sqlite_uri
++        except ImportError:  # an older one or none beside this file (interrupted update, rollback)
++            sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
+         db = sqlite3.connect(sqlite_uri(path.resolve()), uri=True, timeout=wait, isolation_level=None)
+     else:  # may have to roll back what a killed writer left
+         db = sqlite3.connect(path, timeout=wait, isolation_level=None)
+diff --git a/template/.claude/scripts/beyin_v3_shell_edits.py b/template/.claude/scripts/beyin_v3_shell_edits.py
+index 277bcae..2c3102b 100644
+--- a/template/.claude/scripts/beyin_v3_shell_edits.py
++++ b/template/.claude/scripts/beyin_v3_shell_edits.py
+@@ -455,8 +455,7 @@ class _Probe:
+         try:
+             if database.is_symlink() or not database.is_file():
+                 return set()
+-            from beyin_v3_files import sqlite_uri
+-            db = sqlite3.connect(sqlite_uri(database.resolve()), uri=True, timeout=1)
++            db = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
+             try:
+                 return {path for path, _ in receipt_view_rows(db)}
+             finally:
+diff --git a/template/.claude/scripts/beyin_v3_usage.py b/template/.claude/scripts/beyin_v3_usage.py
+index 9dbe4ec..f5ea0d5 100644
+--- a/template/.claude/scripts/beyin_v3_usage.py
++++ b/template/.claude/scripts/beyin_v3_usage.py
+@@ -118,7 +118,10 @@ def _connect(state, *, mode="rw", timeout=0):
+     path = state / DATABASE
+     if path.is_symlink():
+         raise ValueError("Usage database must not be a symlink")
+-    from beyin_v3_files import sqlite_uri
++    try:
++        from beyin_v3_files import sqlite_uri
++    except ImportError:  # an older one or none beside this file (interrupted update, rollback)
++        sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
+     uri = sqlite_uri(path.absolute(), mode)
+     db = closing(sqlite3.connect(uri, uri=True, timeout=timeout))
+     if mode != "ro":
+diff --git a/template/.claude/scripts/beyin_v3_writelog.py b/template/.claude/scripts/beyin_v3_writelog.py
+index 1cd2786..64f9623 100644
+--- a/template/.claude/scripts/beyin_v3_writelog.py
++++ b/template/.claude/scripts/beyin_v3_writelog.py
+@@ -81,7 +81,10 @@ def connect_bound_database(store, path, write, timeout=LOG_BUSY_TIMEOUT):
+             yield None
+             return
+         os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
+-    from beyin_v3_files import sqlite_uri
++    try:
++        from beyin_v3_files import sqlite_uri
++    except ImportError:  # an older one or none beside this file (interrupted update, rollback)
++        sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
+     uri = sqlite_uri(path.resolve(), 'rw' if write else 'ro')
+     with closing(sqlite3.connect(uri, uri=True, timeout=0)) as db:
+         if not write:
+diff --git a/tests/v3_hook_startup_test.py b/tests/v3_hook_startup_test.py
+index 2f0a057..373f321 100644
+--- a/tests/v3_hook_startup_test.py
++++ b/tests/v3_hook_startup_test.py
+@@ -3,6 +3,7 @@
+ import json
+ from pathlib import Path, PureWindowsPath
+ import re
++import shutil
+ import sqlite3
+ import subprocess
+ import sys
+@@ -76,6 +77,29 @@ class HookStartupTest(unittest.TestCase):
+                 if event == 'PostToolUse':
+                     self.assertNotIn('tempfile', loaded)
+ 
++    def test_hooks_work_beside_an_older_files_module(self):
++        """An update or rollback that stopped halfway can leave the module without the new function."""
++        scripts, vault, state = self.root / 'scripts', self.root / 'kasa', self.root / 'state'
++        shutil.copytree(SCRIPTS, scripts, ignore=shutil.ignore_patterns('__pycache__'))
++        with (scripts / 'beyin_v3_files.py').open('a', encoding='utf-8') as older:
++            older.write('\n\ndel sqlite_uri\n')
++        vault.mkdir()
++        (vault / 'fener.md').write_text('# Turnusol feneri\nMora boyanacak.\n', encoding='utf-8')
++        SyncEngine(vault, state).sync()
++        env = inherited_env(HOME=str(self.root), USERPROFILE=str(self.root), BEYIN_V3_NO_SPAWN='1',
++                            BEYIN_JEV_DISABLE='1', BEYIN_UPDATES_OFF='1', PYTHONIOENCODING='utf-8')
++        for event in ('UserPromptSubmit', 'SessionStart', 'PostToolUse', 'Stop'):
++            with self.subTest(event):
++                payload = dict(hook_event_name=event, session_id='s', cwd=str(vault), prompt='Turnusol feneri ne renk?',
++                               source='startup', tool_name='Edit', tool_input={'file_path': str(vault / 'fener.md')})
++                done = subprocess.run([sys.executable, str(scripts / 'beyin_v3_hook.py'), '--vault', str(vault),
++                                       '--state', str(state), '--harness', 'claude'], input=json.dumps(payload),
++                                      capture_output=True, encoding='utf-8', env=env, cwd=vault)
++                self.assertEqual(done.returncode, 0, done.stderr[-2000:])
++                self.assertFalse((state / 'hook-error.json').exists())
++                if event == 'UserPromptSubmit':
++                    self.assertIn('Mora boyanacak', done.stdout)
++
+     def test_patterns_wait_for_their_first_use(self):
+         import beyin_v3, beyin_v3_companion, beyin_v3_managed, beyin_v3_passage, beyin_v3_sync
+         for module, name in ((beyin_v3, '_LONG_NAME_CASE'), (beyin_v3_companion, 'OPENING_TAG'),
