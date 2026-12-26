@@ -870,6 +870,8 @@ class InstalledHermesTest(unittest.TestCase):
             # A wish written on the reminder turn itself counts as well.
             send('son', 'devam')
             self.assertNotIn('[Hafıza]', send('son', '[Kaydetme] devam'))
+        (self.vault / '.beyin-preferences.json').unlink()
+        self.beyin('sync')
         due = {'turns': module.REMINDER_EVERY, 'platform': CHAT}
         reminder = module.REMINDER.format(n=module.REMINDER_EVERY)
         with patch.object(module, '_update_turns', return_value=due):
@@ -877,8 +879,9 @@ class InstalledHermesTest(unittest.TestCase):
                 with self.subTest(gate=value):
                     self.write('.beyin-parts.json', json.dumps({'parts': {'jobs/receipt-gate': value}}))
                     text = send('kapi', 'klima')
+                    self.assertIn('klima', text.lower())
                     if value == 'on':
-                        self.assertTrue(text.endswith(reminder))
+                        self.assertTrue(text.endswith('\n\n' + reminder))
                     else:
                         self.assertNotIn('[Hafıza]', text)
 
