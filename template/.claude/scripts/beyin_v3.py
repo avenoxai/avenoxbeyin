@@ -1192,7 +1192,7 @@ _SUFFIXES = (
     ("ten", 4, "voiceless"), ("tan", 4, "voiceless"), ("den", 4, "voiced"), ("dan", 4, "voiced"),
     ("nin", 5, "vowel"), ("nun", 5, "buffer"), ("nde", 5, "vowel"), ("nda", 5, "buffer"),
     ("miz", 4, "vowel"), ("muz", 4, "vowel"), ("niz", 4, "vowel"), ("nuz", 4, "vowel"),
-    ("yla", 4, "vowel"), ("yle", 4, "vowel"),
+    ("yla", 4, "vowel"), ("yle", 4, "vowel"), ("ydi", 4, "vowel"), ("ydu", 4, "vowel"),  # paraydı, numarasıydı
     ("ler", 3, "any"), ("lar", 3, "any"),
     ("mak", 4, "ln"), ("mek", 4, "ln"), ("mis", 4, "ln"), ("mus", 4, "ln"),
     ("te", 4, "voiceless"), ("ta", 4, "voiceless"), ("de", 4, "voiced"), ("da", 4, "voiced"),
@@ -2390,6 +2390,13 @@ def _certified_map(db):
         return None  # an older index or a mixed installation: read every record, as before
 
 
+def _search_module():
+    if _MODULE_DIR not in sys.path:
+        sys.path.insert(0, _MODULE_DIR)
+    import beyin_v3_search
+    return beyin_v3_search
+
+
 class MemoryStore:
     def __init__(self, state_dir, vault_root, read_only=False, busy_timeout=10):
         self.read_only = bool(read_only)
@@ -2511,22 +2518,7 @@ class MemoryStore:
             return self._context_for(harness, query, write_passages=write_passages, **kwargs)
 
     def _context_for(self, harness, query, *, write_passages=True, **kwargs):
-        if True:
-            if _MODULE_DIR not in sys.path:
-                sys.path.insert(0, _MODULE_DIR)
-            from beyin_v3_search import context_for
-            return context_for(self, harness, query, write=write_passages, **kwargs)
-        if kwargs.get("strict") is True and self.STRICT_PASSAGES and not kwargs.get("list_mode"):
-            try:
-                if _MODULE_DIR not in sys.path:
-                    sys.path.insert(0, _MODULE_DIR)
-                from beyin_v3_passage import context_for as passage_context
-                return passage_context(self, harness, query, write=write_passages, fallback_pending=True, **kwargs)
-            except ContextDeadlineExceeded:
-                raise
-            except Exception:
-                pass  # a real failure or a still-building index keeps the note-level path
-        return shared_context(self, harness, query, **kwargs)
+        return _search_module().context_for(self, harness, query, write=write_passages, **kwargs)
 
     def task_screen(self):
         """A function that takes secrets out of the fields of a task before an explicit search shows them."""
@@ -2799,55 +2791,39 @@ class MemoryStore:
             db.execute("INSERT OR IGNORE INTO receipts VALUES (?,?)", (event_id, payload))
         return dict(event, id=event_id, status="succeeded")
 
-    def retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, strict=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False, term_dictionary=False):
-        # explicit=True is the `beyin.py context` command: see the unscoped explicit rules below.
-        return self._checked(query, project, audience, statuses=statuses, limit=limit, budget_chars=budget_chars,
-                             strict=strict, today=today, explicit=explicit, share=share, list_mode=list_mode,
-                             also=also, near_name=near_name, term_dictionary=term_dictionary)
+    def retrieve(self, query, **kwargs):
+        """The search without a client: explicit=True is what `beyin.py context` asks, strict=True what an automatic turn asks."""
+        return self._context_for("codex", query, **kwargs)
 
-    def _checked(self, query, project, audience, **options):
-        """_retrieve without reading every note: rank with the signatures sync settled, then read what is
-        about to be delivered, as passage search does. If one of those changed, read them all."""
-        try:
-            records, unchanged = self._signed_records()
-        except (AttributeError, KeyError, TypeError):  # one odd old row must not cost the whole opening
-            records, unchanged = self._records(), None
-        superseded = self._superseded_ids(records)
-        for trusted in (unchanged, None):
-            eligible, stale_count = self._eligible(audience, project, records=records, unchanged=trusted)
-            result = self._retrieve(query, project, audience, **options, _verified=(eligible, stale_count, superseded))
-            if trusted is None:
-                return result
-            used = {r["id"] for r in result["records"]}
-            if options.get("term_dictionary"):  # it widens the question without being among the results
-                used |= {r["id"] for r in eligible if r["source"] == TERM_DICTIONARY_SOURCE}
-            current, _stale = self._eligible(audience, project, records=[r for r in records if r["id"] in used])
-            if {r["id"] for r in current} == used:
-                return result
-
-    def candidates(self, query, project=None, audience="internal", statuses=None, limit=32, strict=False, today=None,
-                   *, due_tiebreak=False):
-        """Bounded eligible candidates before any final context packing.
-
-        Callers must build separately bounded provider cards and pack final output.
-        A long leading source must not hide later candidates from a reranker.
-        due_tiebreak: rank a topic as the context command does, an overdue task first only on
-        equal relevance (#1705). Provider pools keep the fixed due bonus (#503).
-        """
+    def candidates(self, query, project=None, audience="internal", statuses=None, limit=32, strict=False, today=None):
+        """The whole records that answer, best first, before anything is packed: a long first note must not hide the
+        others from a caller that ranks them again. Such callers build bounded cards and pack what they deliver."""
         if type(limit) is not int or not 0 <= limit <= 128:
             raise ValueError("candidate limit must be 0..128")
-        return self._retrieve(query, project, audience, statuses, limit, 0,
-                              strict=strict, candidate_only=True, today=today, due_tiebreak=due_tiebreak)
+        return [row[1] for row in _search_module().search(self, query, project, audience, statuses, limit, strict, today)[0]]
 
     def snapshot_context(self, audience="internal", budget_chars=6000, limit=5, project=None, today=None,
                          plain_notes=True):
-        """Explicit bounded current-state snapshot; normal empty queries abstain.
+        """Explicit bounded current-state snapshot: tasks that are due, then the notes last changed.
 
         plain_notes=False leaves out notes with neither a date, a status nor a kind. Nothing orders
         those but their id, the hash of the path: every session would open with the same few old ones.
         """
-        return self._checked("", project, audience, statuses=("active", "waiting", "inbox"), limit=limit,
-                             budget_chars=budget_chars, snapshot=True if plain_notes else "marked", today=today)
+        records, allowed = self._records(), _allowed_statuses(("active", "waiting", "inbox"))
+        superseded = self._superseded_ids(records)
+        # The Turkish words open a task only: a waiting Yakala card (durum: bekliyor) has its own notice.
+        records = [r for r in records if r["id"] not in superseded and (_status_allowed(r, allowed) or _is_open_task(r)) and (
+            plain_notes or r.get("updated_at") or r.get("status") or _is_task(r) or r.get("kind", "note") != "note")]
+        records.sort(key=lambda r: (str(r.get("updated_at") or ""), r["id"]), reverse=True)
+        due = _due_order([r for r in records if is_due_task(r, today)])
+        ids, fresh, stale = {r["id"] for r in due}, [], 0
+        records = due + [r for r in records if r["id"] not in ids]
+        for at in range(0, len(records), 16):  # only what is about to be delivered has to be read
+            current, changed = self._eligible(audience, project, records=records[at:at + 16])
+            fresh, stale = fresh + current, stale + changed
+            if len(fresh) >= 2 * limit:
+                break
+        return pack_context(fresh, limit, budget_chars, stale)
 
     def due_tasks_context(self, audience="internal", budget_chars=1500, limit=5, project=None, today=None):
         """Bounded due task snapshot when ambient snapshot is skipped."""

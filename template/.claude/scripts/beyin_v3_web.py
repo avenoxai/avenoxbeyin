@@ -314,7 +314,7 @@ class Core:
             return {'sonuclar': []}
         store = self.store()
         # More than are shown: notes of a folder excluded since the last sync drop out here.
-        found, _ = self._eligible(store, store.candidates(query, audience='internal', limit=128, due_tiebreak=True))
+        found, _ = self._eligible(store, store.candidates(query, audience='internal', limit=128))
         found = found[:SEARCH_LIMIT]
         return {'sonuclar': [{'id': r['id'], 'baslik': _title(r), 'kaynak': r.get('source'),
                               'tur': _text(r.get('kind')), 'durum': _text(r.get('status')),

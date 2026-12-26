@@ -350,7 +350,8 @@ def _query_terms(query, ignored, loose=False):
     if empty_question(query):
         return set(), {}
     if loose:
-        terms, compounds = _query_compounds(query, _explicit_query_tokens(query) - ignored, prefer_topic=True)
+        terms = _explicit_query_tokens(strip_query_fillers(query)) - ignored
+        terms, compounds = _query_compounds(query, terms or _explicit_query_tokens(query) - ignored, prefer_topic=True)
     else:
         topic = _particle_stripped_tokens(strip_query_fillers(query) if asks_about_topic(query) else query)
         terms, compounds = _query_compounds(query, _strict_terms(topic - ignored))

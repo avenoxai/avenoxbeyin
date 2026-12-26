@@ -943,17 +943,12 @@ def _eligible(store, project, ids=None, records=None):
     With `ids`, only those records and their sources are read; supersession and homepages are still
     resolved over the whole index. `records` reuses an index already decoded in the same step.
     """
-    if ids is not None:
-        everything = store._records() if records is None else records
-        wanted = [r for r in everything if r.get('id') in ids]
-        passed, _stale = store._eligible('internal', project, records=wanted)
-        superseded = store._superseded_ids(everything)
-        return {r['id']: r for r in passed if r['id'] not in superseded
-                and _status_allowed(r, None) and not r.get('text_truncated')}
-    # Existing runtime gates enforce scope, visibility, trust, freshness and supersession.
-    eligible = store._retrieve('', project=project, audience='internal',
-                               limit=100000, budget_chars=10000000, snapshot=True)['records']
-    return {r['id']: r for r in eligible if not r.get('text_truncated')}
+    everything = store._records() if records is None else records
+    wanted = everything if ids is None else [r for r in everything if r.get('id') in ids]
+    passed, _stale = store._eligible('internal', project, records=wanted)
+    superseded = store._superseded_ids(everything)
+    return {r['id']: r for r in passed if r['id'] not in superseded
+            and _status_allowed(r, None) and not r.get('text_truncated')}
 
 
 def _index_rows(store, records):
