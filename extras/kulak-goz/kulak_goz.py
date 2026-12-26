@@ -278,7 +278,7 @@ SAAT_YAZI = (245, 245, 245)
 
 def saat_kareleri(en, boy, baslangic, adet, uzun):
     """Kaynağın mutlak zamanını gösteren saat kareleri (saniyede bir kare)."""
-    ornek = sure_metni(0, uzun)
+    ornek = sure_metni(baslangic + max(0, adet - 1), uzun)
     olcek = max(1, min(14, (en - 24) // (len(ornek) * 6 - 1), (boy - 12) // 7))
     taban = Tuval(en, boy, SAAT_ZEMIN).bytes()
     for i in range(adet):
@@ -738,8 +738,9 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
         saat = klasor / f"saat-{no:02d}.mp4"
         kod = 0
         if tur == "ses" or ayar.get("saat"):
+            ornek = sure_metni(int(bas) + max(0, adet - 1), uzun)
             en, boy = ((ayar["en"], ayar["boy"]) if tur == "ses"
-                       else (yazi_eni(sure_metni(0, uzun), 3) + 12, 7 * 3 + 12))
+                       else (yazi_eni(ornek, 3) + 12, 7 * 3 + 12))
             en, boy = en + en % 2, boy + boy % 2  # yuv420p çift boyut ister
             kod = ffmpeg_boru(_saat_komutu(ffmpeg, en, boy, saat, 30 if tur == "ses" else 18),
                               saat_kareleri(en, boy, int(bas), adet, uzun), gunluk, zaman_asimi)
