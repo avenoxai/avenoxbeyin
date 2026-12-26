@@ -2,28 +2,36 @@
 
 The secret_filter preference is off in every profile, but the global bridge and the Stop
 reminder ask agents working in other repositories to save notes, tasks and receipts. Such a
-request is refused before anything is journaled, queued or written when any caller-supplied
-string in it holds a recognized secret. Nothing is masked, so what is stored always equals what
-was asked. Inside the vault, and with the preference on, behaviour is unchanged.
-All keys below are synthetic.
+request is refused before anything is journaled, queued or written. Inside the vault, and with
+the preference on, behaviour is unchanged. All keys below are synthetic.
 """
 import base64
+import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import unittest
 from unittest.mock import patch
 
+from v3_in_process import run_here
 from v3_package_helpers import ROOT, ScratchDirectory, install, isolated_env, run_python, snapshot
 
 KEY = 'AKIA' + 'SYNTHETICKEY0042'
 ENV_LINE = 'AWS_SECRET_ACCESS_KEY=' + 'Synthetic0nlyValue' * 2
+REF = 'notes/reference.md'
+SESSION = '0123456789abcdef01234567'
+TRACE = ('chat-trace', 'write', '--harness', 'codex', '--session')
+RECEIPT = ('receipt', '--harness', 'codex', '--ref', REF)
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_secrets as secrets  # noqa: E402
+import beyin_v3_sync  # noqa: E402
+import beyin_v3_web as web  # noqa: E402
 
 SPEC = importlib.util.spec_from_file_location('outside_secret_cli', ROOT / 'scripts/beyin_v3.py')
 cli = importlib.util.module_from_spec(SPEC)
@@ -47,41 +55,91 @@ NOT_COVERED = {
 }
 
 
+def note(**request):
+    return {'source': 'notes/outside.md', 'text': 'Temiz govde.', **request}
+
+
+TASK = {'source': 'tasks/outside-task.md', 'text': 'Kurulum.',
+        'metadata': {'id': 'outside-task', 'title': 'Kurulum', 'status': 'active', 'owner': 'Synthetic Owner'}}
+QUEUED = {'action': 'note_create', 'source': 'notes/queued.md'}
+CHECKPOINT = {'event_id': 'checkpoint-r1', 'summary': 'Bitti ' + KEY, 'refs': [REF]}
+# (the field the refusal names, the command, its request)
+REFUSED = (
+    ('text', ('note-create',), note(text='Deploy notu: ' + KEY)),
+    ('text', ('note-create',), note(text='Ortam:\n' + ENV_LINE + '\n')),
+    ('text', ('note-create',), note(text='Şifre: [REDACTED]Synthetic0nlyValue\nModem salonda\n')),
+    ('metadata.tags[0]', ('note-create',), note(metadata={'tags': [KEY]})),
+    ('metadata.title', ('note-create',), note(metadata={'title': 'Kur ' + KEY})),
+    ('metadata.facts.password', ('note-create',), note(metadata={'facts': {'password': 123456789}})),
+    ('title', ('homepage-create',), {'source': 'Workspace.md', 'expected_sha256': None, 'title': 'Ana sayfa ' + KEY,
+                                     'selections': []}),
+    ('text', ('task-create',), dict(TASK, text='Anahtar: ' + KEY)),
+    ('metadata.owner', ('task-create',), dict(TASK, metadata=dict(TASK['metadata'], owner=KEY))),
+    ('--summary', (*RECEIPT, '--event-id', 'outside-r1', '--summary', 'Bitti ' + KEY), None),
+    ('--event-id', (*RECEIPT, '--event-id', KEY, '--summary', 'Temiz ozet.'), None),
+    ('--link[0]', (*RECEIPT, '--event-id', 'outside-r2', '--summary', 'Temiz ozet.',
+                   '--link', 'https://example.com/pr?token=' + KEY), None),
+    ('links[0]', ('receipt',), {'event_id': 'outside-r4', 'summary': 'Temiz ozet.', 'refs': [REF],
+                                'links': ['https://example.com/?k=' + KEY]}),
+    # A shell keeps "...\\n..." as a backslash and an n; the receipt stored the second value in clear.
+    *(('--summary', (*RECEIPT, '--event-id', 'gizli', '--summary', text), None) for text in (
+        'Kullanım: token: 12.500.000\\nŞifre: Synthetic0nlyValue', 'Şifre: [REDACTED]\\nParola: Synthetic0nlyValue',
+        'Token (panel): **Şifre:** Synthetic0nlyValue')),
+    ('receipt.summary', ('checkpoint', '--harness', 'codex'), {'receipt': CHECKPOINT}),
+    ('receipt.event_id', ('checkpoint', '--harness', 'codex'),
+     {'receipt': dict(CHECKPOINT, event_id=KEY, summary='Temiz ozet.')}),
+    ('card.body', ('checkpoint', '--harness', 'codex'), {'card': {'label': 'Oturum', 'body': 'Anahtar ' + KEY}}),
+    ('--text', (*TRACE, SESSION, '--text', 'Konustuk: ' + KEY), None),
+    ('payload.text', ('mutation-queue', '--enqueue'), dict(QUEUED, payload={'text': 'Kuyruk ' + KEY})),
+    ('payload.metadata.tags[0]', ('mutation-queue', '--enqueue'),
+     dict(QUEUED, payload={'text': 'Temiz kuyruk.', 'metadata': {'tags': [KEY]}})),
+    ('mutation_id', ('mutation-queue', '--enqueue'), dict(QUEUED, payload={'text': 'Temiz.'}, mutation_id=KEY)),
+)
+
+
 def tree(root):
     """File hashes plus the folder list, so a created empty folder also counts as a change."""
     root = Path(root)
     return snapshot(root), sorted(p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_dir())
 
 
-class OutsideSecretRefusalTest(unittest.TestCase):
+class InstalledVault(unittest.TestCase):
+    """One installed vault for the class, with an ordinary project folder next to it."""
+    SETTINGS = ()
+    started = set()  # commands that have run outside in a process of their own
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = ScratchDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
         root = Path(cls.tmp.name).resolve()
-        cls.vault, cls.state = root / 'vault', root / 'state'
+        cls.vault, cls.state, cls.repo = root / 'vault', root / 'state', root / 'repo'
         cls.vault.mkdir()
+        cls.repo.mkdir()
         cls.env = isolated_env(root / 'home')
         installed = install(cls.vault, cls.state, cls.env)
         if installed.returncode:
             raise AssertionError(installed.stderr.decode('utf-8', errors='replace'))
-        # An ordinary project folder next to the vault, as the global bridge sees it.
-        cls.repo = root / 'repo'
-        cls.repo.mkdir()
         (cls.repo / '.env').write_text(ENV_LINE + '\n', encoding='utf-8')
+        cls.before_first_command()
         (cls.vault / 'notes').mkdir(exist_ok=True)
-        (cls.vault / 'notes/reference.md').write_text('Synthetic reference.\n', encoding='utf-8')
-        for args in (('sync',), ('chat-trace', 'on'), ('mutation-queue', '--enable')):
+        (cls.vault / REF).write_text('Synthetic reference.\n', encoding='utf-8')
+        for args in (('sync',), ('chat-trace', 'on'), ('mutation-queue', '--enable'), *cls.SETTINGS):
             code, _, err = cls.run_cli(cls.vault, *args)
             if code:
                 raise AssertionError(err)
 
     @classmethod
-    def tearDownClass(cls):
-        cls.tmp.cleanup()
+    def before_first_command(cls):
+        pass
 
     @classmethod
     def run_cli(cls, cwd, *args, payload=None, env=None):
-        done = run_python(cls.vault / 'beyin.py', list(args), cwd, env or cls.env, payload=payload)
+        """The first run of a command outside the vault is a real process, the next ones run here."""
+        run = run_here if cwd != cls.repo or args[0] in cls.started else run_python
+        if cwd == cls.repo:
+            cls.started.add(args[0])
+        done = run(cls.vault / 'beyin.py', list(args), cwd, env or cls.env, payload=payload)
         stdout, stderr = done.stdout.decode('utf-8'), done.stderr.decode('utf-8')
         text = stdout if stdout.strip() else stderr
         try:
@@ -89,6 +147,33 @@ class OutsideSecretRefusalTest(unittest.TestCase):
         except ValueError:
             result = {'raw': text}
         return done.returncode, result, stderr
+
+    def main(self, *args, request=None):
+        """The command line's own main(), in this process and folder, which is outside the vault."""
+        self.assertTrue(cli.outside_vault(self.vault))
+        with patch('sys.stdin', io.StringIO(json.dumps(request))):
+            return cli.main(['--vault', str(self.vault), '--state', str(self.state), *map(str, args)],
+                            return_result=True)
+
+    def content(self, source):
+        return (self.vault / source).read_text(encoding='utf-8')
+
+
+class OutsideSecretRefusalTest(InstalledVault):
+    @classmethod
+    def before_first_command(cls):
+        """The check needs no index: the first command after install is refused just the same."""
+        before = tree(cls.vault), tree(cls.state)
+        cls.first = [run_python(cls.vault / 'beyin.py', args, cls.repo, cls.env, payload=request) for args, request in (
+            (['mutation-queue', '--enqueue'], dict(QUEUED, payload={'text': 'Ilk ' + KEY})),
+            (['note-create'], note(text='Ilk ' + KEY)))]
+        cls.first_changed_nothing = (tree(cls.vault), tree(cls.state)) == before
+
+    def test_refused_before_any_index_exists(self):
+        for done in self.first:
+            self.assertEqual(done.returncode, 1, done.stdout)
+            self.assertIn('OutsideSecretRefused', done.stderr.decode('utf-8'))
+        self.assertTrue(self.first_changed_nothing)
 
     def assert_refused(self, field, *args, payload=None, env=None):
         before = tree(self.vault), tree(self.state)
@@ -134,16 +219,32 @@ class OutsideSecretRefusalTest(unittest.TestCase):
         self.assertNotIn(KEY, output)
         self.assertFalse((self.vault / 'notes/outside-human.md').exists())
 
-    # note-create -----------------------------------------------------------------------
-    def test_note_create_with_a_key_is_refused_from_outside(self):
-        self.assert_refused('text', 'note-create', payload={
-            'source': 'notes/outside-body.md', 'text': 'Deploy notu: ' + KEY})
-        self.assert_refused('metadata.tags[0]', 'note-create', payload={
-            'source': 'notes/outside-tag.md', 'text': 'Temiz govde.', 'metadata': {'tags': [KEY]}})
-        self.assert_refused('metadata.title', 'note-create', payload={
-            'source': 'notes/outside-title.md', 'text': 'Temiz govde.', 'metadata': {'title': 'Kur ' + KEY}})
-        self.assert_refused('text', 'note-create', payload={
-            'source': 'notes/outside-env.md', 'text': 'Ortam:\n' + ENV_LINE + '\n'})
+    def test_a_request_with_a_key_is_refused_from_outside(self):
+        for field, args, request in REFUSED:
+            with self.subTest(field=field, command=args[0], request=request):
+                self.assert_refused(field, *args, payload=request)
+        # The variables of an agent session do not change the decision.
+        self.assert_refused('text', 'note-create', env=dict(self.env, BEYIN_V3_SKIP='1', BEYIN_V3_INTERNAL='1'),
+                            payload=note(text='Deploy notu: ' + KEY))
+
+    def test_a_key_in_an_input_file_or_its_name_is_refused(self):
+        def file(name, text):
+            (self.repo / name).write_text(text, encoding='utf-8')
+            return self.repo / name
+        clean = json.dumps(note())
+        for field, args in (
+                ('--summary-file', (*RECEIPT, '--event-id', 'outside-r3', '--summary-file',
+                                    file('summary.txt', 'Ozet\n' + ENV_LINE + '\n'))),
+                ('--file', (*TRACE, SESSION, '--file', file('trace.txt', 'Konustuk: ' + KEY + '\n'))),
+                # The facts filter reads `password: "..."` for a list element; so does the check.
+                ('metadata.facts.password[0]', ('note-create', '--file', file('facts.json', json.dumps(
+                    note(metadata={'facts': {'password': ['hunter2hunter2']}}), indent=2)))),
+                ('--file', ('note-create', '--file', file(KEY + '.json', clean))),
+                ('--file', ('note-create', '--file', self.repo / ('missing-' + KEY + '.json'))),
+                ('--summary-file', (*RECEIPT, '--event-id', 'named-r1',
+                                    '--summary-file', self.repo / ('missing-' + KEY + '.txt')))):
+            with self.subTest(field=field, command=args[0]):
+                self.assert_refused(field, *args)
 
     def test_note_create_from_inside_keeps_the_key_as_before(self):
         for cwd, source in ((self.vault, 'notes/inside.md'), (self.vault / 'notes', 'notes/inside-sub.md')):
@@ -169,7 +270,6 @@ class OutsideSecretRefusalTest(unittest.TestCase):
             written[name] = (self.vault / source).read_bytes()
         self.assertEqual(written['inside'].replace(b'clean-inside', b'clean-outside'), written['outside'])
 
-    # note-edit -------------------------------------------------------------------------
     def test_note_edit_with_a_key_is_refused_from_outside(self):
         note = self.vault / 'notes/edit-me.md'
         note.write_text('# Edit me\n\nPlain line.\n', encoding='utf-8')
@@ -183,73 +283,34 @@ class OutsideSecretRefusalTest(unittest.TestCase):
         self.assertEqual(result['status'], 'written')
         self.assertIn(KEY, note.read_text(encoding='utf-8'))
 
-    # homepage-create -------------------------------------------------------------------
-    def test_homepage_create_with_a_key_in_the_title_is_refused_from_outside(self):
-        self.assert_refused('title', 'homepage-create', payload={
-            'source': 'Workspace.md', 'expected_sha256': None, 'title': 'Ana sayfa ' + KEY,
-            'selections': []})
-
-    # task-create / task-update ---------------------------------------------------------
-    def test_task_create_and_update_with_a_key_are_refused_from_outside(self):
-        task = {'source': 'tasks/outside-task.md', 'text': 'Kurulum.',
-                'metadata': {'id': 'outside-task', 'title': 'Kurulum', 'status': 'active', 'owner': 'Synthetic Owner'}}
-        self.assert_refused('text', 'task-create', payload=dict(task, text='Anahtar: ' + KEY))
-        self.assert_refused('metadata.owner', 'task-create',
-                            payload=dict(task, metadata=dict(task['metadata'], owner=KEY)))
-        created = self.assert_written(self.repo, 'task-create', payload=task)
+    def test_task_update_with_a_key_is_refused_from_outside(self):
+        created = self.assert_written(self.repo, 'task-create', payload=TASK)
         update = {'id': 'outside-task', 'expected_revision': created['revision']}
         self.assert_refused('changes.next_action', 'task-update',
                             payload=dict(update, changes={'next_action': 'Sonra ' + KEY}))
         self.assert_refused('changes.title', 'task-update', payload=dict(update, changes={'title': KEY}))
         self.assert_written(self.vault, 'task-update', payload=dict(update, changes={'next_action': 'Sonra ' + KEY}))
-        self.assertIn(KEY, (self.vault / 'tasks/outside-task.md').read_text(encoding='utf-8'))
+        self.assertIn(KEY, self.content('tasks/outside-task.md'))
 
-    # receipt ---------------------------------------------------------------------------
-    def test_receipt_with_a_key_is_refused_from_outside(self):
-        base = ('receipt', '--harness', 'codex', '--ref', 'notes/reference.md')
-        self.assert_refused('--summary', *base, '--event-id', 'outside-r1', '--summary', 'Bitti ' + KEY)
-        self.assert_refused('--event-id', *base, '--event-id', KEY, '--summary', 'Temiz ozet.')
-        self.assert_refused('--link[0]', *base, '--event-id', 'outside-r2', '--summary', 'Temiz ozet.',
-                            '--link', 'https://example.com/pr?token=' + KEY)
-        summary = self.repo / 'summary.txt'
-        summary.write_text('Ozet\n' + ENV_LINE + '\n', encoding='utf-8')
-        self.assert_refused('--summary-file', *base, '--event-id', 'outside-r3', '--summary-file', summary)
-        self.assert_refused('links[0]', 'receipt', payload={
-            'event_id': 'outside-r4', 'summary': 'Temiz ozet.', 'refs': ['notes/reference.md'],
-            'links': ['https://example.com/?k=' + KEY]})
-        result = self.assert_written(self.vault, *base, '--event-id', 'inside-r1', '--summary', 'Bitti ' + KEY)
-        self.assertIn(KEY, (self.vault / result['source']).read_text(encoding='utf-8'))
+    def test_the_same_requests_are_written_from_inside(self):
+        result = self.assert_written(self.vault, *RECEIPT, '--event-id', 'inside-r1', '--summary', 'Bitti ' + KEY)
+        self.assertIn(KEY, self.content(result['source']))
+        result = self.assert_written(self.vault, 'checkpoint', '--harness', 'codex', payload={'receipt': CHECKPOINT})
+        self.assertEqual(result['steps']['receipt'], 'succeeded', result)
+        self.assert_written(self.vault, *TRACE, SESSION, '--text', 'Konustuk: ' + KEY)
+        result = self.assert_written(self.vault, 'mutation-queue', '--enqueue',
+                                     payload=dict(QUEUED, payload={'text': 'Kuyruk ' + KEY}))
+        self.assertEqual(result.get('status'), 'pending', result)
 
     def test_an_inside_receipt_retried_exactly_from_outside_is_unchanged(self):
         args = ('receipt', '--harness', 'codex', '--event-id', 'retry-r1',
-                '--summary', 'Temiz ozet, AKIA biçimi anlatıldı.', '--ref', 'notes/reference.md')
+                '--summary', 'Temiz ozet, AKIA biçimi anlatıldı.', '--ref', REF)
         first = self.assert_written(self.vault, *args)
         path = self.vault / first['source']
         written = path.read_bytes()
         again = self.assert_written(self.repo, *args)
         self.assertEqual(again['source'], first['source'])
         self.assertEqual(path.read_bytes(), written)
-
-    # checkpoint ------------------------------------------------------------------------
-    def test_checkpoint_with_a_key_is_refused_from_outside(self):
-        receipt = {'event_id': 'checkpoint-r1', 'summary': 'Bitti ' + KEY, 'refs': ['notes/reference.md']}
-        self.assert_refused('receipt.summary', 'checkpoint', '--harness', 'codex', payload={'receipt': receipt})
-        self.assert_refused('card.body', 'checkpoint', '--harness', 'codex', payload={
-            'card': {'label': 'Oturum', 'body': 'Anahtar ' + KEY}})
-        self.assert_refused('receipt.event_id', 'checkpoint', '--harness', 'codex', payload={
-            'receipt': dict(receipt, event_id=KEY, summary='Temiz ozet.')})
-        result = self.assert_written(self.vault, 'checkpoint', '--harness', 'codex', payload={'receipt': receipt})
-        self.assertEqual(result['steps']['receipt'], 'succeeded', result)
-
-    # chat-trace ------------------------------------------------------------------------
-    def test_chat_trace_write_with_a_key_is_refused_from_outside(self):
-        session = '0123456789abcdef01234567'
-        args = ('chat-trace', 'write', '--harness', 'codex', '--session', session)
-        self.assert_refused('--text', *args, '--text', 'Konustuk: ' + KEY)
-        trace = self.repo / 'trace.txt'
-        trace.write_text('Konustuk: ' + KEY + '\n', encoding='utf-8')
-        self.assert_refused('--file', *args, '--file', str(trace))
-        self.assert_written(self.vault, *args, '--text', 'Konustuk: ' + KEY)
 
     def test_chat_trace_file_with_a_bom_from_outside_leaves_no_bom_in_the_note(self):
         trace = self.repo / 'bom.txt'
@@ -260,32 +321,6 @@ class OutsideSecretRefusalTest(unittest.TestCase):
                    if 'Dışarıdan BOM özeti.' in (text := path.read_text(encoding='utf-8'))]
         self.assertTrue(written)
         self.assertNotIn('\ufeff', ''.join(written))
-
-    # mutation-queue --enqueue -----------------------------------------------------------
-    def test_mutation_queue_enqueue_with_a_key_is_refused_from_outside(self):
-        item = {'action': 'note_create', 'source': 'notes/queued.md',
-                'payload': {'text': 'Kuyruk ' + KEY}}
-        self.assert_refused('payload.text', 'mutation-queue', '--enqueue', payload=item)
-        clean = dict(item, payload={'text': 'Temiz kuyruk.', 'metadata': {'tags': [KEY]}})
-        self.assert_refused('payload.metadata.tags[0]', 'mutation-queue', '--enqueue', payload=clean)
-        self.assert_refused('mutation_id', 'mutation-queue', '--enqueue',
-                            payload=dict(item, payload={'text': 'Temiz.'}, mutation_id=KEY))
-        result = self.assert_written(self.vault, 'mutation-queue', '--enqueue', payload=item)
-        self.assertEqual(result.get('status'), 'pending', result)
-        # Reads of the queue from outside are not requests and are not touched.
-        self.assert_written(self.repo, 'mutation-queue', '--list')
-
-    # agent session variables do not change the decision ----------------------------------
-    def test_refusal_holds_with_agent_session_variables(self):
-        env = dict(self.env, BEYIN_V3_SKIP='1', BEYIN_V3_INTERNAL='1')
-        self.assert_refused('text', 'note-create', env=env, payload={
-            'source': 'notes/outside-env-vars.md', 'text': 'Deploy notu: ' + KEY})
-
-    def test_a_note_about_key_formats_is_not_refused(self):
-        result = self.assert_written(self.repo, 'note-create', payload={
-            'source': 'notes/key-formats.md',
-            'text': 'AWS anahtarı AKIA ile başlar; GITHUB_TOKEN ortam değişkeninden okunur.'})
-        self.assertEqual(result['secrets_redacted'], 0)
 
     def test_a_text_masked_as_the_refusal_asks_is_written_and_stays_editable(self):
         # The JSON form of the request glues the next line to the mask: `[REDACTED]\\nModem`.
@@ -299,17 +334,6 @@ class OutsideSecretRefusalTest(unittest.TestCase):
                     'source': source, 'expected_sha256': digest,
                     'edits': [{'old': 'salonda', 'new': 'koridorda'}]})
                 self.assertIn(line, (self.vault / source).read_text(encoding='utf-8'))
-        self.assert_refused('text', 'note-create', payload={
-            'source': 'notes/half-masked.md', 'text': 'Şifre: [REDACTED]Synthetic0nlyValue\nModem salonda\n'})
-
-    def test_a_secret_behind_a_literal_backslash_n_or_an_outer_label_is_refused(self):
-        # A shell keeps "...\\n..." as a backslash and an n; the receipt stored the second value in clear.
-        for index, text in enumerate(('Kullanım: token: 12.500.000\\nŞifre: Synthetic0nlyValue',
-                                      'Şifre: [REDACTED]\\nParola: Synthetic0nlyValue',
-                                      'Token (panel): **Şifre:** Synthetic0nlyValue')):
-            with self.subTest(text=text):
-                self.assert_refused('--summary', 'receipt', '--event-id', f'gizli-{index}', '--harness', 'claude',
-                                    '--summary', text, '--ref', 'notes/reference.md')
 
     def test_a_place_or_a_usage_count_beside_a_label_is_written(self):
         text = ('Kullanıcı adı ve şifre: bkz [[hesaplar-2026]]\nKullanıcı adı / şifre: admin 192.168.1.100\n'
@@ -320,23 +344,11 @@ class OutsideSecretRefusalTest(unittest.TestCase):
             'source': 'notes/yerler.md', 'expected_sha256': digest, 'edits': [{'old': 'Eski', 'new': 'Yeni'}]})
         self.assertIn(text.replace('Eski', 'Yeni'), (self.vault / 'notes/yerler.md').read_text(encoding='utf-8'))
 
-
-    # review round 1 --------------------------------------------------------------------
-    def test_a_pretty_printed_facts_list_is_read_like_the_metadata_filter(self):
-        # The existing facts filter reads `password: "..."` for a list element; so does the check.
-        request = self.repo / 'facts.json'
-        request.write_text(json.dumps({'source': 'notes/outside-facts.md', 'text': 'Temiz.',
-                                       'metadata': {'facts': {'password': ['hunter2hunter2']}}}, indent=2),
-                           encoding='utf-8')
-        self.assert_refused('metadata.facts.password[0]', 'note-create', '--file', request)
-
     def test_an_input_file_is_read_once(self):
         request = self.repo / 'once.json'
-        request.write_text(json.dumps({'source': 'notes/read-once.md', 'text': 'Temiz.'}), encoding='utf-8')
-        argv = ['--vault', str(self.vault), '--state', str(self.state), 'note-create', '--file', str(request)]
-        self.assertTrue(cli.outside_vault(self.vault))  # The suite runs from the checkout.
+        request.write_text(json.dumps(note(source='notes/read-once.md')), encoding='utf-8')
         with patch.object(cli, 'read_json', wraps=cli.read_json) as reader:
-            result, code = cli.main(argv, return_result=True)
+            result, code = self.main('note-create', '--file', request)
         self.assertEqual(code, 0, result)
         self.assertEqual(reader.call_count, 1)
         summary = self.repo / 'once.txt'
@@ -349,19 +361,9 @@ class OutsideSecretRefusalTest(unittest.TestCase):
                 opened.append(path)
             return original(path, *args, **kwargs)
         with patch.object(Path, 'open', counting):
-            result, code = cli.main(['--vault', str(self.vault), '--state', str(self.state), 'receipt',
-                                     '--event-id', 'read-once-r1', '--summary-file', str(summary),
-                                     '--ref', 'notes/reference.md'], return_result=True)
+            result, code = self.main('receipt', '--event-id', 'read-once-r1', '--summary-file', summary, '--ref', REF)
         self.assertEqual(code, 0, result)
         self.assertEqual(len(opened), 1)
-
-    def test_a_key_in_an_input_file_name_is_refused_by_option_name(self):
-        named = self.repo / (KEY + '.json')
-        named.write_text(json.dumps({'source': 'notes/named.md', 'text': 'Temiz.'}), encoding='utf-8')
-        self.assert_refused('--file', 'note-create', '--file', named)
-        self.assert_refused('--file', 'note-create', '--file', self.repo / ('missing-' + KEY + '.json'))
-        self.assert_refused('--summary-file', 'receipt', '--event-id', 'named-r1', '--ref', 'notes/reference.md',
-                            '--summary-file', self.repo / ('missing-' + KEY + '.txt'))
 
     def test_reads_previews_and_queue_review_are_not_checked(self):
         for args in (('mutation-queue', '--retry', KEY), ('mutation-queue', '--dismiss', KEY)):
@@ -369,14 +371,18 @@ class OutsideSecretRefusalTest(unittest.TestCase):
                 outside, inside = self.run_cli(self.repo, *args), self.run_cli(self.vault, *args)
                 self.assertNotEqual(outside[1].get('error'), 'OutsideSecretRefused', outside)
                 self.assertEqual((outside[0], outside[1].get('error')), (inside[0], inside[1].get('error')))
-        code, result, err = self.run_cli(self.repo, 'checkpoint', '--dry-run', '--harness', 'codex', payload={
-            'receipt': {'event_id': 'preview-r1', 'summary': 'Bitti ' + KEY, 'refs': ['notes/reference.md']}})
+        code, result, err = self.run_cli(self.repo, 'checkpoint', '--dry-run', '--harness', 'codex',
+                                         payload={'receipt': dict(CHECKPOINT, event_id='preview-r1')})
         self.assertEqual(code, 0, (result, err))
         self.assert_written(self.repo, 'chat-trace', 'status')
+        self.assert_written(self.repo, 'mutation-queue', '--list')
+        result = self.assert_written(self.repo, 'note-create', payload=note(
+            source='notes/key-formats.md',
+            text='AWS anahtarı AKIA ile başlar; GITHUB_TOKEN ortam değişkeninden okunur.'))
+        self.assertEqual(result['secrets_redacted'], 0)
 
     def test_embedded_refusal_leaves_the_callers_stdin_alone(self):
-        import io
-        stream = io.StringIO(json.dumps({'source': 'notes/embedded.md', 'text': 'Deploy ' + KEY}))
+        stream = io.StringIO(json.dumps(note(text='Deploy ' + KEY)))
         argv = ['--vault', str(self.vault), '--state', str(self.state), 'note-create']
         with patch('sys.stdin', stream):
             result, code = cli.main(argv, return_result=True)
@@ -406,11 +412,6 @@ class OutsideSecretRefusalTest(unittest.TestCase):
         finally:
             patterns.unlink()
 
-    # review round 2 --------------------------------------------------------------------
-    def test_a_numeric_fact_is_read_in_its_field(self):
-        self.assert_refused('metadata.facts.password', 'note-create', payload={
-            'source': 'notes/numeric-fact.md', 'text': 'Temiz.', 'metadata': {'facts': {'password': 123456789}}})
-
     def test_a_header_the_trace_writer_folds_is_refused_by_the_writer(self):
         # Split over two lines the request shows no Basic header; the trace folds it into one.
         header = 'Basic\n' + base64.b64encode(b'synthetic-user:synthetic-pass').decode()
@@ -429,13 +430,12 @@ class OutsideSecretRefusalTest(unittest.TestCase):
     def test_the_writer_refuses_what_the_request_check_missed(self):
         # With the request check blinded, every field the existing filter masks is refused by
         # the sync engine itself, before the note, task or receipt exists.
-        import io
         cases = (
             ('note-create', {'source': 'notes/backstop.md', 'text': 'Deploy ' + KEY}, 'notes/backstop.md'),
             ('task-create', {'source': 'tasks/backstop.md', 'text': 'Temiz.',
                              'metadata': {'id': 'backstop-task', 'title': 'Kur ' + KEY, 'status': 'active',
                                           'owner': 'Synthetic Owner'}}, 'tasks/backstop.md'),
-            ('receipt', {'event_id': 'backstop-r1', 'summary': 'Bitti ' + KEY, 'refs': ['notes/reference.md']}, None))
+            ('receipt', {'event_id': 'backstop-r1', 'summary': 'Bitti ' + KEY, 'refs': [REF]}, None))
         for command, request, source in cases:
             with self.subTest(command=command):
                 before = tree(self.vault)
@@ -488,7 +488,6 @@ class OutsideSecretRefusalTest(unittest.TestCase):
         self.assertEqual(tree(scripts), before)
 
     def test_the_web_page_follows_the_preference_wherever_it_was_started(self):
-        import beyin_v3_web as web
         self.assertTrue(cli.outside_vault(self.vault))
         core = web.Core(self.vault, self.state, cli)
         created = core.create_task({'baslik': 'Web gorevi', 'sorumlu': 'Synthetic Owner',
@@ -499,44 +498,20 @@ class OutsideSecretRefusalTest(unittest.TestCase):
         self.assertIn(KEY, written[0].read_text(encoding='utf-8'))
 
 
-class PreferenceOnTest(unittest.TestCase):
+class PreferenceOnTest(InstalledVault):
     """With secret_filter on, every covered writer behaves outside exactly as inside: the
     existing masking or rejection, never the outside refusal."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = ScratchDirectory()
-        root = Path(cls.tmp.name).resolve()
-        cls.vault, cls.state, cls.repo = root / 'vault', root / 'state', root / 'repo'
-        cls.vault.mkdir()
-        cls.repo.mkdir()
-        cls.env = isolated_env(root / 'home')
-        if install(cls.vault, cls.state, cls.env).returncode:
-            raise AssertionError('install failed')
-        (cls.vault / 'notes').mkdir(exist_ok=True)
-        (cls.vault / 'notes/reference.md').write_text('Synthetic reference.\n', encoding='utf-8')
-        for args in (('sync',), ('chat-trace', 'on'), ('mutation-queue', '--enable'),
-                     ('preferences', '--secret-filter', 'on')):
-            done = run_python(cls.vault / 'beyin.py', list(args), cls.vault, cls.env)
-            if done.returncode:
-                raise AssertionError(done.stderr)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.tmp.cleanup()
+    SETTINGS = (('preferences', '--secret-filter', 'on'),)
 
     def both(self, make, *args):
         """Run one request from inside and from outside; return what each did, names folded."""
         outcomes = {}
         for name, cwd in (('inside', self.vault), ('outside', self.repo)):
-            request = make(name)
             argv = [part(name) if callable(part) else part for part in args]
-            done = run_python(self.vault / 'beyin.py', argv, cwd, self.env, payload=request)
-            text = (done.stdout if done.stdout.strip() else done.stderr).decode('utf-8')
-            result = json.loads(text)
+            code, result, _ = self.run_cli(cwd, *argv, payload=make(name))
             result = {key: result.get(key) for key in
                       ('status', 'error', 'message', 'secrets_redacted', 'redacted', 'steps')}
-            outcomes[name] = (done.returncode, json.dumps(result, sort_keys=True).replace(name, 'X'))
+            outcomes[name] = (code, json.dumps(result, sort_keys=True).replace(name, 'X'))
         self.assertEqual(outcomes['inside'], outcomes['outside'])
         self.assertNotIn('OutsideSecretRefused', outcomes['outside'][1])
         return outcomes['outside']
@@ -544,17 +519,11 @@ class PreferenceOnTest(unittest.TestCase):
     def test_one_preference_snapshot_decides_the_whole_invocation(self):
         # The preference is turned off after the outside command took its snapshot (on):
         # the writer still masks; it never reads "off" halfway and writes the key.
-        import beyin_v3_sync
         real = beyin_v3_sync.read_preferences
-        argv = ['--vault', str(self.vault), '--state', str(self.state), 'note-create']
-        self.assertTrue(cli.outside_vault(self.vault))
-        import io
-        request = json.dumps({'source': 'notes/snapshot.md', 'text': 'Deploy ' + KEY})
-        with patch.object(beyin_v3_sync, 'read_preferences', lambda root: dict(real(root), secret_filter=False)), \
-                patch('sys.stdin', io.StringIO(request)):
-            result, code = cli.main(argv, return_result=True)
+        with patch.object(beyin_v3_sync, 'read_preferences', lambda root: dict(real(root), secret_filter=False)):
+            result, code = self.main('note-create', request=note(source='notes/snapshot.md', text='Deploy ' + KEY))
         self.assertEqual(code, 0, result)
-        self.assertNotIn(KEY, (self.vault / 'notes/snapshot.md').read_text(encoding='utf-8'))
+        self.assertNotIn(KEY, self.content('notes/snapshot.md'))
 
     def test_note_create_masks(self):
         code, text = self.both(lambda n: {'source': f'notes/{n}.md', 'text': 'Deploy ' + KEY,
@@ -569,7 +538,6 @@ class PreferenceOnTest(unittest.TestCase):
     def test_note_edit_rejects(self):
         # Bytes, not text mode: on Windows write_text turns the newline into CRLF, the hash no
         # longer matched and both runs ended in a conflict (exit 2) instead of the rejection.
-        import hashlib
         content = b'Plain line.\n'
         for name in ('inside', 'outside'):
             (self.vault / f'notes/edit-{name}.md').write_bytes(content)
@@ -595,13 +563,13 @@ class PreferenceOnTest(unittest.TestCase):
 
     def test_receipt_masks(self):
         code, text = self.both(lambda n: None, 'receipt', '--harness', 'codex', '--event-id', lambda n: 'pref-r-' + n,
-                               '--summary', 'Bitti ' + KEY, '--ref', 'notes/reference.md')
+                               '--summary', 'Bitti ' + KEY, '--ref', REF)
         self.assertEqual(code, 0, text)
         self.assertIn('"secrets_redacted": 1', text)
 
     def test_checkpoint_receipt_masks(self):
         code, text = self.both(lambda n: {'receipt': {'event_id': 'pref-c-' + n, 'summary': 'Bitti ' + KEY,
-                                                      'refs': ['notes/reference.md']}},
+                                                      'refs': [REF]}},
                                'checkpoint', '--harness', 'codex')
         self.assertEqual(code, 0, text)
         self.assertIn('"receipt": "succeeded"', text)  # checkpoint exits 0 even when a step fails.
@@ -619,34 +587,11 @@ class PreferenceOnTest(unittest.TestCase):
         self.assertEqual(code, 0, text)
 
 
-class FirstCommandTest(unittest.TestCase):
-    """The check needs no index: the first command after install is refused just the same."""
-
-    def test_refused_before_any_index_exists(self):
-        with ScratchDirectory() as tmp:
-            root = Path(tmp).resolve()
-            vault, state, repo = root / 'vault', root / 'state', root / 'repo'
-            vault.mkdir()
-            repo.mkdir()
-            env = isolated_env(root / 'home')
-            self.assertEqual(install(vault, state, env).returncode, 0)
-            before = tree(vault), tree(state)
-            done = run_python(vault / 'beyin.py', ['mutation-queue', '--enqueue'], repo, env, payload={
-                'action': 'note_create', 'source': 'notes/first.md', 'payload': {'text': 'Ilk ' + KEY}})
-            self.assertEqual(done.returncode, 1, done.stdout)
-            self.assertIn('OutsideSecretRefused', done.stderr.decode('utf-8'))
-            done = run_python(vault / 'beyin.py', ['note-create'], repo, env, payload={
-                'source': 'notes/first.md', 'text': 'Ilk ' + KEY})
-            self.assertEqual(done.returncode, 1, done.stdout)
-            self.assertEqual((tree(vault), tree(state)), before)
-
-
 class PartialRuntimeTest(unittest.TestCase):
     """A CLI copied without the runtime modules (as the bridge-only and read-only checkout tests
     model) cannot screen a request: an outside covered write is refused, never let through."""
 
     def test_missing_detector_refuses_outside_and_leaves_inside_as_before(self):
-        import shutil
         with ScratchDirectory() as tmp:
             root = Path(tmp).resolve()
             vault, state, repo, scripts = root / 'vault', root / 'state', root / 'repo', root / 'only-cli'
