@@ -99,6 +99,8 @@ class GecistirmeDenetcisiTest(unittest.TestCase):
 
     def test_sorulmayan_turlar(self):
         for ad, secenek in (('arıza sözcüğü yok', {'last_assistant_message': 'Takvime ekledim.'}),
+                            ('arıza sözcüğü son 6000 karakter dışında',
+                             {'last_assistant_message': 'test failed once ' + ('tamam ' * 1200)}),
                             ('ikinci Stop', {'stop_hook_active': True}),
                             ('mesaj yok', {'last_assistant_message': None}),
                             ('susturulmuş oturum', {'ortam': {'BEYIN_V3_SKIP': '1'}})):

@@ -80,7 +80,7 @@ def karar(cikti):
 
 
 def stop(olay, durum, mod):
-    metin = olay.get('last_assistant_message') or ''
+    metin = (olay.get('last_assistant_message') or '')[-6000:]
     # Claude Code, geri çevrilen turda stop_hook_active verir: ikinci kez sorulmaz.
     if olay.get('stop_hook_active') or os.environ.get('BEYIN_V3_SKIP') == '1' or not ARIZA.search(metin):
         return
