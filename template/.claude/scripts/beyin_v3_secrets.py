@@ -371,7 +371,7 @@ _LOGIN_LABEL = (_NAME_START + r"(?:kullan[ıi]c[ıi]|user[ _-]?name|user|login|e
                 r"(?:[ ]ad(?:[ıi]|res[ıi]))?(?:" + _SPACE + "*[/&+,|\u2013-]" + _SPACE + "*|" + _SPACE
                 + "+(?:ve|and|ile)" + _SPACE + "+)")
 _LOGIN_GAP = ("(?:" + _SPACE + "*[,;|]" + _SPACE + "*|" + _SPACE + "+(?:(?:[/&\u2013\u2014-]|ve|and|ile)"
-              + _SPACE + "+|/)?|/" + _SPACE + "+)")
+              + _SPACE + "+|/)?|(?<![:/])/(?![/])" + _SPACE + "*|(?<!:):(?![:/])" + _SPACE + "*)")
 _LOGIN_SECRET = r"(?:(?:şifre|sifre|parola)(?:s[ıi]|n[ıi]z|m|n)?|pass(?:word|wd)?|pwd)"
 _LOGIN_PAIR = _pattern(
     r"""(?i)""" + _LOGIN_LABEL + _LOGIN_SECRET
@@ -388,10 +388,19 @@ def _is_user_name(match, value):
     """True when a label match took the user name of a login whose password is already masked. An
     e-mail address or a plain word is a name; one that looks like a credential may be a password."""
     text, start = value.strip(_MASK_MARKS), match.start('name')
-    if re.search(r'[/|,;]', text):  # `ahmet/V [REDACTED]`: the pair itself
+    raw = _own_line(value).strip().rstrip(".,;:!?\"'\x60")
+    if raw.endswith('[REDACTED]'):
+        # An unspaced pair (`ahmet/[REDACTED]`, `ahmet:[REDACTED]`) is read as one value token.
+        prefix = raw[:-len('[REDACTED]')]
+        if len(prefix) >= 2 and prefix[-1] in '/:' and _LOGIN_MASK.match(prefix[-1:] + '[REDACTED]'):
+            text = prefix[:-1].strip(_MASK_MARKS)
+        else:
+            return False
+    elif _LOGIN_MASK.match(match.string, match.end()) is None:
+        return False
+    if re.search(r'[/|,;:]', text):  # `ahmet/V [REDACTED]`: the pair itself
         return False
     return ((_EMAIL.fullmatch(text) is not None or _CREDENTIAL_LOOK.search(text) is None)
-            and _LOGIN_MASK.match(match.string, match.end()) is not None
             and _LOGIN_LABEL_END.search(match.string, max(0, start - 60), start) is not None)
 
 
@@ -1510,6 +1519,8 @@ def _is_login_text(match):
     if _is_marked_text(value) or _EMAIL.fullmatch(text) and '@' not in match['user']:
         return True
     if match['user'].strip('.:(').lower() in ('bkz', 'bakınız', 'see'):
+        return True
+    if gap in ('/', ':') and _WEB_ADDRESS.match(match['user']):
         return True
     label = _NEXT_LABEL.match(match.string, match.start('redact'))
     if label is not None and label.end() >= match.end('redact'):
