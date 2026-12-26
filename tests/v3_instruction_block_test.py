@@ -361,7 +361,7 @@ class RouterFilesTest(InstalledCase):
         self.assertEqual((self.vault / 'AGENTS.md').read_bytes(), rules)
 
     def test_claude_md_that_imports_agents_md_is_not_given_a_second_block(self):
-        original = CLAUDE + '\n@./AGENTS.md\n'
+        original = CLAUDE + '\n@AGENTS.md\n'
         rules, claude = self.seed('AGENTS.md', RULES), self.seed('CLAUDE.md', original)
         self.install()
         self.assertEqual((self.vault / 'CLAUDE.md').read_bytes(), claude)
@@ -372,6 +372,8 @@ class RouterFilesTest(InstalledCase):
         edited = self.seed('CLAUDE.md', original + '\nKullanıcı bloğu elle kaldırdı.\n')
         self.install()
         self.assertEqual((self.vault / 'CLAUDE.md').read_bytes(), edited)
+        original = CLAUDE + '\n@./AGENTS.md\n'  # the other spelling of the import
+        claude = original.encode()
         self.as_previous_install(original)
         self.update()
         self.assertEqual((self.vault / 'CLAUDE.md').read_bytes(), claude)
