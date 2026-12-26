@@ -133,6 +133,7 @@ class EntryPresentationTest(unittest.TestCase):
         both = entry.human_result(dict(updated, trust_review_files=['.kiro/hooks/beyin-v3.json', '.codex/hooks.json']),
                                   'update')
         self.assertLess(both.index('Codex: /hooks'), both.index('Kiro: Agent Hooks'))
+        self.assertIn('Settings > Hooks', both)  # the desktop app has no /hooks
         # An updater from before the file list names no client rather than a wrong one.
         older = entry.human_result(updated, 'update')
         self.assertIn('kullandığın istemcide güven incelemesini', older)

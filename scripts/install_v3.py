@@ -2953,7 +2953,8 @@ def install_lines(result, vault):
     lines.append("Şimdi bu klasörü Claude Code, Codex ya da kullandığın uygulamada aç ve yeni bir sohbet başlat.")
     if "Core.md" in companion.get("created", ()):
         lines.append("İlk mesajın şu olabilir: Beni tanımak için birkaç kısa soru sor ve cevaplarımı Beyin'e kaydet.")
-    lines.append("Codex kullanıyorsan ilk sohbette /hooks yaz ve Beyin kancalarını onayla; onaya kadar hafıza kendiliğinden gelmez.")
+    lines.append("Codex kullanıyorsan ilk sohbette /hooks yaz, masaüstünde Settings > Hooks bölümünü aç ve Beyin kancalarını onayla; "
+                 "onaya kadar hafıza kendiliğinden gelmez.")
     if result.get("elevated_shell_warning"):
         lines.append("Dikkat: " + result["elevated_shell_warning"])
     rest = {key: value for key, value in result.items() if key not in SAID_IN_LINES and value}

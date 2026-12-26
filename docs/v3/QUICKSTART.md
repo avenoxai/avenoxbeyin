@@ -193,7 +193,7 @@ Sonra vault'u istemcide aç, onayını ver ve yeni oturum başlat:
 | İstemci | Bir kez yap |
 | --- | --- |
 | Claude Code | Yeni oturum aç. |
-| Codex | `/hooks` içinde tanımları incele ve güven. |
+| Codex | Terminalde `/hooks`, masaüstünde `Settings > Hooks` içinde tanımları incele ve güven. |
 | Antigravity | Vault klasörüne güven. Terminalde `--add-dir` ver (aşağıda). |
 | Kiro | Agent Hooks paneli veya CLI `/hooks` ([KIRO.md](KIRO.md)). |
 | Hermes | Eklentiyi bağla ve etkinleştir ([HERMES.md](HERMES.md)). |
