@@ -239,7 +239,7 @@ class WebGuardTest(WebFixture):
         self.server.last_activity = 0.0
         self.request('GET', '/app.js')
         self.request('GET', '/app.css')
-        self.assertTrue(web.alive({'port': self.server.port, 'token': self.server.token}))
+        self.assertTrue(web._proven({'port': self.server.port, 'token': self.server.token}))
         self.assertEqual(self.server.last_activity, 0.0)
         self.assertTrue(self.server.idle_expired(now=web.IDLE_SECONDS + 1))
         self.request('GET', '/api/durum', {'Cookie': cookie})
@@ -474,7 +474,7 @@ class WebPrivacyTest(WebFixture):
         for ident in ('seans', 'terapi-ara'):
             with self.assertRaises(web.WebError):
                 self.core.record(ident)
-        self.assertIsNone(self.core.visible_task('terapi-ara'))
+        self.assertIsNone(self.core._visible('terapi-ara'))
 
     def test_an_excluded_folder_does_not_use_up_the_result_list(self):
         for number in range(web.SEARCH_LIMIT + 5):
@@ -1040,7 +1040,7 @@ class WebLifecycleTest(unittest.TestCase):
                 time.sleep(0.05)
             running = web.read_running(self.state)
             self.assertIsNotNone(running)
-            self.assertTrue(web.alive(running))
+            self.assertEqual(web.server_state(running), 'running')
             reopened = web.launch_url(running)
             self.assertNotIn(running['token'], reopened)
             self.assertTrue(reopened.startswith(f"http://127.0.0.1:{running['port']}/?token="))
@@ -1079,7 +1079,7 @@ class WebLifecycleTest(unittest.TestCase):
             while serving.is_alive() and web.read_running(self.state) is None and time.monotonic() < deadline:
                 time.sleep(0.05)
         running = web.read_running(self.state)
-        self.assertTrue(web.alive(running))
+        self.assertEqual(web.server_state(running), 'running')
         done, held, working = threading.Event(), [], threading.Event()
         serve_get = web.Handler.do_GET
 
@@ -1335,7 +1335,7 @@ class WebInstalledEntryTest(unittest.TestCase):
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             self.addCleanup(lambda: server.poll() is None and server.kill())
             deadline = time.monotonic() + 30
-            while not (web.read_running(state) and web.alive(web.read_running(state))):
+            while not (web.read_running(state) and web.server_state(web.read_running(state)) == 'running'):
                 if server.poll() is not None:
                     self.fail(server.communicate()[1].decode('utf-8', 'replace'))
                 self.assertLess(time.monotonic(), deadline)

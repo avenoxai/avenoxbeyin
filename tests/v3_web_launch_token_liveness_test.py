@@ -289,7 +289,7 @@ class WebLivenessTest(Base):
                                and web.read_running(self.state))
         self.assertNotIn('IMPOSTOR', output.getvalue())
         self.assertEqual(json.loads(output.getvalue().splitlines()[0])['durum'], 'basladi')
-        self.assertTrue(web.alive(running))
+        self.assertEqual(web.server_state(running), 'running')
         self.assertEqual(web.stop(self.state)['durum'], 'durduruldu')
         self.assertEqual(impostor.bearers(), [])
 

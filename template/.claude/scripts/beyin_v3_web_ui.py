@@ -3,8 +3,7 @@
 Shipped as Python text because the update package carries only beyin_v3*.py runtime files.
 Nothing here loads from the network: no CDN, no web font, no remote image. The script builds
 every element with textContent, never innerHTML, so vault text cannot become markup; the CSP
-in beyin_v3_web.py allows only these same-origin files. The palette follows the contributed
-"Citrus" design (#423): dark slate surfaces with a lemon accent.
+in beyin_v3_web.py allows only these same-origin files.
 """
 import html
 
@@ -12,7 +11,7 @@ APP_CSS = r"""
 :root {
   --zemin: #0a0e14; --panel: #161b22; --panel-2: #1c2026; --cizgi: #30363d;
   --metin: #dfe2eb; --soluk: #8b949e; --limon: #f9d71c; --limon-koyu: #f5c518;
-  --yesil: #67df70; --kirmizi: #ffb4ab; --mavi: #8ab4f8;
+  --yesil: #67df70; --kirmizi: #ffb4ab;
   --yazi: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 }
