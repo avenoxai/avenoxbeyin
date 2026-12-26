@@ -58,6 +58,11 @@ def clean_environ(**extra):
     """In-process counterpart of inherited_env: a patch.dict for os.environ (start/stop or with)."""
     return patch.dict(os.environ, inherited_env(**extra), clear=True)
 
+def allow_repeats(state):
+    """For a test that gives one session the same note twice: switch off what holds the second one back."""
+    state.mkdir(parents=True, exist_ok=True)
+    (state / 'context-dedupe.json').write_text('{"schema": 1, "enabled": false}', encoding='utf-8')
+
 
 def isolated_path(*first):
     """PATH for a cleared test environment: the given folders, then os.defpath. Windows adds

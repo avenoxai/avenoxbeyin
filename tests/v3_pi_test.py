@@ -9,7 +9,7 @@ import sys
 import time
 import unittest
 
-from v3_package_helpers import (ROOT, ScratchDirectory, build_package, install, isolated_env, patient_hook,
+from v3_package_helpers import (ROOT, ScratchDirectory, allow_repeats, build_package, install, isolated_env, patient_hook,
                                     patient_install, warm_installed_runtime, without_hook_client,
                                     without_hook_clock)
 
@@ -158,6 +158,7 @@ class PiHarnessTest(unittest.TestCase):
         self.assertFalse((self.state / 'receipt-reminders').exists())
 
     def test_companion_and_preferences_match_reference_hooks(self):
+        allow_repeats(self.state)
         warm_installed_runtime(self.vault)
         companion = self.vault / '🔮 850-Companion'
         (companion / 'Core.md').write_text('# Core\nSynthetic public-user identity.\n', encoding='utf-8')

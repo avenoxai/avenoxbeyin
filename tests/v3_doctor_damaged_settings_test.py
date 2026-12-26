@@ -16,7 +16,7 @@ import subprocess
 import sys
 import unittest
 
-from v3_package_helpers import (ROOT, ScratchDirectory, changed_runtime_release, install, isolated_env,
+from v3_package_helpers import (ROOT, ScratchDirectory, allow_repeats, changed_runtime_release, install, isolated_env,
                                     patient_hook, run_python, snapshot)
 
 MARKER = 'KAHVE-MARKER-S63'
@@ -117,6 +117,7 @@ class DamagedSettingsDiagnosticsTest(unittest.TestCase):
         self.assertEqual(path.read_bytes(), b'{broken')
 
     def test_damaged_preferences_are_named_and_a_profile_replaces_them(self):
+        allow_repeats(self.state)
         self.assertEqual(self.beyin('--json', 'preferences', '--profile', 'normal')[0], 0)
         self.assertIn(MARKER, self.prompt_hook())
         prefs = self.vault / '.beyin-preferences.json'

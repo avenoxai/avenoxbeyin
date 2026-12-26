@@ -18,7 +18,7 @@ import beyin_v3_hook
 from beyin_v3_checkpoint import run_checkpoint
 from beyin_v3_sync import SyncEngine
 
-from tests.v3_package_helpers import inherited_env, patient_hook
+from tests.v3_package_helpers import allow_repeats, inherited_env, patient_hook
 
 class TestBeyinV3UsageFeedback(unittest.TestCase):
     def setUp(self):
@@ -157,6 +157,7 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
         )
 
     def hook(self, session, event_id, prompt, event="UserPromptSubmit", harness="claude"):
+        allow_repeats(self.state_path)
         script = patient_hook(self.vault_path.parent, beyin_v3_hook.__file__)
         payload = {"hook_event_name": event, "session_id": session,
                    "event_id": event_id, "prompt": prompt}

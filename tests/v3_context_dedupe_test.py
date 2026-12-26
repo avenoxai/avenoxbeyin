@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from v3_package_helpers import clean_environ, isolated_path, patient_hook
 
@@ -72,8 +73,14 @@ class ContextDedupeHookTest(unittest.TestCase):
                                 text=True, env=env, check=True)
         return json.loads(result.stdout)
 
-    def test_dedupe_off_by_default_preserves_legacy_repeated_delivery(self):
-        # Default behavior: dedupe is off, both turns deliver Note A
+    def test_a_new_vault_holds_back_what_the_session_already_has(self):
+        self.assert_turn(self.invoke('UserPromptSubmit', prompt='why is the GoPlus quota wasted'), ['knowledge/goplus-quota.md'])
+        self.assertEqual(self.invoke('UserPromptSubmit', prompt='why is the GoPlus quota wasted'), {})
+        self.invoke('SessionStart', source='compact')
+        self.assert_turn(self.invoke('UserPromptSubmit', prompt='why is the GoPlus quota wasted'), ['knowledge/goplus-quota.md'])
+
+    def test_dedupe_off_repeats_the_delivery(self):
+        self.cli('preferences', '--context-dedupe', 'off')
         res1 = self.invoke('UserPromptSubmit', prompt='why is the GoPlus quota wasted')
         self.assertIn('knowledge/goplus-quota.md', res1.get('hookSpecificOutput', {}).get('additionalContext', ''))
         res2 = self.invoke('UserPromptSubmit', prompt='why is the GoPlus quota wasted')
@@ -307,9 +314,10 @@ hook.run_installed()"""), encoding='utf-8')
         self.assertFalse(file_path.exists())
 
     def test_dedupe_preferences_and_doctor_roundtrip(self):
-        # 1. Default preferences: context_dedupe is off
+        # 1. Default preferences: context_dedupe is on
         prefs_default = self.cli('preferences')
-        self.assertEqual(prefs_default.get('context_dedupe'), 'off')
+        self.assertEqual(prefs_default.get('context_dedupe'), 'on')
+        self.assertFalse((self.state / 'context-dedupe.json').exists())
         self.assertFalse((self.vault / '.beyin-preferences.json').exists())
 
         # 2. Enable context_dedupe
@@ -404,17 +412,12 @@ hook.run_installed()"""), encoding='utf-8')
 
     def test_dedupe_off_repeats_the_receipt_like_before(self):
         self.write_receipt('receipt-one', 'Receipt marker zebra-one: the ferry handoff is finished.')
-        for setting in (None, 'off'):
-            if setting:
-                self.cli('preferences', '--context-dedupe', setting)
-            session = 'off-%s' % setting
-            first = self.assert_turn(self.invoke('UserPromptSubmit', session_id=session, prompt='why is the GoPlus quota wasted'),
-                                     ['knowledge/goplus-quota.md'], 'zebra-one')
-            second = self.assert_turn(self.invoke('UserPromptSubmit', session_id=session,
-                                                  prompt='how does postgres performance indexing work'),
-                                      ['knowledge/postgres-index.md'], 'zebra-one')
-            receipt = first[first.index('\nLatest receipt ('):]
-            self.assertTrue(second.endswith(receipt))
+        self.cli('preferences', '--context-dedupe', 'off')
+        first = self.assert_turn(self.invoke('UserPromptSubmit', prompt='why is the GoPlus quota wasted'),
+                                 ['knowledge/goplus-quota.md'], 'zebra-one')
+        second = self.assert_turn(self.invoke('UserPromptSubmit', prompt='how does postgres performance indexing work'),
+                                  ['knowledge/postgres-index.md'], 'zebra-one')
+        self.assertTrue(second.endswith(first[first.index('\nLatest receipt ('):]))
         self.assertFalse((self.state / 'session-delivery').exists())
 
     def test_new_receipt_is_delivered_alone_when_every_record_is_held_back(self):
@@ -496,7 +499,7 @@ hook.run_installed()"""), encoding='utf-8')
                 # Dedupe toggle semantics for regular records stay intact.
                 repeat = self.invoke('UserPromptSubmit', session_id=session,
                                      prompt='why is the GoPlus quota wasted')
-                if setting == 'on':
+                if setting != 'off':
                     self.assertEqual(repeat, {})
                 else:
                     self.assertIn('knowledge/goplus-quota.md', self.context_of(repeat))
@@ -733,6 +736,18 @@ class DedupeLedgerTest(unittest.TestCase):
     def record(rid, text='x' * 40, sha='a' * 64):
         return {'id': rid, 'source_sha256': sha, 'text': text, 'source': 'knowledge/%s.md' % rid}
 
+    def test_other_clients_are_deduplicated_only_when_asked(self):
+        # OpenCode and Antigravity may show the text for one turn; Hermes and Kiro compact without a word.
+        d = self.dedupe
+        self.assertTrue(all(d.is_enabled(self.state, harness) for harness in ('claude', 'opencode', 'hermes')))
+        (self.state / d.SETTINGS_FILE).unlink()
+        self.assertEqual([d.is_enabled(self.state, harness) for harness in ('claude', 'codex', 'antigravity', 'opencode', 'hermes')],
+                         [True, True, False, False, False])
+        d.record_delivered(self.state, 'hermes', 's', [self.record('a')])
+        self.assertEqual(d.filter_novel(self.state, 'hermes', 's', [self.record('a')])[1], [])
+        with patch.dict(os.environ, BEYIN_V3_CONTEXT_DEDUPE='1'):
+            self.assertTrue(d.is_enabled(self.state, 'hermes'))
+
     def test_another_window_of_a_seen_note_is_still_delivered(self):
         # Turn context is passage based (#83): one id answers different prompts with different windows.
         d = self.dedupe
@@ -848,16 +863,15 @@ class DedupeLedgerTest(unittest.TestCase):
 
     def test_notice_tracking_applies_independently_of_context_dedupe_toggle(self):
         from types import SimpleNamespace
-        from unittest.mock import patch
         d = self.dedupe
         key = 'receipt_coverage_gap'
         one = '\nLatest receipt (receipts/one.md; ...):\nbody one'
 
-        # Both absent settings file and explicit enabled=False leave dedupe off.
-        (self.state / d.SETTINGS_FILE).unlink()
-        for off_mode in ('absent', 'false'):
+        for off_mode in ('false', 'damaged'):
             if off_mode == 'false':
                 d.save_settings(self.state, False)
+            else:
+                (self.state / d.SETTINGS_FILE).write_text('{', encoding='utf-8')
             sess = f's-{off_mode}'
             # Records and receipts must NOT create a ledger when dedupe is off.
             d.record_delivered(self.state, 'claude', sess, [self.record('a')], receipt=one)

@@ -27,8 +27,9 @@ The ledger keeps at most MAX_RECORDS ids and MAX_WINDOWS windows per id (oldest 
 never outgrows MAX_FILE_BYTES and silently resets; session files older than MAX_AGE_SECONDS are pruned
 on write.
 
-The toggle lives in `<state>/context-dedupe.json` (default off), never in `.beyin-preferences.json`:
-an older release rejects unknown preference keys, so a rollback would break its doctor and hooks.
+Without `<state>/context-dedupe.json` it is on for the clients in KEEPS_CONTEXT and off for the others. The
+toggle is never in `.beyin-preferences.json`: an older release rejects unknown preference keys, so a rollback
+would break its doctor and hooks.
 Every function here fails open: any error in reading or writing the ledger returns all records as novel
 and the receipt as new.
 The session ledger is cleared on compaction (PreCompact or SessionStart with source: compact) and on SessionEnd.
@@ -55,6 +56,7 @@ MAX_RECORDS = 512    # ~140 bytes per id with one window: far below MAX_FILE_BYT
 MAX_WINDOWS = 16     # keys remembered per id, two for each section delivered, one more for a joined passage
 WHOLE = '*'          # stands for every window of a revision delivered in full
 SILENT_COMPACTION = frozenset(('hermes', 'kiro'))  # they compact without sending any event
+KEEPS_CONTEXT = frozenset(('claude', 'codex'))  # what a hook adds stays in the conversation, and a compaction is reported
 WINDOW_PREFIX = 150  # beyin_v3.MIN_CONTEXT_TEXT: clipping keeps at least this much of a window
 
 
@@ -87,7 +89,7 @@ def _session_file(state, harness, session, create=False):
 
 
 def read_settings(state):
-    """Return (enabled, valid). Missing file: off and valid. Damaged file: off and invalid."""
+    """Return (enabled, valid). Missing file: on and valid. Damaged file: off and invalid."""
     if os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1':
         return True, True
     return read_file(state)
@@ -97,7 +99,7 @@ def read_file(state):
     """read_settings without the environment variable: what the file itself says."""
     path = Path(state) / SETTINGS_FILE
     if not path.exists() and not path.is_symlink():
-        return False, True
+        return True, True
     try:
         if path.is_symlink():
             raise ValueError('symlink')
@@ -120,10 +122,12 @@ def save_settings(state, enabled):
     write_file(path, (json.dumps({'schema': 1, 'enabled': enabled}) + '\n').encode('utf-8'), mode=0o600)
 
 
-def is_enabled(state):
-    """Convenience predicate for hook fastpath."""
-    enabled, _ = read_settings(state)
-    return enabled
+def is_enabled(state, harness):
+    """Whether this client's sessions hold notes back. Elsewhere the added text may last for one turn
+    only, or a compaction drops it unseen, so there only an explicit choice turns it on."""
+    if harness not in KEEPS_CONTEXT and not os.path.lexists(Path(state) / SETTINGS_FILE):
+        return os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1'
+    return read_settings(state)[0]
 
 
 def _window(record):
@@ -193,7 +197,7 @@ def filter_novel(state, harness, session, records, now=None):
     """
     if not records:
         return [], []
-    if not is_enabled(state):
+    if not is_enabled(state, harness):
         return list(records), []
     delivered = _read_ledger(_session_file(state, harness, session), now=now)[0]
     if not delivered:
@@ -261,7 +265,7 @@ def _swapped(context, replacements):
 
 def drop_repeated(state, harness, session, context, shown, now=None):
     """drop_delivered for the records as rendered: the ones this session was given word for word before."""
-    delivered = _read_ledger(_session_file(state, harness, session), now=now)[0] if is_enabled(state) else {}
+    delivered = _read_ledger(_session_file(state, harness, session), now=now)[0] if is_enabled(state, harness) else {}
     held = {r['id'] for r in shown if (entry := delivered.get(r.get('id')))
             and entry['sha'] == r.get('source_sha256') and _exact(r) in entry['windows']}
     return _without(context, [r for r in context.get('records') or [] if r.get('id') in held])
@@ -303,7 +307,7 @@ def _without(context, duplicates):
 
 def receipt_delivered(state, harness, session, receipt, now=None):
     """True only if this exact receipt text was already delivered in the session. Fail open: False."""
-    if not isinstance(receipt, str) or not receipt or not is_enabled(state):
+    if not isinstance(receipt, str) or not receipt or not is_enabled(state, harness):
         return False
     path = _session_file(state, harness, session)
     if path is None:
@@ -337,7 +341,7 @@ def record_delivered(state, harness, session, records, now=None, receipt=None, n
     Records and receipts are recorded only when context-dedupe is enabled; session notices
     are always recorded so they stay once-per-session even when dedupe is off (#960). Fail open.
     """
-    if not is_enabled(state):
+    if not is_enabled(state, harness):
         records, receipt = [], None
     receipt = receipt_key(receipt) if isinstance(receipt, str) and receipt else None
     notice = receipt_key(notice) if isinstance(notice, str) and notice else None

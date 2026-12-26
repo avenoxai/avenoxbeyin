@@ -14,7 +14,7 @@ Komutları kasa klasöründe çalıştır. Windows'ta `python3` yerine `py -3` y
 | Daha az kontrol ve bağlam ya da hiçbiri | [`--profile economical`, `--profile manual`](#profiller-kontrol-aralığı-ve-bağlam) |
 | Oturum başında hafızadan daha çoğu gelsin | [`--companion-context-chars 9500`](#oturum-başı-hafıza-bağlamı) |
 | `Last-Session.md`, `Threads.md` sınırını değiştirmek | [`--last-session-chars`, `--threads-chars`](#hafıza-dosyası-sınırları) |
-| Aynı notlar her mesajda tekrarlanmasın | [`--context-dedupe on`](#oturum-içi-bağlam-tekrarını-önleme) |
+| Aynı notlar her mesajda yeniden gelsin | [`--context-dedupe off`](#oturum-içi-bağlam-tekrarını-önleme) |
 | Aramada daha çok not metni ya da yalnız liste | [`--context-share balanced`](#aramada-bütçe-paylaşımı-ve-aday-listesi) |
 | Anahtar ve parolalar maskelensin | [`--secret-filter on`](#opt-in-sır-süzgeci) |
 | Bir klasör aramaya hiç girmesin | [`--index-exclude-dir AD`](#indeks-dışı-klasörler) |
@@ -80,15 +80,15 @@ Varsayılan `Last-Session.md` için 3.000, `Threads.md` için 8.000 karakterdir.
 ## Oturum içi bağlam tekrarını önleme
 
 ```bash
-python3 beyin.py preferences --context-dedupe on
+python3 beyin.py preferences --context-dedupe off
 ```
 
-Varsayılan kapalıdır. Açıkken bir oturumda verilmiş not parçası, son receipt dahil, yeniden verilmez; boşalan yer yeni kayıtlara kalır. Yeni bir şey yoksa bağlam eklenmez. "Nerede kalmıştık?" sorusuna gelen devir kartı ve konular her seferinde yeniden gelir.
+Claude Code ve Codex'te varsayılan açıktır; öbür istemcilerde kapalıdır, `--context-dedupe on` hepsinde açar. Açıkken bir oturumda verilmiş not parçası, son receipt dahil, yeniden verilmez; boşalan yer yeni kayıtlara kalır. Yeni bir şey yoksa bağlam eklenmez. "Nerede kalmıştık?" sorusuna gelen devir kartı ve konular her seferinde yeniden gelir.
 
 - Not ya da receipt değişirse yeniden gelir. Uzun notun henüz verilmemiş bölümü yeni sayılır.
 - Bağlam sıkıştırılınca ve oturum bitince defter sıfırlanır. Antigravity'de sıkıştırma, kayıttaki yeni `CHECKPOINT` adımından anlaşılır. Hermes ve Kiro sıkıştırmayı bildirmez; orada yalnız aynı parça tekrar sayılır.
 - Defter runtime klasöründe `session-delivery/` altındadır. Oturum kimliği ve metin yerine özetleri (hash) tutulur, 24 saatten eskiler silinir.
-- `BEYIN_V3_CONTEXT_DEDUPE=1` ortam değişkeni aynı özelliği dosyaya yazmadan açar.
+- `BEYIN_V3_CONTEXT_DEDUPE=1` ortam değişkeni kapatılmış ayarı dosyaya yazmadan açar.
 
 <a id="açık-aramada-bütçe-paylaşımı---context-share-ve-aday-listesi---list"></a>
 

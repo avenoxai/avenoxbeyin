@@ -21,7 +21,7 @@ if str(SCRIPTS) not in sys.path:
 import beyin_v3 as runtime  # noqa: E402
 import beyin_v3_preferences as prefs  # noqa: E402
 import beyin_entry  # noqa: E402
-from v3_package_helpers import inherited_env, patient_hook  # noqa: E402
+from v3_package_helpers import allow_repeats, inherited_env, patient_hook  # noqa: E402
 
 
 def _make_record(i, text_len, *, metadata=False, extra_text=""):
@@ -394,6 +394,7 @@ class ContextShareEndToEndTest(unittest.TestCase):
         self.assertTrue(all(len(r["text"]) >= 1000 for r in bal["records"]))
 
     def test_preferences_context_share_persistence_override_and_hook_isolation(self):
+        allow_repeats(self.state)
         topic, _ = self._populate_five_similar_long_notes()
 
         # Default preference is 'top' without creating vault preference files.

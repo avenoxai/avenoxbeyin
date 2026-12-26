@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3 as runtime
 import beyin_v3_continuity as continuity
 import beyin_v3_sync as sync_mod
-from v3_package_helpers import inherited_env, patient_hook
+from v3_package_helpers import allow_repeats, inherited_env, patient_hook
 
 
 class ContinuityTopicTest(unittest.TestCase):
@@ -110,6 +110,7 @@ class ContinuityTopicTest(unittest.TestCase):
             root = Path(tmp).resolve()
             vault, state = root / 'vault', root / 'state'
             vault.mkdir()
+            allow_repeats(state)
             env = isolated_env(root / 'home')
             env.update(BEYIN_UPDATES_OFF='1', BEYIN_JEV_DISABLE='1')
             target = vault / 'guide.md'
@@ -238,6 +239,7 @@ class ContinuityTopicTest(unittest.TestCase):
             vault, state = root / 'vault', root / 'state'
             env = isolated_env(root / 'home')
             env.update(BEYIN_UPDATES_OFF='1', BEYIN_JEV_DISABLE='1')
+            allow_repeats(state)
             for name in ('garden', 'harbor'):
                 (vault / 'Projects' / name).mkdir(parents=True)
             mapping = {'folders': {'Projects/garden': 'garden', 'Projects/harbor': 'harbor'}}
@@ -341,6 +343,7 @@ class ContinuityTopicTest(unittest.TestCase):
             home = root / 'home'
             vault.mkdir()
             home.mkdir()
+            allow_repeats(state)
             (vault / 'guide.md').write_text('---\ntitle:\n---\n\n' + self.rollback + '\n', encoding='utf-8')
             (vault / 'deploy.md').write_text('# Deploy\n\n' + self.deployment + '\n', encoding='utf-8')
             self.assertEqual(sync_mod.SyncEngine(vault, state).sync()['status'], 'succeeded')

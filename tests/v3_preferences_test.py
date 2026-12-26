@@ -456,7 +456,7 @@ class PreferencesTest(unittest.TestCase):
         self.assertEqual(self.cli('preferences')['project_context'], 'off')
 
     def test_context_dedupe_preference_is_machine_local_and_rollback_safe(self):
-        self.assertEqual(self.cli('preferences')['context_dedupe'], 'off')
+        self.assertEqual(self.cli('preferences')['context_dedupe'], 'on')
         self.assertFalse((self.vault / '.beyin-preferences.json').exists())
         saved = self.cli('preferences', '--context-dedupe', 'on')
         self.assertEqual(saved['status'], 'saved')

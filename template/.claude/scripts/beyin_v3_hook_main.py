@@ -2594,7 +2594,7 @@ def main(*, grant_origin=None, gate=None):
                 if (event in ('SessionEnd', 'PreCompact')
                         or (event == 'SessionStart' and payload.get('source') in ('compact', 'clear'))  # context is gone
                         or antigravity_compacted):
-                    if (state / 'context-dedupe.json').is_file() or (state / 'session-delivery').is_dir() or os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1':
+                    if (state / 'session-delivery').is_dir():
                         from beyin_v3_dedupe import reset_session
                         reset_session(state, args.harness, payload.get('session_id'))
                     if args.harness in ('claude', 'antigravity') and (state / 'context-fill').is_dir():
@@ -2861,7 +2861,11 @@ def main(*, grant_origin=None, gate=None):
                     coverage_notice = (f'Prior checkpoints may lack structured receipts ({detail}); '
                                        f'check {sources} for unfinished work.\n')
             topic_session = payload.get('session_id', 'unknown')
-            dedupe_enabled = (state / 'context-dedupe.json').is_file() or os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1'
+            try:
+                from beyin_v3_dedupe import is_enabled
+                dedupe_enabled = is_enabled(state, args.harness)
+            except Exception:
+                dedupe_enabled = False
             # The coverage notice is once per session regardless of context-dedupe (#960):
             # keyed by category so parallel-session churn in N does not repeat it every turn,
             # and cleared on compaction or session end with the session ledger.

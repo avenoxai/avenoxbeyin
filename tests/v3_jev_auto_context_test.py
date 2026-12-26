@@ -10,7 +10,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
-from v3_package_helpers import inherited_env, unhurried_advisor
+from v3_package_helpers import allow_repeats, inherited_env, unhurried_advisor
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -414,6 +414,7 @@ class HookWiringTest(unittest.TestCase):
     """The hook reaches the advisor only behind jev.json, and survives its failure."""
     def run_hook(self, vault, state, prompt):
         import beyin_v3_hook as hook
+        allow_repeats(state)
         payload = json.dumps(dict(hook_event_name='UserPromptSubmit', session_id='s', prompt=prompt))
         output = io.StringIO()
         argv = ['hook', '--vault', str(vault), '--state', str(state), '--harness', 'claude']

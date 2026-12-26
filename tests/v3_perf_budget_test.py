@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from v3_package_helpers import ScratchDirectory, clean_environ, inherited_env, install, isolated_env
+from v3_package_helpers import ScratchDirectory, allow_repeats, clean_environ, inherited_env, install, isolated_env
 
 N = 60
 CONSTANT_SLACK = 10  # Fixed companion sources and hook bookkeeping, not per-note work.
@@ -118,6 +118,7 @@ class PerfBudgetTest(unittest.TestCase):
             if result.returncode:
                 raise AssertionError(f'fixture install budget setup: notes={count}, '
                                      f'rc={result.returncode}, stderr={result.stderr!r}')
+            allow_repeats(state)
             (vault / '.beyin-preferences.json').write_text(json.dumps(dict(
                 auto_sync=True, interval_minutes=0, context_mode='turn', context_chars=5000)),
                 encoding='utf-8')

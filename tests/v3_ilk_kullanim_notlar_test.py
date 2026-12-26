@@ -13,7 +13,7 @@ sys.path[:0] = [str(SCRIPTS), str(ROOT / 'tests')]
 
 import beyin_v3
 import beyin_v3_sync
-from v3_package_helpers import inherited_env
+from v3_package_helpers import allow_repeats, inherited_env
 
 
 class NotesCase(unittest.TestCase):
@@ -575,6 +575,7 @@ class WaitingCardsTest(NotesCase):
 
 class CopiedVaultTest(NotesCase):
     def test_the_context_names_the_folder_it_comes_from(self):
+        allow_repeats(self.state)
         self.write('.beyin-runtime.json', '{}')
         self.write('notes/boya.md', 'Zirkon mutfak boyası kırık beyaz seçildi.\n')
         copy = self.root / 'vault kopyası'
