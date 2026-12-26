@@ -914,6 +914,8 @@ def agy_cagir(komut, cwd, log, err, zaman_asimi, girdi=None):
 def agy_komutu(agy, model, istem, zaman_asimi):
     """Model dosyayı yalnız okur: plan kipinde düzenleme araçları kapalı, komutlar agy'nin kum havuzunda.
     Kullanıcının kayıtlı kipi (ör. accept-edits) bu çağrıya geçmez. İstem -p'nin değeridir, en sonda kalır."""
+    if not re.fullmatch(r"[A-Za-z0-9][\w.:-]{0,79}", model):
+        raise Hata(f"agy model adı geçersiz: {model}")
     if Path(agy).suffix.lower() in (".cmd", ".bat"):
         istem = cmd_guvenli(istem)
     return [agy, "--model", model, "--mode", "plan", "--sandbox", "--output-format", "stream-json",
