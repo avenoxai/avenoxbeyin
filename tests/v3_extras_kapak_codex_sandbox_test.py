@@ -783,9 +783,11 @@ class StopLandingTest(Base):
         started, popen = [], subprocess.Popen
 
         def start_and_stop(*args, **kwargs):
-            started.append(popen(*args, **kwargs))
-            handler(signal.SIGTERM, None)  # what the main thread would run before Popen returns
-            return started[-1]
+            process = popen(*args, **kwargs)
+            if not started:  # the check itself; on Windows the stop then starts taskkill
+                started.append(process)
+                handler(signal.SIGTERM, None)  # what the main thread would run before Popen returns
+            return process
         old = uret._sonlandirmayi_yakala()
         self.addCleanup(uret._isleyicileri_geri_koy, old)
         handler = next((h for h in map(signal.getsignal, STOP_SIGNALS)
