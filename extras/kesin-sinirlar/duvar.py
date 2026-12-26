@@ -304,6 +304,8 @@ def yazma_hedefleri(ad, argumanlar):
             elif re.fullmatch(r'-[A-Za-z]*o', a) and i + 1 < len(argumanlar):
                 hedefler.append(argumanlar[i + 1])
                 i += 1
+            elif (m := re.fullmatch(r'-[A-Za-z]*?o(.+)', a)):
+                hedefler.append(m.group(1))
             i += 1
         return hedefler
     if ad == 'wget':
@@ -315,6 +317,8 @@ def yazma_hedefleri(ad, argumanlar):
                 i += 1
             elif a.startswith('--output-document='):
                 hedefler.append(a.split('=', 1)[1])
+            elif (m := re.fullmatch(r'-[A-Za-z]*?O(.+)', a)):
+                hedefler.append(m.group(1))
             i += 1
         return hedefler
     if ad in YAZAN:

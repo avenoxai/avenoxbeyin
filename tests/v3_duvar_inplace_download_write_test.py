@@ -31,10 +31,14 @@ class InplaceDownloadWriteTest(unittest.TestCase):
             f"sed --in-place=.bak 's/a/b/' {self.kasa}/app.py",
             f"dd if=/dev/zero of={self.kasa}/app.py count=1",
             f"curl -o {self.kasa}/app.py https://example.com/a.py",
+            f"curl -o{self.kasa}/app.py https://example.com/a.py",
             f"curl --output={self.kasa}/app.py https://example.com/a.py",
             f"curl -fsSLo {self.kasa}/app.py https://example.com/a.py",
+            f"curl -fsSLo{self.kasa}/app.py https://example.com/a.py",
             f"wget -O {self.kasa}/app.py https://example.com/a.py",
+            f"wget -O{self.kasa}/app.py https://example.com/a.py",
             f"wget -qO {self.kasa}/app.py https://example.com/a.py",
+            f"wget -qO{self.kasa}/app.py https://example.com/a.py",
             f"wget --output-document={self.kasa}/app.py https://example.com/a.py",
             f"touch {self.kasa}/app.py",
         ]
@@ -51,14 +55,24 @@ class InplaceDownloadWriteTest(unittest.TestCase):
             f"sed 's/a/b/' {self.kasa}/app.py",  # -i yok, stdout'a yazar
             f"dd if=/dev/zero of={self.dis}/app.py count=1",
             f"curl -o {self.kasa}/not.md https://example.com/a.md",
+            f"curl -o{self.kasa}/not.md https://example.com/a.md",
             f"curl -o {self.dis}/app.py https://example.com/a.py",
+            f"curl -o{self.dis}/app.py https://example.com/a.py",
             f"wget -O {self.kasa}/not.md https://example.com/a.md",
+            f"wget -O{self.kasa}/not.md https://example.com/a.md",
             f"touch {self.kasa}/not.md",
             f"touch {self.dis}/app.py",
         ]
         for komut in komutlar:
             with self.subTest(komut=komut):
                 self.assertIsNone(duvar.kabuk_nedeni(komut, self.kasa, self.acik, self.kasa))
+
+    def test_bitisik_bayrak_hedef_adi_ve_uzun_secenekler(self):
+        self.assertEqual(duvar.yazma_hedefleri('curl', ['-ofoo.py', 'https://example.com']), ['foo.py'])
+        self.assertEqual(duvar.yazma_hedefleri('curl', ['-fsSLoout.py', 'https://example.com']), ['out.py'])
+        self.assertEqual(duvar.yazma_hedefleri('wget', ['-qOOUT.py', 'https://example.com']), ['OUT.py'])
+        self.assertEqual(duvar.yazma_hedefleri('curl', ['--other=app.py', 'https://example.com']), [])
+        self.assertEqual(duvar.yazma_hedefleri('wget', ['--Output=app.py', 'https://example.com']), [])
 
     def test_ek_sarmalayicilar_git_destructive_gizlemez(self):
         komutlar = [
