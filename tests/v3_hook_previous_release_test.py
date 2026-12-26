@@ -2,9 +2,8 @@
 
 A vault without .beyin-parts.json must get the hook files, rule files and plan fields the previous
 release wrote. `explicit on == default` (tests/v3_hook_ownership_test.py) cannot show that: both
-sides run the new code. Like the release workflow's intermediate baseline, this test takes the
-previous release's tree from git and runs its own installer on the same vault path, so commands
-(Windows encodings included) compare byte for byte. A shallow checkout without the tag skips it.
+sides run the new code. This test takes the previous release's tree from git and runs its own installer
+on the same vault path, so commands compare byte for byte. A shallow checkout without the tag skips it.
 
 The documented exceptions (PARTS.md, invariant 1) are asserted as exactly what they are: a vault
 where the user moved Beyin's handler or changed its timeout keeps that edit instead of having it
@@ -23,17 +22,15 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
 import tarfile
 import unittest
 
+from v3_in_process import as_text, run_here
+from v3_hook_ownership_test import CLAUDE, CODEX, CONFIG, EVENTS, RUNNER, SHARED, command_text
 from v3_package_helpers import ROOT, ScratchDirectory, inherited_env, isolated_env
 
 PREVIOUS = 'v3.26.0'
-CLAUDE, CODEX, SHARED, CONFIG = ('.claude/settings.local.json', '.codex/hooks.json', '.claude/settings.json',
-                                 '.codex/config.toml')
 COMPARED = (CLAUDE, CODEX, SHARED, CONFIG, '.agents/hooks.json', '.kiro/hooks/beyin-v3.json', 'AGENTS.md', 'CLAUDE.md')
-EVENTS = ('SessionStart', 'UserPromptSubmit', 'Stop', 'PostToolUse', 'PreCompact', 'SessionEnd')
 # Plan fields the previous release did not have. Each is documented in PARTS.md.
 NEW_PLAN_FIELDS = {'hook_ownership', 'diger_hooklar', 'diger_hooklar_notu'}
 # Runtime modules added since; every plan writes them.
@@ -41,9 +38,6 @@ NEW_MODULES = {'.claude/scripts/beyin_v3_passage_store.py', '.claude/scripts/bey
                '.claude/scripts/beyin_v3_files.py', '.claude/scripts/beyin_v3_hook_main.py',
                '.claude/scripts/beyin_v3_patterns.py', '.claude/scripts/beyin_v3_http.py'}
 GONE_MODULES = {'.claude/scripts/beyin_v3_codex_sources.py'}  # #1255
-RUNNER = '.claude/scripts/beyin_v3_hook.py'
-
-
 KIRO, ROUTER = '.kiro/hooks/beyin-v3.json', 'AGENTS.md'
 GUARD = re.compile(r"^if \(-not \[IO\.File\]::Exists\('.*?'\)\) \{ exit 0 \}; ")
 
@@ -78,12 +72,9 @@ def previous_release(target):
 class PreviousReleaseTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = ScratchDirectory(prefix='v3-hook-previous-release-')
-        cls.old = previous_release(Path(cls.tmp.name) / 'previous')
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.tmp.cleanup()
+        tmp = ScratchDirectory(prefix='v3-hook-previous-release-')
+        cls.addClassCleanup(tmp.cleanup)
+        cls.old = previous_release(Path(tmp.name) / 'previous')
 
     def setUp(self):
         tmp = ScratchDirectory(prefix='v3-hook-previous-')
@@ -103,29 +94,28 @@ class PreviousReleaseTest(unittest.TestCase):
         (self.vault / 'note.md').write_text('# note\n', encoding='utf-8')
         groups = [{'hooks': [{'type': 'command', 'command': 'mine', 'timeout': 9}]}]
         hooks = json.dumps({'permissions': {'allow': ['Bash(ls)']}, 'hooks': dict.fromkeys(EVENTS, groups)}).encode()
-        shared = {'hooks': {'SessionStart': [{'hooks': [{'type': 'command',
-                                                         'command': '"$CLAUDE_PROJECT_DIR/.claude/hooks/session-start.sh"'}]},
-                                             {'hooks': [{'type': 'command', 'command': 'shared-mine'}]}]}}
+        legacy = '"$CLAUDE_PROJECT_DIR/.claude/hooks/session-start.sh"'
+        shared = {'hooks': {'SessionStart': [{'hooks': [{'type': 'command', 'command': command}]}
+                                             for command in (legacy, 'shared-mine')]}}
         for name, raw in ((CLAUDE, hooks), (CODEX, hooks), (SHARED, json.dumps(shared).encode()),
                           (CONFIG, b'# mine\n[features]\nhooks = false\n')):
             (self.vault / name).write_bytes(raw)
 
     def run_installer(self, root, *args):
-        done = subprocess.run([sys.executable, str(root / 'scripts/install_v3.py'), '--vault', str(self.vault),
-                               '--state', str(self.state), '--version', '3.0.0', *args],
-                              cwd=root, env=self.env, capture_output=True, timeout=300)
-        return done.returncode, (json.loads(done.stdout) if done.returncode == 0
-                                 else done.stderr.decode('utf-8', errors='replace'))
+        done = as_text(run_here(root / 'scripts/install_v3.py', ['--vault', self.vault, '--state', self.state,
+                                                                 '--version', '3.0.0', *args], root, self.env))
+        return done.returncode, json.loads(done.stdout) if done.returncode == 0 else done.stderr
 
     def files(self):
         return {name: (self.vault / name).read_bytes() for name in COMPARED if (self.vault / name).exists()}
 
     def lifecycle(self, root, edit=None):
-        """Plan, install, an optional user edit, reinstall and uninstall with one release."""
+        """Plan, install, reinstall and uninstall with one release; or with a user's edit instead of the plan."""
         self.seed()
         seen = {}
-        code, seen['plan'] = self.run_installer(root, '--plan')
-        self.assertEqual(code, 0, seen['plan'])
+        if edit is None:
+            code, seen['plan'] = self.run_installer(root, '--plan')
+            self.assertEqual(code, 0, seen['plan'])
         self.assertEqual(self.run_installer(root)[0], 0)
         seen['installed'] = self.files()
         if edit is not None:
@@ -161,15 +151,7 @@ class PreviousReleaseTest(unittest.TestCase):
             self.assertEqual(planned, value, field)
 
     def beyin(self, raw):
-        def text(command):
-            # On Windows the registration is powershell.exe -EncodedCommand; read its payload.
-            marker = ' -EncodedCommand '
-            if marker not in command:
-                return command
-            payload = base64.b64decode(command.split(marker, 1)[1].split()[0]).decode('utf-16le')
-            return payload.replace('\\', '/')
-
-        return [[h.get('timeout') for h in group['hooks'] if RUNNER in text(h['command'])]
+        return [[h.get('timeout') for h in group['hooks'] if RUNNER in command_text(h['command'])]
                 for group in json.loads(raw)['hooks']['Stop']]
 
     def test_an_edited_registration_differs_only_as_documented(self):
