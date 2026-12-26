@@ -399,6 +399,19 @@ class InstallLegacyExemptionTest(unittest.TestCase):
         self.assertEqual(runner.read_bytes(), CUSTOM_RUNNER)
         self.assertFalse((self.state / 'v3-install.json').exists())
 
+    def test_plan_names_every_v2_runner_that_install_retires(self):
+        names = ['.claude/hooks/' + name for name in RELEASED_V2_HOOKS]
+        names += ['.claude/scripts/' + name for name in RELEASED_V2_RUNNERS]
+        for name in names:
+            self.seed(name, (ROOT / 'template' / name).read_bytes())
+        plan = json.loads(self.cli('--plan').stdout)
+        installed = self.cli()
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        retired = [name for name in names if b'BEYIN_V3_LEGACY_RETIRED' in (self.vault / name).read_bytes()]
+        self.assertTrue(any(name.endswith('.sh') for name in retired))
+        self.assertEqual(plan['retire'], sorted(retired))
+        self.assertTrue(set(retired).isdisjoint(plan['write']))
+
     def test_kept_customized_runner_is_untouched_unplanned_and_unmanaged(self):
         runner = self.seed('.claude/scripts/flush.py', CUSTOM_RUNNER)
         result = self.cli('--keep-customized-legacy', '.claude\\scripts\\flush.py')

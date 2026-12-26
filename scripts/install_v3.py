@@ -181,6 +181,7 @@ V2_STOCK_DOCTOR_HASHES = (
     "26aa6e9a473004dfaba981e1827deec7b99e92335423f9db9ccf1d90a51b85f7",  # Windows: an existing vault goes to V3
 )
 RETIRED_STUB = b"# BEYIN_V3_LEGACY_RETIRED: canonical source runtime owns new outcomes.\n"
+SHELL_HEADER = b"#!/bin/sh\n"  # comes before the stub in a retired .sh runner
 
 
 # User-owned starter embedded in an already-allowed package file. Old V3 updaters
@@ -1849,7 +1850,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         path = vault / name
         if path.exists() and name not in manifest['files']:
             stub = RETIRED_STUB + (b'raise SystemExit(0)\n' if name.endswith('.py') else b'exit 0\n')
-            if name.endswith('.sh'): stub = b'#!/bin/sh\n' + stub
+            if name.endswith('.sh'): stub = SHELL_HEADER + stub
             current = path.read_bytes()
             # The stub itself is no customization: another machine's install retired it and a
             # synced vault brought it here, where this machine has no record of it.
@@ -2988,7 +2989,8 @@ def at_terminal(stream):
 
 
 def plan_report(plan):
-    retire = sorted(name for name, content in plan["planned"].items() if content is not None and content.startswith(RETIRED_STUB))
+    retire = sorted(name for name, content in plan["planned"].items()
+                    if content is not None and content.removeprefix(SHELL_HEADER).startswith(RETIRED_STUB))
     files = plan["manifest"]["files"]
     return {"status": "plan", "version": plan["manifest"]["version"],
             "hook_ownership": plan["hook_ownership"],
