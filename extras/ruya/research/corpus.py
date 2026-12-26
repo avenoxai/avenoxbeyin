@@ -809,9 +809,12 @@ class Survey:
         found = set().union(*(self._paths[path] for path in paths if path in self._paths))
         if found or "/" in link or "\\" in link:
             return found
-        names = {canonical(Path(link).name).removesuffix(".md"), canonical(Path(link).stem)}
-        return set().union(*(self._files.get(name, ()) for name in names)) or set().union(
-            *(self._titles.get(name, ()) for name in names))
+        name = Path(link).name
+        names = {canonical(name).removesuffix(".md")}
+        if FILE_SUFFIX.fullmatch(Path(name).suffix.casefold()):
+            names.add(canonical(Path(name).stem))
+        return set().union(*(self._files.get(key, ()) for key in names)) or set().union(
+            *(self._titles.get(key, ()) for key in names))
 
     def _known(self, rel, entry):
         found = self.targets(rel, entry)
