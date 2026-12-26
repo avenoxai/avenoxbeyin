@@ -267,11 +267,12 @@ def save_settings(state, changes):
     return result
 
 
-def _index_excluded(state, vault):
+def _index_excluded(state, vault, *, strict=False):
     """Predicate for directory names the user keeps out of the index (state/index.json, index-root.json).
 
     Such a tree is not the user's notes, so the word cap leaves it alone like a code folder.
-    Without a state, a list or a valid file nothing is skipped, as before the setting existed.
+    Without a state, a list or a valid file nothing is skipped, unless strict=True refuses
+    to widen scope on unreadable or invalid exclusion settings.
     """
     if state is None:
         return lambda name, top=False: False
@@ -281,8 +282,12 @@ def _index_excluded(state, vault):
             sys.path.insert(0, directory)
         from beyin_v3_index import dir_key, exclusions, root_keys
         keys, report = exclusions(state, vault)
+        if strict and report and (report.get('error') or report.get('root_error')):
+            raise ValueError('index_exclusions_invalid')
         rkeys = root_keys(report)
     except Exception:  # a report or a hook signal never fails on this setting
+        if strict:
+            raise
         keys, rkeys = frozenset(), frozenset()
     if not keys and not rkeys:
         return lambda name, top=False: False
@@ -513,7 +518,10 @@ def file_over_cap(vault, path, cap=DEFAULT_CAP, state=None):
         return None
     if relative is None or _excluded(relative, companion_names(vault, state)):
         return None
-    skipped = _index_excluded(state, vault)
+    try:
+        skipped = _index_excluded(state, vault, strict=True)
+    except (OSError, ValueError, RecursionError):
+        return None
     if any(skipped(part, top=(index == 0)) for index, part in enumerate(relative.split('/')[:-1])):
         return None
     try:
@@ -535,7 +543,11 @@ def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
     from beyin_v3_companion import enabled
     skip_handoffs = not enabled(vault)
     companions = companion_names(vault, state)
-    skipped = _index_excluded(state, vault)
+    try:
+        skipped = _index_excluded(state, vault, strict=True)
+    except (OSError, ValueError, RecursionError):
+        return {'cap': cap, 'checked': 0, 'over_count': 0, 'over': [], 'truncated': False,
+                'status': 'unavailable', 'reason': 'index_exclusions_invalid'}
     over, private, checked, visited, truncated = [], 0, 0, 0, False
     for directory, folders, files in os.walk(vault):
         visited += 1
