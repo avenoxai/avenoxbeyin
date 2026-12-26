@@ -78,7 +78,8 @@ ACTIVE_VERB_GROUPS = (
     ('gönderir', 'gönderdi', 'gönderiyor', 'göndermeli', 'gönderecek'),
     ('değişir', 'değişti', 'değişiyor', 'değişmeli', 'değişecek'),
     ('anlatır', 'anlattı', 'anlatıyor', 'anlatmalı'),
-    ('kaydediyor', 'kaydetti', 'kaydetmeli', 'kaydedecek'),
+    ('kaydediyor', 'kaydetti', 'kaydetmeli', 'kaydedecek', 'kaydeder', 'kaydederim'), ('bahsetti', 'bahseder'),
+    ('reddetti', 'reddeder'),
     # After a vowel the future takes a y.
     ('başladı', 'başlayacak', 'başlayacağı'), ('hazırladı', 'hazırlayacak'), ('güncelledi', 'güncelleyecek'),
     ('başlamadı', 'başlamayacak'),
@@ -109,6 +110,8 @@ GUARDS = (
     # Folded, the ş of these roots looks like the possessive of sitesini: no stem rule may cut it.
     ('sipariş', 'siparişini'), ('giriş', 'girişine'), ('satış', 'satışını'), ('arkadaş', 'arkadaşını'),
     ('polis', 'polisini'), ('adres', 'adresini'),
+    # Only -etmek takes -eder.
+    ('keder', 'kederi'), ('lider', 'lideri'),
 )
 
 # A possessive on a three-letter root stays on the word, because _stem keeps four letters.
