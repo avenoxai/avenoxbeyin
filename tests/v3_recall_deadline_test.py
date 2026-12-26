@@ -84,6 +84,8 @@ class RecallDeadlineTest(unittest.TestCase):
 
     def test_a_slow_vault_still_gets_the_handoff(self):
         # Reading every note would take four seconds; the hook has one. A large vault has no saved passages yet.
+        # A disk that keeps no change time (FAT, exFAT): no signature is trusted there and every note is read.
+        self.enterContext(patch.object(runtime, '_has_change_time', return_value=False))
         for harness, question in [*((client, QUESTIONS[0]) for client in CLIENTS), *(('claude', q) for q in QUESTIONS[1:])]:
             with self.subTest(harness=harness, question=question):
                 text, read = self.ask(question, harness, budget=1.0, delay=0.05)
