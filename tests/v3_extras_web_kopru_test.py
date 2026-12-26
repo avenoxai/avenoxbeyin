@@ -592,6 +592,26 @@ class WebKopruPackTest(unittest.TestCase):
         result = self.run_cli("ozet", "--vault", str(self.vault), "--config", str(cfg), "--out", str(out), "--json")
         self.assertIn("DIS_KANARYA", out.read_text(encoding="utf-8"), result.stdout + result.stderr)
 
+    def test_a_receipt_that_cites_a_private_file_other_than_a_note_stays_out(self):
+        state, out, cfg = self.base / "state", self.base / "OZET.md", self.base / "kopru.json"
+        for folder in (state, self.vault / "receipts"):
+            folder.mkdir()
+        (state / "index.json").write_text(json.dumps({"excluded_dirs": ["arsiv"]}), encoding="utf-8")
+        (self.vault / ".beyin-remote.json").write_text(json.dumps({"local_only_folders": ["private"]}), encoding="utf-8")
+        name = "receipts/" + hashlib.sha256(b"olay-3").hexdigest() + ".md"
+        cfg.write_text(json.dumps({"ek_notlar": [name]}), encoding="utf-8")
+        for ref, shown in (("ek/ok.png", True), ("private/sozlesme.pdf", False), ("sifreler/liste.txt", False),
+                           ("arsiv/dokum.csv", False)):
+            with self.subTest(ref=ref):
+                (self.vault / ref).parent.mkdir()
+                (self.vault / ref).write_bytes(b"x")
+                (self.vault / name).write_text(f'---\nkind: receipt\nevent_id: olay-3\nharness: claude\nrefs: ["{ref}"]\n---\n'
+                                               "EK_KANARYA\n", encoding="utf-8")
+                result = self.run_cli("ozet", "--vault", str(self.vault), "--state", str(state), "--config", str(cfg),
+                                      "--out", str(out), "--json")
+                self.assertEqual("EK_KANARYA" in out.read_text(encoding="utf-8"), shown)
+                self.assertEqual("receipt_source_blocked" in result.stdout, not shown)
+
     @unittest.skipUnless(LINKS, "symlinks unavailable")
     def test_symlinks_rejected_for_ek_notlar_policy_out_parent_and_file(self):
         outside = self.base / "outside.md"

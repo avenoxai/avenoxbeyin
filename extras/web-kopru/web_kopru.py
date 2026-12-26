@@ -588,6 +588,9 @@ def _receipt_sources_allowed(
             continue
         source = _safe_rel_md_path(vault, ref)
         if source is None and isinstance(ref, str) and not ref.lower().endswith(".md") and (vault / ref).is_file():
+            if (core["beyin_v3"].sensitive_source(ref) or _is_local_only(ref, policy, core["beyin_v3_jev"])
+                    or core["beyin_v3_index"].path_excluded(ref, *_load_excluded_dirs(vault, state_dir, core)[0])):
+                return False
             continue
         if source is None or _read_vault_note(vault, source, policy, core, state_dir, [], [], [0])[1] is None:
             return False
