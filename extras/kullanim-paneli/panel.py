@@ -962,6 +962,9 @@ def _main(argv=None):
     port = getattr(args, 'port', None)
     if port is not None and not 1024 <= port <= 65535:
         parser.error('--port 1024 ile 65535 arasında olmalı')
+    days = getattr(args, 'days', None)
+    if days is not None and not 0 <= days <= 3650:
+        parser.error('--days 0 ile 3650 arasında olmalı')
     if args.vault is not None and not Path(args.vault).expanduser().is_dir():
         parser.error('--vault mevcut bir klasör olmalı')
 

@@ -608,6 +608,19 @@ class PanelServerAndCliTest(unittest.TestCase):
         self.assertIn('Token özeti (son 7 gün):', panel._human_ozet({**data, 'gun': 7}, {}))
         self.assertIn('Token özeti (tüm kayıtlar):', panel._human_ozet({**data, 'gun': None}, {}))
 
+    def test_ozet_days_rejects_out_of_range_values(self):
+        cmd = [sys.executable, '-I', str(PACK / 'panel.py'), 'ozet', '--state', str(self.state),
+               '--projects-dir', str(self.projects), '--json']
+        for bad in ('-5', '-1', '3651', '999999999'):
+            with self.subTest(days=bad):
+                res = subprocess.run([*cmd, '--days', bad], capture_output=True, timeout=30)
+                self.assertEqual(res.returncode, 2, res.stderr.decode('utf-8', errors='replace'))
+                self.assertIn('--days 0 ile 3650 arasında olmalı', res.stderr.decode('utf-8', errors='replace'))
+        for ok in ('0', '3650'):
+            with self.subTest(days=ok):
+                res = subprocess.run([*cmd, '--days', ok], capture_output=True, timeout=30)
+                self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
+
     def test_state_inside_vault_is_refused(self):
         with self.assertRaises(panel.PanelError) as ctx:
             panel.resolve_state(vault=self.vault, state=self.vault / 'ic-state')
