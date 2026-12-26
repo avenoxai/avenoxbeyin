@@ -87,8 +87,8 @@ class LintAuditRegularFilesTest(unittest.TestCase):
 
         def scan():
             outcome['lint'] = linter._note_metadata(self.vault, pipe, include_withheld=True)
-            outcome['audit'] = audit._auditable(pipe, 'knowledge/pipe.md', strict=True)
-            outcome['scan'] = sorted(c['path'] for c in audit.scan_audit_candidates(self.vault, strict=True))
+            outcome['audit'] = audit._auditable(pipe, 'knowledge/pipe.md')
+            outcome['scan'] = sorted(c['path'] for c in audit.scan_audit_candidates(self.vault))
             outcome['index'] = sorted(linter.build_vault_index(self.vault)['by_rel'].values())
 
         worker = threading.Thread(target=scan, daemon=True)
@@ -115,7 +115,7 @@ class LintAuditRegularFilesTest(unittest.TestCase):
         with patch.object(linter, 'NOTE_READ_MAX_BYTES', limit), \
                 patch.object(audit, 'NOTE_READ_MAX_BYTES', limit):
             report = linter.lint_vault(self.vault)
-            scanned = audit.scan_audit_candidates(self.vault, strict=True)
+            scanned = audit.scan_audit_candidates(self.vault)
             memory = audit.audit_memory(self.vault)
         # The note exists, so a link to it is not broken; its own body is never checked.
         self.assertEqual(report['broken_links_count'], 0)

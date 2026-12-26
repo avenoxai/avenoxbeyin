@@ -1430,7 +1430,7 @@ class TemplatePairInvariantTest(unittest.TestCase):
                          'notes/prose/b.md': f"---\ntitle: Mimari\ncreated: 2026-10-05\n---\n{body}\n"}
                 report, baseline = self.audit_both(files)
                 self.assert_unchanged(report, baseline, 'near_duplicate')
-                meta, text = audit_module.parse_frontmatter_and_body(files['notes/prose/a.md'])
+                text = audit_module._parse_note(files['notes/prose/a.md'])[1].strip()
                 self.assertIsNone(audit_module._extract_template_structure(text, 'Mimari', set()))
 
     def test_equal_findings_keep_one_order_and_selection_across_runs(self):
