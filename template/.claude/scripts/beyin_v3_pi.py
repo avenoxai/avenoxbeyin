@@ -13,6 +13,19 @@ const PYTHON = process.env.BEYIN_PYTHON || __PYTHON__
 const VAULT = __VAULT__
 const TIMEOUT = __TIMEOUT__
 
+// The hook reads at most 1,000,000 characters and JSON escaping can make one character six,
+// so a pasted log or page is clipped well below that: retrieval needs only its head, and a cut
+// payload would answer nothing. An opt-out tag past the cut still holds.
+const PROMPT_LIMIT = 100000
+const OPT_OUT = /\[(?:kaydetme|nosave)\]/iu
+
+function clip(prompt) {
+  if (typeof prompt !== "string" || prompt.length <= PROMPT_LIMIT) return prompt
+  const code = prompt.charCodeAt(PROMPT_LIMIT - 1)
+  const head = prompt.slice(0, code >= 0xd800 && code <= 0xdbff ? PROMPT_LIMIT - 1 : PROMPT_LIMIT)
+  return OPT_OUT.test(prompt) ? head + "\n[kaydetme]" : head
+}
+
 function canonical(path) {
   if (typeof path !== "string" || !path) return ""
   let real
@@ -168,7 +181,7 @@ export default function (pi) {
   pi.on("before_agent_start", async (event, ctx) => {
     // Custom-message runs are not user prompts and must not start retrieval.
     if (event.messageType !== "user" || !scope(ctx) || !sessionOf(ctx)) return
-    let text = context(await send("UserPromptSubmit", ctx, { prompt: event.prompt }))
+    let text = context(await send("UserPromptSubmit", ctx, { prompt: clip(event.prompt) }))
     if (!firstPromptSeen) {
       firstPromptSeen = true
       if (pinned && pinned !== text) text = pinned + (text ? "\n\n" + text : "")

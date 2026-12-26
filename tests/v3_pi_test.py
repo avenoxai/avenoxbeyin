@@ -14,6 +14,8 @@ from v3_package_helpers import (ROOT, ScratchDirectory, build_package, install, 
                                     without_hook_clock)
 
 BUN = shutil.which('bun')
+NODE = shutil.which('node')
+JS_RUNTIME = BUN or NODE
 
 DRIVER = r'''
 import { pathToFileURL } from "node:url"
@@ -716,6 +718,67 @@ class PiHarnessTest(unittest.TestCase):
         for broken in ('not json', '[]', '{"state":"relative"}'):
             locator.write_text(broken, encoding='utf-8')
             self.assertEqual(self.drive(steps)['keys'], [])
+
+    @unittest.skipUnless(JS_RUNTIME, 'bun or node is required to execute the generated Pi extension')
+    def test_oversized_prompt_is_clipped_preserving_opt_out_and_surrogates(self):
+        stub = (
+            'import json, sys\n'
+            'raw = sys.stdin.read(1_000_000)\n'
+            'try:\n'
+            '    data = json.loads(raw)\n'
+            '    prompt = data.get("prompt", "")\n'
+            '    surrogate = any(0xD800 <= ord(c) <= 0xDFFF for c in prompt)\n'
+            '    info = {"ok": True, "len": len(prompt), "optout": "[kaydetme]" in prompt or "[nosave]" in prompt, "surrogate": surrogate}\n'
+            'except Exception as exc:\n'
+            '    info = {"ok": False, "error": type(exc).__name__, "raw_len": len(raw)}\n'
+            'print(json.dumps({"hookSpecificOutput": {"additionalContext": json.dumps(info)}}))\n'
+        )
+        hook_script = self.vault / '.claude/scripts/beyin_v3_hook.py'
+        original = hook_script.read_text(encoding='utf-8')
+        self.addCleanup(lambda: hook_script.write_text(original, encoding='utf-8'))
+        hook_script.write_text(stub, encoding='utf-8')
+        driver_src = (
+            'import { pathToFileURL } from "node:url"\n'
+            'const handlers = {}\n'
+            'const pi = {\n'
+            '  on: (name, fn) => { handlers[name] = fn },\n'
+            '  registerFlag: () => {},\n'
+            '  getFlag: () => undefined,\n'
+            '}\n'
+            'const mod = await import(pathToFileURL(process.env.PLUGIN_PATH).href)\n'
+            'mod.default(pi)\n'
+            'const ctx = { cwd: process.env.PI_CWD, sessionManager: { getSessionId: () => "pi-clip" } }\n'
+            'const cases = [\n'
+            '  "a".repeat(1_000_050) + "\\n[kaydetme]",\n'
+            '  "a".repeat(1_000_050) + "\\n[nosave]",\n'
+            '  "a".repeat(99_999) + "\\u{1F600}" + "b".repeat(50),\n'
+            '  "short prompt",\n'
+            ']\n'
+            'const out = []\n'
+            'for (const prompt of cases) {\n'
+            '  const res = await handlers.before_agent_start({ messageType: "user", prompt }, ctx)\n'
+            '  out.push(res?.message?.content ?? "")\n'
+            '}\n'
+            'console.log(JSON.stringify(out))\n'
+        )
+        driver_file = self.base / 'clip-driver.mjs'
+        driver_file.write_text(driver_src, encoding='utf-8')
+        result = subprocess.run([JS_RUNTIME, str(driver_file)],
+                                env=dict(self.env, PLUGIN_PATH=str(self.plugin), PI_CWD=str(self.vault)),
+                                capture_output=True, text=True, encoding='utf-8', timeout=45)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = [json.loads(line) for line in json.loads(result.stdout.strip().splitlines()[-1])]
+        self.assertTrue(rows[0]['ok'], rows[0])
+        self.assertLessEqual(rows[0]['len'], 100_011)
+        self.assertTrue(rows[0]['optout'], rows[0])
+        self.assertTrue(rows[1]['ok'], rows[1])
+        self.assertLessEqual(rows[1]['len'], 100_011)
+        self.assertTrue(rows[1]['optout'], rows[1])
+        self.assertTrue(rows[2]['ok'], rows[2])
+        self.assertEqual(rows[2]['len'], 99_999, 'Must not split UTF-16 surrogate pair at PROMPT_LIMIT')
+        self.assertFalse(rows[2]['surrogate'], rows[2])
+        self.assertTrue(rows[3]['ok'], rows[3])
+        self.assertEqual(rows[3]['len'], len('short prompt'))
 
 
 if __name__ == '__main__':
