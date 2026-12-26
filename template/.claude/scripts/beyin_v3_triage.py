@@ -968,7 +968,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
                 else:
                     legacy_count = len(re.findall(
                         r'(?i)\*\*(?:status|durum):\*\*[ \t]*(?:[^\w\n]*)[ \t]*(?:active|aktif)',
-                        active_text or text
+                        active_text if has_active_section else text
                     ))
                     if legacy_count:
                         # Existing headingless records may contain action bullets.
