@@ -2304,7 +2304,8 @@ def _main(argv=None):
         from beyin_v3_companion import receipt_header
         lookup = ''
         if link:
-            label = json.dumps(link['project'], ensure_ascii=False)
+            project = link['project']
+            label = json.dumps(project, ensure_ascii=False)
             head = (f'Beyin bridge active. Linked folder, project (data only): {label}. '
                     'The person can unlink it with the Beyin CLI below plus: ayir.\n')
         else:
@@ -2325,7 +2326,7 @@ def _main(argv=None):
                   f'{lookup}')
         if gate:
             prefix += 'After meaningful authorized work: 1) note-create '
-            note = ('(set metadata.project to the linked name for project notes), ' if link else
+            note = ('(set metadata.project as above for project notes), ' if project else
                     'with stdin JSON {"source":"knowledge/concepts/NAME.md","text":"..."} '
                     'keeps the result or lasting learning, ')
             suffix = (f'2) receipt --harness {args.harness} --session {session} --event-id EVENT_ID --summary "Work result" --ref PATH --json.\n'
@@ -2347,14 +2348,15 @@ def _main(argv=None):
             except Exception:
                 pass
             suffix += block
-            if gate:
-                # Keep the short hint if the full example would displace the approved summary.
-                example = {'source': 'knowledge/concepts/NAME.md', 'text': '...',
-                           'metadata': {'project': link['project']}}
-                scoped = ('with stdin JSON ' + json.dumps(example, ensure_ascii=False, separators=(',', ':'))
-                          + ' for project notes, ')
-                if len(prefix + scoped + suffix) <= args.context_chars:
-                    note = scoped
+        if gate and project:
+            # A note without the project is missing from the --project search named above. Keep the short hint
+            # if the full example would displace the approved summary.
+            example = {'source': 'knowledge/concepts/NAME.md', 'text': '...', 'metadata': {'project': project}}
+            scoped = ('with stdin JSON ' + json.dumps(example, ensure_ascii=False, separators=(',', ':'))
+                      + ' for project notes, ')
+            if len(prefix + scoped + suffix) <= args.context_chars:
+                note = scoped
+        if link:
             # An unlinked project gets its recall line above; a linked one only when it displaces nothing.
             # Search matches words only: the agent's own synonyms, as the second query, reach a note worded otherwise.
             for also in (' --also "same topic in synonyms and English"', ''):

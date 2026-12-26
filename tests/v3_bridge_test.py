@@ -368,6 +368,7 @@ class BridgeTest(unittest.TestCase):
         self.assertIn('files were edited in this external project session but no receipt was written',
                       reason)
         self.assertIn('--event-id EVENT_ID --summary "Work result" --ref PATH --json', reason)
+        self.assertIn('"metadata": {"project"', reason)
         self.assertIn('separate line in the receipt summary', reason)
         self.assertIn('Öğrenilen:', reason)
         self.assertIn('Learned:', reason)
@@ -524,12 +525,14 @@ class BridgeTest(unittest.TestCase):
                 if directory == self.project:
                     self.assertIn(json.dumps(self.project.name), text)
                     self.assertIn('context "topic" --project PROJECT --json', text)
+                    example, _ = json.JSONDecoder().raw_decode(text.split('note-create with stdin JSON ', 1)[1])
+                    self.assertEqual(example.get('metadata'), {'project': self.project.name})
                 else:
                     self.assertNotIn('--project', text)
                     self.assertNotIn(chat.name, text)
+                    self.assertIn('note-create with stdin JSON {"source":"knowledge/concepts/NAME.md","text":"..."}', text)
                 self.assertIn('Generic technical questions need no lookup.', text)
                 self.assertIn(str(self.vault / 'beyin.py'), text)
-                self.assertIn('note-create with stdin JSON {"source":"knowledge/concepts/NAME.md","text":"..."}', text)
                 self.assertNotIn('metadata.project', text)
                 self.assertIn('receipt --harness claude', text)
                 self.assertLessEqual(len(text), 1500)
@@ -558,6 +561,16 @@ class BridgeTest(unittest.TestCase):
                                 env=dict(self.env, CLAUDE_CODE_SESSION_ID=session), cwd=self.project)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return json.loads(result.stdout)
+
+    def test_a_note_saved_as_the_opening_shows_is_found_in_its_project_search(self):
+        (self.vault / 'projects' / self.project.name).mkdir(parents=True)
+        text = self.invoke(harness='claude')['hookSpecificOutput']['additionalContext']
+        note, _ = json.JSONDecoder().raw_decode(text.split('note-create with stdin JSON ', 1)[1])
+        note.update(source='knowledge/concepts/transfer.md', text='Ofisi ara butonu numara gelene kadar pasif.')
+        self.cli('note-create', '--file', '-', request=note)
+        for project, found in ((self.project.name, [note['source']]), ('Diğer', [])):
+            records = self.cli('context', 'butonu', '--harness', 'codex', '--project', project)['records']
+            self.assertEqual([row['source'] for row in records], found, project)
 
     def test_issue_500_four_event_bridge_reminds_a_session_that_never_wrote_a_note(self):
         # #500 as reported: claude, the four lifecycle events, four project roots, an external

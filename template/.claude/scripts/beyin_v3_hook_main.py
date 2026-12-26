@@ -180,7 +180,8 @@ BRIDGE_RECEIPT_REMINDER = (
     "Beyin bridge: files were edited in this external project session but no receipt was written after "
     "the edits. Beyin CLI for this project: {cli}\n"
     "If the work is done: 1) keep its result or lasting learning in the vault with note-create "
-    '(stdin JSON {{"source": "knowledge/concepts/NAME.md", "text": "..."}}; a new concept also gets one line in '
+    '(stdin JSON {{"source": "knowledge/concepts/NAME.md", "text": "..."}}, plus "metadata": {{"project": "NAME"}} '
+    "if the session start named a project; a new concept also gets one line in "
     "knowledge/index.md through note-read and note-edit), 2) then receipt --harness {harness} --session {session} "
     '--event-id EVENT_ID --summary "Work result" --ref PATH --json, where PATH is that note or another existing '
     "vault-relative source. Receipt session={session}."
