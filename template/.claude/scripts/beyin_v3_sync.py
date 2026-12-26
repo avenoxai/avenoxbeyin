@@ -2500,7 +2500,7 @@ class SyncEngine:
             warnings.extend(issue for issue in receipt_warnings if issue not in warnings)
             conflicts.extend(recovery_conflicts + receipt_conflicts)
             deleted = 0
-            for id in [id for id in old_sources if id not in records]:  # in the order of their ids, for the events
+            for id in {id for id in old_sources} - records.keys():
                 previous_payload = old_payloads.get(id)
                 if previous_payload is not None:
                     old = json.loads(previous_payload)
