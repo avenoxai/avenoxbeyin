@@ -1520,7 +1520,7 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
             error.beyin_file = str(path)
             raise error
         commands = [(event, handler[field]) for event, handler, _ in _hook_handlers(name, data)
-                    for field in ("command", "commandWindows")  # Codex runs commandWindows on Windows
+                    for field in ("command", "commandWindows")[:1 if name == KIRO_FILE else 2]  # Codex runs both
                     if isinstance(handler.get(field), str)
                     # Not a shared vault's Windows side (#1768).
                     and not (field == "commandWindows" and _windows_side_hook(handler[field]))]
