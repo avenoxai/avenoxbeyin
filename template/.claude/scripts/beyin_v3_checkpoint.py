@@ -1,9 +1,5 @@
-"""Unified session checkpoint handoff CLI command (Issue #767).
-
-Orchestrates companion compaction, Last-Session card update, Threads update,
-learning candidate staging, receipt submission, and optional chat-trace.
-Standard library only.
-"""
+"""The `checkpoint` command: one request writes the Last-Session card, Threads steps, a receipt,
+learning candidates and a chat trace, and compacts the handoff files."""
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -15,9 +11,9 @@ import unicodedata
 
 from beyin_v3 import _trusted_record
 from beyin_v3_companion import FENCE, directory as locate_companion, excerpt, headings, item_line_fence, thread_section
-from beyin_v3_compact import (ITEM, LINE, REPLACED_CARD, _archive_history, _close_fence, _open_fence, archive_directory,
-                              blocks, compact as companion_compact)
-from beyin_v3_notes import read as note_read, apply as note_apply, NoteConflict, locked, _index_excluded
+from beyin_v3_compact import (ITEM, LINE, REPLACED_CARD, _archive_history, _checkpoint_ranges, _close_fence, _line_starts,
+                              _open_fence, archive_directory, blocks, compact as companion_compact)
+from beyin_v3_notes import read as note_read, apply as note_apply, NoteConflict, locked, _index_excluded, _unlinked
 from beyin_v3_learning import stage_candidate
 from beyin_v3_writelog import receipt_evidence_for, session_key, touched
 from beyin_v3_parallel import receipt_session
@@ -58,19 +54,18 @@ def goal_setting(state, setting=None):
 def session_goal(store, harness, key, text=None, *, replace=False, history=False):
     """Keep short filtered goals in the machine-local, vault-bound session log."""
     from beyin_v3_secrets import redact
-    from beyin_v3_writelog import connect_bound_database
     from beyin_v3_hook import has_opt_out
     if not key or not harness or not goal_setting(store.state_dir):
         return None
     suppressed = has_opt_out(text)
-    # The hook already caps its entire JSON payload at one million characters.
-    # Keep the explicit update limit; filter complete automatic input before cutting
-    # so clipping cannot turn a recognized secret into an unrecognized fragment.
+    # The hook caps its JSON payload at one million characters. The secret filter reads all of it before
+    # the cut to 240 below: a clipped secret would no longer be recognized.
     if text is not None and not suppressed and (not isinstance(text, str) or len(text) > (12000 if replace else 1000000)):
         return None
     if not re.fullmatch('[0-9a-f]{32}', store.index_id or ''):
         return None
     path = store.state_dir / ('session-goals-' + store.index_id + '.sqlite3')
+    from beyin_v3_writelog import connect_bound_database
     with connect_bound_database(store, path, write=text is not None) as db:
         if text is not None:
             db.execute('CREATE TABLE IF NOT EXISTS session_goals '
@@ -177,17 +172,14 @@ def _confirm_replayed_note(sync, source, previous):
     return "unchanged"
 
 
-def _read_plain_note(path, vault, max_bytes=_MAX_PREVIEW_BYTES):
-    """Read an existing UTF-8 regular file inside vault without following links."""
+def _read_plain_note(path, vault):
+    """The text of a UTF-8 regular file inside vault, never through a link; "" when there is none."""
     cursor = path
     while cursor != vault and cursor != cursor.parent:
         try:
-            info = cursor.lstat()
-        except FileNotFoundError:
-            cursor = cursor.parent
-            continue
-        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0):
-            raise ValueError("reparse point in companion path")
+            _unlinked(cursor)
+        except ValueError:
+            raise ValueError("reparse point in companion path") from None
         cursor = cursor.parent
     if not path.resolve().is_relative_to(vault):
         raise ValueError("companion path escapes vault")
@@ -197,22 +189,17 @@ def _read_plain_note(path, vault, max_bytes=_MAX_PREVIEW_BYTES):
         return ""
     if not stat.S_ISREG(info.st_mode):
         raise ValueError("companion path is not a regular file")
-    if info.st_size > max_bytes:
+    if info.st_size > _MAX_PREVIEW_BYTES:
         raise ValueError("companion path exceeds preview read bound")
     with path.open("rb") as handle:
-        raw = handle.read(max_bytes + 1)
-    if len(raw) > max_bytes:
+        raw = handle.read(_MAX_PREVIEW_BYTES + 1)
+    if len(raw) > _MAX_PREVIEW_BYTES:
         raise ValueError("companion path exceeds preview read bound")
     return raw.decode("utf-8")
 
 
 def _line_headings(content, level):
-    """headings() offsets that begin a LF line (or follow a leading BOM), as thread_section reads them.
-
-    An offset after U+2028, a form feed or another splitlines() break is mid-line: writing there
-    would cut that line and turn its tail into a real heading."""
-    return [pos for pos in headings(content, level)
-            if pos == 0 or content[pos - 1] == "\n" or (pos == 1 and content[0] == "\ufeff")]
+    return _line_starts(content, headings(content, level))
 
 
 def _left_open(text):
@@ -333,8 +320,6 @@ def _leads_file(content, owner):
 
 
 def _has_archived_card_owner(moves, owner, end):
-    from beyin_v3_compact import LINE, _checkpoint_ranges
-
     for moved, _ in moves.values():
         if end not in moved:
             continue
@@ -362,8 +347,7 @@ def _update_card(sync, source, card, session, now, seen):
     span = _card_span(content, owner, session)
     seen.append(span and content[span[0]:span[1]])
     if mode == "replayed":
-        # A retry after an interrupted or needs_rewrite run finds its card live. While no newer
-        # card sits above it, it is still the handoff this call wrote: protect it again so the
+        # A retry finds its card live. While no newer card sits above it, protect it again, so the
         # retry neither archives it nor plans a different archive move than the first run.
         status = _confirm_replayed_note(sync, source, previous)
         return status, owner if _leads_file(content, owner) else None, False
@@ -375,8 +359,7 @@ def _update_card(sync, source, card, session, now, seen):
             moves, _ = _archive_history(note.parent, note.name, sync.root, now=now)
             if any(marker in moved and end in moved for moved, _ in moves.values()):
                 return _confirm_replayed_note(sync, source, previous), None, False
-            # The existing replay lookup verifies move records. Share only one bit
-            # about this owner's prior card, without exposing the private archive.
+            # Report only that this owner's earlier card is archived, nothing from the private archive.
             previous_card_archived = bool(
                 session and _has_archived_card_owner(moves, owner, end) and _can_report_previous_card(content))
     _unchanged_since(seen, "This session's card in Last-Session")
@@ -460,9 +443,8 @@ def _prepare_threads(content, threads, session):
             new = new.replace("\r\n", "\n").replace("\r", "\n")
             key = _step_key(session, "thread-replace", old, new)
             anchor, result = old.replace("\n", newline), new.replace("\n", newline)
-            # The mark says this session made this edit once. The same request is a retry while its
-            # result is in the file; with the old text back and the result gone it is a new edit. That needs
-            # the topic's heading in the old text: without it the text may be another topic's by now.
+            # The mark says this session made this edit once. It is a new edit only with the old text back and
+            # the result gone, and with the topic's heading in the old text: else it may be another topic's.
             # An edit that only adds keeps its old text, so that text proves nothing: always a retry.
             adds = old in new or _keeps_lines(old, new)
             if key in applied and (adds or content.count(anchor) != 1 or result in content
@@ -510,11 +492,11 @@ def _prepare_threads(content, threads, session):
             if len(matches) > 1:
                 raise NoteConflict("Threads heading must occur at most once")
             line = f"- {next_step}"
+            try:
+                _, body = parse(content)
+            except ValueError:
+                body = content  # a later batch edit can repair intermediate frontmatter
             if matches:
-                try:
-                    _, body = parse(content)
-                except ValueError:
-                    body = content
                 shown = excerpt("Threads.md", body)
                 # A step outside what the opening shows, as under a closed or parked heading,
                 # would be reported written yet never seen. The user closed or parked that
@@ -545,11 +527,6 @@ def _prepare_threads(content, threads, session):
                 content = prefix + separator + line + gap + content[step_end:]
             else:
                 block = f"### {heading}" + newline + line + newline
-                try:
-                    _, body = parse(content)
-                except ValueError:
-                    # A later batch edit can repair intermediate frontmatter.
-                    body = content
                 body_start = len(content) - len(body)
                 # The section the opening shows (thread_section), so the new thread is seen.
                 opening, closed = thread_section(body)
@@ -577,9 +554,8 @@ def _prepare_threads(content, threads, session):
 
     if not markers:
         return None if content == original else content, replayed, not_written
-    # Commit the keys and their edits together. A crash after replacement can be
-    # recognized without a second file or a state directory shared across clients.
-    # Keep the keys in the preamble so archiving a closed thread cannot move them.
+    # The keys go in with their edits, so a retry after a crash is recognized; in the preamble,
+    # where archiving a closed thread cannot move them.
     _, body = parse(content)
     start = len(content) - len(body)
     title = re.match(r"\ufeff?# [^\r\n]*\r?\n", body)
@@ -640,8 +616,7 @@ _THREAD_FIELDS = ("heading", "old", "new", "next_step")
 
 
 def _known_fields(value, known, where, state):
-    # A misspelled field used to be skipped: `card.text` wrote an empty card over this
-    # session's previous one and `receipts` recorded nothing, both reported as succeeded.
+    # A misspelled field must not pass in silence: `card.text` would write an empty card over the last one.
     unknown = sorted(str(key) for key in value if key not in known) if isinstance(value, dict) else []
     if unknown:
         # A name that does not look like a field may be a value in the wrong place: only counted (#1741).
@@ -661,15 +636,12 @@ _STEP_NEEDS = {
 
 def _empty_step(name, data):
     """True when a step's data holds nothing its writer would save, as after a misspelled field:
-    an empty card would replace the session's own card, and empty items are skipped in silence.
-    Data of another type is left to the step, which reports it."""
+    an empty card would replace the session's own card, and empty items are skipped in silence."""
     def given(item, *fields):
         return all(value.strip() if isinstance(value, str) else value for value in map(item.get, fields))
 
     if name == "card":  # include_goal adds to a card; alone it would leave an empty one when no goal is set
-        return isinstance(data, dict) and not any(given(data, field) for field in ("label", "title", "body"))
-    if name not in _STEP_NEEDS or not isinstance(data, list) or not all(isinstance(item, dict) for item in data):
-        return False
+        return not any(given(data, field) for field in ("label", "title", "body"))
     if name == "learn":
         return not any(given(item, "candidate") for item in data)
     return not any((item.get("old") and item.get("new")) or given(item, "heading", "next_step") for item in data)
@@ -677,10 +649,8 @@ def _empty_step(name, data):
 
 def _cited_sources(request):
     """The vault paths the request names: the receipt's refs and the source of each learning."""
-    receipt, learn = request.get("receipt"), request.get("learn")
-    refs = receipt.get("refs") if isinstance(receipt, dict) else None
-    named = [*(refs if isinstance(refs, list) else ()),
-             *(item.get("source") for item in (learn if isinstance(learn, list) else ()) if isinstance(item, dict))]
+    refs = (request.get("receipt") or {}).get("refs")
+    named = [*(refs if isinstance(refs, list) else ()), *(item.get("source") for item in request.get("learn") or ())]
     return list(dict.fromkeys(ref.strip() for ref in named if isinstance(ref, str) and ref.strip()))
 
 
@@ -741,15 +711,14 @@ def _private_text(kind, refs, seen="opens in every session"):
 
 
 def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_run=False, *, write_session=...):
-    """Execute a unified session checkpoint handoff.
+    """Run the steps the request names; every key is optional.
 
-    Accepts a request dict with optional keys:
-      - card: {"label": str, "body": str} or {"title": str}
-      - threads: list of {"heading": str, "old": str, "new": str} or {"heading": str, "next_step": str}
+      - card: {"label" or "title": str, "body": str, "include_goal": bool}
+      - threads: list of {"old": str, "new": str} or {"heading": str, "next_step": str}
       - learn: list of {"candidate": str, "source": str, "scope": str}
       - receipt: {"event_id": str, "summary": str, "refs": [...], "links": [...]}
       - chat_trace: str <= 450 chars
-      - now: ISO timestamp override for tests or current UTC time
+      - now: ISO time instead of the current one
     """
     vault = Path(vault).resolve()
     state = Path(state).resolve()
@@ -760,13 +729,9 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     for item in request.get("threads") if isinstance(request.get("threads"), list) else ():
         _known_fields(item, _THREAD_FIELDS, "threads item", state)
 
-    now_str = request.get("now")
-    if now_str:
-        try:
-            now_dt = datetime.fromisoformat(now_str)
-        except Exception:
-            now_dt = datetime.now(timezone.utc)
-    else:
+    try:
+        now_dt = datetime.fromisoformat(request.get("now"))
+    except (TypeError, ValueError):  # none given, or not a time
         now_dt = datetime.now(timezone.utc)
 
     # None from the caller is a failed project lookup: no key, so touched and evidence stay unknown.
@@ -776,8 +741,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
             log_key = session_key(log_key, vault)
     except Exception:
         log_key = None  # the write log is optional: no key gives unknown evidence, never a failed checkpoint
-    # A wrong JSON type failed inside its step with a Python message ("'str' object has no
-    # attribute 'get'") and exit 0. Refuse it before anything is written; an empty value skips the step.
+    # Refuse a wrong JSON type before anything is written; an empty value skips the step.
     for name, kind, expected in (("card", dict, "an object"), ("threads", list, "a list of objects"),
                                  ("learn", list, "a list of objects"), ("receipt", dict, "an object"),
                                  ("chat_trace", str, "a text")):
@@ -905,53 +869,34 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
             protected_owners=owners, overrides=(preview_overrides or None) if dry_run else None,
         )
         files_preview = preview["files"].values()
-        if dry_run:
-            if preview["status"] != "dry_run":
-                steps["compact"] = preview["status"]
-            elif any(item["status"] == "needs_rewrite"
-                     or (item.get("within_limit_after") is False and not item.get("protected_cards"))
-                     for item in files_preview):
-                steps["compact"] = "needs_rewrite"
-            elif any(item["status"] == "planned" for item in files_preview):
-                steps["compact"] = "planned"
-            elif any(item["status"] == "deferred_active_sessions" for item in files_preview):
-                steps["compact"] = "deferred_active_sessions"
-            else:
-                steps["compact"] = "skipped_within_limit"
+        found = {item["status"] for item in files_preview}
+        if not dry_run and found & {"planned", "needs_rewrite"}:
+            compact_res = companion_compact(vault, state, now=now_dt, protected_owners=owners)
+            steps["compact"] = compact_res["status"]
+            if sync is not None and any(
+                entry.get("status") == "compacted" or entry.get("backup") == "written"
+                for entry in compact_res.get("files", {}).values()
+            ):
+                sync.sync()
+        elif preview["status"] != "dry_run":
+            steps["compact"] = preview["status"]
+        elif dry_run and ("needs_rewrite" in found or any(
+                item.get("within_limit_after") is False and not item.get("protected_cards") for item in files_preview)):
+            steps["compact"] = "needs_rewrite"
         else:
-            needs_work = any(item["status"] in ("planned", "needs_rewrite") for item in files_preview)
-            if needs_work:
-                compact_res = companion_compact(vault, state, now=now_dt, protected_owners=owners)
-                steps["compact"] = compact_res["status"]
-                if sync is not None and any(
-                    entry.get("status") == "compacted" or entry.get("backup") == "written"
-                    for entry in compact_res.get("files", {}).values()
-                ):
-                    sync.sync()
-            elif preview["status"] == "dry_run":
-                if any(item["status"] == "deferred_active_sessions" for item in files_preview):
-                    steps["compact"] = "deferred_active_sessions"
-                else:
-                    steps["compact"] = "skipped_within_limit"
-            else:
-                steps["compact"] = preview["status"]
+            steps["compact"] = next((status for status in ("planned", "deferred_active_sessions") if status in found),
+                                    "skipped_within_limit")
     except Exception as exc:
         steps["compact"] = {"status": "error", "message": str(exc)}
 
-    # 4. Receipt submission — runs before staging new learn candidates so this
-    # checkpoint's receipt resolves only previously staged candidates for its
-    # refs instead of immediately marking its own freshly staged ones distilled.
+    # 4. Receipt submission — before the new learn candidates: a receipt marks the staged candidates
+    # of its refs distilled, and this request's own ones are not distilled yet.
     receipt_data = request.get("receipt")
     if receipt_data:
         if dry_run:
             steps["receipt"] = "planned"
         else:
             try:
-                event_id = receipt_data.get("event_id")
-                summary = receipt_data.get("summary")
-                refs = receipt_data.get("refs")
-                links = receipt_data.get("links")
-                harness_val = harness or "manual"
                 sess_id = session or None
                 if isinstance(sess_id, str) and not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", sess_id):
                     # A raw ID the receipt cannot store (#1415) takes the card's key, the hook's
@@ -959,13 +904,8 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
                     sess_id = receipt_session(sess_id)
 
                 receipt_res = sync.receipt(
-                    event_id=event_id,
-                    summary=summary,
-                    refs=refs,
-                    harness=harness_val,
-                    session=sess_id,
-                    links=links, write_session=log_key, evidence=receipt_data.get("evidence"), reason=receipt_data.get("reason")
-                )
+                    **{name: receipt_data.get(name) for name in ("event_id", "summary", "refs", "links", "evidence", "reason")},
+                    harness=harness or "manual", session=sess_id, write_session=log_key)
                 steps["receipt"] = receipt_res.get("status", "succeeded")
                 evidence = receipt_evidence_for(sync, vault, receipt_res.get("source"))
             except Exception as exc:
@@ -980,15 +920,12 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
             try:
                 recorded = 0
                 for item in learn_data:
-                    cand = item.get("candidate")
                     src = (item.get("source") or "").strip()
-                    scp = item.get("scope", "global")
-                    sess_id = session or "cli"
-                    if cand:
+                    if item.get("candidate"):
                         if src:
                             src = _learning_source(sync, src)
-                        res = stage_candidate(state, sess_id, cand, source=src, scope=scp, deduplicate=True,
-                                              vault=vault)
+                        res = stage_candidate(state, session or "cli", item["candidate"], source=src,
+                                              scope=item.get("scope", "global"), deduplicate=True, vault=vault)
                         if not res.get("idempotent"):
                             recorded += 1
                 steps["learn"] = {"status": "recorded" if recorded else "unchanged", "count": recorded}

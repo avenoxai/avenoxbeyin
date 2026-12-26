@@ -1,30 +1,20 @@
-"""Offline mutation queue and multi-device local-first synchronization support (#205).
+"""Offline mutation queue (<state>/mutation-queue.jsonl): writes kept for later, replayed through the
+sync engine, a conflict set aside as a .sync-conflict-*.md copy. Standard library only.
 
-Provides anonymous device/machine identity, append-only offline mutation queue
-(state/mutation-queue.jsonl), idempotent replay against local sync engine, and
-conflict isolation adhering to .sync-conflict-*.md file-sync semantics.
-Standard library only; zero external dependencies.
+Opt-in and machine-local: the switch lives in the state folder, never in .beyin-preferences.json
+(an older release rejects unknown preference fields, so a rollback would break). While it is off,
+enqueue and replay refuse and nothing is written.
 
-Opt-in and machine-local: the switch lives in <state>/mutation-queue-settings.json,
-never in .beyin-preferences.json (an older release rejects unknown preference fields,
-so a rollback would break). While it is off, enqueue and replay refuse and nothing is
-written; doctor reports only {"enabled": false}.
+Every replayed mutation is acknowledged in the queue right after it is applied. A process that dies
+in between leaves the record pending; the next replay first checks whether the target already
+reflects the mutation, instead of writing twice or reporting a false conflict.
 
-Crash consistency: every replayed mutation is acknowledged in the queue right after it
-is applied. A process that dies between the apply and its acknowledgement leaves the
-record pending; the next replay first checks whether the target already reflects the
-mutation and then acknowledges it as applied (reconciled) instead of writing twice or
-reporting a false conflict.
-
-Vault binding: enqueue applies the runtime binding check ordinary writes get from
-MemoryStore, so a runtime bound to another vault is refused. Each record keeps a digest
-of that binding (never the path), and replay refuses a record bound to another vault.
-Records written before this field replay as before, against the runtime's own vault.
+Each record keeps a digest of the vault it was queued for (never the path), and replay refuses it in
+another vault. Records written before this field replay against the runtime's own vault.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
-from types import SimpleNamespace
+from collections import Counter
 import datetime
 import hashlib
 import json
@@ -34,6 +24,8 @@ import re
 import time
 import unicodedata
 import uuid
+
+from beyin_v3_notes import NoteConflict, _bytes, _unlinked, evidence_refs, source_path, vault_locked
 try:
     from beyin_v3_files import about, names_file, write_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
@@ -65,11 +57,17 @@ _RESULT_FIELDS = ("status", "id", "event_id", "source", "revision", "sha256", "s
                   "secrets_redacted")
 
 
+def _unlinked_below(path, root):
+    """_unlinked for path and every folder between it and root."""
+    while path != root and path != path.parent:
+        _unlinked(path)
+        path = path.parent
+
+
 def read_settings(state):
     """(settings, valid). A missing file means off; a damaged one reads as off and is never rewritten."""
     path = Path(state) / SETTINGS_FILE
     try:
-        from beyin_v3_notes import _unlinked
         _unlinked(path)
         if not path.exists():
             return {"enabled": False}, True
@@ -101,8 +99,8 @@ def _require_enabled(state):
 
 
 def _read_device(path):
+    from beyin_v3_notes import read_json
     try:
-        from beyin_v3_notes import read_json
         data = read_json(path)
     except (OSError, ValueError):
         return None
@@ -111,13 +109,11 @@ def _read_device(path):
 
 
 def get_machine_id(state: str | Path, *, create=True) -> str | None:
-    """Return persistent, anonymous 32-hex machine identifier.
+    """The persistent, anonymous 32-hex id of this machine.
 
-    Random (uuid4); never derived from user, host or path names. It is kept only in the
-    machine-local state, which must stay outside the vault, and never written into a
-    vault file. Order: the queue's own device.json, then the opt-in presence identity
-    (pinned into device.json so it stays stable), then a new one. Writers call this
-    while holding the queue lock; doctor passes create=False and never writes.
+    Random; never derived from user, host or path names, and never written into a vault file. Order: the
+    queue's own device.json, then the opt-in presence identity (pinned into device.json so it stays
+    stable), then a new one. Writers hold the queue lock; doctor passes create=False and never writes.
     """
     state_dir = Path(state)
     device_file = state_dir / DEVICE_FILE
@@ -135,20 +131,15 @@ def get_machine_id(state: str | Path, *, create=True) -> str | None:
 
 
 def _queue_path(state: str | Path) -> Path:
-    from beyin_v3_notes import _unlinked
     path = Path(state) / MUTATION_QUEUE_FILE
     _unlinked(path)
     return path
 
 
-@contextmanager
 def _queue_lock(state):
-    # Reuse the cross-platform, process-aware cooperative writer lock in local state.
-    from beyin_v3_notes import locked
     root = Path(state).resolve()
     root.mkdir(parents=True, exist_ok=True)
-    with locked(SimpleNamespace(root=root)):
-        yield
+    return vault_locked(root)
 
 
 def _check_payload(action, source, payload):
@@ -195,8 +186,8 @@ def _vault_binding(root):
 
 
 def _bound_vault(state, vault):
-    """The state/vault binding check of an ordinary write (MemoryStore): a runtime bound to
-    another vault is refused, an unbound one is bound to this vault."""
+    """The check of an ordinary write: a runtime bound to another vault is refused, an unbound one is
+    bound to this vault."""
     from beyin_v3_sync import MemoryStore
     return _vault_binding(MemoryStore(state, vault).vault_root)
 
@@ -211,8 +202,7 @@ def enqueue_mutation(state, action, source, payload, vault=None, mutation_id=Non
     with _queue_lock(state):
         privacy = None
         if vault is not None:
-            # First-use initializers can both observe no binding; only the committed
-            # owner may enqueue after they contend for the queue lock.
+            # Two first uses can both see no binding; only the one that was committed may enqueue.
             from beyin_v3_sync import MemoryStore
             MemoryStore(state, vault, read_only=True)
             privacy = _target_privacy(vault, action, source)
@@ -240,11 +230,9 @@ def _fold_policy(value):
 def _privacy_marks(metadata):
     """The restrictive privacy fields of note metadata, in canonical form.
 
-    A conflict copy carries the note's text but not its frontmatter, so these are the fields
-    it must not lose: private (in any spelling), untrusted, remote_allowed not true, and a
-    restricting sensitivity or kaynak_guveni value. Keys and values are read in every case
-    spelling the Yakala agent gate folds (`Remote_Allowed`, a dotted capital I); a value the gate
-    refuses as ambiguous (missing, a list or a map) counts as restricting.
+    A conflict copy carries the note's text but not its frontmatter, so these are the fields it must
+    not lose. Keys and values are read in every spelling the Yakala agent gate folds; a value the
+    gate refuses as ambiguous (missing, a list or a map) counts as restricting.
     """
     marks = {}
     if not isinstance(metadata, dict):
@@ -284,15 +272,11 @@ def _target_privacy(vault, action, source):
     """Privacy marks of the note a mutation may later copy, or None when it cannot be read."""
     if action not in ("note_create", "note_update", "task_create"):
         return None
-    from beyin_v3_notes import _bytes, _unlinked
     from beyin_v3_sync import parse
     root = Path(vault).resolve()
     path = root.joinpath(*PurePosixPath(source).parts)  # _check_payload: relative, no '..'
     try:
-        cursor = path
-        while cursor != root and cursor != cursor.parent:
-            _unlinked(cursor)
-            cursor = cursor.parent
+        _unlinked_below(path, root)
         raw = _bytes(path)
         return None if raw is None else _privacy_marks(parse(raw.decode("utf-8"))[0])
     except (OSError, ValueError):
@@ -302,8 +286,7 @@ def _target_privacy(vault, action, source):
 def _keep_privacy(metadata, sources, *, unknown):
     """metadata narrowed by the most restrictive privacy marks of sources.
 
-    unknown: neither the note nor its queue record says how private it was, so the copy
-    fails closed. A conflict copy is a review artifact; private costs nothing there.
+    unknown: neither the note nor its queue record says how private it was, so the copy fails closed.
     """
     marks = {}
     for item in sources:
@@ -327,33 +310,21 @@ def _keep_privacy(metadata, sources, *, unknown):
     return metadata
 
 
-def _enqueue_mutation(
-    state: str | Path,
-    action: str,
-    source: str,
-    payload: dict,
-    binding: str | None = None,
-    client_id: str | None = None,
-    privacy: dict | None = None,
-) -> dict:
-    """Enqueue an offline mutation to state/mutation-queue.jsonl."""
+def _enqueue_mutation(state, action, source, payload, binding, client_id, privacy) -> dict:
     state_dir = Path(state)
-    state_dir.mkdir(parents=True, exist_ok=True)
     if client_id is not None:
         # A caller-chosen id makes a resend of the same mutation a no-op.
-        for item in list_mutations(state_dir):
-            if item["mutation_id"] == client_id:
-                if ((item.get("action"), item.get("source"), item.get("payload")) != (action, source, payload) or
-                        (binding is not None and item.get("vault_binding", binding) != binding)):
-                    raise ValueError("mutation_id already used for a different mutation")
-                return dict(item, duplicate=True)
-        for item in _read_tombstones(state_dir):
-            if item["mutation_id"] == client_id:
-                if ((item.get("action"), item.get("source"), item.get("payload_sha256")) !=
-                        (action, source, _payload_digest(payload)) or
-                        (binding is not None and item.get("vault_binding", binding) != binding)):
-                    raise ValueError("mutation_id already used for a different mutation")
-                return dict(item, duplicate=True)
+        known = next((m for m in list_mutations(state_dir) if m["mutation_id"] == client_id), None)
+        if known is not None:
+            same = known.get("payload") == payload
+        else:
+            known = next((m for m in _read_tombstones(state_dir) if m["mutation_id"] == client_id), None)
+            same = known is not None and known.get("payload_sha256") == _payload_digest(payload)
+        if known is not None:
+            if (not same or (known.get("action"), known.get("source")) != (action, source) or
+                    (binding is not None and known.get("vault_binding", binding) != binding)):
+                raise ValueError("mutation_id already used for a different mutation")
+            return dict(known, duplicate=True)
     machine_id = get_machine_id(state_dir)
 
     now = time.time()
@@ -400,7 +371,6 @@ def _enqueue_mutation(
 
 
 def list_mutations(state: str | Path, status: str | None = None) -> list[dict]:
-    """List queued mutations, optionally filtered by status."""
     if status is not None and status not in VALID_STATUSES:
         raise ValueError(f"invalid status filter: {status}; must be one of {VALID_STATUSES}")
 
@@ -429,7 +399,6 @@ def _payload_digest(payload):
 
 
 def _tombstone_path(state):
-    from beyin_v3_notes import _unlinked
     path = Path(state) / TOMBSTONE_FILE
     _unlinked(path)
     return path
@@ -437,10 +406,10 @@ def _tombstone_path(state):
 
 @names_file(TOMBSTONE_FILE)
 def _read_tombstones(state):
-    from beyin_v3_notes import read_json
     path = _tombstone_path(state)
     if not path.is_file():
         return []
+    from beyin_v3_notes import read_json
     try:
         items = read_json(path)
     except ValueError as exc:
@@ -452,12 +421,7 @@ def _read_tombstones(state):
 
 
 def _save_all_mutations(state: str | Path, mutations: list[dict]) -> None:
-    """Atomically rewrite mutation-queue.jsonl with updated statuses."""
-    state_dir = Path(state)
-    state_dir.mkdir(parents=True, exist_ok=True)
-    queue_file = _queue_path(state_dir)
-
-    write_file(queue_file, "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in mutations).encode("utf-8"))
+    write_file(_queue_path(state), "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in mutations).encode("utf-8"))
 
 
 def _ack(state_dir, mutation):
@@ -471,29 +435,17 @@ def _compact(result):
     return {key: result[key] for key in _RESULT_FIELDS if key in result} if isinstance(result, dict) else {}
 
 
-def isolate_conflict(vault: str | Path, mutation: dict, sync_engine=None) -> str:
-    """Create a conflict copy matching the file-sync conflict pattern:
-
-    .*\\.sync-conflict-\\d{8}(?:-\\d{6})?-[0-9A-Za-z]+\\.md
-    """
+def isolate_conflict(vault, mutation: dict, engine) -> str:
+    """Set the mutation's text aside beside its note, under a name file-sync tools use for conflicts."""
     from beyin_v3_sync import _hash, render, parse
-    from beyin_v3_notes import source_path, locked
-    engine = sync_engine
-    if engine is None:
-        raise ValueError('conflict isolation requires the validated replay engine')
     source = mutation['source']
-    if source.startswith('tasks/'):
-        from beyin_v3_notes import _unlinked
+    if source.startswith('tasks/'):  # source_path refuses the managed folders
         original = engine._path(source)
-        cursor = original
-        while cursor != engine.root:
-            _unlinked(cursor)
-            cursor = cursor.parent
+        _unlinked_below(original, engine.root)
     else:
         original = source_path(engine, source)
     payload = mutation.get('payload', {})
     text, _ = engine._protect(payload.get('text', ''))
-    from beyin_v3_notes import _bytes
     raw = _bytes(original)  # a regular file only: a pipe here would hang the queue lock
     current = parse(raw.decode('utf-8'))[0] if raw is not None else None
     recorded = mutation.get('target_privacy')
@@ -506,7 +458,7 @@ def isolate_conflict(vault: str | Path, mutation: dict, sync_engine=None) -> str
                              unknown=current is None and recorded is None)
     metadata, _ = engine._protect_metadata(metadata)
     content = render(metadata, text.rstrip('\n') + '\n')
-    # The queue file is local state, not trusted input: check the copy history before any file I/O.
+    # The queue file is not trusted input: check the copy history before any file I/O.
     history = mutation.get('conflict_paths')
     if history is None:
         history = [mutation['conflict_path']] if mutation.get('conflict_path') is not None else []
@@ -516,36 +468,26 @@ def isolate_conflict(vault: str | Path, mutation: dict, sync_engine=None) -> str
             isinstance(item, str) and PurePosixPath(item).parent == folder and stamped.fullmatch(PurePosixPath(item).name)
             for item in history):
         raise ValueError('invalid conflict copy history; preserve and repair the queue record')
-    from beyin_v3_notes import _unlinked
     for previous in reversed(history):
         # A retry that would copy the same bytes again reuses that earlier copy.
-        copy = cursor = engine._path(previous)
-        while cursor != engine.root:
-            _unlinked(cursor)
-            cursor = cursor.parent
+        copy = engine._path(previous)
+        _unlinked_below(copy, engine.root)
         try:
             expected = content.encode('utf-8')
-            if copy.is_file() and copy.stat().st_size == len(expected):
-                with copy.open('rb') as stream:
-                    if stream.read(len(expected) + 1) == expected:
-                        return previous
+            if copy.is_file() and copy.stat().st_size == len(expected) and copy.read_bytes() == expected:
+                return previous
         except FileNotFoundError:
             continue  # the person deleted that copy
     stamp = datetime.datetime.now(datetime.timezone.utc).astimezone().strftime('%Y%m%d-%H%M%S')
-    # An exclusive create plus a fresh suffix prevents same-second overwrites.
     from beyin_v3_note_metadata import create_note
-    with locked(engine):
+    with vault_locked(engine.root):
         for _ in range(10):
             relative = original.relative_to(engine.root).with_name(
                 f'{original.stem}.sync-conflict-{stamp}-{uuid.uuid4().hex[:8]}.md').as_posix()
             target = engine._path(relative)
             target.parent.mkdir(parents=True, exist_ok=True)
             target = engine._path(relative)
-            from beyin_v3_notes import _unlinked
-            cursor = target
-            while cursor != engine.root:
-                _unlinked(cursor)
-                cursor = cursor.parent
+            _unlinked_below(target, engine.root)
             try:
                 create_note(target, content)
                 if engine.writes is not None:
@@ -567,9 +509,8 @@ def _conflict_copy(mutation, relative):
 def _created_note(engine, payload):
     """The bytes SyncEngine.note_create writes for this payload, or None if it would refuse it."""
     from beyin_v3_sync import render
-    from beyin_v3_notes import evidence_refs
     metadata = dict(payload.get('metadata') or {})
-    # As note_create: the retry key never reaches frontmatter and evidence is stored canonically.
+    # As note_create does with each of these fields.
     metadata.pop('idempotency_key', None)
     try:
         refs = evidence_refs(engine, metadata.pop('evidence_refs', None), existing=False)
@@ -580,7 +521,6 @@ def _created_note(engine, payload):
     for field in ('project', 'kind', 'status', 'updated_at'):
         if metadata.get(field) is None:
             metadata.pop(field, None)
-    # As note_create: `Visibility: Private` or `private: true` is written as `visibility: private`.
     from beyin_v3 import normalize_privacy_metadata
     metadata, _, conflict = normalize_privacy_metadata(metadata)
     if conflict:
@@ -596,36 +536,24 @@ def _note_newline(raw, body):
     return '\r\n' if '\r\n' in sample else '\n'
 
 
-def _kept_frontmatter(engine, raw, payload):
-    """An update that carries no metadata changes the body only: the note's own frontmatter stays as
-    written (comments, quoting, order, line ends) and a plain note gets no `{}` block. None: not such."""
-    from beyin_v3_sync import parse
-    body = parse(raw)[1]
+def _updated_note(engine, raw, payload):
+    """The content a note_update produces from the current source text `raw`.
+
+    An update without metadata changes the body only: the note's own frontmatter stays as written
+    (comments, quoting, order, line ends) and a plain note gets no `{}` block."""
+    from beyin_v3_sync import parse, rewrite_header
+    meta, body = parse(raw)
     header = raw[:len(raw) - len(body)]
     newline = _note_newline(raw, body)
     text = engine._protect(payload.get('text', ''))[0].replace('\r\n', '\n').rstrip('\n') + '\n'
     # The reader takes `---` behind a BOM for frontmatter too: such a text must stay text.
     if payload.get('metadata') or not header and re.match(r'[\ufeff\s]*---', text):
-        return None
-    return header + ('' if not header or header.endswith('\n') else newline) + text.replace('\n', newline)
-
-
-def _updated_note(engine, raw, payload):
-    """The content a note_update produces from the current source text `raw`."""
-    kept = _kept_frontmatter(engine, raw, payload)
-    if kept is not None:
-        return kept
-    from beyin_v3_sync import parse, rewrite_header
-    meta, body = parse(raw)
-    # Only what this update brings is masked. A secret the person wrote into the note stays theirs:
-    # note_edit refuses the result, as it does for a direct edit, instead of rewriting their field.
-    fields, _ = engine._protect_metadata(payload.get('metadata') or {})
-    meta.update(fields)
-    text, _ = engine._protect(payload.get('text', ''))
-    newline = _note_newline(raw, body)
-    text = (text.replace('\r\n', '\n').rstrip('\n') + '\n').replace('\n', newline)
-    header = rewrite_header(raw, body, meta)
-    return header + (newline if header and not header.endswith('\n') else '') + text
+        # Only what this update brings is masked. A secret the person wrote into the note stays theirs:
+        # note_edit refuses the result, as it does for a direct edit, instead of rewriting their field.
+        fields, _ = engine._protect_metadata(payload.get('metadata') or {})
+        meta.update(fields)
+        header = rewrite_header(raw, body, meta)
+    return header + (newline if header and not header.endswith('\n') else '') + text.replace('\n', newline)
 
 
 def _refuse_kept_secret(engine, content, payload):
@@ -649,7 +577,6 @@ def _stored_task_fields(engine, fields):
         if _fold_privacy_token(fields['visibility']) in VALID_VISIBILITIES:
             fields['visibility'] = _fold_privacy_token(fields['visibility'])
     fields, _ = engine._protect_metadata(fields)
-    fields = dict(fields)
     try:
         engine._canonical_refs(fields)  # evidence_refs as vault-relative POSIX paths
     except ValueError:
@@ -673,52 +600,43 @@ def _task_reflects(engine, payload):
             all(record.get(key) == value for key, value in changes.items()))
 
 
+def _summary(total, processed):
+    counts = Counter(item["status"] for item in processed)
+    return {"status": "succeeded", "total": total, "replayed": len(processed), "applied": counts["applied"],
+            "conflicts": counts["conflict"], "failed": counts["failed"], "mutations": processed}
+
+
 def replay_mutations(vault, state, sync_engine=None, *, on_write=None):
     _require_enabled(state)
     if not _queue_path(state).is_file():
-        return {'status': 'succeeded', 'total': 0, 'replayed': 0, 'applied': 0,
-                'conflicts': 0, 'failed': 0, 'mutations': []}
+        return _summary(0, [])
     with _queue_lock(state):
         return _replay_mutations(vault, state, sync_engine, on_write=on_write)
 
 
 def _replay_mutations(vault: str | Path, state: str | Path, sync_engine=None, *, on_write=None) -> dict:
-    """Replay pending mutations against vault and sync engine.
-
-    Idempotent: matching content is marked applied without modification.
-    Conflicts: isolated via .sync-conflict-*.md copies without overwriting original.
-    """
-    vpath = Path(vault)
     state_dir = Path(state)
     all_mutations = list_mutations(state_dir)
     pending = [m for m in all_mutations if m.get("status") == "pending"]
 
     if not pending:
-        return {
-            "status": "succeeded",
-            "total": len(all_mutations),
-            "replayed": 0,
-            "applied": 0,
-            "conflicts": 0,
-            "failed": 0,
-            "mutations": [],
-        }
+        return _summary(len(all_mutations), [])
 
     if sync_engine is None:
         import beyin_v3_sync
-        sync_engine = beyin_v3_sync.SyncEngine(vpath, state_dir)
+        sync_engine = beyin_v3_sync.SyncEngine(Path(vault), state_dir)
 
     total = len(all_mutations)
     if on_write is None:
-        return _apply_pending(vpath, state_dir, sync_engine, pending, total)
-    # Writers report the bytes they replaced, even if later verification or queue acknowledgement
-    # fails. The receipt window follows just this attempt; its rows never enter the session log.
+        return _apply_pending(state_dir, sync_engine, pending, total)
+    # Writers report the bytes they replaced, even if a later step fails. These rows only tell whether
+    # this attempt wrote; they never enter the session log.
     previous = sync_engine.writes
     observed = previous if previous is not None else []
     first = len(observed)
     sync_engine.writes = observed
     try:
-        return _apply_pending(vpath, state_dir, sync_engine, pending, total)
+        return _apply_pending(state_dir, sync_engine, pending, total)
     finally:
         sync_engine.writes = previous
         if any(before != after for _, before, after, _ in observed[first:]):
@@ -727,32 +645,24 @@ def _replay_mutations(vault: str | Path, state: str | Path, sync_engine=None, *,
 
 def _present_bytes(path):
     """A target that is_file() reported: its bytes if it is still a regular file, else an error."""
-    from beyin_v3_notes import _bytes
     raw = _bytes(path)  # a pipe swapped in would hang the queue lock
     if raw is None:
         raise FileNotFoundError("queued target disappeared during replay")
     return raw
 
 
-def _apply_pending(vpath, state_dir, sync_engine, pending, total):
-    from beyin_v3_notes import source_path, NoteConflict
+def _apply_pending(state_dir, sync_engine, pending, total):
     from beyin_v3_sync import parse, ReceiptConflict, RevisionConflict, SyncEngine
     binding = _vault_binding(sync_engine.root)
 
-    applied_count = 0
-    conflict_count = 0
-    failed_count = 0
-    processed = []
-
     for mut in pending:
         try:
-            # A record that names its vault replays only there; older records name none.
             if "vault_binding" in mut and mut["vault_binding"] != binding:
                 raise ValueError("queued mutation belongs to another vault")
             action = mut["action"]
             source = mut["source"]
             payload = mut.get("payload", {})
-            # Revalidate: the queue file is local state, but it is not trusted input.
+            # The queue file is not trusted input.
             _check_payload(action, source, payload)
             target_path = sync_engine._path(source)
             if action in ('note_create', 'note_update'):
@@ -764,17 +674,12 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                     stored_bytes = _present_bytes(target_path)
                     if (expected_bytes is not None and
                             stored_bytes.replace(b"\r\n", b"\n") == expected_bytes.replace(b"\r\n", b"\n")):
-                        mut["status"] = "applied"
-                        mut["idempotent"] = True
-                        applied_count += 1
+                        mut.update(status='applied', idempotent=True)
                     else:
-                        _conflict_copy(mut, isolate_conflict(vpath, mut, sync_engine))
-                        conflict_count += 1
+                        _conflict_copy(mut, isolate_conflict(sync_engine.root, mut, sync_engine))
                 else:
                     res = sync_engine.note_create(source, payload.get("text", ""), payload.get("metadata"))
-                    mut["status"] = "applied"
-                    mut["result"] = _compact(res)
-                    applied_count += 1
+                    mut.update(status='applied', result=_compact(res))
 
             elif action == "note_update":
                 expected = payload['expected_hash']
@@ -785,13 +690,11 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                     try:
                         reflected = _updated_note(sync_engine, raw, payload) == raw
                     except ValueError:
-                        reflected = False
+                        pass
                 if reflected:
                     mut.update(status='applied', idempotent=True, reconciled=True)
-                    applied_count += 1
                 elif raw is None or snapshot['sha256'] != expected:
-                    _conflict_copy(mut, isolate_conflict(vpath, mut, sync_engine))
-                    conflict_count += 1
+                    _conflict_copy(mut, isolate_conflict(sync_engine.root, mut, sync_engine))
                 else:
                     desired = _updated_note(sync_engine, raw, payload)
                     if desired != raw:
@@ -800,13 +703,11 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                         res = sync_engine.note_edit({'source': source, 'expected_sha256': expected,
                             'edits': [{'old': raw, 'new': desired}]})
                         mut.update(status='applied', result=_compact(res))
-                        applied_count += 1
                     except NoteConflict as exc:
                         if getattr(exc, 'write_occurred', False):
                             raise  # written but unverified: never pile a conflict copy on top
-                        _conflict_copy(mut, isolate_conflict(vpath, mut, sync_engine))
+                        _conflict_copy(mut, isolate_conflict(sync_engine.root, mut, sync_engine))
                         mut['error'] = str(exc)
-                        conflict_count += 1
 
             elif action == "task_create":
                 if target_path.is_file():
@@ -818,15 +719,11 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                             all(stored_meta.get(k) == v for k, v in meta.items()) and
                             stored_text.replace('\r\n', '\n') == (text + '\n').replace('\r\n', '\n')):
                         mut.update(status='applied', idempotent=True)
-                        applied_count += 1
                     else:
-                        _conflict_copy(mut, isolate_conflict(vpath, mut, sync_engine))
-                        conflict_count += 1
+                        _conflict_copy(mut, isolate_conflict(sync_engine.root, mut, sync_engine))
                 else:
                     res = sync_engine.task_create(source, payload.get("text", ""), payload.get("metadata"))
-                    mut["status"] = "applied"
-                    mut["result"] = _compact(res)
-                    applied_count += 1
+                    mut.update(status='applied', result=_compact(res))
 
             elif action == "task_update":
                 try:
@@ -835,18 +732,13 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                         payload["expected_revision"],
                         payload["changes"],
                     )
-                    mut["status"] = "applied"
-                    mut["result"] = _compact(res)
-                    applied_count += 1
+                    mut.update(status='applied', result=_compact(res))
                 except RevisionConflict as task_exc:
                     # A task_update has no conflict copy; the record stays for review.
                     if _task_reflects(sync_engine, payload):
                         mut.update(status='applied', idempotent=True, reconciled=True)
-                        applied_count += 1
                     else:
-                        mut["status"] = "conflict"
-                        mut["error"] = str(task_exc)
-                        conflict_count += 1
+                        mut.update(status='conflict', error=str(task_exc))
 
             elif action == "receipt":
                 try:
@@ -858,38 +750,23 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                         session=payload.get("session"),
                         links=payload.get("links"),
                     )
-                    mut["status"] = "applied"
-                    mut["result"] = _compact(res)
-                    applied_count += 1
+                    mut.update(status='applied', result=_compact(res))
                 except ReceiptConflict as receipt_exc:
-                    mut["status"] = "conflict"
-                    mut["error"] = str(receipt_exc)
-                    conflict_count += 1
+                    mut.update(status='conflict', error=str(receipt_exc))
 
         except Exception as exc:
             mut["status"] = "failed"
             mut["error"] = f"{type(exc).__name__}: {str(exc)}"[:240]
-            failed_count += 1
 
         mut["applied_at"] = time.time()
         _ack(state_dir, mut)
-        processed.append(mut)
 
-    result = {
-        "status": "succeeded",
-        "total": total,
-        "replayed": len(processed),
-        "applied": applied_count,
-        "conflicts": conflict_count,
-        "failed": failed_count,
-        "mutations": processed,
-    }
-    if applied_count > 0:
+    result = _summary(total, pending)
+    if result["applied"]:
         try:
             SyncEngine._write_diagnostics(result, sync_engine.sync())
         except Exception as exc:
-            # The writes were acknowledged already. Report index failure without retrying
-            # those writes or retaining whole-vault diagnostics in the mutation queue.
+            # The writes were acknowledged already: report the index failure, do not retry them.
             result['source_sync'] = {
                 'status': 'error', 'error': type(exc).__name__,
                 'hint': 'Applied mutations remain applied; run beyin.py sync to diagnose and refresh the source index.',
@@ -898,22 +775,17 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
 
 
 def clear_applied(state: str | Path) -> dict:
+    """Remove applied and dismissed mutations, leaving pending, conflict and failed entries."""
     if not _queue_path(state).is_file():
         return {"status": "succeeded", "pruned": 0, "remaining": 0}
     with _queue_lock(state):
-        return _clear_applied(state)
-
-
-def _clear_applied(state: str | Path) -> dict:
-    """Remove applied and dismissed mutations, leaving pending, conflict and failed entries."""
-    state_dir = Path(state)
-    all_mutations = list_mutations(state_dir)
-    remaining = [m for m in all_mutations if m.get("status") not in ("applied", "dismissed")]
-    pruned = len(all_mutations) - len(remaining)
-    if pruned:
-        _add_tombstones(state_dir, [m for m in all_mutations if m.get("status") in ("applied", "dismissed")])
-        _save_all_mutations(state_dir, remaining)
-    return {"status": "succeeded", "pruned": pruned, "remaining": len(remaining)}
+        done, remaining = [], []
+        for item in list_mutations(state):
+            (done if item.get("status") in ("applied", "dismissed") else remaining).append(item)
+        if done:
+            _add_tombstones(state, done)
+            _save_all_mutations(state, remaining)
+        return {"status": "succeeded", "pruned": len(done), "remaining": len(remaining)}
 
 
 def _add_tombstones(state_dir, mutations):
@@ -946,11 +818,8 @@ def receipt_records(state, digest):
 
 
 def forget_receipt(state, digest):
-    """receipt-forget: drop every queue record carrying this receipt, in any status.
-
-    Applied ones keep their own status in the tombstone, the rest are dismissed (the
-    forgotten marker refuses them anyway), so a resend of the same id stays a no-op.
-    """
+    """receipt-forget: drop every queue record carrying this receipt, in any status. A tombstone keeps
+    each id, so a resend stays a no-op."""
     if not _queue_path(state).is_file():
         return 0
     with _queue_lock(state):

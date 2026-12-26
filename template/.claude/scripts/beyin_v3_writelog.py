@@ -1,16 +1,12 @@
 """Read the session write log (#771 item 4): which sources a session wrote, which sessions wrote a source.
 
 `write_log` rows are written by the CLI writers (kind `cli`, `refresh`) and the editor hook
-worker (kind `editor`). A row holds hashes only. This reader names a source only when
-`history` shows every retained revision of its record to the audience (current source,
-visibility, trust, receipt-view quarantine, homepage policy), the source is not sensitive and
-not a rejected inference, and the file is a regular file inside the vault. A row it cannot
-authorize is left out whole, so a hidden source looks like an unknown one. It never writes.
+worker (kind `editor`). A row holds hashes only. A reader names a source only when `authorized`
+allows it; any other row is left out whole, so a hidden source looks like an unknown one.
 
-The log is its own database, `writes.sqlite3` in the state directory, apart from the memory
-index: a damaged, locked or missing log can never fail, lock or corrupt the index whose writes it
-observes, and releases that do not know it never open it. Like `context`, the readers serve the
-`public` and `internal` audiences only.
+The log is its own database in the state directory: a damaged, locked or missing log can never
+fail, lock or corrupt the memory index whose writes it observes. The readers serve the `public`
+and `internal` audiences only.
 """
 import base64
 from contextlib import closing, contextmanager
@@ -62,10 +58,8 @@ def log_path(state, generation):
 def connect_log(store, *, write=False, timeout=LOG_BUSY_TIMEOUT):
     """A connection to the write log of `store`, or None when there is none yet and `write` is False.
 
-    A writer creates the file (0600) on first use. A reader opens it read-only, so it never
-    creates the file, its schema or a journal. The log belongs to the index identity and its
-    current vault root. Reinstalling at the same path or forking the index elsewhere cannot
-    adopt another vault’s observations."""
+    A writer creates the file (0600) on first use; a reader never creates anything. The log is bound
+    to the index and its vault root, so a reinstall or a forked index cannot adopt another vault's rows."""
     path = log_path(store.state_dir, store.write_log_generation)
     with connect_bound_database(store, path, write, timeout) as db:
         yield db
@@ -92,8 +86,7 @@ def connect_bound_database(store, path, write, timeout=LOG_BUSY_TIMEOUT):
         with db:
             # First writers must not race the binding check.
             _first_lock(db, 'BEGIN IMMEDIATE' if write else 'SELECT 1 FROM sqlite_master LIMIT 1', timeout)
-            # The index already proved its recorded spelling names this vault (one folder may
-            # answer to several spellings); a log carries that same text, so it binds to it.
+            # One folder may answer to several spellings; the log carries the one the index recorded.
             root = str(store.vault_root)
             _bind(db, store.index_id, getattr(store, 'vault_binding', None) or root, write, root)
             yield db
@@ -102,8 +95,7 @@ def connect_bound_database(store, path, write, timeout=LOG_BUSY_TIMEOUT):
 def _first_lock(db, statement, timeout):
     """Run the statement that takes the first lock, waiting at most `timeout` seconds by the clock.
 
-    SQLite's busy timeout adds up the sleeps it asked for, not the time that passed. Windows rounds
-    each 1 ms sleep up to about 15 ms, so half a second took 1.1 s there, and longer on a busy machine."""
+    SQLite's busy timeout adds up the sleeps it asked for, and Windows rounds each one up: twice the time."""
     until = time.monotonic() + timeout
     while True:
         try:
@@ -252,13 +244,12 @@ def _sha(path):
 def authorized(store, vault, keys, audience):
     """{source key: (path, record, current sha256, revisions)} for the keys whose source the audience may see.
 
-    `revisions` holds the byte hashes of the note's own retained revisions. A row is about this
-    note only when its written bytes are one of them: a path that another note used before, or
-    bytes the index never held for this note, are not this note's history.
+    `history` must show every retained revision of the record to the audience. `revisions` holds their
+    byte hashes: a row is about this note only when its written bytes are one of them, not when
+    another note used the path before.
 
-    No index transaction stays open while history() verifies sources or files are hashed, so a
-    slow disk under this reader never blocks a note write. After hashing the current file,
-    compare the immutable event sequences. New, hidden or expired events leave the note out.
+    No index transaction stays open while files are read, so a slow disk never blocks a note write.
+    The event sequences are compared afterwards: new, hidden or expired events leave the note out.
     """
     from beyin_v3 import _rejected_inference, sensitive_source
     with store._connect() as db:
@@ -273,11 +264,9 @@ def authorized(store, vault, keys, audience):
         visible = store.history(rid, audience)
         if not visible:
             continue
-        if not all(isinstance(event, dict) and isinstance(event.get('record'), dict) for event in visible):
-            continue
         revisions = {event['record'].get('source_sha256') for event in visible}
         record = visible[-1]['record']
-        digest = record.get('source_sha256') if isinstance(record, dict) else None
+        digest = record.get('source_sha256')
         if not isinstance(digest, str) or not _SHA256.fullmatch(digest) or _rejected_inference(record):
             continue
         current = _sha(inside(vault, source))
@@ -336,9 +325,8 @@ def report(store, vault, key=None, source=None, client=None, audience='internal'
 def _regular_bytes(path, limit):
     """The bytes of the regular file at `path`, at most `limit` of them; FileNotFoundError when it is missing.
 
-    Restore journals and backups live in the vault, where a synced or unpacked folder can put a named pipe,
-    socket or device under their names. Opening one must not wait (often under the vault-wide writer lock),
-    so the entry is opened without blocking or following a final link and checked before anything is read."""
+    A synced or unpacked folder can put a named pipe or device under the name. Opening one must not wait,
+    often under the vault-wide writer lock, and a final link is not followed."""
     if not stat.S_ISREG(os.lstat(path).st_mode):
         raise ValueError('expected a regular file')
     flags = (os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) |
@@ -350,11 +338,8 @@ def _regular_bytes(path, limit):
             raise ValueError('symlink or junction path rejected') from None
         raise
     with os.fdopen(fd, 'rb') as handle:
-        info = os.fstat(handle.fileno())  # the entry can be swapped after lstat
-        if not stat.S_ISREG(info.st_mode):
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):  # the entry can be swapped after lstat
             raise ValueError('expected a regular file')
-        if info.st_size > limit:
-            raise ValueError('file too large')
         raw = handle.read(limit + 1)
     if len(raw) > limit:
         raise ValueError('file too large')
@@ -379,11 +364,9 @@ def _backup(vault, source, sha256, allowed):
     unreadable = False
     for path in sorted(folder.glob('*.json')):
         try:
-            if path.is_symlink() or not path.is_file() or path.resolve().parent != folder:
-                continue
             data = json.loads(_regular_bytes(path, BACKUP_LIMIT).decode('utf-8'))
         except (OSError, ValueError, UnicodeError):
-            continue  # an unrelated unreadable file says nothing about this note
+            continue  # an unrelated unreadable file, or a link, says nothing about this note
         if not isinstance(data, dict) or data.get('source') != source or data.get('sha256') != sha256:
             continue
         try:
@@ -413,15 +396,12 @@ def undo_plan(store, vault, key, client=None, audience='internal'):
         if not _has_log(log):
             return result
         result['log'] = 'present'
-        log.execute('BEGIN')  # one snapshot of the log for the selection and every history
-        where = 'session=?' + (' AND harness=?' if client else '')
-        mine = log.execute('SELECT DISTINCT source, harness, after_sha256 FROM write_log WHERE ' + where,
-                           (key, client) if client else (key,)).fetchall()
-        everything = _rows(log, 'source IN (SELECT source FROM write_log WHERE ' + where + ')',
-                           (key, client) if client else (key,))
-    visible = authorized(store, vault, {source for source, _, _ in mine}, audience)
-    eligible = {(source, harness) for source, harness, after in mine
-                if source in visible and after in visible[source][3]}
+        # Every row of the notes this session wrote, also those of other writers.
+        everything = _rows(log, 'source IN (SELECT source FROM write_log WHERE session=?'
+                           + (' AND harness=?' if client else '') + ')', (key, client) if client else (key,))
+    mine = [row for row in everything if row[0] == key and (not client or row[1] == client)]
+    visible = authorized(store, vault, {row[4] for row in mine}, audience)
+    eligible = {(row[4], row[1]) for row in mine if row[4] in visible and row[6] in visible[row[4]][3]}
     clients = {harness for _, harness in eligible}
     if client is None and len(clients) > 1:
         raise ValueError('this session key has rows from several clients; give --client')
@@ -434,9 +414,6 @@ def undo_plan(store, vault, key, client=None, audience='internal'):
         own = lambda row: row[0] == key and row[1] == client
         note = {'source': path, 'current_sha256': current}
         result['notes'].append(note)
-        if not history:
-            note.update(action='skip', reason='no retained rows')
-            continue
         last = history[-1]
         if not own(last):
             note.update(action='skip', reason='a later row belongs to another writer')
@@ -494,30 +471,23 @@ def remember_receipt(store, event, session, cutoff):
     fingerprint = hashlib.sha256(_json(event).encode('utf-8')).hexdigest()
     if not re.fullmatch(r'[0-9a-f]{24}', session):
         return
+
+    def keep(table, column, value, index):
+        with connect_log(store, write=True) as db:
+            db.execute(f'CREATE TABLE IF NOT EXISTS {table} '
+                       f'(fingerprint TEXT PRIMARY KEY, {column} TEXT NOT NULL, cutoff REAL NOT NULL)')
+            db.execute(f'CREATE INDEX IF NOT EXISTS {index} ON {table}(cutoff)')
+            db.execute(f'DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE cutoff < ? LIMIT ?)',
+                       (window_start(db, table, 'cutoff', cutoff), PRUNE_BATCH))
+            db.execute(f'INSERT OR IGNORE INTO {table} VALUES (?,?,?)', (fingerprint, value, cutoff))
+
     try:
-        with connect_log(store, write=True) as db:
-            db.execute('CREATE TABLE IF NOT EXISTS receipt_write_context '
-                       '(fingerprint TEXT PRIMARY KEY, session TEXT NOT NULL, cutoff REAL NOT NULL)')
-            db.execute('CREATE INDEX IF NOT EXISTS receipt_write_cutoff ON receipt_write_context(cutoff)')
-            db.execute('DELETE FROM receipt_write_context WHERE rowid IN '
-                       '(SELECT rowid FROM receipt_write_context WHERE cutoff < ? LIMIT ?)',
-                       (window_start(db, 'receipt_write_context', 'cutoff', cutoff), PRUNE_BATCH))
-            db.execute('INSERT OR IGNORE INTO receipt_write_context VALUES (?,?,?)', (fingerprint, session, cutoff))
-        # Save only the aggregate at submission. Opening context must never rescan
-        # the history of every ref, and older readers insert three context columns.
+        keep('receipt_write_context', 'session', session, 'receipt_write_cutoff')
+        # Save the verdict at submission: opening context must never rescan the history of every ref.
+        # A missing snapshot reads as unknown, and an external receipt carries its own declaration.
         status = receipt_evidence(store, store.vault_root, event)['status']
-        # Missing snapshots already read as unknown. External receipts carry
-        # their own declaration, so neither verdict needs local snapshot data.
-        if status not in ('verified', 'partial', 'claim_only'):
-            return
-        with connect_log(store, write=True) as db:
-            db.execute('CREATE TABLE IF NOT EXISTS receipt_evidence_snapshot '
-                       '(fingerprint TEXT PRIMARY KEY, status TEXT NOT NULL, cutoff REAL NOT NULL)')
-            db.execute('CREATE INDEX IF NOT EXISTS snapshot_cutoff ON receipt_evidence_snapshot(cutoff)')
-            db.execute('DELETE FROM receipt_evidence_snapshot WHERE rowid IN '
-                       '(SELECT rowid FROM receipt_evidence_snapshot WHERE cutoff < ? LIMIT ?)',
-                       (window_start(db, 'receipt_evidence_snapshot', 'cutoff', cutoff), PRUNE_BATCH))
-            db.execute('INSERT OR IGNORE INTO receipt_evidence_snapshot VALUES (?,?,?)', (fingerprint, status, cutoff))
+        if status in ('verified', 'partial', 'claim_only'):
+            keep('receipt_evidence_snapshot', 'status', status, 'snapshot_cutoff')
     except Exception:
         pass  # Evidence is optional: the receipt itself already succeeded.
 
@@ -560,7 +530,7 @@ def receipt_evidence(store, vault, event, audience='internal'):
     """`verified`, `partial`, `claim_only` or `unknown` for an accepted receipt event, with a state per ref."""
     result = {'status': 'unknown', 'limits': EVIDENCE_LIMITS}
     session, harness, refs = event.get('session'), event.get('harness'), event.get('refs')
-    if audience not in AUDIENCES or audience == 'public':
+    if audience != 'internal':
         return dict(result, reason='receipts are internal')
     from beyin_v3 import _receipt_same_summary
     with store._connect() as db:  # two statements: no index lock outlives them
@@ -648,7 +618,6 @@ def touched(store, vault, key, client, audience='internal', limit=20):
 
 def turn_write_count(vault, state, client, event, payload, delivery, editor_keys):
     """Read-and-consume one native turn's union of observed path hashes. Persist no paths or prompt text."""
-    import time
     from beyin_v3 import MemoryStore
     from beyin_v3_hook import has_opt_out, prompt_text
     raw = payload.get('session_id')
@@ -708,11 +677,10 @@ def turn_write_count(vault, state, client, event, payload, delivery, editor_keys
 
 
 def restore_selection(store, plan, audience, note=None):
-    """The digest pins the reviewed source hashes, archive choices, audience, session and index.
+    """What the plan_id pins: the reviewed source hashes, archive choices, audience, session and index.
 
-    It pins the bytes to restore, not the backup file that holds them: any later write of the same bytes,
-    such as the compensating write of a rolled back plan, adds another byte-identical backup. Apply picks
-    a backup again and verifies its source and hash before it writes."""
+    It pins the bytes to restore, not the backup file: a later write of the same bytes adds another
+    identical backup. Apply picks one again and verifies its source and hash before it writes."""
     entries = []
     for row in plan['notes']:
         source = row.get('source')
@@ -858,15 +826,13 @@ def _owned(selection, store):
     return selection['index'] == store.index_id and (vault == root or bool(same and same(vault, root)))
 
 
-def restore_journals(vault, sources, own=None, store=None):
+def restore_journals(vault, sources, *, store, own=None):
     """(blocking, foreign): other interrupted restores that would still compensate one of these notes.
 
     Their retry rewrites notes back to session bytes, so a newer plan over the same notes must wait for
     one this index can rerun. A journal of another index or vault (another device that syncs hidden
     folders, an earlier state directory) can never be rerun here; it is reported as foreign and does not
-    block. Without a store every journal counts as this index's own. Each item is (plan_id, selection);
-    an unreadable journal, or one that is not a regular file, is not read further, has no selection and
-    counts as blocking every note."""
+    block. Each item is (plan_id, selection); an unreadable journal has no selection and blocks every note."""
     from beyin_v3_notes import LOCAL_DIRECTORY, _unlinked
     if not sources:
         return [], []
@@ -892,7 +858,7 @@ def restore_journals(vault, sources, own=None, store=None):
                 touched = [row['source'] for row in selection['entries']]
             if not set(touched) & set(sources):
                 continue
-            ours = store is None or _owned(selection, store)
+            ours = _owned(selection, store)
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             blocking.append((journal.parent.name, None))
             continue
