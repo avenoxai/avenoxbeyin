@@ -432,19 +432,42 @@ def save(state, vault, add=(), remove=(), root_add=(), root_remove=()):
     result, root_result = plan_lists(state, vault, add, remove, root_add, root_remove)
     write_depth = bool(add or remove or not (root_add or root_remove))
     write_root = bool(root_add or root_remove)
-    first = result
-    if remove and write_root:
-        # A name can move from this list to the root list. Two files cannot change in one step, so
-        # the depth list drops nothing until the root list is on disk: a failed write, or a sync
-        # between the two, must not find the name on neither list.
-        listed = {dir_key(name) for name in result}
-        first = result + [name for name in read(state, vault)[0] if dir_key(name) not in listed]
-    if write_depth:
-        _write_json(state, CONFIG_NAME, {'schema': 1, 'excluded_dirs': first})
-    if write_root:
-        _write_json(state, ROOT_CONFIG_NAME, {'schema': 1, 'root_excluded_dirs': root_result})
-    if first != result:
-        _write_json(state, CONFIG_NAME, {'schema': 1, 'excluded_dirs': result})
+    result_keys = {dir_key(name) for name in result}
+    root_keys_out = {dir_key(name) for name in root_result}
+    moving_to_root = (
+        [name for name in read(state, vault)[0]
+         if dir_key(name) not in result_keys and dir_key(name) in root_keys_out]
+        if (remove and write_root) else []
+    )
+    moving_to_depth = (
+        [name for name in read_root(state, vault)[0]
+         if dir_key(name) not in root_keys_out and dir_key(name) in result_keys]
+        if (root_remove and write_depth) else []
+    )
+    # Two files cannot change in one step: never drop a name moving between lists until its
+    # destination file is on disk, and never stage more than MAX_EXCLUDED_DIRS in either file.
+    if moving_to_root and len(result) + len(moving_to_root) <= MAX_EXCLUDED_DIRS:
+        first_depth = result + moving_to_root
+        if write_depth:
+            _write_json(state, CONFIG_NAME, {'schema': 1, 'excluded_dirs': first_depth})
+        if write_root:
+            _write_json(state, ROOT_CONFIG_NAME, {'schema': 1, 'root_excluded_dirs': root_result})
+        if first_depth != result:
+            _write_json(state, CONFIG_NAME, {'schema': 1, 'excluded_dirs': result})
+    elif moving_to_root:
+        keep_root = moving_to_depth and len(root_result) + len(moving_to_depth) <= MAX_EXCLUDED_DIRS
+        first_root = root_result + moving_to_depth if keep_root else root_result
+        if write_root:
+            _write_json(state, ROOT_CONFIG_NAME, {'schema': 1, 'root_excluded_dirs': first_root})
+        if write_depth:
+            _write_json(state, CONFIG_NAME, {'schema': 1, 'excluded_dirs': result})
+        if first_root != root_result:
+            _write_json(state, ROOT_CONFIG_NAME, {'schema': 1, 'root_excluded_dirs': root_result})
+    else:
+        if write_depth:
+            _write_json(state, CONFIG_NAME, {'schema': 1, 'excluded_dirs': result})
+        if write_root:
+            _write_json(state, ROOT_CONFIG_NAME, {'schema': 1, 'root_excluded_dirs': root_result})
     return result
 
 
