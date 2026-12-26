@@ -676,6 +676,28 @@ class MemoryAuditorTest(unittest.TestCase):
             audit_module.audit_memory(self.vault, state=self.state,
                                       target_file='knowledge/kuyruk.md', min_shared=3)
 
+    def test_a_private_or_archived_replacement_retires_the_old_note_without_being_named(self):
+        import beyin_v3_sync
+        engine = beyin_v3_sync.SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        for name in ('old', 'dup'):
+            (self.knowledge / f'{name}.md').write_text(f'---\nid: {name}-1\n---\n' + self.SHARED, encoding='utf-8')
+        for front in ('visibility: private', 'status: archived'):
+            with self.subTest(front=front):
+                (self.knowledge / 'zzgizli.md').write_text(
+                    f'---\nid: new-1\n{front}\nsupersedes: [old-1]\n---\n' + self.SHARED, encoding='utf-8')
+                engine.sync()
+                report = audit_module.audit_memory(self.vault, state=self.state, min_shared=3)
+                self.assertEqual((report['notes_scanned'], report['findings']), (1, []))
+                self.assertNotIn('zzgizli', json.dumps(report))
+                with self.assertRaisesRegex(ValueError, 'audit target is retired by supersedes'):
+                    audit_module.audit_memory(self.vault, state=self.state, target_file='knowledge/old.md')
+        # Without a readable index the notes' own links decide, as before the first sync.
+        broken = Path(self.tmp.name) / 'broken'
+        broken.mkdir()
+        (broken / 'memory.sqlite3').write_bytes(b'not a database' * 100)
+        self.assertEqual(len(audit_module.audit_memory(self.vault, state=broken, min_shared=3)['findings']), 1)
+
     def test_negative_limit_is_rejected_and_zero_limit_is_empty(self):
         self._public_twin()
         (self.knowledge / 'yeni.md').write_text(self.SHARED, encoding='utf-8')
