@@ -572,7 +572,8 @@ def find(args, d, giris):
     while i < len(args) and not args[i].yazi.startswith('-') and args[i].yazi not in ('(', '!'):
         kokler.append(args[i].yazi)
         i += 1
-    gecici = all(silinebilir(k, d) for k in kokler or ['.'])
+    dosyadan = any(s.yazi == '-files0-from' or s.yazi.startswith('-files0-from=') for s in args)
+    gecici = not dosyadan and all(silinebilir(k, d) for k in kokler or ['.'])
     bulunan = posixpath.join(tam_yol(kokler[0] if kokler else '.', d.taban), 'x') if gecici else '$'
     while i < len(args):
         a = args[i].yazi

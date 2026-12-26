@@ -390,6 +390,24 @@ class SilmeKapisiTest(unittest.TestCase):
                     'touch a.kilit; rm b.kilit', '(cd /tmp/a); rm -rf x',
                     'cd /tmp/a && ls; cd; rm -rf x', 'cd /tmp/a; cd -; rm x', 'D=/tmp/a; for D in ~/x ~/y; do rm -rf $D; done', 'cp a.txt /tmp/a.txt; rm a.txt', 'rm -rf $BILINMEYEN'], True)
 
+    def test_find_files0_from_stops_even_in_tmp(self):
+        for komut in (
+            'find -files0-from /etc/list -delete',
+            'find . -files0-from - -delete',
+            'find . -files0-from - -exec rm -rf {} +',
+            'find -files0-from=/etc/list -delete',
+            'find -files0-from /etc/list -exec rm -f {} \\;',
+            'find -files0-from /etc/list -execdir rm -f {} \\;',
+        ):
+            with self.subTest(komut):
+                self.assertIsNotNone(kapi.neden(komut, '/tmp/work'))
+        for komut in (
+            'find /tmp/work -files0-from /tmp/list -exec echo {} +',
+            "find /tmp/work -name '*.tmp' -delete",
+        ):
+            with self.subTest(komut):
+                self.assertIsNone(kapi.neden(komut, '/tmp/work'))
+
     def test_only_the_users_own_words_open_the_gate(self):
         def gerekce(soz, tirnak="'"):
             return kapi.karar(f'KULLANICI_SOZU={tirnak}{soz}{tirnak} rm a', str(self.dokum), CWD)
