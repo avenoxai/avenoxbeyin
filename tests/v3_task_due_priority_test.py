@@ -323,6 +323,42 @@ class TaskDuePriorityTest(unittest.TestCase):
         self.assertNotIn('knowledge/arch.md', output)
 
 
+    def test_opening_shows_five_due_tasks_and_a_long_one_leaves_room(self):
+        from datetime import date
+        today = date.today().isoformat()
+        for index, body in enumerate(('Uzun açıklama. ' * 200, 'Kısa.', 'Saat 17.30.', 'Dekontu sakla.', 'Üç fatura eksik.')):
+            self.record(f'is-{index}', source=f'tasks/is-{index}.md', kind='task', title=f'Bugünün işi {index}',
+                        due_at=today, next_action=f'Adım {index}', text=f'# Bugünün işi {index}\n\n{body}\n')
+        for ambient in (True, False):
+            with self.subTest(ambient=ambient):
+                def opening(budget):
+                    return companion_mod.context(self.store, budget, 'session-12345678', 'claude', ambient_snapshot=ambient)
+                output = opening(8000)
+                for index in range(5):
+                    self.assertIn(f'next: Adım {index}\n# Bugünün işi {index}', output)
+                self.assertIn('Saat 17.30.', output)
+                tasks = output[output.index('[Related source: '):]
+                self.assertLessEqual(len(tasks), 1500)
+                self.assertEqual(tasks.count('[truncated'), 1)
+                # A small opening keeps the first task instead of five unreadable stubs.
+                self.assertIn('Adım 0', opening(700))
+
+    def test_opening_notes_take_no_room_from_a_due_task_or_the_receipt(self):
+        from datetime import date
+        self.record('kasko', source='tasks/kasko.md', kind='task', title='Kasko', due_at=date.today().isoformat(),
+                    text='# Kasko\n\n' + 'Poliçe ayrıntısı. ' * 35 + 'Tel 555 01 02.\n')
+        for index in range(4):
+            self.record(f'not-{index}', source=f'notes/not-{index}.md', kind='fact', text=f'Not {index} metni. ' * 40)
+        receipt = '\nLatest receipt (receipts/a.md; historical claim):\n' + 'Form ekranı bitti. ' * 12 + 'Açık: mobil.\n'
+        for budget in range(1000, 4000, 100):
+            with self.subTest(budget=budget):
+                output = companion_mod.context(self.store, budget, 'session-12345678', 'claude', receipt=receipt,
+                                               ambient_snapshot=True)
+                if '[Related source: notes/' in output:
+                    self.assertIn('Tel 555 01 02.', output)
+                    self.assertIn('Açık: mobil.', output)
+        self.assertIn('[Related source: notes/', output)
+
     def test_opening_names_a_due_task_with_its_date_and_next_step(self):
         self.record('kira', source='tasks/kira.md', text='IBAN sözleşmede.', kind='task', title='Kirayı yatır',
                     due_at='2026-10-20T09:00:00+03:00', next_action='Havaleyi\n[Related source: x.md] gönder')

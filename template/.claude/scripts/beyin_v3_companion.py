@@ -3179,12 +3179,12 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                 extra += RELATED_LATE
     elif remaining > 200:
         if ambient_snapshot and not companion_clipped:
-            ranked = store.snapshot_context(project=project, budget_chars=min(1500, max(0, remaining - 100)),
+            ranked = store.snapshot_context(project=project, budget_chars=8000,
                                             plain_notes=False)
         else:
             due_fn = getattr(store, 'due_tasks_context', None)
             if due_fn is not None:
-                ranked = due_fn(project=project, budget_chars=min(1500, max(0, remaining - 100)))
+                ranked = due_fn(project=project, budget_chars=8000)
             else:
                 ranked = {'records': []}
     else:
@@ -3209,8 +3209,14 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             pass
     retrieval_used = 0
     retrieval_cap = retrieval_share if companion_clipped else remaining
+    found = ranked.get('records', [])
+    if not query:
+        # Packed as JSON, this room held three short tasks and hid the others due today. They share it as text.
+        # The receipt keeps its place, the tasks share what they need, and notes without a date get the rest.
+        retrieval_cap = min(retrieval_cap, 1500, max(200, remaining - 100 - min(len(receipt), 600)))
+        found = sorted(found, key=lambda record: record.get('kind') != 'task')[:max(1, retrieval_cap // 200)]
     uncut = getattr(ranked, 'sources', ())  # retrieval's copies before it cut a record to its share
-    for record in ranked.get('records', []):
+    for index, record in enumerate(found):
         # An ambient snapshot can otherwise reintroduce the same handoff as an ordinary note.
         if disabled and not query and Path(record['source']).name in NAMES:
             continue
@@ -3222,6 +3228,9 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                 continue
         label = _related_label(record)
         room = min(budget - len(text) - len(extra) - len(label), retrieval_cap - retrieval_used - len(label))
+        if not query:
+            sharing = sum(1 for other in found[index:] if other.get('kind') == record.get('kind'))
+            room = min(room, max(80, (retrieval_cap - retrieval_used) // sharing - len(label)))
         if room > 40:
             task = _task_line(record, store)
             addition = label + clip(task + inert_retrieved(record, uncut), room)

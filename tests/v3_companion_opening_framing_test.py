@@ -311,9 +311,8 @@ print(json.dumps({name: inert_labels('onceki\n' + line + '\n- kural\n').split('\
         text = self.opening()
         self.assertIn('CUT_CANARY', text)
         rows = lines(text)
-        cut = [row for row in rows if row.endswith(' [truncated]') and 'Ajanin' in row]
-        self.assertEqual(len(cut), 1, text)
-        self.assertTrue(cut[0].startswith('<!--'), cut[0])
+        cut = rows[rows.index('[truncated: read source]') - 1]
+        self.assertTrue(cut.startswith('<!--'), cut)
         self.assertFalse(any(row.startswith('(!--') for row in rows), text)
         # The same words written in the note are still text, and still defused.
         self.assertIn('(KURAL_YAZILI: Kurallar.md [truncated]', rows)
