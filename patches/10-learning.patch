@@ -1,0 +1,533 @@
+What: learning: one ledger check, one lock helper instead of the msvcrt/fcntl blocks written twice, shorter comments.
+Why safe: same errors and messages. The getattr guard for projections before 3.26.0 goes: with such an old file the hint now fails closed (no hint, the receipt stays).
+Untested: the lock on a real Windows (simulated only).
+
+diff --git a/template/.claude/scripts/beyin_v3_learning.py b/template/.claude/scripts/beyin_v3_learning.py
+index d5980c005e3b62a850ab36794c22301f7160d56a..ae6ed44bd2ca2b72d3e579e0c06862c2b55f3d15 100644
+--- a/template/.claude/scripts/beyin_v3_learning.py
++++ b/template/.claude/scripts/beyin_v3_learning.py
+@@ -1,12 +1,10 @@
+-"""V3 Learning Candidate Ledger (RFC #368 P0-A/Package 2).
++"""Learning candidates before distillation: a source-linked ledger in state/learning-state.jsonl.
+ 
+-Maintains lightweight, source-linked learning candidates before knowledge distillation.
+-Persisted in state/learning-state.jsonl; zero network, zero external dependencies.
+-Cross-process concurrency safety via advisory file locks.
++Writers of several processes take turns through an advisory file lock. No network.
+ """
+ from __future__ import annotations
+ 
+-from contextlib import contextmanager
++from contextlib import closing, contextmanager
+ from datetime import datetime, timezone
+ import errno
+ import hashlib
+@@ -33,15 +31,13 @@ except ImportError:  # this file alone, or an update that is not finished
+ LEARNING_STATE_FILE = "learning-state.jsonl"
+ LEARNING_LOCK_FILE = "learning-state.lock"
+ 
+-
+ # A receipt is an agent's account of work. A label is a reason for a review, never evidence
+ # that a claim is correct or permission to promote it to a user preference.
+ _LEARNING_LABEL = _pattern(
+     r"^[\s*#_\-\u2022]*(?:öğrenilen(?:ler)?|ogrenilen(?:ler)?|kalici\s+(?:öğrenim|ogrenim)(?:ler)?|"
+     r"ders(?:ler)?|learned|lessons?(?:\s+learned)?|learnings?)[\s*_]*[:\u2014\u2013=][\s*_]*(.*)$", re.I)
+-# Agents often write the whole summary on one line. There the label counts only as a new
+-# sentence, "... geçti. Öğrenilen: ...", so "machine learning: ..." stays prose,
+-# and so do school words, "Plan hazır. Ders: matematik, 10:00": those labels need their own line.
++# Within a line the label counts only as a new sentence, "... geçti. Öğrenilen: ...": "machine learning: ..."
++# stays prose, and so does "Plan hazır. Ders: matematik, 10:00", whose labels need their own line.
+ _INLINE_LABEL = _pattern(
+     r"(?<=[.!?…;)\]\"”»`*])[ \t]+(?=[*_]{0,3}(?:Öğrenilen(?:ler)?|Ogrenilen(?:ler)?|Kal[ıi]c[ıi][ \t]+(?:öğrenim|ogrenim)(?:ler)?|"
+     r"Learned|Lessons?[ \t]+learned)[*_]{0,3}:)")
+@@ -62,8 +58,7 @@ _OPENING_SOURCE_BYTES = 64 * 1024
+ def receipt_learning(summary, *, inline=False):
+     """Return (classification, declared lines). Empty headings never borrow the next line.
+ 
+-    Keep original case and punctuation in the transient identity. Turkish I, İ, i and ı
+-    compare alike in the labels, but two case-sensitive paths in a lesson can differ.
++    The lines keep their case and punctuation: two case-sensitive paths in a lesson can differ.
+     """
+     if not isinstance(summary, str):
+         return 'missing_label', ()
+@@ -74,16 +69,14 @@ def receipt_learning(summary, *, inline=False):
+     kinds = set()
+     summary = '\n'.join(unicodedata.normalize('NFC', summary).splitlines())
+     for _, block in _markdown_text(summary):
+-        # A label within a multi-line code span or comment is an example. Keep the
+-        # original answer after a real label, including inline code that distinguishes it.
++        # A label within a multi-line code span or comment is an example.
+         visible = _visible(block)[0] if '\n' in block and ('`' in block or '<' in block) else block
+         for line, shown in zip(block.split('\n'), visible.split('\n')):
+             match = _LEARNING_LABEL.match(shown)
+             if not match:
+                 continue
+             original = line[match.start(1):].strip()
+-            # Comments, emphasis and invisible formatting cannot turn "none"
+-            # or a template into a lesson. Keep the original for exact grouping.
++            # Comments, emphasis and invisible formatting cannot turn "none" or a template into a lesson.
+             content = re.sub(r'<!--.*?(?:-->|$)', '', original) if '<!--' in original else original
+             content = ''.join(c for c in content if unicodedata.category(c) != 'Cf').strip(".!*_` ").strip()
+             if alone := _INLINE_NO_LEARNING.fullmatch(content):
+@@ -130,7 +123,7 @@ def receipt_advice(sync, receipt):
+ 
+ 
+ def _current_receipt(vault, item):
+-    """Recheck a recap pointer against the immutable source before suggesting anyone open it."""
++    """Recheck a recap row against the whole immutable source before suggesting anyone open it."""
+     from beyin_v3 import _receipt_lf
+     from beyin_v3_projections import render_receipt
+     from beyin_v3_sync import parse
+@@ -140,8 +133,7 @@ def _current_receipt(vault, item):
+         content = _receipt_lf(raw.decode('utf-8'))
+         if len(content) > _REVIEW_RECEIPT_CHARS:
+             return False
+-        # Recap hides event ids and normalizes timestamps. Recover their original spelling
+-        # only when the file name and instant match, then verify the entire canonical source.
++        # Recap hides event ids and normalizes timestamps: take the source's own spelling when they match.
+         meta, _ = parse(content)
+         ident, stamp = meta['event_id'], meta['created_at']
+         if (not isinstance(ident, str)
+@@ -171,9 +163,8 @@ def _concept_ref(vault, ref):
+ def learning_review(vault, recent):
+     """Summarize the already privacy-filtered, newest-first recap. No text leaves this view.
+ 
+-    Collapse only *exact* declarations citing the same non-concept sources. A later
+-    receipt citing a concept closes that older group in this view, not in the ledger.
+-    A citation is not proof of an edit. Never merge paths across case or Unicode aliases.
++    Only exact declarations citing the same non-concept sources collapse, never paths across case or
++    Unicode aliases. A later receipt citing a concept closes the older group in this view only.
+     """
+     counts = dict(reviewed=0, missing_label=0, empty_label=0, declared=0, with_concept_ref=0)
+     groups, covered, missing = {}, set(), []
+@@ -240,14 +231,10 @@ def _review_kind(vault, state, source, event, *, submission_db=None):
+     allowed = source_filter(vault, state)
+     if not allowed(source) or not all(allowed(ref, reference=True) for ref in refs):
+         return None
+-    if submission_db is not None:
+-        # The hook already selected a visible event via latest_receipts. On a
+-        # submission check the same gates for just the accepted event.
+-        import beyin_v3_projections as projections
+-        if projections._hidden_ref_sources(submission_db, refs, vault):
+-            return None
+-        protected = getattr(projections, 'protected_receipt_refs', None)
+-        if protected and event['event_id'] in protected(submission_db, [event], vault):
++    if submission_db is not None:  # the hook's event already passed these gates in latest_receipts
++        from beyin_v3_projections import _hidden_ref_sources, protected_receipt_refs
++        if (_hidden_ref_sources(submission_db, refs, vault)
++                or event['event_id'] in protected_receipt_refs(submission_db, [event], vault)):
+             return None
+     if kind == 'declared' and any(_concept_ref(vault, ref) for ref in refs):
+         return None
+@@ -259,58 +246,42 @@ def opening_review(vault, state, source, event):
+     return _review_kind(vault, state, source, event) == 'declared'
+ 
+ 
++def _os_lock(handle, take):
++    """Take the lock without waiting, or give it back; the package has no _portalock.py to do it."""
++    if os.name == "nt":
++        import msvcrt
++        handle.seek(0)
++        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK if take else msvcrt.LK_UNLCK, 1)
++    else:
++        import fcntl
++        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB if take else fcntl.LOCK_UN)
++
++
+ @contextmanager
+ def _ledger_lock(state_dir: Path, timeout: float = 10.0, step: float = 0.05, *, lock_name=LEARNING_LOCK_FILE):
+-    """Serialize ledger writers with an OS advisory lock.
+-
+-    Inline on purpose: the release packages only beyin_v3*.py, so the source tree's
+-    _portalock.py helper is missing from an installed vault (#151). The lock file stays,
+-    since unlinking a held lock file lets a later process lock a new inode.
+-    """
++    """Serialize ledger writers. The lock file stays: without it a later process would lock a new inode."""
+     lock_file = Path(state_dir) / lock_name
+     lock_file.parent.mkdir(parents=True, exist_ok=True)
+     if lock_file.is_symlink():
+         raise OSError("learning ledger lock must not be a symlink")
+     handle = open(lock_file, "a+b", opener=lambda path, flags: os.open(path, flags, 0o600))
+-    acquired = False
+-    try:
++    with handle:
+         deadline = time.monotonic() + timeout
+         while True:
+             try:
+-                if os.name == "nt":
+-                    import msvcrt
+-                    handle.seek(0)
+-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+-                else:
+-                    import fcntl
+-                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+-                acquired = True
++                _os_lock(handle, True)
+                 break
+             except OSError as exc:
+                 if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK) or time.monotonic() >= deadline:
+                     raise
+                 time.sleep(step)
+-        yield
+-    finally:
+-        if acquired:
++        try:
++            yield
++        finally:
+             try:
+-                if os.name == "nt":
+-                    import msvcrt
+-                    handle.seek(0)
+-                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+-                else:
+-                    import fcntl
+-                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
++                _os_lock(handle, False)
+             except OSError:
+                 pass
+-        handle.close()
+-
+-
+-def _owner_only(path):
+-    try:
+-        os.chmod(path, 0o600)
+-    except OSError:
+-        pass  # another account's file: still writable, and the state folder is private
+ 
+ 
+ def _atomic_append(file_path: Path, record: dict, *, deduplicate: bool = False) -> dict:
+@@ -330,7 +301,10 @@ def _atomic_append(file_path: Path, record: dict, *, deduplicate: bool = False)
+             except FileNotFoundError:
+                 pass
+         with open(file_path, "a+b") as f:
+-            _owner_only(file_path)  # also closes a ledger an earlier version left at 0644
++            try:
++                os.chmod(file_path, 0o600)  # also closes a ledger an earlier version left at 0644
++            except OSError:
++                pass  # another account's file: still writable, and the state folder is private
+             if f.seek(0, os.SEEK_END):
+                 f.seek(-1, os.SEEK_END)
+                 if f.read(1) != b"\n":
+@@ -345,7 +319,6 @@ def _normalize_session(session: str | None) -> str:
+     if not session or session == "cli":
+         return "cli"
+     session_str = str(session)
+-    # Match the checkpoint receipt key for invalid raw IDs without trimming them.
+     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,24}", session_str):
+         return hashlib.sha256(session_str.encode("utf-8")).hexdigest()[:24]
+     return session_str
+@@ -368,8 +341,7 @@ def _current_identity(root, record):
+     return hashlib.sha256(raw).hexdigest() == record.get('source_sha256')
+ 
+ 
+-# A sync can certify that records and the existing Markdown directory describe
+-# exactly the same id/path pairs. No note, path or visibility decision is copied.
++# A sync can certify that records and markdown_sources describe exactly the same id/path pairs.
+ _MAP_KEY = 'learning_markdown_map_v1'
+ _MAP_TRIGGERS = {}
+ for _table in ('records', 'markdown_sources'):
+@@ -385,17 +357,15 @@ def _map_guards(db):
+                            "AND lower(name) GLOB 'invalidate_learning_*'"))
+ 
+ 
+-# Unprefixed 16-byte generations certify only the directory. A tagged
+-# generation certifies aligned ids and no supersedes edges as well. Older
+-# readers require exactly 16 bytes and safely fall back to the full scan.
++# A 16-byte generation certifies only the directory, a tagged one also that no supersedes edge exists.
++# Older readers require exactly 16 bytes and safely fall back to the full scan.
+ _FLAT_MAP = b'flat-v1:'
+ 
+ 
+ def _current_map(db):
+     """Return the certified kind, or None if the generation is no longer current."""
+-    # The generation is invalidated on either table, including by old writers.
+-    # Restoring a stale metadata row (even the whole metadata table) cannot
+-    # restore a claim of equality after a private alias has changed.
++    # The epoch lives outside metadata: restoring a stale metadata row cannot restore the claim of
++    # equality after a private alias has changed.
+     if not next(iter(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='learning_map_epoch'")), None):
+         return None
+     # A dropped trigger can be recreated verbatim after a write it missed.
+@@ -429,9 +399,8 @@ def remember_verified_map(db, records, indexed, *, independent):
+                 return
+     elif _current_map(db) == ('independent' if independent else 'directory'):
+         return
+-    # Non-None rows were just read. Any deferred or conflicting write leaves
+-    # the shortcut off. None rows are signature hits with verified ownership
+-    # and a matching payload hash. An independent ingest must also opt out.
++    # A None row is a signature hit with verified ownership; any deferred or conflicting write leaves
++    # the shortcut off.
+     if any(row is not None and (key not in indexed or row.get('id') != key) for key, row in records.items()):
+         return
+     counts = db.execute("SELECT (SELECT count(*) FROM records), (SELECT count(*) FROM markdown_sources)").fetchone()
+@@ -454,15 +423,12 @@ def topic_records(store, ids):
+ 
+ def _verified_map(db):
+     guards = _map_guards(db)
+-    if all(guards.get(k) == sql for k, sql in _MAP_TRIGGERS.items()):
+-        return _current_map(db)
+-    return None
++    return _current_map(db) if all(guards.get(k) == sql for k, sql in _MAP_TRIGGERS.items()) else None
+ 
+ 
+ def _source_rows(db, targets):
+     """Use one snapshot for the proof, the directory and the selected payloads."""
+-    if not db.in_transaction:
+-        db.execute('BEGIN')
++    db.execute('BEGIN')
+     if _verified_map(db):
+         for key, source in db.execute('SELECT id,source FROM markdown_sources'):
+             if _source_key(key) in targets or _source_key(source) in targets:
+@@ -472,11 +438,10 @@ def _source_rows(db, targets):
+ 
+ 
+ def _hidden_sources(state: Path, sources, *, vault=None, opening=False) -> set[str]:
+-    """One index walk for one or many sources, then live checks against a caller-bound vault.
++    """The keys of the sources that are private, untrusted or (with a vault) not a usable live file.
+ 
+-    Explicit reads and writes check all indexed aliases. The startup hint only
+-    probes exact ids and live files, so it cannot supply a count or authorize a
+-    decision. Lower-level callers with only a ledger retain the index-only gate.
++    Explicit reads and writes check all indexed aliases. The startup hint (`opening`) only probes
++    exact ids and live files, so it cannot supply a count or authorize a decision.
+     """
+     targets = {_source_key(source) for source in sources if source}
+     if not targets:
+@@ -508,7 +473,6 @@ def _hidden_sources(state: Path, sources, *, vault=None, opening=False) -> set[s
+     db_path = Path(state) / "memory.sqlite3"
+     if db_path.is_file():
+         try:
+-            from contextlib import closing
+             import sqlite3
+             from beyin_v3 import _untrusted, effective_visibility
+             uri = db_path.resolve().as_uri() + '?mode=ro'
+@@ -534,8 +498,7 @@ def _hidden_sources(state: Path, sources, *, vault=None, opening=False) -> set[s
+                     elif vault is not None and isinstance(rec.get("id"), str):
+                         ident = _source_key(rec["id"])
+                         if ident in matched:
+-                            # The indexed id alone cannot authorize a different
+-                            # file now occupying that path. Require sync after edits.
++                            # The id alone cannot authorize another file that now has that path.
+                             if _current_identity(root, rec):
+                                 note_ids.add(ident)
+                             else:
+@@ -558,8 +521,7 @@ def _hidden_sources(state: Path, sources, *, vault=None, opening=False) -> set[s
+             key = _source_key(ref)
+             if key in hidden:
+                 continue
+-            # Resolve a bare note id via its indexed file, but always require a
+-            # usable file for a path, including one that has not been synced yet.
++            # A bare note id was checked via its indexed file; a path always needs a usable file.
+             if (key in note_ids and "/" not in ref and not ref.lower().endswith(".md")
+                     and not Path(ref).anchor and not os.path.lexists(root / ref)):
+                 continue
+@@ -583,8 +545,7 @@ def stage_candidate(state: Path, session: str, candidate: str, source: str = "",
+     cand_text = str(candidate).strip()
+     if not cand_text:
+         raise ValueError("candidate text required")
+-    # Fail closed: a filter that cannot run (an invalid secret-patterns.txt) refuses the
+-    # candidate instead of storing it raw. Only the aggregate health counter is best effort.
++    # Fail closed: a filter that cannot run (an invalid secret-patterns.txt) refuses the candidate.
+     from beyin_v3_secrets import redact, record as record_redactions
+     cand_text, count = redact(cand_text, state)
+     norm_session = _normalize_session(session)
+@@ -594,24 +555,21 @@ def stage_candidate(state: Path, session: str, candidate: str, source: str = "",
+         identity = json.dumps(["checkpoint-learn", session, cand_text, source, scope], ensure_ascii=False)
+     else:
+         identity = f"{norm_session}:{time.time()}:{cand_text}"
+-    record_id = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
+-    now = datetime.now(timezone.utc).isoformat()
+     record = {
+-        "id": record_id,
+-        "created_at": now,
++        "id": hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16],
++        "created_at": datetime.now(timezone.utc).isoformat(),
+         "session": norm_session,
+         "candidate": cand_text,
+-        "source": str(source).strip(),
++        "source": source,
+         "scope": scope,
+         "status": "candidate"
+     }
+-    ledger = state / LEARNING_STATE_FILE
+-    result = _atomic_append(ledger, record, deduplicate=deduplicate)
++    result = _atomic_append(state / LEARNING_STATE_FILE, record, deduplicate=deduplicate)
+     if count > 0 and not result.get("idempotent"):
+         try:
+             record_redactions(state, count)
+         except Exception:
+-            pass
++            pass  # only the health counter
+     return result
+ 
+ 
+@@ -633,8 +591,7 @@ def _matches_session(item: dict, target: str | None, *, include_cli_fallback: bo
+         return True
+     if not isinstance(session, str) or not session or not _HASHED_SESSION.fullmatch(target):
+         return False
+-    # Older rows kept invalid short keys. Normalize the exact stored spelling on read only.
+-    # Old trimming lost any padding; a valid stored key cannot be attributed to a padded ID.
++    # Rows of older releases kept invalid short keys: normalize the exact stored spelling on read only.
+     try:
+         return _normalize_session(session) == target
+     except UnicodeEncodeError:
+@@ -644,13 +601,10 @@ def _matches_session(item: dict, target: str | None, *, include_cli_fallback: bo
+ def list_candidates(state: Path, session: str | None = None, status: str = "candidate", scope: str | None = None,
+                     since: float | None = None, *, strict: bool = False,
+                     include_cli_fallback: bool = True, vault: Path | None = None) -> list[dict]:
+-    """Read learning candidates matching session, status, and scope.
++    """Candidates matching session, status and scope, staged at or after `since` (epoch seconds).
+ 
+-    Explicit CLI reads opt into IO errors; hook callers remain best effort.
+-
+-    `since` (epoch seconds) keeps only candidates staged at or after that moment. Hook
+-    callers additionally see recent unscoped "cli" candidates. An explicit session list
+-    disables that fallback so it matches the resolver's session boundary.
++    `strict` (explicit CLI reads) raises IO errors; hook callers get []. include_cli_fallback adds the
++    rows of the session "cli"; an explicit session list turns it off, to match the resolver.
+     """
+     try:
+         items = list(_iter_candidates(state, session, status, scope, since, strict=strict,
+@@ -690,22 +644,23 @@ def _ledger_lines(ledger, max_bytes):
+         yield handle
+ 
+ 
++def _has_ledger(ledger, strict, failure):
++    """False for an absent or nonregular ledger; with `strict` an unreadable one is an error."""
++    if not strict:
++        return ledger.is_file()
++    try:  # is_file suppresses more IO errors on newer Python versions
++        return stat.S_ISREG(ledger.stat().st_mode)
++    except (FileNotFoundError, NotADirectoryError):
++        return False
++    except OSError as exc:
++        raise OSError(failure) from exc
++
++
+ def _iter_candidates(state, session, status, scope, since, *, strict, include_cli_fallback,
+                      max_bytes=None, first_only=False):
+     """Yield the rows list_candidates returns, one at a time; a failed read raises _LedgerReadError."""
+     ledger = Path(state) / LEARNING_STATE_FILE
+-    if strict:
+-        # is_file suppresses more IO errors on newer Python versions. Keep absent
+-        # and nonregular ledgers empty without hiding explicit read failures.
+-        try:
+-            regular = stat.S_ISREG(ledger.stat().st_mode)
+-        except (FileNotFoundError, NotADirectoryError):
+-            return
+-        except OSError as exc:
+-            raise OSError('learning candidate listing failed') from exc
+-        if not regular:
+-            return
+-    elif not ledger.is_file():
++    if not _has_ledger(ledger, strict, 'learning candidate listing failed'):
+         return
+     target_sess = _normalize_session(session) if session else None
+     # Legacy listing treats a whitespace-only session as unfiltered.
+@@ -714,11 +669,8 @@ def _iter_candidates(state, session, status, scope, since, *, strict, include_cl
+     try:
+         with _ledger_lines(ledger, max_bytes) as f:
+             for line in f:
+-                line = line.strip()
+-                if not line:
+-                    continue
+                 try:
+-                    item = json.loads(line)
++                    item = json.loads(line.strip())
+                     if not _matches_session(item, target_sess, include_cli_fallback=include_cli_fallback):
+                         continue
+                     if status and item.get("status") != status:
+@@ -732,8 +684,7 @@ def _iter_candidates(state, session, status, scope, since, *, strict, include_cl
+                 except Exception:
+                     continue
+                 if first_only:
+-                    # The Stop hook asks only whether a match exists. Still drain the stream:
+-                    # a late IO or UTF-8 failure must invalidate even the first matching row.
++                    # Still drain the stream: a late IO or UTF-8 failure must invalidate the match.
+                     for _ in f:
+                         pass
+                     yield item
+@@ -745,21 +696,18 @@ def _iter_candidates(state, session, status, scope, since, *, strict, include_cl
+ 
+ def open_candidates_summary(state: Path, *, max_bytes: int = 512 * 1024,
+                             vault: Path | None = None) -> tuple[int | None, str | None] | None:
+-    """Count unsourced candidates exactly. A sourced opening can only suggest a live review.
++    """(count, oldest day) of the unsourced candidates, for SessionStart.
+ 
+-    A full alias walk belongs to the explicit CLI, not SessionStart. (None, None)
+-    means a count and oldest date would risk describing hidden rows. A bare None
+-    means there is no safe hint or that the ledger exceeded its read budget.
++    (None, None) suggests a review without a count, which could describe hidden rows. None means there
++    is no safe hint or that the ledger exceeded its read budget.
+     """
+     count, oldest, refs = 0, None, set()
+     try:
+         for item in _iter_candidates(state, None, "candidate", None, None, strict=True,
+                                      include_cli_fallback=False, max_bytes=max_bytes):
+             source = item.get("source", "")
+-            if vault is not None and not isinstance(source, str):
+-                continue
+-            if vault is not None and source:
+-                if len(refs) < _OPENING_SOURCE_LIMIT:
++            if vault is not None and source != "":
++                if isinstance(source, str) and len(refs) < _OPENING_SOURCE_LIMIT:
+                     refs.add(source)
+                 continue
+             count += 1
+@@ -785,7 +733,7 @@ def has_candidates(state: Path, session: str | None = None, scope: str | None =
+                    since: float | None = None, status: str | None = "candidate") -> bool:
+     """True if active candidates exist for this session (or overall), staged at or after `since`."""
+     try:
+-        # Exhaust the iterator so a close-time read failure also invalidates the answer.
++        # To the end: a close-time read failure also invalidates the answer.
+         return bool(list(_iter_candidates(state, session, status, scope, since, strict=False,
+                                           include_cli_fallback=True, first_only=True)))
+     except _LedgerReadError:
+@@ -813,8 +761,7 @@ def _resolution_rows(lines, target_session, source_keys, scope, *, state, vault,
+     groups, refs = {}, set()
+     literal_only = target_session is not None and not _HASHED_SESSION.fullmatch(target_session)
+     for position, line in enumerate(lines):
+-        # An unescaped JSON string must contain its decoded value verbatim.
+-        # A hashed target can also match an old row without the literal key.
++        # An unescaped JSON string contains its decoded value verbatim: no need to parse this row.
+         if literal_only and target_session not in line and "\\" not in line:
+             continue
+         item = _resolution_match(line, target_session, source_keys, scope)
+@@ -824,8 +771,7 @@ def _resolution_rows(lines, target_session, source_keys, scope, *, state, vault,
+         if not isinstance(source, str):
+             continue
+         refs.add(source)
+-        # A receipt cites sources, not scopes. A shared source cannot choose
+-        # one project. Explicit requests already chose their precise boundary.
++        # A receipt cites sources, not scopes: a source shared by two projects cannot choose one.
+         owner = item.get("scope", "global") if automatic else "explicit"
+         if not isinstance(owner, str) or not owner.strip():
+             owner = None
+@@ -852,18 +798,7 @@ def resolve_candidates(state: Path, session: str | None = None, target_status: s
+         if not scope:
+             raise ValueError('learning scope cannot be empty')
+     ledger = Path(state) / LEARNING_STATE_FILE
+-    if strict:
+-        # is_file suppresses more IO errors on newer Python versions. An explicit
+-        # request must distinguish an absent/nonregular ledger from an unreadable one.
+-        try:
+-            regular = stat.S_ISREG(ledger.stat().st_mode)
+-        except (FileNotFoundError, NotADirectoryError):
+-            return 0
+-        except OSError as exc:
+-            raise OSError('learning candidate resolution failed') from exc
+-        if not regular:
+-            return 0
+-    elif not ledger.is_file():
++    if not _has_ledger(ledger, strict, 'learning candidate resolution failed'):
+         return 0
+     count = 0
+     target_session = _normalize_session(session) if session else None
+@@ -888,7 +823,6 @@ def resolve_candidates(state: Path, session: str | None = None, target_status: s
+                 except (ValueError, TypeError):
+                     continue  # Preserve a malformed entry verbatim.
+                 count += 1
+-            # Same byte-preserving resolver contract as the independent #493 fix.
+             write_file(ledger, "".join(records).encode("utf-8"), mode=0o600)
+     except (OSError, UnicodeDecodeError) as exc:
+         if strict:

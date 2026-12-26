@@ -1,0 +1,259 @@
+What: companion and compact read code blocks with one generator each (code_lines, _numbered_lines) instead of seven written-out loops.
+Why safe: the two grammars stay as they were (they differ in tabs, closing lines and BOM); same fence tests, same order of calls. A shared one would change results.
+Untested: nothing known beyond the general limits in SONUC.md.
+
+diff --git a/template/.claude/scripts/beyin_v3_compact.py b/template/.claude/scripts/beyin_v3_compact.py
+index bebfd29fe65477303d90903a95d518c13adad0f2..d6d6de68c8614ec4fb37a29c9ae2828e7cd4381b 100644
+--- a/template/.claude/scripts/beyin_v3_compact.py
++++ b/template/.claude/scripts/beyin_v3_compact.py
+@@ -629,21 +629,24 @@ def _relink_variant(committed, raw, folder):
+     )
+ 
+ 
+-def _checkpoint_ranges(lines, start):
+-    """Pair exact, unfenced writer delimiters, without crossing the next checkpoint."""
+-    ranges = {}
+-    pending = fence = None
+-    in_item = item_line_fence(lines)
++def _numbered_lines(lines, start=0):
++    """(index, line without its line end, code) from `start` on. code is None outside code blocks;
++    in one it is the run that closes it, '' when the block needs no closing line below."""
++    fence, in_item = None, item_line_fence(lines)
+     for index in range(start, len(lines)):
+         bare = lines[index].rstrip('\r\n')
+         if fence:
+-            if _close_fence(bare, fence):
+-                fence = None
+-            continue
+-        if in_item(index):
+-            continue
+-        fence = _open_fence(bare)
+-        if fence or 'beyin-checkpoint:' not in bare:
++            fence = '' if _close_fence(bare, fence) else fence
++        else:
++            fence = '' if in_item(index) else _open_fence(bare)
++        yield index, bare, fence
++
++
++def _checkpoint_ranges(lines, start):
++    """Pair exact, unfenced writer delimiters, without crossing the next checkpoint."""
++    ranges, pending = {}, None
++    for index, bare, code in _numbered_lines(lines, start):
++        if code is not None or 'beyin-checkpoint:' not in bare:
+             continue
+         opening = CHECKPOINT_CARD_START.fullmatch(bare)
+         if opening:
+@@ -664,16 +667,9 @@ def _topic_fields(lines, start):
+     The opening shows that field as the topic's current card, so it is not part of the dated update
+     above it. Several fields of one kind belong to their updates; then none is singled out.
+     """
+-    found, topic, fence, boundary, in_item = {}, None, None, True, item_line_fence(lines)
+-    for index in range(start, len(lines)):
+-        bare = lines[index].rstrip('\r\n')
+-        if fence:
+-            if _close_fence(bare, fence):
+-                fence = None
+-            continue
+-        inside = in_item(index)
+-        fence = None if inside else _open_fence(bare)
+-        if inside or fence:
++    found, topic, boundary = {}, None, True
++    for index, bare, code in _numbered_lines(lines, start):
++        if code is not None:
+             boundary = False
+             continue
+         heading = HEADING.match(bare)
+@@ -691,11 +687,9 @@ def blocks(lines, name):
+     """Split lines into contiguous static, entry and history blocks; together they cover every line."""
+     top, history = CONTAINER[name], HISTORY[name]
+     found = []
+-    container = None
+-    fence = None
++    container = code = None
+     in_history = in_parked = False
+     boundary = True
+-    in_item = item_line_fence(lines)
+ 
+     def begin(kind, index, key=None, level=None):
+         if found:
+@@ -709,17 +703,10 @@ def blocks(lines, name):
+     if start:
+         begin('static', 0)
+     begin('static', start)
+-    for index in range(start, len(lines)):
++    for index, bare, code in _numbered_lines(lines, start):
+         if index <= checkpoint_end:
+             continue  # All body headings are content through the matching owner close.
+-        bare = lines[index].rstrip('\r\n')
+-        if fence:
+-            if _close_fence(bare, fence):
+-                fence = None
+-            continue
+-        inside = in_item(index)
+-        fence = None if inside else _open_fence(bare)
+-        if inside or fence:
++        if code is not None:
+             boundary = False
+             continue
+         # A dated heading opens a card (#118): up to the next heading of its own or a higher
+@@ -767,7 +754,7 @@ def blocks(lines, name):
+         if key and (boundary or ITEM.match(bare) or LEADING.match(unicodedata.normalize('NFC', bare))):
+             begin('entry', index, key)
+         boundary = not bare.strip()
+-    if fence and name == 'Threads.md' and found[-1]['kind'] == 'entry':
++    if code and name == 'Threads.md' and found[-1]['kind'] == 'entry':
+         found[-1]['field'] = True  # a block that never closes can hide current topics: the entry stays
+     found[-1]['end'] = len(lines)
+     return [block for block in found if block['end'] > block['start']]
+@@ -920,32 +907,23 @@ def _moved_card_lines(lines, moved, checkpoint_cards):
+     its heading through a level-2 heading in its body, as blocks() moves it whole,
+     and a REPLACED_CARD yields nothing.
+     """
+-    heading, fence, card_level, in_item = None, None, None, item_line_fence(lines)
++    heading = card_level = None
+     body, replaced = set(), set()
+     if checkpoint_cards:
+         for first, (last, _, _) in _checkpoint_ranges(lines, _frontmatter_end(lines)).items():
+             body.update(range(first + 1, last + 1))
+             if lines[first + 1].strip() == REPLACED_CARD:
+                 replaced.update(range(first, last + 1))
+-    for index, line in enumerate(lines):
+-        bare = line.rstrip('\r\n')
+-        if fence:  # same fence rule as blocks()
+-            if re.match(r' {0,3}' + re.escape(fence[0]) + '{' + str(len(fence)) + r',}[ \t]*$', bare):
+-                fence = None
+-            continue
+-        if in_item(index):
+-            continue
+-        opened = FENCE.match(bare)
+-        if opened and not (opened[1][0] == '`' and '`' in bare[opened.end():]):
+-            fence = opened[1]
++    for index, bare, code in _numbered_lines(lines):
++        if code is not None:
+             continue
+-        level = HEADING.match(line)
++        level = HEADING.match(bare)
+         if level and len(level[1]) >= 2:
+             if index in body:
+                 continue
+             depth = len(level[1])
+             if not card_level or depth <= card_level:
+-                heading = line.strip()
++                heading = bare.strip()
+                 card_level = depth if stamp(heading, heading=True) else None
+         elif index in moved and index not in replaced:
+             yield index, heading, bare
+diff --git a/template/.claude/scripts/beyin_v3_companion.py b/template/.claude/scripts/beyin_v3_companion.py
+index ab42188e230513d69d148e7fd661194c9e336f10..d7a842f4de22056d44e192d1d5feff91011425d0 100644
+--- a/template/.claude/scripts/beyin_v3_companion.py
++++ b/template/.claude/scripts/beyin_v3_companion.py
+@@ -1488,6 +1488,28 @@ def item_line_fence(lines):
+     return inside
+ 
+ 
++def code_lines(lines, bom=False):
++    """(line, code) of each line. code is '' outside code blocks, 'edge' on a line that opens or closes
++    one, 'inside' between them and 'item' in a block that opens on its list item's line. With `bom`
++    the first line is read and given without its first character."""
++    fence, in_item = '', item_line_fence(lines)
++    for index, line in enumerate(lines):
++        if bom and not index:
++            line = line[1:]
++        match = FENCE.match(line)
++        if fence:
++            closes = (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
++                      and not line[match.end():].strip())
++            if closes:
++                fence = ''
++            yield line, 'edge' if closes else 'inside'
++        elif in_item(index):
++            yield line, 'item'
++        else:
++            fence = match[1] if match else ''
++            yield line, 'edge' if match else ''
++
++
+ # A tag value holds no bracket, so an unclosed `[scope:` stops at the next one instead of
+ # scanning to the end of the text again for every tag; rule_scopes strips the value itself.
+ # An unbracketed name is any run of Unicode word characters, hyphens and combining marks
+@@ -1616,18 +1638,10 @@ def filter_scoped_rules(text, active_project=None):
+ def rule_starts(text):
+     """Offsets of the top-level list items, the same markers REASON knows. Lines inside a
+     fenced code block (an example command, a sample list) are not rules."""
+-    starts, fence, offset = [], None, 0
+-    lines = text.split('\n')
+-    in_item = item_line_fence(lines)
+-    for index, line in enumerate(lines):
+-        match = FENCE.match(line)
+-        if fence:
+-            if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
+-                    and not line[match.end():].strip()):
+-                fence = None
+-        elif not in_item(index) and match:
+-            fence = match[1]
+-        elif RULE.match(line):
++    starts, offset = [], 0
++    for line, code in code_lines(text.split('\n')):
++        # A list item that opens a block on its own line is a rule as well.
++        if code in ('', 'item') and RULE.match(line):
+             starts.append(offset)
+         offset += len(line) + 1
+     return starts
+@@ -2166,23 +2180,12 @@ def headings(text, level, *, lf_only=False):
+ 
+     A BOM at the start of the file is not part of the first line: its heading offset
+     points just after the BOM (#1412)."""
+-    found, fence, offset = [], None, 0
+     # Excerpts use multiline anchors, so only LF starts a fence there.
+-    lines_in = list(io.StringIO(text)) if lf_only else text.splitlines(keepends=True)
+-    in_item = item_line_fence(lines_in)
+-    for index, line in enumerate(lines_in):
+-        if not offset and line.startswith('\ufeff'):
+-            line, offset = line[1:], 1
+-        match = FENCE.match(line)
+-        if fence:
+-            if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
+-                    and not line[match.end():].strip()):
+-                fence = None
+-        elif in_item(index):
+-            pass
+-        elif match:
+-            fence = match[1]
+-        elif re.match(r'^#{' + str(level) + r'} [^\n]+', line):
++    lines = list(io.StringIO(text)) if lf_only else text.splitlines(keepends=True)
++    bom = text.startswith('\ufeff')
++    found, offset = [], int(bom)
++    for line, code in code_lines(lines, bom):
++        if not code and re.match(r'^#{' + str(level) + r'} [^\n]+', line):
+             found.append(offset)
+         offset += len(line)
+     return found
+@@ -2343,25 +2346,10 @@ def thread_view(text, budget, brief=False):
+ 
+ def thread_prose(text, *, lf_only=False):
+     """Overview input without fenced examples; full topic cards keep their source text."""
+-    lines, fence = [], None
+     # Excerpts use multiline anchors, so only LF starts a fence there.
+-    lines_in = list(io.StringIO(text)) if lf_only else text.splitlines(keepends=True)
+-    in_item = item_line_fence(lines_in)
+-    for index, line in enumerate(lines_in):
+-        match = FENCE.match(line)
+-        if fence:
+-            if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
+-                    and not line[match.end():].strip()):
+-                fence = None
+-                lines.append('\n')
+-        elif in_item(index):
+-            lines.append('\n')
+-        elif match:
+-            fence = match[1]
+-            lines.append('\n')  # do not join paragraphs on opposite sides of an example
+-        else:
+-            lines.append(line)
+-    return ''.join(lines)
++    lines = list(io.StringIO(text)) if lf_only else text.splitlines(keepends=True)
++    # The line break left for an example keeps the paragraphs on its two sides apart.
++    return ''.join('\n' if code else line for line, code in code_lines(lines) if code != 'inside')
+ 
+ 
+ def thread_cards(text, brief=False):
