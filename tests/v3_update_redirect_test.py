@@ -14,31 +14,22 @@ root itself alone. The container prefix is a link back to the real directory, so
 redirected spelling still reaches the same files, as it does in the package. Links that
 lead out of either root must still be rejected under the same view.
 """
-import importlib.util
 import json
 import os
 from pathlib import Path
-import sys
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import INSTALLER, ROOT, ScratchDirectory, changed_runtime_release, install, isolated_env
+from v3_package_helpers import INSTALLER, ScratchDirectory, changed_runtime_release, install, isolated_env
+from v3_update_test import MODULE, load, prove_releases_once
 
-MODULE = ROOT / 'template/.claude/scripts/beyin_v3_update.py'
 ORIGINAL_RESOLVE = Path.resolve
-
-
-def load(path, name):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
 
 
 class RedirectedChildrenTest(unittest.TestCase):
     def setUp(self):
         self.updater = load(MODULE, 'beyin_v3_update_redirect_test_subject')
+        prove_releases_once(self.updater)
         self.tmp = ScratchDirectory(prefix='v3-update-redirect-')
         self.addCleanup(self.tmp.cleanup)
         # Resolve the fixture base first so the only alias under test is the faked one.
@@ -56,7 +47,10 @@ class RedirectedChildrenTest(unittest.TestCase):
     def install(self):
         result = install(self.vault, self.state, self.env)
         self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
-        # The container spelling reaches the same directory, as the merged view does.
+        self.link_container()
+
+    def link_container(self):
+        """The container spelling reaches the same directory, as the merged view does."""
         self.container.parent.mkdir(parents=True)
         try:
             os.symlink(self.local, self.container, target_is_directory=True)
@@ -156,11 +150,7 @@ class RedirectedChildrenTest(unittest.TestCase):
     def test_nested_targets_below_the_redirected_root_are_accepted(self):
         (self.state / 'hook-queue').mkdir(parents=True)
         (self.state / 'hook-queue' / 'entry.json').write_text('{}\n', encoding='utf-8')
-        self.container.parent.mkdir(parents=True)
-        try:
-            os.symlink(self.local, self.container, target_is_directory=True)
-        except OSError:
-            self.skipTest('symlinks unavailable on this runner')
+        self.link_container()
         with self.redirected():
             for name in ('v3-install.json', 'hook-queue/entry.json', 'hook-queue/new/absent.json'):
                 with self.subTest(name=name):
@@ -169,10 +159,9 @@ class RedirectedChildrenTest(unittest.TestCase):
 
     def test_links_that_leave_the_root_are_still_rejected_under_the_redirected_view(self):
         self.state.mkdir(parents=True)
-        self.container.parent.mkdir(parents=True)
+        self.link_container()
         (self.state / 'plain').mkdir()  # outside the try: a fixture error must fail, not skip
         try:
-            os.symlink(self.local, self.container, target_is_directory=True)
             os.symlink(self.outside, self.state / 'escape', target_is_directory=True)
             os.symlink(self.outside / 'v3-install.json', self.state / 'leaf.json')
             os.symlink(self.outside, self.vault / '.claude', target_is_directory=True)

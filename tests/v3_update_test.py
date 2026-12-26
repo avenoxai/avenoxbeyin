@@ -1,4 +1,4 @@
-"""Tests-first offline semver package update and recovery contract."""
+"""An offline package update from start to end: checks, writing, interruption, recovery and rollback."""
 import hashlib
 import importlib.util
 import json
@@ -7,6 +7,7 @@ import stat
 import subprocess
 from pathlib import Path
 import shutil
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -17,20 +18,24 @@ from unittest.mock import patch
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
-from v3_package_helpers import (ROOT, build_package, changed_runtime_release, clean_environ, isolated_env, rewrite_zip,
-                                 run_installer, run_python, snapshot)
+from v3_in_process import beyin_here, install_here, run_here
+from v3_package_helpers import (ROOT, changed_runtime_release, clean_environ, isolated_env,
+                                rewrite_zip, run_installer, run_python, snapshot)
 
 MODULE = ROOT / 'template/.claude/scripts/beyin_v3_update.py'
+CORE = '.claude/scripts/beyin_v3.py'
 
 
-def load_updater():
-    if not MODULE.is_file():
-        raise AssertionError('Versioned updater not implemented')
-    spec = importlib.util.spec_from_file_location('beyin_v3_update_test_subject', MODULE)
+def load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def load_updater():
+    return load(MODULE, 'beyin_v3_update_test_subject')
 
 
 def writable(path):
@@ -38,6 +43,34 @@ def writable(path):
     return bool(os.stat(path).st_mode & stat.S_IWRITE)
 
 
+def windows_replace(source, destination, replace=os.replace):
+    """POSIX replaces a read-only file; Windows refuses (WinError 5)."""
+    if os.path.exists(destination) and not writable(destination):
+        raise PermissionError(13, 'Access is denied', str(destination))
+    return replace(source, destination)
+
+
+def with_file(name, content, version=None):
+    """For rewrite_zip: a release with this file and its checksum.
+
+    content: the bytes, or a function that makes them from the old ones."""
+    def change(files):
+        files[name] = content(files[name]) if callable(content) else content
+        manifest = json.loads(files['manifest.json'])
+        manifest['files'][name] = hashlib.sha256(files[name]).hexdigest()
+        manifest['version'] = version or manifest['version']
+        files['manifest.json'] = json.dumps(manifest).encode()
+    return change
+
+
+def with_manifest(**fields):
+    """For rewrite_zip: the same files under a manifest with other fields."""
+    def change(files):
+        files['manifest.json'] = json.dumps(dict(json.loads(files['manifest.json']), **fields)).encode()
+    return change
+
+
+_TEMP = tempfile.gettempdir()  # a run in this process may point it at its own home
 _STAGES = None
 _PROVEN = {}
 _PROVING = threading.Lock()
@@ -60,7 +93,7 @@ def prove_releases_once(module):
         with _PROVING:
             if key not in _PROVEN:
                 if _STAGES is None:
-                    _STAGES = tempfile.TemporaryDirectory(prefix='v3-update-stages-')
+                    _STAGES = tempfile.TemporaryDirectory(prefix='v3-update-stages-', dir=_TEMP)
                 kept = Path(tempfile.mkdtemp(dir=_STAGES.name)) / stage.name
                 preflight(kept, files)
                 _PROVEN[key] = kept
@@ -137,61 +170,93 @@ class PreparedFolder:
                     os.chmod(path, mode)
 
 
-class OfflineUpdateTest(unittest.TestCase):
+class UpdateCase(unittest.TestCase):
+    """One installation of 3.0.0 for all tests of a class; every test finds it as it was made."""
+    @classmethod
+    def before_install(cls, vault):
+        """What the vault holds when Beyin comes."""
+
     @classmethod
     def setUpClass(cls):
         tmp = tempfile.TemporaryDirectory(prefix='v3-update-test-')
         cls.addClassCleanup(tmp.cleanup)
         base = cls.base = Path(tmp.name)
-        vault = base / 'Synthetic Vault Ölçüm'
-        vault.mkdir()
-        result = run_installer(vault, base / 'runtime', isolated_env(base / 'home'), '--version', '3.0.0')
+        cls.vault, cls.state, cls.package = base / 'Synthetic Vault Ölçüm', base / 'runtime', base / 'release.zip'
+        cls.vault.mkdir()
+        cls.before_install(cls.vault)
+        cls.env = isolated_env(base / 'home')
+        result = run_installer(cls.vault, cls.state, cls.env, '--version', '3.0.0')
         if result.returncode:
             raise AssertionError(result.stderr.decode('utf-8', errors='replace'))
-        (vault / 'user-note.md').write_text('Synthetic original user note.\n')
-        (base / 'release.zip').write_bytes(changed_runtime_release())
-        cls.prepared, cls.with_index = PreparedFolder(base), {}
+        cls.note = cls.vault / 'user-note.md'
+        cls.note.write_text('Synthetic original user note.\n')
+        cls.package.write_bytes(changed_runtime_release())
+        cls.prepared, cls.reached = PreparedFolder(base), {}
 
     def setUp(self):
         self.prepared.restore()
         self.module = load_updater()
         prove_releases_once(self.module)
-        self.vault = self.base / 'Synthetic Vault Ölçüm'
-        self.state = self.base / 'runtime'
-        self.env = isolated_env(self.base / 'home')
-        self.note = self.vault / 'user-note.md'
-        self.package = self.base / 'release.zip'
         self.assertEqual(self.version(), '3.0.0')
 
-    def install(self, vault, state):
-        """A real installation of 3.0.0 for the tests that need another vault."""
-        return run_installer(vault, state, self.env, '--version', '3.0.0', bytecode=False)
+    def at(self, name, reach):
+        """The whole folder as reach() leaves it: run for the first caller, put back for the next ones."""
+        if name in self.reached:
+            self.reached[name].restore()
+        else:
+            self.prepared.restore()
+            reach()
+            self.reached[name] = PreparedFolder(self.base)
+
+    def updated(self):
+        self.at('updated', lambda: self.module.update(self.vault, self.state, self.package))
+
+    def install(self, vault, state, *options):
+        """A run of the source installer for the tests that need another one than setUpClass made."""
+        result = install_here(vault, state, self.env, '--version', '3.0.0', *options, repeated=False)
+        self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
+        return result
+
+    def extracted(self):
+        folder = self.base / 'extracted'
+        with zipfile.ZipFile(self.package) as archive:
+            archive.extractall(folder)
+        return folder
+
+    def without_probes(self):
+        """For a run of the installed beyin.py: an update there does not start its four synthetic commands."""
+        sys.path.insert(0, str(self.vault / '.claude/scripts'))
+        import beyin_v3_update
+        del sys.path[0]
+        prove_releases_once(beyin_v3_update)
 
     def version(self):
         return (self.vault / '.beyin-version').read_text(encoding='utf-8').strip()
 
+    def files(self):
+        return snapshot(self.vault), snapshot(self.state)
+
+
+class OfflineUpdateTest(UpdateCase):
+    def reinstall(self, package, *options, start=run_here):
+        result = start(package / 'scripts/install_v3.py', ['--vault', self.vault, '--state', self.state, *options],
+                       package, self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
     def test_extracted_reinstall_keeps_previous_release_rollback(self):
-        core = self.vault / '.claude/scripts/beyin_v3.py'
+        core = self.vault / CORE
         original = core.read_bytes()
-        self.module.update(self.vault, self.state, self.package)
+        self.updated()
         self.assertNotEqual(core.read_bytes(), original)
-        package = self.base / 'extracted'
-        with zipfile.ZipFile(self.package) as archive:
-            archive.extractall(package)
-
-        def reinstall(*options):
-            result = run_python(package / 'scripts/install_v3.py',
-                                ['--vault', self.vault, '--state', self.state, *options], package, self.env)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            return json.loads(result.stdout)
-
+        package = self.extracted()
         backup = self.state / 'last-update.json'
         backup.write_bytes(b'\xef\xbb\xbf' + backup.read_bytes())  # saved again by a Windows editor
-        before = snapshot(self.vault), snapshot(self.state)
-        plan = reinstall('--plan')
-        self.assertEqual(before, (snapshot(self.vault), snapshot(self.state)))
-        reinstall()
-        reinstall('--exclude-component', 'launchers')
+        before = self.files()
+        plan = self.reinstall(package, '--plan')
+        self.assertEqual(before, self.files())
+        self.reinstall(package, start=run_python)
+        self.reinstall(package, '--exclude-component', 'launchers')
         backup = json.loads((self.state / 'last-update.json').read_bytes())
         self.assertEqual((backup['from_version'], backup['to_version']), ('3.0.0', '3.0.1'))
         self.assertEqual(plan['preserved_rollback_version'], '3.0.0')
@@ -201,14 +266,11 @@ class OfflineUpdateTest(unittest.TestCase):
         self.assertTrue(self.note.exists())
 
     def test_deleted_files_put_back_by_the_installer_keep_the_way_back(self):
-        """A missing stamp was read as version 0.0.0 and replaced the backup of the previous release, a file
-        recorded as absent was taken away again by rollback, and one written from nothing stopped it."""
-        package = self.base / 'extracted'
-        with zipfile.ZipFile(self.package) as archive:
-            archive.extractall(package)
+        """A missing stamp is not version 0.0.0: the backup of the previous release stays, and rollback works."""
+        package = self.extracted()
         config = self.vault / '.codex/config.toml'
         config.write_bytes(b'model = "m"\n' + config.read_bytes())
-        
+
         def files():  # without the compiled modules that the helper adds to a first installation
             return {name: value for name, value in snapshot(self.vault).items() if '__pycache__' not in name}
         before = files()
@@ -221,10 +283,7 @@ class OfflineUpdateTest(unittest.TestCase):
                 for name in lost:
                     path = self.vault / name
                     shutil.rmtree(path) if path.is_dir() else path.unlink()
-                result = run_python(package / 'scripts/install_v3.py', ['--vault', self.vault, '--state', self.state],
-                                    package, self.env)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn('.beyin-version', json.loads(result.stdout)['restored_deleted'])
+                self.assertIn('.beyin-version', self.reinstall(package)['restored_deleted'])
                 self.assertEqual(self.version(), '3.0.1')
                 backup = json.loads((self.state / 'last-update.json').read_bytes())
                 self.assertEqual((backup['from_version'], backup['to_version']), ('3.0.0', '3.0.1'))
@@ -232,52 +291,27 @@ class OfflineUpdateTest(unittest.TestCase):
                                  {'status': 'rolled_back', 'version': '3.0.0'})
                 self.assertEqual(files(), before)
 
-    def test_retry_interrupted_rollback_finishes_original_rollback(self):
-        core = self.vault / '.claude/scripts/beyin_v3.py'
-        original = core.read_bytes()
-        self.module.update(self.vault, self.state, self.package)
-        user_note = self.vault / 'after-update.md'
-        user_note.write_text('Synthetic note survives rollback retry.')
-        def crash(phase, index=None):
-            if phase == 'after_replace' and index == 0:
-                raise OSError('Synthetic rollback interruption')
-        with patch.object(self.module, 'transaction_hook', crash):
-            with self.assertRaises(OSError):
-                self.module.rollback(self.vault, self.state)
-        self.assertEqual(json.loads((self.state / 'update-journal.json').read_text())['direction'], 'rollback')
-        result = self.module.rollback(self.vault, self.state)
-        self.assertEqual(result['status'], 'rolled_back')
-        self.assertEqual(self.version(), '3.0.0')
-        self.assertEqual(core.read_bytes(), original)
-        self.assertEqual(user_note.read_text(), 'Synthetic note survives rollback retry.')
-        self.assertFalse((self.state / 'update-journal.json').exists())
-        self.assertFalse((self.state / 'last-update.json').exists())
-
-    def test_check_is_read_only_with_available_version(self):
-        before_vault, before_state = snapshot(self.vault), snapshot(self.state)
-        report = self.module.update(self.vault, self.state, self.package, check=True)
-        self.assertEqual(report['status'], 'available')
-        self.assertEqual(snapshot(self.vault), before_vault)
-        self.assertEqual(snapshot(self.state), before_state)
-        self.assertEqual(self.version(), '3.0.0')
-
-    def test_preview_uses_the_installed_planner_without_writing(self):
-        name = '.claude/scripts/beyin_v3.py'
-        before = snapshot(self.vault), snapshot(self.state)
-        result = run_python(self.vault / 'beyin.py', ['update', '--plan', '--package', self.package],
-                            self.vault, self.env)
+    def test_check_and_preview_answer_without_writing(self):
+        before = self.files()
+        self.assertEqual(self.module.update(self.vault, self.state, self.package, check=True)['status'], 'available')
+        result = beyin_here(self.vault, self.env, 'update', '--plan', '--package', str(self.package))
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
         self.assertEqual(report['status'], 'plan')
-        self.assertEqual(report['files'][name], 'updated')
+        self.assertEqual(report['files'][CORE], 'updated')
         self.assertEqual(report['trust_review_files'], [])
-        self.assertEqual(before, (snapshot(self.vault), snapshot(self.state)))
-        target = self.vault / name
-        target.write_bytes(target.read_bytes() + b'# local edit\n')
-        before = snapshot(self.vault), snapshot(self.state)
-        with self.assertRaisesRegex(ValueError, 'Reinstall conflict'):
-            self.module.update(self.vault, self.state, self.package, preview=True)
-        self.assertEqual(before, (snapshot(self.vault), snapshot(self.state)))
+        self.assertEqual(before, self.files())
+        same = rewrite_zip(self.package, self.base / 'same.zip', with_manifest(version=self.version()))
+        target = self.vault / CORE
+        for case in ('edited', 'deleted'):
+            with self.subTest(case=case):
+                target.write_bytes(target.read_bytes() + b'# local edit\n') if case == 'edited' else target.unlink()
+                before = self.files()
+                self.assertEqual(self.module.update(self.vault, self.state, same, preview=True)['status'], 'noop')
+                for preview in (True, False):
+                    with self.assertRaisesRegex(ValueError, 'Reinstall conflict'):
+                        self.module.update(self.vault, self.state, self.package, preview=preview)
+                self.assertEqual(before, self.files())
 
     def test_plan_and_apply_refuse_all_conflicts_together(self):
         paths = [f'{root}/skills/{skill}/SKILL.md' for root in ('.agents', '.claude', '.kiro')
@@ -285,28 +319,26 @@ class OfflineUpdateTest(unittest.TestCase):
         for name in paths:
             target = self.vault / name
             target.write_bytes(target.read_bytes() + b'local paragraph\n')
-        deleted = '.claude/scripts/beyin_v3.py'
-        (self.vault / deleted).unlink()
+        (self.vault / CORE).unlink()
         manifest = self.state / 'v3-install.json'
         data = json.loads(manifest.read_bytes())
         unmanaged = '.claude/scripts/beyin_v3_triage.py'
         del data['files'][unmanaged]
         manifest.write_text(json.dumps(data), encoding='utf-8')
         (self.vault / unmanaged).write_bytes(b'# user-owned file\n')
-
-        before = snapshot(self.vault), snapshot(self.state)
+        before = self.files()
         for flags in (['--plan'], []):
             with self.subTest(flags=flags):
-                result = run_python(self.vault / 'beyin.py', ['--json', 'update', *flags, '--package', self.package],
-                                    self.vault, self.env)
+                result = run_here(self.vault / 'beyin.py', ['--json', 'update', *flags, '--package', self.package],
+                                  self.vault, self.env, prepare=self.without_probes)
                 self.assertNotEqual(result.returncode, 0)
                 error = json.loads(result.stderr)
                 self.assertEqual(error['error'], 'ValueError')
                 for name in paths:
                     self.assertIn(name + ' (content differs)', error['message'])
-                self.assertIn(deleted + ' (deleted)', error['message'])
+                self.assertIn(CORE + ' (deleted)', error['message'])
                 self.assertIn('Unmanaged file conflict ' + unmanaged, error['message'])
-                self.assertEqual(before, (snapshot(self.vault), snapshot(self.state)))
+                self.assertEqual(before, self.files())
 
     def test_update_rejects_a_managed_file_change_after_planning(self):
         target = self.vault / 'AGENTS.md'
@@ -334,21 +366,15 @@ class OfflineUpdateTest(unittest.TestCase):
         self.assertFalse((self.state / 'update-journal.json').exists())
 
     def test_a_hanging_release_is_stopped_before_anything_is_installed(self):
-        def hang(files):
-            name = 'scripts/beyin_v3.py'
-            files[name] = b'import time\ntime.sleep(300)\n'
-            metadata = json.loads(files['manifest.json'])
-            metadata['files'][name] = hashlib.sha256(files[name]).hexdigest()
-            files['manifest.json'] = json.dumps(metadata).encode()
-        rewrite_zip(self.package, self.package, hang)
-        before = snapshot(self.vault), snapshot(self.state)
+        rewrite_zip(self.package, self.package, with_file('scripts/beyin_v3.py', b'import time\ntime.sleep(300)\n'))
+        before = self.files()
         started = time.monotonic()
         with patch.object(self.module, 'PREFLIGHT_TIMEOUT', 0.5), \
                 self.assertRaises(subprocess.TimeoutExpired) as stopped:
             self.module.update(self.vault, self.state, self.package)
         self.assertEqual(stopped.exception.timeout, 0.5)
         self.assertLess(time.monotonic() - started, 240)
-        self.assertEqual((snapshot(self.vault), snapshot(self.state)), before)
+        self.assertEqual(self.files(), before)
 
     def test_update_keeps_edits_while_the_planner_merges_user_content(self):
         target = self.vault / 'AGENTS.md'
@@ -408,52 +434,65 @@ class OfflineUpdateTest(unittest.TestCase):
             self.assertTrue(stamp.is_symlink())
             self.assertEqual(stamp.read_bytes(), b'3.0.0\n')
 
-    def test_preview_noop_and_deleted_file(self):
-        same = build_package(self.base / 'same.zip', self.version(), self.env)
-        name = '.claude/scripts/beyin_v3.py'
-        (self.vault / name).unlink()
-        before = snapshot(self.vault), snapshot(self.state)
-        self.assertEqual(self.module.update(self.vault, self.state, same, preview=True)['status'], 'noop')
-        with self.assertRaisesRegex(ValueError, 'Reinstall conflict'):
-            self.module.update(self.vault, self.state, self.package, preview=True)
-        self.assertEqual(before, (snapshot(self.vault), snapshot(self.state)))
+    def test_an_update_is_idempotent_and_rollback_keeps_what_the_user_wrote_around_it(self):
+        core, settings, codex, agents, claude = (self.vault / name for name in (
+            CORE, '.claude/settings.local.json', '.codex/config.toml', 'AGENTS.md', 'CLAUDE.md'))
+        original, old_time = core.read_bytes(), 1500000000.0
+        data = json.loads(settings.read_text(encoding='utf-8'))
+        data['before_the_update'] = 'Synthetic ölçüm preference'
+        settings.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+        # Saved by a Windows editor: the update writes it back with LF, which is no change of its own.
+        codex.write_bytes(codex.read_bytes().replace(b'\n', b'\r\n'))
+        for path in (core, settings):
+            os.utime(path, (old_time, old_time))
 
-    def test_update_idempotent_and_rollback_preserves_new_user_note(self):
-        core = self.vault / '.claude/scripts/beyin_v3.py'
-        original = core.read_bytes()
-        report = self.module.update(self.vault, self.state, self.package)
-        self.assertEqual(report['status'], 'updated')
+        self.assertEqual(self.module.update(self.vault, self.state, self.package)['status'], 'updated')
         self.assertEqual(self.version(), '3.0.1')
         self.assertNotEqual(core.read_bytes(), original)
+        self.assertEqual(json.loads(settings.read_bytes())['before_the_update'], 'Synthetic ölçüm preference')
         before = snapshot(self.vault)
         self.assertEqual(self.module.update(self.vault, self.state, self.package)['status'], 'noop')
         self.assertEqual(snapshot(self.vault), before)
+
         self.note.write_text('User edit after system update.\n')
-        rolled = self.module.rollback(self.vault, self.state)
-        self.assertEqual(rolled['status'], 'rolled_back')
+        data = json.loads(settings.read_text(encoding='utf-8'))
+        data['after_the_update'] = 'kept'
+        settings.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+        codex.write_bytes(codex.read_bytes() + b'\n[mcp_servers.demo]\ncommand = "x"\n')
+        codex.chmod(0o600)
+        agents.write_bytes(b'# Kendi kural\xc4\xb1m\r\n\r\n' + agents.read_bytes().replace(b'\n', b'\r\n'))
+        claude.write_bytes(claude.read_bytes() + b'\nKendi satirim.\n')
+        kept = {path: path.read_bytes() for path in (self.note, codex, agents, claude)}
+        codex_before, rollback_starts = codex.stat(), time.time() - 5
+
+        self.assertEqual(self.module.rollback(self.vault, self.state)['status'], 'rolled_back')
         self.assertEqual(self.version(), '3.0.0')
-        self.assertEqual(core.read_bytes(), original)
-        self.assertEqual(self.note.read_text(), 'User edit after system update.\n')
+        self.assertEqual((core.read_bytes(), core.stat().st_mtime), (original, old_time))
+        self.assertEqual({path: path.read_bytes() for path in kept}, kept)
+        self.assertEqual((codex.stat().st_mode, codex.stat().st_mtime_ns),
+                         (codex_before.st_mode, codex_before.st_mtime_ns))
+        data = json.loads(settings.read_text(encoding='utf-8'))
+        self.assertEqual(data['before_the_update'], 'Synthetic ölçüm preference')
+        self.assertEqual(data['after_the_update'], 'kept')
+        # The merged file holds an edit made after the update; an old mtime would hide it.
+        self.assertGreater(settings.stat().st_mtime, rollback_starts)
 
     def update_that_brought_the_index(self, knows=False):
-        """An installed update and its passage index; knows: the release before it had one too.
-        The update runs for the first caller; the next ones get the whole folder as it left it."""
+        """An installed update and its passage index; knows: the release before it had one too."""
         state = self.state.resolve()  # as the updater names it: macOS and Windows hand out linked and short temp paths
         index = [state / ('passages.sqlite3' + end) for end in ('', '-journal', '-wal', '-shm')]
-        if knows in self.with_index:
-            self.with_index[knows].restore()
-            return index
-        self.prepared.restore()
-        self.module.update(self.vault, self.state, self.package)
-        backup = self.state / 'last-update.json'
-        journal = json.loads(backup.read_text(encoding='utf-8'))
-        for operation in journal['operations']:
-            if operation['name'].endswith('/beyin_v3_passage_store.py') and not knows:
-                operation['old'] = None
-        backup.write_text(json.dumps(journal), encoding='utf-8')
-        for path in index:
-            path.write_bytes(b'words of notes')
-        self.with_index[knows] = PreparedFolder(self.base)
+
+        def bring():
+            self.updated()
+            backup = self.state / 'last-update.json'
+            journal = json.loads(backup.read_text(encoding='utf-8'))
+            for operation in journal['operations']:
+                if operation['name'].endswith('/beyin_v3_passage_store.py') and not knows:
+                    operation['old'] = None
+            backup.write_text(json.dumps(journal), encoding='utf-8')
+            for path in index:
+                path.write_bytes(b'words of notes')
+        self.at(f'update with an index, known before: {knows}', bring)
         return index
 
     def test_rollback_takes_the_passage_index_along(self):
@@ -550,9 +589,7 @@ class OfflineUpdateTest(unittest.TestCase):
                 shutil.copyfile(ROOT / 'template' / name, self.vault / name)
 
     def test_a_rollback_names_the_index_it_could_not_take_along(self):
-        spec = importlib.util.spec_from_file_location('beyin_entry_rollback_message', ROOT / 'scripts/beyin_entry.py')
-        entry = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(entry)
+        entry = load(ROOT / 'scripts/beyin_entry.py', 'beyin_entry_rollback_message')
         for status in ('rolled_back', 'recovered'):
             quiet = entry.human_result({'status': status, 'version': '3.33.0'}, 'rollback', '3.34.0')
             self.assertNotIn('Arama dizini', quiet)
@@ -570,10 +607,17 @@ class OfflineUpdateTest(unittest.TestCase):
         (legacy / (name + '.lock')).write_bytes(b'')
         return sentinel
 
-    def test_update_reports_a_flush_sentinel_orphaned_after_the_cutover(self):
-        # A kept V2 flush that dies mid-summary leaves "inflight" behind. update takes no flags,
-        # so a guard that ignored the proof of its own lock stopped every later update here.
+    def test_update_waits_for_a_recent_flush_sentinel_and_reports_a_dead_one(self):
+        # A kept V2 flush that dies mid-summary leaves "inflight" behind; its lock is free all the same.
+        left = self.orphaned_flush('flush-example', age=30).read_bytes()
+        before = snapshot(self.vault)
+        with self.assertRaisesRegex(RuntimeError, r'flush-example\.json; its lock is free here.*60 minutes old'):
+            self.module.update(self.vault, self.state, self.package)
+        self.assertEqual(self.version(), '3.0.0')
+        self.assertEqual(snapshot(self.vault), before)
+        self.assertFalse((self.state / 'update-journal.json').exists())
         sentinel = self.orphaned_flush('flush-example')
+        self.assertNotEqual(sentinel.read_bytes(), left)
         left = sentinel.read_bytes()
         report = self.module.update(self.vault, self.state, self.package)
         self.assertEqual(report['status'], 'updated')
@@ -581,34 +625,26 @@ class OfflineUpdateTest(unittest.TestCase):
         self.assertEqual(self.version(), '3.0.1')
         self.assertEqual(sentinel.read_bytes(), left)
 
-    def test_update_waits_for_a_recent_flush_sentinel(self):
-        sentinel = self.orphaned_flush('flush-example', age=30)
-        left = sentinel.read_bytes()
-        before = snapshot(self.vault)
-        with self.assertRaisesRegex(RuntimeError, r'flush-example\.json; its lock is free here.*60 minutes old'):
-            self.module.update(self.vault, self.state, self.package)
-        self.assertEqual(self.version(), '3.0.0')
-        self.assertEqual(sentinel.read_bytes(), left)
-        self.assertEqual(snapshot(self.vault), before)
-        self.assertFalse((self.state / 'update-journal.json').exists())
-
-    def test_update_does_not_repeat_sentinels_the_cutover_receipt_lists(self):
-        # After a cutover that retired flush nothing ever rewrites its dead sentinels: a note
-        # about them on every later update would never stop. Only a later one is news.
+    def test_update_reports_only_what_the_cutover_receipt_does_not_list(self):
+        # Nothing ever rewrites a dead sentinel or a stale lock directory: only a later one is news.
         self.vault = self.base / 'Synthetic Vault Devir'
         self.vault.mkdir()
         self.state = self.base / 'runtime-devir'
         self.orphaned_flush('flush-before')
-        installed = self.install(self.vault, self.state)
-        self.assertEqual(installed.returncode, 0, installed.stderr.decode('utf-8', errors='replace'))
+        lock = self.lock_directory('a', days=9)
+        installed = json.loads(self.install(self.vault, self.state).stdout)
         recorded = ['.claude/scripts/.state/flush-before.json']
-        self.assertEqual(json.loads(installed.stdout)['orphaned_legacy_state'], recorded)
+        self.assertEqual(installed['orphaned_legacy_state'], recorded)
+        self.assertEqual(installed['stale_legacy_locks'], [lock.relative_to(self.vault).as_posix()])
         receipt = (self.state / 'v2-migration.json').read_bytes()
         self.assertEqual(json.loads(receipt)['orphaned_legacy_state'], recorded)
         self.orphaned_flush('flush-later')
+        later = self.lock_directory('b', days=9)
         report = self.module.update(self.vault, self.state, self.package)
         self.assertEqual(report['status'], 'updated')
         self.assertEqual(report['orphaned_legacy_state'], ['.claude/scripts/.state/flush-later.json'])
+        self.assertEqual(report['stale_legacy_locks'], [later.relative_to(self.vault).as_posix()])
+        self.assertTrue(lock.is_dir() and later.is_dir())
         self.assertEqual((self.state / 'v2-migration.json').read_bytes(), receipt)
         self.assertEqual(self.module.rollback(self.vault, self.state)['status'], 'rolled_back')
         (self.vault / '.claude/scripts/.state/flush-later.json').unlink()
@@ -625,20 +661,6 @@ class OfflineUpdateTest(unittest.TestCase):
         os.utime(path, (stamp, stamp))
         return path
 
-    def test_update_reports_a_stale_lock_directory_the_receipt_does_not_list(self):
-        self.vault = self.base / 'Synthetic Vault Kilit'
-        self.vault.mkdir()
-        self.state = self.base / 'runtime-kilit'
-        before = self.lock_directory('a', days=9)
-        installed = self.install(self.vault, self.state)
-        self.assertEqual(installed.returncode, 0, installed.stderr.decode('utf-8', errors='replace'))
-        self.assertEqual(json.loads(installed.stdout)['stale_legacy_locks'], [before.relative_to(self.vault).as_posix()])
-        later = self.lock_directory('b', days=9)
-        report = self.module.update(self.vault, self.state, self.package)
-        self.assertEqual(report['status'], 'updated')
-        self.assertEqual(report['stale_legacy_locks'], [later.relative_to(self.vault).as_posix()])
-        self.assertTrue(before.is_dir() and later.is_dir())
-
     def test_update_stops_on_a_young_lock_directory_with_a_clear_error(self):
         lock = self.lock_directory('a', days=0)
         before = snapshot(self.vault)
@@ -650,26 +672,8 @@ class OfflineUpdateTest(unittest.TestCase):
         self.assertEqual(snapshot(self.vault), before)
         self.assertFalse((self.state / 'update-journal.json').exists())
 
-    def test_recover_meets_the_same_lock_directory_rule(self):
-        def crash(phase, index=None):
-            if phase == 'after_replace' and index == 0:
-                raise OSError('Synthetic interruption after first managed replacement')
-        with patch.object(self.module, 'transaction_hook', side_effect=crash):
-            with self.assertRaises(OSError):
-                self.module.update(self.vault, self.state, self.package)
-        lock = self.lock_directory('a', days=0)
-        with self.assertRaisesRegex(RuntimeError, r'legacy writer lock directory in .*is less than 8 days old'):
-            self.module.recover(self.vault, self.state)
-        self.assertEqual(self.version(), '3.0.0')
-        self.assertTrue((self.state / 'update-journal.json').exists())
-        lock.rmdir()
-        self.assertEqual(self.module.recover(self.vault, self.state)['status'], 'recovered')
-        self.assertEqual(self.version(), '3.0.1')
-
     def test_update_message_counts_orphaned_flush_sentinels(self):
-        spec = importlib.util.spec_from_file_location('update_test_entry_cli', ROOT / 'scripts/beyin_entry.py')
-        entry = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(entry)
+        entry = load(ROOT / 'scripts/beyin_entry.py', 'update_test_entry_cli')
         report = {'status': 'updated', 'from_version': '3.0.0', 'version': '3.0.1'}
         self.assertNotIn('flush', entry.human_result(report, 'update'))
         message = entry.human_result(dict(report, orphaned_legacy_state=['a.json', 'b.json']), 'update')
@@ -683,7 +687,6 @@ class OfflineUpdateTest(unittest.TestCase):
         self.assertTrue(entry.turkish_to_ascii(message).isascii())
 
     def test_update_lock_does_not_create_empty_sqlite_file(self):
-        import sqlite3
         memory_db = self.state / 'memory.sqlite3'
         self.assertFalse(memory_db.exists())
         with self.module.locked(self.vault, self.state):
@@ -691,8 +694,6 @@ class OfflineUpdateTest(unittest.TestCase):
         self.assertFalse(memory_db.exists())
 
     def test_update_lock_holds_runtime_writer_lock_for_uri_special_state_paths(self):
-        import sqlite3
-        import os
         # '?' cannot appear in a Windows path; '#' and '%' still exercise the URI escaping there.
         names = ('state #1', '100%25 state') + (() if os.name == 'nt' else ('q?x state',))
         for name in names:
@@ -708,45 +709,6 @@ class OfflineUpdateTest(unittest.TestCase):
                 finally:
                     other.close()
 
-    def test_rollback_preserves_original_file_mtime(self):
-        import os
-        core = self.vault / '.claude/scripts/beyin_v3.py'
-        old_time = 1500000000.0
-        os.utime(core, (old_time, old_time))
-        self.module.update(self.vault, self.state, self.package)
-        self.assertEqual(self.version(), '3.0.1')
-        self.module.rollback(self.vault, self.state)
-        self.assertEqual(self.version(), '3.0.0')
-        self.assertEqual(core.stat().st_mtime, old_time)
-
-    def test_rollback_keeps_a_codex_config_the_update_left_alone(self):
-        config = self.vault / '.codex/config.toml'
-        # Saved by a Windows editor: the update writes it back with LF, which is no change of its own.
-        config.write_bytes(config.read_bytes().replace(b'\n', b'\r\n'))
-        self.module.update(self.vault, self.state, self.package)
-        edited = config.read_bytes() + b'\n[mcp_servers.demo]\ncommand = "x"\n'
-        config.write_bytes(edited)
-        self.assertEqual(self.module.rollback(self.vault, self.state)['status'], 'rolled_back')
-        self.assertEqual(config.read_bytes(), edited)
-        self.assertEqual(self.version(), '3.0.0')
-
-    def test_rollback_does_not_write_a_codex_config_the_user_edited(self):
-        config = self.vault / '.codex/config.toml'
-        original = config.read_bytes().replace(b'\n', b'\r\n')
-        for edit in (b'', b'\n[mcp_servers.demo]\ncommand = "x"\n'):
-            with self.subTest(edited=bool(edit)):
-                config.write_bytes(original)
-                self.module.update(self.vault, self.state, self.package)
-                config.write_bytes(config.read_bytes() + edit)
-                config.chmod(0o600)
-                before = config.stat()
-                self.assertEqual(self.module.rollback(self.vault, self.state)['status'], 'rolled_back')
-                if edit:
-                    after = config.stat()
-                    self.assertEqual((after.st_mode, after.st_mtime_ns), (before.st_mode, before.st_mtime_ns))
-                else:
-                    self.assertEqual(config.read_bytes(), original)
-
     def test_rollback_keeps_a_table_added_to_a_codex_config_the_update_changed(self):
         config = self.vault / '.codex/config.toml'
         # A switch in another table is not Codex's: the update adds [features], so there is something to undo.
@@ -758,21 +720,6 @@ class OfflineUpdateTest(unittest.TestCase):
         self.assertEqual(tomllib.loads(config.read_text(encoding='utf-8')),
                          {'demo': {'hooks': True}, 'mcp_servers': {'demo': {'command': 'x'}}})
 
-    def test_rollback_keeps_new_mtime_of_merged_settings(self):
-        import os, time
-        config = self.vault / '.claude/settings.local.json'
-        old_time = 1500000000.0
-        os.utime(config, (old_time, old_time))
-        self.module.update(self.vault, self.state, self.package)
-        after = json.loads(config.read_text(encoding='utf-8'))
-        after['post_update_user_preference'] = 'kept'
-        config.write_text(json.dumps(after), encoding='utf-8')
-        before_rollback = time.time() - 5
-        self.module.rollback(self.vault, self.state)
-        # The merged file holds an edit made after the update; an old mtime would hide it.
-        self.assertEqual(json.loads(config.read_text(encoding='utf-8'))['post_update_user_preference'], 'kept')
-        self.assertGreater(config.stat().st_mtime, before_rollback)
-
     def test_interrupted_apply_keeps_old_version_and_recovers_once(self):
         def crash(phase, index=None):
             if phase == 'after_replace' and index == 0:
@@ -780,19 +727,40 @@ class OfflineUpdateTest(unittest.TestCase):
         with patch.object(self.module, 'transaction_hook', side_effect=crash):
             with self.assertRaises(OSError):
                 self.module.update(self.vault, self.state, self.package)
+        journal = self.state / 'update-journal.json'
         self.assertEqual(self.version(), '3.0.0', 'Version stamp must be the last successful step')
         self.assertEqual(self.note.read_text(), 'Synthetic original user note.\n')
         for arguments in (['update', '--check'], ['update', '--check', '--metadata-only'], ['doctor']):
-            probe = run_python(self.vault / 'beyin.py', ['--json', *arguments], self.vault, self.env)
+            probe = beyin_here(self.vault, self.env, '--json', *arguments)
             self.assertEqual(probe.returncode, 0, probe.stderr)
             status = json.loads(probe.stdout)
             if arguments == ['doctor']:
                 self.assertEqual(status['status'], 'needs_attention')
                 status = status['updates']
             self.assertEqual(status, {'status': 'recovery_required', 'command': 'beyin.py recover'})
-        recovered = self.module.recover(self.vault, self.state)
-        self.assertEqual(recovered['status'], 'recovered')
+
+        # recover meets the same lock directory rule as update.
+        lock = self.lock_directory('a', days=0)
+        with self.assertRaisesRegex(RuntimeError, r'legacy writer lock directory in .*is less than 8 days old'):
+            self.module.recover(self.vault, self.state)
+        lock.rmdir()
+        # A managed file that the user edited meanwhile stops it, and stays as the user left it.
+        core = self.vault / CORE
+        written = core.read_bytes()
+        modified = written + b'\n# User edit during recovery window\n'
+        core.write_bytes(modified)
+        with self.assertRaises(ValueError):
+            self.module.recover(self.vault, self.state)
+        self.assertEqual(core.read_bytes(), modified)
+        self.assertEqual(self.version(), '3.0.0')
+        self.assertTrue(journal.exists())
+        core.write_bytes(written)
+        # The cutover receipt is already on disk, so an edited note must not make recovery impossible.
+        self.note.write_text('User edit after the interruption.\n')
+        self.assertEqual(self.module.recover(self.vault, self.state)['status'], 'recovered')
         self.assertEqual(self.version(), '3.0.1')
+        self.assertEqual(self.note.read_text(), 'User edit after the interruption.\n')
+        self.assertFalse(journal.exists())
         before = snapshot(self.vault)
         self.module.recover(self.vault, self.state)
         self.assertEqual(snapshot(self.vault), before)
@@ -816,24 +784,6 @@ class OfflineUpdateTest(unittest.TestCase):
         self.assertIn((True, True), set(steps))
         self.assertEqual(steps[-1], (False, False))
 
-    def test_recover_completes_after_a_user_note_changes_following_the_interruption(self):
-        # The cutover receipt from the first install is already on disk, so recovery has no
-        # migration left to prove; an edited note must not make it impossible.
-        def crash(phase, index=None):
-            if phase == 'after_replace' and index == 0:
-                raise OSError('Synthetic interruption after first managed replacement')
-        with patch.object(self.module, 'transaction_hook', side_effect=crash):
-            with self.assertRaises(OSError):
-                self.module.update(self.vault, self.state, self.package)
-        self.assertTrue((self.state / 'update-journal.json').exists())
-        self.note.write_text('User edit after the interruption.\n')
-        recovered = self.module.recover(self.vault, self.state)
-        self.assertEqual(recovered['status'], 'recovered')
-        self.assertEqual(self.version(), '3.0.1')
-        self.assertEqual(self.note.read_text(), 'User edit after the interruption.\n')
-        self.assertFalse((self.state / 'update-journal.json').exists())
-
-
     def test_builder_manifest_contains_matching_allowlisted_file_hashes(self):
         with zipfile.ZipFile(self.package) as archive:
             names = archive.namelist()
@@ -851,94 +801,46 @@ class OfflineUpdateTest(unittest.TestCase):
             self.assertIn('scripts/install_v3.py', metadata['files'])
             self.assertIn('scripts/beyin_entry.py', metadata['files'])
 
-    def test_manifest_invalid_json_type_rejected_without_crash(self):
-        def string_manifest(files):
-            files['manifest.json'] = b'"justastring"'
-        string_package = rewrite_zip(self.package, self.base / 'string_manifest.zip', string_manifest)
-        before = snapshot(self.vault)
-        with self.assertRaisesRegex(ValueError, 'unsupported package schema'):
-            self.module.update(self.vault, self.state, string_package)
-        self.assertEqual(snapshot(self.vault), before)
+    def test_a_damaged_or_foreign_package_is_refused_before_any_write(self):
+        core = 'template/.claude/scripts/beyin_v3.py'
+        crash = b'raise RuntimeError("SYNTHETIC_PACKAGE_PREFLIGHT_FAILURE")\n'
 
-        def list_manifest(files):
-            files['manifest.json'] = b'[]'
-        list_package = rewrite_zip(self.package, self.base / 'list_manifest.zip', list_manifest)
-        with self.assertRaisesRegex(ValueError, 'unsupported package schema'):
-            self.module.update(self.vault, self.state, list_package)
-        self.assertEqual(snapshot(self.vault), before)
-
-    def test_corrupt_checksum_rejected_without_any_vault_write(self):
-        def corrupt(files):
-            files['template/.claude/scripts/beyin_v3.py'] += b'\n# corrupt undeclared content\n'
-        bad = rewrite_zip(self.package, self.base / 'corrupt.zip', corrupt)
-        before = snapshot(self.vault)
-        with self.assertRaises(ValueError):
-            self.module.update(self.vault, self.state, bad)
-        self.assertEqual(snapshot(self.vault), before)
-
-        def corrupt_missing(files):
-            metadata = json.loads(files['manifest.json'])
-            metadata['files']['scripts/beyin_entry.py'] = None
-            files['manifest.json'] = json.dumps(metadata).encode()
-        bad2 = rewrite_zip(self.package, self.base / 'corrupt2.zip', corrupt_missing)
-        with self.assertRaisesRegex(ValueError, 'package checksum mismatch'):
-            self.module.update(self.vault, self.state, bad2)
-        self.assertEqual(snapshot(self.vault), before)
-        self.assertEqual(self.version(), '3.0.0')
-
-    def test_path_traversal_and_nonallowlisted_paths_rejected(self):
-        for name in ('../escaped.txt', '/absolute.txt', 'notes/user-note.md'):
-            def extra(files, name=name):
-                files[name] = b'Synthetic forbidden payload'
-                metadata = json.loads(files['manifest.json'])
-                metadata['files'][name] = hashlib.sha256(files[name]).hexdigest()
-                files['manifest.json'] = json.dumps(metadata).encode()
-            bad = rewrite_zip(self.package, self.base / ('bad-' + str(abs(hash(name))) + '.zip'), extra)
-            before = snapshot(self.vault)
-            with self.subTest(entry=name):
-                with self.assertRaises(ValueError):
+        def without_checksum(files):
+            manifest = json.loads(files['manifest.json'])
+            manifest['files']['scripts/beyin_entry.py'] = None
+            files['manifest.json'] = json.dumps(manifest).encode()
+        cases = (
+            ('manifest is a string', lambda files: files.update({'manifest.json': b'"justastring"'}),
+             ValueError, 'unsupported package schema'),
+            ('manifest is a list', lambda files: files.update({'manifest.json': b'[]'}),
+             ValueError, 'unsupported package schema'),
+            ('content of another checksum', lambda files: files.update({core: files[core] + b'\n# corrupt\n'}),
+             ValueError, 'package checksum mismatch'),
+            ('checksum is null', without_checksum, ValueError, 'package checksum mismatch'),
+            ('path leads out', with_file('../escaped.txt', b'Synthetic forbidden payload'), ValueError, 'allowlist'),
+            ('absolute path', with_file('/absolute.txt', b'Synthetic forbidden payload'), ValueError, 'allowlist'),
+            ('a note', with_file('notes/user-note.md', b'Synthetic forbidden payload'), ValueError, 'allowlist'),
+            ('syntax error', with_file(core, b'def broken(:\n    pass\n'), SyntaxError, ''),
+            ('crash at import', with_file(core, crash), ValueError, 'preflight failed'),
+        )
+        before = self.files()
+        for case, change, error, reason in cases:
+            with self.subTest(case=case):
+                bad = rewrite_zip(self.package, self.base / 'bad.zip', change)
+                with self.assertRaisesRegex(error, reason):
                     self.module.update(self.vault, self.state, bad)
-                self.assertEqual(snapshot(self.vault), before)
+                self.assertEqual(self.files(), before)
+        with self.subTest(case='half a download'):
+            raw = self.package.read_bytes()
+            bad.write_bytes(raw[:len(raw) // 2])
+            with self.assertRaises((ValueError, zipfile.BadZipFile)):
+                self.module.update(self.vault, self.state, bad)
+            self.assertEqual(self.files(), before)
         self.assertFalse((self.base / 'escaped.txt').exists())
-
-    def test_edited_managed_runtime_conflicts_without_overwrite_or_version_stamp(self):
-        core = self.vault / '.claude/scripts/beyin_v3.py'
-        modified = core.read_bytes() + b'\n# User managed-runtime customization\n'
-        core.write_bytes(modified)
-        with self.assertRaises(ValueError):
-            self.module.update(self.vault, self.state, self.package)
-        self.assertEqual(core.read_bytes(), modified)
-        self.assertEqual(self.version(), '3.0.0')
-        self.assertEqual(self.note.read_text(), 'Synthetic original user note.\n')
-
-    def test_unrelated_config_addition_survives_update_and_rollback(self):
-        config = self.vault / '.claude/settings.local.json'
-        value = json.loads(config.read_text(encoding='utf-8'))
-        value['custom_product_preference'] = 'Synthetic ölçüm preference'
-        config.write_text(json.dumps(value, ensure_ascii=False), encoding='utf-8')
-        self.module.update(self.vault, self.state, self.package)
-        self.assertEqual(json.loads(config.read_text(encoding='utf-8'))['custom_product_preference'], value['custom_product_preference'])
-        after = json.loads(config.read_text(encoding='utf-8'))
-        after['post_update_user_preference'] = 'Do not roll back user preferences'
-        config.write_text(json.dumps(after, ensure_ascii=False), encoding='utf-8')
-        self.module.rollback(self.vault, self.state)
-        restored = json.loads(config.read_text(encoding='utf-8'))
-        self.assertEqual(restored['custom_product_preference'], value['custom_product_preference'])
-        self.assertEqual(restored['post_update_user_preference'], after['post_update_user_preference'])
-
-    def test_rollback_keeps_router_text_the_user_added_outside_the_block(self):
-        agents, claude = self.vault / 'AGENTS.md', self.vault / 'CLAUDE.md'
-        self.module.update(self.vault, self.state, self.package)
-        agents.write_bytes(b'# Kendi kural\xc4\xb1m\r\n\r\n' + agents.read_bytes().replace(b'\n', b'\r\n'))
-        claude.write_bytes(claude.read_bytes() + b'\nKendi satirim.\n')
-        expected = agents.read_bytes(), claude.read_bytes()
-        self.assertEqual(self.module.rollback(self.vault, self.state)['status'], 'rolled_back')
-        self.assertEqual((agents.read_bytes(), claude.read_bytes()), expected)
-        self.assertEqual(self.version(), '3.0.0')
 
     def test_rollback_still_refuses_an_edit_inside_the_router_block(self):
         agents = self.vault / 'AGENTS.md'
-        self.module.update(self.vault, self.state, self.package)
+        self.updated()
         edited = agents.read_bytes().replace(b'<!-- beyin-v3:end -->', b'Blok ici ek.\n<!-- beyin-v3:end -->')
         agents.write_bytes(edited)
         with self.assertRaisesRegex(ValueError, r'rollback conflict: changed managed file AGENTS\.md'):
@@ -963,63 +865,72 @@ class OfflineUpdateTest(unittest.TestCase):
         self.assertIsNone(restore(imported, imported, b'bambaska\n'))
 
     def test_semver_uses_numeric_order_and_rejects_downgrade(self):
-        newer = build_package(self.base / 'newer.zip', '3.0.10', self.env)
-        self.assertEqual(self.module.update(self.vault, self.state, newer)['status'], 'updated')
-        older = build_package(self.base / 'older.zip', '3.0.2', self.env)
-        with self.assertRaises(ValueError):
+        # Also a release from before after_update_steps.
+        newest = with_manifest(version='3.0.10', after_update_steps=None)
+        newer = rewrite_zip(self.package, self.base / 'newer.zip', newest)
+        report = self.module.update(self.vault, self.state, newer)
+        self.assertEqual(report['status'], 'updated')
+        self.assertNotIn('after_update_steps', report)
+        older = rewrite_zip(self.package, self.base / 'older.zip', with_manifest(version='3.0.2'))
+        with self.assertRaisesRegex(ValueError, 'downgrade'):
             self.module.update(self.vault, self.state, older)
         self.assertEqual(self.version(), '3.0.10')
 
+    def test_the_version_stamp_may_start_with_one_utf8_bom(self):
+        stamp = self.vault / '.beyin-version'
+        for end in (b'\n', b'\r\n'):
+            stamp.write_bytes(b'\xef\xbb\xbf3.34.0' + end)
+            self.assertEqual(self.module.current_version(self.vault), '3.34.0')
+        stamp.write_bytes(b'\xef\xbb\xbfnot-a-version\n')
+        with self.assertRaisesRegex(ValueError, r'\.beyin-version is damaged'):
+            self.module.current_version(self.vault)
+
     def test_unreadable_user_file_is_named_when_it_stops_an_update(self):
         cases = (('.claude/settings.local.json', b'{"model": "x",,}', 'is not valid JSON: .*line 1'),
+                 ('.claude/settings.local.json', b'[]', 'is not a JSON object'),
                  ('.codex/hooks.json', b'{', 'is not valid JSON'),
                  ('.agents/hooks.json', b'{"a": "\xfc"}', 'is not UTF-8'),
                  ('AGENTS.md', b'T\xfcrk\xe7e kural\r\n', 'is not UTF-8'))
         for name, broken, reason in cases:
-            with self.subTest(name=name):
+            with self.subTest(name=name, reason=reason):
                 path = self.vault / name
                 original = path.read_bytes()
                 path.write_bytes(broken)
                 with self.assertRaisesRegex(ValueError, name.replace('.', r'\.') + ' ' + reason):
                     self.module.update(self.vault, self.state, self.package)
-                self.assertEqual(path.read_bytes(), broken)
-                self.assertEqual(self.version(), '3.0.0')
+                self.assertEqual((path.read_bytes(), self.version()), (broken, '3.0.0'))
                 path.write_bytes(original)
         self.assertEqual(self.module.update(self.vault, self.state, self.package)['status'], 'updated')
 
-    def test_settings_that_are_no_json_object_are_named(self):
-        path = self.vault / '.claude/settings.local.json'
-        original = path.read_bytes()
-        path.write_bytes(b'[]')
-        with self.assertRaisesRegex(ValueError, r'\.claude/settings\.local\.json is not a JSON object'):
-            self.module.update(self.vault, self.state, self.package)
-        self.assertEqual((path.read_bytes(), self.version()), (b'[]', '3.0.0'))
-        path.write_bytes(original)
-
     def test_agents_file_without_our_block_does_not_stop_the_update_when_the_block_is_excluded(self):
-        excluded = run_python(ROOT / 'scripts/install_v3.py',
-                              ['--vault', self.vault, '--state', self.state, '--version', '3.0.0',
-                               '--exclude-component', 'agents_block'], ROOT, self.env)
-        self.assertEqual(excluded.returncode, 0, excluded.stderr)
+        self.install(self.vault, self.state, '--exclude-component', 'agents_block')
         agents = self.vault / 'AGENTS.md'
         agents.write_bytes(b'T\xfcrk\xe7e kural\r\n')
         self.assertEqual(self.module.update(self.vault, self.state, self.package)['status'], 'updated')
         self.assertEqual(agents.read_bytes(), b'T\xfcrk\xe7e kural\r\n')
 
     def test_next_updater_can_wait_for_a_slow_update(self):
-        waiting = threading.Event()
+        waiting, connect, limits = threading.Event(), sqlite3.connect, []
+
+        def connect_and_tell(path, *args, **options):
+            if Path(path).name == 'update-lock.sqlite3':
+                limits.append(options.get('timeout', 5))
+            return connect(path, *args, **options)
 
         def acquire():
             waiting.set()
             with self.module.locked(self.vault, self.state):
                 return
 
-        with ThreadPoolExecutor(max_workers=1) as pool:
+        with patch.object(self.module.sqlite3, 'connect', connect_and_tell), ThreadPoolExecutor(max_workers=1) as pool:
             with self.module.locked(self.vault, self.state):
                 next_writer = pool.submit(acquire)
                 self.assertTrue(waiting.wait(5))
-                time.sleep(6)  # Longer than the runtime database's five-second busy timeout.
+                time.sleep(0.5)
+                self.assertFalse(next_writer.done())
             next_writer.result(timeout=10)
+        self.assertEqual(len(limits), 2)
+        self.assertGreater(min(limits), 6)  # longer than the runtime database's five-second busy timeout
 
     def test_parallel_updates_are_serialized_and_idempotent(self):
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -1028,64 +939,70 @@ class OfflineUpdateTest(unittest.TestCase):
         self.assertEqual(self.version(), '3.0.1')
         self.assertEqual(self.note.read_text(), 'Synthetic original user note.\n')
 
-    def test_recovery_preserves_user_edit_to_partially_replaced_managed_file(self):
-        replaced = []
-        def crash(phase, index=None):
-            if phase == 'after_replace' and index == 0:
-                replaced.append(True)
-                raise OSError('Synthetic interruption')
-        with patch.object(self.module, 'transaction_hook', side_effect=crash):
-            with self.assertRaises(OSError):
-                self.module.update(self.vault, self.state, self.package)
-        self.assertTrue(replaced)
-        core = self.vault / '.claude/scripts/beyin_v3.py'
-        core.write_bytes(core.read_bytes() + b'\n# User edit during recovery window\n')
-        modified = core.read_bytes()
-        with self.assertRaises(ValueError):
-            self.module.recover(self.vault, self.state)
-        self.assertEqual(core.read_bytes(), modified)
-        self.assertEqual(self.version(), '3.0.0')
-
-
     def test_installed_entrypoint_check_apply_and_rollback(self):
         entry = self.vault / 'beyin.py'
         self.assertTrue(entry.is_file())
+        reports = {}
         for arguments, status in [(['update', '--check', '--package', str(self.package)], 'available'),
                                   (['update', '--package', str(self.package)], 'updated'),
                                   (['rollback'], 'rolled_back')]:
             result = run_python(entry, arguments, self.vault, self.env)
             self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
-            self.assertEqual(json.loads(result.stdout)['status'], status)
+            reports[status] = json.loads(result.stdout)
+            self.assertEqual(reports[status]['status'], status)
         self.assertEqual(self.version(), '3.0.0')
+        step, = [row for row in reports['updated']['after_update_steps'] if row['id'] == 'restart-hermes-backend']
+        self.assertNotIn('command', step)
+        self.assertIn('yeniden başlat', step['text'])
 
+    def test_installed_skills_name_no_document_the_vault_does_not_have(self):
+        self.assertFalse((self.vault / 'docs').exists())
+        for store in ('.agents', '.claude'):
+            skill = (self.vault / store / 'skills/beyin-doktor/SKILL.md').read_text(encoding='utf-8')
+            for path in ('PI.md', 'OPENBOT.md', 'PREFERENCES.md'):
+                self.assertNotIn(f'`docs/v3/{path}`', skill)
 
-    def test_truncated_download_artifact_cannot_apply_or_stamp_version(self):
-        truncated = self.base / 'truncated.zip'
-        raw = self.package.read_bytes()
-        truncated.write_bytes(raw[:len(raw) // 2])
-        before = snapshot(self.vault)
-        with self.assertRaises((ValueError, zipfile.BadZipFile)):
-            self.module.update(self.vault, self.state, truncated)
-        self.assertEqual(snapshot(self.vault), before)
-        self.assertEqual(self.version(), '3.0.0')
+    def test_after_update_steps_follow_their_conditions(self):
+        steps = [{'id': name, 'text': 'Step ' + name, 'condition': condition} for name, condition in (
+            ('always', 'always'), ('yakala', 'yakala_installed'), ('git', 'vault_in_git'),
+            ('trust', 'trust_review_required'), ('up', 'file_exists:../release.zip'),
+            ('absolute', 'file_exists:/etc/passwd'),
+            ('backslash', 'file_exists:foo\\bar'), ('file', 'file_exists:user-note.md'))]
+        change = with_file('after-update.json', json.dumps(steps).encode())
+        package = rewrite_zip(self.package, self.base / 'steps.zip', change)
+        report = self.module.update(self.vault, self.state, package)
+        self.assertEqual(report['status'], 'updated')
+        self.assertEqual([step['id'] for step in report['after_update_steps']], ['always', 'file'])
+        self.module.rollback(self.vault, self.state)
+        (self.state / 'yakala.json').write_text('{}', encoding='utf-8')
+        (self.vault / '.git').mkdir()
+        report = self.module.update(self.vault, self.state, package)
+        self.assertEqual([step['id'] for step in report['after_update_steps']], ['always', 'yakala', 'git', 'file'])
 
+    def test_shipped_hermes_step_follows_the_hermes_exclusion(self):
+        # The group excludes Hermes too; another adapter's exclusion does not.
+        for number, excluded in enumerate((['adapters/hermes'], ['adapters'], ['adapters/kiro']), start=2):
+            with self.subTest(excluded=excluded):
+                (self.vault / '.beyin-exclusions.json').write_text(
+                    json.dumps({'excluded_components': excluded}), encoding='utf-8')
+                package = rewrite_zip(self.package, self.base / 'next.zip', with_manifest(version=f'3.0.{number}'))
+                with patch.dict(os.environ, self.env, clear=True), patch.dict(sys.modules), \
+                        patch.object(sys, 'path', list(sys.path)):  # a step's condition may import from the vault
+                    result = self.module.update(self.vault, self.state, package)
+                self.assertEqual(result['status'], 'updated')
+                ids = [row['id'] for row in result.get('after_update_steps', [])]
+                self.assertIn('local-skill-additions', ids)
+                self.assertEqual('restart-hermes-backend' in ids, excluded == ['adapters/kiro'])
 
-    def test_checksum_valid_broken_runtime_fails_preflight_before_target_writes(self):
-        for label, code in [('syntax', b'def broken(:\n    pass\n'),
-                            ('import-crash', b'raise RuntimeError("SYNTHETIC_PACKAGE_PREFLIGHT_FAILURE")\n')]:
-            def broken(files, code=code):
-                name = 'template/.claude/scripts/beyin_v3.py'
-                files[name] = code
-                metadata = json.loads(files['manifest.json'])
-                metadata['files'][name] = hashlib.sha256(code).hexdigest()
-                files['manifest.json'] = json.dumps(metadata).encode()
-            package = rewrite_zip(self.package, self.base / (label + '.zip'), broken)
-            before = snapshot(self.vault)
-            with self.subTest(failure=label):
-                with self.assertRaises((ValueError, SyntaxError, RuntimeError)):
-                    self.module.update(self.vault, self.state, package)
-                self.assertEqual(snapshot(self.vault), before)
-                self.assertEqual(self.version(), '3.0.0')
+    def test_human_result_formatting_for_after_update_steps(self):
+        entry = load(ROOT / 'scripts/beyin_entry.py', 'update_steps_entry_cli')
+        steps = [{'id': 'step-1', 'text': 'Run migration command', 'command': 'python3 migrate.py'},
+                 {'id': 'step-2', 'text': 'Check docs'}]
+        output = entry.human_result({'status': 'updated', 'from_version': '3.0.0', 'version': '3.0.1',
+                                     'after_update_steps': steps}, 'update')
+        self.assertIn('Güncelleme sonrası adımlar:', output)
+        self.assertIn('Run migration command (python3 migrate.py)', output)
+        self.assertIn('Check docs', output)
 
 
     @unittest.skipIf(os.name == 'nt', 'POSIX permission bits; native Windows mode semantics differ')
@@ -1108,22 +1025,19 @@ class OfflineUpdateTest(unittest.TestCase):
         self.assertEqual(self.version(), '3.0.1')
 
 
+    def release_with_a_changed_skill(self):
+        name = 'template/.agents/skills/beyin/SKILL.md'
+        return rewrite_zip(self.package, self.base / 'changed-skill.zip',
+                           with_file(name, lambda old: old + b'\nSynthetic next release content.\n'))
+
     def test_rollback_restores_bundled_skill_copies_after_mirror_state_advances(self):
         canonical = self.vault / '.agents/skills/beyin/SKILL.md'
         mirror = self.vault / '.claude/skills/beyin/SKILL.md'
         self.assertFalse(mirror.is_symlink(), 'Exercise Windows-style physical copy reconciliation')
         original = canonical.read_bytes()
-        spec = importlib.util.spec_from_file_location('product_copy_skills', ROOT / 'template/.claude/scripts/beyin_v3_skills.py')
-        skills = importlib.util.module_from_spec(spec);spec.loader.exec_module(skills)
+        skills = load(ROOT / 'template/.claude/scripts/beyin_v3_skills.py', 'product_copy_skills')
         self.assertEqual(skills.sync_skills(self.vault, self.state, mode='copy')['conflicts'], [])
-        def changed_skill(files):
-            name = 'template/.agents/skills/beyin/SKILL.md'
-            files[name] += b'\nSynthetic new release skill marker.\n'
-            metadata = json.loads(files['manifest.json'])
-            metadata['files'][name] = hashlib.sha256(files[name]).hexdigest()
-            files['manifest.json'] = json.dumps(metadata).encode()
-        package = rewrite_zip(self.package, self.base / 'changed-skill.zip', changed_skill)
-        self.module.update(self.vault, self.state, package)
+        self.module.update(self.vault, self.state, self.release_with_a_changed_skill())
         self.assertNotEqual(canonical.read_bytes(), original)
         self.assertEqual(mirror.read_bytes(), canonical.read_bytes())
         self.assertEqual(skills.sync_skills(self.vault, self.state, mode='copy')['conflicts'], [])
@@ -1140,22 +1054,15 @@ class OfflineUpdateTest(unittest.TestCase):
         for mirror in mirrors:
             shutil.rmtree(mirror)
             mirror.symlink_to(os.path.relpath(canonical.parent, mirror.parent), target_is_directory=True)
-        def change(files):
-            name = 'template/.agents/skills/beyin/SKILL.md'
-            files[name] += b'\nSynthetic next release content.\n'
-            manifest = json.loads(files['manifest.json'])
-            manifest['files'][name] = hashlib.sha256(files[name]).hexdigest()
-            files['manifest.json'] = json.dumps(manifest).encode()
-        package = rewrite_zip(self.package, self.base / 'skill.zip', change)
+        package = self.release_with_a_changed_skill()
         self.assertEqual(self.module.update(self.vault, self.state, package)['status'], 'updated')
         self.assertNotEqual(original, canonical.read_bytes())
         for mirror in mirrors:
             self.assertTrue(mirror.is_symlink())
             self.assertEqual((mirror / 'SKILL.md').read_bytes(), canonical.read_bytes())
+
         def drift():
-            res = run_python(self.vault / 'beyin.py', ['doctor', '--json'], self.vault, self.env)
-            self.assertEqual(res.returncode, 0, res.stderr)
-            return [row['path'] for row in json.loads(res.stdout)['katman']['degisen_yonetilen']]
+            return [row['path'] for row in self.doctor()['katman']['degisen_yonetilen']]
         self.assertEqual(drift(), [])
         self.assertEqual(self.module.rollback(self.vault, self.state)['status'], 'rolled_back')
         self.assertEqual(canonical.read_bytes(), original)
@@ -1163,8 +1070,7 @@ class OfflineUpdateTest(unittest.TestCase):
         for mirror in mirrors:
             self.assertTrue(mirror.is_symlink())
         canonical.write_bytes(original + b'\nSynthetic local change.\n')
-        self.assertIn('.agents/skills/beyin/SKILL.md', drift())
-        self.assertIn('.kiro/skills/beyin/SKILL.md', drift())
+        self.assertLessEqual({'.agents/skills/beyin/SKILL.md', '.kiro/skills/beyin/SKILL.md'}, set(drift()))
         canonical.write_bytes(original)
         physical = mirrors[0]
         physical.unlink()
@@ -1172,113 +1078,62 @@ class OfflineUpdateTest(unittest.TestCase):
         (physical / 'SKILL.md').write_bytes(original + b'\nPhysical mirror edit.\n')
         self.assertEqual(drift(), ['.claude/skills/beyin/SKILL.md'])
 
+    def doctor(self):
+        result = beyin_here(self.vault, self.env, 'doctor', '--json')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def release_cache(self, version, checked):
+        """What a check at this time saved about the newest release."""
+        page = 'https://github.com/avenoxai/avenoxbeyin/releases'
+        name = f'beyin-v3-{version}.zip'
+        return {'schema': 1, 'checked_at': checked, 'attempted_at': checked, 'next_check_at': checked + 86400,
+                'etag': '"etag"', 'failures': 0, 'release': {
+                    'release_id': 1, 'version': version, 'published_at': '2026-09-01T00:00:00Z',
+                    'release_url': f'{page}/tag/v{version}', 'asset_id': 1, 'asset_name': name,
+                    'asset_url': f'{page}/download/v{version}/{name}', 'asset_size': 1000,
+                    'asset_sha256': '00' * 32, 'checksum_url': None}}
+
 
     def test_update_refreshes_release_cache_and_avoids_stale_ahead_status(self):
-        # status() honours BEYIN_UPDATES_OFF; a suite run from a configured shell must not inherit it.
-        with clean_environ():
-            self._update_refreshes_release_cache()
-
-    def _update_refreshes_release_cache(self):
-        spec = importlib.util.spec_from_file_location('beyin_v3_releases', ROOT / 'template/.claude/scripts/beyin_v3_releases.py')
-        releases = importlib.util.module_from_spec(spec); spec.loader.exec_module(releases)
-        cache_file = self.state / 'release-cache.json'
-        old_cache = {
-            'schema': 1,
-            'checked_at': 1000,
-            'attempted_at': 1000,
-            'next_check_at': 1000 + 86400,
-            'etag': '"old-etag"',
-            'release': {
-                'release_id': 1,
-                'version': '3.0.0',
-                'published_at': '2026-09-01T00:00:00Z',
-                'release_url': 'https://github.com/avenoxai/avenoxbeyin/releases/tag/v3.0.0',
-                'asset_id': 1,
-                'asset_name': 'beyin-v3-3.0.0.zip',
-                'asset_url': 'https://github.com/avenoxai/avenoxbeyin/releases/download/v3.0.0/beyin-v3-3.0.0.zip',
-                'asset_size': 1000,
-                'asset_sha256': '00' * 32,
-                'checksum_url': None,
-            },
-            'failures': 0,
-        }
-        releases.atomic_json(cache_file, old_cache)
-        self.module.update(self.vault, self.state, self.package)
-        self.assertFalse(cache_file.exists())
-        self.assertEqual(releases.status(self.vault, self.state)['status'], 'unknown')
-        releases.atomic_json(cache_file, old_cache)
-        self.module.rollback(self.vault, self.state)
-        self.assertFalse(cache_file.exists())
-        fake_meta = {
-            'release_id': 2,
-            'version': '3.0.1',
-            'published_at': '2026-09-10T00:00:00Z',
-            'release_url': 'https://github.com/avenoxai/avenoxbeyin/releases/tag/v3.0.1',
-            'asset_id': 2,
-            'asset_name': 'beyin-v3-3.0.1.zip',
-            'asset_url': 'https://github.com/avenoxai/avenoxbeyin/releases/download/v3.0.1/beyin-v3-3.0.1.zip',
-            'asset_size': 1000,
-            'asset_sha256': '11' * 32,
-            'checksum_url': None,
-        }
-        with patch.object(self.module, '_download_release', return_value=(self.package, '3.0.1', fake_meta, '"etag-301"')):
-            self.module.update(self.vault, self.state)
-        self.assertTrue(cache_file.exists())
-        st = releases.status(self.vault, self.state)
-        self.assertEqual(st['status'], 'up_to_date')
-        self.assertEqual(st['version'], '3.0.1')
-        self.assertEqual(st['current_version'], '3.0.1')
+        releases = load(ROOT / 'template/.claude/scripts/beyin_v3_releases.py', 'beyin_v3_releases')
+        cache_file, old_cache = self.state / 'release-cache.json', self.release_cache('3.0.0', 1000)
+        with clean_environ():  # status() honours BEYIN_UPDATES_OFF
+            releases.atomic_json(cache_file, old_cache)
+            self.module.update(self.vault, self.state, self.package)
+            self.assertFalse(cache_file.exists())
+            self.assertEqual(releases.status(self.vault, self.state)['status'], 'unknown')
+            releases.atomic_json(cache_file, old_cache)
+            self.module.rollback(self.vault, self.state)
+            self.assertFalse(cache_file.exists())
+            downloaded = self.package, '3.0.1', self.release_cache('3.0.1', 0)['release'], '"etag-301"'
+            with patch.object(self.module, '_download_release', return_value=downloaded):
+                self.module.update(self.vault, self.state)
+            self.assertTrue(cache_file.exists())
+            status = releases.status(self.vault, self.state)
+        self.assertEqual(status['status'], 'up_to_date')
+        self.assertEqual((status['version'], status['current_version']), ('3.0.1', '3.0.1'))
 
     def test_cache_left_by_an_older_updater_is_not_reported_as_ahead(self):
-        # 3.6.0 and 3.7.0 run their own updater, which never touches the cache (#188). The
-        # first fixed release must still read the cache it inherits correctly: installed doctor.
-        self.module.update(self.vault, self.state, self.package)
+        # 3.6.0 and 3.7.0 never touch the cache: the release they install inherits what they saved.
+        self.updated()
         stamped = (self.vault / '.beyin-version').stat().st_mtime
-        release = {'release_id': 1, 'version': '3.0.0', 'published_at': '2026-09-01T00:00:00Z',
-                   'release_url': 'https://github.com/avenoxai/avenoxbeyin/releases/tag/v3.0.0',
-                   'asset_id': 1, 'asset_name': 'beyin-v3-3.0.0.zip',
-                   'asset_url': 'https://github.com/avenoxai/avenoxbeyin/releases/download/v3.0.0/beyin-v3-3.0.0.zip',
-                   'asset_size': 1000, 'asset_sha256': '00' * 32, 'checksum_url': None}
         cache = self.state / 'release-cache.json'
-        def doctor():
-            result = run_python(self.vault / 'beyin.py', ['doctor', '--json'], self.vault, self.env)
-            self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
-            return json.loads(result.stdout)['updates']
-        checked = stamped - 60
-        cache.write_text(json.dumps({'schema': 1, 'checked_at': checked, 'attempted_at': checked,
-                                     'next_check_at': checked + 86400, 'etag': '"old"', 'release': release, 'failures': 0}))
-        self.assertEqual(doctor(), {'status': 'unknown'})
+        cache.write_text(json.dumps(self.release_cache('3.0.0', stamped - 60)))
+        self.assertEqual(self.doctor()['updates'], {'status': 'unknown'})
         # A check made after the install that still finds 3.0.0 is a genuine dev install ahead.
         checked = time.time()
         self.assertGreater(checked, stamped)
-        cache.write_text(json.dumps({'schema': 1, 'checked_at': checked, 'attempted_at': checked,
-                                     'next_check_at': checked + 86400, 'etag': '"old"', 'release': release, 'failures': 0}))
-        self.assertEqual(doctor()['status'], 'ahead')
+        cache.write_text(json.dumps(self.release_cache('3.0.0', checked)))
+        self.assertEqual(self.doctor()['updates']['status'], 'ahead')
 
     def test_windows_permission_error_restores_write_mode_during_apply(self):
         file_path = self.vault / 'readonly_file.txt'
         file_path.write_text('new content', encoding='utf-8')
         os.chmod(file_path, stat.S_IREAD)
-        journal = {
-            'schema': 1,
-            'vault': str(self.vault),
-            'direction': 'rollback',
-            'operations': [
-                {
-                    'scope': 'vault',
-                    'name': 'readonly_file.txt',
-                    'old': self.module.encode(b'new content'),
-                    'new': self.module.encode(b'restored content')
-                }
-            ]
-        }
-        # POSIX replaces a read-only file; Windows refuses (WinError 5). Emulate that refusal so
-        # the test fails without proper handling on every platform, not only on the Windows runner.
-        original_replace = os.replace
-        def windows_replace(source, destination):
-            if os.path.exists(destination) and not writable(destination):
-                raise PermissionError(13, 'Access is denied', str(destination))
-            return original_replace(source, destination)
+        operation = {'scope': 'vault', 'name': 'readonly_file.txt', 'old': self.module.encode(b'new content'),
+                     'new': self.module.encode(b'restored content')}
+        journal = {'schema': 1, 'vault': str(self.vault), 'direction': 'rollback', 'operations': [operation]}
         with patch.object(self.module.os, 'replace', side_effect=windows_replace):
             self.module._apply(self.vault, self.state, journal)
         self.assertEqual(file_path.read_text(encoding='utf-8'), 'restored content')
@@ -1300,21 +1155,19 @@ class OfflineUpdateTest(unittest.TestCase):
         self.assertEqual(self.version(), '3.0.0')
         self.assertEqual([path.name for path in locked if writable(path)], [])
 
-    def test_update_and_rollback_keep_a_read_only_managed_file_locked(self):
-        version = self.vault / '.beyin-version'
-        os.chmod(version, stat.S_IREAD)
-        original_replace = os.replace
-        def windows_replace(source, destination):
-            if os.path.exists(destination) and not writable(destination):
-                raise PermissionError(13, 'Access is denied', str(destination))
-            return original_replace(source, destination)
+    def test_rollback_leaves_files_nobody_edited_as_they_were_before_the_update(self):
+        stamp, config = self.vault / '.beyin-version', self.vault / '.codex/config.toml'
+        os.chmod(stamp, stat.S_IREAD)
+        original = config.read_bytes().replace(b'\n', b'\r\n')
+        config.write_bytes(original)
         with patch.object(self.module.os, 'replace', side_effect=windows_replace):
             self.assertEqual(self.module.update(self.vault, self.state, self.package)['status'], 'updated')
             self.assertEqual(self.version(), '3.0.1')
-            self.assertFalse(writable(version))
+            self.assertFalse(writable(stamp))
             self.module.rollback(self.vault, self.state)
         self.assertEqual(self.version(), '3.0.0')
-        self.assertFalse(writable(version))
+        self.assertFalse(writable(stamp))
+        self.assertEqual(config.read_bytes(), original)
 
 
 if __name__ == '__main__':
