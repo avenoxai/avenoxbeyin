@@ -1811,6 +1811,7 @@ def uninstall_bridge(harness, home=None, *, state=None, roots=None, vault=None):
         return {
             'status': 'uninstalled', 'harness': harness, 'hook_file': str(target), 'removed_count': removed_count,
         }
+    hooks_rollback = None
     if snapshot[1] is not None:
         if isinstance(data, dict):
             modified = False
@@ -1838,17 +1839,35 @@ def uninstall_bridge(harness, home=None, *, state=None, roots=None, vault=None):
                     if modified and not hooks_map:
                         del data['hooks']
             if modified:
+                previous_bytes = target.read_bytes() if harness == 'antigravity' and snapshot[0].is_file() else None
                 text = _backup_text(target, lambda raw: _settings_value(json.loads(raw.removeprefix('\ufeff')))
                                     == _settings_value(data))
                 if (text is None and not data and not target.is_symlink()
                         and target.stat().st_nlink == 1 and os.access(target, os.W_OK)):
                     _check_snapshot(target, snapshot)
                     target.unlink()  # install made this file: an existing one has its backup
+                    if harness == 'antigravity' and previous_bytes is not None:
+                        hooks_rollback = (previous_bytes, _global_json_snapshot(target), None)
                 else:
                     _write_global_json(target, data, expected=snapshot, text=text)
+                    if harness == 'antigravity' and previous_bytes is not None:
+                        written_bytes = snapshot[0].read_bytes() if snapshot[0].is_file() else None
+                        hooks_rollback = (previous_bytes, _global_json_snapshot(target), written_bytes)
 
     if harness == 'antigravity':
-        removed_count += remove_gemini_md(home=home)
+        try:
+            removed_count += remove_gemini_md(home=home)
+        except Exception:
+            if hooks_rollback is not None:
+                previous_bytes, after_snapshot, written_bytes = hooks_rollback
+                try:
+                    current_snapshot = _global_json_snapshot(target)
+                    current_bytes = current_snapshot[0].read_bytes() if current_snapshot[1] is not None else None
+                    if current_snapshot == after_snapshot and current_bytes == written_bytes:
+                        _write_global_json(target, None, text=previous_bytes.decode('utf-8'))
+                except Exception:
+                    pass
+            raise
 
     result = {
         'status': 'uninstalled',
