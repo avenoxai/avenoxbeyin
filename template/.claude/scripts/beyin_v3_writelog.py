@@ -410,24 +410,29 @@ def undo_plan(store, vault, key, client=None, audience='internal'):
             return result
         result['log'] = 'present'
         log.execute('BEGIN')  # one snapshot of the log for the selection and every history
-        where = 'session=?' + (' AND harness=?' if client else '')
+        where = 'session=?' + (' AND harness IN (?,?)' if client else '')
+        params = (key, *log_clients(client)) if client else (key,)
         mine = log.execute('SELECT DISTINCT source, harness, after_sha256 FROM write_log WHERE ' + where,
-                           (key, client) if client else (key,)).fetchall()
+                           params).fetchall()
         everything = _rows(log, 'source IN (SELECT source FROM write_log WHERE ' + where + ')',
-                           (key, client) if client else (key,))
+                           params)
     visible = authorized(store, vault, {source for source, _, _ in mine}, audience)
     eligible = {(source, harness) for source, harness, after in mine
                 if source in visible and after in visible[source][3]}
     clients = {harness for _, harness in eligible}
     if client is None and len(clients) > 1:
-        raise ValueError('this session key has rows from several clients; give --client')
+        if clients == {'omp', 'pi'}:
+            client = 'omp'
+        else:
+            raise ValueError('this session key has rows from several clients; give --client')
     client = client or next(iter(clients), None)
     result['client'] = client
+    matched_clients = set(log_clients(client)) if client else set()
     histories = {source: [row for row in everything if row[4] == source] for source in sorted(visible)
-                 if (source, client) in eligible}
+                 if any((source, harness) in eligible for harness in matched_clients)}
     for hashed, history in histories.items():
         path, _, current, revisions = visible[hashed]
-        own = lambda row: row[0] == key and row[1] == client
+        own = lambda row: row[0] == key and row[1] in matched_clients
         note = {'source': path, 'current_sha256': current}
         result['notes'].append(note)
         if not history:
@@ -696,8 +701,8 @@ def turn_write_count(vault, state, client, event, payload, delivery, editor_keys
         sources.update(shell_keys)
         if previous and _has_log(db):
             sources.update(source for (source,) in db.execute(
-                "SELECT DISTINCT source FROM write_log WHERE harness=? AND session=? AND at BETWEEN ? AND ? "
-                "AND kind IN ('cli','refresh')", (*identity, previous[1], now)))
+                "SELECT DISTINCT source FROM write_log WHERE harness IN (?,?) AND session=? AND at BETWEEN ? AND ? "
+                "AND kind IN ('cli','refresh')", (*log_clients(client), key, previous[1], now)))
         db.execute('UPDATE notice_turn SET done=1' + where, identity)
         db.execute('DELETE FROM notice_paths' + where, identity)
         return len(sources)
