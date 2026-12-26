@@ -1420,6 +1420,17 @@ And another link on line 8: [[Components/Auth]].
         self.assertIn('knowledge/active.md', moc)
         self.assertNotIn('Canary', moc)
 
+    def test_only_lines_that_can_hold_a_link_or_code_are_worked_on(self):
+        for index in range(20):
+            (self.vault / f'{index}.md').write_text('# Başlık\n' + 'düz satır\n' * 30, encoding='utf-8')
+        (self.vault / 'links.md').write_text('[[0]] ve `[[yok]]`\n\n[bir](1.md) `[iki](yok.md)`\ndüz\n', encoding='utf-8')
+        with patch.object(linter, '_lines_outside_code', wraps=linter._lines_outside_code) as walks, \
+                patch.object(linter, '_blank_inline_code', wraps=linter._blank_inline_code) as blanked:
+            result = linter.lint_vault(self.vault)
+        self.assertEqual((result['total_links_count'], result['broken_links_count'], result['orphan_count']), (2, 0, 18))
+        # links.md once for each kind of link, and there the two lines with a backtick.
+        self.assertEqual((walks.call_count, blanked.call_count), (2, 4))
+
     def test_markdown_links_ignored_external_anchors_and_code(self):
         (self.vault / "a.md").write_text(
             "# A\n"

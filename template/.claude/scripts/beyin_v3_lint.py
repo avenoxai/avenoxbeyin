@@ -115,7 +115,7 @@ def _lines_outside_code(text, *, blank_inline_code=True):
         if line is None:
             continue
         line = line.replace("\0", " ")
-        if blank_inline_code:
+        if blank_inline_code and "`" in line:
             line = _blank_inline_code(line)
         yield line_idx, line
 
@@ -203,7 +203,7 @@ def extract_wikilinks(text):
         return []
 
     results = []
-    for line_idx, line in _lines_outside_code(text):
+    for line_idx, line in _lines_outside_code(text) if "[[" in text else ():
         for match in WIKILINK_PATTERN.finditer(line):
             raw_inside = match.group(1).strip()
             is_embed = match.group(0).startswith("!")
@@ -257,7 +257,7 @@ def extract_markdown_links(text):
         return []
 
     results = []
-    for line_idx, line in _lines_outside_code(text):
+    for line_idx, line in _lines_outside_code(text) if "](" in text else ():
         for match in MARKDOWN_LINK_PATTERN.finditer(line):
             is_embed = bool(match.group(1))
             display_part = match.group(2).strip()
