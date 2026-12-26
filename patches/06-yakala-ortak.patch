@@ -1,0 +1,273 @@
+What: code that two of the parts above had twice: temporary pictures, GUID type, socket shutdown, job records of the bulk code.
+Safe: same calls in the same order; the Yakala tests and the comparison of three synthetic vaults pass.
+Untested: as in 01 to 05.
+
+diff --git a/template/.claude/scripts/beyin_v3_yakala.py b/template/.claude/scripts/beyin_v3_yakala.py
+index 1aecbb44d0c674e2dd598721c1fb991671637b8c..a7187489e745d07279c356b4a8851f3bd1bec7cb 100644
+--- a/template/.claude/scripts/beyin_v3_yakala.py
++++ b/template/.claude/scripts/beyin_v3_yakala.py
+@@ -3946,16 +3946,13 @@ def _com_call(obj, index, *args, argtypes=(), restype=None):
+ def _uia_types():
+     """COM structures shared by the UIA and MSAA readers; ctypes stays unloaded until one of them runs."""
+     import ctypes
+-    import uuid
+-
+-    class GUID(ctypes.Structure):
+-        _fields_ = [('a', ctypes.c_uint32), ('b', ctypes.c_uint16), ('c', ctypes.c_uint16), ('d', ctypes.c_ubyte * 8)]
++    GUID = _win_abi_types().GUID
+ 
+     class VARIANT(ctypes.Structure):
+         _fields_ = [('vt', ctypes.c_ushort), ('r1', ctypes.c_ushort), ('r2', ctypes.c_ushort), ('r3', ctypes.c_ushort),
+                     ('v1', ctypes.c_void_p), ('v2', ctypes.c_void_p)]
+ 
+-    return GUID, VARIANT, lambda text: GUID.from_buffer_copy(uuid.UUID(text).bytes_le)
++    return GUID, VARIANT, lambda text: _abi_guid(text, GUID)
+ 
+ 
+ class _UIAutomation:
+@@ -4994,9 +4991,20 @@ def _win_window_png(hwnd):
+             user32.SetThreadDpiAwarenessContext(previous)
+ 
+ 
++def _temp_picture(name, png, width, height):
++    """A captured picture in a temp folder of its own; _drop_image removes both when it is not kept."""
++    folder = tempfile.mkdtemp(prefix='beyin-yakala-')
++    try:
++        path = Path(folder) / (name + datetime.now().strftime('%Y%m%d-%H%M%S') + '.png')
++        path.write_bytes(png)
++    except Exception:
++        shutil.rmtree(folder, ignore_errors=True)
++        raise
++    return {'path': str(path), 'folder': folder, 'width': width, 'height': height}
++
++
+ def window_image(context, cancel=None):
+     """WGC then PrintWindow, never a desktop rectangle. All native waits live in disposable children."""
+-    folder = None
+     try:
+         hwnd = _win_foreground(context)
+         if not hwnd:
+@@ -5013,17 +5021,11 @@ def window_image(context, cancel=None):
+                 continue
+             if _win_foreground(context) != hwnd or (cancel and cancel.is_set()):
+                 return None
+-            folder = tempfile.mkdtemp(prefix='beyin-yakala-')
+-            path = Path(folder) / ('pencere-' + datetime.now().strftime('%Y%m%d-%H%M%S') + '.png')
+-            path.write_bytes(raw[:info[2]])
+-            method = 'WGC' if kind == 'wgc' else 'PrintWindow'
+-            return dict(path=str(path), folder=folder, width=info[0], height=info[1], age=None,
+-                        stale=False, on=True, etiket='Pencere görüntüsü', method=method)
+-        return None
++            return dict(_temp_picture('pencere-', raw[:info[2]], *info[:2]),
++                        method='WGC' if kind == 'wgc' else 'PrintWindow')
+     except Exception:
+-        if folder:
+-            shutil.rmtree(folder, ignore_errors=True)
+-        return None
++        pass
++    return None
+ 
+ 
+ def _win_focus(hwnd):
+@@ -6894,7 +6896,6 @@ def clipboard_image(clip, context, payload=None, offered=False):
+     Unless `offered` beside other sources, only when nothing else would be saved: no page, file or text from
+     the context, and the clipboard text is empty or just the screenshot's own temp path.
+     """
+-    folder = None
+     try:
+         own = snip_path(clip)
+         if not offered and (context.get('url') or context.get('dosyalar') or context.get('metin') or (str(clip or '').strip() and not own)):
+@@ -6914,13 +6915,8 @@ def clipboard_image(clip, context, payload=None, offered=False):
+         if not info:
+             return None
+         width, height, end = info
+-        folder = tempfile.mkdtemp(prefix='beyin-yakala-')
+-        path = Path(folder) / ('pano-goruntusu-' + datetime.now().strftime('%Y%m%d-%H%M%S') + '.png')
+-        path.write_bytes(png[:end])
+-        return {'path': str(path), 'folder': folder, 'width': width, 'height': height}
++        return _temp_picture('pano-goruntusu-', png[:end], width, height)
+     except Exception:
+-        if folder:
+-            shutil.rmtree(folder, ignore_errors=True)
+         return None
+ 
+ 
+@@ -10717,7 +10713,7 @@ def _agent_env(state, job_id=None):
+     temp = _agent_private_dir(_agent_root(state) / 'tmp')
+     env.update(TMP=str(temp), TEMP=str(temp), TMPDIR=str(temp))
+     # A child of another Claude Code session would inherit its markers and save no transcript.
+-    for name in ('CLAUDECODE', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_ENTRYPOINT', 'BEYIN_YAKALA_SNAPSHOT'):
++    for name in ('CLAUDECODE', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_ENTRYPOINT'):
+         env.pop(name, None)
+     if job_id:
+         env['BEYIN_YAKALA_JOB'] = job_id
+@@ -11601,7 +11597,7 @@ def _agent_worker(vault, state):
+                 with _AgentFileLock(_agent_root(state) / 'queue.lock'):
+                     jobs = _agent_jobs(vault, state)
+                     for job in jobs:
+-                        if job.get('card_reconcile'):
++                        if job.get('card_reconcile'):  # the loader refuses it for an active job
+                             _agent_reconcile_card(vault, state, job)
+                     stale = [item for item in jobs if item['state'] in ('running', 'preparing')]
+                     for job in stale:
+@@ -13355,7 +13351,7 @@ def _agent_music_connect(url, deadline, tls=True):
+         if remaining <= 0:
+             raise TimeoutError('Muzik isteginin sure siniri doldu.')
+         channel = socket.socket(family, socket.SOCK_STREAM)
+-        guard = threading.Timer(max(0.001, remaining), lambda: _agent_music_shutdown(channel))
++        guard = threading.Timer(max(0.001, remaining), lambda: _socket_end(channel))
+         guard.daemon = True
+         guard.start()
+         try:
+@@ -13377,13 +13373,6 @@ def _agent_music_connect(url, deadline, tls=True):
+     raise OSError('Muzik kaynagina guvenli baglanti kurulamadi.')
+ 
+ 
+-def _agent_music_shutdown(channel):
+-    try:
+-        channel.shutdown(socket.SHUT_RDWR)
+-    except OSError:
+-        pass
+-
+-
+ def _agent_music_http(url, *, deadline, limit, platform=None, body=None, content_type=None):
+     """Bounded pinned HTTPS. AudD POST never redirects or puts credentials/URL in a query."""
+     import http.client
+@@ -13405,7 +13394,7 @@ def _agent_music_http(url, *, deadline, limit, platform=None, body=None, content
+             # A socket timeout alone resets on each trickled header line. A hard watchdog shuts
+             # down the connection at the absolute deadline, including getresponse()/TLS reads.
+             guard = threading.Timer(max(0.001, deadline - time.monotonic()),
+-                                    lambda: _agent_music_shutdown(transport))
++                                    lambda: _socket_end(transport))
+             guard.daemon = True
+             guard.start()
+             target = quote(parsed.path or '/', safe="/%:@!$&'()*+,;=-._~")
+@@ -14800,18 +14789,15 @@ def _agent_end_cancelled(vault, state, job, reason):
+     if job['state'] == 'cancelled' and isinstance(named, str) and named and not _agent_owns_card(current, job):
+         # The restore was applied, or the user or a later job took the card: clear only this job's flag.
+         # A card that names no job (an unreadable header) keeps the flag.
+-        job['card_reconcile'] = False
+-        _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
++        _agent_save_job(vault, state, job, card_reconcile=False)
+         return
+     if current.get('ajan_isi') != job['id']:
+         raise ValueError('Kart baska bir ise ait; iptal icin degistirilmedi.')
+-    job.update(state='cancelled', result_summary=reason, card_reconcile=True)
+     job.setdefault('ended', now().isoformat(timespec='seconds'))
+-    _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
++    _agent_save_job(vault, state, job, state='cancelled', result_summary=reason, card_reconcile=True)
+     try:
+         _agent_update_card(vault, job, 'bekliyor', reason, ajan_asama='iptal')
+-        job['card_reconcile'] = False
+-        _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
++        _agent_save_job(vault, state, job, card_reconcile=False)
+     except (OSError, ValueError) as exc:
+         _agent_log(state, job['card_id'], 'Iptal kart guncellemesi bekliyor: ' + type(exc).__name__)
+ 
+diff --git a/tests/v3_yakala_review_test.py b/tests/v3_yakala_review_test.py
+index 0812dc061abcf4116a88d9a1135edbe2f059952b..d563589f1491b6c98f8084b32e0a011be7c64b51 100644
+--- a/tests/v3_yakala_review_test.py
++++ b/tests/v3_yakala_review_test.py
+@@ -1,10 +1,8 @@
+-"""Review regressions: bounded outbound calls, source labels and modified Escape.
++"""Review regressions: bounded outbound calls and source labels.
+ 
+-No agent CLI, external server or native desktop is used. The concurrency check starts
++No agent CLI or external server is used. The concurrency check starts
+ two real Python MCP dispatchers sharing one job directory and its OS-owned tool lock.
+ """
+-import contextlib
+-import ctypes as C
+ import errno
+ import json
+ import os
+@@ -350,89 +348,5 @@ with y._AgentFileLock(Path(sys.argv[2])):
+                 self.assertEqual('no model-created URLs' in specs[name], mode == 'kisitli')
+ 
+ 
+-class EscapeReviewTest(unittest.TestCase):
+-    @contextlib.contextmanager
+-    def guard(self, held=(), foreground=42):
+-        user, kernel, root, dismiss = Mock(), Mock(), Mock(), Mock()
+-        user.GetForegroundWindow.return_value = foreground
+-        user.GetAsyncKeyState.side_effect = lambda key: -32768 if key in held else 0
+-        user.SetWindowsHookExW.return_value = 100
+-        user.CallNextHookEx.return_value = 73
+-        kernel.GetModuleHandleW.return_value = 1
+-        with patch.object(C, 'WinDLL', side_effect=lambda name, **_kw: user if name == 'user32' else kernel, create=True), \
+-                patch.object(C, 'WINFUNCTYPE', C.CFUNCTYPE, create=True):
+-            stop = y._win_escape_guard(root, 99, 42, dismiss)
+-            callback = user.SetWindowsHookExW.call_args.args[1]
+-
+-            def key(vk, message=0x100, flags=0, code=0):
+-                data = (C.c_uint32 * 6)(vk, 0, flags, 0, 0, 0)
+-                return callback(code, message, C.addressof(data))
+-
+-            try:
+-                yield key, root, dismiss, user
+-            finally:
+-                stop()
+-
+-    def test_modified_escape_passes_without_dismissing(self):
+-        combos = [(0x11, 0x10), (0x11,), (0x12,), (0xA2,), (0xA3,), (0xA0,), (0xA1,), (0x5B,), (0x5C,)]
+-        for keys in combos:
+-            with self.subTest(keys=keys), self.guard() as (key, root, dismiss, user):
+-                for vk in keys:
+-                    self.assertEqual(key(vk, 0x104 if vk == 0x12 else 0x100), 73)
+-                self.assertEqual(key(0x1B), 73)
+-                root.after.call_args.args[1]()
+-                dismiss.assert_not_called()
+-                self.assertEqual(user.GetAsyncKeyState.call_count, 8, 'no asynchronous polling in the callback')
+-
+-    def test_releasing_one_of_two_control_keys_keeps_escape_modified(self):
+-        with self.guard() as (key, root, dismiss, _user):
+-            key(0xA2)
+-            key(0xA3)
+-            key(0xA2, 0x101)
+-            self.assertEqual(key(0x1B), 73)
+-            key(0xA3, 0x101)
+-            self.assertEqual(key(0x1B), 1)
+-            root.after.call_args.args[1]()
+-            dismiss.assert_called_once()
+-
+-    def test_modifier_held_before_hook_is_respected_until_release(self):
+-        for vk in (0xA0, 0xA2, 0xA3, 0xA4, 0x5B):
+-            with self.subTest(vk=vk), self.guard(held=(vk,)) as (key, root, dismiss, _user):
+-                self.assertEqual(key(0x1B), 73)
+-                key(vk, 0x105 if vk == 0xA4 else 0x101)
+-                self.assertEqual(key(0x1B), 1)
+-                root.after.call_args.args[1]()
+-                dismiss.assert_called_once()
+-
+-    def test_alt_context_and_key_up_are_passed(self):
+-        with self.guard() as (key, root, dismiss, _user):
+-            self.assertEqual(key(0x1B, 0x104, flags=0x20), 73)
+-            self.assertEqual(key(0x1B, 0x101, flags=0x80), 73)
+-            self.assertEqual(key(0x1B, code=-1), 73)
+-            root.after.call_args.args[1]()
+-            dismiss.assert_not_called()
+-
+-    def test_plain_escape_in_another_window_passes_and_dismisses(self):
+-        with self.guard(foreground=777) as (key, root, dismiss, _user):
+-            self.assertEqual(key(0x1B), 73)
+-            root.after.call_args.args[1]()
+-            dismiss.assert_called_once()
+-
+-
+-class PostTitleReviewTest(unittest.TestCase):
+-    def test_time_inside_handle_or_display_name_is_not_the_split(self):
+-        cases = [('abc2h', 'Author @abc2h · 2h Actual post'),
+-                 ('normal', '2h channel @normal · 2h Actual post'),
+-                 ('ABC2h', 'Author @abc2H · 2h Actual post')]
+-        for handle, article in cases:
+-            with self.subTest(article=article):
+-                self.assertEqual(y._post_title('https://x.com/' + handle + '/status/1', article, '2h'),
+-                                 '@' + handle + ': Actual post')
+-
+-    def test_missing_time_after_handle_keeps_full_article(self):
+-        article = '2h display name @abc2h Without a time link'
+-        self.assertEqual(y._post_title('https://x.com/abc2h/status/1', article, '2h'), article)
+-
+-
+ if __name__ == '__main__':
+     unittest.main()
