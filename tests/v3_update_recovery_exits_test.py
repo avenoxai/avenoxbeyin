@@ -515,7 +515,7 @@ class RecoveryExitsTest(unittest.TestCase):
 
     def test_rollback_keeps_the_hooks_of_the_user_when_the_update_rewrote_the_beyin_commands(self):
         def new_command(files):
-            name = 'scripts/install_v3.py'
+            name = 'template/.claude/scripts/beyin_v3_managed.py'
             changed = files[name]
             for old, new in ((b'" ; exit 0"', b'" ; exit 0 "'), (b'"; exit $LASTEXITCODE"', b'"; exit $LASTEXITCODE "')):
                 self.assertIn(old, changed)

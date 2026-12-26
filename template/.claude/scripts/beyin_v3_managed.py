@@ -636,6 +636,22 @@ OTHER_HOOKS_NOTE = (
     "Beyin'in kancasını harnesses/antigravity bileşenini hariç tutarak kapatmak.")
 
 
+def hook_words(text):
+    """The words of a hook command, slashes normalized; a quoted shell snippet adds its own words."""
+    text = str(text).replace("\\", "/")
+    try:
+        words = shlex.split(text)
+    except ValueError:
+        words = text.split()
+    for word in list(words):
+        if any(character.isspace() for character in word):
+            try:
+                words.extend(shlex.split(word))
+            except ValueError:
+                words.extend(word.split())
+    return words
+
+
 def _command_words(text):
     """Words of a hook command, slashes normalized; a Windows -EncodedCommand is decoded first
     and a quoted shell snippet (sh -c "...") adds its own words."""
@@ -648,18 +664,49 @@ def _command_words(text):
             return []
         quoted = re.findall(r"'((?:[^']|'')*)'", script)
         return [word.replace("''", "'").replace("\\", "/") for word in quoted] or script.replace("\\", "/").split()
-    text = text.replace("\\", "/")
-    try:
-        words = shlex.split(text)
-    except ValueError:
-        words = text.split()
-    for word in list(words):
-        if any(character.isspace() for character in word):
-            try:
-                words.extend(shlex.split(word))
-            except ValueError:
-                words.extend(word.split())
-    return words
+    return hook_words(text)
+
+
+def hook_commands(argv, guard=False):
+    """The POSIX and Windows command of a hook, run by the client's shell.
+
+    With guard it exits 0 and runs nothing when the script is gone, like the global bridge's command:
+    Python exits 2 on a missing script, and Claude Code and Kiro block every prompt on that code, so a
+    moved vault would refuse its own user. Codex keeps the plain command: a changed one is switched off
+    until each user reviews it again. After a move it runs no hook either, unless the user approves the
+    old commands once more in the new folder."""
+    if any(any(c in str(value) for c in "\n\r\x00") for value in argv):
+        raise ValueError("Newlines or NUL in command paths are unsupported")
+    # The shape beyin_v3_bridge.shell_command writes: once the hook script is gone (a renamed, moved or
+    # deleted vault) the command exits 0 and runs nothing. The interpreter would exit 2 on the missing
+    # file, which a client reads as a hook that blocks the user's message.
+    # Keep a direct form for POSIX shells and Codex's explicit fallback field.
+    portable_argv = [str(value).replace("\\", "/") if os.name == "nt" else str(value) for value in argv]
+    posix = shlex.join(portable_argv)
+    if guard:
+        posix = "test -f " + shlex.quote(portable_argv[1]) + " && exec " + posix + " ; exit 0"
+    # Explicit PowerShell invocation with single-quoted literals inside encoded code.
+    # EncodedCommand prevents cmd.exe metacharacters in paths being evaluated.
+    # PowerShell recognizes typographic single quotes as delimiters too.
+    quote_map = str.maketrans({quote: quote * 2 for quote in "'‘’‚‛"})
+    script = "& " + " ".join("'" + str(value).translate(quote_map) + "'" for value in argv)
+    script += "; exit $LASTEXITCODE"
+    if guard:
+        # Not Test-Path: a cmdlet loads its module first, and this runs before every message.
+        script = "if (-not [IO.File]::Exists('" + str(argv[1]).translate(quote_map) + "')) { exit 0 }; " + script
+    encoded = base64.b64encode(script.encode("utf-16le")).decode()
+    launcher = "powershell.exe"
+    if os.name == "nt":
+        import subprocess
+        windows_root = os.environ.get("SYSTEMROOT") or os.environ.get("WINDIR") or r"C:\Windows"
+        # Claude Code dispatches native Windows hooks through Git Bash. Bash
+        # consumes backslashes in an unquoted C:\... launcher, while the
+        # forward-slash form works in Bash, cmd and PowerShell. User-controlled
+        # Unicode paths stay inside EncodedCommand and never cross that shell.
+        launcher_path = str(Path(windows_root) / "System32/WindowsPowerShell/v1.0/powershell.exe").replace("\\", "/")
+        launcher = subprocess.list2cmdline([launcher_path])
+    windows = launcher + " -NoProfile -NonInteractive -EncodedCommand " + encoded
+    return posix, windows
 
 
 def _handler_texts(handler):

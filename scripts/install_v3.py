@@ -84,6 +84,7 @@ unpaired_block_refusal, features_table = managed.unpaired_block_refusal, managed
 DOTTED_HOOKS, DOTTED_HOOKS_ON = managed.DOTTED_HOOKS, managed.DOTTED_HOOKS_ON
 FEATURES_ADDED, toml_loads, without_bom = managed.FEATURES_ADDED, managed.toml_loads, managed.without_bom
 _remove_kapi = managed.remove_kapi
+commands, hook_words = managed.hook_commands, managed.hook_words
 other_hooks, OTHER_HOOKS_NOTE = managed.other_hooks, managed.OTHER_HOOKS_NOTE
 beyin_registrations, beyin_registrations_in = managed.beyin_registrations, managed.beyin_registrations_in
 # Antigravity PostToolUse tools that write files; mirrors ANTIGRAVITY_EDIT_MATCHER in beyin_v3_hook_main.py (#903).
@@ -525,22 +526,6 @@ EMBEDDED_SKILLS = ((AUDIT_SKILL, AUDIT_SKILL_TEXT), (DATA_PULL_SKILL, DATA_PULL_
 V3_HOOK_RUNNER = ".claude/scripts/beyin_v3_hook.py"
 
 
-def hook_words(text):
-    """The words of a hook command, slashes normalized; a quoted shell snippet adds its own words."""
-    text = str(text).replace("\\", "/")
-    try:
-        words = shlex.split(text)
-    except ValueError:
-        words = text.split()
-    for word in list(words):
-        if any(character.isspace() for character in word):
-            try:
-                words.extend(shlex.split(word))
-            except ValueError:
-                words.extend(word.split())
-    return words
-
-
 def _names_vault(prefix, vault, resolve=True):
     """True when the text before a runner's `.claude/...` names this vault: the project-dir
     variable, a path relative to the project folder, or an absolute path to the vault itself
@@ -691,47 +676,6 @@ def encode(data):
 
 def jbytes(value):
     return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode()
-
-
-def commands(argv, guard=False):
-    """The POSIX and Windows command of a hook, run by the client's shell.
-
-    With guard it exits 0 and runs nothing when the script is gone, like the global bridge's command:
-    Python exits 2 on a missing script, and Claude Code and Kiro block every prompt on that code, so a
-    moved vault would refuse its own user. Codex keeps the plain command: a changed one is switched off
-    until each user reviews it again. After a move it runs no hook either, unless the user approves the
-    old commands once more in the new folder."""
-    if any(any(c in str(value) for c in "\n\r\x00") for value in argv):
-        raise ValueError("Newlines or NUL in command paths are unsupported")
-    # The shape beyin_v3_bridge.shell_command writes: once the hook script is gone (a renamed, moved or
-    # deleted vault) the command exits 0 and runs nothing. The interpreter would exit 2 on the missing
-    # file, which a client reads as a hook that blocks the user's message.
-    # Keep a direct form for POSIX shells and Codex's explicit fallback field.
-    portable_argv = [str(value).replace("\\", "/") if os.name == "nt" else str(value) for value in argv]
-    posix = shlex.join(portable_argv)
-    if guard:
-        posix = "test -f " + shlex.quote(portable_argv[1]) + " && exec " + posix + " ; exit 0"
-    # Explicit PowerShell invocation with single-quoted literals inside encoded code.
-    # EncodedCommand prevents cmd.exe metacharacters in paths being evaluated.
-    # PowerShell recognizes typographic single quotes as delimiters too.
-    quote_map = str.maketrans({quote: quote * 2 for quote in "'‘’‚‛"})
-    script = "& " + " ".join("'" + str(value).translate(quote_map) + "'" for value in argv)
-    script += "; exit $LASTEXITCODE"
-    if guard:
-        # Not Test-Path: a cmdlet loads its module first, and this runs before every message.
-        script = "if (-not [IO.File]::Exists('" + str(argv[1]).translate(quote_map) + "')) { exit 0 }; " + script
-    encoded = base64.b64encode(script.encode("utf-16le")).decode()
-    launcher = "powershell.exe"
-    if os.name == "nt":
-        windows_root = os.environ.get("SYSTEMROOT") or os.environ.get("WINDIR") or r"C:\Windows"
-        # Claude Code dispatches native Windows hooks through Git Bash. Bash
-        # consumes backslashes in an unquoted C:\... launcher, while the
-        # forward-slash form works in Bash, cmd and PowerShell. User-controlled
-        # Unicode paths stay inside EncodedCommand and never cross that shell.
-        launcher_path = str(Path(windows_root) / "System32/WindowsPowerShell/v1.0/powershell.exe").replace("\\", "/")
-        launcher = subprocess.list2cmdline([launcher_path])
-    windows = launcher + " -NoProfile -NonInteractive -EncodedCommand " + encoded
-    return posix, windows
 
 
 def conflict_case(current):

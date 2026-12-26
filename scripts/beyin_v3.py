@@ -1594,29 +1594,9 @@ def antigravity_pointer(state: Path, vault: Path | None = None) -> dict | None:
 
 
 def _hook_commands(argv, guard=False):
-    """Build POSIX and Windows command strings for hook invocations, the same as install_v3.commands."""
-    import shlex
-    if any(any(c in str(value) for c in "\n\r\x00") for value in argv):
-        raise ValueError("Newlines or NUL in command paths are unsupported")
-    portable_argv = [str(value).replace("\\", "/") if os.name == "nt" else str(value) for value in argv]
-    posix = shlex.join(portable_argv)
-    if guard:
-        posix = "test -f " + shlex.quote(portable_argv[1]) + " && exec " + posix + " ; exit 0"
-    # PowerShell recognizes typographic single quotes as delimiters too.
-    quote_map = str.maketrans({quote: quote * 2 for quote in "'‘’‚‛"})
-    script = "& " + " ".join("'" + str(value).translate(quote_map) + "'" for value in argv)
-    script += "; exit $LASTEXITCODE"
-    if guard:
-        # Not Test-Path: a cmdlet loads its module first, and this runs before every message.
-        script = "if (-not [IO.File]::Exists('" + str(argv[1]).translate(quote_map) + "')) { exit 0 }; " + script
-    encoded = base64.b64encode(script.encode("utf-16le")).decode()
-    launcher = "powershell.exe"
-    if os.name == "nt":
-        windows_root = os.environ.get("SYSTEMROOT") or os.environ.get("WINDIR") or r"C:\Windows"
-        launcher_path = str(Path(windows_root) / "System32/WindowsPowerShell/v1.0/powershell.exe").replace("\\", "/")
-        launcher = subprocess.list2cmdline([launcher_path])
-    windows = launcher + " -NoProfile -NonInteractive -EncodedCommand " + encoded
-    return posix, windows
+    _ensure_scripts_path()
+    from beyin_v3_managed import hook_commands
+    return hook_commands(argv, guard)
 
 
 def _local_hook_file(root, path):

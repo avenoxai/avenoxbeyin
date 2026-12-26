@@ -209,7 +209,10 @@ class SharedTextTest(unittest.TestCase):
     def test_hook_reconcile_and_the_installer_write_one_command(self):
         cli, installer = load('birlikte_cli', ROOT / 'scripts/beyin_v3.py'), load('birlikte_kurucu', ROOT / 'scripts/install_v3.py')
         for argv in (['/opt/py 3/python3', "/tmp/Ali'nin Kasası’/h.py", '--vault', "/tmp/ş 'x"], [r'C:\Py\python.exe', r'C:\Ali B\h.py']):
-            self.assertEqual(cli._hook_commands(argv), installer.commands(argv))
+            for guard in (False, True):
+                self.assertEqual(cli._hook_commands(argv, guard), installer.commands(argv, guard))
+        # one text for both
+        self.assertIs(installer.commands, installer.managed.hook_commands)
 
     def test_every_fix_sync_asks_for_has_a_turkish_text(self):
         entry, sync = load('birlikte_giris', ROOT / 'scripts/beyin_entry.py'), load('birlikte_sync', SCRIPTS / 'beyin_v3_sync.py')
