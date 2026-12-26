@@ -173,6 +173,9 @@ import beyin_v3_jev as advisor
 hook.HOOK_BUDGET = hook.SYNC_WAIT = 60
 auto_context = advisor.auto_context
 advisor.auto_context = lambda *args, **kwargs: auto_context(*args, **dict(kwargs, timeout_cap=60))
+# The provider's own limit (8 s for Laya) also runs while the hook checks its sources, before anything is sent.
+load_config = advisor.client.load_config
+advisor.client.load_config = lambda *args, **kwargs: dict(load_config(*args, **kwargs), timeout=60.0)
 sys.argv[0] = {str(hook)!r}
 hook.run_installed()
 ''', encoding='utf-8')
