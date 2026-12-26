@@ -80,8 +80,8 @@ WRITE_LOG_ENV = {
     "opencode": "OPENCODE_SESSION_ID",
 }
 NOTE_JSON_COMMANDS = ("note-read", "note-edit", "homepage-create")
-HOOK_CLIENTS = ("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi")
-RECEIPT_HARNESSES = HOOK_CLIENTS + ("dsh", "openbot")
+RECEIPT_HARNESSES = ("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi", "dsh", "openbot")
+HOOK_CLIENTS = tuple(name for name in RECEIPT_HARNESSES if name not in ("dsh", "openbot"))
 # Commands that add caller-supplied content to the vault: run from a folder outside it while secret_filter
 # is off, they are refused when their input holds a recognized secret (refuse_outside_secret).
 OUTSIDE_SECRET_COMMANDS = SOURCE_WRITE_COMMANDS + ("receipt", "checkpoint", "chat-trace", "mutation-queue", "observation")
