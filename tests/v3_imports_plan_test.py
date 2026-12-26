@@ -459,6 +459,79 @@ class HostileTreeTest(Base):
         self.assertEqual([item['path'] for item in result['files']], ['SKILL.md'])
         self.assertEqual(result['importable'], False)
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows NTFS junction')
+    def test_windows_junction_is_not_followed(self):
+        import subprocess
+
+        source = write(self.base / 'junction-skill', {'SKILL.md': skill_md()})
+        outside = write(self.base / 'junction-outside', {'secret.txt': TEXT_MARK})
+        link = source / 'link'
+        created = subprocess.run(['cmd', '/c', 'mklink', '/J', str(link), str(outside)],
+                                 capture_output=True, text=True)
+        self.assertEqual(created.returncode, 0, created.stdout + created.stderr)
+        self.addCleanup(lambda: link.exists() and os.rmdir(link))
+        result, codes = self.review(source)
+        self.assertEqual(codes, {'symlink'})
+        self.assertEqual([item['path'] for item in result['files']], ['SKILL.md'])
+        self.assertIs(result['importable'], False)
+        self.assertIsNone(result['tree_sha256'])
+
+    def test_reparse_point_is_treated_as_symlink(self):
+        source = write(self.base / 'reparse-skill', {'SKILL.md': skill_md()})
+        outside = write(self.base / 'reparse-outside', {'secret.txt': TEXT_MARK})
+        reparse_path = source / 'link'
+        reparse_path.mkdir()
+        write(reparse_path, {'secret.txt': TEXT_MARK})
+        real_lstat = imports._lstat
+        real_scandir = os.scandir
+
+        class _ReparseStat:
+            def __init__(self, wrapped):
+                self._wrapped = wrapped
+                self.st_reparse_tag = 0xA0000003
+
+            def __getattr__(self, attr):
+                return getattr(self._wrapped, attr)
+
+        class _ReparseEntry:
+            def __init__(self, wrapped):
+                self._wrapped = wrapped
+
+            def stat(self, *, follow_symlinks=True):
+                info = self._wrapped.stat(follow_symlinks=follow_symlinks)
+                return info if follow_symlinks else _ReparseStat(info)
+
+            def __getattr__(self, attr):
+                return getattr(self._wrapped, attr)
+
+        class _ScandirCtx:
+            def __init__(self, ctx):
+                self._ctx = ctx
+
+            def __enter__(self):
+                entries = self._ctx.__enter__()
+                for entry in entries:
+                    yield _ReparseEntry(entry) if Path(entry.path) == reparse_path else entry
+
+            def __exit__(self, *exc):
+                return self._ctx.__exit__(*exc)
+
+        def fake_lstat(path):
+            info = real_lstat(path)
+            return _ReparseStat(info) if info and Path(path) == reparse_path else info
+
+        def fake_scandir(folder):
+            return _ScandirCtx(real_scandir(folder))
+
+        with mock.patch.object(imports, '_lstat', side_effect=fake_lstat), \
+                mock.patch.object(imports.os, 'scandir', side_effect=fake_scandir):
+            result, codes = self.review(source)
+        self.assertEqual(codes, {'symlink'})
+        self.assertEqual([item['path'] for item in result['files']], ['SKILL.md'])
+        self.assertIs(result['importable'], False)
+        self.assertIsNone(result['tree_sha256'])
+        self.assertTrue((outside / 'secret.txt').is_file())
+
 
 class NamesTest(Base):
     """E1 and D1: every shown name is visible characters only, bounded, and odd when changed."""

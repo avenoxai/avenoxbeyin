@@ -95,6 +95,11 @@ def _lstat(path):
         return None
 
 
+def _is_link(info):
+    """A symlink or a Windows reparse point (e.g. NTFS junction)."""
+    return bool(info) and (stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0)))
+
+
 def _open(path, expect=None):
     """A regular file for reading; not through a final symlink, and the same file lstat saw (expect)."""
     flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0)
@@ -131,7 +136,7 @@ def _walk(source, unreadable):
                     if len(found) >= MAX_ENTRIES:
                         raise _Cut()
                     found.append(Path(entry.path))
-                    if entry.is_dir(follow_symlinks=False):
+                    if entry.is_dir(follow_symlinks=False) and not _is_link(entry.stat(follow_symlinks=False)):
                         if depth + 1 > MAX_DEPTH:
                             raise _Cut()
                         stack.append((Path(entry.path), depth + 1))
@@ -299,7 +304,7 @@ def _review(source, name, vault):
                          (('frontmatter', not filled), ('frontmatter_capability', capability)) if hit]
         except OSError:
             pass  # reported as unreadable by the walk below
-    elif not (info and stat.S_ISLNK(info.st_mode)):
+    elif not _is_link(info):
         findings.append({'code': 'missing_skill_md', 'path': None})
     unreadable, entries = [], []
     if is_dir:
@@ -315,7 +320,7 @@ def _review(source, name, vault):
         if odd:
             findings.append({'code': 'odd_path', 'path': shown})
         info = _lstat(path)
-        if info and stat.S_ISLNK(info.st_mode):
+        if _is_link(info):
             findings.append({'code': 'symlink', 'path': shown})
             continue
         if info and stat.S_ISDIR(info.st_mode):
