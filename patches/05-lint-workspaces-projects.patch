@@ -1,0 +1,1497 @@
+What: lint, workspaces and projects say the same with fewer lines: one link splitter, one refusal, one query match, one CLI answer.
+Safe: old and new gave equal results, errors, warnings and files in the differential runs, the synthetic vaults and the tests.
+Untested: Windows and macOS were not run here; the changed code has no platform branch of its own.
+
+diff --git a/template/.claude/scripts/beyin_v3_lint.py b/template/.claude/scripts/beyin_v3_lint.py
+--- a/template/.claude/scripts/beyin_v3_lint.py
++++ b/template/.claude/scripts/beyin_v3_lint.py
+@@ -1,9 +1,4 @@
+-"""Obsidian-Native Knowledge Organization & Lint (RFC #368 P0-E).
+-
+-ReDoS-safe wikilink parser, vault link linting (broken links, orphans),
+-backlink graph analysis, and human-friendly MOC (Maps of Content) generation.
+-Pure stdlib, zero external dependencies.
+-"""
++"""Vault lint (broken links, orphans, link graph) and Maps of Content (MOC). Standard library only."""
+ from collections import defaultdict
+ import codecs
+ import hashlib
+@@ -27,8 +22,7 @@
+             before_replace(path)
+         atomic(path, data)
+ 
+-# ReDoS-safe wikilink pattern: bounded character class prevents catastrophic backtracking.
+-# Matches [[target]], [[target|display]], [[target#heading]], [[target#heading|display]], and embeds ![[...]]
++# [[target#heading|display]] and ![[embed]]; the bounded class prevents catastrophic backtracking.
+ WIKILINK_PATTERN = re.compile(r"!?\[\[([^\[\]\r\n]{1,500})\]\]")
+ 
+ EXCLUDED_DIR_NAMES = {
+@@ -195,44 +189,24 @@
+ 
+ 
+ def extract_wikilinks(text):
+-    """Extract all wikilinks from markdown text safely.
+-
+-    Returns list of dicts: target, heading, display, is_embed, raw, line.
+-    """
+-    if not isinstance(text, str) or not text:
++    """The wikilinks of a Markdown text: dicts with raw, file_target, heading, display, is_embed, line."""
++    if not isinstance(text, str):
+         return []
+ 
+     results = []
+     for line_idx, line in _lines_outside_code(text):
+         for match in WIKILINK_PATTERN.finditer(line):
+-            raw_inside = match.group(1).strip()
+-            is_embed = match.group(0).startswith("!")
+-
+-            # Split display text: [[target|display]]
+-            if "|" in raw_inside:
+-                target_part, display_part = raw_inside.split("|", 1)
++            target, alias, display = match.group(1).strip().partition("|")
++            if alias:
+                 # A table row escapes the alias pipe as \| ([[note#heading\|alias]]), as Obsidian writes it.
+-                target_part = target_part.removesuffix("\\").strip()
+-                display_part = display_part.strip()
+-            else:
+-                target_part = raw_inside
+-                display_part = None
+-
+-            # Split heading: [[target#heading]]
+-            if "#" in target_part:
+-                file_target, heading_part = target_part.split("#", 1)
+-                file_target = file_target.strip()
+-                heading_part = heading_part.strip()
+-            else:
+-                file_target = target_part
+-                heading_part = None
+-
++                target = target.removesuffix("\\").strip()
++            file_target, fragment, heading = target.partition("#")
+             results.append({
+                 "raw": match.group(0),
+-                "file_target": file_target,
+-                "heading": heading_part,
+-                "display": display_part,
+-                "is_embed": is_embed,
++                "file_target": file_target.strip(),
++                "heading": heading.strip() if fragment else None,
++                "display": display.strip() if alias else None,
++                "is_embed": match.group(0).startswith("!"),
+                 "line": line_idx,
+             })
+     return results
+@@ -249,65 +223,38 @@
+ 
+ 
+ def extract_markdown_links(text):
+-    """Extract all local markdown links from text safely.
+-
+-    Returns list of dicts: file_target, heading, display, is_embed, raw, line.
+-    """
+-    if not isinstance(text, str) or not text:
++    """The local Markdown links of a text, as extract_wikilinks returns them; no URLs, no bare #anchors."""
++    if not isinstance(text, str):
+         return []
+ 
+     results = []
+     for line_idx, line in _lines_outside_code(text):
+         for match in MARKDOWN_LINK_PATTERN.finditer(line):
+-            is_embed = bool(match.group(1))
+-            display_part = match.group(2).strip()
+             if match.group(3) is not None:
+-                # <...> may hold spaces and parentheses; a title may follow the closing >.
+-                raw_target = match.group(3).strip()
++                target = match.group(3).strip()
+             else:
+-                raw_target = match.group(4).strip()
++                target = match.group(4).strip()
+                 # An unclosed <draft.md is not a destination in CommonMark (an unfinished edit).
+-                if raw_target.startswith("<"):
++                if target.startswith("<"):
+                     continue
+                 # Trim title attribute if present (e.g. target.md "title")
+-                parts = raw_target.split(None, 1)
+-                if len(parts) == 2 and (parts[1].startswith('"') or parts[1].startswith("'") or parts[1].startswith("(")):
+-                    raw_target = parts[0]
+-
+-            if not raw_target:
+-                continue
+-
+-            # Ignore pure anchor-only links (#section)
+-            if raw_target.startswith("#"):
+-                continue
+-
+-            # Ignore external URLs (http://, https://, mailto:, ftp:, etc., i.e. ^[a-zA-Z][a-zA-Z0-9+.-]*: schemes)
+-            if raw_target.startswith("//") or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", raw_target):
+-                continue
+-
+-            # Separate #heading fragment if present
+-            if "#" in raw_target:
+-                file_target, heading_part = raw_target.split("#", 1)
+-                file_target = file_target.strip()
+-                heading_part = urllib.parse.unquote(heading_part.strip())
+-            else:
+-                file_target = raw_target
+-                heading_part = None
+-
++                parts = target.split(None, 1)
++                if len(parts) == 2 and parts[1].startswith(('"', "'", "(")):
++                    target = parts[0]
++            if not target or target.startswith(("#", "//")) or re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", target):
++                continue
++
++            file_target, fragment, heading = target.partition("#")
+             # Strip the URI query before unquoting so %3F remains part of the filename.
+-            file_target = file_target.partition("?")[0]
++            file_target = file_target.strip().partition("?")[0]
+             if not file_target:
+                 continue
+-
+-            # URL-unquote %20 etc. safely
+-            file_target = urllib.parse.unquote(file_target)
+-
+             results.append({
+                 "raw": match.group(0),
+-                "file_target": file_target,
+-                "heading": heading_part,
+-                "display": display_part,
+-                "is_embed": is_embed,
++                "file_target": urllib.parse.unquote(file_target),
++                "heading": urllib.parse.unquote(heading.strip()) if fragment else None,
++                "display": match.group(2).strip(),
++                "is_embed": bool(match.group(1)),
+                 "line": line_idx,
+             })
+     return results
+@@ -432,18 +379,11 @@
+             if f.startswith("."):
+                 continue
+             full_path = Path(root) / f
++            rel_path = full_path.relative_to(vault_root).as_posix()
+             if not f.lower().endswith(".md"):
+                 # Images, PDFs and other attachments: Obsidian finds them by name anywhere.
+-                try:
+-                    rel_path = full_path.relative_to(vault_root).as_posix()
+-                except ValueError:
+-                    continue
+                 if not full_path.is_symlink():
+                     (withheld_attachments if _withheld_path(rel_path) else attachments)[_norm_key(f)].append(rel_path)
+-                continue
+-            try:
+-                rel_path = full_path.relative_to(vault_root).as_posix()
+-            except ValueError:
+                 continue
+             if f.casefold() in EXCLUDED_FILE_NAMES:
+                 # Never read here, but a link to an existing AGENTS.md or Codex.md is not broken.
+@@ -462,8 +402,8 @@
+                 record['id'] = 'md-' + _hash(rel_path)[:24]
+             records.append(record)
+ 
+-    # A trusted replacement retires its target even when the replacement belongs to another
+-    # scope or is private (#201). Only the resulting eligibility is exposed to the reader.
++    # A trusted replacement retires its target even when it belongs to another scope or is private;
++    # only the resulting eligibility is exposed to the reader.
+     from beyin_v3 import resolve_supersedes
+     candidates = [r for r in records if r.get("generated") is not True and r.get("kind") != "receipt"]
+     retired = resolve_supersedes(candidates)[0]
+@@ -493,12 +433,7 @@
+ 
+ 
+ def _receipt_targets(vault_root):
+-    """Receipt files a generated view may link to by their exact vault path.
+-
+-    Receipts stay out of the scan (they are engine records, not notes to lint), but the
+-    daily and outcomes views link every entry as [[receipts/<sha256>.md]]: those links
+-    resolve when the file exists. Only names are listed; no receipt is read here.
+-    """
++    """Receipt files by name, never read: generated views link them as [[receipts/<sha256>.md]]."""
+     receipts = Path(vault_root) / "receipts"
+     if receipts.is_symlink() or not receipts.is_dir():
+         return {}
+@@ -536,68 +471,45 @@
+ 
+ 
+ def resolve_wikilink(vault_root, link_target, source_file=None, vault_index=None):
+-    """Resolve a wikilink target to a vault-relative path.
+-
+-    Supports exact path, parent-relative path, and Obsidian-style basename lookup.
+-    Fallbacks retain their original choice and report the size of the candidate set.
++    """Resolve a wikilink target to a vault-relative path: exact, relative to its note, then by name.
++
++    The lookup by name keeps the first match and reports how many there were.
+     """
+     if vault_index is None:
+         vault_index = build_vault_index(vault_root)
+ 
++    # [[#Heading]] points into its own note.
++    if not link_target:
++        return {"exists": bool(source_file), "resolved_path": source_file or None, "is_internal": True}
++
+     by_rel = vault_index.get("by_rel", {})
+-    by_basename = vault_index.get("by_basename", {})
+-
+-    # 1. Internal link within same file: [[#Heading]]
+-    if not link_target:
+-        if source_file:
+-            return {"exists": True, "resolved_path": source_file, "is_internal": True}
+-        return {"exists": False, "resolved_path": None, "is_internal": True}
+-
++    receipts = vault_index.get("receipts", {})
+     norm_target = link_target.replace("\\", "/").strip().strip("/")
+-    target_has_ext = norm_target.lower().endswith(".md")
+-    target_with_ext = norm_target if target_has_ext else f"{norm_target}.md"
+     # Only ".md" is a note extension: "Sürüm v1.2" is the note "Sürüm v1.2.md" and
+     # "diagram.png" is never the note "diagram.md".
+-    target_stem = posixpath.basename(target_with_ext)[:-3]
+-
+-    # 2. Check exact relative path from vault root
+-    k_ext = _norm_key(target_with_ext)
+-    if k_ext in by_rel:
+-        return {"exists": True, "resolved_path": by_rel[k_ext]}
+-    receipts = vault_index.get("receipts", {})
+-    if k_ext in receipts:
+-        return {"exists": True, "resolved_path": receipts[k_ext]}
+-
+-    # 3. Check relative to source_file parent folder if source_file provided ("./x" from a root note too)
++    target_with_ext = norm_target if norm_target.lower().endswith(".md") else f"{norm_target}.md"
++
++    key = _norm_key(target_with_ext)
++    if key in by_rel:
++        return {"exists": True, "resolved_path": by_rel[key]}
++    if key in receipts:
++        return {"exists": True, "resolved_path": receipts[key]}
+     if source_file:
+-        source_parent = Path(source_file).parent.as_posix()
+-        base = "" if source_parent in ("", ".") else source_parent + "/"
+-        candidate_rel = posixpath.normpath(base + target_with_ext)
+-        k_cand = _norm_key(candidate_rel)
+-        if k_cand in by_rel:
+-            return {"exists": True, "resolved_path": by_rel[k_cand]}
+-
+-    if "/" in norm_target:
++        beside = _norm_key(posixpath.normpath(posixpath.join(posixpath.dirname(source_file), target_with_ext)))
++        if beside in by_rel:
++            return {"exists": True, "resolved_path": by_rel[beside]}
++
++    candidates = vault_index.get("by_basename", {}).get(_norm_key(posixpath.basename(target_with_ext)[:-3]), [])
++    if norm_target.startswith(("./", "../")):
++        candidates = []  # relative only
++    elif "/" in norm_target:
+         # Obsidian resolves a partial path by its ending ("kavramlar/temel" ->
+         # "knowledge/kavramlar/temel.md"), never by the file name alone, so a
+-        # missing "missing/note" stays broken. "./" and "../" stay relative only.
+-        if norm_target.startswith(("./", "../")):
+-            return {"exists": False, "resolved_path": None}
+-        suffix = "/" + _norm_key(target_with_ext)
+-        matches = sorted((path for path in by_basename.get(_norm_key(target_stem), [])
+-                          if ("/" + _norm_key(path)).endswith(suffix)),
+-                         key=lambda path: (path.count("/"), path))
+-        if matches:
+-            return {"exists": True, "resolved_path": matches[0], "candidate_count": len(matches)}
+-        return {"exists": False, "resolved_path": None}
+-
+-    # 4. Check basename lookup (Obsidian standard shortest path)
+-    k_stem = _norm_key(target_stem)
+-    if k_stem in by_basename:
+-        candidates = by_basename[k_stem]
+-        if candidates:
+-            return {"exists": True, "resolved_path": candidates[0], "candidate_count": len(candidates)}
+-
++        # missing "missing/note" stays broken.
++        candidates = sorted((path for path in candidates if ("/" + _norm_key(path)).endswith("/" + key)),
++                            key=lambda path: (path.count("/"), path))
++    if candidates:
++        return {"exists": True, "resolved_path": candidates[0], "candidate_count": len(candidates)}
+     return {"exists": False, "resolved_path": None}
+ 
+ 
+@@ -631,9 +543,8 @@
+     outgoing_links = defaultdict(set)
+     incoming_links = defaultdict(set)
+     all_extracted_count = 0
+-    # One read and one parse per target and run: [text, headings, anchors, block ids, heading paths],
+-    # or None when unreadable.
+-    # Re-parsing per link made many links to one large note cost links x target size.
++    # One read and one parse per target and run, however many links it has:
++    # [text, headings, anchors, block ids, heading paths], or None when unreadable.
+     target_headings = {}
+ 
+     def has_heading(resolved_path, heading, markdown):
+@@ -670,14 +581,22 @@
+             entry[2] = _heading_anchors(entry[0])
+         return unicodedata.normalize('NFC', heading).lower() in entry[2]
+ 
++    def report_broken(source, link, kind):
++        if source in target_set:
++            broken_links.append({
++                "source": source,
++                "line": link["line"],
++                "target": link["file_target"][:MAX_RAW_LINK_CHARS],
++                "raw": link["raw"][:MAX_RAW_LINK_CHARS],
++                "type": kind,
++            })
++
+     for rel_path in all_files:
+-        full_path = vault_root / rel_path
+         try:
+-            content = full_path.read_text(encoding="utf-8-sig")
++            content = (vault_root / rel_path).read_text(encoding="utf-8-sig")
+         except (OSError, UnicodeError):
+-            # The index admitted this source. Losing it before link extraction
+-            # makes the report incomplete, not clean. Do not expose the path or
+-            # exception text (which can contain private note bytes).
++            # Without this source the report is incomplete, not clean. The path and the
++            # exception text (which can hold private note bytes) are not exposed.
+             raise OSError('lint source read failed') from None
+ 
+         wikilinks = extract_wikilinks(content)
+@@ -721,13 +640,7 @@
+                                    resolve_wikilink(vault_root, file_target, rel_path, withheld_index)["exists"]):
+                     withheld_count += int(rel_path in target_set)
+                 elif not exists:
+-                    broken_links.append({
+-                        "source": rel_path,
+-                        "line": link["line"],
+-                        "target": file_target[:MAX_RAW_LINK_CHARS],
+-                        "raw": link["raw"][:MAX_RAW_LINK_CHARS],
+-                        "type": "embed" if link["is_embed"] else link_type,
+-                    })
++                    report_broken(rel_path, link, "embed" if link["is_embed"] else link_type)
+                 continue
+ 
+             public_target = res["exists"]
+@@ -740,19 +653,10 @@
+                 resolved = res["resolved_path"]
+                 outgoing_links[rel_path].add(resolved)
+                 incoming_links[resolved].add(rel_path)
++            elif link_type == "wikilink" and not public_target and resolve_wikilink(vault_root, file_target, rel_path, withheld_index)["exists"]:
++                withheld_count += int(rel_path in target_set)
+             else:
+-                if link_type == "wikilink" and not public_target and resolve_wikilink(vault_root, file_target, rel_path, withheld_index)["exists"]:
+-                    withheld_count += int(rel_path in target_set)
+-                else:
+-                    broken_links.append({
+-                        "source": rel_path,
+-                        "line": link["line"],
+-                        "target": file_target[:MAX_RAW_LINK_CHARS],
+-                        "raw": link["raw"][:MAX_RAW_LINK_CHARS],
+-                        "type": link_type,
+-                    })
+-
+-    broken_links = [link for link in broken_links if link["source"] in target_set]
++                report_broken(rel_path, link, link_type)
+ 
+     # Keep excluded notes in the graph, but omit their orphan/unlinked findings.
+     from beyin_v3_index import applied_keys, exclusions, root_applied_keys, root_keys
+@@ -773,17 +677,9 @@
+ 
+     classification_files = [path for path in target_files if classified(path)]
+ 
+-    # Identify orphans (no incoming and no outgoing)
+-    orphans = []
+-    for f in classification_files:
+-        if len(outgoing_links[f]) == 0 and len(incoming_links[f]) == 0:
+-            orphans.append(f)
+-
+-    # Identify unlinked notes (has outgoing but no incoming)
+-    unlinked = []
+-    for f in classification_files:
+-        if len(incoming_links[f]) == 0 and f not in orphans:
+-            unlinked.append(f)
++    # An orphan has no link at all; an unlinked note links out, but nothing links to it.
++    orphans = [f for f in classification_files if not incoming_links[f] and not outgoing_links[f]]
++    unlinked = [f for f in classification_files if not incoming_links[f] and outgoing_links[f]]
+ 
+     lists = {"broken_links": broken_links, "ambiguous_links": ambiguous_links,
+              "orphans": sorted(orphans), "unlinked": sorted(unlinked)}
+@@ -867,9 +763,8 @@
+     """The MOC file changed outside this command; nothing of the user's text was replaced."""
+ 
+ 
+-# A wikilink cannot carry these in its target: brackets and "|" end or split it, "#" and
+-# "^" start a heading or block reference, and a line break or the MOC markers would break
+-# the generated block itself. Obsidian refuses such names for the same reason.
++# A wikilink target cannot hold these: they end or split it, start a heading or block reference,
++# or break the generated block itself.
+ _UNLINKABLE_PATH = re.compile(r"[\[\]|#^\x00-\x1f\x7f\x85\u2028\u2029]")
+ 
+ 
+@@ -888,11 +783,7 @@
+ 
+ 
+ def _moc_reader(metadata, relative, scopes):
+-    """(scope, visibility rank) of the MOC exactly as retrieval will gate it.
+-
+-    retrieval delivers a record to an explicit --project only inside its scope
+-    (beyin_v3.record_scope) and to an audience only by its visibility.
+-    """
++    """(scope, visibility rank) of the MOC exactly as retrieval will gate it."""
+     from beyin_v3 import record_scope
+     project = metadata.get("project")
+     if project is not None and not isinstance(project, str):
+@@ -918,13 +809,6 @@
+     return None
+ 
+ 
+-def _plain_folder_parts(vault_root, folder_path):
+-    relative = folder_path.relative_to(vault_root)
+-    for part in relative.parts:
+-        if part.startswith(".") or part.casefold() in EXCLUDED_DIR_NAMES:
+-            raise ValueError("MOC folder must be a regular note folder")
+-
+-
+ def _moc_name(moc_filename):
+     from beyin_v3_companion import NAMES as COMPANION_NAMES
+     name = moc_filename if isinstance(moc_filename, str) else ""
+@@ -939,15 +823,11 @@
+ 
+ 
+ def _display_name(text):
+-    """'iş-planı' -> 'İş planı': only the first letter is raised, with Turkish i rules.
+-
+-    str.title() turns 'KİŞİSEL' into 'Ki̇şi̇sel' and 'iş' into 'Iş'.
+-    """
++    """'iş-planı' -> 'İş planı': only the first letter is raised, with Turkish i rules."""
+     text = text.replace("-", " ")
+-    if not text:
+-        return text
+-    first = {"i": "İ", "ı": "I"}.get(text[0], text[0].upper())
+-    return (first if len(first) == 1 else text[0]) + text[1:]
++    letter = text[:1]
++    first = {"i": "İ", "ı": "I"}.get(letter, letter.upper())
++    return (first if len(first) == 1 else letter) + text[1:]
+ 
+ 
+ def _snapshot(path):
+@@ -966,14 +846,9 @@
+ def _read_held(fd):
+     """((mtime, size), bytes) of the file behind an open descriptor."""
+     after = os.fstat(fd)
+-    os.lseek(fd, 0, os.SEEK_SET)
+-    chunks = []
+-    while True:
+-        chunk = os.read(fd, 1 << 16)
+-        if not chunk:
+-            break
+-        chunks.append(chunk)
+-    return (after.st_mtime_ns, after.st_size), b"".join(chunks)
++    with open(fd, "rb", closefd=False) as handle:
++        handle.seek(0)
++        return (after.st_mtime_ns, after.st_size), handle.read()
+ 
+ 
+ def _replace_if_unchanged(path, data, expected):
+@@ -1045,13 +920,12 @@
+ 
+ 
+ def generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
+-    from types import SimpleNamespace
+-    from beyin_v3_notes import locked
+-    with locked(SimpleNamespace(root=Path(vault_root).resolve())):
++    from beyin_v3_notes import vault_locked
++    with vault_locked(vault_root):
+         return _generate_moc(vault_root, target_folder, moc_filename)
+ 
+ 
+-def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
++def _generate_moc(vault_root, target_folder, moc_filename):
+     """Generate or update an Obsidian Map of Content (MOC) note.
+ 
+     Only a file this command created, or one carrying exactly one marker pair, is
+@@ -1063,7 +937,9 @@
+         raise ValueError("MOC folder must remain inside the vault")
+     if not folder_path.is_dir():
+         raise ValueError(f"target folder not found in vault: {target_folder}")
+-    _plain_folder_parts(vault_root, folder_path)
++    for part in folder_path.relative_to(vault_root).parts:
++        if part.startswith(".") or part.casefold() in EXCLUDED_DIR_NAMES:
++            raise ValueError("MOC folder must be a regular note folder")
+ 
+     moc_path = folder_path / _moc_name(moc_filename)
+     # realpath, not resolve(): a looping link raises RuntimeError there on Python 3.11/3.12.
+@@ -1072,8 +948,7 @@
+         raise ValueError("MOC output must remain inside the vault")
+     moc_rel = moc_path.relative_to(vault_root).as_posix()
+ 
+-    # One snapshot: the MOC's own scope and visibility, the marker check and the final
+-    # replace all use exactly these bytes.
++    # The MOC's own scope and visibility, the marker check and the final replace use one snapshot.
+     from beyin_v3 import read_project_scopes
+     from beyin_v3_sync import parse
+     scopes = read_project_scopes(vault_root) or {"folders": [], "shared_unscoped": False}
+@@ -1117,7 +992,7 @@
+             if not f.lower().endswith(".md") or f.startswith("."):
+                 continue
+             f_path = Path(root) / f
+-            if f_path == moc_path or os.path.realpath(f_path) == moc_real:
++            if os.path.realpath(f_path) == moc_real:
+                 continue
+             note = _note_metadata(vault_root, f_path, include_content=True)
+             if note is None:
+@@ -1139,39 +1014,21 @@
+             if _unlinkable_path(rel_to_vault):
+                 skipped["unlinkable"] += 1
+                 continue
+-            rel_to_folder = f_path.relative_to(folder_path).as_posix()
+             title = _link_title(_note_title(f_path.stem, metadata, body, content), f_path.stem)
+-
+-            category = Path(rel_to_folder).parent.as_posix()
+-            if category == ".":
+-                category = "Genel"
+-            else:
+-                category = _display_name(category)
+-
+-            notes_by_category[category].append({
+-                "rel_path": rel_to_vault,
+-                "title": title,
+-                "stem": f_path.stem,
+-            })
+-
+-    # Sort categories and notes
+-    generated_lines = []
+-    generated_lines.append(f"{MOC_START_MARKER}")
+-    total_notes = 0
+-
++            folder = f_path.relative_to(folder_path).parent.as_posix()
++            category = "Genel" if folder == "." else _display_name(folder)
++            notes_by_category[category].append((title, rel_to_vault))
++
++    generated_lines = [MOC_START_MARKER]
+     if not notes_by_category:
+         generated_lines.append("_Bu klasörde henüz indekslenecek not bulunmuyor._")
+-    else:
+-        for cat in sorted(notes_by_category, key=lambda name: (turkish_order(name), name)):
+-            cat_notes = sorted(notes_by_category[cat], key=lambda x: (turkish_order(x["title"]), x["rel_path"]))
+-            generated_lines.append(f"### {cat}")
+-            for n in cat_notes:
+-                generated_lines.append(f"- [[{n['rel_path']}|{n['title']}]]")
+-                total_notes += 1
+-            generated_lines.append("")
+-
+-    generated_lines.append(f"{MOC_END_MARKER}")
+-    generated_block = "\n".join(generated_lines).strip()
++    for category in sorted(notes_by_category, key=lambda name: (turkish_order(name), name)):
++        generated_lines.append(f"### {category}")
++        for title, rel_path in sorted(notes_by_category[category], key=lambda note: (turkish_order(note[0]), note[1])):
++            generated_lines.append(f"- [[{rel_path}|{title}]]")
++        generated_lines.append("")
++    generated_lines.append(MOC_END_MARKER)
++    generated_block = "\n".join(generated_lines)
+ 
+     if snapshot is not None:
+         newline = "\r\n" if "\r\n" in existing_text else "\n"
+@@ -1183,7 +1040,6 @@
+             _replace_if_unchanged(moc_path, bom + new_text.encode("utf-8"), identity)
+             action_status = "updated"
+     else:
+-        # Create fresh MOC file
+         folder_display = _display_name(target_folder)
+         new_text = f"""# {folder_display} — Map of Content (MOC)
+ 
+@@ -1205,7 +1061,7 @@
+         "status": action_status,
+         "action": "moc",
+         "file": moc_rel,
+-        "indexed_notes_count": total_notes,
++        "indexed_notes_count": sum(map(len, notes_by_category.values())),
+         "categories_count": len(notes_by_category),
+         # Notes this MOC's readers may not read: another project's scope, a narrower
+         # visibility than the MOC's own, untrusted ingested text, or a title kept from remote models.
+@@ -1216,11 +1072,8 @@
+ 
+ def manage(vault_root, action, folder=None, moc_file="MOC.md", *, state=None):
+     """CLI dispatcher for beyin.py lint and moc commands."""
+-    vault_root = Path(vault_root)
+     if action == "lint":
+         return lint_vault(vault_root, folder=folder, state=state)
+-    elif action == "moc":
+-        target = folder or "knowledge"
+-        return generate_moc(vault_root, target_folder=target, moc_filename=moc_file)
+-    else:
+-        raise ValueError(f"unknown lint/moc action: {action}")
++    if action == "moc":
++        return generate_moc(vault_root, target_folder=folder or "knowledge", moc_filename=moc_file)
++    raise ValueError(f"unknown lint/moc action: {action}")
+diff --git a/template/.claude/scripts/beyin_v3_projects.py b/template/.claude/scripts/beyin_v3_projects.py
+--- a/template/.claude/scripts/beyin_v3_projects.py
++++ b/template/.claude/scripts/beyin_v3_projects.py
+@@ -35,7 +35,7 @@
+ def _skipped_scope_targets(vault_root, value):
+     """Scope keys of the vault folders a skipped entry may have meant; empty outside the vault.
+ 
+-    "" stands for the whole vault. A key only ever blocks records for every project (#419)
++    "" stands for the whole vault. A key only ever blocks records for every project
+     and never grants a scope, so a generous guess cannot widen anything.
+     """
+     if not isinstance(value, str):
+@@ -77,7 +77,7 @@
+ 
+ 
+ def _classify_scope_entries(vault_root, folders, warn):
+-    """Split configured entries into usable mappings and skipped ones, without raising (#419).
++    """Split configured entries into usable mappings and skipped ones, without raising.
+ 
+     A skipped entry (escaping or absolute path, empty project, folder assigned twice) blocks
+     the vault folder it may name for every project; nothing it names becomes shared.
+@@ -124,11 +124,9 @@
+ 
+     folders maps a vault-relative folder to a project; a record's own non-empty project
+     field wins. shared_unscoped lets a project query also see records no folder or field
+-    assigns to any project. Another project's records never enter a project's scope.
+-    Missing folders are skipped with a warning so unrelated projects remain fully functional.
+-    An invalid entry is skipped with a warning (#419): the folder it may name is blocked for
+-    every project and shared_unscoped stays off until it is fixed. A malformed file still
+-    fails closed.
++    assigns to any project. A missing folder only warns. An invalid entry is skipped with a
++    warning: the folder it may name is blocked for every project and shared_unscoped stays
++    off until it is fixed. A malformed file fails closed.
+     """
+     path = Path(vault_root) / PROJECT_SCOPES_FILE
+     if path.is_symlink():
+@@ -160,43 +158,33 @@
+ 
+ def check_project_scopes(vault_root):
+     """Inspect .beyin-projects.json for doctor. Reads only local file and vault directory names."""
++    def refused(error, warning):
++        return {"status": "error", "error": error, "folders": {}, "shared_unscoped": False,
++                "missing_folders": [], "duplicate_folders": [], "invalid_entries": [], "warnings": [warning]}
++
+     path = Path(vault_root) / PROJECT_SCOPES_FILE
+-    if not path.exists() and not path.is_symlink():
++    if path.is_symlink():
++        return refused("project scopes must be a regular vault-local file", "symlink_not_allowed")
++    if not path.exists():
+         return {"status": "absent", "folders": {}, "shared_unscoped": False,
+                 "missing_folders": [], "duplicate_folders": [], "invalid_entries": [], "warnings": []}
+-    if path.is_symlink():
+-        return {"status": "error", "error": "project scopes must be a regular vault-local file",
+-                "folders": {}, "shared_unscoped": False, "missing_folders": [],
+-                "duplicate_folders": [], "invalid_entries": [], "warnings": ["symlink_not_allowed"]}
+-    try:
+-        from beyin_v3 import load_json  # nested too deeply reads as the same JSONDecodeError
+-    except ImportError:  # a 3.25.0 beyin_v3.py beside this file: the handler below takes any error
+-        load_json = json.loads
+-    try:
+-        data = load_json(read_settings_bytes(path).decode("utf-8-sig"))
++    try:
++        data = json.loads(read_settings_bytes(path).decode("utf-8-sig"))
++    except RecursionError:  # nested too deeply: malformed like any other
++        return refused("invalid JSON: JSONDecodeError", "invalid_json")
+     except Exception as exc:
+         if type(exc) is ValueError:  # a pipe, device or folder under this name: named, never waited on
+-            return {"status": "error", "error": str(exc),
+-                    "folders": {}, "shared_unscoped": False, "missing_folders": [],
+-                    "duplicate_folders": [], "invalid_entries": [], "warnings": ["not_a_regular_file"]}
+-        return {"status": "error", "error": f"invalid JSON: {type(exc).__name__}",
+-                "folders": {}, "shared_unscoped": False, "missing_folders": [],
+-                "duplicate_folders": [], "invalid_entries": [], "warnings": ["invalid_json"]}
++            return refused(str(exc), "not_a_regular_file")
++        return refused(f"invalid JSON: {type(exc).__name__}", "invalid_json")
+     if not isinstance(data, dict):
+-        return {"status": "error", "error": "expected JSON object",
+-                "folders": {}, "shared_unscoped": False, "missing_folders": [],
+-                "duplicate_folders": [], "invalid_entries": [], "warnings": ["not_an_object"]}
++        return refused("expected JSON object", "not_an_object")
+     unknown_keys = sorted(set(data) - {"folders", "shared_unscoped"})
+     if unknown_keys:
+-        return {"status": "error", "error": "unsupported keys: " + ", ".join(unknown_keys),
+-                "folders": {}, "shared_unscoped": False, "missing_folders": [],
+-                "duplicate_folders": [], "invalid_entries": [], "warnings": ["unsupported_keys"]}
++        return refused("unsupported keys: " + ", ".join(unknown_keys), "unsupported_keys")
+     folders = data.get("folders", {})
+     shared = data.get("shared_unscoped", False)
+     if not isinstance(folders, dict) or not isinstance(shared, bool):
+-        return {"status": "error", "error": "folders must be an object and shared_unscoped a boolean",
+-                "folders": {}, "shared_unscoped": False, "missing_folders": [],
+-                "duplicate_folders": [], "invalid_entries": [], "warnings": ["invalid_types"]}
++        return refused("folders must be an object and shared_unscoped a boolean", "invalid_types")
+ 
+     entries = _classify_scope_entries(vault_root, folders, warn=False)
+     missing_folders = entries["missing_folders"]
+@@ -220,7 +208,7 @@
+         "status": status,
+         "folders": valid_folders,
+         "shared_unscoped": shared,
+-        # What explicit project reads actually apply while skipped entries remain (#419).
++        # What explicit project reads actually apply while skipped entries remain.
+         "shared_unscoped_effective": shared and not skipped,
+         "blocked_folders": sorted(key or "." for key in entries["blocked"]),
+         "missing_folders": missing_folders,
+@@ -238,52 +226,49 @@
+ 
+ def manage(vault_root, action, folder=None, project=None, shared_unscoped=None):
+     # Only real edits take the writer lock, which creates .beyin-note-write/ in the vault.
+-    # Listing, an unknown action and --shared-unscoped outside add (#607) are refused or
+-    # answered by _manage before any write, so they must leave the vault untouched.
++    # _manage answers or refuses everything else before any write.
+     if action not in ('add', 'remove', 'prune') or (shared_unscoped is not None and action != 'add'):
+         return _manage(vault_root, action, folder, project, shared_unscoped)
+-    from types import SimpleNamespace
+-    from beyin_v3_notes import locked
+-    with locked(SimpleNamespace(root=Path(vault_root).resolve())):
++    from beyin_v3_notes import vault_locked
++    with vault_locked(vault_root):
+         return _manage(vault_root, action, folder, project, shared_unscoped)
+ 
+ 
++def _entry_problem(folder, project):
++    """Why the scope reader skips this configured entry, or None when it uses it."""
++    try:
++        _scope_path(folder)
++    except ValueError as exc:
++        return str(exc)
++    if not isinstance(project, str) or not project.strip():
++        return "project scope names must be non-empty strings"
++    return None
++
++
+ @names_file(PROJECT_SCOPES_FILE)
+-def _check_before_edit(vault_root, action):
+-    """Never replace malformed user configuration with an empty object."""
++def _editable_scopes(vault_root, action):
++    """The scope file for an edit, None when absent. Refuses a malformed one: it is never replaced."""
+     path = vault_root / PROJECT_SCOPES_FILE
+     if path.is_symlink():
+         raise ValueError('project scopes must be a regular vault-local file')
+-    if path.exists():
+-        # Never replace malformed user configuration with an empty object.
+-        try:
+-            data = json.loads(read_settings_bytes(path).decode('utf-8-sig'))
+-        except (ValueError, RecursionError) as exc:
+-            raise ValueError(f'invalid project scopes file; expected JSON in {PROJECT_SCOPES_FILE} '
+-                             f'({exc}); preserve and repair it first') from None
+-        if (not isinstance(data, dict) or set(data) - {'folders', 'shared_unscoped'} or
+-                not isinstance(data.get('folders', {}), dict) or
+-                not isinstance(data.get('shared_unscoped', False), bool)):
+-            raise ValueError(f'invalid project scopes configuration in {PROJECT_SCOPES_FILE}; preserve and repair it first')
+-        # prune is the repair: it removes the entries these checks refuse (#419).
+-        for configured_folder, configured_project in (data.get('folders', {}).items() if action != "prune" else ()):
+-            try:
+-                _scope_path(configured_folder)
+-            except ValueError as exc:
+-                # Name the entry; prune or a manual edit repairs it (#419).
+-                raise ValueError(f"{exc}: {_scope_entry_label(configured_folder)} in {PROJECT_SCOPES_FILE}; "
+-                                 "fix it or run project-scope prune") from None
+-            if not isinstance(configured_project, str) or not configured_project.strip():
+-                raise ValueError(f"project scope names must be non-empty strings: "
+-                                 f"{_scope_entry_label(configured_folder)} in {PROJECT_SCOPES_FILE}; "
++    if not path.exists():
++        return None
++    try:
++        data = json.loads(read_settings_bytes(path).decode('utf-8-sig'))
++    except (ValueError, RecursionError) as exc:
++        raise ValueError(f'invalid project scopes file; expected JSON in {PROJECT_SCOPES_FILE} '
++                         f'({exc}); preserve and repair it first') from None
++    if (not isinstance(data, dict) or set(data) - {'folders', 'shared_unscoped'} or
++            not isinstance(data.get('folders', {}), dict) or
++            not isinstance(data.get('shared_unscoped', False), bool)):
++        raise ValueError(f'invalid project scopes configuration in {PROJECT_SCOPES_FILE}; preserve and repair it first')
++    if action != "prune":  # prune is the repair: it removes the entries refused here
++        for folder, project in data.get('folders', {}).items():
++            problem = _entry_problem(folder, project)
++            if problem is not None:
++                raise ValueError(f"{problem}: {_scope_entry_label(folder)} in {PROJECT_SCOPES_FILE}; "
+                                  "fix it or run project-scope prune")
+-
+-
+-def _stored_scopes(path):
+-    try:
+-        return json.loads(read_settings_bytes(path).decode("utf-8-sig"))
+-    except Exception as exc:
+-        raise ValueError(f"existing {PROJECT_SCOPES_FILE} is invalid JSON: {exc}") from exc
++    return data
+ 
+ 
+ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None):
+@@ -293,14 +278,13 @@
+                          "use project-scope add --folder <existing-folder> --project <project> "
+                          "--shared-unscoped on|off")
+     vault_root = Path(vault_root)
+-    path = vault_root / PROJECT_SCOPES_FILE
+ 
+     if action == "list":
+         report = check_project_scopes(vault_root)
+         report["action"] = "list"
+         return report
+ 
+-    _check_before_edit(vault_root, action)
++    data = _editable_scopes(vault_root, action)
+ 
+     if action == "add":
+         if not folder or not isinstance(project, str) or not project.strip():
+@@ -308,25 +292,18 @@
+         folder_norm = _scope_path(folder)
+         if not _scope_folder_exists(vault_root, folder_norm):
+             raise ValueError("project scope folder not found in the vault: " + folder_norm)
+-        data = {}
+-        if path.exists():
+-            data = _stored_scopes(path)
+-            if not isinstance(data, dict):
+-                data = {}
+-        folders = data.get("folders", {})
+-        if not isinstance(folders, dict):
+-            folders = {}
++        # Read again: an editor may have saved while the folder was looked up.
++        data = _editable_scopes(vault_root, action) or {}
++        folders = data.setdefault("folders", {})
+         # An explicit add reassigns this folder's existing normalized spelling.
+         # Normalize the stored entry too: "a/" and "a" are one folder to the reader.
+         for existing in list(folders):
+             if _scope_key(_scope_path(existing)) == _scope_key(folder_norm):
+                 del folders[existing]
+         folders[folder_norm] = project.strip()
+-        data["folders"] = folders
+         if shared_unscoped is not None:
+             data["shared_unscoped"] = (shared_unscoped == "on")
+-        elif "shared_unscoped" not in data:
+-            data["shared_unscoped"] = False
++        data.setdefault("shared_unscoped", False)
+         _save_project_scopes(vault_root, data)
+         return {"status": "saved", "action": "add", "folder": folder_norm, "project": project.strip(),
+                 "folders": folders, "shared_unscoped": data["shared_unscoped"]}
+@@ -335,55 +312,36 @@
+         if not folder:
+             raise ValueError("project-scope remove requires --folder")
+         folder_norm = _scope_path(folder)
+-        if not path.exists():
++        if data is None:
+             raise ValueError(f"{PROJECT_SCOPES_FILE} does not exist")
+-        data = _stored_scopes(path)
+         folders = data.get("folders", {})
+-        if not isinstance(folders, dict):
+-            raise ValueError(f"{PROJECT_SCOPES_FILE} folders must be an object")
+-
+         target_key = _scope_key(folder_norm)
+         matched = [f for f in folders if _scope_key(_scope_path(f)) == target_key]
+         if not matched:
+             raise ValueError(f"folder not found in project scopes: {folder_norm}")
+-        matched_folder = matched[0]
+         for stored in matched:
+             del folders[stored]
+-        data["folders"] = folders
+         _save_project_scopes(vault_root, data)
+-        return {"status": "saved", "action": "remove", "folder": matched_folder,
++        return {"status": "saved", "action": "remove", "folder": matched[0],
+                 "folders": folders, "shared_unscoped": data.get("shared_unscoped", False)}
+ 
+     if action == "prune":
+-        if not path.exists():
++        if data is None:
+             return {"status": "ok", "action": "prune", "pruned": [], "message": f"{PROJECT_SCOPES_FILE} absent", "folders": {}}
+-        data = _stored_scopes(path)
+         folders = data.get("folders", {})
+-        if not isinstance(folders, dict):
+-            raise ValueError(f"{PROJECT_SCOPES_FILE} folders must be an object")
+-        # A missing folder, and an entry the scope reader skips as invalid (#419): a path that is
+-        # not vault-relative, or an empty or non-string project. Every other entry stays as written.
++        # A missing folder and an entry the scope reader skips go; every other entry stays as written.
+         pruned, invalid, missing = [], [], []
+         for raw_folder, configured_project in list(folders.items()):
+-            try:
+-                norm = _scope_path(raw_folder)
+-            except ValueError as exc:
+-                reason = str(exc)
++            problem = _entry_problem(raw_folder, configured_project)
++            if problem is None and _scope_folder_exists(vault_root, _scope_path(raw_folder)):
++                continue
++            pruned.append(raw_folder)
++            if problem is None:
++                missing.append(raw_folder)
+             else:
+-                if not isinstance(configured_project, str) or not configured_project.strip():
+-                    reason = "project scope names must be non-empty strings"
+-                elif not _scope_folder_exists(vault_root, norm):
+-                    reason = None
+-                else:
+-                    continue
+-            pruned.append(raw_folder)
+-            if reason:
+-                invalid.append(f"{_scope_entry_label(raw_folder)}: {reason}")
+-            else:
+-                missing.append(raw_folder)
++                invalid.append(f"{_scope_entry_label(raw_folder)}: {problem}")
+             del folders[raw_folder]
+         if pruned:
+-            data["folders"] = folders
+             _save_project_scopes(vault_root, data)
+             return {"status": "saved", "action": "prune", "pruned": pruned, "pruned_invalid": invalid,
+                     "pruned_missing": missing, "folders": folders,
+@@ -394,52 +352,29 @@
+     raise ValueError("unknown project-scope action: " + str(action))
+ 
+ 
+-
+-
+-
+-def _names_projects(name) -> bool:
++def is_project_parent_folder(name, vault_root=None) -> bool:
+     """'Projeler', '🚀 Projeler', '01 Projects' and names ending in '-Projects' or '-Projeler' (the
+     official template's '🏰 300-Projects'). An emoji and a number before the word say nothing."""
++    if not isinstance(name, str):
++        return False
+     lower = name.lower()
+     return (lower.endswith(('-projects', '-projeler', '_projects', '_projeler'))
+             or not name.startswith('.') and re.sub(r'^[\W\d_]+', '', lower) in ('projects', 'projeler'))
+ 
+ 
+ def candidate_project_folders(vault_root=None) -> list[str]:
+-    """Candidate project parent folders for rule discovery and project resolution (#467).
+-    Prioritizes standard conventions and discovers root directories by _names_projects.
+-    """
+-    seen = set()
+-    result = []
+-
+-    def add(name: str):
+-        if name and name not in seen:
+-            seen.add(name)
+-            result.append(name)
+-
+-    for folder in ('projects', 'Projeler', 'projeler', 'Projects', '🏰 300-Projects', '300-Projects'):
+-        add(folder)
+-
++    """Project parent folders for rule discovery: the standard names, then what the vault root holds."""
++    names = ['projects', 'Projeler', 'projeler', 'Projects', '🏰 300-Projects', '300-Projects']
+     if vault_root is not None:
+         try:
+             root = Path(vault_root)
+             if root.is_dir():
+                 for entry in sorted(root.iterdir()):
+-                    if entry.is_dir() and not entry.is_symlink():
+-                        if _names_projects(entry.name):
+-                            add(entry.name)
++                    if entry.is_dir() and not entry.is_symlink() and is_project_parent_folder(entry.name):
++                        names.append(entry.name)
+         except OSError:
+             pass
+-
+-    return result
+-
+-
+-def is_project_parent_folder(name: str, vault_root=None) -> bool:
+-    if not isinstance(name, str) or not name:
+-        return False
+-    if name in candidate_project_folders(vault_root):
+-        return True
+-    return _names_projects(name)
++    return list(dict.fromkeys(names))
+ 
+ 
+ def _vault_spelling(parent, name):
+@@ -458,10 +393,9 @@
+ 
+ 
+ def resolve_active_project(vault, cwd):
+-    """Resolve the active project name from the current working directory.
+-    Matches .beyin-projects.json rules and standard/discovered project folders.
+-    Also handles sibling/external repositories outside the vault.
+-    Returns None if unscoped or ambiguous.
++    """The project of the working directory: by .beyin-projects.json, then by the project folders.
++
++    A repository outside the vault is matched by its folder names. None when unscoped or ambiguous.
+     """
+     if vault is None or cwd is None:
+         return None
+@@ -478,15 +412,8 @@
+         scopes = None
+ 
+     if not current.is_relative_to(vault_root):
+-        cand_names = [current.name]
+-        for p in current.parents:
+-            if p == p.parent:
+-                break
+-            cand_names.append(p.name)
+-            if len(cand_names) >= 4:
+-                break
+-        # Consider all discovery sources at each depth before walking outward.
+-        for cand in cand_names:
++        # The folder and up to three above it, never the root; every source at each depth before going outward.
++        for cand in [current.name, *(parent.name for parent in current.parents[:-1][:3])]:
+             cand_key = _scope_key(cand)
+             mapped = {project for folder, project in (scopes or {}).get("folders", [])
+                       if cand_key in (_scope_key(project), _scope_key(folder.split("/")[-1]))}
+@@ -498,26 +425,21 @@
+                     return _vault_spelling(target.parent, cand)
+         return None
+ 
+-    try:
+-        rel_path = current.relative_to(vault_root).as_posix()
+-    except (ValueError, TypeError):
+-        return None
+-
+-    if scopes and "folders" in scopes:
++    rel_path = current.relative_to(vault_root).as_posix()
++    if scopes:
+         target = _scope_key(rel_path)
+-        # A folder named only by a skipped entry never takes its parent's project (#419).
+-        blocked = max((len(key) for key in scopes.get("blocked", ())
++        # A folder named only by a skipped entry never takes its parent's project.
++        blocked = max((len(key) for key in scopes["blocked"]
+                        if key in ("", target) or target.startswith(key + "/")), default=-1)
+-        for folder, project in scopes.get("folders", []):
++        for folder, project in scopes["folders"]:
+             if target == folder or target.startswith(folder + "/"):
+                 if len(folder) > blocked:
+                     return project
+                 break
+ 
+     parts = rel_path.split("/")
+-    if len(parts) >= 2 and is_project_parent_folder(parts[0], vault_root):
++    if len(parts) >= 2 and is_project_parent_folder(parts[0]):
+         return parts[1]
+-
+     return None
+ 
+ 
+@@ -584,13 +506,10 @@
+ 
+     known = {}
+     folders = {}
+-    if scopes and "folders" in scopes:
+-        for folder, proj in scopes.get("folders", []):
+-            folders[_scope_key(folder)] = proj
+-            known.setdefault(_scope_key(proj), set()).add(proj)
+-            base = folder.split("/")[-1]
+-            if base:
+-                known.setdefault(_scope_key(base), set()).add(proj)
++    for folder, proj in scopes["folders"] if scopes else ():
++        folders[_scope_key(folder)] = proj
++        for name in (proj, folder.split("/")[-1]):
++            known.setdefault(_scope_key(name), set()).add(proj)
+ 
+     for folder in candidate_project_folders(vault_root):
+         p_dir = vault_root / folder
+@@ -605,81 +524,49 @@
+     return known, folders
+ 
+ 
+-def resolve_project_from_query(vault, query, *, store=None, require_trigger=False):
+-    """Detect if the query explicitly mentions a known project scope from the vault.
+-    Returns the canonical project name if exactly one known project is mentioned,
+-    or None if ambiguous (multiple mentioned) or none mentioned.
+-    """
+-    if not vault or not query or not isinstance(query, str) or not query.strip():
+-        return None
++def _query_matches(vault, query, store, require_trigger=False):
++    """(projects whose rule trigger the query holds, projects it names)."""
++    nothing = set(), set()
++    if not vault or not isinstance(query, str) or not query.strip():
++        return nothing
+     try:
+         vault_root = Path(vault).resolve(strict=True)
+     except (RuntimeError, OSError, TypeError, ValueError):
+-        return None
++        return nothing
+ 
+     q_folded = _scope_key(query)
+     trigger_folders = _query_trigger_folders(store, q_folded)
+     if require_trigger and not trigger_folders:
+-        return None
+-
++        return nothing  # most prompts: the project folders are not even listed
+     known, folders = _collect_known_projects(vault_root)
+-    if not known:
+-        return None
+-
+     triggers = {folders[folder] for folder in trigger_folders if folder in folders}
+-    matches = set(triggers)
+-    for key, canon in known.items():
+-        if _query_mentions(key, q_folded):
+-            matches.update(canon)
++    named = {project for key, projects in known.items() if _query_mentions(key, q_folded) for project in projects}
++    return triggers, named
++
++
++def resolve_project_from_query(vault, query, *, store=None, require_trigger=False):
++    """The one known project the query names or triggers; None when there is none or more than one."""
++    triggers, named = _query_matches(vault, query, store, require_trigger)
++    matches = triggers | named
+     if len(matches) == 1 and (triggers or not require_trigger):
+         return next(iter(matches))
+     return None
+ 
+ 
+ def diagnose_project_query(vault, query, *, store=None):
+-    """Read-only breakdown of resolve_project_from_query for one query (#1489).
++    """Read-only breakdown of resolve_project_from_query for one query.
+ 
+     'mention' is the default lookup (project name or trigger), 'trigger' the require_trigger one.
+     Which of them a prompt uses, and the working-directory check, is the caller's decision."""
+-    empty = {'status': 'no_match', 'project': None}
+-    if not vault or not query or not isinstance(query, str) or not query.strip():
+-        return {'mention': dict(empty), 'trigger': dict(empty)}
+-    try:
+-        vault_root = Path(vault).resolve(strict=True)
+-    except (RuntimeError, OSError, TypeError, ValueError):
+-        return {'mention': dict(empty), 'trigger': dict(empty)}
+-
+-    q_folded = _scope_key(query)
+-    trigger_folders = _query_trigger_folders(store, q_folded)
+-    known, folders = _collect_known_projects(vault_root)
+-    if not known:
+-        return {'mention': dict(empty), 'trigger': dict(empty)}
+-
+-    triggers = {folders[folder] for folder in trigger_folders if folder in folders}
+-    name_matches = set()
+-    for key, canon in known.items():
+-        if _query_mentions(key, q_folded):
+-            name_matches.update(canon)
+-    all_matches = triggers | name_matches
+-
+-    if not all_matches:
+-        return {'mention': dict(empty), 'trigger': dict(empty)}
+-
+-    if len(all_matches) == 1:
+-        proj = next(iter(all_matches))
+-        via = ('name_and_trigger' if proj in name_matches and proj in triggers
+-               else 'trigger' if proj in triggers else 'name')
+-        mention = {'status': 'matched', 'project': proj, 'matched_via': via}
++    triggers, named = _query_matches(vault, query, store)
++    matches = triggers | named
++    if not matches:
++        return {kind: {'status': 'no_match', 'project': None} for kind in ('mention', 'trigger')}
++    if len(matches) == 1:
++        via = 'name' if not triggers else 'name_and_trigger' if named else 'trigger'
++        mention = {'status': 'matched', 'project': next(iter(matches)), 'matched_via': via}
+     else:
+-        mention = {'status': 'ambiguous', 'project': None, 'conflict_count': len(all_matches)}
+-
+-    if not triggers:
+-        trigger = {'status': 'not_triggered', 'project': None, 'name_matched_count': len(name_matches)}
+-    elif len(all_matches) == 1:
+-        proj = next(iter(all_matches))
+-        via = 'name_and_trigger' if proj in name_matches and proj in triggers else 'trigger'
+-        trigger = {'status': 'matched', 'project': proj, 'matched_via': via}
+-    else:
+-        trigger = {'status': 'ambiguous', 'project': None, 'conflict_count': len(all_matches)}
+-
++        mention = {'status': 'ambiguous', 'project': None, 'conflict_count': len(matches)}
++    trigger = (dict(mention) if triggers else
++               {'status': 'not_triggered', 'project': None, 'name_matched_count': len(named)})
+     return {'mention': mention, 'trigger': trigger}
+diff --git a/template/.claude/scripts/beyin_v3_workspaces.py b/template/.claude/scripts/beyin_v3_workspaces.py
+--- a/template/.claude/scripts/beyin_v3_workspaces.py
++++ b/template/.claude/scripts/beyin_v3_workspaces.py
+@@ -1,13 +1,9 @@
+-"""Unified Workspace Registry (RFC #368 P0-C, P0-D).
+-
+-Workspace metadata (name, kind, lifecycle, rules file, note roots, provisioning
+-state) lives in its own vault-local file, ``.beyin-workspaces.json``. Folder
+-bindings stay in the existing ``.beyin-projects.json`` ``folders`` map, whose
+-format does not change: an older release reads that file exactly as before and
+-ignores the registry, so an update rollback keeps every explicit-project gate
+-working. A workspace's sources are always derived from that map, so a later
+-``project-scope add/remove`` (from this or an older release) can never leave
+-the registry pointing at a stale binding. Pure stdlib, zero added dependencies.
++"""Workspace registry and provisioning.
++
++Workspace metadata lives in ``.beyin-workspaces.json``. The folder bindings live only in the
++``folders`` map of ``.beyin-projects.json``, and a workspace's sources are always derived from it:
++a ``project-scope add/remove``, also by an older release, can never leave a stale binding here.
++Standard library only.
+ """
+ from datetime import datetime, timezone
+ from functools import wraps
+@@ -67,8 +63,6 @@
+     "custom",
+ )
+ 
+-
+-
+ # A record left by an interrupted or failed provisioning; `workspace provision <id>` resumes it.
+ RESUMABLE_PROVISION_STATES = ("pending", "failed")
+ 
+@@ -94,11 +88,10 @@
+ 
+     @wraps(function)
+     def wrapped(vault_root, *args, **kwargs):
+-        from types import SimpleNamespace
+-        from beyin_v3_notes import locked
++        from beyin_v3_notes import vault_locked
+         if call_signature.bind(vault_root, *args, **kwargs).arguments.get('dry_run'):
+             return function(vault_root, *args, **kwargs)
+-        with locked(SimpleNamespace(root=Path(vault_root).resolve())):
++        with vault_locked(vault_root):
+             return function(vault_root, *args, **kwargs)
+     return wrapped
+ 
+@@ -166,11 +159,8 @@
+ 
+ 
+ def _save_registry(vault_root, registry):
+-    path = Path(vault_root) / WORKSPACES_FILE
+-    if path.is_symlink():
+-        raise ValueError("workspace registry must be a regular vault-local file")
+     content = (json.dumps(registry, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+-    write_file(path, content, keep_edits=True)
++    write_file(Path(vault_root) / WORKSPACES_FILE, content, keep_edits=True)
+ 
+ 
+ def _read_scopes(vault_root):
+@@ -194,7 +184,7 @@
+ 
+ 
+ def _binding_problem(folder, project):
+-    """Why the scope reader skips this raw entry (#419), or None when it uses it."""
++    """Why the scope reader skips this raw entry, or None when it uses it."""
+     try:
+         _scope_path(folder)
+     except ValueError as exc:
+@@ -210,7 +200,7 @@
+ 
+ 
+ def _writable_folders(scopes):
+-    """The raw folders map for a write; refuses, naming the entry, while one is skipped (#419)."""
++    """The raw folders map for a write; refuses, naming the entry, while one is skipped."""
+     folders = _folders(scopes)
+     for folder, project in folders.items():
+         problem = _binding_problem(folder, project)
+@@ -268,11 +258,7 @@
+ 
+ 
+ def _project_parent(vault_root):
+-    """The vault's own project folder ('🏰 300-Projects' in the official template), else projects.
+-
+-    Rule discovery already looks there; a second top-level projects/ tree would split one
+-    project across two folders.
+-    """
++    """The vault's own project folder ('🏰 300-Projects' in the official template), else projects."""
+     from beyin_v3_projects import candidate_project_folders
+     try:
+         with os.scandir(vault_root) as entries:
+@@ -527,11 +513,6 @@
+     return _set_lifecycle(vault_root, workspace_id, "active")
+ 
+ 
+-def plan_workspace(vault_root, workspace_id, kind="general", name=None, description=None, sources=None, rules=None):
+-    """Generate a verifiable provisioning plan for a workspace without disk mutation (RFC #368 P0-D)."""
+-    return _plan(vault_root, workspace_id, kind, name, description, sources, rules)
+-
+-
+ def _workspace_path(vault_root, relative, planned):
+     """Use the unique on-disk spelling for each component of a case-folded binding."""
+     current = Path(vault_root)
+@@ -555,7 +536,9 @@
+     return "/".join(parts)
+ 
+ 
+-def _plan(vault_root, workspace_id, kind="general", name=None, description=None, sources=None, rules=None, resume=False, project_parent=None):
++def plan_workspace(vault_root, workspace_id, kind="general", name=None, description=None, sources=None, rules=None,
++                   *, resume=False, project_parent=None):
++    """What provisioning would create and bind; writes nothing."""
+     workspace_id = _validate_id(workspace_id)
+     _validate_kind(kind)
+ 
+@@ -565,30 +548,17 @@
+     display_name = name.strip() if isinstance(name, str) and name.strip() else workspace_id.replace("-", " ").title()
+     desc = description.strip() if isinstance(description, str) and description.strip() else f"{display_name} çalışma alanı"
+ 
+-    # Default folders
+     parent = _scope_path(project_parent) if project_parent is not None else _project_parent(vault_root)
+     planned = {}
+     default_project_dir = _workspace_path(vault_root, f"{parent}/{workspace_id}", planned)
+     default_note_dir = _workspace_path(vault_root, f"notes/{workspace_id}", planned)
+ 
+-    source_list = []
+-    if sources:
+-        if isinstance(sources, str):
+-            sources = [s.strip() for s in sources.split(",") if s.strip()]
+-        for s in sources:
+-            norm = _workspace_path(vault_root, s, planned)
+-            if norm not in source_list:
+-                source_list.append(norm)
+-    if not source_list:
+-        source_list = [default_project_dir]
+-
+-    dirs_to_create = []
+-    for d in [default_project_dir, default_note_dir] + source_list:
+-        norm_d = _scope_path(d)
+-        if norm_d not in dirs_to_create:
+-            dirs_to_create.append(norm_d)
+-
+-    # Scaffolding templates
++    if isinstance(sources, str):
++        sources = [s.strip() for s in sources.split(",") if s.strip()]
++    source_list = (list(dict.fromkeys(_workspace_path(vault_root, s, planned) for s in sources or []))
++                   or [default_project_dir])
++    directories = [default_project_dir, default_note_dir] + source_list
++
+     rules_file_path = _workspace_path(vault_root, f"{default_project_dir}/Kurallar.md", planned)
+     rules_body = rules.strip() if isinstance(rules, str) and rules.strip() else "- Bu çalışma alanına ait kararlar ve tercihler yerinde tutulur.\n- Genel vault kuralları geçerlidir."
+ 
+@@ -640,7 +610,7 @@
+         "rules_file": rules_file_path,
+         "note_roots": [default_note_dir],
+         "memory_policy": "selective",
+-        "directories": dirs_to_create,
++        "directories": list(dict.fromkeys(map(_scope_path, directories))),
+         "files": files_to_create,
+         "bindings": bindings,
+     }
+@@ -709,8 +679,7 @@
+             if path.is_symlink() or not path.is_file():
+                 continue
+             current = path.read_bytes()
+-            # Only the bytes this attempt wrote (or a prefix left by a failed write) are ours.
+-            if current == item["content"] or (not item["complete"] and item["content"].startswith(current)):
++            if current == item["content"]:  # only the bytes this attempt wrote are ours
+                 def ours():
+                     if path.read_bytes() != current:
+                         raise OSError("changed meanwhile")
+@@ -771,17 +740,14 @@
+ 
+ @_serialized_write
+ def provision_workspace(vault_root, workspace_id, kind=None, name=None, description=None, sources=None, rules=None, dry_run=False):
+-    """Provision a workspace with compensating rollback, template scaffolding and verification (RFC #368 P0-D).
++    """Create a workspace's folders, templates and bindings, verify them, or undo this attempt.
+ 
+     A registry record marked ``provision.status: pending`` is written before the first
+     file, so an interrupted run stays visible. On failure only this attempt's own changes
+-    are undone (unchanged files it created, empty directories it created, bindings that
+-    still name the workspace, its own pending record); concurrent changes by others are
+-    kept. Anything left behind is reported in ``workspace_reconciliation`` and the record
+-    stays ``failed``. The validated planner inputs survive both states, so the ID-only
+-    recovery command resumes the original request; conflicting options fail before writing.
+-    Older interrupted records without saved inputs fail closed because their original
+-    source folders and custom rules cannot be recovered reliably.
++    are undone; concurrent changes by others are kept. Anything left behind is reported in
++    ``workspace_reconciliation`` and the record stays ``failed``. The planner inputs are saved
++    in the record, so the ID alone resumes the original request. An older record without them
++    fails closed.
+     """
+     vault_root = Path(vault_root)
+     workspace_id = _validate_id(workspace_id)
+@@ -790,8 +756,8 @@
+               and (previous.get("provision") or {}).get("status") in RESUMABLE_PROVISION_STATES)
+     requested = dict(kind=kind, name=name, description=description, sources=sources, rules=rules)
+     if resume:
+-        # Persist planner inputs, never arbitrary output paths/content instructions. Rebuild
+-        # through the same validation used by a fresh request, including containment below.
++        # Only planner inputs are saved, never output paths or content: the plan is rebuilt
++        # through the validation of a fresh request, including containment below.
+         saved = previous["provision"].get("plan")
+         fields = {"kind", "name", "description", "sources", "rules", "project_parent"}
+         if (not isinstance(saved, dict) or set(saved) != fields
+@@ -800,13 +766,12 @@
+                 or not isinstance(saved["sources"], list) or not saved["sources"]
+                 or not all(isinstance(source, str) for source in saved["sources"])):
+             raise ValueError("workspace provision cannot resume without a valid saved plan; inspect the workspace registry")
+-        plan = _plan(vault_root, workspace_id, **saved, resume=True)
+-        candidate = dict(saved)
+-        candidate.update({key: value for key, value in requested.items() if value is not None})
+-        if _plan(vault_root, workspace_id, **candidate, resume=True) != plan:
++        plan = plan_workspace(vault_root, workspace_id, **saved, resume=True)
++        candidate = saved | {key: value for key, value in requested.items() if value is not None}
++        if plan_workspace(vault_root, workspace_id, **candidate, resume=True) != plan:
+             raise ValueError("workspace provision options conflict with the saved plan; resume with the workspace ID only")
+     else:
+-        plan = _plan(vault_root, workspace_id, **dict(requested, kind=kind if kind is not None else "general"))
++        plan = plan_workspace(vault_root, workspace_id, **dict(requested, kind=kind if kind is not None else "general"))
+         saved = {
+             "kind": plan["kind"], "name": plan["name"], "description": plan["description"],
+             "sources": plan["sources"], "rules": rules if isinstance(rules, str) else None,
+@@ -871,7 +836,7 @@
+             content = fspec["content"].encode("utf-8")
+             try:
+                 create_note(file_path, fspec["content"])
+-                created_files.append({"path": file_path, "content": content, "complete": True})
++                created_files.append({"path": file_path, "content": content})
+             except FileExistsError:
+                 written_files.append({"path": fspec["path"], "status": "preserved"})
+             else:
+@@ -932,68 +897,39 @@
+     dry_run=False,
+     include_archived=False,
+ ):
+-    """Unified CLI dispatcher for beyin.py workspace actions."""
++    """Dispatcher for beyin.py workspace actions."""
+     vault_root = Path(vault_root)
+     if action == "list":
+         workspaces = list_workspaces(vault_root, include_archived=include_archived, kind=kind)
+         return {"status": "ok", "action": "list", "workspaces": workspaces, "count": len(workspaces)}
+-    elif action == "inspect":
+-        if not workspace_id:
+-            raise ValueError("workspace inspect requires workspace ID")
++    if action not in ("inspect", "create", "connect", "disconnect", "archive", "unarchive", "plan", "provision"):
++        raise ValueError(f"unknown workspace action: {action}")
++    needs_source = action in ("connect", "disconnect")
++    if not workspace_id or needs_source and not source:
++        raise ValueError(f"workspace {action} requires workspace ID" + (" and --source" if needs_source else ""))
++
++    sources = [source] if source else None
++    if action == "inspect":
+         return inspect_workspace(vault_root, workspace_id)
+-    elif action == "create":
+-        if not workspace_id:
+-            raise ValueError("workspace create requires workspace ID")
+-        sources = [source] if source else []
+-        ws = create_workspace(vault_root, workspace_id, name=name, kind=(kind or "general"), sources=sources)
+-        return {"status": "created", "action": "create", "workspace": ws}
++    if action == "plan":
++        plan = plan_workspace(vault_root, workspace_id, kind=kind or "general", name=name,
++                              description=description, sources=sources, rules=rules)
++        return {"status": "ok", "action": "plan", "plan": plan}
++    if action == "provision":
++        return provision_workspace(vault_root, workspace_id, kind=kind, name=name, description=description,
++                                   sources=sources, rules=rules, dry_run=dry_run)
++    if action == "create":
++        status = "created"
++        workspace = create_workspace(vault_root, workspace_id, name=name, kind=kind or "general", sources=sources)
+     elif action == "connect":
+-        if not workspace_id or not source:
+-            raise ValueError("workspace connect requires workspace ID and --source")
+-        ws = connect_source(vault_root, workspace_id, source)
+-        return {"status": "connected", "action": "connect", "workspace": ws, "source": source}
++        status, workspace = "connected", connect_source(vault_root, workspace_id, source)
+     elif action == "disconnect":
+-        if not workspace_id or not source:
+-            raise ValueError("workspace disconnect requires workspace ID and --source")
+-        ws = disconnect_source(vault_root, workspace_id, source)
+-        return {"status": "disconnected", "action": "disconnect", "workspace": ws, "source": source}
++        status, workspace = "disconnected", disconnect_source(vault_root, workspace_id, source)
+     elif action == "archive":
+-        if not workspace_id:
+-            raise ValueError("workspace archive requires workspace ID")
+-        ws = archive_workspace(vault_root, workspace_id)
+-        return {"status": "archived", "action": "archive", "workspace": ws}
+-    elif action == "unarchive":
+-        if not workspace_id:
+-            raise ValueError("workspace unarchive requires workspace ID")
+-        ws = unarchive_workspace(vault_root, workspace_id)
+-        return {"status": "unarchived", "action": "unarchive", "workspace": ws}
+-    elif action == "plan":
+-        if not workspace_id:
+-            raise ValueError("workspace plan requires workspace ID")
+-        sources = [source] if source else None
+-        plan = plan_workspace(
+-            vault_root,
+-            workspace_id,
+-            kind=(kind or "general"),
+-            name=name,
+-            description=description,
+-            sources=sources,
+-            rules=rules,
+-        )
+-        return {"status": "ok", "action": "plan", "plan": plan}
+-    elif action == "provision":
+-        if not workspace_id:
+-            raise ValueError("workspace provision requires workspace ID")
+-        sources = [source] if source else None
+-        return provision_workspace(
+-            vault_root,
+-            workspace_id,
+-            kind=kind,
+-            name=name,
+-            description=description,
+-            sources=sources,
+-            rules=rules,
+-            dry_run=dry_run,
+-        )
++        status, workspace = "archived", archive_workspace(vault_root, workspace_id)
+     else:
+-        raise ValueError(f"unknown workspace action: {action}")
++        status, workspace = "unarchived", unarchive_workspace(vault_root, workspace_id)
++    result = {"status": status, "action": action, "workspace": workspace}
++    if needs_source:
++        result["source"] = source
++    return result
