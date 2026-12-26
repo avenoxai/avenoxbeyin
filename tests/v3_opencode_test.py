@@ -1,19 +1,19 @@
-"""OpenCode harness contract: same adapter, same context, real plugin hook shapes."""
-import importlib.util
+"""OpenCode harness contract: the generated plugin in a real node process, through the 1.x and the 2.x plugin API.
+
+What OpenCode shares with the other clients (same context, receipts, uninstall) is in v3_client_hooks_test.py."""
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
-import tempfile
 import unittest
-from unittest.mock import patch
 
-from v3_package_helpers import inherited_env, patient_hook, patient_install, without_hook_client, without_hook_clock
+from v3_in_process import beyin_here, run_here
+from v3_package_helpers import (ScratchDirectory, isolated_env, patient_install, run_installer,
+                                warm_installed_runtime)
 
-ROOT = Path(__file__).resolve().parents[1]
 NODE = shutil.which('node')
+HOOK_READ_LIMIT = 1_000_000  # beyin_v3_hook.py reads at most this many characters of stdin
+OPENING = 'OpenCode köprüsü kuruldu'  # Last-Session text, delivered only by SessionStart
 
 # Drives the generated plugin the way OpenCode does: import, call the factory with a
 # client, then invoke hooks with OpenCode's (input, output) shapes. Prints one JSON line.
@@ -145,176 +145,216 @@ console.log(JSON.stringify(result))
 process.exit(0)
 """
 
+# One session through either API. execFile is wrapped before the plugin is imported: every payload
+# the plugin hands the hook is recorded, and the first `fail` calls get a 1 ms timeout, which is
+# how a slow first hook looks to the plugin.
+OPENING_DRIVER = r"""
+import { createRequire, syncBuiltinESMExports } from "node:module"
+import { readFileSync } from "node:fs"
+import { pathToFileURL } from "node:url"
+const [plugin, promptFile, directory, api, fail] = process.argv.slice(1)
+const prompts = JSON.parse(readFileSync(promptFile, "utf8"))
+const childProcess = createRequire(import.meta.url)("node:child_process")
+const realExecFile = childProcess.execFile
+const calls = []
+let failures = Number(fail)
+childProcess.execFile = (file, args, options, callback) => {
+  const failed = failures > 0
+  if (failed) failures -= 1
+  const child = realExecFile(file, args, failed ? { ...options, timeout: 1 } : options, callback)
+  const end = child.stdin.end.bind(child.stdin)
+  child.stdin.end = (data) => {
+    const payload = JSON.parse(String(data))
+    const prompt = typeof payload.prompt === "string" ? payload.prompt : null
+    // Only the ends of a prompt: a full one would not fit the stdout pipe before exit.
+    calls.push({ event: payload.hook_event_name, size: String(data).length, failed, length: prompt?.length ?? null,
+      prompt: prompt !== null && prompt.length <= 200 ? prompt : null, head: prompt?.slice(0, 20), tail: prompt?.slice(-40) })
+    return end(data)
+  }
+  return child
+}
+syncBuiltinESMExports()
+const mod = await import(pathToFileURL(plugin).href)
+const turns = []
+const sid = "oc-opening"
+if (api === "v1") {
+  const client = { session: { get: async ({ path }) => ({ data: { id: path.id, directory } }) } }
+  const hooks = await mod.BeyinV3({ client, directory })
+  for (const text of prompts) {
+    await hooks["chat.message"]({ sessionID: sid }, { message: {}, parts: [{ type: "text", text }] })
+    const output = { system: [] }
+    await hooks["experimental.chat.system.transform"]({ sessionID: sid, model: {} }, output)
+    turns.push(output.system)
+  }
+} else {
+  const hooks = {}
+  const register = (domain) => async (name, callback) => { hooks[`${domain}.${name}`] = callback }
+  const ctx = {
+    session: { hook: register("session"), get: async ({ sessionID }) => ({ id: sessionID, location: { directory } }) },
+    tool: { hook: register("tool") },
+    event: { subscribe: () => (async function* () {})() },
+    location: { directory },
+  }
+  await mod.default.setup(ctx)
+  for (const text of prompts) {
+    await hooks["session.prompt"]({ sessionID: sid, messageID: "msg", prompt: { text, files: [] } })
+    const event = { sessionID: sid, system: [] }
+    await hooks["session.context"](event)
+    turns.push(event.system.map((part) => part.text))
+  }
+}
+console.log(JSON.stringify({ turns, calls }))
+process.exit(0)
+"""
 
-def load(path, name):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
-
-class OpenCodeHarnessTest(unittest.TestCase):
+@unittest.skipUnless(NODE, 'node is required to execute the OpenCode plugin')
+class OpenCodeCase(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='beyin-opencode-')
-        self.addCleanup(self.temp.cleanup)
-        home = Path(self.temp.name) / 'home'
-        home.mkdir()
-        environment = patch.dict(os.environ, inherited_env(HOME=str(home), USERPROFILE=str(home),
-                                              BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1'), clear=True)
-        environment.start()
-        self.addCleanup(environment.stop)
-        self.vault = Path(self.temp.name) / 'Beyin Ölçüm & Vault'
-        self.state = Path(self.temp.name) / 'state'
-        self.elsewhere = Path(self.temp.name) / 'elsewhere'
+        temporary = ScratchDirectory(prefix='beyin-opencode-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.vault, self.state = self.root / 'Beyin Ölçüm & Vault', self.root / 'state'
+        for name, text in (('🔮 850-Companion/Last-Session.md', f'# Son oturum\n\n{OPENING}; makbuz bekleniyor.\n'),
+                           ('notes/klima.md', 'Klima kargo DHL yasak listesinde.\n')):
+            (self.vault / name).parent.mkdir(parents=True)
+            (self.vault / name).write_text(text, encoding='utf-8')
+        self.elsewhere = self.root / 'elsewhere'
         self.elsewhere.mkdir()
-        self.vault.mkdir()
-        (self.vault / '🔮 850-Companion').mkdir()
-        (self.vault / '🔮 850-Companion/Last-Session.md').write_text('# Son oturum\n\nOpenCode köprüsü kuruldu; makbuz bekleniyor.\n', encoding='utf-8')
-        (self.vault / '🔮 850-Companion/Threads.md').write_text('# Threads\n\n## Active Threads\n- OpenCode köprüsü\n\n## Closed Threads\n', encoding='utf-8')
-        (self.vault / '🔮 850-Companion/Kurallar.md').write_text('# Kurallar\n- Kısa yaz.\n', encoding='utf-8')
-        (self.vault / '🔮 850-Companion/Journal.md').write_text('# Journal\n\n## 2026-09-18\nİlk giriş.\n', encoding='utf-8')
-        (self.vault / 'notes').mkdir()
-        (self.vault / 'notes/klima.md').write_text('Klima kargo DHL yasak listesinde.\n', encoding='utf-8')
-        install = load(ROOT / 'scripts/install_v3.py', 'test_opencode_install')
-        install.install(self.vault, self.state)
-        self.plugin = self.vault / '.opencode/plugins/beyin-v3.js'
-        self.cli('sync')  # like a real vault: sources indexed before the first client turn
-
-    def cli(self, *args, stdin=None):
-        return subprocess.run([sys.executable, str(self.vault / 'beyin.py'), *args], input=stdin,
-                              capture_output=True, text=True, encoding='utf-8', cwd=self.vault)
-
-    def hook(self, harness, payload, *extra):
-        return subprocess.run([sys.executable, str(patient_hook(self.vault.parent, self.vault / '.claude/scripts/beyin_v3_hook.py')), '--vault', str(self.vault),
-                               '--state', str(self.state), '--harness', harness, *extra],
-                              input=json.dumps(payload), capture_output=True, text=True, encoding='utf-8')
-
-    def drive(self, parents=None, driver=DRIVER):
-        # The service runs somewhere else; only the session carries the project directory.
-        result = subprocess.run([NODE, '--input-type=module', '-e', driver, str(self.plugin), json.dumps(parents or {}),
-                                 str(self.vault)],
-                                capture_output=True, text=True, encoding='utf-8', cwd=self.elsewhere)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return json.loads(result.stdout.strip().splitlines()[-1])
-
-    def done_events(self):
-        drain = self.hook('opencode', {}, '--drain-queue')
-        self.assertEqual(drain.returncode, 0, drain.stderr)
-        return [json.loads(p.read_text(encoding='utf-8')) for p in (self.state / 'hook-done').glob('*.json')]
-
-    def project_label(self):
-        return ''.join(c for c in self.vault.name if c.isalnum() or c in ' ._-')
-
-    def test_installer_plans_vault_local_plugin(self):
-        self.assertTrue(self.plugin.is_file())
-        text = self.plugin.read_text(encoding='utf-8')
-        self.assertIn('--harness", "opencode"', text)
-        self.assertIn(json.dumps(sys.executable), text, 'Interpreter is pinned like the hook commands')
-        self.assertNotIn(str(self.state), text, 'State comes from .beyin-runtime.json, not the plugin')
-        installed = json.loads((self.state / 'v3-install.json').read_text(encoding='utf-8'))
-        self.assertIn('.opencode/plugins/beyin-v3.js', installed['files'], 'plugin must roll back with the package')
-
-    def test_uninstall_removes_plugin(self):
-        install = load(ROOT / 'scripts/install_v3.py', 'test_opencode_uninstall')
-        install.install(self.vault, self.state, uninstall=True)
-        self.assertFalse(self.plugin.exists())
-
-    def test_opencode_context_equals_claude_context_for_same_query(self):
-        outputs = {}
-        for harness in ('claude', 'opencode'):
-            result = self.hook(harness, {'hook_event_name': 'UserPromptSubmit', 'session_id': 'same', 'prompt': 'klima kargo'})
-            self.assertEqual(result.returncode, 0, result.stderr)
-            outputs[harness] = json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
-        self.assertEqual(without_hook_client(without_hook_clock(outputs['claude'])),
-                         without_hook_client(without_hook_clock(outputs['opencode'])), 'Harness selection must not change retrieval semantics')
-
-    def test_receipt_and_doctor_accept_opencode_harness(self):
-        receipt = json.dumps({'event_id': 'opencode-receipt-1', 'summary': 'OpenCode köprüsü doğrulandı.', 'refs': ['notes/klima.md']})
-        result = self.cli('receipt', '--file', '-', '--harness', 'opencode', stdin=receipt)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)['status'], 'succeeded')
-        source = self.vault / json.loads(result.stdout)['source']
-        self.assertIn('"harness": "opencode"', source.read_text(encoding='utf-8'))
-        doctor = json.loads(self.cli('doctor').stdout)
-        self.assertIn('opencode', doctor['lifecycle'])
-        context = self.cli('context', 'klima', '--harness', 'opencode')
-        self.assertEqual(context.returncode, 0, context.stderr)
-
-    @unittest.skipUnless(NODE, 'node is required to execute the OpenCode plugin')
-    def test_plugin_maps_opencode_lifecycle_to_adapter_events(self):
+        self.env = isolated_env(self.root / 'home')
+        installed = run_installer(self.vault, self.state, self.env)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
         patient_install(self.vault)
-        result = self.drive({'sub-1': 'oc-1'})
-        self.assertEqual(result['keys'], ['chat.message', 'event', 'experimental.chat.system.transform',
-                                          'experimental.session.compacting', 'tool.execute.after'])
+        warm_installed_runtime(self.vault)
+        # Like a real vault: sources indexed before the first client turn.
+        synced = beyin_here(self.vault, self.env, 'sync')
+        self.assertEqual(synced.returncode, 0, synced.stderr)
+
+    def drive(self, driver, argument, *more, **env):
+        # The service runs somewhere else; only the session carries the project directory.
+        done = subprocess.run([NODE, '--input-type=module', '-e', driver,
+                               str(self.vault / '.opencode/plugins/beyin-v3.js'), str(argument), str(self.vault),
+                               *map(str, more)],
+                              capture_output=True, text=True, encoding='utf-8', cwd=self.elsewhere,
+                              env=dict(self.env, **env))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+class OpenCodeHarnessTest(OpenCodeCase):
+    PARENTS = json.dumps({'sub-1': 'oc-1'})
+
+    def assert_lifecycle(self, result, *more_events):
+        """The answers of one session and the metadata that its hooks left behind."""
         self.assertEqual(len(result['first']), 1, 'First turn injects only the SessionStart context')
-        self.assertIn('Receipt session=', result['first'][0])
-        self.assertIn('OpenCode köprüsü kuruldu', result['first'][0])
         self.assertEqual(result['second'][0], result['first'][0], 'SessionStart context stays for the whole session')
-        self.assertIn('notes/klima.md', result['second'][1])
+        # OpenCode 1.x takes strings, 2.x takes text parts.
+        first, later = (part if isinstance(part, str) else part['text'] for part in result['second'])
+        self.assertIn('Receipt session=', first)
+        self.assertIn(OPENING, first)
+        self.assertIn('notes/klima.md', later)
         self.assertEqual(result['child'], [], 'Sub-agent sessions get no memory context')
         self.assertEqual(result['afterDelete'], [], 'Deleted sessions are forgotten')
-        done = self.done_events()
+        drained = run_here(self.vault / '.claude/scripts/beyin_v3_hook.py', [
+            '--vault', self.vault, '--state', self.state, '--harness', 'opencode', '--drain-queue'],
+            self.vault, self.env)
+        self.assertEqual(drained.returncode, 0, drained.stderr)
+        done = [json.loads(p.read_text(encoding='utf-8')) for p in (self.state / 'hook-done').glob('*.json')]
+        # One event per mapped hook; read tools, failed tools and the sub-agent session queue nothing.
+        self.assertEqual(sorted(e['event'] for e in done), sorted(
+            ['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'PreCompact', 'Stop', 'SessionEnd', *more_events]))
         self.assertEqual({e['harness'] for e in done}, {'opencode'})
-        self.assertEqual(sorted(e['event'] for e in done),
-                         sorted(['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'PreCompact', 'Stop', 'SessionEnd']),
-                         'One event per mapped hook; read tools and the sub-agent session queue nothing')
-        self.assertEqual({e['project'] for e in done}, {self.project_label()},
+        project = ''.join(c for c in self.vault.name if c.isalnum() or c in ' ._-')
+        self.assertEqual({e['project'] for e in done}, {project},
                          'The session directory names the project, not the service directory')
         for event in done:
             self.assertNotIn('prompt', event, 'Hook metadata must never persist transcript text')
 
-    @unittest.skipUnless(NODE, 'node is required to execute the OpenCode plugin')
+    def test_plugin_maps_opencode_lifecycle_to_adapter_events(self):
+        result = self.drive(DRIVER, self.PARENTS)
+        self.assertEqual(result['keys'], ['chat.message', 'event', 'experimental.chat.system.transform',
+                                          'experimental.session.compacting', 'tool.execute.after'])
+        self.assert_lifecycle(result)
+
     def test_plugin_maps_opencode_2_lifecycle_to_adapter_events(self):
-        patient_install(self.vault)
-        result = self.drive({'sub-1': 'oc-1'}, DRIVER_V2)
+        result = self.drive(DRIVER_V2, self.PARENTS)
         self.assertEqual(result['id'], 'beyin-v3')
         self.assertEqual(result['setup'], 'function')
         self.assertTrue(result['serverIsNamedExport'], 'OpenCode 1.x loads default.server, which must be the same factory')
         self.assertFalse(result['tui'], 'OpenCode 1.x rejects a definition with both server and tui')
         self.assertEqual(result['cleanup'], 'function')
         self.assertEqual(result['keys'], ['session.compaction', 'session.context', 'session.prompt', 'tool.execute.after'])
-        self.assertEqual(len(result['first']), 1, 'First turn injects only the SessionStart context')
         self.assertEqual(set(result['first'][0]), {'type', 'text'}, 'OpenCode 2.x system entries are text parts')
         self.assertEqual(result['first'][0]['type'], 'text')
-        self.assertIn('Receipt session=', result['first'][0]['text'])
-        self.assertIn('OpenCode köprüsü kuruldu', result['first'][0]['text'])
-        self.assertEqual(result['second'][0], result['first'][0], 'SessionStart context stays for the whole session')
-        self.assertIn('notes/klima.md', result['second'][1]['text'])
-        self.assertEqual(result['child'], [], 'Sub-agent sessions get no memory context')
-        self.assertEqual(result['afterDelete'], [], 'Deleted sessions are forgotten')
         self.assertEqual(result['afterCleanup'], [], 'Cleanup forgets every session')
-        done = self.done_events()
-        self.assertEqual({e['harness'] for e in done}, {'opencode'})
-        self.assertEqual(sorted(e['event'] for e in done),
-                         sorted(['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'PreCompact', 'Stop', 'SessionEnd',
-                                 'SessionStart', 'SessionEnd', 'SessionStart', 'SessionEnd']),
-                         'One Stop per prompted turn, one SessionEnd per session, nothing for read tools, '
-                         'failed tools or the sub-agent session')
-        self.assertEqual({e['project'] for e in done}, {self.project_label()},
-                         'The session directory names the project, not the service directory')
-        for event in done:
-            self.assertNotIn('prompt', event, 'Hook metadata must never persist transcript text')
+        # One Stop per prompted turn, one SessionEnd per session.
+        self.assert_lifecycle(result, 'SessionStart', 'SessionEnd', 'SessionStart', 'SessionEnd')
 
-    @unittest.skipUnless(NODE, 'node is required to execute the OpenCode plugin')
     def test_plugin_fails_open(self):
+        for driver in (DRIVER, DRIVER_V2):
+            result = self.drive(driver, '{}', BEYIN_PYTHON=str(self.root / 'missing-python'))
+            self.assertEqual((result['first'], result['second']), ([], []),
+                             'A missing interpreter degrades to no context, never an error')
         runtime = self.vault / '.beyin-runtime.json'
-        original = runtime.read_text(encoding='utf-8')
         for broken in ('{not json', '[]', '{"state": ""}', '{"state": "relative/state"}'):
             runtime.write_text(broken, encoding='utf-8')
-            self.assertEqual(self.drive()['keys'], [], broken)
-            self.assertEqual(self.drive(driver=DRIVER_V2)['keys'], [], broken)
+            for driver in (DRIVER, DRIVER_V2):
+                self.assertEqual(self.drive(driver, '{}')['keys'], [], broken)
         runtime.unlink()
-        self.assertEqual(self.drive()['keys'], [], 'An uninstalled vault registers no hooks')
-        self.assertEqual(self.drive(driver=DRIVER_V2)['cleanup'], 'undefined')
-        runtime.write_text(original, encoding='utf-8')
-        with patch.dict(os.environ, {'BEYIN_PYTHON': str(Path(self.temp.name) / 'missing-python')}):
-            result = self.drive()
-        self.assertEqual(result['first'], [], 'A missing interpreter degrades to no context, never an error')
-        self.assertEqual(result['second'], [])
-        with patch.dict(os.environ, {'BEYIN_PYTHON': str(Path(self.temp.name) / 'missing-python')}):
-            result = self.drive(driver=DRIVER_V2)
-        self.assertEqual(result['first'], [])
-        self.assertEqual(result['second'], [])
+        self.assertEqual(self.drive(DRIVER, '{}')['keys'], [], 'An uninstalled vault registers no hooks')
+        self.assertEqual(self.drive(DRIVER_V2, '{}')['cleanup'], 'undefined')
+
+
+class OpenCodeSessionOpeningTest(OpenCodeCase):
+    """One oversized or failed first turn must not cost the whole session its opening."""
+
+    def talk(self, api, prompts, fail=0):
+        prompt_file = self.root / 'prompts.json'
+        prompt_file.write_text(json.dumps(prompts), encoding='utf-8')
+        return self.drive(OPENING_DRIVER, prompt_file, api, fail)
+
+    def assert_opening(self, turns):
+        for index, turn in enumerate(turns):
+            self.assertTrue(any(OPENING in text for text in turn), f'turn {index + 1} lost the opening')
+        self.assertTrue(any('notes/klima.md' in text for text in turns[-2]),
+                        'later turns still retrieve for their own prompt')
+
+    def test_oversized_first_prompt_keeps_the_opening(self):
+        # A pasted log of ordinary text, and one dense in control characters that JSON escapes six-fold.
+        for api in ('v1', 'v2'):
+            for first in ('merhaba ' + 'x' * 1_000_000, 'log ' + '\x01' * 300_000):
+                with self.subTest(api=api, size=len(first)):
+                    result = self.talk(api, [first, 'klima kargo DHL', 'baska bir soru'])
+                    self.assert_opening(result['turns'])
+                    for call in result['calls']:
+                        self.assertLess(call['size'], HOOK_READ_LIMIT, 'every payload must fit the hook read limit')
+                    self.assertFalse((self.state / 'hook-error.json').exists(), 'no payload was cut at the read limit')
+
+    def test_opt_out_past_the_clip_still_reaches_the_hook(self):
+        first = 'merhaba ' + 'x' * 1_000_000 + ' [KAYDETME]'
+        start, = [call for call in self.talk('v1', [first])['calls'] if call['event'] == 'SessionStart']
+        self.assertLess(start['length'], len(first), 'the prompt is clipped')
+        self.assertLess(start['size'], HOOK_READ_LIMIT)
+        self.assertIn('[kaydetme]', start['tail'].casefold(), 'an opt-out tag after the cut still holds')
+        self.assertTrue(start['head'].startswith('merhaba '), 'the clipped prompt keeps its head')
+
+    def test_failed_first_session_start_is_retried_without_the_prompt(self):
+        for api in ('v1', 'v2'):
+            with self.subTest(api=api):
+                result = self.talk(api, ['merhaba', 'klima kargo DHL', 'baska bir soru'], fail=1)
+                self.assertEqual([(call['event'], call['prompt']) for call in result['calls']],
+                                 [('SessionStart', 'merhaba'), ('SessionStart', None),
+                                  ('UserPromptSubmit', 'klima kargo DHL'), ('UserPromptSubmit', 'baska bir soru')],
+                                 'a failed opening is asked again once, without the prompt, before the turn')
+                self.assertEqual(result['turns'][0], [], 'the failed turn degrades to no context')
+                self.assert_opening(result['turns'][1:])
+
+    def test_a_hook_that_keeps_failing_is_not_asked_forever(self):
+        result = self.talk('v1', ['bir', 'iki', 'uc', 'dort', 'bes'], fail=100)
+        events = [call['event'] for call in result['calls']]
+        self.assertLessEqual(events.count('SessionStart'), 3, 'SessionStart retries are bounded')
+        self.assertEqual(events[-2:], ['UserPromptSubmit'] * 2, 'after the last try only the turn is asked')
+        self.assertEqual(result['turns'], [[]] * 5, 'a failing hook never breaks the turn')
 
 
 if __name__ == '__main__':
