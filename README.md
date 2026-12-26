@@ -251,6 +251,13 @@ Eski sohbetlerin otomatik alınmaz. İsteğe bağlı sohbet izi ve geçmişten �
 </details>
 
 <details>
+<summary><strong>Claude Code bu klasörde zararsız mesajları bile reddediyor</strong></summary>
+
+Önce aynı mesajı boş bir klasörde dene. Orada geçiyorsa neden, istemcinin bu klasörde topladığı bağlam olabilir. Claude Code'un kendi hafızasını bir kez kapatıp bak: `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 claude -p "naber"`. Ret kesiliyorsa Beyin'i kaldırman gerekmez. Claude Code'un hafızasındaki (`~/.claude/projects/<proje>/memory/`) eski kayıtları arşivle, projeye ait olanları kasadaki nota taşı. Sürerse Claude Code içinde `/feedback` ile bildir. [Bir kullanıcının ölçümü](https://github.com/avenoxai/avenoxbeyin/issues/3103)
+
+</details>
+
+<details>
 <summary><strong>V2'den geliyorum veya vault'u başka bilgisayara taşıyorum</strong></summary>
 
 V2'den geçişte aynı kurucuyu mevcut vault üzerinde çalıştırırsın. Notlar ve eski günlükler korunur; tanınan eski otomatik yazıcılar geri alınabilir biçimde devreden çıkarılır. Özelleştirilmiş dosyalar varsa kurucu durup açıklar. V2'nin arka planda model çağıran derleyicisi V3'te çalışmaz.
