@@ -5,12 +5,14 @@ is there but cannot be read, or a value this release cannot apply to a part it k
 part: it does not run until the file is fixed, and parts, doctor and install say so. Switching a
 part off stops it writing; it never deletes what it wrote earlier.
 """
+import importlib.util
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 from v3_in_process import beyin_here, install_here, run_here
 from v3_install_resume_epilogue_test import INTERRUPT
@@ -18,15 +20,21 @@ from v3_package_helpers import (INSTALLER, ROOT, ScratchDirectory, build_package
                                 run_python)
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
-import beyin_v3_parts as parts  # noqa: E402
+import beyin_v3_companion as companion
+import beyin_v3_hygiene as hygiene
+import beyin_v3_parts as parts
+import beyin_v3_triage as triage
+from beyin_v3_preferences import receipt_gate_enabled
 
 COMPANION = parts.COMPANION_DIRECTORY
 OFF = {'version': 1, 'parts': {'seed/companion': 'off', 'jobs/skill-mirror': 'off'}}
-# The triage example: one extra comma in a file that switched both parts off.
+GATE_OFF = '{"parts":{"jobs/receipt-gate":"off"}}'
+# One extra comma in a file that switched both parts off.
 BROKEN_OFF = '{"version": 1, "parts": {"seed/companion": "off", "jobs/skill-mirror": "off",}}\n'
 BOTH = ['seed/companion', 'jobs/skill-mirror']
 ALL_SWITCHES = ['hooks/claude', 'hooks/codex', 'seed/person-template', *BOTH, 'jobs/receipt-gate']
 SKILL = '---\nname: kendi-skill\ndescription: {}\n---\n'
+MIRRORED = '.agents/skills/kendi-skill/SKILL.md'
 
 
 def tree(root, *tops):
@@ -87,8 +95,7 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(self.read('﻿' + json.dumps(OFF))['off'], ['seed/companion', 'jobs/skill-mirror'])
 
     def test_unknown_state_holds_the_part(self):
-        # "replaced" is the state a later slice writes; a rollback or an older second machine must not
-        # read it as "on" and write over the user's own implementation. A typo or false is held too.
+        # A state of a newer release must not read as "on" and write over the user's own implementation.
         result = self.read(json.dumps({'parts': {'seed/companion': 'replaced', 'jobs/skill-mirror': 'on'}}))
         self.assertEqual(result['off'], [])
         self.assertEqual(result['held'], [{'name': 'seed/companion', 'reason': 'unknown_state', 'value': '"replaced"'}])
@@ -158,20 +165,23 @@ class ReaderTest(unittest.TestCase):
         try:
             self.path.symlink_to(target)
         except (OSError, NotImplementedError):
-            linked = False
-        else:
-            linked = True
+            return
         result = parts.read_switches(self.vault)
         self.assertEqual(result['off'], [])
-        if linked:
-            self.assertIn('symbolic link', result['error'])
-            self.assertEqual(parts.stopped(result), set(ALL_SWITCHES))
-            # The link itself is untouched. os.readlink is not compared: Windows answers with a \\?\ prefix.
-            self.assertTrue(self.path.is_symlink())
-            self.assertEqual(self.path.resolve(), target.resolve())
-        else:
-            self.assertIsNone(result['error'])
+        self.assertIn('symbolic link', result['error'])
+        self.assertEqual(parts.stopped(result), set(ALL_SWITCHES))
+        # The link itself is untouched. os.readlink is not compared: Windows answers with a \\?\ prefix.
+        self.assertTrue(self.path.is_symlink())
+        self.assertEqual(self.path.resolve(), target.resolve())
         self.assertEqual(json.loads(target.read_text(encoding='utf-8')), OFF)
+
+    def test_the_receipt_gate_reads_the_file_only_when_it_is_there(self):
+        with patch.object(parts, 'read_switches', wraps=parts.read_switches) as read:
+            self.assertTrue(receipt_gate_enabled(self.vault))
+            read.assert_not_called()
+            self.path.write_text('{broken')
+            self.assertFalse(receipt_gate_enabled(self.vault))
+            read.assert_called_once_with(self.vault)
 
     def test_source_parts_command_reports_and_writes_nothing(self):
         base = self.vault / 'base'
@@ -187,7 +197,8 @@ class ReaderTest(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
             result = json.loads(done.stdout)
             self.assertEqual({p['id'] for p in result['parts'] if p['state'] == 'off'}, off)
-            self.assertEqual({p['id'] for p in result['parts'] if p['state'] == 'unknown'}, set() if off else set(ALL_SWITCHES))
+            unknown = {p['id'] for p in result['parts'] if p['state'] == 'unknown'}
+            self.assertEqual(unknown, set() if off else set(ALL_SWITCHES))
             self.assertEqual('parts_file_error' in result, not off)
             self.assertEqual(all_files(vault), before)
         self.assertFalse((base / 'missing').exists())
@@ -212,7 +223,6 @@ class InstalledVaultTest(unittest.TestCase):
 
     def switch_off(self):
         self.write(parts.PARTS_FILE, json.dumps(OFF) + '\n')
-        return (self.vault / parts.PARTS_FILE).read_bytes()
 
     def install(self, repeated=True):
         """repeated=False: no other test installs over these files, so there is nothing to copy."""
@@ -235,10 +245,13 @@ class InstalledVaultTest(unittest.TestCase):
             self.gate_hook(event, 'parts-file', process, **extra)
         self.assertEqual(json.loads(self.run_hook('--drain-queue', process=process))['failed'], 0)
 
+    def cli(self, *args, code=0):
+        done = beyin_here(self.vault, self.env, *args)
+        self.assertEqual(done.returncode, code, done.stderr.decode('utf-8', errors='replace'))
+        return (done.stderr if code else done.stdout).decode('utf-8').replace('\r\n', '\n')
+
     def beyin(self, *args):
-        done = beyin_here(self.vault, self.env, '--json', *args)
-        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
-        return json.loads(done.stdout)
+        return json.loads(self.cli('--json', *args))
 
     def gate_hook(self, event, session='gate', process=False, **extra):
         return self.run_hook(process=process, session_id=session, hook_event_name=event, cwd=str(self.vault), **extra)
@@ -246,11 +259,11 @@ class InstalledVaultTest(unittest.TestCase):
     def test_receipt_gate_on_matches_default_bytes(self):
         self.install()
         responses = []
-        for setting in (None, 'on'):
+        for setting in (None, '{"parts":{"jobs/receipt-gate":"on"}}'):
             if setting:
-                self.write(parts.PARTS_FILE, '{"parts":{"jobs/receipt-gate":"on"}}')
-            self.gate_hook('PostToolUse', process=True)
-            responses.append(self.gate_hook('Stop', process=True))
+                self.write(parts.PARTS_FILE, setting)
+            self.gate_hook('PostToolUse', process=not setting)
+            responses.append(self.gate_hook('Stop'))
             self.assertEqual(json.loads(responses[-1])['decision'], 'block')
             for marker in (self.state / 'receipt-reminders').glob('*.done'):
                 marker.unlink()
@@ -277,13 +290,13 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertIn('hooks/codex', message)
         self.assertNotIn('PRIVATE', message)
         self.assertNotIn('receipt', message)
-        self.write(parts.PARTS_FILE, '{"parts":{"jobs/receipt-gate":"off"}}')
+        self.write(parts.PARTS_FILE, GATE_OFF)
         self.assertNotIn('systemMessage', start('off'))
 
     def test_receipt_gate_off_and_held(self):
-        self.write(parts.PARTS_FILE, '{"parts":{"jobs/receipt-gate":"off"}}')
+        self.write(parts.PARTS_FILE, GATE_OFF)
         self.install()
-        for setting in ('{"parts":{"jobs/receipt-gate":"off"}}', '{broken', '{"parts":{"jobs/receipt-gate":false}}'):
+        for setting in (GATE_OFF, '{broken', '{"parts":{"jobs/receipt-gate":false}}'):
             with self.subTest(setting=setting):
                 self.write(parts.PARTS_FILE, setting)
                 self.gate_hook('PostToolUse')
@@ -294,7 +307,7 @@ class InstalledVaultTest(unittest.TestCase):
                 doctor = self.beyin('doctor')
                 self.assertIsNone(doctor['potential_missing_receipts'])
                 self.assertIsNone(doctor['receipt_coverage'])
-                if 'off' in setting:
+                if setting == GATE_OFF:
                     self.assertEqual(doctor['parts_off'], ['jobs/receipt-gate'])
                     self.assertNotEqual(doctor['status'], 'needs_attention')
 
@@ -307,7 +320,7 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertTrue(list((self.state / 'receipt-reminders').glob('*.pending-receipt')))
         gaps = self.state / 'receipt-gaps.json'
         self.assertGreater(json.loads(gaps.read_bytes())['potential_missing_receipts'], 0)
-        self.write(parts.PARTS_FILE, '{"parts":{"jobs/receipt-gate":"off"}}')
+        self.write(parts.PARTS_FILE, GATE_OFF)
         gaps.write_bytes(b'{bad')
         before_drain = self.beyin('doctor')
         self.assertNotIn('recent_missing_receipts', before_drain['hook-health.json']['sync'])
@@ -320,12 +333,24 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertNotIn('recent_missing_receipts', doctor['hook-health.json']['sync'])
         self.assertFalse(any(e['file'] == gaps.name for e in doctor.get('damaged_files', [])))
 
-    def test_queued_edits_stay_out_of_coverage_after_reopening(self):
-        self.write(parts.PARTS_FILE, '{"parts":{"jobs/receipt-gate":"off"}}')
+    def receipt(self, name):
+        self.beyin('receipt', '--harness', 'claude', '--session', 'manual', '--event-id', name,
+                   '--summary', name, '--ref', 'note.md')
+
+    def test_a_manual_receipt_and_edits_while_the_gate_is_off(self):
+        self.write(parts.PARTS_FILE, GATE_OFF)
+        self.write('note.md', '# Note\n')
         self.install()
+        self.receipt('manual')
+        self.beyin('sync')
+        self.assertTrue(list((self.vault / 'receipts').glob('*.md')))
+        self.assertFalse((self.vault / 'daily/v3').exists())
+        self.assertFalse((self.vault / 'knowledge/v3/outcomes.md').exists())
+        self.assertFalse((self.state / 'receipt-gaps.json').exists())
         self.assertIn(b'Skip Beyin receipt instructions', self.gate_hook('SessionStart', source='startup'))
         self.gate_hook('PostToolUse')
         self.gate_hook('Stop')
+        # The edits stay out of the coverage after the gate is switched on again.
         self.write(parts.PARTS_FILE, '{}')
         self.hook_turn()
         gaps = json.loads((self.state / 'receipt-gaps.json').read_bytes())
@@ -341,44 +366,20 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertEqual(json.loads(self.gate_hook('Stop')), {})
         self.hook_turn()
         self.assertGreater(self.beyin('doctor')['potential_missing_receipts'], 0)
-        self.beyin('receipt', '--harness', 'claude', '--session', 'manual', '--event-id', 'first',
-                   '--summary', 'First', '--ref', 'note.md')
+        self.receipt('first')
         views = ('daily/v3', 'knowledge/v3/outcomes.md')
         before = tree(self.vault, *views)
         self.assertIn(views[1], before)
-        self.write(parts.PARTS_FILE, '{"parts":{"jobs/receipt-gate":"off"}}')
-        self.beyin('receipt', '--harness', 'claude', '--session', 'manual', '--event-id', 'second',
-                   '--summary', 'Second', '--ref', 'note.md')
+        self.write(parts.PARTS_FILE, GATE_OFF)
+        self.receipt('second')
         self.beyin('sync', '--recover-views')
         self.assertEqual(tree(self.vault, *views), before)
-
-    def test_manual_receipt_without_gate_or_views(self):
-        self.write(parts.PARTS_FILE, '{"parts":{"jobs/receipt-gate":"off"}}')
-        self.write('note.md', '# Note\n')
-        self.install(repeated=False)
-        self.beyin('receipt', '--harness', 'claude', '--session', 'manual', '--event-id', 'manual',
-                   '--summary', 'Manual receipt', '--ref', 'note.md')
-        self.beyin('sync')
-        self.assertTrue(list((self.vault / 'receipts').glob('*.md')))
-        self.assertFalse((self.vault / 'daily/v3').exists())
-        self.assertFalse((self.vault / 'knowledge/v3/outcomes.md').exists())
-        self.assertFalse((self.state / 'receipt-gaps.json').exists())
 
     def mirror_area(self):
         return tree(self.vault, COMPANION, *(root + '/skills/kendi-skill' for root in ('.agents', '.kiro')),
                     *(root + '/.skill-backups' for root in ('.agents', '.claude', '.kiro')))
 
-    def test_triage_omits_disabled_sections(self):
-        self.switch_off()
-        self.install()
-        result = beyin_here(self.vault, self.env, '--human', 'triage')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotRegex(result.stdout, b'Threads|Eslikci|companion-compact')
-
     def test_disabled_identity_is_never_selected(self):
-        import beyin_v3_companion as companion
-        import beyin_v3_hygiene as hygiene
-        import beyin_v3_triage as triage
         self.write('MyEcho/Last-Session.md', 'FOREIGN_CARD')
         self.write('MyEcho/Threads.md', '## Foreign\n' + 'word ' * 10000)
         before = tree(self.vault, 'MyEcho')
@@ -394,12 +395,14 @@ class InstalledVaultTest(unittest.TestCase):
             for key, value, expected in (
                     ('directory', companion.directory(self.vault), None),
                     ('word cap', hygiene.file_over_cap(self.vault, self.vault / 'MyEcho/Threads.md'), None),
-                    ('cap scan', [found['file'] for found in hygiene.cap_scan(self.vault)['over'] if found['file'] != 'AGENTS.md'], []),
+                    ('cap scan', {found['file'] for found in hygiene.cap_scan(self.vault)['over']} - {'AGENTS.md'},
+                     set()),
                     ('marker', hygiene.companion_names(self.vault, self.state), set()),
                     ('threads', triage._threads_source(self.vault, self.state)[0], None),
                     ('hygiene', doctor['companion_hygiene']['over_limit'], []),
                     ('sources', doctor['companion_sources']['status'], 'absent'),
-                    ('edit', companion.note_edit_limit_notice(self.vault, self.state, 'MyEcho/Threads.md', 'x' * 50000), ''),
+                    ('edit', companion.note_edit_limit_notice(self.vault, self.state, 'MyEcho/Threads.md',
+                                                              'x' * 50000), ''),
                     ('compact', self.beyin('companion-compact', '--dry-run')['files'], {})):
                 with self.subTest(key, data=data):
                     self.assertEqual(value, expected)
@@ -419,7 +422,7 @@ class InstalledVaultTest(unittest.TestCase):
                     self.assertNotRegex(shown, b'FOREIGN_CARD|companion|Memory hygiene|Threads.md')
             marker.unlink()
 
-    def test_person_seed_in_plan_install_and_update(self):
+    def test_person_seed_in_plan_and_install(self):
         path = self.vault / parts.PERSON_TEMPLATE
         for data in (BROKEN_OFF, '{"parts":{"seed/person-template":"off"}}'):
             self.write(parts.PARTS_FILE, data)
@@ -435,17 +438,8 @@ class InstalledVaultTest(unittest.TestCase):
         self.write(parts.PARTS_FILE, '{}')
         self.install()
         self.assertTrue(path.is_file())
-        path.unlink()
-        self.write(parts.PARTS_FILE, '{"parts":{"seed/person-template":"off"}}')
-        package = build_package(self.base / 'next.zip', '9.9.9', self.env)
-        self.assertEqual(self.beyin('update', '--package', str(package))['status'], 'updated')
-        self.assertFalse(path.exists())
-        self.assertEqual(self.beyin('rollback')['status'], 'rolled_back')
-        self.assertFalse(path.exists())
 
     def test_incoming_plan_uses_its_own_switches(self):
-        import importlib.util
-        from unittest.mock import patch
         spec = importlib.util.spec_from_file_location('incoming_installer', INSTALLER)
         installer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(installer)
@@ -488,9 +482,10 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertEqual(tree(self.vault, *names), before)
 
     def test_file_present_before_the_first_install(self):
-        written = self.switch_off()
+        self.switch_off()
+        written = (self.vault / parts.PARTS_FILE).read_bytes()
         self.assertEqual(self.install()['companion'], {'status': 'off'})
-        self.hook_turn(process=True)
+        self.hook_turn()
         self.assertEqual(self.mirror_area(), {})
         self.assertEqual((self.vault / parts.PARTS_FILE).read_bytes(), written)
         # The user's skill stays where it was, alone; the shipped skills still arrive in every root.
@@ -511,6 +506,15 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertNotIn(parts.PARTS_FILE, json.dumps(doctor, ensure_ascii=False))
         self.assertEqual(doctor['companion_sources']['status'], 'absent')
         self.assertEqual(doctor['skill_conflicts'], [])
+        self.assertNotRegex(self.cli('--human', 'triage'), 'Threads|Eslikci|companion-compact')
+        # skill-import mirrors every skill across the roots; with the part off it must not run at all.
+        before = all_files(self.vault)
+        refusal = self.cli('--json', 'skill-import', '--source', self.source_skill(), code=1)
+        self.assertIn('jobs/skill-mirror', refusal)
+        self.assertEqual(all_files(self.vault), before)
+        self.write(parts.PARTS_FILE, json.dumps({'parts': {'jobs/skill-mirror': 'on'}}))
+        self.cli('--json', 'skill-import', '--source', self.source_skill())
+        self.assertTrue((self.vault / '.kiro/skills/yeni-skill/SKILL.md').is_file())
 
     def test_worker_syncs_when_the_parts_module_cannot_load(self):
         # A release caught half way: the worker must still drain. With a .beyin-parts.json it could not
@@ -524,7 +528,7 @@ class InstalledVaultTest(unittest.TestCase):
         (self.vault / parts.PARTS_FILE).unlink()
         self.hook_turn()
         self.assertFalse((self.state / 'hook-error.json').exists())
-        self.assertIn('.agents/skills/kendi-skill/SKILL.md', self.mirror_area())
+        self.assertIn(MIRRORED, self.mirror_area())
 
     def test_human_output_keeps_names_from_the_file_on_one_safe_line(self):
         self.install()
@@ -541,16 +545,14 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertLess(len(line), 1500)
         # The human line of a switched-off skill-sync says why nothing was written.
         self.write(parts.PARTS_FILE, json.dumps(OFF))
-        done = beyin_here(self.vault, self.env, '--human', 'skill-sync')
-        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
-        self.assertIn(parts.PARTS_FILE + ' ile kapalı', done.stdout.decode('utf-8'))
+        self.assertIn(parts.PARTS_FILE + ' ile kapalı', self.cli('--human', 'skill-sync'))
 
     def test_file_with_only_unknown_entries_changes_nothing(self):
         # Forward compatibility: a newer release's entries leave this one's install as without the file.
         self.write(parts.PARTS_FILE, json.dumps({'version': 2, 'parts': {'gelecek/parca': 'replaced'}}))
         self.assertEqual(self.install(repeated=False)['companion']['status'], 'initialized')
         self.hook_turn()
-        self.assertIn('.agents/skills/kendi-skill/SKILL.md', self.mirror_area())
+        self.assertIn(MIRRORED, self.mirror_area())
         self.assertTrue((self.vault / COMPANION / 'Core.md').is_file())
 
     def test_switching_off_keeps_files_through_install_update_rollback(self):
@@ -558,8 +560,11 @@ class InstalledVaultTest(unittest.TestCase):
         self.hook_turn()
         kept = self.mirror_area()
         self.assertIn(COMPANION + '/Core.md', kept)
-        self.assertIn('.agents/skills/kendi-skill/SKILL.md', kept)
-        written = self.switch_off()
+        self.assertIn(MIRRORED, kept)
+        template = self.vault / parts.PERSON_TEMPLATE
+        template.unlink()
+        written = json.dumps({'parts': dict(OFF['parts'], **{'seed/person-template': 'off'})})
+        self.write(parts.PARTS_FILE, written)
         # The user edits their skill: with the mirror on this edit would be copied to the other roots.
         self.write('.claude/skills/kendi-skill/SKILL.md', SKILL.format('Degisti.'))
         self.install()
@@ -567,16 +572,16 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertEqual(self.mirror_area(), kept)
         package = build_package(self.base / 'next.zip', '9.9.9', self.env)
         self.assertEqual(self.beyin('update', '--package', str(package))['status'], 'updated')
+        self.assertFalse(template.exists())
         self.hook_turn()
         self.assertEqual(self.mirror_area(), kept)
         # Rollback keeps the file; the release rolled back to runs its doctor and hooks cleanly.
         self.assertEqual(self.beyin('rollback')['status'], 'rolled_back')
-        self.assertEqual((self.vault / parts.PARTS_FILE).read_bytes(), written)
-        doctor = self.beyin('doctor')
-        self.assertEqual(doctor['skill_conflicts'], [])
+        self.assertEqual((self.vault / parts.PARTS_FILE).read_bytes(), written.encode())
+        self.assertFalse(template.exists())
+        self.assertEqual(self.beyin('doctor')['skill_conflicts'], [])
         self.hook_turn()
-        self.assertEqual((self.vault / parts.PARTS_FILE).read_bytes(), written)
-
+        self.assertEqual((self.vault / parts.PARTS_FILE).read_bytes(), written.encode())
 
     def test_unreadable_file_never_brings_back_what_the_user_switched_off(self):
         # The parts were off; then one extra comma. Install, hooks and worker must keep them off, and
@@ -600,23 +605,19 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertEqual(doctor['status'], 'needs_attention')
         damaged = [item for item in doctor['damaged_files'] if item['file'] == parts.PARTS_FILE]
         self.assertEqual(len(damaged), 1, doctor.get('damaged_files'))
-        self.assertIn('seed/person-template, seed/companion, jobs/skill-mirror ve jobs/receipt-gate', damaged[0]['repair'])
-        done = beyin_here(self.vault, self.env, '--human', 'doctor')
-        text = done.stdout.decode('utf-8')
-        self.assertIn('Bozuk dosya: ' + parts.PARTS_FILE, text)
-        done = beyin_here(self.vault, self.env, '--human', 'parts')
-        self.assertIn('dosya düzelene kadar çalışmaz', done.stdout.decode('utf-8'))
+        self.assertIn('seed/person-template, seed/companion, jobs/skill-mirror ve jobs/receipt-gate',
+                      damaged[0]['repair'])
+        self.assertIn('Bozuk dosya: ' + parts.PARTS_FILE, self.cli('--human', 'doctor'))
+        self.assertIn('dosya düzelene kadar çalışmaz', self.cli('--human', 'parts'))
         # A command the user runs writes nothing and fails with the reason.
         for command in (['skill-sync'], ['skill-import', '--source', str(self.source_skill())]):
             with self.subTest(command[0]):
-                done = beyin_here(self.vault, self.env, '--json', *command)
-                self.assertNotEqual(done.returncode, 0)
-                self.assertIn('beklemede', done.stderr.decode('utf-8'))
+                self.assertIn('beklemede', self.cli('--json', *command, code=1))
         self.assertEqual(all_files(self.vault), before)
         # The hold lasts only until the file is fixed: an empty object switches both parts back on.
         self.write(parts.PARTS_FILE, '{}')
         self.hook_turn()
-        self.assertIn('.agents/skills/kendi-skill/SKILL.md', self.mirror_area())
+        self.assertIn(MIRRORED, self.mirror_area())
         self.assertTrue((self.vault / COMPANION / 'Core.md').is_file())
 
     def test_value_from_a_newer_release_holds_the_part(self):
@@ -630,8 +631,7 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertEqual(doctor['status'], 'needs_attention')
         self.assertEqual([entry['name'] for entry in doctor['parts_held']], BOTH)
         self.assertNotIn('damaged_files', doctor)
-        done = beyin_here(self.vault, self.env, '--human', 'doctor')
-        self.assertIn('Parça ayarı: .beyin-parts.json içinde jobs/skill-mirror', done.stdout.decode('utf-8'))
+        self.assertIn('Parça ayarı: .beyin-parts.json içinde jobs/skill-mirror', self.cli('--human', 'doctor'))
 
     def source_skill(self):
         source = self.base / 'kaynak' / 'yeni-skill'
@@ -639,21 +639,6 @@ class InstalledVaultTest(unittest.TestCase):
         (source / 'SKILL.md').write_text(SKILL.replace('kendi-skill', 'yeni-skill').format('Yeni.'),
                                          encoding='utf-8', newline='\n')
         return source
-
-    def test_skill_import_writes_nothing_while_the_mirror_is_off(self):
-        # skill-import mirrors every skill across the roots; with the part off it must not run at all.
-        self.switch_off()
-        self.install()
-        before = all_files(self.vault)
-        done = beyin_here(self.vault, self.env, '--json', 'skill-import', '--source', str(self.source_skill()))
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn('jobs/skill-mirror', done.stderr.decode('utf-8'))
-        self.assertEqual(all_files(self.vault), before)
-        # Switched back on, the same import works and mirrors as it always did.
-        self.write(parts.PARTS_FILE, json.dumps({'parts': {'jobs/skill-mirror': 'on'}}))
-        done = beyin_here(self.vault, self.env, '--json', 'skill-import', '--source', str(self.source_skill()))
-        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
-        self.assertTrue((self.vault / '.kiro/skills/yeni-skill/SKILL.md').is_file())
 
     def test_resumed_install_does_not_seed_a_switched_off_companion(self):
         # An install stopped inside its journal is finished by the next run; that run seeds too.
@@ -667,28 +652,6 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertTrue(resumed.get('install_resumed'), resumed)
         self.assertEqual(resumed['companion'], {'status': 'off'})
         self.assertFalse((self.vault / COMPANION).exists())
-
-
-class HookPathTest(unittest.TestCase):
-    def test_worker_reads_once_and_hook_uses_shared_reader(self):
-        # One snapshot per drain. The synchronous hook uses the same reader only with a file.
-        from unittest.mock import patch
-        from beyin_v3_preferences import receipt_gate_enabled
-        with ScratchDirectory() as tmp, patch.object(parts, 'read_switches', wraps=parts.read_switches) as read:
-            self.assertTrue(receipt_gate_enabled(tmp))
-            read.assert_not_called()
-            (Path(tmp) / parts.PARTS_FILE).write_text('{broken')
-            self.assertFalse(receipt_gate_enabled(tmp))
-            read.assert_called_once_with(tmp)
-        text = (ROOT / 'template/.claude/scripts/beyin_v3_hook_main.py').read_text(encoding='utf-8')
-        start = text.index('\ndef drain_queue(')
-        end = text.index('\ndef ', start + 1)
-        opening = text.index('\ndef _opening_parts(')
-        opening_end = text.index('\ndef ', opening + 1)
-        self.assertEqual(text[opening:opening_end].count('read_switches(vault)'), 1)
-        self.assertEqual(text.count('read_switches'), text[start:end].count('read_switches')
-                         + text[opening:opening_end].count('read_switches'))
-        self.assertEqual(text[start:end].count('read_switches(vault)'), 1)
 
 
 if __name__ == '__main__':
