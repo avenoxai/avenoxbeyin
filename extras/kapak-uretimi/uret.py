@@ -1024,10 +1024,11 @@ def surec_oldur(proc):
         if os.name == 'nt':
             # Tam yol: çıplak `taskkill` System32'den önce bulunduğun klasörde (not kasası) aranır.
             taskkill = os.path.join(os.environ.get('SystemRoot') or r'C:\Windows', 'System32', 'taskkill.exe')
-            subprocess.run([taskkill, '/F', '/T', '/PID', str(proc.pid)], capture_output=True, check=False)
+            subprocess.run([taskkill, '/F', '/T', '/PID', str(proc.pid)],
+                           capture_output=True, check=False, timeout=5)
         else:
             os.killpg(proc.pid, signal.SIGKILL)
-    except (OSError, ProcessLookupError):
+    except (OSError, ProcessLookupError, subprocess.TimeoutExpired):
         try:
             proc.kill()
         except OSError:
@@ -1516,10 +1517,20 @@ def cmd_codex(args):
                         proc.communicate(prompt.encode('utf-8'), timeout=args.zaman_asimi)
                     except subprocess.TimeoutExpired:
                         surec_oldur(proc)
-                        proc.wait()
+                        try:
+                            proc.wait(timeout=5)
+                        except (OSError, subprocess.TimeoutExpired):
+                            pass
                         row.update(durum='hata', hata=f'zaman aşımı ({args.zaman_asimi:g} sn), süreç durduruldu',
                                    sure_sn=round(time.monotonic() - started, 1))
                         return row
+                    except BaseException:
+                        surec_oldur(proc)
+                        try:
+                            proc.wait(timeout=5)
+                        except (OSError, subprocess.TimeoutExpired):
+                            pass
+                        raise
                     finally:
                         with CANLI_KILIT:
                             CANLI.discard(proc)
@@ -1759,10 +1770,20 @@ def cmd_agy(args):
                     out, _ = proc.communicate(timeout=args.zaman_asimi + AGY_PAYI)
                 except subprocess.TimeoutExpired:
                     surec_oldur(proc)
-                    proc.wait()
+                    try:
+                        proc.wait(timeout=5)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
                     row.update(durum='hata', hata=f'zaman aşımı ({args.zaman_asimi:g} sn), süreç durduruldu',
                                sure_sn=round(time.monotonic() - started, 1))
                     return row
+                except BaseException:
+                    surec_oldur(proc)
+                    try:
+                        proc.wait(timeout=5)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+                    raise
                 finally:
                     with CANLI_KILIT:
                         CANLI.discard(proc)
