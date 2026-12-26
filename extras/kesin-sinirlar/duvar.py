@@ -224,7 +224,7 @@ def git_nedeni(argumanlar):
         kalan = kalan[:kalan.index('--')]
     # clean -e<desen> ve push -o<değer> kümesinin kalanı seçenek harfi değildir
     kisa = ''.join(re.split('e' if alt == 'clean' else 'o', a[1:])[0] for a in kalan if re.match(r'-[a-zA-Z]', a))
-    if 'n' in kisa and alt in ('push', 'clean') or '--dry-run' in kalan:
+    if ('n' in kisa and alt in ('push', 'clean') or '--dry-run' in kalan) and '--no-dry-run' not in kalan:
         return None
     if alt == 'push' and ('f' in kisa or any(re.match(r'--force(?:-with-lease(?:=|$)|$)|--mirror$|\+.', a) for a in kalan)):
         return 'zorla push'
@@ -319,15 +319,18 @@ def yazma_hedefleri(ad, argumanlar):
         return hedefler
     if ad in YAZAN:
         kucuk = [a.lower() for a in argumanlar]
-        if '-whatif' in kucuk:
+        if any(a in ('-whatif', '-whatif:$true', '-whatif:true') for a in kucuk):
             return []
         i, hedef = 0, None
         while i < len(argumanlar):
+            if ':' in kucuk[i] and kucuk[i].split(':', 1)[0] in PS_YOL:
+                hedef = argumanlar[i].split(':', 1)[1].strip('\'"')
+                break
             if kucuk[i] in PS_YOL:
                 hedef = ''.join(argumanlar[i + 1:i + 2])
                 break
             if kucuk[i].startswith('-'):
-                i += kucuk[i] not in PS_ANAHTAR
+                i += ':' not in kucuk[i] and kucuk[i] not in PS_ANAHTAR
             elif hedef is None:
                 hedef = argumanlar[i]
             i += 1
