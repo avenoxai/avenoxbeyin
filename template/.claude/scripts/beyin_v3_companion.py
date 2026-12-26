@@ -617,25 +617,33 @@ def _measure(path):
     return count, {}
 
 
+def _index_excluded(vault, state):
+    """excluded(parts): whether the user keeps a folder with these path parts out of the index."""
+    keys = root = frozenset()
+    if state is not None:
+        try:
+            from beyin_v3_index import exclusions, root_keys
+            found, report = exclusions(state, vault)
+            keys, root = found, root_keys(report)
+        except Exception:
+            pass
+
+    def excluded(parts):
+        from beyin_v3_index import dir_key
+        names = [dir_key(part) for part in parts]
+        return any(name in keys for name in names) or bool(names) and names[0] in root
+    return excluded
+
+
 def _project_companion_dirs(vault, state=None):
     """Find project directories that contain companion files (Threads.md, Last-Session.md, etc.)."""
     vault = Path(vault).resolve()
     dirs = []
     seen_parents = set()
-    excluded_keys = frozenset()
-    root_excluded_keys = frozenset()
-    if state is not None:
-        try:
-            from beyin_v3_index import exclusions, root_keys
-            excluded_keys, report = exclusions(state, vault)
-            root_excluded_keys = root_keys(report)
-        except Exception:
-            excluded_keys = frozenset()
-            root_excluded_keys = frozenset()
+    excluded = _index_excluded(vault, state)
     try:
         from beyin_v3_projects import candidate_project_folders
         from beyin_v3_hygiene import sensitive_source
-        from beyin_v3_index import dir_key
         for parent_name in candidate_project_folders(vault):
             parent = vault / parent_name
             if parent.is_symlink() or not parent.is_dir():
@@ -653,9 +661,7 @@ def _project_companion_dirs(vault, state=None):
                 if not resolved_entry.is_relative_to(vault):
                     continue
                 rel_parts = resolved_entry.relative_to(vault).parts
-                key_parts = tuple(dir_key(p) for p in rel_parts)
-                if (any(dir_key(p) in excluded_keys for p in rel_parts) or key_parts in excluded_keys
-                        or (rel_parts and dir_key(rel_parts[0]) in root_excluded_keys)):
+                if excluded(rel_parts):
                     continue
                 if sensitive_source((resolved_entry / 'Threads.md').relative_to(vault).as_posix()):
                     continue
@@ -3349,19 +3355,9 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
 
     The first max_projects found are returned; report, a dict, receives how many there are."""
     vault = Path(vault).resolve()
-    excluded_keys = frozenset()
-    root_excluded_keys = frozenset()
-    if state is not None:
-        try:
-            from beyin_v3_index import exclusions, root_keys
-            excluded_keys, excl_report = exclusions(state, vault)
-            root_excluded_keys = root_keys(excl_report)
-        except Exception:
-            excluded_keys = frozenset()
-            root_excluded_keys = frozenset()
+    excluded = _index_excluded(vault, state)
     from beyin_v3 import _path_redirected
     from beyin_v3_hygiene import sensitive_source
-    from beyin_v3_index import dir_key
     from beyin_v3_projects import candidate_project_folders, read_project_scopes, _scope_key
 
     raw_dirs = []
@@ -3411,9 +3407,7 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
             if not resolved_dir.is_relative_to(vault):
                 continue
             rel_parts = resolved_dir.relative_to(vault).parts
-            key_parts = tuple(dir_key(p) for p in rel_parts)
-            if (any(dir_key(p) in excluded_keys for p in rel_parts) or key_parts in excluded_keys
-                    or (rel_parts and dir_key(rel_parts[0]) in root_excluded_keys)):
+            if excluded(rel_parts):
                 continue
             p_rel = resolved_dir.relative_to(vault).as_posix()
             # One rule file is counted once; both discovery paths give the directory's on-disk

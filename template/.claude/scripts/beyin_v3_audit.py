@@ -475,53 +475,33 @@ def scan_audit_candidates(vault: Path, state: Path | None = None, *, strict: boo
     return candidates
 
 
+def _status_flip(older, newer):
+    """The status words that turn around between two token sets, or None.
+
+    Only a flip counts: a note that names both sides ("12 passed, 0 failed") states no single
+    status, so it neither starts nor ends a contradiction."""
+    for positive, negative in _STATUS_STEMS:
+        old_pos, old_neg = older & positive.keys(), older & negative.keys()
+        new_pos, new_neg = newer & positive.keys(), newer & negative.keys()
+        if old_pos and new_neg and not old_neg and not new_pos:
+            return {'older_term': positive[min(old_pos)], 'newer_term': negative[min(new_neg)],
+                    'direction': 'positive_to_negative'}
+        if old_neg and new_pos and not old_pos and not new_neg:
+            return {'older_term': negative[min(old_neg)], 'newer_term': positive[min(new_pos)],
+                    'direction': 'negative_to_positive'}
+    return None
+
+
 def _detect_status_conflict(older: dict, newer: dict, allow_body: bool = True) -> dict | None:
     """Detect status or outcome contradiction between an older note and a newer note."""
     older_status_tokens = _tokens(older.get('status', ''))
     newer_status_tokens = _tokens(newer.get('status', ''))
 
     # Check explicit frontmatter status first (authoritative declaration)
-    for positive, negative in _STATUS_STEMS:
-        old_pos, old_neg = older_status_tokens & positive.keys(), older_status_tokens & negative.keys()
-        new_pos, new_neg = newer_status_tokens & positive.keys(), newer_status_tokens & negative.keys()
-        if old_pos and new_neg and not old_neg and not new_pos:
-            return {
-                'older_term': positive[min(old_pos)],
-                'newer_term': negative[min(new_neg)],
-                'direction': 'positive_to_negative',
-            }
-        if old_neg and new_pos and not old_pos and not new_neg:
-            return {
-                'older_term': negative[min(old_neg)],
-                'newer_term': positive[min(new_pos)],
-                'direction': 'negative_to_positive',
-            }
-
-    if not allow_body:
-        return None
-
-    older_tokens = older['tokens'] | older_status_tokens
-    newer_tokens = newer['tokens'] | newer_status_tokens
-
-    for positive, negative in _STATUS_STEMS:
-        old_pos, old_neg = older_tokens & positive.keys(), older_tokens & negative.keys()
-        new_pos, new_neg = newer_tokens & positive.keys(), newer_tokens & negative.keys()
-        # Only a flip counts: a note that names both sides ("12 passed, 0 failed") states no
-        # single status, so it neither starts nor ends a contradiction.
-        if old_pos and new_neg and not old_neg and not new_pos:
-            return {
-                'older_term': positive[min(old_pos)],
-                'newer_term': negative[min(new_neg)],
-                'direction': 'positive_to_negative',
-            }
-        if old_neg and new_pos and not old_pos and not new_neg:
-            return {
-                'older_term': negative[min(old_neg)],
-                'newer_term': positive[min(new_pos)],
-                'direction': 'negative_to_positive',
-            }
-
-    return None
+    found = _status_flip(older_status_tokens, newer_status_tokens)
+    if found or not allow_body:
+        return found
+    return _status_flip(older['tokens'] | older_status_tokens, newer['tokens'] | newer_status_tokens)
 
 
 def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict | None:

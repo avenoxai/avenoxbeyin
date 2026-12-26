@@ -88,6 +88,10 @@ def _empty_bucket() -> dict[str, int]:
     return {key: 0 for key in _COUNT_KEYS}
 
 
+def _total(counts):
+    return sum(counts[key] for key in _COUNT_KEYS if key != 'knowledge_notes')  # those are among the notes
+
+
 def _verifiable_date(raw) -> date | None:
     """Parse an explicit metadata date/timestamp into a calendar date without guessing."""
     if not isinstance(raw, str):
@@ -665,25 +669,12 @@ def collect_journey(
     totals = _empty_bucket()
     for ym in selected_months:
         counts = buckets[ym]
-        row_total = (
-            counts['notes']
-            + counts['completed_tasks']
-            + counts['closed_threads']
-            + counts['journal_entries']
-            + counts['receipts']
-        )
-        row = {'month': ym, **counts, 'total': row_total}
+        row = {'month': ym, **counts, 'total': _total(counts)}
         month_rows.append(row)
         for key in _COUNT_KEYS:
             totals[key] += counts[key]
 
-    totals_total = (
-        totals['notes']
-        + totals['completed_tasks']
-        + totals['closed_threads']
-        + totals['journal_entries']
-        + totals['receipts']
-    )
+    totals_total = _total(totals)
     undated_total = sum(undated.values())
 
     result = {

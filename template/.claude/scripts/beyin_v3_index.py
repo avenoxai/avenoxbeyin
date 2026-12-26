@@ -129,27 +129,29 @@ def listable(name):
     return _spacing_ok(name) and _bare(name)
 
 
-def _parse(value, vault=None):
+def _parse(value, vault=None, field='excluded_dirs', where='at any depth'):
     """(names, problems): every entry that is a bare directory name, first spelling of each kept,
     and what else is wrong with the file, in the order check() reports it. A value with no name
     list at all raises ValueError."""
+    only = ('' if field == 'excluded_dirs' else 'root ') + 'index settings accept only ' + field
     if not isinstance(value, dict):
-        raise ValueError('index settings accept only excluded_dirs')
+        raise ValueError(only)
     problems = []
-    if set(value) - {'schema', 'excluded_dirs'} or value.get('schema', 1) != 1:
-        problems.append('index settings accept only excluded_dirs')
-    names = value.get('excluded_dirs', [])
+    if set(value) - {'schema', field} or value.get('schema', 1) != 1:
+        problems.append(only)
+    names = value.get(field, [])
+    limit = f'{field} must be a list of at most {MAX_EXCLUDED_DIRS} directory names'
     if not isinstance(names, list):
-        raise ValueError(f'excluded_dirs must be a list of at most {MAX_EXCLUDED_DIRS} directory names')
+        raise ValueError(limit)
     if len(names) > MAX_EXCLUDED_DIRS:
-        problems.append(f'excluded_dirs must be a list of at most {MAX_EXCLUDED_DIRS} directory names')
+        problems.append(limit)
     result, seen = [], {}
     for name in names:
         if not _spacing_ok(name):
-            problems.append('excluded_dirs entries must be directory names without surrounding spaces: ' + repr(name)[:80])
+            problems.append(field + ' entries must be directory names without surrounding spaces: ' + repr(name)[:80])
             continue
         if not _bare(name):
-            problems.append('excluded_dirs takes bare directory names, matched at any depth, not paths: ' + repr(name)[:80])
+            problems.append(f'{field} takes bare directory names, matched {where}, not paths: ' + repr(name)[:80])
             continue
         key = dir_key(name)
         if key not in seen:
@@ -161,54 +163,24 @@ def _parse(value, vault=None):
     return result, problems
 
 
-def check(value, vault=None):
+def _parse_root(value, vault=None):
+    return _parse(value, vault, 'root_excluded_dirs', 'at the vault root')
+
+
+def check(value, vault=None, parse=_parse):
     """The validated name list, first spelling of each name kept; ValueError says what is wrong.
 
     All or nothing, for a list about to be written: one bad entry refuses the change, so a typo
     is reported instead of half applied. Reading an existing file is not all or nothing: see read().
     """
-    names, problems = _parse(value, vault)
+    names, problems = parse(value, vault)
     if problems:
         raise ValueError(problems[0])
     return names
-
-
-def _parse_root(value, vault=None):
-    """(root_names, problems) for index-root.json, matching _parse()'s resilience rules."""
-    if not isinstance(value, dict):
-        raise ValueError('root index settings accept only root_excluded_dirs')
-    problems = []
-    if set(value) - {'schema', 'root_excluded_dirs'} or value.get('schema', 1) != 1:
-        problems.append('root index settings accept only root_excluded_dirs')
-    names = value.get('root_excluded_dirs', [])
-    if not isinstance(names, list):
-        raise ValueError(f'root_excluded_dirs must be a list of at most {MAX_EXCLUDED_DIRS} directory names')
-    if len(names) > MAX_EXCLUDED_DIRS:
-        problems.append(f'root_excluded_dirs must be a list of at most {MAX_EXCLUDED_DIRS} directory names')
-    result, seen = [], {}
-    for name in names:
-        if not _spacing_ok(name):
-            problems.append('root_excluded_dirs entries must be directory names without surrounding spaces: ' + repr(name)[:80])
-            continue
-        if not _bare(name):
-            problems.append('root_excluded_dirs takes bare directory names, matched at the vault root, not paths: ' + repr(name)[:80])
-            continue
-        key = dir_key(name)
-        if key not in seen:
-            seen[key] = name
-            result.append(name)
-    refused = next((key for key in seen if key in _PROTECTED_KEYS), None) or companion_key(vault, seen)
-    if refused is not None:
-        problems.append(READ_BACK + repr(seen[refused])[:80])
-    return result, problems
 
 
 def check_root(value, vault=None):
-    """Validated root-only name list; ValueError on the first problem."""
-    names, problems = _parse_root(value, vault)
-    if problems:
-        raise ValueError(problems[0])
-    return names
+    return check(value, vault, _parse_root)
 
 
 def _read_config(path, parser_fn, vault=None):
@@ -280,11 +252,6 @@ def _last_applied_rows(state):
         return frozenset(name for name in value if isinstance(name, str)) if isinstance(value, list) else frozenset()
 
     return tuple(names(stored.get(row)) for row in rows)
-
-
-def last_applied(state):
-    """Directory keys the last committed sync kept out of the index at any depth, or none."""
-    return _last_applied_rows(state)[0]
 
 
 def _kept(state, keys, root_dir_keys, error, root_error):
@@ -484,6 +451,19 @@ def sensitive_folders(vault, names=()):
     return report
 
 
+def _dir_report(rows, limit):
+    """What doctor shows of (path, notes, folder name) rows, most notes first; None without rows."""
+    if not rows:
+        return None
+    rows.sort(key=lambda row: (-row[1], row[0]))
+    names = {}
+    for _path, _count, name in rows:
+        names.setdefault(dir_key(name), name)
+    return {'notes': sum(count for _path, count, _name in rows),
+            'dirs': [{'dir': path, 'notes': count} for path, count, _name in rows[:limit]],
+            'names': sorted(names.values(), key=dir_key), 'truncated': len(rows) > limit}
+
+
 def vendored_hint(sources, limit=5):
     """Indexed notes under a vendored-looking directory that also holds upstream documents
     (README, SECURITY, CONTRIBUTING ...). Information for doctor; None when there is none."""
@@ -496,16 +476,7 @@ def vendored_hint(sources, limit=5):
                 entry[0] += 1
                 entry[1] = entry[1] or parts[-1].casefold() in UPSTREAM_DOCS
                 break
-    rows = sorted(((path, count, name) for path, (count, upstream, name) in found.items() if upstream),
-                  key=lambda row: (-row[1], row[0]))
-    if not rows:
-        return None
-    names = {}
-    for _path, _count, name in rows:
-        names.setdefault(dir_key(name), name)
-    return {'notes': sum(count for _path, count, _name in rows),
-            'dirs': [{'dir': path, 'notes': count} for path, count, _name in rows[:limit]],
-            'names': sorted(names.values(), key=dir_key), 'truncated': len(rows) > limit}
+    return _dir_report([(path, count, name) for path, (count, upstream, name) in found.items() if upstream], limit)
 
 
 def _record_source(item):
@@ -561,16 +532,7 @@ def archive_hint(sources, records=None, limit=5):
                 entry = found.setdefault('/'.join(parts[:depth + 1]), [0, part])
                 entry[0] += 1
                 break
-    rows = sorted(((path, count, name) for path, (count, name) in found.items() if count > 0),
-                  key=lambda row: (-row[1], row[0]))
-    if not rows:
-        return None
-    names = {}
-    for _path, _count, name in rows:
-        names.setdefault(dir_key(name), name)
-    return {'notes': sum(count for _path, count, _name in rows),
-            'dirs': [{'dir': path, 'notes': count} for path, count, _name in rows[:limit]],
-            'names': sorted(names.values(), key=dir_key), 'truncated': len(rows) > limit}
+    return _dir_report([(path, count, name) for path, (count, name) in found.items()], limit)
 
 
 def doctor(state, vault, sources=(), records=None):

@@ -449,6 +449,16 @@ def locked(engine, timeout=15):
         yield folder
 
 
+def _unlock(handle):
+    handle.seek(0)
+    if os.name == 'nt':
+        import msvcrt
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
 @contextmanager
 def vault_locked(vault, timeout=15, *, shared=False):
     """Persistent vault-wide OS lock, also usable without a database/SyncEngine.
@@ -520,13 +530,7 @@ def vault_locked(vault, timeout=15, *, shared=False):
                 stale = True
 
             if stale:
-                handle.seek(0)
-                if os.name == 'nt':
-                    import msvcrt
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                _unlock(handle)
                 if time.monotonic() >= deadline:
                     raise NoteConflict('writer busy; reread the source and retry')
                 time.sleep(0.05)
@@ -541,13 +545,7 @@ def vault_locked(vault, timeout=15, *, shared=False):
                 finally:
                     held.pop(key, None)
             finally:
-                handle.seek(0)
-                if os.name == 'nt':
-                    import msvcrt
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                _unlock(handle)
 
 
 def _enter_read_lock(stack, engine):

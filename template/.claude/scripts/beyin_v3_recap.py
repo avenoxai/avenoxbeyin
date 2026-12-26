@@ -582,6 +582,12 @@ def _collect_over_limit_files(vault: Path, state: Path | None, store, allowed,
     seen = set()
     incomplete = False
     directory = None
+
+    def add(label, chars, limit, kind):
+        if label not in seen:
+            seen.add(label)
+            items.append({'path': label, 'chars': int(chars or 0), 'limit': int(limit or 0), 'kind': kind})
+
     try:
         import beyin_v3_companion as companion
         report = companion.hygiene(vault, state, include_projects=True)
@@ -590,29 +596,13 @@ def _collect_over_limit_files(vault: Path, state: Path | None, store, allowed,
         for name, entry in (report.get('files') or {}).items():
             if (isinstance(entry, dict) and entry.get('over_limit')
                     and directory and allowed((Path(directory) / name).as_posix())):
-                label = plain_text(name)
-                if label not in seen:
-                    seen.add(label)
-                    items.append({
-                        'path': label,
-                        'chars': int(entry.get('chars') or 0),
-                        'limit': int(entry.get('limit') or 0),
-                        'kind': 'companion',
-                    })
+                add(plain_text(name), entry.get('chars'), entry.get('limit'), 'companion')
         for proj in report.get('projects') or []:
             proj_dir = proj.get('directory') or ''
             for name, entry in (proj.get('files') or {}).items():
                 if (isinstance(entry, dict) and entry.get('over_limit')
                         and allowed((Path(proj_dir) / name).as_posix())):
-                    label = plain_text((Path(proj_dir) / name).as_posix())
-                    if label not in seen:
-                        seen.add(label)
-                        items.append({
-                            'path': label,
-                            'chars': int(entry.get('chars') or 0),
-                            'limit': int(entry.get('limit') or 0),
-                            'kind': 'companion',
-                        })
+                    add(plain_text((Path(proj_dir) / name).as_posix()), entry.get('chars'), entry.get('limit'), 'companion')
     except Exception:
         incomplete = True
 
@@ -628,28 +618,12 @@ def _collect_over_limit_files(vault: Path, state: Path | None, store, allowed,
                 )
                 rules = companion.rules_opening(store, budget)
                 if rules and rules.get('clipped') and not rules.get('stale') and directory and allowed((Path(directory) / 'Kurallar.md').as_posix()):
-                    label = plain_text(rules.get('source') or 'Kurallar.md')
-                    if label not in seen:
-                        seen.add(label)
-                        items.append({
-                            'path': label,
-                            'chars': int(rules.get('chars') or 0),
-                            'limit': int(rules.get('share') or budget),
-                            'kind': 'rules',
-                        })
+                    add(plain_text(rules.get('source') or 'Kurallar.md'), rules.get('chars'), rules.get('share') or budget, 'rules')
                 opening_report = {}
                 for proj in companion.project_rules_opening(store, budget, max_projects=max_projects,
                                                             report=opening_report) or []:
                     if proj.get('clipped') and not proj.get('stale') and allowed(proj.get('source') or ''):
-                        label = plain_text(proj.get('source') or proj.get('project') or 'Kurallar.md')
-                        if label not in seen:
-                            seen.add(label)
-                            items.append({
-                                'path': label,
-                                'chars': int(proj.get('chars') or 0),
-                                'limit': int(proj.get('share') or budget),
-                                'kind': 'rules',
-                            })
+                        add(plain_text(proj.get('source') or proj.get('project') or 'Kurallar.md'), proj.get('chars'), proj.get('share') or budget, 'rules')
                 if opening_report.get('checked', 0) < opening_report.get('total', 0):
                     # The scan cut project rule files (checked < total): keep the
                     # "lengths not fully checked" warning instead of a false clean result.

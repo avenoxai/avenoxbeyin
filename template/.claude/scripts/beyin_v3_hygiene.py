@@ -216,17 +216,30 @@ def check_inbox_settings(value):
     return result
 
 
-def read_inbox_settings(state):
-    """(settings, valid), like read_settings: missing is off, damaged reads as off and is reported."""
-    path = Path(state) / INBOX_SETTINGS_FILE
+def _read_checked(path, defaults, check):
+    """(settings, valid): a missing file is the defaults; a damaged one too, reported and never rewritten."""
     if not path.exists() and not path.is_symlink():
-        return dict(INBOX_DEFAULTS), True
+        return dict(defaults), True
     try:
         if path.is_symlink():
             raise ValueError('symlink')
-        return check_inbox_settings(json.loads(path.read_text(encoding='utf-8-sig'))), True
+        return check(json.loads(path.read_text(encoding='utf-8-sig'))), True
     except (ValueError, OSError):
-        return dict(INBOX_DEFAULTS), False
+        return dict(defaults), False
+
+
+def _save_checked(path, read, check, changes):
+    current, valid = read(path.parent)
+    if not valid:
+        raise ValueError(path.name + ' in the runtime state is invalid; fix or remove it first')
+    result = check(dict(current, **changes))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_file(path, _settings_bytes(result))
+    return result
+
+
+def read_inbox_settings(state):
+    return _read_checked(Path(state) / INBOX_SETTINGS_FILE, INBOX_DEFAULTS, check_inbox_settings)
 
 
 def _settings_bytes(result):
@@ -234,42 +247,16 @@ def _settings_bytes(result):
 
 
 def save_inbox_settings(state, changes):
-    current, valid = read_inbox_settings(state)
-    if not valid:
-        raise ValueError(INBOX_SETTINGS_FILE + ' in the runtime state is invalid; fix or remove it first')
-    result = check_inbox_settings(dict(current, **changes))
-    state = Path(state)
-    state.mkdir(parents=True, exist_ok=True)
-    write_file(state / INBOX_SETTINGS_FILE, _settings_bytes(result))
-    return result
+    return _save_checked(Path(state) / INBOX_SETTINGS_FILE, read_inbox_settings, check_inbox_settings, changes)
 
 
 def read_settings(state):
-    """(settings, valid). Machine-local beside the runtime state, never in .beyin-preferences.json.
-
-    A missing file is the default (everything off). A damaged file also reads as
-    everything off, is reported invalid and is never silently rewritten.
-    """
-    path = Path(state) / SETTINGS_FILE
-    if not path.exists() and not path.is_symlink():
-        return dict(SETTINGS_DEFAULTS), True
-    try:
-        if path.is_symlink():
-            raise ValueError('symlink')
-        return check_settings(json.loads(path.read_text(encoding='utf-8-sig'))), True
-    except (ValueError, OSError):
-        return dict(SETTINGS_DEFAULTS), False
+    """(settings, valid). Machine-local beside the runtime state, never in .beyin-preferences.json."""
+    return _read_checked(Path(state) / SETTINGS_FILE, SETTINGS_DEFAULTS, check_settings)
 
 
 def save_settings(state, changes):
-    current, valid = read_settings(state)
-    if not valid:
-        raise ValueError(SETTINGS_FILE + ' in the runtime state is invalid; fix or remove it first')
-    result = check_settings(dict(current, **changes))
-    state = Path(state)
-    state.mkdir(parents=True, exist_ok=True)
-    write_file(state / SETTINGS_FILE, _settings_bytes(result))
-    return result
+    return _save_checked(Path(state) / SETTINGS_FILE, read_settings, check_settings, changes)
 
 
 def _index_excluded(state, vault):

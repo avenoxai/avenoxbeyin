@@ -279,6 +279,13 @@ def _check_before_edit(vault_root, action):
                                  "fix it or run project-scope prune")
 
 
+def _stored_scopes(path):
+    try:
+        return json.loads(read_settings_bytes(path).decode("utf-8-sig"))
+    except Exception as exc:
+        raise ValueError(f"existing {PROJECT_SCOPES_FILE} is invalid JSON: {exc}") from exc
+
+
 def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None):
     """CLI handler for beyin.py project-scope list|add|remove|prune."""
     if shared_unscoped is not None and action != "add":
@@ -303,10 +310,7 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
             raise ValueError("project scope folder not found in the vault: " + folder_norm)
         data = {}
         if path.exists():
-            try:
-                data = json.loads(read_settings_bytes(path).decode("utf-8-sig"))
-            except Exception as exc:
-                raise ValueError(f"existing {PROJECT_SCOPES_FILE} is invalid JSON: {exc}") from exc
+            data = _stored_scopes(path)
             if not isinstance(data, dict):
                 data = {}
         folders = data.get("folders", {})
@@ -333,10 +337,7 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
         folder_norm = _scope_path(folder)
         if not path.exists():
             raise ValueError(f"{PROJECT_SCOPES_FILE} does not exist")
-        try:
-            data = json.loads(read_settings_bytes(path).decode("utf-8-sig"))
-        except Exception as exc:
-            raise ValueError(f"existing {PROJECT_SCOPES_FILE} is invalid JSON: {exc}") from exc
+        data = _stored_scopes(path)
         folders = data.get("folders", {})
         if not isinstance(folders, dict):
             raise ValueError(f"{PROJECT_SCOPES_FILE} folders must be an object")
@@ -356,10 +357,7 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
     if action == "prune":
         if not path.exists():
             return {"status": "ok", "action": "prune", "pruned": [], "message": f"{PROJECT_SCOPES_FILE} absent", "folders": {}}
-        try:
-            data = json.loads(read_settings_bytes(path).decode("utf-8-sig"))
-        except Exception as exc:
-            raise ValueError(f"existing {PROJECT_SCOPES_FILE} is invalid JSON: {exc}") from exc
+        data = _stored_scopes(path)
         folders = data.get("folders", {})
         if not isinstance(folders, dict):
             raise ValueError(f"{PROJECT_SCOPES_FILE} folders must be an object")

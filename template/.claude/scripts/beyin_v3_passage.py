@@ -511,6 +511,18 @@ def _matches_keep(path_key, prefixes):
     return False
 
 
+def _config(state_dir):
+    """The settings file as a dict; an empty one for a missing or invalid file."""
+    path = Path(state_dir) / CONFIG_NAME
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
+            return {}
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def settings(state_dir):
     """Optional runtime config; an invalid file means defaults, never a broken hook.
 
@@ -518,15 +530,7 @@ def settings(state_dir):
     sources from the path exclusion and Jev score gates. Other eligibility rules still apply.
     """
     result = {"floor": FLOOR, "exclude": DEFAULT_EXCLUDE}
-    path = Path(state_dir) / CONFIG_NAME
-    try:
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
-            return result
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return result
-    if not isinstance(value, dict):
-        return result
+    value = _config(state_dir)
     floor = value.get("strict_floor")
     if type(floor) in (int, float) and 0.0 <= floor <= 2.0:
         result["floor"] = float(floor)
@@ -550,15 +554,7 @@ def unscoped_settings(state_dir):
     settings(); versions that do not know these keys ignore them.
     """
     result = {"min_shared": 1, "dominant_weight": 1.0}
-    path = Path(state_dir) / CONFIG_NAME
-    try:
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
-            return result
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return result
-    if not isinstance(value, dict):
-        return result
+    value = _config(state_dir)
     shared = value.get("unscoped_min_shared")
     if type(shared) is int and shared in (1, 2):
         result["min_shared"] = shared

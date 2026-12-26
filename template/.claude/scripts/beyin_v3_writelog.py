@@ -896,11 +896,6 @@ def restore_journals(vault, sources, own=None, store=None):
     return blocking, foreign
 
 
-def pending_restores(vault, sources, own=None, store=None):
-    """Plan ids of other interrupted restores that block a plan over these notes (see restore_journals)."""
-    return [name for name, _ in restore_journals(vault, sources, own=own, store=store)[0]]
-
-
 def _rerun_hint(name, selection):
     """How to rerun a pending plan: its own session, client, audience and note, not the current ones."""
     try:

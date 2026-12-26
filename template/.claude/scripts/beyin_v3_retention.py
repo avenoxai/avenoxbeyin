@@ -329,9 +329,28 @@ def _incremental_vacuum(db):
     return count
 
 
+def _regular_files(folder, patterns):
+    """(path, lstat) of the regular files here whose name matches a pattern; never follows a link."""
+    from beyin_v3 import _path_redirected
+    try:
+        if _path_redirected(folder) or not folder.is_dir():  # also a junction on Python 3.11
+            return
+        with os.scandir(folder) as listing:
+            entries = list(listing)
+    except OSError:
+        return
+    for entry in entries:
+        if any(pattern.fullmatch(entry.name) for pattern in patterns):
+            try:
+                info = os.lstat(entry.path)
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode) and not getattr(info, 'st_reparse_tag', 0):
+                yield entry.path, info
+
+
 def stale_temp_files(state, now=None):
     """Our own leftover temp files older than TEMP_MAX_AGE_SECONDS; never follows a link."""
-    from beyin_v3 import _path_redirected
     now = time.time() if now is None else now
     state = Path(state)
     found = []
@@ -343,73 +362,39 @@ def stale_temp_files(state, now=None):
     for name in ('.', *sorted(folders | set(_FOLDER_TEMP))):
         folder = state / name
         pattern = _ROOT_TEMP if name == '.' else _FOLDER_TEMP.get(name, _WRITE_TEMP)
-        try:
-            if _path_redirected(folder) or not folder.is_dir():  # also a junction on Python 3.11
-                continue
-            with os.scandir(folder) as listing:
-                entries = list(listing)
-        except OSError:
-            continue
-        for entry in entries:
-            if not (pattern.fullmatch(entry.name) or _WRITE_TEMP.fullmatch(entry.name)):
-                continue
-            try:
-                info = os.lstat(entry.path)
-            except OSError:
-                continue
-            if stat.S_ISREG(info.st_mode) and not getattr(info, 'st_reparse_tag', 0) and now - info.st_mtime > TEMP_MAX_AGE_SECONDS:
-                found.append(Path(entry.path))
+        found += [Path(path) for path, info in _regular_files(folder, (pattern, _WRITE_TEMP))
+                  if now - info.st_mtime > TEMP_MAX_AGE_SECONDS]
     return sorted(found)
 
 
 def stale_session_markers(state, now=None):
     """Per-conversation markers older than their folder's maximum age; never follows a link."""
-    from beyin_v3 import _path_redirected
     now = time.time() if now is None else now
     found = []
     for name, (pattern, max_age) in _SESSION_MARKERS.items():
-        folder = Path(state) / name
-        try:
-            if _path_redirected(folder) or not folder.is_dir():  # also a junction on Python 3.11
-                continue
-            with os.scandir(folder) as listing:
-                entries = list(listing)
-        except OSError:
-            continue
-        for entry in entries:
-            if not pattern.fullmatch(entry.name):
-                continue
-            try:
-                info = os.lstat(entry.path)
-            except OSError:
-                continue
-            if entry.name.endswith('done') and not info.st_size:
-                continue  # an empty pair is a [kaydetme] from before .optout (#754)
-            if stat.S_ISREG(info.st_mode) and not getattr(info, 'st_reparse_tag', 0) and now - info.st_mtime > max_age:
-                found.append(Path(entry.path))
+        # An empty pair is a [kaydetme] from before .optout (#754).
+        found += [Path(path) for path, info in _regular_files(Path(state) / name, (pattern,))
+                  if now - info.st_mtime > max_age and (info.st_size or not path.endswith('done'))]
     return sorted(found)
 
 
-def sweep_session_markers(state, now=None):
+def _sweep(paths):
     removed = 0
-    for path in stale_session_markers(state, now):
+    for path in paths:
         try:
             path.unlink()
             removed += 1
         except OSError:
             pass  # gone already, or still held open on Windows; the next sweep retries
     return removed
+
+
+def sweep_session_markers(state, now=None):
+    return _sweep(stale_session_markers(state, now))
 
 
 def sweep_temp_files(state, now=None):
-    removed = 0
-    for path in stale_temp_files(state, now):
-        try:
-            path.unlink()
-            removed += 1
-        except OSError:
-            pass  # gone already, or still held open on Windows; the next sweep retries
-    return removed
+    return _sweep(stale_temp_files(state, now))
 
 
 def _journal_sources(state):
