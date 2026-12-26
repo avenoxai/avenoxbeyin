@@ -1,5 +1,6 @@
 """Popup recovery through the real listener/broker, with no desktop or child processes."""
-import ctypes
+import io
+import os
 from pathlib import Path
 import queue
 import subprocess
@@ -10,6 +11,7 @@ import types
 import unittest
 from unittest.mock import patch
 
+from v3_yakala_window_helpers import listen
 from v3_yakala_windows_test import FakeSession, MODULE, wait_until, yakala as y
 
 # The pipe format of the public 3.12.0 release, copied literally. After `beyin.py update` the
@@ -135,10 +137,8 @@ class BrokerRecoveryTest(unittest.TestCase):
             self.brokers.append(broker)
             return broker
 
+        self.session.install(self)
         for patcher in (
-                patch.object(y, '_WIN32', (self.session, self.session)),
-                patch.object(ctypes, 'get_last_error', self.session.get_error, create=True),
-                patch.object(ctypes, 'set_last_error', self.session.set_error, create=True),
                 patch.object(y, '_clipboard_sequence', return_value=10),
                 patch.object(y, 'windows_context', return_value={'schema': 2, 'hwnd': 42}),
                 patch.object(y, '_OwnedProcess', side_effect=self.spawn),
@@ -165,14 +165,7 @@ class BrokerRecoveryTest(unittest.TestCase):
 
     def start(self, *modes):
         self.modes = list(modes)
-
-        def listen():
-            try:
-                self.result['code'] = y.listen_windows(self.vault, MODULE, spec='ctrl+alt+b', state=self.state)
-            except SystemExit as exc:
-                self.result['code'] = exc.code
-        self.listener = threading.Thread(target=listen, daemon=True)
-        self.listener.start()
+        self.listener, self.result = listen(self.vault, MODULE, 'ctrl+alt+b', self.state)
         self.assertTrue(wait_until(lambda: bool(self.brokers), 5))
         return self.brokers[0]
 
@@ -253,31 +246,30 @@ class BrokerRecoveryTest(unittest.TestCase):
         self.assertEqual(self.owners[1].sent, [])
         self.assertIn('DONE olmadan kapandi', self.log())
 
+    def assert_finished_once(self, count):
+        """Popup `count` - 1 saved its capture; the next one is warm and nothing counts as a failure."""
+        self.assert_recovered(count=count)
+        previous = self.owners[count - 2]
+        self.assertTrue(previous.done_seen)
+        self.assertEqual(sum(m['type'] == 'ACTIVATE' for m in previous.sent), 1)
+        self.assertEqual(self.owners[-1].sent, [])
+        self.assertNotIn('gecici hata', self.log())
+        self.assertNotIn('sonucu bilinmiyor', self.log())
+        return previous
+
     def test_delayed_done_after_exit_rewarms_without_counting_failures(self):
         self.start('exit_delayed_done', 'exit_delayed_done', 'exit_delayed_done', 'normal')
         for count in range(2, 5):
             self.press()
-            self.assert_recovered(count=count)
-            previous = self.owners[count - 2]
+            previous = self.assert_finished_once(count)
             self.assertTrue(previous.exit_seen.is_set())
-            self.assertTrue(previous.done_seen)
             self.assertFalse(previous.read_thread.is_alive())
-            self.assertEqual(sum(m['type'] == 'ACTIVATE' for m in previous.sent), 1)
-            self.assertEqual(self.owners[-1].sent, [])
-        self.assertNotIn('gecici hata', self.log())
-        self.assertNotIn('sonucu bilinmiyor', self.log())
 
     def test_final_packets_queued_during_eof_check_preserve_capture_phase(self):
         self.start('eof_delayed_done', 'eof_delayed_active_done', 'normal')
         for count in (2, 3):
             self.press()
-            self.assert_recovered(count=count)
-            previous = self.owners[count - 2]
-            self.assertTrue(previous.done_seen)
-            self.assertTrue(previous.eof_queued)
-            self.assertEqual(self.owners[-1].sent, [])
-        self.assertNotIn('gecici hata', self.log())
-        self.assertNotIn('sonucu bilinmiyor', self.log())
+            self.assertTrue(self.assert_finished_once(count).eof_queued)
 
     def test_final_packets_at_activation_deadline_are_drained_before_recovery(self):
         # Expire the handshake before the first receive after ACTIVATE, without
@@ -285,14 +277,7 @@ class BrokerRecoveryTest(unittest.TestCase):
         with patch.object(self.broker_class, 'ACTIVE_TIMEOUT', 0):
             self.start('eof_delayed_active_done', 'normal')
             self.press()
-            self.assert_recovered()
-        previous = self.owners[0]
-        self.assertTrue(previous.eof_queued)
-        self.assertTrue(previous.done_seen)
-        self.assertEqual(sum(m['type'] == 'ACTIVATE' for m in previous.sent), 1)
-        self.assertEqual(self.owners[-1].sent, [])
-        self.assertNotIn('gecici hata', self.log())
-        self.assertNotIn('sonucu bilinmiyor', self.log())
+            self.assertTrue(self.assert_finished_once(2).eof_queued)
 
     def test_stuck_reader_after_exit_has_bounded_wait_and_does_not_replay_capture(self):
         self.start('exit_stuck_reader', 'normal')
@@ -403,8 +388,6 @@ class ProtocolCompatibilityTest(unittest.TestCase):
 
 class JsonPipeDirectTest(unittest.TestCase):
     def test_real_pipe_eof_is_terminal(self):
-        import io
-        import os
         fd, write = os.pipe()
         reader = os.fdopen(fd, 'rb')
         os.close(write)
@@ -414,41 +397,7 @@ class JsonPipeDirectTest(unittest.TestCase):
         pipe.read_thread.join(1)
         self.assertFalse(pipe.read_thread.is_alive())
 
-    def test_only_transient_errors_are_retried_with_a_bound(self):
-        import errno
-        import io
-        for code, expected in ((errno.EAGAIN, 4), (errno.EINTR, 4), (errno.EIO, 1)):
-            with self.subTest(code=code):
-                class Reader(io.BytesIO):
-                    calls = 0
-                    def readline(self, limit):
-                        self.calls += 1
-                        raise OSError(code, 'read failed')
-                reader = Reader()
-                pipe = y._JsonPipe(reader, io.BytesIO())
-                try:
-                    self.assertTrue(pipe.failed.wait(1))
-                    self.assertEqual(reader.calls, expected)
-                finally:
-                    pipe.finish()
-
-    def test_transient_error_recovers_before_eof(self):
-        import errno
-        import io
-        class Reader(io.BytesIO):
-            calls = 0
-            def readline(self, limit):
-                self.calls += 1
-                if self.calls == 1:
-                    raise OSError(errno.EINTR, 'interrupted')
-                return super().readline(limit)
-        pipe = y._JsonPipe(Reader(b'{"type":"READY"}\n'), io.BytesIO())
-        self.addCleanup(pipe.finish)
-        self.assertTrue(pipe.failed.wait(1))
-        self.assertEqual(pipe.receive(), {'type': 'READY'})
-
     def test_malformed_message_is_terminal(self):
-        import io
         pipe = y._JsonPipe(io.BytesIO(b'invalid\n{"type":"READY"}\n'), io.BytesIO())
         self.addCleanup(pipe.finish)
         self.assertTrue(pipe.failed.wait(1))

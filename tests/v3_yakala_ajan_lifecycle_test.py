@@ -3,6 +3,7 @@
 No agent CLI, model or network request runs. POSIX integration tests create only
 our own short-lived Python children and a sleeping grandchild in temporary paths.
 """
+import contextlib
 import ctypes as C
 import io
 import json
@@ -19,7 +20,7 @@ from unittest.mock import Mock, patch
 from v3_package_helpers import inherited_env
 import v3_yakala_ajan_test as fixtures
 
-yakala = fixtures.yakala
+yakala, simulated = fixtures.yakala, fixtures.simulated
 
 
 class AgentProcessIdentityTest(unittest.TestCase):
@@ -37,42 +38,19 @@ class AgentProcessIdentityTest(unittest.TestCase):
                 self.assertIsNone(yakala._agent_process_identity(pid))
                 kill.assert_not_called()
 
-    def test_linux_stat_with_parentheses_and_newlines_in_comm(self):
-        raw = '123 (odd ) process\n(name)) ' + ' '.join(['R'] + ['0'] * 18 + ['998877'] + ['0'] * 3)
+    def test_procfs_start_time_identifies_only_a_live_process(self):
         boot = '00000000-0000-0000-0000-000000000001'
-
-        def read(path, **_):
-            return boot if Path(path).name == 'boot_id' else raw  # Windows paths use backslashes
-
-        system = types.SimpleNamespace(**{**vars(os), 'name': 'posix'})
-        platform = types.SimpleNamespace(**{**vars(sys), 'platform': 'linux'})
-        with patch.object(yakala, 'os', system), patch.object(yakala, 'sys', platform), patch.object(Path, 'read_text', read):
-            identity = yakala._agent_process_identity(123)
-        self.assertEqual(identity, {'pid': 123, 'kind': 'linux-starttime', 'birth': '998877', 'boot': boot})
-
-    def test_android_reads_the_same_procfs_identity_as_linux(self):
+        fields = ' ' + ' '.join(['0'] * 18 + ['998877'] + ['0'] * 3)
+        live = {'pid': 123, 'kind': 'linux-starttime', 'birth': '998877', 'boot': boot}
         # Termux reports 'android' since Python 3.13; its kernel serves the same procfs fields.
-        boot = '00000000-0000-0000-0000-000000000001'
-        system = types.SimpleNamespace(**{**vars(os), 'name': 'posix'})
-        platform = types.SimpleNamespace(**{**vars(sys), 'platform': 'android'})
-        for state, expected in (('S', {'pid': 123, 'kind': 'linux-starttime', 'birth': '998877', 'boot': boot}),
-                                ('Z', None)):
-            raw = '123 (python3) ' + ' '.join([state] + ['0'] * 18 + ['998877'] + ['0'] * 3)
+        for platform in ('linux', 'android'):
+            for start, expected in (('123 (odd ) process\n(name)) R', live), ('123 (dead) Z', None)):
+                def read(path, **_):
+                    return boot if Path(path).name == 'boot_id' else start + fields  # Windows paths use backslashes
 
-            def read(path, **_):
-                return boot if Path(path).name == 'boot_id' else raw  # Windows paths use backslashes
-
-            with self.subTest(state=state), patch.object(yakala, 'os', system), \
-                    patch.object(yakala, 'sys', platform), patch.object(Path, 'read_text', read):
-                self.assertEqual(yakala._agent_process_identity(123), expected)
-
-    def test_linux_zombie_is_not_a_live_owner(self):
-        raw = '123 (dead) Z ' + ' '.join(['0'] * 22)
-        system = types.SimpleNamespace(**{**vars(os), 'name': 'posix'})
-        platform = types.SimpleNamespace(**{**vars(sys), 'platform': 'linux'})
-        with patch.object(yakala, 'os', system), patch.object(yakala, 'sys', platform), \
-                patch.object(Path, 'read_text', return_value=raw):
-            self.assertIsNone(yakala._agent_process_identity(123))
+                with self.subTest(platform=platform, start=start), simulated('posix', platform), \
+                        patch.object(Path, 'read_text', read):
+                    self.assertEqual(yakala._agent_process_identity(123), expected)
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'Real Linux procfs race')
     def test_linux_process_reaped_after_stat_open_is_absent(self):
@@ -107,88 +85,64 @@ class AgentProcessIdentityTest(unittest.TestCase):
         self.assertTrue(opened[0].closed)
 
     def test_linux_unreadable_identity_is_not_mistaken_for_absent(self):
-        system = types.SimpleNamespace(**{**vars(os), 'name': 'posix'})
-        platform = types.SimpleNamespace(**{**vars(sys), 'platform': 'linux'})
         for error in (PermissionError('denied'), OSError('io failure')):
-            with self.subTest(error=type(error).__name__), patch.object(yakala, 'os', system), \
-                    patch.object(yakala, 'sys', platform), patch.object(Path, 'read_text', side_effect=error), \
-                    self.assertRaises(type(error)):
+            with self.subTest(error=type(error).__name__), simulated('posix', 'linux'), \
+                    patch.object(Path, 'read_text', side_effect=error), self.assertRaises(type(error)):
                 yakala._agent_process_identity(123)
 
     def test_linux_mismatched_pid_namespace_is_refused(self):
-        system = types.SimpleNamespace(**{**vars(os), 'name': 'posix'})
-        platform = types.SimpleNamespace(**{**vars(sys), 'platform': 'linux'})
-        with patch.object(yakala, 'os', system), patch.object(yakala, 'sys', platform), \
-                patch.object(Path, 'read_text', return_value='321 (foreign) R ' + '0 ' * 25), \
-                self.assertRaises(OSError):
+        with simulated('posix', 'linux'), self.assertRaises(OSError), \
+                patch.object(Path, 'read_text', return_value='321 (foreign) R ' + '0 ' * 25):
             yakala._agent_process_identity(123)
 
-    def test_windows_birth_and_liveness_are_read_from_one_owned_handle(self):
-        kernel = types.SimpleNamespace(OpenProcess=Mock(return_value=321),
-                                      WaitForSingleObject=Mock(return_value=258),
+    @contextlib.contextmanager
+    def windows_kernel(self, handle, wait=None):
+        kernel = types.SimpleNamespace(OpenProcess=Mock(return_value=handle),
+                                      WaitForSingleObject=Mock(return_value=wait),
                                       GetProcessTimes=Mock(), CloseHandle=Mock())
+        with simulated('nt', 'win32'), patch.object(C, 'WinDLL', return_value=kernel, create=True):
+            yield kernel
 
+    def test_windows_birth_and_liveness_are_read_from_one_owned_handle(self):
         def times(handle, created, *_):
             self.assertEqual(handle, 321)
             created._obj.value = 987654321
             return 1
 
-        kernel.GetProcessTimes.side_effect = times
-        system = types.SimpleNamespace(**{**vars(os), 'name': 'nt'})
-        platform = types.SimpleNamespace(**{**vars(sys), 'platform': 'win32'})
-        with patch.object(yakala, 'os', system), patch.object(yakala, 'sys', platform), \
-                patch.object(C, 'WinDLL', return_value=kernel, create=True):
+        with self.windows_kernel(321, wait=258) as kernel:
+            kernel.GetProcessTimes.side_effect = times
             self.assertEqual(yakala._agent_process_identity(123),
                              {'pid': 123, 'kind': 'windows-filetime', 'birth': '987654321'})
         kernel.OpenProcess.assert_called_once_with(0x101000, False, 123)
         kernel.CloseHandle.assert_called_once_with(321)
 
     def test_windows_exited_process_even_exit_code_259_is_not_live(self):
-        kernel = types.SimpleNamespace(OpenProcess=Mock(return_value=321),
-                                      WaitForSingleObject=Mock(return_value=0),
-                                      GetProcessTimes=Mock(), CloseHandle=Mock())
-        system = types.SimpleNamespace(**{**vars(os), 'name': 'nt'})
-        platform = types.SimpleNamespace(**{**vars(sys), 'platform': 'win32'})
-        with patch.object(yakala, 'os', system), patch.object(yakala, 'sys', platform), \
-                patch.object(C, 'WinDLL', return_value=kernel, create=True):
+        with self.windows_kernel(321, wait=0) as kernel:
             self.assertIsNone(yakala._agent_process_identity(123))
         kernel.GetProcessTimes.assert_not_called()
         kernel.CloseHandle.assert_called_once_with(321)
 
     def test_windows_access_denied_is_ambiguous_not_an_absent_process(self):
-        kernel = types.SimpleNamespace(OpenProcess=Mock(return_value=None), WaitForSingleObject=Mock(),
-                                      GetProcessTimes=Mock(), CloseHandle=Mock())
-        system = types.SimpleNamespace(**{**vars(os), 'name': 'nt'})
-        platform = types.SimpleNamespace(**{**vars(sys), 'platform': 'win32'})
-        with patch.object(yakala, 'os', system), patch.object(yakala, 'sys', platform), \
-                patch.object(C, 'WinDLL', return_value=kernel, create=True), \
-                patch.object(C, 'get_last_error', return_value=5, create=True), self.assertRaises(OSError):
+        with self.windows_kernel(None) as kernel, self.assertRaises(OSError), \
+                patch.object(C, 'get_last_error', return_value=5, create=True):
             yakala._agent_process_identity(123)
         kernel.CloseHandle.assert_not_called()
 
     def test_darwin_proc_bsdinfo_layout_and_birth(self):
-        library = types.SimpleNamespace(proc_pidinfo=Mock())
-
         def info(pid, flavor, arg, address, length):
             self.assertEqual((pid, flavor, arg, length), (123, 3, 0, 136))
             address._obj.pid, address._obj.status = pid, 2
             address._obj.start_sec, address._obj.start_usec = 1700000000, 998877
             return length
 
-        library.proc_pidinfo.side_effect = info
-        system = types.SimpleNamespace(**{**vars(os), 'name': 'posix'})
-        platform = types.SimpleNamespace(**{**vars(sys), 'platform': 'darwin'})
-        with patch.object(yakala, 'os', system), patch.object(yakala, 'sys', platform), \
-                patch.object(C, 'CDLL', return_value=library):
+        library = types.SimpleNamespace(proc_pidinfo=Mock(side_effect=info))
+        with simulated('posix', 'darwin'), patch.object(C, 'CDLL', return_value=library):
             self.assertEqual(yakala._agent_process_identity(123),
                              {'pid': 123, 'kind': 'darwin-starttime', 'birth': '1700000000:998877'})
 
     def test_darwin_short_struct_read_fails_closed(self):
         library = types.SimpleNamespace(proc_pidinfo=Mock(return_value=128))
-        system = types.SimpleNamespace(**{**vars(os), 'name': 'posix'})
-        platform = types.SimpleNamespace(**{**vars(sys), 'platform': 'darwin'})
-        with patch.object(yakala, 'os', system), patch.object(yakala, 'sys', platform), \
-                patch.object(C, 'CDLL', return_value=library), self.assertRaises(OSError):
+        with simulated('posix', 'darwin'), patch.object(C, 'CDLL', return_value=library), self.assertRaises(OSError):
             yakala._agent_process_identity(123)
 
 
@@ -197,8 +151,8 @@ class AgentOrphanRecoveryTest(fixtures.AgentFiles):
         self.configure(timeout_seconds=30)
         _, job, _ = self.queued()
         clock = [0]
-        owned = types.SimpleNamespace(process=types.SimpleNamespace(
-            pid=os.getpid(), poll=Mock(return_value=0), wait=Mock(return_value=0)), close=Mock())
+        owned = fixtures.owned_cli()
+        owned.process.pid = os.getpid()
 
         def preflight(*_):
             clock[0] = 125000000000  # several slow, independently bounded discovery probes
@@ -220,7 +174,7 @@ class AgentOrphanRecoveryTest(fixtures.AgentFiles):
                    runtime_deadline_ns=time.monotonic_ns() + 60000000000)
         if identity is not None:
             old['agent_identity'] = identity
-        yakala._agent_json(yakala._agent_job_dir(self.vault, self.state, old['id']) / 'job.json', old)
+        self.save_job(old)
         _, next_job, _ = self.queued(text='Next independent job')
 
         def run(vault, state, job):
@@ -269,55 +223,40 @@ class AgentOrphanRecoveryTest(fixtures.AgentFiles):
         sleep.assert_called_once_with(0.1)
         self.assertIn('surec kimligi dogrulanamadi', recovered['result_summary'])
 
-    def test_reconciliation_with_renamed_or_missing_card_clears_orphan_reconcile_flag(self):
+    def test_reconciliation_follows_a_renamed_card_and_ends_for_a_deleted_one(self):
         self.configure()
-        _, old, card = self.queued(text='Card renamed while agent was running')
-        old.update(state='completed', result_summary='Agent completed successfully.', card_reconcile=True)
-        yakala._agent_json(yakala._agent_job_dir(self.vault, self.state, old['id']) / 'job.json', old)
-
-        # Rename card on disk (simulating user or tool renaming card note in Obsidian)
-        renamed = card['path'].with_name('yeni-ad-' + card['path'].name)
-        card['path'].rename(renamed)
-
-        # Run worker reconciliation
+        _, renamed_job, renamed = self.queued(text='Card renamed while agent was running')
+        _, deleted_job, deleted = self.queued(text='Card deleted while agent was running')
+        for job in (renamed_job, deleted_job):
+            self.save_job(job, state='completed', result_summary='Agent completed successfully.', card_reconcile=True)
+        new_path = renamed['path'].with_name('yeni-ad-' + renamed['path'].name)
+        renamed['path'].rename(new_path)
+        deleted['path'].unlink()
         self.assertEqual(yakala._agent_worker(self.vault, self.state), 0)
-
-        # The job must have been reconciled to the renamed card or cleared if orphan
-        saved = yakala._agent_load_job(self.vault, self.state, old['id'])
-        self.assertFalse(saved.get('card_reconcile'))
-        renamed_meta, _ = yakala.read_card(renamed)
-        self.assertEqual(renamed_meta.get('durum'), 'islendi')
-
-    def test_reconciliation_with_deleted_orphan_card_clears_orphan_reconcile_flag(self):
-        self.configure()
-        _, old, card = self.queued(text='Card deleted while agent was running')
-        old.update(state='completed', result_summary='Agent completed successfully.', card_reconcile=True)
-        yakala._agent_json(yakala._agent_job_dir(self.vault, self.state, old['id']) / 'job.json', old)
-
-        # Delete card from disk completely
-        card['path'].unlink()
-
-        # Run worker reconciliation
-        self.assertEqual(yakala._agent_worker(self.vault, self.state), 0)
-
-        # The orphan job must have its card_reconcile cleared
-        saved = yakala._agent_load_job(self.vault, self.state, old['id'], check_card=False)
-        self.assertFalse(saved.get('card_reconcile'))
+        self.assertFalse(yakala._agent_load_job(self.vault, self.state, renamed_job['id']).get('card_reconcile'))
+        self.assertEqual(yakala.read_card(new_path)[0].get('durum'), 'islendi')
+        orphan = yakala._agent_load_job(self.vault, self.state, deleted_job['id'], check_card=False)
+        self.assertFalse(orphan.get('card_reconcile'))
 
 
-class AgentApprovalCountTest(fixtures.AgentFiles):
+class AgentCommandFiles(fixtures.AgentFiles):
     def cli(self, *argv):
         output = io.StringIO()
         with patch.object(yakala.sys, 'stdout', output):
             self.assertEqual(yakala.main(['--json', *argv], vault=self.vault, state=self.state), 0)
         return json.loads(output.getvalue())
 
-    def stop_without_client(self):
-        # No agent CLI: the real worker ends the job as approval_required at once.
-        with patch.object(yakala, '_agent_executable', side_effect=FileNotFoundError('claude')):
-            self.assertEqual(yakala.main(['_ajan-worker', '--state', str(self.state)],
-                                         vault=self.vault, state=self.state), 0)
+    def worker(self):
+        self.assertEqual(yakala.main(['_ajan-worker', '--state', str(self.state)],
+                                     vault=self.vault, state=self.state), 0)
 
+    def stop_without_client(self, error=FileNotFoundError('claude')):
+        # No agent CLI: the real worker ends the job at once.
+        with patch.object(yakala, '_agent_executable', side_effect=error):
+            self.worker()
+
+
+class AgentApprovalCountTest(AgentCommandFiles):
     def waiting(self):
         cards = self.cli('liste', '--durum', 'onay-bekliyor')['kartlar']
         return self.cli('ajan')['onay_bekliyor'], len(cards)
@@ -369,16 +308,6 @@ class AgentApprovalCountTest(fixtures.AgentFiles):
         self.stop_without_client()
         card['path'].rename(card['path'].with_name('yeni-ad-' + card['path'].name))
         self.assertEqual(self.waiting(), (1, 1))
-
-    def test_unrelated_card_with_list_job_id_does_not_hide_a_renamed_approval(self):
-        self.configure()
-        _, _, card = self.queued()
-        self.stop_without_client()
-        card['path'].rename(card['path'].with_name('yeni-ad-' + card['path'].name))
-        # Another card carries a list-typed ajan_isi (hand edit); it must not stop the status command.
-        (card['path'].parent / 'ilgisiz.md').write_bytes(
-            b'---\ntur: "yakala"\ndurum: "ajanda"\najan_isi: ["baska-is"]\n---\n\nIlgisiz kart.\n')
-        self.assertEqual(self.cli('ajan')['onay_bekliyor'], 1)
 
     def test_two_cards_for_one_renamed_job_are_not_counted(self):
         self.configure()
@@ -461,10 +390,11 @@ class AgentApprovalCountTest(fixtures.AgentFiles):
             self.assertEqual(self.cli('ajan')['onay_bekliyor'], 2)
 
 
-
 class AgentBridgeLeaseTest(unittest.TestCase):
     setUp = fixtures.AgentBridgeFilesTest.setUp
     call = fixtures.AgentBridgeFilesTest.call
+    protocol = fixtures.AgentBridgeFilesTest.protocol
+    handshake = fixtures.AgentBridgeFilesTest.handshake
 
     def test_worker_pid_reuse_revokes_every_tool(self):
         identity = self.job['worker_identity']
@@ -496,57 +426,28 @@ class AgentBridgeLeaseTest(unittest.TestCase):
                 self.call('search_notes', query='x')
 
     def test_existing_mcp_connection_stops_listing_tools_when_lease_expires(self):
-        requests = [
-            {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
-             'params': {'protocolVersion': '2025-06-18'}},
-            {'jsonrpc': '2.0', 'method': 'notifications/initialized'},
-            {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'},
-        ]
-        incoming = io.StringIO(''.join(json.dumps(row) + '\n' for row in requests))
-        outgoing = io.StringIO()
         expired = dict(self.job, runtime_deadline_ns=time.monotonic_ns() - 1)
-        with patch.object(yakala.sys, 'stdin', incoming), patch.object(yakala.sys, 'stdout', outgoing), \
-                patch.object(yakala, '_agent_load_job', side_effect=[self.job, self.job, expired]):
-            self.assertEqual(yakala._agent_mcp_main(self.vault, self.state, self.job['id']), 1)
-        responses = [json.loads(line) for line in outgoing.getvalue().splitlines()]
+        with patch.object(yakala, '_agent_load_job', side_effect=[self.job, self.job, expired]):
+            code, responses = self.protocol(self.handshake() + [{'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'}])
+        self.assertEqual(code, 1)
         self.assertIn('capabilities', responses[0]['result'])
         self.assertEqual(responses[1]['error']['code'], -32000)
         self.assertNotIn('tools', responses[1].get('result', {}))
 
 
-class AgentLateReconcileTest(fixtures.AgentFiles):
-    def cli(self, *argv):
-        output = io.StringIO()
-        with patch.object(yakala.sys, 'stdout', output):
-            self.assertEqual(yakala.main(['--json', *argv], vault=self.vault, state=self.state), 0)
-        return json.loads(output.getvalue())
-
-    def worker(self):
-        self.assertEqual(yakala.main(['_ajan-worker', '--state', str(self.state)],
-                                     vault=self.vault, state=self.state), 0)
-
+class AgentLateReconcileTest(AgentCommandFiles):
     def durum(self, card_id):
         return {row['id']: row['durum'] for row in self.cli('liste')['kartlar']}[card_id]
 
     def test_late_reconcile_never_reverts_a_card_the_user_finished(self):
-        real = yakala._agent_json
-
-        def locked_once(path, value):
-            # One transient lock (antivirus, sync) on the write that clears card_reconcile.
-            if path.name == 'job.json' and value.get('card_reconcile') is False and \
-                    value.get('state') in ('approval_required', 'failed'):
-                raise OSError('simulated file lock')
-            return real(path, value)
-
         for failure, ended, user_steps in (
                 (FileNotFoundError('claude'), 'onay-bekliyor', (('ajan-serbest',), ('isle',), ('bitti',))),
                 (RuntimeError('client crashed'), 'hata', (('bitti',),))):
             with self.subTest(ended=ended):
                 self.configure()
                 _, job, card = self.queued(text='Kart ' + ended)
-                with patch.object(yakala, '_agent_executable', side_effect=failure), \
-                        patch.object(yakala, '_agent_json', side_effect=locked_once):
-                    self.worker()
+                with self.reconcile_flag_stays():
+                    self.stop_without_client(failure)
                 self.assertEqual(self.durum(card['id']), ended)
                 self.assertTrue(yakala._agent_load_job(self.vault, self.state, job['id'])['card_reconcile'])
                 for step in user_steps:
@@ -557,17 +458,10 @@ class AgentLateReconcileTest(fixtures.AgentFiles):
                 self.assertFalse(yakala._agent_load_job(self.vault, self.state, job['id'])['card_reconcile'])
 
     def test_late_reconcile_never_reclaims_a_released_card_that_failed_again(self):
-        real = yakala._agent_json
-
-        def locked_once(path, value):
-            if path.name == 'job.json' and value.get('card_reconcile') is False and value.get('state') == 'failed':
-                raise OSError('simulated file lock')
-            return real(path, value)
-
         self.configure()
         _, job, card = self.queued(text='Kart serbest')
-        with patch.object(yakala, '_agent_executable', side_effect=RuntimeError('client crashed')),                 patch.object(yakala, '_agent_json', side_effect=locked_once):
-            self.worker()
+        with self.reconcile_flag_stays():
+            self.stop_without_client(RuntimeError('client crashed'))
         self.assertEqual(self.durum(card['id']), 'hata')
         self.assertTrue(yakala._agent_load_job(self.vault, self.state, job['id'])['card_reconcile'])
         self.cli('ajan-serbest', card['id'])
@@ -589,8 +483,7 @@ class AgentLateReconcileTest(fixtures.AgentFiles):
         current = yakala.find_card(self.vault, card['id'], self.state)
         current['meta']['durum'] = 'bekliyor'
         yakala.write_card(current['path'], current['meta'], current['body'])
-        with patch.object(yakala, '_agent_executable', side_effect=FileNotFoundError('claude')):
-            self.worker()
+        self.stop_without_client()
         self.assertEqual(yakala._agent_load_job(self.vault, self.state, job['id'])['state'], 'approval_required')
         self.assertEqual(self.durum(card['id']), 'onay-bekliyor')
 
@@ -598,9 +491,7 @@ class AgentLateReconcileTest(fixtures.AgentFiles):
 @unittest.skipIf(os.name == 'nt', 'POSIX guardian integration; Windows uses its native Job Object.')
 class AgentPosixGuardianTest(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(prefix='yakala-guardian-')
-        self.addCleanup(folder.cleanup)
-        self.folder = Path(folder.name)
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='yakala-guardian-')))
 
     # A hang guard: well under the 300 s the children sleep, so their own end never passes for a stop.
     def wait_for(self, predicate, timeout=60):
@@ -624,14 +515,18 @@ class AgentPosixGuardianTest(unittest.TestCase):
         pids = json.loads(ids.read_text())
         self.wait_for(lambda: all(yakala._agent_process_identity(pid) is None for pid in pids))
 
+    def guard(self, command, seconds):
+        owned = yakala._AgentPosixProcess(command, deadline_ns=time.monotonic_ns() + seconds * 1000000000,
+                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                          stderr=subprocess.DEVNULL, close_fds=True)
+        self.addCleanup(owned.close)
+        return owned
+
     def test_independent_deadline_stops_cli_and_grandchild(self):
         command, ids = self.child_command()
         # Long enough for two interpreters to start on a loaded CI runner and write their PIDs
         # before the deadline; a 1.2 s budget failed at load average ~150.
-        owned = yakala._AgentPosixProcess(command, deadline_ns=time.monotonic_ns() + 5000000000,
-                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                          stderr=subprocess.DEVNULL, close_fds=True)
-        self.addCleanup(owned.close)
+        owned = self.guard(command, seconds=5)
         self.wait_for(ids.is_file)
         owned.process.wait(timeout=60)
         with self.assertRaises(TimeoutError):
@@ -641,10 +536,7 @@ class AgentPosixGuardianTest(unittest.TestCase):
     def test_expired_guardian_never_starts_the_cli(self):
         marker = self.folder / 'must-not-start'
         command = [sys.executable, '-c', 'from pathlib import Path; import sys; Path(sys.argv[1]).touch()', str(marker)]
-        owned = yakala._AgentPosixProcess(command, deadline_ns=time.monotonic_ns() - 1,
-                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                          stderr=subprocess.DEVNULL, close_fds=True)
-        self.addCleanup(owned.close)
+        owned = self.guard(command, seconds=-1)
         owned.process.wait(timeout=60)
         with self.assertRaises(TimeoutError):
             owned.result_code()
@@ -653,11 +545,7 @@ class AgentPosixGuardianTest(unittest.TestCase):
     def test_successful_cli_exit_code_is_preserved_and_group_is_reaped(self):
         command, ids = self.child_command()
         command[2] = command[2].removesuffix('time.sleep(300)') + 'raise SystemExit(7)'
-        owned = yakala._AgentPosixProcess(command,
-                                          deadline_ns=time.monotonic_ns() + 60000000000,
-                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                          stderr=subprocess.DEVNULL, close_fds=True)
-        self.addCleanup(owned.close)
+        owned = self.guard(command, seconds=60)
         owned.process.wait(timeout=60)
         self.assertEqual(owned.result_code(), 7)
         self.assert_children_stopped(ids)

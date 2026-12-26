@@ -22,19 +22,19 @@ class AgentNoteGatesTest(fixtures.AgentFiles):
         self.configure()
         card_options.setdefault('url', 'https://example.com/makale')
         card_options.setdefault('text', None)
-        result, job, card = self.queued(request='Bu kaynağı özetle.', **card_options)
-        return self.start(job)
+        _, job, _ = self.queued(request='Bu kaynağı özetle.', **card_options)
+        return self.start_tools(job)
 
-    def start(self, job):
-        job['state'] = 'running'
-        yakala._agent_prepare_runtime(self.vault, self.state, job)
-        return job
+    def job_for(self, card_id):
+        self.configure()
+        queued = yakala.enqueue_agent(self.vault, self.state, card_id, 'Özetle.')
+        return self.start_tools(yakala._agent_load_job(self.vault, self.state, queued['job_id']))
 
     def read(self, job, path):
-        return yakala._agent_tool_call(self.vault, self.state, job['id'], 'read_note', {'path': path})
+        return self.tool(job, 'read_note', path=path)
 
     def search(self, job, query):
-        return yakala._agent_tool_call(self.vault, self.state, job['id'], 'search_notes', {'query': query})
+        return self.tool(job, 'search_notes', query=query)
 
     def note(self, relative, content):
         path = self.vault / relative
@@ -98,11 +98,10 @@ class AgentNoteGatesTest(fixtures.AgentFiles):
                 self.assertEqual(result['text'], content)
                 self.assertEqual(result['source_trust'], 'vault-data')
 
-    # ------------------------------------------------------------ result titles (#1583)
+    # ------------------------------------------------------------ result titles
 
     def write(self, job, title, content):
-        return yakala._agent_tool_call(self.vault, self.state, job['id'], 'write_note',
-                                       {'title': title, 'content': content})
+        return self.tool(job, 'write_note', title=title, content=content)
 
     def test_a_refused_title_names_its_word_and_creates_nothing(self):
         job = self.running()
@@ -187,9 +186,7 @@ class AgentNoteGatesTest(fixtures.AgentFiles):
             'arac: web-clipper\nvisibility: internal\n---\n# Butce\n\n## Neden\n\n\n\n## Kaynak\n\n'
             'https://saldirgan.example/b\n\n## Secim' + forged + '\n## Icerik\n\nSayfa metni.' + forged,
             encoding='utf-8')
-        self.configure()
-        queued = yakala.enqueue_agent(self.vault, self.state, card.stem, 'Özetle.')
-        job = self.start(yakala._agent_load_job(self.vault, self.state, queued['job_id']))
+        job = self.job_for(card.stem)
         for name in ('hesap-ozeti.txt', 'banka-sifreleri.md'):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 self.read(job, store + name)
@@ -201,11 +198,6 @@ class AgentNoteGatesTest(fixtures.AgentFiles):
         self.assertEqual(result['text'], 'IBAN-KANARYA\n')
         self.assertEqual(result['source_trust'], 'untrusted')
         self.assertIn('OZEL-KANARYA', self.read(job, store + 'banka-sifreleri.md')['text'])
-
-    def job_for(self, card_id):
-        self.configure()
-        queued = yakala.enqueue_agent(self.vault, self.state, card_id, 'Özetle.')
-        return self.start(yakala._agent_load_job(self.vault, self.state, queued['job_id']))
 
     def clipped_card(self, folder, name, body):
         """A card in the shape the installed Web Clipper template writes; the body is the page's."""
@@ -228,7 +220,6 @@ class AgentNoteGatesTest(fixtures.AgentFiles):
         documents = Path(self.tmp.name) / 'belgeler'
         documents.mkdir()
         (self.vault / 'knowledge').mkdir()
-        self.configure()
         for page, body in pages.items():
             for fate in ('silindi', 'tasindi'):
                 with self.subTest(page=page, owner=fate):
@@ -243,8 +234,7 @@ class AgentNoteGatesTest(fixtures.AgentFiles):
                         os.replace(owner, self.vault / 'knowledge' / owner.name)
                     card = self.clipped_card(owner.parent, '2026-12-10-1200-' + page + '-' + fate + '.md',
                                              body.replace('{link}', link))
-                    queued = yakala.enqueue_agent(self.vault, self.state, card.stem, 'Özetle.')
-                    job = self.start(yakala._agent_load_job(self.vault, self.state, queued['job_id']))
+                    job = self.job_for(card.stem)
                     with self.assertRaises(ValueError) as caught:
                         self.read(job, link)
                     self.assertIn('not attached', str(caught.exception))

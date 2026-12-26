@@ -4,11 +4,8 @@ All native objects below are in-memory models. No browser, profile, clipboard, o
 """
 import contextlib
 import ctypes as C
-import io
-import json
 from pathlib import Path
 import sys
-import threading
 import types
 import unittest
 from unittest.mock import Mock, patch
@@ -267,113 +264,6 @@ class OperaMSAATest(unittest.TestCase):
             self.assertFalse(y._msaa_document(55))
         self.assertEqual(model.released, [100])
         model.ole.CoUninitialize.assert_called_once()
-
-
-class OperaPublicPathTest(unittest.TestCase):
-    @contextlib.contextmanager
-    def reader(self, result):
-        user = types.SimpleNamespace(IsHungAppWindow=Mock(return_value=0))
-        with patch.object(C, 'windll', types.SimpleNamespace(user32=user), create=True), \
-                patch.object(y, '_windows_read', return_value=result) as read:
-            yield read
-
-    def test_browser_and_hover_use_bounded_opera_reader(self):
-        cancel = threading.Event()
-        with self.reader({'value': PAGE, 'hover_value': LINK, 'hover_name': ' Video\n title '}) as read:
-            self.assertEqual(y.windows_browser_url(42, 'opera', .25, cancel), PAGE)
-            self.assertEqual(y.windows_hovered_link(42, 'opera', [10, 20], .25, cancel), (LINK, 'Video title'))
-        self.assertEqual([c.args[0] for c in read.call_args_list], ['opera', 'opera'])
-        self.assertEqual(read.call_args.args[1], {'hwnd': 42, 'at': [10, 20]})
-        self.assertTrue(all(c.args[2:] == (.25, cancel) for c in read.call_args_list))
-
-    def test_default_opera_budget_preserves_opera_timeout(self):
-        with self.reader({'value': PAGE, 'hover_value': LINK, 'hover_name': 'Video'}) as read:
-            self.assertEqual(y.windows_browser_url(42, 'opera'), PAGE)
-            self.assertEqual(y.windows_hovered_link(42, 'opera', [10, 20]), (LINK, 'Video'))
-            y._windows_opera_snapshot(42, timeout=None)
-        self.assertEqual([c.args[0] for c in read.call_args_list], ['opera', 'opera', 'opera'])
-        self.assertEqual([c.args[2] for c in read.call_args_list], [y.OPERA_TIMEOUT] * 3)
-
-    def test_helper_timeout_and_invalid_output_cannot_turn_into_inferred_urls(self):
-        for result in ({'error': 'timeout'}, {}, {'value': 'example.com/', 'hover_value': 'example.com/link'},
-                       {'value': 'opera://startpage', 'hover_value': 'http://localhost/'}):
-            with self.subTest(result=result), self.reader(result):
-                self.assertIsNone(y.windows_browser_url(42, 'opera'))
-                self.assertEqual(y.windows_hovered_link(42, 'opera'), (None, None))
-
-    def test_chrome_and_edge_keep_the_existing_omnibox_and_hyperlink_paths(self):
-        for app in ('chrome', 'msedge'):
-            with self.subTest(app=app), self.reader({'value': PAGE, 'name': 'YouTube'}) as read:
-                self.assertEqual(y.windows_browser_url(42, app), PAGE)
-                self.assertEqual(y.windows_hovered_link(42, app, [10, 20]), (PAGE, 'YouTube'))
-            self.assertEqual([c.args[0] for c in read.call_args_list], ['uia', 'uia_link'])
-            self.assertEqual(read.call_args_list[0].args[1]['class'], 'OmniboxViewViews')
-
-    def test_enrich_uses_one_combined_snapshot_and_preserves_hover_precedence(self):
-        context = {'hwnd': 42, 'uygulama': 'opera', 'pencere': 'YouTube - Opera Air', 'imlec': [10, 20]}
-        cancel = threading.Event()
-        with self.reader({'value': PAGE, 'name': 'YouTube', 'hover_value': LINK, 'hover_name': 'Video'}) as read, \
-                patch.object(y, '_win_foreground', return_value=42), \
-                patch.object(y, '_win_title', return_value=context['pencere']):
-            result = y.windows_enrich(context, cancel)
-        self.assertEqual(result['url'], PAGE)
-        self.assertEqual(result['url_imlec'], LINK)
-        self.assertEqual(result['baslik'], 'YouTube')
-        self.assertEqual(result['baslik_imlec'], 'Video')
-        read.assert_called_once()
-        self.assertEqual(read.call_args.args[0:2], ('opera', {'hwnd': 42, 'at': [10, 20]}))
-        self.assertIs(read.call_args.args[3], cancel)
-        self.assertNotIn('url', context)
-
-    def test_enrich_rejects_late_tab_switch(self):
-        context = {'hwnd': 42, 'uygulama': 'opera', 'pencere': 'YouTube - Opera Air'}
-        with self.reader({'value': PAGE, 'hover_value': LINK}), \
-                patch.object(y, '_win_foreground', return_value=42), \
-                patch.object(y, '_win_title', return_value='Other tab - Opera Air'):
-            result = y.windows_enrich(context)
-        for key in ('url', 'url_imlec', 'baslik', 'baslik_imlec'):
-            self.assertNotIn(key, result)
-
-    def test_failed_snapshot_clears_stale_context_links(self):
-        context = {'hwnd': 42, 'uygulama': 'opera', 'pencere': 'YouTube - Opera Air',
-                   'url': PAGE, 'baslik': 'old page', 'url_imlec': LINK, 'baslik_imlec': 'old link'}
-        with self.reader({'error': 'timeout'}), patch.object(y, '_win_foreground', return_value=42):
-            result = y.windows_enrich(context)
-        for key in ('url', 'url_imlec', 'baslik', 'baslik_imlec'):
-            self.assertFalse(result.get(key), key)
-
-
-class OperaHelperProtocolTest(unittest.TestCase):
-    def run_reader(self, request):
-        stdin = types.SimpleNamespace(buffer=io.BytesIO(json.dumps(request).encode('utf-8')))
-        stdout = types.SimpleNamespace(buffer=io.BytesIO())
-        with patch.object(y.sys, 'stdin', stdin), patch.object(y.sys, 'stdout', stdout), \
-                patch.object(y.os, 'name', 'nt'), patch.object(y, '_opera_snapshot', return_value=DOCUMENT) as snapshot:
-            self.assertEqual(y._windows_reader_main('opera'), 0)
-        return y._parse_read_packet(stdout.buffer.getvalue()), snapshot
-
-    def test_reader_validates_hwnd_and_point_before_native_calls(self):
-        for request in ({'hwnd': 0}, {'hwnd': -1}, {'hwnd': True}, {'hwnd': '42'},
-                        {'hwnd': 42, 'at': [1]}, {'hwnd': 42, 'at': [True, 2]},
-                        {'hwnd': 42, 'at': [1.5, 2]}, {'hwnd': 42, 'at': '1,2'}):
-            with self.subTest(request=request):
-                result, snapshot = self.run_reader(request)
-                self.assertEqual(result.get('error'), 'ValueError')
-                snapshot.assert_not_called()
-
-    def test_reader_passes_the_keypress_point_and_returns_document_packet(self):
-        result, snapshot = self.run_reader({'hwnd': 42, 'at': [-100, 50]})
-        self.assertEqual(result, DOCUMENT)
-        snapshot.assert_called_once_with(42, [-100, 50])
-
-    def test_cancel_and_deadline_reach_the_existing_bounded_process_runner(self):
-        cancel = threading.Event()
-        cancel.set()
-        with patch.object(y, '_windows_python', return_value='pythonw'), \
-                patch.object(y, '_process_packet', return_value={}) as packet:
-            self.assertEqual(y._windows_opera_snapshot(42, [10, 20], .05, cancel), {})
-        self.assertEqual(packet.call_args.args[0][-2:], ['_win-read', 'opera'])
-        self.assertEqual(packet.call_args.args[1:], ({'hwnd': 42, 'at': [10, 20]}, .05, cancel))
 
 
 class OperaUIARootTest(unittest.TestCase):

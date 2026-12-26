@@ -4,90 +4,42 @@ Only the DNS answer and the address the socket dials are replaced: the request, 
 HTML-to-text, the cards and `isle` are the real ones. No external network and no installed helper.
 """
 from contextlib import nullcontext
-from http.server import BaseHTTPRequestHandler
 import json
-from pathlib import Path
 import re
 import socket
-import sys
-import tempfile
-import threading
 import unittest
 from unittest.mock import patch
-import urllib.request
 
-from local_server import HTTPServer
-from v3_package_helpers import isolate_user_state
+from v3_yakala_helpers import NO_TOOLS, PageHandler, YakalaCase, dns_rows, internet, serve, source_text, yakala
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
-import beyin_v3_yakala as yakala  # noqa: E402
-isolate_user_state(yakala)  # card locks stay out of the real user state root
-
-SITE, PUBLIC = 'http://ornek.example', '8.8.8.8'
-NO_TOOLS = dict.fromkeys(('npx', 'yt_dlp', 'whisper', 'pdftotext', 'ffmpeg'))
+SITE = 'http://ornek.example'
 BODY = '<p>' + 'Duyurunun herkese açık metni. ' * 10 + '</p>'
 
 
-class WebSourceCase(unittest.TestCase):
+class WebSourceCase(YakalaCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='yakala-web-source-')
-        self.addCleanup(tmp.cleanup)
-        self.vault, self.state = Path(tmp.name) / 'vault', Path(tmp.name) / 'state'
-        self.vault.mkdir()
+        super().setUp()
         self.state.mkdir()
         self.pages, self.asked = {}, []
         self.missing = 404  # the status of a path without a page
         test = self
 
-        class Handler(BaseHTTPRequestHandler):
+        class Handler(PageHandler):
             def do_GET(self):
                 test.asked.append(self.path)
                 content_type, body = test.pages.get(self.path, ('text/html', b''))
-                self.send_response(200 if body else test.missing)
-                self.send_header('Content-Type', content_type)
-                self.send_header('Content-Length', str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            def log_message(self, *_):
-                pass
-
-        server = HTTPServer(('127.0.0.1', 0), Handler)
-        self.addCleanup(server.server_close)
-        worker = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
-        worker.start()
-        self.addCleanup(worker.join, 5)
-        self.addCleanup(server.shutdown)
-        dns, connect = socket.getaddrinfo, socket.create_connection
-
-        def answer(host, port, *args, **kwargs):
-            if str(host).endswith('.example'):
-                return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (PUBLIC, port))]
-            return dns('127.0.0.1', port, *args, **kwargs)
-
-        def dial(address, timeout=30, source_address=None):
-            self.assertEqual(address[0], PUBLIC)
-            return connect(('127.0.0.1', server.server_port), timeout, source_address)
+                self.answer(body, 200 if body else test.missing, content_type)
         self.found = dict(NO_TOOLS)
-        for patcher in (
-                patch.object(socket, 'getaddrinfo', side_effect=answer),
-                patch.object(socket, 'create_connection', side_effect=dial),
-                patch.object(urllib.request, 'getproxies', return_value={}),
-                patch.object(yakala, 'tools', return_value=self.found)):
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        self.start(*internet(serve(self, Handler)), patch('urllib.request.getproxies', return_value={}),
+                   patch.object(yakala, 'tools', return_value=self.found))
 
     def page(self, path, html, content_type='text/html; charset=utf-8'):
         self.pages[path] = (content_type, html if isinstance(html, bytes) else html.encode('utf-8'))
 
     def process(self, card_id):
         """The `isle` entry of one card and the source text its `.ham/` record holds (None without one)."""
-        entry = yakala.process(self.vault, [card_id], state=self.state)['kartlar'][0]
-        if not entry.get('ham'):
-            return entry, None
-        raw = (self.vault / entry['ham']).read_text(encoding='utf-8')
-        return entry, raw.split(':baslangic -->\n', 1)[1].rsplit('\n<!-- yakala-kaynak:', 1)[0]
+        entry, raw = super().isle(card_id, self.found, state=self.state)
+        return entry, source_text(raw) if raw else None
 
     def isle(self, url):
         return self.process(yakala.capture(self.vault, url=url, state=self.state)['id'])
@@ -382,7 +334,8 @@ class ShortClipTest(WebSourceCase):
         self.page('/uye', self.LOGIN)
         for _ in range(2):
             entry, text = self.process('uye')
-            self.assertEqual(entry.get('yontem'), 'http')
+            self.assertEqual((entry['durum'], entry.get('yontem')), ('cikarildi', 'http'))
+            self.assertIn('giris sayfasi olabilir', entry['not'])
             self.assertLess(text.index(self.TWEET), text.index('hesabınla giriş yap'))
         self.assertIn(self.TWEET, path.read_text(encoding='utf-8'))
 
@@ -419,14 +372,6 @@ class ShortClipTest(WebSourceCase):
         self.assertIn('Ikinci mail', text)
         self.assertIn('baska bir maile ait olabilir', entry['not'])
 
-    def test_a_fetched_page_without_the_clip_does_not_replace_it(self):
-        self.page('/uye', self.LOGIN)
-        self.clip('uye', SITE + '/uye', self.TWEET)
-        entry, text = self.process('uye')
-        self.assertEqual((entry['durum'], entry.get('yontem')), ('cikarildi', 'http'))
-        self.assertLess(text.index(self.TWEET), text.index('hesabınla giriş yap'))
-        self.assertIn('giris sayfasi olabilir', entry['not'])
-
     def test_a_fetched_page_that_holds_the_clip_is_the_text(self):
         self.page('/acik', '<html><p>Ajana iş verirken önce <b>bitiş ölçütünü</b> yaz, sonra <a href="/is">işi anlat</a>; '
                            'tersi hep dağılıyor.</p>' + BODY + '</html>')
@@ -442,8 +387,7 @@ class ShortClipTest(WebSourceCase):
                       .read_text(encoding='utf-8'))
 
     def test_an_address_on_a_private_network_uses_the_clip_and_a_dns_failure_waits(self):
-        private = [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('10.0.0.5', 80))]
-        for name, answer, expected in (('ozel', dict(return_value=private), ('cikarildi', 'web-clipper')),
+        for name, answer, expected in (('ozel', dict(return_value=dns_rows('10.0.0.5')), ('cikarildi', 'web-clipper')),
                                        ('cevrimdisi', dict(side_effect=socket.gaierror('offline')), ('hata', None))):
             with self.subTest(name=name), patch.object(socket, 'getaddrinfo', **answer):
                 self.clip(name, SITE + '/' + name, self.TWEET)

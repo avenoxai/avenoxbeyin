@@ -47,11 +47,8 @@ def _inbox_name(name):
         pair in (('gelen', 'kutusu'), ('gelen', 'kutum')) for pair in zip(words, words[1:]))
 
 def chosen_inbox(vault, spec):
-    """A folder the user named (`kur --klasor`) as a vault-relative path; ValueError unless it stays inside the vault.
-
-    Resolved first, so '..', an absolute path and a link that leaves the vault are all caught
-    before anything is created.
-    """
+    """A folder the user named (`kur --klasor`) as a vault-relative path; ValueError unless it stays inside the
+    vault. Resolved first, so '..', an absolute path and a link out of the vault are caught."""
     vault = Path(vault).resolve()
     text = str(spec or '').strip().replace('\\', '/')
     target = (vault / text).resolve() if text else vault
@@ -78,12 +75,10 @@ def _saved_inbox(vault, state=None):
 def find_inbox(vault, state=None):
     """Vault-relative folder that holds the cards; cards that already exist outrank a name.
 
-    The folder `kur` saved wins while it exists. Otherwise, when exactly one inbox (the starter
-    folder '📥 000-Inbox' included) already holds 'Yakala/', that one; else the starter folder
-    when the vault has it; else the only top-level folder named like an inbox. Anything less
-    certain is not guessed: the starter path is used, as before. An inbox is told by word; dot
-    folders, links (symlinks, junctions, also below the top level), archives and kasa-class names
-    are never picked. The fallback starter path may still be a link; writers refuse it then.
+    The folder `kur` saved wins while it exists. Then the only inbox that already holds 'Yakala/' (the
+    starter first), then the starter folder, then the only top-level folder named like an inbox; anything
+    less certain falls back to the starter path. Dot folders, links, archives and kasa-class names are never
+    picked. The fallback may still be a link; writers refuse it then.
     """
     vault = Path(vault)
 
@@ -120,9 +115,8 @@ def find_inbox(vault, state=None):
 def _value(raw):
     raw = raw.strip()
     if raw.startswith(('"', '[')):
-        # A fixed nesting cap, not the caller's stack depth, keeps a deep value as text, so the
-        # reader and the card rewrite always agree on a field's type. One pass over the line: each
-        # escape, quote and bracket is looked at once, so an unclosed string costs no more than json.
+        # A fixed nesting cap, not the caller's stack depth, keeps a deep value as text, so the reader and
+        # the card rewrite always agree on a field's type. One pass over the line, however broken it is.
         depth, quoted = 0, False
         for match in re.finditer(r'\\.|["\[\]{}]', raw):
             token = match.group()
@@ -147,10 +141,9 @@ def _value(raw):
 CARD_BYTES = 16 * 1024 * 1024  # a card is a note; a larger inbox file is not read as one
 
 def _card_bytes(path, limit):
-    """At most limit + 1 bytes of a regular card file, read without following a link.
+    """At most limit + 1 bytes of a regular file, read without following a link.
 
-    A cloned or synced vault can put a link, pipe, device or huge file under a card name.
-    Such an entry raises OSError before any read, so no reader blocks or streams without end.
+    A synced vault can put a link, pipe, device or huge file under a card name: OSError before any read.
     """
     import stat
     if not stat.S_ISREG(os.lstat(path).st_mode):
@@ -292,10 +285,8 @@ def resolve_state(vault):
     # A pin from another OS through a synced vault is not absolute here (#249).
     if not pinned or not pinned.is_absolute():
         return local
-    # Another account's or OS's conventional default state, synced with the vault, is resolved to
-    # this machine's default, the rule beyin_v3.resolve_state applies for `beyin.py` (#318): the
-    # popup, the listener and the notice must use the state `beyin.py yakala` writes. An MSIX
-    # package container pin never has this layout and is kept, as there.
+    # Another account's or OS's conventional default state, synced with the vault, means this
+    # machine's default, as in beyin_v3.resolve_state. An MSIX container pin never has this layout.
     portable = str(Path(raw_state)).replace('\\', '/')
     conventional = re.fullmatch(
         r'(?:[A-Za-z]:/Users/[^/]+/AppData/Local|/home/[^/]+/\.local/state|'

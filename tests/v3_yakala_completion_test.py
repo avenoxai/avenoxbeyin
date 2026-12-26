@@ -1,7 +1,5 @@
 """Windows capture completion: pure policies, real subprocess pipes, and in-memory COM/GPU models."""
-import contextlib
 import ctypes as C
-import io
 import json
 import os
 from pathlib import Path
@@ -43,6 +41,20 @@ def wait_for(check, seconds=3):
 
 
 class WindowsPolicyTest(unittest.TestCase):
+    def collect(self, context, clipboard={}, fresh=False, picture=None, enriched=None, shot=None):
+        """_collect_windows over fixed readers; self.image is the window picture reader."""
+        def enrich(ctx, cancel=None):
+            if isinstance(enriched, Exception):
+                raise enriched
+            return ctx if enriched is None else enriched
+
+        with patch.object(y, '_windows_clipboard', return_value=clipboard), \
+                patch.object(y, 'clipboard_fresh', return_value=fresh), \
+                patch.object(y, 'clipboard_image', return_value=picture), \
+                patch.object(y, 'windows_enrich', side_effect=enrich), \
+                patch.object(y, 'window_image', return_value=shot) as self.image:
+            return y._collect_windows(context, '/unused', '/unused')
+
     def test_screenshot_only_does_not_consume_copied_files(self):
         sources = y.windows_sources({'url': 'https://example.org/', 'dosyalar': ['copied.txt'],
                                      'dosyalar_pano': True}, '', True, shot={'path': 'window.png'})
@@ -77,13 +89,8 @@ class WindowsPolicyTest(unittest.TestCase):
         shot = dict(path='window.png', width=2, height=2, method='WGC')
         sources = y.windows_sources({'url_imlec': 'https://example.org/hover'}, '', False, shot=shot)
         self.assertEqual([source['key'] for source in sources if source['on']], ['i'])
-        with patch.object(y, '_windows_clipboard', return_value={}), \
-                patch.object(y, 'clipboard_fresh', return_value=False), \
-                patch.object(y, 'clipboard_image', return_value=None), \
-                patch.object(y, 'windows_enrich', return_value={'url_imlec': 'https://example.org/hover'}), \
-                patch.object(y, 'window_image', return_value=shot) as image:
-            y._collect_windows({}, '/unused', '/unused')
-        image.assert_called_once_with({'url_imlec': 'https://example.org/hover'}, cancel=None)
+        self.collect({}, enriched={'url_imlec': 'https://example.org/hover'}, shot=shot)
+        self.image.assert_called_once_with({'url_imlec': 'https://example.org/hover'}, cancel=None)
 
     def test_a_window_switch_drops_the_hovered_link_too(self):
         context = {'hwnd': 42, 'uygulama': 'chrome', 'pencere': 'Old - Google Chrome', 'imlec': [10, 20]}
@@ -188,23 +195,13 @@ class WindowsPolicyTest(unittest.TestCase):
             self.assertFalse(y.clipboard_fresh(tmp, 0, state, 10, 'first'))
 
     def test_source_change_after_hotkey_never_selects_new_clipboard(self):
-        with patch.object(y, '_windows_clipboard', return_value={'text': 'later', 'sequence': 12}), \
-                patch.object(y, 'clipboard_fresh', return_value=True), \
-                patch.object(y, 'clipboard_image', return_value=None), \
-                patch.object(y, 'windows_enrich', side_effect=lambda ctx, cancel=None: ctx), \
-                patch.object(y, 'window_image', return_value=None):
-            got = y._collect_windows({'pano_sira': 11}, '/unused', '/unused')
+        got = self.collect({'pano_sira': 11}, {'text': 'later', 'sequence': 12}, fresh=True)
         self.assertFalse(any(s['on'] for s in got['sources']))
 
     def test_verified_page_also_offers_an_unselected_screenshot(self):
         shot = dict(path='window.png', width=2, height=2)
-        with patch.object(y, '_windows_clipboard', return_value={}), \
-                patch.object(y, 'clipboard_fresh', return_value=False), \
-                patch.object(y, 'clipboard_image', return_value=None), \
-                patch.object(y, 'windows_enrich', return_value={'url': 'https://example.org/page'}), \
-                patch.object(y, 'window_image', return_value=shot) as image:
-            result = y._collect_windows({}, '/unused', '/unused')
-        image.assert_called_once_with({'url': 'https://example.org/page'}, cancel=None)
+        result = self.collect({}, enriched={'url': 'https://example.org/page'}, shot=shot)
+        self.image.assert_called_once_with({'url': 'https://example.org/page'}, cancel=None)
         self.assertIs(result['shot'], shot)
         self.assertFalse(next(s for s in result['sources'] if s['key'] == 'w')['on'])
         self.assertEqual(y._source_arguments(result['sources'])['url'], 'https://example.org/page')
@@ -218,43 +215,23 @@ class WindowsPolicyTest(unittest.TestCase):
 
     def test_failed_source_acquisition_removes_owned_image(self):
         image = {'folder': 'private'}
-        with patch.object(y, '_windows_clipboard', return_value={}), \
-                patch.object(y, 'clipboard_fresh', return_value=False), \
-                patch.object(y, 'clipboard_image', return_value=image), \
-                patch.object(y, 'windows_enrich', side_effect=OSError), patch.object(y, '_image_done') as done:
-            with self.assertRaises(OSError):
-                y._collect_windows({}, '/unused', '/unused')
+        with patch.object(y, '_image_done') as done, self.assertRaises(OSError):
+            self.collect({}, picture=image, enriched=OSError())
         self.assertIn(((image,), {}), [(c.args, c.kwargs) for c in done.call_args_list])
 
-    def test_windows_collect_clipboard_files_leads_without_browser_link(self):
-        with patch.object(y, '_windows_clipboard', return_value={'dosyalar': ['C:/test/sample.pdf'], 'sequence': 12}), \
-                patch.object(y, 'clipboard_fresh', return_value=True), \
-                patch.object(y, 'clipboard_image', return_value=None), \
-                patch.object(y, 'windows_enrich', side_effect=lambda ctx, cancel=None: ctx), \
-                patch.object(y, 'window_image', return_value=None):
-            result = y._collect_windows({'pano_sira': 12}, '/unused', '/unused')
-        self.assertEqual(result['context'].get('dosyalar'), ['C:/test/sample.pdf'])
-        self.assertTrue(result['context'].get('dosyalar_pano'))
-        file_source = next(s for s in result['sources'] if s['kind'] == 'file')
-        self.assertTrue(file_source['on'])
-        self.assertTrue(file_source['clipboard'])
-        self.assertEqual(y._source_arguments(result['sources'])['files'], ['C:/test/sample.pdf'])
-
-    def test_windows_collect_clipboard_files_unselected_when_browser_page_leads(self):
-        with patch.object(y, '_windows_clipboard', return_value={'dosyalar': ['C:/test/sample.pdf'], 'sequence': 12}), \
-                patch.object(y, 'clipboard_fresh', return_value=True), \
-                patch.object(y, 'clipboard_image', return_value=None), \
-                patch.object(y, 'windows_enrich', return_value={'url': 'https://example.org/page'}), \
-                patch.object(y, 'window_image', return_value=None):
-            result = y._collect_windows({'pano_sira': 12}, '/unused', '/unused')
-        self.assertEqual(result['context'].get('dosyalar'), ['C:/test/sample.pdf'])
-        page_source = next(s for s in result['sources'] if s['kind'] == 'url')
-        file_source = next(s for s in result['sources'] if s['kind'] == 'file')
-        self.assertTrue(page_source['on'])
-        self.assertFalse(file_source['on'])
-        self.assertTrue(file_source['clipboard'])
-        self.assertEqual(y._source_arguments(result['sources'])['url'], 'https://example.org/page')
-        self.assertEqual(y._source_arguments(result['sources'])['files'], [])
+    def test_copied_files_lead_only_without_a_browser_page(self):
+        files, page = ['C:/test/sample.pdf'], 'https://example.org/page'
+        for enriched, kinds in ((None, ['file']), ({'url': page}, ['url'])):
+            with self.subTest(selected=kinds):
+                result = self.collect({'pano_sira': 12}, {'dosyalar': files, 'sequence': 12},
+                                      fresh=True, enriched=enriched)
+                self.assertEqual(result['context'].get('dosyalar'), files)
+                self.assertTrue(result['context'].get('dosyalar_pano'))
+                self.assertEqual([s['kind'] for s in result['sources'] if s['on']], kinds)
+                self.assertTrue(next(s for s in result['sources'] if s['kind'] == 'file')['clipboard'])
+                arguments = y._source_arguments(result['sources'])
+                self.assertEqual(arguments['files'], [] if enriched else files)
+                self.assertEqual(arguments['url'], page if enriched else None)
 
 
 class CommitAndFilesTest(unittest.TestCase):
@@ -431,10 +408,7 @@ class ReaderProcessTest(unittest.TestCase):
 
     def test_private_endpoint_never_needs_a_vault(self):
         # Linux rejects native requests, but the private protocol is still the only output.
-        if os.name == 'nt':
-            request = {'hwnd': 0}
-        else:
-            request = {}
+        request = {'hwnd': 0} if os.name == 'nt' else {}
         proc = subprocess.run([sys.executable, str(SCRIPTS / 'beyin_v3_yakala.py'), '_win-read', 'wgc'],
                               input=json.dumps(request).encode(), capture_output=True, timeout=5)
         self.assertEqual(proc.returncode, 0, proc.stderr)

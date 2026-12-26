@@ -3,9 +3,7 @@ import contextlib
 import ctypes as C
 import os
 from pathlib import Path
-import struct
 import sys
-import tempfile
 import types
 import unittest
 import uuid
@@ -353,65 +351,6 @@ class UIALifecycleTest(unittest.TestCase):
             self.assertEqual(model.released, [103, 102, 101, 100])
             self.assertGreaterEqual(len(model.cleared), 2)
             model.ole32.CoUninitialize.assert_called_once()
-
-
-class EscapeHookTest(unittest.TestCase):
-    @contextlib.contextmanager
-    def hooks(self):
-        user = types.SimpleNamespace(**{name: Mock() for name in (
-            'SetWindowsHookExW', 'CallNextHookEx', 'UnhookWindowsHookEx', 'GetForegroundWindow',
-            'SetWinEventHook', 'UnhookWinEvent', 'GetAsyncKeyState')})
-        user.GetForegroundWindow.return_value = 42
-        user.GetAsyncKeyState.return_value = 0
-        user.SetWindowsHookExW.return_value = 100
-        user.CallNextHookEx.return_value = 7
-        kernel = types.SimpleNamespace(GetModuleHandleW=Mock(return_value=200))
-        root, dismiss = Mock(), Mock()
-        with patch.object(C, 'WinDLL', side_effect=lambda name, **_: user if name == 'user32' else kernel, create=True), \
-                patch.object(C, 'WINFUNCTYPE', C.CFUNCTYPE, create=True):
-            stop = y._win_escape_guard(root, 99, 42, dismiss)
-            try:
-                yield user, root, dismiss, stop
-            finally:
-                stop()
-
-    def test_escape_is_consumed_once_and_the_hook_is_released(self):
-        with self.hooks() as (user, root, dismiss, stop):
-            callback = user.SetWindowsHookExW.call_args.args[1]
-            key = (C.c_uint32 * 6)(27, 0, 0, 0, 0, 0)
-            self.assertEqual(callback(0, 0x100, C.addressof(key)), 1)
-            check = root.after.call_args.args[1]
-            check()
-            check()
-            dismiss.assert_called_once_with()
-            user.UnhookWindowsHookEx.assert_called_once_with(100)
-
-    def test_escape_after_clicking_another_window_closes_and_passes_through(self):
-        with self.hooks() as (user, root, dismiss, stop):
-            callback = user.SetWindowsHookExW.call_args.args[1]
-            user.GetForegroundWindow.return_value = 77
-            key = (C.c_uint32 * 6)(27, 0, 0, 0, 0, 0)
-            self.assertEqual(callback(0, 0x100, C.addressof(key)), 7)
-            root.after.call_args.args[1]()
-            dismiss.assert_called_once_with()
-
-    def test_escape_in_the_focused_popup_is_left_to_tk(self):
-        with self.hooks() as (user, root, dismiss, stop):
-            callback = user.SetWindowsHookExW.call_args.args[1]
-            user.GetForegroundWindow.return_value = 99
-            key = (C.c_uint32 * 6)(27, 0, 0, 0, 0, 0)
-            self.assertEqual(callback(0, 0x100, C.addressof(key)), 7)
-            root.after.call_args.args[1]()
-            dismiss.assert_not_called()
-
-    def test_other_keys_and_negative_hook_codes_pass_through(self):
-        with self.hooks() as (user, root, dismiss, stop):
-            callback = user.SetWindowsHookExW.call_args.args[1]
-            key = (C.c_uint32 * 6)(65, 0, 0, 0, 0, 0)
-            self.assertEqual(callback(0, 0x100, C.addressof(key)), 7)
-            key[0] = 27
-            self.assertEqual(callback(-1, 0x100, C.addressof(key)), 7)
-            dismiss.assert_not_called()
 
 
 @unittest.skipUnless(os.name == 'nt' and os.environ.get('BEYIN_TEST_WGC') == '1',

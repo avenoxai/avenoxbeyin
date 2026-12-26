@@ -14,10 +14,8 @@ import beyin_v3_yakala as yakala  # noqa: E402
 
 class AgentTurkishSearchTest(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix='yakala-ajan-arama-')
-        self.addCleanup(temporary.cleanup)
-        self.vault = Path(temporary.name) / 'Örnek Vault'
-        self.state = Path(temporary.name) / 'state'
+        base = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='yakala-ajan-arama-')))
+        self.vault, self.state = base / 'Örnek Vault', base / 'state'
         (self.vault / 'knowledge').mkdir(parents=True)
         (self.vault / 'knowledge' / 'şehir.md').write_text(
             '# Şehir\n\nİstanbul toplantısında KALDIK; Müşteri Arşiv notu ıhlamur.\n', encoding='utf-8')

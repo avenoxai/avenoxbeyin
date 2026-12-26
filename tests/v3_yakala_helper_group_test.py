@@ -1,29 +1,19 @@
 """A helper's descendants never outlive the helper run of `yakala isle`.
 
-`_run` starts every optional helper (Defuddle through npx, yt-dlp and its ffmpeg, Whisper,
-pdftotext). Its budget used to bound only the direct child: npx's node, yt-dlp's ffmpeg or a
-Whisper worker kept running after a timeout, a stopped output flood or a normal exit, busy on
-content the user captured. The whole helper tree now ends with the run, the engine's own end
-(Ctrl-C, a killed process) still takes the helpers with it, and helpers stay in the caller's
-session, so a closed terminal still reaches them.
+npx starts node, yt-dlp starts ffmpeg. The whole helper tree ends with the run (a timeout, a stopped
+output flood, a normal exit) and with the engine (Ctrl-C, a killed process). Helpers stay in the
+caller's session, so a closed terminal still reaches them.
 """
 import os
-from pathlib import Path
 import signal
 import subprocess
 import sys
-import tempfile
 import textwrap
 import time
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / 'template/.claude/scripts'
-sys.path.insert(0, str(SCRIPTS))
-import beyin_v3_yakala as yakala  # noqa: E402
-from v3_package_helpers import inherited_env, isolate_user_state  # noqa: E402
-
-isolate_user_state(yakala)
+from v3_package_helpers import inherited_env
+from v3_yakala_helpers import SCRIPTS, YakalaCase, yakala
 
 POSIX = os.name != 'nt'
 
@@ -69,15 +59,13 @@ ENGINE = textwrap.dedent('''\
 ''')
 
 
-class HelperGroupTest(unittest.TestCase):
+class HelperGroupTest(YakalaCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='yakala-grup-')
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name).resolve()
+        super().setUp()
         self.beat = self.root / 'beat'
         self.session = self.root / 'session'
         for name, code in (('beat.py', BEAT), ('helper.py', HELPER), ('engine.py', ENGINE)):
-            (self.root / name).write_text(code, encoding='utf-8')
+            self.file(name, code)
 
     def helper(self, mode):
         return [sys.executable, '-I', str(self.root / 'helper.py'), mode, str(self.beat),

@@ -1,8 +1,9 @@
-"""Regression tests for _agent_music_run() closing streams while I/O threads are still alive."""
+"""_agent_music_run() never closes a stream that one of its I/O threads still holds."""
 from pathlib import Path
 import sys
 import tempfile
 import threading
+import types
 import unittest
 from unittest import mock
 
@@ -14,102 +15,57 @@ if str(SCRIPTS) not in sys.path:
 import beyin_v3_yakala as yakala
 
 
-class _BlockingReader:
-    def __init__(self, release: threading.Event, entered: threading.Event):
-        self._release = release
-        self._entered = entered
-        self.closed = False
-        self.closed_while_blocked = False
+class BlockingStream:
+    """Both directions of a pipe; a read or a write blocks until `release` is set."""
+
+    def __init__(self, release):
+        self.release, self.entered = release, threading.Event()
+        self.closed = self.closed_while_blocked = False
+
+    def block(self):
+        self.entered.set()
+        self.release.wait(timeout=5.0)
 
     def read1(self, _size):
-        self._entered.set()
-        self._release.wait(timeout=5.0)
+        self.block()
         return b''
 
-    def close(self):
-        if not self._release.is_set():
-            self.closed_while_blocked = True
-        self.closed = True
-
-
-class _BlockingWriter:
-    def __init__(self, release: threading.Event, entered: threading.Event):
-        self._release = release
-        self._entered = entered
-        self.closed = False
-        self.closed_while_blocked = False
-
-    def write(self, _data):
-        self._entered.set()
-        self._release.wait(timeout=5.0)
-        return len(_data)
+    def write(self, data):
+        self.block()
+        return len(data)
 
     def close(self):
-        if not self._release.is_set():
-            self.closed_while_blocked = True
         self.closed = True
-
-
-class _FakeProcess:
-    def __init__(self, stdout, stdin=None):
-        self.stdout = stdout
-        self.stdin = stdin
-        self.returncode = 0
-        self.killed = False
-
-    def poll(self):
-        return self.returncode
-
-    def wait(self, timeout=None):
-        return self.returncode
-
-    def kill(self):
-        self.killed = True
+        self.closed_while_blocked |= not self.release.is_set()
 
 
 class TestAgentMusicRunStreamClose(unittest.TestCase):
-    def test_stdout_not_closed_while_reader_thread_is_alive(self):
-        release = threading.Event()
-        entered = threading.Event()
-        stdout = _BlockingReader(release, entered)
-        proc = _FakeProcess(stdout=stdout, stdin=None)
+    def run_tool(self, stdout, stdin=None, **options):
+        process = types.SimpleNamespace(stdout=stdout, stdin=stdin, returncode=0, poll=lambda: 0,
+                                        wait=lambda timeout=None: 0, kill=lambda: None)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(yakala.subprocess, 'Popen', return_value=process):
+            yakala._agent_music_run(['fake-tool'], Path(tmp), timeout=1.0, limit=1024, **options)
 
-        with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.object(yakala.subprocess, 'Popen', return_value=proc):
-                with self.assertRaises(ValueError):
-                    yakala._agent_music_run(['fake-tool'], Path(tmp), timeout=1.0, limit=1024)
-            # Reader was still blocked inside read1() when _agent_music_run returned.
-            self.assertTrue(entered.is_set())
-            self.assertFalse(stdout.closed_while_blocked,
-                             'process.stdout.close() was called while reader thread still held it')
-            release.set()
+    def blocked_stream(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+        return BlockingStream(release)
+
+    def test_stdout_not_closed_while_reader_thread_is_alive(self):
+        stdout = self.blocked_stream()
+        with self.assertRaises(ValueError):
+            self.run_tool(stdout)
+        self.assertTrue(stdout.entered.is_set())
+        self.assertFalse(stdout.closed_while_blocked)
 
     def test_stdin_not_closed_while_feeder_thread_is_alive(self):
-        release = threading.Event()
-        entered = threading.Event()
-        stdin = _BlockingWriter(release, entered)
-
-        class _ImmediateEOF:
-            def __init__(self):
-                self.closed = False
-
-            def read1(self, _size):
-                return b''
-
-            def close(self):
-                self.closed = True
-
-        stdout = _ImmediateEOF()
-        proc = _FakeProcess(stdout=stdout, stdin=stdin)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.object(yakala.subprocess, 'Popen', return_value=proc):
-                yakala._agent_music_run(['fake-tool'], Path(tmp), timeout=1.0, limit=1024, input_bytes=b'abc')
-            self.assertTrue(entered.is_set())
-            self.assertFalse(stdin.closed_while_blocked,
-                             'process.stdin.close() was called while feeder thread still held it')
-            self.assertTrue(stdout.closed, 'finished reader stream should still be closed')
-            release.set()
+        finished = threading.Event()
+        finished.set()
+        stdout, stdin = BlockingStream(finished), self.blocked_stream()
+        self.run_tool(stdout, stdin, input_bytes=b'abc')
+        self.assertTrue(stdin.entered.is_set())
+        self.assertFalse(stdin.closed_while_blocked)
+        self.assertTrue(stdout.closed, 'finished reader stream should still be closed')
 
 
 if __name__ == '__main__':
