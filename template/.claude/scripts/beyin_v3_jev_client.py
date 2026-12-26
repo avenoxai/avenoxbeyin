@@ -1218,8 +1218,8 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
                     # not reused; the request is sent again with the pin.
                     if provider=='openrouter' and cached.get('reported_provider')!=OPENROUTER_PROVIDER:
                         raise ValueError('cache_provider_unverified')
-                    # OpenRouter answers were stored with two-decimal probabilities; read them as written.
-                    assign(validate(cached['response'],provider=='openrouter',None))
+                    # Vercel and OpenRouter answers were stored with two-decimal probabilities; read them as written.
+                    assign(validate(cached['response'],provider in ('vercel','openrouter'),None))
                     if provider=='openrouter': result['reported_provider']=OPENROUTER_PROVIDER
                     reported=cached.get('reported_model')
                     if isinstance(reported,str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}',reported): result['reported_model']=reported
