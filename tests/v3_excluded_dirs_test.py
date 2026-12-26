@@ -373,6 +373,10 @@ class SettingsFileTest(EngineFixture):
         self.state = self.root / 'new-state'
         self.assertEqual(self.save(['3rdparty']), ['3rdparty'])
         self.assertEqual([path.name for path in self.state.iterdir()], ['index.json'])
+        self.config(b'[]')  # and no sync yet whose names could be kept
+        report = self.doctor()
+        self.assertEqual((report['status'], report['excluded_dirs']), ('invalid', []))
+        self.assertNotIn('kept', report)
 
 
 class HintTest(EngineFixture):
@@ -956,7 +960,7 @@ class OtherReadersTest(EngineFixture):
         self.assertEqual(found(), (0, 0))
 
     def test_recap_filter(self):
-        for relative in ('tmp/a.md', 'proje/tmp/a.md', 'node_modules/a.md'):
+        for relative in ('tmp/a.md', 'proje/tmp/a.md', 'notlar/a.md', 'node_modules/a.md'):
             self.note(relative)
         self.exclude('node_modules', 'tmp')
         allowed = recap_mod.source_filter(self.vault, self.state)
@@ -964,6 +968,9 @@ class OtherReadersTest(EngineFixture):
         # The web view passes the names the index walk skips anyway; listing one changes nothing there.
         allowed = recap_mod.source_filter(self.vault, self.state, index_walk_skips=sync_mod.EXCLUDED_DIRS)
         self.assertEqual([allowed(name) for name in ('tmp/a.md', 'node_modules/a.md')], [False, True])
+        self.save(('TMP',))
+        allowed = recap_mod.source_filter(self.vault, self.state)
+        self.assertEqual([allowed(name) for name in ('proje/tmp/a.md', 'notlar/a.md')], [False, True])
 
     def test_companion_project_readers(self):
         self.note('Projects/nova/Threads.md', '# Threads\n')
@@ -1085,11 +1092,10 @@ class ReceiptsUnderRootExclusionTest(EngineFixture):
             with self.subTest(name=name):
                 db = sqlite3.connect(':memory:')
                 self.addCleanup(db.close)
-                db.executescript('''
-                    CREATE TABLE records(id TEXT PRIMARY KEY, payload TEXT NOT NULL);
-                    CREATE TABLE markdown_sources(id TEXT PRIMARY KEY, source TEXT NOT NULL);
-                    CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT);
-                ''')
+                db.execute('CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT)')
+                if beside:  # without them it is a database that holds receipts only
+                    db.execute('CREATE TABLE records(id TEXT PRIMARY KEY, payload TEXT NOT NULL)')
+                    db.execute('CREATE TABLE markdown_sources(id TEXT PRIMARY KEY, source TEXT NOT NULL)')
                 row = projections.EXCLUDED_DIRS_ROW, json.dumps([index_settings.dir_key(name)])
                 db.execute('INSERT INTO metadata VALUES (?,?)', row)
                 self.assertEqual(projections._hidden_ref_sources(db, below + beside), set(below))

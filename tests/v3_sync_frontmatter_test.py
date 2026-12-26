@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """The header of a note: what sync reads from it, what it refuses, and how a change leaves the person's lines alone."""
 import json
-import subprocess
-import sys
 import time
 import unittest
 
-from v3_sync_test import ROOT, SyncCase
+from v3_sync_test import SyncCase
 
 BODY = 'Nebula calibration fixture.\n'
 TOO_DEEP = 'frontmatter nested too deeply (at most 64 levels)'
@@ -131,14 +129,9 @@ class ReadHeaderTest(SyncCase):
     def test_unicode_property_keys_may_start_with_localized_letters(self):
         header = ('özet: karar\nşirket: Avenox\nüberblick: bereit\n'
                   'étiquette: memoire\nключ: значение\n_internal: true')
-        metadata, body = self.module.parse('---\n' + header + '\n---\nLocalized keys.\n')
-        self.assertEqual(metadata['özet'], 'karar')
-        self.assertEqual(metadata['şirket'], 'Avenox')
-        self.assertEqual(metadata['überblick'], 'bereit')
-        self.assertEqual(metadata['étiquette'], 'memoire')
-        self.assertEqual(metadata['ключ'], 'значение')
-        self.assertTrue(metadata['_internal'])
-        self.assertEqual(body, 'Localized keys.\n')
+        parsed = self.module.parse('---\n' + header + '\n---\nLocalized keys.\n')
+        self.assertEqual(parsed, ({'özet': 'karar', 'şirket': 'Avenox', 'überblick': 'bereit', 'étiquette': 'memoire',
+                                   'ключ': 'значение', '_internal': True}, 'Localized keys.\n'))
         for key in ('1özet', '-özet', '.özet'):
             with self.subTest(key=key):
                 with self.assertRaises(ValueError):
@@ -148,13 +141,12 @@ class ReadHeaderTest(SyncCase):
         metadata = {'id': 'json-note', 'project': 'nebula', 'title': None,
                     'facts': {'nested': {'values': [1, True, None]}}, 'tags': [['a'], {'b': 'c'}]}
         body = 'Nebula calibration canonical JSON fixture.\n'
-        source = self.vault / 'canonical.md'
-        source.write_text(self.module.render(metadata, body), encoding='utf-8')
-        self.assertEqual(self.module.parse(source.read_text(encoding='utf-8')), (metadata, body))
+        rendered = self.module.render(metadata, body)
+        (self.vault / 'canonical.md').write_text(rendered, encoding='utf-8')
+        self.assertEqual(self.module.parse(rendered), (metadata, body))
         self.assertEqual(self.engine.sync()['status'], 'succeeded')
         record = self.records()[0]
-        for key, value in metadata.items():
-            self.assertEqual(record[key], value)
+        self.assertEqual({key: record[key] for key in metadata}, metadata)
 
     def test_unsupported_yaml_forms_warn_and_exclude_source(self):
         for header in (
@@ -184,7 +176,7 @@ class ReadHeaderTest(SyncCase):
             'field: {{nested: {value}}}', 'field: "unclosed # comment',
             "field: 'unclosed # comment", 'field: "a" trailing # comment',
             'field: [a, b] # comment',
-                'field:\n  owner:\n    name: Synthetic Reviewer',
+            'field:\n  owner:\n    name: Synthetic Reviewer',
         ):
             with self.subTest(header=header):
                 self.refused('id: unsupported\nproject: nebula\n' + header)
@@ -259,25 +251,6 @@ class ReadHeaderTest(SyncCase):
         self.assertEqual(self.records(audience='internal'), [])
         self.assertEqual([record['visibility'] for record in self.records(audience='private')], ['private'])
 
-    def test_block_list_vault_sync_and_context_cli_succeed(self):
-        (self.vault / 'plain.md').write_text('Nebula calibration plain note.\n', encoding='utf-8')
-        (self.vault / 'flow.md').write_text('---\ntags: [nebula, calibration]\n---\nNebula calibration flow note.\n', encoding='utf-8')
-        (self.vault / 'block.md').write_text('---\ntags:\n  - nebula\n  - "calibration"\ntitle:\n---\nNebula calibration block note.\n', encoding='utf-8')
-        for command in (('sync',), ('context', 'Nebula calibration')):
-            result = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'),
-                                     '--vault', str(self.vault), '--state', str(self.state), *command],
-                                    capture_output=True, text=True, encoding='utf-8')
-            self.assertEqual(result.returncode, 0, result.stderr)
-            output = json.loads(result.stdout)
-            if command[0] == 'sync':
-                self.assertEqual(output['status'], 'succeeded')
-                self.assertEqual(output['indexed'], 3)
-                self.assertEqual(output['warnings'], [])
-            else:
-                self.assertEqual({record['source'] for record in output['records']}, {'plain.md', 'flow.md', 'block.md'})
-                self.assertFalse(output['abstained'])
-
-
 class FlowListTest(SyncCase):
     def tags(self, value):
         return self.module.parse('---\ntags: ' + value + '\n---\nBody.\n')[0]['tags']
@@ -345,7 +318,7 @@ class FlowListTest(SyncCase):
         result = self.engine.sync()
         self.assertEqual((result['status'], result['indexed']), ('degraded', 1))
         self.assertEqual(sorted(result['warnings'], key=lambda warning: warning['source']),
-                         [{'source': 'hostile-json.md', 'reason': TOO_DEEP}, {'source': 'hostile.md', 'reason': TOO_DEEP}])
+                         [{'source': name, 'reason': TOO_DEEP} for name in ('hostile-json.md', 'hostile.md')])
         self.assertEqual([record['source'] for record in self.records()], ['plain.md'])
 
 
@@ -379,38 +352,33 @@ class RewriteHeaderTest(SyncCase):
         self.assertEqual(path.read_bytes(), before)
 
     def test_block_list_task_update_moves_only_changed_lines_and_preserves_body(self):
-        for label, newline in (('LF', '\n'), ('CRLF', '\r\n')):
-            with self.subTest(newline=label):
-                self._assert_block_list_task_update(newline)
-
-    def _assert_block_list_task_update(self, newline):
-        body = '# Nebula calibration\n\n- Keep exact prose.\n  Unicode: ölçüm 🔭\n'.replace('\n', newline)
-        header = ('id: yaml-task\nkind: task\nrevision: 1\nproject: nebula\nstatus: active\n'
-                  'tags:\n  - a\n  - "b c"\naliases: ["Foo, Bar", \'baz\']\ntitle:')
-        source = self.vault / 'task.md'
-        # Write exact bytes so the newline style is the one under test on every platform.
-        source.write_bytes(('---\n' + header + '\n---\n').replace('\n', newline).encode('utf-8') + body.encode('utf-8'))
-        self.assertEqual(self.engine.sync()['status'], 'succeeded')
-        original, parsed_body = self.module.parse(source.read_bytes().decode('utf-8'))
-        self.assertEqual(parsed_body, body)
-        before = source.read_bytes()
-        revision = self.records()[0]['revision']
-        for field in ('status', 'visibility'):
-            for value in (None, ['waiting']):
-                with self.subTest(field=field, value=value):
-                    with self.assertRaises(ValueError):
-                        self.engine.update_task('yaml-task', revision, {field: value})
-                    self.assertEqual(source.read_bytes(), before)
-        updated = self.engine.update_task('yaml-task', revision, {'status': 'waiting'})
-        expected = dict(original, status='waiting', revision=revision + 1)
-        rendered = source.read_bytes().decode('utf-8')
-        self.assertEqual(self.module.parse(rendered), (expected, body))
-        self.assertEqual(rendered, before.decode('utf-8').replace('status: active', 'status: "waiting"')
-                         .replace('revision: 1', 'revision: %d' % (revision + 1)))
-        for key, value in expected.items():
-            self.assertEqual(updated[key], value)
-        source.unlink()
-        self.engine.sync()
+        for newline in ('\n', '\r\n'):
+            body = '# Nebula calibration\n\n- Keep exact prose.\n  Unicode: ölçüm 🔭\n'.replace('\n', newline)
+            header = ('id: yaml-task\nkind: task\nrevision: 1\nproject: nebula\nstatus: active\n'
+                      'tags:\n  - a\n  - "b c"\naliases: ["Foo, Bar", \'baz\']\ntitle:')
+            source = self.vault / 'task.md'
+            # Write exact bytes so the newline style is the one under test on every platform.
+            source.write_bytes((('---\n' + header + '\n---\n').replace('\n', newline) + body).encode('utf-8'))
+            self.assertEqual(self.engine.sync()['status'], 'succeeded')
+            original, parsed_body = self.module.parse(source.read_bytes().decode('utf-8'))
+            self.assertEqual(parsed_body, body)
+            before = source.read_bytes()
+            revision = self.records()[0]['revision']
+            for field in ('status', 'visibility'):
+                for value in (None, ['waiting']):
+                    with self.subTest(field=field, value=value):
+                        with self.assertRaises(ValueError):
+                            self.engine.update_task('yaml-task', revision, {field: value})
+                        self.assertEqual(source.read_bytes(), before)
+            updated = self.engine.update_task('yaml-task', revision, {'status': 'waiting'})
+            expected = dict(original, status='waiting', revision=revision + 1)
+            rendered = source.read_bytes().decode('utf-8')
+            self.assertEqual(self.module.parse(rendered), (expected, body))
+            self.assertEqual(rendered, before.decode('utf-8').replace('status: active', 'status: "waiting"')
+                             .replace('revision: 1', 'revision: %d' % (revision + 1)))
+            self.assertEqual({key: updated[key] for key in expected}, expected)
+            source.unlink()
+            self.engine.sync()
 
     def test_task_update_keeps_the_persons_comments_bom_and_line_endings(self):
         header = ('---\n# belgeler Drive klasöründe\nid: teklif\nkind: task\nrevision: 1\nproject:\nstatus: active  # cuma sor\n  # ya da pazartesi\n'

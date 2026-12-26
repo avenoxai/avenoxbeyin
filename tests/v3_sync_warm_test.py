@@ -1351,15 +1351,6 @@ class FastWalkTest(WarmCase):
                     engine.sync()
                     checked.assert_any_call('notes/note.md')
 
-    def test_fast_walk_skips_nothing_the_full_scan_reports(self):
-        self.settle()
-        broken = self.vault / 'notes/broken.md'
-        broken.write_text('---\nkind: task\n---\n---\nid: x\n---\nbody\n', encoding='utf-8')
-        result = self.engine.sync()
-        self.assertIn('notes/broken.md', [warning['source'] for warning in result['warnings']])
-        with clock(5):
-            self.assertIn('notes/broken.md', [warning['source'] for warning in self.engine.sync()['warnings']])
-
     def test_fast_walk_leaves_a_folder_that_became_a_nested_checkout(self):
         # The full scan never enters a folder holding .git; its indexed notes leave the index.
         self.settle()

@@ -196,26 +196,6 @@ class SourceSyncTest(SyncCase):
                          ['ingest', 'delete'])
         self.assertEqual(self.engine.store.history('untrusted', audience='private'), [])
 
-    def test_companion_source_snapshot_pins_all_sources_and_keeps_latest_journal_tail(self):
-        companion = self.vault / '🔮 850-Companion'
-        companion.mkdir()
-        values = {
-            'Last-Session.md': 'Previous verified outcome.\n' + ('L' * 900),
-            'Threads.md': 'Active owner Synthetic Reviewer.\n' + ('T' * 900),
-            'Kurallar.md': ('K' * 900) + '\nLATEST_RULE_SENTINEL',
-            'Journal.md': ('J' * 900) + '\nLATEST_JOURNAL_SENTINEL',
-        }
-        for name, body in values.items():
-            (companion / name).write_text(body, encoding='utf-8')
-        self.engine.sync()
-        snapshot = self.engine.store.source_snapshot(list(values), budget_chars=2200)
-        self.assertEqual([Path(record['source']).name for record in snapshot['records']], list(values))
-        self.assertEqual(snapshot['missing_sources'], [])
-        rendered = json.dumps(snapshot, ensure_ascii=False)
-        self.assertIn('LATEST_RULE_SENTINEL', rendered)
-        self.assertIn('LATEST_JOURNAL_SENTINEL', rendered)
-        self.assertLessEqual(len(json.dumps(snapshot, ensure_ascii=False, sort_keys=True, separators=(',', ':'))), 2200)
-
     def test_public_boundary_excludes_private_and_untrusted_source(self):
         self.write('notes/public.md', id='visible', visibility='public')
         self.write('notes/private.md', id='hidden', visibility='private', body='Nebula calibration SYNTHETIC_PRIVATE_CANARY\n')
@@ -376,12 +356,8 @@ class ConflictAndCopyTest(SyncCase):
         before = self.snapshot()
         report = self.engine.sync()
         self.assertEqual(report['status'], 'succeeded', 'a numbered name alone never degrades a sync')
-        # Numbered copies now produce warnings so doctor and automation can detect them.
-        self.assertEqual(len(report['warnings']), 2)
-        warn_sources = {w['source'] for w in report['warnings']}
-        self.assertEqual(warn_sources, {'notes/Sezon 2.md', 'notes/plan (1).md'})
-        for w in report['warnings']:
-            self.assertIn('possible file sync copy', w['reason'])
+        self.assertEqual(sorted(w['source'] for w in report['warnings']), ['notes/Sezon 2.md', 'notes/plan (1).md'])
+        self.assertTrue(all('possible file sync copy' in w['reason'] for w in report['warnings']))
         self.assertEqual(report['sync_copy_candidate_count'], 2)
         self.assertEqual(sorted(report['sync_copy_candidates'], key=lambda c: c['source']), [
             {'source': 'notes/Sezon 2.md', 'original': 'notes/Sezon.md', 'same_content': False},

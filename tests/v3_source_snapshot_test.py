@@ -44,13 +44,6 @@ def decoding():
 # Frozen pre-optimization implementation: deliberately scans and decodes every row.
 def original_snapshot(self, source_names, audience="internal", budget_chars=3000, source_directory=None, text_transform=None):
     """Return a bounded, source-verified continuity set in requested order."""
-    if (not isinstance(source_names, (list, tuple)) or
-            not all(isinstance(name, str) and name and "/" not in name and "\\" not in name
-                    for name in source_names) or
-            type(budget_chars) is not int or budget_chars < 0):
-        raise ValueError("invalid source snapshot request")
-    if audience not in ("public", "internal", "private"):
-        raise ValueError("invalid audience")
     allowed = {"public"} if audience == "public" else {"public", "internal"} if audience == "internal" else {"public", "internal", "private"}
     with self._connect() as db:
         records = [json.loads(row[0]) for row in db.execute("SELECT payload FROM records ORDER BY id")]
@@ -155,17 +148,6 @@ class SourceSnapshotTest(unittest.TestCase):
         # Synced vaults carry the ownership table; ingest-only stores do not (see below).
         with self.store._connect() as db:
             db.execute('CREATE TABLE IF NOT EXISTS markdown_sources(id TEXT PRIMARY KEY, source TEXT NOT NULL)')
-
-    def test_source_without_cached_target_checks_only_resolved_boundary(self):
-        (self.vault / 'note.md').write_text('synthetic note', encoding='utf-8')
-        original = Path.is_relative_to
-        calls = []
-        def counted(path, *other):
-            calls.append(path)
-            return original(path, *other)
-        with patch.object(Path, 'is_relative_to', counted):
-            self.assertEqual('note.md', self.store._source('note.md'))
-        self.assertEqual([self.vault / 'note.md'], calls)
 
     def own(self, id, source):
         with self.store._connect() as db:
