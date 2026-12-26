@@ -23,7 +23,7 @@ _MODULE_DIR = str(Path(__file__).resolve().parent)
 if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 
-from beyin_v3 import (MAX_RECORD_DEPTH, MAX_REVISION, _check_record_depth,  # the bounds MemoryStore._validate applies
+from beyin_v3 import (MAX_RECORD_DEPTH, MAX_REVISION, _check_record_depth, _validate_record_fields,  # the bounds MemoryStore._validate applies
                       _stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json, effective_visibility,
                       _near_visibility, _status_word, _untrusted, unread_due_date,
                       _receipt_lf, _receipt_same_summary, inside_nested_checkout, sensitive_fold,
@@ -3234,6 +3234,16 @@ class SyncEngine:
         # Scan measures the final bytes, including frontmatter, redaction and
         # the terminating newline. Refuse before creating an idempotency record.
         _check_source_size(len(intended.encode('utf-8')))
+        # Validate the rendered note with the same in-memory rules sync applies
+        # before acquiring the lock, journaling idempotency, or writing the file.
+        parsed_metadata, parsed_body = parse(intended)
+        preview = dict(parsed_metadata, source=source, text=parsed_body)
+        preview.setdefault('id', 'md-' + _hash(source)[:24])
+        if preview.get('kind') is None:
+            preview['kind'] = 'note'
+        if isinstance(preview.get('aliases'), str):
+            preview['aliases'] = [preview['aliases']]
+        _validate_record_fields(preview)
         # All participating note writers share this vault-local lock, even when
         # clients use different state roots. Acquire it before the DB transaction.
         with note_locked(self) as folder:

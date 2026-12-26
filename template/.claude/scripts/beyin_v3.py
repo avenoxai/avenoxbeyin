@@ -2481,6 +2481,82 @@ def signature_epoch(*modules):
     return '|'.join(parts)
 
 
+def _validate_record_fields(record, *, source_check=None):
+    """Validate record fields using MemoryStore._validate() rules; skip disk checks when source_check is None."""
+    if not isinstance(record, dict):
+        raise ValueError("record must be an object")
+    _check_record_depth(record)
+    record = json.loads(_json(record))
+    if not isinstance(record.get("id"), str) or not record["id"].strip():
+        raise ValueError("record id required")
+    if not isinstance(record.get("text"), str):
+        raise ValueError("record text required")
+    if source_check is not None:
+        source_check(record)
+    current = record.get("updated_at")
+    if current is None or (isinstance(current, str) and not current.strip()):
+        # Obsidian templates date notes as updated/modified, so without these the
+        # recency tie-break is empty for every note. Non-ISO text would sort as ancient,
+        # and file mtime is not a date: synced vaults rewrite it.
+        for alias in RECENCY_ALIASES:
+            if (written := iso_date_text(record.get(alias))) is not None:
+                record["updated_at"] = written
+                break
+    elif (written := iso_date_text(current)) is not None:
+        record["updated_at"] = written  # `20.12.2026` as text sorts before every ISO date
+    if (due := iso_date_text(record.get("due_at"))) is not None:
+        record["due_at"] = due  # every reader of the index compares ISO text; the note keeps its own
+    for field in ("project", "kind", "status", "updated_at"):
+        # Obsidian writes a property nobody filled in as "project:": unset, not a wrong type.
+        if field in record and record[field] is None:
+            del record[field]
+        if field in record and not isinstance(record[field], str):
+            raise ValueError(field + " must be a string")
+    if _rejection_kind(record):
+        if record.get("validity", "current") not in ("current", "rejected"):
+            raise ValueError("inference validity must be current or rejected")
+        for field in ("rejected_reason", "rejected_at"):
+            if field in record and not isinstance(record[field], str):
+                raise ValueError(field + " must be a string")
+        if record.get("validity") == "rejected":
+            if not isinstance(record.get("rejected_reason"), str) or not record["rejected_reason"].strip():
+                raise ValueError("rejected_reason required for rejected validity")
+            # A date or an RFC 3339-style timestamp. The explicit grammar keeps acceptance
+            # identical across Python versions (3.14 fromisoformat also takes T24:00).
+            rejected_at = record.get("rejected_at")
+            if not isinstance(rejected_at, str) or not REJECTED_AT.fullmatch(rejected_at):
+                raise ValueError("rejected_at must be an ISO date or timestamp for rejected validity")
+            try:
+                datetime.fromisoformat(rejected_at)
+            except ValueError as exc:
+                raise ValueError("rejected_at must be an ISO date or timestamp for rejected validity") from exc
+    record.setdefault("facts", {})
+    if not isinstance(record["facts"], dict):
+        raise ValueError("facts must be an object")
+    record.setdefault("revision", 1)
+    if type(record["revision"]) is not int or not 1 <= record["revision"] <= MAX_REVISION:
+        raise ValueError("positive revision required (at most %d)" % MAX_REVISION)
+    record, _, _ = normalize_privacy_metadata(record)
+    record, _ = normalize_trust_metadata(record)
+    record.setdefault("visibility", "internal")
+    if record["visibility"] not in VALID_VISIBILITIES:
+        raise ValueError("invalid visibility (expected public, internal, or private)")
+    if "workspace_readers" in record:
+        readers = record["workspace_readers"]
+        if (not isinstance(readers, list) or any(not isinstance(value, str) or not value.strip()
+                                                 for value in readers) or len(set(readers)) != len(readers)):
+            raise ValueError("workspace_readers must be distinct nonempty workspace ids")
+    supersedes = record.get("supersedes", [])
+    if isinstance(supersedes, str):
+        supersedes = [supersedes]
+    if not isinstance(supersedes, list) or not all(isinstance(v, str) for v in supersedes):
+        raise ValueError("supersedes must contain record ids")
+    if record["id"] in supersedes:
+        raise ValueError("record cannot supersede itself")
+    record["supersedes"] = supersedes
+    return record
+
+
 class MemoryStore:
     def __init__(self, state_dir, vault_root, read_only=False, busy_timeout=10):
         self.read_only = bool(read_only)
@@ -2648,80 +2724,13 @@ class MemoryStore:
         return relative
 
     def _validate(self, record, *, _resolved_source=None):
-        if not isinstance(record, dict):
-            raise ValueError("record must be an object")
-        _check_record_depth(record)
-        record = json.loads(_json(record))
-        if not isinstance(record.get("id"), str) or not record["id"].strip():
-            raise ValueError("record id required")
-        if not isinstance(record.get("text"), str):
-            raise ValueError("record text required")
-        # Sync shares its checked realpath; still recheck existence/type and reread
-        # the source here so edits during the scan cannot validate stale bytes.
-        record["source"] = self._source(record.get("source"), _resolved=_resolved_source)
-        record["source_sha256"] = hashlib.sha256((self.vault_root / record["source"]).read_bytes()).hexdigest()
-        current = record.get("updated_at")
-        if current is None or (isinstance(current, str) and not current.strip()):
-            # Obsidian templates date notes as updated/modified, so without these the
-            # recency tie-break is empty for every note. Non-ISO text would sort as ancient,
-            # and file mtime is not a date: synced vaults rewrite it.
-            for alias in RECENCY_ALIASES:
-                if (written := iso_date_text(record.get(alias))) is not None:
-                    record["updated_at"] = written
-                    break
-        elif (written := iso_date_text(current)) is not None:
-            record["updated_at"] = written  # `20.12.2026` as text sorts before every ISO date
-        if (due := iso_date_text(record.get("due_at"))) is not None:
-            record["due_at"] = due  # every reader of the index compares ISO text; the note keeps its own
-        for field in ("project", "kind", "status", "updated_at"):
-            # Obsidian writes a property nobody filled in as "project:": unset, not a wrong type.
-            if field in record and record[field] is None:
-                del record[field]
-            if field in record and not isinstance(record[field], str):
-                raise ValueError(field + " must be a string")
-        if _rejection_kind(record):
-            if record.get("validity", "current") not in ("current", "rejected"):
-                raise ValueError("inference validity must be current or rejected")
-            for field in ("rejected_reason", "rejected_at"):
-                if field in record and not isinstance(record[field], str):
-                    raise ValueError(field + " must be a string")
-            if record.get("validity") == "rejected":
-                if not isinstance(record.get("rejected_reason"), str) or not record["rejected_reason"].strip():
-                    raise ValueError("rejected_reason required for rejected validity")
-                # A date or an RFC 3339-style timestamp. The explicit grammar keeps acceptance
-                # identical across Python versions (3.14 fromisoformat also takes T24:00).
-                rejected_at = record.get("rejected_at")
-                if not isinstance(rejected_at, str) or not REJECTED_AT.fullmatch(rejected_at):
-                    raise ValueError("rejected_at must be an ISO date or timestamp for rejected validity")
-                try:
-                    datetime.fromisoformat(rejected_at)
-                except ValueError as exc:
-                    raise ValueError("rejected_at must be an ISO date or timestamp for rejected validity") from exc
-        record.setdefault("facts", {})
-        if not isinstance(record["facts"], dict):
-            raise ValueError("facts must be an object")
-        record.setdefault("revision", 1)
-        if type(record["revision"]) is not int or not 1 <= record["revision"] <= MAX_REVISION:
-            raise ValueError("positive revision required (at most %d)" % MAX_REVISION)
-        record, _, _ = normalize_privacy_metadata(record)
-        record, _ = normalize_trust_metadata(record)
-        record.setdefault("visibility", "internal")
-        if record["visibility"] not in VALID_VISIBILITIES:
-            raise ValueError("invalid visibility (expected public, internal, or private)")
-        if "workspace_readers" in record:
-            readers = record["workspace_readers"]
-            if (not isinstance(readers, list) or any(not isinstance(value, str) or not value.strip()
-                                                     for value in readers) or len(set(readers)) != len(readers)):
-                raise ValueError("workspace_readers must be distinct nonempty workspace ids")
-        supersedes = record.get("supersedes", [])
-        if isinstance(supersedes, str):
-            supersedes = [supersedes]
-        if not isinstance(supersedes, list) or not all(isinstance(v, str) for v in supersedes):
-            raise ValueError("supersedes must contain record ids")
-        if record["id"] in supersedes:
-            raise ValueError("record cannot supersede itself")
-        record["supersedes"] = supersedes
-        return record
+        def check_source(checked):
+            # Sync shares its checked realpath; still recheck existence/type and reread
+            # the source here so edits during the scan cannot validate stale bytes.
+            checked["source"] = self._source(checked.get("source"), _resolved=_resolved_source)
+            checked["source_sha256"] = hashlib.sha256((self.vault_root / checked["source"]).read_bytes()).hexdigest()
+
+        return _validate_record_fields(record, source_check=check_source)
 
     def ingest(self, record):
         self._require_writable()
