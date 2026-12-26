@@ -1603,7 +1603,6 @@ class SyncEngine:
         # Another receipt's divergence leaves this write's projection intact; it stays in every sync report (#210).
         # Receipt view conflicts preserve edited or untracked generated views without blocking source writes (#323).
         # A duplicate id is a warning that costs its own copies only; a write that touches one still stops.
-        from beyin_v3_projections import is_receipt_view_conflict
         return [item for item in result.get('conflicts', [])
                 if not (item.get('kind') == 'receipt_divergence' and item.get('source') != source)
                 and not (source is not None and item.get('id') is not None and item['id'] not in record_ids)

@@ -220,7 +220,7 @@ def _source_name(source, *, creating, root=None):
     parts = source.split('/')
     if creating:
         _portable_name(source, parts)
-    if any(not part or part in ('.', '..') or part.startswith('.') for part in parts) or (
+    if any(not part or part.startswith('.') for part in parts) or (
             any(part.endswith((' ', '.')) for part in parts) and
             (os.name == 'nt' or root is None or not os.path.lexists(root / source))):
         raise ValueError('only visible vault-relative sources are supported')
