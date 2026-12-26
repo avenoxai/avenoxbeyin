@@ -3,16 +3,17 @@ Sorun: Son kayıt JSON başlığıyla gösteriliyordu; çok kaynaklı kayıtta y
 Denenmedi: Canlı istemciler, gerçek Windows ve macOS.
 
 diff --git a/template/.claude/scripts/beyin_v3_hook_main.py b/template/.claude/scripts/beyin_v3_hook_main.py
-index d4b925d9..c662023b 100644
+index d4b925d9..25f99304 100644
 --- a/template/.claude/scripts/beyin_v3_hook_main.py
 +++ b/template/.claude/scripts/beyin_v3_hook_main.py
-@@ -606,7 +606,11 @@ def receipt_context(vault, state, *, learning_review=None, own=None):
+@@ -606,7 +606,12 @@ def receipt_context(vault, state, *, learning_review=None, own=None):
                          learning_review['session'] = indexed.get('session')
                  except Exception:
                      pass  # Optional, like the opening's other review hints.
 -            content = inert_labels(content)
 +            # The file's header alone could fill this room: a claim with many refs came without its text.
-+            refs = [ref for ref in indexed['refs'] if isinstance(ref, str)]
++            refs = indexed['refs'] if isinstance(indexed['refs'], list) else []
++            refs = [json.dumps(ref, ensure_ascii=False)[1:-1] for ref in refs if isinstance(ref, str)]
 +            head = f"{indexed.get('created_at') or ''} · refs: {', '.join(refs[:5])}"
 +            content = one_line(head + (f' (+{len(refs) - 5})' if len(refs) > 5 else '')) + '\n'
 +            content += inert_labels(indexed['summary']) + '\n'
@@ -20,10 +21,10 @@ index d4b925d9..c662023b 100644
          from beyin_v3 import MemoryStore
          from beyin_v3_writelog import snapshot_status
 diff --git a/tests/v3_hook_test.py b/tests/v3_hook_test.py
-index 870e4b21..68561ed2 100644
+index 870e4b21..8cf22c33 100644
 --- a/tests/v3_hook_test.py
 +++ b/tests/v3_hook_test.py
-@@ -389,7 +389,7 @@ class HookInstallerTest(unittest.TestCase):
+@@ -389,9 +389,27 @@ class HookInstallerTest(unittest.TestCase):
              with self.subTest(case=case):
                  path.write_bytes(data)
                  context = self.hook.receipt_context(str(self.vault), str(self.state))
@@ -31,8 +32,28 @@ index 870e4b21..68561ed2 100644
 +                self.assertIn(' · refs: notes/task.md\n' + summary + '\n', context)
                  self.assertNotIn('Receipt source', context)
  
++    def test_receipt_with_odd_refs_still_shows_its_text(self):
++        # An index edited by hand: one odd field must not cost the whole opening.
++        import beyin_v3_projections as projections
++        engine = self.seed()
++        engine.receipt('odd', 'The claim stays.', ['notes/task.md'], 'codex')
++        with sqlite3.connect(self.state / 'memory.sqlite3') as db:
++            source, indexed = projections.current_receipt(db, self.vault, self.state)
++        db.close()
++        for refs in (None, 5, 'plan.md', [7, 'a\x1bb.md']):
++            with self.subTest(refs=refs):
++                event = dict(indexed, refs=refs)
++                with patch.object(projections, 'current_receipt', return_value=(source, event)), \
++                        patch.object(projections, 'render_receipt', return_value=(self.vault / source).read_text(encoding='utf-8')):
++                    context = self.hook.receipt_context(str(self.vault), str(self.state))
++                self.assertIn('\nThe claim stays.\n', context)
++                self.assertNotIn('\x1b', context)
++                self.assertNotIn('refs: p, l', context)
++
      def test_receipt_read_failure_reports_unavailable_source(self):
-@@ -406,15 +406,19 @@ class HookInstallerTest(unittest.TestCase):
+         engine = self.seed()
+         summary = 'Previously indexed internal summary.'
+@@ -406,15 +424,19 @@ class HookInstallerTest(unittest.TestCase):
          engine.receipt('short', 'Short summary.', ['notes/task.md'], 'codex')
          short = 'receipts/' + hashlib.sha256(b'short').hexdigest() + '.md'
          context = self.hook.receipt_context(str(self.vault), str(self.state))

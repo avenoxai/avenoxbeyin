@@ -1,9 +1,9 @@
 Sorun: Oturum açılışında bugünkü ve geciken görevlerden yalnız üçü sığıyordu, diğerleri sessizce düşüyordu.
-Çözüm: Açılıştaki görev alanı görevler arasında eşit paylaşılır, uzun bir görev diğerlerini dışarı itmez.
+Çözüm: Açılıştaki görev alanı görevler arasında eşit paylaşılır, tarihsiz notlar yalnız kalan yeri alır, son kaydın yeri ayrılır.
 Denenmedi: Canlı istemciler, gerçek Windows ve macOS. Kendi kasamda açılış 264 karakter uzadı.
 
 diff --git a/template/.claude/scripts/beyin_v3_companion.py b/template/.claude/scripts/beyin_v3_companion.py
-index 0a9c1c6c..03bca906 100644
+index 0a9c1c6c..aee7458f 100644
 --- a/template/.claude/scripts/beyin_v3_companion.py
 +++ b/template/.claude/scripts/beyin_v3_companion.py
 @@ -3111,12 +3111,12 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
@@ -21,35 +21,37 @@ index 0a9c1c6c..03bca906 100644
              else:
                  ranked = {'records': []}
      else:
-@@ -3141,8 +3141,13 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -3141,8 +3141,14 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
              pass
      retrieval_used = 0
      retrieval_cap = retrieval_share if companion_clipped else remaining
 +    found = ranked.get('records', [])
 +    if not query:
 +        # Packed as JSON, this room held three short tasks and hid the others due today. They share it as text.
-+        retrieval_cap = min(retrieval_cap, 1500, max(0, remaining - 100))
-+        found = found[:max(1, retrieval_cap // 200)]
++        # The receipt keeps its place, the tasks share what they need, and notes without a date get the rest.
++        retrieval_cap = min(retrieval_cap, 1500, max(200, remaining - 100 - min(len(receipt), 600)))
++        found = sorted(found, key=lambda record: record.get('kind') != 'task')[:max(1, retrieval_cap // 200)]
      uncut = getattr(ranked, 'sources', ())  # retrieval's copies before it cut a record to its share
 -    for record in ranked.get('records', []):
 +    for index, record in enumerate(found):
          # An ambient snapshot can otherwise reintroduce the same handoff as an ordinary note.
          if disabled and not query and Path(record['source']).name in NAMES:
              continue
-@@ -3154,6 +3159,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
+@@ -3154,6 +3160,9 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                  continue
          label = f'\n[Related source: {one_line(record["source"])}]\n'
          room = min(budget - len(text) - len(extra) - len(label), retrieval_cap - retrieval_used - len(label))
 +        if not query:
-+            room = min(room, (retrieval_cap - retrieval_used) // (len(found) - index) - len(label))
++            sharing = sum(1 for other in found[index:] if other.get('kind') == record.get('kind'))
++            room = min(room, max(80, (retrieval_cap - retrieval_used) // sharing - len(label)))
          if room > 40:
              task = _task_line(record, store)
              addition = label + clip(task + inert_retrieved(record, uncut), room)
 diff --git a/tests/v3_task_due_priority_test.py b/tests/v3_task_due_priority_test.py
-index 0ee444c6..1a3175c4 100644
+index 0ee444c6..868f090a 100644
 --- a/tests/v3_task_due_priority_test.py
 +++ b/tests/v3_task_due_priority_test.py
-@@ -323,6 +323,26 @@ class TaskDuePriorityTest(unittest.TestCase):
+@@ -323,6 +323,42 @@ class TaskDuePriorityTest(unittest.TestCase):
          self.assertNotIn('knowledge/arch.md', output)
  
  
@@ -72,6 +74,22 @@ index 0ee444c6..1a3175c4 100644
 +                self.assertEqual(tasks.count('[truncated'), 1)
 +                # A small opening keeps the first task instead of five unreadable stubs.
 +                self.assertIn('Adım 0', opening(700))
++
++    def test_opening_notes_take_no_room_from_a_due_task_or_the_receipt(self):
++        from datetime import date
++        self.record('kasko', source='tasks/kasko.md', kind='task', title='Kasko', due_at=date.today().isoformat(),
++                    text='# Kasko\n\n' + 'Poliçe ayrıntısı. ' * 35 + 'Tel 555 01 02.\n')
++        for index in range(4):
++            self.record(f'not-{index}', source=f'notes/not-{index}.md', kind='fact', text=f'Not {index} metni. ' * 40)
++        receipt = '\nLatest receipt (receipts/a.md; historical claim):\n' + 'Form ekranı bitti. ' * 12 + 'Açık: mobil.\n'
++        for budget in range(1000, 4000, 100):
++            with self.subTest(budget=budget):
++                output = companion_mod.context(self.store, budget, 'session-12345678', 'claude', receipt=receipt,
++                                               ambient_snapshot=True)
++                if '[Related source: notes/' in output:
++                    self.assertIn('Tel 555 01 02.', output)
++                    self.assertIn('Açık: mobil.', output)
++        self.assertIn('[Related source: notes/', output)
 +
      def test_opening_names_a_due_task_with_its_date_and_next_step(self):
          self.record('kira', source='tasks/kira.md', text='IBAN sözleşmede.', kind='task', title='Kirayı yatır',
