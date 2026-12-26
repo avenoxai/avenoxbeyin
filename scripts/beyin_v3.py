@@ -2950,13 +2950,15 @@ def utf8_output():
                 pass  # the stream keeps its encoding; print_error still writes valid JSON
 
 
-def readable_json(value, *, separators=None):
+def readable_json(value, **layout):
     """JSON with real characters (#587). Characters a terminal acts on, hides or reorders (control
     characters such as DEL and the C1 range, bidi and other format controls, line separators) and
     lone surrogates stay escaped, as ensure_ascii wrote them."""
     import unicodedata
-    return "".join(json.dumps(ch)[1:-1] if unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp") else ch
-                   for ch in json.dumps(value, ensure_ascii=False, separators=separators))
+    text = json.dumps(value, ensure_ascii=False, **layout)
+    # A raw line break is the layout's own: inside a string JSON always writes it as \n.
+    return text.translate({ord(ch): json.dumps(ch)[1:-1] for ch in set(text)
+                           if ch != "\n" and unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp")})
 
 
 def writes_utf8(stream):
@@ -5160,15 +5162,13 @@ def main(argv=None, return_result=False, outside_check=True):
             import beyin_v3_journey as journey_mod
             journey_mod.write_human_output(journey_mod.format_human(result), stream=sys.stdout)
             return exit_code
+        compact = args.command == "context" and (args.compact_json or args.list_mode)
+        layout = {"separators": (",", ":")} if compact else {"indent": 2}
         if args.command == "context" and args.compact_json:
             utf8_output()
-            separators = (",", ":")
-            print(readable_json(result, separators=separators) if writes_utf8(sys.stdout)
-                  else json.dumps(result, ensure_ascii=True, separators=separators))
-        elif args.command == "context" and args.list_mode:
-            print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))
-        else:
-            print(json.dumps(result, ensure_ascii=True, indent=2))
+        # An agent reads this: "\u0131" for each Turkish letter costs it six characters. A pipe in another
+        # encoding (Windows PowerShell) still gets plain ASCII, which no code page can damage.
+        print(readable_json(result, **layout) if writes_utf8(sys.stdout) else json.dumps(result, **layout))
         return exit_code
     except Exception as exc:
         if args.command == "sync" and type(exc) is sqlite3.DatabaseError and state is not None and damaged_index(state):
