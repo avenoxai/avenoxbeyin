@@ -131,7 +131,9 @@ def _current(store, saved):
     eligible, _ = store._eligible('internal', saved['project'], records=[r for r in indexed if r['id'] in ids])
     superseded = store._superseded_ids(indexed)
     from beyin_v3_passage import pool, settings
-    eligible = pool(store, eligible, exclude=settings(store.state_dir)['exclude'], superseded=superseded)
+    config = settings(store.state_dir)
+    eligible = pool(store, eligible, exclude=config['exclude'], superseded=superseded,
+                    strict_keep=config.get('strict_keep', ()))
     by_id = {r['id']: r for r in eligible if not r.get('text_truncated')}
     records = []
     for ref in saved['refs']:
