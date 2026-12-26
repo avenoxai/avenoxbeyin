@@ -308,7 +308,7 @@ sys.stdout.write('REPORT:' + json.dumps({'output': buffer.getvalue(),
 
 
 class LazySyncImportTest(unittest.TestCase):
-    """The wrappers show in sys.modules what one command imported."""
+    """The wrappers show what one command imported. By name order, doctor runs before a prompt adds its table."""
 
     @classmethod
     def setUpClass(cls):
@@ -361,7 +361,7 @@ class LazySyncImportTest(unittest.TestCase):
         self.assertTrue(self.command('sync')[1])
         self.assertNotIn('error', self.command('doctor')[0]['task_completion'])
 
-    def test_a_prompt_reads_the_store_without_the_sync_engine(self):
+    def test_prompt_context_reads_the_store_without_the_sync_engine(self):
         self.assertIn('lazy-note', self.hook(process=True))
         self.command('receipt', '--event-id', 'lazy-receipt', '--harness', 'claude', '--session', 'lazy-author',
                      '--summary', 'Calibration was checked.', '--ref', 'notes/lazy.md')
