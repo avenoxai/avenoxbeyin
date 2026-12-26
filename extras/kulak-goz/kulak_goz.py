@@ -960,8 +960,16 @@ def akis_oku(log):
 
 def _yol(metin, cwd):
     """Araç parametresindeki bir dizeyi karşılaştırılabilir mutlak yola çevirir."""
-    if metin.startswith("file://"):
-        metin = url2pathname(urlparse(metin).path)
+    if metin.lower().startswith("file://"):
+        parsed = urlparse(metin)
+        netloc = parsed.netloc
+        if netloc and netloc.lower() != "localhost":
+            if os.name == "nt" and re.fullmatch(r"[A-Za-z]:", netloc):
+                metin = url2pathname(f"/{netloc}{parsed.path}")
+            else:
+                return None
+        else:
+            metin = url2pathname(parsed.path)
     return os.path.normcase(os.path.realpath(os.path.join(cwd, metin)))
 
 

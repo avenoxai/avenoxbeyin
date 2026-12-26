@@ -263,6 +263,32 @@ class StreamAndFindingsTest(unittest.TestCase):
                                          target, cwd))
             self.assertFalse(kg.okuma_var([], target, cwd))
 
+    def test_file_url_with_remote_netloc_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp).resolve()
+            target = cwd / "dilim-01.mp4"
+            target.write_bytes(b"x")
+            posix_path = target.as_posix().lstrip("/")
+            for remote_uri in (f"file://evil/{posix_path}", f"FILE://evil/{posix_path}",
+                               f"file://evil/share/dilim-01.mp4"):
+                with self.subTest(remote_uri=remote_uri):
+                    self.assertIsNone(kg._yol(remote_uri, cwd))
+                    arac = [{"ad": "read_file", "parametre": {"Path": remote_uri}}]
+                    self.assertFalse(kg.okuma_var(arac, target, cwd))
+                    self.assertEqual(len(kg.ihlal_bul(arac, target, cwd)), 1)
+                    codex_arac = [{"ad": kg.CODEX_YUKLE, "parametre": {"path": remote_uri},
+                                   "tamam": True, "veri": {"source_ref": "src1"}}]
+                    self.assertEqual(len(kg.codex_ihlal(codex_arac, target, cwd)), 1)
+            localhost_uri = f"file://localhost/{posix_path}"
+            expected = os.path.normcase(os.path.realpath(target))
+            self.assertEqual(kg._yol(localhost_uri, cwd), expected)
+            self.assertTrue(kg.okuma_var([{"ad": "read_file", "parametre": {"Path": localhost_uri}}], target, cwd))
+            if os.name == "nt":
+                drive, rest = target.drive, target.as_posix()[len(target.drive):]
+                drive_uri = f"file://{drive}{rest}"
+                self.assertEqual(kg._yol(drive_uri, cwd), expected)
+                self.assertTrue(kg.okuma_var([{"ad": "read_file", "parametre": {"Path": drive_uri}}], target, cwd))
+
     def test_json_extraction_tolerates_prose_and_several_fences(self):
         for text in ('Here it is:\n{"findings": [], "summary": "ok"}\nTimes are approximate {+-1s}.',
                      'I opened {dilim-01.mp4}. {"findings": [], "summary": "ok"}',
