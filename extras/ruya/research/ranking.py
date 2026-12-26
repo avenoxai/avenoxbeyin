@@ -42,7 +42,8 @@ def _dedup(values):
 
 
 def _local(corpus, embedding, focus_ids, retry_ids):
-    chunks = {chunk.id: chunk for chunk in corpus.chunks()}
+    allowed = corpus.candidate_ids()
+    chunks = {chunk.id: chunk for chunk in corpus.chunks() if chunk.id in allowed}
     session = corpus.remote_session()
     shown = {ident: corpus.get_chunk(ident, True, session=session) for ident in _dedup(focus_ids) if ident in chunks}
     anchors = [chunks[ident] for ident, safe in shown.items() if safe and safe.text.strip()]
@@ -66,7 +67,8 @@ def _local(corpus, embedding, focus_ids, retry_ids):
     queries = [_query(shown[chunk.id]) for chunk in anchors]
     semantic_error = None
     try:
-        vector_rows = embedding.search_batch(queries, width + len(anchors)) if embedding else [[] for _ in anchors]
+        vector_rows = (embedding.search_batch(queries, width + len(anchors), allowed_ids=allowed)
+                       if embedding else [[] for _ in anchors])
     except (EmbeddingError, OSError, ValueError) as exc:
         vector_rows = [[] for _ in anchors]
         semantic_error = type(exc).__name__
@@ -78,7 +80,8 @@ def _local(corpus, embedding, focus_ids, retry_ids):
         def valid(ident):
             return ident in chunks and ident not in excluded
 
-        word_hits = corpus.search(shown[anchor.id].title + " " + query[:180], limit=width + len(anchors))
+        word_hits = corpus.search(shown[anchor.id].title + " " + query[:180],
+                                  limit=width + len(anchors), remote=True, session=session)
         text_ids = _dedup(hit.id for hit in word_hits if valid(hit.id))[:width]
         vectors = {ident: round(float(score), 6) for ident, score in nearest if valid(ident)}
         vectors = dict(list(vectors.items())[:width])
