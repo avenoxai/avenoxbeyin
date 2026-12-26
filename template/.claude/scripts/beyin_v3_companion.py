@@ -1065,8 +1065,8 @@ FOLD = str.maketrans('ıİ', 'iI')
 # text so a keyboard without Turkish letters (donduk, yapmistik) reads the same (#151).
 RETURNING = _pattern(r'\b(?:ne(?:ler)? (?:yaptik|yapmistik|yapiyorduk)|nere?deydik|kaldigimiz (?:yer|konu)'
                        r'|son durum(?:umuz)? (?:ne|nedir|neydi)\b|ne olmustu|(?:tatil|izin)den don(?:dum|duk)\b'
-                       r'|kisilig|what (?:did|have) we (?:do|done|work(?:ed)? on)|what were we (?:doing|working on)'
-                       r'|where were we|catch me up)')
+                       r'|kisilig|(?:what (?:did|have) we (?:do|done|work(?:ed)? on)|what were we (?:doing|working on)'
+                       r'|where were we|catch me up)\b)')
 
 
 def fold(text):
@@ -1078,7 +1078,10 @@ def fold(text):
 # 'nerede kal' only as a first-person continuity question (#145): kargo nerede kaldı is not.
 # (?!l[ae]r) keeps kaldıkları/kaldiklarini (theirs) out; re.I already folds ı/i/I/İ, only
 # ş/s and ğ/g need ASCII spellings.
-_RECALLING = _pattern(r'(?i)(son (oturum|konuş)|geçen (sefer|oturum|konuş)|ner(?:e)?de kal(?:dık|dıydık|mıştık|dığım|dım|dıydım|mıştım|mışız|mışım|dıysak|dıysam|dik|diydik|mistik|digim|dim|diydim|mistim|misiz|misim|diysak|diysam)(?!l[ae]r)|ne (yaptık|yapmıştık)|beni (tanı|hatırla)|kişili|tercihlerim|sen kimsin|kim olduğunu|last (session|time)|previous session|where (did we|we) leave|remember me|personality|my (preferences|name)|who (am i|are you))')
+_RECALLING = _pattern(r'(?i)(son (oturum|konuş)|geçen (sefer|oturum|konuş)|ner(?:e)?de kal(?:dık|dıydık|mıştık|dığım|dım|dıydım|mıştım|mışız|mışım|dıysak|dıysam|dik|diydik|mistik|digim|dim|diydim|mistim|misiz|misim|diysak|diysam)(?!l[ae]r)|ne (yaptık|yapmıştık)|beni (tanı|hatırla)|kişili|tercihlerim|sen kimsin|kim olduğunu'
+                      r'|\b(?:last (session|time)s?|previous sessions?|where (did we|we) leave|remember me|personality|my (preferences|name)|who (am i|are you))\b)')
+# These cues are also what the question is about: "tercihlerim neler" looks for the note on preferences.
+_SUBJECT_CUES = ('kisili', 'tercihlerim', 'personality', 'my ')
 
 
 def relevant(query):
@@ -1093,8 +1096,9 @@ def recall_topic(query):
     letters = [(fold(char), index) for index, char in enumerate(query)]
     folded = ''.join(text for text, _ in letters)
     at = [index for text, index in letters for _ in text] + [len(query)]
-    spans = [match.span() for match in _RECALLING.finditer(query)]
-    spans += [(at[match.start()], at[match.end()]) for match in RETURNING.finditer(folded)]
+    spans = [match.span() for match in _RECALLING.finditer(query) if not fold(match[0]).startswith(_SUBJECT_CUES)]
+    spans += [(at[match.start()], at[match.end()]) for match in RETURNING.finditer(folded)
+              if not match[0].startswith(_SUBJECT_CUES)]
     kept = list(query)
     for start, end in spans:
         while end < len(query) and (query[end].isalnum() or unicodedata.combining(query[end])):
@@ -1943,17 +1947,19 @@ RELATED_WHOLE_NOTES = 13_400_000
 RELATED_LATE = '\n[Related notes: the search ran out of time]\n'
 
 
-def _related_in_large_vault(store, harness, query, project, room, deadline):
-    """The notes related to a recall question, from the prompt search when that is enough.
+def _related_notes(store, harness, query, project, room, deadline):
+    """Search only the topic of a recall question. In large vaults try the prompt search first.
 
     It leaves out what covers too little of the question, so its answer is final only when it holds a
     note the question names. Otherwise whole notes are ranked in the time left; when that ends without
     an answer, the first one stands. A question without a topic of its own is about the handoff."""
     from beyin_v3 import STOPWORDS, ContextDeadlineExceeded, _name_candidates, _name_match_score, _tokens
-    from beyin_v3_passage import second_stems, topicless
+    from beyin_v3_passage import indexed_characters, second_stems, topicless
     topic = recall_topic(query)
     if topicless(topic, project):
         return {'records': []}
+    if indexed_characters(store.state_dir, deadline) <= RELATED_WHOLE_NOTES:
+        return store.context_for(harness, topic, project=project, budget_chars=room, deadline=deadline)
     quick = store.context_for(harness, topic, project=project, budget_chars=room, strict=True, deadline=deadline)
     words = _tokens(topic)
     cases = second_stems(topic, words, STOPWORDS | _tokens(project or '')).values()
@@ -1965,7 +1971,7 @@ def _related_in_large_vault(store, harness, query, project, room, deadline):
         return quick
     store._passage_index = None  # its memory is not needed twice
     try:
-        whole = store.context_for(harness, query, project=project, budget_chars=room, deadline=deadline)
+        whole = store.context_for(harness, topic, project=project, budget_chars=room, deadline=deadline)
         if whole['records']:
             return whole
     except ContextDeadlineExceeded:
@@ -3167,13 +3173,9 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         # The handoff above answers a "where were we" question; related notes are an extra. Past the
         # client's own limit the hook is killed and the handoff is lost with them. So the search stops in time.
         from beyin_v3 import ContextDeadlineExceeded
-        from beyin_v3_passage import indexed_characters
         ranked, room = {'records': []}, max(0, retrieval_budget - 100)
         try:
-            if indexed_characters(store.state_dir, deadline) > RELATED_WHOLE_NOTES:
-                ranked = _related_in_large_vault(store, harness, query, project, room, deadline)
-            else:
-                ranked = store.context_for(harness, query, project=project, budget_chars=room, deadline=deadline)
+            ranked = _related_notes(store, harness, query, project, room, deadline)
         except ContextDeadlineExceeded:
             if room > len(RELATED_LATE):
                 extra += RELATED_LATE
