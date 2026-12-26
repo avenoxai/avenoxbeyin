@@ -679,6 +679,7 @@ def audit_memory(
     threshold: float = 0.60,
     min_shared: int = 5,
     limit: int = 20,
+    store: MemoryStore | None = None,
 ) -> dict:
     """Audit vault memory for near-duplicates, staleness, and contradictions."""
     vault = Path(vault).resolve()
@@ -732,7 +733,7 @@ def audit_memory(
     retired = resolve_supersedes([{'id': c['id'], 'source': c['path'], 'supersedes': c['supersedes']} for c in pool])[0]
     if state is not None:
         try:  # the index also knows the links of the private and archived notes the scan leaves out
-            retired |= MemoryStore(state, vault, read_only=True)._superseded_ids()
+            retired |= (store or MemoryStore(state, vault, read_only=True))._superseded_ids()
         except (OSError, ValueError, sqlite3.Error):
             pass
     candidates = [c for c in candidates if c['id'] not in retired]

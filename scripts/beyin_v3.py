@@ -4606,6 +4606,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 threshold=args.threshold,
                 min_shared=args.min_shared,
                 limit=args.limit,
+                store=store,
             )
         elif args.command == "ingest":
             payload = read_json(args.file)
