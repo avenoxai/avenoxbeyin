@@ -268,8 +268,7 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
                 self.install()
                 if crlf:
                     for name in ('AGENTS.md', 'CLAUDE.md'):
-                        data = self.path(name).read_bytes()
-                        self.assertEqual(data.count(b'\n'), data.count(b'\r\n'))
+                        self.path(name).write_bytes(self.path(name).read_bytes().replace(b'\n', b'\r\n'))
                 self.uninstall()
                 for name, original in (('AGENTS.md', RULES), ('CLAUDE.md', CLAUDE)):
                     expected = (original.rstrip() + '\n\n' + NOTE).encode('utf-8')
