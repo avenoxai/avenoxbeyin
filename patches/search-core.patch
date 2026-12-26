@@ -1,9 +1,9 @@
 Problem: the automatic search sends useless notes to most prompts, finds the right one for too few, and slows down with the vault.
-Fix: one index of passages in memory.sqlite3, kept by triggers; one score; silence unless the prompt speaks of something the notes hold. Behind BEYIN_SEARCH=new, off by default.
+Fix: one index of passages in search.sqlite3, kept by triggers; one score; silence unless the prompt speaks of something the notes hold. Behind BEYIN_SEARCH=new, off by default.
 Untested: Windows and macOS; vaults of other languages than Turkish and English.
 
 diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
-index 6cfd43d5..351bc519 100644
+index 6cfd43d5..202e6bb1 100644
 --- a/template/.claude/scripts/beyin_v3.py
 +++ b/template/.claude/scripts/beyin_v3.py
 @@ -2595,6 +2595,14 @@ class MemoryStore:
@@ -21,6 +21,73 @@ index 6cfd43d5..351bc519 100644
          if kwargs.get("strict") is True and self.STRICT_PASSAGES and not kwargs.get("list_mode"):
              try:
                  if _MODULE_DIR not in sys.path:
+@@ -2607,6 +2615,30 @@ class MemoryStore:
+                 pass  # a real failure or a still-building index keeps the note-level path
+         return shared_context(self, harness, query, **kwargs)
+ 
++    def task_screen(self):
++        """A function that takes secrets out of the fields of a task before an explicit search shows them."""
++        redact = None
++        try:
++            from beyin_v3_preferences import read as read_preferences
++            if not read_preferences(self.vault_root)["secret_filter"]:
++                return lambda record: record
++            from beyin_v3_secrets import redact
++        except (ImportError, OSError, ValueError):
++            pass  # standalone readers and invalid settings cannot safely expose these fields
++
++        def screen(record):
++            if not _is_task(record):
++                return record
++            # Hand-edited Markdown can carry unscreened metadata in an existing index.
++            record = dict(record)
++            for key in TASK_SEARCH_FIELDS:
++                if redact is None:
++                    record.pop(key, None)
++                elif isinstance(record.get(key), str):
++                    record[key] = redact(record[key], self.state_dir, preserve_status=True)[0]
++            return record
++        return screen
++
+     def _source(self, value, plain=None, *, _resolved=None):
+         """The canonical vault-relative name. None when `plain` (_plain_sources) vouches for it."""
+         if not isinstance(value, str) or not value:
+@@ -3511,17 +3543,7 @@ class MemoryStore:
+                         if not _path_key(str(record.get("source", ""))).startswith("receipts/")
+                         and (not _path_key(str(record.get("source", ""))).startswith(prefixes)
+                              or _matches_keep(_path_key(str(record.get("source", ""))), strict_keep_prefixes))]
+-        screen_task_fields = False
+-        redact_task_fields = None
+-        if explicit and not strict and not snapshot:
+-            try:
+-                from beyin_v3_preferences import read as read_preferences
+-                screen_task_fields = read_preferences(self.vault_root)["secret_filter"]
+-                if screen_task_fields:
+-                    from beyin_v3_secrets import redact as redact_task_fields
+-            except (ImportError, OSError, ValueError):
+-                # Standalone readers and invalid settings cannot safely expose these fields.
+-                screen_task_fields = True
++        screen = self.task_screen() if explicit and not strict and not snapshot else None
+         scanned = []
+         for record in eligible:
+             _check_deadline()
+@@ -3535,15 +3557,7 @@ class MemoryStore:
+                 key = _path_key(source)
+                 if source.startswith(self.STRICT_EXCLUDE) and not _matches_keep(key, strict_keep_prefixes):
+                     continue
+-            if screen_task_fields and _is_task(record):
+-                # Hand-edited Markdown can carry unscreened metadata in an existing index.
+-                record = dict(record)
+-                for key in TASK_SEARCH_FIELDS:
+-                    if redact_task_fields is None:
+-                        record.pop(key, None)
+-                    elif isinstance(record.get(key), str):
+-                        record[key] = redact_task_fields(record[key], self.state_dir, preserve_status=True)[0]
+-            scanned.append(record)
++            scanned.append(screen(record) if screen else record)
+         multi = also is not None and also != query
+         if multi and today is None:
+             today = date.today()
 diff --git a/template/.claude/scripts/beyin_v3_passage.py b/template/.claude/scripts/beyin_v3_passage.py
 index 81b62649..7cc42f4b 100644
 --- a/template/.claude/scripts/beyin_v3_passage.py
@@ -63,10 +130,10 @@ index 81b62649..7cc42f4b 100644
          return []
 diff --git a/template/.claude/scripts/beyin_v3_search.py b/template/.claude/scripts/beyin_v3_search.py
 new file mode 100644
-index 00000000..fb1eba4e
+index 00000000..35d5db77
 --- /dev/null
 +++ b/template/.claude/scripts/beyin_v3_search.py
-@@ -0,0 +1,473 @@
+@@ -0,0 +1,528 @@
 +"""The search core: which notes answer a question, from an index inside memory.sqlite3.
 +
 +A note is cut into passages of about 900 characters. Every word of a passage is one row of
@@ -88,8 +155,10 @@ index 00000000..fb1eba4e
 +from __future__ import annotations
 +
 +import hashlib
++from contextlib import contextmanager
 +import json
 +import math
++import os
 +from pathlib import PurePosixPath
 +import re
 +import sqlite3
@@ -106,6 +175,7 @@ index 00000000..fb1eba4e
 +# What people say to each other and to an assistant in any conversation, whatever it is about.
 +EVERYDAY = frozenset(map(_stem, """
 +    hatirla hatirlat hatirlatir konusunu konusuna sectik sectim secmistik secmistim zamandi
++    eder edilir ediyor yapilir yapilacak yapiliyor yapmaliyim
 +    abi abla acaba acil adam adet ait aklima aksam alan aldim aldik aliyor alir almak alsana ama anda anladim anlat anlatti
 +    ara arada arasinda arkadas artik asil aslinda asagi atalim ay ayni ayri az bak bakalim baksana baska basla basladi bazi
 +    belki belli ben bence benden beni beri bey bile bilgi bilmiyorum biraz birisi birkac birlikte bitti biz bizde bize bizi
@@ -149,7 +219,7 @@ index 00000000..fb1eba4e
 +# Another way to read words is another index: the version holds what this release makes of a few. Not the Unicode
 +# version: with two Pythons on one computer each would build the index of the other again.
 +_PROBE = "Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests İstanbul ŞEHİR 2026 kurulmalı D-68"
-+VERSION = "5:" + hashlib.sha256(" ".join(sorted(_tokens(_PROBE))).encode()).hexdigest()[:16]
++VERSION = "7:" + hashlib.sha256(" ".join(sorted(_tokens(_PROBE))).encode()).hexdigest()[:16]
 +PASSAGE = 900  # characters
 +TEXT_CHARS = 3_600_000  # leading text of a note that is searched
 +BITS = 13  # a passage is note << BITS | its number
@@ -166,12 +236,15 @@ index 00000000..fb1eba4e
 +WHOLE = 0.66  # a passage that holds this share of what a short question names is certain as well
 +WEAKER = 0.55  # an automatic turn leaves out notes below this share of the best one
 +MOST = 4  # notes with one automatic turn
++FEW = 200  # notes a prompt indexes by itself
 +PENDING = 0.02  # of the vault may wait for catch_up before a question has to use another way
-+_TABLES = ("search_notes", "search_postings")
++INDEX = "search.sqlite3"  # beside memory.sqlite3: derived data, and nothing that happens to it can harm the notes
++_TABLES = ("search_state", "search_notes", "search_postings")
 +_SCHEMA = (
-+    "CREATE TABLE search_notes(note INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, level INTEGER NOT NULL, "
-+    "replaces INTEGER NOT NULL, retired INTEGER NOT NULL DEFAULT 0, updated TEXT NOT NULL, words TEXT NOT NULL)",
-+    "CREATE TABLE search_postings(word TEXT, passage INTEGER, value INTEGER, PRIMARY KEY(word, passage)) WITHOUT ROWID",
++    "CREATE TABLE found.search_state(version TEXT NOT NULL, stamp TEXT NOT NULL, before TEXT NOT NULL)",
++    "CREATE TABLE found.search_notes(note INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, level INTEGER NOT NULL, "
++    "replaces INTEGER NOT NULL, retired INTEGER NOT NULL DEFAULT 0, updated TEXT NOT NULL, rows INTEGER NOT NULL, words TEXT NOT NULL)",
++    "CREATE TABLE found.search_postings(word TEXT, passage INTEGER, value INTEGER, PRIMARY KEY(word, passage)) WITHOUT ROWID",
 +)
 +_GROUPED = re.compile(r"(?<![\w.,])[1-9]\d{0,2}(?:\.\d{3})+(?![\w]|[.]\d)")
 +_CHANGES = {"insert": "NEW", "update": "NEW", "delete": "OLD"}
@@ -197,60 +270,101 @@ index 00000000..fb1eba4e
 +    return spans + [(start, size)]
 +
 +
++@contextmanager
++def _open(store):
++    """A connection to memory.sqlite3 with the index beside it; one `with` is one transaction."""
++    path = store.state_dir / INDEX
++    if store.read_only and not path.is_file():
++        raise Pending("no search index")
++    if not store.read_only:
++        os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
++    with store._connect() as db:
++        db.execute("ATTACH ? AS found", (path.resolve().as_uri() + "?mode=ro" if store.read_only else str(path),))
++        yield db
++
++
++def _discard(store):
++    for end in ("", "-journal", "-wal", "-shm"):
++        path = store.state_dir / (INDEX + end)
++        try:
++            path.unlink(missing_ok=True)
++        except OSError:  # Windows, while another process reads it
++            os.truncate(path, 0)
++
++
 +def _create(db):
 +    for event in _CHANGES:
 +        db.execute(f"DROP TRIGGER IF EXISTS search_{event}")
 +    for table in _TABLES:
-+        db.execute(f"DROP TABLE IF EXISTS {table}")
++        db.execute(f"DROP TABLE IF EXISTS found.{table}")
 +    for statement in _SCHEMA:
 +        db.execute(statement)
 +    for event, row in _CHANGES.items():
 +        db.execute(f"CREATE TRIGGER search_{event} AFTER {event} ON records BEGIN "
 +                   f"INSERT OR REPLACE INTO metadata VALUES ('{_MARK}' || {row}.id, ''); END")
-+    db.execute("INSERT OR REPLACE INTO metadata VALUES ('search_version', ?)", (VERSION,))
++    db.execute("INSERT INTO found.search_state VALUES (?, '', '')", (VERSION,))
++    _stamp(db)
++
++
++def _stamp(db):
++    """The two files name each other. The computer may stop between their commits: the index goes first and still
++    knows the name from before, and the marks it has worked off are then worked off once more."""
++    new = os.urandom(8).hex()
++    db.execute("UPDATE found.search_state SET stamp=?, before=IFNULL((SELECT value FROM metadata WHERE key='search_index'), '')",
++               (new,))
++    db.execute("INSERT OR REPLACE INTO metadata VALUES ('search_index', ?)", (new,))
 +
 +
 +def _sound(db):
-+    """Whether this index is ours and whole: the triggers go when somebody recreates `records`."""
-+    names = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE name LIKE 'search!_%' ESCAPE '!'")}
-+    return ({f"search_{event}" for event in _CHANGES} | set(_TABLES) <= names
-+            and db.execute("SELECT value FROM metadata WHERE key='search_version'").fetchone() == (VERSION,))
++    """Whether this index is ours and belongs to these notes: the triggers go when somebody recreates `records`."""
++    names = {name for name, in db.execute("SELECT name FROM main.sqlite_master WHERE type='trigger' UNION ALL "
++                                          "SELECT name FROM found.sqlite_master WHERE type='table'")}
++    if not {f"search_{event}" for event in _CHANGES} | set(_TABLES) <= names:
++        return False
++    ours = db.execute("SELECT version, stamp, before FROM found.search_state").fetchone()
++    stamp = db.execute("SELECT value FROM metadata WHERE key='search_index'").fetchone()
++    return bool(ours and stamp and ours[0] == VERSION and stamp[0] in ours[1:])
 +
 +
-+def _waiting(db):
-+    """The notes whose passages are missing or old, in the order of their ids."""
++def _waiting(db, careful=False):
++    """The notes whose passages are missing or old, in the order of their ids. careful: compare the ids, not their number."""
 +    marked = {key[len(_MARK):] for key, in db.execute(f"SELECT key FROM metadata WHERE {_MARKED}")}
 +    notes, records = db.execute("SELECT (SELECT COUNT(*) FROM search_notes), (SELECT COUNT(*) FROM records)").fetchone()
-+    if notes != records:
++    if careful or notes != records:
 +        marked.update(id for id, in db.execute(
 +            "SELECT id FROM records WHERE id NOT IN (SELECT id FROM search_notes) UNION ALL "
 +            "SELECT id FROM search_notes WHERE id NOT IN (SELECT id FROM records)"))
 +    return sorted(marked)
 +
 +
-+def catch_up(db, seconds):
-+    """Index the changed notes inside the caller's write transaction. Returns how many are left.
++def catch_up(store, seconds, careful=False, rebuild=False):
++    """Index the changed notes in a transaction of its own. Returns how many are left, None when it could not write.
 +
-+    Rows that contradict each other start the index again; the caller's own changes stay."""
-+    db.execute("SAVEPOINT search")
-+    try:
-+        left = _catch_up(db, seconds)
-+        if not left and db.execute("SELECT EXISTS(SELECT 1 FROM search_notes) AND NOT EXISTS(SELECT 1 FROM search_postings)"
-+                                   ).fetchone()[0]:
-+            raise ValueError("the index lost its words")
-+    except (sqlite3.DatabaseError, TypeError, ValueError):
-+        db.execute("ROLLBACK TO search")
-+        _create(db)
-+        left = _catch_up(db, seconds)
-+    db.execute("RELEASE search")
-+    return left
++    careful: look for lost rows too; rebuild: begin again. A damaged index is thrown away and begun again; no error
++    leaves this function, because the notes themselves are safe without it."""
++    for last in (False, True):
++        try:
++            with _open(store) as db:
++                db.execute("PRAGMA found.secure_delete=ON")  # the words of a deleted note do not live on in free pages
++                db.execute("BEGIN IMMEDIATE")
++                if rebuild or not _sound(db):
++                    _create(db)
++                    rebuild = False
++                return _catch_up(db, seconds, careful)
++        except (sqlite3.DatabaseError, TypeError, ValueError, OSError) as error:
++            if last or getattr(error, "sqlite_errorcode", 0) & 255 in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
++                return None
++            try:
++                _discard(store)
++            except OSError:
++                return None
 +
 +
-+def _catch_up(db, seconds):
++def _catch_up(db, seconds, careful):
 +    deadline = time.monotonic() + seconds
-+    if not _sound(db):
-+        _create(db)
-+    changed, done = _waiting(db), 0
++    if careful and db.execute("SELECT (SELECT TOTAL(rows) FROM search_notes) <> (SELECT COUNT(*) FROM search_postings)").fetchone()[0]:
++        raise ValueError("the index lost words")
++    changed, done = _waiting(db, careful), 0
 +    for id in changed:
 +        if done and time.monotonic() >= deadline:
 +            break
@@ -265,11 +379,13 @@ index 00000000..fb1eba4e
 +            _add(db, json.loads(row[0]))
 +        db.execute("DELETE FROM metadata WHERE key=?", (_MARK + id,))
 +        done += 1
-+    if done:  # superseded notes leave the search; one hidden replacement needs the whole graph
++    if done:
++        # Superseded notes leave the search; one hidden replacement needs the whole graph.
 +        db.execute("UPDATE search_notes SET retired=0 WHERE retired")
 +        if db.execute("SELECT 1 FROM search_notes WHERE replaces LIMIT 1").fetchone():
 +            records = [json.loads(payload) for payload, in db.execute("SELECT payload FROM records")]
 +            db.executemany("UPDATE search_notes SET retired=1 WHERE id=?", [(id,) for id in resolve_supersedes(records)[0]])
++        _stamp(db)
 +    return len(changed) - done
 +
 +
@@ -292,9 +408,10 @@ index 00000000..fb1eba4e
 +        for word, often in _counts(json.dumps(record["facts"], ensure_ascii=False)[:META_CHARS]).items():
 +            counts[0][word] = counts[0].get(word, 0) + often
 +    beside = name | place
-+    note = db.execute("INSERT INTO search_notes(id, level, replaces, updated, words) VALUES (?,?,?,?,?)", (
++    size = sum(len(beside.union(found)) for found in counts)
++    note = db.execute("INSERT INTO search_notes(id, level, replaces, updated, rows, words) VALUES (?,?,?,?,?,?)", (
 +        record["id"], 9 if _untrusted(record) else LEVELS.get(effective_visibility(record), 9), bool(record.get("supersedes")),
-+        str(record.get("updated_at") or ""), " ".join([str(len(spans)), *sorted(beside.union(*counts))]))).lastrowid
++        str(record.get("updated_at") or ""), size, " ".join([str(len(spans)), *sorted(beside.union(*counts))]))).lastrowid
 +    rows = []
 +    for number, found in enumerate(counts):
 +        length = 1.2 * (0.25 + 0.75 * sum(found.values()) / 100)
@@ -312,9 +429,9 @@ index 00000000..fb1eba4e
 +        near |= {left + right[1:], left + right[1:2] + right[:1] + right[2:]}
 +        near |= {left + letter + rest for letter in letters for rest in (right, right[1:])}
 +    near = sorted(near - {word, ""})
-+    return [found for found, in db.execute(
-+        f"SELECT DISTINCT word FROM search_postings AS p WHERE word IN ({','.join('?' * len(near))}) AND EXISTS("
-+        "SELECT 1 FROM search_notes WHERE note = p.passage >> ? AND level <= ? AND NOT retired)", [*near, BITS, level])]
++    return [found for at in range(0, len(near), 900) for found, in db.execute(  # an older SQLite takes 999 values
++        f"SELECT DISTINCT word FROM search_postings AS p WHERE word IN ({','.join('?' * len(near[at:at + 900]))}) AND EXISTS("
++        "SELECT 1 FROM search_notes WHERE note = p.passage >> ? AND level <= ? AND NOT retired)", [*near[at:at + 900], BITS, level])]
 +
 +
 +def rank(db, words, level, long=False, beside=frozenset()):
@@ -325,13 +442,14 @@ index 00000000..fb1eba4e
 +    9 when it holds a code like D-68. beside: words that rank and are no part of what was asked.
 +    """
 +    # Three notes say nothing about which words are rare, so a small vault counts as one of a hundred.
-+    notes = db.execute("SELECT COUNT(*) FROM search_notes").fetchone()[0]
++    # Only the notes this reader may see count: private ones must not change what the others bring.
++    notes = db.execute("SELECT COUNT(*) FROM search_notes WHERE level <= ? AND NOT retired", (level,)).fetchone()[0]
 +    total, common = max(100, notes), max(3, LONG_COMMON * notes) if long else notes
 +    asked, fixes = [], {}
 +
 +    def ask(word, spellings, share=1.0):
-+        rows = [(spelled, db.execute("SELECT COUNT(DISTINCT passage >> ?) FROM search_postings WHERE word=?",
-+                                     (BITS, spelled)).fetchone()[0]) for spelled in spellings]
++        rows = [(spelled, db.execute("SELECT COUNT(DISTINCT note) FROM search_postings CROSS JOIN search_notes ON note = passage >> ? "
++                                     "WHERE word=? AND level <= ? AND NOT retired", (BITS, spelled, level)).fetchone()[0]) for spelled in spellings]
 +        for spelled, found in rows:
 +            if 0 < found <= common:
 +                weight = share * math.log(1 + (total - found + 0.5) / (found + 0.5)) / math.log(2 * total + 2)
@@ -391,38 +509,38 @@ index 00000000..fb1eba4e
 +        words[word] |= meant[word]
 +
 +
-+def _ready(store, seconds=1.0):
-+    """Bring the index up to date if this store may write; Pending when too much is missing."""
-+    with store._connect() as db:
-+        db.execute("PRAGMA busy_timeout=200")
++def _ready(store):
++    """Bring the index up to date if this store may write. Returns how many notes wait; Pending when too much is missing."""
++    def look():
 +        try:
-+            waiting = _waiting(db) if _sound(db) else None
-+            if waiting != [] and not store.read_only:
-+                try:
-+                    db.execute("BEGIN IMMEDIATE")
-+                    catch_up(db, seconds)
-+                    waiting = _waiting(db)
-+                except sqlite3.OperationalError:
-+                    pass  # another process writes, most likely the same rows
-+            enough = waiting is not None and len(waiting) <= 5 + PENDING * db.execute("SELECT COUNT(*) FROM search_notes").fetchone()[0]
-+        except sqlite3.DatabaseError as error:
-+            raise Pending("search index unreadable") from error
-+        if enough and waiting:  # a waiting note may replace one that would still be delivered
-+            rows = [db.execute("SELECT payload FROM records WHERE id=?", (id,)).fetchone() for id in waiting]
-+            enough = not any(row and json.loads(row[0]).get("supersedes") for row in rows)
++            with _open(store) as db:
++                waiting = _waiting(db) if _sound(db) else None
++                notes = db.execute("SELECT COUNT(*) FROM records").fetchone()[0]
++                # A waiting note may replace one that would still be delivered.
++                rows = [db.execute("SELECT payload FROM records WHERE id=?", (id,)).fetchone() for id in (waiting or ())[:FEW]]
++                replaces = any(row and json.loads(row[0]).get("supersedes") for row in rows)
++                return waiting, notes, waiting is not None and len(waiting) <= 5 + PENDING * notes and not replaces
++        except (sqlite3.DatabaseError, OSError):
++            return None, 0, False
++    waiting, notes, enough = look()
++    # More than a few would hold the prompt and every writer up: the worker of the hook indexes those.
++    if waiting != [] and not store.read_only and (notes if waiting is None else len(waiting)) <= FEW:
++        catch_up(store, 1.0)
++        waiting, notes, enough = look()
 +    if not enough:
 +        raise Pending("search index incomplete")
++    return len(waiting)
 +
 +
 +def fill(store, seconds=600.0):
 +    """Finish the index in short transactions, so that nobody waits long. Returns whether it is complete."""
-+    deadline = time.monotonic() + seconds
-+    while time.monotonic() < deadline:
-+        with store._connect() as db:
-+            db.execute("BEGIN IMMEDIATE")
-+            if not catch_up(db, 1.0):
-+                return True
-+        time.sleep(0.05)
++    deadline, careful, refused = time.monotonic() + seconds, True, 0
++    while time.monotonic() < deadline and refused < 5:
++        left = catch_up(store, 0.3, careful)
++        if left == 0:
++            return True
++        careful, refused = left is None, refused + (left is None)
++        time.sleep(0.1)
 +    return False
 +
 +
@@ -430,7 +548,7 @@ index 00000000..fb1eba4e
 +    """Yields ({word: spellings}, [notes changed since the sync]), then (score, record, passage number, second one):
 +    fresh, visible and wanted, best first."""
 +    (words, own), allowed, config = _question(query, project, automatic), _allowed_statuses(statuses), settings(store.state_dir)
-+    with store._connect() as db:
++    with _open(store) as db:
 +        deadline = _context_deadline.get()
 +        if deadline is not None:
 +            db.set_progress_handler(lambda: time.monotonic() >= deadline, 1000)
@@ -476,7 +594,7 @@ index 00000000..fb1eba4e
 +def related(store, query, project=None, limit=32):
 +    """Note ids for the advisor's loose pool, best first. It ranks and never admits: the caller has its own gates."""
 +    _ready(store)
-+    with store._connect() as db:
++    with _open(store) as db:
 +        words, own = _question(query, project, False)
 +        return [id for _, id, *_ in rank(db, words, LEVELS["internal"], beside=own)[0][:limit]]
 +
@@ -491,7 +609,7 @@ index 00000000..fb1eba4e
 +        raise ValueError("invalid query, audience or budget")
 +    if strict:
 +        limit = min(limit, MOST)
-+    _ready(store)
++    waiting = _ready(store)
 +    found = _candidates(store, query, project, audience, [statuses] if isinstance(statuses, str) else statuses, strict)
 +    (fixes, stale), chosen = next(found), []
 +    for row in found:
@@ -506,7 +624,11 @@ index 00000000..fb1eba4e
 +    # A note can move or turn private while others were read: look once more before it leaves.
 +    still = {r["id"] for r in store._eligible(audience, project, records=[row[1] for row in chosen])[0]}
 +    chosen = [row for row in chosen if row[1]["id"] in still]
++    stale[0] += waiting
 +    if not strict:
++        if explicit:
++            screen = store.task_screen()
++            chosen = [(score, screen(record)) for score, record, *_ in chosen]
 +        result = pack_context([row[1] for row in chosen], limit, budget_chars, stale[0], query=query, project=project,
 +                              share=share, scores=[row[0] for row in chosen])
 +        shown = _tokens(" ".join(f"{r.get('title') or ''} {r['text']}" for r in result["records"]))
@@ -541,25 +663,25 @@ index 00000000..fb1eba4e
 +    packed.seconds = seconds
 +    return packed
 diff --git a/template/.claude/scripts/beyin_v3_sync.py b/template/.claude/scripts/beyin_v3_sync.py
-index ee169c19..b3cdf277 100644
+index ee169c19..5815d985 100644
 --- a/template/.claude/scripts/beyin_v3_sync.py
 +++ b/template/.claude/scripts/beyin_v3_sync.py
-@@ -2702,6 +2702,9 @@ class SyncEngine:
-                     db.execute('INSERT OR REPLACE INTO markdown_sources VALUES (?,?)', (id, record['source']))
-                 indexed[id] = payload
-             cache.save(indexed)
-+            if os.environ.get("BEYIN_SEARCH") == "new":
-+                from beyin_v3_search import catch_up
-+                catch_up(db, 5.0)  # the search index commits with the notes it describes
-             # Rebind surviving aliases after a rename and retire a path once
-             # it points at a genuinely different file. The canonical path is
-             # governed by desired/tracked projection ownership instead.
+@@ -2778,6 +2778,9 @@ class SyncEngine:
+                 pass  # Mixed versions use the full scan.
+             else:
+                 remember_verified_map(db, records, indexed, independent=independent)
++        if os.environ.get("BEYIN_SEARCH") == "new":
++            from beyin_v3_search import catch_up
++            catch_up(self.store, 3.0, careful=True, rebuild=full)
+         for entry in completed:
+             remove_file(entry)
+         result = {'status': sync_status, 'indexed': len(records), 'deleted': deleted, 'warnings': warnings, 'conflicts': conflicts}
 diff --git a/tests/v3_search_core_test.py b/tests/v3_search_core_test.py
 new file mode 100644
-index 00000000..45aeccf3
+index 00000000..e3f56f9e
 --- /dev/null
 +++ b/tests/v3_search_core_test.py
-@@ -0,0 +1,223 @@
+@@ -0,0 +1,261 @@
 +"""The search core behind BEYIN_SEARCH=new: right note, silence, privacy, and an index that repairs itself."""
 +from pathlib import Path
 +import os
@@ -610,6 +732,7 @@ index 00000000..45aeccf3
 +
 +    def sql(self, *statements):
 +        db = sqlite3.connect(self.store.database)
++        db.execute("ATTACH ? AS found", (str(self.store.state_dir / core.INDEX),))
 +        try:
 +            with db:
 +                return [db.execute(*s) if isinstance(s, tuple) else db.execute(s).fetchall() for s in statements]
@@ -684,7 +807,8 @@ index 00000000..45aeccf3
 +    def test_a_damaged_index_is_built_again(self):
 +        wanted = self.ids("kombi bakımı ne zamandı")
 +        for damage in ("DROP TABLE search_postings", "DROP TABLE search_notes",
-+                       "UPDATE metadata SET value='another' WHERE key='search_version'", "DROP TRIGGER search_insert"):
++                       "UPDATE search_state SET version='another'", "DROP TRIGGER search_insert",
++                       "DELETE FROM metadata WHERE key='search_index'"):
 +            with self.subTest(damage=damage):
 +                self.sql(damage)
 +                self.assertEqual(self.ids("kombi bakımı ne zamandı"), wanted)
@@ -705,13 +829,49 @@ index 00000000..45aeccf3
 +            self.assertEqual([r["id"] for r in self.store.context_for("claude", "karavan aküsü", strict=True)["records"]], ["d"])
 +        self.assertEqual(self.ids("karavan aküsü"), ["d"])
 +
++    def test_a_damaged_file_never_reaches_the_notes(self):
++        wanted, index = self.ids("kombi bakımı ne zamandı"), self.store.state_dir / core.INDEX
++        size = index.stat().st_size
++        for turn, damage in enumerate((b"", b"no database", b"\xa5" * size, index.read_bytes()[:4096] + b"\xa5" * (size - 4096))):
++            with self.subTest(turn):
++                index.write_bytes(damage)
++                self.write(f"d{turn}.md", f"Karavan{turn} aküsü değişti.")
++                self.assertTrue(core.fill(self.store))
++                self.assertEqual(self.ids("kombi bakımı ne zamandı"), wanted)
++                self.assertEqual(self.ids(f"karavan{turn} aküsü")[0], f"d{turn}")
++
++    def test_an_index_of_other_notes_is_not_used(self):
++        self.ids("kombi")
++        other = (self.store.state_dir / core.INDEX).read_bytes()
++        self.write("d.md", "Karavan aküsü değişti.")
++        self.assertEqual(self.ids("karavan aküsü"), ["d"])
++        self.write("e.md", "Sauna sobası.")
++        self.assertEqual(self.ids("sauna sobası"), ["e"])
++        (self.store.state_dir / core.INDEX).write_bytes(other)  # a backup put back beside newer notes
++        self.assertEqual(self.ids("karavan aküsü"), ["d"])
++
++    def test_private_notes_do_not_change_what_others_bring(self):
++        self.write("n1.md", "Nilüfer: ayakkabı numarası 38.")
++        self.write("n2.md", "Nilüfer mavi eşarp istedi.")
++        before = self.ids("Nilüfer kaç numara giyiyordu")
++        for n in range(60):
++            self.write(f"g{n}.md", f"Bugün Nilüfer ile konuştuk, gün {n}.", visibility="private")
++        self.assertEqual(self.ids("Nilüfer kaç numara giyiyordu"), before)
++
++    def test_secrets_in_the_fields_of_a_task_are_masked(self):
++        (self.vault / ".beyin-preferences.json").write_text('{"secret_filter": true}', encoding="utf-8")
++        self.write("s.md", "Kumrular sigortası yenilenecek.", kind="task", next_action="password: Hunter2SuperGizli99")
++        found = self.store.context_for("claude", "Kumrular sigortası", explicit=True)
++        self.assertEqual([r["id"] for r in found["records"]], ["s"])
++        self.assertNotIn("Hunter2", str(found))
++
 +    def test_two_pythons_share_one_index(self):
 +        self.assertTrue(core.fill(self.store))
 +        found = subprocess.run([sys.executable, "-c", "import sys, unicodedata; unicodedata.unidata_version = '1.0'; "
 +                                "sys.path.insert(0, sys.argv[1]); import beyin_v3_search; print(beyin_v3_search.VERSION)",
 +                                str(ROOT / "template/.claude/scripts")], capture_output=True, text=True)
 +        self.assertEqual(found.stdout.strip(), core.VERSION, found.stderr)
-+        with self.store._connect() as db:
++        with core._open(self.store) as db:
 +            self.assertTrue(core._sound(db))
 +            self.assertEqual(core._waiting(db), [])
 +
