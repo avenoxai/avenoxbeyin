@@ -262,7 +262,7 @@ def canonical(text):
 
 def fold(name):
     """One spelling for a path or title: a file from an old Mac disk or archive may hold "ş" as two characters."""
-    return unicodedata.normalize("NFC", name).casefold()
+    return unicodedata.normalize("NFC", name).casefold().replace("\u0307", "")
 
 
 def source_name(text):
@@ -1787,10 +1787,13 @@ class Corpus(Permissions):
         if docs or "/" in link or "\\" in link:
             return docs
         name = fold(Path(link).name).removesuffix(".md")
+        escaped_name = name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         # The dot of "26.12 toplantısı" starts no extension: a note titled "26" is not meant.
         title = Path(link).stem if FILE_SUFFIX.fullmatch(Path(link).suffix.casefold()) else Path(link).name
-        rows = list(self.db.execute("SELECT * FROM docs WHERE fold(title)=fold(?) OR fold(path) LIKE ?",
-                                    (title, "%/" + name + ".md")))
+        rows = list(self.db.execute(
+            "SELECT * FROM docs WHERE fold(title)=fold(?) OR fold(path)=? OR fold(path) LIKE ? ESCAPE '\\'",
+            (title, name + ".md", "%/" + escaped_name + ".md"),
+        ))
         # The file of that name is meant, not another note with the same title.
         return [row for row in rows if fold(Path(row["path"]).stem) == name] or rows
 
