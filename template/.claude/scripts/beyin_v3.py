@@ -1312,6 +1312,8 @@ _SUFFIXES = (
     # (causative) and kalitedir (copula) are not calis+ir or kalited+ir.
     ("iyordu", 4, "verb"), ("uyordu", 4, "verb"), ("iyor", 4, "verb"), ("uyor", 4, "verb"),
     ("masin", 4, "verb"), ("mesin", 4, "verb"), ("mali", 5, "verb"), ("meli", 5, "verb"),
+    ("yacak", 4, "verb_vowel"), ("yecek", 4, "verb_vowel"),
+    ("yacag", 4, "verb_vowel"), ("yeceg", 4, "verb_vowel"),
     ("acak", 4, "verb"), ("ecek", 4, "verb"), ("acag", 4, "verb"), ("eceg", 4, "verb"),
     ("mis", 4, "verb"), ("mus", 4, "verb"),
     ("ir", 5, "aorist"), ("ur", 5, "aorist"),
@@ -1401,6 +1403,8 @@ def _attaches(stem, gate):
         return previous in "ln" and stem[-2] in "iu"
     if gate == "verb":
         return previous not in _VOWELS and previous not in "lnm"
+    if gate == "verb_vowel":
+        return previous in _VOWELS
     if gate == "aorist":
         return previous not in _VOWELS and previous not in "lnmd" and stem[-2] in _VOWELS
     return True
@@ -1433,6 +1437,8 @@ def _stem(word):
             stem = word[:-len(suffix)]
             if len(stem) < floor or not _attaches(stem, gate) or not _harmonizes(stem, suffix):
                 continue
+            if gate == "verb_vowel":
+                return stem + "d"
             if gate in ("verb", "aorist"):
                 # The past tense stem: t after a voiceless consonant, d otherwise. A d before
                 # a vowel suffix is a softened t (kaydediyor, kaydetti).
