@@ -89,6 +89,19 @@ function isSubagent(ctx) {
   }
 }
 
+// The hook reads at most 1,000,000 characters and JSON escaping can make one character six,
+// so a pasted log or page is clipped well below that: retrieval needs only its head, and a cut
+// payload would answer nothing. An opt-out tag past the cut still holds.
+const PROMPT_LIMIT = 100000
+const OPT_OUT = /\[(?:kaydetme|nosave)\]/iu
+
+function clip(prompt) {
+  if (typeof prompt !== "string" || prompt.length <= PROMPT_LIMIT) return prompt
+  const code = prompt.charCodeAt(PROMPT_LIMIT - 1)
+  const head = prompt.slice(0, code >= 0xd800 && code <= 0xdbff ? PROMPT_LIMIT - 1 : PROMPT_LIMIT)
+  return OPT_OUT.test(prompt) ? head + "\n[kaydetme]" : head
+}
+
 function send(state, event, payload) {
   // Fail open: any transport failure means no context, never a broken OMP turn.
   return new Promise((resolve) => {
@@ -155,7 +168,7 @@ export default function (pi) {
     const session = inVaultOf(ctx)
     if (!session) return
     const prompt = typeof event?.prompt === "string" ? event.prompt : ""
-    let text = await send(state, "UserPromptSubmit", { prompt, session_id: session })
+    let text = await send(state, "UserPromptSubmit", { prompt: clip(prompt), session_id: session })
     const opening = pinned.get(session)
     if (opening !== undefined) {
       pinned.delete(session)
