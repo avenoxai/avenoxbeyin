@@ -1,180 +1,182 @@
-"""Human entrypoint smoke: a novice sees an honest short status, tools retain JSON."""
+"""The installed beyin.py: what a person and a program get from it, in which folder it works, and for which vault."""
+import hashlib
 import importlib.util
 import io
-import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python, snapshot
 
-ROOT = Path(__file__).resolve().parents[1]
+from v3_in_process import as_text, install_here, run_here
+from v3_package_helpers import ROOT, ScratchDirectory, build_package, install, isolated_env, run_python, snapshot
 
 
-class EntryPresentationTest(unittest.TestCase):
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, ROOT / path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+entry = load('v3_entry_subject', 'scripts/beyin_entry.py')
+
+
+class InstalledCase(unittest.TestCase):
+    """One installed vault for each test."""
+
+    def setUp(self):
+        tmp = ScratchDirectory(prefix='v3-entry-')
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()  # macOS reaches it through a link, and OpenBot refuses links
+        self.home, self.env = self.root / 'home', isolated_env(self.root / 'home')
+        self.vault, self.state = self.installed('vault', 'state')
+
+    def installed(self, name, state):
+        vault, state = self.root / name, self.root / state
+        vault.mkdir()
+        done = install(vault, state, self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return vault, state
+
+    def note(self, name, text):
+        path = self.vault / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding='utf-8', newline='\n')
+        return path
+
+    def beyin(self, *args, code=0, process=False, vault=None, cwd=None, env=None, payload=None, prepare=None):
+        """beyin.py in this process, or in one of its own; its output as text."""
+        vault = vault or self.vault
+        script, cwd, env = vault / 'beyin.py', cwd or vault, env or self.env
+        if process:
+            done = as_text(run_python(script, args, cwd, env, payload))
+        else:
+            done = as_text(run_here(script, args, cwd, env, payload, prepare))
+        self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+        return done
+
+    def pin(self, value):
+        path = self.vault / '.beyin-runtime.json'
+        path.write_text(json.dumps(dict(json.loads(path.read_text(encoding='utf-8')), state=value)), encoding='utf-8')
+
+
+class EntryPresentationTest(InstalledCase):
     def test_human_doctor_and_machine_doctor_report_unverified_install(self):
-        with ScratchDirectory(prefix='v3-entry-') as t:
-            root = Path(t);vault=root/'vault';vault.mkdir();state=root/'state';env=isolated_env(root/'home')
-            installed=install(vault,state,env)
-            self.assertEqual(installed.returncode,0,installed.stderr)
-            machine=run_python(vault/'beyin.py',['doctor'],vault,env)
-            self.assertEqual(machine.returncode,0,machine.stderr)
-            self.assertEqual(json.loads(machine.stdout)['status'],'never_seen')
-            human=run_python(vault/'beyin.py',['doctor','--human'],vault,env)
-            self.assertEqual(human.returncode,0,human.stderr)
-            text=human.stdout.decode('utf-8')
-            self.assertIn('3.0.0',text)
-            self.assertIn('oturum',text.lower())
-            self.assertNotIn('"hook-health.json"',text)
-            self.assertNotIn(str(state),text)
+        self.assertEqual(json.loads(self.beyin('doctor', process=True).stdout)['status'], 'never_seen')
+        text = self.beyin('doctor', '--human', process=True).stdout
+        self.assertIn('3.0.0', text)
+        self.assertIn('oturum', text.lower())
+        self.assertNotIn('"hook-health.json"', text)
+        self.assertNotIn(str(self.state), text)
 
     def test_version_flag_prints_the_installed_version_without_opening_state(self):
-        with ScratchDirectory(prefix='v3-entry-') as t:
-            root = Path(t); vault = root / 'vault'; vault.mkdir(); state = root / 'state'; env = isolated_env(root / 'home')
-            installed = install(vault, state, env)
-            self.assertEqual(installed.returncode, 0, installed.stderr)
-            stamp = (vault / '.beyin-version').read_text(encoding='utf-8').strip()
-            shutil.rmtree(state)  # nothing may be read from or created in the state folder
-            plain = run_python(vault / 'beyin.py', ['--version'], vault, env)
-            self.assertEqual(plain.returncode, 0, plain.stderr)
-            self.assertEqual(plain.stdout.decode('utf-8').strip(), 'Beyin ' + stamp)
-            machine = run_python(vault / 'beyin.py', ['--version', '--json'], vault, env)
-            self.assertEqual(json.loads(machine.stdout), {'version': stamp})
-            self.assertFalse(state.exists())
-            (vault / '.beyin-version').unlink()
-            missing = run_python(vault / 'beyin.py', ['--version'], vault, env)
-            self.assertEqual(missing.returncode, 1)
-            self.assertEqual(missing.stdout, b'')
-            self.assertIn('bilinmiyor', missing.stderr.decode('utf-8'))
+        stamp = self.vault / '.beyin-version'
+        shutil.rmtree(self.state)  # nothing may be read from or created in the state folder
+        self.assertEqual(self.beyin('--version', process=True).stdout, 'Beyin 3.0.0\n')
+        self.assertEqual(json.loads(self.beyin('--version', '--json').stdout), {'version': '3.0.0'})
+        self.assertFalse(self.state.exists())
+        stamp.unlink()
+        missing = self.beyin('--version', code=1)
+        self.assertEqual(missing.stdout, '')
+        self.assertIn('bilinmiyor', missing.stderr)
 
     def test_version_flag_reports_a_damaged_stamp_as_unknown(self):
-        with ScratchDirectory(prefix='v3-entry-') as t:
-            root = Path(t); vault = root / 'vault'; vault.mkdir(); state = root / 'state'; env = isolated_env(root / 'home')
-            installed = install(vault, state, env)
-            self.assertEqual(installed.returncode, 0, installed.stderr)
-            legacy = dict(env, PYTHONIOENCODING='cp1252')  # a redirected Windows console
-            stamps = {'bom': b'\xef\xbb\xbf3.22.0\n', 'second line': '3.22.0\nişaret\n'.encode('utf-8'),
-                      'escape': b'3.22.0\x1b[31m\n', 'not a version': b'latest\n', 'prerelease': b'3.22.0-rc1\n',
-                      'non-ascii digits': '٣.٢٢.٠\n'.encode('utf-8')}
-            for name, stamp in stamps.items():
-                (vault / '.beyin-version').write_bytes(stamp)
-                for args in (['--version'], ['--version', '--json']):
-                    with self.subTest(stamp=name, args=args):
-                        done = run_python(vault / 'beyin.py', args, vault, legacy)
-                        self.assertEqual(done.returncode, 1, done.stderr)
-                        self.assertEqual(done.stdout, b'')
-                        self.assertNotIn(b'Traceback', done.stderr)
-                        self.assertIn(b'bilinmiyor', done.stderr)
-                        if '--json' in args:
-                            self.assertEqual(json.loads(done.stderr)['error'], 'VersionUnknown')
-
-    def test_entry_in_memory_invocation_avoids_io_redirect(self):
-        with ScratchDirectory(prefix='v3-entry-') as t:
-            root = Path(t); vault = root / 'vault'; vault.mkdir(); state = root / 'state'; env = isolated_env(root / 'home')
-            installed = install(vault, state, env)
-            self.assertEqual(installed.returncode, 0, installed.stderr)
-            # Verify entrypoint runs cleanly in human mode with zero stdout-capture overhead
-            human = run_python(vault / 'beyin.py', ['sync', '--human'], vault, env)
-            self.assertEqual(human.returncode, 0, human.stderr)
-            self.assertIn('Eşitleme bitti: ', human.stdout.decode('utf-8'))
+        legacy = dict(self.env, PYTHONIOENCODING='cp1252')  # a redirected Windows console
+        stamps = {'bom': b'\xef\xbb\xbf3.22.0\n', 'second line': '3.22.0\nişaret\n'.encode('utf-8'),
+                  'escape': b'3.22.0\x1b[31m\n', 'not a version': b'latest\n', 'prerelease': b'3.22.0-rc1\n',
+                  'non-ascii digits': '٣.٢٢.٠\n'.encode('utf-8')}
+        for name, stamp in stamps.items():
+            (self.vault / '.beyin-version').write_bytes(stamp)
+            run = run_python if name in ('second line', 'non-ascii digits') else run_here
+            for args in (['--version'], ['--version', '--json']):
+                with self.subTest(stamp=name, args=args):
+                    done = run(self.vault / 'beyin.py', args, self.vault, legacy)
+                    self.assertEqual((done.returncode, done.stdout), (1, b''), done.stderr)
+                    self.assertNotIn(b'Traceback', done.stderr)
+                    self.assertIn(b'bilinmiyor', done.stderr)
+                    if '--json' in args:
+                        self.assertEqual(json.loads(done.stderr)['error'], 'VersionUnknown')
 
     def test_human_mode_prints_unshaped_results_and_shows_usage_errors(self):
-        with ScratchDirectory(prefix='v3-entry-') as t:
-            root = Path(t); vault = root / 'vault'; vault.mkdir(); state = root / 'state'; env = isolated_env(root / 'home')
-            (vault / 'Synthetic.md').write_text('# Synthetic\n\nQuartz shape canary.\n', encoding='utf-8')
-            installed = install(vault, state, env)
-            self.assertEqual(installed.returncode, 0, installed.stderr)
-            found = run_python(vault / 'beyin.py', ['context', 'Quartz shape canary', '--json'], vault, env)
-            self.assertEqual(found.returncode, 0, found.stderr)
-            record = next(r['id'] for r in json.loads(found.stdout)['records'] if r['source'] == 'Synthetic.md')
-            # history returns a list, which human_result cannot shape: it prints as JSON, as before.
-            human = run_python(vault / 'beyin.py', ['history', record, '--human'], vault, env)
-            self.assertEqual(human.returncode, 0, human.stderr.decode('utf-8', errors='replace'))
-            self.assertEqual(json.loads(human.stdout)[0]['record_id'], record)
-            # An argparse error is no longer swallowed by the captured stderr in human mode.
-            usage = run_python(vault / 'beyin.py', ['receipt', '--event-id', 'x', '--human'], vault, env)
-            self.assertEqual(usage.returncode, 2)
-            self.assertIn('--summary or --summary-file is required', usage.stderr.decode('utf-8'))
+        self.note('Synthetic.md', '# Synthetic\n\nQuartz shape canary.\n')
+        found = json.loads(self.beyin('context', 'Quartz shape canary', '--json', process=True).stdout)
+        record = next(r['id'] for r in found['records'] if r['source'] == 'Synthetic.md')
+        # history returns a list, which human_result cannot shape: it prints as JSON.
+        human = self.beyin('history', record, '--human', process=True)
+        self.assertEqual(json.loads(human.stdout)[0]['record_id'], record)
+        usage = self.beyin('receipt', '--event-id', 'x', '--human', code=2)
+        self.assertIn('--summary or --summary-file is required', usage.stderr)
 
     def test_human_mode_keeps_the_lists_and_settings_that_were_asked_for(self):
-        spec = importlib.util.spec_from_file_location('v3_entry_listings', ROOT / 'scripts/beyin_entry.py')
-        entry = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(entry)
-        cases = (('learn', {'candidates': [{'id': 'a1', 'candidate': 'Kira vadesi hatırlansın'}]}, 'Kira vadesi hatırlansın'),
-                 ('workspace', {'status': 'ok', 'action': 'list', 'workspaces': [{'id': 'liman'}], 'count': 1}, 'liman'),
-                 ('workspace', {'id': 'liman', 'rules_file': 'projects/liman/Kurallar.md'}, 'projects/liman/Kurallar.md'),
-                 ('workspace', {'id': 'liman', 'status': 'archived', 'sources': ['notes/kira.md']}, 'notes/kira.md'),
+        listed = {'status': 'ok', 'action': 'list', 'workspaces': [{'id': 'liman'}], 'count': 1}
+        archived = {'id': 'liman', 'status': 'archived', 'sources': ['notes/kira.md']}
+        rules = {'id': 'liman', 'rules_file': 'projects/liman/Kurallar.md'}
+        learned = {'candidates': [{'id': 'a1', 'candidate': 'Kira vadesi hatırlansın'}]}
+        cases = (('learn', learned, 'Kira vadesi hatırlansın'),
+                 ('workspace', listed, 'liman'),
+                 ('workspace', rules, 'projects/liman/Kurallar.md'),
+                 ('workspace', archived, 'notes/kira.md'),
                  ('chat-trace', {'enabled': False, 'config_valid': True}, '"enabled": false'),
                  ('chat-trace', {'status': 'dry_run', 'pending': [{'session': 'abc123'}]}, 'abc123'))
         for command, result, expected in cases:
             with self.subTest(command=command, expected=expected):
                 self.assertIn(expected, entry.human_result(result, command))
         # A finished workspace action, a single staged candidate and an error keep their short lines.
-        self.assertEqual(entry.human_result({'status': 'created', 'action': 'create', 'workspace': {'id': 'liman'}}, 'workspace'),
-                         'İşlem sonucu: created')
-        self.assertEqual(entry.human_result({'status': 'candidate', 'candidate': 'x'}, 'learn'), 'İşlem sonucu: candidate')
-        self.assertEqual(entry.human_result({'error': 'ValueError', 'message': 'yok'}, 'workspace'),
-                         'İşlem tamamlanamadı: yok')
+        created = {'status': 'created', 'action': 'create', 'workspace': {'id': 'liman'}}
+        failed = {'error': 'ValueError', 'message': 'yok'}
+        for command, result, line in (('workspace', created, 'İşlem sonucu: created'),
+                                      ('learn', {'status': 'candidate', 'candidate': 'x'}, 'İşlem sonucu: candidate'),
+                                      ('workspace', failed, 'İşlem tamamlanamadı: yok')):
+            with self.subTest(line=line):
+                self.assertEqual(entry.human_result(result, command), line)
 
     def test_trust_review_names_only_the_clients_whose_hooks_changed(self):
-        spec = importlib.util.spec_from_file_location('v3_entry_trust_review', ROOT / 'scripts/beyin_entry.py')
-        entry = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(entry)
-        updated = {'status': 'updated', 'from_version': '3.10.0', 'version': '3.11.0', 'trust_review_required': True}
-        kiro = entry.human_result(dict(updated, trust_review_files=['.kiro/hooks/beyin-v3.json']), 'update')
+        def shown(**extra):
+            return entry.human_result(dict({'status': 'updated', 'from_version': '3.10.0', 'version': '3.11.0',
+                                            'trust_review_required': True}, **extra), 'update')
+
+        kiro = shown(trust_review_files=['.kiro/hooks/beyin-v3.json'])
         self.assertIn('.kiro/hooks/beyin-v3.json', kiro)
         self.assertIn('Kiro: Agent Hooks', kiro)
         self.assertNotIn('Codex', kiro)
-        both = entry.human_result(dict(updated, trust_review_files=['.kiro/hooks/beyin-v3.json', '.codex/hooks.json']),
-                                  'update')
+        both = shown(trust_review_files=['.kiro/hooks/beyin-v3.json', '.codex/hooks.json'])
         self.assertLess(both.index('Codex: /hooks'), both.index('Kiro: Agent Hooks'))
         # An updater from before the file list names no client rather than a wrong one.
-        older = entry.human_result(updated, 'update')
-        self.assertIn('kullandığın istemcide güven incelemesini', older)
-        self.assertNotIn('Codex', older)
-        self.assertNotIn('Hook tanımı', entry.human_result(dict(updated, trust_review_required=False), 'update'))
+        self.assertIn('kullandığın istemcide güven incelemesini', shown())
+        self.assertNotIn('Codex', shown())
+        self.assertNotIn('Hook tanımı', shown(trust_review_required=False))
 
     def test_human_moc_and_lint_say_what_happened(self):
-        with ScratchDirectory(prefix='v3-entry-') as t:
-            root = Path(t); vault = root / 'vault'; (vault / 'knowledge').mkdir(parents=True)
-            state = root / 'state'; env = isolated_env(root / 'home')
-            installed = install(vault, state, env)
-            self.assertEqual(installed.returncode, 0, installed.stderr)
+        def human(*args, **options):
+            return self.beyin(*args, '--human', **options).stdout
 
-            def human(*args):
-                result = run_python(vault / 'beyin.py', [*args, '--human'], vault, env)
-                self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
-                return result.stdout.decode('utf-8')
+        self.note('knowledge/bir.md', '# Bir\n')
+        self.assertIn('oluşturuldu: knowledge/MOC.md (1 not', human('moc', process=True))
+        # The second write returns status "updated", which is not a Beyin version update.
+        self.note('knowledge/iki.md', '# Iki\n')
+        self.assertIn('güncellendi: knowledge/MOC.md (2 not', human('moc'))
+        self.assertIn('knowledge/iki.md', (self.vault / 'knowledge/MOC.md').read_text(encoding='utf-8'))
+        self.assertIn('zaten güncel: knowledge/MOC.md (2 not', human('moc'))
 
-            (vault / 'knowledge/bir.md').write_text('# Bir\n', encoding='utf-8')
-            self.assertIn('oluşturuldu: knowledge/MOC.md (1 not', human('moc'))
-            # The second write returns status "updated", which is not a Beyin version update.
-            (vault / 'knowledge/iki.md').write_text('# Iki\n', encoding='utf-8')
-            self.assertIn('güncellendi: knowledge/MOC.md (2 not', human('moc'))
-            self.assertIn('knowledge/iki.md', (vault / 'knowledge/MOC.md').read_text(encoding='utf-8'))
-            self.assertIn('zaten güncel: knowledge/MOC.md (2 not', human('moc'))
-
-            clean = human('lint', '--folder', 'knowledge')
-            self.assertEqual(len(clean.splitlines()), 1, clean)
-            self.assertIn('0 kırık, 0 belirsiz', clean)
-            (vault / 'knowledge/sakli.md').write_text('---\nvisibility: private\n---\n# Sakli\n', encoding='utf-8')
-            (vault / 'knowledge/bir.md').write_text('# Bir\n\n[[olmayan-hedef]]\n[[sakli]]\n', encoding='utf-8')
-            text = human('lint', '--folder', 'knowledge')
-            self.assertIn('1 kırık, 0 belirsiz', text)
-            self.assertIn('  knowledge/bir.md:3 -> [[olmayan-hedef]]', text.splitlines())
-            # A link to a withheld note is counted; its target is never named.
-            self.assertIn('giden 1 bağlantı kırık sayılmadı', text)
-            self.assertNotIn('sakli', text)
+        clean = human('lint', '--folder', 'knowledge', process=True)
+        self.assertEqual(len(clean.splitlines()), 1, clean)
+        self.assertIn('0 kırık, 0 belirsiz', clean)
+        self.note('knowledge/sakli.md', '---\nvisibility: private\n---\n# Sakli\n')
+        self.note('knowledge/bir.md', '# Bir\n\n[[olmayan-hedef]]\n[[sakli]]\n')
+        text = human('lint', '--folder', 'knowledge')
+        self.assertIn('1 kırık, 0 belirsiz', text)
+        self.assertIn('  knowledge/bir.md:3 -> [[olmayan-hedef]]', text.splitlines())
+        # A link to a withheld note is counted; its target is never named.
+        self.assertIn('giden 1 bağlantı kırık sayılmadı', text)
+        self.assertNotIn('sakli', text)
 
     def test_human_lint_limits_the_list_and_cleans_note_text(self):
-        spec = importlib.util.spec_from_file_location('v3_entry_lint_lines', ROOT / 'scripts/beyin_entry.py')
-        entry = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(entry)
         broken = [{'source': 'a.md', 'line': n, 'target': f'yok-{n}', 'raw': f'[[yok-{n}]]'} for n in range(1, 101)]
         broken[0]['raw'] = '[[yok\x1b[2J\nsahte satir]]'
         broken[1].update(target='iki', raw='[[iki#Baslik]]')  # the note exists, its heading does not
@@ -191,129 +193,157 @@ class EntryPresentationTest(unittest.TestCase):
         self.assertTrue(any(line.startswith('+245 tane daha') for line in lines), lines)
         self.assertIn('  b.md:7 -> plan (2 aday)', lines)
 
-    def test_human_doctor_formats_project_companion_over_limit_without_keyerror(self):
-        spec = importlib.util.spec_from_file_location('v3_entry_hygiene_proj', ROOT / 'scripts/beyin_entry.py')
-        entry = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(entry)
-        result = {
-            'status': 'ok',
-            'companion_hygiene': {
-                'status': 'over_limit',
-                'files': {'Last-Session.md': {'chars': 120, 'limit': 3000, 'over_limit': False}},
-                'over_limit': ['projects/demo/Last-Session.md'],
-                'projects': [{
-                    'directory': 'projects/demo',
-                    'status': 'over_limit',
-                    'files': {'Last-Session.md': {'chars': 3500, 'limit': 3000, 'over_limit': True}},
-                    'over_limit': ['Last-Session.md'],
-                }],
-            },
-        }
-        text = entry.human_result(result, 'doctor')
-        self.assertIn('projects/demo/Last-Session.md 3500 karakter (sınır 3000)', text)
-        line = next(line for line in text.splitlines() if 'projects/demo/Last-Session.md' in line)
-        # companion-compact only shortens the main companion folder; it must not be the advice here.
+
+def size(chars, limit):
+    return {'chars': chars, 'limit': limit, 'over_limit': chars > limit}
+
+
+class CompanionHygieneTest(InstalledCase):
+    """The lines of `doctor --human` about companion files over their limit."""
+
+    def lines(self, files, over_limit, projects, **result):
+        hygiene = {'status': 'over_limit', 'files': files, 'over_limit': over_limit, 'projects': projects}
+        text = entry.human_result(dict({'status': 'ok', 'companion_hygiene': hygiene}, **result), 'doctor')
+        found = [line for line in text.splitlines() if line.startswith('Hafıza hijyeni: ')]
+        self.assertEqual(text.splitlines()[0], f'Bakmanız gereken {len(found)} şey var.')
+        return found
+
+    def test_a_project_file_is_not_sent_to_the_compactor(self):
+        line, = self.lines({'Last-Session.md': size(120, 3000)}, ['projects/demo/Last-Session.md'],
+                           [{'directory': 'projects/demo', 'status': 'over_limit', 'over_limit': ['Last-Session.md'],
+                             'files': {'Last-Session.md': size(3500, 3000)}}])
+        self.assertIn('projects/demo/Last-Session.md 3500 karakter (sınır 3000)', line)
         self.assertIn('bu proje dosyasını kapsamaz', line)
         self.assertNotIn('çalıştırmasını söyleyin', line)
-        self.assertEqual(text.splitlines()[0], 'Bakmanız gereken 1 şey var.')
+        # The same from an installed vault, and the reason for the advice: the compactor leaves project folders alone.
+        self.note('projects/demo/Last-Session.md', '# Demo\n' + 'x' * 3500)
+        line, = [line for line in self.beyin('doctor', '--human').stdout.splitlines() if 'demo/Last-Session.md' in line]
+        self.assertIn('bu proje dosyasını kapsamaz', line)
+        self.assertNotIn('projects/demo', self.beyin('companion-compact', '--dry-run', '--json', process=True).stdout)
 
-        # End-to-end CLI check: doctor --human on an installed vault with an over-limit project handoff file.
-        with ScratchDirectory(prefix='v3-entry-') as t:
-            root = Path(t); vault = root / 'vault'; vault.mkdir(); state = root / 'state'; env = isolated_env(root / 'home')
-            installed = install(vault, state, env)
-            self.assertEqual(installed.returncode, 0, installed.stderr)
-            proj = vault / 'projects' / 'demo'
-            proj.mkdir(parents=True)
-            (proj / 'Last-Session.md').write_text('# Demo\n' + 'x' * 3500, encoding='utf-8', newline='\n')
-            human = run_python(vault / 'beyin.py', ['doctor', '--human'], vault, env)
-            self.assertEqual(human.returncode, 0, human.stderr.decode('utf-8', errors='replace'))
-            out = human.stdout.decode('utf-8')
-            self.assertIn('projects/demo/Last-Session.md', out)
-            self.assertIn('bu proje dosyasını kapsamaz', out)
-            # The reason for that advice: the compactor leaves project folders alone. If it ever
-            # learns them, the doctor line above should name it again.
-            dry = run_python(vault / 'beyin.py', ['companion-compact', '--dry-run', '--json'], vault, env)
-            self.assertEqual(dry.returncode, 0, dry.stderr.decode('utf-8', errors='replace'))
-            self.assertNotIn('projects/demo', dry.stdout.decode('utf-8'))
+    def test_one_line_for_each_file(self):
+        # Root name, project name, a project name with no matching report, and a duplicate.
+        names = ['Threads.md', 'projects/a/Threads.md', 'projects/gone/Last-Session.md', 'Threads.md']
+        projects = [{'directory': 'projects/a', 'over_limit': ['Threads.md'],
+                     'files': {'Threads.md': {'chars': 8100, 'limit': 8000}}}]
+        root, project, gone = self.lines({'Threads.md': size(9000, 8000)}, names, projects)
+        self.assertIn('Threads.md 9000 karakter (sınır 8000). Ajanınıza', root)
+        self.assertIn('projects/a/Threads.md 8100 karakter (sınır 8000).', project)
+        self.assertIn('bu proje dosyasını kapsamaz', project)
+        self.assertIn('projects/gone/Last-Session.md sınırı aşıyor.', gone)
 
-    def test_human_doctor_prints_one_line_per_over_limit_companion_file(self):
-        spec = importlib.util.spec_from_file_location('v3_entry_hygiene_lines', ROOT / 'scripts/beyin_entry.py')
-        entry = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(entry)
-        hygiene = {
-            'status': 'over_limit',
-            'files': {'Threads.md': {'chars': 9000, 'limit': 8000, 'over_limit': True}},
-            # Root name, project name, a project name with no matching report, and a duplicate.
-            'over_limit': ['Threads.md', 'projects/a/Threads.md', 'projects/gone/Last-Session.md', 'Threads.md'],
-            'projects': [{'directory': 'projects/a', 'files': {'Threads.md': {'chars': 8100, 'limit': 8000}},
-                          'over_limit': ['Threads.md']}],
-        }
-        text = entry.human_result({'status': 'observed_metadata', 'companion_hygiene': hygiene}, 'doctor')
-        lines = [line for line in text.splitlines() if line.startswith('Hafıza hijyeni: ')]
-        self.assertEqual(len(lines), 3, text)
-        self.assertEqual(text.splitlines()[0], 'Bakmanız gereken 3 şey var.')
-        self.assertIn('Threads.md 9000 karakter (sınır 8000). Ajanınıza', lines[0])
-        self.assertIn('projects/a/Threads.md 8100 karakter (sınır 8000).', lines[1])
-        self.assertIn('bu proje dosyasını kapsamaz', lines[1])
-        self.assertIn('projects/gone/Last-Session.md sınırı aşıyor.', lines[2])
+    def test_parallel_sessions_change_the_advice_for_last_session(self):
+        files = {'Last-Session.md': size(6400, 3000), 'Threads.md': size(9200, 8000)}
+        on = {'enabled': True, 'valid': True, 'markers': 2, 'active': 2}
+        last, threads = self.lines(files, list(files), [], parallel_sessions=on)
+        self.assertIn('Paralel oturum bildirimi açık', last)
+        self.assertIn('--last-session-chars 7000', last)
+        self.assertNotIn('companion-compact', last)
+        self.assertIn('companion-compact', threads)
+        off = {'enabled': False, 'valid': True, 'markers': 0, 'active': 0}
+        last = self.lines(files, list(files), [], parallel_sessions=off)[0]
+        self.assertIn('companion-compact', last)
+        self.assertNotIn('--last-session-chars', last)
 
-    def test_human_doctor_respects_parallel_sessions_for_last_session_hygiene(self):
-        spec = importlib.util.spec_from_file_location('v3_entry_hygiene_parallel', ROOT / 'scripts/beyin_entry.py')
-        entry = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(entry)
-        base_hygiene = {
-            'status': 'over_limit',
-            'files': {
-                'Last-Session.md': {'chars': 6400, 'limit': 3000, 'over_limit': True},
-                'Threads.md': {'chars': 9200, 'limit': 8000, 'over_limit': True},
-            },
-            'over_limit': ['Last-Session.md', 'Threads.md'],
-            'projects': [],
-        }
-        # Parallel sessions ON: Last-Session.md avoids blind compaction; Threads.md keeps companion-compact.
-        with_parallel = entry.human_result({
-            'status': 'ok',
-            'companion_hygiene': base_hygiene,
-            'parallel_sessions': {'enabled': True, 'valid': True, 'markers': 2, 'active': 2},
-        }, 'doctor')
-        last_line = next(line for line in with_parallel.splitlines() if 'Last-Session.md' in line)
-        threads_line = next(line for line in with_parallel.splitlines() if 'Threads.md' in line)
-        self.assertIn('Paralel oturum bildirimi açık', last_line)
-        self.assertIn('--last-session-chars 7000', last_line)
-        self.assertNotIn('companion-compact', last_line)
-        self.assertIn('companion-compact', threads_line)
-
-        # Parallel sessions OFF (negative control): Last-Session.md still recommends companion-compact.
-        without_parallel = entry.human_result({
-            'status': 'ok',
-            'companion_hygiene': base_hygiene,
-            'parallel_sessions': {'enabled': False, 'valid': True, 'markers': 0, 'active': 0},
-        }, 'doctor')
-        last_off = next(line for line in without_parallel.splitlines() if 'Last-Session.md' in line)
-        self.assertIn('companion-compact', last_off)
-        self.assertNotIn('--last-session-chars', last_off)
-
-        # Root and project Last-Session.md both over: one limit serves both, so both lines name the
-        # size that fits the larger file; the project line does not point at companion-compact.
-        both = dict(base_hygiene, over_limit=['Last-Session.md', 'projects/demo/Last-Session.md'], projects=[
-            {'directory': 'projects/demo', 'over_limit': ['Last-Session.md'],
-             'files': {'Last-Session.md': {'chars': 3500, 'limit': 3000, 'over_limit': True}}}])
-        text = entry.human_result({'status': 'ok', 'companion_hygiene': both,
-                                   'parallel_sessions': {'enabled': True, 'valid': True, 'active': 2}}, 'doctor')
-        lines = [line for line in text.splitlines() if 'Last-Session.md' in line and 'Hafıza hijyeni' in line]
-        self.assertEqual(len(lines), 2, text)
-        for line in lines:
+        # Root and project file both over: one limit serves both, so both lines name the size that fits the larger.
+        over = ['Last-Session.md', 'projects/demo/Last-Session.md']
+        projects = [{'directory': 'projects/demo', 'over_limit': ['Last-Session.md'],
+                     'files': {'Last-Session.md': size(3500, 3000)}}]
+        root, project = self.lines(files, over, projects, parallel_sessions=on)
+        for line in (root, project):
             self.assertIn('--last-session-chars 7000"', line)
-        self.assertIn('Sıkıştırmayı diğer oturumlar bittikten sonra yapın.', lines[0])
-        self.assertIn('ayrı bir arşiv notuna taşıyın; companion-compact bu proje dosyasını kapsamaz.', lines[1])
-        self.assertNotIn('Sıkıştırmayı', lines[1])
+        self.assertIn('Sıkıştırmayı diğer oturumlar bittikten sonra yapın.', root)
+        self.assertIn('ayrı bir arşiv notuna taşıyın; companion-compact bu proje dosyasını kapsamaz.', project)
+        self.assertNotIn('Sıkıştırmayı', project)
         # A root file past the 200000 cap cannot be fitted; the project line keeps its own fit.
-        huge = dict(both, files=dict(both['files'], **{'Last-Session.md': {'chars': 250000, 'limit': 3000}}))
-        text = entry.human_result({'status': 'ok', 'companion_hygiene': huge,
-                                   'parallel_sessions': {'enabled': True, 'valid': True, 'active': 2}}, 'doctor')
-        lines = [line for line in text.splitlines() if 'Last-Session.md' in line and 'Hafıza hijyeni' in line]
-        self.assertIn('sınır tavanını aşıyor', lines[0])
-        self.assertIn('--last-session-chars 4000"', lines[1])
+        root, project = self.lines({'Last-Session.md': size(250000, 3000)}, over, projects, parallel_sessions=on)
+        self.assertIn('sınır tavanını aşıyor', root)
+        self.assertIn('--last-session-chars 4000"', project)
+
+
+class StdoutContractTest(InstalledCase):
+    """Stdout carries only a successful result: a failure is a non-zero exit with its message on stderr."""
+
+    def test_a_usage_error_and_a_failed_command_leave_stdout_empty(self):
+        stray = self.root / 'not-installed'  # beyin.py itself fails there, before any command runs
+        stray.mkdir()
+        shutil.copyfile(self.vault / 'beyin.py', stray / 'beyin.py')
+        cases = (  # the parser of the CLI, the parser of the entry point, the command, the entry point
+            (self.vault, 2, ('recap', '--days', 'abc'), "argument --days: invalid int value: 'abc'"),
+            (self.vault, 2, ('update', '--no-such-flag'), 'unrecognized arguments: --no-such-flag'),
+            (self.vault, 1, ('recap', '--days', '0'), 'recap days must be 1..366 and limit must be 1..100'),
+            (stray, 1, ('doctor',), 'Kurulum ayarı eksik'))
+        before = snapshot(self.vault), snapshot(self.state)
+        for vault, code, args, message in cases:
+            for mode in ('--json', '--human'):
+                with self.subTest(args=args, mode=mode):
+                    done = self.beyin(*args, mode, code=code, vault=vault, process=True)
+                    self.assertEqual(done.stdout, '')
+                    self.assertIn(message, done.stderr)
+                    if mode == '--json':
+                        found = json.loads(done.stderr.strip().splitlines()[-1])
+                        self.assertEqual(found['error'], 'SystemExit' if code == 2 else 'ValueError')
+                        self.assertTrue(found['message'].startswith(message), found)
+            if code == 2:
+                self.assertEqual((snapshot(self.vault), snapshot(self.state)), before)
+
+
+class RedirectedOutputTest(InstalledCase):
+    """Output into a pipe or a file is UTF-8, whatever encoding the console has."""
+
+    def test_recap_preserves_turkish_emoji_and_source_in_cp1252_redirects(self):
+        source, summary = 'notes/Çığ 😀.md', 'İş tamamlandı; çığ ve şüphe 😀'
+        self.note(source, '# Kaynak\n')
+        self.beyin('receipt', '--event-id', 'utf8-recap', '--summary', summary, '--ref', source, process=True)
+        target, env = self.root / 'recap.txt', dict(self.env, PYTHONIOENCODING='cp1252:replace')
+        command = [sys.executable, str(self.vault / 'beyin.py'), 'recap', '--human']
+        for mode in ('pipe', 'file'):
+            with self.subTest(mode=mode), target.open('wb') as file:
+                done = subprocess.run(command, cwd=self.vault, env=env, timeout=60, stderr=subprocess.PIPE,
+                                      stdout=subprocess.PIPE if mode == 'pipe' else file)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                output = done.stdout if mode == 'pipe' else target.read_bytes()
+                self.assertIn(summary.encode('utf-8'), output)
+                self.assertIn(source.encode('utf-8'), output)
+
+    def bridge(self, project, harness, action, env):
+        args = ('bridge', '--harness', harness, '--project-root', project, action)
+        return self.beyin(*args, env=env, process=True).stdout
+
+    def test_bridge_management_reports_turkish_project_roots_in_cp1252_redirects(self):
+        project = self.root / 'Projelerim İş'
+        project.mkdir()
+        env = dict(self.env, PYTHONIOENCODING='cp1252')
+        for harness, action in (('claude', '--install'), ('opencode', '--print-config'),
+                                ('openbot', '--install'), ('openbot', '--uninstall')):
+            with self.subTest(harness=harness, action=action):
+                self.assertIn('Projelerim İş', self.bridge(project, harness, action, env))
+
+    @unittest.skipUnless(sys.platform == 'linux', 'only Linux keeps a folder name that is not UTF-8')
+    def test_bridge_reports_a_folder_name_that_is_not_utf8(self):
+        project = self.root / os.fsdecode(b'proje\xfe')
+        project.mkdir()
+        env = dict(self.env, LC_ALL='C')
+        env.pop('PYTHONIOENCODING')
+        for action in ('--print-config', '--install', '--uninstall'):
+            with self.subTest(action=action):
+                shown = self.bridge(project, 'openbot', action, env)
+                self.assertIn('proje\\udcfe', shown)
+                json.loads(shown)
+
+    def test_an_embedded_bridge_call_leaves_the_callers_stream_alone(self):
+        project, script = self.root / 'proje', self.root / 'embed.py'
+        project.mkdir()
+        script.write_text(
+            'import sys\n'
+            'sys.path.insert(0, sys.argv[1])\n'
+            'import beyin_v3_cli\n'
+            'beyin_v3_cli.main(["--vault", sys.argv[2], "--state", sys.argv[3], "bridge", "--harness", "claude",\n'
+            '                   "--project-root", sys.argv[4], "--print-config"], return_result=True)\n'
+            'sys.stderr.write(sys.stdout.encoding + "/" + sys.stdout.errors)\n', encoding='utf-8')
+        done = run_python(script, [self.vault / '.claude/scripts', self.vault, self.state, project], self.vault,
+                          dict(self.env, PYTHONIOENCODING='cp1254:replace'))
+        self.assertEqual(done.stderr.decode('utf-8'), 'cp1254/replace', done.stdout)
 
 
 # The installer pins a resolved absolute path; this is one another OS wrote into a synced vault (#249).
@@ -321,43 +351,24 @@ FOREIGN_PIN = ('/home/ada/.local/state/beyin-v3/ab12' if sys.platform == 'win32'
                chr(92).join(('C:', 'Users', 'ada', 'AppData', 'Local', 'beyin-v3', 'ab12')))
 
 
-def pin(vault, value):
-    path = vault / '.beyin-runtime.json'
-    data = json.loads(path.read_text(encoding='utf-8'))
-    data['state'] = value
-    path.write_text(json.dumps(data), encoding='utf-8')
-
-
 def codes(location):
     return [warning.split(':', 1)[0] for warning in location['warnings']]
 
 
-class CrossPlatformPinTest(unittest.TestCase):
+class CrossPlatformPinTest(InstalledCase):
     """A runtime pin from another OS (#249): beyin.py uses this machine's default state, a reinstall repins."""
 
-    def setUp(self):
-        tmp = ScratchDirectory(prefix='v3-entry-')
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name).resolve()
-        self.vault, self.state = self.root / 'vault', self.root / 'state'
-        self.vault.mkdir()
-        self.env = isolated_env(self.root / 'home')
-        installed = install(self.vault, self.state, self.env)
-        self.assertEqual(installed.returncode, 0, installed.stderr)
+    def location(self, **options):
+        return json.loads(self.beyin('doctor', **options).stdout)['state_location']
 
     def test_installed_entry_and_doctor_read_a_bom_runtime_pin(self):
         runtime = self.vault / '.beyin-runtime.json'
-        plain = run_python(self.vault / 'beyin.py', ['doctor'], self.vault, self.env)
-        self.assertEqual(plain.returncode, 0, plain.stderr)
-        location = json.loads(plain.stdout)['state_location']
-        self.assertEqual(Path(location['effective_state']).resolve(), self.state.resolve())
+        location = self.location()
+        self.assertEqual(Path(location['effective_state']).resolve(), self.state)
         self.assertEqual(location['pin_status'], 'present')
-
         bom_pin = b'\xef\xbb\xbf' + runtime.read_bytes()
         runtime.write_bytes(bom_pin)
-        doctor = run_python(self.vault / 'beyin.py', ['doctor'], self.vault, self.env)
-        self.assertEqual(doctor.returncode, 0, doctor.stderr)
-        self.assertEqual(json.loads(doctor.stdout)['state_location'], location)
+        self.assertEqual(self.location(), location)
         self.assertEqual(runtime.read_bytes(), bom_pin)
 
     def test_installed_adapters_register_with_a_bom_runtime_pin(self):
@@ -377,351 +388,199 @@ class CrossPlatformPinTest(unittest.TestCase):
             console.log(JSON.stringify(Object.keys(hooks).sort()))
         """
         # OpenCode loads the plugin as ESM, including on Node without syntax detection.
-        (self.vault / '.opencode/plugins/package.json').write_text('{"type":"module"}\n', encoding='utf-8')
+        self.note('.opencode/plugins/package.json', '{"type":"module"}\n')
         pin = self.vault / '.beyin-runtime.json'
-        config = pin.read_bytes()
-        bom = b'\xef\xbb\xbf'
-        paths = {
-            'opencode': '.opencode/plugins/beyin-v3.js',
-            'omp': '.omp/hooks/pre/beyin-v3.ts',
-            'pi': '.pi/extensions/beyin-v3.ts',
-        }
-        for harness, relative in paths.items():
+        config, bom = pin.read_bytes(), b'\xef\xbb\xbf'
+        for harness, relative in (('opencode', '.opencode/plugins/beyin-v3.js'), ('omp', '.omp/hooks/pre/beyin-v3.ts'),
+                                  ('pi', '.pi/extensions/beyin-v3.ts')):
             with self.subTest(harness=harness):
-                path = self.vault / relative
-                command = [node, '--input-type=module', '-e', driver, str(path), harness, str(self.vault)]
-                expected = None
-                for payload, absolute in (
-                        (config, True),
-                        (bom + config, True),
-                        (bom + b'{"state":"relative/state"}', False)):
+                plugin = str(self.vault / relative)
+                command = [node, '--input-type=module', '-e', driver, plugin, harness, str(self.vault)]
+                found = []
+                for payload in (config, bom + config, bom + b'{"state":"relative/state"}'):
                     pin.write_bytes(payload)
                     result = subprocess.run(command, cwd=self.vault, env=self.env, capture_output=True, timeout=30)
-                    if path.suffix == '.ts' and b'ERR_UNKNOWN_FILE_EXTENSION' in result.stderr:
+                    if relative.endswith('.ts') and b'ERR_UNKNOWN_FILE_EXTENSION' in result.stderr:
                         self.skipTest('node cannot import the installed TypeScript extension')
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    hooks = json.loads(result.stdout)
-                    if expected is None:
-                        self.assertTrue(hooks)
-                        expected = hooks
-                    else:
-                        self.assertEqual(hooks, expected if absolute else [])
+                    found.append(json.loads(result.stdout))
                     self.assertEqual(pin.read_bytes(), payload)
+                self.assertTrue(found[0])
+                self.assertEqual(found[1:], [found[0], []])
 
     def test_foreign_pin_reads_the_default_state_and_doctor_names_it(self):
-        pin(self.vault, FOREIGN_PIN)
+        advice = 'iki işletim sistemi kullanıyorsa'  # #1768: a repin takes a shared vault away from the other system
+        self.assertNotIn(advice, self.beyin('doctor', '--human').stdout)
+        self.pin(FOREIGN_PIN)
         elsewhere = self.root / 'elsewhere'
         elsewhere.mkdir()
         for cwd in (self.vault, elsewhere):
-            doctor = run_python(self.vault / 'beyin.py', ['doctor'], cwd, self.env)
-            self.assertEqual(doctor.returncode, 0, doctor.stderr)
-            location = json.loads(doctor.stdout)['state_location']
+            location = self.location(cwd=cwd)
             self.assertIn('pinned_state_not_absolute', codes(location))
             # This machine's default state lives under the isolated home, not under the working directory.
-            effective = Path(location['effective_state'])
-            self.assertIn(self.root / 'home', effective.parents)
-        synced = run_python(self.vault / 'beyin.py', ['sync'], elsewhere, self.env)
-        self.assertEqual(synced.returncode, 0, synced.stderr)
+            self.assertIn(self.home, Path(location['effective_state']).parents)
+        self.beyin('sync', cwd=elsewhere, process=True)
         # Read as a relative path the pin used to become a state directory under the working directory.
         self.assertEqual(list(elsewhere.iterdir()), [])
-        human = run_python(self.vault / 'beyin.py', ['doctor', '--human'], elsewhere, self.env)
-        self.assertEqual(human.returncode, 0, human.stderr)
-        self.assertIn('mutlak bir yol değil', human.stdout.decode('utf-8'))
+        human = self.beyin('doctor', '--human', cwd=elsewhere)
+        self.assertIn('mutlak bir yol değil', human.stdout)
+        line, = [row for row in human.stdout.splitlines() if 'hook-reconcile' in row]
+        self.assertIn(advice, line)
+        self.assertIn('MULTI-MACHINE.md', line)
+        self.assertIn('--state', human.stderr)
+        self.assertIn(advice, entry.update_conflict_text('Unmanaged file conflict .beyin-runtime.json'))
+        self.assertNotIn(advice, entry.update_conflict_text('Unmanaged file conflict .claude/scripts/notlarim.py'))
 
     def test_every_command_says_it_on_stderr_and_stdout_stays_the_result(self):
         # #205: the fallback was visible only in doctor; sync, context and receipt changed state silently.
-        valid = run_python(self.vault / 'beyin.py', ['sync'], self.vault, self.env)
-        self.assertEqual(valid.returncode, 0, valid.stderr)
-        self.assertNotIn(b'.beyin-runtime.json', valid.stderr, 'a usable pin adds nothing')
-        pin(self.vault, FOREIGN_PIN)
+        self.assertNotIn('.beyin-runtime.json', self.beyin('sync').stderr, 'a usable pin adds nothing')
+        self.pin(FOREIGN_PIN)
         for argv in (['sync'], ['context', 'nebula'], ['sync', '--human']):
             with self.subTest(argv=argv):
-                done = run_python(self.vault / 'beyin.py', argv, self.vault, self.env)
-                self.assertEqual(done.returncode, 0, done.stderr)
-                stderr = done.stderr.decode('utf-8')
-                self.assertEqual(stderr.count('\n'), 1, stderr)
-                self.assertIn('mutlak bir yol değil', stderr)
-                self.assertIn('install_v3.py', stderr)
-                self.assertNotIn(b'mutlak bir yol degil', done.stdout)
+                done = self.beyin(*argv)
+                self.assertEqual(done.stderr.count('\n'), 1, done.stderr)
+                self.assertIn('mutlak bir yol değil', done.stderr)
+                self.assertIn('install_v3.py', done.stderr)
+                self.assertNotIn('mutlak bir yol değil', done.stdout)
                 if '--human' not in argv:
                     json.loads(done.stdout)  # the JSON contract holds
 
     def test_explicit_state_is_used_and_the_foreign_pin_is_not_mentioned(self):
         # #1769: --state chooses the folder for this run, so there is no fallback to warn about.
-        pin(self.vault, FOREIGN_PIN)
+        self.pin(FOREIGN_PIN)
         before = (self.vault / '.beyin-runtime.json').read_bytes()
         chosen = self.root / 'secilen-state'
-        for args in (['--state', str(chosen)], [f'--state={chosen}']):
-            for command in (['init'], ['sync'], ['recover']):
+        for args in (['--state', chosen], [f'--state={chosen}']):
+            for command in ('init', 'sync', 'recover'):
                 with self.subTest(args=args, command=command):
-                    done = run_python(self.vault / 'beyin.py', [*args, *command], self.vault, self.env)
-                    self.assertEqual((done.returncode, done.stderr), (0, b''))
-        started = run_python(self.vault / 'beyin.py', ['--state', str(chosen), 'init'], self.vault, self.env)
-        self.assertEqual(json.loads(started.stdout)['state'], str(chosen))
+                    done = self.beyin(*args, command, process=len(args) == 2)
+                    self.assertEqual(done.stderr, '')
+                    if command == 'init':
+                        self.assertEqual(json.loads(done.stdout)['state'], str(chosen))
         self.assertEqual((self.vault / '.beyin-runtime.json').read_bytes(), before)
-        self.assertEqual(list((self.root / 'home').rglob('beyin-v3')), [], 'the default state folder is not touched')
-
-    def test_messages_do_not_send_a_shared_vault_to_the_installer_or_reconcile(self):
-        # #1768: each of these named only the step that takes the vault away from the other system.
-        advice = 'iki işletim sistemi kullanıyorsa'
-        clean = run_python(self.vault / 'beyin.py', ['doctor', '--human'], self.vault, self.env)
-        self.assertNotIn(advice, clean.stdout.decode('utf-8'))
-        pin(self.vault, FOREIGN_PIN)
-        doctor = run_python(self.vault / 'beyin.py', ['doctor', '--human'], self.vault, self.env)
-        (line,) = [row for row in doctor.stdout.decode('utf-8').splitlines() if 'hook-reconcile' in row]
-        self.assertIn(advice, line)
-        self.assertIn('MULTI-MACHINE.md', line)
-        self.assertIn('--state', doctor.stderr.decode('utf-8'))
-        spec = importlib.util.spec_from_file_location('v3_entry_shared_vault', ROOT / 'scripts/beyin_entry.py')
-        entry = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(entry)
-        self.assertIn(advice, entry.update_conflict_text('Unmanaged file conflict .beyin-runtime.json'))
-        self.assertNotIn(advice, entry.update_conflict_text('Unmanaged file conflict .claude/scripts/notlarim.py'))
+        self.assertEqual(list(self.home.rglob('beyin-v3')), [], 'the default state folder is not touched')
 
     @unittest.skipIf(sys.platform == 'win32', 'a colon is not a valid Windows path character')
     def test_absolute_posix_pin_with_colon_and_backslash_is_used_as_is(self):
-        vault, state = self.root / 'other-vault', self.root / ('st:a' + chr(92) + 'te')
-        vault.mkdir()
-        installed = install(vault, state, self.env)
-        self.assertEqual(installed.returncode, 0, installed.stderr)
-        doctor = run_python(vault / 'beyin.py', ['doctor'], vault, self.env)
-        self.assertEqual(doctor.returncode, 0, doctor.stderr)
-        location = json.loads(doctor.stdout)['state_location']
-        self.assertEqual(location['effective_state'], str(state))
-        self.assertEqual(location['warnings'], [])
+        vault, state = self.installed('other-vault', 'st:a' + chr(92) + 'te')
+        location = self.location(vault=vault)
+        self.assertEqual((location['effective_state'], location['warnings']), (str(state), []))
 
     def test_reinstall_replaces_a_foreign_pin_and_keeps_protecting_an_edited_one(self):
-        pin(self.vault, FOREIGN_PIN)
-        installed = install(self.vault, self.state, self.env)
+        self.pin(FOREIGN_PIN)
+        installed = install_here(self.vault, self.state, self.env, '--version', '3.0.0')
         self.assertEqual(installed.returncode, 0, installed.stderr)
         runtime = json.loads((self.vault / '.beyin-runtime.json').read_text(encoding='utf-8'))
-        self.assertEqual(runtime['state'], str(self.state.resolve()))
-        pin(self.vault, str(self.root / 'moved-state'))
-        refused = install(self.vault, self.state, self.env)
+        self.assertEqual(runtime['state'], str(self.state))
+        self.pin(str(self.root / 'moved-state'))
+        refused = install_here(self.vault, self.state, self.env, '--version', '3.0.0')
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn('Reinstall conflict: managed file changed .beyin-runtime.json', refused.stderr.decode('utf-8'))
 
+    @unittest.skipUnless(sys.platform == 'win32', 'The regression is Windows user-profile path portability')
     def test_same_os_foreign_user_pin_uses_this_machine_default_state(self):
-        if sys.platform != 'win32':
-            self.skipTest('The regression is Windows user-profile path portability')
         expected = Path(self.env['LOCALAPPDATA']) / 'beyin-v3' / hashlib.sha256(
             str(self.vault.resolve()).encode()).hexdigest()[:16]
-        foreign = Path('C:/Users/foreign-user/AppData/Local/beyin-v3') / expected.name
-        pin(self.vault, str(foreign))
-        doctor = run_python(self.vault / 'beyin.py', ['doctor'], self.vault, self.env)
-        self.assertEqual(doctor.returncode, 0, doctor.stderr)
-        location = json.loads(doctor.stdout)['state_location']
+        self.pin(str(Path('C:/Users/foreign-user/AppData/Local/beyin-v3') / expected.name))
+        location = self.location()
         self.assertEqual(Path(location['effective_state']).resolve(), expected.resolve())
         self.assertIn('effective_state_differs', codes(location))
 
     def test_resolve_state_across_linux_macos_and_windows(self):
-        spec = importlib.util.spec_from_file_location('v3_cli_entry_test', ROOT / 'scripts/beyin_v3.py')
-        cli = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cli)
+        cli = load('v3_cli_entry_test', 'scripts/beyin_v3.py')
         expected = cli.default_state(self.vault).resolve()
-        key = expected.name
-
-        # Foreign Windows pin
-        win_pin = Path(r"C:\Users\other\AppData\Local\beyin-v3") / key
-        self.assertEqual(cli.resolve_state(self.vault, win_pin), expected)
-
-        # Foreign Linux pin
-        linux_pin = Path(f"/home/other/.local/state/beyin-v3/{key}")
-        self.assertEqual(cli.resolve_state(self.vault, linux_pin), expected)
-
-        # Foreign macOS pin
-        mac_pin = Path(f"/Users/other/Library/Application Support/beyin-v3/{key}")
-        self.assertEqual(cli.resolve_state(self.vault, mac_pin), expected)
-
-        # Explicit custom state is preserved
-        custom = (self.root / "custom-state").resolve()
-        self.assertEqual(cli.resolve_state(self.vault, custom), custom)
-        changed_key = 'fedcba9876543210'
-        self.assertEqual(cli.resolve_state(self.vault, Path('/home/foreign/.local/state/beyin-v3/' + changed_key)), expected)
-        custom_layout = self.root.resolve() / 'state/beyin-v3' / expected.name
-        self.assertEqual(cli.resolve_state(self.vault, custom_layout), custom_layout)
-        previous_local = expected.parent / changed_key
-        self.assertEqual(cli.resolve_state(self.vault, previous_local), previous_local)
+        key, changed_key = expected.name, 'fedcba9876543210'
+        for foreign in (Path(r'C:\Users\other\AppData\Local\beyin-v3') / key,
+                        Path(f'/home/other/.local/state/beyin-v3/{key}'),
+                        Path(f'/Users/other/Library/Application Support/beyin-v3/{key}'),
+                        Path('/home/foreign/.local/state/beyin-v3/' + changed_key)):
+            with self.subTest(foreign=foreign):
+                self.assertEqual(cli.resolve_state(self.vault, foreign), expected)
+        for kept in (self.root / 'custom-state', self.root / 'state/beyin-v3' / key, expected.parent / changed_key):
+            with self.subTest(kept=kept):
+                self.assertEqual(cli.resolve_state(self.vault, kept), kept)
 
     def test_only_the_pin_may_differ(self):
-        spec = importlib.util.spec_from_file_location('install_v3_cross_pin', ROOT / 'scripts/install_v3.py')
-        installer = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(installer)
-        baseline = json.dumps({'state': str(self.state.resolve()), 'schema': 1}).encode()
-        def same(data):
-            return installer.semantic_unchanged('.beyin-runtime.json', baseline, json.dumps(data).encode(), [])
-        self.assertTrue(same({'state': FOREIGN_PIN, 'schema': 1}))
-        self.assertFalse(same({'state': FOREIGN_PIN, 'schema': 2}))
-        self.assertFalse(same({'state': FOREIGN_PIN, 'schema': 1, 'extra': True}))
-        self.assertFalse(same({'state': str(self.root / 'moved-state'), 'schema': 1}))
-        self.assertFalse(same({'schema': 1}))
-
-    def test_windows_runtime_env_includes_systemdrive_and_programdata(self):
-        from v3_package_helpers import windows_runtime_env
-        if sys.platform != 'win32':
-            self.skipTest('Windows-specific test')
-        env = windows_runtime_env()
-        for key in ('SystemDrive', 'ProgramData'):
-            if key in os.environ:
-                self.assertIn(key, env)
+        installer = load('install_v3_cross_pin', 'scripts/install_v3.py')
+        name, moved = '.beyin-runtime.json', str(self.root / 'moved-state')
+        baseline = json.dumps({'state': str(self.state), 'schema': 1}).encode()
+        for data, same in (({'state': FOREIGN_PIN, 'schema': 1}, True), ({'state': FOREIGN_PIN, 'schema': 2}, False),
+                           ({'state': FOREIGN_PIN, 'schema': 1, 'extra': True}, False),
+                           ({'state': moved, 'schema': 1}, False), ({'schema': 1}, False)):
+            with self.subTest(data=data):
+                self.assertIs(installer.semantic_unchanged(name, baseline, json.dumps(data).encode(), []), same)
 
 
-class DoctorEnvOverridesTest(unittest.TestCase):
-    """Issue #961: doctor reports allowlisted BEYIN_V3_* env toggles safely and concisely."""
+class DoctorEnvOverridesTest(InstalledCase):
+    """#961: doctor reports the allowlisted BEYIN_V3_* variables, and nothing else of the environment."""
 
-    def setUp(self):
-        tmp = ScratchDirectory(prefix='v3-entry-')
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name).resolve()
-        self.vault, self.state = self.root / 'vault', self.root / 'state'
-        self.vault.mkdir()
-        install_env = isolated_env(self.root / 'home')
-        installed = install(self.vault, self.state, install_env)
-        self.assertEqual(installed.returncode, 0, installed.stderr)
-        # isolated_env sets BEYIN_V3_NO_SPAWN=1; strip all BEYIN_V3_* so each test controls overrides explicitly.
-        self.clean_env = {k: v for k, v in install_env.items() if not k.upper().startswith('BEYIN_V3_')}
-        self.clean_env['BEYIN_UPDATES_OFF'] = '1'
+    LINE = 'Ortam ayarları (bilgi): '
 
-    def _load_module(self, name, path):
-        spec = importlib.util.spec_from_file_location(name, path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
+    def reported(self, **extra):
+        """env_overrides and the raw JSON, then the human line about them and the whole human text."""
+        env = {k: v for k, v in self.env.items() if not k.upper().startswith('BEYIN_V3_')}
+        env.update(extra, BEYIN_UPDATES_OFF='1')
+        raw, text = self.beyin('doctor', '--json', env=env).stdout, self.beyin('doctor', '--human', env=env).stdout
+        lines = [line for line in text.splitlines() if line.startswith(self.LINE)]
+        self.assertLessEqual(len(lines), 1, text)
+        return json.loads(raw)['env_overrides'], raw, ''.join(lines), text
 
     def test_doctor_reports_active_env_overrides_in_json_and_human(self):
-        env = dict(self.clean_env,
-                   BEYIN_V3_RECEIPT_REMINDER='context',
-                   BEYIN_V3_ABSTAIN_COVERAGE='0.6')
-        machine = run_python(self.vault / 'beyin.py', ['doctor', '--json'], self.vault, env)
-        self.assertEqual(machine.returncode, 0, machine.stderr)
-        data = json.loads(machine.stdout.decode('utf-8'))
-        self.assertEqual(data['env_overrides'], {
-            'BEYIN_V3_RECEIPT_REMINDER': 'context',
-            'BEYIN_V3_ABSTAIN_COVERAGE': '0.6',
-        })
-        self.assertEqual(data['status'], 'never_seen')
-
-        human = run_python(self.vault / 'beyin.py', ['doctor', '--human'], self.vault, env)
-        self.assertEqual(human.returncode, 0, human.stderr)
-        text = human.stdout.decode('utf-8')
-        env_lines = [line for line in text.splitlines() if line.startswith('Ortam ayarları (bilgi): ')]
-        self.assertEqual(len(env_lines), 1, text)
-        self.assertIn('bunlar bu komutun ortamı', env_lines[0])
-        self.assertIn('kanca ortamı farklı olabilir', env_lines[0])
-        self.assertIn('RECEIPT_REMINDER=context', env_lines[0])
-        self.assertIn('ABSTAIN_COVERAGE=0.6', env_lines[0])
-
-    def test_doctor_omits_human_env_line_and_returns_empty_dict_when_unset(self):
-        env = dict(self.clean_env, BEYIN_V3_SKIP='')
-        machine = run_python(self.vault / 'beyin.py', ['doctor', '--json'], self.vault, env)
-        self.assertEqual(machine.returncode, 0, machine.stderr)
-        data = json.loads(machine.stdout.decode('utf-8'))
-        self.assertEqual(data['env_overrides'], {})
-
-        human = run_python(self.vault / 'beyin.py', ['doctor', '--human'], self.vault, env)
-        self.assertEqual(human.returncode, 0, human.stderr)
-        self.assertNotIn('Ortam ayarları (bilgi): ', human.stdout.decode('utf-8'))
-
-        entry = self._load_module('v3_entry_env_empty', ROOT / 'scripts/beyin_entry.py')
-        self.assertEqual(
-            entry.human_result({'status': 'never_seen', 'env_overrides': {}}, 'doctor'),
-            entry.human_result({'status': 'never_seen'}, 'doctor'),
-        )
+        active = {'BEYIN_V3_RECEIPT_REMINDER': 'context', 'BEYIN_V3_ABSTAIN_COVERAGE': '0.6'}
+        overrides, raw, line, _ = self.reported(**active)
+        self.assertEqual(overrides, active)
+        self.assertEqual(json.loads(raw)['status'], 'never_seen')
+        for part in ('bunlar bu komutun ortamı', 'kanca ortamı farklı olabilir', 'RECEIPT_REMINDER=context',
+                     'ABSTAIN_COVERAGE=0.6'):
+            self.assertIn(part, line)
+        overrides, _, line, _ = self.reported(BEYIN_V3_SKIP='')
+        self.assertEqual((overrides, line), ({}, ''))
+        self.assertEqual(entry.human_result({'status': 'never_seen', 'env_overrides': {}}, 'doctor'),
+                         entry.human_result({'status': 'never_seen'}, 'doctor'))
 
     def test_doctor_env_overrides_strict_allowlist_blocks_unknown_and_secret_vars(self):
-        env = dict(self.clean_env,
-                   BEYIN_V3_SKIP='1',
-                   BEYIN_V3_SECRET_TOKEN='xyz-secret-value',
-                   BEYIN_V3_SESSION_ID='synthetic-session-id-999',
-                   BEYIN_INGEST_TOKEN='synthetic-ingest-secret',
-                   TYPESAFE_API_KEY='synthetic-api-secret')
-        machine = run_python(self.vault / 'beyin.py', ['doctor', '--json'], self.vault, env)
-        self.assertEqual(machine.returncode, 0, machine.stderr)
-        stdout_json = machine.stdout.decode('utf-8')
-        data = json.loads(stdout_json)
-        self.assertEqual(data['env_overrides'], {'BEYIN_V3_SKIP': '1'})
-        for forbidden in ('BEYIN_V3_SECRET_TOKEN', 'xyz-secret-value',
-                          'BEYIN_V3_SESSION_ID', 'synthetic-session-id-999',
+        overrides, raw, line, text = self.reported(
+            BEYIN_V3_SKIP='1', BEYIN_V3_SECRET_TOKEN='xyz-secret-value', BEYIN_V3_SESSION_ID='synthetic-session-id-999',
+            BEYIN_INGEST_TOKEN='synthetic-ingest-secret', TYPESAFE_API_KEY='synthetic-api-secret')
+        self.assertEqual(overrides, {'BEYIN_V3_SKIP': '1'})
+        self.assertIn('SKIP=1', line)
+        for forbidden in ('SECRET_TOKEN', 'xyz-secret-value', 'V3_SESSION_ID', 'synthetic-session-id-999',
                           'synthetic-ingest-secret', 'synthetic-api-secret'):
-            self.assertNotIn(forbidden, stdout_json)
-
-        human = run_python(self.vault / 'beyin.py', ['doctor', '--human'], self.vault, env)
-        self.assertEqual(human.returncode, 0, human.stderr)
-        human_text = human.stdout.decode('utf-8')
-        self.assertIn('SKIP=1', human_text)
-        for forbidden in ('SECRET_TOKEN', 'xyz-secret-value',
-                          'SESSION_ID', 'synthetic-session-id-999',
-                          'synthetic-ingest-secret', 'synthetic-api-secret'):
-            self.assertNotIn(forbidden, human_text)
+            self.assertNotIn(forbidden, raw)
+            self.assertNotIn(forbidden.removeprefix('V3_'), text)
 
     def test_doctor_env_overrides_sanitizes_control_chars_newlines_bidi_and_bounds_length(self):
-        env = dict(self.clean_env,
-                   BEYIN_V3_RECEIPT_REMINDER='context\nINJECTED_LINE\r\n',
-                   BEYIN_V3_ABSTAIN_COVERAGE='\x1b[31m0.6\x07\u202e',
-                   BEYIN_V3_INTERNAL='x' * 120)
-        machine = run_python(self.vault / 'beyin.py', ['doctor', '--json'], self.vault, env)
-        self.assertEqual(machine.returncode, 0, machine.stderr)
-        overrides = json.loads(machine.stdout.decode('utf-8'))['env_overrides']
-        self.assertEqual(overrides['BEYIN_V3_RECEIPT_REMINDER'], 'context INJECTED_LINE')
-        self.assertEqual(overrides['BEYIN_V3_ABSTAIN_COVERAGE'], '[31m0.6')
-        self.assertEqual(len(overrides['BEYIN_V3_INTERNAL']), 64)
-        self.assertTrue(overrides['BEYIN_V3_INTERNAL'].endswith('...'))
-        for value in overrides.values():
-            self.assertLessEqual(len(value), 64)
-            for bad in ('\n', '\r', '\x1b', '\x07', '\u202e'):
-                self.assertNotIn(bad, value)
-
-        human = run_python(self.vault / 'beyin.py', ['doctor', '--human'], self.vault, env)
-        self.assertEqual(human.returncode, 0, human.stderr)
-        text = human.stdout.decode('utf-8')
-        env_lines = [line for line in text.splitlines() if line.startswith('Ortam ayarları (bilgi): ')]
-        self.assertEqual(len(env_lines), 1, text)
-        self.assertIn('INJECTED_LINE', env_lines[0])
-        self.assertNotIn('INJECTED_LINE', '\n'.join(line for line in text.splitlines() if not line.startswith('Ortam ayarları (bilgi): ')))
+        overrides, _, line, text = self.reported(
+            BEYIN_V3_RECEIPT_REMINDER='context\nINJECTED_LINE\r\n', BEYIN_V3_ABSTAIN_COVERAGE='\x1b[31m0.6\x07\u202e',
+            BEYIN_V3_INTERNAL='x' * 120)
+        self.assertEqual(overrides, {'BEYIN_V3_RECEIPT_REMINDER': 'context INJECTED_LINE',
+                                     'BEYIN_V3_ABSTAIN_COVERAGE': '[31m0.6', 'BEYIN_V3_INTERNAL': 'x' * 61 + '...'})
+        self.assertIn('INJECTED_LINE', line)
+        self.assertEqual(text.count('INJECTED_LINE'), line.count('INJECTED_LINE'))
         for bad in ('\x1b', '\x07', '\u202e'):
             self.assertNotIn(bad, text)
 
-        # In-process checks for NUL/control-only values and defensive human_result sanitization.
-        cli = self._load_module('v3_cli_env_sanitize', ROOT / 'scripts/beyin_v3.py')
+        cli = load('v3_cli_env_sanitize', 'scripts/beyin_v3.py')
         self.assertEqual(cli.read_env_overrides({'BEYIN_V3_INTERNAL': '\x00\x1b\n\r\t'}), {'BEYIN_V3_INTERNAL': '?'})
-        entry = self._load_module('v3_entry_env_sanitize', ROOT / 'scripts/beyin_entry.py')
-        rendered = entry.human_result(
-            {'status': 'never_seen', 'env_overrides': {'BEYIN_V3_SKIP': '1\nRAW_INJECT\r\n' + 'z' * 80}},
-            'doctor',
-        )
-        rendered_env_lines = [line for line in rendered.splitlines() if line.startswith('Ortam ayarları (bilgi): ')]
-        self.assertEqual(len(rendered_env_lines), 1, rendered)
-        self.assertNotIn('RAW_INJECT', '\n'.join(line for line in rendered.splitlines() if not line.startswith('Ortam ayarları (bilgi): ')))
-        self.assertIn('...', rendered_env_lines[0])
+        # The human text does not trust the report it is given.
+        rendered = entry.human_result({'status': 'never_seen', 'env_overrides': {
+            'BEYIN_V3_SKIP': '1\nRAW_INJECT\r\n' + 'z' * 80}}, 'doctor').splitlines()
+        line, = [line for line in rendered if line.startswith(self.LINE)]
+        self.assertIn('...', line)
+        self.assertNotIn('RAW_INJECT', '\n'.join(row for row in rendered if row != line))
 
 
-class LeadingGlobalOptionsTest(unittest.TestCase):
-    """Leading global options (--vault, --state, --json, --human) preserve subcommand detection (#955)."""
+class LeadingGlobalOptionsTest(InstalledCase):
+    """--vault, --state, --json and --human before the command (#955, #1769)."""
 
-    @classmethod
-    def setUpClass(cls):
-        tmp = ScratchDirectory(prefix='v3-entry-')
-        cls.addClassCleanup(tmp.cleanup)
-        cls.root = Path(tmp.name).resolve()
-        cls.vault = cls.root / 'vault'
-        cls.state = cls.root / 'state'
-        cls.vault.mkdir()
-        cls.env = dict(isolated_env(cls.root / 'home'), BEYIN_UPDATES_OFF='1')
-        installed = install(cls.vault, cls.state, cls.env)
-        if installed.returncode != 0:
-            raise AssertionError(installed.stderr.decode('utf-8', errors='replace'))
+    def setUp(self):
+        super().setUp()
+        self.env['BEYIN_UPDATES_OFF'] = '1'
 
-    def run_entry(self, *args, payload=None):
-        return run_python(self.vault / 'beyin.py', list(args), self.vault, self.env, payload=payload)
-
-    def load_entry_module(self, name):
-        spec = importlib.util.spec_from_file_location(name, ROOT / 'scripts/beyin_entry.py')
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
+    def error(self, *args, code=1, **options):
+        return json.loads(self.beyin(*args, code=code, **options).stderr)['message']
 
     def test_leading_scan_skips_leading_global_options(self):
-        entry = self.load_entry_module('v3_entry_leading_scan')
         cases = (
             ([], None),
             (['doctor'], 'doctor'),
@@ -749,318 +608,216 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
             with self.subTest(argv=argv):
                 self.assertEqual(entry._scan_leading_argv(argv)[0], expected)
 
-    def test_vault_before_doctor_matches_direct_human_output(self):
-        direct = self.run_entry('doctor', '--human')
-        self.assertEqual(direct.returncode, 0, direct.stderr)
-        expected = direct.stdout.decode('utf-8')
-        self.assertNotIn('İşlem sonucu:', expected)
-        self.assertIn('Beyin 3.0.0', expected)
-
-        for args in (
-            ('--vault', str(self.vault), 'doctor', '--human'),
-            (f'--vault={self.vault}', 'doctor', '--human'),
-            ('--vault', str(self.vault), '--human', 'doctor'),
-            ('--human', '--vault', str(self.vault), 'doctor'),
-        ):
-            with self.subTest(args=args):
-                res = self.run_entry(*args)
-                self.assertEqual(res.returncode, 0, res.stderr)
-                text = res.stdout.decode('utf-8')
-                self.assertEqual(text, expected)
-                self.assertNotIn('İşlem sonucu:', text)
-
-    def test_vault_and_state_before_triage_produces_full_human_report(self):
-        direct = self.run_entry('triage', '--human')
-        self.assertEqual(direct.returncode, 0, direct.stderr)
-        direct_text = direct.stdout.decode('utf-8')
-        self.assertIn('=== Ikinci Beyin Sindirim ve Durum Raporu (Triage) ===', direct_text)
-
-        for args in (
-            ('--vault', str(self.vault), '--state', str(self.state), 'triage', '--human'),
-            (f'--vault={self.vault}', f'--state={self.state}', 'triage', '--human'),
-        ):
-            with self.subTest(args=args):
-                res = self.run_entry(*args)
-                self.assertEqual(res.returncode, 0, res.stderr)
-                text = res.stdout.decode('utf-8')
-                self.assertIn('=== Ikinci Beyin Sindirim ve Durum Raporu (Triage) ===', text)
-                self.assertNotIn('İşlem sonucu:', text)
-                self.assertEqual(text, direct_text)
+    def test_a_report_is_the_same_with_the_options_in_front(self):
+        vault, state = ('--vault', self.vault), ('--state', self.state)
+        joined = f'--vault={self.vault}', f'--state={self.state}'
+        doctor = ((*vault, 'doctor', '--human'), (joined[0], 'doctor', '--human'), (*vault, '--human', 'doctor'),
+                  ('--human', *vault, 'doctor'), (*vault, '--human'))  # doctor is the default
+        triage = ((*vault, *state, 'triage', '--human'), (*joined, 'triage', '--human'))
+        for command, title, spellings in (('doctor', 'Beyin 3.0.0', doctor),
+                                          ('triage', '=== Ikinci Beyin Sindirim ve Durum Raporu (Triage) ===', triage)):
+            expected = self.beyin(command, '--human', process=command == 'triage').stdout
+            self.assertIn(title, expected)
+            self.assertNotIn('İşlem sonucu:', expected)
+            for args in spellings:
+                with self.subTest(args=args):
+                    self.assertEqual(self.beyin(*args).stdout, expected)
+        for args in (vault, joined[:1], (*vault, *state)):
+            with self.subTest(mode='json', args=args):
+                self.assertEqual(json.loads(self.beyin(*args).stdout)['status'], 'never_seen')
+        self.assertIn('--vault VAULT', self.beyin(*vault, '--help', '--tum').stdout)
+        # Without its value --vault does not take the default command for one.
+        self.assertIn('expected one argument', self.beyin('--vault', code=2).stderr)
 
     def test_vault_before_note_commands_preserves_json_contract(self):
-        source = 'notes/LeadingOpt.md'
-        create_req = {'source': source, 'expected_sha256': None, 'content': '# Leading Option Test\n'}
-
-        edited = self.run_entry('--vault', str(self.vault), 'note-edit', '--human', '--file', '-', payload=create_req)
-        self.assertEqual(edited.returncode, 0, edited.stdout + edited.stderr)
-        edit_data = json.loads(edited.stdout.decode('utf-8'))
-        self.assertEqual(edit_data['status'], 'written')
-        self.assertEqual(edit_data['source'], source)
-
-        for args in (
-            ('--vault', str(self.vault), 'note-read', source, '--human'),
-            (f'--vault={self.vault}', '--human', 'note-read', source),
-            ('--vault', str(self.vault), '--state', str(self.state), 'note-read', source, '--human'),
-        ):
+        source, content = 'notes/LeadingOpt.md', '# Leading Option Test\n'
+        vault, state = ('--vault', self.vault), ('--state', self.state)
+        edited = json.loads(self.beyin(*vault, 'note-edit', '--human', '--file', '-', process=True, payload={
+            'source': source, 'expected_sha256': None, 'content': content}).stdout)
+        self.assertEqual((edited['status'], edited['source']), ('written', source))
+        for args in ((*vault, 'note-read', source, '--human'),
+                     (f'--vault={self.vault}', '--human', 'note-read', source),
+                     (*vault, *state, 'note-read', source, '--human')):
             with self.subTest(args=args):
-                read = self.run_entry(*args)
-                self.assertEqual(read.returncode, 0, read.stdout + read.stderr)
-                read_data = json.loads(read.stdout.decode('utf-8'))
-                self.assertTrue(read_data['exists'])
-                self.assertEqual(read_data['content'], create_req['content'])
+                read = json.loads(self.beyin(*args, process=args[0] == '--vault').stdout)
+                self.assertEqual((read['exists'], read['content']), (True, content))
+        # Their errors stay JSON on stdout as well.
+        missing = self.root / 'yok.json'
+        for args, code, status in ((('note-read', '--human'), 64, 'usage_error'),
+                                   (('homepage-create', '--file', missing, '--human'), 1, 'error')):
+            with self.subTest(args=args):
+                done = self.beyin(*vault, *args, code=code, process=True)
+                self.assertEqual((json.loads(done.stdout)['status'], done.stderr), (status, ''))
 
-        # Usage error on note-read with leading --vault and --human stays JSON on stdout (exit 64).
-        usage = self.run_entry('--vault', str(self.vault), 'note-read', '--human')
-        self.assertEqual(usage.returncode, 64, usage.stdout + usage.stderr)
-        self.assertEqual(usage.stderr, b'')
-        self.assertEqual(json.loads(usage.stdout.decode('utf-8'))['status'], 'usage_error')
+    def test_note_commands_answer_in_json_in_a_terminal_too(self):
+        def terminal():
+            sys.stdout.isatty = lambda: True
 
-        # homepage-create also keeps its JSON contract when --vault precedes it with --human.
-        missing_req = self.root / 'missing-homepage-req.json'
-        hp = self.run_entry('--vault', str(self.vault), 'homepage-create', '--file', str(missing_req), '--human')
-        self.assertEqual(hp.returncode, 1, hp.stdout + hp.stderr)
-        self.assertEqual(hp.stderr, b'')
-        self.assertEqual(json.loads(hp.stdout.decode('utf-8'))['status'], 'error')
+        def answer(*args):
+            done = self.beyin('--vault', self.vault, *args, prepare=terminal)
+            self.assertEqual(done.stderr, '')
+            return json.loads(done.stdout)
 
-    def test_vault_before_note_read_preserves_json_when_stdout_is_tty(self):
-        note_path = self.vault / 'notes' / 'TtyRead.md'
-        note_path.parent.mkdir(parents=True, exist_ok=True)
-        note_path.write_bytes(b'# TTY Note\n')
-
-        entry = self.load_entry_module('v3_entry_tty_note_read')
-        out, err = io.StringIO(), io.StringIO()
-        original_path = sys.path[:]
-        try:
-            with patch.object(entry, '__file__', str(self.vault / 'beyin.py')), \
-                 patch.object(sys, 'stdout', out), patch.object(sys, 'stderr', err), \
-                 patch.object(out, 'isatty', return_value=True), \
-                 patch.dict(os.environ, self.env, clear=False), \
-                 patch.dict(sys.modules):  # the installed modules leave with the temporary vault
-                code = entry.main(['--vault', str(self.vault), 'note-read', 'notes/TtyRead.md'])
-        finally:
-            sys.path[:] = original_path
-        self.assertEqual(code, 0, err.getvalue())
-        self.assertEqual(err.getvalue(), '')
-        payload = json.loads(out.getvalue())
-        self.assertTrue(payload['exists'])
-        self.assertEqual(payload['content'], '# TTY Note\n')
-
-        # note-edit with leading --vault also stays JSON under TTY default human mode.
-        req_file = self.root / 'tty-edit.json'
-        req_file.write_text(json.dumps({
-            'source': 'notes/TtyRead.md',
-            'expected_sha256': payload['sha256'],
-            'edits': [{'old': '# TTY Note', 'new': '# TTY Note Updated'}],
-        }), encoding='utf-8')
-        out2, err2 = io.StringIO(), io.StringIO()
-        try:
-            with patch.object(entry, '__file__', str(self.vault / 'beyin.py')), \
-                 patch.object(sys, 'stdout', out2), patch.object(sys, 'stderr', err2), \
-                 patch.object(out2, 'isatty', return_value=True), \
-                 patch.dict(os.environ, self.env, clear=False), \
-                 patch.dict(sys.modules):  # the installed modules leave with the temporary vault
-                code2 = entry.main(['--vault', str(self.vault), 'note-edit', '--file', str(req_file)])
-        finally:
-            sys.path[:] = original_path
-        self.assertEqual(code2, 0, err2.getvalue())
-        self.assertEqual(err2.getvalue(), '')
-        edit_payload = json.loads(out2.getvalue())
-        self.assertEqual(edit_payload['status'], 'written')
-        self.assertEqual(note_path.read_bytes(), b'# TTY Note Updated\n')
+        note, request = self.note('notes/TtyRead.md', '# TTY Note\n'), self.root / 'tty-edit.json'
+        read = answer('note-read', 'notes/TtyRead.md')
+        self.assertEqual((read['exists'], read['content']), (True, '# TTY Note\n'))
+        edit = {'source': 'notes/TtyRead.md', 'expected_sha256': read['sha256'],
+                'edits': [{'old': '# TTY Note', 'new': '# TTY Note Updated'}]}
+        request.write_text(json.dumps(edit), encoding='utf-8')
+        self.assertEqual(answer('note-edit', '--file', request)['status'], 'written')
+        self.assertEqual(note.read_bytes(), b'# TTY Note Updated\n')
+        # Other commands do speak to a person there.
+        self.assertIn('Beyin 3.0.0', self.beyin('doctor', prepare=terminal).stdout)
 
     def test_leading_state_and_vault_reach_the_entry_commands(self):
-        # #1769: update, kapi and the others are dispatched here, not by the installed CLI's parser.
+        # update, kapi and the others are dispatched here, not by the installed CLI's parser.
         other = self.root / 'baska-state'
-        for args in (['--state', str(other)], [f'--state={other}'], ['--vault', str(self.vault), '--state', str(other)]):
-            for command, expected in ((['durum'], 0), (['recover'], 0), (['rollback'], 1)):
+        for args in (['--state', other], [f'--state={other}'], ['--vault', self.vault, '--state', other]):
+            for command, code in (('durum', 0), ('recover', 0), ('rollback', 1)):
                 with self.subTest(args=args, command=command):
-                    result = self.run_entry(*args, '--json', *command)
-                    self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
-                    self.assertNotIn(b'invalid choice', result.stderr)
-        inside = self.run_entry('--state', str(self.vault / 'icerde'), 'recover')
-        self.assertEqual(inside.returncode, 1)
-        self.assertIn('--state must be outside the vault', inside.stderr.decode('utf-8'))
+                    done = self.beyin(*args, '--json', command, code=code, process=args[0] == '--vault')
+                    self.assertNotIn('invalid choice', done.stderr)
+        self.assertIn('--state must be outside the vault', self.error('--state', self.vault / 'icerde', 'recover'))
         self.assertFalse((self.vault / 'icerde').exists())
 
     def test_entry_commands_get_the_given_state_and_their_own_arguments(self):
-        entry = self.load_entry_module('v3_entry_leading_state')
         other, calls = self.root / 'verilen-state', []
+
+        def record(name):
+            return lambda vault, state, *_: calls.append(([name], vault, state)) or {}
+
         kapi = SimpleNamespace(main=lambda argv, vault, state, **_: calls.append((argv, vault, state)) or 0)
-        updater = SimpleNamespace(rollback=lambda vault, state: calls.append((['rollback'], vault, state)) or {},
-                                  recover=lambda vault, state: calls.append((['recover'], vault, state)) or {},
-                                  update=lambda vault, state, *_: calls.append((['update'], vault, state)) or {})
-        original_path = sys.path[:]
-        try:
-            with patch.object(entry, '__file__', str(self.vault / 'beyin.py')), \
-                 patch.dict(sys.modules, {'beyin_v3_kapi': kapi, 'beyin_v3_update': updater}), \
-                 patch.object(sys, 'stdout', io.StringIO()), patch.dict(os.environ, self.env, clear=False):
-                for command in (['durum', '--hepsi'], ['ayir'], ['kapi', 'baglam'], ['kapi', 'kaldir'], ['update'],
-                                ['rollback'], ['recover']):
-                    for leading, state in (([], self.state), (['--state', str(other)], other), ([f'--state={other}'], other),
-                                           (['--state', str(self.root / 'x'), '--vault', str(self.vault), '--state', str(other)], other)):
-                        with self.subTest(command=command, leading=leading):
-                            calls.clear()
-                            self.assertEqual(entry.main([*leading, *command]), 0)
-                            self.assertEqual(calls, [(command, self.vault, state)])
-        finally:
-            sys.path[:] = original_path
-
-    def second_vault(self, name):
-        vault, state = self.root / name, self.root / (name + '-state')
-        vault.mkdir()
-        installed = install(vault, state, self.env)
-        self.assertEqual(installed.returncode, 0, installed.stderr)
-        return vault, state
-
-    def test_entry_command_stops_at_the_state_of_another_vault(self):
-        # A given state folder may be new or empty, but never one that serves another vault.
-        vault, state = self.second_vault('ikinci-kasa')
-        for stage in ('kurulu', 'indeksli'):
-            if stage == 'indeksli':
-                self.assertEqual(run_python(vault / 'beyin.py', ['sync'], vault, self.env).returncode, 0)
-            before = snapshot(state)
-            for command in (['update', '--dismiss', '9.9.9'], ['ayir'], ['kapi', 'kaldir'], ['rollback']):
-                with self.subTest(stage=stage, command=command):
-                    result = self.run_entry('--state', str(state), '--json', *command)
-                    self.assertEqual(result.returncode, 1, result.stdout)
-                    self.assertRegex(result.stderr.decode('utf-8'), 'başka bir kasaya ait|belongs to another vault')
-                    self.assertEqual(snapshot(state), before)
-        fresh = self.run_entry('--state', str(self.root / 'yepyeni'), 'update', '--dismiss', '9.9.9')
-        self.assertEqual(fresh.returncode, 0, fresh.stderr)
-        self.assertTrue((self.root / 'yepyeni').is_dir())
-
-    def test_a_copied_vault_cannot_claim_the_pinned_state_of_the_original(self):
-        # --vault alone reaches the entry commands too, and the copy still pins the original's state.
-        vault, state = self.second_vault('asil-kasa')
-        copy = self.root / 'kopya-kasa'
-        shutil.copytree(vault, copy)
-        before = snapshot(state)
-        for command in (['kapi', 'kur', '--istemci', 'claude'], ['update', '--dismiss', '9.9.9'], ['recover'], ['rollback']):
-            with self.subTest(command=command):
-                result = run_python(copy / 'beyin.py', ['--vault', str(copy), '--json', *command], copy, self.env)
-                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertIn('başka bir kasaya ait', json.loads(result.stderr)['message'])
-                self.assertEqual(snapshot(state), before)
-
-    def test_ownership_is_read_before_any_lock_and_from_a_pending_update(self):
-        vault, _ = self.second_vault('dorduncu-kasa')
-        indexed, pending = self.root / 'yalniz-indeks', self.root / 'yalniz-gunluk'
-        made = run_python(vault / 'beyin.py', ['--state', str(indexed), 'init'], vault, self.env)
-        self.assertEqual(made.returncode, 0, made.stderr)
-        pending.mkdir()
-        (pending / 'update-journal.json').write_text(json.dumps({'vault': str(vault), 'operations': []}), encoding='utf-8')
-        for state in (indexed, pending):
-            before = snapshot(state)
-            for command in (['recover'], ['rollback'], ['update', '--dismiss', '9.9.9']):
-                with self.subTest(state=state.name, command=command):
-                    result = self.run_entry('--state', str(state), '--json', *command)
-                    self.assertEqual(result.returncode, 1, result.stdout)
-                    self.assertIn('başka bir kasaya ait', json.loads(result.stderr)['message'])
-                    self.assertEqual(snapshot(state), before)
-
-    def test_own_state_is_recognized_without_the_engine(self):
-        # rollback and recover are the way out of a release whose engine does not load.
-        entry = self.load_entry_module('v3_entry_state_owner')
-        def broken():
-            raise ImportError('half replaced engine')
-        cli = SimpleNamespace(load_engine=broken)
-        entry._refuse_other_vaults_state(cli, self.vault, self.state)
-        pending = self.root / 'kendi-gunlugu'
-        pending.mkdir()
-        (pending / 'update-journal.json').write_text(json.dumps({'vault': str(self.vault)}), encoding='utf-8')
-        entry._refuse_other_vaults_state(cli, self.vault, pending)
-
-    def test_short_json_flag_does_not_hide_the_other_values(self):
-        vault, state = self.second_vault('besinci-kasa')
-        before = snapshot(self.state)
-        refused = self.run_entry('--j', '--vault', str(vault), 'jev', 'off')
-        self.assertEqual(refused.returncode, 1, refused.stdout)
-        self.assertIn(str(vault), json.loads(refused.stderr)['message'])
-        self.assertEqual(snapshot(self.state), before)
-        both = self.run_entry('--vault', str(vault), '--js', '--state', str(state), 'jev', 'status')
-        self.assertEqual(both.returncode, 0, both.stderr)
-
-    def test_another_vault_never_gets_the_pinned_state(self):
-        # jev and a few others write to the state without opening the index, which would name its vault.
-        vault, state = self.second_vault('ucuncu-kasa')
-        before = snapshot(self.state), snapshot(state), snapshot(vault)
-        for leading in (['--vault', str(vault)], [f'--v={vault}']):
-            for command in (['jev', 'off'], ['doctor'], [], ['recover'], ['durum']):
-                with self.subTest(leading=leading, command=command):
-                    result = self.run_entry(*leading, '--json', *command)
-                    self.assertEqual(result.returncode, 1, result.stdout)
-                    self.assertIn(str(vault), json.loads(result.stderr)['message'])
-        self.assertEqual((snapshot(self.state), snapshot(state), snapshot(vault)), before)
-        both = self.run_entry('--vault', str(vault), '--state', str(state), 'jev', 'status')
-        self.assertEqual(both.returncode, 0, both.stderr)
+        updater = SimpleNamespace(**{name: record(name) for name in ('rollback', 'recover', 'update')})
+        twice = ['--state', str(self.root / 'x'), '--vault', str(self.vault), '--state', str(other)]
+        self.addCleanup(setattr, sys, 'path', sys.path[:])
+        with patch.object(entry, '__file__', str(self.vault / 'beyin.py')), \
+                patch.dict(sys.modules, {'beyin_v3_kapi': kapi, 'beyin_v3_update': updater}), \
+                patch.multiple(sys, stdout=io.StringIO(), stderr=io.StringIO()), patch.dict(os.environ, self.env):
+            for command in (['durum', '--hepsi'], ['ayir'], ['kapi', 'baglam'], ['kapi', 'kaldir'], ['update'],
+                            ['rollback'], ['recover']):
+                for leading, state in (([], self.state), (['--state', str(other)], other),
+                                       ([f'--state={other}'], other), (twice, other)):
+                    with self.subTest(command=command, leading=leading):
+                        calls.clear()
+                        self.assertEqual(entry.main([*leading, *command]), 0)
+                        self.assertEqual(calls, [(command, self.vault, state)])
 
     def test_yakala_and_web_refuse_leading_flags_and_say_so(self):
         # Both choose the vault and state themselves; a value given here would reach only part of their work.
-        other = self.root / 'secilen'
-        for leading in (['--state', str(other)], ['--vault', str(self.vault)], [f'--st={other}']):
+        other, before = self.root / 'secilen', snapshot(self.vault)
+        for leading in (['--state', other], ['--vault', self.vault], [f'--st={other}']):
             for command in (['yakala', 'ekle', '--metin', 'merhaba'], ['web', 'durdur'],
-                            ['yakala', '_ajan-worker', '--state', str(self.vault / 'icerde')]):
+                            ['yakala', '_ajan-worker', '--state', self.vault / 'icerde']):
                 with self.subTest(leading=leading, command=command):
-                    before = snapshot(self.vault)
-                    result = self.run_entry(*leading, '--json', *command)
-                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-                    self.assertIn(command[0] + ' komutu --state ve --vault almaz', json.loads(result.stderr)['message'])
+                    self.assertIn(command[0] + ' komutu --state ve --vault almaz',
+                                  self.error(*leading, '--json', *command, code=2, process=leading[0] == '--vault'))
                     self.assertEqual(snapshot(self.vault), before)
         self.assertFalse(other.exists())
 
     def test_kapi_setup_refuses_a_state_its_written_commands_cannot_name(self):
         other = self.root / 'kapi-state'
-        for command in (['kapi', 'kur', '--istemci', 'claude'], ['bagla', str(self.root)]):
+        for command in (['kapi', 'kur', '--istemci', 'claude'], ['bagla', self.root]):
             with self.subTest(command=command):
-                result = self.run_entry('--state', str(other), '--json', *command)
-                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-                self.assertIn(str(self.state), json.loads(result.stderr)['message'])
+                self.assertIn(str(self.state), self.error('--state', other, '--json', *command, code=2, process=True))
         self.assertFalse(other.exists())
-        own = self.run_entry('--state', str(self.state), '--json', 'kapi', 'kur', '--istemci', 'claude')
-        self.assertEqual(own.returncode, 0, own.stdout + own.stderr)
+        self.beyin('--state', self.state, '--json', 'kapi', 'kur', '--istemci', 'claude', process=True)
 
     def test_empty_and_dash_led_values_are_read_as_typed(self):
         for args in (['--state=', 'update', '--dismiss', '1.2.3'], ['--vault=', 'recover'], ['--state', '', 'sync']):
             with self.subTest(args=args):
-                result = self.run_entry('--json', *args)
-                self.assertEqual(result.returncode, 2, result.stdout)
-                self.assertIn('boş olamaz', json.loads(result.stderr)['message'])
+                self.assertIn('boş olamaz', self.error('--json', *args, code=2))
         outside = self.root / 'disarida'
         outside.mkdir()
         for args in (['--state=-cache'], ['--state', os.path.join('.', '-cache')]):
             with self.subTest(args=args):
-                result = run_python(self.vault / 'beyin.py', [*args, 'init'], outside, self.env)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(json.loads(result.stdout)['state'], str(outside / '-cache'))
+                started = json.loads(self.beyin(*args, 'init', cwd=outside).stdout)
+                self.assertEqual(started['state'], str(outside / '-cache'))
 
-    def test_no_subcommand_with_vault_defaults_to_doctor_and_preserves_help_and_errors(self):
-        direct_human = self.run_entry('doctor', '--human')
-        self.assertEqual(direct_human.returncode, 0, direct_human.stderr)
-        expected_human = direct_human.stdout.decode('utf-8')
 
-        for args in (
-            ('--vault', str(self.vault)),
-            (f'--vault={self.vault}',),
-            ('--vault', str(self.vault), '--state', str(self.state)),
-        ):
-            with self.subTest(mode='json', args=args):
-                res = self.run_entry(*args)
-                self.assertEqual(res.returncode, 0, res.stderr)
-                self.assertEqual(json.loads(res.stdout.decode('utf-8'))['status'], 'never_seen')
+class OtherVaultsStateTest(InstalledCase):
+    """A state folder serves one vault. A given one may be new or empty, but never that of another vault."""
 
-        res_human = self.run_entry('--vault', str(self.vault), '--human')
-        self.assertEqual(res_human.returncode, 0, res_human.stderr)
-        self.assertEqual(res_human.stdout.decode('utf-8'), expected_human)
+    COMMANDS = (['update', '--dismiss', '9.9.9'], ['ayir'], ['kapi', 'kaldir'], ['rollback'], ['recover'])
 
-        # --help with leading --vault must still show the full usage and exit 0.
-        helped = self.run_entry('--vault', str(self.vault), '--help', '--tum')
-        self.assertEqual(helped.returncode, 0, helped.stderr)
-        self.assertIn('--vault VAULT', helped.stdout.decode('utf-8'))
+    def setUp(self):
+        super().setUp()
+        self.env['BEYIN_UPDATES_OFF'] = '1'
+        self.other, self.other_state = self.installed('ikinci-kasa', 'ikinci-kasa-state')
 
-        # Dangling --vault with no path must still report expected one argument (never eat 'doctor').
-        dangling = self.run_entry('--vault')
-        self.assertEqual(dangling.returncode, 2)
-        self.assertIn('expected one argument', dangling.stderr.decode('utf-8'))
+    def assert_refused(self, message, watched, *args, **options):
+        before = [snapshot(folder) for folder in watched]
+        done = self.beyin(*args, code=1, **options)
+        self.assertRegex(json.loads(done.stderr)['message'], message)
+        self.assertEqual([snapshot(folder) for folder in watched], before)
+
+    def test_entry_command_stops_at_the_state_of_another_vault(self):
+        indexed, pending = self.root / 'yalniz-indeks', self.root / 'yalniz-gunluk'
+        self.beyin('--state', indexed, 'init', vault=self.other)
+        pending.mkdir()
+        journal = {'vault': str(self.other), 'operations': []}
+        (pending / 'update-journal.json').write_text(json.dumps(journal), encoding='utf-8')
+        for stage, state in (('installed', self.other_state), ('synced', self.other_state), ('index only', indexed),
+                             ('pending update only', pending)):
+            if stage == 'synced':
+                self.beyin('sync', vault=self.other)
+            for command in self.COMMANDS:
+                with self.subTest(stage=stage, command=command):
+                    self.assert_refused('başka bir kasaya ait|belongs to another vault', [state],
+                                        '--state', state, '--json', *command, process=stage == 'installed')
+        self.beyin('--state', self.root / 'yepyeni', 'update', '--dismiss', '9.9.9')
+        self.assertTrue((self.root / 'yepyeni').is_dir())
+
+    def test_a_copied_vault_cannot_claim_the_pinned_state_of_the_original(self):
+        # --vault alone reaches the entry commands too, and the copy still pins the original's state.
+        copy = self.root / 'kopya-kasa'
+        shutil.copytree(self.vault, copy)
+        for command in (['kapi', 'kur', '--istemci', 'claude'], ['update', '--dismiss', '9.9.9'], ['recover'],
+                        ['rollback']):
+            with self.subTest(command=command):
+                self.assert_refused('başka bir kasaya ait', [self.state], '--vault', copy, '--json', *command,
+                                    vault=copy)
+
+    def test_another_vault_never_gets_the_pinned_state(self):
+        # jev and a few others write to the state without opening the index, which would name its vault.
+        folders, named = (self.state, self.other_state, self.other), re.escape(str(self.other))
+        for leading in (['--vault', self.other], [f'--v={self.other}']):
+            for command in (['jev', 'off'], ['doctor'], [], ['recover'], ['durum']):
+                with self.subTest(leading=leading, command=command):
+                    self.assert_refused(named, folders, *leading, '--json', *command, process=command == ['jev', 'off'])
+        self.assert_refused(named, folders, '--j', '--vault', self.other, 'jev', 'off')  # --j is --json
+        for json_flag in ([], ['--js']):
+            self.beyin('--vault', self.other, *json_flag, '--state', self.other_state, 'jev', 'status')
+
+    def test_ownership_is_read_without_the_engine_and_through_a_bom(self):
+        # rollback and recover are the way out of a release whose engine does not load.
+        def broken():
+            raise ImportError('half replaced engine')
+
+        def unreadable(state, vault, read_only=True):
+            raise ValueError('corrupt store')
+
+        no_engine = SimpleNamespace(load_engine=broken)
+        no_store = SimpleNamespace(load_engine=lambda: SimpleNamespace(MemoryStore=unreadable))
+        entry._refuse_other_vaults_state(no_engine, self.vault, self.state)
+        for number, (cli, name) in enumerate(((no_engine, 'update-journal.json'), (no_store, 'last-update.json'))):
+            for owner in (self.vault, self.other):
+                with self.subTest(name=name, owner=owner.name):
+                    state = self.root / f'{owner.name}-{number}'
+                    state.mkdir()
+                    (state / name).write_bytes(b'\xef\xbb\xbf' + json.dumps({'vault': str(owner)}).encode('utf-8'))
+                    if owner == self.vault:
+                        entry._refuse_other_vaults_state(cli, self.vault, state)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'başka bir kasaya ait'):
+                            entry._refuse_other_vaults_state(cli, self.vault, state)
+
+
+class PackagePathTest(InstalledCase):
+    def test_update_check_expands_tilde_in_package_path(self):
+        build_package(self.home / 'release-check.zip', '9.9.9', self.env)
+        checked = self.beyin('--json', 'update', '--check', '--package', '~/release-check.zip', process=True)
+        found = json.loads(checked.stdout)
+        self.assertEqual((found['status'], found['version']), ('available', '9.9.9'))
 
 
 if __name__ == '__main__':
