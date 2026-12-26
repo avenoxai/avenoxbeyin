@@ -67,7 +67,7 @@ _ISO_STAMP_RE = re.compile(
 )
 _SLASH_YMD_RE = re.compile(r'(\d{4})/(\d{2})/(\d{2})')
 _DAY_FIRST_RE = re.compile(r'(\d{2})([-/.])(\d{2})\2(\d{4})')
-_DOT_DMY_INLINE_RE = re.compile(r'(?<!\d)(\d{2})\.(\d{2})\.(\d{4})(?!\d)')
+_DOT_DMY_INLINE_RE = re.compile(r'(?<!\d)(\d{2})([-/.])(\d{2})\2(\d{4})(?!\d)')
 _INLINE_ISO_DAY_RE = re.compile(r'(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)')
 
 _NOTE_DATE_KEYS = (
@@ -153,7 +153,7 @@ def _extract_inline_dates(text: str) -> list[date]:
             continue
     for match in _DOT_DMY_INLINE_RE.finditer(normalized):
         try:
-            found.append((match.start(), date(int(match[3]), int(match[2]), int(match[1]))))
+            found.append((match.start(), date(int(match[4]), int(match[3]), int(match[1]))))
         except ValueError:
             continue
     found.sort(key=lambda item: item[0])
@@ -794,7 +794,7 @@ def write_journey(vault, state, result):
         raise ValueError('Journey destination is excluded or its index settings are invalid')
     folder = vault / 'knowledge' / 'v3'
     # A fixed private MOC never advertises a private page in a shared MOC.
-    pages = [('journey.md', 'page', format_human({k: result[k] for k in ('months', 'totals', 'omitted', 'opened_threads')}) + '\n'),
+    pages = [('journey.md', 'page', format_human({k: result[k] for k in ('months', 'totals', 'omitted', 'opened_threads') if k in result}) + '\n'),
              ('MOC.md', 'moc', '# Yolculuk\n\n- [[knowledge/v3/journey|Aylık kayıt sayıları]]\n')]
     with vault_locked(vault):
         for parent in (folder.parent, folder):
