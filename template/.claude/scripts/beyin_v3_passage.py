@@ -922,7 +922,6 @@ class Index:
         self.block_df, self.source_df = {}, {}  # of `words`
         self._snapshot, self._stored = snapshot, stored or {}  # stored: {document: position in the pool}
         self._postings, self._tokens, self._sizes, self._spans, self._made = {}, {}, {}, {}, {}
-        self.total = 0
         for position, entry in entries.items():
             _check_deadline()
             seen = set()
@@ -1544,7 +1543,7 @@ def _context_from(store, query, project, audience, statuses, limit, budget_chars
                    if statuses is None and _is_closed_task(r)}
     # The advisor's loose pool (loose_ranking) reuses this index within the same process.
     store._passage_index = ((audience, project, statuses), index, adjustments, due_ids)
-    if not terms or terms <= ACK_WORDS:
+    if terms <= ACK_WORDS:
         return pack_context([], limit, budget_chars, stale_count)
     min_shared = MIN_SHARED
     if len(query) > LONG_CHARS or len(terms) > LONG_TERMS:

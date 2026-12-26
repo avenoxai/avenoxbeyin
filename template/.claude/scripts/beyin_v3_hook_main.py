@@ -2915,7 +2915,6 @@ def main(*, grant_origin=None, gate=None):
                         warning += learning_notice
                 except Exception:
                     pass
-            usage_records = []
 
             def record_usage(records):
                 if not records and fb_hint:

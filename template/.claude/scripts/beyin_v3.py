@@ -4206,7 +4206,6 @@ def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None,
             if even == 0:
                 for item in active[:rem]:
                     item[3] += 1
-                    spare -= 1
                 break
             saturated = False
             next_active = []
@@ -4220,9 +4219,7 @@ def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None,
                     next_active.append(item)
             if not saturated:
                 for pos, item in enumerate(active):
-                    give = even + (1 if pos < rem else 0)
-                    item[3] += give
-                    spare -= give
+                    item[3] += even + (1 if pos < rem else 0)
                 break
             active = next_active
         # An even share is only worth it while every clipped source still keeps a real excerpt.
