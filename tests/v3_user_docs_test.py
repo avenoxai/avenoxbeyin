@@ -179,24 +179,6 @@ class ShownCommandsTest(unittest.TestCase):
         status = self.python('beyin.py', 'yakala', 'ajan', '--json')
         self.assertEqual(json.loads(status.stdout)['ajan'], 'claude')
 
-    def test_the_skill_update_replaces_the_skill_just_imported(self):
-        self.install()
-        page = read('docs/v3/DIS-PARCALAR.md')
-        commands = re.findall(r'^\| `python3 (beyin\.py skill-import [^`]+)`', page, re.M)
-        steps = [command for command in commands if '--plan' not in command]
-        self.assertEqual(len(steps), 2)
-        for version, command in enumerate(steps):
-            args = shlex.split(command)
-            folder = self.base / Path(args[3]).relative_to('/tam/yol')
-            folder.mkdir(parents=True)
-            (folder / 'SKILL.md').write_text(f'---\nname: ornek\ndescription: Tarif\n---\n{version}', encoding='utf-8')
-            args[3] = str(folder)
-            done = self.python(*args)
-            self.assertEqual(done.returncode, 0, done.stderr)
-            if version == 0:
-                installed = self.vault / '.agents/skills' / folder.name / 'SKILL.md'
-        self.assertEqual(installed.read_bytes(), (folder / 'SKILL.md').read_bytes())
-
     def test_doctor_fields_used_for_the_jev_switch_and_bridge_check_are_visible_in_a_terminal(self):
         self.install()
         self.env['CLAUDE_CONFIG_DIR'] = str(self.base / 'ev' / '.claude')

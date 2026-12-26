@@ -12,7 +12,6 @@ import os
 from pathlib import Path
 import random
 import re
-import shutil
 import sqlite3
 import stat
 import sys
@@ -142,31 +141,6 @@ class AgreesWithImportTest(Base):
             self.assertEqual((plan['writes'], plan['part']), ([], None))
         json.dumps(plan)
         return plan
-
-    def test_replace_plan_without_a_kiro_root_matches_the_update(self):
-        vault, state = self.fresh('eski')
-        for side in ('.agents', '.claude'):
-            write(vault / side / 'skills/ölçüm', {'SKILL.md': 'ilk'})
-        source = write(self.base / 'Yeni Paket/ölçüm', {'SKILL.md': 'son'})
-        plan = imports.review(source, vault=vault, replace=skills.check_replace)
-        self.assertFalse((vault / '.kiro').exists())
-        self.assertTrue(plan['importable'], plan['findings'])
-        self.assertEqual(skills.import_skill(vault, state, source, replace=True)['conflicts'], [])
-        self.assertEqual((vault / '.kiro/skills/ölçüm/SKILL.md').read_bytes(), b'son')
-
-    def test_replace_checks_an_edited_kiro_copy_with_different_capitalization(self):
-        vault, state = self.fresh('kiro')
-        for side in ('.agents', '.claude'):
-            write(vault / side / 'skills/özet', {'SKILL.md': 'ilk'})
-        write(vault / '.kiro/skills/Özet', {'SKILL.md': 'Kiro değişikliği'})
-        if not (vault / '.kiro/skills/özet').is_dir():
-            self.skipTest('requires a case-insensitive filesystem')
-        source = write(self.base / 'özet', {'SKILL.md': 'yeni'})
-        before = tree(vault)
-        self.assertFalse(imports.review(source, vault=vault, replace=skills.check_replace)['importable'])
-        with self.assertRaises(ValueError):
-            skills.import_skill(vault, state, source, replace=True)
-        self.assertEqual(tree(vault), before)
 
     def test_every_case_matches_the_import(self):
         ok = write(self.base / 'ornek', {'SKILL.md': skill_md(), 'a/b.txt': 'b', 'a-b/c.txt': 'c', 'A.txt': 'x'})
@@ -642,27 +616,9 @@ class ReadOnlyAndInstalledTest(Base):
         done = run_python(vault / 'beyin.py', ['--json', 'skill-import', '--source', ROOT / 'extras/ruya'], vault, env)
         self.assertEqual(done.returncode, 1)
         error = json.loads(done.stderr or done.stdout)
-        self.assertEqual((error['error'], error['message']), ('ValueError', 'skill name already exists'))
-        self.assertIn('--replace', error['hint'])
+        self.assertEqual(error, {'error': 'ValueError', 'message': 'skill name already exists'})
         again = json.loads(beyin('--json', 'skill-import', '--source', ROOT / 'extras/ruya', '--plan'))
         self.assertEqual((again['importable'], again['id']['taken']), (False, True))
-        newer = self.base / 'yeni/gorsel-tasarim'
-        shutil.copytree(ROOT / 'extras/gorsel-tasarim', newer)
-        (newer / 'SKILL.md').write_text('---\nname: gorsel-tasarim\ndescription: yeni\n---\n', encoding='utf-8')
-        plan = json.loads(beyin('--json', 'skill-import', '--source', newer, '--replace', '--plan'))
-        self.assertEqual((plan['importable'], plan['id']['taken']), (True, True))
-        for name in ('beyin', 'kurulu-degil'):  # the plan refuses what the command refuses
-            plan = json.loads(beyin('--json', 'skill-import', '--source', newer, '--name', name, '--replace', '--plan'))
-            self.assertEqual((plan['importable'], plan['findings'][0]['code']), (False, 'not_replaceable'))
-        old = tree(vault / '.agents/skills/gorsel-tasarim')
-        text = beyin('--human', 'skill-import', '--source', newer, '--replace')
-        self.assertIn('Üzerine yazıldı: .agents/skills/gorsel-tasarim (yeni içerik: ' + str(newer) + '). Eski hali: ', text)
-        backup = re.search(r'Eski hali: (\.agents/\.skill-backups/\S+)', text)[1]
-        self.assertEqual(tree(vault / backup), old)
-        self.assertIn('description: yeni', (vault / '.claude/skills/gorsel-tasarim/SKILL.md').read_text(encoding='utf-8'))
-        # The way back of docs/v3/DIS-PARCALAR.md: the printed folder and the name of the skill.
-        beyin('skill-import', '--source', backup, '--name', 'gorsel-tasarim', '--replace')
-        self.assertEqual(tree(vault / '.agents/skills/gorsel-tasarim'), old)
 
 
 if __name__ == '__main__':
