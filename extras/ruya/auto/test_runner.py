@@ -1,10 +1,11 @@
 from datetime import datetime, date
 from pathlib import Path
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext, redirect_stdout
 from unittest.mock import MagicMock, patch
-import json, unittest, tempfile, sys
+import io, json, unittest, tempfile, sys
 sys.path.append(str(Path(__file__).resolve().parent))
 import runner as r
+import embedding
 
 ALLOWED=r.config.allowed
 
@@ -13,19 +14,24 @@ class Flow(unittest.TestCase):
         context=tempfile.TemporaryDirectory()
         self.addCleanup(context.cleanup)
         self.dest=Path(context.name).resolve()
-        for k,v in dict(PRIVATE=self.dest,PROJECT=self.dest/"unused",V3=self.dest/"no_trial").items():
-            p=patch.object(r,k,v)
-            p.start()
-            self.addCleanup(p.stop)
-        for field,value in (("FIRST",dict(weekly=date(2026,12,20),monthly=date(2027,1,1))),
-                            ("TRIAL",self.dest/"unused")):
-            p=patch.object(r,field,value)
-            p.start()
-            self.addCleanup(p.stop)
-        opt=patch.object(r.config,"allowed",side_effect=lambda flag:flag in ("weekly","monthly","astra"))
-        opt.start()
-        self.addCleanup(opt.stop)
+        for name,value in dict(PRIVATE=self.dest,PROJECT=self.dest/"unused",V3=self.dest/"no_trial",
+                               FIRST=dict(weekly=date(2026,12,20),monthly=date(2027,1,1)),
+                               TRIAL=self.dest/"unused").items():
+            self.enterContext(patch.object(r,name,value))
+        self.enterContext(self.only("weekly","monthly","astra"))
         self.now=datetime(2026,12,20,12,tzinfo=r.TZ)
+
+    def only(self,*grants):
+        return patch.object(r.config,"allowed",side_effect=grants.__contains__)
+
+    def main(self,*args):
+        """The command line of an installed runner: its exit code and what it printed."""
+        with redirect_stdout(io.StringIO()) as out,patch.object(sys,"argv",["runner.py",*args]), \
+             patch.object(r.config,"SETTINGS",{"auto_dir":str(r.HERE)}), \
+             patch.object(r.ozet,"tam_suzgec",return_value=True):
+            return r.main(),out.getvalue()
+
+    def report(self):return (self.dest/"REPORT.md").read_text("utf8")
 
     def test_boundaries(self):
         self.assertEqual(r.period("monthly",datetime(2027,1,1,12,30,tzinfo=r.TZ))[1],date(2026,12,31))
@@ -39,7 +45,6 @@ class Flow(unittest.TestCase):
         self.assertEqual(r.refresh(self.now), dict(status="disabled"))
 
     def test_a_broken_status_file_is_named_beside_the_error_type(self):
-        import contextlib, io
         folder=self.dest/"weekly-2026-12-20"
         folder.mkdir()
         status=folder/"status.json"
@@ -48,18 +53,14 @@ class Flow(unittest.TestCase):
                                   (b'{"a":'*100_000+b"1"+b"}"*100_000,"RecursionError","çok derin"),
                                   (b'{"status":"failed"}',"ValueError","attempt")):
             status.write_bytes(data)
-            out=io.StringIO()
-            with self.subTest(reason=reason), contextlib.redirect_stdout(out), \
-                 patch.object(sys,"argv",["runner.py","run","weekly"]), patch.object(r.ozet,"tam_suzgec",return_value=True), \
-                 patch.object(r.config,"SETTINGS",{"auto_dir":str(r.HERE)}), \
-                 patch.object(r,"datetime",MagicMock(now=lambda tz:self.now)), \
+            with self.subTest(reason=reason),patch.object(r,"datetime",MagicMock(now=lambda tz:self.now)), \
                  patch.object(r,"run_review",side_effect=AssertionError("paid job")):
-                self.assertEqual(r.main(),2)
-            answer=json.loads(out.getvalue())
-            self.assertEqual((answer["status"],answer["error"]),("error",error))
+                code,printed=self.main("run","weekly")
+            answer=json.loads(printed)
+            self.assertEqual((code,answer["status"],answer["error"]),(2,"error",error))
             self.assertTrue(answer["mesaj"].startswith(str(status)),answer)
             self.assertIn(reason,answer["mesaj"])
-            self.assertNotIn("gizli-metin",out.getvalue())
+            self.assertNotIn("gizli-metin",printed)
 
     def test_only_a_plain_broken_file_lets_the_weekly_run_go_on_without_the_chat(self):
         def broken(cause):
@@ -88,14 +89,11 @@ class Flow(unittest.TestCase):
             self.assertIsInstance(raised.exception.__cause__,cause)
 
     def test_the_answer_is_ascii_for_any_console(self):
-        import contextlib, io
         for effect in (dict(side_effect=r.ozet.DosyaHatasi("ş bozuk")),dict(return_value=dict(status="ok",mesaj="ş"))):
-            out=io.StringIO()
-            with contextlib.redirect_stdout(out), patch.object(sys,"argv",["runner.py","status","weekly"]), \
-                 patch.object(r.config,"SETTINGS",{"auto_dir":str(r.HERE)}), patch.object(r,"execute",**effect):
-                r.main()
-            self.assertTrue(out.getvalue().isascii(),out.getvalue())
-            self.assertIn("ş",json.loads(out.getvalue())["mesaj"])
+            with patch.object(r,"execute",**effect):
+                _,printed=self.main("status","weekly")
+            self.assertTrue(printed.isascii(),printed)
+            self.assertIn("ş",json.loads(printed)["mesaj"])
 
     def test_no_duplicate(self):
         with patch.object(r,"run_review",return_value={}) as fn:
@@ -129,33 +127,27 @@ class Flow(unittest.TestCase):
         self.assertEqual(r.execute("weekly","run",self.now)["status"],"stopped")
 
     def test_each_grant_opens_only_its_own_call(self):
-        def only(*grants):
-            return patch.object(r.config,"allowed",side_effect=grants.__contains__)
         for mode,grants in (("weekly",("weekly",)),("weekly",("astra","monthly")),
                             ("monthly",("monthly",)),("monthly",("astra","weekly"))):
-            with self.subTest(mode=mode,grants=grants),only(*grants), \
-                 patch.object(r.sys,"argv",["runner.py","run",mode]), \
-                 patch.object(r.config,"SETTINGS",{"auto_dir":str(r.HERE)}), \
-                 patch.object(r.ozet,"tam_suzgec",return_value=True), \
-                 patch.object(r,"execute",return_value={}) as execute,patch("builtins.print"):
+            with self.subTest(mode=mode,grants=grants),self.only(*grants), \
+                 patch.object(r,"execute",return_value={}) as execute:
                 with self.assertRaises(PermissionError):self.example(mode)
                 self.assertFalse((self.dest/"REPORT.md").exists())
-                self.assertEqual(r.main(),2)
+                self.assertEqual(self.main("run",mode)[0],2)
                 execute.assert_not_called()
         for extra in ((),("weekly_jev",)):
-            with self.subTest(jev=extra),only("weekly","astra",*extra), \
+            with self.subTest(jev=extra),self.only("weekly","astra",*extra), \
                  patch.object(r.weekly_jev,"_client",side_effect=ValueError) as client:
                 self.example("weekly")
                 self.assertEqual(client.called,bool(extra))
 
     def session(self,on):
         """The real modelio.Session without a program: what reached turn/start is in self.sent."""
-        import contextlib
         self.sent=[]
         def ask(tid,call,events,i,prompt,schema):
             self.sent.append(prompt)
             return dict(candidates=[],audit=[]),{},tid
-        stack=contextlib.ExitStack()
+        stack=ExitStack()
         for name,value in dict(remaining=lambda:50.0,_command=lambda:["fixture"],_ask=ask,
                                _connect=lambda p,cwd:("t",None,None)).items():
             stack.enter_context(patch.object(r.modelio,name,value))
@@ -392,8 +384,6 @@ class Flow(unittest.TestCase):
                 self.assertGreaterEqual(counts["goals"],1)
             return counts
 
-    def test_weekly(self): self.example("weekly")
-
     def test_weekly_names_each_gap_in_the_chat_scan(self):
         warning="Sohbet kapsamı eksik. Görünmeyen konuşmadan sonuç çıkarma."
         note="Sohbet kapsamı eksik. Seçim dışında kalan iletiler veya dökümler var."
@@ -401,10 +391,9 @@ class Flow(unittest.TestCase):
             with self.subTest(gap=gap):
                 self.example("weekly",**gap)
                 self.assertEqual(warning in self.prompt,bool(gap))
-                self.assertEqual(note in (self.dest/"REPORT.md").read_text("utf8"),bool(gap))
+                self.assertEqual(note in self.report(),bool(gap))
 
     def test_local_comparison_needs_the_research_grant_and_its_own_flag(self):
-        import embedding
         trial=self.dest/"trial"
         trial.mkdir()
         grants={"center"}
@@ -432,7 +421,7 @@ class Flow(unittest.TestCase):
     def test_late_weekly_report_distinguishes_note_and_chat_dates(self):
         self.now = datetime(2026,12,21,1,15,tzinfo=r.TZ)
         self.example("weekly")
-        report = (self.dest/"REPORT.md").read_text("utf8")
+        report = self.report()
         self.assertIn("Notlar için dönem sonu 2026-12-20", report)
         self.assertIn("Sohbet taraması " + self.now.isoformat(timespec="minutes"), report)
         self.assertEqual(r.load(self.dest/"packet.json")["automation"]["at"], self.now.isoformat())
@@ -450,23 +439,19 @@ class Flow(unittest.TestCase):
              patch.object(r.modelio,"Session",return_value=reader):
             counts=r.run_review("weekly",date(2026,12,20),self.now,self.dest)
         self.assertEqual((counts["audit_uncertain"], counts["audit_total"]), (0, 0))
-        report=(self.dest/"REPORT.md").read_text("utf8")
+        report=self.report()
         self.assertIn("Notlar için dönem sonu 2026-12-20.", report)
         self.assertIn("Sohbet kapsamı eksik.", report)
         self.assertIn("Sohbet kapsamı eksik", reader.ask.call_args.args[0])
         self.assertNotIn("FileNotFoundError", reader.ask.call_args.args[0])
         self.assertNotIn("Sohbet taraması", report)
 
-
     def test_weekly_report_uses_runner_timezone(self):
         # The fixture's 14:30 UTC message is already on the next day at UTC+10.
         for hours,day in ((10,"20"),(-5,"19")):
             with patch.object(r,"TZ",r.timezone(r.timedelta(hours=hours))):
                 self.example("weekly")
-                self.assertIn("msg1 (2026-12-"+day+")",(self.dest/"REPORT.md").read_text("utf8"))
-
-
-    def test_monthly(self): self.example("monthly")
+                self.assertIn("msg1 (2026-12-"+day+")",self.report())
 
     def test_monthly_report_counts_decisions_in_the_runner_timezone(self):
         # Closed on 1 January 00:30 at UTC+3, still 31 December at UTC.
@@ -477,7 +462,7 @@ class Flow(unittest.TestCase):
             for hours,count in ((3,0),(0,1)):
                 with patch.object(r,"TZ",r.timezone(r.timedelta(hours=hours))):
                     self.example("monthly")
-                self.assertIn(f"Haftalık · {count} kapanış",(self.dest/"REPORT.md").read_text("utf8"))
+                self.assertIn(f"Haftalık · {count} kapanış",self.report())
 
 
 if __name__=="__main__":

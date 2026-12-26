@@ -1,22 +1,29 @@
 """Synthetic V3 send-boundary regression tests. Never open the real memory DB."""
-from contextlib import closing, ExitStack
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 import hashlib
-import os
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
 
-import notes_auto as n
+import notes_auto as n  # Also opens the way to the research folder.
+import corpus
+from delivery import _ruya3_inventory
+
+
+def messages(*texts):
+    return [dict(id=f"{i:064x}",session="b"*20,at="2026-12-15T12:00:00+00:00",role="user",text=text)
+            for i,text in enumerate(texts)]
 
 
 class NoteBoundary(unittest.TestCase):
     def setUp(self):
-        stack = ExitStack()
-        self.addCleanup(stack.close)
-        self.base = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
+        folder=tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.base=Path(folder.name).resolve()
         self.vault = self.base/"Synthetic"
         self.state = self.base/"State"
         self.work = self.base/"secure"
@@ -24,12 +31,10 @@ class NoteBoundary(unittest.TestCase):
         self.state.mkdir()
         self.identity = self.base/"remote-identities.json"
         self.identity.write_text(json.dumps(dict(hard=["TangoSim"],aliases=["TestFixture"])),encoding="utf8")
-        stack.enter_context(patch.object(n, "IDENTITIES", self.identity))
-        stack.enter_context(patch.object(n, "EXPANDED", False))
-        stack.enter_context(patch.object(n, "CHOSEN", False))
-        stack.enter_context(patch.object(n, "HISTORY", None))
-        stack.enter_context(patch.object(n.weekly.ozet, "motor", return_value=None))
-        stack.enter_context(patch.object(n,"_ENGINE",Path(os.environ.get("BEYIN_ENGINE_ROOT", Path.cwd()/"template"/".claude"/"scripts"))))
+        for name,value in dict(IDENTITIES=self.identity,EXPANDED=False,CHOSEN=False,HISTORY=None,
+                               _ENGINE=Path(os.environ["BEYIN_ENGINE_ROOT"])).items():
+            self.enterContext(patch.object(n,name,value))
+        self.enterContext(patch.object(n.weekly.ozet,"motor",return_value=None))
         self.db = self.state/"memory.sqlite3"
         with closing(sqlite3.connect(self.db)) as db,db:
             for t in ("receipts","records"):
@@ -147,27 +152,24 @@ class NoteBoundary(unittest.TestCase):
 
     def test_incomplete_survey_holds_chat_only_requests_too(self):
         self.add("tasks/Tower.md","Kol uzunluğu ölçümü gerekli.")
-        message = dict(id="a"*64, session="b"*20, role="user", at="2026-12-15T12:00:00+00:00",
-                       text="Kuzey raftaki orkide satılacak.")
-        self.assertTrue(n.guard(*self.args, [], {}, [message]))
-        hidden = self.add("tasks/Ek.md", message["text"], remote_allowed=False)
+        chat = messages("Kuzey raftaki orkide satılacak.")
+        self.assertTrue(n.guard(*self.args, [], {}, chat))
+        hidden = self.add("tasks/Ek.md", chat[0]["text"], remote_allowed=False)
         read = Path.read_bytes
         def guarded(path):
             if path == hidden:
                 raise PermissionError()
             return read(path)
         with patch.object(Path, "read_bytes", guarded):
-            self.assertFalse(n.guard(*self.args, [], {}, [message]))
-            self.assertFalse(n.filter_messages(*self.args, [message]))
+            self.assertFalse(n.guard(*self.args, [], {}, chat))
+            self.assertFalse(n.filter_messages(*self.args, chat))
 
     def test_chat_filters(self):
         self.add("tasks/Tower.md","Kol uzunluğu ölçümü gerekli.")
         bad=["Parola: benim", "Adresim: Sokak No 2", "TangoSim başvurdu", "example@invalid.test",
              "Dosya /home/test/sample.md", "private içerik", "[[Not]] açıklama", "remote_allowed: false",
              "gönderme [nosave]", "anahtarım gizli", "00007771234567"]
-        msgs=[dict(id=f"{i:064x}",session="a"*20,role="user",at="2026-12-15T12:00:00+00:00",
-                   text=text,extra="raw path")
-              for i,text in enumerate(bad+["TestFixture kutuyu üç kez kontrol etti."])]
+        msgs=[dict(m,extra="raw path") for m in messages(*bad,"TestFixture kutuyu üç kez kontrol etti.")]
         keep=n.filter_messages(*self.args,msgs)
         self.assertEqual(len(keep),1)
         self.assertEqual(keep[0]["text"],"[operator] kutuyu üç kez kontrol etti.")
@@ -178,8 +180,6 @@ class NoteBoundary(unittest.TestCase):
         self.assertFalse(n.guard(*self.args,[],{},keep))
 
     def test_no_self_discovery_on_refresh_or_in_chat(self):
-        import corpus
-        from delivery import _ruya3_inventory
         center = "🌙 860-Ruya/Rüya Merkezi.md"
         code = "ZirconquartzMerkez"
         body = code + " için toplam veri hazır."
@@ -220,8 +220,7 @@ class NoteBoundary(unittest.TestCase):
                 self.assertNotIn(code,str(notes))
                 self.assertIn("Lacivertkedi",str(notes))
                 self.assertTrue(n.guard(*self.args,notes,links))
-            msgs=[dict(id=f"{i:064x}",session="b"*20,at="2026-12-15T12:00:00+00:00",
-                       role="user",text=text) for i,text in enumerate((body,"Rüya Merkezi","Sera açıldı."))]
+            msgs=messages(body,"Rüya Merkezi","Sera açıldı.")
             self.assertEqual(n.filter_messages(*self.args,msgs),msgs[-1:])
 
     def test_astra_only_expansion_and_live_revocation(self):
@@ -257,7 +256,6 @@ class NoteBoundary(unittest.TestCase):
             self.assertFalse(n.guard(*self.args,notes,links))
 
     def test_focused_evidence_preserves_permission_boundaries(self):
-        import corpus
         self.add("850-Companion/Journal.md","10.03.2026 · Oyunvitrini patates üretimi reddedildi.",modified="")
         self.add("850-Companion/Threads.md","10.03.2026 · Bahçesera tasarımı reddedildi.",modified="")
         self.add("300-Projects/P/Goal.md","Hedef mevsiminde fındık toplama.",project="P")
@@ -297,7 +295,6 @@ class NoteBoundary(unittest.TestCase):
             self.assertEqual(stats["omitted_passages"],2)
 
     def test_fragments_survive_punctuation_but_not_privacy_filter(self):
-        import corpus
         center = "🌙 860-Ruya/Bekleyen Öneriler.md"
         self.add(center, "- 0123abcd0123abcd · Zümrütçizgi\n"
                  "- Zaman · Atlas modeli için öneri · Maviçadır deneyi başarısız oldu.\n"
@@ -330,9 +327,7 @@ class NoteBoundary(unittest.TestCase):
                 self.assertTrue(n.guard(*self.args,notes,links))
                 self.assertFalse(any(body in str(notes) for body in center_clones+core_clones))
                 self.assertIn("Erik",str(notes))
-            msgs = [dict(id=f"{i:064x}",session="b"*20,at="2026-12-15T12:00:00+00:00",
-                         role="user",text=text) for i,text in enumerate(center_clones+core_clones)]
-            self.assertFalse(n.filter_messages(*self.args,msgs))
+            self.assertFalse(n.filter_messages(*self.args,messages(*center_clones,*core_clones)))
 
     def test_restricted_note_echoes_and_adjacent_citations(self):
         text = "Kızıldut toplama tarihi kesinleşti."
@@ -346,9 +341,7 @@ class NoteBoundary(unittest.TestCase):
             notes,links,_=self.collect()
             self.assertEqual([row["text"] for row in notes],["İkinci bahçe için karar alındı."])
             self.assertTrue(n.guard(*self.args,notes,links))
-            msg = dict(id="a"*64,session="b"*20,at="2026-12-15T12:00:00+00:00",
-                       role="user",text=text)
-            self.assertFalse(n.filter_messages(*self.args,[msg]))
+            self.assertFalse(n.filter_messages(*self.args,messages(text)))
 
     def test_weekly_prompt_leaves_out_tags_copies_and_excluded_folders(self):
         self.add("tasks/Etiket.md","---\ntag: sensitive\n---\nKaranfil siparişi için karar bekliyor.")
@@ -409,8 +402,7 @@ class NoteBoundary(unittest.TestCase):
                     change()
                     self.assertFalse(n.guard(*self.args,notes,links))
                     self.assertEqual(self.sent()[0],"Limon ağacı için karar bekliyor.")
-                    msg=dict(id="a"*64,session="b"*20,at="2026-12-15T12:00:00+00:00",role="user",text=copy)
-                    self.assertFalse(n.filter_messages(*self.args,[msg]))
+                    self.assertFalse(n.filter_messages(*self.args,messages(copy)))
                     if change is edited:
                         self.add("tasks/Kopya.md","Eski metin burada duruyordu. Karar bekliyor.")
                         self.assertNotIn("Eski",self.sent()[0])
@@ -474,19 +466,21 @@ class NoteBoundary(unittest.TestCase):
             self.add(rel,head+note+plan)
             self.add("300-Projects/Sera/Not.md",f"Sera için fide kararı bekliyor.\n\nRafta [[{Path(rel).stem}]] duruyor, karar bekliyor.")
             for expanded in (False,True):
-                with patch.object(n,"EXPANDED",expanded):
+                with self.subTest(bearer=bearer,expanded=expanded),patch.object(n,"EXPANDED",expanded):
                     text,notes,links=self.sent()
                     self.assertIn(plan,text)
                     self.assertIn("Rafta",text)
-                    for form,body in forms.items():
+                    # All forms at once: a private note can only hold back more.
+                    private=[]
+                    for day,(form,body) in enumerate(forms.items(),1):
                         if form=="bullet" and bearer!="folder":
                             continue  # A whole line can be a statement. Only a folder name never is.
-                        with self.subTest(bearer=bearer,form=form,expanded=expanded):
-                            file=self.add("daily/2026-12-09.md",body)
-                            self.forget("daily/2026-12-09.md")
-                            self.assertTrue(n.guard(*self.args,notes,links))
-                            self.assertEqual(self.sent()[0],text)
-                            file.unlink()
+                        private.append(self.add(f"daily/2026-12-{day:02}.md",body))
+                        self.forget(f"daily/2026-12-{day:02}.md")
+                    self.assertTrue(n.guard(*self.args,notes,links))
+                    self.assertEqual(self.sent()[0],text)
+                    for file in private:
+                        file.unlink()
             (self.vault/rel).unlink()
             self.forget(rel)
 
@@ -600,17 +594,18 @@ class NoteBoundary(unittest.TestCase):
         self.assertTrue(n.guard(*self.args,notes,links))
         # The center page now lists the topic of this packet in the words of its own note.
         self.add("🌙 860-Ruya/Bekleyen Öneriler.md","- [Hafta](file:///x) · Çatı yenileme işi")
-        msg=dict(id="a"*64,session="b"*20,at="2026-12-15T12:00:00+00:00",role="user",text=body)
-        self.assertEqual((self.collect()[0],n.guard(*self.args,notes,links),n.filter_messages(*self.args,[msg])),([],False,[]))
+        chat=messages(body)
+        self.assertEqual(self.collect()[0],[])
+        self.assertFalse(n.guard(*self.args,notes,links))
+        self.assertEqual(n.filter_messages(*self.args,chat),[])
         with patch.object(n,"CHOSEN",True):
             n.renew(*self.args,links)
-            self.assertTrue(n.guard(*self.args,notes,links,[msg]))
+            self.assertTrue(n.guard(*self.args,notes,links,chat))
             self.add("tasks/Tower.md",body,remote_allowed=False)
             n.renew(*self.args,links)
             self.assertFalse(n.guard(*self.args,notes,links))
 
     def test_old_center_and_private_structured_copies(self):
-        import corpus
         center = "🌙 860-Ruya/Rüya Merkezi.md"
         old = "Sislikıyı için liman açıklaması bekleniyor."
         self.add(center,"- abcdef1234567890 · "+old)
@@ -641,15 +636,14 @@ class NoteBoundary(unittest.TestCase):
     def test_new_frontmatter_restriction_before_refresh(self):
         text = "Limonluk bakımı haftaya ertelendi."
         self.add("tasks/One.md",text)
-        msg = dict(id="a"*64,session="b"*20,at="2026-12-15T12:00:00+00:00",
-                   role="user",text=text)
+        chat = messages(text)
         with patch.object(n,"EXPANDED",True):
             notes,links,_=self.collect()
-            self.assertTrue(n.guard(*self.args,notes,links,[msg]))
+            self.assertTrue(n.guard(*self.args,notes,links,chat))
             self.add("tasks/Hidden.md","---\nremote_allowed: false\n---\n"+text)
-            self.assertFalse(n.guard(*self.args,notes,links,[msg]))
+            self.assertFalse(n.guard(*self.args,notes,links,chat))
             with patch.object(n,"HISTORY",self.base/"separate"):
-                self.assertFalse(n.filter_messages(self.vault,self.state,self.base/"cold",[msg]))
+                self.assertFalse(n.filter_messages(self.vault,self.state,self.base/"cold",chat))
 
     def test_unsafe_index_denied(self):
         with self.assertRaises(ValueError):
