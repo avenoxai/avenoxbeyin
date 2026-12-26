@@ -368,6 +368,24 @@ class KanitDenetcisiTest(unittest.TestCase):
         return subprocess.run([sys.executable, str(KANIT), *args, '--durum', str(self.durum)], input=girdi,
                               capture_output=True, encoding='utf-8', env=inherited_env(), timeout=30)
 
+    def test_niyet_ve_haric_liste_disi_metin_reddedilir(self):
+        # Düz metin verilirse karakter karakter regex'e derlenip alakasız turları bloklamamalı
+        # veya gerçek istekleri sessizce dışlamamalı.
+        olay = self.dokum(istek='merhaba')
+        for ek in ({'niyet': 'posta kontrol'}, {'haric': 'iptal'},
+                   {'niyet': [1]}, {'haric': [None]},
+                   {'niyet': None}, {'haric': None}):
+            with self.subTest(ek=ek):
+                self.yaz_kurallar('engelle', **ek)
+                with self.assertRaises(kanit.DosyaHatasi) as hata:
+                    kanit.kurallari_oku(self.kurallar)
+                alan = 'niyet' if 'niyet' in ek else 'haric'
+                self.assertIn(f"'{alan}'", str(hata.exception))
+                sonuc = self.komut('stop', '--kurallar', str(self.kurallar), girdi=json.dumps(olay))
+                self.assertEqual((sonuc.returncode, json.loads(sonuc.stdout)), (0, {}))
+                self.assertIn(f"'{alan}'", sonuc.stderr)
+                self.assertNotIn('Traceback', sonuc.stderr)
+
     def test_bozuk_dosyanin_adi_nedeni_ve_sonraki_adim_yazilir(self):
         olay = json.dumps(self.dokum())
         for veri, neden in ((b'', 'boş.'), (b'{"kurallar": [\n"gizli-metin', 'geçerli JSON değil (satır 2)'),
