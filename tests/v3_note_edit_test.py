@@ -139,19 +139,15 @@ class NoteEditTest(unittest.TestCase):
         self.assertIn('Threads.md is 1001 chars (limit 1000).', expected)
         self.assertEqual(result.get('hygiene_notice'), expected.strip())
 
-    def test_note_edit_uses_parallel_last_session_guidance_and_respects_disabled_limit(self):
+    def test_note_edit_names_the_limit_and_respects_a_disabled_one(self):
         from beyin_v3_companion import DEFAULT_DIRECTORY, save_limits
-        from beyin_v3_parallel import save_settings
 
         source = f'{DEFAULT_DIRECTORY}/Last-Session.md'
         self.write(source, b'seed')
         save_limits(self.state, {'Last-Session.md': 1200})
-        save_settings(self.state, True)
-        result = self.note_edit_cli(source, ('seed', 'ş' * 1243))
-        notice = result.get('hygiene_notice', '')
+        notice = self.note_edit_cli(source, ('seed', 'ş' * 1243)).get('hygiene_notice', '')
         self.assertIn('Memory hygiene: Last-Session.md is 1243 chars (limit 1200).', notice)
-        self.assertIn('Only edit your own card', notice)
-        self.assertNotIn('companion-compact', notice)
+        self.assertIn('beyin.py companion-compact', notice)
 
         save_limits(self.state, {'Last-Session.md': 0})
         disabled = self.note_edit_cli(source, ('ş' * 1243, 'ğ' * 1244))

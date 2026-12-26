@@ -120,6 +120,9 @@ CARRIED = re.compile(r'(?m)^- Açık: .*; arşiv: `[^`\n]*`\)$')
 # a long history must not fill the opening's topics with stale items. Older cards stay verbatim
 # in the archive.
 OPEN_CARRY_DAYS = 14
+# A card this new may belong to a session that is still open but left no trace here: one long turn, a client
+# without hooks, another computer.
+RECENT_CARD = timedelta(hours=2)
 
 # A record header is one line: RECORD_START, a JSON object, RECORD_HEADER_END, then \r?\n.
 RECORD_START = '<!-- beyin-compact-v1: '
@@ -773,12 +776,14 @@ def blocks(lines, name):
     return [block for block in found if block['end'] > block['start']]
 
 
-def _card_session_protected(block, lines, active_keys, owner_keys):
+def _card_session_protected(block, lines, active_keys, owner_keys, now=None):
     if owner_keys and block.get('checkpoint_owner') in owner_keys:
         return True
     below = block['start'] + 1
-    if not active_keys or below < block['end'] and lines[below].strip() == REPLACED_CARD:
+    if below < block['end'] and lines[below].strip() == REPLACED_CARD:
         return False  # a session in progress uses its live card, not the ones that card replaced
+    if now and f'{now - RECENT_CARD:%Y-%m-%d %H:%M}' <= ' '.join(block['key']) <= f'{now + RECENT_CARD:%Y-%m-%d %H:%M}':
+        return True
     key = block.get('checkpoint_session')
     if key is None:
         first_line = lines[block['start']].rstrip('\r\n')
@@ -787,8 +792,8 @@ def _card_session_protected(block, lines, active_keys, owner_keys):
     return key in active_keys
 
 
-def _deferred_active_cards(text, name, limit, active_sessions=None, protected_owners=None):
-    """Count cards when every Last-Session entry (>1) is protected by an active/current session."""
+def _deferred_active_cards(text, name, limit, active_sessions=None, protected_owners=None, now=None):
+    """Count cards when every Last-Session entry (>1) is recent or protected by an active/current session."""
     if name != 'Last-Session.md':
         return 0
     # Match plan() so a nested dated heading cannot split the first protected card.
@@ -801,9 +806,7 @@ def _deferred_active_cards(text, name, limit, active_sessions=None, protected_ow
         return 0
     active_keys = {k.lower() for k in active_sessions} if active_sessions else set()
     owner_keys = {k.lower() for k in protected_owners} if protected_owners else set()
-    if not active_keys and not owner_keys:
-        return 0
-    return len(entries) if all(_card_session_protected(block, lines, active_keys, owner_keys) for block in entries) else 0
+    return len(entries) if all(_card_session_protected(block, lines, active_keys, owner_keys, now) for block in entries) else 0
 
 
 def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None, now=None):
@@ -840,7 +843,7 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
         newest_first = falling if rising != falling else name == 'Last-Session.md'
         for rank, p in enumerate(positions):
             order[p] = (parsed[p]['key'], -rank if newest_first else rank, p)
-            if name == 'Last-Session.md' and _card_session_protected(parsed[p], lines, active_keys, owner_keys):
+            if name == 'Last-Session.md' and _card_session_protected(parsed[p], lines, active_keys, owner_keys, now):
                 protected.add(p)
         # A topic's field stays anyway, so it takes the place of the newest update only when it is of a later day.
         protected.add(max(positions, key=lambda p: (parsed[p]['key'][0], not parsed[p].get('field'), order[p])))
@@ -1628,7 +1631,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
         result = plan(text, name, goal, POINTER.format(archive_relative), active_keys, protected_owners, now)
         report.update(archive=archive_relative)
         if result is None:
-            deferred_cards = _deferred_active_cards(text, name, limit, active_keys, protected_owners)
+            deferred_cards = _deferred_active_cards(text, name, limit, active_keys, protected_owners, now)
             if deferred_cards:
                 files[name] = dict(report, status='deferred_active_sessions', protected_cards=deferred_cards,
                                    reason='Taşınabilir içerik yok; kartlar çalışan oturumlara ait, oturumlar kapanınca arşivlenecek.')
@@ -1638,7 +1641,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             report.update(chars_after=companion_chars(name, result['live']), moved_chars=result['moved_chars'],
                           moved_entries=result['moved_entries'], moved_history=result['moved_history'],
                           within_limit_after=companion_chars(name, result['live']) <= limit)
-            deferred_cards = (_deferred_active_cards(result['live'], name, limit, active_keys, protected_owners)
+            deferred_cards = (_deferred_active_cards(result['live'], name, limit, active_keys, protected_owners, now)
                               if not report['within_limit_after'] else 0)
             if deferred_cards:
                 report.update(protected_cards=deferred_cards)

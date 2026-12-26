@@ -988,7 +988,7 @@ def note_edit_limit_notice(vault, state, source, text):
     return _limit_notice(vault, state, report, withheld).strip()
 
 
-def hygiene_notice(report, rules=None, *, parallel=False):
+def hygiene_notice(report, rules=None):
     """Lines at the top of the session context for handoff files over limit or clipped rules."""
     if rules is None and isinstance(report, dict) and 'rules' in report:
         rules = report['rules']
@@ -1011,21 +1011,9 @@ def hygiene_notice(report, rules=None, *, parallel=False):
                     over.append(f'{name} is {files[name]["chars"]} chars (limit {files[name]["limit"]})')
         if over:
             python = 'py -3' if sys.platform == 'win32' else 'python3'
-            if parallel and any(item.startswith('Last-Session.md is ') for item in over):
-                chars = report['files']['Last-Session.md']['chars']
-                suggested = ((chars + 999) // 1000) * 1000
-                if suggested <= LIMIT_RANGE[1]:
-                    advice = (f'If these cards are still needed, consider: {python} beyin.py preferences '
-                              f'--last-session-chars {suggested} (fits the current file, not future growth). ')
-                else:
-                    advice = 'The file exceeds the supported limit; coordinate a handoff review before archiving. '
-                lines.append('Memory hygiene: ' + '; '.join(over) + '. Parallel-session notices are enabled. '
-                             "Do not compact other sessions' fresh cards just to clear this warning. " + advice +
-                             'Only edit your own card; coordinate compaction after other sessions finish.\n')
-            else:
-                lines.append('Memory hygiene: ' + '; '.join(over) + f'. Before other memory writes run: {python} beyin.py companion-compact '
-                             '(moves old entries verbatim to a private archive, deletes nothing). Do not read the whole file; '
-                             'afterwards rewrite in place, never append.\n')
+            lines.append('Memory hygiene: ' + '; '.join(over) + f'. Before other memory writes run: {python} beyin.py companion-compact '
+                         "(archives old entries verbatim, keeps open sessions' cards). Do not read the whole file; "
+                         'afterwards rewrite in place, never append.\n')
         for proj in report.get('projects', []):
             files = proj.get('files', {})
             for name in proj.get('over_limit', []):
@@ -1037,13 +1025,9 @@ def hygiene_notice(report, rules=None, *, parallel=False):
                     continue
                 # The project folder name is not the user's text: shown quoted on one line.
                 from beyin_v3_hygiene import display_name
-                prefix = (f'Memory hygiene: {display_name(proj["directory"] + "/" + name)} is '
-                          f'{files[name]["chars"]} chars (limit {files[name]["limit"]}). ')
-                if parallel and name == 'Last-Session.md':
-                    prefix += 'Only edit your own card. After other sessions finish, '
-                    lines.append(prefix + 'move old entries verbatim to a separate archive note.\n')
-                else:
-                    lines.append(prefix + 'Move old entries verbatim to a separate archive note.\n')
+                lines.append(f'Memory hygiene: {display_name(proj["directory"] + "/" + name)} is '
+                             f'{files[name]["chars"]} chars (limit {files[name]["limit"]}). '
+                             'Move old entries verbatim, none from today, to a separate archive note.\n')
         for count, kind in ((withheld, 'private or untrusted'), (unreadable, 'unreadable')):
             if count:
                 noun = 'file is over its limit' if count == 1 else 'files are over their limits'
@@ -1241,8 +1225,7 @@ def _cut_sentence(vault, state):
 
 
 def _limit_notice(vault, state, report, withheld=False):
-    from beyin_v3_parallel import enabled as parallel_enabled
-    notice = hygiene_notice(report, parallel=parallel_enabled(state))
+    notice = hygiene_notice(report)
     if 'Threads.md' in report['over_limit'] and not (withheld or report['files']['Threads.md'].get('withheld')):
         return re.sub(r'(?=\n|\Z)', lambda _: _cut_sentence(vault, state), notice, count=1)
     return notice
@@ -2729,9 +2712,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     hygiene_line = ''
     if target is not None:
         try:
-            from beyin_v3_parallel import enabled as parallel_enabled
-            hygiene_line = hygiene_notice(hygiene(store.vault_root, store.state_dir, tuple(LIMITS), target, include_projects=True),
-                                          parallel=parallel_enabled(store.state_dir))
+            hygiene_line = hygiene_notice(hygiene(store.vault_root, store.state_dir, tuple(LIMITS), target, include_projects=True))
         except Exception:
             hygiene_line = ''  # A size check must never cost the session its context.
     session_header = client_header(session, harness)
