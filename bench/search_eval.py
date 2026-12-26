@@ -8,8 +8,8 @@
 Notes and questions (bench/search_eval/) were written by hand by two authors who knew no search; everything in them is
 invented. Tune on `open`. `closed`, 40 % of the questions, was looked at in December 2026 and is used up. `sealed` is what
 came after it: 320 questions, half of them need no note, by two authors who saw neither the search nor the older questions,
-over the same notes and 60 more. It only ever prints totals: look at it once, at the end, because every look makes it worth
-less. `repo` are the older sets under tests/fixtures/v3. DIR must be a new folder.
+over the same notes and 60 more. It only ever prints totals. It was
+looked at once, on 26 December 2026 (SONUC.md); a next change needs new questions for its last word. `repo` are the older sets under tests/fixtures/v3. DIR must be a new folder.
 NAME=VALUE arguments go into the environment of the measured program.
 
 gold: any one of these notes answers; also: useful too; outdated: holds the old value; answer: strings of the answer.
