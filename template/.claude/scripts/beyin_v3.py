@@ -2192,6 +2192,65 @@ def _fold_query_roots(term_counts, terms, ignored, compounds=None, *, related_co
                 counts[term] = counts.pop(joined)
 
 
+def _fold_explicit_case_roots(query, terms, ignored, scanned, term_counts, related_counts):
+    """Apply Turkish _case_roots/_s_roots to explicit non-strict searches, matching strict passage search.
+
+    Uses beyin_v3_passage.second_stems so spelling, Turkish mark, everyday-root and
+    genitive frequency gates match the automatic hook. Grouped numbers (18500 -> 18.500)
+    are intentionally excluded here so this stays orthogonal to numeric expansion.
+    """
+    numbers = _grouped_numbers(query)
+    wanted = {stem for stem in ({**_s_roots(query), **_case_roots(query)}).keys()
+              if stem in terms and stem not in numbers}
+    if not wanted:
+        return
+    try:
+        from beyin_v3_passage import second_stems
+    except ImportError:
+        return
+    cases = second_stems(query, wanted, ignored)
+    if not cases:
+        return
+    all_counts = list(term_counts.values())
+    active = [(term, second, test) for term, (second, test) in sorted(cases.items())
+              if term in terms and second not in terms and (
+                  term != second + "n"
+                  or sum(1 for c in all_counts if second in c) > sum(1 for c in all_counts if term in c))]
+    if not active:
+        return
+    for record in scanned:
+        rid = record["id"]
+        counts = term_counts[rid]
+        candidates = [(term, second, test) for term, second, test in active
+                      if term not in counts and second in counts]
+        if not candidates:
+            continue
+        title_text = str(record.get("title", ""))
+        title_terms = _tokens(title_text)
+        if title_terms and title_terms <= _STOCK_RULE_TITLE_TERMS:
+            title_text = ""
+        search_body = record["text"]
+        if _fold(Path(record["source"]).stem) in ("kural", "kurallar"):
+            search_body = _STOCK_RULE_HEADING.sub("", search_body)
+        facts = record["facts"]
+        if blank_person_form(record):
+            search_body, facts = "", {}
+        aliases = record.get("aliases", [])
+        alias_text = " ".join(a[:160] for a in aliases[:32] if isinstance(a, str)) if isinstance(aliases, list) else ""
+        hay = "\n".join((str(record.get("source", "")), title_text, alias_text, _json(facts), search_body))
+        baseline = related_counts.get(rid)
+        fields = (" ".join(record[key] for key in TASK_SEARCH_FIELDS if isinstance(record.get(key), str))
+                  if baseline is not None else "")
+        for term, second, test in candidates:
+            if test(hay):
+                count = counts[second]
+                counts[term] = count
+                if baseline is not None and second in baseline:
+                    baseline[term] = baseline[second]
+            elif fields and test(fields):
+                counts[term] = counts[second]
+
+
 # Conventional Unicode hyphens/dashes and compatibility forms of ASCII hyphen.
 # Keep this filename-only: mathematical minus and arbitrary punctuation are not prefixes.
 _NAME_SEPARATORS = str.maketrans({c: " " for c in "-_\u2010\u2011\u2012\u2013\u2014\u2015\ufe63\uff0d"})
@@ -3672,6 +3731,9 @@ class MemoryStore:
         # Root use is counted over every scanned note, so the counts are final only after the scan.
         _fold_query_roots(term_counts.values(), terms, STOPWORDS | project_tokens, compounds,
                           related_counts=task_counts_without_fields.values())
+        if explicit and not strict and not snapshot and terms:
+            _fold_explicit_case_roots(query, terms, STOPWORDS | project_tokens, scanned, term_counts,
+                                      task_counts_without_fields)
         for record in scanned:
             vocabulary = set(term_counts[record["id"]])
             vocabularies[record["id"]] = vocabulary
