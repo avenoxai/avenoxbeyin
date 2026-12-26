@@ -102,6 +102,26 @@ class Base(unittest.TestCase):
 
 
 class FixtureTest(unittest.TestCase):
+    def test_installer_scan_restarts_when_git_removes_its_lock(self):
+        from v3_package_helpers import _tree
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root) / '.git'
+            folder.mkdir()
+            lock = folder / 'maintenance.lock'
+            lock.touch()
+            original = os.lstat
+
+            def metadata(path, *args, **kwargs):
+                if path == str(lock):
+                    lock.unlink()
+                    (folder / 'done').touch()
+                return original(path, *args, **kwargs)
+
+            with patch.object(os, 'lstat', metadata):
+                scanned = _tree(root)
+            self.assertEqual(scanned, _tree(root))
+            self.assertIn(str(folder / 'done'), scanned)
+
     def test_a_git_marker_above_the_temporary_root_stays_outside_the_tests(self):
         with ScratchDirectory(ignore_cleanup_errors=True) as shared:
             shared = Path(shared).resolve()

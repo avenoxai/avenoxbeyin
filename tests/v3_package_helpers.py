@@ -258,6 +258,15 @@ _USED = {}  # what the last finished test with this installation left of it
 
 
 def _tree(root):
+    # Git maintenance can remove a lock between walk and lstat. Discard
+    # the partial snapshot. A second failure must not become a cache hit.
+    try:
+        return _scan_tree(root)
+    except FileNotFoundError:
+        return _scan_tree(root)
+
+
+def _scan_tree(root):
     """Every path below root: its kind, its time and its mode, then a link's target or a file's size."""
     found = {}
     for folder, names, files in os.walk(root):
