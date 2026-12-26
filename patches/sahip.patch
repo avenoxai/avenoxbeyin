@@ -1,0 +1,72 @@
+Sorun: İki kasa aynı yeni durum klasörünü aynı anda açarsa ikincisi birincinin indeksini kullanıyor, bir kasada ötekinin notları görünüyordu (öneri f39).
+Çözüm: Klasör alındıktan sonra sahibi yeniden okunur; ikinci kasa her zamanki "başka kasaya ait" hatasını alır. 4 satır.
+Denenmeyen: İki ayrı süreçle değil, araya giren bir açılışla denendi. Windows denenmedi.
+
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 9a4dca92..2abca156 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -2552,9 +2552,13 @@ class MemoryStore:
+             if not binding and db.execute("SELECT COUNT(*) FROM records").fetchone()[0]:
+                 raise ValueError("unbound existing runtime requires explicit migration")
+             db.execute("INSERT OR IGNORE INTO metadata VALUES ('vault_root',?)", (root,))
++            # Another vault can have claimed this new index since the look above.
++            binding = binding or db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
++            if not same_vault_spelling(binding[0], root):
++                raise ValueError("runtime belongs to another vault")
+             # The recorded spelling stays as it is: the bound logs and the installer's rebind
+             # carry that exact text, and a rewrite would flip it on every open from the other side.
+-            self.vault_binding = binding[0] if binding else root
++            self.vault_binding = binding[0]
+             # Stable across a supported vault move, distinct for a new index at the same path.
+             # total_changes, not rowcount: Python 3.12 under a Turkish locale reports -1 for an ignored INSERT.
+             before = db.total_changes
+diff --git a/tests/v3_index_claim_test.py b/tests/v3_index_claim_test.py
+new file mode 100644
+index 00000000..acb50c72
+--- /dev/null
++++ b/tests/v3_index_claim_test.py
+@@ -0,0 +1,43 @@
++"""Two vaults that open the same new state folder at the same moment: only one of them gets it."""
++from pathlib import Path
++import sqlite3
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
++from beyin_v3_sync import SyncEngine  # noqa: E402
++
++
++class IndexClaim(unittest.TestCase):
++    def test_a_vault_that_comes_second_is_refused_and_leaves_no_note_behind(self):
++        folder = tempfile.TemporaryDirectory()
++        self.addCleanup(folder.cleanup)
++        base = Path(folder.name).resolve()
++        first, second, state = base / 'ilk', base / 'ikinci', base / 'durum'
++        for vault in (first, second):
++            vault.mkdir()
++            (vault / 'not.md').write_text(vault.name + ' kasanın gizi\n', encoding='utf-8')
++        winners = []
++
++        class Slow(sqlite3.Connection):
++            def execute(self, sql, *args):
++                row = super().execute(sql, *args)
++                if not winners and "FROM metadata WHERE key='vault_root'" in sql:
++                    winners.append(None)
++                    winners[0] = SyncEngine(first, state)  # opens it between the look and the claim
++                return row
++
++        connect = sqlite3.connect
++        with patch.object(sqlite3, 'connect', lambda *args, **options: connect(*args, **{**options, 'factory': Slow})):
++            with self.assertRaisesRegex(ValueError, 'belongs to another vault'):
++                SyncEngine(second, state)
++        winner, = winners
++        self.addCleanup(winner.store.close)
++        winner.sync()
++        self.assertEqual([record['text'] for record in winner.store._records()], ['ilk kasanın gizi\n'])
++
++
++if __name__ == '__main__':
++    unittest.main()

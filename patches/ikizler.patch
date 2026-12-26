@@ -1,0 +1,900 @@
+Sorun: On iki modülde aynı işi yapan ikinci bir kopya, üç yerde de hiç çağrılmayan işlev vardı.
+Çözüm: Her dosyada kopyalar tek işleve indi, çağrılmayanlar silindi; yeni bir modül bağı yok. 148 satır eksildi.
+Denenmeyen: Davranış değişmediği için yeni test yok; var olan testler ile eski ve yeni çıktının karşılaştırması tutuyor. Windows ve macOS denenmedi.
+
+diff --git a/docs/v3/SEMANTIC-TEST-CONTRACT.md b/docs/v3/SEMANTIC-TEST-CONTRACT.md
+index c453963b..5b8bb526 100644
+--- a/docs/v3/SEMANTIC-TEST-CONTRACT.md
++++ b/docs/v3/SEMANTIC-TEST-CONTRACT.md
+@@ -19,7 +19,7 @@ Komut, dondurulmuş sentetik örnekte kaynak bulmayı ve durum bilgisini ölçer
+ - Yasak kayıt ve özel deneme metni sızıntısı sıfır
+ - Yanıt olmayan soruda boş sonuç, olanda en az bir kayıt
+ - Beklenen `facts` değerleri ve kaynak atıfları korunmuş
+-- `codex_context` ve `claude_context` çıktıları `retrieve` ile aynı
++- `shared_context` çıktısı her istemcide `retrieve` ile aynı
+ - En çok 5 kayıt, yinelenen yok
+ 
+ `precision_at_5` yalnız bilgidir, kapı değildir. Geliştirme ve ayrılmış sonuçlar ayrı raporlanır. Bu küçük sentetik ölçüm genel dil anlama başarısını kanıtlamaz.
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 9a4dca92..a74e77ac 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -4426,14 +4426,6 @@ def shared_context(store, harness, query, **kwargs):
+     return store.retrieve(query, **kwargs)
+ 
+ 
+-def codex_context(store, query, **kwargs):
+-    return shared_context(store, "codex", query, **kwargs)
+-
+-
+-def claude_context(store, query, **kwargs):
+-    return shared_context(store, "claude", query, **kwargs)
+-
+-
+ def optional_provider(enabled=False, factory=None):
+     """No provider code is imported or called unless explicitly enabled."""
+     if not enabled:
+diff --git a/template/.claude/scripts/beyin_v3_audit.py b/template/.claude/scripts/beyin_v3_audit.py
+index 4882faf5..2350dbec 100644
+--- a/template/.claude/scripts/beyin_v3_audit.py
++++ b/template/.claude/scripts/beyin_v3_audit.py
+@@ -474,53 +474,33 @@ def scan_audit_candidates(vault: Path, state: Path | None = None, *, strict: boo
+     return candidates
+ 
+ 
+-def _detect_status_conflict(older: dict, newer: dict, allow_body: bool = True) -> dict | None:
+-    """Detect status or outcome contradiction between an older note and a newer note."""
+-    older_status_tokens = _tokens(older.get('status', ''))
+-    newer_status_tokens = _tokens(newer.get('status', ''))
++def _status_flip(older, newer):
++    """The status words that turn around between two token sets, or None.
+ 
+-    # Check explicit frontmatter status first (authoritative declaration)
++    Only a flip counts: a note that names both sides ("12 passed, 0 failed") states no single
++    status, so it neither starts nor ends a contradiction."""
+     for positive, negative in _STATUS_STEMS:
+-        old_pos, old_neg = older_status_tokens & positive.keys(), older_status_tokens & negative.keys()
+-        new_pos, new_neg = newer_status_tokens & positive.keys(), newer_status_tokens & negative.keys()
++        old_pos, old_neg = older & positive.keys(), older & negative.keys()
++        new_pos, new_neg = newer & positive.keys(), newer & negative.keys()
+         if old_pos and new_neg and not old_neg and not new_pos:
+-            return {
+-                'older_term': positive[min(old_pos)],
+-                'newer_term': negative[min(new_neg)],
+-                'direction': 'positive_to_negative',
+-            }
++            return {'older_term': positive[min(old_pos)], 'newer_term': negative[min(new_neg)],
++                    'direction': 'positive_to_negative'}
+         if old_neg and new_pos and not old_pos and not new_neg:
+-            return {
+-                'older_term': negative[min(old_neg)],
+-                'newer_term': positive[min(new_pos)],
+-                'direction': 'negative_to_positive',
+-            }
+-
+-    if not allow_body:
+-        return None
++            return {'older_term': negative[min(old_neg)], 'newer_term': positive[min(new_pos)],
++                    'direction': 'negative_to_positive'}
++    return None
+ 
+-    older_tokens = older['tokens'] | older_status_tokens
+-    newer_tokens = newer['tokens'] | newer_status_tokens
+ 
+-    for positive, negative in _STATUS_STEMS:
+-        old_pos, old_neg = older_tokens & positive.keys(), older_tokens & negative.keys()
+-        new_pos, new_neg = newer_tokens & positive.keys(), newer_tokens & negative.keys()
+-        # Only a flip counts: a note that names both sides ("12 passed, 0 failed") states no
+-        # single status, so it neither starts nor ends a contradiction.
+-        if old_pos and new_neg and not old_neg and not new_pos:
+-            return {
+-                'older_term': positive[min(old_pos)],
+-                'newer_term': negative[min(new_neg)],
+-                'direction': 'positive_to_negative',
+-            }
+-        if old_neg and new_pos and not old_pos and not new_neg:
+-            return {
+-                'older_term': negative[min(old_neg)],
+-                'newer_term': positive[min(new_pos)],
+-                'direction': 'negative_to_positive',
+-            }
++def _detect_status_conflict(older: dict, newer: dict, allow_body: bool = True) -> dict | None:
++    """Detect status or outcome contradiction between an older note and a newer note."""
++    older_status_tokens = _tokens(older.get('status', ''))
++    newer_status_tokens = _tokens(newer.get('status', ''))
+ 
+-    return None
++    # Check explicit frontmatter status first (authoritative declaration)
++    found = _status_flip(older_status_tokens, newer_status_tokens)
++    if found or not allow_body:
++        return found
++    return _status_flip(older['tokens'] | older_status_tokens, newer['tokens'] | newer_status_tokens)
+ 
+ 
+ def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict | None:
+diff --git a/template/.claude/scripts/beyin_v3_companion.py b/template/.claude/scripts/beyin_v3_companion.py
+index 87d0d551..56a1bdaa 100644
+--- a/template/.claude/scripts/beyin_v3_companion.py
++++ b/template/.claude/scripts/beyin_v3_companion.py
+@@ -617,25 +617,33 @@ def _measure(path):
+     return count, {}
+ 
+ 
++def _index_excluded(vault, state):
++    """excluded(parts): whether the user keeps a folder with these path parts out of the index."""
++    keys = root = frozenset()
++    if state is not None:
++        try:
++            from beyin_v3_index import exclusions, root_keys
++            found, report = exclusions(state, vault)
++            keys, root = found, root_keys(report)
++        except Exception:
++            pass
++
++    def excluded(parts):
++        from beyin_v3_index import dir_key
++        names = [dir_key(part) for part in parts]
++        return any(name in keys for name in names) or bool(names) and names[0] in root
++    return excluded
++
++
+ def _project_companion_dirs(vault, state=None):
+     """Find project directories that contain companion files (Threads.md, Last-Session.md, etc.)."""
+     vault = Path(vault).resolve()
+     dirs = []
+     seen_parents = set()
+-    excluded_keys = frozenset()
+-    root_excluded_keys = frozenset()
+-    if state is not None:
+-        try:
+-            from beyin_v3_index import exclusions, root_keys
+-            excluded_keys, report = exclusions(state, vault)
+-            root_excluded_keys = root_keys(report)
+-        except Exception:
+-            excluded_keys = frozenset()
+-            root_excluded_keys = frozenset()
++    excluded = _index_excluded(vault, state)
+     try:
+         from beyin_v3_projects import candidate_project_folders
+         from beyin_v3_hygiene import sensitive_source
+-        from beyin_v3_index import dir_key
+         for parent_name in candidate_project_folders(vault):
+             parent = vault / parent_name
+             if parent.is_symlink() or not parent.is_dir():
+@@ -653,9 +661,7 @@ def _project_companion_dirs(vault, state=None):
+                 if not resolved_entry.is_relative_to(vault):
+                     continue
+                 rel_parts = resolved_entry.relative_to(vault).parts
+-                key_parts = tuple(dir_key(p) for p in rel_parts)
+-                if (any(dir_key(p) in excluded_keys for p in rel_parts) or key_parts in excluded_keys
+-                        or (rel_parts and dir_key(rel_parts[0]) in root_excluded_keys)):
++                if excluded(rel_parts):
+                     continue
+                 if sensitive_source((resolved_entry / 'Threads.md').relative_to(vault).as_posix()):
+                     continue
+@@ -3338,19 +3344,9 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
+ 
+     The first max_projects found are returned; report, a dict, receives how many there are."""
+     vault = Path(vault).resolve()
+-    excluded_keys = frozenset()
+-    root_excluded_keys = frozenset()
+-    if state is not None:
+-        try:
+-            from beyin_v3_index import exclusions, root_keys
+-            excluded_keys, excl_report = exclusions(state, vault)
+-            root_excluded_keys = root_keys(excl_report)
+-        except Exception:
+-            excluded_keys = frozenset()
+-            root_excluded_keys = frozenset()
++    excluded = _index_excluded(vault, state)
+     from beyin_v3 import _path_redirected
+     from beyin_v3_hygiene import sensitive_source
+-    from beyin_v3_index import dir_key
+     from beyin_v3_projects import candidate_project_folders, read_project_scopes, _scope_key
+ 
+     raw_dirs = []
+@@ -3400,9 +3396,7 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
+             if not resolved_dir.is_relative_to(vault):
+                 continue
+             rel_parts = resolved_dir.relative_to(vault).parts
+-            key_parts = tuple(dir_key(p) for p in rel_parts)
+-            if (any(dir_key(p) in excluded_keys for p in rel_parts) or key_parts in excluded_keys
+-                    or (rel_parts and dir_key(rel_parts[0]) in root_excluded_keys)):
++            if excluded(rel_parts):
+                 continue
+             p_rel = resolved_dir.relative_to(vault).as_posix()
+             # One rule file is counted once; both discovery paths give the directory's on-disk
+diff --git a/template/.claude/scripts/beyin_v3_hygiene.py b/template/.claude/scripts/beyin_v3_hygiene.py
+index 33a443f0..fb97d754 100644
+--- a/template/.claude/scripts/beyin_v3_hygiene.py
++++ b/template/.claude/scripts/beyin_v3_hygiene.py
+@@ -211,17 +211,30 @@ def check_inbox_settings(value):
+     return result
+ 
+ 
+-def read_inbox_settings(state):
+-    """(settings, valid), like read_settings: missing is off, damaged reads as off and is reported."""
+-    path = Path(state) / INBOX_SETTINGS_FILE
++def _read_checked(path, defaults, check):
++    """(settings, valid): a missing file is the defaults; a damaged one too, reported and never rewritten."""
+     if not path.exists() and not path.is_symlink():
+-        return dict(INBOX_DEFAULTS), True
++        return dict(defaults), True
+     try:
+         if path.is_symlink():
+             raise ValueError('symlink')
+-        return check_inbox_settings(json.loads(path.read_text(encoding='utf-8-sig'))), True
++        return check(json.loads(path.read_text(encoding='utf-8-sig'))), True
+     except (ValueError, OSError):
+-        return dict(INBOX_DEFAULTS), False
++        return dict(defaults), False
++
++
++def _save_checked(path, read, check, changes):
++    current, valid = read(path.parent)
++    if not valid:
++        raise ValueError(path.name + ' in the runtime state is invalid; fix or remove it first')
++    result = check(dict(current, **changes))
++    path.parent.mkdir(parents=True, exist_ok=True)
++    write_file(path, _settings_bytes(result))
++    return result
++
++
++def read_inbox_settings(state):
++    return _read_checked(Path(state) / INBOX_SETTINGS_FILE, INBOX_DEFAULTS, check_inbox_settings)
+ 
+ 
+ def _settings_bytes(result):
+@@ -229,42 +242,16 @@ def _settings_bytes(result):
+ 
+ 
+ def save_inbox_settings(state, changes):
+-    current, valid = read_inbox_settings(state)
+-    if not valid:
+-        raise ValueError(INBOX_SETTINGS_FILE + ' in the runtime state is invalid; fix or remove it first')
+-    result = check_inbox_settings(dict(current, **changes))
+-    state = Path(state)
+-    state.mkdir(parents=True, exist_ok=True)
+-    write_file(state / INBOX_SETTINGS_FILE, _settings_bytes(result))
+-    return result
++    return _save_checked(Path(state) / INBOX_SETTINGS_FILE, read_inbox_settings, check_inbox_settings, changes)
+ 
+ 
+ def read_settings(state):
+-    """(settings, valid). Machine-local beside the runtime state, never in .beyin-preferences.json.
+-
+-    A missing file is the default (everything off). A damaged file also reads as
+-    everything off, is reported invalid and is never silently rewritten.
+-    """
+-    path = Path(state) / SETTINGS_FILE
+-    if not path.exists() and not path.is_symlink():
+-        return dict(SETTINGS_DEFAULTS), True
+-    try:
+-        if path.is_symlink():
+-            raise ValueError('symlink')
+-        return check_settings(json.loads(path.read_text(encoding='utf-8-sig'))), True
+-    except (ValueError, OSError):
+-        return dict(SETTINGS_DEFAULTS), False
++    """(settings, valid). Machine-local beside the runtime state, never in .beyin-preferences.json."""
++    return _read_checked(Path(state) / SETTINGS_FILE, SETTINGS_DEFAULTS, check_settings)
+ 
+ 
+ def save_settings(state, changes):
+-    current, valid = read_settings(state)
+-    if not valid:
+-        raise ValueError(SETTINGS_FILE + ' in the runtime state is invalid; fix or remove it first')
+-    result = check_settings(dict(current, **changes))
+-    state = Path(state)
+-    state.mkdir(parents=True, exist_ok=True)
+-    write_file(state / SETTINGS_FILE, _settings_bytes(result))
+-    return result
++    return _save_checked(Path(state) / SETTINGS_FILE, read_settings, check_settings, changes)
+ 
+ 
+ def _index_excluded(state, vault):
+diff --git a/template/.claude/scripts/beyin_v3_index.py b/template/.claude/scripts/beyin_v3_index.py
+index 90cb6b7e..ba79dc60 100644
+--- a/template/.claude/scripts/beyin_v3_index.py
++++ b/template/.claude/scripts/beyin_v3_index.py
+@@ -129,27 +129,29 @@ def listable(name):
+     return _spacing_ok(name) and _bare(name)
+ 
+ 
+-def _parse(value, vault=None):
++def _parse(value, vault=None, field='excluded_dirs', where='at any depth'):
+     """(names, problems): every entry that is a bare directory name, first spelling of each kept,
+     and what else is wrong with the file, in the order check() reports it. A value with no name
+     list at all raises ValueError."""
++    only = ('' if field == 'excluded_dirs' else 'root ') + 'index settings accept only ' + field
+     if not isinstance(value, dict):
+-        raise ValueError('index settings accept only excluded_dirs')
++        raise ValueError(only)
+     problems = []
+-    if set(value) - {'schema', 'excluded_dirs'} or value.get('schema', 1) != 1:
+-        problems.append('index settings accept only excluded_dirs')
+-    names = value.get('excluded_dirs', [])
++    if set(value) - {'schema', field} or value.get('schema', 1) != 1:
++        problems.append(only)
++    names = value.get(field, [])
++    limit = f'{field} must be a list of at most {MAX_EXCLUDED_DIRS} directory names'
+     if not isinstance(names, list):
+-        raise ValueError(f'excluded_dirs must be a list of at most {MAX_EXCLUDED_DIRS} directory names')
++        raise ValueError(limit)
+     if len(names) > MAX_EXCLUDED_DIRS:
+-        problems.append(f'excluded_dirs must be a list of at most {MAX_EXCLUDED_DIRS} directory names')
++        problems.append(limit)
+     result, seen = [], {}
+     for name in names:
+         if not _spacing_ok(name):
+-            problems.append('excluded_dirs entries must be directory names without surrounding spaces: ' + repr(name)[:80])
++            problems.append(field + ' entries must be directory names without surrounding spaces: ' + repr(name)[:80])
+             continue
+         if not _bare(name):
+-            problems.append('excluded_dirs takes bare directory names, matched at any depth, not paths: ' + repr(name)[:80])
++            problems.append(f'{field} takes bare directory names, matched {where}, not paths: ' + repr(name)[:80])
+             continue
+         key = dir_key(name)
+         if key not in seen:
+@@ -161,54 +163,24 @@ def _parse(value, vault=None):
+     return result, problems
+ 
+ 
+-def check(value, vault=None):
++def _parse_root(value, vault=None):
++    return _parse(value, vault, 'root_excluded_dirs', 'at the vault root')
++
++
++def check(value, vault=None, parse=_parse):
+     """The validated name list, first spelling of each name kept; ValueError says what is wrong.
+ 
+     All or nothing, for a list about to be written: one bad entry refuses the change, so a typo
+     is reported instead of half applied. Reading an existing file is not all or nothing: see read().
+     """
+-    names, problems = _parse(value, vault)
++    names, problems = parse(value, vault)
+     if problems:
+         raise ValueError(problems[0])
+     return names
+ 
+ 
+-def _parse_root(value, vault=None):
+-    """(root_names, problems) for index-root.json, matching _parse()'s resilience rules."""
+-    if not isinstance(value, dict):
+-        raise ValueError('root index settings accept only root_excluded_dirs')
+-    problems = []
+-    if set(value) - {'schema', 'root_excluded_dirs'} or value.get('schema', 1) != 1:
+-        problems.append('root index settings accept only root_excluded_dirs')
+-    names = value.get('root_excluded_dirs', [])
+-    if not isinstance(names, list):
+-        raise ValueError(f'root_excluded_dirs must be a list of at most {MAX_EXCLUDED_DIRS} directory names')
+-    if len(names) > MAX_EXCLUDED_DIRS:
+-        problems.append(f'root_excluded_dirs must be a list of at most {MAX_EXCLUDED_DIRS} directory names')
+-    result, seen = [], {}
+-    for name in names:
+-        if not _spacing_ok(name):
+-            problems.append('root_excluded_dirs entries must be directory names without surrounding spaces: ' + repr(name)[:80])
+-            continue
+-        if not _bare(name):
+-            problems.append('root_excluded_dirs takes bare directory names, matched at the vault root, not paths: ' + repr(name)[:80])
+-            continue
+-        key = dir_key(name)
+-        if key not in seen:
+-            seen[key] = name
+-            result.append(name)
+-    refused = next((key for key in seen if key in _PROTECTED_KEYS), None) or companion_key(vault, seen)
+-    if refused is not None:
+-        problems.append(READ_BACK + repr(seen[refused])[:80])
+-    return result, problems
+-
+-
+ def check_root(value, vault=None):
+-    """Validated root-only name list; ValueError on the first problem."""
+-    names, problems = _parse_root(value, vault)
+-    if problems:
+-        raise ValueError(problems[0])
+-    return names
++    return check(value, vault, _parse_root)
+ 
+ 
+ def _read_config(path, parser_fn, vault=None):
+@@ -282,11 +254,6 @@ def _last_applied_rows(state):
+     return tuple(names(stored.get(row)) for row in rows)
+ 
+ 
+-def last_applied(state):
+-    """Directory keys the last committed sync kept out of the index at any depth, or none."""
+-    return _last_applied_rows(state)[0]
+-
+-
+ def _kept(state, keys, root_dir_keys, error, root_error):
+     """(kept, root_kept): the names the last sync kept out that a damaged file may no longer list.
+ 
+@@ -484,6 +451,19 @@ def sensitive_folders(vault, names=()):
+     return report
+ 
+ 
++def _dir_report(rows, limit):
++    """What doctor shows of (path, notes, folder name) rows, most notes first; None without rows."""
++    if not rows:
++        return None
++    rows.sort(key=lambda row: (-row[1], row[0]))
++    names = {}
++    for _path, _count, name in rows:
++        names.setdefault(dir_key(name), name)
++    return {'notes': sum(count for _path, count, _name in rows),
++            'dirs': [{'dir': path, 'notes': count} for path, count, _name in rows[:limit]],
++            'names': sorted(names.values(), key=dir_key), 'truncated': len(rows) > limit}
++
++
+ def vendored_hint(sources, limit=5):
+     """Indexed notes under a vendored-looking directory that also holds upstream documents
+     (README, SECURITY, CONTRIBUTING ...). Information for doctor; None when there is none."""
+@@ -496,16 +476,7 @@ def vendored_hint(sources, limit=5):
+                 entry[0] += 1
+                 entry[1] = entry[1] or parts[-1].casefold() in UPSTREAM_DOCS
+                 break
+-    rows = sorted(((path, count, name) for path, (count, upstream, name) in found.items() if upstream),
+-                  key=lambda row: (-row[1], row[0]))
+-    if not rows:
+-        return None
+-    names = {}
+-    for _path, _count, name in rows:
+-        names.setdefault(dir_key(name), name)
+-    return {'notes': sum(count for _path, count, _name in rows),
+-            'dirs': [{'dir': path, 'notes': count} for path, count, _name in rows[:limit]],
+-            'names': sorted(names.values(), key=dir_key), 'truncated': len(rows) > limit}
++    return _dir_report([(path, count, name) for path, (count, upstream, name) in found.items() if upstream], limit)
+ 
+ 
+ def _record_source(item):
+@@ -561,16 +532,7 @@ def archive_hint(sources, records=None, limit=5):
+                 entry = found.setdefault('/'.join(parts[:depth + 1]), [0, part])
+                 entry[0] += 1
+                 break
+-    rows = sorted(((path, count, name) for path, (count, name) in found.items() if count > 0),
+-                  key=lambda row: (-row[1], row[0]))
+-    if not rows:
+-        return None
+-    names = {}
+-    for _path, _count, name in rows:
+-        names.setdefault(dir_key(name), name)
+-    return {'notes': sum(count for _path, count, _name in rows),
+-            'dirs': [{'dir': path, 'notes': count} for path, count, _name in rows[:limit]],
+-            'names': sorted(names.values(), key=dir_key), 'truncated': len(rows) > limit}
++    return _dir_report([(path, count, name) for path, (count, name) in found.items()], limit)
+ 
+ 
+ def doctor(state, vault, sources=(), records=None):
+diff --git a/template/.claude/scripts/beyin_v3_journey.py b/template/.claude/scripts/beyin_v3_journey.py
+index 549d773f..343e6c6c 100644
+--- a/template/.claude/scripts/beyin_v3_journey.py
++++ b/template/.claude/scripts/beyin_v3_journey.py
+@@ -88,6 +88,10 @@ def _empty_bucket() -> dict[str, int]:
+     return {key: 0 for key in _COUNT_KEYS}
+ 
+ 
++def _total(counts):
++    return sum(counts[key] for key in _COUNT_KEYS if key != 'knowledge_notes')  # those are among the notes
++
++
+ def _verifiable_date(raw) -> date | None:
+     """Parse an explicit metadata date/timestamp into a calendar date without guessing."""
+     if not isinstance(raw, str):
+@@ -665,25 +669,12 @@ def collect_journey(
+     totals = _empty_bucket()
+     for ym in selected_months:
+         counts = buckets[ym]
+-        row_total = (
+-            counts['notes']
+-            + counts['completed_tasks']
+-            + counts['closed_threads']
+-            + counts['journal_entries']
+-            + counts['receipts']
+-        )
+-        row = {'month': ym, **counts, 'total': row_total}
++        row = {'month': ym, **counts, 'total': _total(counts)}
+         month_rows.append(row)
+         for key in _COUNT_KEYS:
+             totals[key] += counts[key]
+ 
+-    totals_total = (
+-        totals['notes']
+-        + totals['completed_tasks']
+-        + totals['closed_threads']
+-        + totals['journal_entries']
+-        + totals['receipts']
+-    )
++    totals_total = _total(totals)
+     undated_total = sum(undated.values())
+ 
+     result = {
+diff --git a/template/.claude/scripts/beyin_v3_notes.py b/template/.claude/scripts/beyin_v3_notes.py
+index 46fba7c4..de2ea2d2 100644
+--- a/template/.claude/scripts/beyin_v3_notes.py
++++ b/template/.claude/scripts/beyin_v3_notes.py
+@@ -448,6 +448,16 @@ def locked(engine, timeout=15):
+         yield folder
+ 
+ 
++def _unlock(handle):
++    handle.seek(0)
++    if os.name == 'nt':
++        import msvcrt
++        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
++    else:
++        import fcntl
++        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
++
++
+ @contextmanager
+ def vault_locked(vault, timeout=15, *, shared=False):
+     """Persistent vault-wide OS lock, also usable without a database/SyncEngine.
+@@ -519,13 +529,7 @@ def vault_locked(vault, timeout=15, *, shared=False):
+                 stale = True
+ 
+             if stale:
+-                handle.seek(0)
+-                if os.name == 'nt':
+-                    import msvcrt
+-                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+-                else:
+-                    import fcntl
+-                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
++                _unlock(handle)
+                 if time.monotonic() >= deadline:
+                     raise NoteConflict('writer busy; reread the source and retry')
+                 time.sleep(0.05)
+@@ -540,13 +544,7 @@ def vault_locked(vault, timeout=15, *, shared=False):
+                 finally:
+                     held.pop(key, None)
+             finally:
+-                handle.seek(0)
+-                if os.name == 'nt':
+-                    import msvcrt
+-                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+-                else:
+-                    import fcntl
+-                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
++                _unlock(handle)
+ 
+ 
+ def _enter_read_lock(stack, engine):
+diff --git a/template/.claude/scripts/beyin_v3_passage.py b/template/.claude/scripts/beyin_v3_passage.py
+index 61c390a1..643ee903 100644
+--- a/template/.claude/scripts/beyin_v3_passage.py
++++ b/template/.claude/scripts/beyin_v3_passage.py
+@@ -501,6 +501,18 @@ def _matches_keep(path_key, prefixes):
+     return False
+ 
+ 
++def _config(state_dir):
++    """The settings file as a dict; an empty one for a missing or invalid file."""
++    path = Path(state_dir) / CONFIG_NAME
++    try:
++        if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
++            return {}
++        value = json.loads(path.read_text(encoding="utf-8"))
++    except (OSError, ValueError):
++        return {}
++    return value if isinstance(value, dict) else {}
++
++
+ def settings(state_dir):
+     """Optional runtime config; an invalid file means defaults, never a broken hook.
+ 
+@@ -508,15 +520,7 @@ def settings(state_dir):
+     sources from the path exclusion and Jev score gates. Other eligibility rules still apply.
+     """
+     result = {"floor": FLOOR, "exclude": DEFAULT_EXCLUDE}
+-    path = Path(state_dir) / CONFIG_NAME
+-    try:
+-        if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
+-            return result
+-        value = json.loads(path.read_text(encoding="utf-8"))
+-    except (OSError, ValueError):
+-        return result
+-    if not isinstance(value, dict):
+-        return result
++    value = _config(state_dir)
+     floor = value.get("strict_floor")
+     if type(floor) in (int, float) and 0.0 <= floor <= 2.0:
+         result["floor"] = float(floor)
+@@ -540,15 +544,7 @@ def unscoped_settings(state_dir):
+     settings(); versions that do not know these keys ignore them.
+     """
+     result = {"min_shared": 1, "dominant_weight": 1.0}
+-    path = Path(state_dir) / CONFIG_NAME
+-    try:
+-        if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
+-            return result
+-        value = json.loads(path.read_text(encoding="utf-8"))
+-    except (OSError, ValueError):
+-        return result
+-    if not isinstance(value, dict):
+-        return result
++    value = _config(state_dir)
+     shared = value.get("unscoped_min_shared")
+     if type(shared) is int and shared in (1, 2):
+         result["min_shared"] = shared
+diff --git a/template/.claude/scripts/beyin_v3_projects.py b/template/.claude/scripts/beyin_v3_projects.py
+index 0897dc5a..7c113e19 100644
+--- a/template/.claude/scripts/beyin_v3_projects.py
++++ b/template/.claude/scripts/beyin_v3_projects.py
+@@ -312,6 +312,13 @@ def _check_before_edit(vault_root, action):
+                                  "fix it or run project-scope prune")
+ 
+ 
++def _stored_scopes(path):
++    try:
++        return json.loads(read_settings_bytes(path).decode("utf-8-sig"))
++    except Exception as exc:
++        raise ValueError(f"existing {PROJECT_SCOPES_FILE} is invalid JSON: {exc}") from exc
++
++
+ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None):
+     """CLI handler for beyin.py project-scope list|add|remove|prune."""
+     if shared_unscoped is not None and action != "add":
+@@ -336,10 +343,7 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
+             raise ValueError("project scope folder not found in the vault: " + folder_norm)
+         data = {}
+         if path.exists():
+-            try:
+-                data = json.loads(read_settings_bytes(path).decode("utf-8-sig"))
+-            except Exception as exc:
+-                raise ValueError(f"existing {PROJECT_SCOPES_FILE} is invalid JSON: {exc}") from exc
++            data = _stored_scopes(path)
+             if not isinstance(data, dict):
+                 data = {}
+         folders = data.get("folders", {})
+@@ -366,10 +370,7 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
+         folder_norm = _scope_path(folder)
+         if not path.exists():
+             raise ValueError(f"{PROJECT_SCOPES_FILE} does not exist")
+-        try:
+-            data = json.loads(read_settings_bytes(path).decode("utf-8-sig"))
+-        except Exception as exc:
+-            raise ValueError(f"existing {PROJECT_SCOPES_FILE} is invalid JSON: {exc}") from exc
++        data = _stored_scopes(path)
+         folders = data.get("folders", {})
+         if not isinstance(folders, dict):
+             raise ValueError(f"{PROJECT_SCOPES_FILE} folders must be an object")
+@@ -389,10 +390,7 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
+     if action == "prune":
+         if not path.exists():
+             return {"status": "ok", "action": "prune", "pruned": [], "message": f"{PROJECT_SCOPES_FILE} absent", "folders": {}}
+-        try:
+-            data = json.loads(read_settings_bytes(path).decode("utf-8-sig"))
+-        except Exception as exc:
+-            raise ValueError(f"existing {PROJECT_SCOPES_FILE} is invalid JSON: {exc}") from exc
++        data = _stored_scopes(path)
+         folders = data.get("folders", {})
+         if not isinstance(folders, dict):
+             raise ValueError(f"{PROJECT_SCOPES_FILE} folders must be an object")
+diff --git a/template/.claude/scripts/beyin_v3_recap.py b/template/.claude/scripts/beyin_v3_recap.py
+index 8457cc96..a60b4555 100644
+--- a/template/.claude/scripts/beyin_v3_recap.py
++++ b/template/.claude/scripts/beyin_v3_recap.py
+@@ -577,6 +577,12 @@ def _collect_over_limit_files(vault: Path, state: Path | None, store, allowed,
+     seen = set()
+     incomplete = False
+     directory = None
++
++    def add(label, chars, limit, kind):
++        if label not in seen:
++            seen.add(label)
++            items.append({'path': label, 'chars': int(chars or 0), 'limit': int(limit or 0), 'kind': kind})
++
+     try:
+         import beyin_v3_companion as companion
+         report = companion.hygiene(vault, state, include_projects=True)
+@@ -585,29 +591,13 @@ def _collect_over_limit_files(vault: Path, state: Path | None, store, allowed,
+         for name, entry in (report.get('files') or {}).items():
+             if (isinstance(entry, dict) and entry.get('over_limit')
+                     and directory and allowed((Path(directory) / name).as_posix())):
+-                label = plain_text(name)
+-                if label not in seen:
+-                    seen.add(label)
+-                    items.append({
+-                        'path': label,
+-                        'chars': int(entry.get('chars') or 0),
+-                        'limit': int(entry.get('limit') or 0),
+-                        'kind': 'companion',
+-                    })
++                add(plain_text(name), entry.get('chars'), entry.get('limit'), 'companion')
+         for proj in report.get('projects') or []:
+             proj_dir = proj.get('directory') or ''
+             for name, entry in (proj.get('files') or {}).items():
+                 if (isinstance(entry, dict) and entry.get('over_limit')
+                         and allowed((Path(proj_dir) / name).as_posix())):
+-                    label = plain_text((Path(proj_dir) / name).as_posix())
+-                    if label not in seen:
+-                        seen.add(label)
+-                        items.append({
+-                            'path': label,
+-                            'chars': int(entry.get('chars') or 0),
+-                            'limit': int(entry.get('limit') or 0),
+-                            'kind': 'companion',
+-                        })
++                    add(plain_text((Path(proj_dir) / name).as_posix()), entry.get('chars'), entry.get('limit'), 'companion')
+     except Exception:
+         incomplete = True
+ 
+@@ -623,28 +613,12 @@ def _collect_over_limit_files(vault: Path, state: Path | None, store, allowed,
+                 )
+                 rules = companion.rules_opening(store, budget)
+                 if rules and rules.get('clipped') and not rules.get('stale') and directory and allowed((Path(directory) / 'Kurallar.md').as_posix()):
+-                    label = plain_text(rules.get('source') or 'Kurallar.md')
+-                    if label not in seen:
+-                        seen.add(label)
+-                        items.append({
+-                            'path': label,
+-                            'chars': int(rules.get('chars') or 0),
+-                            'limit': int(rules.get('share') or budget),
+-                            'kind': 'rules',
+-                        })
++                    add(plain_text(rules.get('source') or 'Kurallar.md'), rules.get('chars'), rules.get('share') or budget, 'rules')
+                 opening_report = {}
+                 for proj in companion.project_rules_opening(store, budget, max_projects=max_projects,
+                                                             report=opening_report) or []:
+                     if proj.get('clipped') and not proj.get('stale') and allowed(proj.get('source') or ''):
+-                        label = plain_text(proj.get('source') or proj.get('project') or 'Kurallar.md')
+-                        if label not in seen:
+-                            seen.add(label)
+-                            items.append({
+-                                'path': label,
+-                                'chars': int(proj.get('chars') or 0),
+-                                'limit': int(proj.get('share') or budget),
+-                                'kind': 'rules',
+-                            })
++                        add(plain_text(proj.get('source') or proj.get('project') or 'Kurallar.md'), proj.get('chars'), proj.get('share') or budget, 'rules')
+                 if opening_report.get('checked', 0) < opening_report.get('total', 0):
+                     # The scan cut project rule files (checked < total): keep the
+                     # "lengths not fully checked" warning instead of a false clean result.
+diff --git a/template/.claude/scripts/beyin_v3_retention.py b/template/.claude/scripts/beyin_v3_retention.py
+index 79b2ac27..37f6685a 100644
+--- a/template/.claude/scripts/beyin_v3_retention.py
++++ b/template/.claude/scripts/beyin_v3_retention.py
+@@ -329,9 +329,28 @@ def _incremental_vacuum(db):
+     return count
+ 
+ 
++def _regular_files(folder, patterns):
++    """(path, lstat) of the regular files here whose name matches a pattern; never follows a link."""
++    from beyin_v3 import _path_redirected
++    try:
++        if _path_redirected(folder) or not folder.is_dir():  # also a junction on Python 3.11
++            return
++        with os.scandir(folder) as listing:
++            entries = list(listing)
++    except OSError:
++        return
++    for entry in entries:
++        if any(pattern.fullmatch(entry.name) for pattern in patterns):
++            try:
++                info = os.lstat(entry.path)
++            except OSError:
++                continue
++            if stat.S_ISREG(info.st_mode) and not getattr(info, 'st_reparse_tag', 0):
++                yield entry.path, info
++
++
+ def stale_temp_files(state, now=None):
+     """Our own leftover temp files older than TEMP_MAX_AGE_SECONDS; never follows a link."""
+-    from beyin_v3 import _path_redirected
+     now = time.time() if now is None else now
+     state = Path(state)
+     found = []
+@@ -343,56 +362,25 @@ def stale_temp_files(state, now=None):
+     for name in ('.', *sorted(folders | set(_FOLDER_TEMP))):
+         folder = state / name
+         pattern = _ROOT_TEMP if name == '.' else _FOLDER_TEMP.get(name, _WRITE_TEMP)
+-        try:
+-            if _path_redirected(folder) or not folder.is_dir():  # also a junction on Python 3.11
+-                continue
+-            with os.scandir(folder) as listing:
+-                entries = list(listing)
+-        except OSError:
+-            continue
+-        for entry in entries:
+-            if not (pattern.fullmatch(entry.name) or _WRITE_TEMP.fullmatch(entry.name)):
+-                continue
+-            try:
+-                info = os.lstat(entry.path)
+-            except OSError:
+-                continue
+-            if stat.S_ISREG(info.st_mode) and not getattr(info, 'st_reparse_tag', 0) and now - info.st_mtime > TEMP_MAX_AGE_SECONDS:
+-                found.append(Path(entry.path))
++        found += [Path(path) for path, info in _regular_files(folder, (pattern, _WRITE_TEMP))
++                  if now - info.st_mtime > TEMP_MAX_AGE_SECONDS]
+     return sorted(found)
+ 
+ 
+ def stale_session_markers(state, now=None):
+     """Per-conversation markers older than their folder's maximum age; never follows a link."""
+-    from beyin_v3 import _path_redirected
+     now = time.time() if now is None else now
+     found = []
+     for name, (pattern, max_age) in _SESSION_MARKERS.items():
+-        folder = Path(state) / name
+-        try:
+-            if _path_redirected(folder) or not folder.is_dir():  # also a junction on Python 3.11
+-                continue
+-            with os.scandir(folder) as listing:
+-                entries = list(listing)
+-        except OSError:
+-            continue
+-        for entry in entries:
+-            if not pattern.fullmatch(entry.name):
+-                continue
+-            try:
+-                info = os.lstat(entry.path)
+-            except OSError:
+-                continue
+-            if entry.name.endswith('done') and not info.st_size:
+-                continue  # an empty pair is a [kaydetme] from before .optout (#754)
+-            if stat.S_ISREG(info.st_mode) and not getattr(info, 'st_reparse_tag', 0) and now - info.st_mtime > max_age:
+-                found.append(Path(entry.path))
++        # An empty pair is a [kaydetme] from before .optout (#754).
++        found += [Path(path) for path, info in _regular_files(Path(state) / name, (pattern,))
++                  if now - info.st_mtime > max_age and (info.st_size or not path.endswith('done'))]
+     return sorted(found)
+ 
+ 
+-def sweep_session_markers(state, now=None):
++def _sweep(paths):
+     removed = 0
+-    for path in stale_session_markers(state, now):
++    for path in paths:
+         try:
+             path.unlink()
+             removed += 1
+@@ -401,15 +389,12 @@ def sweep_session_markers(state, now=None):
+     return removed
+ 
+ 
++def sweep_session_markers(state, now=None):
++    return _sweep(stale_session_markers(state, now))
++
++
+ def sweep_temp_files(state, now=None):
+-    removed = 0
+-    for path in stale_temp_files(state, now):
+-        try:
+-            path.unlink()
+-            removed += 1
+-        except OSError:
+-            pass  # gone already, or still held open on Windows; the next sweep retries
+-    return removed
++    return _sweep(stale_temp_files(state, now))
+ 
+ 
+ def _journal_sources(state):
+diff --git a/template/.claude/scripts/beyin_v3_writelog.py b/template/.claude/scripts/beyin_v3_writelog.py
+index f977d69a..c80a7c7d 100644
+--- a/template/.claude/scripts/beyin_v3_writelog.py
++++ b/template/.claude/scripts/beyin_v3_writelog.py
+@@ -896,11 +896,6 @@ def restore_journals(vault, sources, own=None, store=None):
+     return blocking, foreign
+ 
+ 
+-def pending_restores(vault, sources, own=None, store=None):
+-    """Plan ids of other interrupted restores that block a plan over these notes (see restore_journals)."""
+-    return [name for name, _ in restore_journals(vault, sources, own=own, store=store)[0]]
+-
+-
+ def _rerun_hint(name, selection):
+     """How to rerun a pending plan: its own session, client, audience and note, not the current ones."""
+     try:
+diff --git a/tests/v3_root_excluded_dirs_test.py b/tests/v3_root_excluded_dirs_test.py
+index 68da92fe..734c48d9 100644
+--- a/tests/v3_root_excluded_dirs_test.py
++++ b/tests/v3_root_excluded_dirs_test.py
+@@ -652,7 +652,7 @@ class WarmSyncRootExclusionTest(unittest.TestCase):
+         with patch.object(engine, '_settled_id', wraps=engine._settled_id) as checked:
+             engine.sync()
+             self.assertIn('notlar/gercek.md', [call.args[1] for call in checked.call_args_list])
+-        self.assertEqual(index_settings.last_applied(self.state), frozenset())
++        self.assertEqual(index_settings._last_applied_rows(self.state), (frozenset(), frozenset()))
+ 
+     def test_an_abandoned_fast_walk_does_not_count_the_root_folder_twice(self):
+         self.write_note('a-notlar/gercek.md', 'real')

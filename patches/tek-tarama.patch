@@ -1,0 +1,41 @@
+Sorun: Makbuz okunurken birleştirme işaretleri aynı metinde iki kez aranıyordu (öneri k03).
+Çözüm: İlk tarama silindi; parse aynı denetimi aynı hata metniyle yapar.
+Denenmeyen: Windows ve macOS denenmedi.
+
+diff --git a/template/.claude/scripts/beyin_v3_sync.py b/template/.claude/scripts/beyin_v3_sync.py
+index ee169c19..e7bca521 100644
+--- a/template/.claude/scripts/beyin_v3_sync.py
++++ b/template/.claude/scripts/beyin_v3_sync.py
+@@ -2253,10 +2253,7 @@ class SyncEngine:
+         # Forgetting can validate the originally captured bytes after an interrupted rename;
+         # those bytes obey the same cap as a file read here.
+         _check_source_size(len(raw))
+-        text = raw.decode('utf-8')
+-        if _has_conflict_markers(text):
+-            raise ValueError('unresolved git conflict markers; resolve the merge before sync')
+-        metadata, body = parse(text)
++        metadata, body = parse(raw.decode('utf-8'))  # refuses merge markers too
+         event_id, harness, refs = metadata.get('event_id'), metadata.get('harness', 'manual'), metadata.get('refs')
+         if metadata.get('kind') != 'receipt' or not isinstance(event_id, str) or not event_id.strip():
+             raise ValueError('missing kind receipt or event_id')
+diff --git a/tests/v3_sync_test.py b/tests/v3_sync_test.py
+index 30544a3b..698cc93d 100644
+--- a/tests/v3_sync_test.py
++++ b/tests/v3_sync_test.py
+@@ -59,6 +59,16 @@ class SourceSyncTest(unittest.TestCase):
+     def records(self, query='Nebula calibration', **kwargs):
+         return self.engine.store.retrieve(query, project='nebula', **kwargs)['records']
+ 
++    def test_receipt_scans_the_whole_text_for_merge_markers_once(self):
++        event = dict(event_id='shared', harness='codex', refs=['notes/task.md'], summary='Özet\n' * 80)
++        source = 'receipts/' + self.module._hash('shared') + '.md'
++        text = self.module.render_receipt(event)
++        with patch.object(self.module, '_has_conflict_markers', wraps=self.module._has_conflict_markers) as scan:
++            self.assertEqual(self.engine._receipt_event(source, raw=text.encode()), event)
++            scan.assert_called_once_with(text)
++        with self.assertRaisesRegex(ValueError, 'unresolved git conflict'):
++            self.engine._receipt_event(source, raw=(text + '<<<<<<< A\nx\n=======\ny\n>>>>>>> B\n').encode())
++
+     def test_add_edit_delete_follow_authoritative_source(self):
+         path = self.write()
+         result = self.engine.sync()

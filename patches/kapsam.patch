@@ -1,0 +1,291 @@
+Sorun: .beyin-projects.json dosyasını okuyan kod iki modülde ayrı ayrı yazılıydı (motor ve beyin_v3_projects).
+Çözüm: Tek okuyucu kaldı; motor onu kullandığı yerde yükler, yarım kalan bir güncellemede arama çalışmaya devam eder. 156 satır eksildi.
+Denenmeyen: Windows ve macOS üzerinde çalıştırılmadı. Çok derin iç içe JSON için hatanın iç nedeni değişir, görünen metin aynıdır.
+
+diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
+index 9a4dca92..cdfe5968 100644
+--- a/template/.claude/scripts/beyin_v3.py
++++ b/template/.claude/scripts/beyin_v3.py
+@@ -1069,173 +1069,14 @@ def rejected_dependents(records):
+     return ([dependents[key] for key in sorted(dependents)], [ambiguous[key] for key in sorted(ambiguous)])
+ 
+ 
+-# Opt-in project scope for vaults organized by folder. Without this file an explicit
++# Opt-in project scope for vaults organized by folder. Without .beyin-projects.json an explicit
+ # project matches only a record's own project field, so a vault that never writes that
+ # field has an empty scope for every explicit-project command.
+-PROJECT_SCOPES_FILE = ".beyin-projects.json"
+-
+-
+-def _scope_path(value):
+-    if not isinstance(value, str):
+-        raise ValueError("project scope folder must be a string")
+-    folder = unicodedata.normalize("NFC", value.replace("\\", "/")).strip().strip("/")
+-    parts = folder.split("/")
+-    if not folder or value.strip().startswith(("/", "\\")) or re.match(r"[A-Za-z]:", folder) or ".." in parts or "." in parts:
+-        raise ValueError("project scope folder must be vault-relative")
+-    return folder
+-
+-
+-def _scope_key(value):
+-    return unicodedata.normalize("NFC", value.replace("\\", "/")).casefold()
+-
+-
+-def _scope_folder_exists(vault_root, folder, scope_key=_scope_key):
+-    """Every configured folder must name a real vault folder under the matching rule.
+-
+-    A mistyped or renamed folder would otherwise match nothing, and with shared_unscoped
+-    its notes would silently join every other project's scope. A caller with a wider
+-    matching rule passes its own scope_key.
+-    """
+-    current = Path(vault_root)
+-    for part in folder.split("/"):
+-        key = scope_key(part)
+-        try:
+-            with os.scandir(current) as entries:
+-                match = next((entry.name for entry in entries if entry.is_dir() and scope_key(entry.name) == key), None)
+-        except OSError:
+-            return False
+-        if match is None:
+-            return False
+-        current = current / match
+-    return True
+-
+-
+-def _scope_entry_label(value):
+-    """A bounded, quoted spelling of one configured entry for warnings."""
+-    text = value if isinstance(value, str) else repr(value)
+-    return repr(text[:120] + ("..." if len(text) > 120 else ""))
+-
+-
+-def _skipped_scope_targets(vault_root, value):
+-    """Scope keys of the vault folders a skipped entry may have meant; empty outside the vault.
+-
+-    "" stands for the whole vault. A key only ever blocks records for every project (#419)
+-    and never grants a scope, so a generous guess cannot widen anything.
+-    """
+-    if not isinstance(value, str):
+-        return set()
+-    raw = unicodedata.normalize("NFC", value.replace("\\", "/")).strip()
+-    root = Path(vault_root)
+-    joined = raw if raw.startswith("/") or re.match(r"[A-Za-z]:", raw) else str(root).replace("\\", "/") + "/" + raw
+-    targets = [joined]
+-    # Follow links read-only, such as /var -> /private/var. Only an absolute path of this OS:
+-    # never a network share, nor a drive or root-relative path resolved against the process cwd.
+-    if os.path.isabs(joined) and not joined.startswith("//"):
+-        try:
+-            targets.append(os.path.realpath(joined))
+-        except (OSError, RuntimeError, ValueError):
+-            pass
+-    bases = [root]
+-    try:
+-        bases.append(root.resolve())
+-    except (OSError, RuntimeError, ValueError):
+-        pass
+-    keys = set()
+-    for base in bases:
+-        base = posixpath.normpath(_scope_key(str(base))).rstrip("/")
+-        for target in targets:
+-            target = posixpath.normpath(_scope_key(target))
+-            if target == base:
+-                keys.add("")
+-            elif target.startswith(base + "/"):
+-                keys.add(target[len(base) + 1:])
+-    return keys
+-
+-
+-def _scope_warning(message):
+-    try:
+-        print("Warning: " + message, file=sys.stderr)
+-    except Exception:
+-        pass
+-
+-
+-def _settings_bytes(path):
+-    """A vault settings file read as beyin_v3_preferences.read_settings_bytes reads it: a pipe or
+-    device under the name raises ValueError instead of blocking the hook. A 3.25.1 copy of that
+-    module beside this one (interrupted update, rollback) lacks the reader; the file is then read
+-    as before."""
+-    try:
+-        from beyin_v3_preferences import read_settings_bytes
+-    except ImportError:
+-        return Path(path).read_bytes()
+-    return read_settings_bytes(path)
+-
+-
+-@names_file(PROJECT_SCOPES_FILE)
++# beyin_v3_projects reads the file; it is imported where it is used, so an update that stopped between
++# the two modules still leaves every other command working.
+ def read_project_scopes(vault_root):
+-    """None when the vault has no scope file: every gate keeps its exact-field behavior.
+-
+-    folders maps a vault-relative folder to a project; a record's own non-empty project
+-    field wins. shared_unscoped lets a project query also see records no folder or field
+-    assigns to any project. Another project's records never enter a project's scope.
+-    Missing folders are skipped with a warning so unrelated projects remain fully functional (#317).
+-    An invalid entry (escaping or absolute path, empty project, a folder assigned twice) is
+-    skipped with a warning instead of failing every explicit project (#419): the folder it
+-    may name is blocked for every project, and shared_unscoped stays off until it is fixed.
+-    A malformed file still fails closed.
+-    """
+-    path = Path(vault_root) / PROJECT_SCOPES_FILE
+-    if path.is_symlink():
+-        raise ValueError("project scopes must be a regular vault-local file")
+-    if not path.exists():
+-        return None
+-    try:
+-        # Match the project-scope helper and doctor, including UTF-8 BOM files.
+-        data = load_json(_settings_bytes(path).decode("utf-8-sig"))
+-    except (ValueError, OSError) as exc:
+-        raise ValueError("invalid project scopes file; expected JSON in .beyin-projects.json") from exc
+-    if not isinstance(data, dict) or set(data) - {"folders", "shared_unscoped"}:
+-        raise ValueError("project scopes accept only folders and shared_unscoped: .beyin-projects.json")
+-    folders = data.get("folders", {})
+-    shared = data.get("shared_unscoped", False)
+-    if not isinstance(folders, dict) or not isinstance(shared, bool):
+-        raise ValueError("folders must be an object and shared_unscoped a boolean: .beyin-projects.json")
+-    mapped = {}
+-    blocked = set()
+-    skipped = 0
+-    for raw, project in folders.items():
+-        try:
+-            folder = _scope_path(raw)
+-        except ValueError as exc:
+-            skipped += 1
+-            _scope_warning(f"skipped project scope entry {_scope_entry_label(raw)} in {PROJECT_SCOPES_FILE}: {exc}")
+-            blocked.update(_skipped_scope_targets(vault_root, raw))
+-            continue
+-        key = _scope_key(folder)
+-        if not isinstance(project, str) or not project.strip():
+-            skipped += 1
+-            _scope_warning(f"skipped project scope entry {_scope_entry_label(raw)} in {PROJECT_SCOPES_FILE}: "
+-                           "project scope names must be non-empty strings")
+-            blocked.add(key)
+-            continue
+-        if not _scope_folder_exists(vault_root, folder):
+-            print(f"Warning: project scope folder not found in the vault: {folder}", file=sys.stderr)
+-            # Keep the boundary for stale indexed rows used by explicit --no-sync.
+-            # Dropping it would expose the other project's notes as shared_unscoped.
+-        if mapped.get(key, project) != project:
+-            skipped += 1
+-            _scope_warning(f"skipped project scope entry {_scope_entry_label(raw)} in {PROJECT_SCOPES_FILE}: "
+-                           "project scope folder is assigned twice")
+-            blocked.add(key)
+-        mapped[key] = project
+-    for key in blocked:
+-        mapped.pop(key, None)
+-    if skipped and shared:
+-        _scope_warning(f"shared_unscoped stays off until the skipped {PROJECT_SCOPES_FILE} entries are fixed")
+-    # Longest folder first, so a nested folder can belong to a different project.
+-    return {"folders": sorted(mapped.items(), key=lambda item: -len(item[0])),
+-            "shared_unscoped": shared and not skipped,
+-            "blocked": sorted(blocked, key=len, reverse=True)}
++    from beyin_v3_projects import read_project_scopes as read
++    return read(vault_root)
+ 
+ 
+ # record_scope result for a folder named only by a skipped scope entry: equal to no project
+@@ -1252,6 +1093,7 @@ def record_scope(record, scopes):
+     project = record.get("project")
+     if isinstance(project, str) and project.strip():
+         return project
++    from beyin_v3_projects import _scope_key
+     source = _scope_key(str(record.get("source", "")))
+     blocked = max((len(key) for key in scopes.get("blocked", ())
+                    if key == "" or source.startswith(key + "/")), default=-1)
+diff --git a/template/.claude/scripts/beyin_v3_jev.py b/template/.claude/scripts/beyin_v3_jev.py
+index 4747f3b9..ed47864f 100644
+--- a/template/.claude/scripts/beyin_v3_jev.py
++++ b/template/.claude/scripts/beyin_v3_jev.py
+@@ -21,8 +21,9 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
+         return lambda read: read
+ import beyin_v3_jev_client as client
+ from beyin_v3_secrets import redact
+-from beyin_v3 import (MemoryStore, PackedContext, _scope_folder_exists, _scope_key, _scope_path, _status_allowed,
++from beyin_v3 import (MemoryStore, PackedContext, _status_allowed,
+                       effective_visibility, normalize_privacy_metadata, pack_context, pack_widened)
++from beyin_v3_projects import _scope_folder_exists, _scope_key, _scope_path
+ 
+ 
+ AUTO_CONTEXT_AUDIT_FILE = 'jev-auto-context-audit.json'
+diff --git a/template/.claude/scripts/beyin_v3_projects.py b/template/.claude/scripts/beyin_v3_projects.py
+index 0897dc5a..c08a14cf 100644
+--- a/template/.claude/scripts/beyin_v3_projects.py
++++ b/template/.claude/scripts/beyin_v3_projects.py
+@@ -39,18 +39,19 @@ def _scope_key(value):
+     return unicodedata.normalize("NFC", value.replace("\\", "/")).casefold()
+ 
+ 
+-def _scope_folder_exists(vault_root, folder):
++def _scope_folder_exists(vault_root, folder, scope_key=_scope_key):
+     """Every configured folder must name a real vault folder under the matching rule.
+ 
+     A mistyped or renamed folder would otherwise match nothing, and with shared_unscoped
+-    its notes would silently join every other project's scope.
++    its notes would silently join every other project's scope. A caller with a wider
++    matching rule passes its own scope_key.
+     """
+     current = Path(vault_root)
+     for part in folder.split("/"):
+-        key = _scope_key(part)
++        key = scope_key(part)
+         try:
+             with os.scandir(current) as entries:
+-                match = next((entry.name for entry in entries if entry.is_dir() and _scope_key(entry.name) == key), None)
++                match = next((entry.name for entry in entries if entry.is_dir() and scope_key(entry.name) == key), None)
+         except OSError:
+             return False
+         if match is None:
+diff --git a/tests/v3_one_scope_reader_test.py b/tests/v3_one_scope_reader_test.py
+new file mode 100644
+index 00000000..a587b3c7
+--- /dev/null
++++ b/tests/v3_one_scope_reader_test.py
+@@ -0,0 +1,47 @@
++"""One reader for .beyin-projects.json: beyin_v3_projects.py; the engine and Jev borrow it."""
++import json
++from pathlib import Path
++import shutil
++import subprocess
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++
++SCRIPTS = Path(__file__).resolve().parents[1] / 'template/.claude/scripts'
++sys.path.insert(0, str(SCRIPTS))
++import beyin_v3  # noqa: E402
++import beyin_v3_projects as projects  # noqa: E402
++from v3_package_helpers import inherited_env  # noqa: E402
++
++
++class OneScopeReader(unittest.TestCase):
++    def setUp(self):
++        folder = tempfile.TemporaryDirectory()
++        self.addCleanup(folder.cleanup)
++        self.base = Path(folder.name).resolve()
++
++    def test_the_engine_reads_the_file_with_the_projects_module(self):
++        (self.base / 'İşler').mkdir()
++        (self.base / '.beyin-projects.json').write_text(
++            json.dumps({'folders': {'İşler': 'iş', '../dış': 'x'}}), encoding='utf-8')
++        with patch.object(projects, '_scope_warning') as warning:
++            scopes = beyin_v3.read_project_scopes(self.base)
++        self.assertEqual(warning.call_count, 1)  # the entry outside the vault, once
++        self.assertEqual(beyin_v3.record_scope({'source': 'işler/not.md'.replace('i', 'İ', 1)}, scopes), 'iş')
++        self.assertIsNone(beyin_v3.record_scope({'source': 'başka/not.md'}, scopes))
++
++    def test_an_update_stopped_before_the_projects_module_keeps_search_working(self):
++        scripts, vault = self.base / 'scripts', self.base / 'kasa'
++        shutil.copytree(SCRIPTS, scripts, ignore=shutil.ignore_patterns('beyin_v3_projects.py', '__pycache__'))
++        vault.mkdir()
++        ran = subprocess.run([sys.executable, '-B', '-c', (
++            'import sys; sys.path.insert(0, sys.argv[1]); import beyin_v3\n'
++            's = beyin_v3.MemoryStore(sys.argv[2], sys.argv[3])\n'
++            'print(len(s.retrieve("zirkon")["records"]))'), str(scripts), str(self.base / 'durum'), str(vault)],
++            capture_output=True, text=True, encoding='utf-8', env=inherited_env())
++        self.assertEqual((ran.returncode, ran.stdout.strip()), (0, '0'), ran.stderr)
++
++
++if __name__ == '__main__':
++    unittest.main()
