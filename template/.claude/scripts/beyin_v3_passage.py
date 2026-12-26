@@ -178,7 +178,9 @@ def _particle_stripped_tokens(query):
 # encoding or version designator, not an identifier: the two-term gate stays for it (#430). Plain letter+digit words (d68, s2) and hex ids already tokenize.
 # A date or a project name may stand before it: 2026-12-01-GÖREV-42.md, proje-ADR-0007.md.
 _IDENTIFIER = re.compile(r"(?<![a-z0-9])[a-z]{1,10}-[0-9]{2,10}(?:-[0-9]{1,10})*(?![a-z0-9])")
-_FILE_NUMBER = re.compile(r"(?<![a-z0-9/])((?:19|20)[0-9]{2})/([1-9][0-9]{1,9})(?![a-z0-9/])")
+# 2026/481, or K.12/34 in an archive; E.2026/481 is read as the first.
+_FILE_NUMBER = re.compile(r"(?<![a-z0-9/])(?:((?:19|20)[0-9]{2})/([1-9][0-9]{1,9})"
+                          r"|[a-z]{1,10}\.(?!(?:19|20)[0-9]{2}/)[0-9]{1,10}/[0-9]{1,10})(?![a-z0-9/])")
 
 
 def _identifier_tokens(text):
@@ -194,7 +196,7 @@ def _folded_identifiers(text):
     if "/" in text:
         for match in _FILE_NUMBER.finditer(text):
             # Keep months (2026/12) and school years (2026/2027) as ordinary date words.
-            if int(match[2]) > 12 and int(match[2]) != int(match[1]) + 1:
+            if not match[2] or int(match[2]) > 12 and int(match[2]) != int(match[1]) + 1:
                 out.add(match[0])
     for match in _IDENTIFIER.finditer(text.replace("\u2010", "-")):
         out.add(match.group())
@@ -871,9 +873,9 @@ def _passages(record):
 # No earlier probe word has the Azerbaijani ə, so its folding needs məktəb. An identifier with a
 # Turkish letter needs GÖREV-42, one after a date 2026-12-01-ADR-42.
 # The rules for -ki and what follows it need kutudakini. Capitals that are no letters need 𝐏𝐋𝐀𝐍.
-# The future after a vowel needs başlayacak, the aorist of -etmek kaydeder.
+# The future after a vowel needs başlayacak, the aorist of -etmek kaydeder, an archive number K.12/34.
 _PROBE = ("Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude"
-          " çalışıyor devri claude-mem məktəb GÖREV-42 2026-12-01-ADR-42 𝐏𝐋𝐀𝐍 2026/89 başlayacak kaydeder")
+          " çalışıyor devri claude-mem məktəb GÖREV-42 2026-12-01-ADR-42 𝐏𝐋𝐀𝐍 2026/89 başlayacak kaydeder K.12/34")
 _PARAMS = [BLOCK_TARGET, BLOCK_OVERLAP, hashlib.sha256(" ".join(sorted(_passage_tokens(_PROBE + " D-68"))).encode()).hexdigest()[:16]]
 
 
@@ -1216,8 +1218,9 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
     sources_total = max(1, index.sources)
     wanted = min(len(terms), COVERAGE_CAP)
     probes = [(term, " " + term + " ") for term in sorted(terms)]
-    file_numbers = {term for term in terms if "/" in term}
-    exact = file_numbers | {term for term in terms if _IDENTIFIER.fullmatch(term)}
+    # Not m.344/1: another note may spell the article its own way.
+    file_numbers = {term for term in terms if "/" in term and term[0].isdigit()}
+    exact = {term for term in terms if "/" in term or _IDENTIFIER.fullmatch(term)}
     named = exact | {term.replace("-", "") for term in exact}
     # In a long paste a joined spelling counts toward the minimum like any other rare term.
     minimum_exempt = exact if needs_long_minimum else named

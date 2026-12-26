@@ -130,6 +130,18 @@ class StrictIdentifierTest(unittest.TestCase):
             with self.subTest(prompt=prompt):
                 self.assertEqual(self.sources(prompt), ["knowledge/lale.md"])
 
+    def test_archive_reference_keeps_its_letter_and_both_numbers(self):
+        self._add_note("knowledge/dilekce.md", "5 Mayıs 1927, K.12/34. Giriş damgası 8 Mayıs.")
+        self._add_note("knowledge/teslim.md", "K.1/234, K.12/345 ve D.12/34 teslim edildi.")
+        self._add_note("knowledge/esas.md", "Duruşma E.2026/481 dosyasında.")
+        self._add_note("knowledge/ozel.md", "K.12/34 görüşme notu", visibility="private")
+        self._add_note("knowledge/madde.md", "Kira artışı TBK 344. maddeye göre yapılır.")
+        for query, found in (("K.12/34", "dilekce"), ("k.12/34 dün telefonda ne dediler", "dilekce"), ("K.1/234'ü bul", "teslim"),
+                             ("2026/481", "esas"), ("kira artışı m.344/1", "madde")):
+            with self.subTest(query=query):
+                self.assertEqual(self.sources(query), [f"knowledge/{found}.md"])
+        self.assertEqual(self.sources("K.12/3"), [])
+
     def test_multi_letter_and_long_number_identifiers_match_catenated_notes(self):
         self._add_note("knowledge/not_a.md", "Kayıt: ADR0007 kararı kuyruk sistemini sabitler.")
         self._add_note("knowledge/not_b.md", "Mimari ADR listesinde ADR0007 kaydı yer alır.")
