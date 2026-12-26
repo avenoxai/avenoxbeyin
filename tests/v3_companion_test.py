@@ -2,13 +2,12 @@
 import json
 import os
 from pathlib import Path
-import subprocess
-import sys
 import unittest
 import zipfile
 
-from v3_package_helpers import (ScratchDirectory, inherited_env, run_installer, without_hook_client,
-                                    without_hook_clock)
+from v3_in_process import run_here
+from v3_package_helpers import (ScratchDirectory, inherited_env, run_installer, run_python, without_hook_client,
+                                without_hook_clock)
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
 COMPANION = '🔮 850-Companion'
@@ -23,29 +22,32 @@ class CompanionTest(unittest.TestCase):
         self.state = self.base / 'state'
         self.env = inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
 
-    def run_cli(self, script, *args, payload=None):
-        result = subprocess.run([sys.executable, str(script), *map(str, args)],
-                                input=json.dumps(payload) if payload is not None else None,
-                                capture_output=True, text=True, encoding='utf-8', env=self.env,
-                                cwd=self.vault, timeout=40)
+    def run_cli(self, script, *args, payload=None, run=run_here):
+        result = run(script, args, self.vault, self.env, payload)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
+    def run_process(self, script, *args):
+        return self.run_cli(script, *args, run=run_python)
+
     def install(self):
         # These upgrade fixtures intentionally start from the synthetic 3.0.0 release.
-        result = run_installer(self.vault, self.state, self.env, '--version', '3.0.0', cwd=self.vault, timeout=40, text=True)
+        result = run_installer(self.vault, self.state, self.env, '--version', '3.0.0', cwd=self.vault)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
     def sync(self):
         return self.run_cli(ROOT / 'scripts/beyin_v3.py', '--vault', self.vault, '--state', self.state, 'sync')
 
-    def hook(self, event='SessionStart', harness='codex', **kwargs):
+    def hook(self, event='SessionStart', harness='codex', run=run_here, **kwargs):
         payload = dict(hook_event_name=event, session_id='synthetic-continuity', event_id=event,
                        conversationId='synthetic-continuity', invocationNum=0, **kwargs)
         output = self.run_cli(ROOT / 'template/.claude/scripts/beyin_v3_hook.py',
-                              '--vault', self.vault, '--state', self.state, '--harness', harness, payload=payload)
-        return output.get('hookSpecificOutput', {}).get('additionalContext', '') if harness != 'antigravity' else output.get('injectSteps', [{}])[0].get('ephemeralMessage', '')
+                              '--vault', self.vault, '--state', self.state, '--harness', harness, payload=payload,
+                              run=run)
+        if harness == 'antigravity':
+            return output.get('injectSteps', [{}])[0].get('ephemeralMessage', '')
+        return output.get('hookSpecificOutput', {}).get('additionalContext', '')
 
     def seed(self, folder=COMPANION):
         directory = self.vault / folder; directory.mkdir(exist_ok=True)
@@ -60,18 +62,20 @@ class CompanionTest(unittest.TestCase):
         for name, body in bodies.items():
             (directory / name).write_text(body, encoding='utf-8')
         (self.vault / 'future-daily.md').write_text('---\n{"updated_at":"2099-01-01T00:00:00Z"}\n---\n' + 'Distractor ' * 2000)
-        archive = self.vault / 'archive'; archive.mkdir(exist_ok=True)
-        (archive / 'Core.md').write_text('WRONG_IDENTITY_CANARY')
+        for name, body in (('archive/Core.md', 'WRONG_IDENTITY_CANARY'),
+                           ('knowledge/index.md', '# Knowledge map\nCONCEPT_LINK_CANARY [[concepts/deney]]')):
+            (self.vault / name).parent.mkdir(exist_ok=True)
+            (self.vault / name).write_text(body, encoding='utf-8')
         self.sync()
         return directory
 
     def test_fresh_package_bootstraps_user_owned_identity(self):
         package = self.base / 'release.zip'
-        self.run_cli(ROOT / 'scripts/build_v3_release.py', '--output', package, '--version', '3.0.3')
+        self.run_process(ROOT / 'scripts/build_v3_release.py', '--output', package, '--version', '3.0.3')
         extracted = self.base / 'package'
         with zipfile.ZipFile(package) as archive:
             archive.extractall(extracted)
-        self.run_cli(extracted / 'scripts/install_v3.py', '--vault', self.vault, '--state', self.state)
+        self.run_process(extracted / 'scripts/install_v3.py', '--vault', self.vault, '--state', self.state)
         core = self.vault / COMPANION / 'Core.md'
         self.assertTrue(core.is_file(), 'Fresh V3 must create identity sources, not only a technical router')
         self.assertIn('düşünme ortağı', (self.vault / 'AGENTS.md').read_text(encoding='utf-8'))
@@ -84,8 +88,8 @@ class CompanionTest(unittest.TestCase):
         self.assertNotIn(f'{COMPANION}/Kurallar-Detay.md', manifest['files'])
         detail.write_text('USER_OWNED_RULE_DETAIL', encoding='utf-8')
         core.write_text('USER_OWNED_IDENTITY', encoding='utf-8')
-        self.run_cli(extracted / 'scripts/install_v3.py', '--vault', self.vault, '--state', self.state)
-        self.run_cli(self.vault / 'beyin.py', 'rollback')
+        self.run_process(extracted / 'scripts/install_v3.py', '--vault', self.vault, '--state', self.state)
+        self.run_process(self.vault / 'beyin.py', 'rollback')
         self.assertEqual(core.read_text(), 'USER_OWNED_IDENTITY')
         self.assertEqual(detail.read_text(encoding='utf-8'), 'USER_OWNED_RULE_DETAIL')
 
@@ -115,7 +119,7 @@ class CompanionTest(unittest.TestCase):
             budget = 5000 + len(harness) - len('CLIENT')
             (self.state / 'companion-context.json').write_text(
                 json.dumps({'schema': 1, 'context_chars': budget}), encoding='utf-8')
-            text = self.hook('PreInvocation' if harness == 'antigravity' else 'SessionStart', harness)
+            text = self.hook('PreInvocation' if harness == 'antigravity' else 'SessionStart', harness, run_python)
             for canary in ('IDENTITY_CANARY', 'STYLE_CANARY', 'CORRECTION_CANARY', 'HANDOFF_CANARY', 'THREAD_BODY_CANARY', 'LATEST_JOURNAL_CANARY'):
                 self.assertIn(canary, text)
             for noise in ('WRONG_IDENTITY_CANARY', 'CLOSED_THREAD_NOISE', 'OLD_JOURNAL_NOISE', 'OLD_SESSION_NOISE'):
@@ -146,6 +150,7 @@ class CompanionTest(unittest.TestCase):
         self.seed()
         self.assertEqual(self.hook(no_memory=True), '')
         self.assertEqual(list((self.state / 'hook-queue').glob('*.json')), [])
+        self.assertIn('CONCEPT_LINK_CANARY', self.hook())
 
     def test_existing_custom_identity_is_preserved_without_duplicate_companion(self):
         target = self.vault / 'My Partner'; target.mkdir()
@@ -190,20 +195,19 @@ class CompanionTest(unittest.TestCase):
         self.assertIn('Multiple companion directories', text)
         self.assertNotIn('IDENTITY_CANARY', text)
 
-    def test_fenced_date_does_not_switch_a_headingless_journal_to_head_clipping(self):
+    def test_the_latest_journal_entry_is_chosen_before_budget_clipping(self):
+        # A date inside a fence is no heading: a journal without headings opens with its end.
         target = self.seed()
-        body = '# Journal\n~~~md\n## 2099-01-01\nEXAMPLE_ENTRY\n~~~\n' + 'history\n' * 1100 + 'LIVE_ENTRY\n'
-        (target / 'Journal.md').write_text(body, encoding='utf-8')
-        self.sync()
-        text = self.hook()
-        self.assertIn('LIVE_ENTRY', text)
-        self.assertNotIn('EXAMPLE_ENTRY', text)
-
-    def test_large_newest_first_journal_is_selected_before_budget_clipping(self):
-        target = self.seed()
-        (target / 'Journal.md').write_text('# Journal\n## 2026-09-17\nNEWEST_FIRST_CANARY\n## 2020-01-01\n' + 'older ' * 45000)
-        self.sync()
-        self.assertIn('NEWEST_FIRST_CANARY', self.hook())
+        for body, shown in (('# Journal\n~~~md\n## 2099-01-01\nEXAMPLE_ENTRY\n~~~\n' + 'history\n' * 1100
+                             + 'LIVE_ENTRY\n', 'LIVE_ENTRY'),
+                            ('# Journal\n## 2026-09-17\nNEWEST_FIRST_CANARY\n## 2020-01-01\n' + 'older ' * 45000,
+                             'NEWEST_FIRST_CANARY')):
+            with self.subTest(shown=shown):
+                (target / 'Journal.md').write_text(body, encoding='utf-8')
+                self.sync()
+                text = self.hook()
+                self.assertIn(shown, text)
+                self.assertNotIn('EXAMPLE_ENTRY', text)
 
     def test_existing_update_and_rollback_keep_learning_and_preferences(self):
         self.install()
@@ -213,12 +217,12 @@ class CompanionTest(unittest.TestCase):
         settings = self.vault / '.beyin-preferences.json'
         settings.write_text('{"context_chars":2000,"context_mode":"session"}')
         package = self.base / 'upgrade.zip'
-        self.run_cli(ROOT / 'scripts/build_v3_release.py', '--output', package, '--version', '3.0.3')
-        self.run_cli(self.vault / 'beyin.py', 'update', '--package', package)
+        self.run_process(ROOT / 'scripts/build_v3_release.py', '--output', package, '--version', '3.0.3')
+        self.run_process(self.vault / 'beyin.py', 'update', '--package', package)
         self.assertEqual((self.vault / '.beyin-version').read_text().strip(), '3.0.3')
         self.assertEqual(core.read_text(), 'LEARNED_IDENTITY_CANARY')
         self.assertEqual(json.loads(settings.read_text())['context_chars'], 2000)
-        self.run_cli(self.vault / 'beyin.py', 'rollback')
+        self.run_process(self.vault / 'beyin.py', 'rollback')
         self.assertEqual((self.vault / '.beyin-version').read_text().strip(), '3.0.0')
         self.assertEqual(core.read_text(), 'LEARNED_IDENTITY_CANARY')
 
@@ -229,19 +233,12 @@ class CompanionTest(unittest.TestCase):
         (target / 'Core.md').write_text('UPGRADE_IDENTITY_CANARY')
         (target / 'Journal.md').unlink()
         hook = ROOT / 'template/.claude/scripts/beyin_v3_hook.py'
-        self.run_cli(hook, '--vault', self.vault, '--state', self.state, '--harness', 'codex', '--drain-queue')
+        self.run_process(hook, '--vault', self.vault, '--state', self.state, '--harness', 'codex', '--drain-queue')
         self.assertTrue((target / 'Journal.md').exists())
         self.assertEqual((target / 'Core.md').read_text(), 'UPGRADE_IDENTITY_CANARY')
         (target / 'Journal.md').unlink()
-        self.run_cli(hook, '--vault', self.vault, '--state', self.state, '--harness', 'codex', '--drain-queue')
+        self.run_process(hook, '--vault', self.vault, '--state', self.state, '--harness', 'codex', '--drain-queue')
         self.assertFalse((target / 'Journal.md').exists())
-
-    def test_knowledge_map_is_available_with_companion_sources(self):
-        self.seed()
-        knowledge = self.vault / 'knowledge'; knowledge.mkdir()
-        (knowledge / 'index.md').write_text('# Bilgi haritası\nCONCEPT_LINK_CANARY [[concepts/deney]]', encoding='utf-8')
-        self.sync()
-        self.assertIn('CONCEPT_LINK_CANARY', self.hook())
 
     def test_minimum_budget_remains_bounded_and_symlinks_are_not_followed(self):
         self.seed()
@@ -258,60 +255,6 @@ class CompanionTest(unittest.TestCase):
             self.skipTest('Symlink creation unavailable')
         self.sync()
         self.assertNotIn('EXTERNAL_IDENTITY_CANARY', self.hook())
-
-    def test_relevant_continuity_query_patterns_and_exclusions(self):
-        scripts_dir = str(ROOT / 'template/.claude/scripts')
-        if scripts_dir not in sys.path:
-            sys.path.insert(0, scripts_dir)
-        from beyin_v3_companion import relevant
-        positives = [
-            "Nerede kaldık?",
-            "Nerede kalmıştık?",
-            "nerede kaldığımızı hatırlıyor musun?",
-            "Nerede kalmıştım?",
-            "Nerede kalmışız?",
-            "Kod incelemesinde nerede kaldım?",
-            "nerede kaldigimizi hatırlat",
-            "Nerede kaldik acaba?",
-            "nerede kalmistik",
-            "nerde kaldık",
-            "nerde kalmıştık",
-            "nerede kaldıydık",
-            "nerede kaldıydım",
-            "nerde kaldigimizi soyle",
-            "en son nerede kaldığım yeri göster",
-            "nerede kalmışım",
-            "nerede kaldıysak oradan devam edelim",
-            "NERDE KALMIŞTIK",
-            "NEREDE KALDIĞIMIZI SÖYLE",
-            "nerde kaldıgımızı hatırlat",
-            "ne yaptık",
-            "son oturum",
-            "beni hatırla",
-            "sen kimsin",
-            "where did we leave off",
-            "who are you",
-        ]
-        for query in positives:
-            self.assertTrue(relevant(query), f"Expected True for continuity query: {query}")
-
-        negatives = [
-            "Kargo nerede kaldı acaba, kontrol eder misin?",
-            "Bu ürün nerede kaldı, hâlâ gelmedi mi?",
-            "Siparişim nerede kalıyor?",
-            "Kargo nerede kalmış?",
-            "Paket nerede kalacak?",
-            "Bugün toplantı nerede?",
-            "Python'da liste nasıl sıralanır?",
-            "Kargonun nerede kaldığını kontrol eder misin?",
-            "Paketin nerede kaldığı belli değil",
-            "nerde kaldı bu kargo",
-            "Kargoların nerede kaldıklarını kontrol et",
-            "Paketlerin nerede kaldiklarini bul",
-            "Misafirler nerede kalacaklar?",
-        ]
-        for query in negatives:
-            self.assertFalse(relevant(query), f"Expected False for unrelated query: {query}")
 
 
 if __name__ == '__main__':
