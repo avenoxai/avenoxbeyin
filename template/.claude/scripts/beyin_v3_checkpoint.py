@@ -784,8 +784,11 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
                       (kind is list and not all(isinstance(item, dict) for item in value))):
             raise ValueError(f"checkpoint {name} must be {expected}; nothing was written")
     card = request.get("card") or {}
+    receipt = request.get("receipt") or {}
     for name, items, fields in (("card", [card], ("label" if card.get("label") else "title", "body")),
-                                ("threads item", request.get("threads") or [], ("heading", "next_step"))):
+                                ("threads item", request.get("threads") or [], ("heading", "next_step", "old", "new")),
+                                ("learn item", request.get("learn") or [], ("source", "scope")),
+                                ("receipt", [receipt], ("event_id", "summary", "reason"))):
         for field in fields:
             if any(item.get(field) and not isinstance(item[field], str) for item in items):
                 raise ValueError(f"checkpoint {name} {field} must be a text; nothing was written")
