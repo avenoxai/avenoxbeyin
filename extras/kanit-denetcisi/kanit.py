@@ -227,10 +227,16 @@ def _kurallar(veri):
             raise ValueError("bir kuralın 'ad' ya da 'kanit' alanı eksik ya da geçersiz")
         if mod not in MODLAR:
             raise ValueError(f'{ad}: mod rapor ya da engelle olmalı')
-        niyet = [re.compile(d, re.I) for d in kural.get('niyet', [])]
+        ham_niyet = kural.get('niyet', [])
+        if not isinstance(ham_niyet, list) or not all(isinstance(d, str) for d in ham_niyet):
+            raise ValueError(f"{ad}: 'niyet' bir metin listesi olmalı")
+        niyet = [re.compile(d, re.I) for d in ham_niyet]
         if not niyet:
             raise ValueError(f'{ad}: en az bir niyet deseni gerekli')
-        haric = [re.compile(d, re.I) for d in kural.get('haric', [])]
+        ham_haric = kural.get('haric', [])
+        if not isinstance(ham_haric, list) or not all(isinstance(d, str) for d in ham_haric):
+            raise ValueError(f"{ad}: 'haric' bir metin listesi olmalı")
+        haric = [re.compile(d, re.I) for d in ham_haric]
         sonuc.append({'ad': ad, 'kanit': kanit, 'mod': mod, 'niyet': niyet, 'haric': haric,
                       'mesaj': kural.get('mesaj') if isinstance(kural.get('mesaj'), str) else ''})
     return sonuc
