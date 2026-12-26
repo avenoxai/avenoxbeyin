@@ -102,8 +102,8 @@ LENGTHY = 0.2  # and for every time that a prompt is 2.7 times as long as one of
 WHOLE = 0.66  # "X hakkında ne var" asks for notes: one that holds this share of X is certain
 EVERYDAY_WEIGHT = 0.3
 SPELLED_WEIGHT = 0.6  # of a word one letter away from the one that was written
-WEAKER = 0.55  # an automatic turn leaves out notes below this share of the best one
-MOST = 4  # notes with one automatic turn
+WEAKER = 0.7  # an automatic turn leaves out notes below this share of the best one
+MOST = 3  # notes with one automatic turn
 ROOMY = 3 * PASSAGE  # a note up to this long is delivered whole where there is room, of a longer one the parts around
 FEW, PENDING = 5, 0.02  # so many notes and this share of the vault may wait for the index before an answer is a partial one
 INCOMPLETE = "Arama dizini ilk kez kuruluyor: notların hepsi aranmadı. Birkaç dakika sonra yeniden ara."
@@ -216,7 +216,10 @@ def _step(db, seconds, rebuild=False):
                            [(word, old[0] << BITS, old[0] << BITS | int(count)) for word in words])
             db.execute("DELETE FROM notes WHERE id=?", (id,))
         if payload is not None:
-            _add(db, id, json.loads(payload), digest, rows)
+            try:
+                _add(db, id, json.loads(payload), digest, rows)
+            except (ValueError, TypeError, KeyError, AttributeError, RecursionError):  # an odd row costs only itself
+                db.execute("INSERT INTO notes(id, digest, level, replaces, updated, words) VALUES (?,?,?,0,'','1')", (id, digest, NOBODY))
         edges += 1
         if time.monotonic() >= until:
             break
@@ -306,6 +309,15 @@ def fill(store, seconds=600.0, rebuild=False):
                 forget_index(store.state_dir, OLD_FILES)
             return left
         time.sleep(0.02)  # for whoever else wants to write
+
+
+def missing(store):
+    """Whether notes wait for the index, or there is none."""
+    try:
+        with _open(store, "ro") as db:
+            return not _sound(db) or bool(_waiting(db))
+    except (sqlite3.DatabaseError, OSError):
+        return True
 
 
 def _spelled(db, word, level):
@@ -471,7 +483,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, wanted, g
             for row in part:
                 if row[1] in fresh:
                     start, end = passages(fresh[row[1]])[row[3]]
-                    row[0] += _dotted_match_score((fresh[row[1]], "", start, end, ""), dotted, {})
+                    row[0] += _dotted_match_score(fresh[row[1]], start, end, dotted)
             part.sort(key=lambda row: -row[0])
         for score, id, _, number, second, share, wording in part:
             if id not in fresh:

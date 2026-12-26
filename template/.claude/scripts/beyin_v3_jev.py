@@ -697,7 +697,7 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
         strict = _unclipped(context)
     known = {r['id'] for r in strict}
     try:
-        from beyin_v3_passage import settings as passage_settings, _matches_keep, _path_key, loose_ranking
+        from beyin_v3_passage import settings as passage_settings, _matches_keep, _path_key
         config = passage_settings(store.state_dir)
         exclude_prefixes = tuple(_path_key(p) for p in config.get('exclude', ()))
         keep_prefixes = config.get('strict_keep', ())
@@ -705,7 +705,6 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
         exclude_prefixes = ()
         keep_prefixes = ()
         _path_key = lambda s: str(s).lower()
-        loose_ranking = lambda *args, **kwargs: []
 
     def sendable(record):
         return str(record.get('text', '')).strip() and allowed(record)
@@ -736,14 +735,7 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
         # places of loose candidates.
         found = store.candidates(query, project=project, limit=AUTO_SCAN)
         due()
-        by_words = [r for r in found if loose_admissible(r)]
-        # A second, passage-level order puts a long note whose one section answers the prompt next
-        # to the short notes whole-note BM25 prefers. The orders alternate; the same gates apply.
-        ranked_ids = loose_ranking(store, query, project, AUTO_SCAN)
-        passage_pool = _eligible(store, project, ids=set(ranked_ids), records=indexed) if ranked_ids else {}
-        by_passage = [passage_pool[i] for i in ranked_ids
-                      if i in passage_pool and loose_admissible(passage_pool[i])]
-        loose_remote = _interleave([by_words, by_passage])
+        loose_remote = [r for r in found if loose_admissible(r)]
 
         # The secret gate reads each record whole, before a card window can hide part of a secret. A
         # strict record may be a passage, so its indexed note is read once as well. Withheld ones stay local.

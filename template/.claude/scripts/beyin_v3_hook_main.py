@@ -316,91 +316,6 @@ def record_timeout(state):
         pass  # a diagnostic, like record_error
 
 
-WARM_LOG = "passage-warm.json"
-WARM_DELAY = 3.0  # seconds the warm-up lets the hook that started its worker finish first
-WARM_CUT_SECONDS = 300  # after a run that never reported its end (killed, computer shut down) or whose cache is gone
-WARM_RETRY_SECONDS = 3600  # after any finished run, so timeouts with another cause do not repeat it
-WARM_CLEAN_SECONDS = 86400  # prompts take a deleted note out of the index; a run a day does it where none could
-WARM_SMALL = 100  # a prompt indexes this many notes within a third of its own step and needs no process for it
-WARM_GROWTH = 500  # more new notes than this since the last run are a new reason at once
-
-
-def _indexed_notes(state):
-    """How many notes the worker's last sync indexed; 0 when unknown."""
-    count = (_read_hook_health(Path(state) / "hook-health.json")[1] or {}).get("indexed")
-    return count if type(count) is int else 0
-
-
-def _cache_bytes(state):
-    from beyin_v3_passage import index_store
-    try:
-        return (Path(state) / index_store.NAME).stat().st_size
-    except OSError:
-        return 0
-
-
-def _note_warm(state, wait, indexed, saved=False):
-    from beyin_v3_passage import _FORMAT
-    atomic(Path(state) / WARM_LOG, {"at": time.time(), "wait": wait, "saved": saved, "indexed": indexed,
-                                    "bytes": _cache_bytes(state) if saved else 0,
-                                    "format": _FORMAT})
-
-
-def passage_warm_due(state):
-    """Whether prompts lack a usable passage cache: none in this version's format (first install, new
-    computer, update), a prompt ran out of time since the last warm-up, that one did not finish, many notes
-    came since, or it was a day ago. Reads a few small files, and notes the time when it first meets an index
-    that prompts built themselves."""
-    from beyin_v3_passage import _FORMAT, cache_current
-    try:
-        last = json.loads((Path(state) / WARM_LOG).read_bytes().decode("utf-8"))
-        ended, wait, indexed, saved = float(last["at"]), float(last["wait"]), int(last["indexed"]), last["saved"]
-        size = int(last.get("bytes", 0))
-        if last["format"] != _FORMAT:
-            raise ValueError  # another version's outcome says nothing about this one
-    except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
-        ended, wait, indexed, saved, size = 0.0, 0.0, 0, False, 0
-    # A prompt after a lost cache writes a new one with the few notes it had time for: still lost.
-    now, current = time.time(), cache_current(state) and 2 * _cache_bytes(state) >= size
-    late = any(at > ended for at in recent_timeouts(state, now))
-    if not (current or ended or late) and 0 < _indexed_notes(state) <= WARM_SMALL:
-        return False  # a new small vault: the prompt that waits for this worker builds the cache itself
-    grown = _indexed_notes(state) - indexed > WARM_GROWTH
-    if current and not late:
-        if not ended:
-            # No run yet and nothing missing: the day until the first cleaning begins now. Without this every
-            # new vault started a process with nothing to do.
-            _note_warm(state, 0, _indexed_notes(state), saved=True)
-            return False
-        if saved is True and not grown and 0 <= now - ended < WARM_CLEAN_SECONDS:
-            return False
-    if not 0 <= now - ended < min(wait, WARM_RETRY_SECONDS):
-        return True
-    # Still waiting. A large import cannot wait. A cache that was saved and is gone waits as long as
-    # an interrupted run: something that takes it away after every save must not start one per turn.
-    return (saved is True and not current and now - ended >= WARM_CUT_SECONDS
-            or grown)
-
-
-def warm_passages(vault, state, delay=0):
-    """One background warm-up of the passage index: never two at a time, never again without a new reason."""
-    from beyin_v3 import MemoryStore
-    from beyin_v3_learning import _ledger_lock
-    from beyin_v3_passage import warm
-
-    with _ledger_lock(state, timeout=0, lock_name="passage-warm.lock"):
-        if not passage_warm_due(state):
-            return  # another session finished it first
-        # On a busy computer the warm-up would take the processor from a session start that still
-        # has to answer within the client's five seconds.
-        time.sleep(delay)
-        store = MemoryStore(state, vault, read_only=True)
-        indexed = _indexed_notes(state)
-        _note_warm(state, WARM_CUT_SECONDS, indexed)  # first, so a state folder that refuses this cannot loop
-        result = warm(store)
-        _note_warm(state, WARM_RETRY_SECONDS, indexed, saved=result["status"] == "complete")
-
-
 def _background_options():
     options = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
                "stderr": subprocess.DEVNULL, "close_fds": True}
@@ -1991,10 +1906,9 @@ def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, ca
         except ImportError:
             pass  # An older continuity module still supports ordinary lookup.
     if search_turn:
-        # An empty turn emits no search metadata. The CLI still computes stale_count,
-        # and an enabled advisor still gets its usual passage index and loose pool.
+        # An empty turn emits no search metadata. An enabled advisor still gets its loose pool.
         skip_search = False
-        if store.STRICT_PASSAGES and len(query) <= 256 and not (state / 'jev.json').exists():
+        if len(query) <= 256 and not (state / 'jev.json').exists():
             try:
                 from beyin_v3_passage import topicless
                 skip_search = topicless(query, project)
@@ -2354,10 +2268,14 @@ def main(*, grant_origin=None, gate=None):
             print(json.dumps({'processed': 0, 'failed': 0, 'paused': True}))
             return
         if args.warm_passages:
+            from beyin_v3 import MemoryStore
+            from beyin_v3_learning import _ledger_lock
+            from beyin_v3_search import fill
             try:
-                warm_passages(vault, state, 0 if args.maintenance else WARM_DELAY)
+                with _ledger_lock(state, timeout=0, lock_name="passage-warm.lock"):  # never two at a time
+                    fill(MemoryStore(state, vault, read_only=True))
             except Exception:
-                pass  # derived data: prompts still build it step by step
+                pass  # derived data: the next sync asks again
             return
         result = drain_queue(vault, state, maintenance=args.maintenance)
         print(json.dumps(result))
@@ -2365,10 +2283,12 @@ def main(*, grant_origin=None, gate=None):
             raise SystemExit(1)
         if (args.worker and not args.metadata_only and settings['context_mode'] == 'turn'
                 and os.environ.get("BEYIN_V3_NO_SPAWN") != "1"):
-            # After the sync, so it reads the new index, and in a process of its own: a session
-            # start or prompt hook may be waiting for this worker.
+            # A first index, or many new notes: the sync gave it a few seconds. The rest in a process of its own,
+            # because a session start or prompt hook may be waiting for this worker.
             try:
-                if passage_warm_due(state):
+                from beyin_v3 import MemoryStore
+                from beyin_v3_search import missing
+                if missing(MemoryStore(state, vault, read_only=True)):
                     warm = [sys.executable, *no_bytecode, str(Path(__file__).resolve()), "--vault", str(vault),
                             "--state", str(state), "--harness", args.harness, "--worker", "--warm-passages"]
                     subprocess.Popen(warm + ["--maintenance"] * args.maintenance, **_background_options())
