@@ -372,12 +372,8 @@ def privacy_spelling_count(result):
 
 
 def sync_copy_lines(result):
-    """Sync lines for file-sync copies (#205): a stamped copy is out of the index, a numbered one is only listed."""
+    """Numbered file-sync copies (#205), which are in the index. A stamped one is not: sync_lines names it."""
     lines = []
-    stamped = [w for w in result.get('warnings') or [] if isinstance(w, dict) and str(w.get('reason', '')).startswith('file sync')]
-    for warning in stamped:
-        lines.append('Senkron çakışma kopyası indekse alınmadı: ' + plain_text(warning.get('source')) +
-                     '. Asıl notla karşılaştır, doğru tarafı tut, diğerini sil.')
     for candidate in result.get('sync_copy_candidates') or []:
         same = candidate.get('same_content')
         lines.append('Olası senkron kopyası: ' + plain_text(candidate.get('source')) + ' / ' + plain_text(candidate.get('original')) +
@@ -1357,7 +1353,7 @@ def unreadable_note_reason(reason):
     if 'task has embedded frontmatter' in low:
         return "görev gövdesinde ikinci bir '---' üst bilgisi var; düzeltin"
     if low.startswith('file sync conflict copy'):
-        return 'eşitleme çakışma kopyası; asıl notla karşılaştırıp birini silin'
+        return 'eşitleme çakışma kopyası; iki sürümü asıl notta birleştirin, sonra kopyayı kasanın dışına taşıyın'
     if low.startswith('file sync copy of a receipt'):
         return 'oturum kaydının eşitleme çakışma kopyası; asıl kayıtla karşılaştırıp kopyayı silin'
     if 'symlink source rejected' in low:

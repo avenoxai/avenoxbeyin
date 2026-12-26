@@ -726,7 +726,7 @@ def _format_unreadable_line(item: dict) -> str:
     if kind == 'frontmatter':
         return f'- "{source}" notunun üst bilgi bölümü okunamadı; dosyayı açıp başındaki "---" alanını düzeltin.'
     if kind == 'sync_copy':
-        return f'- "{source}" dosyası eşitleme kopyası gibi görünüyor; asıl notla karşılaştırıp fazlalık olanı silin.'
+        return f'- "{source}" eşitleme çakışma kopyası; iki sürümü asıl notta birleştirin, sonra kopyayı kasanın dışına taşıyın.'
     if kind == 'duplicate_id':
         return (f'- "{source}" notunun kimliği (id) başka bir notta da var; ikisi de aramaya girmiyor. '
                 'Fazla kopyayı silin ya da kopyanın kimliğini değiştirin.')
