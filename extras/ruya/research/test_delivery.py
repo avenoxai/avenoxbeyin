@@ -496,6 +496,25 @@ class Delivery(unittest.TestCase):
         with self.c:
             return q.publish(self.c,self.v,self.h,'daily',[],self.refs)
 
+    def test_blank_edges_do_not_orphan_evidence_on_unrelated_edit(self):
+        path=self.dir/'s.md'
+        text='  \n'+self.refs['s']['text']+'\n\t\n'
+        path.write_text(text,encoding='utf8')
+        self.refs['s'].update(text=text,start=1,end=3,source_hash=q.digest(path.read_bytes()))
+        self.card.update(target='Deniz ışıkları')
+        key=self.publish()['ids'][0]
+        path.write_text(text+'## Kitaplar\nÖdünç listesi.',encoding='utf8')
+        self.daily()
+        self.assertEqual(self.inspect(key)['reason'],'fresh')
+        path.write_text(text.replace('iyi','kötü'),encoding='utf8')
+        self.daily()
+        self.assertEqual(self.inspect(key)['reason'],'source')
+
+    def test_blank_edges_never_resolve_empty_or_ambiguous_sections(self):
+        from freshness import anchor
+        self.assertIsNone(anchor([' ', ''],1,2))
+        self.assertIsNone(anchor(['# A','','not','','# A','','not',''],2,4))
+
     def test_daily_refresh_moves_unchanged_evidence_without_new_decision(self):
         self.answer('beklet',hours=3)
         before=self.c.execute("SELECT id,state,due,shown FROM cards").fetchone()

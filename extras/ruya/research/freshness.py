@@ -57,6 +57,16 @@ def anchors(lines):
 
 
 def anchor(lines, start, end):
+    # Match the nonblank evidence used by span and sent. A chunk may start
+    # or end with a paragraph separator that _sections deliberately omits.
+    if not 1 <= start <= end <= len(lines):
+        return None
+    while start <= end and not lines[start - 1].strip():
+        start += 1
+    while start <= end and not lines[end - 1].strip():
+        end -= 1
+    if start > end:
+        return None
     index, reverse = anchors(lines)
     return [index.get(start), index.get(end)] if all(
         len(reverse.get(index.get(n), ())) == 1 for n in (start,end)) else None
