@@ -15,7 +15,7 @@ import unicodedata
 import math
 
 from beyin_v3 import (RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, _receipt_lf, _rejected_inference,
-                      _status_word, _untrusted, effective_visibility, inside_nested_checkout)
+                      _status_word, _untrusted, effective_visibility, inside_nested_checkout, iso_date_text)
 try:
     from beyin_v3 import load_json
 except ImportError:  # a 3.25.0 beyin_v3.py beside this file (interrupted update, rollback)
@@ -677,9 +677,10 @@ def review_health(store, today=None, source_verified=False):
         if record.get('id') in superseded:
             continue
         value = record['review_at']
+        normalized = iso_date_text(value) if isinstance(value, str) else None
         try:
-            when = (datetime.strptime(value[:10], '%Y-%m-%d').date()
-                    if isinstance(value, str) and REJECTED_AT.fullmatch(value) else None)
+            when = (datetime.strptime(normalized[:10], '%Y-%m-%d').date()
+                    if normalized is not None and REJECTED_AT.fullmatch(normalized) else None)
         except ValueError:
             when = None
         if when is None:
