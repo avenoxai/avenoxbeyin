@@ -651,6 +651,21 @@ def _stored_task_fields(engine, fields):
     return fields
 
 
+def _indexed_task_changes(engine, fields):
+    """Task changes as MemoryStore._validate() stores them in the SQLite index."""
+    changes = _stored_task_fields(engine, fields)
+    if changes is None:
+        return None
+    if isinstance(changes.get('supersedes'), str):
+        changes['supersedes'] = [changes['supersedes']]
+    from beyin_v3 import iso_date_text
+    for field in ('updated_at', 'due_at'):
+        normalized = iso_date_text(changes.get(field))
+        if normalized is not None:
+            changes[field] = normalized
+    return changes
+
+
 def _task_reflects(engine, payload):
     """True when the task already carries this update: an interrupted replay applied it
     (or another writer made the same change) before the queue acknowledgement."""
@@ -661,7 +676,7 @@ def _task_reflects(engine, payload):
     if not row:
         return False
     record = json.loads(row[0])
-    changes = _stored_task_fields(engine, payload.get('changes'))
+    changes = _indexed_task_changes(engine, payload.get('changes'))
     return (changes is not None and record.get('kind') == 'task' and type(record.get('revision')) is int and
             record['revision'] > payload['expected_revision'] and
             all(record.get(key) == value for key, value in changes.items()))
