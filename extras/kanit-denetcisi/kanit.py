@@ -260,8 +260,9 @@ def denetle(kural, istek_zamani, yanit, durum):
     kanit = kanit_bul(durum, kural['kanit'], istek_zamani)
     if not kanit:
         return 'eksik', []
+    yanit_nfc = unicodedata.normalize('NFC', yanit)
     hatali = [p for p, d in (kanit.get('parcalar') or {}).items() if d != 'tamam']
-    anilmayan = [p for p in hatali if not re.search(re.escape(p), yanit, re.I)]
+    anilmayan = [p for p in hatali if not re.search(re.escape(unicodedata.normalize('NFC', p)), yanit_nfc, re.I)]
     return ('bildirilmedi', anilmayan) if anilmayan else ('tamam', [])
 
 

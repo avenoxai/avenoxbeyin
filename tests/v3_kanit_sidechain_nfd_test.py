@@ -107,6 +107,37 @@ class TestKanitSidechainAndNfd(unittest.TestCase):
         self.assertEqual(res.get('decision'), 'block')
         self.assertIn('Outlook', res.get('reason', ''))
 
+    def test_denetle_matches_nfd_turkish_part_and_response(self):
+        nfc_part = unicodedata.normalize('NFC', 'İş')
+        nfd_part = unicodedata.normalize('NFD', 'İş')
+        nfd_reply = unicodedata.normalize('NFD', 'İş kutusuna ulaşılamadı.')
+        nfc_reply = unicodedata.normalize('NFC', 'İş kutusuna ulaşılamadı.')
+        cases = (
+            ('nfc-part-nfd-reply', nfc_part, nfd_reply),
+            ('nfd-part-nfc-reply', nfd_part, nfc_reply),
+        )
+        for name, part, reply in cases:
+            with self.subTest(case=name):
+                (self.durum / kanit.KANIT_DOSYASI).write_text(
+                    json.dumps({'zaman': '2026-12-25T10:01:00+00:00', 'ad': 'posta-kontrol', 'parcalar': {part: 'hata'}})
+                    + '\n',
+                    encoding='utf-8',
+                )
+                transcript = self._write_transcript([
+                    {
+                        'type': 'user',
+                        'timestamp': '2026-12-25T10:00:00+00:00',
+                        'message': {'content': 'mail geldi mi'},
+                    },
+                    {
+                        'type': 'assistant',
+                        'timestamp': '2026-12-25T10:01:10+00:00',
+                        'message': {'content': reply},
+                    },
+                ])
+                res = kanit.stop({'transcript_path': str(transcript), 'session_id': name}, self.kurallar, self.durum)
+                self.assertEqual(res, {})
+
 
 if __name__ == '__main__':
     unittest.main()
