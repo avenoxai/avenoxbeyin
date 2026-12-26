@@ -1,4 +1,4 @@
-"""Regression tests for UTF-8 stdout handling in scripts/evaluate_v3.py."""
+"""UTF-8 stdout of scripts/evaluate_v3.py, and empty samples in it and in evaluate_v3_decisions.py."""
 import io
 import json
 import sys
@@ -13,6 +13,7 @@ if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
 import evaluate_v3
+import evaluate_v3_decisions
 
 
 class EvaluateV3StdoutUtf8Test(unittest.TestCase):
@@ -45,6 +46,29 @@ class EvaluateV3StdoutUtf8Test(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(json.loads(out_path.read_text(encoding="utf-8")), report)
             self.assertEqual(json.loads(raw.getvalue().decode("utf-8")), report)
+
+    def test_evaluate_v3_decisions_percentile_empty(self):
+        result = evaluate_v3_decisions.percentile([], 0.95)
+        self.assertIsNone(result)
+
+    def test_evaluate_v3_aggregate_empty(self):
+        result = evaluate_v3.aggregate([])
+        self.assertEqual(result['cases'], 0)
+        self.assertIsNone(result['recall_at_5'])
+        self.assertIsNone(result['precision_at_5_diagnostic'])
+        self.assertIsNone(result['abstention_accuracy'])
+        self.assertIsNone(result['structured_fact_retention'])
+        self.assertFalse(result['passed'])
+
+    def test_evaluate_v3_decisions_summarize_empty(self):
+        result = evaluate_v3_decisions.summarize([])
+        self.assertEqual(result['samples'], 0)
+        self.assertIsNone(result['recall'])
+        self.assertIsNone(result['precision'])
+        self.assertIsNone(result['candidate_exposure_recall'])
+        self.assertIsNone(result['abstention_accuracy'])
+        self.assertIsNone(result['p50_e2e_ms'])
+        self.assertIsNone(result['p95_e2e_ms'])
 
 
 if __name__ == "__main__":
