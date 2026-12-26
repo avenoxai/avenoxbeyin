@@ -128,10 +128,11 @@ class SharedClientContractTest(InstalledClientCase):
     def test_receipt_doctor_and_context_accept_every_client(self):
         self.write('notes/klima.md', 'Klima kargo DHL yasak listesinde.\n')
         self.beyin('sync')
-        lifecycle = self.beyin('doctor')['lifecycle']
-        for harness in ('hermes', 'omp', 'opencode', 'pi'):
+        clients = ('hermes', 'omp', 'opencode', 'pi')
+        for harness in clients:
             with self.subTest(harness):
-                receipt = {'event_id': harness + '-receipt', 'summary': 'Köprü doğrulandı.', 'refs': ['notes/klima.md']}
+                receipt = {'event_id': harness + '-receipt', 'summary': 'Köprü doğrulandı.',
+                           'refs': ['notes/klima.md']}
                 done = run_here(self.vault / 'beyin.py', ['receipt', '--file', '-', '--harness', harness],
                                 self.vault, self.env, receipt)
                 self.assertEqual(done.returncode, 0, done.stderr)
@@ -141,8 +142,8 @@ class SharedClientContractTest(InstalledClientCase):
                 # Released 3.12.0 rejects an unknown harness in a receipt; Pi is named in `client` (#385).
                 named = '"harness": "manual",\n  "client": "pi"' if harness == 'pi' else f'"harness": "{harness}"'
                 self.assertIn(named, text)
-                self.assertIn(harness, lifecycle)
                 self.beyin('context', 'klima', '--harness', harness)
+        self.assertLessEqual(set(clients), set(self.beyin('doctor')['lifecycle']))
 
     def test_installed_client_files_are_pinned_and_leave_with_the_package(self):
         plugins = {'omp': '.omp/hooks/pre/beyin-v3.ts', 'pi': '.pi/extensions/beyin-v3.ts',
