@@ -9,7 +9,7 @@ klasörde başlayan oturumda onu kendisi yükler; ayrıca bağlama veya etkinle�
 1. Vault'a özel veri içermeyen bir deneme notu yaz ve `python3 beyin.py sync` çalıştır
    (Windows'ta `py -3 beyin.py sync`).
 2. OMP'de yeni oturum aç, nottaki bilgiyi dosya okumadan sor.
-3. Yanıt gelmezse `python3 beyin.py doctor` ve `python3 beyin.py context "<konu>" --harness omp`
+3. Yanıt gelmezse `python3 beyin.py doctor --human` ve `python3 beyin.py context "<konu>" --harness omp`
    çıktısına bak.
 
 Ajan işin sonunda kaydı `python3 beyin.py receipt --harness omp ...` ile yazar.

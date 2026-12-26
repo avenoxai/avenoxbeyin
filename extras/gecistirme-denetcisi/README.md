@@ -48,7 +48,7 @@ Yani yaklaşık üç durdurmadan biri boşuna olabilir. Günde yaklaşık 1 durd
    ```
 
    Durum klasörünü kasanın dışında tutun. Windows'ta `python3` yerine `py -3` ve düz eğik çizgili yol (`C:/...`) yazın.
-   `beyin.py doctor` bu kancayı "diğer hooklar" altında gösterir; bu beklenen durumdur.
+   `beyin.py doctor --human` bu kancayı "Başka kancalar" satırında gösterir; bu beklenen durumdur.
 
 2. Bir süre böyle kullanın (varsayılan mod `rapor`: yalnız sayar). `olaylar.jsonl` içindeki `"sonuc": "dur"` satırlarının
    oturumunu açıp o saatteki cevaba bakın.

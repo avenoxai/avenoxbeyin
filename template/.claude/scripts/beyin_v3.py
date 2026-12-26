@@ -191,7 +191,7 @@ def _normalize_remote_flags(metadata, entries):
         # The type too: 1 == True, but `remote_allowed: 1` does not open a note.
         closed = [v for _, v in found if v not in allowed or type(v) is not type(allowed[0])]
         # Two answers that differ are a plain no: Yakala reads `remote_allowed: yes` as a yes.
-        plain_no = field == "remote_allowed" and closed and (len(found) > 1 or any(v is False for v in closed))
+        plain_no = field == "remote_allowed" and closed and len(found) > 1
         value = False if plain_no else closed[0] if closed else found[0][1]
         result = {}
         for key, old in metadata.items():
@@ -231,67 +231,52 @@ def normalize_privacy_metadata(metadata, *, pairs=None):
             and vis_entries[0][1] in VALID_VISIBILITIES):
         return metadata, warnings, False
 
+    # The early returns leave an explicit visibility (even null), an alias or a tag.
     conflict = False
-    valid_visibility = None
+    final = None
     has_invalid_visibility = False
-
-    # `final` may legitimately be None (`visibility:` left empty stays invalid), so track presence.
-    final, has_final = None, False
     if vis_entries:
-        normalized_values = []
-        for _, v in vis_entries:
-            if isinstance(v, str):
-                folded = _fold_privacy_token(v)
-                if folded in VALID_VISIBILITIES:
-                    normalized_values.append(folded)
-                    continue
-            has_invalid_visibility = True
-            normalized_values.append(v)
-
+        normalized_values = [_fold_privacy_token(v) for _, v in vis_entries]
+        has_invalid_visibility = any(v not in VALID_VISIBILITIES for v in normalized_values)
         if len(vis_entries) > 1:
-            unique_valid = {v for v in normalized_values if isinstance(v, str) and v in VALID_VISIBILITIES}
             key_names = ", ".join(str(k) for k, _ in vis_entries)
-            if has_invalid_visibility or len(unique_valid) > 1:
+            if has_invalid_visibility or len(set(normalized_values)) > 1:
                 conflict = True
-                valid_visibility = "private"
-                has_invalid_visibility = False
-                final, has_final = "private", True
+                final = "private"
                 warnings.append(
                     f"conflicting visibility keys ({key_names}); treating note as private "
                     "- keep a single lowercase 'visibility: private' key"
                 )
             else:
-                valid_visibility = next(iter(unique_valid))
-                final, has_final = valid_visibility, True
+                final = normalized_values[0]
                 warnings.append(
-                    f"duplicate visibility keys ({key_names}); using 'visibility: {valid_visibility}' "
+                    f"duplicate visibility keys ({key_names}); using 'visibility: {final}' "
                     "- keep a single lowercase 'visibility' key"
                 )
         else:
             raw_key, raw_value = vis_entries[0]
             if not has_invalid_visibility:
-                valid_visibility = normalized_values[0]
-                final, has_final = valid_visibility, True
-                if raw_key != "visibility" or raw_value != valid_visibility:
+                final = normalized_values[0]
+                if raw_key != "visibility" or raw_value != final:
                     # Older releases ignore `Visibility:` and refuse `visibility: Private`;
                     # a rollback would open or drop the note, so name the canonical form.
                     warnings.append(
                         f"non-standard visibility spelling '{raw_key}: {raw_value}'; reading it as "
-                        f"'visibility: {valid_visibility}' - write the lowercase 'visibility: {valid_visibility}'"
+                        f"'visibility: {final}' - write the lowercase 'visibility: {final}'"
                     )
             else:
-                final, has_final = raw_value, True
+                final = raw_value
 
-    if not has_invalid_visibility and valid_visibility != "private":
+    if not has_invalid_visibility and final != "private":
         if alias_key is not None:
-            final, has_final = "private", True
+            final = "private"
             warnings.append(
                 f"privacy frontmatter alias '{alias_key}' is non-standard; treating note as private "
                 "- use 'visibility: private' instead"
             )
         elif tag_match is not None:
             tag_key, tag_val = tag_match
-            final, has_final = "private", True
+            final = "private"
             # Only the root of a nested tag: `private/terapi` would say what the hidden note is
             # about in sync output and hook-health.json, which agents read.
             root, nested, _ = tag_val.partition("/")
@@ -306,12 +291,12 @@ def normalize_privacy_metadata(metadata, *, pairs=None):
     placed = False
     for key, value in metadata.items():
         if _fold_privacy_token(key) == "visibility":
-            if not placed and has_final:
+            if not placed:
                 result["visibility"] = final
                 placed = True
             continue
         result[key] = value
-    if not placed and has_final:
+    if not placed:
         result["visibility"] = final
     return result, warnings, conflict
 
@@ -426,7 +411,7 @@ def effective_visibility(record):
             continue
         folded = _fold_privacy_token(key)
         if folded == "visibility":
-            if not isinstance(value, str) or _fold_privacy_token(value) != vis:
+            if _fold_privacy_token(value) != vis:
                 return "private"
         elif folded in PRIVACY_ALIAS_KEYS and _is_privacy_truthy(value):
             return "private"

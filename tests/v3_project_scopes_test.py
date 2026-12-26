@@ -993,6 +993,22 @@ class TestResolveActiveProject(unittest.TestCase):
         self.assertIsNone(beyin_v3_projects.resolve_project_from_query(self.vault, "genel bir soru bu"))
         self.assertIsNone(beyin_v3_projects.resolve_project_from_query(self.vault, ""))
 
+    def test_an_unmapped_project_folder_sharing_a_mapped_folder_name_is_ambiguous(self):
+        from beyin_v3_projects import diagnose_project_query, resolve_project_from_query
+        def scope(folders):
+            (self.vault / '.beyin-projects.json').write_text(json.dumps({'folders': folders}), encoding='utf-8')
+        for folder in ('clients/web', 'projects/web', 'clients/acme', 'projects/acme'):
+            (self.vault / folder).mkdir(parents=True)
+        scope({'clients/web': 'Acme'})
+        self.assertIsNone(resolve_project_from_query(self.vault, 'web projesinde menüyü düzeltelim'))
+        self.assertEqual(diagnose_project_query(self.vault, 'web projesinde ne var?')['mention']['status'], 'ambiguous')
+        # A folder mapped by the owner does not conflict with itself.
+        scope({'clients/web': 'Acme', 'projects/web': 'Acme'})
+        self.assertEqual(resolve_project_from_query(self.vault, 'web projesinde ne var?'), 'Acme')
+        # A folder that carries the project's own name in another letter case is that project.
+        scope({'clients/acme': 'Acme'})
+        self.assertEqual(resolve_project_from_query(self.vault, 'acme projesinde menüyü düzeltelim'), 'Acme')
+
 
 if __name__ == '__main__':
     unittest.main()

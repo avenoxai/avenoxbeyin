@@ -16,7 +16,7 @@ proje dosyalarını atlar.
 
 Vault'a özel veri içermeyen bir deneme notu yaz, `python3 beyin.py sync` çalıştır (Windows'ta
 `py -3 beyin.py sync`) ve yeni Pi oturumunda bilgiyi dosya okumadan sor. Yanıt gelmezse
-`python3 beyin.py doctor` ve `python3 beyin.py context "<konu>" --harness pi` çıktısına bak.
+`python3 beyin.py doctor --human` ve `python3 beyin.py context "<konu>" --harness pi` çıktısına bak.
 
 Extension bir oturumda bağlam vermesin ve oturum olayı kaydetmesin istersen `pi --beyin-no-memory` ile aç.
 Ajanın kendisinin çalıştırdığı `beyin.py` komutları yine kayıt yazar.

@@ -16,6 +16,7 @@ from itertools import count
 import os
 from pathlib import Path
 import re
+import sqlite3
 import stat
 import sys
 
@@ -729,6 +730,11 @@ def audit_memory(
     # matches record ids, vault paths with or without .md, [[links]] and unique file names.
     pool = candidates + ([target_candidate] if target_candidate is not None and target_candidate not in candidates else [])
     retired = resolve_supersedes([{'id': c['id'], 'source': c['path'], 'supersedes': c['supersedes']} for c in pool])[0]
+    if state is not None:
+        try:  # the index also knows the links of the private and archived notes the scan leaves out
+            retired |= MemoryStore(state, vault, read_only=True)._superseded_ids()
+        except (OSError, ValueError, sqlite3.Error):
+            pass
     candidates = [c for c in candidates if c['id'] not in retired]
     if target_candidate is not None and target_candidate['id'] in retired:
         raise ValueError("audit target is retired by supersedes")
