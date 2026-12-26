@@ -26,8 +26,6 @@ def read_fixture():
 
 
 def load_runtime():
-    if not RUNTIME.is_file():
-        return None
     runtime_dir = str(RUNTIME.parent)
     if runtime_dir not in sys.path:
         sys.path.insert(0, runtime_dir)
@@ -140,11 +138,9 @@ def evaluate(split="all"):
     report = {'benchmark_version': fixture['version'], 'fixture_sha256': digest,
               'scope': 'Synthetic offline retrieval and persistence only; no generalization claim.',
               'precision_definition': 'Relevant returned IDs / returned IDs among first 5; empty correct abstention = 1.',
-              'status': 'not_implemented' if module is None else 'evaluated',
-              'runtime_sha256': hashlib.sha256(RUNTIME.read_bytes()).hexdigest() if module else None,
+              'status': 'evaluated',
+              'runtime_sha256': hashlib.sha256(RUNTIME.read_bytes()).hexdigest(),
               'development': None, 'holdout': None, 'passed': False}
-    if module is None:
-        return report
     rows = []
     with tempfile.TemporaryDirectory(prefix='beyin-v3-eval-') as tmp:
         store = seed_store(module, Path(tmp), fixture)
