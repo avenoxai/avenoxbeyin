@@ -249,9 +249,15 @@ def _dotted_subparts(name):
 
 
 def _compile_dotted_patterns(dotted_names):
+    # (exact, partial). partial opens with the name itself, not with a lookbehind: only then does re jump to it.
     return [(re.compile(r"(?<![\w.-])(?:www\.)?" + re.escape(n) + r"(?![\w-]|\.[\w-])"),
-             re.compile(r"(?<![\w-])(?:" + "|".join(re.escape(p) for p in (*_dotted_subparts(n), n)) + r")(?![\w-])"))
+             re.compile("(?:" + "|".join(rf"{p}(?<![\w-]{p})" for p in map(re.escape, (*_dotted_subparts(n), n))) + r")(?![\w-])"))
             for n in (dotted_names or ())[:8] if isinstance(n, str) and "." in n and len(n) <= 128]
+
+
+def _dotted_hit(text, exact, partial):
+    """2 for the whole name, 1 for a part of it. Every exact match is a partial one, so most texts need one look."""
+    return 0 if not partial.search(text) else 2 if exact.search(text) else 1
 
 
 def _dotted_match_score(passage, patterns, meta_cache):
@@ -265,11 +271,9 @@ def _dotted_match_score(passage, patterns, meta_cache):
         title = str(record.get("title", ""))[:META_CHARS]
         # Bound metadata work to one scan per source even when many passages qualify.
         fields = _dotted_text(f"{source}\n{title}\n{aka}")
-        meta = meta_cache[record["id"]] = tuple(2 if exact.search(fields) else 1 if partial.search(fields) else 0
-                                               for exact, partial in patterns)
+        meta = meta_cache[record["id"]] = tuple(_dotted_hit(fields, *pair) for pair in patterns)
     hay = _dotted_text(f"{head}\n{record['text'][start:end]}")
-    return sum(2 if score == 2 or exact.search(hay) else 1 if score or partial.search(hay) else 0
-               for score, (exact, partial) in zip(meta, patterns))
+    return sum(max(score, _dotted_hit(hay, *pair)) for score, pair in zip(meta, patterns))
 
 
 def dotted_record_scores(query, ranked):
@@ -1176,10 +1180,15 @@ def warm(store):
             "seconds": round(time.monotonic() - started, 2)}
 
 
-def _weight(shared, frequency, total, size):
+def _idf(token, frequency, total):
+    return math.log((total + 1) / (frequency.get(token, 0) + 1)) + 1
+
+
+def _weight(shared, frequency, total, size, idf=None):
+    """idf: {token: _idf} of the caller, who weighs the same words in every passage."""
+    idf = idf or {token: _idf(token, frequency, total) for token in shared}
     idf_max = math.log((total + 1) / 2) + 1
-    weight = sum(math.log((total + 1) / (frequency.get(token, 0) + 1)) + 1 for token in shared)
-    return weight / idf_max / math.log(10 + size)
+    return sum([idf[token] for token in shared]) / idf_max / math.log(10 + size)
 
 
 def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=STOPWORDS,
@@ -1211,7 +1220,8 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
     minimum_exempt = exact if needs_long_minimum else named
     # A term may also match a shorter root; shared then holds the root, so its own idf weighs it.
     root_of = _query_roots(terms, lambda token: index.source_df.get(token, 0), ignored)
-    roots = [(" " + term + " ", root, " " + root + " ") for term, root in sorted(root_of.items())]
+    rooted = sorted(root_of.items())
+    roots = [(" " + term + " ", root, " " + root + " ") for term, root in rooted]
     # A hyphenated name's joined stem stands in for its part like a root, never beside one.
     joined = [(" " + term + " ", " " + root_of.get(term, term) + " ", stem, " " + stem + " ")
               for term, stem in sorted((compounds or {}).items()) if term in terms]
@@ -1230,12 +1240,15 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
     owner.update({second: term for term, (second, _test) in (cases or {}).items() if term in terms})
     best, matches, dotted_meta = {}, {}, {}
     looked_up = [row[0] for row in probes] + [row[1] for row in roots + cased] + [row[2] for row in joined]
+    block_idf = {word: _idf(word, index.block_df, passages_total) for word in looked_up}
+    source_idf = {word: _idf(word, index.source_df, sources_total) for word in looked_up}
     for reference, tokens in index.candidates(looked_up, min_shared, minimum_exempt):
         _check_deadline()
         if passage_filter is not None and not passage_filter(index.passage(reference)):
             continue
-        shared = [term for term, probe in probes if probe in tokens]
-        shared += [root for term_probe, root, probe in roots if term_probe not in tokens and probe in tokens]
+        held = set(tokens.split())
+        shared = sorted(terms & held)
+        shared += [root for term, root in rooted if root in held and term not in held]
         if joined:
             shared += [stem for term_probe, root_probe, stem, probe in joined
                        if term_probe not in tokens and root_probe not in tokens and probe in tokens]
@@ -1251,9 +1264,9 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
         if named.intersection(shared):
             coverage = 1.0  # the identifier names the thing; the other words of the prompt do not dilute it
         # A weight is never negative, so a floor at or below zero admits without computing it.
-        if floor > 0 and not named.intersection(shared) and _weight(shared, index.block_df, passages_total, size) * coverage < floor:
+        if floor > 0 and not named.intersection(shared) and _weight(shared, index.block_df, passages_total, size, block_idf) * coverage < floor:
             continue
-        rank = _weight(shared, index.source_df, sources_total, size) * coverage
+        rank = _weight(shared, index.source_df, sources_total, size, source_idf) * coverage
         if link_terms:
             rank *= _link_weight(shared, link_terms)
         passage = index.passage(reference)
