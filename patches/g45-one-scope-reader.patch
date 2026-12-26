@@ -1,5 +1,5 @@
 Problem: search (beyin_v3.py) and the project commands (beyin_v3_projects.py) each hold their own copy of the reader for .beyin-projects.json, so a privacy fix in one can miss the other.
-Fix: search asks the reader in beyin_v3_projects.py; 118 lines less, same answer, no speed gain.
+Fix: search asks the reader in beyin_v3_projects.py; 116 lines less, same answer, no speed gain.
 Untested: Windows, macOS, and the full suite with this patch (its 29 or so project, workspace and settings modules pass on Linux, Python 3.13).
 diff --git a/template/.claude/scripts/beyin_v3.py b/template/.claude/scripts/beyin_v3.py
 index 60695eb6..425fa27e 100644
