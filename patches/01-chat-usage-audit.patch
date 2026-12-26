@@ -1,0 +1,851 @@
+What: chat backfill, chat trace, usage and audit lose doubled code, an unused lenient audit mode and old stories in comments.
+Safe: outputs, exceptions and written files compared old against new on random inputs, plus three synthetic vaults.
+Untested: Windows and macOS were not run; the changed code has no platform branch.
+
+diff --git a/template/.claude/scripts/beyin_v3_audit.py b/template/.claude/scripts/beyin_v3_audit.py
+--- a/template/.claude/scripts/beyin_v3_audit.py
++++ b/template/.claude/scripts/beyin_v3_audit.py
+@@ -1,12 +1,7 @@
+-"""Advisory memory auditor: evaluates notes for near-duplicates, staleness, and status contradictions (#372).
+-
+-Local-first, deterministic, and strictly read-only:
+-- Compares candidate notes across knowledge, projects, and notes directories.
+-- Measures lexical overlap (containment and Jaccard) using V3 stemmer and stopwords.
+-- Identifies status/outcome contradictions across time (antonym pairs).
+-- Generates actionable, non-destructive advice (superseding, consolidation, linking).
+-- Respects privacy (visibility: private) and untrusted boundaries.
+-- Never deletes, merges, or modifies any user notes.
++"""Advisory memory auditor: evaluates notes for near-duplicates, staleness, and status contradictions.
++
++Deterministic and strictly read-only: it only advises, never changes a note, and leaves private and
++untrusted notes out.
+ """
+ from __future__ import annotations
+ 
+@@ -17,11 +12,6 @@
+ from pathlib import Path
+ import re
+ import stat
+-import sys
+-
+-_MODULE_DIR = str(Path(__file__).resolve().parent)
+-if _MODULE_DIR not in sys.path:
+-    sys.path.insert(0, _MODULE_DIR)
+ 
+ # No local fallback: a weaker copy of the kasa-word list would silently widen what the
+ # report may print. The runtime modules always ship next to this file.
+@@ -57,9 +47,8 @@
+         {"dogrulandi", "dogrulanmis", "verified", "passed", "kanitlandi", "onaylandi", "gecerli"},
+         {"dogrulanmadi", "dogrulanmamis", "unverified", "failed", "kanitlanmadi", "reddedildi", "gecersiz"},
+     ),
+-    # Calisiyor / Calismiyor (Operational state). "acik", "kapali", "canli" and "devam" name no
+-    # state in most Turkish prose ("acik kaynak", "canli yayin", "devam etti"); in a measured
+-    # 855-note vault they produced 10 of 13 contradictions between live notes.
++    # Calisiyor / Calismiyor (Operational state). "acik", "kapali", "canli" and "devam" stay out: they name
++    # no state in most Turkish prose ("acik kaynak", "canli yayin", "devam etti").
+     (
+         {"calisiyor", "working", "aktif", "active"},
+         {"calismiyor", "broken", "pasif", "inactive", "calismadi"},
+@@ -102,20 +91,12 @@
+ }
+ 
+ 
+-def parse_frontmatter_and_body(text: str) -> tuple[dict, str]:
+-    """Frontmatter through the sync engine's parser, so a BOM, YAML booleans and Obsidian
+-    lists read exactly as they do for context. Raises ValueError for frontmatter the
+-    engine would not index either."""
+-    meta, body = _parse_note(text)
+-    return meta, body.strip()
+-
+-
+ def _scan_error(_error):
+     """An incomplete explicit audit is not a healthy report; never expose raw file errors."""
+     raise OSError('audit source scan failed') from None
+ 
+ 
+-def _auditable(path: Path, rel_path: str, *, strict: bool = False) -> tuple[dict, str] | None:
++def _auditable(path: Path, rel_path: str) -> tuple[dict, str] | None:
+     """(metadata, body) when a note may appear in the report, else None.
+ 
+     The context boundary, not a looser copy of it: no symlink (the folder check would name
+@@ -131,13 +112,12 @@
+         if not stat.S_ISREG(info.st_mode) or info.st_size > NOTE_READ_MAX_BYTES:
+             return None
+         text = path.read_bytes().decode('utf-8-sig')  # sync refuses a note in another encoding
+-        meta, body = parse_frontmatter_and_body(text.replace('\r\n', '\n').replace('\r', '\n'))
++        meta, body = _parse_note(text.replace('\r\n', '\n').replace('\r', '\n'))
+     except OSError as exc:
+-        if strict:
+-            _scan_error(exc)
+-        return None
++        _scan_error(exc)
+     except ValueError:
+         return None
++    body = body.strip()
+     if meta.get('visibility', 'internal') not in ('public', 'internal') or not _trusted_record(meta):
+         return None
+     if meta.get('kind') == 'receipt' or meta.get('generated') is True or _status_word(meta) in RETIRED_STATUSES:
+@@ -152,10 +132,7 @@
+ def _link_keys_from_body(body: str, rel_path: str) -> tuple[tuple[bool, str], ...]:
+     """(is_wikilink, folded vault key) for each link in the note body outside code.
+ 
+-    Parsing and skipping code are the core's (`_link_keys`, the same reader `rejected_dependents` uses) so
+-    [[note|alias]], [[note#heading]], [[note^block]], .md suffixes, URL-encoded and
+-    folder-relative Markdown paths read the same everywhere; keys are NFC + casefold so an
+-    NFD (macOS/iCloud) file name still matches the link a person typed.
++    Keys are NFC + casefold, so an NFD (macOS/iCloud) file name still matches the link a person typed.
+     """
+     keys = []
+     for raw, key in _link_keys({'text': body, 'source': rel_path}):
+@@ -241,7 +218,6 @@
+                 run = len(stripped) - len(stripped.lstrip(fence_char))
+                 if run >= fence_len and not stripped[run:].strip(' \t'):
+                     fence_char = ''
+-                    fence_len = 0
+             continue
+ 
+         fence_match = _FENCE_OPEN_RE.match(line)
+@@ -316,17 +292,10 @@
+ def _template_only_overlap(a: dict, b: dict, threshold: float) -> bool:
+     """True when two structured notes only crossed the overlap gate via shared template scaffold.
+ 
+-    Only cards whose titles name different records can go quiet (#953). When every word of
+-    one note's title (its file name if it has none) is in the other's, as with "North Bakery
+-    Ltd" and "North Bakery Ltd 2", the notes are copies or revisions of one record: the rule
+-    stays out and the pair reports exactly as without it, whatever share of the values was
+-    revised and whether the status changed. Different records under one generic title
+-    ("Weekly sync") therefore report as before too.
+-
+-    For the rest the test is the overlap gate itself, applied to what is left once the shared
+-    headings and field labels are discounted: the smaller value set's containment (shared /
+-    smaller) stays below `threshold`. So a note whose values are a subset of the other's
+-    always reports, and two empty templates (no substantive values) report as well.
++    Only cards whose titles name different records can go quiet. When every word of one title is in
++    the other's ("North Bakery Ltd", "North Bakery Ltd 2"), they are revisions of one record and report.
++    The rest pass the overlap gate again without the shared headings and field labels; two empty
++    templates report as well.
+     """
+     tpl_a = a.get('template')
+     tpl_b = b.get('template')
+@@ -390,7 +359,6 @@
+         # The id sync gives the record, so `supersedes: [<id>]` from note-create resolves here too.
+         'id': note_id if isinstance(note_id, str) and note_id else 'md-' + _hash(rel_path)[:24],
+         'path': rel_path,
+-        'full_path': path,
+         'title': title,
+         'tokens': body_tokens | title_tokens,
+         'template': template,
+@@ -401,7 +369,6 @@
+         'updated_ts': updated_ts,
+         'words_count': sum(1 for _ in _WORD_RE.finditer(body)),
+         'supersedes': [str(s).strip() for s in supersedes if s],
+-        # Read from the body already in memory; resolved against the whole pool in audit_memory.
+         'link_keys': _link_keys_from_body(body, rel_path),
+     }
+ 
+@@ -423,38 +390,30 @@
+ 
+ 
+ def _index_excluded_predicate(state: Path | None, vault: Path):
+-    if state is None:
+-        return lambda name, at_root=False: False
+-    try:
+-        from beyin_v3_index import dir_key, exclusions, root_keys
+-        keys, report = exclusions(state, vault)
+-        rkeys = root_keys(report)
+-    except Exception:
+-        keys, rkeys = frozenset(), frozenset()
+-    if not keys and not rkeys:
+-        return lambda name, at_root=False: False
+-    return lambda name, at_root=False: dir_key(name) in keys or (at_root and dir_key(name) in rkeys)
+-
+-
+-def scan_audit_candidates(vault: Path, state: Path | None = None, *, strict: bool = False) -> list[dict]:
+-    """Scan eligible notes; strict reads report incomplete file reads or directory enumeration."""
++    if state is not None:
++        try:
++            from beyin_v3_index import dir_key, exclusions, root_keys
++            keys, report = exclusions(state, vault)
++            rkeys = root_keys(report)
++            return lambda name, at_root=False: dir_key(name) in keys or (at_root and dir_key(name) in rkeys)
++        except Exception:
++            pass  # a damaged list never stops the report
++    return lambda name, at_root=False: False
++
++
++def scan_audit_candidates(vault: Path, state: Path | None = None) -> list[dict]:
++    """Scan eligible notes; an unreadable file or folder is an error, not a shorter list."""
+     vault = Path(vault).resolve()
+     candidates = []
+     is_index_excluded = _index_excluded_predicate(state, vault)
+ 
+-    for root_str, dirs, files in os.walk(vault, onerror=_scan_error if strict else None):
++    for root_str, dirs, files in os.walk(vault, onerror=_scan_error):
+         root_path = Path(root_str)
+         at_root = root_path == vault
+-        # Prune system/excluded directories
+-        pruned_dirs = []
+-        for d in dirs:
+-            dfold = fold(d)
+-            if (d.startswith('.') or dfold in SYSTEM_EXCLUDED_DIRS
+-                    or _LEADING_NON_LETTERS.sub('', dfold) in _ARCHIVE_TEMPLATE_DIRS
+-                    or sensitive_excluded(d) or is_index_excluded(d, at_root=at_root)):
+-                pruned_dirs.append(d)
+-        for d in pruned_dirs:
+-            dirs.remove(d)
++        dirs[:] = [d for d in dirs
++                   if not (d.startswith('.') or fold(d) in SYSTEM_EXCLUDED_DIRS
++                           or _LEADING_NON_LETTERS.sub('', fold(d)) in _ARCHIVE_TEMPLATE_DIRS
++                           or sensitive_excluded(d) or is_index_excluded(d, at_root=at_root))]
+ 
+         for f in files:
+             # A hidden .note is skipped like the cap scan skips it.
+@@ -464,12 +423,8 @@
+                 continue
+ 
+             full_path = root_path / f
+-            try:
+-                rel_path = full_path.relative_to(vault).as_posix()
+-            except ValueError:
+-                rel_path = full_path.as_posix()
+-
+-            checked = _auditable(full_path, rel_path, strict=strict)
++            rel_path = full_path.relative_to(vault).as_posix()
++            checked = _auditable(full_path, rel_path)
+             if checked is None:
+                 continue
+             candidates.append(_candidate(full_path, rel_path, *checked))
+@@ -520,22 +475,17 @@
+ 
+     min_vocab = min(len(tokens_a), len(tokens_b))
+     max_vocab = max(len(tokens_a), len(tokens_b))
+-    if min_vocab == 0:
+-        return None
+-
+     overlap = shared_count / min_vocab
+     if overlap < threshold:
+         return None
+ 
+-    union_count = len(tokens_a | tokens_b)
+-    jaccard = (shared_count / union_count) if union_count else 0.0
++    jaccard = shared_count / len(tokens_a | tokens_b)
+     vocab_ratio = max_vocab / min_vocab
+ 
+     # An asymmetric pair (e.g. giant note containing words of a tiny note)
+-    # is neither a true near duplicate nor a valid context for body-level status conflict (#466).
++    # is neither a true near duplicate nor a valid context for body-level status conflict.
+     symmetric_pair = vocab_ratio <= 3.0 and jaccard >= 0.20
+ 
+-    # Determine temporal order
+     time_a = a.get('updated_ts') or a.get('created_ts') or 0.0
+     time_b = b.get('updated_ts') or b.get('created_ts') or 0.0
+     if time_a < time_b:
+@@ -556,10 +506,8 @@
+     # A path tie-break keeps output stable but cannot establish a change over time.
+     chronology_known = time_a > 0 and time_b > 0 and time_a != time_b
+     conflict = _detect_status_conflict(older, newer, allow_body=symmetric_pair) if chronology_known else None
+-    novel_newer = sorted(newer['tokens'] - older['tokens'])
+-    novel_sample = novel_newer[:6]
+-
+-    # Context bloat heuristic
++    novel_sample = sorted(newer['tokens'] - older['tokens'])[:6]
++    pct = int(round(overlap * 100))
+     context_bloat = older['words_count'] >= 500 and newer['words_count'] >= 500 and overlap >= 0.70
+ 
+     if conflict:
+@@ -573,7 +521,6 @@
+     elif overlap >= 0.80 and jaccard >= 0.30 and vocab_ratio <= 3.0:
+         finding_type = 'near_duplicate'
+         severity = 'warning' if overlap >= 0.85 else 'info'
+-        pct = int(round(overlap * 100))
+         recom = (
+             f"Iki kayit buyuk olcude ortusuyor (%{pct}). Ayri not acmak yerine '{older['path']}' "
+             f"kaydini guncellemek veya yeni bulgulari mevcut nota eklemek baglam yukunu azaltabilir."
+@@ -581,7 +528,6 @@
+     elif jaccard >= 0.20 and vocab_ratio <= 4.0:
+         finding_type = 'substantial_overlap'
+         severity = 'info'
+-        pct = int(round(overlap * 100))
+         novel_str = ', '.join(f"'{w}'" for w in novel_sample[:4]) if novel_sample else 'ek kavramlar'
+         recom = (
+             f"Notlar ortak bir konuyu paylasiyor (%{pct} ortusme). Yeni not {novel_str} gibi ek kavramlar "
+@@ -594,13 +540,9 @@
+         # Two Yakala cards record two sources; what they share is the card's own form.
+         return _TEMPLATE_PAIR
+     if _template_only_overlap(a, b, threshold):
+-        # Sibling cards that only crossed the gate via shared headings and field labels describe
+-        # different records; skip both overlap noise and false cross-entity status flips (#953).
+         return _TEMPLATE_PAIR
+     if not conflict and _notes_linked(a, b):
+-        # Explicitly linked notes (e.g. summary <-> detail pairs) still surface status
+-        # contradictions, without repeating near_duplicate/overlap "link them" noise; the
+-        # report counts them so a silenced pair is not invisible.
++        # Linked notes (summary <-> detail) need no "link them" advice; a status contradiction still shows.
+         return _LINKED_PAIR
+ 
+     finding = {
+@@ -690,7 +632,7 @@
+     if limit < 0:
+         raise ValueError("limit must be nonnegative")
+ 
+-    candidates = scan_audit_candidates(vault, state=state, strict=True)
++    candidates = scan_audit_candidates(vault, state=state)
+     target_rel = None
+     target_candidate = None
+ 
+@@ -720,7 +662,7 @@
+         if target_candidate is None:
+             # A folder the scan skips by name (daily/, archive/) may still be audited on request,
+             # but never a note the context itself would not show.
+-            checked = _auditable(given, target_rel, strict=True)
++            checked = _auditable(given, target_rel)
+             if checked is None:
+                 raise ValueError("audit target is private, untrusted, retired, generated, a symlink or unreadable")
+             target_candidate = _candidate(target_path, target_rel, *checked)
+@@ -740,28 +682,20 @@
+     template_pairs_skipped = 0
+ 
+     if target_candidate:
+-        for c in candidates:
+-            if c['path'] == target_candidate['path']:
+-                continue
+-            pairs_compared += 1
+-            f = _evaluate_pair(target_candidate, c, threshold=threshold, min_shared=min_shared)
++        pairs = [(target_candidate, c) for c in candidates if c['path'] != target_candidate['path']]
++        batches = [(len(pairs), pairs)]
++    else:
++        batches = _overlapping(candidates, threshold, min_shared)
++    for compared, pairs in batches:
++        pairs_compared += compared
++        for a, b in pairs:
++            f = _evaluate_pair(a, b, threshold=threshold, min_shared=min_shared)
+             if f is _LINKED_PAIR:
+                 linked_pairs_skipped += 1
+             elif f is _TEMPLATE_PAIR:
+                 template_pairs_skipped += 1
+             elif f:
+                 findings.append(f)
+-    else:
+-        for compared, pairs in _overlapping(candidates, threshold, min_shared):
+-            pairs_compared += compared
+-            for a, b in pairs:
+-                f = _evaluate_pair(a, b, threshold=threshold, min_shared=min_shared)
+-                if f is _LINKED_PAIR:
+-                    linked_pairs_skipped += 1
+-                elif f is _TEMPLATE_PAIR:
+-                    template_pairs_skipped += 1
+-                elif f:
+-                    findings.append(f)
+ 
+     # Sort findings: status contradictions first, then highest overlap. A short note inside
+     # a long one also overlaps fully, so jaccard puts real copies ahead of it. Pairs come out of set
+@@ -780,7 +714,7 @@
+         'pairs_compared': pairs_compared,
+         # Overlaps not reported because one note already links the other (summary <-> detail).
+         'linked_pairs_skipped': linked_pairs_skipped,
+-        # Overlaps not reported because the notes only share template headings/field labels (#953).
++        # Overlaps not reported because the notes only share template headings/field labels.
+         'template_pairs_skipped': template_pairs_skipped,
+         'threshold': threshold,
+         'min_shared': min_shared,
+@@ -819,46 +753,26 @@
+         lines.append("Belirgin bir tekrar, celiski veya guncellik sorunu tespit edilmedi; hafiza durumu dengeli.")
+         return '\n'.join(lines)
+ 
+-    contradictions = [f for f in findings if f.get('type') == 'status_contradiction']
+-    duplicates = [f for f in findings if f.get('type') == 'near_duplicate']
+-    overlaps = [f for f in findings if f.get('type') == 'substantial_overlap']
+-
+-    if contradictions:
+-        lines.append("[Celiski ve Guncellik Sinyalleri]")
+-        for c in contradictions:
+-            lines.append(f"  - {c['older_note']} <-> {c['newer_note']}")
+-            pct = int(round(c.get('overlap', 0) * 100))
+-            lines.append(f"    Ortusme: %{pct} ({c.get('shared_terms_count', 0)} ortak terim)")
+-            conf = c.get('conflict', {})
+-            if conf:
++    for kind, heading, novel_label in (
++            ('status_contradiction', '[Celiski ve Guncellik Sinyalleri]', None),
++            ('near_duplicate', '[Yuksek Tekrar ve Ortusme]', 'Yeni terimler'),
++            ('substantial_overlap', '[Kismi Ortusme ve Iliskilendirme]', 'Ek kavramlar')):
++        section = [f for f in findings if f.get('type') == kind]
++        if section:
++            lines.append(heading)
++        for f in section:
++            lines.append(f"  - {f['older_note']} <-> {f['newer_note']}")
++            pct = int(round(f.get('overlap', 0) * 100))
++            lines.append(f"    Ortusme: %{pct} ({f.get('shared_terms_count', 0)} ortak terim)")
++            conf = f.get('conflict')
++            if conf and kind == 'status_contradiction':
+                 lines.append(f"    Eski durum: \"{conf.get('older_term')}\" -> Yeni durum: \"{conf.get('newer_term')}\"")
+-            lines.append(f"    Tavsiye: {c.get('recommendation', '')}")
+-            lines.append("")
+-
+-    if duplicates:
+-        lines.append("[Yuksek Tekrar ve Ortusme]")
+-        for d in duplicates:
+-            lines.append(f"  - {d['older_note']} <-> {d['newer_note']}")
+-            pct = int(round(d.get('overlap', 0) * 100))
+-            lines.append(f"    Ortusme: %{pct} ({d.get('shared_terms_count', 0)} ortak terim)")
+-            nov = d.get('novel_terms_newer_sample', [])
+-            if nov:
+-                lines.append(f"    Yeni terimler: {', '.join(nov[:5])}")
+-            if d.get('context_bloat'):
+-                lines.append(f"    Baglam boyutu: {d.get('words_older', 0)} ve {d.get('words_newer', 0)} kelime")
+-            lines.append(f"    Tavsiye: {d.get('recommendation', '')}")
+-            lines.append("")
+-
+-    if overlaps:
+-        lines.append("[Kismi Ortusme ve Iliskilendirme]")
+-        for o in overlaps:
+-            lines.append(f"  - {o['older_note']} <-> {o['newer_note']}")
+-            pct = int(round(o.get('overlap', 0) * 100))
+-            lines.append(f"    Ortusme: %{pct} ({o.get('shared_terms_count', 0)} ortak terim)")
+-            nov = o.get('novel_terms_newer_sample', [])
+-            if nov:
+-                lines.append(f"    Ek kavramlar: {', '.join(nov[:5])}")
+-            lines.append(f"    Tavsiye: {o.get('recommendation', '')}")
++            novel = f.get('novel_terms_newer_sample')
++            if novel and novel_label:
++                lines.append(f"    {novel_label}: {', '.join(novel[:5])}")
++            if f.get('context_bloat') and kind == 'near_duplicate':
++                lines.append(f"    Baglam boyutu: {f.get('words_older', 0)} ve {f.get('words_newer', 0)} kelime")
++            lines.append(f"    Tavsiye: {f.get('recommendation', '')}")
+             lines.append("")
+ 
+     lines.append("[Denetci Siniri]")
+diff --git a/template/.claude/scripts/beyin_v3_chat_backfill.py b/template/.claude/scripts/beyin_v3_chat_backfill.py
+--- a/template/.claude/scripts/beyin_v3_chat_backfill.py
++++ b/template/.claude/scripts/beyin_v3_chat_backfill.py
+@@ -1,16 +1,12 @@
+-"""Explicit, opt-in backfill of older Claude Code sessions into short chat traces (#599).
+-
+-Claude Code deletes local transcripts after `cleanupPeriodDays` (30 by default). Nothing here
+-runs from a hook or in the background. The default call is a dry run: it streams the transcripts
+-of this vault (or of one explicitly chosen Claude Code project folder) and reports only counts,
+-session hashes and dates. `show` hands one session's bounded, cleaned and secret-filtered digest
+-to the caller and stores none of it. Only a short summary that the user or agent writes explicitly
+-becomes a source, through beyin_v3_chat_trace.write and dated to the session's first day. A small
+-ledger in state remembers which session hashes were written or skipped; raw session ids, paths
+-and transcript text are never stored. Claude Code's transcript format is undocumented: records
+-that are not recognised are skipped and counted, never guessed.
+-
+-`hook_times` is separate: doctor's read-only summary of how long the hooks took, numbers only (#1534).
++"""Explicit, opt-in backfill of older Claude Code sessions into short chat traces.
++
++Never runs from a hook or in the background. `plan` (the default) reports only counts, session hashes
++and dates; `show` returns one bounded, cleaned and secret-filtered digest and stores none of it; only an
++explicitly written summary becomes a source. The ledger in state holds session hashes, never raw ids,
++paths or transcript text. Claude Code's transcript format is undocumented: records that are not
++recognised are skipped and counted, never guessed.
++
++`hook_times` is separate: doctor's read-only summary of how long the hooks took, numbers only.
+ """
+ import base64
+ from collections import Counter
+@@ -41,7 +37,7 @@
+ OPT_OUT_BYTES = tuple(tag.encode() for tag in OPT_OUT_TAGS)
+ USER_CHARS, ASSISTANT_CHARS = 1_500, 700
+ # Secrets are looked for this far past the cut: more than any bounded built-in pattern or the
+-# 1,000-character custom literals. Private key blocks are handled whole, see _without_private_keys.
++# 1,000-character custom literals. Private key blocks are handled whole, see PRIVATE_KEY_BLOCK.
+ REDACT_MARGIN = 8_192
+ # A page is measured as the CLI prints it (indented JSON, UTF-16 units like Claude Code counts) so
+ # `--show` output stays below Claude Code's 30,000-character tool output cap with the envelope.
+@@ -66,10 +62,11 @@
+ CLIENT_NOTES = ('[Request interrupted by user',)
+ # Wrappers around text the person typed (slash command arguments, ! shell input); the hook sees it.
+ TYPED_WRAPPERS = ('command-args', 'bash-input')
+-# PEM and PGP private key blocks; the shared secret patterns only cover a PEM block that ends
+-# inside the text they see.
++# PEM and PGP private keys, from the header to the END line or, if none follows, to the end of the text;
++# the shared secret patterns only cover a PEM block that ends inside the text they see.
+ PRIVATE_KEY = re.compile(r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----')
+-PRIVATE_KEY_END = re.compile(r'-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----')
++PRIVATE_KEY_BLOCK = re.compile(
++    PRIVATE_KEY.pattern + r'.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\Z)', re.S)
+ EMAIL = re.compile(r'(?<![\w.+-])[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![\w-])')
+ # Common phone spellings: + and 10 to 15 digits, or a Turkish number (optional 0, area or mobile
+ # code 2xx-5xx, seven digits in 3-2-2 or 3-4 groups). Dates, amounts and versions do not match.
+@@ -159,7 +156,7 @@
+ 
+ 
+ def _folders(vault, projects_dir):
+-    """This vault's folders (cwd checked per transcript) or one explicitly chosen folder."""
++    """(this vault's folders, False) or (one explicitly chosen folder, True)."""
+     if projects_dir is not None:
+         folder = Path(projects_dir).expanduser()
+         if folder.is_symlink() or not folder.is_dir():
+@@ -315,7 +312,7 @@
+ 
+ def _not_typed(record):
+     """The client says that no person typed this text: the rule of extras/silme-kapisi/kapi.py. A message typed
+-    on the phone carries both text marks (#1832); one alone is also on a button's or an agent's text."""
++    on the phone carries both text marks; one alone is also on a button's or an agent's text."""
+     marks = record.get('textNotTyped'), record.get('mayNotBeTyped')
+     return any(record.get(flag) for flag in NOT_TYPED) or any(marks) and not all(mark is True for mark in marks)
+ 
+@@ -338,7 +335,7 @@
+ 
+ 
+ def _same_message(before, now):
+-    """Whether two consecutive turns, each (queued, record, text), are the two rows one message can leave."""
++    """Whether two consecutive turns, each (queued, record, text), are the two rows of one message."""
+     if before is None or before[0] == now[0] or before[2] != now[2] or before[1].get('sessionId') != now[1].get('sessionId'):
+         return False
+     try:
+@@ -368,21 +365,6 @@
+     return (moment.astimezone() if moment.tzinfo else moment).date()
+ 
+ 
+-def _without_private_keys(text):
+-    """Replace each private key block, from its header to its END line or, if none follows, to the end."""
+-    parts, position, found = [], 0, 0
+-    while True:
+-        opening = PRIVATE_KEY.search(text, position)
+-        if opening is None:
+-            break
+-        closing = PRIVATE_KEY_END.search(text, opening.end())
+-        parts.append(text[position:opening.start()] + '[REDACTED]')
+-        found += 1
+-        position = closing.end() if closing else len(text)
+-    parts.append(text[position:])
+-    return ''.join(parts), found
+-
+-
+ def _phones(text):
+     """Mask phone numbers; returns (text, count)."""
+     found = 0
+@@ -401,7 +383,7 @@
+     from beyin_v3_secrets import redact
+     # Only the start that can be shown is filtered, plus a margin so that a secret cut by the limit
+     # still matches whole. A key block whose END lies past the margin is dropped from its header on.
+-    text, keys = _without_private_keys(text[:limit + REDACT_MARGIN])
++    text, keys = PRIVATE_KEY_BLOCK.subn('[REDACTED]', text[:limit + REDACT_MARGIN])
+     text, found = redact(text, state)
+     # The replacement can also introduce new matches in the displayed text.
+     display = text.encode('utf-8', 'replace').decode('utf-8')
+@@ -487,9 +469,8 @@
+     except ValueError:
+         value = None
+     sessions = value.get('sessions') if isinstance(value, dict) else None
+-    if (not isinstance(value, dict) or set(value) != {'schema', 'sessions'} or value['schema'] != 1
+-            or type(value['schema']) is not int or not isinstance(sessions, dict)
+-            or len(sessions) > MAX_LEDGER
++    if (not isinstance(sessions, dict) or set(value) != {'schema', 'sessions'} or value['schema'] != 1
++            or type(value['schema']) is not int or len(sessions) > MAX_LEDGER
+             or any(not isinstance(k, str) or not SESSION.fullmatch(k) or v not in ('written', 'skipped')
+                    for k, v in sessions.items())):
+         raise ValueError('chat trace backfill ledger is invalid; it was preserved, review ' + LEDGER + ' in state')
+@@ -510,12 +491,6 @@
+     _unlinked(path)
+     atomic(path, json.dumps({'schema': 1, 'sessions': dict(sorted(sessions.items()))}) + '\n')
+     return status
+-
+-
+-def _record(state, session, status):
+-    import beyin_v3_chat_trace as trace
+-    with trace._lock(state):
+-        return _record_locked(state, session, status)
+ 
+ 
+ def _marker_suppressed(state, stem, session):
+@@ -667,7 +642,7 @@
+         raise ValueError('summary contains a secret-like value, an e-mail address or a phone number; '
+                          'remove it and retry')
+     info = _locate(vault, state, session, projects_dir, collect=False)
+-    # #766: the ledger entry is made under the note write's own lock, so another process cannot slip in between.
++    # The ledger entry is made under the note write's own lock, so another process cannot slip in between.
+     recorded = {}
+     result = trace.write(vault, state, 'claude', session, text, day=info['date'],
+                          record=lambda: recorded.update(status=_record_locked(state, session, 'written')))
+@@ -677,15 +652,17 @@
+ 
+ def skip(vault, state, session, projects_dir=None):
+     """Remember that an eligible session has nothing worth keeping; a written one stays written."""
++    import beyin_v3_chat_trace as trace
+     _require_enabled(state)
+     _locate(vault, state, session, projects_dir, collect=False)
+-    return {'status': 'recorded', 'session': session, 'backfill': _record(state, session, 'skipped')}
+-
+-
+-# How long the Claude Code hooks took, for doctor (#1534). Seen in 2.1.107 to 2.1.358: `hook_success`
+-# and `hook_cancelled` carry `durationMs`. A prompt hook that delivered context leaves only
+-# `hook_additional_context`, so the gap since the prompt is used, an upper bound. One that delivered
+-# nothing, a repeated timeout included, leaves no record: context-timeouts.json tells those two apart.
++    with trace._lock(state):
++        status = _record_locked(state, session, 'skipped')
++    return {'status': 'recorded', 'session': session, 'backfill': status}
++
++
++# How long the Claude Code hooks took. `hook_success` and `hook_cancelled` carry `durationMs`. A prompt
++# hook that delivered context leaves only `hook_additional_context`, so the gap since the prompt is used,
++# an upper bound. One that delivered nothing leaves no record: context-timeouts.json names the timeouts.
+ HOOK_DAYS = 7
+ HOOK_MAX_FILES = 200           # newest first
+ HOOK_MAX_BYTES = 32 << 20      # for one report, over all files
+diff --git a/template/.claude/scripts/beyin_v3_chat_trace.py b/template/.claude/scripts/beyin_v3_chat_trace.py
+--- a/template/.claude/scripts/beyin_v3_chat_trace.py
++++ b/template/.claude/scripts/beyin_v3_chat_trace.py
+@@ -1,9 +1,7 @@
+ """Opt-in conversation checkpoints: metadata-only hints, explicit short Markdown writes.
+ 
+-This prototype never reads transcript message bodies or infers what a conversation meant. The
+-switch and counters stay in state; only an explicit write creates a searchable
+-source. Unknown turn origins are deliberately silent. Older Claude Code transcripts are read only
+-by the separate, explicitly invoked backfill (beyin_v3_chat_backfill), never from a hook.
++Never reads transcript message bodies or infers what a conversation meant. The switch and counters
++stay in state; only an explicit write creates a searchable source. Unknown turn origins stay silent.
+ """
+ from contextlib import contextmanager, nullcontext
+ from datetime import date, datetime
+@@ -27,8 +25,8 @@
+ MAX_NOTE_BYTES = 256_000
+ ANTIGRAVITY_META_LIMIT = 65_536
+ WRITER_WAIT = 15  # seconds an explicit write waits for another session's write
+-# (originator, source) in the session metadata of the interactive Codex terminal. The TUI names itself codex-tui
+-# (read in the 0.163.0 and 0.177.0 sources); its source is vscode when it runs through the shared app-server.
++# (originator, source) in the session metadata of the interactive Codex terminal; the source is vscode when
++# it runs through the shared app-server.
+ CODEX_TERMINAL = (('codex_cli_rs', 'cli'), ('codex-tui', 'cli'), ('codex-tui', 'vscode'))
+ 
+ 
+@@ -153,8 +151,7 @@
+ def codex_meta(payload):
+     """The session metadata of the file Codex names in this payload; {} when missing, unreadable or another session's.
+ 
+-    Codex 0.163.0 does not include originator in UserPromptSubmit JSON. Read only
+-    the bounded first metadata line; no message body or transcript is retained.
++    Its hook payload has no originator. Only the bounded first line is read, never a message body.
+     """
+     try:
+         from beyin_v3_notes import _unlinked
+@@ -349,10 +346,8 @@
+           secret_policy=None):
+     """Append only the explicitly supplied summary through the existing source writer.
+ 
+-    `day` is set only by the explicit backfill (#599): a past session's own first day, so its
+-    trace lands in that month instead of the day the summary was written. It also passes `record`
+-    (#766): a callable run under this same writer lock once the note is confirmed, so the backfill
+-    ledger entry and the note can never be separated by another process taking the lock between them.
++    Backfill sets `day`, the past session's own first day, and `record`, a callable run under this same
++    writer lock once the note is confirmed, so no other process can separate the note and its ledger entry.
+     A unified checkpoint pins its original journal date across retries using a content key.
+     """
+     require_enabled(state, 'chat trace is off; explicitly enable it before writing')
+@@ -403,9 +398,8 @@
+             metadata = {'kind': 'note', 'title': 'Sohbet izleri ' + month,
+                         'visibility': 'internal', 'remote_allowed': False, 'chat_trace': 1}
+             if record is not None:
+-                # A process can exit after replacing the note and before updating its
+-                # ledger. Keep only a digest in private state so a retry can recognize
+-                # that paragraph even when the caller supplied a different summary.
++                # A process can exit between the note and its ledger entry. A digest in private state lets
++                # a retry recognize that paragraph even when the caller supplied a different summary.
+                 pending = value.get('backfill_digest')
+                 if pending and content and len(content.encode('utf-8')) <= MAX_NOTE_BYTES:
+                     _, existing_body = parse(content)
+@@ -446,16 +440,15 @@
+                                                'edits': [{'old': content, 'new': expected}]})
+             if result.get('status') not in ('written', 'unchanged'):
+                 raise NoteConflict('chat trace write was not confirmed; checkpoint left open')
+-            # Cooperative locking does not cover Obsidian or git. Check our exact
+-            # intended bytes again before acknowledging the checkpoint, including
+-            # the replay path which performed no write of its own.
++            # The lock does not cover Obsidian or git: check the exact bytes again, also after a replay
++            # that wrote nothing itself.
+             if engine.note_read(source)['content'] != expected:
+                 raise NoteConflict('chat trace changed before acknowledgement; checkpoint left open')
+         if record is not None:
+             record()
+             value.pop('backfill_digest', None)
+             value.pop('backfill_month', None)
+-        elif harness == 'claude' and re.fullmatch(r'[0-9a-f]{24}', session):
++        elif harness == 'claude':
+             # A live trace answers for the session too: backfill must not offer it again once it ends.
+             from beyin_v3_chat_backfill import _record_locked, session_hash
+             try:
+@@ -471,8 +464,6 @@
+                     _record_locked(state, key, 'written')
+             except (OSError, ValueError):
+                 pass  # a full or damaged ledger is backfill's own loud error; the trace stays written
+-        # A committed, verified trace closes this checkpoint. Replaying after a crash
+-        # finds the exact paragraph before acknowledging, so it cannot duplicate it.
+         value.update(covered=value['turns'], since=time.time(), next_due=value['turns'] + 2)
+         atomic(path, json.dumps(value))
+         if checkpoint is not None:
+diff --git a/template/.claude/scripts/beyin_v3_usage.py b/template/.claude/scripts/beyin_v3_usage.py
+--- a/template/.claude/scripts/beyin_v3_usage.py
++++ b/template/.claude/scripts/beyin_v3_usage.py
+@@ -52,8 +52,7 @@
+ def _is_private_or_sensitive(record):
+     if record.get("private") or record.get("is_private") or record.get("trusted") is False:
+         return True
+-    # Count only what the default internal audience may already see; any other
+-    # or unknown visibility stays out (#891).
++    # Count only what the default internal audience may already see; any other or unknown visibility stays out.
+     if effective_visibility(record) not in ("public", "internal"):
+         return True
+     if record.get("trust") in ("false", "private") or _untrusted(record):
+@@ -67,10 +66,6 @@
+     return (isinstance(record.get("id"), str) and record["id"].strip()
+             and isinstance(record.get("source"), str) and record["source"].strip()
+             and not _is_private_or_sensitive(record))
+-
+-
+-def _targets(records):
+-    return {record["id"]: record["source"] for record in records if _trackable(record)}
+ 
+ 
+ def _version(record):
+@@ -144,8 +139,7 @@
+         session TEXT PRIMARY KEY, at REAL NOT NULL, targets TEXT NOT NULL
+     )""")
+     db.execute("CREATE INDEX IF NOT EXISTS turns_at ON turns(at)")
+-    # Keep turns and its JSON values readable by earlier clients. A rolled-back
+-    # writer can replace a turn but cannot bind an old verdict to its new target.
++    # A rolled-back writer can replace a turn but cannot bind an old verdict to its new target.
+     db.execute("CREATE TABLE IF NOT EXISTS turn_versions (session TEXT PRIMARY KEY, versions TEXT NOT NULL)")
+     for action in ("UPDATE", "DELETE"):
+         db.execute(f"""CREATE TRIGGER IF NOT EXISTS clear_turn_versions_{action}
+@@ -276,7 +270,7 @@
+             row = db.execute("SELECT payload FROM records WHERE id=?", (note_id,)).fetchone()
+             if row:
+                 records.append(json.loads(row[0]))
+-    targets = _targets(records)
++    targets = {record["id"]: record["source"] for record in records if _trackable(record)}
+     if not targets:
+         return
+     at = _timestamp(None)
+@@ -299,8 +293,7 @@
+ 
+ 
+ def _delivered_version(db, session, note_id):
+-    # An older installation may have written the turn. In that case the
+-    # aggregate counter remains valid, but no revision can be inferred.
++    # An older installation may have written the turn: its counter is valid, but names no revision.
+     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='turn_versions'").fetchone():
+         return None
+     row = db.execute("SELECT versions FROM turn_versions WHERE session=?", (session,)).fetchone()
+@@ -375,7 +368,7 @@
+     return result
+ 
+ 
+-# SessionStart budget for the flagged-note hint, as for the learning candidate scan (#1126).
++# SessionStart budget for the flagged-note hint.
+ OPENING_MAX_FLAGGED_NOTES = 64
+ OPENING_MAX_FLAGGED_BYTES = 512 * 1024
+ 
+@@ -384,8 +377,6 @@
+ def flagged_notes(state, store, *, max_notes=None, max_bytes=None):
+     """Notes with more wrong/stale than ok verdicts that the internal audience may still see.
+ 
+-    These historical counters include votes cast by older clients without revision data.
+-    The separate, revision-specific delivery warning never changes the balance.
+     With a budget (the SessionStart hint) the result is None, never a partial list, when the
+     check would pass max_notes flagged notes, max_bytes of index payload or of live note files
+     (the freshness gate hashes each file), or a homepage dependency (it reads the whole index).
+@@ -410,8 +401,7 @@
+             rows = db.execute("SELECT payload FROM records WHERE id IN (SELECT value FROM json_each(?))",
+                               (ids,)).fetchall()
+         else:
+-            # One statement, so the measured rows are the fetched rows. octet_length (SQLite 3.43)
+-            # takes the byte size from the record header; older SQLite measures through a cast.
++            # One statement, so the measured rows are the fetched rows. octet_length needs SQLite 3.43.
+             size = "octet_length(payload)" if sqlite3.sqlite_version_info >= (3, 43) else "length(CAST(payload AS BLOB))"
+             rows = db.execute(
+                 f"WITH total(n) AS (SELECT coalesce(sum({size}), 0) FROM records "
+@@ -435,13 +425,11 @@
+                 continue  # the bounded read below still covers it
+         if size > max_bytes:
+             return None  # cheap early exit; the read itself is bounded too
+-        from beyin_v3 import ReadBudgetExceeded
+-        try:
+-            eligible, _ = store._eligible("internal", records=records, max_read=max_bytes)
+-        except ReadBudgetExceeded:
+-            return None  # a note grew after the size check
+-    else:
+-        eligible, _ = store._eligible("internal", records=records)
++    from beyin_v3 import ReadBudgetExceeded
++    try:
++        eligible, _ = store._eligible("internal", records=records, max_read=max_bytes)
++    except ReadBudgetExceeded:
++        return None  # a note grew after the size check
+     return [dict(id=record["id"], source=record["source"], **dict(zip(VERDICTS, counts[record["id"]])))
+             for record in sorted(eligible, key=lambda record: record["source"])]
+ 
+diff --git a/tests/v3_audit_read_errors_test.py b/tests/v3_audit_read_errors_test.py
+--- a/tests/v3_audit_read_errors_test.py
++++ b/tests/v3_audit_read_errors_test.py
+@@ -102,7 +102,6 @@
+ 
+         walk = [(str(self.a.parent), [], ['a.md', 'b.md', 'c.md'])]
+         with patch.object(Path, 'read_bytes', fail), patch.object(audit.os, 'walk', return_value=walk):
+-            self.assertEqual(len(audit.scan_audit_candidates(self.vault)), 2)
+             self.assert_scan_error()
+ 
+     def test_directory_enumeration_error_is_not_a_complete_scan(self):
+@@ -114,7 +113,6 @@
+             return original(path)
+ 
+         with patch.object(audit.os, 'scandir', fail):
+-            self.assertEqual(audit.scan_audit_candidates(self.vault), [])
+             self.assert_scan_error()
+ 
+     def test_explicit_archive_target_read_error_is_sanitized(self):
+@@ -127,7 +125,7 @@
+             return original(path, *args, **kwargs)
+ 
+         with patch.object(Path, 'read_bytes', fail):
+-            self.assertEqual(len(audit.scan_audit_candidates(self.vault)), 2)
++            self.assertEqual(len(audit.scan_audit_candidates(self.vault)), 2)  # the walk never opens the target
+             self.assert_scan_error('archive/target.md')
+ 
+     def test_excluded_directories_remain_unread_and_invalid_frontmatter_is_skipped(self):
+@@ -147,10 +145,8 @@
+         self.assertEqual(len(report['findings']), 1)
+         self.assertNotIn('PRIVATE-CANARY', json.dumps(report))
+ 
+-    def test_default_helpers_keep_best_effort_read_behavior(self):
++    def test_every_note_unreadable_is_an_error_too(self):
+         with patch.object(Path, 'read_bytes', side_effect=OSError('PRIVATE-CANARY')):
+-            self.assertIsNone(audit._auditable(self.a, 'knowledge/a.md'))
+-            self.assertEqual(audit.scan_audit_candidates(self.vault), [])
+             self.assert_scan_error()
+ 
+     def test_healthy_report_shape_and_missing_target_behavior_are_unchanged(self):
+diff --git a/tests/v3_audit_test.py b/tests/v3_audit_test.py
+--- a/tests/v3_audit_test.py
++++ b/tests/v3_audit_test.py
+@@ -1430,7 +1430,7 @@
+                          'notes/prose/b.md': f"---\ntitle: Mimari\ncreated: 2026-10-05\n---\n{body}\n"}
+                 report, baseline = self.audit_both(files)
+                 self.assert_unchanged(report, baseline, 'near_duplicate')
+-                meta, text = audit_module.parse_frontmatter_and_body(files['notes/prose/a.md'])
++                text = audit_module._parse_note(files['notes/prose/a.md'])[1].strip()
+                 self.assertIsNone(audit_module._extract_template_structure(text, 'Mimari', set()))
+ 
+     def test_equal_findings_keep_one_order_and_selection_across_runs(self):
+diff --git a/tests/v3_lint_audit_regular_files_test.py b/tests/v3_lint_audit_regular_files_test.py
+--- a/tests/v3_lint_audit_regular_files_test.py
++++ b/tests/v3_lint_audit_regular_files_test.py
+@@ -87,8 +87,8 @@
+ 
+         def scan():
+             outcome['lint'] = linter._note_metadata(self.vault, pipe, include_withheld=True)
+-            outcome['audit'] = audit._auditable(pipe, 'knowledge/pipe.md', strict=True)
+-            outcome['scan'] = sorted(c['path'] for c in audit.scan_audit_candidates(self.vault, strict=True))
++            outcome['audit'] = audit._auditable(pipe, 'knowledge/pipe.md')
++            outcome['scan'] = sorted(c['path'] for c in audit.scan_audit_candidates(self.vault))
+             outcome['index'] = sorted(linter.build_vault_index(self.vault)['by_rel'].values())
+ 
+         worker = threading.Thread(target=scan, daemon=True)
+@@ -115,7 +115,7 @@
+         with patch.object(linter, 'NOTE_READ_MAX_BYTES', limit), \
+                 patch.object(audit, 'NOTE_READ_MAX_BYTES', limit):
+             report = linter.lint_vault(self.vault)
+-            scanned = audit.scan_audit_candidates(self.vault, strict=True)
++            scanned = audit.scan_audit_candidates(self.vault)
+             memory = audit.audit_memory(self.vault)
+         # The note exists, so a link to it is not broken; its own body is never checked.
+         self.assertEqual(report['broken_links_count'], 0)
