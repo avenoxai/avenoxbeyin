@@ -1,0 +1,21 @@
+Problem: commit 292e8c73 reads a queued note before its expected text is built, so an edit made in between counts as applied; v3_mutation_queue_test.py fails on this branch.
+Fix: read the note once for its date and once more, as before, for the comparison. The existing test test_note_create_replay_checks_source_after_rendering_expected_bytes covers it.
+Untested: Windows and macOS.
+
+diff --git a/template/.claude/scripts/beyin_v3_mutation.py b/template/.claude/scripts/beyin_v3_mutation.py
+index ec645b59..11c6a9e3 100644
+--- a/template/.claude/scripts/beyin_v3_mutation.py
++++ b/template/.claude/scripts/beyin_v3_mutation.py
+@@ -766,9 +766,10 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
+                 target_path = source_path(sync_engine, source)
+             if action == "note_create":
+                 if target_path.is_file():
+-                    # A source that disappeared after is_file() must fail even if the payload cannot match.
++                    expected_bytes = _created_note(sync_engine, payload, _present_bytes(target_path))
++                    # Read again: an edit made while the expected bytes were built is a conflict, and
++                    # a source that disappeared after is_file() must fail even if the payload cannot match.
+                     stored_bytes = _present_bytes(target_path)
+-                    expected_bytes = _created_note(sync_engine, payload, stored_bytes)
+                     if (expected_bytes is not None and
+                             stored_bytes.replace(b"\r\n", b"\n") == expected_bytes.replace(b"\r\n", b"\n")):
+                         mut["status"] = "applied"
