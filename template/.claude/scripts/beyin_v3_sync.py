@@ -512,7 +512,7 @@ def _unclear_lines(metadata, properties):
         if (spaced and _says_private(key, value) or
                 decomposed and (isinstance(value, dict) or not _applied_gate(key)) and _may_say_private(key, value)):
             yield number, True
-        elif (fresh or changed) and _unclear_mark(key, value, fresh, block):
+        elif changed and _unclear_mark(key, value, fresh, block):
             yield number, bool(_TRUST_WORD.search(_plain(f'{key} {value}')))
 
 
