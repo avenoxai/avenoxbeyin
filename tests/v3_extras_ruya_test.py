@@ -568,7 +568,9 @@ class RuyaPackTest(RuyaCase):
 
     def test_installed_run_changes_only_the_note_and_cursor(self):
         vault, _state = self.install()
-        self.assertTrue((vault / ".claude/skills/ruya/SKILL.md").is_file())
+        for side in (".agents", ".claude"):
+            text = (vault / side / "skills/ruya/SKILL.md").read_text(encoding="utf-8")
+            self.assertRegex(text, r"\A---\n(?:.+\n)*?name: ruya\n")
         before = tree(vault)
         info = self.summary(process=True)
         self.preview(info, process=True)
