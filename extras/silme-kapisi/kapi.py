@@ -208,20 +208,20 @@ def unut(ad, d):
     d.akis.pop(ad, None)
 
 
-def ayir(sozler, degerli=()):
+def ayir(sozler, degerli=(), arti=False):
     """(seçenekler, kalan): baştaki seçenekler ve ayrı sözcükteki değerleri. '--' sonrası kalandır."""
     i = 0
     while i < len(sozler):
         a = sozler[i].yazi
         if a == '--':
             return sozler[:i], sozler[i + 1:]
-        if not a.startswith('-') or a == '-':
+        if a == '-' or not (a.startswith('-') or arti and re.match(r'\+[a-zA-Z]', a)):
             break
         i += 1
         if a in degerli:
             i += 1
         elif a[1] != '-':  # -nu root: kümenin son harfi değer alıyorsa
-            sira = next((j for j, h in enumerate(a) if j and '-' + h in degerli), None)
+            sira = next((j for j, h in enumerate(a) if j and a[0] + h in degerli), None)
             i += sira == len(a) - 1
     return sozler[:i], sozler[i:]
 
@@ -466,7 +466,7 @@ def kabuk_metni(sozler, d, giris, uzak=False, ayni_kabuk=False):
 
 
 def kabuk(args, d, giris):
-    secenekler, kalan = ayir(args, {'-o', '-O', '+o', '--rcfile', '--init-file'})
+    secenekler, kalan = ayir(args, {'-o', '-O', '+o', '+O', '--rcfile', '--init-file'}, arti=True)
     if kalan[:1] and kalan[0].yazi == '-':
         kalan = kalan[1:]  # tek '-' de '--' gibi seçenekleri bitirir
     if 'c' in harfler(secenekler, 'oO') and kalan:
