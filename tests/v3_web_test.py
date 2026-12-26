@@ -408,6 +408,30 @@ class WebPrivacyTest(WebFixture):
         self.assertNotIn('gizli-blok', json.dumps(result))
         self.assertEqual(texts, {**{name: f'# Gövde {name}\n' for name in listed}, **dict.fromkeys(withheld)})
 
+    def test_inventory_withholds_nested_tags_and_trust_gate_keys_in_client_fields(self):
+        from beyin_v3_web_inventory import inventory, preview
+        withheld = {
+            'ic-tags-inline': 'description: >\n  Metin.\n  tags: [private]',
+            'ic-tags-block': 'description: >\n  Metin.\n  tags:\n    - private',
+            'ic-tag': 'description: |\n  Metin.\n  tag: private',
+            'ic-status': 'description: >\n  Metin.\n  status: untrusted',
+            'ic-durum': 'description: >\n  Metin.\n  durum: untrusted',
+            'ic-kind': 'description: >\n  Metin.\n  kind: untrusted',
+        }
+        for name, header in withheld.items():
+            self.write(f'.claude/skills/{name}/SKILL.md', f'---\nname: {name}\n{header}\n---\n# Gövde {name}\n')
+        client = self.vault.parent / 'client'
+        client.mkdir()
+        vault = self.vault.resolve()
+        with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(client)}):
+            result = inventory(vault, self.state)
+            texts = {name: preview(vault, self.state, str(vault / '.claude/skills' / name / 'SKILL.md'))
+                     for name in withheld}
+        names = {row['ad'] for row in result['kategoriler']['Skill’ler'] if row['grup'] == 'Kasa'}
+        self.assertEqual(names, set())
+        self.assertEqual(result['gizlenen'], len(withheld))
+        self.assertEqual(texts, dict.fromkeys(withheld))
+
     def test_inventory_withholds_a_kasa_class_folder_not_a_file_name_and_counts_a_file_once(self):
         from beyin_v3_web_inventory import inventory
         listed = {'Alt ajanlar': 'agents/fatura-takip.md', 'Komutlar': 'commands/sifre-yenile.md', 'Kurallar': 'rules/musteri.md'}
