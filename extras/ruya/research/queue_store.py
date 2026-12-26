@@ -177,7 +177,7 @@ def archive_feedback(c,vault,home,origin,key,item,choice,note,*,aliases=()):
     _feedback(c,key,item,choice,note,origin=origin,aliases=aliases)
 
 
-def _prior_feedback(c,item):
+def _matching_feedback(c,item):
     target,action=(_phrase(item[k]) for k in ('target','action'))
     identity=digest(enc([target,action]))
     words=(target+' '+action).split()
@@ -186,7 +186,11 @@ def _prior_feedback(c,item):
         if row['signature']==identity or any(
                 all(any(w.startswith(term) for w in words) for term in group)
                 for group in row['aliases'] if len(group)>=3):
-            return row['id']
+            yield row['id']
+
+
+def _prior_feedback(c,item):
+    return next(_matching_feedback(c,item),None)
 
 
 def publish(c,vault,home,run,approved,refs,*,defer_display=False,baseline=None):
@@ -216,7 +220,7 @@ def publish(c,vault,home,run,approved,refs,*,defer_display=False,baseline=None):
             log(c,'quarantined',run=run,category=type(e).__name__,reason=reason,position=pos)
             continue
         from repeat_review import relation
-        prior,disposition=relation(c,item,_prior_feedback(c,item))
+        prior,disposition=relation(c,item,set(_matching_feedback(c,item)))
         if disposition=='duplicate':
             log(c,'suppressed',id=prior,run=run,reason='feedback')
             continue

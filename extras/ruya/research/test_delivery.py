@@ -809,6 +809,16 @@ class Delivery(unittest.TestCase):
         self.card.update(action='Metal kilidi kapat')
         self.assertTrue(self.publish()['ids'])
 
+    def test_older_note_does_not_mask_a_rejection_under_the_same_alias(self):
+        other=dict(self.card,action='Önce aç')
+        with self.c:
+            key=q.publish(self.c,self.v,self.h,'r_open',[other],self.refs)['ids'][0]
+            q.respond(self.c,self.v,self.h,'close',key,'not','Sadece not alındı',aliases=['fener ışık ölçüm'])
+            q.respond(self.c,self.v,self.h,'close',self.k,'reddet','Gereksiz',aliases=['fener ışık ölçüm'])
+        self.card.update(target='Fenerler için ışık ölçümü',action='Sonucu denetle')
+        self.assertEqual(self.publish()['published'],0)
+        self.assertFalse(self.call())
+
     def test_open_card_repeat_needs_the_same_objects_and_skill(self):
         self.card.update(kind='link',target='Kulübe kilidi',action='Kule çatı kapı metal kilidi kontrol et')
         self.assertTrue(self.publish()['ids'])
