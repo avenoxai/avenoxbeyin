@@ -1995,8 +1995,8 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                     elif not (managed_handler(h, previous, kept, vault, foreign(name, event))
                               or encoded_beyin_hook(h, vault, foreign(name, event))):
                         remaining.append(h)
-                if remaining:
-                    cleaned.append(dict(group, hooks=remaining))
+                if remaining or not group.get("hooks"):  # a hook pasted without its inner list is the user's text
+                    cleaned.append(dict(group, hooks=remaining) if remaining else group)
             hooks[event] = cleaned
         for event in ("SessionStart", "UserPromptSubmit", "Stop", "PostToolUse", "PreCompact", "SessionEnd"):
             timeout = 3 if event == "SessionEnd" else (20 if os.name == "nt" else 5)
@@ -2037,8 +2037,9 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     if ".claude/settings.json" not in inactive and held(path) is not None:
         data = read_hook_file(path)
         for event, groups in data.get("hooks", {}).items():
-            data["hooks"][event] = [dict(group, hooks=remaining) for group in groups
-                                     if (remaining := [h for h in group.get("hooks", []) if not managed_handler(h, manifest.get("commands", []), kept, vault, foreign(".claude/settings.json", event))])]
+            data["hooks"][event] = [dict(group, hooks=remaining) if remaining else group for group in groups
+                                     if (remaining := [h for h in group.get("hooks", []) if not managed_handler(h, manifest.get("commands", []), kept, vault, foreign(".claude/settings.json", event))])
+                                     or not group.get("hooks")]
         add(".claude/settings.json", jbytes(data))
         hook_views[".claude/settings.json"] = data
     path = vault / ".agents/hooks.json"

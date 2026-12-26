@@ -142,6 +142,19 @@ class HookOwnershipTest(unittest.TestCase):
             with self.subTest(file=name):
                 self.assertEqual((self.vault / name).read_bytes(), self.original)
 
+    def test_a_hook_pasted_without_its_inner_list_survives_an_update(self):
+        self.cli()
+        mine = [{'type': 'command', 'command': 'echo benim'}, {'matcher': 'Write', 'hooks': []}]
+        for name in FILES:
+            path = self.vault / name
+            data = json.loads(path.read_text(encoding='utf-8'))
+            data['hooks']['PreToolUse'] = mine
+            path.write_text(json.dumps(data), encoding='utf-8')
+        self.cli()
+        for name in FILES:
+            with self.subTest(file=name):
+                self.assertEqual(json.loads((self.vault / name).read_text(encoding='utf-8'))['hooks']['PreToolUse'], mine)
+
     def test_codex_opening_limit_survives_reinstall_only_on_session_start(self):
         self.cli()
         path = self.vault / '.codex/hooks.json'
