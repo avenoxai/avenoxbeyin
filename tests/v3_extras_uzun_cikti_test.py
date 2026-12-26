@@ -88,8 +88,10 @@ class UzunCikti(unittest.TestCase):
 
     def test_event_with_a_powershell_bom_is_read(self):
         olay = {'tool_name': 'Bash', 'tool_input': {'command': 'make'}, 'tool_response': yanit(UZUN)}
-        s = self.calistir(girdi=b'\xef\xbb\xbf' + json.dumps(olay).encode())
-        self.assertIn(b'KISALTILDI', s.stdout, s.stderr)
+        s = self.calistir(girdi=b'\xef\xbb\xbf' + json.dumps(olay, ensure_ascii=False).encode())
+        gorunen = json.loads(s.stdout)['hookSpecificOutput']['updatedToolOutput']['stdout']
+        self.assertIn('KISALTILDI', gorunen)
+        self.assertIn('satır 0 derleniyor', gorunen)
 
     def test_error_lines_in_the_middle_stay_visible(self):
         for hata in ('src/a.c:3: error: x', 'Traceback (most recent call last):', 'ValueError: x', '2 FAILED', 'npm ERR! x',
