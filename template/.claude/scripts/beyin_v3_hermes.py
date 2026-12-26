@@ -142,14 +142,24 @@ def _files():
                                remove_file=lambda path: Path(path).unlink(missing_ok=True))
 
 
+def _normalize_platform(platform):
+    if not isinstance(platform, str):
+        return None
+    clean = platform.strip().lower()
+    return clean or None
+
+
 def save_platforms(state, attended=None, unattended=None, reset=False):
     """Save machine-local platform configuration atomically in state.
 
     If reset=True, removes the state settings file and returns defaults.
+    Refuses to follow or replace a symlinked settings file.
     """
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True)
     path = state / SETTINGS_FILE
+    if path.is_symlink():
+        raise ValueError(f"{SETTINGS_FILE} must not be a symlink")
     if reset:
         _files().remove_file(path)
         return {"attended": [], "unattended": [], "effective_unattended": sorted(DEFAULT_UNATTENDED_PLATFORMS)}
@@ -508,9 +518,12 @@ def make_hooks(vault, state=None, python=None, session_cwd=None, submission_cwd=
     sessions_lock = threading.Lock()
 
     def gateway(platform):
+        normalized = _normalize_platform(platform)
+        if not normalized:
+            return False
         configured, _ = read_platforms(state, vault)
         gateways = GATEWAY_PLATFORMS | set(configured["attended"]) | set(configured["unattended"])
-        return isinstance(platform, str) and platform in gateways and platform not in LOCAL_PLATFORMS
+        return normalized in gateways and normalized not in LOCAL_PLATFORMS
 
     def cwd_payload(kw):
         # Explicit values, including invalid ones, belong to the bridge validator.
@@ -563,12 +576,14 @@ def make_hooks(vault, state=None, python=None, session_cwd=None, submission_cwd=
             if viewer:
                 text = run_prompt(kw, {"cwd": str(directory)})
                 return {"context": text} if text else None
-        if not gateway(kw.get("platform")):
+        raw_platform = kw.get("platform")
+        normalized_platform = _normalize_platform(raw_platform)
+        if not gateway(normalized_platform):
             return None
         with sessions_lock:
-            info = _update_turns(state, sessions, session_id, kw.get("platform"), first)
+            info = _update_turns(state, sessions, session_id, normalized_platform, first)
             turns = info["turns"]
-            platform = info["platform"]
+            platform = _normalize_platform(info["platform"])
             selected_cwd = cwd_payload(kw)
             _touch_turn(session_cwds, _session_key(session_id), {"at": time.time(), "payload": selected_cwd})
             session_cwds = _recent_turns(session_cwds, time.time())
@@ -601,7 +616,8 @@ def make_hooks(vault, state=None, python=None, session_cwd=None, submission_cwd=
         # Only a counted session on an attended channel closes a vault checkpoint. A local row
         # (counted by an older release), a never-seen, expired or consumed one ends silently.
         unattended = resolve_unattended_platforms(vault, state)
-        if not info or not info["turns"] or not gateway(info["platform"]) or info["platform"] in unattended:
+        platform = _normalize_platform(info["platform"]) if info else None
+        if not info or not info["turns"] or not gateway(platform) or platform in unattended:
             return None
         payload = {"hook_event_name": "SessionEnd", "session_id": session_id}
         if "cwd" in kw:
