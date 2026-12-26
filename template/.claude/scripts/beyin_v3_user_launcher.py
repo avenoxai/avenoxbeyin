@@ -341,11 +341,13 @@ def bound_vault():
     return data.get('vault') if isinstance(data, dict) else None
 
 
-def uninstall_bound(vault, moved_from=None):
-    """moved_from: the path this vault had when it was installed, once nothing is there any more."""
+def uninstall_bound(vault, moved_from=None, *, check_only=False):
+    """moved_from: the path this vault had when it was installed, once nothing is there any more.
+
+    check_only: verify that the bound launcher may be removed without deleting it or its config."""
     bound = bound_vault()
     if same_vault(bound, vault) or (moved_from is not None and bound == moved_from and vault_gone(bound)):
-        manage(vault, ['uninstall'])
+        manage(vault, ['uninstall'], check_only=check_only)
 
 
 def renew_bound(vault, moved_from):
@@ -355,7 +357,7 @@ def renew_bound(vault, moved_from):
     return manage(vault, ['repair'], report=False)
 
 
-def manage(vault, argv, report=True):
+def manage(vault, argv, report=True, *, check_only=False):
     import argparse
     parser = argparse.ArgumentParser(prog='beyin launcher')
     parser.add_argument('action', choices=('install', 'status', 'configure', 'repair', 'uninstall'), nargs='?', default='status')
@@ -366,12 +368,12 @@ def manage(vault, argv, report=True):
     opt = parser.parse_args(argv)
     directory, config = directories()
     if opt.action == 'status':
-        return manage_locked(vault, opt, directory, config, report)
+        return manage_locked(vault, opt, directory, config, report, check_only=check_only)
     with settings_lock(config.parent):
-        return manage_locked(vault, opt, directory, config, report)
+        return manage_locked(vault, opt, directory, config, report, check_only=check_only)
 
 
-def manage_locked(vault, opt, directory, config, report):
+def manage_locked(vault, opt, directory, config, report, *, check_only=False):
     command = directory / ('beyin.exe' if os.name == 'nt' else 'beyin')
     if config.is_symlink():
         raise ValueError('Mevcut ayar dosyası korundu: ' + str(config))
@@ -404,6 +406,8 @@ def manage_locked(vault, opt, directory, config, report):
             not (moved and command.read_bytes() == wrapper(vault))):
         raise ValueError('Mevcut komut korundu: ' + str(command) + '. Bu dosyayı başka yere taşıyıp yeniden deneyin.')
     if opt.action == 'uninstall':
+        if check_only:
+            return 0
         try:
             _files().remove_file(command)
         except PermissionError as exc:
