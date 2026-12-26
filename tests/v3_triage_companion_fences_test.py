@@ -96,7 +96,7 @@ class CompanionFenceSummaryTest(unittest.TestCase):
             ('**Status:** 🟢 Active: first\n**Durum:** aktif: second\n', 2),
             ('## Active Threads\n**Status:** active\n**Durum:** 🟢 Aktif\n', 2),
             ('## Active Threads\n### Real\n**Status:** closed\n**Status:** active\n', 1),
-            ('## Active Threads\n### First\n## Other\n### Second\n', 2),
+            ('## Active Threads\n### First\n## Other\n### Second\n', 1),
             ('### First\n## Closed Threads\n### Historical\n', 1),
             # An explicit empty active section must not leak closed legacy statuses.
             ('## Active Threads\n## Closed Threads\n**Status:** active\n', 0),
@@ -138,8 +138,16 @@ class CompanionFenceSummaryTest(unittest.TestCase):
                     text = f'{active}### Açık iş\n\n## {title}\n### Biten bir\n### Biten iki\n'
                     self.assertEqual(companion.thread_section(text)[1], text.index('## ' + title))
                     self.assertEqual(self.count(text), 1)
-        # Only the closed titles end the section, not every word that starts alike.
-        self.assertEqual(self.count('## Active Threads\n### Bir\n## Kapasite\n### İki\n'), 2)
+
+    def test_a_section_that_is_not_active_adds_nothing_to_either_count(self):
+        for title in ('Bekleyenler', 'Notlar', 'Açıklamalar', 'Kapasite'):
+            for text, expected in ((f'## Aktif Konular\n### Bir\n## {title}\n### İki\n### Üç\n', 1),
+                                   (f'## {title}\n### İki\n## Aktif\n### Bir\n', 1),
+                                   (f'## Aktif\n### Bir\n## {title}\n### İki\n## Açık işler\n### Üç\n', 2)):
+                with self.subTest(text=text):
+                    self.assertEqual(self.count(text), expected)
+                    self.assertEqual(len(list(triage._thread_topics(text))), expected)
+        self.assertEqual(self.count('## Aktif\n### Bir\n## \n### İki\n'), 2)  # a bare ## names no section
 
     def test_installed_json_and_human_do_not_recommend_false_compaction(self):
         text = '# Threads\n## Active Threads\n```md\n'
