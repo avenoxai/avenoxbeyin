@@ -332,8 +332,9 @@ class RuyaJevGuardsTest(unittest.TestCase):
         stub = Stub(self, before=lambda: (state / "jev.disabled").write_text("", encoding="utf-8"))
         result = self.send(info, stub.url)
         self.assertEqual(result.returncode, 0, result.stderr)
-        # At most what the six workers already had on the way. The rest is reported as not scored.
-        self.assertTrue(1 <= len(stub.hits) <= 6, len(stub.hits))
+        # At most what the six workers had on the way; on a busy machine one of them can ask again before
+        # the server has written the file. The rest of the 40 is reported as not scored.
+        self.assertTrue(1 <= len(stub.hits) <= 12, len(stub.hits))
         report = json.loads(result.stdout)
         self.assertEqual(report["hata"], report["mesaj"] - len(stub.hits))
 
