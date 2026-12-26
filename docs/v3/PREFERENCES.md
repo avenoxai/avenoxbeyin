@@ -212,7 +212,7 @@ Varsayılan kapalıdır, profil değiştirmek etkilemez. Açıkken tanınan anah
 | Komut | Süzgeç açıkken |
 |---|---|
 | `receipt` özeti; `note-create`, `task-create` gövdesi; bunların ve `task-update`'in başlık, özet, etiket, takma ad, sahip, `facts` ve kendi eklediğin alanları | Maskeler |
-| Kimlik, proje, bağlantı, tarih ve gizlilik alanları, alan adları, receipt'in event id ve bağlantıları, sayı olarak yazılmış değer | Olduğu gibi yazar |
+| Kimlik, proje, bağlantı, tarih ve gizlilik alanları, alan adları, receipt'in event id ve bağlantıları | Olduğu gibi yazar |
 | `note-edit`, `homepage-create`, `chat-trace write`, `checkpoint`'in kart, Threads ve sohbet izi adımları | Sonuçta sır varsa yazmayı reddeder |
 | `mutation-queue` | `--enqueue` olduğu gibi kuyruğa alır, `--replay` yukarıdaki kurallarla yazar |
 | `learn` adayı | Süzgeç kapalıyken de maskeler |

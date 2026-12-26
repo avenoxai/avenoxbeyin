@@ -220,7 +220,7 @@ def _source_name(source, *, creating, root=None):
     parts = source.split('/')
     if creating:
         _portable_name(source, parts)
-    if any(not part or part in ('.', '..') or part.startswith('.') for part in parts) or (
+    if any(not part or part.startswith('.') for part in parts) or (
             any(part.endswith((' ', '.')) for part in parts) and
             (os.name == 'nt' or root is None or not os.path.lexists(root / source))):
         raise ValueError('only visible vault-relative sources are supported')
@@ -1184,7 +1184,7 @@ def _apply(engine, request, committed, finalize=None):
             engine._refuse_or(text, text, 1)  # outside the vault: with that refusal's own words
             raise ValueError('secret_filter rejected note-edit content; remove secrets before retrying')
         # hasattr: during a mixed-version update an older engine has no id check.
-        if raw is None and hasattr(engine, '_refuse_id_in_use') and not _index_excluded(engine, source):
+        if fields.get('id') != before.get('id') and hasattr(engine, '_refuse_id_in_use') and not _index_excluded(engine, source):
             record_id = fields.get('id')
             if isinstance(record_id, str):
                 with engine.store._connect() as db:

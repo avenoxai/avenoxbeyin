@@ -292,6 +292,15 @@ class PrivacyFrontmatterTest(unittest.TestCase):
         # Warm sync retains the warnings too.
         self.assertEqual({w['source'] for w in self.engine.sync()['warnings']}, {rel for rel, _ in private_tag_cases})
 
+    def test_single_quoted_words_after_each_other_never_open_a_note(self):
+        fronts = ("tags: 'private', 'finans'", "tags: 'ev' 'gizli'", "tags: 'ev', iş, 'gizli'", "trust: 'untrusted', 'web'")
+        for number, front in enumerate(fronts):
+            self.write_note(f'notes/{number}.md', f'---\ntitle: Terapi\n{front}\n---\nZirkon.\n')
+        self.write_note('notes/liste.md', "---\ntitle: 'Ali'nin listesi'\ntags: 'ev'\n---\nZirkon.\n")
+        report = self.engine.sync()
+        self.assertEqual({w['source'] for w in report['warnings']}, {f'notes/{number}.md' for number in range(len(fronts))})
+        self.assertEqual({r['source'] for r in self.records(audience='internal')}, {'notes/liste.md'})
+
     def test_conflicting_visibility_keys_fail_safe_to_private_with_warning(self):
         cases = [
             ('notes/conflict-yaml.md', '---\nvisibility: internal\nVisibility: private\n---\nZirkon CONFLICT_YAML_CANARY.\n'),

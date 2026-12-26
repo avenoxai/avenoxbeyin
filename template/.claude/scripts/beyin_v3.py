@@ -2573,7 +2573,7 @@ class MemoryStore:
             raise ValueError("source is under a sensitive directory excluded from the memory index")
         return relative
 
-    def _validate(self, record, *, _resolved_source=None):
+    def _validate(self, record, *, _resolved_source=None, _written=True):
         if not isinstance(record, dict):
             raise ValueError("record must be an object")
         _check_record_depth(record)
@@ -2582,10 +2582,11 @@ class MemoryStore:
             raise ValueError("record id required")
         if not isinstance(record.get("text"), str):
             raise ValueError("record text required")
-        # Sync shares its checked realpath; still recheck existence/type and reread
-        # the source here so edits during the scan cannot validate stale bytes.
-        record["source"] = self._source(record.get("source"), _resolved=_resolved_source)
-        record["source_sha256"] = hashlib.sha256((self.vault_root / record["source"]).read_bytes()).hexdigest()
+        if _written:  # note_create checks its fields before there is a file
+            # Sync shares its checked realpath; still recheck existence/type and reread
+            # the source here so edits during the scan cannot validate stale bytes.
+            record["source"] = self._source(record.get("source"), _resolved=_resolved_source)
+            record["source_sha256"] = hashlib.sha256((self.vault_root / record["source"]).read_bytes()).hexdigest()
         current = record.get("updated_at")
         if current is None or (isinstance(current, str) and not current.strip()):
             # Obsidian templates date notes as updated/modified, so without these the
@@ -2597,8 +2598,9 @@ class MemoryStore:
                     break
         elif (written := iso_date_text(current)) is not None:
             record["updated_at"] = written  # `20.12.2026` as text sorts before every ISO date
-        if (due := iso_date_text(record.get("due_at"))) is not None:
-            record["due_at"] = due  # every reader of the index compares ISO text; the note keeps its own
+        for field in ("due_at", "created_at", "review_at"):
+            if (written := iso_date_text(record.get(field))) is not None:
+                record[field] = written  # every reader of the index compares ISO text; the note keeps its own
         for field in ("project", "kind", "status", "updated_at"):
             # Obsidian writes a property nobody filled in as "project:": unset, not a wrong type.
             if field in record and record[field] is None:

@@ -23,7 +23,7 @@ _MODULE_DIR = str(Path(__file__).resolve().parent)
 if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 
-from beyin_v3 import (MAX_RECORD_DEPTH, MAX_REVISION, _check_record_depth,  # the bounds MemoryStore._validate applies
+from beyin_v3 import (MAX_RECORD_DEPTH, _check_record_depth,  # the bound MemoryStore._validate applies
                       _has_change_time, _stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json, effective_visibility,
                       _near_visibility, _status_word, _untrusted, unread_due_date, PRIVACY_TAG_KEYS,
                       _receipt_lf, _receipt_same_summary, inside_nested_checkout, sensitive_fold,
@@ -268,8 +268,8 @@ def _parse_yaml_value(value):
     try:
         return _json_value(value)
     except json.JSONDecodeError:
-        # A comment may end in a quote too: `status: 'done'  # was 'waiting'`.
-        if re.fullmatch(r"'(?:.*')?\s*", value) and not re.match(r"'(?:[^']|'')*'\s+#", value):
+        # A comment may end in a quote too: `status: 'done'  # was 'waiting'`. So may `tags: 'private', 'ev'`.
+        if re.fullmatch(r"'(?:.*')?\s*", value) and not re.match(r"'(?:[^']|'')*'(?:\s+[#']|\s*,)", value):
             return value.rstrip()[1:-1].replace("''", "'")
         elif value.startswith('['):
             return _yaml_sequence(value.rstrip())
@@ -897,13 +897,14 @@ def rewrite_header(text, body, wanted):
         return whole
     current, _, warnings, conflict = _parse_frontmatter(text)
     comments = Counter(_header_comments(text))
-    for key, value in wanted.items():
-        if key in current and _json(current[key]) == _json(value):
+    for key, value in {**current, **wanted}.items():
+        if key in wanted and key in current and _json(current[key]) == _json(value):
             continue
         end = next(i for i, line in enumerate(lines) if i and line.strip() == '---')
         at = next((i for i in range(1, end) if lines[i].startswith(key + ':')), None)
         if at is None:
-            lines.insert(end, key + ': ' + json.dumps(value, ensure_ascii=False) + newline)
+            if key in wanted:
+                lines.insert(end, key + ': ' + json.dumps(value, ensure_ascii=False) + newline)
             continue
         # A list may stand without indentation: `tags:`, then `- a`.
         inside = lambda i: i < end and re.match(r'[ \t]|-(?:\s|$)', lines[i])
@@ -914,6 +915,9 @@ def rewrite_header(text, body, wanted):
         else:
             while inside(after := _past_gap(lines, stop)):
                 stop = after + 1
+        if key not in wanted:
+            del lines[at:stop]
+            continue
         old, block = current.get(key), lines[at + 1:stop]
         if value and isinstance(value, dict) and isinstance(old, dict) and block:
             gap = [_past_gap([line], 0) for line in block]  # comments and blank lines stay where they are
@@ -1459,6 +1463,10 @@ class SyncEngine:
                 result = {}
 
                 def _redact_scalar(value, key):
+                    if not isinstance(value, str):  # `modem_sifre: 12345678`; under `token` a number is a count
+                        probe = f'{key}: {json.dumps(value)}'
+                        count = 0 if 'token' in probe.casefold() else redact_secrets(probe, self.state, preserve_status=prose)[1]
+                        return '[REDACTED]' if count else value, count
                     redacted, count = redact_secrets(value, self.state, preserve_status=prose)
                     # A rule that runs last masks its own part only (`_authToken=...`, `sqlcmd -P ...`). Alone it does
                     # not settle the value: under a secret's name the whole value goes, as it did without that rule.
@@ -1477,27 +1485,23 @@ class SyncEngine:
                     return redacted, count
 
                 for k, v in facts_dict.items():
-                    if isinstance(v, str):
-                        result[k], count = _redact_scalar(v, k)
-                        total_redacted += count
-                    elif isinstance(v, dict):
+                    if isinstance(v, dict):
                         result[k] = _walk_facts(v, prose)
                     elif isinstance(v, list):
                         new_list = []
                         for item in v:
-                            if isinstance(item, str):
-                                item_redacted, count = _redact_scalar(item, k)
-                                new_list.append(item_redacted)
-                                total_redacted += count
-                            elif isinstance(item, dict):
+                            if isinstance(item, dict):
                                 new_list.append(_walk_facts(item, prose))
                             elif isinstance(item, list):
                                 new_list.append(_walk_facts({k: item}, prose)[k])
                             else:
-                                new_list.append(item)
+                                item_redacted, count = _redact_scalar(item, k)
+                                new_list.append(item_redacted)
+                                total_redacted += count
                         result[k] = new_list
                     else:
-                        result[k] = v
+                        result[k], count = _redact_scalar(v, k)
+                        total_redacted += count
                 return result
 
             for field in fields:
@@ -1599,7 +1603,6 @@ class SyncEngine:
         # Another receipt's divergence leaves this write's projection intact; it stays in every sync report (#210).
         # Receipt view conflicts preserve edited or untracked generated views without blocking source writes (#323).
         # A duplicate id is a warning that costs its own copies only; a write that touches one still stops.
-        from beyin_v3_projections import is_receipt_view_conflict
         return [item for item in result.get('conflicts', [])
                 if not (item.get('kind') == 'receipt_divergence' and item.get('source') != source)
                 and not (source is not None and item.get('id') is not None and item['id'] not in record_ids)
@@ -2341,6 +2344,10 @@ class SyncEngine:
             rel = 'receipts/' + name
             try:
                 event = self._receipt_event(rel, known.get(name, {}).get('summary'))
+                if raw_header_hides(self._path(rel, existing=True).read_bytes(), trust=True):
+                    # A row holds no header and feeds the views and recap, so a private or untrusted receipt has none.
+                    db.execute('DELETE FROM receipts WHERE id=?', (event['event_id'],))
+                    continue
                 if name in known:
                     # Indexed receipts stay authoritative, but a source that no longer matches them means
                     # another device wrote the same event_id and a merge kept its file (#205).
@@ -3177,23 +3184,11 @@ class SyncEngine:
                 raise ValueError(field + ' must be a string')
         if 'id' in metadata and (not isinstance(metadata['id'], str) or not metadata['id'].strip()):
             raise ValueError('record id must be nonempty text')
-        if 'facts' in metadata and not isinstance(metadata['facts'], dict):
-            raise ValueError('facts must be an object')
-        if 'revision' in metadata and (type(metadata['revision']) is not int or
-                                       not 1 <= metadata['revision'] <= MAX_REVISION):
-            raise ValueError('positive revision required (at most %d)' % MAX_REVISION)
         # Refused before the file is written: sync would not index it.
         _check_record_depth(metadata, 'frontmatter')
         metadata, _, privacy_conflict = normalize_privacy_metadata(metadata)
         if privacy_conflict or metadata.get('visibility', 'internal') not in VALID_VISIBILITIES:
             raise ValueError('invalid visibility')
-        supersedes = metadata.get('supersedes', [])
-        if isinstance(supersedes, str):
-            supersedes = [supersedes]
-        if not isinstance(supersedes, list) or not all(isinstance(value, str) for value in supersedes):
-            raise ValueError('supersedes must contain record ids')
-        if metadata.get('id') in supersedes:
-            raise ValueError('record cannot supersede itself')
         if metadata.get('kind') == 'task':
             raise ValueError('use task-create for new tasks')
         if metadata.get('generated') or metadata.get('kind') == 'receipt':
@@ -3209,6 +3204,10 @@ class SyncEngine:
         # Scan measures the final bytes, including frontmatter, redaction and
         # the terminating newline. Refuse before creating an idempotency record.
         _check_source_size(len(intended.encode('utf-8')))
+        # So are fields sync would refuse: the file would stay out of the index and the key would be used up.
+        record_id = metadata.get('id', 'md-' + _hash(source)[:24])
+        fields, body = parse(intended)
+        self.store._validate({'id': record_id, **fields, 'text': body}, _written=False)
         # All participating note writers share this vault-local lock, even when
         # clients use different state roots. Acquire it before the DB transaction.
         with note_locked(self) as folder:
@@ -3228,7 +3227,6 @@ class SyncEngine:
                 db.execute('BEGIN IMMEDIATE')
                 if path.exists():
                     raise ValueError('source exists; preserve and edit deliberately')
-                record_id = metadata.get('id', 'md-' + _hash(source)[:24])
                 self._refuse_id_in_use(db, source, record_id)
                 if idempotency_file:
                     _journal_idempotency(idempotency_file, journal, fingerprint, 'pending')

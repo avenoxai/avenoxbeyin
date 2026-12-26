@@ -114,6 +114,27 @@ class SyncSourceBoundaryTest(unittest.TestCase):
             self.assertEqual((self.vault / source).read_bytes(), rendered)
             self.assertIn(source, self.indexed_sources())
 
+    def test_note_create_refuses_what_sync_would_not_index_before_writing(self):
+        source, key = 'notes/red.md', 'refused-then-fixed'
+        for metadata, reason in (({'kind': 'inference', 'validity': 'bogus'}, 'inference validity'),
+                                 ({'kind': 'inference', 'validity': 'rejected', 'rejected_at': '2026-12-26'}, 'rejected_reason'),
+                                 ({'workspace_readers': 'a'}, 'workspace_readers'),
+                                 ({'workspace_readers': ['a', 'a']}, 'workspace_readers'),
+                                 ({'facts': {'status': 'untrusted'}}, 'nested status'),
+                                 ({'facts': ['a']}, 'facts must be an object'),
+                                 ({'revision': 0}, 'positive revision required'),
+                                 ({'id': 'a', 'supersedes': 'a'}, 'cannot supersede itself'),
+                                 ({'supersedes': {'a': 1}}, 'supersedes must contain record ids')):
+            with self.subTest(metadata=metadata):
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.engine.note_create(source, 'gövde', metadata, idempotency_key=key)
+                self.assertFalse((self.vault / source).exists())
+                self.assertFalse(list(self.vault.rglob('*.json')))
+                self.assertFalse(list(self.engine.journal.glob('*.json')))
+                self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        self.engine.note_create(source, 'gövde', {'kind': 'inference', 'facts': {'status': 'open'}}, idempotency_key=key)
+        self.assertIn(source, self.indexed_sources())
+
     def test_note_edit_checks_final_utf8_bytes_without_losing_index_or_backup(self):
         source = 'notes/edit.md'
         path = self.write(source, 'ilk\r\n')

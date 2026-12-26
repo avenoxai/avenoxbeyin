@@ -195,10 +195,7 @@ def filter_novel(state, harness, session, records, now=None):
         return [], []
     if not is_enabled(state):
         return list(records), []
-    path = _session_file(state, harness, session)
-    if path is None:
-        return list(records), []
-    delivered = _read_ledger(path, now=now)[0]
+    delivered = _read_ledger(_session_file(state, harness, session), now=now)[0]
     if not delivered:
         return list(records), []
     novel, duplicates = [], []

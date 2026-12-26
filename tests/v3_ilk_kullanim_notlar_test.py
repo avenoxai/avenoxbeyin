@@ -510,6 +510,20 @@ class TurkishDueDateTest(NotesCase):
                 self.assertIn('"Zirkon faturası" görevinin son tarihi 2020-12-20 idi', self.cli('recap', '--human').stdout)
                 self.assertEqual(note.read_bytes(), before)
 
+    def test_a_day_first_review_or_creation_date_is_read_too(self):
+        from datetime import date
+        from beyin_v3_projections import review_health
+        for name, day in (('nokta', '20.12.2020'), ('tire', '20-12-2020'), ('egik', '20/12/2020'), ('yil', '2020/12/20'),
+                          ('ileri', '31.12.2999'), ('ay-once', '12/31/2020'), ('bozuk', '20.12.2020Tsonra')):
+            self.write(f'notes/{name}.md', header(f'id: {name}\ncreated_at: {day}\nreview_at: {day}'))
+        self.engine.sync()
+        review = review_health(self.engine.store, today=date(2020, 12, 26))
+        self.assertEqual({(row['id'], row['review_at'], row['days_overdue']) for row in review['due']},
+                         {(name, '2020-12-20', 6) for name in ('nokta', 'tire', 'egik', 'yil')})
+        self.assertEqual({row['id'] for row in review['invalid']}, {'ay-once', 'bozuk'})
+        created = {record['id']: record['created_at'] for record in self.records().values()}
+        self.assertEqual((created['nokta'], created['yil'], created['ay-once']), ('2020-12-20', '2020-12-20', '12/31/2020'))
+
     def test_a_date_no_reader_takes_is_said_and_the_task_stays(self):
         for due in ('32.12.2026', '12/31/2026', '2026-13-45', '20.12.26', '[2026-12-20]'):
             with self.subTest(due=due):
