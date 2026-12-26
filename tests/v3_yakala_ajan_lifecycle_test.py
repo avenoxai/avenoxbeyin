@@ -598,9 +598,7 @@ class AgentLateReconcileTest(fixtures.AgentFiles):
 @unittest.skipIf(os.name == 'nt', 'POSIX guardian integration; Windows uses its native Job Object.')
 class AgentPosixGuardianTest(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(prefix='yakala-guardian-')
-        self.addCleanup(folder.cleanup)
-        self.folder = Path(folder.name)
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='yakala-guardian-')))
 
     # A hang guard: well under the 300 s the children sleep, so their own end never passes for a stop.
     def wait_for(self, predicate, timeout=60):

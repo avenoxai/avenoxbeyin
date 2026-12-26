@@ -26,14 +26,10 @@ class CodexOverrideTomlTest(AgentFiles):
         self.vault.mkdir()
         self.state = base / 'durum \U0001F5C2'
         self.config_path = self.state / 'yakala' / 'ajan' / 'config.json'
-        local_state = patch.object(yakala, 'default_state', return_value=self.state)
-        local_state.start()
-        self.addCleanup(local_state.stop)
+        self.enterContext(patch.object(yakala, 'default_state', return_value=self.state))
         # Characters TOML basic strings must escape (quote, backslash, tab, DEL) next to a raw emoji.
         self.python = str(base / 'py "\\\t\x7f \U0001F40D' / 'python3')
-        python = patch.object(yakala, '_windows_python', return_value=self.python)
-        python.start()
-        self.addCleanup(python.stop)
+        self.enterContext(patch.object(yakala, '_windows_python', return_value=self.python))
 
     def overrides(self, argv):
         parsed = {}

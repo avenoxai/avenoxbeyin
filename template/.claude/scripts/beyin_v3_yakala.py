@@ -9960,25 +9960,22 @@ def status(vault, state):
 
 AGENT_SCHEMA = 1
 AGENT_VIEWS = ('gizli', 'pencere')  # hidden headless run, or a visible interactive client window
-# kisitli: no general web search; fetch/download only the captured URL and links an authorized
-# page returned (closes the overt channel for private note text). acik: web search and any
-# public URL, for research tasks; private notes and fetched text then share one outbound channel.
+# kisitli: no web search; fetch/download only the captured URL and links an authorized page returned.
+# acik: web search and any public URL; private notes and fetched text then share one outbound channel.
 AGENT_NETWORK = ('kisitli', 'acik')
 AGENT_ACTIVE = ('preparing', 'queued', 'running')
 AGENT_CARD_BUSY = ('ajanda', 'onay-bekliyor')
 # Card state of each finished job. A job owns its card only while the card is `ajanda`: once the result
 # is applied or the user releases, retries or finishes it, a late reconcile only clears its flag.
-AGENT_CARD_RESULT = {'completed': 'islendi', 'failed': 'hata', 'approval_required': 'onay-bekliyor',
-                     'cancelled': 'bekliyor'}
+AGENT_CARD_RESULT = {'completed': 'islendi', 'failed': 'hata', 'approval_required': 'onay-bekliyor'}
 AGENT_MAX_REQUEST = 16000
 AGENT_OUTPUT_LIMIT = 16 * 1024 * 1024
 
 
 def _agent_process_identity(pid):
-    """Return one live process generation, None if absent, and raise on ambiguity.
+    """The OS's birth record of one live process, None if it is absent; raises when that is unclear.
 
-    A numeric PID or executable name is never evidence of ownership. These birth
-    values come from the OS; persisted identities are only compared, never killed.
+    A bare PID is never evidence of ownership. Stored identities are only compared, never signalled.
     """
     if type(pid) is not int or not 0 < pid < 2 ** 31:
         return None
@@ -10011,8 +10008,7 @@ def _agent_process_identity(pid):
     # Termux reports 'android' (Python 3.13+); its kernel serves the same procfs fields.
     if sys.platform.startswith('linux') or sys.platform == 'android':
         try:
-            # comm can itself contain spaces, parentheses and line breaks. Field 22
-            # is index 19 only after the final closing parenthesis of field 2.
+            # comm (field 2) can hold spaces and parentheses; after its last `)` the start time is index 19.
             raw = Path('/proc', str(pid), 'stat').read_text(encoding='ascii', errors='replace')
             if raw.split(' ', 1)[0] != str(pid):
                 raise OSError('Ajan /proc PID ad alani eslesmiyor.')
@@ -10024,9 +10020,7 @@ def _agent_process_identity(pid):
             birth = str(int(fields[19]))
             boot = _agent_uuid(Path('/proc/sys/kernel/random/boot_id').read_text(encoding='ascii').strip())
         except (FileNotFoundError, ProcessLookupError):
-            # A process reaped after stat was opened yields ESRCH on read, not
-            # ENOENT. Both mean that this process generation is no longer live.
-            return None
+            return None  # reaped before or after stat was opened (ENOENT, ESRCH)
         except (IndexError, ValueError) as exc:
             raise OSError('Ajan /proc surec kimligi gecersiz.') from exc
         return {'pid': pid, 'kind': 'linux-starttime', 'birth': birth, 'boot': boot}
@@ -10048,7 +10042,6 @@ def _agent_process_identity(pid):
         C.set_errno(0)
         count = library.proc_pidinfo(pid, 3, 0, C.byref(info), C.sizeof(info))  # PROC_PIDTBSDINFO
         if count != C.sizeof(info):
-            import errno
             code = C.get_errno()
             if code == errno.ESRCH:
                 return None
@@ -10062,12 +10055,7 @@ def _agent_process_identity(pid):
 
 
 def _agent_same_process(identity):
-    if (not isinstance(identity, dict) or type(identity.get('pid')) is not int or
-            identity.get('kind') not in ('linux-starttime', 'windows-filetime', 'darwin-starttime') or
-            not isinstance(identity.get('birth'), str) or not identity['birth']):
-        return False
-    current = _agent_process_identity(identity['pid'])
-    return current is not None and current == identity
+    return isinstance(identity, dict) and _agent_process_identity(identity.get('pid')) == identity
 
 
 def _agent_require_live_job(job):
@@ -10090,18 +10078,16 @@ def _agent_prepare_runtime(vault, state, job):
     identity = _agent_process_identity(os.getpid())
     if identity is None:
         raise ValueError('Ajan calisaninin surec kimligi dogrulanamadi.')
-    job.update(worker_pid=os.getpid(), worker_identity=identity,
-               runtime_deadline_ns=time.monotonic_ns() + job['config']['timeout_seconds'] * 1000000000,
-               started=now().isoformat(timespec='seconds'))
-    _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
+    _agent_save_job(vault, state, job, worker_pid=os.getpid(), worker_identity=identity,
+                    runtime_deadline_ns=time.monotonic_ns() + job['config']['timeout_seconds'] * 1000000000,
+                    started=now().isoformat(timespec='seconds'))
 
 
 class _AgentPosixProcess:
-    """An independent guardian owns a process group, a deadline and a worker pipe.
+    """A guardian process leads the CLI's process group and holds its deadline and the worker's pipe.
 
-    Closing the worker's unique write end revokes the whole group. Only the living
-    group leader calls killpg on its own group, so cleanup never signals a PID
-    recovered from disk or a process group whose leader we already reaped.
+    Closing the pipe, also by a crash, ends the whole group. Only the living leader kills its own
+    group, so cleanup never signals a PID read from disk or a group that was already reaped.
     """
 
     def __init__(self, command, *, deadline_ns, **options):
@@ -10114,11 +10100,8 @@ class _AgentPosixProcess:
             self.process = subprocess.Popen(helper, pass_fds=(reader, result_writer),
                                             start_new_session=True, **options)
             payload = json.dumps({'command': command, 'deadline_ns': deadline_ns}, ensure_ascii=True).encode('ascii') + b'\n'
-            if len(payload) > 256 * 1024:
-                raise ValueError('Ajan baslatma komutu boyut sinirini asti.')
             while payload:
-                count = os.write(self.control, payload)
-                payload = payload[count:]
+                payload = payload[os.write(self.control, payload):]
         except BaseException:
             self.close()
             raise
@@ -10168,44 +10151,26 @@ def _agent_guard_main(control, result_fd):
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, stopped)
     try:
-        raw, startup_deadline = b'', time.monotonic() + 5
-        while b'\n' not in raw:
-            remaining = startup_deadline - time.monotonic()
-            if remaining <= 0 or not select.select([control], [], [], remaining)[0]:
-                raise TimeoutError('Ajan gozeticisi baslatma istegini alamadi.')
+        raw, child = b'', None
+        while not raw.endswith(b'\n'):
             block = os.read(control, 65536)
             if not block:
-                result = {'status': 'orphan'}
                 return 1
             raw += block
-            if len(raw) > 256 * 1024:
-                raise ValueError('Ajan gozeticisi istegi cok buyuk.')
         request = json.loads(raw)
-        command, deadline = request['command'], request['deadline_ns']
-        if (not isinstance(command, list) or not command or
-                not all(isinstance(part, str) and '\0' not in part for part in command) or
-                type(deadline) is not int or deadline > time.monotonic_ns() + 3600 * 1000000000):
-            raise ValueError('Ajan gozeticisi istegi gecersiz.')
-        if time.monotonic_ns() >= deadline:
-            result = {'status': 'deadline'}
-            return 1
-        if select.select([control], [], [], 0)[0]:
-            result = {'status': 'orphan'}
-            return 1
         # This guardian remains the process-group leader throughout child wait/reap.
         # Descendants inherit the group, but no pipe capability survives this exec.
-        child = subprocess.Popen(command, close_fds=True)
         while True:
-            remaining = (deadline - time.monotonic_ns()) / 1000000000
+            remaining = (request['deadline_ns'] - time.monotonic_ns()) / 1000000000
             if remaining <= 0:
                 result = {'status': 'deadline'}
                 break
-            if select.select([control], [], [], min(remaining, 0.1))[0]:
-                result = {'status': 'orphan'}
-                break
-            returncode = child.poll()
-            if returncode is not None:
-                result = {'status': 'exit', 'returncode': returncode}
+            if select.select([control], [], [], min(remaining, 0.1) if child else 0)[0]:
+                return 1  # the worker closed its pipe or died: nobody is left to read a result
+            if child is None:  # neither late nor abandoned
+                child = subprocess.Popen(request['command'], close_fds=True)
+            elif child.poll() is not None:
+                result = {'status': 'exit', 'returncode': child.returncode}
                 break
     except BaseException as exc:
         result = {'status': 'error', 'reason': type(exc).__name__}
@@ -10274,17 +10239,14 @@ class _AgentFileLock:
 
 
 def _agent_root(state):
-    # Resolved once here: a state folder the user keeps behind a link (macOS /var -> /private/var,
-    # a Windows 8.3 TEMP name such as RUNNER~1) is their choice, and every owned path derived from
-    # this root then compares equal to the resolved spellings the bridge and the worker use.
+    # Resolved once: a state folder behind a link (macOS /var, a Windows 8.3 name) is the user's choice.
     return Path(state).resolve() / 'yakala' / 'ajan'
 
 
 def _agent_local_path(text):
-    """A drive path is local, also when written with the long-path prefix (\\\\?\\C:\\...).
+    """A drive path, also with the long-path prefix (\\\\?\\C:\\...) that an MSIX Python resolves to.
 
-    Python inside an MSIX package (the Claude desktop app) resolves the state folder to that
-    spelling. Shares (\\\\server, \\\\?\\UNC\\), device paths (\\\\.\\) and volume GUIDs stay refused.
+    Shares (\\\\server, \\\\?\\UNC\\), device paths (\\\\.\\) and volume GUIDs are refused.
     """
     text = str(text).replace('/', '\\')
     if text.startswith('\\\\?\\'):
@@ -10294,11 +10256,10 @@ def _agent_local_path(text):
 
 
 def _agent_no_links(path):
-    """Inspect ancestors before descendants, including Windows junctions and dangling links.
+    """Refuse a link in any part, Windows junctions and dangling links included, ancestors first.
 
-    Callers pass a path below a root resolved once (_agent_root, the resolved vault or Downloads
-    folder), so a linked prefix above that root is already its real path; a link at or below the
-    root is still refused.
+    Callers pass a path below a root resolved once (_agent_root, the vault, the Downloads folder), so
+    only a link at or below that root is met here.
     """
     path = Path(path).absolute()
     if not _agent_local_path(path):
@@ -10349,12 +10310,7 @@ def _agent_job_dir(vault, state, job_id):
 
 
 def _agent_extra_source_urls(values, primary=''):
-    """Bound explicit card selections before the durable job grants them authority.
-
-    Leave room in the 128 KiB job record for the request/settings. The popup
-    normally offers only a few URLs; hand-edited metadata must not bypass the
-    existing 64-source and per-job network-call limits.
-    """
+    """Bound the card's selected URLs (hand-edited metadata too) before a job grants them authority."""
     if not isinstance(primary, str) or not isinstance(values, (list, tuple)) or len(values) > 63:
         raise ValueError('Ek kaynak URL listesi gecersiz veya cok buyuk.')
     result = []
@@ -10370,16 +10326,14 @@ def _agent_extra_source_urls(values, primary=''):
 
 
 def _agent_load_job(vault, state, job_id, check_card=True):
-    path = _agent_job_dir(vault, state, job_id) / 'job.json'
-    _agent_no_links(path)
+    path = _agent_no_links(_agent_job_dir(vault, state, job_id) / 'job.json')
     if path.stat().st_size > 128 * 1024:
         raise ValueError('Ajan is kaydi gecersiz.')
     job = json.loads(path.read_text(encoding='utf-8'))
     if (not isinstance(job, dict) or job.get('schema') != AGENT_SCHEMA or job.get('id') != job_id or
             job.get('vault') != str(Path(vault).resolve()) or job.get('client') not in ('claude', 'codex')):
         raise ValueError('Ajan is kaydi baska vaulta ait veya semasi desteklenmiyor.')
-    # Reject a damaged record here, before queue ordering or worker dispatch can
-    # let one malformed job stop every unrelated request in this vault.
+    # A damaged record is refused here, so it cannot stop every other request in the queue.
     if (job.get('state') not in (*AGENT_ACTIVE, 'completed', 'failed', 'approval_required', 'cancelled') or
             type(job.get('created_ns')) is not int or job['created_ns'] < 0 or
             not isinstance(job.get('request'), str) or not job['request'].strip() or
@@ -10410,10 +10364,13 @@ def _agent_load_job(vault, state, job_id, check_card=True):
     return job
 
 
+def _agent_save_job(vault, state, job, /, **changes):  # `/`: a change is also called state
+    job.update(changes)
+    _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
+
+
 def _agent_validate_new_job(job):
-    # Bound the *combined* serialized input before any job/card write. Individual
-    # limits count characters; a Turkish/emoji request and selected URLs can
-    # jointly exceed the loader's 128 KiB limit. Reserve 32 KiB for later fields.
+    # The loader's limit is 128 KiB of bytes for the whole record; 32 KiB stay free for later fields.
     size = len((json.dumps(job, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
     if size > 96 * 1024:
         raise ValueError('Ajan is kaydi cok buyuk; istek veya ek kaynak listesini kisalt.')
@@ -10439,12 +10396,9 @@ def _agent_downloads():
     """Use the OS download folder where available; never expand shell text from user-dirs.dirs."""
     if os.name == 'nt' and sys.platform == 'win32':
         import ctypes as C
-        import uuid
-        class GUID(C.Structure):
-            _fields_ = [('data', C.c_ubyte * 16)]
-        folder = GUID.from_buffer_copy(uuid.UUID('374de290-123f-4565-9164-39c4925e467b').bytes_le)
+        folder = _abi_guid('374de290-123f-4565-9164-39c4925e467b')
         shell = C.WinDLL('shell32', use_last_error=True)
-        shell.SHGetKnownFolderPath.argtypes = [C.POINTER(GUID), C.c_uint32, C.c_void_p, C.POINTER(C.c_wchar_p)]
+        shell.SHGetKnownFolderPath.argtypes = [C.c_void_p, C.c_uint32, C.c_void_p, C.POINTER(C.c_wchar_p)]
         shell.SHGetKnownFolderPath.restype = C.c_long
         result = C.c_wchar_p()
         if shell.SHGetKnownFolderPath(C.byref(folder), 0, None, C.byref(result)) == 0:
@@ -10502,8 +10456,7 @@ def _agent_validate_settings(config, vault):
     destination = config.get('downloads_dir')
     if not isinstance(destination, str) or not Path(destination).is_absolute():
         raise ValueError('downloads_dir mutlak bir klasor yolu olmali.')
-    # Legacy configs/jobs may still carry last_session_path. It no longer grants
-    # a write target or requires that the old companion note still exists.
+    # A field of older releases without any effect now.
     config.pop('last_session_path', None)
     return config
 
@@ -10541,9 +10494,7 @@ def _agent_window_supported():
 
 
 def _agent_windowed(config):
-    """Use an interactive client console on supported systems."""
-    return (config.get('gorunum') == 'pencere' and config.get('client') in ('claude', 'codex') and
-            _agent_window_supported())
+    return config.get('gorunum') == 'pencere' and _agent_window_supported()
 
 
 def _agent_open_network(config):
@@ -10556,16 +10507,13 @@ def configure_agent(vault, state, client, config_file=None, view=None, network=N
     except ValueError:
         if client != 'kapali' or config_file or view or network:
             raise
-        # The off switch and `yakala kaldir` must work even when the saved settings are damaged or
-        # belong to the vault's old path (a pinned state travels with a moved vault): a fresh
-        # `kapali` setting for this vault replaces them. Turning the agent on still refuses them.
+        # The off switch and `yakala kaldir` must work with damaged settings and with those of the
+        # vault's old path (a pinned state moves with the vault). Turning the agent on still refuses them.
         config = _agent_defaults(vault)
     if not (_agent_root(state) / 'config.json').exists():
         config['downloads_dir'] = _agent_downloads()
     if client != 'kapali' and client != config['client']:
-        # Models, effort values and executable paths belong to one CLI. Explicit updates below
-        # may set new values, but a Claude model/binary must never become a Codex option. An old
-        # `kapali` configuration has no reliable owner either, so re-enabling starts with defaults.
+        # Models, effort values and executable paths belong to one CLI; a `kapali` setting has no owner.
         config.update(extra_args=[], executable=None)
     if config_file:
         path = Path(config_file)
@@ -10595,21 +10543,10 @@ def configure_agent(vault, state, client, config_file=None, view=None, network=N
 
 
 def _agent_jobs(vault, state):
-    folder = _agent_no_links(_agent_root(state) / 'jobs')
-    if not folder.exists():
-        return []
-    jobs = []
-    for entry in sorted(folder.iterdir()):
-        if _agent_reparse(entry) or not entry.is_dir():
-            continue
-        try:
-            job = _agent_load_job(vault, state, entry.name, check_card=False)
-            if job['state'] in AGENT_ACTIVE:
-                _agent_card_path(vault, job)
-            jobs.append(job)
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            _agent_log(state, 'worker', 'Is kaydi okunamadi: ' + entry.name + ': ' + type(exc).__name__)
-    return sorted(jobs, key=lambda item: (item.get('created_ns', 0), item['id']))
+    jobs, errors = _agent_batch_jobs(vault, state)
+    for item in errors:
+        _agent_log(state, 'worker', 'Is kaydi okunamadi: ' + item['kayit'] + ': ' + item['hata'])
+    return jobs
 
 
 def _agent_card_path(vault, job):
@@ -10687,15 +10624,13 @@ def _agent_update_card(vault, job, status, reason='', **fields):
 
 def _agent_queue_job(vault, state, card, job):
     """Record the prepared job, hand it the card, then mark it queued; a crash between leaves 'preparing'."""
-    folder = _agent_job_dir(vault, state, job['id'])
-    _agent_json(folder / 'job.json', job)
+    _agent_save_job(vault, state, job)
     meta = dict(card['meta'])
     meta.update(durum='ajanda', ajan=job['client'], ajan_isi=job['id'], ajan_oturum=job['session_id'],
                 ajan_asama='sirada', ajan_gonderildi=job['created'])
     meta.pop('ajan_notu', None)
     write_card(card['path'], meta, card['body'])
-    job['state'] = 'queued'
-    _agent_json(folder / 'job.json', job)
+    _agent_save_job(vault, state, job, state='queued')
 
 
 def enqueue_agent(vault, state, card_id, request, delivery_id=None, *, music=None):
@@ -10710,8 +10645,6 @@ def enqueue_agent(vault, state, card_id, request, delivery_id=None, *, music=Non
     if delivery_id is not None and not re.fullmatch(r'[a-f0-9]{32}', delivery_id):
         raise ValueError('Gecersiz teslim kimligi.')
     music = _agent_music_permissions({'music': music}) if music is not None else None
-    if music and music['extract'] and not _agent_open_network(config):
-        raise ValueError('Ses isleme icin ajan ag ayari acik olmali; bu ayar servis yukleme izni vermez.')
     with _AgentFileLock(_agent_root(state) / 'queue.lock'):
         config = agent_settings(vault, state)  # the off switch may have changed while waiting
         if config['client'] == 'kapali':
@@ -10778,21 +10711,17 @@ def enqueue_agent(vault, state, card_id, request, delivery_id=None, *, music=Non
 
 
 def _agent_env(state, job_id=None):
-    env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1', NO_COLOR='1')
-    # This feature never accepts ambient AudD credentials. Neither model nor extractor inherits them.
-    for name in list(env):
-        if 'AUDD' in name.upper():
-            env.pop(name, None)
+    # Ambient AudD credentials are never used here; neither model nor extractor inherits them.
+    env = {name: value for name, value in os.environ.items() if 'AUDD' not in name.upper()}
+    env.update(PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1', NO_COLOR='1')
     for name in ('CLAUDE_CODE_SIMPLE', 'CLAUDE_CODE_SAFE_MODE', 'CLAUDE_CODE_SKIP_PROMPT_HISTORY'):
         if str(env.get(name, '')).lower() not in ('', '0', 'false'):
             raise ValueError(name + ' hafiza oturumu ile uyumsuz; normal masaustu ortamindan yeniden dene.')
     # The popup broker deletes its TEMP tree when it closes. Worker and CLI use their own.
     temp = _agent_private_dir(_agent_root(state) / 'tmp')
     env.update(TMP=str(temp), TEMP=str(temp), TMPDIR=str(temp))
-    env.pop('BEYIN_YAKALA_SNAPSHOT', None)
-    # Started from inside another Claude Code session (an agent ran ajan-gonder), the child would
-    # inherit its markers and save no transcript; the job is its own top-level session.
-    for name in ('CLAUDECODE', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_ENTRYPOINT'):
+    # A child of another Claude Code session would inherit its markers and save no transcript.
+    for name in ('CLAUDECODE', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_ENTRYPOINT', 'BEYIN_YAKALA_SNAPSHOT'):
         env.pop(name, None)
     if job_id:
         env['BEYIN_YAKALA_JOB'] = job_id
@@ -10811,11 +10740,9 @@ def _agent_spawn_worker(vault, state):
                                 **({} if os.name == 'nt' else {'start_new_session': True}))
 
 
-# Codex features that give a model a way past the bridge: shell and unified exec, app connectors
-# and plugins (bundled ones include computer use, a browser, Gmail and Drive), sub-agents, goals
-# and local image reads/image generation. Disabled per run; the user's config is untouched. The code-mode host
-# stays on: Codex 0.155.1 calls MCP tools through it, and its JS has no fs, child_process or
-# fetch (measured 18.10.2026: 'unsupported import in exec', 'fetch is not defined').
+# Codex features that give a model a way past the bridge; plugins include computer use, a browser, Gmail
+# and Drive. Disabled per run; the user's config is untouched. The code-mode host stays on: Codex calls
+# MCP tools through it, and its JS has no fs, child_process or fetch (measured with 0.155.1).
 CODEX_MIN_VERSION = (0, 155, 1)
 CODEX_DISABLED = ('shell_tool', 'unified_exec', 'view_image', 'apps', 'multi_agent', 'multi_agent_v2', 'plugins',
                   'remote_plugin', 'computer_use', 'browser_use', 'browser_use_external', 'in_app_browser',
@@ -10823,8 +10750,7 @@ CODEX_DISABLED = ('shell_tool', 'unified_exec', 'view_image', 'apps', 'multi_age
 
 
 def _agent_codex_flags(mcp_off=()):
-    # Disable the V2 selector and the model-selected agent surface too. In 0.155.1,
-    # --disable multi_agent alone still allows V2 tools chosen by config or model metadata.
+    # --disable multi_agent alone still allows V2 tools chosen by config or model metadata (0.155.1).
     flags = ['-a', 'never', '-c', 'agents.enabled=false']
     for feature in CODEX_DISABLED:
         flags += ['--disable', feature]
@@ -10834,19 +10760,12 @@ def _agent_codex_flags(mcp_off=()):
 
 
 def _agent_codex_permissions():
-    """Use the supported filesystem boundary for this platform.
+    """The filesystem boundary; the reasons and measurements are in CODEX-APPLY-PATCH.md.
 
-    apply_patch validates existing content before checking write approval. The
-    documented named profile reaches that read through the filesystem sandbox;
-    legacy -s read-only would select a different profile and reopen the oracle.
-    Use a fresh name so deep config merging cannot inherit a user's narrower
-    filesystem grants. MCP and trusted lifecycle hooks retain their own scope.
-    Measured with official Linux Codex 0.155.1, 0.160.0 and 0.163.0.
-
-    Windows elevated requires root read access before loading AGENTS.md; its
-    unelevated fallback cannot enforce deny-read paths either. Keep the existing
-    read-only compatibility boundary on Windows. Native writes remain denied,
-    but apply_patch context guessing is not closed there. See CODEX-APPLY-PATCH.md.
+    POSIX denies native reads too: apply_patch compares file content before it asks for write approval,
+    and `-s read-only` would leave that open. The profile name is new for every run, so config merging
+    cannot add a user's own grants to it. Windows cannot enforce read denial and stays read-only: writes
+    are denied, but guessing file content through apply_patch is not closed there.
     """
     if os.name == 'nt':
         return ['-s', 'read-only']
@@ -10856,23 +10775,19 @@ def _agent_codex_permissions():
 
 
 def _agent_codex_home(vault):
-    cwd = Path(vault) if vault else Path.cwd()
     home = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex').expanduser()
-    return (cwd / home).resolve()
+    return (Path(vault) / home).resolve()  # a relative home uses the CLI's cwd
 
 
 def _agent_codex_config_files(vault):
     """Include lower-priority layers too: merging must not hide a managed limit."""
-    cwd = Path(vault) if vault else Path.cwd()
-    home = _agent_codex_home(vault)
+    home, vault = _agent_codex_home(vault), Path(vault)
     files = [(home / 'config.toml', False), (home / 'managed_config.toml', True),
              (home / 'requirements.toml', True)]
     files += [(Path('/etc/codex') / name, name != 'config.toml')
               for name in ('config.toml', 'managed_config.toml', 'requirements.toml')]
-    files += [(parent / '.codex' / 'config.toml', False) for parent in (cwd, *cwd.parents)]
-    # A default user profile can load <name>.config.toml alongside config.toml.
-    # Check all such fragments, including inactive ones, without reimplementing
-    # Codex's profile selection and config merge rules.
+    files += [(parent / '.codex' / 'config.toml', False) for parent in (vault, *vault.parents)]
+    # A user profile can load <name>.config.toml beside config.toml: check every fragment, also inactive ones.
     for folder in dict.fromkeys(path.parent for path, _ in files):
         try:
             with os.scandir(folder) as entries:
@@ -10890,11 +10805,10 @@ def _agent_codex_config_files(vault):
 
 
 def _agent_codex_profile_preflight(vault):
-    """Refuse constraints which can replace the random POSIX root-deny profile.
+    """Refuse constraints that can replace the random POSIX root-deny profile.
 
-    Codex 0.163.0 can silently select a managed default when a named profile is
-    outside allowed_permission_profiles. --strict-config does not prevent that.
-    Never try to infer that an administrator's alternative profile is safe.
+    Outside allowed_permission_profiles Codex silently selects a managed default, also with
+    --strict-config (0.163.0). Never infer that an administrator's other profile is safe.
     """
     if os.name == 'nt':
         return
@@ -10926,7 +10840,10 @@ def _agent_codex_profile_preflight(vault):
             raise ValueError('Codex izin yapilandirmasi okunamadi; guvenli kok reddi dogrulanamadi, '
                              'ajan baslatilmadi. Config dosyalarini ve erisim izinlerini incele.') from exc
 
-    def check_toml(data, managed, *, config):
+    for path, managed in _agent_codex_config_files(vault):
+        data = read(path)
+        if data is None:
+            continue
         try:
             value = tomllib.loads(data.decode('utf-8'))
         except (UnicodeError, ValueError) as exc:
@@ -10934,7 +10851,7 @@ def _agent_codex_profile_preflight(vault):
                              'ajan baslatilmadi. Config TOML dosyalarini incele.') from exc
         # Codex burada yalnızca metin değerli ortam değişkenleri okur (0.179.0).
         # Requirements ve biçimi belirsiz tablolar için özyinelemeli denetimi koru.
-        servers = value.get('mcp_servers') if config else None
+        servers = value.get('mcp_servers') if path.name != 'requirements.toml' else None
         if isinstance(servers, dict):
             for server in servers.values():
                 env = server.get('env') if isinstance(server, dict) else None
@@ -10942,22 +10859,14 @@ def _agent_codex_profile_preflight(vault):
                     del server['env']
         check(value, managed)
 
-    for path, managed in _agent_codex_config_files(vault):
-        data = read(path)
-        if data is not None:
-            check_toml(data, managed, config=path.name != 'requirements.toml')
-
-    # Cloud-managed requirements are another config layer. The local CLI probes
-    # can refresh this cache; preflight checks it again after those probes.
+    # Cloud-managed requirements are another layer; the CLI probes can refresh this cache.
     data = read(_agent_codex_home(vault) / 'cloud-config-bundle-cache.json')
     if data is not None:
         try:
             bundle = json.loads(data)
         except (UnicodeError, ValueError) as exc:
             raise ValueError('Codex yonetilen bulut config onbellegi cozumlenemedi; ajan baslatilmadi.') from exc
-        # Do not depend on a particular cache schema to unwrap embedded TOML.
-        # A present managed bundle is refused even if its limits appear unrelated.
-        if bundle:
+        if bundle:  # refused whatever it holds: its schema is not a contract
             raise ValueError('Codex yonetilen bulut config onbellegi var; '
                              'guvenli kok reddi dogrulanamadi, ajan baslatilmadi. '
                              'Normal Codex oturumunda yonetici ayarlarini incele.')
@@ -10967,9 +10876,8 @@ def _agent_codex_profile_preflight(vault):
 
 
 def _agent_codex_mdm_preflight():
-    # MDM can supply both legacy config and requirements outside CODEX_HOME.
-    # Refuse a present managed domain rather than guessing its effective policy
-    # from on-disk plist files (CFPreferences can also provide host/user layers).
+    # MDM can supply config and requirements outside CODEX_HOME. Any managed value is refused:
+    # its effective policy cannot be told from the plist files.
     import ctypes
     try:
         cf = ctypes.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
@@ -11002,15 +10910,17 @@ def _agent_codex_mdm_preflight():
                          'Normal Codex oturumunda yonetici ayarlarini incele.') from exc
 
 
-def _agent_codex_features(prefix, vault, *, restricted=False):
-    """Validate the plain feature table before using any feature name in --disable.
+def _agent_probe(prefix, vault, *arguments):
+    rc, output, _error = _run([*prefix, *arguments], 15, cwd=str(vault))
+    return rc, output
 
-    No --json: Codex's feature list is a padded name/stage/bool table, including the
-    two-word stage `under development`. Removed flags can be accepted but do nothing.
+
+def _agent_codex_features(prefix, vault, *, restricted=False):
+    """Check the feature table (no --json exists) before any name goes to --disable.
+
+    Codex accepts a removed flag and does nothing, so a missing or removed name is refused.
     """
-    flags = _agent_codex_flags() if restricted else []
-    rc, output, error = _run([*prefix, *flags, 'features', 'list'], 15,
-                             cwd=str(vault) if vault else None)
+    rc, output = _agent_probe(prefix, vault, *(_agent_codex_flags() if restricted else ()), 'features', 'list')
     if rc or not output.strip() or len(output) > 128 * 1024:
         raise ValueError('Codex ozellik listesi dogrulanamadi; codex features list ciktisini incele.')
     features = {}
@@ -11032,19 +10942,15 @@ def _agent_codex_features(prefix, vault, *, restricted=False):
         raise ValueError('Codex guvenlik ozellikleri kaldirilmis: ' + ', '.join(removed) +
                          '; bu CLI surumu icin Yakala uyumlulugunu incele.')
     if restricted:
-        # 0.155.1/0.160 may force unified_exec on unless managed requirements prohibit it.
-        # Its handlers still require shell_tool, which must be off. Do not mistake an accepted
-        # --disable for effective enforcement, or reject this known, gated selector as a tool.
+        # Codex may force unified_exec on (0.155.1, 0.160); its handlers still need shell_tool, which must be off.
         enabled = [name for name in CODEX_DISABLED if features[name][1] and not
                    (name == 'unified_exec' and not features['shell_tool'][1])]
         if enabled:
             raise ValueError('Codex guvenlik ozellikleri kapatilamadi: ' + ', '.join(enabled))
-    return features
 
 
 def _agent_codex_inventory(prefix, vault, noun, mcp_off=()):
-    rc, output, error = _run([*prefix, *_agent_codex_flags(mcp_off), noun, 'list', '--json'], 15,
-                             cwd=str(vault) if vault else None)
+    rc, output = _agent_probe(prefix, vault, *_agent_codex_flags(mcp_off), noun, 'list', '--json')
     try:
         value = json.loads(output) if not rc else None
         entries = value if noun == 'mcp' else value['installed']
@@ -11056,62 +10962,49 @@ def _agent_codex_inventory(prefix, vault, noun, mcp_off=()):
         raise ValueError('Codex ' + noun + ' envanteri dogrulanamadi; normal oturumda yapilandirmayi incele.') from exc
 
 
-def _agent_preflight(client, prefix, vault=None):
+def _agent_preflight(client, prefix, vault):
     """Probe local CLI contracts without a model call; this is not an isolation proof.
 
     Returns the MCP servers to switch off for this run (Codex), or an empty tuple.
     """
     if client == 'claude':
-        # Claude documents that --help omits some supported options. permission-prompts
-        # requires 2.1.259; keep the fixed argv and let unsupported versions fail safely.
-        rc, output, error = _run([*prefix, '--version'], 15, cwd=str(vault) if vault else None)
+        # --help omits some supported options; --permission-prompts needs 2.1.259.
+        rc, output = _agent_probe(prefix, vault, '--version')
         match = re.search(r'\b(\d+)\.(\d+)\.(\d+)\b', output)
         if rc or not match or tuple(map(int, match.groups())) < (2, 1, 259):
             raise ValueError('Claude Code 2.1.259 veya sonrasi gerekli; yerel surum dogrulanamadi.')
         return ()
-    rc, output, error = _run([*prefix, '--help'], 15, cwd=str(vault) if vault else None)
-    required = ('--disable', '--ask-for-approval', '--strict-config')
-    if rc or any(flag not in output for flag in required):
+    rc, output = _agent_probe(prefix, vault, '--help')
+    if rc or any(flag not in output for flag in ('--disable', '--ask-for-approval', '--strict-config')):
         raise ValueError('Ajan CLI gerekli guvenlik bayraklarini desteklemiyor: ' + client)
-    if client == 'codex':
-        _agent_codex_profile_preflight(vault)
-        rc, output, error = _run([*prefix, '--version'], 15, cwd=str(vault) if vault else None)
-        match = re.fullmatch(r'codex-cli (\d+)\.(\d+)\.(\d+)', output.strip())
-        if rc or not match or tuple(map(int, match.groups())) < CODEX_MIN_VERSION:
-            raise ValueError('Codex 0.155.1 veya sonrasi gerekli; yerel surum dogrulanamadi.')
-        # First discover names without --disable, then verify their effective false state with
-        # exactly the run's flags. A renamed/removed/ignored flag never silently widens the tools.
-        _agent_codex_features(prefix, vault)
-        _agent_codex_features(prefix, vault, restricted=True)
-        rc, output, error = _run([*prefix, 'exec', '--help'], 15, cwd=str(vault) if vault else None)
-        if rc or any(flag not in output for flag in ('--ignore-rules', '--json', '--sandbox', '--skip-git-repo-check')):
-            raise ValueError('Codex exec guvenlik bayraklari dogrulanamadi.')
-        # Most installs have plugins and MCP servers on. The plugins feature is disabled for the
-        # run; a server left from the user's own config is switched off by name, then the
-        # inventory is read again with exactly the run's flags and must show nothing enabled.
-        if any(item['enabled'] for item in _agent_codex_inventory(prefix, vault, 'plugin')):
-            raise ValueError('Codex eklentileri bu calistirmada kapatilamadi; surumu guncelle veya eklentileri incele.')
-        mcp_off = []
-        for item in _agent_codex_inventory(prefix, vault, 'mcp'):
-            if item['enabled']:
-                name = item.get('name')
-                if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', name) or name == 'yakala':
-                    raise ValueError('Codex MCP sunucusu adi guvenle kapatilamiyor: ' + repr(name)[:80])
-                mcp_off.append(name)
-        if any(item['enabled'] for item in _agent_codex_inventory(prefix, vault, 'mcp', mcp_off)):
-            raise ValueError('Codex MCP sunuculari bu calistirmada kapatilamadi; normal oturumda incele.')
-        _agent_codex_profile_preflight(vault)
-        return tuple(mcp_off)
-    return ()
+    _agent_codex_profile_preflight(vault)
+    rc, output = _agent_probe(prefix, vault, '--version')
+    match = re.fullmatch(r'codex-cli (\d+)\.(\d+)\.(\d+)', output.strip())
+    if rc or not match or tuple(map(int, match.groups())) < CODEX_MIN_VERSION:
+        raise ValueError('Codex 0.155.1 veya sonrasi gerekli; yerel surum dogrulanamadi.')
+    # First discover names without --disable, then verify their effective false state with
+    # exactly the run's flags. A renamed/removed/ignored flag never silently widens the tools.
+    _agent_codex_features(prefix, vault)
+    _agent_codex_features(prefix, vault, restricted=True)
+    rc, output = _agent_probe(prefix, vault, 'exec', '--help')
+    if rc or any(flag not in output for flag in ('--ignore-rules', '--json', '--sandbox', '--skip-git-repo-check')):
+        raise ValueError('Codex exec guvenlik bayraklari dogrulanamadi.')
+    # The plugins feature is off for the run. The user's MCP servers are switched off by name; the
+    # inventory read again with exactly the run's flags must show nothing enabled.
+    if any(item['enabled'] for item in _agent_codex_inventory(prefix, vault, 'plugin')):
+        raise ValueError('Codex eklentileri bu calistirmada kapatilamadi; surumu guncelle veya eklentileri incele.')
+    mcp_off = [item.get('name') for item in _agent_codex_inventory(prefix, vault, 'mcp') if item['enabled']]
+    for name in mcp_off:
+        if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', name) or name == 'yakala':
+            raise ValueError('Codex MCP sunucusu adi guvenle kapatilamiyor: ' + repr(name)[:80])
+    if any(item['enabled'] for item in _agent_codex_inventory(prefix, vault, 'mcp', mcp_off)):
+        raise ValueError('Codex MCP sunuculari bu calistirmada kapatilamadi; normal oturumda incele.')
+    _agent_codex_profile_preflight(vault)  # again: a probe can have refreshed a managed layer
+    return tuple(mcp_off)
 
 
 def _agent_windows_argv(command):
-    """Check the exact CreateProcessW command line, including quoting and UTF-16 units.
-
-    A request length in Python characters is insufficient: JSON and Windows quoting
-    can expand it, and a supplementary Unicode character takes two UTF-16 units.
-    Never truncate an instruction or silently switch the user's selected view.
-    """
+    """Refuse a command line over CreateProcessW's limit, counted quoted and in UTF-16 units."""
     encoded = subprocess.list2cmdline(command).encode('utf-16-le', errors='surrogatepass')
     if len(encoded) // 2 + 1 > 32767:  # includes the terminating UTF-16 NUL
         raise ValueError('Istek Windows pencere komut satiri sinirini asiyor; '
@@ -11126,14 +11019,8 @@ def _agent_claude_tools(config):
 
 
 def _agent_toml_value(value):
-    """A TOML value for Codex `-c` (strings, string arrays, booleans, integers).
-
-    ASCII JSON writes a non-BMP character (an emoji vault name) as a UTF-16
-    surrogate pair, which TOML rejects; Codex then reads the whole value as a plain
-    string and refuses the config. Keep such characters raw. JSON still escapes
-    quote, backslash and C0 controls in TOML-compatible form; DEL may only appear
-    inside a string here and TOML requires it escaped.
-    """
+    """A TOML value for Codex `-c`: JSON with raw non-BMP characters (TOML forbids the surrogate
+    escapes of an emoji vault name) and an escaped DEL."""
     return json.dumps(value, ensure_ascii=False).replace('\x7f', '\\u007f')
 
 
@@ -11145,34 +11032,25 @@ def _agent_command(vault, state, job, config):
     if job['client'] == 'claude':
         mcp = {'mcpServers': {'yakala': {'type': 'stdio', 'command': helper[0], 'args': helper[1:]}}}
         _agent_json(folder / 'mcp.json', mcp)
+        fixed = ['--no-chrome', *_agent_claude_tools(config), '--strict-mcp-config', '--mcp-config',
+                 str(folder / 'mcp.json'), '--session-id', job['session_id'], '--name', 'Yakala-' + job['id'][:8]]
         if _agent_windowed(config):
             # --permission-prompts is a print-mode contract; dontAsk and the fixed
             # tool/MCP set carry the interactive boundary. A window is not a sandbox.
-            return _agent_windows_argv([*prefix, '--permission-mode', 'dontAsk', '--no-chrome',
-                    *_agent_claude_tools(config),
-                    '--strict-mcp-config', '--mcp-config', str(folder / 'mcp.json'),
-                    '--session-id', job['session_id'], '--name', 'Yakala-' + job['id'][:8],
-                    *config['extra_args'], '--', _agent_prompt(vault, job)])
-        return [*prefix, '-p', '--permission-mode', 'dontAsk', '--permission-prompts', 'none',
-                '--no-chrome',
-                *_agent_claude_tools(config),
-                '--strict-mcp-config', '--mcp-config', str(folder / 'mcp.json'),
-                '--session-id', job['session_id'], '--name', 'Yakala-' + job['id'][:8],
+            return _agent_windows_argv([*prefix, '--permission-mode', 'dontAsk', *fixed,
+                                        *config['extra_args'], '--', _agent_prompt(vault, job)])
+        return [*prefix, '-p', '--permission-mode', 'dontAsk', '--permission-prompts', 'none', *fixed,
                 '--output-format', 'stream-json', '--verbose', '--max-turns', '24',
                 '--max-budget-usd', str(config['max_budget_usd']), *config['extra_args']]
-    # No native writes, shell, apps, or existing MCP/plugin. POSIX also denies
-    # native reads; Windows uses the documented read-only compatibility boundary.
-    # Only exec supports --ignore-rules; interactive runs retain the same disabled shell tools.
-    # General hosted search is also an outbound channel for private note contents.
-    # Network access and local writes both go through the bounded bridge.
+    # Network access and local writes go through the bounded bridge only; hosted search is an outbound
+    # channel for private note text too. Only exec supports --ignore-rules.
     settings = [('features.shell_tool', False), ('features.apps', False), ('features.multi_agent', False),
                 ('web_search', 'live' if _agent_open_network(config) else 'disabled'),
                 ('mcp_servers.yakala.command', helper[0]),
                 ('mcp_servers.yakala.enabled', True),
                 ('mcp_servers.yakala.args', helper[1:]), ('mcp_servers.yakala.required', True),
                 ('mcp_servers.yakala.tool_timeout_sec', 60)]
-    # Named permission profiles are beta: strict loading also checks top-level
-    # config keys, so a removed profile selector cannot be silently ignored.
+    # Named permission profiles are beta: strict loading refuses a selector that Codex removed.
     command = [*prefix, '--strict-config', *_agent_codex_flags(job.get('codex_mcp_off') or ()),
                *_agent_codex_permissions()]
     for key, value in settings:
@@ -11298,11 +11176,7 @@ def _agent_events(path, client):
 
 
 def _agent_receipt(vault, state, job, summary, refs):
-    """The host runs one fixed trusted CLI operation; no model-produced command is executed.
-
-    receipt implementation is not bundled with Yakala. Probe its public CLI and verify its
-    event/source response, rather than guessing a function in another runtime version.
-    """
+    """Record the result through beyin.py's public CLI (one fixed command) and read it back."""
     entry = _agent_vault_file(vault, 'beyin.py')
     prefix = [_windows_python(), str(entry), 'receipt']
     rc, help_text, error = _run([*prefix, '--help'], 15, cwd=str(vault))
@@ -11319,9 +11193,7 @@ def _agent_receipt(vault, state, job, summary, refs):
         raise ValueError('Receipt kaydedilemedi; sonuc dosyalari korundu. ' + error[-300:])
     try:
         receipt = json.loads(output)
-        # 'succeeded' is what beyin.py receipt returns (measured, V3 3.10.0). Add another
-        # value only with a verified runtime contract test; an unknown or new error
-        # status must never turn into a success by default.
+        # 'succeeded' is what beyin.py receipt returns; an unknown status is never a success.
         if (not isinstance(receipt, dict) or receipt.get('event_id') != event_id or
                 receipt.get('status') != 'succeeded'):
             raise ValueError('Receipt olay kimligi veya durumu dogrulanamadi.')
@@ -11353,15 +11225,14 @@ def _agent_publish_downloads(vault, state, job, manifest):
             raise ValueError('Indirme dosyasi degismis.')
         # A Downloads folder the user moved behind a link is accepted; links below it are not.
         destination = _agent_private_dir(Path(job['config']['downloads_dir']).resolve())
-        # Publish one complete same-filesystem snapshot, never replacing a user's file.
-        # Record each intent before copying, and each effect immediately after publication.
-        # If neither hard links nor exclusive rename are supported, keep the explicit .part.
+        # The .part beside the target is published whole, never over a user's file. The job records each
+        # intent before the copy and each effect right after it; a .part that cannot be published stays.
         target = destination / (Path(name).stem + '-yakala-' + job['id'][:8] + Path(name).suffix)
         partial = target.with_name(target.name + '.part')
         intent = {'target': str(target), 'partial': str(partial), 'state': 'copying', 'sha256': item['sha256']}
         job.setdefault('publication_intents', []).append(intent)
-        _agent_json(folder / 'job.json', job)
-        digest, copied, identity = hashlib.sha256(), 0, None
+        _agent_save_job(vault, state, job)
+        digest, copied = hashlib.sha256(), 0
         with source.open('rb') as incoming, _agent_create_binary(partial) as outgoing:
             info = os.fstat(outgoing.fileno())
             identity = (info.st_dev, info.st_ino)
@@ -11378,13 +11249,9 @@ def _agent_publish_downloads(vault, state, job, manifest):
         _agent_publish_file(partial, target, identity)
         published.append({'path': str(target), 'sha256': item['sha256'], 'bytes': item['bytes'], 'source_url': item['source_url']})
         intent['state'] = 'published'
-        _agent_json(folder / 'job.json', job)
+        _agent_save_job(vault, state, job)
         try:
-            info = partial.lstat()
-            if not _agent_reparse(partial) and identity == (info.st_dev, info.st_ino):
-                partial.unlink()  # Only the private temporary alias created in this operation.
-        except FileNotFoundError:
-            pass  # Exclusive rename already consumed this operation's .part file.
+            _agent_discard(partial, identity)  # an exclusive rename has consumed it already
         except OSError as exc:
             _agent_log(state, job['card_id'], 'Gecici indirme kopyasi korundu: ' + str(exc))
     return published
@@ -11392,8 +11259,7 @@ def _agent_publish_downloads(vault, state, job, manifest):
 
 def _agent_finalize(vault, state, job):
     vault = Path(vault).resolve()  # note paths below are compared with the resolved bridge paths
-    folder = _agent_job_dir(vault, state, job['id'])
-    path = _agent_no_links(folder / 'result.json')
+    path = _agent_no_links(_agent_job_dir(vault, state, job['id']) / 'result.json')
     if path.stat().st_size > 512 * 1024:
         raise ValueError('Sonuc manifesti gecersiz.')
     manifest = json.loads(path.read_text(encoding='utf-8'))
@@ -11409,21 +11275,21 @@ def _agent_finalize(vault, state, job):
     if not isinstance(notes, list) or len(notes) > 30:
         raise ValueError('Sonuc notlari gecersiz.')
     for reference in notes:
-        note = _agent_safe_note(Path(vault).resolve(), reference, job)
-        if note.parent != Path(vault) / note_root or note.suffix != '.md':
+        note = _agent_safe_note(vault, reference, job)
+        if note.parent != vault / note_root or note.suffix != '.md':
             raise ValueError('Sonuc notu bu ise ait degil.')
     publications = job.setdefault('published', [])
     if terminal == 'completed':
         try:
-            publications = _agent_publish_downloads(vault, state, job, manifest)
+            _agent_publish_downloads(vault, state, job, manifest)  # extends `publications`
         except (OSError, ValueError, KeyError, TypeError) as exc:
             terminal = 'approval_required'
             summary = ('Indirme yayini tamamlanamadi; gercek dosyalar ve .part kayitlari korundu. ' +
                        type(exc).__name__ + ': ' + str(exc)[:500] + '\n\nAjan sonucu: ' + summary)[:4000]
             job['publication_error'] = str(exc)[:1000]
-    _agent_json(folder / 'job.json', job)
+    _agent_save_job(vault, state, job)
     # A deterministic source note records effects even if receipt/journal later fails.
-    outcome = Path(vault) / note_root / '__host-result.md'
+    outcome = vault / note_root / '__host-result.md'
     _agent_job_notes(vault, state, job)
     lines = ['# Yakala sonuc kaydi', '', '- Durum: ' + terminal, '', summary, '', '- Kart: [[' + job['card_path'] + ']]',
              '- Istemci: ' + job['client'], '- Oturum: ' + job['session_id'], '- Is: ' + job['id'],
@@ -11434,28 +11300,22 @@ def _agent_finalize(vault, state, job):
     lines += ['', '## Notlar', ''] + ['- [[' + note + ']]' for note in notes]
     _agent_create_bytes(outcome, _dump({'tur': 'yakala-ajan-sonucu', 'visibility': 'private',
                                       'ajan_isi': job['id']}, '\n'.join(lines)).encode('utf-8'))
-    job['outcome'] = outcome.relative_to(vault).as_posix()
-    _agent_json(folder / 'job.json', job)
-    refs = [job['card_path'], outcome.relative_to(vault).as_posix(), *notes]
+    _agent_save_job(vault, state, job, outcome=outcome.relative_to(vault).as_posix())
+    refs = [job['card_path'], job['outcome'], *notes]
     receipt = _agent_receipt(vault, state, job, '[' + terminal + '] ' + summary, refs)
-    job.update(receipt=receipt, outcome=outcome.relative_to(vault).as_posix())
-    _agent_json(folder / 'job.json', job)
+    _agent_save_job(vault, state, job, receipt=receipt)
     _agent_write_journal(vault, state, job, terminal)
     return terminal, _AgentText(summary)
 
 
 def _agent_write_journal(vault, state, job, terminal):
-    """Write a searchable pointer, never copy potentially private result text.
-
-    Even an internal URL card can have a private request, attachments or result
-    notes. There is no trusted public-summary classification, so omit all summaries.
-    Pin the timestamp before writing so retries across a month boundary deduplicate.
-    """
+    """Add a pointer to the monthly journal, never the summary: any card can have a private result."""
+    # Pinned before writing, so a retry in the next month finds its entry.
     stamp = datetime.fromisoformat(job.setdefault('journal_time', now().isoformat(timespec='seconds')))
     parts = _agent_parts(job['card_path'])[:-1] + ['Ajan']
     directory = _agent_checked_path(vault, parts, create=True)
     journal = _agent_no_links(directory / ('Gunluk-' + stamp.strftime('%Y-%m') + '.md'))
-    _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
+    _agent_save_job(vault, state, job)
     marker = '<!-- yakala-ajan:' + job['id'] + ' -->'
     with _AgentFileLock(_agent_root(state) / 'memory.lock'):
         _agent_no_links(journal)
@@ -11469,20 +11329,16 @@ def _agent_write_journal(vault, state, job, terminal):
         if marker.encode('utf-8') not in before:
             entry = _agent_journal_entry(vault, journal, job, terminal, stamp, marker)
             updated = _agent_insert_journal(before, entry)
-            # Another writer between our read and the replace keeps its text: re-read, never overwrite.
-            _agent_no_links(journal)
             if exists:
-                def unchanged(_):
+                def unchanged(_):  # another writer since our read keeps its text
                     if journal.read_bytes() != before:
                         raise ValueError('Ajan gunlugu bu sirada degisti; girdi eklenmedi, sonuc ve receipt korundu.')
                 write_file(journal, updated, before_replace=unchanged)
             else:
                 _agent_create_bytes(journal, updated)  # Exclusive atomic publication, including a creation race.
-        if journal.read_bytes() != updated or marker.encode('utf-8') not in updated:
+        if journal.read_bytes() != updated:
             raise ValueError('Ajan gunlugu eklemesi geri okunamadi.')
-    job.pop('last_session', None)  # Old completed jobs remain loadable; new records use journal.
-    job['journal'] = journal.relative_to(vault).as_posix()
-    _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
+    _agent_save_job(vault, state, job, journal=journal.relative_to(vault).as_posix())
     return journal
 
 
@@ -11525,42 +11381,30 @@ def _agent_insert_journal(before, entry):
 def _agent_end(vault, state, job, status, reason):
     if status == 'cancelled':
         return _agent_end_cancelled(vault, state, job, reason)
-    mapped = AGENT_CARD_RESULT[status]
     # A retried card update gets the stored summary back as plain text; the job record says whose it is.
     agent_text = isinstance(reason, _AgentText) or (job.get('result_by_agent') is True and
                                                     reason == job.get('result_summary'))
-    job.update(state=status, ended=now().isoformat(timespec='seconds'), result_summary=str(reason),
-               result_by_agent=agent_text, card_reconcile=True)
-    _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
+    _agent_save_job(vault, state, job, state=status, ended=now().isoformat(timespec='seconds'),
+                    result_summary=str(reason), result_by_agent=agent_text, card_reconcile=True)
     try:
-        _agent_update_card(vault, job, mapped, _agent_card_note(job, status) if agent_text else reason,
+        _agent_update_card(vault, job, AGENT_CARD_RESULT[status],
+                           _agent_card_note(job, status) if agent_text else reason,
                            ajan_asama=status, ajan_oturum=job.get('session_id'),
                            ajan_sonuc=job.get('outcome'), ajan_receipt=job.get('receipt'))
-        job['card_reconcile'] = False
-        _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
+        _agent_save_job(vault, state, job, card_reconcile=False)
     except (OSError, ValueError) as exc:
         _agent_log(state, job['card_id'], 'Son kart guncellemesi bekliyor: ' + str(exc))
     _agent_log(state, job['card_id'], status + ': ' + reason)
-    event = 'approval' if job['card_reconcile'] else {
-        'completed': 'completed', 'failed': 'failed', 'approval_required': 'approval'}[status]
+    event = 'approval' if job['card_reconcile'] or status == 'approval_required' else status
     target = (job.get('outcome') or job['card_path']) if event == 'completed' else job['card_path']
     _agent_notify(state, job['card_id'], event, target, vault=vault)
-
-
-def _agent_kill(owned):
-    """Kill the owned CLI tree before recording a timeout/cancellation result."""
-    # POSIX closes its lifetime pipe. Its still-living guardian kills its own
-    # group; a persisted or already-reaped PID is never a signalling target.
-    owned.close()
 
 
 def _agent_run_job(vault, state, job):
     folder = _agent_job_dir(vault, state, job['id'])
     config = job['config']
     owned = None
-    terminal, reason = 'failed', 'Ajan tamamlanamadi.'
     try:
-        _agent_validate_settings(config, vault)
         prefix = _agent_executable(job['client'], config.get('executable'))
         job['codex_mcp_off'] = list(_agent_preflight(job['client'], prefix, vault))
         if job['url']:
@@ -11570,19 +11414,18 @@ def _agent_run_job(vault, state, job):
         _atomic_text(prompt_path, _agent_prompt(vault, job))
         _agent_prepare_runtime(vault, state, job)
         if _agent_windowed(config):
-            terminal, reason = _agent_run_window(vault, state, job, command)
-            return _agent_end(vault, state, job, terminal, reason)
+            return _agent_end(vault, state, job, *_agent_run_window(vault, state, job, command))
         started = time.monotonic()
         with prompt_path.open('rb') as incoming, (folder / 'events.jsonl').open('wb') as outgoing, \
                 (folder / 'stderr.log').open('wb') as error:
             owned = _agent_owned_process(command, deadline_ns=job['runtime_deadline_ns'], stdin=incoming,
                                          stdout=outgoing, stderr=error, cwd=str(vault),
                                          env=_agent_env(state, job['id']), close_fds=True)
-            job.update(agent_pid=owned.process.pid, agent_identity=_agent_process_identity(owned.process.pid))
-            _agent_json(folder / 'job.json', job)
+            _agent_save_job(vault, state, job, agent_pid=owned.process.pid,
+                            agent_identity=_agent_process_identity(owned.process.pid))
             _agent_log(state, job['card_id'], 'Basladi: ' + job['id'] + ' (' + job['client'] + ')')
             _agent_notify(state, job['card_id'], 'started', job['card_path'], vault=vault)
-            observed_session = False
+            observed_session = None
             while owned.process.poll() is None:
                 if time.monotonic() - started >= config['timeout_seconds']:
                     raise TimeoutError('Ajan zaman asimina ugradi; olusan dosyalar korundu, otomatik tekrar yok.')
@@ -11590,14 +11433,13 @@ def _agent_run_job(vault, state, job):
                     raise ValueError('Ajan kapatildi; calisan is durduruldu, kismi dosyalar korundu.')
                 if sum((folder / name).stat().st_size for name in ('events.jsonl', 'stderr.log')) > AGENT_OUTPUT_LIMIT:
                     raise ValueError('Ajan ciktisi boyut sinirini asti.')
-                events = _agent_events(folder / 'events.jsonl', job['client']) if not observed_session else {'session_id': None}
-                if events['session_id'] and events['session_id'] != job.get('session_id'):
-                    if job.get('session_id'):
-                        raise ValueError('CLI beklenen oturum kimligini degistirdi.')
-                    job['session_id'] = events['session_id']
-                    _agent_json(folder / 'job.json', job)
-                    _agent_update_card(vault, job, 'ajanda', ajan_oturum=job['session_id'], ajan_asama='calisiyor')
-                observed_session = observed_session or bool(events['session_id'])
+                if not observed_session:
+                    observed_session = _agent_events(folder / 'events.jsonl', job['client'])['session_id']
+                    if observed_session and observed_session != job.get('session_id'):
+                        if job.get('session_id'):
+                            raise ValueError('CLI beklenen oturum kimligini degistirdi.')
+                        _agent_save_job(vault, state, job, session_id=observed_session)
+                        _agent_update_card(vault, job, 'ajanda', ajan_oturum=observed_session, ajan_asama='calisiyor')
                 time.sleep(0.1)
             returncode = owned.process.wait(timeout=5)
             if isinstance(owned, _AgentPosixProcess):
@@ -11621,7 +11463,7 @@ def _agent_run_job(vault, state, job):
         terminal, reason = 'failed', type(exc).__name__ + ': ' + str(exc)[:900]
     finally:
         if owned is not None:
-            _agent_kill(owned)
+            owned.close()  # the whole owned process tree, before any result is recorded
         for name in ('stderr.log', 'events.jsonl'):
             try:
                 with (folder / name).open('r', encoding='utf-8', errors='replace') as output:
@@ -11638,13 +11480,11 @@ def _agent_run_job(vault, state, job):
 
 def _agent_codex_window_session(vault, started_ns):
     """Match one new rollout using only its bounded first-line session metadata."""
-    home = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex').expanduser()
-    root = (Path(vault) / home).resolve() / 'sessions'  # relative homes use the CLI's cwd
-    _agent_no_links(root)
+    root = _agent_no_links(_agent_codex_home(vault) / 'sessions')
     if not root.exists():
         return None
-    # Metadata timestamps have millisecond precision. Do not infer identity from a recent
-    # mtime alone: an older conversation may have received a new message during this job.
+    # Metadata timestamps have millisecond precision. A recent mtime alone proves nothing: an older
+    # conversation may have received a message during this job.
     lower, upper = started_ns // 1000000, time.time_ns() // 1000000
     candidates = set()
 
@@ -11666,11 +11506,9 @@ def _agent_codex_window_session(vault, started_ns):
                 continue
             try:
                 row = json.loads(line)
-                if not isinstance(row, dict) or row.get('type') != 'session_meta':
+                if row.get('type') != 'session_meta':
                     continue
-                meta = row.get('payload')
-                if not isinstance(meta, dict):
-                    continue
+                meta = row['payload']
                 session = _agent_uuid(meta.get('id'))
                 stamp = datetime.fromisoformat(meta['timestamp'].replace('Z', '+00:00'))
                 stamp_ms = int(stamp.timestamp()) * 1000 + stamp.microsecond // 1000
@@ -11689,20 +11527,16 @@ def _agent_codex_window_session(vault, started_ns):
 def _agent_run_window(vault, state, job, command):
     """Visible interactive client: the job ends when its complete tool writes result.json.
 
-    The console belongs to the person: it is not in a kill job and stays open after the result,
-    so the conversation can go on. The worker only waits for the manifest, the window closing,
-    the timeout or the agent being switched off; none of these closes the window.
+    The console belongs to the person and stays open after the result, a timeout or the off switch.
     """
-    folder = _agent_job_dir(vault, state, job['id'])
-    config = job['config']
     if not job.get('worker_identity'):
         _agent_prepare_runtime(vault, state, job)
-    result = folder / 'result.json'
+    result = _agent_job_dir(vault, state, job['id']) / 'result.json'
     session_started_ns = time.time_ns()
     process = subprocess.Popen(command, cwd=str(vault), env=_agent_env(state, job['id']), close_fds=True,
                                creationflags=getattr(subprocess, 'CREATE_NEW_CONSOLE', 0x10))
-    job.update(agent_pid=process.pid, agent_identity=_agent_process_identity(process.pid), gorunum='pencere')
-    _agent_json(folder / 'job.json', job)
+    _agent_save_job(vault, state, job, agent_pid=process.pid, agent_identity=_agent_process_identity(process.pid),
+                    gorunum='pencere')
     _agent_update_card(vault, job, 'ajanda', ajan_oturum=job.get('session_id'), ajan_asama='calisiyor')
     _agent_log(state, job['card_id'], 'Pencerede basladi: ' + job['id'] + ' (' + job['client'] + ')')
     _agent_notify(state, job['card_id'], 'started', job['card_path'], vault=vault)
@@ -11713,7 +11547,7 @@ def _agent_run_window(vault, state, job, command):
             if not result.is_file():
                 return 'approval_required', 'Pencere kapandi; ajan complete ile sonuc birakmadi, tamamlandi sayilmadi.'
             break
-        if time.monotonic() - started >= config['timeout_seconds']:
+        if time.monotonic() - started >= job['config']['timeout_seconds']:
             return 'approval_required', 'Ajan sure icinde sonuc birakmadi; pencere acik birakildi, otomatik tekrar yok.'
         if agent_settings(vault, state)['client'] == 'kapali':
             return 'approval_required', 'Ajan kapatildi; pencere acik birakildi, is tamamlandi sayilmadi.'
@@ -11727,10 +11561,40 @@ def _agent_run_window(vault, state, job, command):
         if not session:
             return 'approval_required', ('Codex pencere oturum kimligi bulunamadi; CODEX_HOME/sessions '
                                          'meta verisini incele. Sonuc korundu, hafizaya kayit yapilmadi.')
-        job['session_id'] = session
-        _agent_json(folder / 'job.json', job)
+        _agent_save_job(vault, state, job, session_id=session)
         _agent_update_card(vault, job, 'ajanda', ajan_oturum=session, ajan_asama='calisiyor')
     return _agent_finalize(vault, state, job)
+
+
+def _agent_reconcile_card(vault, state, job):
+    """Give a finished job's card the result it did not get yet, also after the card was renamed or deleted."""
+    try:
+        path = _agent_card_path(vault, job)
+    except (OSError, ValueError, KeyError):
+        try:
+            root = Path(vault).resolve()
+            original = _agent_no_links(root.joinpath(*_agent_parts(job['card_path'])))
+            path = _agent_find_renamed_card(vault, state, job)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            _agent_log(state, 'worker', 'Kart uzlastirma bekliyor: ' + type(exc).__name__)
+            return
+        if path is not None:
+            _agent_save_job(vault, state, job, card_path=path.relative_to(root).as_posix(), card_id=path.stem)
+        elif original.exists():
+            return
+        else:
+            _agent_save_job(vault, state, job, card_reconcile=False)
+            _agent_log(state, job.get('card_id'), 'Yetim kart temizligi yapildi; kart diskte bulunamadi.')
+            return
+    try:
+        current, _body = read_card(path)
+        if _agent_owns_card(current, job):
+            _agent_end(vault, state, job, job['state'], job['result_summary'])
+        else:
+            # A later owner, a user step or a pre-commit crash: keep the current card intact.
+            _agent_save_job(vault, state, job, card_reconcile=False)
+    except (OSError, ValueError):
+        pass
 
 
 def _agent_worker(vault, state):
@@ -11741,53 +11605,21 @@ def _agent_worker(vault, state):
                 with _AgentFileLock(_agent_root(state) / 'queue.lock'):
                     jobs = _agent_jobs(vault, state)
                     for job in jobs:
-                        if job.get('card_reconcile') and job['state'] not in AGENT_ACTIVE:
-                            target_path = None
-                            try:
-                                target_path = _agent_card_path(vault, job)
-                            except (OSError, ValueError, KeyError):
-                                try:
-                                    root = Path(vault).resolve()
-                                    original = _agent_no_links(root.joinpath(*_agent_parts(job['card_path'])))
-                                    renamed = _agent_find_renamed_card(vault, state, job)
-                                except (OSError, ValueError, KeyError, TypeError) as exc:
-                                    _agent_log(state, 'worker', 'Kart uzlastirma bekliyor: ' + type(exc).__name__)
-                                    continue
-                                if renamed is not None:
-                                    target_path = renamed
-                                    job['card_path'] = renamed.relative_to(root).as_posix()
-                                    job['card_id'] = renamed.stem
-                                    _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
-                                elif not original.exists():
-                                    job['card_reconcile'] = False
-                                    _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
-                                    _agent_log(state, job.get('card_id'), 'Yetim kart temizligi yapildi; kart diskte bulunamadi.')
-                            if target_path is not None:
-                                try:
-                                    current, _body = read_card(target_path)
-                                    if _agent_owns_card(current, job):
-                                        _agent_end(vault, state, job, job['state'], job['result_summary'])
-                                    else:
-                                        # A later owner, a user step or a pre-commit crash: keep the current card intact.
-                                        job['card_reconcile'] = False
-                                        _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
-                                except (OSError, ValueError):
-                                    pass
+                        if job.get('card_reconcile'):
+                            _agent_reconcile_card(vault, state, job)
                     stale = [item for item in jobs if item['state'] in ('running', 'preparing')]
                     for job in stale:
                         reason = 'Onceki calisan kesildi veya surec kimligi eski; '
                         if job['state'] == 'running' and not _agent_windowed(job['config']):
-                            # A replacement worker may acquire worker.lock a few milliseconds
-                            # before the orphan guardian observes EOF. Wait only for that owned
-                            # generation, never for an unrelated process reusing its PID.
+                            # A new worker can hold worker.lock before the old guardian sees EOF: wait
+                            # for that process generation only, not for another one with its PID.
                             until = time.monotonic() + 3
                             while True:
                                 try:
                                     same = _agent_same_process(job.get('agent_identity'))
                                 except OSError:
-                                    # Holding worker.lock proves the old worker no longer owns it.
-                                    # An unreadable PID may now belong to a protected process:
-                                    # quarantine the old job without signalling or rerunning it.
+                                    # Probably a protected process with the old PID: the old worker
+                                    # is gone, as this one holds worker.lock.
                                     reason = 'Onceki ajan surec kimligi dogrulanamadi; '
                                     break
                                 if not same:
@@ -11814,8 +11646,7 @@ def _agent_worker(vault, state):
                                    'Kart calismaya alinmadan once degisti veya okunamadi: ' +
                                    type(exc).__name__ + ': ' + str(exc)[:500])
                         continue
-                    job['state'] = 'running'
-                    _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
+                    _agent_save_job(vault, state, job, state='running')
                 _agent_run_job(vault, state, job)
     except Exception as exc:
         _agent_log(state, 'worker', type(exc).__name__ + ': ' + str(exc))
@@ -11917,11 +11748,9 @@ AGENT_TOAST_LINK = 'Beyin Yakala Ajan.lnk'
 
 
 def _agent_executable(client, configured=None):
-    """Resolve a native CLI or bypass a known npm shim; never run a batch file.
+    """Resolve a native CLI or bypass a known npm shim; never run or parse a batch file.
 
-    A configured value is one absolute file path, not a command, argument list,
-    shell fragment, environment expansion, or path inferred from captured text.
-    npm launcher contents are deliberately not parsed or executed.
+    A configured value is one absolute file path, not a command or shell fragment.
     """
     scripts = {'claude': ('@anthropic-ai', 'claude-code', 'cli.js'),
                'codex': ('@openai', 'codex', 'bin', 'codex.js')}
@@ -11929,12 +11758,9 @@ def _agent_executable(client, configured=None):
         raise ValueError('Ajan istemcisi claude ya da codex olmali.')
     windows = sys.platform == 'win32'
     if configured is not None:
-        if not isinstance(configured, (str, os.PathLike)):
+        found = str(configured) if isinstance(configured, (str, os.PathLike)) else ''
+        if '\x00' in found or not Path(found).is_absolute():
             raise ValueError('Ajan yolu tek bir mutlak dosya yolu olmali.')
-        supplied = str(configured)
-        if not supplied or '\x00' in supplied or not Path(supplied).is_absolute():
-            raise ValueError('Ajan yolu tek bir mutlak dosya yolu olmali.')
-        found = supplied
     else:
         names = (client + '.exe', client + '.cmd', client) if windows else (client,)
         found = _which(*names)  # PATH folders only, never the current folder
@@ -11948,8 +11774,6 @@ def _agent_executable(client, configured=None):
     suffix = launcher.suffix.lower()
     if windows and suffix in ('.exe', '.com'):
         return [str(launcher)]
-    # A Unix executable is handed directly to execve, never to a shell. A batch
-    # extension is still declined or explicitly rewritten on every platform.
     if not windows and suffix not in ('.cmd', '.bat'):
         if not os.access(launcher, os.X_OK):
             raise PermissionError('Ajan dosyasi calistirilabilir degil.')
@@ -12003,39 +11827,20 @@ def _agent_toast_registered(state):
 def _agent_write_toast_shortcut(path, target, arguments, working_directory):
     """Write an AUMID-bearing shell link with Unicode COM APIs, using ctypes only.
 
-    Only _agent_register_toast calls this helper, during explicit feature setup.
     The PROPVARIANT borrows a live Python buffer for SetValue, which copies it;
     PropVariantClear must not free that Python-owned buffer.
     """
     import ctypes as C
-    import uuid
+    GUID, text = _win_abi_types().GUID, C.c_wchar_p
 
-    class GUID(C.Structure):
-        _fields_ = [('data1', C.c_uint32), ('data2', C.c_uint16),
-                    ('data3', C.c_uint16), ('data4', C.c_ubyte * 8)]
+    def guid(value):
+        return C.byref(_abi_guid(value, GUID))
 
     class PROPERTYKEY(C.Structure):
         _fields_ = [('fmtid', GUID), ('pid', C.c_uint32)]
 
-    class VALUE(C.Union):
-        _fields_ = [('text', C.c_void_p),
-                    ('storage', C.c_ubyte * (16 if C.sizeof(C.c_void_p) == 8 else 8))]
-
-    class PROPVARIANT(C.Structure):
-        _fields_ = [('vt', C.c_uint16), ('reserved1', C.c_uint16),
-                    ('reserved2', C.c_uint16), ('reserved3', C.c_uint16), ('value', VALUE)]
-
-    def guid(value):
-        return GUID.from_buffer_copy(uuid.UUID(value).bytes_le)
-
-    def check(result):
-        if result < 0:
-            raise OSError('Windows bildirim kimligi kaydedilemedi (HRESULT %08X).' % (result & 0xFFFFFFFF))
-
-    def call(pointer, index, types, *values):
-        table = C.cast(pointer, C.POINTER(C.POINTER(C.c_void_p))).contents
-        method = C.WINFUNCTYPE(C.c_int32, C.c_void_p, *types)(table[index])
-        return method(pointer, *values)
+    class PROPVARIANT(C.Structure):  # `text` starts a union of two pointers
+        _fields_ = [('vt', C.c_uint16), ('reserved', C.c_uint16 * 3), ('text', C.c_void_p), ('rest', C.c_void_p)]
 
     ole = C.WinDLL('ole32')
     ole.CoInitializeEx.argtypes, ole.CoInitializeEx.restype = [C.c_void_p, C.c_uint32], C.c_int32
@@ -12044,50 +11849,42 @@ def _agent_write_toast_shortcut(path, target, arguments, working_directory):
                                      C.POINTER(GUID), C.POINTER(C.c_void_p)]
     ole.CoCreateInstance.restype = C.c_int32
     result = ole.CoInitializeEx(None, 2)  # COINIT_APARTMENTTHREADED
-    initialized = result >= 0
-    if not initialized and (result & 0xFFFFFFFF) != 0x80010106:  # an existing apartment is usable
-        check(result)
-    link, store, persist = C.c_void_p(), C.c_void_p(), C.c_void_p()
+    if result < 0 and (result & 0xFFFFFFFF) != 0x80010106:  # an existing apartment is usable
+        raise OSError('COM HRESULT 0x%08X' % (result & 0xFFFFFFFF))
     try:
-        clsid = guid('00021401-0000-0000-c000-000000000046')
-        iid_link = guid('000214f9-0000-0000-c000-000000000046')
-        iid_store = guid('886d8eeb-8cf2-4446-8d02-cdba1dbdcf99')
-        iid_persist = guid('0000010b-0000-0000-c000-000000000046')
-        check(ole.CoCreateInstance(C.byref(clsid), None, 1, C.byref(iid_link), C.byref(link)))
-        check(call(link, 20, [C.c_wchar_p], str(target)))  # IShellLinkW.SetPath
-        check(call(link, 11, [C.c_wchar_p], str(arguments)))  # SetArguments
-        check(call(link, 9, [C.c_wchar_p], str(working_directory)))  # SetWorkingDirectory
-        check(call(link, 7, [C.c_wchar_p], 'Beyin Yakala ajan bildirimleri'))  # SetDescription
-        check(call(link, 15, [C.c_int32], 7))  # SetShowCmd: SW_SHOWMINNOACTIVE
-        query = [C.POINTER(GUID), C.POINTER(C.c_void_p)]
-        check(call(link, 0, query, C.byref(iid_store), C.byref(store)))
-        key = PROPERTYKEY(guid('9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3'), 5)
-        text = C.create_unicode_buffer(AGENT_TOAST_AUMID)
-        value = PROPVARIANT(vt=31)  # VT_LPWSTR
-        value.value.text = C.cast(text, C.c_void_p).value
-        check(call(store, 6, [C.POINTER(PROPERTYKEY), C.POINTER(PROPVARIANT)],
-                   C.byref(key), C.byref(value)))  # IPropertyStore.SetValue
-        check(call(store, 7, []))  # Commit
-        check(call(link, 0, query, C.byref(iid_persist), C.byref(persist)))
-        check(call(persist, 6, [C.c_wchar_p, C.c_int32], str(path), 1))  # IPersistFile.Save
+        with _ComScope() as owned:
+            link = owned.out()
+            created = ole.CoCreateInstance(guid('00021401-0000-0000-c000-000000000046'), None, 1,
+                                           guid('000214f9-0000-0000-c000-000000000046'), C.byref(link))
+            if created < 0:
+                raise OSError('COM HRESULT 0x%08X' % (created & 0xFFFFFFFF))
+            _abi_call(link, 20, (text,), (str(target),))  # IShellLinkW.SetPath
+            _abi_call(link, 11, (text,), (str(arguments),))  # SetArguments
+            _abi_call(link, 9, (text,), (str(working_directory),))  # SetWorkingDirectory
+            _abi_call(link, 7, (text,), ('Beyin Yakala ajan bildirimleri',))  # SetDescription
+            _abi_call(link, 15, (C.c_int32,), (7,))  # SetShowCmd: SW_SHOWMINNOACTIVE
+            store = owned.own(_abi_query(link, '886d8eeb-8cf2-4446-8d02-cdba1dbdcf99'))  # IPropertyStore
+            key = PROPERTYKEY(_abi_guid('9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3', GUID), 5)
+            name = C.create_unicode_buffer(AGENT_TOAST_AUMID)
+            value = PROPVARIANT(vt=31, text=C.addressof(name))  # VT_LPWSTR
+            _abi_call(store, 6, (C.POINTER(PROPERTYKEY), C.POINTER(PROPVARIANT)), (C.byref(key), C.byref(value)))
+            _abi_call(store, 7)  # Commit
+            persist = owned.own(_abi_query(link, '0000010b-0000-0000-c000-000000000046'))  # IPersistFile
+            _abi_call(persist, 6, (text, C.c_int32), (str(path), 1))  # Save
     finally:
-        for pointer in (persist, store, link):
-            if pointer:
-                call(pointer, 2, [])  # IUnknown.Release
-        if initialized:
+        if result >= 0:
             ole.CoUninitialize()
 
 
-def _agent_register_toast(state, vault=None):
-    """Best-effort per-user toast identity setup; call only on explicit enable.
+def _agent_register_toast(state, vault):
+    """Per-user toast identity, only on explicit enable; never replaces an unrelated shortcut.
 
-    Never replace an unrelated shortcut. False is a setup warning, not a reason
-    to prevent capture or agent work. No registry or machine-wide settings change.
+    False is a setup warning, not a reason to prevent capture or agent work.
     """
     import hashlib
     temporary = None
     try:
-        if sys.platform != 'win32' or vault is None:
+        if sys.platform != 'win32':
             return False
         vault = Path(vault).resolve(strict=True)
         if not vault.is_dir():
@@ -12140,7 +11937,6 @@ def _agent_notify(state, card_id, event, target=None, *, vault=None):
     """Send fixed status text and a checked note URI; failure never changes job status.
 
     True means the notification API accepted the call, not that the user saw it.
-    Quiet hours, OS permissions, and desktop policy can suppress presentation.
     """
     import base64
     from html import escape
@@ -12152,16 +11948,10 @@ def _agent_notify(state, card_id, event, target=None, *, vault=None):
     }
 
     def log(message):
-        try:
-            _agent_log(state, card_id, message)
-        except Exception:
-            pass
+        _agent_log(state, card_id, message)
 
     try:
         if not isinstance(card_id, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}', card_id):
-            return False
-        if event not in messages:
-            log('notification=unknown-event')
             return False
         title, body = messages[event]
         options = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL,
@@ -12324,13 +12114,9 @@ def _agent_checked_path(root, parts, create=False):
 
 
 def _agent_job_folder(vault, state, job_id):
-    folder = Path(_agent_job_dir(vault, state, job_id))
-    state = Path(state).resolve()
-    try:
-        parts = folder.relative_to(state).parts
-    except ValueError as exc:
-        raise ValueError('Job folder leaves state.') from exc
-    return _agent_checked_path(state, parts)
+    folder = _agent_job_dir(vault, state, job_id)  # built below the state root, every part checked for links
+    folder.lstat()  # a job without a folder raises FileNotFoundError
+    return folder
 
 
 def _agent_job_notes(vault, state, job):
@@ -12341,13 +12127,8 @@ def _agent_job_notes(vault, state, job):
 
 
 def _agent_note_origin(vault, path, job):
-    """Classify an authorized note by filesystem identity, never case-folded spelling.
-
-    Path.resolve preserves POSIX case aliases. The path guard already checked any
-    captured attachment against this card's links; recognize that same store here so
-    its bytes cannot acquire the stronger vault-data label through another spelling.
-    Missing optional raw/output folders are normal; other identity errors fail closed.
-    """
+    """Classify an authorized note by file identity: another spelling must not turn captured bytes
+    into vault data. A missing raw or output folder is normal; other identity errors fail closed."""
     if not job:
         return 'vault'
     path = Path(path)
@@ -12377,26 +12158,19 @@ def _agent_local_capture_store(path):
     try:
         if _agent_reparse(marker):
             return True  # Never follow a substituted privacy marker to authorize reading.
-        if not stat.S_ISREG(marker.lstat().st_mode):
-            return True
-        descriptor = os.open(marker, os.O_RDONLY | getattr(os, 'O_BINARY', 0) |
-                             getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
-        with os.fdopen(descriptor, 'rb') as stream:
-            info = os.fstat(stream.fileno())
-            return stat.S_ISREG(info.st_mode) and info.st_size <= 16 and stream.read(17).strip() == b'*'
+        data = _card_bytes(marker, 16)
+        return len(data) <= 16 and data.strip() == b'*'
     except FileNotFoundError:
         return False
     except OSError:
-        return True  # An unreadable existing marker cannot widen access to captured bytes.
+        return True  # A marker that is no readable regular file cannot widen access to captured bytes.
 
 
 def _agent_capture_folder(vault, folder, job=None, state=None, cache=None, store_name=FILES):
     """Identify a capture store by its parent, not by the ordinary word 'Dosyalar'.
 
-    Current configured/job folders are known even during a capture. Historical or moved
-    folders retain their card headers (`tur: yakala`) or existing local-only .gitignore,
-    so they stay private after the inbox setting/cards move. Inspect only bounded headers
-    in that immediate directory. No new marker is written for this classification.
+    The configured inbox and the job's folder are known. A former inbox keeps its cards (`tur: yakala`)
+    or the local-only .gitignore, so it stays private after the setting or the cards moved.
     """
     vault, folder = Path(vault).resolve(), Path(folder)
     if _agent_local_capture_store(folder / store_name):
@@ -12500,12 +12274,10 @@ _AGENT_HEADING = re.compile(r'#{1,6}(?:[ \t]|$)')
 
 
 def _agent_card_attachments(text, claims=False):
-    """Store files the host attached to a card.
+    """Store files the host attached to a card: its `ekli_dosyalar` frontmatter list.
 
-    The store is shared by every card in the folder, so a link in the body alone does not attach
-    a file. Yakala records what it copied in the `ekli_dosyalar` frontmatter list. A card written
-    before that list keeps its `- [[...]]` lines under `## Dosyalar` (captured text is quoted line
-    by line there), except a Web Clipper card: the page writes its body, headings included.
+    A card written before that list keeps its `- [[...]]` lines under `## Dosyalar` (captured text is
+    quoted there), except a Web Clipper card: the page writes its body, headings included.
     `claims`: every listed line counts, so a rival card's claim is never missed.
     """
     meta, body = _agent_card_text(text)
@@ -12542,10 +12314,8 @@ def _agent_capture_identity(meta):
 def _agent_attachment_elsewhere(vault, card, target, text):
     """True when another capture in this card's folder lists the same stored file.
 
-    Each capture copies its files under a fresh name and lists them on one card. A file another
-    capture claims was attached by it; a planted claim never opens its file. Identity, not
-    spelling, decides. A copy of this same capture is not a rival. Every card is checked, as
-    `cards()` reads them all; a card that cannot be read fails closed instead of losing its claim.
+    Each capture copies its files under a fresh name, so a second claim is planted. File identity
+    decides; a copy of this same capture is not a rival; a card that cannot be read fails closed.
     """
     own, wanted = os.lstat(card), os.lstat(target)
     ids, stamp = _agent_capture_identity(_agent_card_text(text)[0])
@@ -12619,11 +12389,9 @@ def _agent_yaml_scalar(raw):
 def _agent_read_note(path, own=False, trust=None):
     """Honor explicit scalar privacy metadata, in addition to the filename/path deny rules.
 
-    `visibility: private` keeps a note out of hook context (audience "internal"); it stays out of
-    this job too, except for the job's own card, raw text, attachments and result notes (`own`).
-    Accept canonical JSON frontmatter and bounded flat YAML, not a general YAML parser.
-    Ambiguous/duplicate privacy metadata must not silently become an unrestricted note.
-    A first line sync reads as an opener (leading BOMs or whitespace) is refused, not read as body.
+    A private note stays out of this job as it stays out of hook context, except for the job's own
+    card, raw text, attachments and result notes (`own`). Only JSON and flat YAML headers are read;
+    ambiguous or duplicate privacy metadata and an opener with leading BOMs or blanks are refused.
     `trust`, a dict, receives `untrusted`: the note carries a marker the store keeps out of context.
     """
     text = _agent_read_text(path)
@@ -12775,18 +12543,16 @@ _AGENT_LIST_END = re.compile(r'\s*+(?:$|(?<=\s)#)')
 
 
 def _agent_alias_private(text):
-    """Fail closed where sync cannot read the header (a flow map, merge markers): the strict
-    reader has accepted it, so a top-level `private`/`gizli` flag or a private tag decides.
-    Called only after the strict reader, which already refused duplicates and odd lines."""
+    """Where sync cannot read the header (a flow map, merge markers), a top-level `private`/`gizli` flag
+    or a private tag decides. Only for a header _agent_read_note accepted: closed, no duplicate, and
+    one object when it is JSON."""
     from beyin_v3 import _privacy_alias_match, _privacy_tag_match
-    closing = re.search(r'(?m)^---[ \t]*\r?$', text[3:])
-    front = text[3:3 + closing.start()] if closing else ''
-    if front.strip().startswith(('{', '[')):
+    front = text[3:3 + re.search(r'(?m)^---[ \t]*\r?$', text[3:]).start()]
+    if front.strip().startswith('{'):
         try:
-            data = json.loads(front)
+            entries = list(json.loads(front).items())
         except ValueError:
-            return False  # the strict reader parsed it already; unreachable in practice
-        entries = list(data.items()) if isinstance(data, dict) else []
+            return False  # only white space that str.strip() removes and JSON refuses (U+00A0, U+000B)
     else:
         def scalar(raw):
             raw = re.split(r'\s#', raw.strip(), maxsplit=1)[0].strip()
@@ -12893,8 +12659,6 @@ def _agent_public_addresses(url):
         address = ipaddress.ip_address(endpoint[0].split('%')[0])
         if not _public_ip(address) or '%' in endpoint[0]:
             raise ValueError('A source resolves to a private or non-public address.')
-        if family not in (socket.AF_INET, socket.AF_INET6):
-            raise ValueError('Unsupported source address family.')
         pair = (family, str(address), port)
         if pair not in addresses:
             addresses.append(pair)
@@ -12907,11 +12671,9 @@ _AGENT_FETCH_SECONDS = 10  # one fetch_source/download call: every lookup, conne
 
 
 def _agent_public_addresses_until(url, deadline):
-    """_agent_public_addresses, but a stalled OS resolver cannot outlast the call's deadline.
+    """_agent_public_addresses in a daemon thread: getaddrinfo cannot be cancelled at the deadline.
 
-    getaddrinfo cannot be cancelled portably, so it runs in a daemon thread. The lookup slots are
-    shared with the music tools: at most four lookups linger per process, and a call finding no free
-    slot fails closed instead of queueing threads.
+    At most four lookups linger per process (slots shared with the music tools); a fifth call fails.
     """
     if deadline <= time.monotonic() or not _AGENT_MUSIC_DNS_SLOTS.acquire(blocking=False):
         raise TimeoutError('Source name lookup exceeded its time or concurrency limit.')
@@ -12935,14 +12697,12 @@ def _agent_public_addresses_until(url, deadline):
 
 
 def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
-    """A bounded public GET: no proxy, cookies, auth, shell or second DNS lookup after validation.
+    """A bounded public GET: no proxy, cookies, auth or second DNS lookup after validation.
 
-    Revalidate every redirect and preserve TLS hostname/certificate checking while pinning
-    the socket destination. Content-Encoding is refused so a compressed bomb cannot expand.
-    One deadline covers the whole call: name lookups, connections, TLS handshakes, response
-    heads, bodies and redirects. Socket timeouts bound one read only, so a watchdog also shuts
-    the open socket at the deadline; a source that sends a byte every few seconds cannot hold
-    the bridge, and a transfer cut there is a timeout, never a shorter body.
+    Every redirect is validated again; TLS checks the hostname while the socket destination is pinned.
+    Content-Encoding is refused so a compressed bomb cannot expand. One deadline covers the whole call.
+    Socket timeouts bound one read only, so a watchdog also shuts the open socket at the deadline: a
+    source that drips bytes cannot hold the bridge, and a cut transfer is a timeout, not a shorter body.
     """
     import hashlib
     import http.client
@@ -12952,7 +12712,7 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
     if not isinstance(url, str) or len(url) > 8192:
         raise ValueError('Source URL is missing or too long.')
     deadline = time.monotonic() + _AGENT_FETCH_SECONDS
-    watch, watch_lock = {'expired': False, 'channel': None}, threading.Lock()
+    watch = {'expired': False, 'channel': None}
 
     def timeout():
         return TimeoutError('Public source transfer exceeded ten seconds.')
@@ -12963,21 +12723,13 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
             raise timeout()
         return remaining
 
-    def watched(channel):
-        with watch_lock:
-            expired = watch['expired']
-            if not expired:
-                watch['channel'] = channel
-        if expired:
-            raise timeout()
-
+    # The two sides store and read in opposite order: either expire() shuts the new channel, or the
+    # settimeout(left()) after watch['channel'] = ... sees `expired`.
     def expire():
-        with watch_lock:
-            watch['expired'] = True
-            channel = watch['channel']
-        if channel is not None:
+        watch['expired'] = True
+        if watch['channel'] is not None:
             try:
-                channel.shutdown(socket.SHUT_RDWR)
+                watch['channel'].shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
 
@@ -12990,7 +12742,7 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
             family, address, port = self.address
             channel = socket.socket(family, socket.SOCK_STREAM)
             try:
-                watched(channel)
+                watch['channel'] = channel
                 channel.settimeout(left())
                 channel.connect((address, port, 0, 0) if family == socket.AF_INET6 else (address, port))
                 if self.tls:
@@ -12998,7 +12750,7 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
                     # the plain one, and shutting that down would no longer reach the connection.
                     channel = ssl.create_default_context().wrap_socket(channel, server_hostname=self.host,
                                                                         do_handshake_on_connect=False)
-                    watched(channel)
+                    watch['channel'] = channel
                     channel.settimeout(left())
                     channel.do_handshake()
                 channel.settimeout(left())
@@ -13041,11 +12793,9 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
                     destination = response.getheader('Location')
                     if not destination or redirect == 5:
                         raise ValueError('Source has a missing or excessive redirect.')
-                    following = urljoin(url, destination)
-                    if parsed.scheme.lower() == 'https' and urlparse(following).scheme.lower() != 'https':
+                    url = urljoin(url, destination)  # the next pass validates it before its name lookup
+                    if parsed.scheme.lower() == 'https' and urlparse(url).scheme.lower() != 'https':
                         raise ValueError('HTTPS-to-HTTP redirects are not allowed.')
-                    _safe_source_url(following)
-                    url = following
                     continue
                 if not 200 <= response.status < 300:
                     raise ValueError('Source returned HTTP ' + str(response.status) + '; no login/cookies are used.')
@@ -13057,9 +12807,7 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
                 pieces, total, digest = [], 0, hashlib.sha256()
                 while True:
                     left()
-                    # Each read keeps the socket timeout set at connect, never more than the time left
-                    # then; the watchdog ends a read still waiting at the deadline. The socket is not
-                    # touched here: http.client closes it once a Content-Length body is complete.
+                    # The socket is not touched here: http.client closes it after a Content-Length body.
                     try:
                         chunk = response.read1(min(65536, byte_limit + 1 - total))
                     except (OSError, http.client.HTTPException) as exc:
@@ -13084,7 +12832,6 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
             finally:
                 response.close()
                 connection.close()
-        raise ValueError('Source exceeded the redirect limit.')
     finally:
         guard.cancel()
 
@@ -13104,8 +12851,7 @@ _WEB_SUPERSETS = {'iso8859-9': 'cp1254', 'iso8859-1': 'cp1252', 'ascii': 'cp1252
 def _web_charset(name):
     """The codec for a charset a source names, or utf-8 when it is not a web text encoding.
 
-    The name comes from the source, and Python resolves it to any codec: punycode decodes in
-    quadratic time, while utf-7, idna and unicode_escape rewrite or reject the text.
+    Python resolves a name to any codec: punycode decodes in quadratic time, utf-7 rewrites the text.
     """
     import codecs
     try:
@@ -13157,11 +12903,8 @@ def _agent_fetch_source(url):
         raise ValueError('This source is not text; use download for a media file.')
     charset = re.search(r'charset\s*=\s*[\"\']?([A-Za-z0-9._-]+)', fetched['content_type'], re.I)
     named = charset.group(1) if charset else None
-    if mime in ('', 'text/html', 'application/xhtml+xml'):
-        codec = _page_charset(named, fetched['body'])
-    else:
-        codec = _web_charset(named)
-    text = fetched['body'].decode(codec, 'replace')
+    page = mime in ('', 'text/html', 'application/xhtml+xml')
+    text = fetched['body'].decode(_page_charset(named, fetched['body']) if page else _web_charset(named), 'replace')
     if '\0' in text:
         raise ValueError('The source body is not plain text.')
 
@@ -13225,6 +12968,16 @@ def _agent_fetch_source(url):
             'content_type': fetched['content_type'], 'source_trust': 'untrusted'}
 
 
+def _agent_discard(path, identity):
+    """Remove a temporary file only while the name still holds the file this call created."""
+    try:
+        info = os.lstat(path)
+        if identity == (info.st_dev, info.st_ino):
+            os.unlink(path)
+    except FileNotFoundError:
+        pass
+
+
 def _agent_create_binary(path):
     """Create, never replace. This file remains private until the worker promotes it."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
@@ -13232,55 +12985,44 @@ def _agent_create_binary(path):
 
 
 def _agent_rename_noreplace(source, target):
-    """OS-exclusive, same-directory rename; no check-then-replace or copy fallback.
+    """OS-exclusive rename (RENAME_NOREPLACE, RENAME_EXCL; Windows refuses an existing name anyway).
 
-    Windows os.rename refuses every existing destination. Linux and Android renameat2 use
-    RENAME_NOREPLACE; macOS renamex_np uses RENAME_EXCL. A kernel/filesystem lacking
-    this operation must report failure, leaving the staged bytes unpublished.
+    A system without it fails and leaves the staged bytes unpublished; there is no copy fallback.
     """
-    import errno
     if sys.platform == 'win32' and os.name == 'nt':
         rename_file(source, target)
         return
     import ctypes as C
-    libc = C.CDLL(None, use_errno=True)
-    if sys.platform.startswith('linux') or sys.platform == 'android':
-        rename = getattr(libc, 'renameat2', None)
-        if rename is not None:
-            rename.argtypes = [C.c_int, C.c_char_p, C.c_int, C.c_char_p, C.c_uint]
-            rename.restype = C.c_int
-            result = rename(-100, os.fsencode(source), -100, os.fsencode(target), 1)
-    elif sys.platform == 'darwin':
-        rename = getattr(libc, 'renamex_np', None)
-        if rename is not None:
-            rename.argtypes = [C.c_char_p, C.c_char_p, C.c_uint]
-            rename.restype = C.c_int
-            result = rename(os.fsencode(source), os.fsencode(target), 0x4)
-    else:
-        rename = None
+    old, new, text, number = os.fsencode(source), os.fsencode(target), C.c_char_p, C.c_uint
+    if sys.platform == 'darwin':
+        name, types, args = 'renamex_np', [text, text, number], (old, new, 0x4)
+    else:  # Linux, Android; no job can start anywhere else
+        name, types, args = 'renameat2', [C.c_int, text, C.c_int, text, number], (-100, old, -100, new, 1)
+    rename = getattr(C.CDLL(None, use_errno=True), name, None)
     if rename is None:
         raise OSError(errno.ENOTSUP, 'Dosya sistemi atomik, uzerine yazmadan yayini desteklemiyor.', str(target))
-    if result:
+    rename.argtypes, rename.restype = types, C.c_int
+    if rename(*args):
         code = C.get_errno() or errno.EIO
         raise OSError(code, os.strerror(code), str(target))
 
 
 def _agent_publish_file(source, target, identity):
-    """Publish a fully flushed private file atomically, without replacing any destination.
+    """Publish a flushed private file under a new name in its folder, never replacing a destination.
 
-    Hard links remain the portable first choice. Filesystems such as FAT/exFAT use
-    their OS's exclusive rename instead. Permission, quota and disk errors do not
-    silently become a second write strategy. Callers retain/clean only their own source.
+    A hard link first; a volume without them (FAT/exFAT) uses the OS's exclusive rename. Permission,
+    quota and disk errors do not become a second write strategy.
     """
-    import errno
     source, target = Path(source), Path(target)
-    _agent_no_links(source)
-    _agent_no_links(target)
-    if source.parent != target.parent:
-        raise ValueError('Atomik yayin ayni klasordeki gecici dosyayi gerektirir.')
-    info = source.lstat()
-    if not stat.S_ISREG(info.st_mode) or identity != (info.st_dev, info.st_ino):
-        raise ValueError('Gecici yayin dosyasi degisti; sonuc yayimlanmadi.')
+
+    def unchanged():
+        _agent_no_links(source)
+        _agent_no_links(target)
+        info = source.lstat()
+        if not stat.S_ISREG(info.st_mode) or identity != (info.st_dev, info.st_ino):
+            raise ValueError('Gecici yayin dosyasi degisti; sonuc yayimlanmadi.')
+
+    unchanged()
     unsupported = {errno.ENOSYS, errno.EINVAL, errno.EPERM, errno.EXDEV,
                    errno.ENOTSUP, getattr(errno, 'EOPNOTSUPP', errno.ENOTSUP)}
     try:
@@ -13290,14 +13032,8 @@ def _agent_publish_file(source, target, identity):
     except (OSError, NotImplementedError) as exc:
         if isinstance(exc, OSError) and exc.errno not in unsupported and getattr(exc, 'winerror', None) not in (1, 50):
             raise
-        # Revalidate after the failed link; both rename variants reject an existing
-        # destination in the operation itself, including one created concurrently.
-        _agent_no_links(source)
-        _agent_no_links(target)
-        info = source.lstat()
-        if identity != (info.st_dev, info.st_ino) or not stat.S_ISREG(info.st_mode):
-            raise ValueError('Gecici yayin dosyasi degisti; sonuc yayimlanmadi.')
-        _agent_rename_noreplace(source, target)
+        unchanged()
+        _agent_rename_noreplace(source, target)  # refuses an existing destination itself
     if os.name != 'nt':
         directory = os.open(target.parent, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
         try:
@@ -13307,11 +13043,7 @@ def _agent_publish_file(source, target, identity):
 
 
 def _agent_create_bytes(path, data):
-    """Publish one complete, durable snapshot without ever replacing an existing name.
-
-    The hard link or OS-exclusive rename is the commit point. If neither is supported,
-    fail closed instead of exposing a partial result.json or replacing another writer.
-    """
+    """Publish one complete, durable snapshot; an existing name is never replaced or half written."""
     path = _agent_no_links(Path(path))
     descriptor, temporary = tempfile.mkstemp(prefix='.ajan-new-', dir=path.parent)
     identity = None
@@ -13324,12 +13056,7 @@ def _agent_create_bytes(path, data):
             os.fsync(handle.fileno())
         _agent_publish_file(temporary, path, identity)
     finally:
-        try:
-            info = Path(temporary).lstat()
-            if identity == (info.st_dev, info.st_ino) and not _agent_reparse(temporary):
-                os.unlink(temporary)
-        except FileNotFoundError:
-            pass
+        _agent_discard(temporary, identity)
 
 
 def _agent_create_json(path, value):
@@ -13393,14 +13120,10 @@ def _agent_download(vault, state, job, url, filename):
         _agent_create_json(registry / (filename + '.json'), result)
         return result
     except BaseException:
-        # Only remove the partial file created here, never an existing/replaced user file.
-        if identity is not None:
-            try:
-                info = path.lstat()
-                if not _agent_reparse(path) and identity == (info.st_dev, info.st_ino):
-                    path.unlink()
-            except OSError:
-                pass
+        try:
+            _agent_discard(path, identity)
+        except OSError:
+            pass
         raise
 
 
@@ -13490,12 +13213,10 @@ def _agent_complete(vault, state, job, status, summary, notes=(), downloads=()):
 
 
 def _agent_source_urls(vault, state, job):
-    """Exact source URLs known without using model-produced host/path/query text.
+    """The URLs this job may fetch: captured, selected at enqueue time, or linked from a page fetched here.
 
-    The captured URL and explicitly selected extras, frozen at enqueue time, are
-    the initial capabilities. Later URLs come only from the deterministic parser
-    of a fetched authorized page, never from tool arguments or live card edits.
-    This bounds overt outbound data; URL choice/timing remains a covert channel.
+    Never from tool arguments or live card edits, so a URL cannot carry note text out; the choice and
+    timing of requests remains a covert channel.
     """
     urls = []
     if job.get('url'):

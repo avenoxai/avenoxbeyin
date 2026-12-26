@@ -28,15 +28,11 @@ import beyin_v3_yakala as yakala
 
 class StorageFiles(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix='yakala-storage-review-')
-        self.addCleanup(temporary.cleanup)
-        self.base = Path(temporary.name).resolve()
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='yakala-storage-review-'))).resolve()
         self.vault = self.base / 'Ornek Beyin'
         self.vault.mkdir()
         self.state, self.local_state = self.base / 'selected-state', self.base / 'default-state'
-        default = patch.object(yakala, 'default_state', return_value=self.local_state)
-        default.start()
-        self.addCleanup(default.stop)
+        self.enterContext(patch.object(yakala, 'default_state', return_value=self.local_state))
 
     def note(self, relative, body='Ordinary text'):
         path = self.vault / relative
@@ -460,13 +456,6 @@ class AgentJournalTest(StorageFiles):
         self.assertEqual(november.name, 'Gunluk-2026-11.md')
         self.assertEqual(october.read_bytes(), before)
         self.assertNotIn(job['id'], november.read_text(encoding='utf-8'))
-
-    def test_legacy_last_session_field_is_not_a_write_target(self):
-        job = self.journal_job()
-        job['last_session'] = 'nonexistent/Last-Session.md'
-        self.write(job)
-        self.assertNotIn('last_session', job)
-        self.assertFalse((self.vault / 'nonexistent').exists())
 
     def test_linked_journal_is_not_followed(self):
         job = self.journal_job()

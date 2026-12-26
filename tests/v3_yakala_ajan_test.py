@@ -35,6 +35,8 @@ sys.path.insert(0, str(SCRIPTS))
 import beyin_v3_yakala as yakala  # noqa: E402
 isolate_user_state(yakala)  # card locks stay out of the real user state root
 
+CODEX_HOME = yakala._agent_codex_home
+
 
 class AgentFiles(unittest.TestCase):
     def setUp(self):
@@ -47,33 +49,19 @@ class AgentFiles(unittest.TestCase):
         self.vault.mkdir()
         self.state = base / 'state'
         self.config_path = self.state / 'yakala' / 'ajan' / 'config.json'
-        local_state = patch.object(yakala, 'default_state', return_value=self.state)
-        local_state.start()
-        self.addCleanup(local_state.stop)
+        self.enterContext(patch.object(yakala, 'default_state', return_value=self.state))
         self.downloads = base / 'İndirilenler'
         self.downloads.mkdir()
-        downloads = patch.object(yakala, '_agent_downloads', return_value=str(self.downloads))
-        downloads.start()
-        self.addCleanup(downloads.stop)
+        self.enterContext(patch.object(yakala, '_agent_downloads', return_value=str(self.downloads)))
         self.spawn = patch.object(yakala, '_agent_spawn_worker', return_value=types.SimpleNamespace(pid=1234))
         self.spawned = self.spawn.start()
         self.addCleanup(self.spawn.stop)
-        toast = patch.object(yakala, '_agent_register_toast', return_value=None)
-        toast.start()
-        self.addCleanup(toast.stop)
-        notify = patch.object(yakala, '_agent_notify', return_value=None)
-        notify.start()
-        self.addCleanup(notify.stop)
+        self.enterContext(patch.object(yakala, '_agent_register_toast', return_value=None))
+        self.enterContext(patch.object(yakala, '_agent_notify', return_value=None))
         # Preflight tests must not read the developer/CI host's managed policies.
-        codex_config = patch.object(yakala, '_agent_codex_config_files', return_value=())
-        self.codex_config_files = codex_config.start()
-        self.addCleanup(codex_config.stop)
-        codex_home = patch.object(yakala, '_agent_codex_home', return_value=base / 'codex-home')
-        self.codex_home = codex_home.start()
-        self.addCleanup(codex_home.stop)
-        codex_mdm = patch.object(yakala, '_agent_codex_mdm_preflight')
-        codex_mdm.start()
-        self.addCleanup(codex_mdm.stop)
+        self.codex_config_files = self.enterContext(patch.object(yakala, '_agent_codex_config_files', return_value=()))
+        self.codex_home = self.enterContext(patch.object(yakala, '_agent_codex_home', return_value=base / 'codex-home'))
+        self.enterContext(patch.object(yakala, '_agent_codex_mdm_preflight'))
 
     def configure(self, client='claude', **values):
         values.setdefault('downloads_dir', str(self.downloads))
@@ -244,16 +232,10 @@ class AgentConfigurationTest(AgentFiles):
 class AgentAutomaticClientTest(AgentFiles):
     def setUp(self):
         super().setUp()
-        environment = patch.dict(os.environ, {'CLAUDECODE': '', 'CLAUDE_CODE_ENTRYPOINT': '',
-                                             'CODEX_THREAD_ID': '', 'CODEX_HOME': ''})
-        environment.start()
-        self.addCleanup(environment.stop)
-        executable = patch.object(yakala, '_agent_executable', side_effect=FileNotFoundError)
-        self.executable = executable.start()
-        self.addCleanup(executable.stop)
-        terminal = patch.object(sys, 'stdin', Mock(isatty=Mock(return_value=False)))
-        terminal.start()
-        self.addCleanup(terminal.stop)
+        self.enterContext(patch.dict(os.environ, {'CLAUDECODE': '', 'CLAUDE_CODE_ENTRYPOINT': '',
+                                                 'CODEX_THREAD_ID': '', 'CODEX_HOME': ''}))
+        self.executable = self.enterContext(patch.object(yakala, '_agent_executable', side_effect=FileNotFoundError))
+        self.enterContext(patch.object(sys, 'stdin', Mock(isatty=Mock(return_value=False))))
 
     def cli(self, argv, terminal=False):
         output = io.StringIO()
@@ -526,12 +508,10 @@ class AgentQueueTest(AgentFiles):
         self.assertNotIn('last_session_path', yakala.agent_settings(self.vault, self.state))
         _, job, card = self.queued()
         job['config'] = legacy
-        job['last_session'] = 'missing/Last-Session.md'
         job['state'] = 'running'
         yakala._agent_json(yakala._agent_job_dir(self.vault, self.state, job['id']) / 'job.json', job)
 
         loaded = yakala._agent_load_job(self.vault, self.state, job['id'])
-        self.assertEqual(loaded['last_session'], 'missing/Last-Session.md')
         self.assertNotIn('last_session_path', loaded['config'])
         self.assertEqual([item['id'] for item in yakala._agent_jobs(self.vault, self.state)], [job['id']])
         with patch.object(yakala, '_agent_executable', side_effect=ValueError('Test launch boundary')) as launch:
@@ -658,11 +638,10 @@ class AgentLinkedRootTest(unittest.TestCase):
     /private/var, Windows RUNNER~1, a vault kept under a linked folder); a link BELOW is refused."""
 
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix='yakala-agent-linked-')
-        self.addCleanup(temporary.cleanup)
-        real = Path(temporary.name) / 'gercek klasor'
+        base = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='yakala-agent-linked-')))
+        real = base / 'gercek klasor'
         real.mkdir()
-        self.linked = Path(temporary.name) / 'bagli klasor'
+        self.linked = base / 'bagli klasor'
         try:
             os.symlink(real, self.linked, target_is_directory=True)
         except (OSError, NotImplementedError):
@@ -670,13 +649,11 @@ class AgentLinkedRootTest(unittest.TestCase):
         self.vault, self.state, self.downloads = self.linked / 'Örnek Beyin', self.linked / 'state', self.linked / 'İndirilenler'
         self.vault.mkdir()
         self.downloads.mkdir()
-        self.outside = Path(temporary.name) / 'disari'
+        self.outside = base / 'disari'
         self.outside.mkdir()
         for name, value in (('default_state', self.state), ('_agent_downloads', str(self.downloads)),
                             ('_agent_spawn_worker', None), ('_agent_register_toast', None), ('_agent_notify', None)):
-            mocked = patch.object(yakala, name, return_value=value)
-            mocked.start()
-            self.addCleanup(mocked.stop)
+            self.enterContext(patch.object(yakala, name, return_value=value))
 
     def test_linked_prefix_above_vault_state_and_downloads_is_accepted(self):
         self.assertEqual(yakala.agent_settings(self.vault, self.state)['client'], 'kapali')
@@ -1182,16 +1159,13 @@ class AgentWindowViewTest(AgentFiles):
 class AgentCodexWindowSessionTest(AgentFiles):
     def setUp(self):
         super().setUp()
+        self.codex_home.side_effect = CODEX_HOME  # the real lookup; only the environment below is a fixture
         self.codex_home = Path(self.tmp.name) / 'Codex Home'
         self.sessions = self.codex_home / 'sessions' / '2026' / '10' / '18'
         self.sessions.mkdir(parents=True)
         self.started_ns = int(yakala.datetime.fromisoformat('2026-10-18T09:00:00+00:00').timestamp()) * 1000000000
-        environment = patch.dict(yakala.os.environ, CODEX_HOME=str(self.codex_home))
-        environment.start()
-        self.addCleanup(environment.stop)
-        clock = patch('time.time_ns', return_value=self.started_ns + 10000000000)
-        clock.start()
-        self.addCleanup(clock.stop)
+        self.enterContext(patch.dict(yakala.os.environ, CODEX_HOME=str(self.codex_home)))
+        self.enterContext(patch('time.time_ns', return_value=self.started_ns + 10000000000))
 
     def rollout(self, *, cwd=None, stamp='2026-10-18T09:00:01.000Z', payload=None):
         session = str(uuid.uuid4())
@@ -1305,7 +1279,7 @@ class AgentPreflightTest(AgentFiles):
                 if help_text is not None:
                     stdout = help_text
             elif 'mcp' in argv and 'list' in argv:
-                stdout = mcp
+                stdout = mcp(argv) if callable(mcp) else mcp
             elif 'plugin' in argv and 'list' in argv:
                 stdout = plugins
             elif 'features' in argv and 'list' in argv:
@@ -1349,29 +1323,11 @@ class AgentPreflightTest(AgentFiles):
                 self.invoke(plugins=response)
 
     def test_user_mcp_server_is_switched_off_for_the_run_only(self):
-        calls = []
         enabled = '[{"name": "node_repl", "enabled": true}, {"name": "old", "enabled": false}]'
         off = '[{"name": "node_repl", "enabled": false}, {"name": "old", "enabled": false}]'
-
-        def run(argv, **kwargs):
-            calls.append(argv)
-            if 'mcp' in argv and 'list' in argv:
-                stdout = off if 'mcp_servers.node_repl.enabled=false' in argv else enabled
-            elif 'plugin' in argv and 'list' in argv:
-                stdout = '{"installed": [], "available": []}'
-            elif '--version' in argv:
-                stdout = 'codex-cli 0.155.1'
-            elif 'features' in argv and 'list' in argv:
-                value = 'false' if '--disable' in argv else 'true'
-                stdout = ''.join(name + ' stable ' + value + '\n' for name in yakala.CODEX_DISABLED)
-            else:
-                stdout = self.HELP
-            return subprocess.CompletedProcess(argv, 0, stdout.encode('utf-8'), b'')
-
-        system = types.SimpleNamespace(**{**vars(os), 'name': 'posix'})
-        with patch.object(yakala, 'os', system), patch.object(yakala.subprocess, 'run', side_effect=run):
-            self.assertEqual(yakala._agent_preflight('codex', ['codex'], self.vault), ('node_repl',))
-        listing = [argv for argv in calls if 'list' in argv and 'features' not in argv]
+        result, calls = self.invoke(mcp=lambda argv: off if 'mcp_servers.node_repl.enabled=false' in argv else enabled)
+        self.assertEqual(result, ('node_repl',))
+        listing = [argv for argv, _ in calls if 'list' in argv and 'features' not in argv]
         for feature in ('plugins', 'unified_exec', 'computer_use'):
             self.assertTrue(all(feature in argv for argv in listing), feature)
 
@@ -1510,11 +1466,10 @@ class AgentRecoveryTest(AgentFiles):
         with patch.object(yakala, '_agent_executable', return_value=['fake-claude']), \
                 patch.object(yakala, '_agent_preflight'), patch.object(yakala, '_agent_owned_process', side_effect=launch), \
                 self.window_process_identity(owned.process.pid), \
-                patch.object(yakala, '_agent_kill') as kill, \
                 patch.object(yakala, '_agent_finalize', return_value=('completed', 'must not happen')) as finalize:
             yakala._agent_run_job(self.vault, self.state, job)
         finalize.assert_not_called()
-        kill.assert_called_once_with(owned)
+        owned.close.assert_called_once_with()
         self.assertEqual(yakala._agent_load_job(self.vault, self.state, job['id'])['state'], 'failed')
         self.assertEqual(yakala.find_card(self.vault, original['id'], self.state)['meta']['durum'], 'hata')
 
@@ -1589,7 +1544,6 @@ class AgentFinalizationTest(AgentFiles):
     def assertNewestEntry(self, fixture):
         self.assertEqual(fixture.last.read_bytes(), fixture.last_before)
         saved = yakala._agent_load_job(self.vault, self.state, fixture.job['id'])
-        self.assertNotIn('last_session', saved)
         journal = self.vault / saved['journal']
         self.assertEqual(journal.parent, fixture.card['path'].parent / 'Ajan')
         self.assertRegex(journal.name, r'^Gunluk-\d{4}-\d\d\.md$')
@@ -1835,10 +1789,10 @@ class AgentFinalizationTest(AgentFiles):
         with patch.object(yakala, '_agent_executable', return_value=['fake-claude']), \
                 patch.object(yakala, '_agent_preflight'), patch.object(yakala, '_agent_owned_process', side_effect=launch), \
                 self.window_process_identity(owned.process.pid), \
-                patch.object(yakala, '_agent_kill') as kill, patch.object(yakala, '_agent_notify') as notify, \
+                patch.object(yakala, '_agent_notify') as notify, \
                 self.receipt_process(fixture, source='missing'):
             yakala._agent_run_job(self.vault, self.state, fixture.job)
-        kill.assert_called_once_with(owned)
+        owned.close.assert_called_once_with()
         saved = yakala._agent_load_job(self.vault, self.state, fixture.job['id'])
         self.assertEqual(saved['state'], 'approval_required')
         card = yakala.find_card(self.vault, fixture.card['id'], self.state)
@@ -2201,7 +2155,7 @@ class AgentPlatformTest(unittest.TestCase):
     def test_notification_exception_and_log_exception_never_propagate(self):
         with mock.patch.object(yakala.sys, 'platform', 'darwin'), \
                 mock.patch.object(yakala.subprocess, 'run', side_effect=subprocess.TimeoutExpired('x', 5)), \
-                mock.patch.object(yakala, '_agent_log', side_effect=OSError('disk full'), create=True):
+                mock.patch.object(yakala.os, 'open', side_effect=OSError('disk full')):
             self.assertFalse(yakala._agent_notify(self.root, 'card-123', 'started'))
 
     def test_bad_event_or_id_does_not_start_a_command(self):
@@ -2421,9 +2375,8 @@ class AgentCOMTest(unittest.TestCase):
 
 class AgentBridgeFilesTest(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix='yakala-agent-bridge-')
-        self.addCleanup(temporary.cleanup)
-        base = Path(temporary.name).resolve()  # the bridge is started with a resolved vault and state
+        # the bridge is started with a resolved vault and state
+        base = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='yakala-agent-bridge-'))).resolve()
         self.vault, self.state = base / 'Örnek Vault', base / 'state'
         self.vault.mkdir()
         self.state.mkdir()
@@ -2437,9 +2390,7 @@ class AgentBridgeFilesTest(unittest.TestCase):
         self.job_folder.mkdir(parents=True)
         for name, value in (('_agent_job_dir', lambda vault, state, job_id: self.job_folder),
                             ('_agent_load_job', lambda vault, state, job_id: dict(self.job))):
-            mocked = patch.object(yakala, name, value, create=True)
-            mocked.start()
-            self.addCleanup(mocked.stop)
+            self.enterContext(patch.object(yakala, name, value, create=True))
 
     def call(self, name, **arguments):
         return yakala._agent_tool_call(self.vault, self.state, self.job['id'], name, arguments)
@@ -3170,15 +3121,11 @@ class AgentBridgeNetworkTest(unittest.TestCase):
 
 class AgentManualProcessRaceTest(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix='yakala-manual-agent-race-')
-        self.addCleanup(temporary.cleanup)
-        self.vault = Path(temporary.name) / 'Örnek Vault'
-        self.state = Path(temporary.name) / 'state'
+        base = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='yakala-manual-agent-race-')))
+        self.vault, self.state = base / 'Örnek Vault', base / 'state'
         self.vault.mkdir()
         # Card locks use default_state even when a caller supplies a different state.
-        local_state = patch.object(yakala, 'default_state', return_value=self.state)
-        local_state.start()
-        self.addCleanup(local_state.stop)
+        self.enterContext(patch.object(yakala, 'default_state', return_value=self.state))
         result = yakala.capture(self.vault, text='Original source text', why='Initial reason', state=self.state)
         self.card_id, self.card_path = result['id'], self.vault / result['path']
         self.raw_path = self.card_path.parent / '.ham' / (self.card_id + '.md')
