@@ -48,6 +48,7 @@ class EmbeddingIndex:
         self.model_dir = Path(model_dir).resolve() if model_dir else MODELS[model][0]
         self.python = Path(python) if python else path("e5_python")
         self._process = None
+        self._reader = None
         self._lock = threading.Lock()
         self._closed = False
 
@@ -61,6 +62,8 @@ class EmbeddingIndex:
         try:
             for line in stream:
                 responses.put(line)
+        except (OSError, ValueError):
+            pass
         finally:
             responses.put(None)
 
@@ -77,21 +80,35 @@ class EmbeddingIndex:
         except OSError as exc:
             raise EmbeddingError(f"Worker startup failed ({type(exc).__name__})") from exc
         self._responses = queue.Queue()
-        threading.Thread(target=self._read_stdout, args=(self._process.stdout, self._responses),
-                         daemon=True).start()
+        self._reader = threading.Thread(
+            target=self._read_stdout, args=(self._process.stdout, self._responses), daemon=True
+        )
+        self._reader.start()
 
     def _stop(self):
         if self._process is None:
             return
         process, self._process = self._process, None
+        reader, self._reader = self._reader, None
         try:
             process.stdin.close()
+        except (OSError, ValueError):
+            pass
+        try:
             process.wait(timeout=3)
         except subprocess.TimeoutExpired:
             process.kill()
-            process.wait()
-        finally:
-            process.stdout.close()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+        if reader is not None:
+            reader.join(timeout=5)
+        if reader is None or not reader.is_alive():
+            try:
+                process.stdout.close()
+            except (OSError, ValueError):
+                pass
 
     def close(self):
         with self._lock:
