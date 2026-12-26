@@ -15,7 +15,7 @@ from v3_package_helpers import inherited_env
 SCRIPT = Path(__file__).resolve().parents[1] / "extras/ruya/research/evaluate.py"
 
 
-def report(home):
+def report(home, retry=False):
     # The first two opportunities were recorded at UTC+02. The reader defaults to UTC+03.
     start = datetime.fromisoformat("2024-03-28T23:30:00+02:00").timestamp()
     end = start + 7 * 86400
@@ -35,6 +35,13 @@ def report(home):
             db.execute("INSERT INTO runs VALUES(?,?,?,?,?,?)", (key, day, at, at + 5, "ok", "{}"))
             db.execute("INSERT INTO events VALUES(?,?,?,?)", (at + 1, key, "model", '{"input_tokens": 10}'))
 
+        if retry:
+            # Historical schedules may have more than one entry in today's interval.
+            at = start + 3600
+            db.execute("INSERT INTO runs VALUES(?,?,?,?,?,?)",
+                       ("d" * 16, "2024-03-29", at, at + 5, "error", "{}"))
+            db.execute("INSERT INTO events VALUES(?,?,?,?)", (at + 1, "d" * 16, "model", '{"input_tokens": 7}'))
+
     result = subprocess.run(
         [sys.executable, "-B", str(SCRIPT), "--home", str(home)],
         env=inherited_env(RUYA_CONFIG=str(home / "absent.json")), cwd=home,
@@ -45,6 +52,13 @@ def report(home):
 
 
 class RuyaEvaluateSlotsTest(unittest.TestCase):
+    def test_multiple_records_in_one_interval_keep_costs_and_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = report(Path(tmp).resolve(), retry=True)
+        self.assertEqual(data["slots"], {"ok": 3, "missing": 1})
+        self.assertEqual([row["run"] for row in data["runs"]], [letter * 16 for letter in "adbc"])
+        self.assertEqual(data["cost"]["provider_tokens"]["astra"]["input_tokens"], 37)
+
     def test_offset_change_keeps_completed_runs_and_costs(self):
         with tempfile.TemporaryDirectory() as tmp:
             data = report(Path(tmp).resolve())

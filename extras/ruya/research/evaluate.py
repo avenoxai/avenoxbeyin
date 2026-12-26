@@ -268,18 +268,24 @@ def evaluate(home, *, now=None):
         cutoff = min(now, end)
         interval = interval_seconds(connection)
         # Match trial.claim's elapsed intervals. The UTC offset used to write runs.day may have changed.
-        by_slot = {int((row["started"] - start) // interval): row for row in connection.execute(
-            "SELECT id,started,ended,status,summary FROM runs WHERE started>=? AND started<? AND started<=?",
-            (start, end, cutoff)) if _id(row["id"])}
+        by_slot = {}
+        for row in connection.execute(
+                "SELECT id,started,ended,status,summary FROM runs WHERE started>=? AND started<? AND started<=? "
+                "ORDER BY started,id", (start, end, cutoff)):
+            if _id(row["id"]):
+                slot = int((row["started"] - start) // interval)
+                by_slot.setdefault(slot, []).append(row)
         reports, calendar = [], []
         for number in range((WEEK + interval - 1) // interval):
             scheduled = start + number * interval
             day = slot_key(start, number, interval)
-            if (row := by_slot.get(number)) is not None:
+            attempts = by_slot.get(number, ())
+            for row in attempts:
                 events = [(e["event"], _json(e["data"])) for e in connection.execute(
                     "SELECT event,data FROM events WHERE run=? AND at<=? ORDER BY at", (row["id"], cutoff))]
                 reports.append(_day(home / row["id"], row, events, day))
-                state = _label(row["status"], RUN_STATUS)
+            if attempts:
+                state = "ok" if any(r["status"] == "ok" for r in attempts) else _label(attempts[-1]["status"], RUN_STATUS)
             elif min(scheduled + interval, end) <= now:
                 state = "missing"
             elif scheduled <= now:
