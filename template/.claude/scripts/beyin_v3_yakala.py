@@ -7603,7 +7603,7 @@ def repair_mojibake(text):
     """UTF-8 bytes that a tool decoded as Mac Roman or cp1252 ('pahalƒ±' for 'pahalı'); else unchanged."""
     if not text or text.isascii():
         return text
-    for codec in ('mac_roman', 'cp1252'):
+    for codec in ('cp1252', 'mac_roman'):
         try:
             fixed = text.encode(codec).decode('utf-8')
         except (UnicodeEncodeError, UnicodeDecodeError):

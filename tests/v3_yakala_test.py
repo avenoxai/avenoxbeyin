@@ -920,6 +920,11 @@ class YakalaUnitTest(unittest.TestCase):
         self.assertEqual(yakala.repair_mojibake(good.encode('utf-8').decode('mac_roman')), good)
         self.assertEqual(yakala.repair_mojibake('pahalı şey'.encode('utf-8').decode('cp1252')),
                          'pahalı şey')  # same corrupted input, generated without broken source text
+        for word in ('Köln', 'café', 'façade', 'señor', 'São Paulo'):
+            with self.subTest(cp1252=word):
+                self.assertEqual(yakala.repair_mojibake(word.encode('utf-8').decode('cp1252')), word)
+            with self.subTest(mac_roman=word):
+                self.assertEqual(yakala.repair_mojibake(word.encode('utf-8').decode('mac_roman')), word)
         for text in ('Müşteri Şifre Arşiv', 'café', 'plain'):
             self.assertEqual(yakala.repair_mojibake(text), text)
 
