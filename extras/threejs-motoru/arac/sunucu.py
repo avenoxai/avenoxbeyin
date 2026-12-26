@@ -77,10 +77,14 @@ class Sessiz(SimpleHTTPRequestHandler):
 
     def _yol_uygun(self, yol):
         """Nokta ile başlayan parça yok ve gerçek yol kökün içinde."""
-        goreli = os.path.relpath(yol, self.directory)
-        if any(parca.startswith(".") for parca in Path(goreli).parts):
+        gercek_yol = os.path.realpath(yol)
+        gercek_kok = os.path.realpath(self.directory)
+        if not _icinde(gercek_yol, gercek_kok):
             return False
-        return _icinde(os.path.realpath(yol), os.path.realpath(self.directory))
+        for goreli in (os.path.relpath(yol, self.directory), os.path.relpath(gercek_yol, gercek_kok)):
+            if any(parca.startswith(".") for parca in Path(goreli).parts):
+                return False
+        return True
 
     def send_head(self):
         if not self._host_uygun():
