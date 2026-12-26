@@ -1189,7 +1189,10 @@ def _latest_receipts(db):
     for (payload,) in db.execute('SELECT payload FROM receipts'):
         try:
             receipt = json.loads(payload)
-            created = datetime.fromisoformat(receipt['created_at']).timestamp()
+            stamp = _receipt_instant(receipt['created_at'])
+            if stamp is None:
+                continue
+            created = stamp.timestamp()
         except (KeyError, TypeError, ValueError, OverflowError, OSError):
             continue
         harness, session = receipt.get('harness'), receipt.get('session')
@@ -2222,7 +2225,10 @@ def knowledge_freshness(vault, db, now=None):
     for (payload,) in receipts:
         try:
             receipt = json.loads(payload)
-            created = datetime.fromisoformat(receipt['created_at']).timestamp()
+            stamp = _receipt_instant(receipt['created_at'])
+            if stamp is None:
+                continue
+            created = stamp.timestamp()
         except (KeyError, TypeError, ValueError, OverflowError, OSError):
             continue
         total_receipts += 1
