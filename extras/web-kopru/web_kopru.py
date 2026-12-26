@@ -510,22 +510,40 @@ def _is_local_only(rel_posix: str, policy: dict[str, list[str]] | None, jev_mod:
     return False
 
 
-def _find_companion_dir(vault: Path) -> tuple[Path | None, str | None]:
-    preferred = vault / "🔮 850-Companion"
-    if _is_link_or_junction(preferred):
-        return None, "companion_symlink"
-    if preferred.is_dir():
-        return preferred, None
-    matches = [
-        c
-        for c in sorted(vault.iterdir())
-        if not _is_link_or_junction(c) and c.is_dir() and "850-Companion" in c.name
-    ]
-    if len(matches) == 1:
-        return matches[0], None
-    if len(matches) > 1:
+def _find_companion_dir(vault: Path, companion_mod: ModuleType | None = None) -> tuple[Path | None, str | None]:
+    """Çekirdeğin companion keşfiyle uyumlu: arşivleri atlar, bağlantıları reddeder, belirsizliği bildirir."""
+    if companion_mod is not None and callable(getattr(companion_mod, "enabled", None)):
+        try:
+            if not companion_mod.enabled(vault):
+                return None, None
+        except Exception:
+            return None, None
+    preferred_name = getattr(companion_mod, "DEFAULT_DIRECTORY", "🔮 850-Companion")
+    archive_re = re.compile(r"(?i)(archive|arşiv|arsiv)")
+    named: list[Path] = []
+    candidates: list[Path] = []
+    try:
+        children = sorted(vault.iterdir())
+    except OSError:
+        return None, None
+    for entry in children:
+        if entry.name.startswith(".") or archive_re.search(entry.name):
+            continue
+        is_named = entry.name == preferred_name or entry.name.casefold().endswith(("companion", "echo"))
+        if _is_link_or_junction(entry):
+            if is_named:
+                return None, "companion_symlink"
+            continue
+        if not entry.is_dir():
+            continue
+        if is_named:
+            named.append(entry)
+        elif any((entry / doc).is_file() for doc in ("Core.md", "Soul.md")):
+            candidates.append(entry)
+    chosen = named or candidates
+    if len(chosen) > 1:
         return None, "ambiguous_companion"
-    return None, None
+    return (chosen[0], None) if chosen else (None, None)
 
 
 def _homepage_sources_allowed(
@@ -827,7 +845,7 @@ def cmd_ozet(args: argparse.Namespace) -> int:
     skipped: list[dict[str, str]] = []
     budget = [0]
 
-    companion, comp_err = _find_companion_dir(vault)
+    companion, comp_err = _find_companion_dir(vault, core.get("beyin_v3_companion"))
     if comp_err:
         print(json.dumps({"status": "error", "error": comp_err}, ensure_ascii=False))
         return 1
@@ -1265,7 +1283,7 @@ def cmd_kontrol(args: argparse.Namespace) -> int:
     vault = Path(os.path.expanduser(args.vault))
     vault_ok = (not _is_link_or_junction(vault)) and vault.is_dir()
     core, core_err = _load_core_modules(vault) if vault_ok else (None, "invalid_vault")
-    companion, comp_err = _find_companion_dir(vault) if vault_ok else (None, "invalid_vault")
+    companion, comp_err = _find_companion_dir(vault, core.get("beyin_v3_companion") if core else None) if vault_ok else (None, "invalid_vault")
 
     policy_status = "unknown"
     policy_ok = False
