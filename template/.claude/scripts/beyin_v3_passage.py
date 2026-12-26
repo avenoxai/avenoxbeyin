@@ -1013,6 +1013,20 @@ class Index:
                 numbers.update(part)
         return self._ordered(self._tokens_of(numbers), range(len(self.passages)))
 
+    def bodies(self, idf):
+        """Record ids by BM25 of the words in `idf` over whole notes, without title and headings. Blocks are counted, not words."""
+        from beyin_v3 import MemoryStore
+        k1, b = MemoryStore.BM25_K1, MemoryStore.BM25_B
+        scores, average = Counter(), sum(len(record["text"]) for record in self.records) / self.sources
+        for word, weight in idf.items():
+            _check_deadline()
+            held = Counter(self._stored[number >> index_store.BLOCK_BITS] for number in self._postings.get(word, ((),))[0])
+            held.update(place[0] for place, passage, head_only in zip(self._places, self.passages, self.head_only)
+                        if f" {word} " in passage[4] and f" {word} " not in head_only)
+            for position, count in held.items():
+                scores[position] += weight * count / (count + k1 * (1 - b + b * len(self.records[position]["text"]) / average))
+        return [self.records[position]["id"] for position, _score in scores.most_common()]
+
     def passage(self, reference):
         """The passage behind a reference; the same object on every call."""
         if reference < 0:
@@ -1295,6 +1309,12 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
     ranked = [(rank + 10.0 * names.get(key, 0), passage) for key, (rank, passage) in best.items()]
     ranked.sort(key=lambda item: (item[0], item[1][0]["id"] in due_ids,
                                   item[1][0].get("updated_at", ""), item[1][0]["id"]), reverse=True)
+    if (ranked and len(details) > COVERAGE_CAP and min_shared == MIN_SHARED and max(matches.values(), default=0) < COVERAGE_CAP
+            and not (named or dotted_names or any(names.values()))):
+        # A few stray words of a longer request: one of the best passages must stand in a note that speaks of it as a whole.
+        bodies = index.bodies(source_idf)
+        if len(bodies) >= 3 and not {passage[0]["id"] for _rank, passage in ranked[:3]}.intersection(bodies[:3]):
+            return []
     ranked = ranked[:limit]
     if not with_runner_up:
         return ranked
