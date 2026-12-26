@@ -204,6 +204,13 @@ class PassageContextTest(Vault):
         self.assertIn('a-due', context.wider)
         self.assertLessEqual(context['used_chars'], 5000)
 
+    def test_a_word_beside_its_own_root_counts_once(self):
+        self.ingest('both', '# Ölçüm\n\nBoyum yazılı, boy tablosu ektedir.\n', 'notes/both.md')
+        for index in range(3):
+            self.ingest('boy%d' % index, '# Kayıt %d\n\nBoy tablosu.\n' % index, 'notes/boy%d.md' % index)
+        self.ingest('answer', '# Zirkon\n\nZirkon ile boy ilişkisi.\n', 'notes/answer.md')
+        self.assertEqual(self.sources('zirkon boyum'), ['notes/answer.md'])
+
     def test_a_second_passage_never_cuts_a_lower_source_short(self):
         filler = 'Satır satır kayıt tutulur, sütunlar sabit kalır. ' * 12
         for index in range(5):

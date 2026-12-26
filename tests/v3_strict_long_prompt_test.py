@@ -4,6 +4,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
@@ -65,6 +66,34 @@ class LongPromptTest(unittest.TestCase):
         # many terms but still a typed prompt (under both limits): no reduction, common words still count
         typed = " ".join(COMMON[:40])
         self.assertEqual(len(self.ids(typed)), 5)
+
+    def test_a_longer_typed_prompt_costs_no_more_work_per_passage(self):
+        # #1534: every word of a 70-120 word prompt was looked for, and weighed anew, in every passage of a large vault.
+        import beyin_v3_passage as passage
+        read, candidates = [], passage.Index.candidates
+
+        class Text(str):
+            def __contains__(self, word):
+                read.append(word)
+                return super().__contains__(word)
+
+        class Counts(dict):
+            def get(self, *args):
+                read.append(args[0])
+                return super().get(*args)
+
+        def counted(index, *args):
+            found = [(reference, Text(tokens)) for reference, tokens in candidates(index, *args)]
+            index.block_df, index.source_df = Counts(index.block_df), Counts(index.source_df)
+            return found
+
+        work = []
+        for words in (10, 50):
+            read.clear()
+            with patch.object(passage.Index, "candidates", counted):
+                self.assertEqual(len(self.ids(" ".join(COMMON[:words]))), 5)
+            work.append(len(read))
+        self.assertEqual(work[0], work[1])
 
 
 if __name__ == "__main__":
