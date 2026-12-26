@@ -1349,9 +1349,9 @@ def vault_rebind(vault, state, manifest, allowed):
 
 
 def _attach_bound_logs(connection, state):
-    """Attach every existing regular file bound to this index and vault (the write log and the
-    session goals) to the rebind transaction; never create a missing one. Returns their aliases
-    and the names of files whose log_binding table cannot hold a binding (left as they are)."""
+    """Attach the existing files bound to this index and vault: the write log and the session goals.
+    Returns the aliases of those with a binding, and the names of the files whose log_binding table
+    cannot hold one (left as they are)."""
     writelog = load_module("beyin_install_writelog", ENGINE / "beyin_v3_writelog.py")
     generation = connection.execute("SELECT value FROM metadata WHERE key='write_log_generation'").fetchone()
     bound = [("observations", writelog.log_path(state, generation[0] if generation else None))]
@@ -1369,12 +1369,29 @@ def _attach_bound_logs(connection, state):
                 continue  # A damaged optional log stays unavailable after the move.
             raise
         columns = {row[1] for row in connection.execute("PRAGMA " + alias + ".table_info(log_binding)")}
-        if columns and not {"key", "value"} <= columns:
-            connection.execute("DETACH DATABASE " + alias)
-            unusable.append(log.name)
+        if {"key", "value"} <= columns:
+            attached.append(alias)
             continue
-        attached.append(alias)
+        connection.execute("DETACH DATABASE " + alias)
+        if columns:
+            unusable.append(log.name)
     return attached, unusable
+
+
+@contextmanager
+def _bound_index(state):
+    """The index and the logs bound to it, open for one write transaction."""
+    uri = (state / "memory.sqlite3").resolve().as_uri() + "?mode=rw"
+    with closing(sqlite3.connect(uri, uri=True, timeout=10, isolation_level=None)) as connection:
+        try:
+            attached, unusable = _attach_bound_logs(connection, state)
+            connection.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            if getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise ValueError("runtime/updater busy; retry after active work finishes") from exc
+            raise
+        yield connection, attached, unusable
+        connection.execute("COMMIT")
 
 
 def rebind_index(state, old, vault):
@@ -1382,7 +1399,6 @@ def rebind_index(state, old, vault):
 
     The writer lock is taken first, so the copy and the change see the same database; a second
     connection makes the copy, since a backup read through the locking connection never ends."""
-    database = state / "memory.sqlite3"
     index = 0
     while True:
         backup = state / ("memory-before-rebind" + ("." + str(index) if index else "") + ".sqlite3")
@@ -1391,30 +1407,20 @@ def rebind_index(state, old, vault):
             break
         except FileExistsError:
             index += 1  # an earlier rebind's copy stays the user's
-    uri = database.resolve().as_uri() + "?mode=rw"
     try:
-        with closing(sqlite3.connect(uri, uri=True, timeout=10, isolation_level=None)) as connection:
-            try:
-                attached, unusable = _attach_bound_logs(connection, state)
-                connection.execute("BEGIN IMMEDIATE")
-            except sqlite3.OperationalError as exc:
-                if getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-                    raise ValueError("runtime/updater busy; retry after active work finishes") from exc
-                raise
+        with _bound_index(state) as (connection, attached, unusable):
             row = connection.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
             if not row or row[0] != old:
                 raise ValueError("vault binding changed during rebind; rerun the installer")
-            with closing(sqlite3.connect(database, timeout=10)) as reader, closing(sqlite3.connect(backup)) as target:
+            with closing(sqlite3.connect(state / "memory.sqlite3", timeout=10)) as reader, \
+                    closing(sqlite3.connect(backup)) as target:
                 reader.backup(target)
             for alias in attached:
-                if connection.execute("SELECT 1 FROM " + alias + ".sqlite_master "
-                                      "WHERE type='table' AND name='log_binding'").fetchone():
-                    # Every binding moves under the same transaction; a different or older log is never adopted.
-                    connection.execute("UPDATE " + alias + ".log_binding SET value=? WHERE key='vault_root' AND value=? "
-                                       "AND (SELECT value FROM " + alias + ".log_binding WHERE key='index_id') = "
-                                       "(SELECT value FROM main.metadata WHERE key='index_id')", (str(vault), old))
+                # Every binding moves under the same transaction; a different or older log is never adopted.
+                connection.execute("UPDATE " + alias + ".log_binding SET value=? WHERE key='vault_root' AND value=? "
+                                   "AND (SELECT value FROM " + alias + ".log_binding WHERE key='index_id') = "
+                                   "(SELECT value FROM main.metadata WHERE key='index_id')", (str(vault), old))
             connection.execute("UPDATE metadata SET value=? WHERE key='vault_root'", (str(vault),))
-            connection.execute("COMMIT")
     except BaseException:
         # Closing the connection rolled back the uncommitted bindings.
         backup.unlink(missing_ok=True)
@@ -1446,34 +1452,21 @@ def repair_bound_logs(state, vault):
     rebind left on the old path. Only a root that a saved pre-rebind copy of this same index
     recorded is replaced, so a log of another vault or index is never adopted. Returns the
     names of the repaired files."""
-    database = state / "memory.sqlite3"
     proven = former_vaults(state)
-    if not proven or not database.is_file():
+    if not proven or not (state / "memory.sqlite3").is_file():
         return []
     repaired = []
-    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=rw", uri=True, timeout=10,
-                                 isolation_level=None)) as connection:
-        try:
-            attached, _ = _attach_bound_logs(connection, state)
-            connection.execute("BEGIN IMMEDIATE")
-        except sqlite3.OperationalError as exc:
-            if getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-                raise ValueError("runtime/updater busy; retry after active work finishes") from exc
-            raise
+    with _bound_index(state) as (connection, attached, _):
         main = dict(connection.execute("SELECT key, value FROM metadata WHERE key IN ('vault_root', 'index_id')"))
         if main.get("vault_root") != str(vault):
             return []
         names = {"observations": "write log", "goals": "session goals"}
         for alias in attached:
-            if not connection.execute("SELECT 1 FROM " + alias + ".sqlite_master "
-                                      "WHERE type='table' AND name='log_binding'").fetchone():
-                continue
             found = dict(connection.execute("SELECT key, value FROM " + alias + ".log_binding"))
             if (found.get("index_id") == main.get("index_id") and found.get("vault_root") != str(vault)
                     and (found.get("vault_root"), main.get("index_id")) in proven):
                 connection.execute("UPDATE " + alias + ".log_binding SET value=? WHERE key='vault_root'", (str(vault),))
                 repaired.append(names[alias])
-        connection.execute("COMMIT")
     return repaired
 
 
