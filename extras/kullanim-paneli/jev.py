@@ -64,6 +64,11 @@ def read_calls(state):
     return calls
 
 
+def _nonneg_num(value):
+    num = _num(value)
+    return num if num is not None and num >= 0 else None
+
+
 def _read_status(state_path):
     """Salt okunur Jev durum özeti; env_file veya ortam değişkeni kimliklerine asla bakmaz."""
     disabled = (state_path / 'jev.disabled').exists() or os.environ.get('BEYIN_JEV_DISABLE') == '1'
@@ -90,7 +95,7 @@ def _read_status(state_path):
         }
     saved_mode = raw.get('mode') if raw.get('mode') in ('off', 'shadow', 'on') else DEFAULT_MODE
     provider = raw.get('provider')
-    provider = provider if isinstance(provider, str) and provider.strip() else DEFAULT_PROVIDER
+    provider = provider.strip().lower() if isinstance(provider, str) and provider.strip() else DEFAULT_PROVIDER
     mode = 'shadow' if provider in SHADOW_ONLY_PROVIDERS and saved_mode == 'on' else saved_mode
     if disabled:
         mode = 'off'
@@ -167,9 +172,9 @@ def _bucket():
 
 def _fill(row, c):
     row['cagri'] += 1
-    row['input_token'] += _num(c.get('input_tokens')) or 0
-    row['output_token'] += _num(c.get('output_tokens')) or 0
-    lat = _num(c.get('latency_ms'))
+    row['input_token'] += _nonneg_num(c.get('input_tokens')) or 0
+    row['output_token'] += _nonneg_num(c.get('output_tokens')) or 0
+    lat = _nonneg_num(c.get('latency_ms'))
     if lat is not None:
         row['gecikme'].append(lat)
 
@@ -212,7 +217,7 @@ def summary(state, cli=None, days=DAYS, now=None, day=None, hour=None, price_pat
     for c in sel:
         _fill(by_purpose.setdefault(str(c.get('purpose') or '?'), _bucket()), c)
     amac_tablo = sorted(({'amac': k, **_finish(v, price)} for k, v in by_purpose.items()), key=lambda x: -x['cagri'])
-    latencies = [_num(c.get('latency_ms')) for c in sel if _num(c.get('latency_ms')) is not None]
+    latencies = [_nonneg_num(c.get('latency_ms')) for c in sel if _nonneg_num(c.get('latency_ms')) is not None]
     codes = {}
     for c in sel:
         if c.get('code'):
@@ -220,12 +225,12 @@ def summary(state, cli=None, days=DAYS, now=None, day=None, hour=None, price_pat
     n = len(sel)
     degraded = sum(1 for c in sel if c.get('degraded'))
     hits = sum(1 for c in sel if c.get('cache_hit'))
-    inp = sum(_num(c.get('input_tokens')) or 0 for c in sel)
-    out = sum(_num(c.get('output_tokens')) or 0 for c in sel)
+    inp = sum(_nonneg_num(c.get('input_tokens')) or 0 for c in sel)
+    out = sum(_nonneg_num(c.get('output_tokens')) or 0 for c in sel)
     son = []
     for c in sorted(sel, key=lambda x: -x['at'])[:100]:
-        ci, co = _num(c.get('input_tokens')) or 0, _num(c.get('output_tokens')) or 0
-        son.append({'at': c['at'], 'amac': str(c.get('purpose') or '?'), 'mod': c.get('mode'), 'gecikme_ms': _num(c.get('latency_ms')),
+        ci, co = _nonneg_num(c.get('input_tokens')) or 0, _nonneg_num(c.get('output_tokens')) or 0
+        son.append({'at': c['at'], 'amac': str(c.get('purpose') or '?'), 'mod': c.get('mode'), 'gecikme_ms': _nonneg_num(c.get('latency_ms')),
                     'input_token': ci, 'output_token': co, 'usd': _cost(ci, co, price), 'degraded': bool(c.get('degraded')),
                     'cache_hit': bool(c.get('cache_hit')), 'kod': c.get('code')})
     return {
