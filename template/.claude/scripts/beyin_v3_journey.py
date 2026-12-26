@@ -538,7 +538,7 @@ def collect_journey(
             rel = source.replace('\\', '/')
             if rel in seen_sources:
                 continue
-            if rel in _NON_CONTENT_NOTES or is_receipt_view_source(rel, proven=True):
+            if rel in _NON_CONTENT_NOTES or is_receipt_view_source(rel):
                 continue
             if _is_companion_structural(rel, comp_dirs):
                 continue

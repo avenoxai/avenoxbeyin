@@ -576,6 +576,27 @@ class JourneyMonthlyCountsTest(unittest.TestCase):
         self.assertEqual(closed, {'2026-10': 1, '2026-11': 2})
         self.assertEqual(payload['omitted']['undated']['closed_threads'], 1)
 
+    def test_a_daily_note_of_the_user_counts_and_a_receipt_view_does_not(self):
+        _, vault, _, env = self._make_vault()
+
+        def counts():
+            self.assertEqual(self._run_entry(vault, ['sync'], env).returncode, 0)
+            payload = json.loads(self._run_entry(vault, ['journey'], env).stdout)
+            return payload['totals']['notes'], payload['omitted']['undated']['notes'], payload['totals']['receipts']
+
+        self.assertEqual(self._run_entry(vault, ['preferences', '--daily-layout', 'flat'], env).returncode, 0)
+        dated, undated, receipts = counts()
+        (vault / 'daily').mkdir(exist_ok=True)
+        (vault / 'daily/2026-08-10.md').write_text('---\ncreated: 2026-08-10\n---\nAğustos günlüğü.\n', encoding='utf-8')
+        (vault / 'daily/2026-08-11.md').write_text('Tarih alanı olmayan günlük.\n', encoding='utf-8')
+        _write_receipt(vault, 'gunluk-1', 'Örnek iş bitti.', ['daily/2026-08-10.md'], '2026-09-12T10:00:00+00:00')
+        self.assertEqual(counts(), (dated + 1, undated + 1, receipts + 1))
+        view = vault / 'daily/2026-09-12.md'
+        self.assertIn('receipt-index', view.read_text(encoding='utf-8'))
+        # The view stays out after a hand edit took the header that names it as generated.
+        view.write_text('---\ncreated: 2026-09-12\n---\nElle değişti.\n', encoding='utf-8')
+        self.assertEqual(counts(), (dated + 1, undated + 1, receipts + 1))
+
 
 if __name__ == '__main__':
     unittest.main()
