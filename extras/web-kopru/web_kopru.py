@@ -1204,7 +1204,13 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
             elif child.suffix.lower() in (".md", ".txt"):
                 targets.append(child)
 
-    vault_hint = Path(os.path.expanduser(args.vault)) if getattr(args, "vault", None) else Path.cwd()
+    explicit_vault = getattr(args, "vault", None)
+    if explicit_vault is not None:
+        vault_hint = Path(os.path.expanduser(explicit_vault))
+        if _is_link_or_junction(vault_hint) or not vault_hint.is_dir():
+            return _hata("invalid_vault", f"{vault_hint} geçerli bir kasa klasörü değil.")
+    else:
+        vault_hint = Path.cwd()
     core, core_err = _load_core_modules(vault_hint)
     if core_err or core is None:
         print(json.dumps({"status": "error", "error": core_err or "core_modules_not_found"}, ensure_ascii=False))
@@ -1269,6 +1275,8 @@ def cmd_kontrol(args: argparse.Namespace) -> int:
 
     policy_status = "unknown"
     policy_ok = False
+    state_status = "unknown"
+    state_ok = False
     mesajlar: list[str] = []
     if vault_ok and core is not None:
         try:
@@ -1278,6 +1286,13 @@ def cmd_kontrol(args: argparse.Namespace) -> int:
         except ValueError as exc:
             policy_status = f"invalid: {exc}"
             mesajlar.append(_dosya_mesaji(vault / ".beyin-remote.json", POLICY_BICIM))
+        _, state_err = _resolve_state_dir(vault, core, getattr(args, "state", None))
+        if state_err:
+            state_status = state_err
+            mesajlar.append(_state_mesaji(state_err, vault, core, getattr(args, "state", None)))
+        else:
+            state_status = "ok"
+            state_ok = True
 
     config_path = Path(os.path.expanduser(args.config)) if args.config else None
     cfg_status = "not_specified"
@@ -1289,12 +1304,21 @@ def cmd_kontrol(args: argparse.Namespace) -> int:
         if not cfg_ok:
             mesajlar.append(_dosya_mesaji(config_path, CONFIG_BICIM))
 
-    ok = vault_ok and core_err is None and comp_err is None and companion is not None and policy_ok and cfg_ok
+    ok = (
+        vault_ok
+        and core_err is None
+        and comp_err is None
+        and companion is not None
+        and policy_ok
+        and state_ok
+        and cfg_ok
+    )
     result = {
         "status": "ok" if ok else "needs_attention",
         "vault_ok": vault_ok,
         "core_modules": "ok" if core_err is None else core_err,
         "companion_found": companion is not None and comp_err is None,
+        "state": state_status,
         "remote_policy": policy_status,
         "config": cfg_status,
         "tools": {
@@ -1302,6 +1326,8 @@ def cmd_kontrol(args: argparse.Namespace) -> int:
             "rclone": shutil.which("rclone") is not None,
         },
     }
+    if comp_err is not None:
+        result["companion_error"] = comp_err
     if mesajlar:
         result["mesajlar"] = mesajlar
     if args.json:
@@ -1337,6 +1363,7 @@ def main() -> int:
 
     p_knt = sub.add_parser("kontrol", help="Kasa, gizlilik politikası ve araç durumunu denetler.")
     p_knt.add_argument("--vault", required=True, help="Beyin kasa klasörü")
+    p_knt.add_argument("--state", help="Opsiyonel Beyin state klasörü (secret-patterns.txt için)")
     p_knt.add_argument("--config", help="Opsiyonel kopru-config.json yolu")
     p_knt.add_argument("--json", action="store_true", help="JSON çıktı")
     p_knt.set_defaults(func=cmd_kontrol)
