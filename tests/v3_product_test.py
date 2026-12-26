@@ -626,6 +626,8 @@ class InstallRecipeVerifiedPackageTest(unittest.TestCase):
             self.assertNotIn(command, steps, 'beyin.md step 3 tells the agent to run ' + command)
         self.assertIn('install_v3.py', section(text, '## Degismez kurallar', '## 1.'))
         self.assertNotIn('git reset --hard', text)
+        for rule in ('.zip.sha256', 'notlarini silme'):  # check the download, never delete the notes
+            self.assertIn(rule, text)
 
 
 if __name__ == '__main__':
