@@ -446,6 +446,34 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertEqual(reasons["../outside.md"], "invalid_path_or_symlink")
         self.assertEqual(reasons["knowledge/concepts/not-md.txt"], "invalid_path_or_symlink")
 
+    def test_the_identity_folder_is_the_one_the_core_uses(self):
+        usual = "🔮 850-Companion"
+        cases = {
+            "usual, switches file without it": ((usual,), {}, usual),
+            "echo": (("🔮 850-Echo",), None, "🔮 850-Echo"),
+            "own name": (("Yoldas",), None, "Yoldas"),
+            "archive beside it": (("🔮 850-Companion-Archive", "My-Companion"), None, "My-Companion"),
+            "archive alone": (("🔮 850-Companion-Archive",), None, None),
+            "switched off": ((usual,), {"seed/companion": "off"}, None),
+            "two": (("A-Companion", "B-Companion"), None, "ambiguous_companion"),
+        }
+        for number, (label, (folders, parts, expected)) in enumerate(cases.items()):
+            with self.subTest(label):
+                vault, out = self.base / f"v{number}", self.base / f"o{number}.md"
+                for folder in folders:
+                    (vault / folder).mkdir(parents=True)
+                    (vault / folder / "Core.md").write_text("KIMLIK\n", encoding="utf-8")
+                if parts is not None:
+                    (vault / ".beyin-parts.json").write_text(json.dumps({"parts": parts}), encoding="utf-8")
+                info = json.loads(self.run_cli("ozet", "--vault", str(vault), "--state", str(self.base), "--out", str(out),
+                                               "--json", ok=False).stdout)
+                check = json.loads(self.run_cli("kontrol", "--vault", str(vault), "--json", ok=False).stdout)
+                self.assertEqual(check["companion_found"], expected in folders)
+                if expected == "ambiguous_companion":
+                    self.assertEqual(info.get("error"), expected)
+                else:
+                    self.assertEqual(info["included"], [f"{expected}/Core.md"] if expected else [])
+
     def test_ozet_leaves_out_a_note_that_is_not_utf8(self):
         vault = make_vault(self.base)
         header = "---\nözel: true\nkind: task\nid: t\nrevision: 1\nstatus: active\nowner: a\ntitle: GIZLI_BASLIK\n---\nGIZLI_GOVDE\n"
