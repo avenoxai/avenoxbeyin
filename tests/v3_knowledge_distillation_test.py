@@ -152,6 +152,62 @@ class KnowledgeDistillationTest(unittest.TestCase):
             freshness = knowledge_freshness(self.vault, db)
         self.assertEqual((freshness['latest_source'], freshness['days_ago']), (None, 0))
 
+    def test_knowledge_freshness_skips_index_excluded_dirs(self):
+        from beyin_v3_projections import EXCLUDED_DIRS_ROW, EXCLUDED_ROOT_DIRS_ROW
+        engine = SyncEngine(self.vault, self.state)
+        now = time.time()
+        secret = self.vault / 'knowledge/client-x/acquisition-plan.md'
+        secret.parent.mkdir(parents=True)
+        secret.write_text('# Acquisition Plan\n', encoding='utf-8')
+        os.utime(secret, (now - 86400, now - 86400))
+
+        with engine.store._connect() as db:
+            db.execute('INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?)',
+                       (EXCLUDED_DIRS_ROW, json.dumps(['client-x'])))
+            freshness = knowledge_freshness(self.vault, db, now=now)
+        self.assertEqual((freshness['latest_source'], freshness['last_distilled_at'], freshness['days_ago']),
+                         (None, None, None))
+
+        public = self.vault / 'knowledge/concepts/public.md'
+        public.parent.mkdir(parents=True)
+        public.write_text('# Public\n', encoding='utf-8')
+        os.utime(public, (now - 5 * 86400, now - 5 * 86400))
+        with engine.store._connect() as db:
+            freshness = knowledge_freshness(self.vault, db, now=now)
+        self.assertEqual((freshness['latest_source'], freshness['days_ago']), ('knowledge/concepts/public.md', 5))
+
+        with engine.store._connect() as db:
+            db.execute('INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?)',
+                       (EXCLUDED_DIRS_ROW, json.dumps([])))
+            db.execute('INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?)',
+                       (EXCLUDED_ROOT_DIRS_ROW, json.dumps(['knowledge'])))
+            freshness = knowledge_freshness(self.vault, db, now=now)
+        self.assertEqual((freshness['latest_source'], freshness['last_distilled_at'], freshness['days_ago']),
+                         (None, None, None))
+
+    def test_knowledge_freshness_does_not_name_unclosed_private_frontmatter(self):
+        engine = SyncEngine(self.vault, self.state)
+        now = time.time()
+        note = self.vault / 'knowledge/client-x-unclosed.md'
+        note.parent.mkdir(parents=True, exist_ok=True)
+        for name, raw in (
+            ('unclosed-utf8', '---\nvisibility: private\nbody'.encode('utf-8')),
+            ('unclosed-bom', '\ufeff---\nvisibility: private\nbody'.encode('utf-8')),
+            ('unclosed-utf16', '---\nvisibility: private\nbody'.encode('utf-16')),
+            ('unclosed-crlf', '---\r\nvisibility: private\r\nbody'.encode('utf-8')),
+        ):
+            with self.subTest(name=name):
+                note.write_bytes(raw)
+                os.utime(note, (now - 2 * 86400, now - 2 * 86400))
+                with engine.store._connect() as db:
+                    freshness = knowledge_freshness(self.vault, db, now=now)
+                self.assertEqual((freshness['latest_source'], freshness['days_ago']), (None, 2))
+        note.write_text('# Public note\n', encoding='utf-8')
+        os.utime(note, (now - 2 * 86400, now - 2 * 86400))
+        with engine.store._connect() as db:
+            freshness = knowledge_freshness(self.vault, db, now=now)
+        self.assertEqual((freshness['latest_source'], freshness['days_ago']), ('knowledge/client-x-unclosed.md', 2))
+
     def test_a_map_written_by_moc_is_not_a_distillation(self):
         import beyin_v3_lint
         engine = SyncEngine(self.vault, self.state)
