@@ -36,7 +36,7 @@ class IndexClaim(unittest.TestCase):
         winner, = winners
         self.addCleanup(winner.store.close)
         winner.sync()
-        self.assertEqual([record['text'] for record in winner.store._records()], ['ilk kasanın gizi\n'])
+        self.assertEqual([record['text'].strip() for record in winner.store._records()], ['ilk kasanın gizi'])  # CRLF on Windows
 
 
 if __name__ == '__main__':
