@@ -2512,12 +2512,10 @@ class MemoryStore:
                 pass  # a real failure or a still-building index keeps the note-level path
         return shared_context(self, harness, query, **kwargs)
 
-    def _source(self, value, plain=None, *, _resolved=None):
-        """The canonical vault-relative name. None when `plain` (_plain_sources) vouches for it."""
+    def _source(self, value, *, _resolved=None):
+        """The canonical vault-relative name."""
         if not isinstance(value, str) or not value:
             raise ValueError("source must be an existing vault-relative file")
-        if plain is not None and plain(value):
-            return None
         # Canonical POSIX names need no extra Path just to parse and return
         # the same spelling. Both paths below use the original fresh resolver,
         # containment, file and checkout checks, even on consecutive reads.
@@ -3211,11 +3209,10 @@ class MemoryStore:
                 raise  # a lock: the caller's fallback waits for it once more, not twice
             return self._records(), None
 
-        def unchanged(record, path):
+        def unchanged(record, st):
             known = signatures.get(record['id'])
             if known is None:
                 return False
-            st = source_stat(path)
             return _has_change_time(st) and known == _stat_signature(st)
         # The digest of each row as read, by record object: the passage index recognises a record by it.
         unchanged.payloads = payloads
@@ -3265,17 +3262,17 @@ class MemoryStore:
         return check
 
     def _plain_sources(self):
-        """plain(source): True for an ordinary note, which _source and _link_check would both pass.
+        """Return the stat of an ordinary note that _source and _link_check would both pass.
 
         They walk every parent folder of every note, and most notes share a few hundred folders.
         One pass over the index looks at each folder once here, and at each note itself: no link
-        on the way and no nested checkout. Any other shape, a link included, is False and gets
+        on the way and no nested checkout. Any other shape, a link included, returns None and gets
         the full checks. A folder swapped during the pass goes unseen, so only a caller that
         checks what it delivers again may use this."""
         root = str(self.vault_root)
         # A vault at a drive or filesystem root has no parent for plain_folder to stop below.
         if os.path.realpath(root) != root or os.path.dirname(root) == root:
-            return lambda source: False
+            return lambda source: None
 
         @functools.lru_cache(maxsize=None)
         def plain_folder(folder):
@@ -3284,17 +3281,18 @@ class MemoryStore:
 
         def plain(source):
             if not isinstance(source, str) or not {"", ".", ".."}.isdisjoint(source.split("/")):
-                return False
+                return None
             # Windows reads these as another path: a separator, a drive, a stream, a trimmed name.
             if os.name != "posix" and _WINDOWS_ODD_PATH.search(source):
-                return False
+                return None
             path = root + "/" + source
             try:
-                info = os.lstat(path)
-                return (stat.S_ISREG(info.st_mode) and not getattr(info, "st_reparse_tag", 0)
-                        and plain_folder(os.path.dirname(path)))
+                info = source_stat(path, follow_symlinks=False)
+                if (stat.S_ISREG(info.st_mode) and not getattr(info, "st_reparse_tag", 0)
+                        and plain_folder(os.path.dirname(path))):
+                    return info
             except (OSError, ValueError):
-                return False
+                return None
         return plain
 
     def _eligible(self, audience="internal", project=None, rejected_only=False, records=None, max_read=None, unchanged=None):
@@ -3306,7 +3304,7 @@ class MemoryStore:
         the full index, never just that subset. Ordinary subsets need no table scan.
         max_read bounds the bytes the freshness gate reads in total; past it the gate
         raises ReadBudgetExceeded instead of returning a partial answer.
-        unchanged(record, path) may vouch for a source without reading it. A caller that
+        unchanged(record, stat) may vouch for a source without reading it. A caller that
         passes it must check what it delivers again without it.
         """
         if audience not in ("public", "internal", "private"):
@@ -3324,7 +3322,6 @@ class MemoryStore:
         remaining = max_read
         check_link = self._link_check()
         plain = self._plain_sources() if unchanged is not None else None
-        root = str(self.vault_root)
         for record in records:
             _check_deadline()
             # Old indexes can still hold these notes until the next sync. Never deliver them.
@@ -3342,16 +3339,17 @@ class MemoryStore:
                             and not workspace_read_grant(record, project, scopes)):
                         continue
             try:
-                if self._source(record["source"], plain) is not None:
-                    check_link(record["source"])
-                    path = self.vault_root / record["source"]
-                else:  # plain: no part that a Path would rewrite
-                    path = os.path.join(root, record["source"])
-                if unchanged is not None and unchanged(record, path):
+                source = record["source"]
+                info = plain(source) if plain else None
+                if info is None:
+                    self._source(source)
+                    check_link(source)
+                if unchanged is not None and unchanged(record, info or source_stat(self.vault_root / source)):
                     eligible.append(record)
                     continue
+                path = self.vault_root / source
                 if remaining is None:
-                    raw = Path(path).read_bytes()
+                    raw = path.read_bytes()
                 else:
                     with open(path, "rb") as handle:
                         raw = handle.read(remaining + 1)

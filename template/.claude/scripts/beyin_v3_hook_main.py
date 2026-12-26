@@ -624,8 +624,12 @@ def receipt_context(vault, state, *, learning_review=None):
     return f"\nLatest receipt ({one_line(source)}; historical agent claim, not independently verified):\n" + content
 
 
+# created_at is written in whole microseconds. The time of an edit can be finer.
+_RECEIPT_TICK = 1e-6
+
+
 def _get_session_receipts(database, harness, session, since, own_id=None):
-    """Every receipt of the edit window, oldest first.
+    """Pairs of (timestamp, receipt) in the edit window, oldest first.
 
     Same (harness, session, created_at) match as beyin_v3_projections.refresh_gaps: `session` is the
     key this hook prints, `own_id` the client's own ID, which a receipt stores as given (#1415). The
@@ -645,7 +649,7 @@ def _get_session_receipts(database, harness, session, since, own_id=None):
                           names).fetchall()
     finally:
         db.close()
-    since -= 1e-6  # created_at is written in whole microseconds; the time of an edit is finer
+    since -= _RECEIPT_TICK
     found = []
     for (raw,) in rows:
         try:
@@ -656,13 +660,13 @@ def _get_session_receipts(database, harness, session, since, own_id=None):
         except Exception:
             continue
     found.sort(key=lambda item: item[0])  # stable: equal times keep insertion order
-    return [receipt for _, receipt in found]
+    return found
 
 
 def _get_session_receipt(database, harness, session, since, own_id=None):
     """The oldest receipt of the edit window, or None."""
     receipts = _get_session_receipts(database, harness, session, since, own_id)
-    return receipts[0] if receipts else None
+    return receipts[0][1] if receipts else None
 
 
 def _has_staged_candidates(state, session, since):
@@ -1033,7 +1037,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         # reminder asked for or a window already reminded closes as before: one left open would keep
         # the next window's reminder from coming.
         if (receipts and not continued and not _reminded(done, since) and not _reminded(kdone, since) and
-                not _get_session_receipts(db_path, harness, session, edited.stat().st_mtime, session_id)):
+                receipts[-1][0] < edited.stat().st_mtime - _RECEIPT_TICK):
             receipts = []
         if not receipts:
             if next_prompt and not pending_receipt.is_file():
@@ -1065,14 +1069,14 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         # The knowledge tree walk and the ledger read run only when a reminder is still due.
         if not _reminded(kdone, since):
             from beyin_v3_learning import receipt_learning
-            kinds = [receipt_learning(receipt.get("summary", ""))[0] for receipt in receipts]
+            kinds = [receipt_learning(receipt.get("summary", ""))[0] for _, receipt in receipts]
             reason = (KNOWLEDGE_REMINDER if 'declared' in kinds
                       else NO_LEARNING_CHALLENGE_REMINDER.format(session=session)
                       # A later 'yok (gerekçe)' answers the bare one; a declared lesson stays due.
                       if 'bare_none' in kinds and kinds[-1] != 'none' else None)
             if (reason and marker.get("knowledge") is not True and
                     not _has_staged_candidates(state, session, since) and
-                    not any(_has_knowledge_update(vault, receipt, since) for receipt in receipts)):
+                    not any(_has_knowledge_update(vault, receipt, since) for _, receipt in receipts)):
                 if continued:
                     return None
                 if bridge_cli is not None:

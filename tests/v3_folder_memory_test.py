@@ -78,13 +78,18 @@ class FolderMemoryTest(unittest.TestCase):
     def test_each_folder_is_looked_at_once(self):
         folders = ['a', 'a/b', 'a/b/c', 'a/b/c/d']
         self.index(*(f'a/b/c/d/n{number}.md' for number in range(40)))
-        looked, lstat = [], os.lstat
+        records, unchanged = self.store._signed_records()
+        self.assertIsNotNone(unchanged)
+        looked = []
 
-        def counted(path, *args, **kwargs):
-            looked.append(os.fspath(path).replace(os.sep, '/'))
-            return lstat(path, *args, **kwargs)
-        with patch.object(os, 'lstat', counted):
-            found, stale = self.eligible()
+        def counted(read):
+            def record(path, *args, **kwargs):
+                looked.append(os.fspath(path).replace(os.sep, '/'))
+                return read(path, *args, **kwargs)
+            return record
+
+        with patch.object(os, 'lstat', counted(os.lstat)), patch.object(os, 'stat', counted(os.stat)):
+            found, stale = self.eligible(records, unchanged)
         self.assertEqual((len(found), stale), (40, 0))
         for folder in folders:
             self.assertEqual(looked.count((self.vault / folder).as_posix()), 1, folder)

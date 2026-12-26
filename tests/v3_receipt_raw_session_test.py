@@ -7,10 +7,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from v3_package_helpers import clean_environ
 
@@ -65,6 +67,20 @@ class RawSessionReceiptTest(unittest.TestCase):
         with self.engine.store._connect() as db:
             stored = json.loads(db.execute("SELECT payload FROM receipts WHERE id='own-claude'").fetchone()[0])
         self.assertEqual(stored['session'], OWN + 'b', 'the receipt keeps the ID it was given')
+
+    def test_stop_checks_both_ends_of_the_edit_window_in_one_scan(self):
+        self.remind('PostToolUse', OWN)
+        self.receipt('own', OWN)
+        statements, connect = [], sqlite3.connect
+
+        def traced(*args, **kwargs):
+            db = connect(*args, **kwargs)
+            db.set_trace_callback(statements.append)
+            return db
+
+        with patch.object(sqlite3, 'connect', traced):
+            self.assertIsNone(self.remind('Stop', OWN))
+        self.assertEqual(sum('from receipts' in sql.lower() for sql in statements), 1)
 
     def test_a_receipt_of_the_same_clock_tick_follows_the_edit(self):
         # Python before 3.13 reads a clock on Windows that moves in steps of up to 16 ms.
