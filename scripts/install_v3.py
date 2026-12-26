@@ -2036,11 +2036,13 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     path = vault / ".claude/settings.json"
     if ".claude/settings.json" not in inactive and held(path) is not None:
         data = read_hook_file(path)
+        before = jbytes(data)
         for event, groups in data.get("hooks", {}).items():
             data["hooks"][event] = [dict(group, hooks=remaining) if remaining else group for group in groups
                                      if (remaining := [h for h in group.get("hooks", []) if not managed_handler(h, manifest.get("commands", []), kept, vault, foreign(".claude/settings.json", event))])
                                      or not group.get("hooks")]
-        add(".claude/settings.json", jbytes(data))
+        # Nothing to retire: the shared file keeps its bytes, formatting and line endings included.
+        add(".claude/settings.json", merge_inputs[path.resolve()] if jbytes(data) == before else jbytes(data))
         hook_views[".claude/settings.json"] = data
     path = vault / ".agents/hooks.json"
     data = read_json_for_merge(path, "{}")
