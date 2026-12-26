@@ -98,8 +98,10 @@ class CompanionFenceSummaryTest(unittest.TestCase):
             ('## Active Threads\n### Real\n**Status:** closed\n**Status:** active\n', 1),
             ('## Active Threads\n### First\n## Other\n### Second\n', 2),
             ('### First\n## Closed Threads\n### Historical\n', 1),
-            # Existing empty-active fallback semantics are intentionally unchanged.
-            ('## Active Threads\n## Closed Threads\n**Status:** active\n', 1),
+            # An explicit empty active section must not leak closed legacy statuses.
+            ('## Active Threads\n## Closed Threads\n**Status:** active\n', 0),
+            ('## Active Threads\n\n## Closed Threads\n### Eski konu\n- **Status:** active\n', 0),
+            ('## Aktif Konular\n\n## Kapalılar\n**Durum:** aktif\n', 0),
         ]
         for text, expected in cases:
             with self.subTest(text=text):
