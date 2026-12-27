@@ -496,7 +496,8 @@ class HermesHarnessTest(unittest.TestCase):
         rows = {sid: {'platform': platform, 'turns': 3, 'at': now} for sid, platform in
                 (('eski-cli', 'cli'), ('eski-desktop', 'desktop'), ('eski-bos', None), ('eski-mm', 'mattermost'),
                  ('eski-tg', 'telegram'))}
-        (self.state / self.module.TURNS_FILE).write_text(json.dumps({'schema': 1, 'sessions': rows}), encoding='utf-8')
+        (self.state / self.module.TURNS_FILE).write_text(json.dumps({'schema': 2, 'sessions': {
+            hashlib.sha256(sid.encode()).hexdigest(): row for sid, row in rows.items()}}), encoding='utf-8')
         with patch.object(self.module, 'run_hook', return_value='') as run:
             hooks = self.module.make_hooks(self.vault, self.state)
             for session in rows:
@@ -696,7 +697,7 @@ class HermesHarnessTest(unittest.TestCase):
         self.assertIn('[Hafıza]', result['context'])
 
     def test_turn_file_keeps_only_recent_sessions(self):
-        old = {'sessions': {'eski': {'platform': 'cli', 'turns': 3, 'at': 1.0}}}
+        old = {'schema': 2, 'sessions': {hashlib.sha256(b'eski').hexdigest(): {'platform': 'cli', 'turns': 3, 'at': 1.0}}}
         (self.state / self.module.TURNS_FILE).write_text(json.dumps(old), encoding='utf-8')
         hooks = self.hooks()
         with patch.object(self.module, 'run_hook', return_value=''):

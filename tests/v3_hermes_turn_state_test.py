@@ -44,8 +44,8 @@ class HermesTurnStateTest(unittest.TestCase):
         self.addCleanup(stub.stop)
 
     def seed(self, session='synthetic-session', turns=14, platform='cli', at=None):
-        self.file.write_text(json.dumps({'schema': 1, 'sessions': {
-            session: {'turns': turns, 'platform': platform, 'at': time.time() if at is None else at}
+        self.file.write_text(json.dumps({'schema': 2, 'sessions': {
+            key(session): {'turns': turns, 'platform': platform, 'at': time.time() if at is None else at}
         }}), encoding='utf-8')
 
     def turn(self, hooks, session='synthetic-session', **kw):
@@ -71,7 +71,7 @@ class HermesTurnStateTest(unittest.TestCase):
         self.turn(hooks)
         self.assertEqual(self.stored()[key('synthetic-session')]['turns'], 33)
 
-    def test_legacy_ids_rewritten_as_hashes_without_resetting_cadence(self):
+    def test_session_ids_are_stored_as_hashes_only(self):
         session = 'synthetic-private-chat-id-987654'
         self.seed(session=session)
         result = self.turn(self.module.make_hooks(self.vault, self.state), session)
@@ -225,11 +225,11 @@ class HermesTurnStateTest(unittest.TestCase):
         self.assertEqual(self.stored()[key('synthetic-session')]['turns'], 17)
 
     def test_retention_bounds_include_dirty_memory_and_reject_nonfinite_times(self):
-        records = {'synthetic-' + str(i): {'turns': 14, 'platform': 'telegram', 'at': time.time() - i}
+        records = {key('synthetic-' + str(i)): {'turns': 14, 'platform': 'telegram', 'at': time.time() - i}
                    for i in range(self.module.TURNS_KEEP_MAX + 10)}
-        records['nan'] = {'turns': 14, 'platform': 'cli', 'at': float('nan')}
-        records['inf'] = {'turns': 14, 'platform': 'cli', 'at': float('inf')}
-        self.file.write_text(json.dumps({'schema': 1, 'sessions': records}), encoding='utf-8')
+        records[key('nan')] = {'turns': 14, 'platform': 'cli', 'at': float('nan')}
+        records[key('inf')] = {'turns': 14, 'platform': 'cli', 'at': float('inf')}
+        self.file.write_text(json.dumps({'schema': 2, 'sessions': records}), encoding='utf-8')
         hooks = self.module.make_hooks(self.vault, self.state)
         self.turn(hooks)
         self.assertEqual(len(self.stored()), self.module.TURNS_KEEP_MAX)

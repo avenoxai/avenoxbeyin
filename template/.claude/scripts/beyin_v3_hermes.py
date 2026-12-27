@@ -78,51 +78,33 @@ TURNS_KEEP_MAX = 200
 def _clean_platforms(items):
     if not isinstance(items, (list, tuple, set)):
         return []
-    res = []
-    for item in items:
-        if isinstance(item, str) and item.strip():
-            clean = item.strip().lower()
-            if clean not in res:
-                res.append(clean)
-    return sorted(res)
+    return sorted({item.strip().lower() for item in items if isinstance(item, str) and item.strip()})
 
 
 def read_platforms(state=None, vault=None):
-    """(settings, valid).
-
-    Returns a dict with 'attended' and 'unattended' lists, and a validity bool.
-    Missing settings file returns empty lists and True.
-    A damaged or invalid JSON file returns empty lists and False (fails open).
-    """
-    path = None
-    if state:
-        path = Path(state) / SETTINGS_FILE
+    """(settings, valid): the 'attended' and 'unattended' lists; a damaged file reads as empty and invalid."""
+    empty = {"attended": [], "unattended": []}
+    path = Path(state) / SETTINGS_FILE if state else None
     if not path or not path.exists():
-        return {"attended": [], "unattended": []}, True
+        return empty, True
     if path.is_symlink():
-        return {"attended": [], "unattended": []}, False
+        return empty, False
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
-        if not isinstance(data, dict):
-            return {"attended": [], "unattended": []}, False
-        for key in ("attended", "unattended"):
-            values = data.get(key, [])
-            if not isinstance(values, list) or any(not isinstance(p, str) or not p.strip() for p in values):
-                return {"attended": [], "unattended": []}, False
-        attended = _clean_platforms(data.get("attended", []))
-        unattended = _clean_platforms(data.get("unattended", []))
-        return {"attended": attended, "unattended": unattended}, True
-    except (ValueError, OSError, TypeError):
-        return {"attended": [], "unattended": []}, False
+    except (ValueError, OSError):
+        return empty, False
+    if not isinstance(data, dict):
+        return empty, False
+    lists = {key: data.get(key, []) for key in empty}
+    if any(not isinstance(values, list) or any(not isinstance(p, str) or not p.strip() for p in values)
+           for values in lists.values()):
+        return empty, False
+    return {key: _clean_platforms(values) for key, values in lists.items()}, True
 
 
 def resolve_unattended_platforms(vault=None, state=None):
-    """Resolve effective set of unattended platforms."""
-    conf, _ = read_platforms(state=state, vault=vault)
-    effective = set(DEFAULT_UNATTENDED_PLATFORMS)
-    effective.difference_update(conf.get("attended", []))
-    effective.update(conf.get("unattended", []))
-    return frozenset(effective)
+    conf, _ = read_platforms(state=state)
+    return (DEFAULT_UNATTENDED_PLATFORMS - set(conf["attended"])) | set(conf["unattended"])
 
 
 def _files():
@@ -143,10 +125,7 @@ def _files():
 
 
 def save_platforms(state, attended=None, unattended=None, reset=False):
-    """Save machine-local platform configuration atomically in state.
-
-    If reset=True, removes the state settings file and returns defaults.
-    """
+    """Add platforms to the machine-local lists in state; reset=True goes back to the defaults."""
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True)
     path = state / SETTINGS_FILE
@@ -155,32 +134,18 @@ def save_platforms(state, attended=None, unattended=None, reset=False):
         return {"attended": [], "unattended": [], "effective_unattended": sorted(DEFAULT_UNATTENDED_PLATFORMS)}
 
     current, _ = read_platforms(state=state)
-    new_attended = set(current.get("attended", []))
-    new_unattended = set(current.get("unattended", []))
+    new_attended, new_unattended = set(current["attended"]), set(current["unattended"])
+    for p in _clean_platforms(attended):
+        new_attended.add(p)
+        new_unattended.discard(p)
+    for p in _clean_platforms(unattended):
+        new_unattended.add(p)
+        new_attended.discard(p)
 
-    if attended:
-        for p in _clean_platforms(attended):
-            new_attended.add(p)
-            new_unattended.discard(p)
-    if unattended:
-        for p in _clean_platforms(unattended):
-            new_unattended.add(p)
-            new_attended.discard(p)
-
-    data = {
-        "schema": 1,
-        "attended": sorted(new_attended),
-        "unattended": sorted(new_unattended),
-    }
-
+    lists = {"attended": sorted(new_attended), "unattended": sorted(new_unattended)}
+    data = {"schema": 1, **lists}
     _files().write_file(path, (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
-
-    effective = (set(DEFAULT_UNATTENDED_PLATFORMS) - new_attended) | new_unattended
-    return {
-        "attended": sorted(new_attended),
-        "unattended": sorted(new_unattended),
-        "effective_unattended": sorted(effective),
-    }
+    return {**lists, "effective_unattended": sorted((DEFAULT_UNATTENDED_PLATFORMS - new_attended) | new_unattended)}
 
 
 def _session_key(session_id):
@@ -248,11 +213,7 @@ def _turns_lock(state):
 
 
 def load_turns(state):
-    """Read hash-keyed records. Missing is empty; damage/refusal must not authorize overwrite.
-
-    Schema 1 was the unmerged PR's raw-key format. Read it only to preserve trial
-    installations' counts; every successful write is schema 2, including temp files.
-    """
+    """Read hash-keyed records. Missing is empty; damage/refusal must not authorize overwrite."""
     path = Path(state) / TURNS_FILE
     if path.is_symlink():
         raise OSError("turn state must not be a symlink")
@@ -260,8 +221,8 @@ def load_turns(state):
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
-    if (not isinstance(data, dict) or type(data.get("schema", 1)) is not int
-            or data.get("schema", 1) not in (1, 2) or not isinstance(data.get("sessions"), dict)):
+    if (not isinstance(data, dict) or type(data.get("schema")) is not int
+            or data["schema"] != 2 or not isinstance(data.get("sessions"), dict)):
         raise ValueError("invalid turn state")
     clean = {}
     for session_id, info in data["sessions"].items():
@@ -277,9 +238,7 @@ def load_turns(state):
                 continue
         except OverflowError:
             continue
-        if data.get("schema", 1) == 1:
-            session_id = _session_key(session_id)
-        elif len(session_id) != 64 or any(c not in "0123456789abcdef" for c in session_id):
+        if len(session_id) != 64 or any(c not in "0123456789abcdef" for c in session_id):
             continue
         clean[session_id] = {"platform": platform if isinstance(platform, str) else None, "turns": turns, "at": at}
     return _recent_turns(clean, time.time())
@@ -461,16 +420,15 @@ def run_hook(vault, state, payload, python=None, timeout=None):
     # A prompt or directory from Hermes can hold a lone surrogate, which UTF-8 cannot carry.
     # It only occurs inside JSON strings, so backslashreplace writes it as the JSON escape
     # the adapter decodes back to the same text; any other text is sent unchanged.
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8", "backslashreplace")
     reminder_turn = payload.get('hermes_reminder_turn')
     command = hook_command(vault, state, python)
     if reminder_turn:
         command.append('--hermes-receipt-gate')
-    body = json.dumps(payload, ensure_ascii=False).encode("utf-8", "backslashreplace").decode("utf-8")
     try:
         # Bytes, decoded here: on Windows subprocess decodes text output in a reader thread,
         # where a codec error is printed as a stray traceback and the output becomes None.
-        completed = subprocess.run(command, input=body.encode("utf-8"),
-                                   capture_output=True, timeout=timeout, env=env)
+        completed = subprocess.run(command, input=body, capture_output=True, timeout=timeout, env=env)
         stdout = completed.stdout.decode("utf-8")
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         # ValueError covers codec failures (undecodable adapter output) as a transport failure.
