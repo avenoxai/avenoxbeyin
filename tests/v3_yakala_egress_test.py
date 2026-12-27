@@ -1,16 +1,21 @@
-"""#299: Defuddle and yt-dlp reach only public addresses, through a loopback guard proxy."""
-import os
-from http.server import BaseHTTPRequestHandler
-from pathlib import Path
+"""#299: Defuddle and yt-dlp reach only public addresses, through a loopback guard proxy; the plain-HTTP
+fallback of `yakala isle` has a total deadline."""
 import base64
+from email.message import Message
+from http.server import BaseHTTPRequestHandler
+import io
+import os
+from pathlib import Path
 import socket
 import subprocess
 import sys
 import tempfile
 import textwrap
 import threading
+import time
+import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import urlparse
 
 from local_server import ThreadingHTTPServer
@@ -593,6 +598,12 @@ class GuardedHelperTest(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    def fetch(self, path, info):
+        """What the stand-in brings back through the guard from the public test site."""
+        dns, dial = self.pages.network()
+        with dns, dial:
+            return yakala.via_defuddle('http://ornek.example' + path, dict(NO_TOOLS, npx='npx'), info, state=self.state)
+
     def test_redirect_to_a_local_service_is_refused_and_named_on_the_card(self):
         dns, dial = self.pages.network()
         vault = self.root / 'vault'
@@ -606,50 +617,31 @@ class GuardedHelperTest(unittest.TestCase):
         self.assertEqual(self.pages.hits['public'], ['/yonlendir', '/yonlendir'])  # Defuddle, then the stdlib fallback
 
     def test_public_page_still_comes_through_the_guard(self):
-        dns, dial = self.pages.network()
         info = {}
-        with dns, dial:
-            text = yakala.via_defuddle('http://ornek.example/acik', dict(NO_TOOLS, npx='npx'), info, state=self.state)
-        self.assertIn('Acik makale metni.', text)
+        self.assertIn('Acik makale metni.', self.fetch('/acik', info))
         self.assertEqual((self.pages.hits['public'], info.get('ag_engeli')), (['/acik'], None))
 
     def test_the_users_own_proxy_stays_behind_the_guard(self):
         """#299 review: HTTP_PROXY set (a local proxy client that connects anywhere) used to switch the
         guard off, and the redirect hop reached the local service through that proxy."""
         upstream = Upstream(self)
-        dns, dial = self.pages.network()
-        info, page = {}, {}
-        with dns, dial, patch.dict(os.environ, {'HTTP_PROXY': 'http://127.0.0.1:%d' % upstream.port}):
-            self.assertIsNone(yakala.via_defuddle('http://ornek.example/yonlendir', dict(NO_TOOLS, npx='npx'), info, state=self.state))
-            text = yakala.via_defuddle('http://ornek.example/acik', dict(NO_TOOLS, npx='npx'), page, state=self.state)
+        info = {}
+        with patch.dict(os.environ, {'HTTP_PROXY': 'http://127.0.0.1:%d' % upstream.port}):
+            self.assertIsNone(self.fetch('/yonlendir', info))
+            text = self.fetch('/acik', {})
         self.assertEqual((self.pages.hits['secret'], info.get('ag_engeli')), ([], True))
         self.assertIn('Acik makale metni.', text)
         self.assertEqual([item[2] for item in upstream.asked], [PUBLIC + ':80', PUBLIC + ':80'])
 
     def test_no_proxy_list_cannot_send_the_helper_around_the_guard(self):
         # Kept, NO_PROXY would send the redirect hop to 127.0.0.1 straight past the guard.
-        dns, dial = self.pages.network()
         info = {}
-        with dns, dial, patch.dict(os.environ, {'NO_PROXY': 'localhost,127.0.0.1'}):
-            self.assertIsNone(yakala.via_defuddle('http://ornek.example/yonlendir', dict(NO_TOOLS, npx='npx'), info, state=self.state))
+        with patch.dict(os.environ, {'NO_PROXY': 'localhost,127.0.0.1'}):
+            self.assertIsNone(self.fetch('/yonlendir', info))
         self.assertEqual((self.pages.hits, info.get('ag_engeli')), ({'public': ['/yonlendir'], 'secret': []}, True))
 
 
 class HelperEnvironmentTest(unittest.TestCase):
-    def test_mocked_helper_fixture_ignores_host_proxy_settings_and_restores_them(self):
-        host = {'npm_config_proxy': 'http://host-proxy.example:3128',
-                'NPM_CONFIG_HTTPS_PROXY': 'http://host-proxy.example:8080',
-                'NPM_CONFIG_NOPROXY': '.host.example', 'NO_PROXY': '*',
-                'YAKALA_FIXTURE_CANARY': 'keep-unrelated-environment'}
-        with patch.dict(os.environ, host):
-            before = dict(os.environ)
-            with without_proxies():
-                self.assertFalse(any(key.upper() in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
-                                                     'NPM_CONFIG_PROXY', 'NPM_CONFIG_HTTPS_PROXY', 'NPM_CONFIG_NOPROXY')
-                                     for key in os.environ))
-                self.assertEqual(os.environ['YAKALA_FIXTURE_CANARY'], host['YAKALA_FIXTURE_CANARY'])
-            self.assertEqual(dict(os.environ), before)
-
     def test_guard_preserves_explicit_npm_settings(self):
         # The fixture must be isolated; production still gives explicit npm settings precedence.
         for spell in (str.lower, str.upper):
@@ -729,6 +721,133 @@ class HelperEnvironmentTest(unittest.TestCase):
             seen.append(getattr(yakala._HELPER_NETWORK, 'guard', None))
         self.assertIs(seen[0], guard)
         self.assertIsNone(seen[1])  # nothing outside the block (Whisper, pdftotext) is routed
+
+
+BUDGET = 1  # seconds, patched in for FETCH_BUDGET so the test stays short
+WAIT = 20  # seconds the test waits for `isle` before calling it stuck; generous for a loaded machine
+
+
+class FetchDeadlineTest(unittest.TestCase):
+    """A page that sends its headers or its body one byte at a time, each byte well inside the per-read
+    timeout, cannot hold the queue."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.vault, self.state = Path(self.tmp.name) / 'vault', Path(self.tmp.name) / 'state'
+        self.vault.mkdir()
+        self.stop = threading.Event()
+        self.listener = socket.socket()
+        self.listener.bind(('127.0.0.1', 0))
+        self.listener.listen(8)
+        self.addCleanup(self.listener.close)
+        self.addCleanup(self.stop.set)
+        self.dripped = []
+
+    def serve(self, head, tail):
+        """Loopback stub for a public site: sends `head` at once, then `tail` one byte at a time."""
+        def drip(client):
+            try:
+                client.recv(65536)
+                client.sendall(head)
+                for byte in tail:
+                    if self.stop.wait(0.05):
+                        break
+                    client.sendall(bytes([byte]))
+                    self.dripped.append(byte)
+                self.stop.wait()  # the request never completes on its own
+            except OSError:
+                pass
+            finally:
+                client.close()
+
+        def accept():
+            while not self.stop.is_set():
+                try:
+                    client, _ = self.listener.accept()
+                except OSError:
+                    return
+                threading.Thread(target=drip, args=(client,), daemon=True).start()
+        threading.Thread(target=accept, daemon=True).start()
+
+    def network(self):
+        return Pages.network(types.SimpleNamespace(public=self.listener.getsockname()[1]))
+
+    def isle_returns_within_budget(self):
+        dns, dial = self.network()
+        outcome = {}
+        with dns, dial, patch('urllib.request.getproxies', return_value={}), \
+                patch.object(yakala, 'tools', return_value=NO_TOOLS), \
+                patch.object(yakala, 'FETCH_BUDGET', BUDGET, create=True):
+            hostile = yakala.capture(self.vault, url='http://yavas.example/makale', state=self.state)
+            later = yakala.capture(self.vault, text='Kullanicinin sonraki notu. ' * 20, title='Sonraki not',
+                                   state=self.state)
+
+            def run():
+                outcome['result'] = yakala.process(self.vault, state=self.state)
+            worker = threading.Thread(target=run, daemon=True)
+            started = time.monotonic()
+            worker.start()
+            worker.join(WAIT)
+            elapsed = time.monotonic() - started
+            stuck = worker.is_alive()
+            if stuck:  # end the stub so the stuck run finishes before the vault is removed
+                self.stop.set()
+                worker.join(WAIT)
+        self.assertFalse(stuck, 'isle still running after %.0f s (%d bytes dripped)' %
+                         (elapsed, len(self.dripped)))
+        self.assertLess(elapsed, BUDGET + 10)
+        states = {entry['id']: entry['durum'] for entry in outcome['result']['kartlar']}
+        self.assertEqual(set(states), {hostile['id'], later['id']})  # the queue goes on past the slow page
+        self.assertNotEqual(states[hostile['id']], 'cikarildi')  # no partial page is stored as the source text
+        self.assertEqual(states[later['id']], 'cikarildi')
+        self.assertTrue(self.dripped)  # the stub really was dripping when the deadline hit
+
+    def test_body_dripped_under_the_read_timeout_stops_at_the_budget(self):
+        self.serve(b'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 10000000\r\n\r\n<html><body>',
+                   b'a' * 100000)
+        self.isle_returns_within_budget()
+
+    def test_headers_dripped_under_the_read_timeout_stop_at_the_budget(self):
+        self.serve(b'HTTP/1.1 200 OK\r\n', b'X-Yavas: ' + b'a' * 60000)
+        self.isle_returns_within_budget()
+
+    def test_a_body_cut_short_of_its_length_is_not_stored_as_the_page(self):
+        body = b'<html><body><p>' + b'Uzun makale metni. ' * 40 + b'</p></body></html>'
+        for name, length, expected in (('cut', len(body) + 500, 'hata'), ('whole', len(body), 'cikarildi')):
+            with self.subTest(name):
+                head = b'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\n\r\n' % length
+
+                def answer(listener=self.listener, reply=head + body):
+                    client, _ = listener.accept()
+                    with client:
+                        client.recv(65536)
+                        client.sendall(reply)
+                server = threading.Thread(target=answer, daemon=True)
+                server.start()
+                dns, dial = self.network()
+                with dns, dial, patch('urllib.request.getproxies', return_value={}), \
+                        patch.object(yakala, 'tools', return_value=NO_TOOLS):
+                    card = yakala.capture(self.vault, url='http://yavas.example/' + name, state=self.state)
+                    entry, = yakala.process(self.vault, card_ids=[card['id']], state=self.state)['kartlar']
+                server.join(WAIT)
+                self.assertEqual(entry['durum'], expected, entry)
+
+    def test_fallback_still_keeps_the_first_5_mb_of_a_larger_page(self):
+        page = ('<html><head><title>Buyuk sayfa</title></head><body><p>' + 'Uzun makale metni. ' * 20 +
+                '</p><p>' + 'x' * 5_100_000 + '</p></body></html>').encode()
+
+        class Response(io.BytesIO):
+            headers = Message()
+            headers['Content-Type'] = 'text/html; charset=utf-8'
+
+        opener = Mock()
+        opener.open.return_value = Response(page)
+        with patch.object(yakala, '_safe_network_url', side_effect=lambda url: url), \
+                patch.object(yakala, '_public_opener', return_value=opener):
+            text = yakala.via_stdlib('https://example.com/buyuk')
+        self.assertTrue(text.startswith('# Buyuk sayfa\n\nUzun makale metni.'))
+        self.assertLess(len(text), 5_000_000)
 
 
 if __name__ == '__main__':
