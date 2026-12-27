@@ -332,6 +332,8 @@ class SearchTest(unittest.TestCase):
         text = "# Bakkal\nİzmir dükkanı için süt siparişi\nsalı günü {} koli\nödeme nakit\n"
         self.write("dukkan.md", text.format(7))
         self.write("dukkan 2.md", text.format(10))
+        self.write("fatura.md", "# Fatura\nDoğalgaz faturası 640 lira\nson ödeme ayın dokuzu\notomatik talimat yok\n")
+        self.write("Fatura 2.md", "# Fatura\nDoğalgaz faturası 580 lira\nson ödeme ayın dokuzu\notomatik talimat yok\n")
         self.write("perde.md", "Perde ölçüsü 240 santim.")
         self.write("perde-DESKTOP-4F7K2QX.md", "Perde ölçüsü 260 santim.")
         # A second note of the same meeting, and a copy whose note says nothing about the question.
@@ -341,6 +343,7 @@ class SearchTest(unittest.TestCase):
         self.write("kargo 2.md", "Kurye Tarık yarın gelecek.")
         for question, prompt, command in (
                 ("İzmir dükkanı kaç koli süt", ["dukkan"], ["dukkan", "dukkan 2"]),
+                ("doğalgaz faturası ne kadar", ["fatura"], ["Fatura 2", "fatura"]),
                 ("perde ölçüsü kaç santim", ["perde"], ["perde", "perde-DESKTOP-4F7K2QX"]),
                 ("veteriner toplantısı", ["toplanti", "toplanti 2"], ["toplanti", "toplanti 2"]),
                 ("kurye Tarık ne zaman geliyor", ["kargo 2"], ["kargo 2"])):
