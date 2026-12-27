@@ -227,11 +227,12 @@ class CorrectionCueTest(unittest.TestCase):
         # On one real user's 702 sessions the broad words and pasted documents raised 142 sessions,
         # most of them no correction; a correction is a short typed line.
         for prompt in ('Artık sorunsuz çalışıyor mu?', 'Always run the tests. Do not skip any, never.',
-                       'Bu ürünü neden tercih etmişler?', 'Paste: ' + 'hayır, yanlış anladın ' * 30):
+                       'Find the line that is wrong.', 'Bu ürünü neden tercih etmişler?', 'Paste: ' + 'hayır, yanlış anladın ' * 30):
             self.hook('UserPromptSubmit', 'session-p', prompt)
         self.assertFalse(self.cue_file('session-p').exists())
         for index, prompt in enumerate(('Hayır, sabitlensin', 'SANA LİNK ATTIĞIMDA HER ZAMAN BU TARAYICIYI KULLAN',
-                                        'Mekanik bir şey istemiyorum', 'From now on, answer in English.')):
+                                        'Mekanik bir şey istemiyorum', 'From now on, answer in English.',
+                                        'That is wrong, use tabs.')):
             self.hook('UserPromptSubmit', f'session-q{index}', prompt)
             self.assertTrue(self.cue_file(f'session-q{index}').exists(), prompt)
 

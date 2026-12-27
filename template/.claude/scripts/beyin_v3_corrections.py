@@ -45,7 +45,7 @@ _FILE = _pattern(r'([a-z]+)-([0-9a-f]{24})\.json')
 CUES = _pattern(
     r"^\W*hayir\b|\byanlis (anladin|yaptin|oldu|olmus|yazdin|soyledin)|\boyle degil\b|\bbundan sonra\b"
     r"|\bher zaman\b|\btercih ediyorum\b|\btercihim\b|\bistemiyorum\b|\bdemistim\b|\bsoylemistim\b"
-    r"|^\W*no[,.!]|\bthat['’]?s wrong\b|\byou got it wrong\b|\bfrom now on\b|\bi prefer\b|\bi told you\b")
+    r"|^\W*(?:no[,.!]|that is wrong\b)|\bthat['’]?s wrong\b|\byou got it wrong\b|\bfrom now on\b|\bi prefer\b|\bi told you\b")
 MAX_PROMPT_CHARS = 500
 
 

@@ -126,6 +126,13 @@ def extract_docx(raw):
                 walk(node)
                 return ''.join(pieces)
 
+            def inside(node, name):  # a form may wrap a row, a cell or its text in a content control
+                for child in node:
+                    if child.tag in (W + 'sdt', W + 'sdtContent'):
+                        yield from inside(child, name)
+                    elif child.tag == W + name:
+                        yield child
+
             def columns(node, path):
                 found = node.find(path)
                 value = found.get(W + 'val', '') if found is not None else ''
@@ -141,13 +148,13 @@ def extract_docx(raw):
                 elif block.tag == W + 'tbl':
                     # One line per row; an empty cell keeps its column so values stay aligned.
                     rows = []
-                    for row in block.findall(W + 'tr'):
+                    for row in inside(block, 'tr'):
                         # A row can start further right: w:gridBefore columns come before its first cell.
                         cells, spanned = [], columns(row, W + 'trPr/' + W + 'gridBefore')
-                        for cell in row.findall(W + 'tc'):
+                        for cell in inside(row, 'tc'):
                             if cell.find('.//' + W + 'tbl') is not None:
                                 issues.add('nested_table')
-                            texts = (' '.join(paragraph(p).split()) for p in cell.findall(W + 'p'))
+                            texts = (' '.join(paragraph(p).split()) for p in inside(cell, 'p'))
                             # A merged cell (w:gridSpan) keeps the columns it covers when another cell follows.
                             cells += [''] * spanned + [' / '.join(text for text in texts if text)]
                             spanned = max(columns(cell, W + 'tcPr/' + W + 'gridSpan') - 1, 0)

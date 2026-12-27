@@ -618,6 +618,11 @@ class ResearchLibraryTests(unittest.TestCase):
         self.assertEqual(state.count_distinct_events(["wide", "last_line"]), (1, [("wide", "last_line")]))
         self.assertEqual(state.count_distinct_events(["last_line", "wide"]), (1, [("last_line", "wide")]))
         self.assertEqual(state.count_distinct_events(["wide", "next_line", "other_document", "legacy"]), (4, []))
+        # A passage over both lines hides neither, wherever the researcher put it.
+        state.register_chunk(dict(id="both", doc_id="sera", start=2, end=3, text="Ölçüm both"), source="seed",
+                             shown_to=[research.RESEARCHER_A])
+        for ids in (["both", "last_line", "next_line"], ["last_line", "both", "next_line"], ["next_line", "last_line", "both"]):
+            self.assertEqual(state.count_distinct_events(ids)[0], 2)
 
     def test_unavailable_tool_result_is_logged_as_failed(self) -> None:
         events: list[tuple[str, dict[str, Any]]] = []

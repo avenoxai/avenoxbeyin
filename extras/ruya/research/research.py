@@ -542,7 +542,8 @@ class _ArchiveState:
 
     def count_distinct_events(self, evidence_ids: Sequence[str]) -> tuple[int, list[tuple[str, str]]]:
         """Aynı metinli veya aynı belgede örtüşen kanıtları yinelenen olay olarak ayırır."""
-        unique_ids = [cid for cid in _unique_strs(evidence_ids) if cid in self.evidence]
+        unique_ids = sorted((cid for cid in _unique_strs(evidence_ids) if cid in self.evidence),
+                            key=lambda cid: self.evidence[cid]["end"])  # yoksa geniş pasaj içindeki ikisini gizler
         kept: list[dict[str, Any]] = []
         duplicates: list[tuple[str, str]] = []
         for cid in unique_ids:

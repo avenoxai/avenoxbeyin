@@ -165,6 +165,10 @@ class DocxContentTest(unittest.TestCase):
 
         def shifted(row, before):  # the row starts `before` columns further right
             return table(row).replace('<w:tr>', f'<w:tr><w:trPr><w:gridBefore w:val="{before}"/></w:trPr>')
+
+        def control(content):  # a field of a Word form
+            return f'<w:sdt><w:sdtPr/><w:sdtContent>{content}</w:sdtContent></w:sdt>'
+        cell, form_row = '<w:tc>' + paragraph('3') + '</w:tc>', table(['Elma', '3', '120'])[len('<w:tbl>'):-len('</w:tbl>')]
         for name, body, text, *issues in (
                 ('a drawing', paragraph('Visible', '<w:r><w:drawing/></w:r>'), 'Visible', 'unsupported_content'),
                 ('the source of a tracked move is not a second copy',
@@ -191,6 +195,10 @@ class DocxContentTest(unittest.TestCase):
                  (table(['Ürün', 'Ocak', 'Şubat']) + shifted(['10', '20'], 1) + shifted(['Elma', '30'], 'x')).replace(
                      '</w:tbl><w:tbl>', ''),
                  'Ürün | Ocak | Şubat\n | 10 | 20\nElma | 30'),
+                ('a form field around a cell, its text or a row keeps the columns', '<w:tbl>' + ''.join((
+                    form_row.replace(cell, control(cell)), form_row.replace(cell, control(control('<w:tc><w:p/></w:tc>'))),
+                    form_row.replace(cell, '<w:tc>' + control(paragraph('3')) + '</w:tc>'), control(form_row))) + '</w:tbl>',
+                 'Elma | 3 | 120\nElma |  | 120\nElma | 3 | 120\nElma | 3 | 120', 'unsupported_content'),
                 ('an equation has no text form and is reported', paragraph('Sınır değer ', math + '<w:r><w:t xml:space="preserve">'
                                                                            ' olmalıdır.</w:t></w:r>'),
                  'Sınır değer  olmalıdır.', 'unsupported_content'),
