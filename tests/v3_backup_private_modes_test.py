@@ -1,10 +1,4 @@
-#!/usr/bin/env python3
-"""Backups of hook and client settings stay owner-only and git-ignored.
-
-hook-reconcile and the global bridge copy a whole settings file (env keys included) next to the
-original before they rewrite it. The copy must never be readable by other local accounts, and a
-numbered copy must still match the ignore rules a synced vault already has.
-"""
+"""Settings backups must stay owner-only and covered by both sets of ignore rules."""
 import json
 import os
 from pathlib import Path
@@ -15,10 +9,9 @@ import sys
 import unittest
 from unittest import mock
 
-from v3_package_helpers import ScratchDirectory, clean_environ, inherited_env, install
-
-ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / 'template/.claude/scripts'
+from v3_in_process import run_here
+from v3_bridge_test import BridgeFixture, ROOT, bridge
+from v3_package_helpers import ScratchDirectory, clean_environ, install
 CLI = ROOT / 'scripts/beyin_v3.py'
 DOC = ROOT / 'docs/v3/MULTI-MACHINE.md'
 MARKER = 'BACKUP-MODE-MARKER-not-a-real-key'
@@ -31,45 +24,25 @@ def recommended_gitignore():
     return section.split('```gitignore\n', 1)[1].split('```', 1)[0]
 
 
-class BackupPrivateModesTest(unittest.TestCase):
+class BackupPrivateModesTest(BridgeFixture):
     def setUp(self):
-        kwargs = {'ignore_cleanup_errors': True} if sys.version_info >= (3, 10) else {}
-        self.tmp = ScratchDirectory(prefix='v3-backup-modes-', **kwargs)
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name).resolve()
-        self.vault, self.state, self.home = self.root / 'vault', self.root / 'state', self.root / 'home'
-        self.project = self.root / 'project'
-        for folder in (self.vault, self.home, self.project):
-            folder.mkdir()
-        self.env = inherited_env(HOME=str(self.home), USERPROFILE=str(self.home),
-                                 APPDATA=str(self.home / 'appdata'), LOCALAPPDATA=str(self.home / 'local'),
-                                 XDG_CONFIG_HOME=str(self.home / '.config'),
-                                 BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
-        for key in ('CLAUDE_CONFIG_DIR', 'CODEX_HOME'):
-            self.env.pop(key, None)
+        super().setUp()
+        self.env.update(APPDATA=str(self.home / 'appdata'), LOCALAPPDATA=str(self.home / 'local'))
         self.env = {k: v for k, v in self.env.items() if not k.startswith('GIT_')}
-        # The usual interactive umask: a file created without an explicit mode becomes 0644.
-        previous = os.umask(0o022)
-        self.addCleanup(os.umask, previous)
+        self.addCleanup(os.umask, os.umask(0o022))
 
     def run_cli(self, *args):
-        result = subprocess.run([sys.executable, str(CLI), '--vault', str(self.vault), '--state', str(self.state),
-                                 '--json', *args], env=self.env, capture_output=True, text=True,
-                                encoding='utf-8', timeout=120)
+        result = run_here(CLI, ['--vault', self.vault, '--state', self.state, '--json', *args], ROOT, self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
-        return result
 
     def assert_private(self, backups):
         self.assertTrue(backups)
         for backup in backups:
+            self.assertEqual(backup.suffix, ".bak")
             self.assertIn(MARKER, backup.read_text(encoding='utf-8'), backup.name)
             if POSIX_MODES:
                 mode = stat.S_IMODE(backup.stat().st_mode)
                 self.assertEqual(mode & 0o077, 0, f'{backup.name} is {oct(mode)}, readable by others')
-
-    def assert_numbered_keep_suffix(self, backups):
-        for backup in backups:
-            self.assertTrue(backup.name.endswith('.bak'), f'{backup.name}: numbered copy hides the .bak suffix')
 
     def write_secret(self, path):
         data = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
@@ -89,11 +62,9 @@ class BackupPrivateModesTest(unittest.TestCase):
                                     encoding='utf-8', timeout=120)
             self.assertEqual(result.returncode, 0, result.stderr)
             local.chmod(0o600)
-        backups = sorted(p for p in local.parent.iterdir()
-                         if p.name.startswith('settings.local.json') and p.name != local.name)
-        self.assertEqual(len(backups), 3, [p.name for p in backups])
+        backups = [p for p in local.parent.glob(local.name + '*') if p != local]
+        self.assertEqual(len(backups), 3)
         self.assert_private(backups)
-        self.assert_numbered_keep_suffix(backups)
         if shutil.which('git'):
             self.assert_ignored([p.relative_to(self.vault).as_posix() for p in backups])
 
@@ -119,7 +90,6 @@ class BackupPrivateModesTest(unittest.TestCase):
         backups = sorted(settings.parent.glob('settings.json*.bak*'))
         self.assertEqual(len(backups), 3, [p.name for p in backups])
         self.assert_private(backups)
-        self.assert_numbered_keep_suffix(backups)
 
     @unittest.skipUnless(POSIX_MODES, 'POSIX file modes')
     def test_state_files_with_private_text_are_owner_only_and_older_ones_are_closed(self):
@@ -152,8 +122,6 @@ class BackupPrivateModesTest(unittest.TestCase):
     @unittest.skipUnless(POSIX_MODES, 'POSIX file modes')
     def test_a_refused_mode_change_does_not_stop_the_write(self):
         self.run_cli('init')
-        sys.path.insert(0, str(SCRIPTS))
-        self.addCleanup(sys.path.remove, str(SCRIPTS))
         import beyin_v3_learning as learning
         import beyin_v3_usage as usage
         ledger = self.state / 'learning-state.jsonl'
@@ -171,9 +139,6 @@ class BackupPrivateModesTest(unittest.TestCase):
         gemini.parent.mkdir(parents=True)
         gemini.write_text(f'# private instructions {MARKER}\n', encoding='utf-8')
         gemini.chmod(0o600)
-        sys.path.insert(0, str(SCRIPTS))
-        self.addCleanup(sys.path.remove, str(SCRIPTS))
-        import beyin_v3_bridge as bridge
         with clean_environ(HOME=str(self.home), USERPROFILE=str(self.home)):
             bridge.install_bridge(self.vault, self.state, 'antigravity', [self.project], home=self.home)
         self.assert_private(sorted(gemini.parent.glob('GEMINI.md*.bak*')))

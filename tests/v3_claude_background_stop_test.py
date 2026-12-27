@@ -43,9 +43,6 @@ class BackgroundStopTest(unittest.TestCase):
         self.addCleanup(engine.store.close)
         engine.receipt('work-1', summary, ['not.md'], 'claude', session='work')
 
-    def windows(self):
-        return list((self.state / 'receipt-reminders').glob('*.edited'))
-
     def test_reminds_once_after_the_agent_is_done(self):
         self.event('PostToolUse')
         for tasks in (BUSY, [{'type': 'workflow', 'status': 'running'}]):
@@ -61,14 +58,14 @@ class BackgroundStopTest(unittest.TestCase):
         self.assertEqual(self.event('Stop', background_tasks=BUSY), {})
         self.receipt('Rapor güncellendi.')
         self.assertEqual(self.event('Stop', background_tasks=[]), {})
-        self.assertFalse(self.windows())
+        self.assertFalse(list((self.state / 'receipt-reminders').glob('*.edited')))
 
     def test_continued_stop_closes_its_window_while_an_agent_runs(self):
         self.event('PostToolUse')
         self.assertEqual(self.event('Stop')['decision'], 'block')
         self.receipt('Rapor güncellendi.')
         self.assertEqual(self.event('Stop', background_tasks=BUSY, stop_hook_active=True), {})
-        self.assertFalse(self.windows())
+        self.assertFalse(list((self.state / 'receipt-reminders').glob('*.edited')))
 
     def test_learning_reminder_waits_too(self):
         self.event('PostToolUse')
@@ -83,12 +80,10 @@ class BackgroundStopTest(unittest.TestCase):
 
     def test_deferred_mode_leaves_no_notice_during_the_wait(self):
         os.environ['BEYIN_V3_RECEIPT_REMINDER'] = 'context'
-        pending = lambda: list((self.state / 'receipt-reminders').glob('*.pending-receipt'))
         self.event('PostToolUse')
-        self.event('Stop', background_tasks=BUSY)
-        self.assertFalse(pending())
-        self.event('Stop')
-        self.assertTrue(pending())
+        for tasks, expected in ((BUSY, False), ([], True)):
+            self.event('Stop', background_tasks=tasks)
+            self.assertEqual(any((self.state / 'receipt-reminders').glob('*.pending-receipt')), expected)
 
     def test_everything_else_reminds_as_before(self):
         controls = [None, [], 'running', [None], [{'type': 'subagent', 'status': 'completed'}],

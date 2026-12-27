@@ -15,25 +15,10 @@ SPEC.loader.exec_module(kulak_goz)
 
 class KulakGozStateTest(unittest.TestCase):
     def test_birlestir_preserves_ihlal_from_later_merged_finding(self):
-        clean = {
-            "an": "00:10",
-            "an_sn": 10.0,
-            "tur": "sorun",
-            "not": "birinci dilim bulgusu",
-            "guven": "orta",
-            "dilim": [1],
-            "dogrulama": "bekliyor",
-        }
-        violating = {
-            "an": "00:11",
-            "an_sn": 11.0,
-            "tur": "sorun",
-            "not": "ikinci dilim bulgusu",
-            "guven": "yuksek",
-            "dilim": [2],
-            "dogrulama": "bekliyor",
-            "ihlal": True,
-        }
+        clean = {"an": "00:10", "an_sn": 10.0, "tur": "sorun", "not": "birinci dilim bulgusu",
+                 "guven": "orta", "dilim": [1], "dogrulama": "bekliyor"}
+        violating = {**clean, "an": "00:11", "an_sn": 11.0, "not": "ikinci dilim bulgusu",
+                     "guven": "yuksek", "dilim": [2], "ihlal": True}
         merged = kulak_goz.birlestir([clean, violating], pay=3.0)
         self.assertEqual(len(merged), 1)
         self.assertEqual(merged[0]["dilim"], [1, 2])

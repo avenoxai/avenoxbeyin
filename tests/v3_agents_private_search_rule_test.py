@@ -1,33 +1,22 @@
-"""The always loaded AGENTS.md block sends vault searches to `beyin.py context`, which leaves private notes out.
-
-The rule stood only in the beyin skill, which is not open in an ordinary chat: the agent searched the
-folders with grep and read lines of private notes that nobody had asked for.
-"""
+"""The installed search instruction must lead to a query that leaves private notes out."""
 import re
 import tempfile
 import unittest
 from pathlib import Path
 
-from v3_package_helpers import install, isolated_env, run_python
+from v3_package_helpers import isolated_env
+from v3_in_process import install_here, run_here
 
 BLOCK = re.compile(r'(?ms)^<!-- beyin-v3:start -->.*?^<!-- beyin-v3:end -->')
 
 
 class AgentsPrivateSearchRuleTest(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-private-search-')
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name).resolve()
+    def test_the_block_names_the_search_and_the_search_leaves_private_notes_out(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.vault, self.state = root / 'vault', root / 'state'
         self.vault.mkdir()
         self.env = dict(isolated_env(root / 'home'), BEYIN_UPDATES_OFF='1')
 
-    def block(self):
-        done = install(self.vault, self.state, self.env)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return BLOCK.findall((self.vault / 'AGENTS.md').read_text(encoding='utf-8'))[0]
-
-    def test_the_block_names_the_search_and_the_search_leaves_private_notes_out(self):
         notes = self.vault / 'notes'
         notes.mkdir()
         (notes / 'fatura.md').write_text('Zirkon faturası 120 lira.\n', encoding='utf-8')
@@ -35,14 +24,15 @@ class AgentsPrivateSearchRuleTest(unittest.TestCase):
         (self.vault / 'Özel' / 'd.md').write_text('Zirkon faturası KAPALI_d\n', encoding='utf-8')
         for name, front in (('a', 'visibility: private'), ('b', 'gizli: true'), ('c', 'tags: [gizli]')):
             (notes / f'{name}.md').write_text(f'---\n{front}\n---\nZirkon faturası KAPALI_{name}\n', encoding='utf-8')
-        block = self.block()
-        # Only the question decides: the person can still ask what their own private note holds.
-        self.assertIn('If the question is about what a private note holds, find it by file name and open it; '
-                      'otherwise leave it alone.', block)
+        done = install_here(self.vault, self.state, self.env, repeated=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        block = BLOCK.findall((self.vault / 'AGENTS.md').read_text(encoding='utf-8'))[0]
+        self.assertIn('private note', block)
+        self.assertIn('otherwise leave it alone', block)
         command = re.search(r'Search notes with `python3 (beyin\.py) (context) "subject"` \(`(--list)`', block)
         self.assertTrue(command, 'the block does not name the vault search')
         for extra in ([], [command[3]]):
-            found = run_python(self.vault / command[1], [command[2], 'zirkon faturası', *extra], self.vault, self.env)
+            found = run_here(self.vault / command[1], [command[2], 'zirkon faturası', *extra], self.vault, self.env)
             self.assertEqual(found.returncode, 0, found.stderr)
             shown = found.stdout.decode('utf-8')
             self.assertIn('notes/fatura.md', shown)

@@ -5,11 +5,11 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import ScratchDirectory, inherited_env, install, snapshot
+from v3_package_helpers import ScratchDirectory, inherited_env, snapshot
+from v3_in_process import as_text, install_here, run_here
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location('backup_cli', ROOT / 'scripts/beyin_v3.py')
@@ -20,13 +20,10 @@ SPEC.loader.exec_module(CLI)
 @unittest.skipUnless(shutil.which('git'), 'Git optional; executable unavailable')
 class BackupAdvisoryTest(unittest.TestCase):
     def setUp(self):
-        tmp = ScratchDirectory(prefix='v3-backup-')
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(self.enterContext(ScratchDirectory())).resolve()
         self.vault = self.root / 'Ölçüm vault'
         self.vault.mkdir()
-        self.env = inherited_env(HOME=str(self.root), USERPROFILE=str(self.root),
-                                 PYTHONDONTWRITEBYTECODE='1')
+        self.env = inherited_env(HOME=str(self.root), USERPROFILE=str(self.root), PYTHONDONTWRITEBYTECODE='1')
         self.env = {k: v for k, v in self.env.items() if not k.upper().startswith('GIT_')}
         self.env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
 
@@ -36,28 +33,21 @@ class BackupAdvisoryTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return result
 
-    def test_plain_folder_and_no_remote_have_unknown_backup(self):
-        before = snapshot(self.vault)
-        report = CLI.backup_advisory(self.vault)
-        self.assertEqual(report['status'], 'unknown')
-        self.assertFalse(report['backup_verified'])
-        self.assertEqual(report['reason'], 'not_git_repository')
-        self.assertEqual(snapshot(self.vault), before)
-        self.git('init')
-        report = CLI.backup_advisory(self.vault)
-        self.assertEqual(report['reason'], 'no_remote_url')
-        self.assertFalse(report['remote_configured'])
-
-    def test_remote_configuration_is_not_backup_proof_and_does_not_leak(self):
-        self.git('init')
-        self.git('remote', 'add', 'SECRET-NAME', 'https://SECRET-TOKEN@example.invalid/PRIVATE.git')
-        before = snapshot(self.vault)
-        report = CLI.backup_advisory(self.vault)
-        self.assertEqual(report['status'], 'remote_configured')
-        self.assertTrue(report['remote_configured'])
-        self.assertFalse(report['backup_verified'])
-        self.assertNotIn('SECRET', json.dumps(report))
-        self.assertNotIn('PRIVATE', json.dumps(report))
+    def test_git_metadata_cannot_prove_a_backup_or_expose_the_remote(self):
+        for reason in ('not_git_repository', 'no_remote_url', None):
+            if reason == 'no_remote_url':
+                self.git('init')
+            elif reason is None:
+                self.git('remote', 'add', 'SECRET-NAME', 'https://SECRET-TOKEN@example.invalid/PRIVATE.git')
+            before = snapshot(self.vault)
+            report = CLI.backup_advisory(self.vault)
+            self.assertEqual(snapshot(self.vault), before)
+            self.assertFalse(report['backup_verified'])
+            self.assertEqual(report['status'], 'unknown' if reason else 'remote_configured')
+            if reason:
+                self.assertEqual(report['reason'], reason)
+            self.assertEqual(report['remote_configured'], reason is None)
+            self.assertNotRegex(json.dumps(report), 'SECRET|PRIVATE')
         self.assertEqual(snapshot(self.vault), before)
 
     def test_empty_url_does_not_count_and_git_environment_is_ignored(self):
@@ -73,11 +63,11 @@ class BackupAdvisoryTest(unittest.TestCase):
 
     def test_installed_doctor_is_informational_and_human_output_explains_limits(self):
         state = self.root / 'state'
-        install(self.vault, state, self.env)
-        command = [sys.executable, str(self.vault / 'beyin.py'), 'doctor']
+        done = install_here(self.vault, state, self.env, repeated=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
         def doctor(*extra):
-            result = subprocess.run(command + list(extra), env=self.env, cwd=self.vault,
-                                    capture_output=True, text=True, encoding='utf-8', timeout=40)
+            result = as_text(run_here(self.vault / 'beyin.py', ['doctor', *extra], self.vault, self.env))
             self.assertEqual(result.returncode, 0, result.stderr)
             return result.stdout
         initial = json.loads(doctor())
