@@ -34,7 +34,8 @@ HEAD_TITLE_CHARS = 160  # characters kept of each heading title in a block's hea
 ACK_WORDS = _tokens("evet hayır tamam peki olur devam bitti onayla onaylıyorum hepsi hepsini yap "
                     "teşekkürler sağol ok okay yes done go continue merhaba selam günaydın iyi geceler akşamlar kolay gelsin "
                     "sağ ol eyvallah görüşürüz tamamdır anlaştık aynen süper harika başlıyoruz başlayalım başlat çalıştır "
-                    "kaydet kopyala yapıştır kapat yenile güncelle onaylandı gönder durdur bitir hallet iptal sıfırla hoşça kal hello hi thanks")
+                    "kaydet kopyala yapıştır kapat yenile güncelle onaylandı gönder durdur bitir hallet iptal sıfırla hoşça kal hello hi thanks "
+                    "olmadı oldu çalışmıyor hallettim beğendim beğenmedim vazgeçtim mükemmel abi abla hocam kanka")
 
 
 # Turkish particles and discourse fillers: in a chat prompt they name no topic, yet almost any note shares two of

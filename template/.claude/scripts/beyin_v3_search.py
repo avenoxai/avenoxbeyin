@@ -469,24 +469,24 @@ def _named(query, records, project, own):
     name = _requested_name(query)
     if not name:
         return set()
-    bare = _fold(name).removesuffix(".md")
-    found = {r["id"] for r in records if _fold(PurePosixPath(r["source"]).name).removesuffix(".md") == bare}
-    if not found:  # else the name as a word of the title and of the text: MQTT is not MQTT-2
-        whole = re.compile(r"""(?<![^\s(“"'‘\[`])""" + re.escape(name.translate(_PLAIN)) + "(?=(?:['’](?:"
-                           + "|".join(sorted(_CASE_SUFFIX)) + r""")?)?[.,:;!?…]{0,4}(?:$|[\s)\]”"`]))""")
-        found = {r["id"] for r in records
-                 if whole.search(unicodedata.normalize("NFC", str(r.get("title") or "")).translate(_PLAIN))}
+    whole = re.compile(r"""(?<![^\s(“"'‘\[`])""" + re.escape(name.translate(_PLAIN)) + "(?=(?:['’](?:"  # MQTT is not MQTT-2
+                       + "|".join(sorted(_CASE_SUFFIX)) + r""")?)?[.,:;!?…]{0,4}(?:$|[\s)\]”"`]))""")
+    found = {r["id"] for r in records
+             if whole.search(unicodedata.normalize("NFC", str(r.get("title") or "")).translate(_PLAIN))}
     return found if len(found) == 1 else set()
 
 
 def _asked_of(query, words, light):
     """(the words that a note about the name in this question need not hold, whether the name is a person with a title)."""
     said = re.findall(r"\w+", _fold(query))
-    # Behind a name only: "abi bana kod yaz" speaks to somebody.
-    titles = {word for name, title in zip(said, said[1:]) if _TITLE.fullmatch(title) and not _TITLE.fullmatch(name)
-              and _tokens(name) & words.keys() - light for word in _tokens(title) & words.keys()}
-    aside = titles | _tokens(" ".join(_ASKED_OF.findall(_fold(query)))) & words.keys()
+    aside = _tokens(" ".join(_ASKED_OF.findall(_fold(query)))) & words.keys()
     aside |= {word for word in words if _ASKS & (words[word][0] | {word})}
+    asks = aside or not {"kim", "ne"}.isdisjoint(said)
+    # Behind a name only: "abi bana kod yaz" speaks to somebody, and so does "olmadı abi", which asks nothing.
+    titles = {word for name, title in zip(said, said[1:]) if _TITLE.fullmatch(title) and not _TITLE.fullmatch(name)
+              and (asks or title not in ("abi", "abla", "hoca", "usta"))
+              and _tokens(name) & words.keys() - light for word in _tokens(title) & words.keys()}
+    aside |= titles
     return (aside, bool(titles)) if words.keys() - light - aside else (frozenset(), False)
 
 
@@ -499,9 +499,9 @@ def _only_name(query, subject):
 
 
 _ADDRESS = re.compile(r"(?<!\S)\S*?(?:://|@|\\)\S*")
-# A sign parts two words unless it can stand inside a name: a dot, a hyphen, a slash, an underscore. Those part them too
-# where a capital and a small letter follow: Dr.Selin, İzmir-Bodrum, but not NET-next or api.NET.
-_PARTS = re.compile(r"[^\w.\-/\u0300-\u036f\u2010\u2011\uff0e]+|(?<=\w)[.\-](?=[A-ZÇĞİÖŞÜ][a-zçğıöşü])|(?<=\d)\.(?=[^\W\d])")
+# A sign parts two words unless it can belong to a name: a dot, a hyphen, a slash, an underscore, the plus of NET+. A dot and
+# a hyphen part them too where a capital and a small letter follow: Dr.Selin, İzmir-Bodrum, but not NET-next or api.NET.
+_PARTS = re.compile(r"[+#](?=[^\W\d])|[^\w.\-/+#\u0300-\u036f\u2010\u2011\uff0e]+|(?<=\w)[.\-](?=[A-ZÇĞİÖŞÜ][a-zçğıöşü])|(?<=\d)\.(?=[^\W\d])")
 
 
 def _stands(name, wanted, record):
@@ -561,6 +561,10 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     numbered = any("/" in word and word[0].isdigit() for word in words) and re.search(r"\d ?/ ?\d", query)
     if automatic and (coded or numbered) or coded and numbered:
         found = coded  # of 2026/481 another file can match all the rest
+    elif numbered:  # no note has that number: the rest of the question, but never the note of another case
+        cases = {id for id, in db.execute("SELECT DISTINCT id FROM postings JOIN notes ON note = passage >> ? WHERE "
+                                          "word > '19' AND word < '21' AND word LIKE '____/%'", (BITS,))}
+        found = [row for row in found if row[1] not in cases]
     allowed, config = _allowed_statuses(statuses), settings(store.state_dir)
     dotted, chosen, stale = _compile_dotted_patterns(tuple(names)), [], 0
 

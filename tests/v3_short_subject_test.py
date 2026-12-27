@@ -182,7 +182,7 @@ class ShortSubjectTest(v3_passage_test.Vault):
     def test_name_boundaries_reject_each_literal_independently(self):
         forms = (r'folder\{}', r'{}\cfg', '{}‐2', '{}‑2', '{}́', '{}．com',
                  'https://site/?client={}', '{}@site.example',
-                 '{}...txt', 'part.{}', '@{}', '{}-next', 'https://{}/api', 'a_{}')
+                 '{}...txt', 'part.{}', '@{}', '{}-next', 'https://{}/api', 'a_{}', '{}#', '{}+')
         for n, form in enumerate(forms):
             code = 'NET' + str(n)
             self.seed(str(n), form.format(code))
