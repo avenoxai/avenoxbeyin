@@ -9115,28 +9115,23 @@ def _hotkey_registered(vault):
     return False
 
 
-def _saved_hotkey_choice(vault, state):
-    """Whether `kur` without a key flag sets up the hotkey: a fresh install does, and an earlier
-    --kisayol-yok stays off. A saved null key with this vault's listener still in place (a Linux
-    desktop that could not be bound, an older opt-out that left it running) keeps it refreshed."""
-    return bool(_saved_setup(state).get('kisayol', True)) or _hotkey_registered(vault)
-
-
 def install(vault, state, hotkey=True, spec=None, folder_spec=None):
     """hotkey=None: no choice in this call (plain `kur`), the saved one stands; a named key turns it on."""
     vault, state = Path(vault).resolve(), Path(state).resolve()
+    saved = {} if spec else _saved_setup(state)
     kept_off = False
     if hotkey is None:
-        hotkey = bool(spec) or _saved_hotkey_choice(vault, state)
+        # A null key keeps an opt-out, unless this vault still has a listener to refresh.
+        hotkey = bool(saved.get('kisayol', True)) or _hotkey_registered(vault)
         kept_off = not hotkey
-    spec = spec or saved_hotkey(state)
+    key = spec or saved.get('tus') or DEFAULT_HOTKEY
     # Validate before anything is written, so a bad key or folder changes nothing.
     if hotkey and sys.platform == 'darwin':
-        keycode, modifiers, label = mac_hotkey(spec)
+        keycode, modifiers, label = mac_hotkey(key)
     elif hotkey and sys.platform.startswith('linux'):
-        kde_key, qt_key, gnome_key, label = linux_hotkey(spec)
+        kde_key, qt_key, gnome_key, label = linux_hotkey(key)
     elif hotkey and os.name == 'nt':
-        win_value, label = windows_hotkey(spec)
+        win_value, label = windows_hotkey(key)
     previous = find_inbox(vault, state)
     inbox_rel = previous if folder_spec is None else chosen_inbox(vault, folder_spec)
     if _same_folder(vault / inbox_rel, vault / previous):
@@ -9276,7 +9271,7 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         _windows_shortcut(sendto / 'Beyne At.lnk', target, _argline([script, 'ekle', '--vault', vault, '--arac', 'gonder-menusu']))
         # One listener per logon session, like the single LaunchAgent: the key moves to this vault.
         runner = copy_out()
-        command = [str(part) for part in (runner, 'dinle', '--vault', vault, '--tus', spec)]
+        command = [str(part) for part in (runner, 'dinle', '--vault', vault, '--tus', key)]
         own = _windows_listener_link(vault)
         _windows_shortcut(own, target, _argline(command))
         for other in startup.glob(WIN_LISTENER + '*.lnk'):
@@ -9290,7 +9285,7 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         done['kisayol_calisiyor'] = _windows_listener_ok(vault, listener)
     state.mkdir(parents=True, exist_ok=True)
     setup = {'schema': 1, 'session_notice': True, 'kisayol': done['kisayol'],
-             'tus': spec if done['kisayol'] else saved_hotkey(state),
+             'tus': saved_hotkey(state) if spec and not done['kisayol'] else key,
              'klasor': inbox_rel, **({'vault': str(vault)} if os.name == 'nt' else {})}
     write_file(_state_path(state).resolve(), (json.dumps(setup, ensure_ascii=False) + '\n').encode('utf-8'))
     done['araclar'] = {name: bool(path) for name, path in tools().items()}
@@ -11673,35 +11668,32 @@ def _agent_safe_note(vault, path, job=None, *, state=None, store_cache=None, lis
                 '.claude/skills/beyin-yakala/SKILL.md')
     card_parts = _agent_parts(job['card_path']) if job else []
 
-    def check_names(components, requested=(False, False)):
-        special = '/'.join(components) in controls
-        raw = bool(job) and list(components) == card_parts[:-1] + [RAW, job['card_id'] + '.md']
-        source = bool(job) and (list(components) == card_parts or raw or
-                                list(components[:-1]) == card_parts[:-1] + [FILES])
-        # The entries' own spelling of the path already judged as this job's card keeps its exemption.
-        raw, source = raw or requested[0], source or requested[1]
-        # Only source filenames are exempt; attachment links are checked below.
-        if not special and (any(part.startswith('.') and not (raw and part == RAW) for part in components) or
-                            any(_agent_private_name(part) for part in (components[:-1] if source else components))):
-            raise ValueError('Hidden and sensitive notes are not available to this job.')
-        if Path(components[-1]).suffix.lower() not in ('.md', '.txt'):
+    def check_names(names, raw=False, source=False):
+        if job:
+            raw = raw or names == card_parts[:-1] + [RAW, job['card_id'] + '.md']
+            source = source or raw or names == card_parts or names[:-1] == card_parts[:-1] + [FILES]
+        if '/'.join(names) not in controls:
+            # Only source filenames are exempt. Attachment links are checked below.
+            if (any(name.startswith('.') and not (raw and name == RAW) for name in names) or
+                    any(_agent_private_name(name) for name in (names[:-1] if source else names))):
+                raise ValueError('Hidden and sensitive notes are not available to this job.')
+        if Path(names[-1]).suffix.lower() not in ('.md', '.txt'):
             raise ValueError('Only Markdown and plain-text notes can be read.')
         return raw, source
 
-    raw = check_names(parts)[0]
+    requested = check_names(parts)
     target = _agent_checked_path(vault, parts)
     if not target.is_file():
         raise ValueError('Note is missing or is not a regular file.')
-    # Windows resolves 8.3 aliases to their long names. Validate that spelling too;
-    # a harmless-looking alias must not expose a hidden/sensitive real directory.
-    canonical = target.resolve().relative_to(Path(vault).resolve()).parts
-    resolved = check_names(canonical)
-    raw = resolved[0] or raw
-    # POSIX resolve keeps the caller's spelling, and a case-insensitive volume opens `ſecrets/`
-    # or `Paßwords/` as the real folder: judge the names the entries carry too (search walks them).
+    # A harmless-looking alias (a Windows 8.3 name, `ſecrets/` on a case-insensitive volume) must not open a
+    # sensitive folder. Windows resolve expands it, POSIX can keep it, so the names on disk are judged too.
+    canonical = list(target.resolve().relative_to(Path(vault).resolve()).parts)
+    resolved = requested if canonical == parts else check_names(canonical)
     if not listed:
-        check_names(_agent_disk_parts(vault, canonical), resolved)
-    if raw:
+        entries = _agent_disk_parts(vault, canonical)
+        if entries != canonical:
+            check_names(entries, *resolved)
+    if requested[0] or resolved[0]:
         _agent_read_note(_agent_checked_path(vault, card_parts), own=True)
     # Check the resolved store, including Windows 8.3/case aliases, while allowing an
     # unrelated projects/Dosyalar directory. Historical capture stores stay private.
@@ -11838,13 +11830,7 @@ def _agent_yaml_scalar(raw):
 
 
 def _agent_read_note(path, own=False, trust=None):
-    """Honor explicit scalar privacy metadata, in addition to the filename/path deny rules.
-
-    A private note stays out of this job as it stays out of hook context, except for the job's own
-    card, raw text, attachments and result notes (`own`). Only JSON and flat YAML headers are read;
-    ambiguous or duplicate privacy metadata and an opener with leading BOMs or blanks are refused.
-    `trust`, a dict, receives `untrusted`: the note carries a marker the store keeps out of context.
-    """
+    """Only the job's own sources and results may bypass visibility, never remote restrictions."""
     text = _agent_read_text(path)
     first = _AGENT_FIRST_LINE.match(text).group(0)
     if text.startswith('---') or first.lstrip('\ufeff').strip() == '---':
@@ -11853,9 +11839,9 @@ def _agent_read_note(path, own=False, trust=None):
         closing = re.search(r'(?m)^---[ \t]*\r?$', text[3:])
         if closing is None:
             raise ValueError('Unclosed frontmatter is not available to background reading.')
-        end = 3 + closing.start()
-        front = text[3:end].strip()
-        metadata = {}
+        header = text[3:3 + closing.start()]
+        front = header.strip()
+        policy = ('remote_allowed', 'sensitivity', 'kaynak_guveni', 'visibility')
 
         def unique(pairs):
             result = {}
@@ -11873,7 +11859,7 @@ def _agent_read_note(path, own=False, trust=None):
         else:
             pairs = []
             owner = False  # a non-policy key with an empty value: Obsidian's `tags:` block list
-            for line in text[3:end].splitlines():
+            for line in header.splitlines():
                 if not line.strip() or line.lstrip().startswith('#'):
                     continue
                 item = re.match(r'^\s*-(?:\s+(.*))?$', line) if owner else None  # YAML allows zero-indent items
@@ -11884,23 +11870,18 @@ def _agent_read_note(path, own=False, trust=None):
                 if not match:
                     raise ValueError('Unsupported frontmatter cannot be safely read in the background.')
                 key, raw = match.groups()
-                key = _agent_yaml_scalar(key)
-                # visibility too: _dump writes `visibility: "private"`, and a quoted or commented
-                # value read raw would never equal 'private' below.
-                if key.casefold().replace('\u0307', '') in ('remote_allowed', 'sensitivity', 'kaynak_guveni',
-                                                            'visibility'):
+                key = _agent_yaml_scalar(key)  # strict, so an escape cannot hide a privacy key
+                # Only non-policy fields can be empty or own an Obsidian block list.
+                if key.casefold().replace('\u0307', '') in policy:
                     value = _agent_yaml_scalar(raw)
-                    owner = False
                 else:
-                    # Non-policy flat metadata can contain the JSON arrays emitted by _dump.
-                    # Keys still use the strict decoder so escapes cannot hide a privacy key.
                     value = raw.strip() or []
-                    owner = not value
+                owner = isinstance(value, list)
                 pairs.append((key, value))
             metadata = unique(pairs)
         from beyin_v3 import _normalize_remote_flags
         metadata = _normalize_remote_flags(metadata, list(metadata.items()))[0]  # `remote-allowed`, as sync reads it
-        for key in ('remote_allowed', 'sensitivity', 'kaynak_guveni', 'visibility'):
+        for key in policy:
             if key in metadata:
                 if isinstance(metadata[key], (dict, list)) or metadata[key] is None:
                     raise ValueError('Privacy metadata must have an unambiguous scalar value.')
@@ -11909,13 +11890,14 @@ def _agent_read_note(path, own=False, trust=None):
                 metadata.get('sensitivity', 'internal') not in _AGENT_OPEN_SENSITIVITY or
                 metadata.get('kaynak_guveni') in ('blocked', 'engellendi', 'yasak')):
             raise ValueError('This note\'s frontmatter forbids remote/background reading.')
-        if not own and _agent_index_private(metadata, text):
-            raise ValueError('visibility: private notes stay out of background jobs, as they stay out of hook context.')
-        if not own and (metadata.get('kind') in ('receipt', 'receipt-index') or '<!-- beyin-field:' in text):
-            # Written while the source was open; every other door asks the source again.
-            raise ValueError('Receipts and workspace homepages repeat other notes, which can be private by now.')
+        indexed = None
+        if not own:
+            indexed = _agent_visible_header(metadata, text, header)
+            if metadata.get('kind') in ('receipt', 'receipt-index') or '<!-- beyin-field:' in text:
+                # Written while the source was open; every other door asks the source again.
+                raise ValueError('Receipts and workspace homepages repeat other notes, which can be private by now.')
         if trust is not None:
-            trust['untrusted'] = _agent_untrusted(metadata, text)
+            trust['untrusted'] = _agent_untrusted(metadata, text, indexed)
     return text
 
 
@@ -11927,35 +11909,27 @@ _AGENT_UNTRUSTED_YES = frozenset(('true', 'yes', '1', 'on', 'evet'))
 _AGENT_TRUSTED_NO = frozenset(('false', 'no', '0', 'off', 'hayir'))
 
 
-def _agent_marker_words(value):
-    """Folded items of a trust field: a scalar, a list or a flat YAML `[a, b]` list."""
-    if isinstance(value, str):
-        value = value.strip()
-        value = value[1:-1].split(',') if value.startswith('[') and value.endswith(']') else [value]
-    elif not isinstance(value, list):
-        value = [value]
-    words = []
-    for item in value:
-        if isinstance(item, bool):
-            item = 'true' if item else 'false'
-        elif isinstance(item, (int, float)):
-            item = str(item)
-        if not isinstance(item, str):
-            continue
-        item = re.split(r'\s+#', item.strip(), maxsplit=1)[0].strip()
-        if len(item) > 1 and item[0] == item[-1] and item[0] in '"\'':
-            item = item[1:-1]
-        words.append(unicodedata.normalize('NFKC', item).strip().casefold().replace('\u0307', '').translate(_TR_FOLD))
-    return words
+def _agent_marker_scalar(raw):
+    raw = re.split(r'\s#', raw.strip(), maxsplit=1)[0].strip()
+    if len(raw) > 1 and raw[0] == raw[-1] and raw[0] in '"\'':
+        return raw[1:-1]
+    return raw
 
 
-def _agent_untrusted(metadata, text):
-    """The untrusted markers the store keeps out of automatic context, read from the strict header:
-    `trust`, `status`/`durum` or `kind` untrusted, `trusted: false`, `untrusted: true`, an untrusted
-    source. A Yakala card holds captured page or app text, so it is untrusted too. Sync's own reading
-    of the note is asked as well, so a marker it learns to read is never labelled trusted here."""
+def _agent_untrusted(metadata, text, indexed):
+    """Untrusted by the strict header or by sync, so a marker sync learns to read is never labelled trusted here."""
     def words(key):
-        return _agent_marker_words(metadata[key]) if key in metadata else []
+        value = metadata.get(key)
+        if isinstance(value, str):
+            value = value.strip()
+            if value.startswith('[') and value.endswith(']'):
+                value = value[1:-1].split(',')
+        if not isinstance(value, list):
+            value = [value]
+        for item in value:
+            if isinstance(item, (str, int, float)):  # includes bool
+                word = _agent_marker_scalar(str(item))
+                yield unicodedata.normalize('NFKC', word).strip().casefold().replace('\u0307', '').translate(_TR_FOLD)
 
     if (any('untrusted' in words(key) for key in ('trust', 'status', 'durum', 'kind')) or
             any(word in _AGENT_TRUSTED_NO for word in words('trusted')) or
@@ -11965,25 +11939,30 @@ def _agent_untrusted(metadata, text):
         return True
     try:
         from beyin_v3 import _untrusted
-        from beyin_v3_sync import parse
-        return bool(_untrusted(parse(text)[0]))
+        if indexed is None:  # own card: no visibility check ran
+            from beyin_v3_sync import parse
+            indexed = parse(text)[0]
+        return bool(_untrusted(indexed))
     except (ImportError, TypeError, ValueError, AttributeError, RecursionError):
         return False
 
 
-def _agent_index_private(metadata, text):
-    """True when the note stays out of hook context for its privacy, so out of this job too: a visibility
-    other than public and internal in the strict header or as sync reads it (`private: true`, `gizli: evet`,
-    a private tag, a case variant, #963), or a gate for which sync refuses the note (`visibility: gizli`,
-    `{"metadata": {"remote-allowed": false}}`)."""
+def _agent_visible_header(metadata, text, header):
+    """Sync's reading of a note that both the strict header and sync call open; its trust is judged from it.
+
+    Sync also knows `private: true`, `gizli: evet`, a private tag and case variants (#963)."""
     from beyin_v3_sync import _PRIVACY_REFUSAL, parse
-    indexed = {}
     try:
         indexed, _ = parse(text)
     except (TypeError, ValueError, RecursionError) as exc:
-        if _PRIVACY_REFUSAL.match(str(exc)) or _agent_alias_private(text):
-            return True
-    return any(header.get('visibility', 'internal') not in ('public', 'internal') for header in (metadata, indexed))
+        # Sync could not read a header accepted above. Its privacy refusals and aliases still apply.
+        private = _PRIVACY_REFUSAL.match(str(exc)) or _agent_alias_private(header)
+        indexed = {}
+    else:
+        private = indexed.get('visibility', 'internal') not in ('public', 'internal')
+    if private or metadata.get('visibility', 'internal') not in ('public', 'internal'):
+        raise ValueError('visibility: private notes stay out of background jobs, as they stay out of hook context.')
+    return indexed
 
 
 # One item of a one-line YAML list or of a list inside it, and what ends it; possessive, so a long broken
@@ -11993,43 +11972,37 @@ _AGENT_LIST_ITEM = re.compile(
 _AGENT_LIST_END = re.compile(r'\s*+(?:$|(?<=\s)#)')
 
 
-def _agent_alias_private(text):
-    """Where sync cannot read the header (a flow map, merge markers), a top-level `private`/`gizli` flag
-    or a private tag decides. Only for a header _agent_read_note accepted: closed, no duplicate, and
-    one object when it is JSON."""
+def _agent_alias_private(front):
+    """Check private flags and tags in the original, unstripped header when sync cannot read it."""
     from beyin_v3 import _privacy_alias_match, _privacy_tag_match
-    front = text[3:3 + re.search(r'(?m)^---[ \t]*\r?$', text[3:]).start()]
     if front.strip().startswith('{'):
         try:
             entries = list(json.loads(front).items())
         except ValueError:
             return False  # only white space that str.strip() removes and JSON refuses (U+00A0, U+000B)
     else:
-        def scalar(raw):
-            raw = re.split(r'\s#', raw.strip(), maxsplit=1)[0].strip()
-            if len(raw) > 1 and raw[0] == raw[-1] and raw[0] in '"\'':
-                return raw[1:-1]
-            return raw
         entries, items = [], None
         for line in front.splitlines():
             if not line.strip() or line.lstrip().startswith('#'):
                 continue
             item = re.match(r'^\s*-\s+(.*)$', line)
             if item and items is not None:
-                items.append(scalar(item.group(1)))  # Obsidian's `tags:` block list
+                items.append(_agent_marker_scalar(item.group(1)))  # Obsidian's `tags:` block list
                 continue
             items = None
             match = re.match(r'''^("(?:\\.|[^"\\])*"|'(?:''|[^'])*'|[\w-]+):\s?(.*)$''', line)
             if not match:
                 continue
-            key, raw, value = scalar(match.group(1)), scalar(match.group(2)), match.group(2).strip()
+            key, value = match.groups()
+            key, raw = _agent_marker_scalar(key), _agent_marker_scalar(value)
+            value = value.strip()
             # In `[ev, #gizli]` the # is a tag, not a comment, and a quoted tag or a comment can hold a `]` too.
             # So a list is read item by item up to its own end, beside the plain reading below. The `]` of a list
             # inside it (`[[x], gizli]`) is not that end, and a list that never ends counts as far as it reads.
             if value.startswith('['):
                 parts, at = [], 1
                 while part := _AGENT_LIST_ITEM.match(value, at):
-                    parts.append(scalar(part[1]))
+                    parts.append(_agent_marker_scalar(part[1]))
                     at = part.end()
                     if part[2] == ']' and _AGENT_LIST_END.match(value, at):
                         break
@@ -12038,7 +12011,7 @@ def _agent_alias_private(text):
                 items = []
                 entries.append((key, items))
             elif raw.startswith('[') and raw.endswith(']'):
-                entries.append((key, [scalar(part) for part in raw[1:-1].split(',')]))
+                entries.append((key, [_agent_marker_scalar(part) for part in raw[1:-1].split(',')]))
             else:
                 entries.append((key, raw))
         entries = [(key, None if value == [] else value) for key, value in entries]
