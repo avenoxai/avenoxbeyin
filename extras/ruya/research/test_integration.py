@@ -91,6 +91,22 @@ class Boundary(unittest.TestCase):
         with patch('modelio.remaining',return_value=None):
             with self.assertRaisesRegex(RuntimeError,'quota_guard'):
                 with modelio.Session('blocked',None): self.fail()
+    def test_early_copy_cannot_hide_two_disjoint_excerpts(self):
+        import itertools
+        refs = dict(a=dict(doc_id='A', start=10, end=10, text='x'),
+                    b=dict(doc_id='A', start=11, end=11, text='y'),
+                    wide=dict(doc_id='A', start=10, end=11, text='x y'),
+                    copy=dict(doc_id='B', start=1, end=2, text='x y'))
+        for order in itertools.permutations(refs):
+            self.assertEqual(engine.independent(refs, order), 2)
+
+    def test_fragments_of_the_same_copied_line_count_once(self):
+        refs = dict(a=dict(doc_id='A', start=1, end=1, text='first half'),
+                    wide=dict(doc_id='A', start=1, end=1, text='first half second half'),
+                    copy=dict(doc_id='B', start=1, end=1, text='first half second half'),
+                    b=dict(doc_id='B', start=1, end=1, text='second half'))
+        self.assertEqual(engine.independent(refs, list(refs)), 1)
+
     def test_copied_range_keeps_its_overlap(self):
         import itertools
         refs = dict(wide=dict(doc_id='A', start=1, end=2, text='Cam silindi. Kapı kapandı.'),
