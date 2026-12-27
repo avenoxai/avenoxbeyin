@@ -248,6 +248,26 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(self.ids("Ledün Matbaası", False), ["e"])
         self.assertNotIn("incomplete", looked.context_for("claude", "Ledün Matbaası", explicit=True))
 
+    def test_a_prompt_gets_the_note_and_not_its_sync_copy(self):
+        text = "# Bakkal\nİzmir dükkanı için süt siparişi\nsalı günü {} koli\nödeme nakit\n"
+        self.write("dukkan.md", text.format(7))
+        self.write("dukkan 2.md", text.format(10))
+        self.write("perde.md", "Perde ölçüsü 240 santim.")
+        self.write("perde-DESKTOP-4F7K2QX.md", "Perde ölçüsü 260 santim.")
+        # A second note of the same meeting, and a copy whose note says nothing about the question.
+        self.write("toplanti.md", "# Toplantı\nVeteriner toplantısı pazartesi.")
+        self.write("toplanti 2.md", "# Toplantı\nVeteriner toplantısında mama markası seçildi.")
+        self.write("kargo.md", "Desi fiyatı 42 lira.")
+        self.write("kargo 2.md", "Kurye Tarık yarın gelecek.")
+        for question, prompt, command in (
+                ("İzmir dükkanı kaç koli süt", ["dukkan"], ["dukkan", "dukkan 2"]),
+                ("perde ölçüsü kaç santim", ["perde"], ["perde", "perde-DESKTOP-4F7K2QX"]),
+                ("veteriner toplantısı", ["toplanti", "toplanti 2"], ["toplanti", "toplanti 2"]),
+                ("kurye Tarık ne zaman geliyor", ["kargo 2"], ["kargo 2"])):
+            with self.subTest(question):
+                self.assertEqual(sorted(self.ids(question)), prompt)
+                self.assertEqual(sorted(self.ids(question, False)), command)
+
     def test_a_waiting_replacement_does_not_leave_the_old_note_in_use(self):
         self.ids("kombi")
         self.write("yeni.md", "Kombi bakımı artık 20 Nisan'da.", supersedes="a")

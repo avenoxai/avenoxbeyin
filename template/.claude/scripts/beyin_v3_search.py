@@ -697,6 +697,20 @@ def search(store, query, project=None, audience="internal", statuses=None, limit
     return ready + more, spelled, stale, partial
 
 
+def _originals(chosen):
+    """Without the sync copy ("Kira 2.md") of a note that came too: only a command shows both sides of a clash. A person
+    names notes like that as well, so a copy says nearly the same; "Toplantı 2" with a text of its own stays."""
+    lines = {row[1]["source"]: set(filter(str.strip, row[1]["text"].splitlines())) for row in chosen}
+
+    def copied(source):
+        if not any(other != source and source.startswith(other[:-3]) for other in lines):
+            return False
+        from beyin_v3_sync import numbered_copy_of
+        first = numbered_copy_of(source, {other.casefold(): other for other in lines})
+        return first and (re.search("-(DESKTOP|LAPTOP)-", source) or 3 * len(lines[source] & lines[first]) >= 2 * len(lines[source]))
+    return [row for row in chosen if not copied(row[1]["source"])]
+
+
 def context_for(store, harness, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000,
                 strict=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False,
                 term_dictionary=False, write=True):
@@ -709,6 +723,7 @@ def context_for(store, harness, query, project=None, audience="internal", status
         raise ValueError("also requires a nonempty alternate for explicit local context")
     chosen, fixes, stale, partial = search(store, query, project, audience, statuses, min(limit, MOST) if strict else limit,
                                            strict, today, also, write, every=not strict)
+    chosen = chosen if explicit else _originals(chosen)
     if strict:
         return _strict_pack(chosen, limit, budget_chars, stale, project)
     chosen, more = chosen[:2 * limit], len(chosen[2 * limit:])
