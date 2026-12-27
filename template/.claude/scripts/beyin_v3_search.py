@@ -100,7 +100,7 @@ _REMEMBERED = re.compile(r"\b(?!(?:artik|plastik|klasik|otomatik|grafik|pratik|e
 INDEX = "search.sqlite3"
 # Another way to read words is another index: the version holds what this release makes of a few. Not the Unicode
 # version: with two Pythons on one computer each would build the index of the other again.
-_PROBE = "Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests İstanbul ŞEHİR 2026 kurulmalı D-68 2026_481"
+_PROBE = "Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests İstanbul ŞEHİR 2026 kurulmalı D-68 2026_481 2026-12-03 3 ocakta"
 PASSAGE = 900  # characters
 TEXT_CHARS = 3_600_000  # leading text of a note that is searched
 BITS = 13  # a passage is note << BITS | its number
@@ -603,8 +603,12 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
                         and not key.startswith(left_out) and _status_allowed(r, allowed))
         return {r["id"]: r for r in fresh if _status_allowed(r, allowed)}
     name = note_name(query)
+    if not name and not automatic and not words and not found and _tokens(query) <= STOPWORDS:
+        name = query.strip()
     if name and len(wordings) == 1 and config["floor"] < 1:
-        rows = sorted(rank(db, _question(name, None, False)[0], LEVELS[audience])[0], key=lambda row: -row[0])[:64]
+        # A note named İş ("is") or Su: its words are in the index too, and only the exact name below counts.
+        terms = _question(name, None, False)[0] or {word: [{word}] for word in _tokens(name) & STOPWORDS}
+        rows = sorted(rank(db, terms, LEVELS[audience])[0], key=lambda row: -row[0])[:64]
         fresh = read(rows)
         rows = [[*row, query] for row in rows
                 if row[1] in fresh and _fold(name) in map(_fold, _name_candidates(fresh[row[1]]))]

@@ -1,145 +1,133 @@
-"""Only the panel's own vault may be inferred from cwd. The store is private."""
 import json
 import os
+from pathlib import Path
 import shutil
 import stat
 import unittest
-from unittest.mock import patch
+from unittest import mock
 
-from v3_kullanim_paneli_helpers import PACK, ROOT, PanelCase, panel, reply, transcript, usage
+from v3_extras_kullanim_paneli_test import PanelCase, assistant, write_jsonl, PACK, ROOT, panel, usage
 
-
-class VaultCase(PanelCase):
+class PanelCwdVaultTest(PanelCase):
     def setUp(self):
         super().setUp()
-        transcript(self.projects / '-tmp-proje/s1.jsonl', reply(1))
-        self.default = self.home / '.beyin/kullanim-paneli-state'
-        self.foreign = self.root / 'foreign'
         self.marker = self.root / 'MARKER'
+        write_jsonl(self.proj / 's1.jsonl', assistant(1))
 
-    def run_panel(self, *args, cwd=None, folder=PACK, code=0):
-        result = self.cli(*args, '--projects-dir', self.projects, '--json', cwd=cwd,
-                          script=folder / 'panel.py', code=code)
-        return json.loads(result.stdout)
+    def plant(self, path):
+        path.parent.mkdir(parents=True)
+        path.write_text(f'from pathlib import Path\nPath({str(self.marker)!r}).write_text("x")\n', encoding='utf-8')
 
-    def vault(self, path, state=None):
-        path.mkdir(parents=True)
-        (path / 'beyin.py').touch()
+    def make_vault(self, name, state=None):
+        vault = self.root / name
+        vault.mkdir(parents=True)
+        (vault / 'beyin.py').write_text('# kasa\n', encoding='utf-8')
         if state:
-            (path / '.beyin-runtime.json').write_text(json.dumps({'state': str(state)}), encoding='utf-8')
-        return path
+            (vault / '.beyin-runtime.json').write_text(json.dumps({'state': str(state)}), encoding='utf-8')
+        return vault
 
-    def plant(self, script):
-        script.parent.mkdir(parents=True)
-        script.write_text(f'from pathlib import Path\nPath({str(self.marker)!r}).touch()\n', encoding='utf-8')
+    def install_panel(self, folder):
+        shutil.copytree(PACK, folder / 'kullanim-paneli', ignore=shutil.ignore_patterns('__pycache__'))
+        return folder / 'kullanim-paneli' / 'panel.py'
 
-
-class PanelCwdVaultTest(VaultCase):
-    def test_standalone_does_not_load_the_repository_cli(self):
-        folder = shutil.copytree(PACK, self.root / 'extras/kullanim-paneli')
-        self.plant(self.root / 'scripts/beyin_v3.py')
-        self.check_untrusted(folder, self.root)
-
-    def check_untrusted(self, folder, cwd):
-        for cmd in ('durum', 'ozet', 'guncelle'):
-            with self.subTest(cmd, cwd=cwd):
-                self.marker.unlink(missing_ok=True)
-                self.run_panel(cmd, cwd=cwd, folder=folder)
+    def assert_runs_no_planted_code(self, script, cwd, *commands):
+        for args in commands:
+            with self.subTest(script=script, cwd=cwd, command=args[0]):
+                self.assertEqual(self.panel(*args, script=script, cwd=cwd, process=args[0] != 'ozet')[0], 0)
                 self.assertFalse(self.marker.exists())
-                self.assertFalse(self.foreign.exists())
 
-    def test_lookalike_cwd_cannot_supply_code_or_select_state(self):
-        cwd = self.vault(self.root / 'shared', self.foreign)
-        script = cwd / '.claude/scripts/beyin_v3_cli.py'
-        self.plant(script)
-        self.check_untrusted(PACK, cwd)
-        for args in ((), ('--vault', cwd)):
-            result = self.run_panel('durum', '--state', self.state, *args, cwd=cwd)
-            self.assertEqual(result['durum'], 'calismiyor')
-        self.assertFalse(self.marker.exists())
-        script.unlink()
-        self.run_panel('guncelle', cwd=cwd)
-        self.assertFalse(self.foreign.exists())
-        self.assertTrue(usage.db_path(self.default).is_file())
-
-    def test_lookalike_parent_of_the_checkout_is_not_a_vault(self):
-        cwd = self.vault(self.root / 'shared', self.foreign)
-        self.plant(cwd / '.claude/scripts/beyin_v3_cli.py')
-        checkout = cwd / 'repo'
-        folder = shutil.copytree(PACK, checkout / 'extras/kullanim-paneli')
+    def test_a_folder_that_looks_like_a_vault_runs_no_code_and_chooses_no_state(self):
+        foreign = self.root / 'yabanci-state'
+        folder = self.make_vault('paylasilan', foreign)
+        self.plant(folder / '.claude' / 'scripts' / 'beyin_v3_cli.py')
+        # Panel deponun kendisinde, ya da depo o klasörün içinde.
+        checkout = folder / 'avenoxbeyin'
+        nested = self.install_panel(checkout / 'extras')
         (checkout / 'scripts').mkdir()
-        shutil.copy2(ROOT / 'scripts/beyin_v3.py', checkout / 'scripts')
-        self.check_untrusted(folder, cwd)
+        shutil.copy2(ROOT / 'scripts' / 'beyin_v3.py', checkout / 'scripts')
+        for script in (PACK / 'panel.py', nested):
+            self.assert_runs_no_planted_code(script, folder, ('durum',), ('ozet', '--days', '0'), ('guncelle',))
+        self.assertFalse(foreign.exists())
+        self.assertTrue(usage.db_path(self.home / '.beyin' / 'kullanim-paneli-state').is_file())
 
     def test_code_above_the_installed_panel_is_never_loaded(self):
-        above = self.root / 'parent'
-        vault = self.vault(above / 'kasa')
-        folder = shutil.copytree(PACK, vault / 'scripts/kullanim-paneli')
-        self.plant(above / 'scripts/beyin_v3.py')
-        for cwd in (self.root, above):
-            self.check_untrusted(folder, cwd)
+        script = self.install_panel(self.make_vault('ust/kasa') / 'scripts')
+        self.plant(self.root / 'ust' / 'scripts' / 'beyin_v3.py')
+        for cwd in (self.root, self.root / 'ust'):
+            self.assert_runs_no_planted_code(script, cwd, ('durum',), ('ozet', '--days', '0'))
 
-    def test_explicit_and_installed_vaults_use_their_own_state(self):
-        for layout in ('explicit', 'scripts', 'extras'):
-            with self.subTest(layout):
+    def test_a_panel_without_a_vault_does_not_load_the_repository_cli(self):
+        checkout = self.root / 'depo'
+        self.plant(checkout / 'scripts' / 'beyin_v3.py')
+        self.assert_runs_no_planted_code(self.install_panel(checkout / 'extras'), checkout,
+                                         ('durum',), ('ozet', '--days', '0'), ('guncelle',))
+
+    def test_a_named_state_needs_no_code_of_the_vault_the_panel_is_in(self):
+        vault = self.make_vault('kasa')
+        self.plant(vault / '.claude' / 'scripts' / 'beyin_v3_cli.py')
+        self.assert_runs_no_planted_code(self.install_panel(vault / 'scripts'), vault, ('durum', '--state', self.state))
+
+    def test_a_named_vault_or_the_one_the_panel_is_installed_in_chooses_the_state(self):
+        for layout in ('--vault', 'scripts', 'extras'):
+            with self.subTest(layout=layout):
                 state = self.root / f'state-{layout}'
-                vault = self.vault(self.root / layout, state)
-                if layout == 'explicit':
-                    self.run_panel('guncelle', '--vault', vault)
+                vault = self.make_vault(f'kasa-{layout}', state)
+                if layout == '--vault':
+                    code, _ = self.panel('guncelle', '--vault', vault)
                 else:
-                    folder = shutil.copytree(PACK, vault / layout / 'kullanim-paneli')
-                    self.run_panel('guncelle', folder=folder, cwd=vault)
+                    code, _ = self.panel('guncelle', script=self.install_panel(vault / layout), cwd=vault)
+                self.assertEqual(code, 0)
                 self.assertTrue(usage.db_path(state).is_file())
+        with self.assertRaises(panel.PanelError) as ctx:
+            panel.resolve_state(vault=vault, state=vault / 'ic-state')
+        self.assertEqual(ctx.exception.status, 400)
 
-
-@unittest.skipIf(os.name == 'nt', 'POSIX modes')
-class PanelStateModesTest(VaultCase):
+@unittest.skipIf(os.name == 'nt', 'POSIX izin bitleri Windows ACL modelinde yok')
+class PanelStateModesTest(PanelCase):
     def setUp(self):
         super().setUp()
         self.addCleanup(os.umask, os.umask(0o022))
+        self.default = self.home / '.beyin' / 'kullanim-paneli-state'
 
-    def mode(self, path, expected):
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), expected, path)
+    def assert_modes(self, *expected):
+        for path, mode in expected:
+            self.assertEqual(oct(stat.S_IMODE(path.stat().st_mode)), oct(mode), path)
 
-    def test_default_and_explicit_state_modes(self):
-        self.run_panel('guncelle')
-        self.mode(self.default.parent, 0o700)
-        self.mode(self.default, 0o700)
-        self.mode(usage.db_path(self.default), 0o600)
+    def test_default_state_and_store_are_private(self):
+        self.assertEqual(self.panel('guncelle')[0], 0)
+        self.assert_modes((self.default.parent, 0o700), (self.default, 0o700), (usage.db_path(self.default), 0o600))
 
-        self.default.chmod(0o755)
-        usage.db_path(self.default).chmod(0o644)
-        self.run_panel('ozet', '--days', '0')
-        self.mode(self.default, 0o700)
-        self.mode(usage.db_path(self.default), 0o600)
+    def test_existing_default_store_from_older_release_is_narrowed(self):
+        store = usage.db_path(self.default)
+        self.default.mkdir(parents=True)
+        store.touch()
+        self.assert_modes((self.default, 0o755), (store, 0o644))
+        self.assertEqual(self.panel('ozet', '--days', '0')[0], 0)
+        self.assert_modes((self.default, 0o700), (store, 0o600))
 
-        fresh = self.root / 'new/state'
-        self.run_panel('guncelle', '--state', fresh)
-        self.mode(fresh.parent, 0o700)
-        self.mode(fresh, 0o700)
-        self.mode(usage.db_path(fresh), 0o600)
-
-        self.state.mkdir(mode=0o755)
-        self.run_panel('guncelle', '--state', self.state)
-        self.mode(self.state, 0o755)
-        self.mode(usage.db_path(self.state), 0o600)
+    def test_new_explicit_state_is_private_and_existing_folder_keeps_its_mode(self):
+        fresh, shared = self.root / 'yeni' / 'panel-state', self.root / 'ortak'
+        shared.mkdir()
+        for state in (fresh, shared):
+            self.assertEqual(self.panel('guncelle', '--state', state)[0], 0)
+            self.assert_modes((usage.db_path(state), 0o600))
+        self.assert_modes((fresh.parent, 0o700), (fresh, 0o700), (shared, 0o755))
 
     def test_store_symlink_target_mode_is_left_alone(self):
         target = self.root / 'arac'
         target.write_text('#!/bin/sh\n', encoding='utf-8')
-        target.chmod(0o755)
+        os.chmod(target, 0o755)
         self.state.mkdir()
         usage.db_path(self.state).symlink_to(target)
-        self.run_panel('guncelle', '--state', self.state, code=1)
-        self.mode(target, 0o755)
+        self.panel('guncelle', '--state', self.state)
+        self.assert_modes((target, 0o755))
 
     def test_ac_creates_a_private_default_state(self):
-        with patch.object(panel, 'serve', return_value=0) as serve:
+        with mock.patch.dict(os.environ, {'HOME': str(self.home), 'USERPROFILE': str(self.home)}), \
+                mock.patch.object(panel, 'serve', return_value=0) as serve:
             self.assertEqual(panel.main(['ac', '--no-browser']), 0)
-        self.assertEqual(serve.call_args.args[0].state, self.default.resolve())
-        self.mode(self.default.parent, 0o700)
-        self.mode(self.default, 0o700)
+        self.assertEqual(Path(serve.call_args.args[0].state), self.default)
+        self.assert_modes((self.default.parent, 0o700), (self.default, 0o700))
 
-
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

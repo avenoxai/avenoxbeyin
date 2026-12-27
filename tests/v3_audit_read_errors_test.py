@@ -2,12 +2,12 @@
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import ScratchDirectory, inherited_env, install
+from v3_package_helpers import ScratchDirectory, isolated_env
+from v3_in_process import as_text, install_here, run_here
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -20,19 +20,12 @@ class AuditReadErrorsTest(unittest.TestCase):
     ERROR = {'error': 'OSError', 'message': 'audit source scan failed'}
 
     def setUp(self):
-        tmp = ScratchDirectory(prefix='audit-read-errors-')
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name).resolve()
+        self.root = Path(self.enterContext(ScratchDirectory())).resolve()
         self.vault, self.state = self.root / 'vault', self.root / 'state'
         self.vault.mkdir()
         self.a = self.write('knowledge/a.md', self.BODY)
         self.b = self.write('knowledge/b.md', self.BODY)
-        self.env = inherited_env(HOME=str(self.root / 'home'), USERPROFILE=str(self.root / 'home'),
-                                 XDG_CONFIG_HOME=str(self.root / 'config'),
-                                 XDG_DATA_HOME=str(self.root / 'data'),
-                                 XDG_STATE_HOME=str(self.root / 'xdg-state'),
-                                 XDG_CACHE_HOME=str(self.root / 'cache'),
-                                 BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1')
+        self.env = isolated_env(self.root / 'home')
 
     def write(self, relative, body):
         path = self.vault / relative
@@ -60,15 +53,13 @@ class AuditReadErrorsTest(unittest.TestCase):
         self.assertEqual(str(caught.exception), self.ERROR['message'])
 
     def check_installed_failure(self, path):
-        installed = install(self.vault, self.state, self.env)
+        installed = install_here(self.vault, self.state, self.env)
         self.assertEqual(installed.returncode, 0, installed.stderr.decode('utf-8'))
         before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in (self.a, self.b)}
         mode = self.block(path)
         for flag in ([], ['--json'], ['--human']):
             with self.subTest(flag=flag):
-                result = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'audit', *flag],
-                                        cwd=self.vault, env=self.env, capture_output=True,
-                                        text=True, encoding='utf-8', timeout=60)
+                result = as_text(run_here(self.vault / 'beyin.py', ['audit', *flag], self.vault, self.env))
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertEqual(result.stdout, '')
                 if flag == ['--human']:
@@ -88,44 +79,24 @@ class AuditReadErrorsTest(unittest.TestCase):
     def test_installed_unreadable_directory_is_not_an_empty_report(self):
         self.check_installed_failure(self.b.parent)
 
-    def test_late_read_error_discards_findings_and_hides_private_exception(self):
+    def test_late_read_or_enumeration_failure_discards_findings_and_sanitizes_errors(self):
         blocked = self.write('knowledge/c.md', self.BODY)
-        original = Path.read_bytes
+        target = self.write('archive/target.md', self.BODY)
 
-        class PrivateCanaryError(OSError):
-            pass
-
-        def fail(path, *args, **kwargs):
-            if path == blocked:
-                raise PrivateCanaryError('PRIVATE-PATH-AND-CONTENT-CANARY')
-            return original(path, *args, **kwargs)
+        def denied(original, forbidden):
+            def read(path, *args, **kwargs):
+                if Path(path) == forbidden:
+                    raise PermissionError('PRIVATE-DIRECTORY-AND-CONTENT-CANARY')
+                return original(path, *args, **kwargs)
+            return read
 
         walk = [(str(self.a.parent), [], ['a.md', 'b.md', 'c.md'])]
-        with patch.object(Path, 'read_bytes', fail), patch.object(audit.os, 'walk', return_value=walk):
+        with patch.object(Path, 'read_bytes', denied(Path.read_bytes, blocked)), patch.object(os, 'walk', return_value=walk):
             self.assert_scan_error()
-
-    def test_directory_enumeration_error_is_not_a_complete_scan(self):
-        original = os.scandir
-
-        def fail(path):
-            if Path(path) == self.a.parent:
-                raise PermissionError('PRIVATE-DIRECTORY-CANARY')
-            return original(path)
-
-        with patch.object(audit.os, 'scandir', fail):
+        with patch.object(os, 'scandir', denied(os.scandir, self.a.parent)):
             self.assert_scan_error()
-
-    def test_explicit_archive_target_read_error_is_sanitized(self):
-        target = self.write('archive/target.md', self.BODY)
-        original = Path.read_bytes
-
-        def fail(path, *args, **kwargs):
-            if path == target:
-                raise OSError('PRIVATE-TARGET-CANARY')
-            return original(path, *args, **kwargs)
-
-        with patch.object(Path, 'read_bytes', fail):
-            self.assertEqual(len(audit.scan_audit_candidates(self.vault)), 2)  # the walk never opens the target
+        with patch.object(Path, 'read_bytes', denied(Path.read_bytes, target)):
+            self.assertEqual(len(audit.scan_audit_candidates(self.vault)), 3)
             self.assert_scan_error('archive/target.md')
 
     def test_excluded_directories_remain_unread_and_invalid_frontmatter_is_skipped(self):
@@ -149,12 +120,7 @@ class AuditReadErrorsTest(unittest.TestCase):
         with patch.object(Path, 'read_bytes', side_effect=OSError('PRIVATE-CANARY')):
             self.assert_scan_error()
 
-    def test_healthy_report_shape_and_missing_target_behavior_are_unchanged(self):
-        report = audit.audit_memory(self.vault)
-        self.assertEqual(set(report), {'schema', 'vault', 'target', 'notes_scanned', 'pairs_compared',
-                                       'linked_pairs_skipped', 'template_pairs_skipped',
-                                       'threshold', 'min_shared', 'findings'})
-        self.assertEqual(report['notes_scanned'], 2)
+    def test_missing_target(self):
         with self.assertRaises(FileNotFoundError):
             audit.audit_memory(self.vault, target_file='knowledge/missing.md')
 

@@ -28,9 +28,7 @@ def without_os_link():
 
 class MissingOsLinkTest(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.root = Path(folder.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def test_note_edit_on_a_fresh_state_finishes_and_adopts_homepages(self):
         from beyin_v3_homepages import SELECTIONS
@@ -87,25 +85,19 @@ class MissingOsLinkTest(unittest.TestCase):
         self.assertEqual(source.read_bytes(), b'kept\n')
         self.assertFalse(destination.exists())
 
-    def test_receipt_forget_leaves_a_changed_receipt_for_the_owner(self):
+    def test_changed_receipt_stays_available_for_the_owner(self):
         from beyin_v3_receipt_forget import PreviewError, _remove_checked
 
         path, pending = self.root / 'receipt.md', self.root / 'pending'
-        path.write_bytes(b'changed since the preview\n')
-        with without_os_link(), self.assertRaisesRegex(PreviewError, 'inspect the pending receipt'):
-            _remove_checked(path, hashlib.sha256(b'previewed\n').digest(), pending)
-        self.assertEqual((pending / 'source').read_bytes(), b'changed since the preview\n')
-
-    @unittest.skipUnless(hasattr(os, 'link'), 'this Python has no os.link')
-    def test_receipt_forget_puts_a_changed_receipt_back_where_links_exist(self):
-        from beyin_v3_receipt_forget import PreviewError, _remove_checked
-
-        path, pending = self.root / 'receipt.md', self.root / 'pending'
-        path.write_bytes(b'changed since the preview\n')
-        with self.assertRaisesRegex(PreviewError, 'inspect the pending receipt'):
-            _remove_checked(path, hashlib.sha256(b'previewed\n').digest(), pending)
-        self.assertEqual([p.name for p in self.root.iterdir()], ['receipt.md'])
-        self.assertEqual(path.read_bytes(), b'changed since the preview\n')
+        for links in ([True, False] if hasattr(os, 'link') else [False]):
+            with self.subTest(links=links), contextlib.nullcontext() if links else without_os_link():
+                path.write_bytes(b'changed since the preview\n')
+                with self.assertRaisesRegex(PreviewError, 'inspect the pending receipt'):
+                    _remove_checked(path, hashlib.sha256(b'previewed\n').digest(), pending)
+                if links:
+                    self.assertEqual(list(self.root.iterdir()), [path])
+                kept = path if links else pending / 'source'
+                self.assertEqual(kept.read_bytes(), b'changed since the preview\n')
 
     def test_yakala_publishes_with_the_exclusive_rename_and_never_replaces(self):
         import beyin_v3_yakala as yakala

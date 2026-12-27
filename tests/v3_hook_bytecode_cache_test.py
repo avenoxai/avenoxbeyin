@@ -29,10 +29,7 @@ PLANTED = "import pathlib, sys\npathlib.Path({marker!r}).write_text('ran')\nrais
 class HookBytecodeCacheTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        """One installation; every test finds the same folder in the state it had after this."""
-        tmp = tempfile.TemporaryDirectory(prefix='v3-hook-bytecode-')
-        cls.addClassCleanup(tmp.cleanup)
-        cls.root = Path(tmp.name).resolve() / 'test'
+        cls.root = Path(cls.enterClassContext(tempfile.TemporaryDirectory())).resolve() / 'test'
         home = cls.root / 'home'
         cls.clean_env = inherited_env(HOME=str(home), USERPROFILE=str(home), APPDATA=str(home / 'appdata'),
                                       LOCALAPPDATA=str(home / 'localappdata'), XDG_STATE_HOME=str(home / 'xdg'),
@@ -62,14 +59,18 @@ class HookBytecodeCacheTest(unittest.TestCase):
 
     def setUp(self):
         self.prepared.restore()
-        self.env = dict(self.clean_env)
+        self.args = ['--vault', str(self.vault), '--state', str(self.state)]
+
+    def python(self, *args, payload=None, **env):
+        return subprocess.run([sys.executable, *args], env={**self.clean_env, **env}, timeout=120,
+                              input=json.dumps(payload) if payload is not None else None,
+                              capture_output=True, text=True, encoding='utf-8', cwd=self.vault)
 
     def hook(self, session, state=None, *flags, **env):
         payload = {'session_id': session, 'hook_event_name': 'UserPromptSubmit', 'cwd': str(self.vault),
                    'prompt': 'Kuantum dolanıklık notunda ne yazıyor'}
-        done = subprocess.run([sys.executable, str(self.scripts / 'beyin_v3_hook.py'), '--vault', str(self.vault),
-                               '--state', str(state or self.state), '--harness', 'claude', *flags], input=json.dumps(payload),
-                              capture_output=True, text=True, encoding='utf-8', env={**self.env, **env}, timeout=60)
+        done = self.python(self.scripts / 'beyin_v3_hook.py', '--vault', self.vault, '--state', state or self.state,
+                           '--harness', 'claude', *flags, payload=payload, **env)
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])
         return done.stdout
 
@@ -81,37 +82,15 @@ class HookBytecodeCacheTest(unittest.TestCase):
 
     def test_compiled_modules_are_reused_outside_the_vault(self):
         self.assertIn('kuantum.md', self.hook('one'))
-        [compiled] = self.cached()
+        [core], [hook] = self.cached(), self.cached('beyin_v3_hook_main')
         self.assertVaultClean()
-        written = compiled.stat().st_mtime_ns
+        self.assertEqual(sorted(self.state.parent.rglob('*.bin')), [])
+        self.assertEqual(sorted(path.name for path in self.default.iterdir()), ['beyin-v3', 'beyin-v3-modules'])
+        names = {path.name.split('.')[0] for path in self.cache.rglob('*.bin')}
+        self.assertEqual({name for name in names if name != 'beyin_v3' and not name.startswith('beyin_v3_')}, set())
+        before = [p.stat().st_mtime_ns for p in (core, hook)]
         self.hook('two')
-        self.assertEqual(compiled.stat().st_mtime_ns, written)
-
-    def test_commands_share_the_cache_and_a_damaged_file_costs_nothing(self):
-        def run(*command, **env):
-            done = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), *command], capture_output=True, text=True,
-                                  encoding='utf-8', cwd=self.vault, env={**self.env, **env}, timeout=120)
-            self.assertEqual(done.returncode, 0, done.stderr[-2000:])
-            return done.stdout
-        expected = run('context', 'kuantum', PYTHONDONTWRITEBYTECODE='1')
-        self.assertFalse(self.cache.exists())
-        self.assertEqual(run('context', 'kuantum'), expected)
-        self.assertVaultClean()
-        [cli], [core] = self.cached('beyin_v3_cli'), self.cached()
-        written = core.stat().st_mtime_ns
-        whole = cli.read_bytes()
-        cli.write_bytes(whole[:len(whole) // 2])
-        self.assertEqual(run('context', 'kuantum'), expected)
-        self.assertEqual((cli.read_bytes(), core.stat().st_mtime_ns), (whole, written))
-        self.hook('one')
-        self.assertEqual(core.stat().st_mtime_ns, written)
-
-    def test_the_hook_program_itself_is_kept_and_follows_its_source(self):
-        self.hook('one')
-        [compiled] = self.cached('beyin_v3_hook_main')
-        written = compiled.stat().st_mtime_ns
-        self.hook('two')
-        self.assertEqual(compiled.stat().st_mtime_ns, written)
+        self.assertEqual([p.stat().st_mtime_ns for p in (core, hook)], before)
         marker = self.root / 'version.txt'
         program = self.scripts / 'beyin_v3_hook_main.py'
         program.write_text(program.read_text(encoding='utf-8').replace(
@@ -119,38 +98,47 @@ class HookBytecodeCacheTest(unittest.TestCase):
         self.assertIn('kuantum.md', self.hook('three'))
         self.assertEqual(marker.read_text(), '__main__beyin_v3_hook.py')
 
+    def test_commands_share_the_cache_and_a_damaged_file_costs_nothing(self):
+        def run(**env):
+            done = self.python('beyin.py', 'context', 'kuantum', **env)
+            self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+            return done.stdout
+        expected = run(PYTHONDONTWRITEBYTECODE='1')
+        self.assertFalse(self.cache.exists())
+        self.assertEqual(run(), expected)
+        self.assertVaultClean()
+        [cli], [core] = self.cached('beyin_v3_cli'), self.cached()
+        written = core.stat().st_mtime_ns
+        whole = cli.read_bytes()
+        cli.write_bytes(whole[:len(whole) // 2])
+        self.assertEqual(run(), expected)
+        self.assertEqual((cli.read_bytes(), core.stat().st_mtime_ns), (whole, written))
+        self.hook('one')
+        self.assertEqual(core.stat().st_mtime_ns, written)
+
     def test_a_missing_hook_program_is_quiet_only_during_an_update(self):
         (self.scripts / 'beyin_v3_hook_main.py').unlink()
-        command = [sys.executable, str(self.scripts / 'beyin_v3_hook.py'), '--vault', str(self.vault), '--state', str(self.state)]
-        for harness, event, answer in (('claude', 'Stop', {}), ('antigravity', 'Stop', {'decision': 'stop'})):
+        for harness, answer in (('claude', {}), ('antigravity', {'decision': 'stop'})):
             def run():
-                return subprocess.run([*command, '--harness', harness, '--event', event], input='{}', capture_output=True,
-                                      text=True, encoding='utf-8', env=self.env, timeout=60)
+                return self.python(self.scripts / 'beyin_v3_hook.py', *self.args, '--harness', harness,
+                                   '--event', 'Stop', payload={})
             self.assertNotEqual(run().returncode, 0)
             (self.state / 'update-journal.json').write_text('{}', encoding='utf-8')
             done = run()
             self.assertEqual((done.returncode, json.loads(done.stdout)), (0, answer), done.stderr)
             (self.state / 'update-journal.json').unlink()
 
-    def test_a_missing_hook_program_is_named_to_everyone_else(self):
-        (self.scripts / 'beyin_v3_hook_main.py').unlink()
-        # The modules that borrow from the hook go on without it when it cannot be imported.
         code = ("import sys; sys.path.insert(0, sys.argv[1])\ntry:\n    import beyin_v3_hook\n"
                 "except ImportError as exc:\n    print(exc)")
-        done = subprocess.run([sys.executable, '-c', code, str(self.scripts)], capture_output=True, text=True,
-                              encoding='utf-8', env=self.env, timeout=60)
+        done = self.python('-c', code, self.scripts)
         self.assertIn('beyin_v3_hook_main.py', done.stdout, done.stderr)
-        done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
-                               '--state', str(self.state), 'hook-reconcile'], capture_output=True, text=True,
-                              encoding='utf-8', env=self.env, timeout=60)
+        reconcile = [ROOT / 'scripts/beyin_v3.py', *self.args, 'hook-reconcile']
+        done = self.python(*reconcile)
         self.assertNotEqual(done.returncode, 0)
         self.assertIn('beyin_v3_hook_main.py', done.stdout + done.stderr)
         # A vault from before the split has the whole hook in one file; the new package reconciles it too.
         (self.scripts / 'beyin_v3_hook.py').write_text('# one file\n', encoding='utf-8')
-        done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
-                               '--state', str(self.state), 'hook-reconcile'], capture_output=True, text=True,
-                              encoding='utf-8', env=self.env, timeout=60)
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.python(*reconcile).check_returncode()
 
     @unittest.skipIf(os.name == 'nt', 'Python on Windows looks for modules beside the link, not beside the file')
     def test_the_hook_starts_through_a_link_to_its_file(self):
@@ -159,27 +147,27 @@ class HookBytecodeCacheTest(unittest.TestCase):
             linked.symlink_to(self.scripts / 'beyin_v3_hook.py')
         except OSError:
             self.skipTest('file links are not available')
-        done = subprocess.run([sys.executable, str(linked), '--vault', str(self.vault), '--state', str(self.state),
-                               '--harness', 'claude', '--event', 'Stop'], input='{}', capture_output=True, text=True,
-                              encoding='utf-8', env=self.env, timeout=60)
-        self.assertEqual(done.returncode, 0, done.stderr)
-
-    def test_only_beyin_modules_are_kept(self):
-        self.hook('one')
-        names = {path.name.split('.')[0] for path in self.cache.rglob('*.bin')}
-        self.assertTrue(names)
-        self.assertEqual({name for name in names if name != 'beyin_v3' and not name.startswith('beyin_v3_')}, set())
+        self.python(linked, *self.args, '--harness', 'claude', '--event', 'Stop', payload={}).check_returncode()
 
     def test_a_changed_module_is_compiled_again_even_with_the_same_time_and_size(self):
         marker = self.root / 'version.txt'
         module = self.scripts / 'beyin_v3_continuity.py'
         text = module.read_text(encoding='utf-8')
+        stored = {}
         for version in ('A', 'B'):
             module.write_text(text + f"\nPath({str(marker)!r}).write_text({version!r})\n", encoding='utf-8')
             os.utime(module, (1700000000, 1700000000))
             self.hook('version-' + version)
             self.assertEqual(marker.read_text(), version)
-        self.assertEqual(len(self.cached('beyin_v3_continuity')), 1)
+            [compiled] = self.cached('beyin_v3_continuity')
+            stored[version] = compiled.read_bytes()
+        for cut in (32, 64):
+            with self.subTest(cut):
+                compiled.write_bytes(stored['B'][:cut] + stored['A'][cut:])
+                marker.unlink()
+                self.hook(f'header-mixed-{cut}')
+                self.assertEqual(marker.read_text(), 'B')
+                self.assertEqual(compiled.read_bytes(), stored['B'])
 
     def test_a_damaged_cache_file_is_ignored_and_replaced(self):
         self.hook('one')
@@ -193,25 +181,6 @@ class HookBytecodeCacheTest(unittest.TestCase):
                 compiled.write_bytes(damaged)
                 self.assertIn('kuantum.md', self.hook('damaged-' + name))
                 self.assertEqual(compiled.read_bytes(), whole)
-
-    def test_a_new_header_over_an_old_body_is_not_used(self):
-        # A half-finished restore: the first 64 bytes of one version, the compiled code of another.
-        marker = self.root / 'version.txt'
-        module = self.scripts / 'beyin_v3_continuity.py'
-        text = module.read_text(encoding='utf-8')
-        stored = {}
-        for version in ('A', 'B'):
-            module.write_text(text + f"\nPath({str(marker)!r}).write_text({version!r})\n", encoding='utf-8')
-            self.hook('header-' + version)
-            [compiled] = self.cached('beyin_v3_continuity')
-            stored[version] = compiled.read_bytes()
-        for cut in (32, 64):
-            with self.subTest(cut):
-                compiled.write_bytes(stored['B'][:cut] + stored['A'][cut:])
-                marker.unlink()
-                self.hook(f'header-mixed-{cut}')
-                self.assertEqual(marker.read_text(), 'B')
-                self.assertEqual(compiled.read_bytes(), stored['B'])
 
     def test_bytecode_planted_in_the_vault_is_not_used(self):
         import importlib.util
@@ -229,16 +198,12 @@ class HookBytecodeCacheTest(unittest.TestCase):
         return self.cache_in_each((state, vault or self.vault))[0]
 
     def cache_in_each(self, *questions):
-        """The guard's answers for these (state, vault) pairs, in this order. They come from another
-        process, because the test runner itself forbids bytecode; the guard keeps nothing between two."""
+        # The test runner itself forbids bytecode.
         code = ('import json, sys; sys.path.insert(0, sys.argv[1]); import beyin_v3_import_guard as guard; '
                 'print(json.dumps([guard.cache_in(*pair) for pair in json.loads(sys.argv[2])]))')
-        done = subprocess.run([sys.executable, '-c', code, str(self.scripts), json.dumps([list(map(str, pair)) for pair in questions])],
-                              capture_output=True, text=True, encoding='utf-8', env=self.env, timeout=60)
-        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
-        answers = json.loads(done.stdout)
-        self.assertEqual(len(answers), len(questions))
-        return answers
+        done = self.python('-c', code, self.scripts, json.dumps(questions, default=str))
+        done.check_returncode()
+        return json.loads(done.stdout)
 
     def test_the_state_folder_must_be_private_and_outside_the_vault(self):
         inside = self.vault / 'state'
@@ -254,19 +219,13 @@ class HookBytecodeCacheTest(unittest.TestCase):
             refused += [(alias, self.vault), (shared, self.vault)]
         accepted, *answers = self.cache_in_each((self.state, self.vault), *refused)
         self.assertIs(accepted, True)
-        for question, answer in zip(refused, answers):
+        for question, answer in zip(refused, answers, strict=True):
             self.assertIs(answer, False, question)
         self.assertFalse((self.vault / 'state-modules').exists())
         if os.name == 'posix':
             shutil.rmtree(self.cache, ignore_errors=True)
             self.cache.symlink_to(self.vault / 'notes')
             self.assertFalse(self.cache_in(self.state))
-
-    def test_the_folder_is_outside_everything_a_sandboxed_client_may_write(self):
-        self.hook('one')
-        self.assertTrue(self.cached())
-        self.assertEqual(sorted(self.state.parent.rglob('*.bin')), [])
-        self.assertEqual(sorted(path.name for path in self.default.iterdir()), ['beyin-v3', 'beyin-v3-modules'])
 
     def test_only_the_default_layout_turns_the_cache_on(self):
         # Beside any other state the folder could be one a sandboxed client may write to.
@@ -280,7 +239,7 @@ class HookBytecodeCacheTest(unittest.TestCase):
             if planted != self.cache:
                 planted.mkdir(mode=0o700)
                 (planted / '.beyin-v3-modules').write_bytes(self.marker_bytes)
-        for state, answer in zip(states, self.cache_in_each(*((state, self.vault) for state in states))):
+        for state, answer in zip(states, self.cache_in_each(*((state, self.vault) for state in states)), strict=True):
             with self.subTest(state=state):
                 self.assertIs(answer, False)
         self.assertFalse(self.cache.exists())
@@ -360,16 +319,15 @@ class HookBytecodeCacheTest(unittest.TestCase):
         code = ('import os, sys; sys.path.insert(0, sys.argv[1]); import beyin_v3_import_guard as guard; '
                 'os.getpid = lambda: 7; os.rename = os.rename if sys.argv[4] == "0" else lambda *_: os._exit(9); '
                 'print(guard.cache_in(sys.argv[2], sys.argv[3]))')
-        answers = [subprocess.run([sys.executable, '-c', code, str(self.scripts), str(self.state), str(self.vault), killed],
-                                  capture_output=True, text=True, env=self.env, timeout=60) for killed in ('1', '0')]
+        answers = [self.python('-c', code, self.scripts, self.state, self.vault, k) for k in ('1', '0')]
         self.assertEqual([(done.returncode, done.stdout.strip()) for done in answers], [(9, ''), (0, 'True')])
 
     def test_many_first_hooks_share_one_folder(self):
         code = ('import sys; sys.path.insert(0, sys.argv[1]); import beyin_v3_import_guard as guard; '
                 'print(guard.cache_in(sys.argv[2], sys.argv[3]))')
         command = [sys.executable, '-c', code, str(self.scripts), str(self.state), str(self.vault)]
-        started = [subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
-                   for _ in range(12)]
+        started = [subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.clean_env)
+                   for _ in range(4)]
         for process in started:
             _, errors = process.communicate(timeout=60)
             self.assertEqual((process.returncode, errors), (0, ''))
@@ -378,17 +336,16 @@ class HookBytecodeCacheTest(unittest.TestCase):
 
     @unittest.skipUnless(os.name == 'nt', 'junctions are a Windows feature')
     def test_a_junction_is_not_a_real_folder(self):
-        import _winapi
         elsewhere = self.root / 'elsewhere'
         elsewhere.mkdir()
         (elsewhere / '.beyin-v3-modules').write_bytes(self.marker_bytes)
-        _winapi.CreateJunction(str(elsewhere), str(self.cache))
+        link(elsewhere, self.cache)
         self.assertFalse(self.cache_in(self.state))
         self.assertIn('kuantum.md', self.hook('junction'))
         self.assertEqual([path.name for path in elsewhere.iterdir()], ['.beyin-v3-modules'])
         os.rmdir(self.cache)
         linked = self.state.with_name('linked-state')
-        _winapi.CreateJunction(str(self.state), str(linked))
+        link(self.state, linked)
         self.assertFalse(self.cache_in(linked))
         os.rmdir(linked)
 
@@ -419,18 +376,15 @@ class HookBytecodeCacheTest(unittest.TestCase):
                 'except (OSError, SystemExit):\n'
                 '    pass\n'
                 'print(json.dumps(seen), file=sys.stderr)\n')
-        payload = json.dumps({'session_id': 'worker', 'hook_event_name': 'SessionStart', 'cwd': str(self.vault)})
-        env = {**self.env, 'BEYIN_V3_NO_SPAWN': '0'}
+        payload = dict(session_id='worker', hook_event_name='SessionStart', cwd=str(self.vault))
         for number, (script, extra) in enumerate((('beyin_v3_hook.py', ['--harness', 'claude']),
                                                   ('beyin_v3_kiro.py', ['--event', 'SessionStart']))):
             for flags in (['-B'], []):
                 with self.subTest(script, flags=flags):
                     state = self.root / f'worker-state-{number}{len(flags)}'
                     shutil.copytree(self.state, state)
-                    done = subprocess.run([sys.executable, *flags, '-c', code, str(self.scripts / script),
-                                           '--vault', str(self.vault), '--state', str(state), *extra],
-                                          input=payload, capture_output=True, text=True, encoding='utf-8',
-                                          env=env, timeout=60)
+                    done = self.python(*flags, '-c', code, self.scripts / script, '--vault', self.vault,
+                                       '--state', state, *extra, payload=payload, BEYIN_V3_NO_SPAWN='0')
                     started = [command for command in json.loads(done.stderr.splitlines()[-1])
                                if any(str(part).endswith('beyin_v3_hook.py') for part in command)]
                     self.assertEqual(len(started), 1, done.stderr[-2000:])

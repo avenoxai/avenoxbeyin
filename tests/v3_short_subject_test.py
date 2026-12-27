@@ -1,6 +1,5 @@
 """A short Turkish request for one technical name keeps the two-term rule for real topics."""
 import unicodedata
-import unittest
 
 from tests import v3_passage_test
 
@@ -199,6 +198,17 @@ class ShortSubjectTest(v3_passage_test.Vault):
             with self.subTest(surface=surface):
                 self.assertEqual(self.sources(f"{code} kısaca açıkla"), [f'notes/{n}.md'])
 
-
-if __name__ == '__main__':
-    unittest.main()
+    def test_single_term_on_both_strict_paths(self):
+        # #304. A second term needs its own match. An incidental mention in a long hub is too weak.
+        self.ingest('hub', 'Weekly hub: calculus. ' + ' '.join(f'topic{i}' for i in range(400)), 'notes/hub.md')
+        self.assertEqual(self.store.retrieve('calculus', strict=True)['records'], [])
+        self.ingest('math', 'Calculus derivatives are explained here.', 'knowledge/calculus.md')
+        self.ingest('other', 'A grocery list for this week.', 'notes/groceries.md')
+        self.ingest('private', 'Calculus confidential details.', 'notes/hidden.md', visibility='private')
+        self.ingest('daily', 'Calculus was mentioned today.', 'daily/2026-10-11.md')
+        self.ingest('stale', 'Calculus old reference.', 'knowledge/old.md')
+        (self.vault / 'knowledge/old.md').write_text('Changed after indexing.', encoding='utf-8')
+        for query, ids in (('calculus', ['math']), ('calculus quantum', []), ('unknownword', []), ('', [])):
+            with self.subTest(query=query):
+                for result in (self.store.retrieve(query, strict=True), self.strict(query)):
+                    self.assertEqual([r['id'] for r in result['records']], ids)

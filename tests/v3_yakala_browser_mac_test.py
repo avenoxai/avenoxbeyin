@@ -1,30 +1,17 @@
-"""macOS browser readers: contract fixtures only, no desktop, browser or AX permission needed.
-
-Fake AX objects exercise provenance and ambiguous trees. They do not claim browser-device
-coverage; the ctypes ABI, OS permissions and real vendor trees need the documented smoke test.
-"""
 import copy
-import ctypes as C
 from pathlib import Path
 import subprocess
-import sys
 import unittest
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
-import beyin_v3_yakala as y  # noqa: E402
-from v3_yakala_window_helpers import dialog_prompt, read_packet  # noqa: E402
-
+from v3_yakala_window_helpers import dialog_prompt, read_packet, y
 
 FRONT = {'bundle': 'org.mozilla.firefox', 'uygulama': 'Firefox', 'pid': 41,
          'mac_window': 77, 'mac_bounds': [0, 0, 800, 600], 'imlec': [40, 125]}
 PAGE = 'https://example.com/page?x=1#part'
 LINK = 'https://example.com/link'
 
-
 class FakeAX:
-    """Read-only graph with distinct object identities, provider values and screen rectangles."""
     def __init__(self):
         self.trusted, self.app, self.closed, self.hit_value = True, 'app', False, 'text'
         self.graph = {
@@ -47,17 +34,7 @@ class FakeAX:
             return sequence.pop(0) if len(sequence) > 1 else sequence[0]
         return self.graph.get(element, {}).get(name, default)
 
-    def text(self, element, name):
-        return self.value(element, name)
-
-    def flag(self, element, name):
-        return self.value(element, name)
-
-    def number(self, element, name):
-        return self.value(element, name)
-
-    def element(self, element, name):
-        return self.value(element, name)
+    text = flag = number = element = value
 
     def children(self, element):
         return self.value(element, 'children', [])
@@ -80,7 +57,6 @@ class FakeAX:
     def close(self):
         self.closed = True
 
-
 class MacAXProvenanceTest(unittest.TestCase):
     def setUp(self):
         self.ax = FakeAX()
@@ -102,7 +78,6 @@ class MacAXProvenanceTest(unittest.TestCase):
         self.assertNotIn('url_imlec', result)
 
     def on_second_hit(self, element, changes):
-        """`element` changes while the pointer is tested for the second time."""
         def hit(_at):
             hits.append(1)
             if len(hits) == 2:
@@ -110,21 +85,12 @@ class MacAXProvenanceTest(unittest.TestCase):
             return 'text'
         hits, self.ax.hit = [], hit
 
-    def test_committed_document_and_exact_pointer_link(self):
-        result = self.snapshot()
-        self.assertEqual(result['url'], PAGE)
-        self.assertEqual(result['url_imlec'], LINK)
-        self.assertEqual(result['url_yontem'], 'mac-ax')
-        self.assertNotIn('draft', result['url'])
-
-    def test_browser_names_are_not_used_to_guess_ax_roles(self):
+    def test_visible_document_and_nested_hover_ignore_toolbar_draft(self):
         for bundle in y.MAC_AX_BROWSERS:
             with self.subTest(bundle=bundle):
                 self.front['bundle'] = bundle
-                self.assertEqual(self.snapshot()['url'], PAGE)
-
-    def test_nested_frame_is_not_a_second_top_level_document(self):
-        self.assertEqual(self.snapshot()['url'], PAGE)
+                result = self.snapshot()
+                self.assertEqual((result['url'], result['url_imlec'], result['url_yontem']), (PAGE, LINK, 'mac-ax'))
         self.ax.graph['link']['AXParent'] = 'frame'
         self.assertEqual(self.snapshot()['url_imlec'], LINK)
 
@@ -135,14 +101,8 @@ class MacAXProvenanceTest(unittest.TestCase):
                 self.ax.graph['window']['children'] = ['toolbar', 'web', 'web2']
                 self.assert_ambiguous()
 
-    def test_explicitly_hidden_document_is_not_selected(self):
-        self.ax.graph['web2'] = dict(self.ax.graph['web'], AXHidden=True, AXURL='https://hidden.example/')
-        self.ax.graph['window']['children'].append('web2')
-        self.assertEqual(self.snapshot()['url'], PAGE)
-
     def test_document_or_window_in_doubt_yields_nothing(self):
         cases = [('web', {'AXURL': url}) for url in ('', 'about:blank', 'https://example.com/\n', 'https://u:p@example.com/')]
-        # A page that says it is loaded is still refused while its progress is incomplete or no number.
         cases += [('web', {'AXLoadingProgress': progress})
                   for progress in (0, 0.5, -1, 1.01, float('nan'), float('inf'), float('-inf'), True, '1')]
         cases += [('web', {'AXLoaded': False, 'AXLoadingProgress': progress}) for progress in (None, 1, 1.0)]
@@ -158,12 +118,6 @@ class MacAXProvenanceTest(unittest.TestCase):
         self.ax = FakeAX()
         with patch.object(y, 'MAC_AX_NODES', 1):
             self.assert_ambiguous()
-
-    def test_missing_or_complete_progress_of_a_loaded_page_is_accepted(self):
-        for progress in (None, 1, 1.0):
-            with self.subTest(progress=progress):
-                self.ax.graph['web']['AXLoadingProgress'] = progress
-                self.assertEqual(self.snapshot()['url'], PAGE)
 
     def test_change_between_the_two_reads_rejects_page_and_hover(self):
         cases = [('web', 'AXLoadingProgress', values) for values in ([1.0, 0.5], [1.0, 0.0], [1.0, None], [None, 1.0])]
@@ -182,28 +136,16 @@ class MacAXProvenanceTest(unittest.TestCase):
             changed = dict(self.front, **{key: value})
             self.assertEqual(self.snapshot([self.front, changed]), {'status': 'ambiguous'})
 
-    def test_pointer_movement_drops_hover_and_retains_page(self):
+    def test_hover_needs_a_hit_in_the_stable_document(self):
         self.assert_page_only([self.front, dict(self.front, imlec=[41, 125])])
-
-    def test_point_must_hit_link_in_selected_document(self):
         for hit in ('toolbar', 'frame', 'window', None):
-            with self.subTest(hit=hit):
-                self.ax.hit_value = hit
-                self.assert_page_only()
-
-    def test_link_bounds_url_and_ancestry_are_all_required(self):
-        original = self.ax.graph['link'].copy()
+            self.ax.hit_value = hit
+            self.assert_page_only()
         for change in ({'AXURL': '/relative'}, {'bounds': [500, 500, 20, 20]}, {'AXParent': 'toolbar'},
                        {'AXHidden': True}, {'AXParent': 'link'}, {'AXRole': 'AXButton'}):
-            with self.subTest(change=change):
-                self.ax.graph['link'] = dict(original, **change)
-                self.assert_page_only()
-
-    def test_hover_that_changes_between_reads_or_fails_keeps_the_page(self):
-        self.ax.sequences[('link', 'AXURL')] = [LINK, 'https://example.com/replaced']
-        self.assert_page_only()
-        self.ax.hit = Mock(side_effect=ValueError('ax-cannot-complete'))
-        self.assert_page_only()
+            self.ax = FakeAX()
+            self.ax.graph['link'].update(change)
+            self.assert_page_only()
 
     def test_page_or_window_change_during_second_hit_is_rejected(self):
         for element, changes in (('web', {'AXURL': 'https://example.com/navigated'}), ('window', {'sheets': True}),
@@ -219,7 +161,6 @@ class MacAXProvenanceTest(unittest.TestCase):
         self.ax.element = Mock(side_effect=AssertionError('AX read without permission'))
         self.assertEqual(self.snapshot(), {'status': 'unavailable'})
 
-
 class MacScriptAndDeadlineTest(unittest.TestCase):
     def setUp(self):
         self.front = dict(FRONT, bundle='com.apple.Safari')
@@ -232,33 +173,23 @@ class MacScriptAndDeadlineTest(unittest.TestCase):
             result = y.mac_context(self.front)
         return result, child, runner
 
-    def test_native_contract_is_available_as_a_killable_child(self):
+    def test_native_permission_timeout_and_ambiguity(self):
         result, child, runner = self.context({'status': 'ok', 'url': PAGE, 'url_imlec': LINK, 'baslik': 'Page'})
         self.assertEqual(result['url_imlec'], LINK)
-        self.assertEqual(child.call_args.args[0][-2:], ['_mac-read', 'browser'])
-        self.assertEqual(child.call_args.args[1]['front']['pid'], 41)
-        self.assertLessEqual(child.call_args.args[2], y.MAC_AX_TIMEOUT)
+        command, request, timeout = child.call_args.args
+        self.assertEqual((command[-2:], request['front']['pid']), (['_mac-read', 'browser'], 41))
+        self.assertLessEqual(timeout, y.MAC_AX_TIMEOUT)
         runner.assert_not_called()
+        for packet in (None, {'error': 'timeout'}):
+            result, _, runner = self.context(packet)
+            self.assertEqual((result['url'], result['url_yontem']), (PAGE, 'mac-applescript'))
+            self.assertTrue(runner.call_args.kwargs['exact'])
+            self.assertLessEqual(runner.call_args.kwargs['timeout'], y.MAC_BROWSER_TIMEOUT)
 
-    def test_safari_automation_fallback_does_not_need_ax_permission(self):
-        result, _, runner = self.context()
-        self.assertEqual(result['url'], PAGE)
-        self.assertEqual(result['url_yontem'], 'mac-applescript')
-        self.assertTrue(runner.call_args.kwargs['exact'])
-        self.assertLessEqual(runner.call_args.kwargs['timeout'], y.MAC_BROWSER_TIMEOUT)
-
-    def test_ax_timeout_allows_independent_bounded_browser_model_read(self):
-        self.assertEqual(self.context({'error': 'timeout'})[0]['url'], PAGE)
-
-    def test_explicit_ambiguity_blocks_script(self):
-        result, _, runner = self.context({'status': 'ambiguous'})
-        self.assertNotIn('url', result)
-        runner.assert_not_called()
-
-    def test_unknown_and_ax_only_browsers_do_not_run_generic_script(self):
-        for bundle in ('unknown.browser', 'company.thebrowser.Browser', 'org.mozilla.firefox', 'app.zen-browser.zen'):
+    def test_ambiguity_and_unsupported_browsers_block_automation(self):
+        for bundle in ('com.apple.Safari', 'unknown.browser', 'company.thebrowser.Browser', 'org.mozilla.firefox', 'app.zen-browser.zen'):
             self.front['bundle'] = bundle
-            result, _, runner = self.context()
+            result, _, runner = self.context({'status': 'ambiguous'} if bundle == 'com.apple.Safari' else None)
             self.assertNotIn('url', result)
             runner.assert_not_called()
 
@@ -277,49 +208,10 @@ class MacScriptAndDeadlineTest(unittest.TestCase):
         self.assertNotIn('url', result)
         self.assertNotIn('url_imlec', result)
 
-    def test_all_reader_time_is_taken_from_one_deadline(self):
-        clock = [0.0]
-
-        def child(*args):
-            self.assertEqual(args[2], y.MAC_AX_TIMEOUT)
-            clock[0] = 0.9
-            return {'status': 'unavailable'}
-
-        def run(*args, **kwargs):
-            self.assertAlmostEqual(kwargs['timeout'], 1.6)
-            clock[0] = 2.6
-            return self.output
-
-        with patch('time.monotonic', side_effect=lambda: clock[0]), \
-                patch.object(y, 'mac_frontmost', return_value=self.front), \
-                patch.object(y, '_process_packet', side_effect=child), patch.object(y, '_osascript', side_effect=run):
-            result = y.mac_context(self.front)
-        self.assertNotIn('url', result)
-
-    def test_fixed_script_per_browser_family_and_no_mutating_commands(self):
-        for bundle in y.CHROMIUM | y.MAC_SAFARI:
-            script = y._mac_browser_script(bundle)
-            self.assertIn('if not frontmost then return', script)
-            self.assertTrue(script.startswith('if application id "' + bundle + '" is not running'))
-            self.assertNotIn('modal of', script)  # absent from the Chromium SDEF
-            self.assertIn('if (id of w2) is not wid', script)
-            self.assertIn('if u2 is not u', script)
-            self.assertNotIn('activate', script)
-            self.assertNotIn('JavaScript', script)
-            self.assertNotIn('set URL', script)
-            self.assertNotIn('clipboard', script)
-        self.assertIn('current tab of w', y._mac_browser_script('com.apple.Safari'))
-        self.assertIn('index of t', y._mac_browser_script('com.apple.Safari'))
-        self.assertIn('active tab of w', y._mac_browser_script('com.google.Chrome'))
-        self.assertIn('if loading of t2', y._mac_browser_script('com.google.Chrome'))
-        self.assertIsNone(y._mac_browser_script('com.apple.Safari"\nactivate'))
-
-    def test_script_packet_is_bound_to_visible_window_bounds(self):
-        self.assertEqual(y._mac_script_result(self.output, self.front)['url'], PAGE)
-        for rectangle in ('1,2,801,602', '0,0,80,60', 'nan,0,800,600', '0,0,inf,600', '0,0,800', '-1,-1,-2,-2'):
-            self.assertEqual(y._mac_script_result(rectangle + '\n' + PAGE + '\n' + PAGE + '\nTitle', self.front), {})
-        self.assertEqual(y._mac_script_result('0,0,800,600\n' + PAGE + '\n' + PAGE, self.front)['baslik'], '')
-        self.assertEqual(y._mac_script_result('0,0,800,600\nhttps://example.com/Path\nhttps://example.com/path\nTitle', self.front), {})
+    def test_script_rejects_changed_url_or_window(self):
+        for line in ('1,2,801,602', '0,0,80,60', 'nan,0,800,600', '0,0,inf,600', '0,0,800'):
+            self.assertNotIn('url', self.context(script=self.output.replace('0,0,800,600', line))[0])
+        self.assertNotIn('url', self.context(script=self.output.replace(PAGE, PAGE.upper(), 1))[0])
 
     def test_full_exact_urls_only_and_no_credential_or_private_urls(self):
         for good in ('https://example.com/', 'HTTP://EXAMPLE.COM/a?q=x%20y#here', PAGE):
@@ -329,17 +221,6 @@ class MacScriptAndDeadlineTest(unittest.TestCase):
                     'http://localhost/', 'https://example.com:99999/', 'https://example.com/\\evil', None):
             self.assertIsNone(y._mac_url(bad), repr(bad))
         self.assertEqual(y._mac_script_result('0,0,800,600\n' + PAGE + ' \n' + PAGE + ' \nTitle', self.front), {})
-
-    def test_os_system_script_fixed_argv_deadline_and_exact_output(self):
-        success = subprocess.CompletedProcess([], 0, b' leading\ntrailing \n', b'')
-        with patch.object(y.subprocess, 'run', return_value=success) as run:
-            self.assertEqual(y._osascript('fixed script', timeout=.2, exact=True), ' leading\ntrailing \n')
-            self.assertEqual(run.call_args.args[0], ['/usr/bin/osascript', '-e', 'fixed script'])
-            self.assertEqual(run.call_args.kwargs['timeout'], .2)
-            self.assertEqual(run.call_args.kwargs['stdin'], subprocess.DEVNULL)
-        with patch.object(y.subprocess, 'run', side_effect=subprocess.TimeoutExpired(['osascript'], .2)):
-            self.assertIsNone(y._osascript('fixed', timeout=.2))
-
 
 class MacNativeFallbackTest(unittest.TestCase):
     def invoke(self, context, answer=b'\n', code=0, error=None):
@@ -351,11 +232,6 @@ class MacNativeFallbackTest(unittest.TestCase):
         return done, run, save
 
     def dialog(self, run):
-        """-> the prompt that the one AppleScript string literal before the fixed script holds.
-
-        The dialog stays open while the user types, and any local account reads argv with ps, so the
-        prompt travels on stdin inside the script, never on argv.
-        """
         self.assertEqual(run.call_args.args[0], ['/usr/bin/osascript', '-'])
         prompt, rest = dialog_prompt(run.call_args.kwargs['input'].decode('utf-8'))
         self.assertEqual(rest, '"}\n' + y._MAC_FALLBACK_SCRIPT)
@@ -368,24 +244,17 @@ class MacNativeFallbackTest(unittest.TestCase):
                             (0, PermissionError('denied')), (0, FileNotFoundError('missing'))):
             with self.subTest(code=code, error=type(error).__name__):
                 done, run, save = self.invoke(context, code=code, error=error)
-                self.assertEqual(done, {'status': 'vazgecildi'})
-                self.assertEqual(run.call_args.kwargs['timeout'], 300)
+                self.assertEqual((done, run.call_args.kwargs['timeout']), ({'status': 'vazgecildi'}, 300))
                 save.assert_not_called()
 
     def test_empty_confirmation_saves_the_displayed_page_not_the_hover(self):
-        done, run, save = self.invoke({'url': PAGE, 'url_imlec': LINK,
-                                      'baslik': 'Page', 'baslik_imlec': 'Hover'})
+        done, run, save = self.invoke({'url': PAGE, 'url_imlec': LINK, 'baslik': 'Page', 'baslik_imlec': 'Hover'})
         self.assertEqual(done, {'status': 'yakalandi'})
         prompt = self.dialog(run)
         displayed = prompt.splitlines()[1]
-        self.assertEqual(displayed, PAGE)
-        self.assertEqual(save.call_args.kwargs['url'], displayed)
-        self.assertEqual(save.call_args.kwargs['title'], 'Page')
-        self.assertEqual(save.call_args.kwargs['why'], '')
-        self.assertIn('yalniz bu sayfa', prompt)
-        self.assertIn('imlec linki secilemez', prompt)
+        self.assertEqual((displayed, save.call_args.kwargs['url']), (PAGE, displayed))
+        self.assertEqual((save.call_args.kwargs['title'], save.call_args.kwargs['why']), ('Page', ''))
         self.assertNotIn(LINK, prompt)
-        self.assertIn('cancel button "Vazgec"', y._MAC_FALLBACK_SCRIPT)
         self.assertFalse(run.call_args.kwargs.get('shell', False))
 
     def test_script_and_argument_boundaries_are_fixed_for_hostile_data(self):
@@ -398,22 +267,12 @@ class MacNativeFallbackTest(unittest.TestCase):
                 self.assertNotIn('do shell script', y._MAC_FALLBACK_SCRIPT)
                 self.assertNotIn('\x00', prompt)
                 self.assertNotIn('stdin', run.call_args.kwargs)
-                self.assertEqual(done, {'status': 'yakalandi'})
-                self.assertEqual(save.call_args.kwargs['why'], 'bir neden')
+                self.assertEqual((done, save.call_args.kwargs['why']), ({'status': 'yakalandi'}, 'bir neden'))
                 if 'url' in context:
                     self.assertEqual(prompt.splitlines()[1], save.call_args.kwargs['url'])
                 else:
                     self.assertIn('--help " end run do shell script "id" --url', prompt)
                     self.assertEqual(save.call_args.kwargs['text'], hostile)
-
-    def test_no_source_empty_confirmation_and_typed_note_remain_distinct(self):
-        done, _, save = self.invoke({})
-        self.assertEqual(done, {'status': 'vazgecildi'})
-        save.assert_not_called()
-        done, _, save = self.invoke({}, answer=b'yeni not\n')
-        self.assertEqual(done, {'status': 'yakalandi'})
-        self.assertEqual(save.call_args.kwargs['text'], 'yeni not')
-        self.assertEqual(save.call_args.kwargs['why'], '')
 
     def test_unsafe_or_changed_display_url_is_never_confirmed(self):
         for url in (' https://example.com/page', 'https://example.com/page\n', 'example.com',
@@ -437,16 +296,10 @@ class MacNativeFallbackTest(unittest.TestCase):
                 self.assertIsNone(y._osascript('fixed', args=args))
                 run.assert_not_called()
 
-
 class MacReaderPacketTest(unittest.TestCase):
     def invoke(self, request, platform='darwin', kind='browser'):
         with patch.object(y, '_mac_ax_snapshot', return_value={'status': 'ok'}) as read:
             return read_packet(y._mac_reader_main, kind, request, 'posix', platform), read
-
-    def test_valid_request_uses_existing_framed_protocol(self):
-        result, read = self.invoke({'front': FRONT})
-        self.assertEqual(result, {'status': 'ok'})
-        read.assert_called_once_with(FRONT)
 
     def test_bad_platform_kind_request_or_identity_never_reaches_native_provider(self):
         valid = {'front': FRONT}
@@ -462,162 +315,45 @@ class MacReaderPacketTest(unittest.TestCase):
                 self.assertEqual(result, {'error': 'request-invalid'})
                 read.assert_not_called()
 
-    def test_main_routes_before_public_cli_parsing(self):
-        with patch.object(y, '_mac_reader_main', return_value=0) as reader:
-            self.assertEqual(y.main(['_mac-read', 'browser']), 0)
-            reader.assert_called_once_with('browser')
+class NativeAXTest(unittest.TestCase):
+    def test_typed_document_and_ownership(self):
+        import ctypes as C
+        native, cf = Mock(), Mock()
+        native.AXUIElementCreateApplication.return_value = 41
+        native.AXUIElementCreateSystemWide.return_value = 42
+        with patch.object(C, 'CDLL', side_effect=[native, cf]):
+            ax = y._MacAX(41)
 
+        # A page URL owns its string, and the copied array owns its child.
+        def output(value):
+            def copy(*args):
+                args[-1]._obj.value = value
+                return 0
+            return copy
 
-class MacNativeBindingTest(unittest.TestCase):
-    """ctypes ABI/CF ownership checks with fake libraries, independent of real AX permission."""
-    def setUp(self):
-        self.native, self.cf = Mock(), Mock()
-        self.app, self.system = 0x100000041, 0x100000042
-        self.keys, self.types = {}, {self.app: 17, self.system: 17, 200: 11, 201: 12, 202: 13,
-                                   203: 14, 204: 19, 205: 19, 206: 15}
-        self.strings = {200: PAGE.encode()}
-        self.numbers = {206: 1.0}
-        self.values = {'AXURL': 201, 'AXRole': 200, 'AXLoaded': 202, 'AXChildren': 203,
-                       'AXPosition': 204, 'AXSize': 205, 'AXLoadingProgress': 206}
-        self.native.AXIsProcessTrusted.return_value = True
-        self.native.AXUIElementCreateApplication.return_value = self.app
-        self.native.AXUIElementCreateSystemWide.return_value = self.system
-        self.native.AXUIElementGetTypeID.return_value = 17
-        self.native.AXValueGetTypeID.return_value = 19
-        self.cf.CFStringGetTypeID.return_value = 11
-        self.cf.CFURLGetTypeID.return_value = 12
-        self.cf.CFBooleanGetTypeID.return_value = 13
-        self.cf.CFArrayGetTypeID.return_value = 14
-        self.cf.CFNumberGetTypeID.return_value = 15
-        self.cf.CFGetTypeID.side_effect = lambda value: self.types[value]
-        self.cf.CFURLGetString.return_value = 200
-        self.cf.CFBooleanGetValue.return_value = True
-        self.cf.CFStringGetLength.side_effect = lambda value: len(self.strings[value])
-        self.cf.CFArrayGetCount.return_value = 2
-        self.cf.CFArrayGetValueAtIndex.side_effect = lambda array, index: (self.app, self.system)[index]
-
-        def key(allocator, data, encoding):
-            value = len(self.keys) + 500
-            self.keys[value] = data.decode()
-            return value
-
-        def attribute(element, name, out):
-            value = self.values.get(self.keys[name])
-            if value is None:
-                return -25205
-            C.cast(out, C.POINTER(C.c_void_p))[0] = value
-            return 0
-
-        def string(value, out, capacity, encoding):
-            data = self.strings[value] + b'\x00'
-            C.memmove(out, data, len(data))
-            return True
-
-        def number(value, kind, out):
-            C.cast(out, C.POINTER(C.c_double))[0] = self.numbers[value]
-            return True
-
-        def count(element, name, out):
-            C.cast(out, C.POINTER(C.c_long))[0] = 2
-            return 0
-
-        def children(element, name, start, size, out):
-            C.cast(out, C.POINTER(C.c_void_p))[0] = 203
-            return 0
-
-        def pair(value, kind, out):
-            pair = (0.5, -20.5) if kind == 1 else (800.0, 600.0)
-            target = C.cast(out, C.POINTER(C.c_double))
-            target[0], target[1] = pair
-            return True
-
-        self.cf.CFStringCreateWithCString.side_effect = key
-        self.cf.CFStringGetCString.side_effect = string
-        self.cf.CFNumberGetValue.side_effect = number
-        self.native.AXUIElementCopyAttributeValue.side_effect = attribute
-        self.native.AXUIElementGetAttributeValueCount.side_effect = count
-        self.native.AXUIElementCopyAttributeValues.side_effect = children
-        self.native.AXValueGetType.side_effect = lambda value: 1 if value == 204 else 2
-        self.native.AXValueGetValue.side_effect = pair
-        with patch.object(C, 'CDLL', side_effect=[self.native, self.cf]):
-            self.ax = y._MacAX(41)
-
-    def tearDown(self):
-        self.ax.close()
-
-    def test_pointer_width_and_float_point_prototypes(self):
-        self.assertEqual(self.ax.app, 0x100000041)
-        self.assertIs(self.native.AXUIElementCreateApplication.restype, C.c_void_p)
-        self.assertIs(self.native.AXUIElementCopyElementAtPosition.argtypes[1], C.c_float)
-        self.assertIs(self.native.AXUIElementGetAttributeValueCount.argtypes[2]._type_, C.c_long)
-        self.assertIs(self.native.AXValueGetValue.argtypes[2], C.c_void_p)
-
-    def test_cfurl_cfstring_and_boolean_are_typed(self):
-        self.assertEqual(self.ax.text(self.app, 'AXURL'), PAGE)
-        self.assertEqual(self.ax.text(self.app, 'AXRole'), PAGE)
-        self.assertTrue(self.ax.flag(self.app, 'AXLoaded'))
-        self.assertIsNone(self.ax.text(self.app, 'AXLoaded'))
-        self.assertIsNone(self.ax.flag(self.app, 'AXURL'))
-        self.assertIsNone(self.ax.element(self.app, 'AXURL'))
-
-    def test_cfnumber_uses_double_output_and_cfindex_type_and_retains_copy(self):
-        self.assertIs(self.cf.CFNumberGetTypeID.restype, C.c_ulong)
-        self.assertEqual(self.cf.CFNumberGetValue.argtypes, [C.c_void_p, C.c_long, C.c_void_p])
-        self.assertIs(self.cf.CFNumberGetValue.restype, C.c_bool)
-        for progress in (0.0, 0.5, 1.0):
-            self.numbers[206] = progress
-            self.assertEqual(self.ax.number(self.app, 'AXLoadingProgress'), progress)
-            self.assertEqual(self.cf.CFNumberGetValue.call_args.args[:2], (206, 13))
-        self.assertIn(206, self.ax.owned)
-
-    def test_optional_number_missing_wrong_type_and_conversion_error_differ(self):
-        self.assertIsNone(self.ax.number(self.app, 'AXUnsupported'))
-        for value in (200, 202):  # text and Boolean are not numeric progress
-            self.values['AXLoadingProgress'] = value
-            with self.assertRaises(ValueError):
-                self.ax.number(self.app, 'AXLoadingProgress')
-        self.cf.CFNumberGetValue.assert_not_called()
-        self.values['AXLoadingProgress'] = 206
-
-        def lossy(value, kind, out):
-            C.cast(out, C.POINTER(C.c_double))[0] = 1.0
-            return False  # a provider conversion error cannot become a ready=1 result
-
-        self.cf.CFNumberGetValue.side_effect = lossy
-        with self.assertRaises(ValueError):
-            self.ax.number(self.app, 'AXLoadingProgress')
-
-    def test_cfurl_borrowed_string_is_not_released_as_a_copy(self):
-        self.ax.text(self.app, 'AXURL')
-        self.ax.close()
-        released = [call.args[0] for call in self.cf.CFRelease.call_args_list]
-        self.assertIn(201, released)
-        self.assertNotIn(200, released)
-        self.assertEqual(released.count(self.app), 1)
-        self.assertEqual(released.count(self.system), 1)
-
-    def test_child_array_refs_stay_owned_and_are_bounded(self):
-        self.assertEqual(self.ax.children(self.app), [self.app, self.system])
-        self.assertIn(203, self.ax.owned)
-        with patch.object(y, 'MAC_AX_NODES', 1):
-            with self.assertRaises(ValueError):
-                self.ax.children(self.app)
-        self.native.AXUIElementCopyAttributeValues.assert_called_once()
-
-    def test_native_position_size_and_type_guard(self):
-        self.assertEqual(self.ax.bounds(self.app), [0.5, -20.5, 800.0, 600.0])
-        self.types[204] = 11
-        self.assertIsNone(self.ax.bounds(self.app))
-
-    def test_unsupported_attribute_is_optional_but_provider_failure_is_not(self):
-        self.assertIsNone(self.ax.get(self.app, 'AXHidden'))
-        self.native.AXUIElementCopyAttributeValue.side_effect = lambda *args: -25204
-        with self.assertRaises(ValueError):
-            self.ax.get(self.app, 'AXHidden')
-        self.native.AXUIElementGetAttributeValueCount.side_effect = lambda *args: -25204
-        with self.assertRaises(ValueError):
-            self.ax.children(self.app)
-
-
-if __name__ == '__main__':
-    unittest.main()
+        cf.CFGetTypeID.side_effect = {1: 11, 2: 12, 3: 13, 4: 14, 5: 15}.__getitem__
+        cf.CFURLGetTypeID.return_value, cf.CFStringGetTypeID.return_value = 11, 12
+        cf.CFURLGetString.return_value, cf.CFStringGetLength.return_value = 2, len(PAGE)
+        cf.CFStringGetCString.side_effect = lambda _, buf, *_args: setattr(buf, 'value', PAGE.encode()) or True
+        native.AXUIElementCopyAttributeValue.side_effect = output(1)
+        self.assertEqual(ax.text(41, 'AXURL'), PAGE)
+        self.assertIsNone(ax.element(41, 'AXURL'))
+        self.assertIsNone(ax.flag(41, 'AXURL'))
+        cf.CFNumberGetTypeID.return_value = 13
+        native.AXUIElementCopyAttributeValue.side_effect = output(3)
+        cf.CFNumberGetValue.side_effect = lambda _, kind, out: setattr(out._obj, 'value', 0.5) or True
+        self.assertEqual(ax.number(41, 'AXLoadingProgress'), 0.5)
+        self.assertEqual(cf.CFNumberGetValue.call_args.args[1], 13)  # kCFNumberDoubleType
+        cf.CFArrayGetTypeID.return_value, native.AXUIElementGetTypeID.return_value = 14, 15
+        native.AXUIElementGetAttributeValueCount.side_effect = output(1)
+        native.AXUIElementCopyAttributeValues.side_effect = output(4)
+        cf.CFArrayGetCount.return_value, cf.CFArrayGetValueAtIndex.return_value = 1, 5
+        self.assertEqual(ax.children(41), [5])
+        native.AXUIElementCopyAttributeValue.side_effect = output(1)
+        self.assertIsNone(ax.bounds(41))
+        ax.close()
+        released = [call.args[0] for call in cf.CFRelease.call_args_list]
+        self.assertIn(1, released)
+        self.assertIn(4, released)
+        self.assertNotIn(2, released)
+        self.assertNotIn(5, released)

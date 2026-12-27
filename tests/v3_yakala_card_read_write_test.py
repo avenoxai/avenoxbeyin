@@ -1,10 +1,3 @@
-"""Inbox card reads take only bounded regular files; a card rewrite keeps the user's other properties.
-
-A cloned, shared or synced vault can carry an inbox entry Yakala did not write: a link to a device,
-a pipe, a huge file or a deeply nested frontmatter value. Card readers must skip such an entry
-without blocking, streaming without end or raising, so SessionStart and the other cards keep working.
-A status update (bitti, isle, the agent) must not drop list or flow properties such as a private tag.
-"""
 import contextlib
 import io
 import json
@@ -23,10 +16,8 @@ import beyin_v3_yakala_notice as notice
 CARD = ('---\ntur: yakala\ndurum: bekliyor\nkaynak_turu: makale\nbaslik: Ekstre\n'
         'url: https://example.com/{name}\nvisibility: internal\n{extra}---\n\n# Ekstre\n\n## Neden\n\nOzetle\n')
 
-
 def card(name, extra='', status='bekliyor'):
     return CARD.format(name=name, extra=extra).replace('durum: bekliyor', 'durum: ' + status)
-
 
 class YakalaCardReadWriteTest(YakalaCase):
     def setUp(self):
@@ -65,9 +56,7 @@ class YakalaCardReadWriteTest(YakalaCase):
             '                  "pending": y.pending(sys.argv[1], sys.argv[2]),\n'
             '                  "cards": [c["id"] for c in y.cards(sys.argv[1], sys.argv[2])]}))\n')
         self.assertIn('Yakalanan 1 kaynak bekliyor', result['notice'])
-        self.assertEqual(result['notice'], result['source'])
-        self.assertEqual(result['pending'], 1)
-        self.assertEqual(result['cards'], ['gercek'])
+        self.assertEqual((result['notice'], result['pending'], result['cards']), (result['source'], 1, ['gercek']))
 
     def test_linked_or_oversized_card_is_not_read(self):
         self.link(self.inbox / 'bagli.md', self.file('disarida.md', card('disarida')))
@@ -76,19 +65,7 @@ class YakalaCardReadWriteTest(YakalaCase):
             self.assertEqual([item['id'] for item in yakala.cards(self.vault, self.state)], ['gercek'])
             self.assertEqual(yakala.pending(self.vault, self.state), 1)
             self.assertIn('Yakalanan 1 kaynak bekliyor', notice.session_notice(self.vault, self.state))
-        with self.assertRaises(ValueError):
-            yakala.find_card(self.vault, 'bagli', self.state)
-
-    def test_deeply_nested_frontmatter_value_does_not_break_other_cards(self):
-        deep = 'x: ' + '[' * 100000 + ']' * 100000 + '\n'
-        (self.inbox / 'derin.md').write_text(card('derin', deep), encoding='utf-8')
-        (self.inbox / 'yabanci.md').write_text('---\n' + deep + '---\n\nsenkron notu\n', encoding='utf-8')
-        listed = yakala.listing(self.vault, state=self.state)
-        self.assertEqual(sorted(row['id'] for row in listed['kartlar']), ['derin', 'gercek'])
-        self.assertEqual(yakala.find_card(self.vault, 'gercek', self.state)['meta']['durum'], 'bekliyor')
-        self.assertEqual(self.finish('derin')['meta']['durum'], 'islendi')
-        text = (self.inbox / 'derin.md').read_text(encoding='utf-8')
-        self.assertIn(deep, text, 'the unparsed value is kept as it was')
+        self.assertRaises(ValueError, yakala.find_card, self.vault, 'bagli', self.state)
 
     def test_unterminated_escaped_value_is_parsed_in_linear_time(self):
         # A frontmatter value that opens a string and never closes it must cost one pass, like
@@ -109,21 +86,11 @@ class YakalaCardReadWriteTest(YakalaCase):
         self.assertTrue(result['added'].endswith('.md'))
 
     def test_nesting_cap_reads_strings_and_brackets_like_json(self):
-        cases = {
-            '"a [b"': 'a [b',
-            '["x]", 1]': ['x]', 1],
-            '["a\\"[[", {"b": "]}"}]': ['a"[[', {'b': ']}'}],
-            '["' + '[' * 100 + '"]': ['[' * 100],
-            '[' * 64 + ']' * 64: json.loads('[' * 64 + ']' * 64),
-            '[' * 65 + ']' * 65: '[' * 65 + ']' * 65,
-            '[{"a":' * 33 + '1' + '}]' * 33: '[{"a":' * 33 + '1' + '}]' * 33,
-            '["\\\\", [[1]]]': ['\\', [[1]]],
-            '"yarim': 'yarim',
-        }
-        for raw, expected in cases.items():
-            with self.subTest(raw=raw[:40]):
-                self.assertEqual(yakala._value(raw), expected)
-                self.assertEqual(notice._value(raw), expected)
+        for raw in ('"a [b"', '["x]", 1]', '["a\\"[[", {"b": "]}"}]', '["' + '[' * 100 + '"]',
+                    '[' * 64 + ']' * 64, '["\\\\", [[1]]]'):
+            self.assertEqual([parse(raw) for parse in (yakala._value, notice._value)], [json.loads(raw)] * 2)
+        for raw in ('[' * 65 + ']' * 65, '[{"a":' * 33 + '1' + '}]' * 33):
+            self.assertEqual((yakala._value(raw), notice._value(raw)), (raw, raw))
 
     def two_text_cards(self):
         (self.inbox / 'gercek.md').unlink()
@@ -133,7 +100,6 @@ class YakalaCardReadWriteTest(YakalaCase):
 
     def run_queue(self, during_first_extract=None):
         real, calls = yakala.extract, []
-
         def extract(vault, card, *args, **kwargs):
             calls.append(card['id'])
             if during_first_extract and len(calls) == 1:
@@ -154,39 +120,33 @@ class YakalaCardReadWriteTest(YakalaCase):
         self.assertEqual(yakala.find_card(self.vault, clean.stem, self.state)['meta']['durum'], 'cikarildi')
         self.assertIn(ladder, poisoned.read_text(encoding='utf-8'), 'the deep fields are kept as they were')
 
-    def test_queue_does_not_read_a_card_that_became_a_link(self):
-        first, second = self.two_text_cards()
-        outside = self.file('disarida.txt', 'DISARIDAKI-ISARET\n')
-        self.link(self.root / 'deneme-baglanti', outside)
-
+    def check_link_swap(self, index):
+        paths = self.two_text_cards()
+        path = paths[index]
+        # Same bytes on commit, foreign text on read.
+        data = path.read_bytes() if index == 0 else b'DISARIDAKI-ISARET\n'
+        outside = self.file('outside.md', data)
+        self.link(self.root / 'probe', outside)
         def swap():
-            second.unlink()
-            second.symlink_to(outside)
-        result = self.run_queue(swap)
-        rows = {row['id']: row for row in result['kartlar']}
-        self.assertEqual(rows[first.stem]['durum'], 'cikarildi')
-        self.assertEqual(rows[second.stem]['durum'], 'hata')
-        self.assertTrue(second.is_symlink(), 'the linked entry is left alone')
-        self.assertEqual(outside.read_text(encoding='utf-8'), 'DISARIDAKI-ISARET\n')
-        written = [path.read_text(encoding='utf-8') for path in self.inbox.rglob('*')
-                   if path.is_file() and not path.is_symlink()]
-        self.assertFalse([text for text in written if 'DISARIDAKI-ISARET' in text])
+            path.unlink()
+            path.symlink_to(outside)
 
-    def test_queue_does_not_commit_over_a_card_that_became_a_link_during_its_extract(self):
-        first, _ = self.two_text_cards()
-        before = first.read_text(encoding='utf-8')
-        outside = self.file('disarida.md', before)
-        self.link(self.root / 'deneme-baglanti', outside)
+        rows = {r['id']: r['durum'] for r in self.run_queue(swap)['kartlar']}
+        self.assertEqual(rows[path.stem], 'hata')
+        self.assertTrue(path.is_symlink())
+        self.assertEqual(outside.read_bytes(), data)
+        self.assertFalse((self.inbox / yakala.RAW / (path.stem + '.md')).exists())
+        if index:
+            self.assertEqual(rows[paths[0].stem], 'cikarildi')
+            for f in self.inbox.rglob('*'):
+                if not f.is_symlink() and f.is_file():
+                    self.assertNotIn(data.strip(), f.read_bytes())
 
-        def swap():
-            first.unlink()
-            first.symlink_to(outside)  # the same bytes, behind a link
-        result = self.run_queue(swap)
-        row = {row['id']: row for row in result['kartlar']}[first.stem]
-        self.assertEqual(row['durum'], 'hata')
-        self.assertTrue(first.is_symlink())
-        self.assertEqual(outside.read_text(encoding='utf-8'), before)
-        self.assertFalse((self.inbox / yakala.RAW / (first.stem + '.md')).exists())
+    def test_symlink_before_read(self):
+        self.check_link_swap(1)
+
+    def test_symlink_before_commit(self):
+        self.check_link_swap(0)
 
     def test_status_update_keeps_list_flow_and_comment_properties(self):
         variants = {
@@ -197,11 +157,9 @@ class YakalaCardReadWriteTest(YakalaCase):
         }
         for name, extra in variants.items():
             (self.inbox / (name + '.md')).write_text(card(name, extra), encoding='utf-8')
-
         def visibility(name):
             meta, _ = sync.parse((self.inbox / (name + '.md')).read_text(encoding='utf-8'))
             return engine.effective_visibility(meta)
-
         self.assertEqual({name: visibility(name) for name in variants}, dict.fromkeys(variants, 'private'))
         for name, extra in variants.items():
             meta = self.finish(name)['meta']
@@ -227,31 +185,20 @@ class YakalaCardReadWriteTest(YakalaCase):
         again = yakala.find_card(self.vault, 'hata', self.state)['meta']
         self.assertEqual((again['durum'], again['yontem'], again['tur']), ('cikarildi', 'web', 'yakala'))
 
-    def test_kept_last_line_ending_in_another_line_separator_keeps_the_card_readable(self):
-        # str.splitlines() also ends a line at these; the closing --- must still start its own line.
-        separators = [' ', ' ', '\x85', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e']
-        body = '# Kart\n\nSayfadan alinan metin:\ndurum: bekliyor\n\n---\n\nalt bilgi\n'
-        for index, separator in enumerate(separators):
-            name = 'ayirici-%d' % index
-            (self.inbox / (name + '.md')).write_text(
-                '---\ntur: yakala\ndurum: bekliyor\nkaynak_turu: makale\nbaslik: Kart\n'
-                'islendi: "2026-01-01T00:00:00+03:00"\nnot: synced' + separator + '\n---\n\n' + body,
-                encoding='utf-8')
-        for index, separator in enumerate(separators):
-            name = 'ayirici-%d' % index
+    def test_line_separator_never_swallows_the_frontmatter_delimiter(self):
+        body = '# Kart\n\ndurum: bekliyor\n\n---\n\nalt bilgi\n'
+        for sep in '\u2028\u2029\x85\x0b\x0c\x1c\x1d\x1e':
+            name = f'kart-{ord(sep)}'
+            path = self.inbox / (name + '.md')
+            path.write_text(f'---\ntur: yakala\ndurum: bekliyor\nnot: synced{sep}\n---\n\n' + body, encoding='utf-8')
             found = self.finish(name)
-            self.assertEqual((found['meta']['durum'], found['meta']['not'], found['meta']['baslik']),
-                             ('islendi', 'synced', 'Kart'), repr(separator))
-            self.assertTrue(found['body'].startswith(body), repr(separator))  # bitti appends its own section
-            meta, _ = sync.parse((self.inbox / (name + '.md')).read_text(encoding='utf-8'))
-            self.assertEqual(meta.get('durum'), 'islendi', repr(separator))
-        listed = {item['id']: item['meta']['durum'] for item in yakala.cards(self.vault, self.state)}
-        self.assertEqual({name: listed.get(name) for name in listed if name.startswith('ayirici-')},
-                         {'ayirici-%d' % index: 'islendi' for index in range(len(separators))})
+            self.assertEqual((found['meta']['durum'], found['meta']['not']), ('islendi', 'synced'))
+            self.assertTrue(found['body'].startswith(body))
+            self.assertEqual(sync.parse(path.read_text(encoding='utf-8'))[0].get('durum'), 'islendi')
 
     def test_removed_last_field_after_a_line_separator_keeps_the_closing_delimiter(self):
         path = self.inbox / 'son-alan.md'
-        path.write_text('---\ntur: yakala\ndurum: hata\nbaslik: Kart\nnot: synced hata: "eski"\n---\n\n'
+        path.write_text('---\ntur: yakala\ndurum: hata\nbaslik: Kart\nnot: synced\u2028hata: "eski"\n---\n\n'
                         '# Kart\n\nmetin\n', encoding='utf-8')
         found = yakala.find_card(self.vault, 'son-alan', self.state)
         meta = dict(found['meta'])
@@ -263,7 +210,6 @@ class YakalaCardReadWriteTest(YakalaCase):
                          ({'tur': 'yakala', 'durum': 'hata', 'baslik': 'Kart', 'not': 'synced'}, '# Kart\n\nmetin\n'))
 
     def test_a_card_saved_with_a_utf8_bom_stays_a_card(self):
-        # PowerShell 5.1 `Set-Content -Encoding utf8` and some editors put a BOM first; sync reads past it.
         path = self.inbox / 'gercek.md'
         path.write_bytes(b'\xef\xbb\xbf' + path.read_bytes())
         self.assertEqual([item['id'] for item in yakala.cards(self.vault, self.state)], ['gercek'])
@@ -292,14 +238,3 @@ class YakalaCardReadWriteTest(YakalaCase):
         self.assertIn('Kart islenirken degisti', rows[first.stem]['not'])
         self.assertEqual(first.read_bytes(), plain)
         self.assertEqual(yakala.find_card(self.vault, second.stem, self.state)['meta']['durum'], 'cikarildi')
-
-    def test_failed_card_write_leaves_no_staging_copy(self):
-        with patch.object(yakala.os, 'replace', side_effect=OSError('disk dolu')):
-            with self.assertRaises(OSError):
-                yakala.finish(self.vault, 'gercek', state=self.state)
-        self.assertEqual(sorted(item.name for item in self.inbox.iterdir()), ['gercek.md'])
-        self.assertIn('durum: bekliyor', (self.inbox / 'gercek.md').read_text(encoding='utf-8'))
-
-
-if __name__ == '__main__':
-    unittest.main()

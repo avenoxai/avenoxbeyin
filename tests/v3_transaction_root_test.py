@@ -1,22 +1,12 @@
-"""Transaction containment when the state root resolves differently once it exists (PR #97).
-
-Windows returns a path that does not exist yet from Path.resolve() unchanged and applies a
-redirect (an MSIX-virtualised %LOCALAPPDATA%, a junction, a moved folder) only once the
-directory exists. The installer resolves its state root before creating it, so the
-transaction must compare both sides as they resolve at write time. These tests reproduce
-that sequence on every platform with a directory link created at the moment the state
-directory is made, and pin that resolving the root never admits a real escape.
-"""
+"""#97. A redirected state root can move when first created. Its links must still stay contained."""
 import importlib.util
 import json
 import os
 from pathlib import Path
-import subprocess
-import sys
 import tempfile
 import unittest
 
-from v3_package_helpers import INSTALLER, ROOT, isolated_env
+from v3_package_helpers import INSTALLER, ROOT, isolated_env, run_python
 
 MODULE = ROOT / 'template/.claude/scripts/beyin_v3_update.py'
 
@@ -60,20 +50,12 @@ runpy.run_path(installer, run_name='__main__')
 """
 
 
-def load_updater():
-    spec = importlib.util.spec_from_file_location('beyin_v3_update_root_test_subject', MODULE)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 class TransactionRootTest(unittest.TestCase):
     def setUp(self):
-        self.updater = load_updater()
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-transaction-root-')
-        self.addCleanup(self.tmp.cleanup)
-        # Resolve the fixture base first so the only alias under test is the one made here.
-        self.base = Path(self.tmp.name).resolve()
+        spec = importlib.util.spec_from_file_location('beyin_v3_update_root_test_subject', MODULE)
+        self.updater = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.updater)
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='v3-transaction-root-'))).resolve()
         self.vault = self.base / 'Synthetic Vault Ölçüm'
         self.vault.mkdir()
         self.outside = self.base / 'outside'
@@ -87,7 +69,6 @@ class TransactionRootTest(unittest.TestCase):
         return made
 
     def redirected_state(self):
-        """A state path that is plain before it exists and an alias afterwards."""
         local = self.base / 'Local'
         local.mkdir()
         return local / 'beyin-state', self.base / 'LocalCache' / 'Local' / 'beyin-state'
@@ -140,53 +121,31 @@ class TransactionRootTest(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         self.updater._destination(self.vault, self.vault, {'scope': 'vault', 'name': name})
 
-    def test_install_completes_when_creating_the_state_directory_makes_a_redirect(self):
+    def test_install_through_a_redirect_completes_and_pins_where_it_leads(self):
+        # The redirect exists only after the directory does (#113): a pin with the spelling from before creation
+        # would lead processes outside the redirect (outside the MSIX package) to another directory.
         state, target = self.redirected_state()
-        probe = self.base / 'probe'
-        kind = self.link(self.outside, probe)
+        kind = self.link(self.outside, self.base / 'probe')
         driver = self.base / 'redirect_driver.py'
         driver.write_text(DRIVER, encoding='utf-8')
-        env = isolated_env(self.base / 'home')
-        result = subprocess.run([sys.executable, str(driver), str(Path(__file__).resolve().parent), str(state),
-                                 str(target), str(INSTALLER), kind,
-                                 '--vault', str(self.vault), '--state', str(state)],
-                                cwd=ROOT, env=env, capture_output=True, timeout=120)
-        if result.returncode == 77:
-            self.skipTest('directory link could not be created by the installer driver')
-        stderr = result.stderr.decode('utf-8', errors='replace')
-        self.assertEqual(result.returncode, 0, stderr)
-        self.assertEqual(json.loads(result.stdout)['status'], 'installed')
-        self.assertEqual(os.path.realpath(state), os.path.realpath(target), 'the fixture must have redirected')
-        self.assertTrue((self.vault / '.beyin-version').read_text(encoding='utf-8').strip())
-        self.assertTrue((target / 'v3-install.json').is_file())
-        self.assertFalse((target / 'update-journal.json').exists(), 'no half-applied transaction left behind')
-        self.assertEqual(sorted(p.name for p in self.outside.iterdir()), ['beyin.py'])
-
-    def test_install_pins_the_state_root_as_it_resolves_once_created(self):
-        # #113: the redirect exists only after the directory does, so a pin taken before
-        # creation keeps the pre-redirect spelling and processes outside the redirect
-        # (outside the MSIX package) reach a different directory from the same string.
-        state, target = self.redirected_state()
-        probe = self.base / 'probe'
-        kind = self.link(self.outside, probe)
-        driver = self.base / 'redirect_driver.py'
-        driver.write_text(DRIVER, encoding='utf-8')
-        env = isolated_env(self.base / 'home')
-        result = subprocess.run([sys.executable, str(driver), str(Path(__file__).resolve().parent), str(state),
-                                 str(target), str(INSTALLER), kind,
-                                 '--vault', str(self.vault), '--state', str(state)],
-                                cwd=ROOT, env=env, capture_output=True, timeout=120)
+        result = run_python(driver, [Path(__file__).resolve().parent, state, target, INSTALLER, kind,
+                                     '--vault', self.vault, '--state', state], ROOT, isolated_env(self.base / 'home'))
         if result.returncode == 77:
             self.skipTest('directory link could not be created by the installer driver')
         self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
+        self.assertEqual(json.loads(result.stdout)['status'], 'installed')
+        self.assertEqual(os.path.realpath(state), os.path.realpath(target), 'the fixture must have redirected')
+        self.assertTrue((self.vault / '.beyin-version').read_text(encoding='utf-8').strip())
+        self.assertFalse((target / 'update-journal.json').exists(), 'no half-applied transaction left behind')
+        self.assertEqual(sorted(path.name for path in self.outside.iterdir()), ['beyin.py'])
+
         redirected = str(target.resolve())
         pin = json.loads((self.vault / '.beyin-runtime.json').read_text(encoding='utf-8'))
         self.assertEqual(pin['state'], redirected, 'pin must name the directory the redirect leads to')
         manifest = json.loads((target / 'v3-install.json').read_text(encoding='utf-8'))
         self.assertTrue(manifest['commands'])
         for command in manifest['commands']:
-            # Hook commands carry --state too; posix quoting leaves this fixture path bare,
-            # the Windows form is base64-encoded, so only check the plain one.
+            # The Windows form of a hook command is base64-encoded, so only the plain one is checked;
             # Claude hook commands spell Windows paths with forward slashes.
             if '--state' in command:
                 self.assertTrue(redirected in command or Path(redirected).as_posix() in command, command)

@@ -11,37 +11,17 @@ import beyin_v3_checkpoint as checkpoint
 
 
 class CheckpointThreadsHeadingNfdTest(unittest.TestCase):
-    def test_prepare_threads_matches_nfd_heading_without_duplicate(self):
-        nfc_heading = "Türkçe işler"
-        nfd_heading = unicodedata.normalize("NFD", nfc_heading)
-        self.assertNotEqual(nfc_heading, nfd_heading)
-        content = f"# Threads\n\n## Active Threads\n\n### {nfd_heading}\n- İlk adım\n"
-        updated, replayed, _ = checkpoint._prepare_threads(
-            content,
-            [{"heading": nfc_heading, "next_step": "İkinci adım"}],
-            "session-nfd-test",
-        )
+    def test_edit_finds_the_existing_nfd_topic_and_keeps_its_spelling(self):
+        heading = "Türkçe işler"
+        nfd = unicodedata.normalize("NFD", heading)
+        content = f"# Threads\n\n## Active Threads\n\n### {nfd}\n- İlk adım\n"
+        steps = [{"heading": heading, "next_step": "İkinci adım"}]
+        updated, _, replayed = checkpoint._prepare_threads(content, steps, "session-nfd-test")
         self.assertFalse(replayed)
-        self.assertIsNotNone(updated)
-        heading_lines = [
-            line.strip()
-            for line in updated.splitlines()
-            if unicodedata.normalize("NFC", line.strip()) == f"### {nfc_heading}"
-        ]
-        self.assertEqual(len(heading_lines), 1)
-        self.assertIn("- İkinci adım", updated)
-
-    def test_changed_topics_finds_nfd_heading(self):
-        nfc_heading = "Türkçe işler"
-        nfd_heading = unicodedata.normalize("NFD", nfc_heading)
-        content = f"# Threads\n\n## Active Threads\n\n### {nfd_heading}\n- İlk adım\n"
-        topics = checkpoint._changed_topics(
-            content,
-            [{"heading": nfc_heading, "next_step": "İkinci adım"}],
-        )
-        self.assertEqual(len(topics), 1)
-        self.assertIsNotNone(topics[0])
-        self.assertIn(nfd_heading, topics[0])
+        self.assertEqual(updated.count("### "), 1)
+        self.assertIn(f"### {nfd}\n- İlk adım\n- İkinci adım", updated)
+        topic, = checkpoint._changed_topics(content, steps)
+        self.assertIn(nfd, topic)
 
     def test_a_topic_the_old_release_split_in_two_still_takes_steps(self):
         heading = "Şirket"

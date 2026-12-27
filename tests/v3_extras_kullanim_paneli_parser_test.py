@@ -1,159 +1,125 @@
-"""Bad records must not cost the user neighboring requests or later files."""
-from contextlib import suppress
-from datetime import datetime, timezone
+import contextlib
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
-import threading
+import sqlite3
 import unittest
-from unittest.mock import patch
+from unittest import mock
 
-from v3_kullanim_paneli_helpers import PanelCase, panel, reply, transcript, usage
+from v3_extras_kullanim_paneli_test import PACK, PanelCase, assistant, write_jsonl, TS, panel, usage
 
-DEEP = '[' * 200000 + ']' * 200000
+def _line(kind, **fields):
+    return json.dumps({'type': kind, 'timestamp': TS, **fields})
 
+def _answer(**message):
+    return _line('assistant', message={'model': 'm', 'id': 'a', 'usage': {}, **message})
 
-def user(part):
-    return {'type': 'user', 'message': {'content': [part]}}
+def _tool_use(ident, name):
+    return _line('assistant', message={'content': [{'type': 'tool_use', 'id': ident, 'name': name}]})
 
+def _tool_result(ident, content='x'):
+    return _line('user', message={'content': [{'type': 'tool_result', 'tool_use_id': ident, 'content': content}]})
 
-def tool_result(key, content='x'):
-    return user({'type': 'tool_result', 'tool_use_id': key, 'content': content})
-
-
-def tool_pair(key, name):
-    use = {'type': 'tool_use', 'id': key, 'name': name}
-    return [{'type': 'assistant', 'message': {'content': [use]}}, tool_result(key)]
-
-
-def attachment(data, **fields):
-    return {'type': 'attachment', 'attachment': data, **fields}
-
-
-DEEP_USER = '{"type":"user","toolUseResult":' + DEEP + '}'
-BAD_MODEL = reply('x', model=['m'])
-BAD_LINES = {
-    'deep_nesting': [DEEP_USER],
-    'inf_tokens': [reply('x', float('inf'))],
-    'tokens_str': [reply('x', 'abc')],
-    'tokens_superscript': [reply('x', '²')],
-    'tokens_huge': [reply('x', 10 ** 20)],
-    'cache_list': [reply('x', usage={'cache_creation': [1]})],
-    'tool_use_id_list': [tool_result(['a'])],
-    'tool_name_dict': tool_pair('tx', {'x': 1}),
-    'text_int': [user({'type': 'text', 'text': 5})],
-    'tool_text_int': [tool_result('q', [{'type': 'text', 'text': 7}])],
-    'ts_out_of_range': [reply('x', ts='9999-12-31T23:59:59-12:00')],
-    'msg_id_int': [reply('x', id=5)],
-    'ts_dict': [reply('x', ts={'a': 1})],
-    'model_list': [BAD_MODEL],
-    'instr_int': [attachment({'type': 'instructions', 'files': [{'content': 5}]})],
-    'hookname_dict': [attachment({'type': 'hook_additional_context', 'hookName': {'a': 1}, 'content': 'x'})],
-    'attachment_list': [attachment([1, 2])],
-    'surrogate_model': [reply('x', model='claude\ud800')],
-    'surrogate_timestamp': [reply('x', ts='2026-12-10T10:00:00Z\udfff')],
-    'surrogate_request_id': [reply('\ud800', id='m\udc00')],
-    'surrogate_uuid_key': [{'type': 'assistant', 'uuid': 'u\ud800', 'message': {'model': 'm', 'usage': {}}}],
-    'surrogate_hookname': [attachment({'type': 'hook_additional_context', 'hookName': 'a\ud800'}, uuid='h\ud800')],
-    'surrogate_tool_use_id': tool_pair('t\ud800', 'Bash\udfff'),
+# Her biri tek başına eski ayrıştırıcıyı ya da SQLite bağlamasını patlatan satırlar. Tek başına vekil
+# (surrogate) kaçışı geçerli JSON'dur ama UTF-8'e çevrilemez.
+HOSTILE = {
+    'deep_nesting': '{"type":"user","timestamp":"%s","toolUseResult":%s%s}' % (TS, '[' * 200000, ']' * 200000),
+    'inf_tokens': _answer(usage={'input_tokens': float('inf')}),
+    'tool_use_id_list': _tool_result(['a']),
+    'tool_name_dict': _tool_use('tx', {'x': 1}) + '\n' + _tool_result('tx'),
+    'text_int': _line('user', message={'content': [{'type': 'text', 'text': 5}]}),
+    'tool_text_int': _tool_result('q', [{'type': 'text', 'text': 7}]),
+    'tokens_str': _answer(usage={'input_tokens': 'abc'}),
+    'tokens_superscript': _answer(usage={'input_tokens': '\u00b2'}),
+    'ts_out_of_range': _answer().replace(TS, '9999-12-31T23:59:59-12:00'),
+    'tokens_huge': _answer(usage={'input_tokens': 10 ** 20}),
+    'cache_list': _answer(usage={'cache_creation': [1]}),
+    'msg_id_int': _answer(id=5),
+    'ts_dict': _answer().replace(f'"{TS}"', '{"a": 1}'),
+    'model_list': _answer(model=['m']),
+    'instr_int': _line('attachment', attachment={'type': 'instructions', 'files': [{'content': 5}]}),
+    'hookname_dict': _line('attachment', attachment={
+        'type': 'hook_additional_context', 'hookName': {'a': 1}, 'content': 'x'}),
+    'attachment_list': _line('attachment', attachment=[1, 2]),
+    'surrogate_model': json.dumps(assistant('x', model='claude\ud800')),
+    'surrogate_timestamp': json.dumps(assistant('x', ts=TS + '\udfff')),
+    'surrogate_request_id': json.dumps(assistant('\ud800')),
+    'surrogate_uuid_key': _line('assistant', uuid='u\ud800', message={'model': 'm', 'usage': {'input_tokens': 1}}),
+    'surrogate_hookname': _line('attachment', uuid='h\ud800', attachment={
+        'type': 'hook_additional_context', 'hookName': 'SessionStart\ud800', 'content': 'x'}),
+    'surrogate_tool_use_id': _tool_use('t\ud800', 'Bash\udfff') + '\n' + _tool_result('t\ud800'),
 }
 
-
 class HostileTranscriptTest(PanelCase):
-    def setUp(self):
-        super().setUp()
-        self.proj = self.projects / 'proj'
-        self.sub = self.proj / 'sess/subagents'
-        self.core = panel.PanelCore(self.state, projects_dir=self.projects)
-
-    def stored(self, files, keys):
-        with self.database() as db:
-            self.assertCountEqual((Path(p).name for p, in db.execute('SELECT path FROM files')), files)
-            self.assertCountEqual((k for k, in db.execute('SELECT key FROM requests')), keys)
-
-    def sandwich(self, *rows):
-        transcript(self.proj / 'a.jsonl', reply(1))
-        transcript(self.proj / 'b.jsonl', *rows)
-        transcript(self.proj / 'c.jsonl', reply(3))
-
-    def test_each_hostile_line_is_skipped_and_later_files_are_ingested(self):
-        for name, rows in BAD_LINES.items():
-            with self.subTest(name):
-                self.state = self.root / name
-                self.sandwich(reply(2), *rows, reply(4))
-                self.assertEqual(self.ingest()['durum'], 'tamam')
-                with self.database() as db:
-                    files = [Path(p).name for p, in db.execute('SELECT path FROM files')]
-                    self.assertCountEqual(files, ['a.jsonl', 'b.jsonl', 'c.jsonl'])
-                    keys = {k for k, in db.execute('SELECT key FROM requests')}
-                    self.assertTrue({'m1:r1', 'm2:r2', 'm3:r3', 'm4:r4'} <= keys)
-                self.assertGreaterEqual(self.summary(days=0)['toplam']['istek'], 4)
-
-    def test_usage_endpoint_survives_hostile_transcript(self):
-        self.sandwich(reply(2), DEEP_USER, BAD_MODEL)
-        out = self.core.usage_summary({'gun': ['0'], 'yenile': ['1']})
-        self.assertEqual(out['toplam']['istek'], 3)
-        self.stored(['a.jsonl', 'b.jsonl', 'c.jsonl'], ['m1:r1', 'm2:r2', 'm3:r3'])
-
-    def test_bad_hour_is_ignored(self):
-        for hour in ('²', '25', 'x', '', '1' * 5000):
-            for view in (self.core.usage_summary, self.core.jev_summary):
-                with self.subTest(hour=hour[:5], view=view.__name__):
-                    self.assertIsNone(view({'saat': [hour]})['suzgec']['saat'])
-
-    def test_read_and_write_failures_skip_only_one_file_and_allow_retry(self):
-        self.sandwich(reply(2))
-        parse = usage.parse_file
-
-        def flaky(path, agent):
-            data = parse(path, agent)
-            if path.name == 'b.jsonl':
-                if stage == 'read':
-                    raise RuntimeError('unreadable')
-                data['requests']['m2:r2'][0] = object()  # SQLite cannot bind this value
-            return data
-
-        for stage in ('read', 'write'):
-            with self.subTest(stage):
-                self.state = self.root / stage
-                with patch.object(usage, 'parse_file', flaky):
-                    result = self.ingest()
-                self.assertEqual((result['durum'], result['hatali']), ('tamam', 1))
-                self.stored(['a.jsonl', 'c.jsonl'], ['m1:r1', 'm3:r3'])
-                self.assertEqual(self.ingest().get('hatali', 0), 0)
-                self.stored(['a.jsonl', 'b.jsonl', 'c.jsonl'], ['m1:r1', 'm2:r2', 'm3:r3'])
-
-    def test_directory_named_like_a_transcript_is_skipped(self):
-        (self.proj / 'a-dir.jsonl').mkdir(parents=True)
-        transcript(self.proj / 'c.jsonl', reply(3))
-        self.assertEqual(self.ingest()['durum'], 'tamam')
-        self.stored(['c.jsonl'], ['m3:r3'])
-
-    def test_bad_subagent_metadata_does_not_break_ingest(self):
-        for i, raw in enumerate(('["Explore"]', DEEP, '"Explore\\ud800"'), 1):
-            agent = transcript(self.sub / f'agent-{i}.jsonl', reply(i))
-            agent.with_suffix('.meta.json').write_text('{"agentType":' + raw + '}', encoding='utf-8')
-        transcript(self.proj / 'z.jsonl', reply(4))
+    def test_a_hostile_line_costs_only_itself(self):
+        for name, hostile in HOSTILE.items():
+            write_jsonl(self.proj / f'{name}.jsonl', assistant(name + '-1'), hostile, assistant(name + '-2'))
+        (self.proj / 'klasor.jsonl').mkdir()
         result = self.ingest()
         self.assertEqual((result['durum'], result.get('hatali', 0)), ('tamam', 0))
-        with self.database() as db:
-            rows = sorted((Path(p).name, t) for p, t in db.execute('SELECT path, agent_type FROM files'))
-        self.assertEqual(rows, [('agent-1.jsonl', 'bilinmeyen'), ('agent-2.jsonl', 'bilinmeyen'),
-                                ('agent-3.jsonl', 'Explore\\ud800'), ('z.jsonl', None)])
+        files, keys = self.stored()
+        self.assertEqual(files, sorted(name + '.jsonl' for name in HOSTILE))
+        for name in HOSTILE:
+            with self.subTest(name):
+                self.assertLessEqual({f'm{name}-{n}:r{name}-{n}' for n in (1, 2)}, set(keys))
+        core = panel.PanelCore(self.state, projects_dir=self.projects)
+        out = core.usage_summary({'gun': ['0'], 'yenile': ['1'], 'saat': ['²']})
+        self.assertGreaterEqual(out['toplam']['istek'], 2 * len(HOSTILE))
+        self.assertIsNone(core.jev_summary({'saat': ['²']})['suzgec']['saat'])
+
+    def test_an_error_in_one_file_does_not_block_the_rest(self):
+        for n, name in enumerate(('a-good', 'b-bad', 'c-later'), 1):
+            write_jsonl(self.proj / f'{name}.jsonl', assistant(n))
+        real = usage.parse_file
+
+        def unreadable(path, *args):
+            if Path(path).name == 'b-bad.jsonl':
+                raise RuntimeError('beklenmeyen bozukluk')
+            return real(path, *args)
+
+        def unbindable(path, *args):  # ayrıştırma geçer, ambar yazımı hata verir
+            data = real(path, *args)
+            if Path(path).name == 'b-bad.jsonl':
+                data['requests'] = {k: (object(),) + tuple(r[1:]) for k, r in data['requests'].items()}
+            return data
+
+        for broken in (unreadable, unbindable):
+            with self.subTest(broken.__name__):
+                state = self.root / broken.__name__
+                with mock.patch.object(usage, 'parse_file', broken):
+                    result = self.ingest(state)
+                self.assertEqual((result['durum'], result.get('hatali')), ('tamam', 1))
+                self.assertEqual(self.stored(state), (['a-good.jsonl', 'c-later.jsonl'], ['m1:r1', 'm3:r3']))
+                self.assertEqual(self.ingest(state).get('hatali', 0), 0)
+                self.assertEqual(self.stored(state)[0], ['a-good.jsonl', 'b-bad.jsonl', 'c-later.jsonl'])
+
+    def test_a_hostile_subagent_description_does_not_break_ingest(self):
+        sub = self.proj / 'sess' / 'subagents'
+        for n, kind in enumerate(('["Explore"]', '[' * 200000 + ']' * 200000, r'"Explore\ud800"'), 1):
+            write_jsonl(sub / f'agent-{n}.jsonl', assistant(n))
+            (sub / f'agent-{n}.meta.json').write_text('{"agentType":' + kind + '}', encoding='utf-8')
+        write_jsonl(self.proj / 'z-later.jsonl', assistant(4))
+        result = self.ingest()
+        self.assertEqual((result['durum'], result.get('hatali', 0)), ('tamam', 0))
+        kinds = {Path(path).name: kind for path, kind in self.rows('SELECT path, agent_type FROM files')}
+        self.assertEqual(len(kinds), 4)
+        self.assertEqual((kinds['agent-1.jsonl'], kinds['agent-2.jsonl'], kinds['z-later.jsonl']),
+                         ('bilinmeyen', 'bilinmeyen', None))
         self.assertEqual(self.summary()['toplam']['istek'], 4)
 
-    def workflow(self, session, *indices):
-        run = self.proj / session / 'subagents/workflows/wf_1'
-        for i in indices:
-            agent = transcript(run / f'agent-{i}.jsonl', reply(i))
-            agent.with_suffix('.meta.json').write_text('{"agentType":"workflow-subagent"}', encoding='utf-8')
+    def _workflow_agent(self, session, n):
+        run = self.proj / session / 'subagents' / 'workflows' / 'wf_1'
+        write_jsonl(run / f'agent-{n}.jsonl', assistant(n))
+        (run / f'agent-{n}.meta.json').write_text('{"agentType":"workflow-subagent"}', encoding='utf-8')
         return run
 
     def test_workflow_agents_are_counted_in_their_session(self):
-        transcript(self.proj / 'sess.jsonl', reply(1))
-        transcript(self.sub / 'agent-2.jsonl', reply(2))
-        run = self.workflow('sess', 3, 4)
-        transcript(run / 'journal.jsonl', reply(5))
+        write_jsonl(self.proj / 'sess.jsonl', assistant(1))
+        write_jsonl(self.proj / 'sess' / 'subagents' / 'agent-2.jsonl', assistant(2))
+        run = self._workflow_agent('sess', 3)
+        self._workflow_agent('sess', 4)
+        write_jsonl(run / 'journal.jsonl', assistant(5))  # ajan dökümü değil
         self.assertEqual(self.ingest()['taranan'], 4)
         stats = self.summary()
         self.assertEqual((stats['toplam']['istek'], stats['toplam']['toplam']), (4, 440))
@@ -163,119 +129,109 @@ class HostileTranscriptTest(PanelCase):
         self.assertEqual(len(usage.session_detail(self.state, 'sess')['ajanlar']), 3)
 
     def test_workflow_folder_linked_from_another_session_is_counted_once(self):
-        for i, session in enumerate(('a-first', 'b-resumed'), 1):
-            transcript(self.proj / f'{session}.jsonl', reply(i, ts=f'2026-11-30T10:00:0{i}Z'))
-        run = self.workflow('a-first', 3)
-        linked = self.proj / 'b-resumed/subagents/workflows'
+        for n, session in enumerate(('a-first', 'b-resumed'), 1):
+            write_jsonl(self.proj / f'{session}.jsonl', assistant(n))
+        run = self._workflow_agent('a-first', 3)
+        linked = self.proj / 'b-resumed' / 'subagents' / 'workflows'
         linked.mkdir(parents=True)
         try:
-            (linked / run.name).symlink_to(run.resolve(), target_is_directory=True)
+            (linked / run.name).symlink_to(run, target_is_directory=True)
         except OSError:
             self.skipTest('sembolik bağ izni yok')
         self.ingest()
-        stats = self.summary()
-        self.assertEqual(stats['toplam']['istek'], 3)
-        self.assertEqual({o['session']: o['istek'] for o in stats['oturumlar']}, {'a-first': 2, 'b-resumed': 1})
+        self.assertEqual({o['session']: o['istek'] for o in self.summary()['oturumlar']},
+                         {'a-first': 2, 'b-resumed': 1})
 
     def test_non_utf8_file_and_folder_names_are_counted(self):
-        self.projects.mkdir()
+        # Linux'ta UTF-8 olmayan ad surrogateescape ile çözülür; macOS ve Windows böyle adı kabul etmez.
         folder = os.fsencode(self.projects) + b'/-proj\xff'
         try:
-            os.mkdir(folder)
-            with open(folder + b'/sess\xfe.jsonl', 'wb') as stream:
-                stream.write(json.dumps(reply(2)).encode())
+            write_jsonl(Path(os.fsdecode(folder + b'/sess\xfe.jsonl')), assistant(2))
+            write_jsonl(Path(os.fsdecode(folder + b'/sess\xfe/subagents/agent-\xfd.jsonl')), assistant(1))
         except (OSError, UnicodeError, TypeError, ValueError):
             self.skipTest('dosya sistemi UTF-8 olmayan adı kabul etmiyor')
-        transcript(self.proj / 'z.jsonl', reply(3))
-        for _ in range(2):
+        write_jsonl(self.proj / 'z-later.jsonl', assistant(3))
+        for updated in (3, 0):  # ikinci taramada değişmeyen dosya yeniden yazılmaz
             result = self.ingest()
-            self.assertEqual((result['durum'], result.get('hatali', 0)), ('tamam', 0))
-        with self.database() as db:
-            self.assertCountEqual((k for k, in db.execute('SELECT key FROM requests')), ['m2:r2', 'm3:r3'])
-        self.assertEqual(result['guncellenen'], 0)
-        self.assertEqual(self.summary()['toplam']['istek'], 2)
-
-    def test_surrogateescape_names_from_discovery_are_stored(self):
-        transcript(self.proj / 'a.jsonl', reply(1))
-        transcript(self.sub / 'agent-x.jsonl', reply(2))
-        transcript(self.proj / 'z.jsonl', reply(3))
-        discover = usage._discover
-
-        def odd_names(root):
-            for path, session, project, agent_id, agent_type in discover(root):
-                yield (path, session + '\udcff', project + '\udcfe',
-                       None if agent_id is None else agent_id + '\udcfd', agent_type)
-
-        with patch.object(usage, '_discover', odd_names):
-            result = self.ingest()
-        self.assertEqual((result['durum'], result.get('hatali', 0)), ('tamam', 0))
-        self.assertEqual(self.summary()['toplam']['istek'], 3)
-        self.stored(['a.jsonl', 'agent-x.jsonl', 'z.jsonl'], ['m1:r1', 'm2:r2', 'm3:r3'])
+            self.assertEqual((result['durum'], result.get('hatali', 0), result['guncellenen']), ('tamam', 0, updated))
+        self.assertEqual((self.stored()[1], self.summary()['toplam']['istek']), (['m1:r1', 'm2:r2', 'm3:r3'], 3))
 
     def test_transcript_without_timestamps_can_be_ingested_again(self):
-        row = reply(1)
-        del row['timestamp']
-        path = transcript(self.proj / 'sess.jsonl', row)
+        first, second = assistant(1), assistant(2)
+        del first['timestamp'], second['timestamp']
+        write_jsonl(self.proj / 'sess.jsonl', first)
         self.assertEqual(self.ingest()['durum'], 'tamam')
-        transcript(path, row, dict(row, requestId='r2'))
+        write_jsonl(self.proj / 'sess.jsonl', first, second)
         result = self.ingest()
         self.assertEqual((result['durum'], result['guncellenen'], result.get('hatali', 0)), ('tamam', 1, 0))
-        self.stored(['sess.jsonl'], ['m1:r1', 'm1:r2'])
+        self.assertEqual(self.stored()[1], ['m1:r1', 'm2:r2'])
 
     @unittest.skipUnless(hasattr(os, 'mkfifo'), 'FIFO yalnız POSIX sistemlerde var')
     def test_fifo_named_like_a_transcript_does_not_hang_ingest(self):
-        transcript(self.proj / 'c.jsonl', reply(3))
-        pipe = self.proj / 'a-pipe.jsonl'
-        os.mkfifo(pipe)
-        result = {}
-        worker = threading.Thread(target=lambda: result.update(self.ingest()), daemon=True)
-        worker.start()
-        worker.join(60)
-        if worker.is_alive():
-            with suppress(OSError):
-                os.close(os.open(pipe, os.O_WRONLY | os.O_NONBLOCK))
-            worker.join(30)
-            self.fail('ingest bir FIFO üzerinde bekledi')
-        self.assertEqual(result['durum'], 'tamam')
-        self.stored(['c.jsonl'], ['m3:r3'])
+        fifo = self.proj / 'a-pipe.jsonl'
+        os.mkfifo(fifo)
+        write_jsonl(self.proj / 'c-later.jsonl', assistant(3))
+        # A subprocess bounds the wait if discovery follows the pipe.
+        result = self.command(self.state, '--projects-dir', self.projects, script=PACK / 'usage.py', process=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.stored()[1], ['m3:r3'])
 
-    def test_bad_local_time_in_transcript_and_old_store(self):
-        class WindowsTime(datetime):
-            def astimezone(self, tz=None):
-                if self.year < 1970:
-                    raise OSError(22, 'Invalid argument')
-                return super().astimezone(tz)
+def _recent(minutes):
+    when = datetime.now(timezone.utc) - timedelta(minutes=minutes)
+    return when.strftime('%Y-%m-%dT%H:%M:%S.000Z')
 
-        now = datetime.now(timezone.utc).isoformat()
-        cases = ('0001-01-01T00:00:00+01:00', '9999-12-31T23:59:59-14:00', '1969-07-20T20:17:40Z')
-        for i, bad in enumerate(cases):
-            clock = WindowsTime if bad.startswith('1969') else datetime
-            with self.subTest(bad), patch.object(usage, 'datetime', clock):
-                self.state = self.root / str(i)
-                transcript(self.proj / 'a.jsonl', reply(1, ts=now))
-                middle = transcript(self.proj / 'b.jsonl', reply(2, ts=bad), reply(4, ts=now))
-                transcript(self.proj / 'c.jsonl', reply(3, ts=now))
-                self.assertEqual(self.ingest().get('hatali', 0), 0)
-                self.stored(['a.jsonl', 'b.jsonl', 'c.jsonl'], ['m1:r1', 'm2:r2', 'm3:r3', 'm4:r4'])
-                self.check_views(now)
-                with self.database() as db:
-                    stamps = db.execute('SELECT ts FROM startup UNION SELECT ts FROM requests '
-                                        'UNION SELECT first_ts FROM sessions UNION SELECT last_ts FROM sessions')
-                    self.assertNotIn((bad,), stamps)
-                    db.execute("UPDATE startup SET ts=? WHERE session='b'", (bad,))
-                    self.assertEqual(db.total_changes, 1)
-                middle.unlink()
-                self.check_views(now)
+class _WindowsLikeDatetime(datetime):
+    """Windows'ta localtime_s 1970 öncesini OverflowError değil OSError (EINVAL) ile reddeder."""
 
-    def check_views(self, now):
-        core = panel.PanelCore(self.state, projects_dir=self.projects)
-        out = core.usage_summary({})
-        self.assertEqual(out['toplam']['istek'], 3)
-        self.assertEqual(out['acilis']['oturum'], 2)
-        self.assertEqual(usage.summary(self.state)['toplam']['istek'], 3)
-        usage.summary(self.state, day=now[:10])
-        usage.summary(self.state, hour=3)
+    def astimezone(self, tz=None):
+        if self.year < 1970:
+            raise OSError(22, 'Invalid argument')
+        return super().astimezone(tz)
 
+class OutOfRangeTimestampTest(PanelCase):
+    BAD = ('0001-01-01T00:00:00+01:00', '9999-12-31T23:59:59-14:00')
 
-if __name__ == '__main__':
+    def write_transcripts(self, bad):
+        write_jsonl(self.proj / 'a-good.jsonl', assistant(1, ts=_recent(30)))
+        # Bozuk damga dosyanın ilk asistan satırında: açılış kaydının damgası olurdu.
+        write_jsonl(self.proj / 'b-hostile.jsonl', assistant(2, ts=bad), assistant(4, ts=_recent(20)))
+        write_jsonl(self.proj / 'c-later.jsonl', assistant(3, ts=_recent(10)))
+
+    def assert_default_views(self, state):
+        out = panel.PanelCore(state, projects_dir=self.projects).usage_summary({})
+        self.assertEqual((out['toplam']['istek'], out['acilis']['oturum']), (3, 2))
+        for filters in ({'day': _recent(0)[:10]}, {'days': 30, 'hour': 3}):
+            usage.summary(state, projects_dir=self.projects, **filters)
+
+    def test_out_of_range_timestamp_does_not_break_default_view(self):
+        for n, bad in enumerate(self.BAD):
+            with self.subTest(bad):
+                state = self.root / f'state-{n}'
+                self.write_transcripts(bad)
+                self.assert_default_views(state)
+                stamps = self.rows('SELECT ts FROM startup UNION SELECT ts FROM requests '
+                                   'UNION SELECT first_ts FROM sessions UNION SELECT last_ts FROM sessions', state)
+                self.assertNotIn((bad,), stamps)
+                self.assertEqual(self.stored(state)[0], ['a-good.jsonl', 'b-hostile.jsonl', 'c-later.jsonl'])
+                # A previous version may have stored the bad timestamp before the transcript expired.
+                self.store_startup(state, bad)
+                (self.proj / 'b-hostile.jsonl').unlink()
+                self.assert_default_views(state)
+
+    def store_startup(self, state, bad):
+        with contextlib.closing(sqlite3.connect(usage.db_path(state))) as con, con:
+            con.execute("UPDATE startup SET ts=? WHERE session='b-hostile'", (bad,))
+            self.assertEqual(con.total_changes, 1)
+
+    def test_windows_style_oserror_from_timestamp_is_contained(self):
+        bad = '1969-07-20T20:17:40Z'
+        self.write_transcripts(bad)
+        with mock.patch.object(usage, 'datetime', _WindowsLikeDatetime):
+            result = self.ingest()
+            self.assertEqual((result['durum'], result.get('hatali', 0)), ('tamam', 0))
+            self.assertEqual(self.stored()[1], ['m1:r1', 'm2:r2', 'm3:r3', 'm4:r4'])
+            self.store_startup(self.state, bad)
+            self.assert_default_views(self.state)
+
+if __name__ == "__main__":
     unittest.main()

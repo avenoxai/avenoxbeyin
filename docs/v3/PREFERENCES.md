@@ -120,7 +120,7 @@ Varsayılan kapalıdır; Claude Code ve Codex'te yalnız son receipt, `off` seç
 **Bilmen yararlı olanlar:**
 
 - `Telegram hakkında ne var` sorusunda konu `Telegram` sayılır; dolgu sözcükleri aranmaz.
-- Notu adıyla isteyebilirsin: `KVKK notunu göster`, `Web sitesi notumu aç`. Aynı adda iki not varsa hiçbiri gelmez.
+- Notu adıyla isteyebilirsin: `KVKK notunu göster`, `Web sitesi notumu aç`. Adı `İş` ya da `Su` olan notu da böyle iste, tek başına yazılan "iş" not getirmez. Aynı adda iki not varsa hiçbiri gelmez.
 - Kişiyi unvanıyla sorabilirsin: `Türkan Hanım kim`, `Necdet Bey'in numarası`. Unvanın ve sorulan şeyin notta geçmesi gerekmez.
 - `kira ne kadar`, `nişan ne zaman` gibi sorular yalnız adında o kelime geçen notu getirir; `dolar ne kadar` dünyayla ilgilidir.
 - Kısa bir istekteki tek ad da (`MQTT'yi kısaca açıklar mısın?`) yalnız bir notun başlığında geçiyorsa o notu getirir.

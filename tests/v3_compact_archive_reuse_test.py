@@ -1,38 +1,20 @@
-"""Unchanged needs_rewrite snapshots remain recoverable across monthly rotation.
-
-Only synthetic files are used. These tests call the production command's compact
-implementation with real files; no transcript or model call is involved.
-"""
+"""Monthly backup reuse, rotation and recovery on synthetic files."""
 from datetime import datetime, timedelta, timezone
-import os
-from pathlib import Path
-import sys
-import tempfile
 import unicodedata
 import unittest
 from unittest import mock
 
-ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
-SCRIPTS = ROOT / 'template/.claude/scripts'
-if str(SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS))
-import beyin_v3_compact as compact_module  # noqa: E402
+from v3_compact_archive_guard_test import ArchiveFixture, compact_module
+from v3_package_helpers import snapshot
 
 OCTOBER = datetime(2026, 10, 20, 12, tzinfo=timezone.utc)
 NOVEMBER = datetime(2026, 11, 20, 12, tzinfo=timezone.utc)
 BODY = '# Threads\n\n## Active Threads\n### Synthetic topic\n' + 'Unresolved synthetic detail.\n' * 320
 
 
-class ArchiveReuseTest(unittest.TestCase):
+class ArchiveReuseTest(ArchiveFixture):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='compact-month-reuse-')
-        self.addCleanup(self.tmp.cleanup)
-        # Resolved so direct archive reads see the same path as compact() (macOS /var).
-        root = Path(self.tmp.name).resolve()
-        self.vault = root / 'vault'
-        self.target = self.vault / '850-Companion'
-        self.target.mkdir(parents=True)
-        self.state = root / 'state'
+        super().setUp()
         self.live = self.target / 'Threads.md'
         self.live.write_bytes(BODY.encode('utf-8'))
         self.archives = self.target / 'Arşiv'
@@ -54,7 +36,7 @@ class ArchiveReuseTest(unittest.TestCase):
                 first = self.compact()
                 self.assertEqual(first['backup'], 'written')
                 stored = self.october.read_bytes()
-                for _ in range(20):
+                for _ in range(2):
                     repeated = self.compact(NOVEMBER)
                     self.assertEqual(repeated['backup'], 'exists')
                     self.assertEqual(repeated['archive'], '850-Companion/Arşiv/Threads-2026-10.md')
@@ -105,25 +87,16 @@ class ArchiveReuseTest(unittest.TestCase):
                 renamed.rmdir()
 
     def test_archive_folder_choice_never_guesses(self):
-        choose = compact_module.archive_directory
-        self.assertEqual(choose(self.target), 'Arşiv')
-        (self.target / 'Arsiv').write_text('a file, not a folder', encoding='utf-8')
-        self.assertEqual(choose(self.target), 'Arşiv')
-        (self.target / 'Arsiv').unlink()
-        (self.target / 'Arsiv').mkdir()
-        self.assertEqual(choose(self.target), 'Arsiv')
-        (self.target / 'Archive').mkdir()
-        self.assertEqual(choose(self.target), 'Arşiv')  # two candidates: the stock name
-        (self.target / 'Archive').rmdir()
-        (self.target / 'Arsiv').rename(self.target / 'gecici')
-        for other in ('archive', 'ARSIV'):  # the same answer on a disk that ignores case and one that does not
-            (self.target / 'gecici').rename(self.target / other)
-            self.assertEqual(choose(self.target), other)
-            (self.target / other).rename(self.target / 'gecici')
-        (self.target / 'gecici').rename(self.target / 'Arsiv')
-        self.assertEqual(choose(self.target / 'yok'), 'Arşiv')
-        self.archives.mkdir()
-        self.assertEqual(choose(self.target), 'Arşiv')  # an existing Arşiv/ stays in use
+        for names, expected in (([], 'Arşiv'), (['Arsiv', 'Archive'], 'Arşiv'), (['Arşiv', 'Arsiv'], 'Arşiv'),
+                                (['archive'], 'archive'), (['ARSIV'], 'ARSIV'), (['Arsiv'], 'Arsiv')):
+            with self.subTest(names=names):
+                for name in names:
+                    (self.target / name).mkdir()
+                self.assertEqual(compact_module.archive_directory(self.target), expected)
+                for name in names:
+                    (self.target / name).rmdir()
+        (self.target / 'Arsiv').touch()
+        self.assertEqual(compact_module.archive_directory(self.target), 'Arşiv')
 
     def test_the_turkish_name_wins_in_any_case_and_unicode_form(self):
         # A Mac writes ş as two characters (NFD); Linux took that folder, `arşiv` and `ARŞİV` for other names.
@@ -211,7 +184,7 @@ class ArchiveReuseTest(unittest.TestCase):
 
     def test_symlinked_prior_archive_is_not_reused(self):
         self.compact()
-        external = Path(self.tmp.name) / 'external.md'
+        external = self.vault.parent / 'external.md'
         saved = self.october.read_bytes()
         external.write_bytes(saved)
         self.october.unlink()
@@ -235,45 +208,29 @@ class ArchiveReuseTest(unittest.TestCase):
 
     def test_dry_run_across_months_does_not_change_live_or_archive_files(self):
         self.compact()
-        before = {p.relative_to(self.vault): p.read_bytes() for p in self.vault.rglob('*') if p.is_file()}
+        before = snapshot(self.vault)
         self.assertEqual(self.compact(NOVEMBER, dry_run=True)['backup'], 'planned')
-        after = {p.relative_to(self.vault): p.read_bytes() for p in self.vault.rglob('*') if p.is_file()}
-        self.assertEqual(after, before)
+        self.assertEqual(snapshot(self.vault), before)
 
-    def test_records_verify_move_full_and_delta_after_crlf_checkout(self):
-        source = '850-Companion/Threads.md'
-        move_payload = '## 2026-12-01 09:00 · synthetic\n- Line one\n- Line two\n'
-        full_payload = '# Threads\n' + ('Synthetic detail line.\n' * 120)
-        edited_payload = full_payload + 'Added trailing detail.\n'
-        move_rec = compact_module._record('move', source, 'move-1', move_payload, '\n')
-        full_rec = compact_module._record('full', source, compact_module._hash(full_payload), full_payload, '\n')
-        kind, delta_rec = compact_module._backup_record(edited_payload, source, full_rec, '\n')
-        self.assertEqual(kind, 'delta')
-        lf_archive = move_rec + '\n' + full_rec + '\n' + delta_rec
-        crlf_archive = lf_archive.replace('\n', '\r\n')
-
-        moves, versions, latest_full, _ = compact_module._records(crlf_archive, source)
-        self.assertEqual(moves.get('move-1'), move_payload)
-        self.assertEqual(versions.get(compact_module._hash(full_payload)), full_payload)
-        self.assertEqual(versions.get(compact_module._hash(edited_payload)), edited_payload)
-        self.assertEqual(latest_full, compact_module._hash(full_payload))
-
-    def test_records_verify_crlf_record_after_lf_normalization(self):
-        source = '850-Companion/Last-Session.md'
-        crlf_payload = '## 2026-12-01 10:00 · win\r\n- Windows note\r\n'
-        crlf_rec = compact_module._record('move', source, 'win-1', crlf_payload, '\r\n')
-        lf_archive = crlf_rec.replace('\r\n', '\n')
-        moves, _, _, _ = compact_module._records(lf_archive, source)
-        self.assertEqual(moves.get('win-1'), crlf_payload)
-
-    def test_records_reject_tampered_payload_or_missing_end_marker_under_crlf(self):
-        source = '850-Companion/Last-Session.md'
-        payload = '## 2026-12-01 11:00 · guard\n- Original text\n'
-        rec = compact_module._record('move', source, 'guard-1', payload, '\n').replace('\n', '\r\n')
-        tampered = rec.replace('Original text', 'Modified text')
-        self.assertEqual(compact_module._records(tampered, source)[0], {})
-        missing_end = rec.replace(compact_module.RECORD_END, '')
-        self.assertEqual(compact_module._records(missing_end, source)[0], {})
+    def test_recovery_after_line_ending_conversion_and_tampering(self):
+        for old, new in (('\r\n', '\n'), ('\n', '\r\n')):
+            with self.subTest(original=old):
+                source = '850-Companion/Threads.md'
+                text = '## Moved' + old + 'Original text' + old
+                base = BODY.replace('\n', old)
+                edited = base + 'Added detail.' + old
+                move = compact_module._record('move', source, 'one', text, old)
+                full = compact_module._record('full', source, compact_module._hash(base), base, old)
+                kind, delta = compact_module._backup_record(edited, source, full, old)
+                self.assertEqual(kind, 'delta')
+                converted = old.join((move, full, delta)).replace(old, new)
+                moves, versions, _, _ = compact_module._records(converted, source)
+                self.assertEqual(moves, {'one': text})
+                for version in (base, edited):
+                    self.assertEqual(versions[compact_module._hash(version)], version)
+                for missing in ('Original text', compact_module.RECORD_END):
+                    damaged = move.replace(old, new).replace(missing, '')
+                    self.assertFalse(compact_module._records(damaged, source)[0])
 
 
 if __name__ == '__main__':

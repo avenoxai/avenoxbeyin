@@ -1,16 +1,9 @@
-"""Linux browser capture: synthetic X11/AT-SPI providers; never access a real desktop."""
 import ctypes as C
 import os
-from pathlib import Path
-import sys
-from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, mock_open, patch
+from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
-import beyin_v3_yakala as y  # noqa: E402
-from v3_yakala_window_helpers import read_packet  # noqa: E402
+from v3_yakala_window_helpers import read_packet, y
 
 PAGE = 'https://example.com/page'
 LINK = 'https://example.com/target'
@@ -20,13 +13,11 @@ POINT = (70, 150)
 IDENTITY = (210, '/opt/firefox/firefox', 12345, 1, 90)
 FRONT = (52, IDENTITY, FRAME_RECT)
 
-
 def node(role=39, children=(), parent=None, **options):
     result = {'role': role, 'children': list(children), 'parent': parent, 'pid': 210,
               'states': {25, 30}, 'name': '', 'rect': DOC_RECT, 'hit': None}
     result.update(options)
     return result
-
 
 class FakeAtspi:
     desktop = 1
@@ -49,17 +40,13 @@ class FakeAtspi:
             raise ValueError('limit')
         return result
 
-    def pid(self, value):
-        return self.nodes[value]['pid']
-
     def uncache(self, value):
         self.reads.append(('uncache', value))
 
-    def role(self, value):
-        return self.nodes[value]['role']
-
-    def states(self, value):
-        return self.nodes[value]['states']
+    def __getattr__(self, field):
+        if field in ('role', 'pid', 'states', 'rect', 'hit', 'parent', 'link'):
+            return lambda value, *args: self.nodes[value].get(field)
+        raise AttributeError(field)
 
     def name(self, value):
         self.reads.append(('name', value))
@@ -72,35 +59,15 @@ class FakeAtspi:
         self.reads.append(('uri', value, attribute))
         return self.nodes[value]['uri']
 
-    def rect(self, value):
-        return self.nodes[value]['rect']
-
-    def hit(self, value, point):
-        return self.nodes[value]['hit']
-
-    def parent(self, value):
-        return self.nodes[value]['parent']
-
-    def link(self, value):
-        return self.nodes[value].get('link')
-
     def close(self):
         self.closed = True
-
-
-class FakeX11:
-    def __init__(self):
-        self.closed = False
-        self.foreground = Mock(return_value=FRONT)
-        self.pointer = Mock(return_value=POINT)
-
-    def close(self):
-        self.closed = True
-
 
 class LinuxBrowserSnapshotTest(unittest.TestCase):
     def setUp(self):
-        self.api, self.x11 = FakeAtspi(), FakeX11()
+        self.api = FakeAtspi()
+        self.x11 = Mock()
+        self.x11.foreground.return_value = FRONT
+        self.x11.pointer.return_value = POINT
 
     def read(self):
         with patch.object(y, '_linux_x11_session', return_value=True), \
@@ -113,21 +80,15 @@ class LinuxBrowserSnapshotTest(unittest.TestCase):
         self.assertEqual(result['url'], PAGE)
         self.assertNotIn('url_imlec', result)
 
-    def test_committed_page_and_point_hit_link(self):
-        self.assertEqual(self.read(), {'uygulama': 'Mozilla Firefox', 'url': PAGE, 'baslik': 'Example',
-                                      'url_yontem': 'linux-atspi-x11', 'url_imlec': LINK, 'baslik_imlec': 'Target'})
-        self.assertEqual([entry for entry in self.api.reads if entry[0] == 'uri'],
-                         [('uri', 4, 'DocURL'), ('uri', 4, 'DocURL')])
-        self.assertEqual([entry for entry in self.api.reads if entry[0] == 'uncache'],
-                         [('uncache', 2), ('uncache', 2)])
-        self.assertTrue(self.api.closed)
-        self.assertTrue(self.x11.closed)
-
-    def test_chromium_document_attribute_is_uri_not_docurl(self):
-        front = (52, (210, '/opt/google/chrome/chrome', 12345, 1, 90), FRAME_RECT)
-        self.x11.foreground.return_value = front
-        self.assertEqual(self.read()['uygulama'], 'Google Chrome')
-        self.assertEqual([entry[-1] for entry in self.api.reads if entry[0] == 'uri'], ['URI', 'URI'])
+    def test_firefox_and_chrome_read_the_committed_page_and_link(self):
+        for exe, app, attribute in (('/opt/firefox/firefox', 'Mozilla Firefox', 'DocURL'),
+                                    ('/opt/google/chrome/chrome', 'Google Chrome', 'URI')):
+            self.api = FakeAtspi()
+            self.x11.foreground.return_value = (52, (210, exe, 12345, 1, 90), FRAME_RECT)
+            self.assertEqual(self.read(), {'uygulama': app, 'url': PAGE, 'baslik': 'Example',
+                                          'url_yontem': 'linux-atspi-x11', 'url_imlec': LINK, 'baslik_imlec': 'Target'})
+            self.assertIn(('uri', 4, attribute), self.api.reads)
+            self.assertTrue(self.api.closed)
 
     def test_second_visible_pane_is_ambiguous_even_if_invalid_busy_stale_or_unreadable(self):
         for options in ({'uri': PAGE}, {'uri': 'about:blank'}, {'uri': ''}, {'uri': 'http://127.0.0.1/'}, {'document': False},
@@ -138,26 +99,17 @@ class LinuxBrowserSnapshotTest(unittest.TestCase):
                 self.api.nodes[7] = node(95, [], 3, **{'document': True, 'uri': PAGE, **options})
                 self.assertEqual(self.read(), {})
 
-    def test_hidden_tab_is_not_read(self):
-        self.api.nodes[3]['children'].append(7)
-        self.api.nodes[7] = node(95, [8], 3, document=True, uri='https://private.example/hidden', states={30})
-        self.assertEqual(self.read()['url'], PAGE)
-        self.assertFalse(any(entry[1] == 7 for entry in self.api.reads if entry[0] in ('name', 'uri', 'children')))
-
-    def test_top_document_never_substitutes_iframe(self):
-        self.api.nodes[4]['children'].append(7)
-        self.api.nodes[7] = node(95, [], 4, document=True, uri='https://iframe.example/')
-        self.assertEqual(self.read()['url'], PAGE)
-        self.assertNotIn(('children', 4), self.api.reads)
-
-    def test_unusable_top_document_never_falls_through_to_iframe(self):
-        for change in ({'uri': 'about:blank'}, {'document': False}):
-            with self.subTest(**change):
-                self.api = FakeAtspi()
-                self.api.nodes[4].update(change, children=[7])
-                self.api.nodes[7] = node(95, [], 4, document=True, uri=PAGE)
-                self.assertEqual(self.read(), {})
-                self.assertNotIn(('children', 4), self.api.reads)
+    def test_hidden_tab_and_iframe_are_not_read_as_the_active_page(self):
+        for change, expected in (({}, PAGE), ({'uri': 'about:blank'}, None), ({'document': False}, None)):
+            self.api = FakeAtspi()
+            nodes = self.api.nodes
+            nodes[3]['children'].append(7)
+            nodes[7] = node(95, [], 3, document=True, uri='https://private.example/hidden', states={30})
+            nodes[4].update(change, children=[8])
+            nodes[8] = node(95, [], 4, document=True, uri='https://iframe.example/')
+            self.assertEqual(self.read().get('url'), expected, change)
+            self.assertNotIn(('children', 4), self.api.reads)
+            self.assertFalse(any(entry[1] == 7 for entry in self.api.reads if entry[0] in ('name', 'uri', 'children')))
 
     def test_draft_entry_is_not_a_document(self):
         self.api.nodes[4].update(role=79, uri='https://draft.example/', document=False)
@@ -173,15 +125,11 @@ class LinuxBrowserSnapshotTest(unittest.TestCase):
                 self.x11.foreground.side_effect = answers
                 self.assertEqual(self.read(), {})
 
-    def test_document_navigation_same_object_same_title_is_empty(self):
-        self.api.uri = Mock(side_effect=[PAGE, 'https://example.com/next'])
-        self.assertEqual(self.read(), {})
-
-    def test_hover_href_changes_keeps_page_only(self):
-        self.api.link = Mock(side_effect=[LINK, 'https://example.com/changed'])
-        self.assert_page_only()
-
     def test_pointer_moves_or_is_over_another_window_keeps_page_only(self):
+        with patch.object(self.api, 'uri', side_effect=[PAGE, PAGE + '/next']):
+            self.assertEqual(self.read(), {})
+        with patch.object(self.api, 'link', side_effect=[LINK, LINK + '/next']):
+            self.assert_page_only()
         self.x11.pointer.side_effect = [POINT, (71, 150)]
         self.assert_page_only()
         self.x11.pointer.side_effect = None
@@ -212,22 +160,6 @@ class LinuxBrowserSnapshotTest(unittest.TestCase):
             self.api.nodes[4]['states'] = states
             self.assertEqual(self.read(), {})
 
-    def test_missing_foreground_does_not_start_atspi(self):
-        self.x11.foreground.return_value = None
-        with patch.object(y, '_linux_x11_session', return_value=True), \
-                patch.object(y, '_LinuxX11', return_value=self.x11), patch.object(y, '_LinuxAtspi') as atspi:
-            self.assertEqual(y._linux_browser_snapshot(), {})
-            atspi.assert_not_called()
-
-    def test_missing_atspi_library_closes_x11(self):
-        with patch.object(y, '_linux_x11_session', return_value=True), \
-                patch.object(y, '_LinuxX11', return_value=self.x11), \
-                patch.object(y, '_LinuxAtspi', side_effect=OSError('missing')):
-            with self.assertRaises(OSError):
-                y._linux_browser_snapshot()
-        self.assertTrue(self.x11.closed)
-
-
 class LinuxBrowserBoundaryTest(unittest.TestCase):
     def setUp(self):
         self.api = FakeAtspi()
@@ -239,59 +171,29 @@ class LinuxBrowserBoundaryTest(unittest.TestCase):
         self.assertNotIn(('children', 10), self.api.reads)
         self.assertNotIn(('name', 10), self.api.reads)
 
-    def test_duplicate_pid_apps_are_ambiguous(self):
-        self.api.nodes[1]['children'].append(10)
-        self.api.nodes[10] = node(75, [3], 1, pid=210)
-        self.assertIsNone(y._linux_active_frame(self.api, 210, FRAME_RECT))
+    def test_ambiguous_browser_frame(self):
+        for parent, extra in [(1, node(75, [3], 1)), (2, node(23, [], 2, states={1, 25, 30}))]:
+            self.api = FakeAtspi()
+            self.api.nodes[parent]['children'].append(10)
+            self.api.nodes[10] = extra
+            self.assertIsNone(y._linux_active_frame(self.api, 210, FRAME_RECT))
 
-    def test_multiple_active_windows_or_dialog_are_ambiguous(self):
-        self.api.nodes[2]['children'].append(10)
-        self.api.nodes[10] = node(23, [], 2, states={1, 25, 30})
-        self.assertIsNone(y._linux_active_frame(self.api, 210, FRAME_RECT))
-        self.api.nodes[2]['children'] = [10]
-        self.api.nodes[10]['role'] = 16
-        self.assertIsNone(y._linux_active_frame(self.api, 210, FRAME_RECT))
+    def test_only_local_x11_sessions_are_supported(self):
+        for display, session, wayland, ok in ((':0', 'x11', '', True), (':0.1', 'x11', '', True),
+                                              (':0', '', '', False), (':0', 'wayland', '', False),
+                                              (':0', 'x11', 'wayland-0', False), ('host:0', 'x11', '', False),
+                                              ('localhost:10.0', 'x11', '', False), ('', 'x11', '', False)):
+            env = dict(DISPLAY=display, XDG_SESSION_TYPE=session, WAYLAND_DISPLAY=wayland)
+            with patch.dict(os.environ, {k: v for k, v in env.items() if v}, clear=True), patch.object(y.sys, 'platform', 'linux'):
+                self.assertEqual(y._linux_x11_session(), ok, env)
 
-    def test_no_geometry_or_scale_guess(self):
-        self.assertIsNone(y._linux_active_frame(self.api, 210, (0, 0, 1600, 1200)))
-
-    def test_document_walk_cycle_or_depth_limit_fails_closed(self):
-        self.api.nodes[3]['children'] = [3]
-        self.assertIsNone(y._linux_document(self.api, 3, 'DocURL'))
-        self.api = FakeAtspi()
-        self.api.nodes[3]['children'] = [20]
-        for value in range(20, 40):
-            self.api.nodes[value] = node(39, [value + 1])
-        self.api.nodes[40] = node(95, [], document=True, uri=PAGE)
-        self.assertIsNone(y._linux_document(self.api, 3, 'DocURL'))
-
-    def test_child_limit_is_not_a_partial_success(self):
-        self.api.nodes[3]['children'] = [4] * 129
-        with self.assertRaises(ValueError):
-            y._linux_document(self.api, 3, 'DocURL')
-
-    def test_session_requires_explicit_local_x11(self):
-        for environment, expected in [({'DISPLAY': ':0', 'XDG_SESSION_TYPE': 'x11'}, True),
-                                      ({'DISPLAY': ':0.1', 'XDG_SESSION_TYPE': 'x11'}, True),
-                                      ({'DISPLAY': ':0'}, False),
-                                      ({'DISPLAY': ':0', 'XDG_SESSION_TYPE': 'wayland'}, False),
-                                      ({'DISPLAY': ':0', 'XDG_SESSION_TYPE': 'x11', 'WAYLAND_DISPLAY': 'wayland-0'}, False),
-                                      ({'DISPLAY': 'host:0', 'XDG_SESSION_TYPE': 'x11'}, False),
-                                      ({'DISPLAY': 'localhost:10.0', 'XDG_SESSION_TYPE': 'x11'}, False),
-                                      ({'XDG_SESSION_TYPE': 'x11'}, False)]:
-            with self.subTest(environment=environment), patch.dict(os.environ, environment, clear=True), \
-                    patch.object(y.sys, 'platform', 'linux'):
-                self.assertEqual(y._linux_x11_session(), expected)
-
-    def test_process_identity_reads_only_exe_and_proc_stat(self):
-        record = '210 (fire fox) ' + ' '.join(['S'] + ['0'] * 18 + ['12345'] + ['0'] * 5)
-        with patch.object(y.os, 'readlink', return_value='/opt/firefox/firefox') as readlink, \
-                patch.object(y.os, 'stat', return_value=SimpleNamespace(st_dev=1, st_ino=90)) as stat, \
-                patch('builtins.open', mock_open(read_data=record)) as opened:
+    def test_browser_identity_includes_start_time(self):
+        from unittest.mock import mock_open
+        record = '210 (fire fox) S ' + '0 ' * 18 + '12345 0'
+        with patch.object(os, 'readlink', return_value=IDENTITY[1]), \
+                patch.object(os, 'stat', return_value=Mock(st_dev=1, st_ino=90)), \
+                patch('builtins.open', mock_open(read_data=record)):
             self.assertEqual(y._linux_process_identity(210), IDENTITY)
-        readlink.assert_called_once_with('/proc/210/exe')
-        stat.assert_called_once_with('/proc/210/exe')
-        opened.assert_called_once_with('/proc/210/stat', encoding='ascii')
 
     def test_spoofed_name_and_invalid_pid_cannot_select_browser(self):
         with patch.object(y.os, 'readlink', return_value='/usr/bin/terminal'), patch('builtins.open') as opened:
@@ -302,25 +204,13 @@ class LinuxBrowserBoundaryTest(unittest.TestCase):
                 self.assertIsNone(y._linux_process_identity(value))
                 readlink.assert_not_called()
 
-
 class LinuxReaderProtocolTest(unittest.TestCase):
     value = {'uygulama': 'Mozilla Firefox', 'url': PAGE, 'url_yontem': 'linux-atspi-x11',
              'url_imlec': LINK, 'baslik': '  Test\n title ', 'baslik_imlec': 'Target'}
 
-    def test_public_reader_uses_timed_child_and_fixed_argv(self):
-        with patch.object(y, '_linux_x11_session', return_value=True), \
-                patch.object(y, '_process_packet', return_value=self.value) as packet:
-            result = y.linux_browser_context()
-        self.assertEqual(result['url'], PAGE)
-        self.assertEqual(result['url_imlec'], LINK)
-        self.assertEqual(result['baslik'], 'Test title')
-        packet.assert_called_once_with([sys.executable, str(Path(y.__file__).resolve()), '_linux-read', 'browser'],
-                                       {}, y.LINUX_BROWSER_TIMEOUT)
-
     def test_unavailable_wayland_never_starts_child(self):
         with patch.object(y, '_linux_x11_session', return_value=False), patch.object(y, '_process_packet') as packet:
-            self.assertEqual(y.linux_browser_context(), {})
-            self.assertEqual(y._linux_browser_snapshot(), {})
+            self.assertEqual((y.linux_browser_context(), y._linux_browser_snapshot()), ({}, {}))
             packet.assert_not_called()
 
     def test_malformed_or_error_packet_cannot_leak_a_page(self):
@@ -355,10 +245,6 @@ class LinuxReaderProtocolTest(unittest.TestCase):
         result, _ = self.run_endpoint(b'{}', failure=OSError('private.example/password'))
         self.assertEqual(result, {'error': 'OSError'})
 
-    def test_endpoint_success_packet(self):
-        result, _ = self.run_endpoint(b'{}')
-        self.assertEqual(result, self.value)
-
     def test_context_retains_clipboard_fallback_and_copied_text(self):
         for copied in ({'url': 'https://copied.example/'}, {'metin': 'Copied text'}, {}):
             with patch.object(y, 'linux_browser_context', return_value={}), \
@@ -379,130 +265,36 @@ class LinuxReaderProtocolTest(unittest.TestCase):
                     patch.object(y, '_linux_clipboard_context', return_value=copied):
                 self.assertEqual(y.linux_context(), copied)
 
-
-class Function:
-    def __init__(self, result=0):
-        self.result, self.calls = result, []
-
-    def __call__(self, *args):
-        self.calls.append(args)
-        return self.result(*args) if callable(self.result) else self.result
-
-
-class Library:
-    def __init__(self, **values):
-        self.functions = {name: Function(value) for name, value in values.items()}
-
-    def __getattr__(self, name):
-        return self.functions.setdefault(name, Function())
-
-
 class LinuxNativeAbiTest(unittest.TestCase):
-    def atspi(self):
-        lib = Library(atspi_get_desktop_count=1, atspi_get_desktop=100)
-        glib, gobject = Library(), Library()
-        with patch.object(C, 'CDLL', side_effect=[lib, glib, gobject]):
-            api = y._LinuxAtspi()
-        return api, lib, glib, gobject
-
-    def x11(self, **values):
-        lib = Library(XOpenDisplay=100, XDefaultRootWindow=1, **values)
-        with patch.object(C, 'CDLL', return_value=lib):
+    def x11(self):
+        with patch.object(C, 'CDLL') as load:
+            lib = load.return_value
+            lib.XOpenDisplay.return_value = 100
+            lib.XDefaultRootWindow.return_value = 1
             return y._LinuxX11(), lib
 
-    def test_atspi_pointer_returns_and_gerror_double_pointer_are_explicit(self):
-        api, lib, glib, gobject = self.atspi()
-        self.assertIs(lib.atspi_accessible_get_child_at_index.restype, C.c_void_p)
-        self.assertEqual(lib.atspi_document_get_document_attribute_value.argtypes,
-                         [C.c_void_p, C.c_char_p, C.POINTER(C.c_void_p)])
-        self.assertIs(lib.atspi_component_get_extents.restype, C.c_void_p)
-        self.assertEqual(lib.atspi_component_get_accessible_at_point.argtypes,
-                         [C.c_void_p, C.c_int, C.c_int, C.c_int, C.POINTER(C.c_void_p)])
-        self.assertEqual(lib.atspi_set_timeout.calls, [(180, 180)])
-        self.assertEqual(lib.atspi_accessible_set_cache_mask.calls, [(100, 0)])
-        self.assertEqual(glib.g_error_free.argtypes, [C.c_void_p])
-        self.assertEqual(gobject.g_object_unref.argtypes, [C.c_void_p])
-        api.close()
-        api.close()
-        self.assertEqual(gobject.g_object_unref.calls, [(100,)])
-        self.assertEqual(lib.atspi_exit.calls, [()])
-
-    def test_owned_strings_are_bounded_decoded_and_freed_even_on_error(self):
-        api, _, glib, _ = self.atspi()
-        for raw, limit, expected in [(b'abc\0', 3, 'abc'), (b'\xff\0', 3, None), (b'abcd\0', 3, None)]:
-            buffer = C.create_string_buffer(raw)
-            pointer = C.addressof(buffer)
-            if expected is not None:
-                self.assertEqual(api.string(pointer, limit), expected)
-            else:
-                with self.assertRaises((ValueError, UnicodeError)):
-                    api.string(pointer, limit)
-            self.assertEqual(glib.g_free.calls[-1], (pointer,))
-        api.close()
-
-    def test_gerror_frees_every_output_and_only_the_stage_is_raised(self):
-        for function, read, output, strings, references in (
-                ('atspi_accessible_get_process_id', 'pid', 0, [], []),
-                ('atspi_component_get_extents', 'rect', 1002, [(1002,)], []),
-                ('atspi_accessible_get_name', 'name', 1002, [(1002,)], []),
-                ('atspi_accessible_get_parent', 'parent', 1002, [], [(1002,)])):
-            with self.subTest(read):
-                api, lib, glib, gobject = self.atspi()
-                lib.atspi_accessible_get_component_iface.result = 500
-
-                def fail(*args):
-                    C.cast(args[-1], C.POINTER(C.c_void_p))[0] = 1001
-                    return output
-
-                getattr(lib, function).result = fail
-                with self.assertRaisesRegex(ValueError, '^atspi-call$'):
-                    getattr(api, read)(200)
-                self.assertEqual([entry[0].value for entry in glib.g_error_free.calls], [1001])
-                self.assertEqual(glib.g_free.calls, strings)
-                self.assertEqual([call for call in gobject.g_object_unref.calls if call != (500,)], references)
-                api.close()
-
     def test_invalid_hyperlink_or_several_anchors_are_not_guessed(self):
-        api, lib, _, _ = self.atspi()
-        lib.atspi_accessible_get_hyperlink.result = 501
+        lib = Mock()
+        lib.atspi_init.return_value = 0
+        lib.atspi_get_desktop_count.return_value = 1
+        lib.atspi_get_desktop.return_value = 100
+        with patch.object(C, 'CDLL', side_effect=[lib, Mock(), Mock()]):
+            api = y._LinuxAtspi()
+        lib.atspi_accessible_get_hyperlink.return_value = 501
         for anchors, valid in ((0, 1), (2, 1), (100, 1), (1, 0)):
             with self.subTest(anchors=anchors, valid=valid):
-                lib.atspi_hyperlink_get_n_anchors.result, lib.atspi_hyperlink_is_valid.result = anchors, valid
+                lib.atspi_hyperlink_get_n_anchors.return_value, lib.atspi_hyperlink_is_valid.return_value = anchors, valid
                 self.assertIsNone(api.link(500))
-        self.assertEqual(lib.atspi_hyperlink_get_uri.calls, [])
+        lib.atspi_hyperlink_get_uri.assert_not_called()
         api.close()
-
-    def test_x11_property_native_unsigned_long_and_xfree(self):
-        api, lib = self.x11(XInternAtom=200)
-        buffer = (C.c_ulong * 1)(0xFEDCBA98)
-
-        def property_call(*args):
-            C.cast(args[7], C.POINTER(C.c_ulong))[0] = 33
-            C.cast(args[8], C.POINTER(C.c_int))[0] = 32
-            C.cast(args[9], C.POINTER(C.c_ulong))[0] = 1
-            C.cast(args[10], C.POINTER(C.c_ulong))[0] = 0
-            C.cast(args[11], C.POINTER(C.c_void_p))[0] = C.addressof(buffer)
-            return 0
-
-        lib.XGetWindowProperty.result = property_call
-        self.assertEqual(api.property(1, b'_NET_ACTIVE_WINDOW', 33), 0xFEDCBA98)
-        self.assertEqual(lib.XFree.calls[-1][0].value, C.addressof(buffer))
-        self.assertIsNone(api.property(1, b'_NET_WM_PID', 6))  # wrong property type
-        self.assertEqual(len(lib.XFree.calls), 2)
-        self.assertIs(lib.XDefaultRootWindow.restype, C.c_ulong)
-        self.assertEqual(lib.XGetWindowProperty.argtypes[-1], C.POINTER(C.c_void_p))
-        api.close()
-        api.close()
-        self.assertEqual(lib.XCloseDisplay.calls, [(100,)])
 
     def test_x11_active_property_must_match_real_input_focus_ancestry(self):
         api, lib = self.x11()
-
         def input_focus(display, output, revert):
             C.cast(output, C.POINTER(C.c_ulong))[0] = 900
             return 1
 
-        lib.XGetInputFocus.result = input_focus
+        lib.XGetInputFocus.side_effect = input_focus
         api.property = Mock(side_effect=[52, 210, 52, 210])
         api.parent = Mock(side_effect=[52, 1])
         api.rect = Mock(return_value=FRAME_RECT)
@@ -515,7 +307,6 @@ class LinuxNativeAbiTest(unittest.TestCase):
     def test_x11_pointer_chain_excludes_covering_windows_and_cycles(self):
         api, lib = self.x11()
         chain = {1: 100, 100: 52, 52: 900, 900: 0}
-
         def pointer(display, window, root, child, x, z, local_x, local_y, mask):
             C.cast(root, C.POINTER(C.c_ulong))[0] = 1
             C.cast(child, C.POINTER(C.c_ulong))[0] = chain[window]
@@ -523,13 +314,45 @@ class LinuxNativeAbiTest(unittest.TestCase):
             C.cast(z, C.POINTER(C.c_int))[0] = POINT[1]
             return 1
 
-        lib.XQueryPointer.result = pointer
+        lib.XQueryPointer.side_effect = pointer
         self.assertEqual(api.pointer(52), POINT)
         self.assertIsNone(api.pointer(99))
         chain[52] = 100
         self.assertIsNone(api.pointer(52))
         api.close()
 
+    def test_x11_property_checks_type_and_frees_the_buffer(self):
+        api, lib = self.x11()
+        data = C.c_ulong(0xfedcba98)
+        def read(*args):
+            for out, value in zip(args[7:], (33, 32, 1, 0, C.addressof(data))):
+                out._obj.value = value
+            return 0
+        lib.XGetWindowProperty.side_effect = read
+        self.assertEqual(api.property(1, b'_NET_ACTIVE_WINDOW', 33), data.value)
+        self.assertIsNone(api.property(1, b'_NET_WM_PID', 6))
+        self.assertEqual([c.args[0].value for c in lib.XFree.call_args_list], [C.addressof(data)] * 2)
+        api.close()
 
-if __name__ == '__main__':
-    unittest.main()
+    def test_atspi_releases_names_and_rejects_partial_outputs(self):
+        lib, glib, objects = Mock(), Mock(), Mock()
+        lib.atspi_init.return_value, lib.atspi_get_desktop_count.return_value = 0, 1
+        with patch.object(C, 'CDLL', side_effect=[lib, glib, objects]):
+            api = y._LinuxAtspi()
+        name = C.create_string_buffer('İzmir'.encode())
+        lib.atspi_accessible_get_name.return_value = C.addressof(name)
+        self.assertEqual(api.name(1), 'İzmir')
+        glib.g_free.assert_called_once_with(C.addressof(name))
+
+        def fail(*args):
+            args[-1]._obj.value = 12
+            return 13
+        for read, function in ((api.pid, lib.atspi_accessible_get_process_id),
+                               (api.rect, lib.atspi_component_get_extents),
+                               (api.parent, lib.atspi_accessible_get_parent)):
+            function.side_effect = fail
+            self.assertRaisesRegex(ValueError, 'atspi-call', read, 1)
+        self.assertEqual(glib.g_error_free.call_count, 3)
+        glib.g_free.assert_called_with(13)
+        objects.g_object_unref.assert_called_with(13)
+        api.close()

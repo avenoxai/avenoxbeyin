@@ -213,6 +213,19 @@ class SearchTest(unittest.TestCase):
             self.assertTrue(core._sound(db))
             self.assertEqual(core._waiting(db), [])
 
+    def test_a_day_is_the_same_day_however_the_note_writes_it(self):
+        promise = "Kamil ustaya balkon korkuluğu için söz verdik."
+        for source, text in (("g.md", "Toplantı 2026-12-03. " + promise), ("g.md", "Toplantı 03.12.2026. " + promise),
+                             ("2026-12-03 görüşme.md", "Toplantı notu. " + promise), ("g.md", "Toplantı 3 Aralık 2026. " + promise)):
+            with self.subTest(source=source, text=text[:25]):
+                self.setUp()
+                self.write("aa.md", "Toplantı 2026-12-30. Nevin hanıma perde ölçüsü için söz verdik.")
+                self.write("bb.md", "Toplantı 2026-11-03. Tarık beye zeytin siparişi için söz verdik.")
+                self.write(source, text)
+                for question in ("3 aralıkta kime söz vermiştik", "3 Aralık'taki toplantıda ne demiştik",
+                                 "03.12.2026 tarihinde kime söz vermiştik"):
+                    self.assertEqual(self.ids(question), [source[:-3]], question)
+
     def test_codes_names_and_grouped_numbers(self):
         self.write("2026-12-01-GÖREV-42.md", "Cuma günü kapandı.")
         self.write("karar.md", "D-68: vitrin mavi kalıyor.")
@@ -383,6 +396,34 @@ class SearchTest(unittest.TestCase):
                 self.assertEqual(self.ids(query), [wanted])
         self.assertEqual(self.ids("C++", False)[:1], ["cpp"])
         self.assertEqual(self.ids("2026/999 duruşma ne zaman"), [])
+
+    def test_a_name_made_of_stopwords(self):
+        self.write("notes/İş.md", "Vardiya pazartesi başlıyor.")
+        self.write("sayaç.md", "Fatura ay sonunda.", title="Su")
+        self.write("ahır.md", "Eyer yenilendi.", aliases=["At"])
+        self.write("Current Status.md", "Waiting for review.")
+        self.write("başka.md", "İş, su, at, current status. Ders notunu göster.")
+        for name, note in (("İş", "notes/İş"), ("Su", "sayaç"), ("At", "ahır"), ("Current Status", "Current Status")):
+            with self.subTest(name):
+                self.assertEqual(self.ids(name), [])
+                self.assertEqual(self.ids(name, False), [note])
+        for query, note, others in (("İş notunu göster", "notes/İş", ["başka"]), ("Su dosyasını aç", "sayaç", [])):
+            with self.subTest(query=query):
+                self.assertEqual(self.ids(query, False), [note, *others])
+                self.assertEqual(self.ids(query), [note])
+
+    def test_only_visible_names_count_when_the_name_is_a_stopword(self):
+        self.write("Su.md", "Sayaç değişti.")
+        self.write("özel/Su.md", "Abone numarası.", visibility="private")
+        self.write("eski/Su.md", "Eski fatura.", status="archived")
+        self.assertEqual(self.ids("Su notunu göster"), ["Su"])
+        self.assertEqual(self.ids("Şu", False), ["Su"])
+        self.write("ikinci/Su.md", "Depo doldu.")
+        self.assertEqual(self.ids("Su notunu göster"), [])
+        for query in ("Su", "Su notunu göster"):
+            self.assertEqual(sorted(self.ids(query, False)), ["Su", "ikinci/Su"])
+        self.write("daily/At.md", "Bugünkü antrenman.")
+        self.assertEqual(self.ids("At notunu göster"), [])
 
     def test_how_a_turkish_person_names_a_thing(self):
         """note: text of the note, then what brings it first. "?" before a question: the command, not the prompt hook."""

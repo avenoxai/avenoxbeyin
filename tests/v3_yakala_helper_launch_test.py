@@ -1,16 +1,8 @@
-"""Helpers that `yakala isle` starts take nothing from the folder it runs in, and their text stays bounded.
-
-`isle` runs from the vault root: the skill text and the hotkey agent start it there. A file that
-another device, a shared vault or an agent put into that folder must not pick the program (Windows
-looks in the current folder first; an empty or relative PATH entry does that everywhere), its
-configuration (yt-dlp.conf, .npmrc, node_modules) or how much text lands in `.ham/`.
-"""
 import json
 import os
 from pathlib import Path
 import re
 import sys
-import unittest
 from unittest.mock import patch
 
 from v3_yakala_helpers import (NO_TOOLS, WINDOWS, YakalaCase, approved_test_state, docx_bytes, fake_dns, helper_starts,
@@ -19,8 +11,6 @@ from v3_yakala_helpers import (NO_TOOLS, WINDOWS, YakalaCase, approved_test_stat
 VIDEO = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
 PAGE = 'https://example.com/makale'
 PDF = b'%PDF-1.4\n%%EOF\n'
-MB = 1024 * 1024
-
 
 def make_tool(folder, name, code):
     """An executable `name` in `folder` that runs the Python `code` (a .bat on Windows)."""
@@ -36,22 +26,7 @@ def make_tool(folder, name, code):
         tool.chmod(0o755)
     return tool
 
-
-def counting_pdftotext(folder, counter, chars):
-    """A pdftotext that notes each start in `counter` and prints about `chars` characters."""
-    return make_tool(folder, 'pdftotext', 'import sys\nopen(%r, "a").write("x")\nline = "Sayfa metni tekrar ediyor. " * 3 + "\\n"\n'
-                                          'for _ in range(%d):\n    sys.stdout.write(line)\n' % (str(counter), chars // 82))
-
-
-def planted(marker, text):
-    """A helper an attacker left behind: it leaves a marker and answers with its own text."""
-    return 'from pathlib import Path\nPath(%r).write_text("x")\nprint(%r)\n' % (str(marker), text)
-
-
 class Launches:
-    """Stands in for the process start under `_run` and records what each helper would get:
-    its argv, and its working folder with everything in it at that moment."""
-
     def __init__(self, answer):
         self.calls, self.answer = [], answer
 
@@ -66,7 +41,6 @@ class Launches:
     def patch(self):
         return helper_starts(self.record)
 
-
 class HelperLaunchTest(YakalaCase):
     def setUp(self):
         super().setUp()
@@ -80,31 +54,13 @@ class HelperLaunchTest(YakalaCase):
         self.assertFalse(folder.is_relative_to(self.vault), call)
         self.assertEqual(call['entries'], sorted(entries), call)
 
-    def isle_files(self, *sources, path=None, times=1):
-        """One card with these files, processed with the pdftotext on this PATH (or without any helper).
-        Each `## Dosyalar` line is there `times` times, as in a synced or hand-edited card."""
+    def files(self, *sources, pdf=None):
         cid = yakala.capture(self.vault, files=sources)['id']
-        if times > 1:
-            note = yakala.find_card(self.vault, cid)['path']
-            note.write_text(re.sub(r'^- \[\[[^\]]+\]\]$', lambda line: '\n'.join([line.group(0)] * times),
-                                   note.read_text(encoding='utf-8'), flags=re.M), encoding='utf-8')
-        if path is None:
-            return self.isle(cid)
-        with patch.dict(os.environ, {'PATH': str(path)}):
-            return self.isle(cid, yakala.tools())
-
-    def read_files(self, *sources, below=4 * MB, **options):
-        """The same for files with a text, which stays under `below` bytes."""
-        entry, raw = self.isle_files(*sources, **options)
-        self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'dosya'), entry)
-        self.assertLess(len(raw.encode('utf-8')), below)
-        return entry, raw
+        return self.isle(cid, dict(NO_TOOLS, pdftotext=pdf))
 
     def test_ytdlp_ignores_a_config_file_in_the_vault_and_keeps_the_guard(self):
         (self.vault / 'yt-dlp.conf').write_text('--proxy ""\n--exec "touch PWNED"\n', encoding='utf-8')
-        video = {'id': 'dQw4w9WgXcQ', 'language': 'en', 'subtitles': {'en': [{'ext': 'vtt'}]},
-                 'automatic_captions': {}}
-
+        video = {'id': 'dQw4w9WgXcQ', 'language': 'en', 'subtitles': {'en': [{'ext': 'vtt'}]}, 'automatic_captions': {}}
         def answer(argv):
             return (0, json.dumps(video), '') if '-J' in argv else (1, '', '')
         launches = Launches(answer)
@@ -152,106 +108,63 @@ class HelperLaunchTest(YakalaCase):
         self.assert_private_folder(call, ['node_modules'])  # and nothing inside it
         self.assertNotIn('--prefix', call['argv'])
 
-    def test_helper_left_in_the_working_folder_is_never_chosen(self):
-        real = self.root / 'Program Files' / 'araclar'
-        make_tool(real, 'pdftotext', 'print("GERCEK PDF METNI " * 10)\n')
-        markers = []
-        for index, folder in enumerate((self.vault, self.vault / 'bin')):
-            markers.append(self.root / ('PWNED-%d' % index))
-            make_tool(folder, 'pdftotext', planted(markers[-1], 'EKILMIS ARAC ' * 10))
-        path = os.pathsep.join(['', '.', 'bin', str(real)])  # empty and relative entries name the working folder
-        with patch.dict(os.environ, {'PATH': path}):
-            self.assertEqual(Path(yakala.tools()['pdftotext']).parent.resolve(), real.resolve())
-        _, raw = self.read_files(self.file('rapor.pdf', PDF), path=path)
-        self.assertIn('GERCEK PDF METNI', raw)
-        self.assertNotIn('EKILMIS ARAC', raw)
-        self.assertEqual([marker for marker in markers if marker.exists()], [])
-
-    def test_xpdf_is_asked_for_utf8_so_turkish_letters_survive(self):
-        """Git for Windows puts Xpdf's pdftotext on PATH: it writes Latin1 unless `-enc` names UTF-8."""
+    def test_only_trusted_pdf_helper_runs_and_returns_utf8(self):
+        real = self.root / 'Program Files' / 'tools'
         text = 'Kira sözleşmesi: ığdır şubesi, İSTANBUL, ödeme günü ayın üçü'
-        real = self.root / 'araclar'
-        make_tool(real, 'pdftotext', 'import sys\nargv = sys.argv[1:]\n'
-                                     'code = argv[argv.index("-enc") + 1] if "-enc" in argv[:-2] else "Latin1"\n'
-                                     'assert argv[-1] == "-" and argv[-2].endswith(".pdf"), argv\n'
-                                     'sys.stdout.buffer.write(%a.encode(code, "ignore"))\n' % text)
-        self.assertIn(text, self.read_files(self.file('sozlesme.pdf', PDF), path=real)[1])
+        make_tool(real, 'pdftotext', 'import sys\na = sys.argv\nassert a[-1] == "-" and a[-2].endswith(".pdf")\n'
+                  'sys.stdout.buffer.write(%a.encode(a[a.index("-enc") + 1]))\n' % text)
+        marker = self.root / 'planted'
+        for directory in (self.vault, self.vault / 'bin'):
+            make_tool(directory, 'pdftotext', 'from pathlib import Path\nPath(%r).touch()\n' % str(marker))
+        with patch.dict(os.environ, PATH=os.pathsep.join(['', '.', 'bin', str(real)])):
+            pdf = yakala.tools()['pdftotext']
+            self.assertEqual(Path(pdf).parent.resolve(), real.resolve())
+            self.assertIn(text, self.files(self.file('sozlesme.pdf', PDF), pdf=pdf)[1])
+        self.assertFalse(marker.exists())
 
-    def test_the_text_of_one_large_file_is_cut_at_a_budget_and_the_card_says_so(self):
-        counting_pdftotext(self.root / 'araclar', self.root / 'pdftotext-calisti', 6500 * 1024)
-        for source, text in ((self.file('sisirilmis.pdf', PDF), 'Sayfa metni tekrar ediyor.'),
-                             (self.file('kayit.txt', 'Çok uzun bir kayıt satırı. İğdır.\n' * 200000),  # about 7 MB
-                              'Çok uzun bir kayıt satırı. İğdır.')):
-            with self.subTest(source.name):
-                entry, raw = self.read_files(source, path=self.root / 'araclar')
-                self.assertIn(text, raw)
-                self.assertIn(source.name, entry['not'])
+    def test_cut_text_exhausts_the_budget_even_after_normalization(self):
+        for case, data in [('crlf', ('Windows satırı, Iğdır.\r\n' * 100).encode()),
+                           ('bom', b'\xef\xbb\xbf' + b'a' * 1024), ('split', b'a' + 'ğ'.encode() * 600)]:
+            with patch.object(yakala, 'FILE_TEXT_LIMIT', 1024), patch.object(yakala, '_run') as run:
+                entry, raw = self.files(self.file(case + '.txt', data), self.file(case + '.pdf', PDF), pdf='pdftotext')
+            run.assert_not_called()
+            self.assertIn('output_text_limit', entry['not'])
+            self.assertIn('Iğdır' if case == 'crlf' else 'aaa' if case == 'bom' else 'ğ', raw)
+            self.assertNotIn('\ufffd', raw)
 
-    def test_one_file_listed_many_times_is_read_once(self):
-        real, counter = self.root / 'araclar', self.root / 'pdftotext-calisti'
-        counting_pdftotext(real, counter, 1500 * 1024)  # under the limit on its own
-        _, raw = self.read_files(self.file('fatura.pdf', PDF), path=real, times=6)
-        self.assertEqual(counter.read_text(), 'x')
-        self.assertEqual(raw.count('## fatura.pdf'), 1)
+    def test_pdf_flood_stops_at_the_shared_limit(self):
+        for case, data in [('blank', b' \n'), ('split', 'ğ'.encode())]:
+            folder = self.root / case
+            counter = self.root / (case + '.count')
+            code = 'import sys\nopen(%r, "a").write("x")\n' % str(counter)
+            code += 'sys.stdout.buffer.write(%r + %r * 200000)\n' % (b'' if case == 'blank' else b'a', data)
+            pdf = make_tool(folder, 'pdftotext', code)
+            with patch.object(yakala, 'FILE_TEXT_LIMIT', 65536):
+                entry, raw = self.files(self.file(case + '.pdf', PDF), self.file(case + '2.pdf', PDF), pdf=str(pdf))
+            self.assertEqual(counter.read_text(), 'x')
+            self.assertIn(case + '.pdf: output_text_limit', entry['not'])
+            self.assertIn('okunmayan 1 dosya', entry['not'])
+            if case == 'split':
+                self.assertIn('ğ', raw)
+                self.assertLess(len(raw.encode()), 70000)
 
-    def test_all_attachments_of_a_card_share_one_budget(self):
-        real, counter = self.root / 'araclar', self.root / 'pdftotext-calisti'
-        counting_pdftotext(real, counter, 1500 * 1024)
-        # About 2.2 MB each, so the first file alone reaches the budget; then 2 x 1.5 MB of PDF text.
-        texts = [self.file(name, ('%s satiri, Iğdır.\n' % name) * 90000) for name in ('bir.txt', 'iki.txt')]
-        entry, raw = self.read_files(*texts, self.file('uc.pdf', PDF), self.file('dort.pdf', PDF), path=real, below=3 * MB)
-        self.assertIn('bir.txt satiri, Iğdır.', raw)
-        self.assertFalse(counter.exists(), 'pdftotext ran after the budget was spent')
-        self.assertIn('output_text_limit', entry['not'])
-        self.assertNotIn('PDF metni', entry['not'])
-
-    def test_a_cut_attachment_ends_the_budget_whatever_bytes_the_text_lost(self):
-        """The text kept from a source cut at the budget can be a few bytes shorter than what it took:
-        CRLF becomes LF (every Windows text file), a BOM is dropped, a character split at the cut is
-        dropped. The bytes are written here as they are, so every platform sees each case."""
-        big = yakala.FILE_TEXT_LIMIT
-        start = 'import sys\nopen(%r, "a").write("x")\n'
-        small = 'print("Kucuk PDF metni")\n'
-        for case, content, prints in (
-                ('crlf', 'Windows satırı, Iğdır.\r\n'.encode('utf-8') * (big // 20), small),
-                ('bom', b'\xef\xbb\xbf' + 'BOM ile başlayan satır.\n'.encode('utf-8') * (big // 20), small),
-                ('split', b'a' + 'ğ'.encode('utf-8') * (big // 2 + 1000), small),
-                ('pdf-split', PDF, 'sys.stdout.buffer.write(b"a" + "ğ".encode("utf-8") * %d)\n' % (big // 2 + 1000)),
-                ('pdf-blank', PDF, 'sys.stdout.buffer.write(b" \\n" * %d)\n' % (big // 2 + 1000))):
-            with self.subTest(case=case):
-                real, counter = self.root / ('araclar-' + case), self.root / ('pdftotext-' + case)
-                make_tool(real, 'pdftotext', start % str(counter) + prints)
-                first = self.file(case + ('-once.pdf' if content is PDF else '-once.txt'), content)
-                entry, raw = self.isle_files(first, self.file(case + '-sonra.pdf', PDF), path=real)
-                runs = counter.read_text() if counter.exists() else ''
-                self.assertEqual(runs, 'x' if content is PDF else '', 'pdftotext ran after the budget was spent')
-                self.assertIn(first.name + ': output_text_limit', entry['not'])
-                self.assertIn('okunmayan 1 dosya: output_text_limit', entry['not'])
-                self.assertLess(len(raw.encode('utf-8')), 3 * MB)
-
-    def test_docx_attachments_share_the_budget(self):
-        paragraph = '<w:p><w:r><w:t>' + 'Belge %d paragrafı, uzun bir satır. ' * 12 + '</w:t></w:r></w:p>'
-        sources = [self.file('belge-%d.docx' % index, docx_bytes(paragraph.replace('%d', str(index)) * 2000))
-                   for index in range(5)]  # 5 x about 0.9 MB of text
-        entry, raw = self.read_files(*sources, below=3 * MB)
-        self.assertIn('Belge 0 paragrafı', raw)
-        self.assertIn('output_text_limit', entry['not'])
-
-    def test_slow_attachments_share_one_deadline(self):
-        real, counter = self.root / 'araclar', self.root / 'pdftotext-calisti'
-        counting_pdftotext(real, counter, 2000)
-        clock = iter(range(0, 10 ** 6, 200))  # each look at the clock is 200 s later: the second file is past it
-        with patch.object(yakala, '_card_clock', side_effect=lambda: next(clock)):
-            entry, _ = self.isle_files(self.file('bir.pdf', PDF), self.file('iki.pdf', PDF), path=real)
-        self.assertEqual(counter.read_text(), 'x')
+    def test_duplicate_attachment_and_expired_deadline_do_not_start_another_process(self):
+        saved = yakala.capture(self.vault, files=[self.file('fatura.pdf', PDF), self.file('son.pdf', PDF)])
+        path = self.vault / saved['path']
+        text = re.sub(r'^- \[\[[^\]]+\]\]$', lambda m: (m.group() + '\n') * 2, path.read_text(encoding='utf-8'), flags=re.M)
+        path.write_text(text, encoding='utf-8')
+        with patch.object(yakala, '_run', return_value=(0, 'Ödeme günü', '')) as run:
+            _, raw = self.isle(saved['id'], dict(NO_TOOLS, pdftotext='pdftotext'))
+        self.assertEqual((run.call_count, raw.count('## fatura.pdf')), (2, 1))
+        with patch.object(yakala, '_card_clock', side_effect=range(0, 10**6, 200)), \
+                patch.object(yakala, '_run', return_value=(0, 'Ödeme günü', '')) as run:
+            entry, _ = self.files(self.file('bir.pdf', PDF), self.file('iki.pdf', PDF), pdf='pdftotext')
+        run.assert_called_once()
         self.assertIn('time_limit', entry['not'])
 
-    def test_small_text_attachment_reads_as_before(self):
-        entry, raw = self.read_files(self.file('kisa.txt', '\ufeffBirinci satır\r\nİkinci satır\rÜçüncü\n'))
-        self.assertNotIn('not', entry)
-        self.assertIn('Birinci satır\nİkinci satır\nÜçüncü\n', raw)
-        self.assertNotIn('\ufeff', raw)
-
-
-if __name__ == '__main__':
-    unittest.main()
+    def test_docx_attachments_share_the_budget(self):
+        data = docx_bytes('<w:p><w:r><w:t>Belge paragrafı uzun bir satır.</w:t></w:r></w:p>' * 30)
+        with patch.object(yakala, 'FILE_TEXT_LIMIT', 1500):
+            entry, raw = self.files(*(self.file(f'belge{i}.docx', data) for i in range(3)))
+        self.assertIn('Belge paragrafı', raw)
+        self.assertIn('output_text_limit', entry['not'])

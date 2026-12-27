@@ -1,10 +1,3 @@
-"""The macOS hotkey hands the page context to the capture window without putting it on argv.
-
-Any local account reads every process's arguments with `ps`, and the window process lives as
-long as the user is typing. The page URL (with tokens in its query), title and Finder paths
-must reach the window over a pipe. Carbon, the AX reader and the window are stubbed: no hotkey is
-registered and no window opens.
-"""
 import ctypes
 import io
 import json
@@ -12,25 +5,16 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import threading
-import unittest
 from unittest.mock import MagicMock, patch
 
-from v3_package_helpers import isolate_user_state
+from v3_yakala_helpers import SCRIPTS, YakalaCase, yakala
 from v3_yakala_window_helpers import dialog_prompt
-
-ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / 'template/.claude/scripts'
-sys.path.insert(0, str(SCRIPTS))
-import beyin_v3_yakala as yakala  # noqa: E402
-isolate_user_state(yakala)
 
 SECRET = 'HOTKEYCANARY7731'
 CONTEXT = {'uygulama': 'Safari', 'bundle': 'com.apple.Safari', 'schema': 2,
            'url': 'https://accounts.example.com/reset?token=' + SECRET,
            'baslik': 'Sifre sifirla ' + SECRET, 'dosyalar': ['/Users/kisi/Gizli/' + SECRET + '.pdf']}
-
 
 class FakeProcess:
     def __init__(self):
@@ -44,23 +28,12 @@ class FakeProcess:
         for stream in (self.stdin, self.output):
             stream.close()
 
-
-class WindowCase(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.vault = Path(self.tmp.name) / 'vault'
-        self.vault.mkdir()
-        self.state = Path(self.tmp.name) / 'state'
-
-class HotkeyContextTest(WindowCase):
+class HotkeyContextTest(YakalaCase):
     def press(self):
-        """Runs the real listener once: the stubbed Carbon loop fires the hotkey callback."""
         carbon, spawned = MagicMock(), []
         carbon.InstallEventHandler.return_value = carbon.RegisterEventHotKey.return_value = 0
         carbon.InstallEventHandler.side_effect = lambda target, callback, *rest: setattr(carbon, 'callback', callback) or 0
         carbon.RunApplicationEventLoop.side_effect = lambda: carbon.callback(None, None, None)
-
         def popen(argv, **options):
             process = FakeProcess()
             self.addCleanup(process.close)
@@ -98,7 +71,6 @@ class HotkeyContextTest(WindowCase):
         sent = process.received()
         self.assertLessEqual(len(sent), yakala.WIN_MESSAGE_LIMIT)
         self.assertEqual(json.loads(sent), CONTEXT)
-        # The window started exactly as the listener starts it receives the same context.
         environ = {key: value for key, value in (options.get('env') or {}).items() if key not in os.environ}
         self.assertEqual(self.open_window(argv[2:], environ, sent), CONTEXT)
 
@@ -119,16 +91,11 @@ class HotkeyContextTest(WindowCase):
             with self.subTest(size=len(payload)):
                 self.assertEqual(self.open_window(argv[2:], environ, payload), {'okundu': 'pencerede'})
 
-
-class NoTkinterDialogTest(WindowCase):
-    """Without tkinter the window asks through an osascript dialog that stays open while the user
-    types; the page it shows must not be on that process's argv either."""
-
+class NoTkinterDialogTest(YakalaCase):
     def open_window(self, context, answer=b'', code=1):
         """The real `pencere`, started the way the listener starts it, on a Python without tkinter
         -> (the dialog's options, the prompt it shows, the capture mock)."""
         calls = []
-
         def run(argv, **options):
             calls.append((list(argv), options))
             return subprocess.CompletedProcess(argv, code, answer, b'')
@@ -158,9 +125,4 @@ class NoTkinterDialogTest(WindowCase):
         hostile = '/Users/kisi/Belgeler/a"} & (do shell script "id") & {"\\b ' + SECRET + '.pdf'
         _, prompt, save = self.open_window({'uygulama': 'Finder', 'dosyalar': [hostile]}, b'bir neden\n', 0)
         self.assertEqual(prompt, 'Neden kaydediyorsun?\n' + Path(hostile).name)
-        self.assertEqual(save.call_args.kwargs['files'], [hostile])
-        self.assertEqual(save.call_args.kwargs['why'], 'bir neden')
-
-
-if __name__ == '__main__':
-    unittest.main()
+        self.assertEqual((save.call_args.kwargs['files'], save.call_args.kwargs['why']), ([hostile], 'bir neden'))

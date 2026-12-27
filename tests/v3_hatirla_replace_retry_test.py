@@ -1,63 +1,49 @@
-"""Tests that the log of beyin_v3_hatirla retries transient Windows sharing violations."""
 import ctypes
 import os
 from pathlib import Path
-import sys
-import tempfile
-from types import SimpleNamespace
+import types
 import unittest
-from unittest import mock
+from unittest.mock import patch
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "template" / ".claude" / "scripts"
-if str(SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS))
+from v3_file_writes_test import refusal, _Windows
+from v3_hatirla_test import hatirla, ScratchDirectory
+import beyin_v3_files
 
-import beyin_v3_files  # noqa: E402
-import beyin_v3_hatirla  # noqa: E402
+class ReplaceTest(unittest.TestCase):
+    def setUp(self):
+        self.state = Path(self.enterContext(ScratchDirectory())).resolve()
+        self.path = hatirla.log_path(self.state)
 
+    def test_a_windows_sharing_violation_is_retried(self):
+        self.path.parent.mkdir()
+        self.path.write_text('old\n', encoding='utf-8')
+        calls, waits, real = [], [], hatirla._durable_replace
 
-class _FakeKernel32:
-    def __init__(self, failures, error_code):
-        self.failures = failures
-        self.error_code = error_code
-        self.calls = 0
+        def move(source, target, flags):
+            self.assertEqual(flags, 0x1 | 0x8)
+            calls.append(source)
+            if len(calls) > 2:
+                Path(source).replace(target)
+            return len(calls) > 2
 
-    def MoveFileExW(self, src, dst, flags):
-        self.calls += 1
-        if self.calls <= self.failures:
-            return 0
-        Path(src).replace(dst)
-        return 1
+        kernel32 = types.SimpleNamespace(MoveFileExW=move)
+        # Linux and macOS have neither ctypes.get_last_error nor ctypes.WinError.
+        with patch.object(ctypes, 'get_last_error', return_value=32, create=True), \
+                patch.object(ctypes, 'WinError', refusal, create=True), \
+                patch.object(beyin_v3_files, 'os', _Windows()), \
+                patch.object(beyin_v3_files.time, 'sleep', waits.append), \
+                patch.object(hatirla, '_durable_replace', lambda src, dst: real(src, dst, kernel32=kernel32)):
+            hatirla._change_log(self.state, lambda lines: lines + ['new'])
+        self.assertEqual((len(calls), waits), (3, list(beyin_v3_files.WAITS[:2])))
+        self.assertEqual(self.path.read_text(encoding='utf-8'), 'old\nnew\n')
 
-
-class HatirlaReplaceRetryTest(unittest.TestCase):
-    def test_the_log_waits_for_a_sharing_violation_with_the_shared_retry(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = beyin_v3_hatirla.log_path(Path(tmp))
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("old\n", encoding="utf-8")
-            kernel32 = _FakeKernel32(failures=2, error_code=32)
-
-            def win_error(code):
-                error = PermissionError(13, "sharing violation")
-                error.winerror = code
-                return error
-
-            real = beyin_v3_hatirla._durable_replace
-            waits = []
-            # Linux and macOS have neither ctypes.get_last_error nor ctypes.WinError.
-            windows_os = SimpleNamespace(**{**vars(os), "name": "nt"})
-            with mock.patch.object(ctypes, "get_last_error", return_value=32, create=True), \
-                    mock.patch.object(ctypes, "WinError", win_error, create=True), \
-                    mock.patch.object(beyin_v3_files, "os", windows_os), \
-                    mock.patch.object(beyin_v3_files.time, "sleep", waits.append), \
-                    mock.patch.object(beyin_v3_hatirla, "_durable_replace",
-                                      lambda src, dst: real(src, dst, kernel32=kernel32)):
-                beyin_v3_hatirla._change_log(Path(tmp), lambda lines: lines + ["new"])
-
-            self.assertEqual((kernel32.calls, waits), (3, list(beyin_v3_files.WAITS[:2])))
-            self.assertEqual(path.read_text(encoding="utf-8"), "old\nnew\n")
-
+    @unittest.skipUnless(os.name == 'nt', 'the real MoveFileExW call')
+    def test_the_real_windows_replacement(self):
+        source, target = self.state / 'yeni.tmp', self.state / 'kopyalar.jsonl'
+        target.write_bytes(b'eski')
+        source.write_bytes(b'yeni')
+        hatirla._durable_replace(source, target)
+        self.assertEqual((target.read_bytes(), source.exists()), (b'yeni', False))
 
 if __name__ == "__main__":
     unittest.main()

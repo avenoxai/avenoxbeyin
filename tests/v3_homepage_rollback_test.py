@@ -11,10 +11,7 @@ from v3_update_test import load_updater
 
 class HomepageRollbackTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        # Match updater journal paths, including macOS /var aliases and Windows short paths.
-        self.root = Path(self.tmp.name).resolve()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.vault = self.root / 'vault'
         self.state = self.root / 'state'
         self.vault.mkdir()
@@ -31,7 +28,8 @@ class HomepageRollbackTest(unittest.TestCase):
         (self.state / 'last-update.json').write_text(json.dumps(self.backup))
 
     def test_bound_or_malformed_projection_blocks_before_any_restore(self):
-        for marker in ('<!-- beyin-field:{broken', '<!-- beyin-homepage-create:broken',
+        for marker in ('x' * 65530 + '<!-- beyin-field:{bound}',
+                       '<!-- beyin-field:{broken', '<!-- beyin-homepage-create:broken',
                        '---\n---\n<!-- beyin-field:{bound}\n---\n',
                        '---\n{"workspace_homepage": true,}\n---\nOld copied value',
                        '---\n{"workspace_homepage": true}\n---\nOld copied value'):
@@ -65,25 +63,11 @@ class HomepageRollbackTest(unittest.TestCase):
         operation['old'], operation['new'] = operation['new'], operation['old']
         journal = dict(schema=1, vault=str(self.vault), direction='rollback', operations=[operation])
         (self.state / 'update-journal.json').write_text(json.dumps(journal))
-        with self.assertRaisesRegex(ValueError, 'rollback blocked'):
-            self.updater.rollback(self.vault, self.state)
-        self.assertTrue(self.module.exists())
-
-    def test_recover_rechecks_pending_rollback(self):
-        self.note.write_text('<!-- beyin-field:{bound}')
-        operation = dict(self.backup['operations'][0])
-        operation['old'], operation['new'] = operation['new'], operation['old']
-        journal = dict(schema=1, vault=str(self.vault), direction='rollback', operations=[operation])
-        (self.state / 'update-journal.json').write_text(json.dumps(journal))
-        with self.assertRaisesRegex(ValueError, 'rollback blocked'):
-            self.updater.recover(self.vault, self.state)
-        self.assertTrue(self.module.exists())
-
-    def test_marker_split_across_read_boundary_blocks(self):
-        self.note.write_text('x' * 65530 + '<!-- beyin-field:{bound}')
-        with self.assertRaisesRegex(ValueError, 'rollback blocked'):
-            self.updater.rollback(self.vault, self.state)
-        self.assertTrue(self.module.exists())
+        for resume in (self.updater.rollback, self.updater.recover):
+            with self.subTest(resume=resume.__name__):
+                with self.assertRaisesRegex(ValueError, 'rollback blocked'):
+                    resume(self.vault, self.state)
+                self.assertTrue(self.module.exists())
 
     def test_unreadable_markdown_blocks_preflight(self):
         self.note.write_text('human note')

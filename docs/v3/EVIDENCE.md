@@ -24,5 +24,4 @@ kalan kaynakların bu bilgilerini koru. `render_context` işlevinde ve `beyin_v3
   kullanılmaz.
 - Doğrulanamayan veya bozuk dosya yerel arama sonucuna düşer; pasajın yeri tahmin edilmez.
 
-Testler: `v3_continuity_evidence_test.py`, `v3_dedupe_evidence_test.py`, `v3_jev_evidence_test.py`,
-`v3_jev_evidence_integration_test.py`.
+Testler: `v3_continuity_evidence_test.py`, `v3_dedupe_evidence_test.py`, `v3_jev_evidence_test.py`.

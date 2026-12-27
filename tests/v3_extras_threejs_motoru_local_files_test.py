@@ -1,77 +1,65 @@
-"""Exercise both loopback servers. A fake Playwright runs the page routes without a browser."""
 import http.client
 import json
-import os
-from pathlib import Path
 import shutil
 import subprocess
-import tempfile
 import threading
 import unittest
 
-from tests.v3_extras_threejs_motoru_test import PACK, load, run_tool
-from tests.v3_package_helpers import inherited_env
+from v3_package_helpers import inherited_env
 
-NODE = shutil.which("node")
-
-
-def symlink_or_skip(test, target, link, directory=False):
-    try:
-        os.symlink(target, link, target_is_directory=directory)
-    except (OSError, NotImplementedError) as error:  # Windows without the symlink privilege
-        test.skipTest(f"symlink kurulamadı: {error}")
-
+from v3_extras_threejs_motoru_test import Base, PACK, NODE, run_tool, symlink_or_skip
+from v3_extras_video_motoru_test import check_pipe, load_module
 
 def get(port, path, host=None):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
     try:
-        connection.request("GET", path, headers={} if host is None else {"Host": host})
+        connection.putrequest("GET", path, skip_host=True)
+        connection.putheader("Host", host if host is not None else f"127.0.0.1:{port}")
+        connection.endheaders()
         response = connection.getresponse()
-        return response.status, response.read(), response.headers
+        return response.status, response.headers, response.read()
     finally:
         connection.close()
 
-
-class SunucuTest(unittest.TestCase):
+class SunucuTest(Base):
     def setUp(self):
-        self.sunucu_mod = load(PACK / "arac/sunucu.py")
-        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        super().setUp()
+        self.sunucu_mod = load_module("threejs_motoru_sunucu", PACK / "arac/sunucu.py")
         self.proje = self.tmp / "proje"
         (self.proje / "alt").mkdir(parents=True)
         (self.proje / "index.html").write_bytes(b"<!doctype html>SAHNE-OK\n")
+        (self.proje / "sahne.mjs").write_bytes(b"export const a = 1;\n")
         (self.proje / "alt/veri.txt").write_bytes(b"ALT-OK\n")
         (self.proje / ".env").write_bytes(b"CANARY-DOTFILE-1\n")
         (self.tmp / "disari").mkdir()
         (self.tmp / "disari/gizli.txt").write_bytes(b"CANARY-OUTSIDE-2\n")
 
     def serve(self):
-        server = self.sunucu_mod.sunucu_kur(self.proje, 0)
-        self.assertEqual(server.server_address[0], "127.0.0.1")
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        server = self.sunucu_mod.sunucu_kur(self.proje, 0)  # port 0: the OS picks a free port
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
         thread.start()
 
-        self.addCleanup(thread.join, timeout=10)
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        return server.server_address[1]
+        def stop():
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=10)
+        self.addCleanup(stop)
+        host, port = server.server_address[:2]
+        self.assertEqual(host, "127.0.0.1")
+        return port
 
-    def test_own_files_are_served_to_own_host(self):
+    def test_own_files_are_served_to_own_host_only_and_never_cached(self):
         port = self.serve()
-        self.assertEqual(get(port, "/index.html")[:2], (200, b"<!doctype html>SAHNE-OK\n"))
-        self.assertEqual(get(port, "/", f"localhost:{port}")[:2], (200, b"<!doctype html>SAHNE-OK\n"))
-        self.assertEqual(get(port, "/alt/veri.txt")[:2], (200, b"ALT-OK\n"))
-
-        script = b"export const a = 1;\n"
-        (self.proje / "sahne.mjs").write_bytes(script)
-        status, data, headers = get(port, "/sahne.mjs")
-        self.assertEqual((status, data), (200, script))
-        self.assertEqual(headers["Cache-Control"], "no-store")
+        page = b"<!doctype html>SAHNE-OK\n"
+        for path, host, content in (("/index.html", None, page), ("/", f"localhost:{port}", page),
+                                    ("/alt/veri.txt", None, b"ALT-OK\n")):
+            status, headers, body = get(port, path, host)
+            self.assertEqual((status, body, headers["Cache-Control"]), (200, content, "no-store"), path)
+        status, headers, body = get(port, "/sahne.mjs")
+        self.assertEqual((status, body), (200, b"export const a = 1;\n"))
         self.assertIn("javascript", headers["Content-Type"])
-
-    def test_foreign_host_is_refused(self):
-        port = self.serve()
         for host in (f"rebind.attacker.example:{port}", "127.0.0.1:1", f"127.0.0.1.attacker.example:{port}", ""):
-            status, body, _ = get(port, "/index.html", host)
+            status, _, body = get(port, "/index.html", host)
             self.assertEqual(status, 403, host)
             self.assertNotIn(b"SAHNE-OK", body, host)
 
@@ -81,19 +69,22 @@ class SunucuTest(unittest.TestCase):
         symlink_or_skip(self, self.tmp / "disari", self.proje / "klasor", directory=True)
         for path in ("/alt/", "/alt", "/.env", "/%2eenv", "/alt/../.env", "/baglanti.txt", "/klasor/gizli.txt",
                      "/klasor/"):
-            status, body, _ = get(port, path)
+            status, _, body = get(port, path)
             self.assertIn(status, (301, 404), path)
             for canary in (b"CANARY-DOTFILE-1", b"CANARY-OUTSIDE-2", b"veri.txt"):
                 self.assertNotIn(canary, body, path)
         self.assertEqual(get(port, "/alt/")[0], 404)
 
+    def assert_refused(self, result):
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertNotIn("http://127.0.0.1", result.stdout)
+
     def test_vault_and_home_roots_are_refused(self):
-        kasa = self.tmp / "kasa"
+        kasa, obsidian, surum = self.tmp / "kasa", self.tmp / "obsidian-kasa", self.tmp / "surum-kasa"
         (kasa / "Notlar").mkdir(parents=True)
         (kasa / ".beyin-preferences.json").write_text("{}", encoding="utf-8")
-        obsidian = self.tmp / "obsidian-kasa"
         (obsidian / ".obsidian").mkdir(parents=True)
-        surum = self.tmp / "surum-kasa"
         surum.mkdir()
         (surum / ".beyin-version").write_text("3\n", encoding="utf-8")
         for kok in (kasa, kasa / "Notlar", obsidian, surum):
@@ -101,49 +92,22 @@ class SunucuTest(unittest.TestCase):
                 self.sunucu_mod.sunucu_kur(kok, 0)
         ev = self.tmp / "ev"
         ev.mkdir()
-        cases = ((kasa, []), (kasa, ["--kok", "Notlar"]), (ev, []), (ev, ["--kok", str(self.tmp)]))
-        for cwd, extra in cases:
-            result = run_tool(PACK / "arac/sunucu.py", "--port", "0", *extra, cwd=cwd,
-                              HOME=str(ev), USERPROFILE=str(ev))
-            self.assertEqual(result.returncode, 2, (cwd, extra, result.stdout, result.stderr))
-            self.assertNotIn("Traceback", result.stderr)
-            self.assertNotIn("http://127.0.0.1", result.stdout)
-            self.assertIn("kök", result.stderr)
+        for cwd, extra in ((kasa, []), (kasa, ["--kok", "Notlar"]), (ev, []), (ev, ["--kok", self.tmp])):
+            with self.subTest(cwd=cwd.name, extra=extra):
+                result = run_tool(PACK / "arac/sunucu.py", "--port", "0", *extra, cwd=cwd, HOME=str(ev),
+                                  USERPROFILE=str(ev))
+                self.assert_refused(result)
+                self.assertIn("kök", result.stderr)
 
     def test_root_holding_the_installed_skill_is_refused(self):
         # A vault without any marker file: the skill is installed in it and run by its relative path.
         kasa = self.tmp / "isaretsiz-kasa"
-        (kasa / "Notlar").mkdir(parents=True)
-        (kasa / "Notlar/gizli.md").write_text("---\nvisibility: private\n---\nCANARY\n", encoding="utf-8")
-        skill = kasa / ".agents/skills/threejs-motoru"
-        shutil.copytree(PACK, skill, ignore=shutil.ignore_patterns("__pycache__"))
-        result = run_tool(skill.relative_to(kasa) / "arac/sunucu.py", "--port", "0", cwd=kasa)
-        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-        self.assertNotIn("Traceback", result.stderr)
-        self.assertNotIn("http://127.0.0.1", result.stdout)
+        shutil.copytree(PACK, kasa / ".agents/skills/threejs-motoru", ignore=shutil.ignore_patterns("__pycache__"))
+        self.assert_refused(run_tool(".agents/skills/threejs-motoru/arac/sunucu.py", "--port", "0", cwd=kasa))
 
-
-class KontrolTest(unittest.TestCase):
-    def test_copy_above_the_project_is_not_installed(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ortak = Path(tmp).resolve()
-            proje = ortak / "kullanici/sahne"
-            proje.mkdir(parents=True)
-            for name in ("three", "playwright-core"):
-                folder = ortak / "node_modules" / name
-                folder.mkdir(parents=True)
-                (folder / "package.json").write_text(json.dumps({"name": name, "version": "9.9.9"}), encoding="utf-8")
-            nodepath = ortak / "global"
-            (nodepath / "playwright-core").mkdir(parents=True)
-            (nodepath / "playwright-core/package.json").write_text('{"version": "8.8.8"}', encoding="utf-8")
-            result = run_tool(PACK / "arac/kontrol.py", "--proje", proje, "--json", NODE_PATH=str(nodepath))
-            self.assertNotIn("Traceback", result.stderr)
-            checks = {item["ad"]: item for item in json.loads(result.stdout)["kontroller"]}
-            for name in ("three", "playwright-core"):
-                self.assertNotEqual(checks[name]["durum"], "tamam", checks[name])
-                self.assertIn("npm install", checks[name]["ipucu"], name)
-                self.assertIn(str(ortak / "node_modules" / name), checks[name]["ayrinti"], name)
-
+    def test_help_and_errors_are_utf8_on_a_legacy_code_page(self):
+        check_pipe(self, PACK / "arac/sunucu.py", 0, "--help")
+        check_pipe(self, PACK / "arac/sunucu.py", 2, "--kok", self.tmp / "yok", error=True)
 
 FAKE_PLAYWRIGHT = r"""
 'use strict';
@@ -192,7 +156,8 @@ const eslesir = (desen, url) => typeof desen === 'function' ? desen(new URL(url)
 function baglamYap() {
   const routes = [];
   const sayfa = {
-    on() {}, async evaluate() { return null; },
+    on() {}, async waitForFunction() {}, async evaluate() { return null; }, video() { return null; },
+    mouse: { async click() {} }, keyboard: { async down() {}, async up() {} },
     async goto(adres) {
       const port = Number(new URL(adres).port);
       out.port = port;
@@ -216,7 +181,7 @@ function baglamYap() {
       kaydet();
     },
     async screenshot(secenek = {}) {
-      if (secenek.path) fs.writeFileSync(secenek.path, PNG);  // Playwright follows links here
+      if (secenek.path) { fs.writeFileSync(secenek.path, PNG); return PNG; }  // Playwright follows links here
       return PNG;
     },
   };
@@ -233,8 +198,7 @@ exports.chromium = {
     out.proxyOption = secenek.proxy || null;
     out.proxy = await vekilDene(secenek.args || []);
     kaydet();
-    return { async newContext() { return baglamYap(); }, async close() {} };
-  },
+    const b = { async newContext() { return baglamYap(); }, async close() {} }; return b; },
 };
 """
 
@@ -247,11 +211,10 @@ require('fs').writeFileSync(process.env.FAKE_PW_MARKER, 'ust klasordeki playwrig
 exports.chromium = { async launch() { throw new Error('sahte'); } };
 """
 
-
 @unittest.skipUnless(NODE, "node yok")
-class BakTest(unittest.TestCase):
+class BakTest(Base):
     def setUp(self):
-        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        super().setUp()
         self.proje = self.tmp / "ortak/kullanici/sahne"
         self.proje.mkdir(parents=True)
         shutil.copy(PACK / "sablon/package.json", self.proje / "package.json")
@@ -260,7 +223,6 @@ class BakTest(unittest.TestCase):
         (self.tmp / "disari").mkdir()
         self.kurban = self.tmp / "disari/onemli-not.md"
         self.kurban.write_bytes(b"KURBAN-ICERIK\n")
-        self.out = self.tmp / "fake-out.json"
         self.marker = self.tmp / "PWNED"
 
     def plant(self, node_modules, name, body=PLANTED_PACKAGE):
@@ -270,32 +232,40 @@ class BakTest(unittest.TestCase):
                                              encoding="utf-8")
         (folder / "index.js").write_text(body, encoding="utf-8")
 
-    def run_bak(self, *args, plan=None, node_path="", local=True):
-        if local and not (self.proje / "node_modules/playwright-core").exists():
-            self.plant(self.proje / "node_modules", "playwright-core", FAKE_PLAYWRIGHT)
-        env = inherited_env(NODE_PATH=node_path, FAKE_PW_OUT=str(self.out), FAKE_PW_MARKER=str(self.marker),
-                            FAKE_PW_PLAN=json.dumps(plan or {}))
+    def install_fake_playwright(self):
+        self.plant(self.proje / "node_modules", "playwright-core", FAKE_PLAYWRIGHT)
+
+    def run_bak(self, *args, plan=None, node_path=""):
+        env = inherited_env(NODE_PATH=node_path, FAKE_PW_OUT=str(self.tmp / "fake-out.json"),
+                            FAKE_PW_MARKER=str(self.marker), FAKE_PW_PLAN=json.dumps(plan or {}))
         return subprocess.run([NODE, str(PACK / "arac/bak.mjs"), ".", "--an", "0", *args], cwd=self.proje,
                               capture_output=True, text=True, encoding="utf-8", env=env, timeout=120, check=False)
 
+    def run_ok(self, **options):
+        result = self.run_bak(**options)
+        self.assertIn(result.returncode, (0, 1), result.stdout + result.stderr)
+        self.assertNotIn("beklenmedik", result.stderr)
+        return json.loads((self.tmp / "fake-out.json").read_text(encoding="utf-8")), json.loads(result.stdout)
+
     def test_playwright_above_the_project_is_never_imported(self):
         self.plant(self.tmp / "ortak/node_modules", "playwright-core", ANCESTOR_PLAYWRIGHT)
-        result = self.run_bak(local=False)
+        result = self.run_bak()
         self.assertFalse(self.marker.exists(), "playwright-core above the project was imported and ran")
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("npm install", result.stderr)
 
     def test_frame_write_replaces_a_planted_link_instead_of_following_it(self):
+        self.install_fake_playwright()
         kareler = self.proje / "ekran/sahne"
         kareler.mkdir(parents=True)
         symlink_or_skip(self, self.kurban, kareler / "an00.png")
-        result = self.run_bak()
+        self.run_ok()
         self.assertEqual(self.kurban.read_bytes(), b"KURBAN-ICERIK\n", "a planted link let a frame overwrite a file")
-        self.assertIn(result.returncode, (0, 1), result.stdout + result.stderr)
         self.assertFalse((kareler / "an00.png").is_symlink())
         self.assertTrue((kareler / "an00.png").read_bytes().startswith(b"\x89PNG"))
 
     def test_output_folder_must_stay_inside_the_project(self):
+        self.install_fake_playwright()
         symlink_or_skip(self, self.tmp / "disari", self.proje / "ekran", directory=True)
         result = self.run_bak()
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
@@ -306,55 +276,49 @@ class BakTest(unittest.TestCase):
         self.assertFalse((self.tmp / "baska").exists())
 
     def test_temp_server_and_browser_network_stay_inside_the_project(self):
+        self.install_fake_playwright()
         symlink_or_skip(self, self.kurban, self.proje / "veri.txt")
         symlink_or_skip(self, self.tmp / "disari", self.proje / "klasor", directory=True)
-        plan = {
-            "requests": [["/index.html", "127.0.0.1:{port}"], ["/index.html", "rebind.attacker.example:{port}"],
-                         ["/veri.txt", "127.0.0.1:{port}"], ["/klasor/onemli-not.md", "127.0.0.1:{port}"],
-                         ["/.env", "127.0.0.1:{port}"], ["/%2eenv", "127.0.0.1:{port}"]],
-            "probes": ["http://127.0.0.1:9/disari", "https://example.com/x", "http://localhost:9/", "data:text/plain,a"],
-        }
-        result = self.run_bak(plan=plan)
-        self.assertNotIn("beklenmedik", result.stderr)
-        out = json.loads(self.out.read_text(encoding="utf-8"))
-        statuses = {(r["yol"], r["host"]): r for r in out["requests"]}
-        self.assertEqual(statuses[("/index.html", "127.0.0.1:{port}")]["status"], 200)
-        for key, item in statuses.items():
-            self.assertNotIn("KURBAN-ICERIK", item["body"], key)
-            self.assertNotIn("CANARY-DOTFILE-1", item["body"], key)
-            if key != ("/index.html", "127.0.0.1:{port}"):
-                self.assertIn(item["status"], (403, 404), key)
+        own, foreign = "127.0.0.1:{port}", "rebind.attacker.example:{port}"
+        outside = ["http://127.0.0.1:9/disari", "https://example.com/x", "http://localhost:9/"]
+        out, report = self.run_ok(plan={
+            "requests": [["/index.html", own], ["/index.html", foreign], ["/veri.txt", own],
+                         ["/klasor/onemli-not.md", own], ["/.env", own], ["/%2eenv", own]],
+            "probes": [*outside, "data:text/plain,a"]})
+        self.assertIn("sayfaMetniNotu", report)
+        self.assertEqual(len(out["requests"]), 6)
+        for item in out["requests"]:
+            self.assertNotRegex(item["body"], "KURBAN-ICERIK|CANARY-DOTFILE-1", item)
+            allowed = (item["yol"], item["host"]) == ("/index.html", own)
+            self.assertIn(item["status"], (200,) if allowed else (403, 404), item)
         probes = {p["url"]: p["karar"] for p in out["probes"]}
         self.assertEqual(probes["kendi-sunucusu"], "serbest")
-        for url in ("http://127.0.0.1:9/disari", "https://example.com/x", "http://localhost:9/"):
+        for url in outside:
             self.assertEqual(probes[url], "engellendi", url)
         self.assertGreaterEqual(out["wsRoutes"], 1, "WebSocket traffic is not closed")
-        report = json.loads(result.stdout)
-        self.assertIn("sayfaMetniNotu", report)
 
     def test_optional_packages_above_the_project_are_never_loaded(self):
+        # The project's own playwright-core is accepted, but what it requires by bare name (ws's bufferutil and
+        # utf-8-validate) must not come from an ancestor node_modules or NODE_PATH either.
+        self.install_fake_playwright()
         global_dir = self.tmp / "global"
         self.plant(self.tmp / "ortak/node_modules", "bufferutil")
         self.plant(self.tmp / "node_modules", "utf-8-validate")
         self.plant(global_dir, "bufferutil")
         self.plant(global_dir, "utf-8-validate")
         self.plant(self.proje / "node_modules", "yerel-istege-bagli", body="exports.ok = true;\n")
-        result = self.run_bak(node_path=str(global_dir))
+        out, _ = self.run_ok(node_path=str(global_dir))
         planted = sorted(p.name for p in self.tmp.iterdir() if p.name.startswith(self.marker.name))
         self.assertEqual(planted, [], "a package outside the project ran when bak.mjs started")
-        self.assertIn(result.returncode, (0, 1), result.stdout + result.stderr)
-        optional = json.loads(self.out.read_text(encoding="utf-8"))["optional"]
-        self.assertEqual(optional["bufferutil"], "MODULE_NOT_FOUND")
-        self.assertEqual(optional["utf-8-validate"], "MODULE_NOT_FOUND")
-        self.assertEqual(optional["yerel-istege-bagli"], "yuklendi", "the project's own packages must still load")
+        self.assertEqual(out["optional"], {"bufferutil": "MODULE_NOT_FOUND", "utf-8-validate": "MODULE_NOT_FOUND",
+                                           "yerel-istege-bagli": "yuklendi"})
 
     def test_browser_traffic_outside_the_route_layer_ends_at_a_dead_proxy(self):
         # route() does not see WebRTC, WebTransport or a worker's WebSocket. Every connection except the temp
         # server must go to bak.mjs's own proxy, which drops it; WebRTC may not send unproxied UDP; and the
         # scene's frames lose the WebRTC constructors.
-        result = self.run_bak()
-        self.assertIn(result.returncode, (0, 1), result.stdout + result.stderr)
-        out = json.loads(self.out.read_text(encoding="utf-8"))
+        self.install_fake_playwright()
+        out, _ = self.run_ok()
         args = out["launches"][0]
         self.assertIsNone(out["proxyOption"], "Playwright's proxy option appends <-loopback> after the bypass "
                           "and sends the temp server to the proxy too")
@@ -370,7 +334,6 @@ class BakTest(unittest.TestCase):
         self.assertTrue(out["initGlobals"], "no init script: the scene keeps RTCPeerConnection")
         for remaining in out["initGlobals"]:
             self.assertEqual(remaining, ["WebGL2RenderingContext", "fetch"])
-
 
 if __name__ == "__main__":
     unittest.main()

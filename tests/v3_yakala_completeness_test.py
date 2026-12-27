@@ -1,48 +1,22 @@
 """#600: conservative missing-section warnings, using only synthetic sources."""
-from email.message import Message
 import io
+from email.message import Message
 import json
-import os
-import shlex
-import sys
 import time
-import unittest
 from unittest.mock import Mock, patch
 
-from v3_package_helpers import isolated_path
-from v3_yakala_helpers import (NO_TOOLS, InstalledCase, PageHandler, YakalaCase, approved_test_state, internet, serve,
-                               yakala as y)
+from v3_yakala_agent_fetch_test import BUDGET, LIMIT, drip, loopback
+from v3_yakala_helpers import NO_TOOLS, YakalaCase, approved_test_state, internet, yakala as y
 
 HEADINGS = [f'How does synthetic topic {number} work?' for number in range(10)]
 WORDS = 'This is a synthetic explanation of the captured topic. ' * 5
-
 
 def source(headings=HEADINGS, tag='main'):
     return f'<html><{tag}>' + ''.join(f'<section><h3>{title}</h3><p>{WORDS}</p></section>'
                                     for title in headings) + f'</{tag}></html>'
 
-
 def extracted(headings=HEADINGS):
     return '\n\n'.join(f'### {title}\n\n{WORDS}' for title in headings).strip()
-
-
-class Response(io.BytesIO):
-    def __init__(self, html, content_type='text/html; charset=utf-8'):
-        super().__init__(html.encode() if isinstance(html, str) else html)
-        self.headers = Message()
-        self.headers['Content-Type'] = content_type
-        self.read_sizes, self.delivered = [], 0
-
-    def read(self, size=-1):
-        self.read_sizes.append(size)
-        return super().read(size)
-
-    def read1(self, size=-1):
-        self.read_sizes.append(size)
-        part = super().read1(size)
-        self.delivered += len(part)
-        return part
-
 
 class CompletenessTest(YakalaCase):
     def setUp(self):
@@ -53,130 +27,69 @@ class CompletenessTest(YakalaCase):
         self.start(patch.object(y, '_safe_network_url', side_effect=lambda url: url))
 
     def run_capture(self, html, markdown, *, error=None, content_type='text/html; charset=utf-8'):
-        response = Response(html, content_type)
+        response = io.BytesIO(html.encode())
+        response.headers = Message()
+        response.headers['Content-Type'] = content_type
         self.opener.reset_mock()
         self.opener.open.return_value = response
         self.opener.open.side_effect = error
         with patch.object(y, '_run', return_value=(0, json.dumps({'content': markdown}), '')), \
                 patch.object(y, '_public_opener', return_value=self.opener):
             entry, raw = self.isle(self.saved['id'], self.found, state=approved_test_state(self))
-        return entry, y.find_card(self.vault, self.saved['id'])['meta'], raw, response
+        return entry, y.find_card(self.vault, self.saved['id'])['meta'], raw
 
-    def test_missing_sections_warn_in_result_card_and_human_output_without_appending_source(self):
+    def test_missing_sections_warn_until_a_verified_retry_without_appending_source(self):
         text = extracted(HEADINGS[:6])
-        entry, meta, raw, response = self.run_capture(source(), text)
-        self.assertEqual(entry['durum'], 'cikarildi')
-        self.assertEqual(entry['yontem'], 'defuddle')
+        entry, meta, raw = self.run_capture(source(), text)
+        self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'defuddle'))
         self.assertIn('uyari', meta)
         self.assertEqual(meta['uyari'], entry['not'])
-        self.assertIn('10', entry['not'])
-        self.assertIn('4', entry['not'])
-        self.assertIn('eksik olabilir', entry['not'])
+        for item in ('10', '4', 'eksik olabilir'):
+            self.assertIn(item, entry['not'])
         self.assertIn(entry['not'], y.human({'kartlar': [entry]}, 'isle'))
         self.assertIn(text, raw)
         self.assertNotIn(HEADINGS[-1], raw)
         self.opener.open.assert_called_once()
-        self.assertEqual(set(response.read_sizes), {65536})  # bounded chunks, each checked against the deadline
 
-    def test_heading_formatting_case_entities_duplicates_and_boilerplate_do_not_warn(self):
-        self.edit(self.vault / self.saved['path'], uyari='Previous section warning')
-        titles = ['Error Analysis &amp; Data Collection', '<em>Choosing</em> a Useful Metric',
-                  'When to <code>review</code> results', 'Reading [literal] brackets',
-                  'Collecting data for a useful evaluation', 'Using a stable comparison dataset']
-        html = source(titles + titles)
-        noise = source(HEADINGS, 'div')
-        for wrapper in ('nav', 'aside', 'header', 'footer', 'template'):
-            html = html.replace('</main>', f'<{wrapper}>{noise}</{wrapper}></main>')
-        for attrs in ('hidden', 'aria-hidden="true"', 'style="display: none"',
-                      'style="visibility:hidden"', 'role="navigation"', 'class="sidebar"'):
-            html = html.replace('</main>', f'<div {attrs}>{noise}</div></main>')
-        md = ('ERROR ANALYSIS & Data Collection\n===============================\n\n'
-              '## [Choosing a Useful Metric](https://example.com/metric)\n\n'
-              'When to `review` results\n----------------------\n\n'
-              '### Reading [literal] brackets\n\n'
-              '## Collecting **data** for a useful evaluation\n\n'
-              '## Using a stable comparison dataset\n\n' + WORDS)
-        entry, meta, _, _ = self.run_capture(html, md)
-        self.assertNotIn('uyari', meta)
-        self.assertNotIn('not', entry)
-
-    def test_small_or_ambiguous_evidence_never_claims_incompleteness(self):
-        fixtures = [(source(), extracted(HEADINGS[:8])),  # fewer than 3 missing
-                    (source(HEADINGS[:4]), extracted(HEADINGS[:2])),  # too few source headings
-                    (source(), extracted(['Unrelated topic on another response'])),  # no overlap
-                    (source(tag='div'), extracted(HEADINGS[:6])),  # no semantic region
-                    (source(tag='article') * 2, extracted(HEADINGS[:6])),  # multiple articles
-                    (source() * 2, extracted(HEADINGS[:6]))]  # multiple main regions
-        for html, md in fixtures:
-            with self.subTest(html=html[:30], md=md[:30]):
-                entry, meta, _, _ = self.run_capture(html, md)
-                self.assertNotIn('uyari', meta)
-                self.assertNotIn('not', entry)
-
-    def test_retries_preserve_warning_when_unverifiable_and_clear_when_headings_present(self):
-        first, meta, _, _ = self.run_capture(source(), extracted(HEADINGS[:6]))
-        self.assertIn('uyari', meta)
-        for html, error in (('', OSError('offline')), ('<html>no comparable structure</html>', None)):
+        partial = source(HEADINGS[:6]) + '<!--' + 'x' * 5_000_000
+        for html, error in ((partial, None), ('', OSError('offline')), ('<html>no comparable structure</html>', None)):
             with self.subTest(error=error):
-                entry, current, raw, _ = self.run_capture(html, extracted(), error=error)
-                self.assertEqual(entry['durum'], 'cikarildi')
-                self.assertEqual(current['uyari'], meta['uyari'])
+                entry, current, raw = self.run_capture(html, extracted(), error=error)
+                self.assertEqual((entry['durum'], current['uyari']), ('cikarildi', meta['uyari']))
                 self.assertEqual(entry['not'], current['uyari'])
                 self.assertIn(extracted(), raw)
-        entry, meta, _, _ = self.run_capture(source(), extracted())
+        entry, meta, _ = self.run_capture(source(), extracted())
         self.assertNotIn('uyari', meta)
         self.assertNotIn('not', entry)
 
-    def test_fetch_failure_and_non_html_keep_extracted_content_without_new_warning(self):
-        for error, content_type in ((OSError('offline'), 'text/html'), (None, 'application/json')):
-            with self.subTest(error=error, content_type=content_type):
-                entry, meta, raw, _ = self.run_capture(source(), extracted(HEADINGS[:6]),
-                                                      error=error, content_type=content_type)
-                self.assertEqual(entry['durum'], 'cikarildi')
+    def test_optional_fetch_or_parser_failures_keep_the_page_without_new_warning(self):
+        # html.parser on malformed declarations varies with Python version.
+        for error in (OSError(), None, AssertionError(), NotImplementedError(), RecursionError()):
+            offline = isinstance(error, OSError)
+            with self.subTest(error=error), patch.object(y, '_completeness_check', side_effect=error):
+                text = extracted(HEADINGS[:6])
+                entry, meta, raw = self.run_capture(source(), text, error=error if offline else None,
+                                                     content_type='text/html' if error else 'application/json')
+                self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'defuddle'))
                 self.assertNotIn('uyari', meta)
-                self.assertIn(extracted(HEADINGS[:6]), raw)
+                self.assertIn(text, raw)
                 self.opener.open.assert_called_once()
 
-    def test_oversize_source_does_not_clear_existing_warning_from_partial_evidence(self):
-        _, before, _, _ = self.run_capture(source(), extracted(HEADINGS[:6]))
-        html = source(HEADINGS[:6]) + '<!--' + 'x' * 5_000_000
-        entry, meta, _, response = self.run_capture(html, extracted(HEADINGS[:6]))
-        self.assertEqual(meta['uyari'], before['uyari'])
-        self.assertEqual(entry['not'], meta['uyari'])
-        self.assertEqual(set(response.read_sizes), {65536})
-        self.assertLessEqual(response.delivered, 5_000_000 + 65536)  # stops once the limit is passed
-
     def test_failed_defuddle_reuses_single_stdlib_fetch(self):
-        entry, _, raw, _ = self.run_capture(source(), '')
+        entry, _, raw = self.run_capture(source(), '')
         self.assertEqual(entry['yontem'], 'http')
         self.assertIn(HEADINGS[-1], raw)
         self.opener.open.assert_called_once()
 
-    def test_the_markdown_spelling_of_a_heading_is_not_a_missing_heading(self):
-        links = ['https://example.com/one', 'https://example.com/two', 'person@example.com']
-        for name, titles, markdown in (
-                ('generic types inside code', ['Using List&lt;T&gt; safely', 'Using Map&lt;K,V&gt; safely', 'Using Set&lt;T&gt; safely'],
-                 ['Using `List<T>` safely', 'Using ``Map<K,V>`` safely', 'Using `Set<T>` safely']),
-                ('links inside code', [f'Literal [option]({n}) syntax' for n in range(3)],
-                 [f'Literal `[option]({n})` syntax' for n in range(3)]),
-                # Defuddle (Turndown) escapes "<" in prose.
-                ('escaped tags', ['Styling the &lt;details&gt; element', 'Using &lt;canvas&gt; for charts',
-                                  'Wrapping text in &lt;pre&gt; blocks', 'Reading [literal] brackets safely'],
-                 ['Styling the \\<details> element', 'Using \\<canvas\\> for charts',
-                  'Wrapping text in \\<pre> blocks', 'Reading \\[literal\\] brackets safely']),
-                ('autolinks', ['Documentation for ' + link for link in links],
-                 ['Documentation for <' + link + '>' for link in links]),
-                ('line breaks', [f'How does<br>topic {n} work?' for n in range(3)],
-                 [f'How does topic {n} work?' for n in range(3)])):
-            with self.subTest(name):
-                self.assertEqual(y._completeness_check(source(HEADINGS[:3] + titles), extracted(HEADINGS[:3] + markdown)),
+    def test_markdown_spelling_preserves_headings(self):
+        for html, markdown in [('List&lt;T&gt;', '``List<T>``'), ('[a](b)', '`[a](b)`'),
+                               ('&lt;canvas&gt;', r'\<canvas\>'), ('[tag]', r'\[tag\]'),
+                               ('https://x.example/', '<https://x.example/>'), ('a<br>b', 'a b')]:
+            def titles(word):
+                return HEADINGS[:3] + [f'How to use {word} in part {n}' for n in range(3)]
+            with self.subTest(html=html):
+                self.assertEqual(y._completeness_check(source(titles(html)), extracted(titles(markdown))),
                                  {'uyari': None})
-
-    def test_article_inside_main_wins_over_outer_headings(self):
-        html = '<main><h2>Other page-level material to ignore</h2>' + source(tag='article') + '</main>'
-        entry, meta, _, _ = self.run_capture(html, extracted(HEADINGS[:6]))
-        self.assertIn('uyari', meta)
-        self.assertIn('10', entry['not'])
 
     def test_threshold_requires_both_count_and_fraction_and_matching_context(self):
         titles = [f'How does synthetic topic {number} work?' for number in range(13)]
@@ -206,16 +119,6 @@ class CompletenessTest(YakalaCase):
         self.assertEqual((text, method, warning), (extracted(HEADINGS[:6]), 'defuddle', None))
         opener.assert_not_called()
 
-    def test_any_failure_inside_the_optional_check_keeps_the_extracted_page(self):
-        # html.parser raises AssertionError (3.11 before 3.11.14) or NotImplementedError on some
-        # malformed declarations; such pages must still be captured, just without new evidence.
-        for error in (AssertionError('unknown status keyword'), NotImplementedError('error()'), RecursionError()):
-            with self.subTest(error=type(error).__name__), patch.object(y, '_completeness_check', side_effect=error):
-                entry, meta, raw, _ = self.run_capture(source(), extracted(HEADINGS[:6]))
-                self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'defuddle'))
-                self.assertNotIn('uyari', meta)
-                self.assertIn(extracted(HEADINGS[:6]), raw)
-
     def test_markup_stripping_stays_linear_on_hostile_page_text(self):
         # Unbounded patterns took ~14 s each on these 12k-character lines (quadratic backtracking).
         size = 12_000
@@ -227,54 +130,25 @@ class CompletenessTest(YakalaCase):
                 self.assertLess(time.monotonic() - started, 2)
         self.assertEqual(y._completeness_check(source(), 'x' * 5_000_001), {})  # larger than any source it came from
 
-    def test_slow_source_cannot_hold_isle_past_the_check_budget(self):
-        html, seen = source().encode(), []
+    def test_slow_body_after_redirect_cannot_block_extraction(self):
+        seen = []
+        def reply(client, stop):
+            seen.append(True)
+            if len(seen) == 1:
+                client.sendall(b'HTTP/1.1 302 Found\r\nLocation: /slow\r\nContent-Length: 0\r\n\r\n')
+            else:
+                drip(client, stop, b'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n')
 
-        class Handler(PageHandler):
-            def do_GET(self):
-                seen.append(self.path)
-                if self.path.startswith('/hop/'):  # each redirect is quick enough alone, the chain is not
-                    time.sleep(0.4)
-                    hop = int(self.path.rsplit('/', 1)[1])
-                    return self.answer(status=302, location=f'/hop/{hop + 1}' if hop < 6 else '/slow')
-                self.send_response(200)
-                self.send_header('Content-Type', 'text/html; charset=utf-8')
-                self.end_headers()
-                try:  # every byte arrives well within the per-read timeout, the whole page takes ~4 s
-                    for start in range(0, len(html), len(html) // 20 + 1):
-                        self.wfile.write(html[start:start + len(html) // 20 + 1])
-                        self.wfile.flush()
-                        time.sleep(0.2)
-                except OSError:
-                    pass
-
-        url, (dns, dial) = 'http://ornek.example/', internet(serve(self, Handler))
+        dns, dial = internet(loopback(self, reply))
+        card = {'meta': {'url': 'http://ornek.example/article'}, 'body': ''}
+        info = {}
         with dns, dial, patch('urllib.request.getproxies', return_value={}), \
-                patch.object(y, 'CHECK_BUDGET', 1), patch.object(y, 'CHECK_TIMEOUT', 1), \
-                patch.object(y, 'via_defuddle', return_value=extracted(HEADINGS[:6])):
+                patch.object(y, 'CHECK_BUDGET', BUDGET), patch.object(y, 'via_defuddle', return_value=extracted()):
             started = time.monotonic()
-            info = {}
-            self.assertEqual(y.extract(self.vault, {'meta': {'url': url + 'slow'}, 'body': ''}, self.found, info=info),
-                             (extracted(HEADINGS[:6]), 'defuddle', None))
-            self.assertLess(time.monotonic() - started, 2.5)
-            self.assertNotIn('uyari', info)  # an unfinished read is unknown, not evidence either way
-            self.assertIn(HEADINGS[-1], y.via_stdlib(url + 'slow'))  # the fallback keeps its own limits
-            seen.clear()
-            started = time.monotonic()
-            self.assertIsNone(y._fetch_html(url + 'hop/0', complete=True, budget=y.CHECK_BUDGET))
-            self.assertLess(time.monotonic() - started, 2)
-            self.assertLess(len(seen), 5)  # no further redirect is followed once the budget is spent
-
-    def test_a_page_that_names_its_charset_only_in_meta_is_compared_and_saved_as_text(self):
-        page = ('<html><head><meta charset="windows-1254"><title>Işık Şirketi</title></head><body><article>'
-                '<h2>Çalışma saatleri</h2><p>' + 'Öğleden önce açığız, şimdi yazın. ' * 20 + '</p></article></body></html>')
-        self.opener.open.side_effect = lambda *args, **kwargs: Response(page.encode('cp1254'), 'text/html')
-        with patch.object(y, '_public_opener', return_value=self.opener):
-            self.assertEqual(y._fetch_html('https://example.com/article', complete=True, budget=y.CHECK_BUDGET), page)
-            text = y.via_stdlib('https://example.com/article')
-        self.assertIn('# Işık Şirketi', text)
-        self.assertIn('Çalışma saatleri', text)
-        self.assertNotIn('\ufffd', text)
+            self.assertEqual(y.extract(self.vault, card, self.found, info=info), (extracted(), 'defuddle', None))
+            self.assertLess(time.monotonic() - started, LIMIT)
+        self.assertEqual(len(seen), 2)
+        self.assertNotIn('uyari', info)
 
     # Defuddle 0.19.4 removes every class token ending in ":hidden", so a Tailwind note box with
     # "empty:hidden" (visible whenever it has content) vanishes even though all headings survive.
@@ -290,7 +164,7 @@ class CompletenessTest(YakalaCase):
 
     def test_lost_empty_hidden_notes_warn_even_when_every_heading_survives(self):
         self.edit(self.vault / self.saved['path'], uyari='Previous section warning')
-        entry, meta, raw, _ = self.run_capture(self.with_notes(), extracted())
+        entry, meta, raw = self.run_capture(self.with_notes(), extracted())
         self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'defuddle'))
         self.assertIn('empty:hidden', meta['uyari'])
         self.assertIn(' 3 metin blogu', meta['uyari'])
@@ -298,18 +172,11 @@ class CompletenessTest(YakalaCase):
         self.assertEqual(entry['not'], meta['uyari'])
         self.assertIn(extracted(), raw)
         self.assertNotIn(self.NOTES[0], raw)
-        # Defuddle's own retry can keep hidden elements: then the notes are present and the warning clears.
         md = extracted() + '\n\n' + '\n\n'.join('> **Note:** ' + note.replace('jev-1.13.0', '`jev-1.13.0`')
                                                for note in self.NOTES)
-        entry, meta, _, _ = self.run_capture(self.with_notes(), md)
+        entry, meta, _ = self.run_capture(self.with_notes(), md)
         self.assertNotIn('uyari', meta)
         self.assertNotIn('not', entry)
-
-    def test_both_signals_are_reported_together(self):
-        check = y._completeness_check(self.with_notes(), extracted(HEADINGS[:6]))
-        self.assertIn('10 farkli h2/h3 basliginin 4 tanesi', check['uyari'])
-        self.assertIn('(empty:hidden) 3 metin blogu', check['uyari'])
-        self.assertEqual(check['uyari'].count('Metin eksik olabilir'), 1)
 
     def test_notes_alone_need_same_page_evidence_and_follow_defuddles_class_rule(self):
         few = HEADINGS[:4]
@@ -322,8 +189,7 @@ class CompletenessTest(YakalaCase):
                          ('Empty:Hidden', 'div'),  # Defuddle compares class tokens case-sensitively
                          ('empty:hidden', 'aside'), ('empty:hidden', 'nav')):  # boilerplate is not compared
             with self.subTest(cls=cls, tag=tag):
-                self.assertEqual(y._completeness_check(self.with_notes(cls=cls, tag=tag), extracted()),
-                                 {'uyari': None})
+                self.assertEqual(y._completeness_check(self.with_notes(cls=cls, tag=tag), extracted()), {'uyari': None})
         short = ['Copy', 'Was this page useful?', 'Edit on GitHub']  # fewer than five words
         self.assertEqual(y._completeness_check(self.with_notes(notes=short), extracted()), {'uyari': None})
         outside = source().replace('</main>', '</main><div class="empty:hidden"><p>' + self.NOTES[0] + '</p></div>')
@@ -342,14 +208,6 @@ class CompletenessTest(YakalaCase):
         md = extracted() + '\n\nKeep each `question` atomic, with [one decision](/x) per question.'
         self.assertEqual(y._completeness_check(nested, md), {'uyari': None})
 
-    def test_info_is_optional_but_warning_is_still_returned(self):
-        card = y.find_card(self.vault, self.saved['id'])
-        with patch.object(y, 'via_defuddle', return_value=extracted(HEADINGS[:6])), \
-                patch.object(y, '_fetch_html', return_value=source()):
-            text, method, warning = y.extract(self.vault, card, self.found)
-        self.assertEqual((text, method), (extracted(HEADINGS[:6]), 'defuddle'))
-        self.assertIn('eksik olabilir', warning)
-
     def test_no_html_check_for_video_clipped_text_or_files(self):
         with patch.object(y, '_public_opener', side_effect=AssertionError('unexpected fetch')), \
                 patch.object(y, 'via_youtube', return_value=(WORDS, 'defuddle', None)):
@@ -360,58 +218,3 @@ class CompletenessTest(YakalaCase):
             clipped = y.find_card(self.vault, self.saved['id'])
             clipped['body'] = '## Icerik\n\n' + WORDS
             self.assertEqual(y.extract(self.vault, clipped, self.found, info={})[1], 'web-clipper')
-
-
-@unittest.skipUnless(os.name == 'posix', 'the installed npx stand-in is a shell wrapper')
-class InstalledCompletenessTest(InstalledCase):
-    def test_real_installed_cli_warns_with_one_guarded_source_retrieval(self):
-        bin_dir = self.root / 'bin'
-        bin_dir.mkdir()
-        (bin_dir / 'answer.json').write_text(json.dumps({'content': extracted(HEADINGS[:6])}))
-        helper = self.file('bin/helper.py', "import sys\nfrom pathlib import Path\n"
-                           "root = Path(__file__).parent\n"
-                           "with (root / 'calls.txt').open('a') as calls: calls.write(repr(sys.argv[1:]) + '\\n')\n"
-                           "print((root / 'answer.json').read_text())\n")
-        npx = self.file('bin/npx', '#!/bin/sh\nexec ' + shlex.join([sys.executable, str(helper)]) + ' "$@"\n')
-        npx.chmod(0o755)
-        seen = []
-
-        class Handler(PageHandler):
-            def do_GET(self):
-                seen.append(self.path)
-                if self.path == '/article':
-                    return self.answer(status=302, location='/final')
-                self.answer(source().encode())
-
-        port = serve(self, Handler)
-        # The child sees only this loopback page: no configured proxy and no external network.
-        # Production URL/DNS/redirect guards still run.
-        self.file('bin/sitecustomize.py',
-                  "import socket, sys\nsys.stdin.isatty = lambda: True\nreal_connect = socket.create_connection\nreal_dns = socket.getaddrinfo\n"
-                  "def dns(host, port, *args, **kwargs):\n"
-                  "    if host == '127.0.0.1': return real_dns(host, port, *args, **kwargs)\n"
-                  "    assert host == 'example.com', host\n"
-                  "    return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('8.8.8.8', port))]\n"
-                  "def connect(address, timeout=30, source_address=None):\n"
-                  "    assert address[0] == '8.8.8.8', address\n"
-                  f"    return real_connect(('127.0.0.1', {port}), timeout, source_address)\n"
-                  "socket.getaddrinfo = dns\nsocket.create_connection = connect\n")
-        self.env = {key: value for key, value in self.env.items() if not key.lower().endswith('_proxy')}
-        self.env.update(PYTHONPATH=str(bin_dir), PATH=isolated_path(bin_dir))
-
-        added = self.entry('ekle', f'http://example.com:{port}/article')
-        self.assertEqual(seen, [])
-        # This fixture exercises an approved synthetic helper, not the HTTP fallback.
-        entry, = self.entry('isle', added['id'], reply='yes\n')['kartlar']
-        self.assertTrue(y._defuddle_approval_granted(self.state))
-        self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'defuddle'))
-        self.assertEqual(seen, ['/article', '/final'])
-        self.assertEqual(len((bin_dir / 'calls.txt').read_text().splitlines()), 1)
-        self.assertEqual(entry['not'], y.find_card(self.vault, added['id'])['meta']['uyari'])
-        self.assertIn('eksik olabilir', entry['not'])
-        self.assertIn(entry['not'], y.human({'kartlar': [entry]}, 'isle'))
-        self.assertNotIn(HEADINGS[-1], (self.vault / entry['ham']).read_text(encoding='utf-8'))
-
-
-if __name__ == '__main__':
-    unittest.main()

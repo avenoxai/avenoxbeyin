@@ -85,7 +85,7 @@ def recorded_seconds():
         recorded = json.loads(SECONDS.read_text(encoding='utf-8'))
         return {system: {name: float(value) for name, value in part.items() if math.isfinite(value) and value > 0}
                 for system, part in recorded.items()}
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         return {}
 
 

@@ -5,7 +5,6 @@ import unittest
 
 from v3_yakala_helpers import NO_TOOLS, YakalaCase, yakala
 
-
 class FileCardFolderTest(YakalaCase):
     def setUp(self):
         super().setUp()
@@ -40,7 +39,6 @@ class FileCardFolderTest(YakalaCase):
                 self.assertEqual(list(yakala.inbox(self.vault).glob('.ham/*.md')), [])
 
     def test_link_spelling_does_not_decide_the_folder(self):
-        """A synced link in another Unicode form or case names the same file where the file system does."""
         link = (yakala.inbox(self.vault) / yakala.FILES / 'Toplantı özeti.txt').relative_to(self.vault).as_posix()
         for variant in (unicodedata.normalize('NFD', link), link.replace('dosyalar', 'DOSYALAR')):
             if not (self.vault / variant).is_file():
@@ -63,7 +61,3 @@ class FileCardFolderTest(YakalaCase):
         _winapi.CreateJunction(str(self.vault / '🔐 Kasa'), str(files))
         self.addCleanup(os.rmdir, files)
         self.assert_refused(files.relative_to(self.vault).as_posix() + '/Şifreler.md')
-
-
-if __name__ == '__main__':
-    unittest.main()

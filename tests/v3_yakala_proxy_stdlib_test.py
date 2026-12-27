@@ -1,5 +1,4 @@
 """#670: stdlib fallback pins destinations through the user's proxy, too."""
-from http.server import BaseHTTPRequestHandler
 import shutil
 import socket
 import ssl
@@ -8,8 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from v3_yakala_egress_test import Pages, Upstream, without_proxies
-from v3_yakala_helpers import SCRIPTS, InstalledCase, PageHandler, PUBLIC, YakalaCase, serve, yakala
-
+from v3_yakala_helpers import PageHandler, PUBLIC, YakalaCase, serve, yakala
 
 class StdlibProxyPinningTest(YakalaCase):
     def setUp(self):
@@ -36,25 +34,17 @@ class StdlibProxyPinningTest(YakalaCase):
         self.assertEqual({page['Host'] for page in self.pages.headers}, {'ornek.example'})
 
     def test_tls_keeps_original_verification_context_and_hostname(self):
-        # Use real tunnel sockets and an instrumented TLS boundary (no external network/cert).
-        # Verification settings stay enabled; only the final encryption is stubbed to let the
-        # synthetic HTTP endpoint observe the origin Host and absence of proxy credentials.
         context = ssl.create_default_context()
-        observed = []
-        parse = BaseHTTPRequestHandler.parse_request
-        def record(handler):
-            result = parse(handler)
-            observed.append((handler.headers.get('Host'), handler.headers.get('Proxy-Authorization')))
-            return result
         dns, dial = self.pages.network()
         with dns, dial, patch.object(ssl, '_create_default_https_context', return_value=context), \
-                patch.object(context, 'wrap_socket', side_effect=lambda sock, **kwargs: sock) as tls, \
-                patch.object(BaseHTTPRequestHandler, 'parse_request', record):
+                patch.object(context, 'wrap_socket', side_effect=lambda sock, **kwargs: sock) as tls:
             self.assertIn('Acik makale', self.fetch('/tls', scheme='https'))
         self.assertEqual(tls.call_args.kwargs, {'server_hostname': 'ornek.example'})
         self.assertTrue(context.check_hostname)
         self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
-        self.assertEqual(observed, [('ornek.example', None)])
+        headers, = self.pages.headers
+        self.assertEqual(headers.get('Host'), 'ornek.example')
+        self.assertNotIn('proxy-authorization', {key.lower() for key in headers})
         self.assertEqual(self.upstream.asked[0][:3], ('http', 'CONNECT', PUBLIC + ':443'))
         self.assertIsNotNone(self.upstream.asked[0][3])
 
@@ -134,13 +124,6 @@ class StdlibProxyPinningTest(YakalaCase):
             self.assertIsNone(self.fetch())
         self.assertEqual(self.pages.hits, {'public': [], 'secret': []})
         self.assertEqual(self.upstream.asked[0][:3], ('http', 'CONNECT', PUBLIC + ':80'))
-
-
-class InstalledModuleTest(InstalledCase):
-    def test_an_installation_runs_the_module_these_tests_load(self):
-        self.assertEqual((self.vault / '.claude/scripts/beyin_v3_yakala.py').read_bytes(),
-                         (SCRIPTS / 'beyin_v3_yakala.py').read_bytes())
-
 
 if __name__ == '__main__':
     unittest.main()

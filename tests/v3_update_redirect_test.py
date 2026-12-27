@@ -1,48 +1,22 @@
-"""update, recover and rollback when only the state root's children are redirected (#139).
-
-An MSIX-packaged client sees %LOCALAPPDATA% through a merged view. When the state
-directory also exists outside the package (a pre-#114 install pinned the unredirected
-spelling, or a process outside the package created it), resolving the root keeps that
-spelling while files the package wrote resolve under Packages\\<id>\\LocalCache\\Local.
-Comparing the two spellings made every transaction on such a vault fail with
-'transaction target escapes root', and recover and the installer's resume replayed the
-same journal into the same wall.
-
-macOS and Linux cannot produce that view, so these tests fake it: Path.resolve() maps
-anything strictly below the state root into a package-container prefix, and leaves the
-root itself alone. The container prefix is a link back to the real directory, so the
-redirected spelling still reaches the same files, as it does in the package. Links that
-lead out of either root must still be rejected under the same view.
-"""
-import importlib.util
+"""#139. A pre-#114 state root stays put while MSIX redirects its children. Links out must still fail."""
 import json
 import os
 from pathlib import Path
-import sys
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import INSTALLER, ROOT, ScratchDirectory, changed_runtime_release, install, isolated_env
+from v3_package_helpers import INSTALLER, ScratchDirectory, changed_runtime_release, install, isolated_env
 
-MODULE = ROOT / 'template/.claude/scripts/beyin_v3_update.py'
+from v3_update_test import load, load_updater, prove_releases_once
+
 ORIGINAL_RESOLVE = Path.resolve
-
-
-def load(path, name):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
 
 
 class RedirectedChildrenTest(unittest.TestCase):
     def setUp(self):
-        self.updater = load(MODULE, 'beyin_v3_update_redirect_test_subject')
-        self.tmp = ScratchDirectory(prefix='v3-update-redirect-')
-        self.addCleanup(self.tmp.cleanup)
-        # Resolve the fixture base first so the only alias under test is the faked one.
-        self.base = ORIGINAL_RESOLVE(Path(self.tmp.name))
+        self.updater = load_updater()
+        prove_releases_once(self.updater)
+        self.base = ORIGINAL_RESOLVE(Path(self.enterContext(ScratchDirectory(prefix='v3-update-redirect-'))))
         self.vault = self.base / 'Synthetic Vault Ölçüm'
         self.vault.mkdir()
         self.local = self.base / 'AppData' / 'Local'
@@ -56,22 +30,19 @@ class RedirectedChildrenTest(unittest.TestCase):
     def install(self):
         result = install(self.vault, self.state, self.env)
         self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
-        # The container spelling reaches the same directory, as the merged view does.
-        self.container.parent.mkdir(parents=True)
-        try:
-            os.symlink(self.local, self.container, target_is_directory=True)
-        except OSError:
-            self.skipTest('symlinks unavailable on this runner')
-
-    def package(self):
-        path = self.base / 'release.zip'
-        path.write_bytes(changed_runtime_release())
-        return path
+        self.package = self.base / 'release.zip'
+        self.package.write_bytes(changed_runtime_release())
 
     def redirected(self):
         """Resolve children of the state root into the package container, but not the root."""
         root = ORIGINAL_RESOLVE(self.state)
         local, container = self.local, self.container
+        if not container.exists():
+            container.parent.mkdir(parents=True)
+            try:
+                container.symlink_to(local, target_is_directory=True)
+            except OSError:
+                self.skipTest('symlinks unavailable on this runner')
 
         def resolve(path, strict=False):
             real = ORIGINAL_RESOLVE(path, strict=strict)
@@ -83,46 +54,36 @@ class RedirectedChildrenTest(unittest.TestCase):
     def version(self):
         return (self.vault / '.beyin-version').read_text(encoding='utf-8').strip()
 
-    def assert_view_is_faked(self):
-        self.assertEqual(self.state.resolve(), ORIGINAL_RESOLVE(self.state), 'the root keeps its spelling')
-        self.assertTrue((self.state / 'v3-install.json').resolve().is_relative_to(self.container),
-                        'a child resolves into the package container')
+    def check_updated(self):
+        self.assertEqual(self.version(), '3.0.1')
+        self.assertFalse((self.state / 'update-journal.json').exists())
+        self.assertEqual(json.loads((self.state / 'v3-install.json').read_bytes())['version'], '3.0.1')
 
     def test_update_completes_when_state_children_resolve_into_the_package_container(self):
         self.install()
-        package = self.package()
         with self.redirected():
-            self.assert_view_is_faked()
-            result = self.updater.update(self.vault, self.state, package)
+            result = self.updater.update(self.vault, self.state, self.package)
         self.assertEqual(result['status'], 'updated')
-        self.assertEqual(self.version(), '3.0.1')
-        self.assertFalse((self.state / 'update-journal.json').exists())
-        self.assertEqual(json.loads((self.state / 'v3-install.json').read_text(encoding='utf-8'))['version'], '3.0.1')
+        self.check_updated()
         self.assertEqual(sorted(p.name for p in self.outside.iterdir()), ['v3-install.json'])
 
     def test_recover_finishes_a_journal_left_by_the_redirected_view(self):
         self.install()
-        package = self.package()
-        state_index = []
+        # Stop right before the first state-scope write (#139).
+        operations = []
         def crash(phase, index=None):
-            # Stop right before the state-scope write, where #139's update stopped.
-            if phase == 'after_replace' and index == state_index[0] - 1:
-                raise OSError('Synthetic interruption before the state target')
-        original_apply = self.updater._apply
-        def apply(vault, state, journal, migration=None):
-            state_index[:] = [next(i for i, op in enumerate(journal['operations']) if op['scope'] == 'state')]
-            return original_apply(vault, state, journal, migration)
-        with patch.object(self.updater, '_apply', apply), patch.object(self.updater, 'transaction_hook', crash):
-            with self.assertRaises(OSError):
-                self.updater.update(self.vault, self.state, package)
+            if not operations:
+                operations.extend(json.loads((self.state / 'update-journal.json').read_bytes())['operations'])
+            if phase == 'after_replace' and operations[index + 1]['scope'] == 'state':
+                raise OSError('at state')
+        with patch.object(self.updater, 'transaction_hook', crash), self.assertRaisesRegex(OSError, 'at state'):
+            self.updater.update(self.vault, self.state, self.package)
         self.assertEqual(self.version(), '3.0.0')
         self.assertTrue((self.state / 'update-journal.json').exists())
         with self.redirected():
-            self.assert_view_is_faked()
             result = self.updater.recover(self.vault, self.state)
         self.assertEqual(result, {'status': 'recovered', 'version': '3.0.1'})
-        self.assertFalse((self.state / 'update-journal.json').exists())
-        self.assertEqual(json.loads((self.state / 'v3-install.json').read_text(encoding='utf-8'))['version'], '3.0.1')
+        self.check_updated()
         with self.redirected():
             rolled = self.updater.rollback(self.vault, self.state)
         self.assertEqual(rolled['status'], 'rolled_back')
@@ -131,13 +92,8 @@ class RedirectedChildrenTest(unittest.TestCase):
     def test_installer_resume_recovers_through_the_same_check(self):
         # install_v3.py hands a pending journal to recover(); that path must not be a closed loop.
         self.install()
-        package = self.package()
-        def crash(phase, index=None):
-            if phase == 'after_replace' and index == 0:
-                raise OSError('Synthetic interruption')
-        with patch.object(self.updater, 'transaction_hook', crash):
-            with self.assertRaises(OSError):
-                self.updater.update(self.vault, self.state, package)
+        with patch.object(self.updater, 'transaction_hook', side_effect=OSError('stop')), self.assertRaises(OSError):
+            self.updater.update(self.vault, self.state, self.package)
         installer = load(INSTALLER, 'beyin_install_redirect_test_subject')
         with self.redirected():
             result = installer.install(self.vault, self.state)
@@ -156,11 +112,6 @@ class RedirectedChildrenTest(unittest.TestCase):
     def test_nested_targets_below_the_redirected_root_are_accepted(self):
         (self.state / 'hook-queue').mkdir(parents=True)
         (self.state / 'hook-queue' / 'entry.json').write_text('{}\n', encoding='utf-8')
-        self.container.parent.mkdir(parents=True)
-        try:
-            os.symlink(self.local, self.container, target_is_directory=True)
-        except OSError:
-            self.skipTest('symlinks unavailable on this runner')
         with self.redirected():
             for name in ('v3-install.json', 'hook-queue/entry.json', 'hook-queue/new/absent.json'):
                 with self.subTest(name=name):
@@ -169,10 +120,8 @@ class RedirectedChildrenTest(unittest.TestCase):
 
     def test_links_that_leave_the_root_are_still_rejected_under_the_redirected_view(self):
         self.state.mkdir(parents=True)
-        self.container.parent.mkdir(parents=True)
         (self.state / 'plain').mkdir()  # outside the try: a fixture error must fail, not skip
         try:
-            os.symlink(self.local, self.container, target_is_directory=True)
             os.symlink(self.outside, self.state / 'escape', target_is_directory=True)
             os.symlink(self.outside / 'v3-install.json', self.state / 'leaf.json')
             os.symlink(self.outside, self.vault / '.claude', target_is_directory=True)

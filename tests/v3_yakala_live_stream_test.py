@@ -1,11 +1,5 @@
-"""A live or upcoming YouTube stream is never downloaded on the audio path of `yakala isle`: it never ends.
-
-The metadata yt-dlp already wrote says when a video is live; without that metadata yt-dlp is told to
-skip live videos itself. Either way the card says why there is no audio transcript.
-"""
 import json
 from pathlib import Path
-import unittest
 from unittest.mock import patch
 
 from v3_yakala_helpers import NO_TOOLS, YakalaCase, fake_dns, helper_starts, yakala
@@ -13,11 +7,7 @@ from v3_yakala_helpers import NO_TOOLS, YakalaCase, fake_dns, helper_starts, yak
 VIDEO = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
 SKIPPED = '[download] Canli Yayin does not pass filter (!is_live), skipping ..\n'
 
-
 class Helpers:
-    """Stands in for the process start under `_run`: yt-dlp answers from `info`, a download writes
-    the audio file it was asked for (or reports yt-dlp's match-filter skip) and Whisper writes text."""
-
     def __init__(self, info):
         self.info, self.calls = info, []
 
@@ -46,7 +36,6 @@ class Helpers:
 
     def transcriptions(self):
         return [argv for argv in self.calls if Path(argv[0]).name == 'whisper']
-
 
 class LiveStreamTest(YakalaCase):
     def process(self, info):
@@ -94,7 +83,3 @@ class LiveStreamTest(YakalaCase):
                 self.assertEqual(method, 'ses-whisper')
                 self.assertIn('Yaziya dokulen konusma metni.', text)
                 self.assertNotIn('Canli', note or '')
-
-
-if __name__ == '__main__':
-    unittest.main()

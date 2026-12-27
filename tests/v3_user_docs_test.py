@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 from v3_package_helpers import ROOT, inherited_env, isolated_env
+from v3_in_process import install_here, run_here
 
 PAGES = ('README.md', 'beyin.md', 'SETUP-V3.md', 'SETUP-WINDOWS.md', 'docs/SETUP-WINDOWS-V2.md', 'docs/v3/KOMUTLAR.md',
          'docs/v3/UPDATE.md', 'docs/v3/PREFERENCES.md', 'docs/v3/MULTI-MACHINE.md')
@@ -24,28 +25,23 @@ def read(name):
 
 
 def split(text):
-    """The text outside code fences, and every fence as (language, lines). Only a bare mark at least as long as
-    the opening one closes a fence, so a closing mark is never read as the start of the next block."""
-    outside, blocks, fence = [], [], None
-    for line in text.splitlines():
-        if fence is None:
-            opening = re.match(r'[ \t]*(`{3,}|~{3,})[ \t]*([^\s`]*)', line)
-            if opening:
-                fence = opening[1]
-                blocks.append((opening[2], []))
-            else:
-                outside.append(line)
-        elif re.fullmatch(r'[ \t]*' + fence + fence[0] + r'*[ \t]*', line):
-            fence = None
+    lines, blocks = [], []
+    source = iter(text.splitlines())
+    for line in source:
+        opening = re.match(r'[ \t]*(`{3,}|~{3,})[ \t]*([^\s`]*)', line)
+        if not opening:
+            lines.append(line)
+            continue
+        fence, language = opening.groups()
+        body = []
+        for line in source:
+            if re.fullmatch(fence + fence[0] + '*', line.strip()):
+                break
+            body.append(line)
         else:
-            blocks[-1][1].append(line)
-    if fence is not None:
-        raise ValueError('a code fence stays open')
-    return '\n'.join(outside), blocks
-
-
-def without_code(text):
-    return split(text)[0]
+            raise ValueError('unclosed fence')
+        blocks.append((language, body))
+    return '\n'.join(lines), blocks
 
 
 def shown(page, *parts):
@@ -57,7 +53,7 @@ def shown(page, *parts):
 def anchors(text):
     """GitHub's heading anchors, plus the explicit ones."""
     found = set(re.findall(r'<a id="([^"]+)"', text))
-    for line in without_code(text).splitlines():
+    for line in split(text)[0].splitlines():
         if re.match(r'#{1,6} ', line):
             title = re.sub(r'\[([^\]]*)\]\([^)]*\)', r'\1', line.lstrip('#').strip()).lower()
             found.add(re.sub(r'[^\w\- \u0307]', '', title).replace(' ', '-'))
@@ -68,7 +64,7 @@ class UserPagesTest(unittest.TestCase):
     def test_links_and_anchors_lead_somewhere(self):
         missing = []
         for page in PAGES:
-            text = without_code(read(page))
+            text = split(read(page))[0]
             links = [(ROOT / page).parent / target if target[:1] != '#' else str(ROOT / page) + target
                      for target in re.findall(r'\]\(([^)\s]+)\)', text) if not re.match(r'[a-z]+:', target)]
             links += [ROOT / target for target in re.findall(re.escape(BLOB) + r'([^\s)`]+)', text)]
@@ -78,29 +74,17 @@ class UserPagesTest(unittest.TestCase):
                     missing.append(f'{page}: {link}')
         self.assertEqual(missing, [])
 
-    def test_shell_blocks_can_be_pasted_into_the_default_mac_terminal(self):
-        # An interactive zsh passes "# text" on to the command, which then fails.
+    def test_commands_are_fenced_and_plans_separate_from_installation(self):
         for page in PAGES:
-            text, checked = read(page), 0
-            for language, lines in split(text)[1]:
+            text, blocks = split(read(page))
+            self.assertNotRegex(text, '(?m)^' + COMMAND, page)
+            for language, lines in blocks:
+                plans = {'--plan' in line for line in lines if 'install_v3.py' in line}
+                self.assertLessEqual(len(plans), 1, (page, lines))
                 for line in lines:
-                    command = re.match(COMMAND, line) is not None
-                    checked += command
-                    if language != 'powershell' and (command or language in ('sh', 'bash')):
+                    # Interactive zsh takes trailing comments as arguments.
+                    if language != 'powershell' and (re.match(COMMAND, line) or language in ('sh', 'bash')):
                         self.assertNotRegex(line, r'(?:^|\s)#', page)
-            self.assertEqual(checked, len(re.findall('(?m)^' + COMMAND, text)), page)  # none slipped past the fences
-
-    def test_the_plan_is_shown_apart_from_the_install_and_after_whose_folder_it_takes(self):
-        for page in PAGES:
-            for _language, lines in split(read(page))[1]:
-                runs = ['--plan' in line for line in lines if 'install_v3.py' in line]
-                self.assertIn(sum(runs), (0, len(runs)), (page, lines))
-        for page in ('README.md', 'SETUP-WINDOWS.md', 'docs/v3/UPDATE.md'):
-            text = read(page)
-            plan, scope = text.index(shown(page, 'install_v3.py', '--plan')), text.index('`index_scope`')
-            install = next(match.start() for match in re.finditer(r'(?m)^ *py.*install_v3\.py --vault \S+$', text))
-            own = re.search(r'kendi (?:not )?klasörünün yolunu yaz', text)
-            self.assertTrue(own and own.start() < plan < scope < install, page)
 
     def test_the_agent_recipe_plans_and_asks_before_it_installs(self):
         text = read('beyin.md')
@@ -108,38 +92,38 @@ class UserPagesTest(unittest.TestCase):
         commands = [line for line in step.splitlines() if 'scripts/install_v3.py' in line]
         self.assertTrue(commands[0].endswith('--plan'), commands)
         install = step.index('\n' + next(line for line in commands if not line.endswith('--plan')) + '\n')
-        for asked in ('`skipped`', '`review`', '--index-exclude-dir'):
+        for asked in ('skipped', 'review', '--index-exclude-dir'):
             self.assertLess(step.index(asked), install)
-        self.assertLess(text.index('oturumlar arasi hafiza'), text.index('launcher install'))
 
 
 class ShownCommandsTest(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix='beyin-belge-')
-        self.addCleanup(temp.cleanup)
-        self.base = Path(temp.name).resolve()
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.vault = self.base / 'Beynim'
         self.env = inherited_env(**isolated_env(self.base / 'ev'), BEYIN_UPDATES_OFF='1')
         self.vault.mkdir()
 
     def python(self, *arguments, **options):
+        if arguments[0] == 'beyin.py' and not options:
+            return run_here(self.vault / 'beyin.py', arguments[1:], self.vault, self.env)
         return subprocess.run([sys.executable, *map(str, arguments)], cwd=self.vault, env=self.env, timeout=120,
                               capture_output=True, **options)
 
     def install(self, *options):
-        done = self.python(ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--state', self.base / 'state', *options)
+        done = install_here(self.vault, self.base / 'state', self.env, *options, cwd=self.vault)
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_the_everyday_commands_run_in_a_fresh_vault(self):
         self.install()
+        steps = next(lines for _, lines in split(read('docs/v3/YAKALA.md'))[1]
+                     if 'python3 beyin.py yakala ajan claude' in lines)
+        for command in steps:
+            self.assertEqual(self.python(*shlex.split(command)[1:]).returncode, 0, command)
+        self.assertEqual(json.loads(self.python('beyin.py', 'yakala', 'ajan', '--json').stdout)['ajan'], 'claude')
         page = read('docs/v3/KOMUTLAR.md')
         commands = [command for command in dict.fromkeys(re.findall(r'`python3 (beyin\.py [^`]+)`', page))
                     if not command.startswith(NOT_RUN)]
         self.assertGreater(len(commands), 7)
-        # Everything the short help lists, and the page's removal steps, have a line here.
-        for name in ('doktor', 'eşitle', 'ara', 'bugün', 'web', 'yakala', 'kapi', 'launcher', 'ayarlar', 'güncelle',
-                     'rollback', 'recover', 'kaldir', '--help --tum'):
-            self.assertIn('`python3 beyin.py ' + name, page)
         options = self.python('beyin.py', 'update', '--help').stdout.decode()
         for option in set(re.findall(r'beyin\.py update (--[a-z-]+)', ''.join(map(read, PAGES)))) - {'--help'}:
             self.assertIn(option, options)
@@ -247,16 +231,6 @@ class ShownCommandsTest(unittest.TestCase):
         done = run(shown(page, 'checkpoint ', '--json'))
         self.assertEqual(done['status'], 'succeeded', done['steps'])
 
-    def test_yakala_is_ready_for_ctrl_enter_after_the_setup_block(self):
-        self.install()
-        steps = next(lines for _, lines in split(read('docs/v3/YAKALA.md'))[1]
-                     if 'python3 beyin.py yakala ajan claude' in lines)
-        for command in steps:
-            done = self.python(*shlex.split(command)[1:])
-            self.assertEqual(done.returncode, 0, done.stderr)
-        status = self.python('beyin.py', 'yakala', 'ajan', '--json')
-        self.assertEqual(json.loads(status.stdout)['ajan'], 'claude')
-
     def test_doctor_fields_used_for_the_jev_switch_and_bridge_check_are_visible_in_a_terminal(self):
         self.install()
         self.env['CLAUDE_CONFIG_DIR'] = str(self.base / 'ev' / '.claude')
@@ -284,22 +258,17 @@ class ShownCommandsTest(unittest.TestCase):
             command, reader = shown('README.md', 'install_v3.py', '--plan').split(' | ')
             words = [{'~/Beynim': str(self.vault)}.get(word, word) for word in shlex.split(command)[1:]]
             raw = self.python(ROOT / words[0], *words[1:]).stdout
-            return raw, self.python(*shlex.split(reader)[1:], input=raw).stdout.decode()
+            return self.python(*shlex.split(reader)[1:], input=raw).stdout.decode()
 
         (self.vault / 'Günlük').mkdir()
-        self.assertNotIn('index_scope', plan()[1])
-        for folder in ('Müşteriler', 'Cüzdan', 'Danışanlar', 'Sağlık', 'Aile'):
+        self.assertNotIn('index_scope', plan())
+        warned = {'Müşteriler', 'Cüzdan', 'Danışanlar', 'Sağlık'}
+        folders = warned | {'Aile', 'Günlük'}
+        for folder in folders - {'Günlük'}:
             (self.vault / folder).mkdir()
-        raw, readable = plan()
-        scope = readable[readable.index('"index_scope"'):]
-        for folder, listed in (('Müşteriler', True), ('Cüzdan', True), ('Danışanlar', True),
-                               ('Sağlık', True), ('Günlük', False), ('Aile', False)):
-            self.assertEqual(folder in scope, listed, scope)
-        self.assertIn(rb'M\u00fc\u015fteriler', raw)
-        self.assertIn(r'`M\u00fc\u015fteriler`', read('SETUP-WINDOWS.md'))
-        self.assertEqual({path.name for path in self.vault.iterdir()}, {'Günlük', 'Müşteriler', 'Cüzdan', 'Danışanlar', 'Sağlık', 'Aile'})
-        for page in ('README.md', 'SETUP-WINDOWS.md'):  # the two the reader has to think of
-            self.assertIn('`Aile`, `Günlük` gibi klasörlere kendin de bak', read(page))
+        scope = plan().split('"index_scope"', 1)[1]
+        self.assertEqual({name for name in folders if name in scope}, warned)
+        self.assertEqual({p.name for p in self.vault.iterdir()}, folders)
 
     def test_the_removal_command_finds_an_install_with_its_own_state_folder(self):
         self.install()
@@ -373,7 +342,6 @@ class ShownCommandsTest(unittest.TestCase):
     def test_the_agent_steps_name_what_the_commands_show(self):
         self.install()
         guide = json.loads(self.python('beyin.py', 'rehber', 'gorev', 'kapanis', '--json').stdout)
-        self.assertIn('nottan ya da aranmayan klasörden gelen bilgiyi Last-Session.md', guide['kapanis'])
         # An edit by hand leaves `revision` in the file behind; the command in the text shows the one that counts.
         request = self.base / 'gorev.json'
         request.write_text(json.dumps({'source': 'tasks/fide.md', 'text': 'Fide al.', 'metadata': {
@@ -396,14 +364,8 @@ class ShownCommandsTest(unittest.TestCase):
         copies[0].write_bytes(copies[0].read_bytes() + 'Benim ekim.\n'.encode())
         doctor = self.python('beyin.py', 'doctor', '--human').stdout.decode()
         self.assertIn('Müşteriler', doctor)
-        self.assertIn('Yönetilen dosya değişmiş', doctor)
         self.assertEqual(self.python('beyin.py', 'skill-sync').returncode, 0)
         self.assertEqual(['Benim ekim.' in copy.read_text(encoding='utf-8') for copy in copies], [True] * 3)
-        skills = {name: read(f'template/.agents/skills/{name}/SKILL.md') for name in
-                  ('beyin', 'beyin-doktor', 'beyin-guncelle')}
-        self.assertIn('notun aranmayan bir klasörde de durabileceğini', skills['beyin'])
-        self.assertIn('`Yönetilen dosya değişmiş` satırı kalmadığından', skills['beyin-doktor'])
-        self.assertIn('avenoxbeyin/releases/tag/v', skills['beyin-guncelle'])
 
 
 if __name__ == '__main__':

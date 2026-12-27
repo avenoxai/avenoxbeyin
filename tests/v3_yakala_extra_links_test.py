@@ -3,11 +3,9 @@ import json
 from pathlib import Path
 import re
 import tempfile
-import unittest
 from unittest.mock import patch
 
 from v3_yakala_helpers import NO_TOOLS, YakalaCase, offline_completeness, yakala
-
 
 class LocalExtraLinkTest(YakalaCase):
     """#486: a local or private extra address never cancels the capture; it keeps the card private."""
@@ -26,11 +24,9 @@ class LocalExtraLinkTest(YakalaCase):
         self.assertEqual(card['meta']['ek_urller_yerel'], local)
         self.assertIn('## Yerel ağ bağlantıları\n\n' + yakala.LOCAL_LINKS_NOTE, card['body'])
         fetched = []
-
         def fetch(url, *args, **kwargs):
             fetched.append(url)
             return 'Acik makale metni. ' * 20
-        # The completeness check makes its own request after the stand-in extractor.
         with offline_completeness(self, 'https://example.com/makale', 'Acik makale metni. ' * 20), \
                 patch.object(yakala, '_safe_network_url', side_effect=lambda url: url), \
                 patch.object(yakala, 'via_defuddle', side_effect=fetch), \
@@ -41,7 +37,6 @@ class LocalExtraLinkTest(YakalaCase):
         self.assertIn('`ek_urller_yerel`', yakala.SKILL_MD)
 
     def test_private_card_stays_out_of_shared_retrieval(self):
-        """The privacy promise on real index rows: the card with a local link is found only privately."""
         import beyin_v3_sync as sync
         saved = yakala.capture(self.vault, url='https://example.com/makale', why='Yerel ag kanaryasi sentetik',
                                extra_urls=['http://192.168.1.20/wiki/Sayfa'])
@@ -83,8 +78,6 @@ class LocalExtraLinkTest(YakalaCase):
         self.assertNotIn('ek_urller', entry)  # a mapping is no list of addresses: nothing is handed on
 
     def test_a_hand_edited_local_value_leaves_the_public_list(self):
-        """A local address typed into `ek_urller` by hand moves to `ek_urller_yerel` on the next capture:
-        3.12.0 (after a rollback) hands every `ek_urller` value to the agent as a link to open."""
         for extra in ([], ['http://10.0.0.1/x']):
             with self.subTest(extra=extra):
                 vault = self.new_vault()
@@ -103,7 +96,6 @@ class LocalExtraLinkTest(YakalaCase):
                 self.assertIn('ikinci', card['body'])
 
     def test_a_broken_url_field_fails_only_its_own_card(self):
-        """No address, or one that urlparse rejects: the card fails alone, the queue and new captures go on."""
         for bad in (['https://example.com/a'], 'http://[oops', 'http://[example.com]/'):
             with self.subTest(url=bad):
                 vault = self.new_vault()
@@ -125,10 +117,7 @@ class LocalExtraLinkTest(YakalaCase):
                 yakala.capture(self.vault, url=url, extra_urls=['https://example.org/a'])
         self.assertEqual(yakala.cards(self.vault), [])
 
-
 class BlockListCardTest(YakalaCase):
-    """Obsidian saves a card's list properties as `- item` lines; no reader or rewrite may drop them."""
-
     ITEMS = {
         'indented': '  - {}\n',
         'unindented': '- {}\n',
@@ -171,8 +160,7 @@ class BlockListCardTest(YakalaCase):
                 self.assertEqual(meta['ek_urller'], public + ['https://example.org/yeni'])
                 self.assertEqual(meta['ek_urller_yerel'], local + ['http://10.0.0.7/yeni'])
                 self.assertEqual(meta['ekli_dosyalar'][:1], stored['ekli_dosyalar'])
-                self.assertEqual(len(meta['ekli_dosyalar']), 2)
-                self.assertEqual(meta['yakalama_idleri'], ['a' * 32, 'b' * 32])
+                self.assertEqual((len(meta['ekli_dosyalar']), meta['yakalama_idleri']), (2, ['a' * 32, 'b' * 32]))
                 self.assertEqual(body.count('## Ek bağlantılar'), 1)
                 again = yakala.capture(vault, url='https://example.com/sayfa', capture_id='a' * 32)
                 self.assertEqual(again['status'], 'ayni_yakalama')
@@ -192,7 +180,6 @@ class BlockListCardTest(YakalaCase):
                       '- https://example.org/c\n\nİkisini cuma günü karşılaştır.\n\n', body)
         self.assertIn('## ' + yakala.LOCAL_LINKS + '\n\n' + yakala.LOCAL_LINKS_NOTE +
                       '\n\n- http://10.0.0.1/x\n- http://10.0.0.2/y\n\nParolası Ayşe’de.\n', body)
-        # The last local link taken out of the list by hand: its line goes, the sentence below it stays.
         meta, body = yakala.read_card(path)
         body = yakala._update_links(body, yakala.LOCAL_LINKS, [], meta['ek_urller_yerel'])
         self.assertIn('## ' + yakala.LOCAL_LINKS + '\n\nParolası Ayşe’de.\n', body)
@@ -264,7 +251,3 @@ class BlockListCardTest(YakalaCase):
             with self.subTest(front=front):
                 path.write_text('---\n' + front + '\n---\n\n- govde\n', encoding='utf-8')
                 self.assertEqual(yakala.read_card(path), (expected, '- govde\n'))
-
-
-if __name__ == '__main__':
-    unittest.main()

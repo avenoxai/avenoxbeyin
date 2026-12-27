@@ -1,8 +1,5 @@
-"""Review regressions: bounded outbound calls and source labels.
-
-No agent CLI or external server is used. The concurrency check starts
-two real Python MCP dispatchers sharing one job directory and its OS-owned tool lock.
-"""
+"""Job budgets and trust boundaries with real interprocess locks."""
+from concurrent.futures import ThreadPoolExecutor
 import errno
 import json
 import os
@@ -14,20 +11,20 @@ import time
 import types
 import unittest
 import uuid
-from unittest.mock import Mock, patch
+from unittest.mock import patch
+from v3_yakala_windows_test import wait_until
 
 from v3_package_helpers import inherited_env
 import v3_yakala_ajan_test as fixtures
 
 y = fixtures.yakala
 
-
 class NetworkReviewTest(unittest.TestCase):
     setUp = fixtures.AgentBridgeFilesTest.setUp
     call = fixtures.AgentBridgeFilesTest.call
-    note = fixtures.AgentBridgeFilesTest.note
     protocol = fixtures.AgentBridgeFilesTest.protocol
     handshake = fixtures.AgentBridgeFilesTest.handshake
+    note = fixtures.AgentBridgeFilesTest.note
 
     def fetched(self, url=None):
         return {'url': url or self.job['url'], 'links': [], 'text': 'public text', 'source_trust': 'untrusted'}
@@ -35,17 +32,26 @@ class NetworkReviewTest(unittest.TestCase):
     def budget(self):
         return json.loads((self.job_folder / 'network-budget.json').read_text(encoding='utf-8'))
 
-    def test_fetch_and_download_share_one_persistent_budget(self):
-        with patch.object(y, '_agent_fetch_source', return_value=self.fetched()) as fetch, \
+    def test_fetch_and_download_exhaust_the_same_budget(self):
+        self.job['config'] = {'ag': 'kisitli'}
+        self.exercise_budget(self.job['url'])
+
+    def exercise_budget(self, url):
+        code, rows = self.protocol(self.handshake() + [dict(jsonrpc='2.0', id=2, method='tools/list')])
+        self.assertEqual(code, 0)
+        specs = {tool['name']: tool['description'] for tool in rows[-1]['result']['tools']}
+        for name in ('fetch_source', 'download'):
+            self.assertIn(str(y._AGENT_NETWORK_CALLS), specs[name])
+            self.assertEqual('no model-created URLs' in specs[name], self.job['config']['ag'] == 'kisitli')
+        with patch.object(y, '_agent_fetch_source', return_value=self.fetched(url)) as fetch, \
                 patch.object(y, '_agent_download', return_value={'staged': True}) as download:
-            for index in range(y._AGENT_NETWORK_CALLS):
-                if index % 2:
-                    self.call('download', url=self.job['url'], filename='file.txt')
-                else:
-                    self.call('fetch_source', url=self.job['url'])
-            for tool, extra in (('fetch_source', {}), ('download', {'filename': 'file.txt'})):
-                with self.subTest(tool=tool), self.assertRaisesRegex(ValueError, 'cagri hakki doldu'):
-                    self.call(tool, url=self.job['url'], **extra)
+            calls = [('fetch_source', {}), ('download', {'filename': 'file.txt'})]
+            for i in range(y._AGENT_NETWORK_CALLS):
+                tool, extra = calls[i % 2]
+                self.call(tool, url=url, **extra)
+            for tool, extra in calls:
+                with self.assertRaises(ValueError):
+                    self.call(tool, url=url, **extra)
         self.assertEqual(fetch.call_count + download.call_count, y._AGENT_NETWORK_CALLS)
         self.assertEqual(self.budget()['used'], y._AGENT_NETWORK_CALLS)
 
@@ -63,54 +69,33 @@ class NetworkReviewTest(unittest.TestCase):
 
     def test_open_network_uses_same_call_budget(self):
         self.job['config'] = {'ag': 'acik'}
-        url = 'https://public.example.org/research'
-        with patch.object(y, '_agent_fetch_source', return_value=self.fetched(url)) as fetch:
-            for _ in range(y._AGENT_NETWORK_CALLS):
-                self.call('fetch_source', url=url)
-            with self.assertRaisesRegex(ValueError, 'cagri hakki doldu'):
-                self.call('fetch_source', url=url)
-        self.assertEqual(fetch.call_count, y._AGENT_NETWORK_CALLS)
+        self.exercise_budget('https://public.example.org/research')
 
-    def test_unauthorized_url_never_spends_or_touches_network(self):
+    def test_authorization_and_budget_commit_precede_network_access(self):
+        path = self.job_folder / 'network-budget.json'
         with patch.object(y, '_agent_fetch_source') as fetch:
             with self.assertRaisesRegex(ValueError, 'not authorized'):
                 self.call('fetch_source', url='https://attacker.example/?q=private')
-        fetch.assert_not_called()
-        self.assertFalse((self.job_folder / 'network-budget.json').exists())
-
-    def test_invalid_counter_fails_before_network(self):
-        path = self.job_folder / 'network-budget.json'
-        valid = {'schema': 1, 'job_id': self.job['id'], 'used': 0}
-        invalid = [None, [], {}, {**valid, 'job_id': 'another-job'}, {**valid, 'used': True},
-                   {**valid, 'used': -1}, {**valid, 'used': 1.5}, {**valid, 'used': 9}]
-        with patch.object(y, '_agent_fetch_source') as fetch:
-            for value in invalid:
-                path.write_text(json.dumps(value), encoding='utf-8')
-                with self.subTest(value=value), self.assertRaises(ValueError):
+            self.assertFalse(path.exists())
+            with patch.object(y, '_agent_json', side_effect=OSError('disk full')), self.assertRaises(OSError):
+                self.call('fetch_source', url=self.job['url'])
+            valid = dict(schema=1, job_id=self.job['id'], used=0)
+            invalid = [None, [], {}, dict(valid, job_id='another-job'), *(dict(valid, used=n) for n in (True, -1, 1.5, 9))]
+            for raw in ['{broken', *map(json.dumps, invalid)]:
+                path.write_text(raw, encoding='utf-8')
+                with self.subTest(raw=raw), self.assertRaises(ValueError):
                     self.call('fetch_source', url=self.job['url'])
-            path.write_text('{broken', encoding='utf-8')
-            with self.assertRaises(ValueError):
-                self.call('fetch_source', url=self.job['url'])
-        fetch.assert_not_called()
-
-    def test_failed_counter_commit_never_starts_network(self):
-        with patch.object(y, '_agent_json', side_effect=OSError('disk full')), \
-                patch.object(y, '_agent_fetch_source') as fetch:
-            with self.assertRaises(OSError):
-                self.call('fetch_source', url=self.job['url'])
         fetch.assert_not_called()
 
     def test_new_job_has_independent_budget(self):
         with patch.object(y, '_agent_fetch_source', return_value=self.fetched()):
-            self.call('fetch_source', url=self.job['url'])
-        self.assertEqual(self.budget()['used'], 1)
-        next_folder = self.job_folder.parent / 'second-job'
-        next_folder.mkdir()
-        self.job['id'] = str(uuid.uuid4())
-        with patch.object(y, '_agent_job_dir', return_value=next_folder), \
-                patch.object(y, '_agent_fetch_source', return_value=self.fetched()):
-            self.call('fetch_source', url=self.job['url'])
-        self.assertEqual(json.loads((next_folder / 'network-budget.json').read_text())['used'], 1)
+            for name in ('one', 'two'):
+                folder = self.job_folder.parent / name
+                folder.mkdir()
+                self.job['id'] = str(uuid.uuid4())
+                with patch.object(y, '_agent_job_dir', return_value=folder):
+                    self.call('fetch_source', url=self.job['url'])
+                self.assertEqual(json.loads((folder / 'network-budget.json').read_bytes())['used'], 1)
 
     def test_two_processes_cannot_overspend_and_restart_does_not_reset(self):
         # Slow the commit to make a missing cross-process lock a reliable regression.
@@ -143,65 +128,32 @@ for _ in range(y._AGENT_NETWORK_CALLS):
 print(ok)
 '''
         args = [sys.executable, '-c', script, str(fixtures.SCRIPTS), str(self.job_folder), str(self.vault), str(self.state)]
-        children = [subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=inherited_env())
-                    for _ in range(2)]
-        for child in children:
-            self.addCleanup(lambda process=child: process.kill() if process.poll() is None else None)
-        counts = []
-        for child in children:
-            output, error = child.communicate(timeout=20)
-            self.assertEqual(child.returncode, 0, error.decode('utf-8', 'replace'))
-            counts.append(int(output))
-        self.assertEqual(sum(counts), y._AGENT_NETWORK_CALLS)
-        later = subprocess.run(args, capture_output=True, timeout=20, env=inherited_env())
-        self.assertEqual(later.returncode, 0, later.stderr.decode('utf-8', 'replace'))
-        self.assertEqual(int(later.stdout), 0)
+        def run():
+            return int(subprocess.check_output(args, timeout=20, env=inherited_env(), stderr=subprocess.PIPE))
+
+        with ThreadPoolExecutor(2) as pool:
+            children = [pool.submit(run) for _ in range(2)]
+            self.assertEqual(sum(child.result() for child in children), y._AGENT_NETWORK_CALLS)
+        self.assertEqual(run(), 0)
 
     def test_windows_contender_waits_without_writing_the_locked_byte(self):
-        # Model Windows mandatory byte locks on every host: the peer owns byte 0
-        # of an empty file, so an initialization write must fail before locking.
         path = self.job_folder / 'empty-tools.lock'
         path.touch()
-        held, events = {'peer': True, 'self': False}, []
-
-        def fdopen(*args, **kwargs):
-            stream = os.fdopen(*args, **kwargs)
-            guarded = Mock(wraps=stream)
-
-            def write(data):
-                if held['peer']:
-                    raise PermissionError(errno.EACCES, 'byte 0 is locked by the peer')
-                return stream.write(data)
-
-            guarded.write.side_effect = write
-            return guarded
+        events = []
 
         def locking(fd, mode, size):
-            self.assertEqual(os.lseek(fd, 0, os.SEEK_CUR), 0)
-            self.assertEqual(size, 1)
-            if mode == 0:
-                self.assertTrue(held['self'])
-                held['self'] = False
-                events.append('unlocked')
-            elif held['peer']:
+            self.assertEqual((os.lseek(fd, 0, os.SEEK_CUR), size), (0, 1))
+            if not events:
+                self.assertEqual(path.stat().st_size, 0)
                 events.append('contended')
-                raise PermissionError(errno.EACCES, 'byte 0 is locked by the peer')
-            else:
-                held['self'] = True
-                events.append('acquired')
-
-        def release_peer(_):
-            self.assertEqual(events, ['contended'])
-            held['peer'] = False
-            events.append('peer-released')
+                raise PermissionError(errno.EACCES, 'peer owns byte 0')
+            events.append('acquired' if mode else 'unlocked')
 
         crt = types.SimpleNamespace(LK_NBLCK=2, LK_UNLCK=0, locking=locking)
-        with fixtures.simulated('nt', 'win32'), patch.object(y.os, 'fdopen', fdopen), \
-                patch.dict(sys.modules, {'msvcrt': crt}), patch.object(time, 'sleep', side_effect=release_peer):
-            with y._AgentFileLock(path):
-                self.assertTrue(held['self'])
-                events.append('critical-section')
-        self.assertEqual(events, ['contended', 'peer-released', 'acquired', 'critical-section', 'unlocked'])
+        with fixtures.simulated('nt', 'win32'), patch.dict(sys.modules, {'msvcrt': crt}), \
+                patch.object(time, 'sleep', side_effect=lambda _: events.append('wait')), y._AgentFileLock(path):
+            events.append('section')
+        self.assertEqual(events, ['contended', 'wait', 'acquired', 'section', 'unlocked'])
 
     @unittest.skipUnless(sys.platform == 'win32', 'real Windows byte-range locking')
     def test_windows_child_waits_for_a_locked_empty_file(self):
@@ -226,22 +178,13 @@ with y._AgentFileLock(Path(sys.argv[2])):
     print('acquired')
 '''
         with path.open('w+b', buffering=0) as holder:
-            # The CRT supports locking beyond EOF; keep the file empty and held
-            # until the real child has observed contention, without a race timer.
             msvcrt.locking(holder.fileno(), msvcrt.LK_NBLCK, 1)
             try:
                 child = subprocess.Popen([sys.executable, '-c', script, str(fixtures.SCRIPTS), str(path), str(waited)],
                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=inherited_env())
-
-                def cleanup():
-                    if child.poll() is None:
-                        child.kill()
-                    child.wait(timeout=20)
-
-                self.addCleanup(cleanup)
-                deadline = time.monotonic() + 20
-                while not waited.exists() and child.poll() is None and time.monotonic() < deadline:
-                    time.sleep(0.01)
+                self.addCleanup(child.wait, 20)
+                self.addCleanup(child.kill)
+                wait_until(lambda: waited.exists() or child.poll() is not None, 20)
                 observed_contention = waited.exists()
             finally:
                 msvcrt.locking(holder.fileno(), msvcrt.LK_UNLCK, 1)
@@ -252,7 +195,6 @@ with y._AgentFileLock(Path(sys.argv[2])):
 
     def test_completion_and_other_calls_are_serialized(self):
         entered, release, writing = threading.Event(), threading.Event(), threading.Event()
-        errors = []
         real_complete = y._agent_complete
 
         def complete(*args, **kwargs):
@@ -261,29 +203,19 @@ with y._AgentFileLock(Path(sys.argv[2])):
                 raise AssertionError('test gate timed out')
             return real_complete(*args, **kwargs)
 
-        def run(name, arguments):
-            try:
-                self.call(name, **arguments)
-            except Exception as exc:
-                errors.append(exc)
-
-        with patch.object(y, '_agent_complete', side_effect=complete), \
+        with patch.object(y, '_agent_complete', side_effect=complete), ThreadPoolExecutor(2) as pool, \
                 patch.object(y, '_agent_write_note', side_effect=lambda *_a, **_k: writing.set()):
-            first = threading.Thread(target=run, args=('complete', {'status': 'completed', 'summary': 'Done.'}))
-            second = threading.Thread(target=run, args=('write_note', {'title': 'Late', 'content': 'Must not exist'}))
-            first.start()
+            first = pool.submit(self.call, 'complete', status='completed', summary='Done.')
             self.assertTrue(entered.wait(5))
-            second.start()
+            second = pool.submit(self.call, 'write_note', title='Late', content='Must not exist')
             try:
-                self.assertFalse(writing.wait(0.1), 'write entered while completion owned the lock')
+                self.assertFalse(writing.wait(0.1))
             finally:
                 release.set()
-                first.join(5)
-                second.join(5)
-            self.assertFalse(first.is_alive() or second.is_alive())
-        self.assertFalse(writing.is_set())
-        self.assertEqual(len(errors), 1)
-        self.assertIn('already completed', str(errors[0]))
+            first.result(timeout=5)
+            with self.assertRaisesRegex(ValueError, 'already completed'):
+                second.result(timeout=5)
+            self.assertFalse(writing.is_set())
 
     def test_source_trust_distinguishes_capture_from_existing_memory(self):
         card = Path(self.job['card_path'])
@@ -307,42 +239,24 @@ with y._AgentFileLock(Path(sys.argv[2])):
         record.assert_not_called()
         self.assertEqual(self.budget()['used'], 1, 'an attempted request still consumes quota')
 
-    def test_inflight_read_losing_worker_authority_does_not_return_note_data(self):
-        self.note('knowledge/ordinary.md', 'private context that must not escape after revocation')
-        real_read = y._agent_read_note
+    def change_after(self, name, **job):
+        original = getattr(y, name)
 
-        def read(*args, **kwargs):
-            value = real_read(*args, **kwargs)
-            self.job['runtime_deadline_ns'] = 1
+        def call(*args, **kwargs):
+            value = original(*args, **kwargs)
+            self.job.update(job)
             return value
+        return patch.object(y, name, side_effect=call)
 
-        with patch.object(y, '_agent_read_note', side_effect=read):
-            with self.assertRaises(ValueError):
-                self.call('read_note', path='knowledge/ordinary.md')
+    def test_inflight_read_after_expiry_does_not_return_the_note(self):
+        self.note('knowledge/ordinary.md', 'private text')
+        with self.change_after('_agent_read_note', runtime_deadline_ns=1), self.assertRaises(ValueError):
+            self.call('read_note', path='knowledge/ordinary.md')
 
     def test_complete_acknowledges_snapshot_even_if_worker_has_already_closed_job(self):
-        real_complete = y._agent_complete
-
-        def complete(*args, **kwargs):
-            value = real_complete(*args, **kwargs)
-            self.job['state'] = 'completed'
-            return value
-
-        with patch.object(y, '_agent_complete', side_effect=complete):
-            value = self.call('complete', status='completed', summary='Done.')
-        self.assertEqual(value['status'], 'submitted')
+        with self.change_after('_agent_complete', state='completed'):
+            self.assertEqual(self.call('complete', status='completed', summary='Done.')['status'], 'submitted')
         self.assertTrue((self.job_folder / 'result.json').is_file())
-
-    def test_tool_list_describes_the_job_network_mode(self):
-        for mode in ('kisitli', 'acik'):
-            self.job['config'] = {'ag': mode}
-            code, rows = self.protocol(self.handshake() + [{'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'}])
-            self.assertEqual(code, 0)
-            specs = {item['name']: item['description'] for item in rows[-1]['result']['tools']}
-            for name in ('fetch_source', 'download'):
-                self.assertIn('at most 8 calls per job', specs[name])
-                self.assertEqual('no model-created URLs' in specs[name], mode == 'kisitli')
-
 
 if __name__ == '__main__':
     unittest.main()

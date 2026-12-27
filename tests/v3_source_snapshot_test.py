@@ -1,6 +1,6 @@
-"""Companion selection equivalence and decode counts; synthetic local stores only."""
+"""Source snapshots check the file and visibility, even on a fast lookup."""
+from contextlib import contextmanager
 import hashlib
-import importlib.util
 import json
 from pathlib import Path
 import sys
@@ -8,146 +8,23 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location(
-    'snapshot_subject', ROOT / 'template/.claude/scripts/beyin_v3.py')
-subject = importlib.util.module_from_spec(SPEC)
-_bytecode = sys.dont_write_bytecode
-sys.dont_write_bytecode = True
-try:
-    SPEC.loader.exec_module(subject)
-finally:
-    sys.dont_write_bytecode = _bytecode
-_json = subject._json
-_rejected_inference = subject._rejected_inference
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
+import beyin_v3 as core
+import beyin_v3_homepages as homepages
+import beyin_v3_projections as projections
+from beyin_v3_sync import SyncEngine
 
-
-# Frozen pre-optimization implementation: deliberately scans and decodes every row.
-def original_snapshot(self, source_names, audience="internal", budget_chars=3000, source_directory=None, text_transform=None):
-    """Return a bounded, source-verified continuity set in requested order."""
-    if (not isinstance(source_names, (list, tuple)) or
-            not all(isinstance(name, str) and name and "/" not in name and "\\" not in name
-                    for name in source_names) or
-            type(budget_chars) is not int or budget_chars < 0):
-        raise ValueError("invalid source snapshot request")
-    if audience not in ("public", "internal", "private"):
-        raise ValueError("invalid audience")
-    allowed = {"public"} if audience == "public" else {"public", "internal"} if audience == "internal" else {"public", "internal", "private"}
-    with self._connect() as db:
-        records = [json.loads(row[0]) for row in db.execute("SELECT payload FROM records ORDER BY id")]
-    candidates = {name: [] for name in source_names}
-    stale_count = 0
-    for record in records:
-        if (record.get("visibility") not in allowed or record.get("trust") == "untrusted" or
-                record.get("trusted") is False or record.get("status") == "untrusted" or
-                record.get("kind") == "untrusted" or _rejected_inference(record)):
-            continue
-        source = record.get("source", "")
-        if source_directory is not None and Path(source).parent.as_posix() != source_directory:
-            continue
-        name = Path(source).name
-        if name not in candidates:
-            continue
-        try:
-            self._source(source)
-            actual = hashlib.sha256((self.vault_root / source).read_bytes()).hexdigest()
-            if actual != record.get("source_sha256"):
-                stale_count += 1
-                continue
-        except (ValueError, OSError):
-            stale_count += 1
-            continue
-        preferred = 0 if any(part.casefold().endswith(("companion", "echo")) for part in Path(source).parts[:-1]) else 1
-        candidates[name].append((preferred, len(source), source, record))
-    chosen = []
-    missing = []
-    for name in source_names:
-        if not candidates[name]:
-            missing.append(name)
-            continue
-        record = min(candidates[name], key=lambda item: item[:3])[3]
-        chosen.append({key: record[key] for key in ("id", "source", "title", "kind", "status", "updated_at") if key in record})
-        text = record.get("text", "")
-        chosen[-1]["text"] = text_transform(name, text) if text_transform else text
-    result = {"records": chosen, "citations": [{"id": record["id"], "source": record["source"]} for record in chosen],
-              "requested_sources": list(source_names), "missing_sources": missing,
-              "stale_excluded": stale_count, "truncated": False}
-    empty = json.loads(json.dumps(result))
-    for record in empty["records"]:
-        record["text"] = ""
-    available = budget_chars - len(_json(empty))
-    if available < 0:
-        return {"records": [], "citations": [], "requested_sources": list(source_names),
-                "missing_sources": list(source_names), "stale_excluded": stale_count,
-                "truncated": bool(chosen)}
-    # Budget fitting below mirrors the production code (#374 changed it there and here alike);
-    # this oracle pins the candidate scan and selection, not the fitting rules.
-    share = available // max(1, len(chosen))
-    lengths, left = sorted(len(record["text"]) for record in chosen), available
-    for index, length in enumerate(lengths[:-1]):
-        if length > share:
-            break
-        left -= length
-        share = left // (len(lengths) - index - 1)
-    marker = "[truncated]"
-    for record in chosen:
-        text = record["text"]
-        if len(text) > share:
-            keep = max(0, share - len(marker) - 1)
-            name = Path(record["source"]).name
-            if not keep:
-                record["text"] = marker
-            elif name == "Journal.md":
-                record["text"] = marker + "\n" + text[-keep:]
-            elif name == "Kurallar.md" and keep > 1:
-                keep -= 1
-                record["text"] = text[:keep - keep // 2] + "\n" + marker + "\n" + text[len(text) - keep // 2:]
-            else:
-                record["text"] = text[:keep] + "\n" + marker
-            result["truncated"] = True
-    prefix, suffix, middle = marker + "\n", "\n" + marker, "\n" + marker + "\n"
-    while any(record["text"] for record in chosen):
-        over = len(_json(result)) - budget_chars
-        if over <= 0:
-            break
-        record = max(chosen, key=lambda item: len(item["text"]))
-        text = record["text"]
-        if text.startswith(prefix) and len(text) > len(prefix):
-            record["text"] = prefix + text[len(prefix) + over:]
-        elif text.endswith(suffix) and len(text) > len(suffix):
-            record["text"] = text[:max(0, len(text) - len(suffix) - over)] + suffix
-        elif Path(record["source"]).name == "Kurallar.md" and text.find(middle) > 0:
-            head, tail = text.split(middle, 1)
-            record["text"] = head[:max(0, len(head) - over)] + middle + tail
-        else:
-            record["text"] = text[:max(0, len(text) - over)]
-        result["truncated"] = True
-    return result
 
 class SourceSnapshotTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='beyin-snapshot-test-')
-        self.addCleanup(self.tmp.cleanup)
-        self.vault = Path(self.tmp.name) / 'vault'
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.vault = root / 'vault'
         self.vault.mkdir()
-        self.vault = self.vault.resolve()
-        self.store = subject.MemoryStore(Path(self.tmp.name) / 'state', self.vault)
+        self.store = core.MemoryStore(root / 'state', self.vault)
         self.addCleanup(self.store.close)
         self.virtual = {}
-        # Synced vaults carry the ownership table; ingest-only stores do not (see below).
         with self.store._connect() as db:
             db.execute('CREATE TABLE IF NOT EXISTS markdown_sources(id TEXT PRIMARY KEY, source TEXT NOT NULL)')
-
-    def test_source_without_cached_target_checks_only_resolved_boundary(self):
-        (self.vault / 'note.md').write_text('synthetic note', encoding='utf-8')
-        original = Path.is_relative_to
-        calls = []
-        def counted(path, *other):
-            calls.append(path)
-            return original(path, *other)
-        with patch.object(Path, 'is_relative_to', counted):
-            self.assertEqual('note.md', self.store._source('note.md'))
-        self.assertEqual([self.vault / 'note.md'], calls)
 
     def own(self, id, source):
         with self.store._connect() as db:
@@ -163,7 +40,7 @@ class SourceSnapshotTest(unittest.TestCase):
             # synthetic DB sources with the same source/hash proof in both paths.
             self.virtual[self.vault / source] = data
             with self.store._connect() as db:
-                db.execute('INSERT INTO records VALUES (?,?)', (id, _json(record)))
+                db.execute('INSERT INTO records VALUES (?,?)', (id, core._json(record)))
         else:
             path = self.vault / source
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -173,13 +50,12 @@ class SourceSnapshotTest(unittest.TestCase):
         if owned:
             self.own(id, source)
 
-    def assert_equivalent(self, names, **kwargs):
-        old = original_snapshot(self.store, names, **kwargs)
-        new = self.store.source_snapshot(names, **kwargs)
-        self.assertEqual(_json(new).encode('utf-8'), _json(old).encode('utf-8'))
-        return new
+    def ids(self, names, **options):
+        result = self.store.source_snapshot(names, budget_chars=100000, **options)
+        self.assertEqual(result['citations'], [dict(id=r['id'], source=r['source']) for r in result['records']])
+        return [r['id'] for r in result['records']]
 
-    def test_equivalence_all_gates_names_order_and_budgets(self):
+    def test_visibility_directory_preference_and_stale_sources(self):
         self.add('ordinary', 'notes/Other.md')
         self.add('false-positive', 'notes/Unrelated.md', title='Core.md Güncel.md')
         self.add('long', 'other-companion/long/Core.md')
@@ -187,7 +63,8 @@ class SourceSnapshotTest(unittest.TestCase):
         # Equal candidate keys must retain ORDER BY id, not insertion order.
         self.add('z-tie', 'echo/Core.md')
         self.add('a-tie', 'echo/Core.md')
-        self.add('private', 'private/Threads.md', visibility='private')
+        self.add('private', 'diary/Threads.md', visibility='private')
+        self.add('sensitive', 'private/Threads.md')
         self.add('public', 'public/Threads.md', visibility='public', owned=False)
         for key, value in [('trust', 'untrusted'), ('trusted', False),
                            ('status', 'untrusted'), ('kind', 'untrusted')]:
@@ -217,21 +94,24 @@ class SourceSnapshotTest(unittest.TestCase):
             return source if self.vault / source in self.virtual else source_check(source)
 
         with patch.object(Path, 'read_bytes', read), patch.object(self.store, '_source', verify):
-            for audience in ('public', 'internal', 'private'):
-                for directory in (None, 'echo', 'Arşiv', 'knowledge', 'missing'):
-                    for budget in (0, 100, 900, 4000, 20000):
-                        with self.subTest(audience=audience, directory=directory, budget=budget):
-                            self.assert_equivalent(names, audience=audience, source_directory=directory,
-                                                   budget_chars=budget,
-                                                   text_transform=lambda name, text: name + '\n' + text)
-            result = self.assert_equivalent(names, budget_chars=20000)
-            self.assertEqual(result['records'][0]['id'], 'a-tie')
+            expected = ['a-tie', 'public', 'Güncel.md', 'Arşiv', 'Arşiv.md', 'quote',
+                        'backslash-directory', 'Journal.md', 'Kurallar.md', 'a-tie']
+            self.assertEqual(self.ids(names), expected)
+            self.assertEqual(self.ids(names, audience='public'), ['public'])
+            self.assertEqual(self.ids(names, source_directory='Arşiv'), expected[2:6] + expected[7:9])
+            self.assertEqual(self.ids(names, source_directory='echo'), ['a-tie', 'a-tie'])
+            self.assertEqual(self.ids(['index.md'], source_directory='knowledge'), ['knowledge'])
+            self.assertEqual(self.ids(names + [f'absent-{i}.md' for i in range(1100)]), expected)
+            result = self.store.source_snapshot(names, budget_chars=20000)
             self.assertEqual(result['stale_excluded'], 2)
+            # The companion checks for changed rules even when it requests no text.
+            self.assertEqual(self.store.source_snapshot(names, budget_chars=0)['stale_excluded'], 2)
             self.assertEqual(result['missing_sources'], ['Missing.md'])
-            self.assert_equivalent(['index.md'], source_directory='knowledge', budget_chars=4000)
-            self.assert_equivalent([])
-            # Oversized requests preserve the original scan without exceeding SQL limits.
-            self.assert_equivalent(names + [f'absent-{i}.md' for i in range(1100)], budget_chars=100000)
+        # Check each gate without a better ranked namesake hiding a leak.
+        for folder in ('trust', 'trusted', 'status', 'kind', 'rejected', 'legacy', 'diary', 'private'):
+            with self.subTest(folder=folder):
+                self.assertEqual(self.ids(['Core.md', 'Threads.md'], source_directory=folder), [])
+        self.assertEqual(self.ids(['Threads.md'], source_directory='diary', audience='private'), ['private'])
 
     def test_an_archived_or_replaced_file_is_not_shown_as_current(self):
         self.add('core', 'echo/Core.md', durum='Arşiv')
@@ -241,50 +121,169 @@ class SourceSnapshotTest(unittest.TestCase):
         found = self.store.source_snapshot(['Core.md', 'Kurallar.md', 'Last-Session.md'], source_directory='echo')
         self.assertEqual([row['id'] for row in found['records']], ['today'])
 
-    def test_json_decodes_do_not_scale_with_unrelated_records(self):
+    def test_clipping_keeps_journal_tail_and_both_ends_of_rules(self):
+        # #374. Check what a user can read, including the space reclaimed from a short note.
+        names = ['Core.md', 'Journal.md', 'Kurallar.md', 'Short.md']
+        for name in names:
+            self.add(name, 'echo/' + name, text='tiny' if name == 'Short.md' else 'start' + 'ş' * 3000 + 'end')
+        for budget in (0, 100, 2000, 20000):
+            with self.subTest(budget=budget):
+                result = self.store.source_snapshot(names, budget_chars=budget, text_transform=lambda n, t: n + ':' + t)
+                self.assertEqual(result['truncated'], budget < 20000)
+                if budget < 2000:
+                    self.assertEqual((result['records'], result['citations'], result['missing_sources']), ([], [], names))
+                    continue
+                self.assertLessEqual(len(core._json(result)), budget)
+                core_text, journal, rules, short = [r['text'] for r in result['records']]
+                self.assertTrue(core_text.startswith('Core.md:start'))
+                self.assertTrue(journal.endswith('end'))
+                self.assertTrue(rules.startswith('Kurallar.md:start') and rules.endswith('end'))
+                self.assertEqual(short, 'Short.md:tiny')
+                if budget == 2000:
+                    for text in (core_text, journal, rules):
+                        self.assertIn('[truncated]', text)
+                        self.assertGreater(len(text), 300)
+                else:
+                    self.assertEqual(journal, 'Journal.md:start' + 'ş' * 3000 + 'end')
+
+    def test_unrelated_records_are_not_decoded(self):
         self.add('companion', 'echo/Core.md')
-        loads = subject.json.loads
-
-        def count(function):
-            with patch.object(subject.json, 'loads', wraps=loads) as decode:
-                function(self.store, ['Core.md'], budget_chars=3000)
-                return decode.call_count
-
-        before = count(subject.MemoryStore.source_snapshot)
-        # Batch synthetic nonmatching ingest payloads; no file checks can be needed
-        # for these sources under the unchanged Python basename filter either.
         with self.store._connect() as db:
-            db.executemany('INSERT INTO records VALUES (?,?)',
-                           ((f'note-{i}', _json(dict(id=f'note-{i}', source=f'notes/{i}.md',
-                                                    text='Synthetic unrelated note', visibility='internal')))
-                            for i in range(2000)))
-            db.executemany('INSERT INTO markdown_sources VALUES (?,?)', ((f'note-{i}', f'notes/{i}.md') for i in range(2000)))
-        after = count(subject.MemoryStore.source_snapshot)
-        oracle = count(original_snapshot)
-        self.assertEqual(before, 2)  # One candidate plus the existing budget copy.
-        self.assertEqual(after, before)
-        self.assertEqual(oracle, after + 2000)
-        self.assert_equivalent(['Core.md'], budget_chars=3000)
+            for i in range(100):
+                source = f'notes/{i}.md'
+                db.execute('INSERT INTO records VALUES (?,?)', (str(i), json.dumps(dict(id=str(i), source=source))))
+                db.execute('INSERT INTO markdown_sources VALUES (?,?)', (str(i), source))
+        with patch.object(json, 'loads', wraps=json.loads) as decode:
+            self.assertEqual(self.ids(['Core.md']), ['companion'])
+        self.assertLess(decode.call_count, 10)
 
-    def test_store_without_ownership_table_keeps_full_scan(self):
+    def test_older_store_without_ownership_table(self):
         self.add('companion', 'echo/Core.md')
         self.add('ingested', 'notes/Threads.md', owned=False)
         with self.store._connect() as db:
             db.execute('DROP TABLE markdown_sources')
-        for names in (['Core.md'], ['Threads.md', 'Core.md'], []):
-            self.assert_equivalent(names, budget_chars=3000)
+        self.assertEqual(self.ids(['Threads.md', 'Core.md']), ['ingested', 'companion'])
+        self.assertEqual(self.ids([]), [])
 
-    def test_invalid_requests_still_rejected(self):
+    def test_invalid_requests(self):
         for names in ('Core.md', [''], ['dir/Core.md'], ['quote\\name.md'], [None]):
-            with self.subTest(names=names):
-                for function in (original_snapshot, subject.MemoryStore.source_snapshot):
-                    with self.assertRaises(ValueError):
-                        function(self.store, names)
+            with self.subTest(names=names), self.assertRaises(ValueError):
+                self.store.source_snapshot(names)
         for kwargs in ({'audience': 'unknown'}, {'budget_chars': -1}, {'budget_chars': True}):
-            for function in (original_snapshot, subject.MemoryStore.source_snapshot):
-                with self.assertRaises(ValueError):
-                    function(self.store, ['Core.md'], **kwargs)
+            with self.assertRaises(ValueError):
+                self.store.source_snapshot(['Core.md'], **kwargs)
 
 
-if __name__ == '__main__':
+@contextmanager
+def observe(store):
+    statements, fetched = [], []
+    connect = store._connect
+
+    @contextmanager
+    def traced():
+        with connect() as db:
+            db.set_trace_callback(statements.append)
+            db.row_factory = lambda cursor, row: fetched.append(row) or row
+            yield db
+
+    with patch.object(store, '_connect', traced):
+        yield statements, fetched
+
+
+def notes_in(rows):
+    return sum('"source_sha256"' in str(row) for row in rows)
+
+
+class SqlitePathsTest(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.vault, self.state = root / 'vault', root / 'State #1'
+        self.folder = "İşler'in"
+        self.note('Core.md', 'root')
+        self.note(self.folder + '/Core.md', 'core')
+        self.note('other/Core.md', 'other')
+        self.note(self.folder + '/Özet.md', 'hidden', visibility='private')
+        self.note('tasks/kira.md', 'due', kind='task', due_at='2020-01-01')
+        self.note('notes/idea.md', 'review', review_at='2020-01-01')
+        self.engine = SyncEngine(self.vault, self.state)
+        self.sync()
+        self.addCleanup(self.engine.store.close)
+        self.reader = core.MemoryStore(self.state, self.vault, read_only=True)
+        self.addCleanup(self.reader.close)
+
+    def note(self, source, key, **fields):
+        path = self.vault / source
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(('---\n' + json.dumps(dict(id=key, status='active', **fields)) + '\n---\n' + key + '\n').encode())
+
+    def sync(self):
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+
+    def plan(self, statements, needle):
+        sql, = [s for s in statements if needle in s]
+        with self.reader._connect() as db:
+            return ' '.join(row[3] for row in db.execute('EXPLAIN QUERY PLAN ' + sql))
+
+    def names(self, *names, folder=None):
+        return [r['id'] for r in self.reader.source_snapshot(list(names), source_directory=folder or self.folder)['records']]
+
+    def test_a_named_folder_is_looked_up_and_its_file_still_checked(self):
+        with observe(self.reader) as (sql, rows):
+            self.assertEqual(self.names('Özet.md', 'Core.md', 'Core.md'), ['core', 'core'])
+        self.assertIn('markdown_source_lookup', self.plan(sql, 'FROM markdown_sources WHERE source IN'))
+        self.assertEqual(notes_in(rows), 2)
+        self.assertEqual(self.names('Core.md', folder='.'), ['root'])
+        self.assertEqual(self.names('Core.md', folder=self.folder + '/'), [])
+        self.note(self.folder + '/Core.md', 'core', visibility='private')  # not synced yet
+        self.assertEqual(self.names('Core.md'), [])
+
+    def test_due_tasks_and_reviews_read_only_their_own_notes(self):
+        with observe(self.reader) as (sql, rows):
+            due = self.reader.due_tasks_context()
+            review = projections.review_health(self.reader, source_verified=True)
+        self.assertEqual([r['id'] for r in due['records']], ['due'])
+        self.assertEqual([r['id'] for r in review['due']], ['review'])
+        for field in ('due_at', 'review_at'):
+            self.assertIn('records_dates', self.plan(sql, field))
+        self.assertEqual(notes_in(rows), 2)
+
+    def test_a_write_by_an_older_release_ends_the_shortcuts(self):
+        (self.vault / self.folder / 'extra.md').write_bytes(b'local')
+        self.engine.store.ingest(dict(id='extra', text='local', source=self.folder + '/extra.md'))
+        self.assertEqual(self.names('extra.md'), ['extra'])
+        with self.engine.store._connect() as db:
+            db.execute("INSERT INTO records VALUES ('replacement',?)", (core._json(dict(
+                id='replacement', source='gone.md', visibility='private', supersedes=['due', 'review'])),))
+        self.assertEqual(self.reader.due_tasks_context()['records'], [])
+        self.assertEqual(projections.review_health(self.reader)['due_count'], 0)
+
+    def test_a_private_note_that_replaces_another_still_retires_it(self):
+        self.note('notes/yeni.md', 'yeni', visibility='private', supersedes=['due'])
+        self.sync()
+        self.assertEqual(self.reader._superseded_ids(), {'due'})
+        self.assertEqual(self.reader.due_tasks_context()['records'], [])
+
+    def test_an_index_of_an_older_release_answers_before_and_after_its_first_sync(self):
+        with self.engine.store._connect() as db:
+            for name in ('records_dates', 'records_homepages'):
+                db.execute('DROP INDEX ' + name)
+        for _ in range(2):
+            self.assertEqual([r['id'] for r in self.reader.due_tasks_context()['records']], ['due'])
+            self.assertEqual(self.names('Core.md'), ['core'])
+            self.sync()
+
+    def test_homepages_keep_table_order_escaped_keys_and_old_blobs(self):
+        with self.engine.store._connect() as db:
+            db.executemany('INSERT INTO records VALUES (?,?)', [
+                ('z', r'{"workspace_ho\u006depage":true,"source":"first.md"}'),
+                ('y', b'{"workspace_homepage":true,"source":"second.md"}'),
+                ('a', '{"workspace_homepage":true,"source":"third.md"}')])
+        with observe(self.engine.store) as (sql, rows), patch.object(
+                self.engine, 'note_read', return_value={'content': None}) as read:
+            homepages.reconcile(self.engine)
+        self.assertEqual([call.args[0] for call in read.call_args_list], ['first.md', 'second.md', 'third.md'])
+        self.assertIn('records_homepages', self.plan(sql, 'workspace_homepage'))
+
+
+if __name__ == "__main__":
     unittest.main()

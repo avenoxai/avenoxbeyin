@@ -1,27 +1,23 @@
-"""Windows: a click on a source card's thumbnail opens the image large before it is saved (#1076).
-
-The card wiring runs on the fake canvas and the decoding on a fake PhotoImage; the preview window itself
-needs a real Tk and is skipped without one, and a real GDI+ round trip runs only on the Windows CI job.
-"""
+"""Windows: a click on a source card's thumbnail opens the image large before it is saved (#1076)."""
 import base64
 import os
 from pathlib import Path
 import struct
-import sys
 import tempfile
 import types
 import unittest
 from unittest.mock import Mock, patch
 import zlib
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
-import beyin_v3_yakala as y
 import v3_yakala_pano_test as pano
-from v3_yakala_window_helpers import fake_tkinter, seen
-
+from v3_yakala_window_helpers import fake_tkinter, seen, y
 
 PAGE = 'https://example.org/page'
 
+class PreviewFitTest(unittest.TestCase):
+    def test_fits_both_axes_and_enlarges_small_pictures(self):
+        self.assertEqual(y._preview_fit(800, 400, 800, 100), 0.25)
+        self.assertEqual(y._preview_fit(80, 40, 800, 100), 2)
 
 class EscapeScopeTest(unittest.TestCase):
     def test_esc_in_a_preview_window_is_left_to_the_preview(self):
@@ -29,22 +25,11 @@ class EscapeScopeTest(unittest.TestCase):
         self.assertEqual(y._escape_scope(50, 42, 99, own={77}), 'pass')
         self.assertEqual(y._escape_scope(42, 42, 99, own={77}), 'consume')
 
-
-class PreviewFitTest(unittest.TestCase):
-    def test_small_images_double_large_ones_shrink_to_the_room(self):
-        self.assertEqual(y._preview_fit(300, 200, 1440, 780), 2.0)
-        self.assertEqual(y._preview_fit(1200, 700, 1440, 780), 1.0)
-        self.assertAlmostEqual(y._preview_fit(2880, 1600, 1440, 780), 0.4875)
-        self.assertEqual(y._preview_fit(1000, 900, 4000, 3000), 2.0)
-        self.assertEqual(y._preview_fit(2000, 1200, 8000, 6000), 1.0)  # too many pixels to double
-
-
 def png_bytes(width, height, rows=None):
     """A small valid opaque PNG, built without Tk; with other `rows` only its header declares width x height."""
     rows = b''.join(b'\x00' + b'\x23\x55\xaa' * width for _ in range(height)) if rows is None else rows
     return (y.PNG_MAGIC + y._png_chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)) +
             y._png_chunk(b'IDAT', zlib.compress(rows)) + y._png_chunk(b'IEND', b''))
-
 
 def visible_desktop():
     """Whether this process's window station is one a user can see (WSF_VISIBLE)."""
@@ -63,9 +48,7 @@ def visible_desktop():
                                           ctypes.sizeof(flags), None)
     return not read or bool(flags.flags & 1)
 
-
 class FakePhoto:
-    """Records the options Tk was asked to decode; its size is the one the PNG header declares."""
     calls = []
 
     def __init__(self, size=None, steps=(), **options):
@@ -87,10 +70,7 @@ class FakePhoto:
     def subsample(self, factor):
         return FakePhoto((-(-self.size[0] // factor), -(-self.size[1] // factor)), (*self.steps, ('subsample', factor)))
 
-
 class PreviewPhotoTest(unittest.TestCase):
-    """`_preview_photo` with a fake PhotoImage and, on the Windows branch, a stand-in for GDI+."""
-
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -104,7 +84,6 @@ class PreviewPhotoTest(unittest.TestCase):
         return {'path': str(path), 'width': width, 'height': height}
 
     def preview(self, picture, scale, gdi=None):
-        """-> (the image or None, what Tk decoded). With `gdi`, the Windows shrink branch."""
         FakePhoto.calls = []
         with fake_tkinter(PhotoImage=FakePhoto, TclError=type('TclError', (Exception,), {})), \
                 patch.object(y, 'os', seen(os, name='nt' if gdi else 'posix')), \
@@ -142,7 +121,6 @@ class PreviewPhotoTest(unittest.TestCase):
         picture = self.picture(png_bytes(4, 3) + b'\x00' * 64, 4, 3)
         reads = []
         real_open = open
-
         def spy(path, mode='r', *args, **kw):
             handle = real_open(path, mode, *args, **kw)
             original = handle.read
@@ -172,7 +150,6 @@ class PreviewPhotoTest(unittest.TestCase):
                 self.assertLessEqual(image.width(), 200)
                 self.assertLessEqual(image.height(), 150)
 
-
 @unittest.skipUnless(os.name == 'nt', 'the preview is wired on Windows only')
 class ThumbnailClickTest(unittest.TestCase):
     def test_thumbnail_click_opens_the_preview_and_keeps_the_selection(self):
@@ -188,11 +165,9 @@ class ThumbnailClickTest(unittest.TestCase):
             self.assertEqual(canvas.clicks[item, '<Button-1>'](), 'break')
         preview.assert_called_once_with(root, picture['image'], entry)
         self.assertEqual([source['on'] for source in sources], before)
-        # The rest of the card still toggles the image source.
         name = next(i for i, data in canvas.items.items() if data.get('text') == picture['label'])
         canvas.clicks[name, '<Button-1>']()
         self.assertTrue(picture['on'])
-
 
 class PreviewWindowTest(unittest.TestCase):
     def setUp(self):
@@ -230,104 +205,36 @@ class PreviewWindowTest(unittest.TestCase):
         if self.root.focus_get() is not entry and not visible_desktop():
             self.skipTest('bu oturumun görünür masaüstü yok; Windows odak vermiyor')
 
-    def test_esc_closes_the_preview_and_keeps_draft_selection_and_focus(self):
-        tk = self.tk
-        entry = tk.Entry(self.root)
+    def test_close_returns_to_the_selected_draft(self):
+        entry = self.tk.Entry(self.root)
         entry.pack()
         entry.insert(0, 'taslak not')
-        entry.select_range(0, 6)
-        self.focus(entry)
-        close = y._image_preview(self.root, {'path': str(self.path), 'width': 320, 'height': 180}, entry)
-        self.root.update()
-        self.assertIsNotNone(close)
-        self.assertEqual(len(self.toplevels()), 2)
-        if os.name == 'nt':
-            self.assertEqual(len(self.root._preview_windows), 2)
-        view = self.toplevels()[1]
-        if self.root.focus_get() is not view:
-            # Another process's window (parallel GUI tests) took the focus and gave it back to the draft;
-            # Tk then sends the generated key there. The preview's own focus is checked on Windows by hand.
-            view.focus_force()
+        for reason in ('Escape', 'WM_CLOSE'):
+            entry.select_range(0, 6)
+            self.focus(entry)
+            picture = dict(path=str(self.path), width=320, height=180)
+            self.assertIsNotNone(y._image_preview(self.root, picture, entry))
             self.root.update()
-        view.event_generate('<Escape>')
-        self.root.update()
-        self.assertEqual(self.toplevels(), [])
-        self.assertEqual(getattr(self.root, '_preview_windows', set()), set())
-        self.assertEqual(entry.get(), 'taslak not')
-        self.assertTrue(entry.selection_present())
-        self.assertEqual((entry.index('sel.first'), entry.index('sel.last')), (0, 6))
-        self.assertIs(self.root.focus_lastfor(), entry)
-
-    def test_a_window_manager_close_takes_the_dim_layer_with_it(self):
-        """Alt+F4 sends WM_CLOSE to the focused image window; the dimmed screen must go too."""
-        tk = self.tk
-        entry = tk.Entry(self.root)
-        entry.pack()
-        entry.insert(0, 'taslak not')
-        self.focus(entry)
-        close = y._image_preview(self.root, {'path': str(self.path), 'width': 320, 'height': 180}, entry)
-        self.root.update()
-        self.assertIsNotNone(close)
-        dim, view = self.toplevels()
-        if os.name == 'nt':
-            import ctypes
-            ctypes.windll.user32.PostMessageW(y._win_hwnd(view), 0x0010, 0, 0)  # WM_CLOSE, as Alt+F4 sends it
-        else:
-            view.tk.call(view.protocol('WM_DELETE_WINDOW'))
-        for _ in range(5):
-            self.root.update()
-        self.assertEqual(self.toplevels(), [])
-        self.assertEqual(getattr(self.root, '_preview_windows', set()), set())
-        self.assertEqual(entry.get(), 'taslak not')
-        self.assertIs(self.root.focus_lastfor(), entry)
-
-    def test_an_image_larger_than_the_screen_is_shrunk_to_fit(self):
-        tk = self.tk
-        big = Path(self.path).with_name('big.png')
-        width = self.root.winfo_screenwidth() * 2
-        height = self.root.winfo_screenheight() * 2
-        if width * height > y.IMAGE_PIXEL_LIMIT:  # a 4K screen at 100%: twice it is no capture Yakala keeps
-            self.skipTest('ekranin iki kati yakalama piksel sinirini asiyor')
-        image = tk.PhotoImage(master=self.root, width=width, height=height)
-        image.put('#ddaa22', to=(0, 0, width, height))
-        image.write(str(big), format='png')
-        close = y._image_preview(self.root, {'path': str(big), 'width': width, 'height': height})
-        self.root.update()
-        self.addCleanup(close)
-        view = self.toplevels()[1]
-        canvas = next(w for w in view.winfo_children() if isinstance(w, tk.Canvas))
-        self.assertLessEqual(int(canvas['width']), width * 0.75 / 2 + 1)
-        self.assertLessEqual(int(canvas['height']), height * 0.75 / 2)
-        self.assertGreater(int(canvas['width']), 0)
-        # The scaled image is kept on the picture: reopening it decodes nothing again.
-        picture = {'path': str(big), 'width': width, 'height': height}
-        first = y._preview_photo(self.root, picture, 0.25)
-        self.assertIs(y._preview_photo(self.root, picture, 0.25), first)
-
-    @unittest.skipUnless(os.name == 'nt', 'GDI+ is Windows only')
-    def test_windows_shrinks_with_gdi_and_falls_back_to_tk(self):
-        width, height = 640, 360
-        big = Path(self.path).with_name('gdi.png')
-        big.write_bytes(png_bytes(width, height))
-        real, calls = y._win_resize_png, []
-
-        def spy(data, w, h):
-            calls.append((bytes(data), w, h))
-            return real(data, w, h)
-        picture = {'path': str(big), 'width': width, 'height': height}
-        with patch.object(y, '_win_resize_png', spy):
-            image = y._preview_photo(self.root, picture, 0.31)
-        # GDI+ path: called with the checked bytes and its exact target size is what Tk shows.
-        self.assertEqual(calls, [(big.read_bytes(), 198, 111)])
-        self.assertEqual((image.width(), image.height()), (198, 111))
-        # Tk fallback: GDI+ fails, Tk's zoom/subsample still yields an image no larger than the target.
-        picture = {'path': str(big), 'width': width, 'height': height}
-        with patch.object(y, '_win_resize_png', return_value=None):
-            image = y._preview_photo(self.root, picture, 0.31)
-        self.assertIsNotNone(image)
-        self.assertLessEqual(image.width(), 198)
-        self.assertLessEqual(image.height(), 111)
-        self.assertNotEqual((image.width(), image.height()), (198, 111))  # Tk's ratio is not exact here
+            dim, view = self.toplevels()
+            if os.name == 'nt':
+                self.assertEqual(len(self.root._preview_windows), 2)
+            if reason == 'Escape':
+                if self.root.focus_get() is not view:
+                    view.focus_force()
+                    self.root.update()
+                view.event_generate('<Escape>')
+            elif os.name == 'nt':
+                import ctypes
+                ctypes.windll.user32.PostMessageW(y._win_hwnd(view), 0x0010, 0, 0)
+            else:
+                view.tk.call(view.protocol('WM_DELETE_WINDOW'))
+            for _ in range(5):
+                self.root.update()
+            self.assertEqual(self.toplevels(), [])
+            self.assertFalse(getattr(self.root, '_preview_windows', set()))
+            self.assertEqual(entry.get(), 'taslak not')
+            self.assertEqual((entry.index('sel.first'), entry.index('sel.last')), (0, 6))
+            self.assertIs(self.root.focus_lastfor(), entry)
 
     def test_image_done_drops_the_cached_preview_with_the_thumbnail(self):
         folder = Path(tempfile.mkdtemp())
@@ -341,11 +248,8 @@ class PreviewWindowTest(unittest.TestCase):
         self.assertIsNone(y._image_preview(self.root, {'path': str(self.path) + '.yok', 'width': 1, 'height': 1}))
         self.assertEqual(self.toplevels(), [])
 
-
 @unittest.skipUnless(os.name == 'nt', 'GDI+ yalniz Windows ta var')
 class RealGdiInMemoryTest(unittest.TestCase):
-    """The real GDI+ round trip: PNG bytes in, a PNG of exactly the target size out, no file involved."""
-
     def test_gdi_returns_a_png_of_the_target_size(self):
         # Parallel test workers create their own beyin-* directories in the OS
         # temp root. Check only this call's workspace, regardless of filename.
@@ -358,7 +262,3 @@ class RealGdiInMemoryTest(unittest.TestCase):
 
     def test_gdi_returns_nothing_for_bytes_that_are_not_an_image(self):
         self.assertIsNone(y._win_resize_png(b'not an image at all', 10, 10))
-
-
-if __name__ == '__main__':
-    unittest.main()

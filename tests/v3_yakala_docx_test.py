@@ -1,4 +1,3 @@
-"""Captured DOCX text is usable without an optional parser package."""
 import io
 import unittest
 from unittest.mock import patch
@@ -9,10 +8,8 @@ from beyin_v3_docx import MAX_ARCHIVE, MAX_SOURCE, extract_docx
 
 DRAWING = '<w:p><w:r><w:drawing/></w:r></w:p>'
 
-
 def paragraph(text, more=''):
     return '<w:p><w:r><w:t xml:space="preserve">' + text + '</w:t></w:r>' + more + '</w:p>'
-
 
 def table(*rows):
     """Rows of cells; a cell is its text, or (text, how many columns it spans)."""
@@ -21,7 +18,6 @@ def table(*rows):
         merged = f'<w:tcPr><w:gridSpan w:val="{span}"/></w:tcPr>' if span is not None else ''
         return '<w:tc>' + merged + (paragraph(text) if text else '<w:p/>') + '</w:tc>'
     return '<w:tbl>' + ''.join('<w:tr>' + ''.join(map(cell, row)) + '</w:tr>' for row in rows) + '</w:tbl>'
-
 
 class YakalaDocxTest(YakalaCase):
     def capture_and_extract(self, data):
@@ -83,7 +79,6 @@ class YakalaDocxTest(YakalaCase):
         self.assertNotIn('not', row)
         self.assertNotIn('uyari', yakala.find_card(self.vault, card_id)['meta'])
 
-
 class DocxLimitTest(unittest.TestCase):
     SAFE = docx_bytes(paragraph('safe ' * 500))
 
@@ -144,10 +139,8 @@ class DocxLimitTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(extract_docx(data)['state'], 'failed')
 
-
 class DocxContentTest(unittest.TestCase):
     def test_large_embedded_photo_does_not_hide_the_text(self):
-        # Photos barely compress: 9 MiB of media must not cost the document its text.
         photo = {'word/media/image1.jpeg': bytes(range(256)) * (9 * 4096)}
         self.assertEqual(extract_docx(docx_bytes(paragraph('Fotoğraflı rapor') + DRAWING, photo, zipfile.ZIP_STORED)),
                          {'state': 'partial', 'text': 'Fotoğraflı rapor',
@@ -155,22 +148,19 @@ class DocxContentTest(unittest.TestCase):
 
     def test_text_of_paragraphs_tables_and_word_elements(self):
         hyphen = '<w:r><w:t>Sayfa 5</w:t><w:noBreakHyphen/><w:t>10</w:t></w:r>'  # Ctrl+Shift+_ is an element, not text
-        # An absolute-position tab: right-aligned page numbers, Ad<ptab>Tarih.
         ptab = '<w:r><w:t>Giriş</w:t><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="dot"/><w:t>3</w:t></w:r>'
         math = '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x&gt;5</m:t></m:r></m:oMath>'
         blank, page_break = paragraph('   \u00a0  '), '<w:p><w:r><w:br w:type="page"/></w:r></w:p>'
-
         def in_both(run):
             return f'<w:p>{run}</w:p><w:tbl><w:tr><w:tc><w:p>{run}</w:p></w:tc></w:tr></w:tbl>'
-
         def shifted(row, before):  # the row starts `before` columns further right
             return table(row).replace('<w:tr>', f'<w:tr><w:trPr><w:gridBefore w:val="{before}"/></w:trPr>')
-
         def control(content):  # a field of a Word form
             return f'<w:sdt><w:sdtPr/><w:sdtContent>{content}</w:sdtContent></w:sdt>'
         cell, form_row = '<w:tc>' + paragraph('3') + '</w:tc>', table(['Elma', '3', '120'])[len('<w:tbl>'):-len('</w:tbl>')]
         for name, body, text, *issues in (
-                ('a drawing', paragraph('Visible', '<w:r><w:drawing/></w:r>'), 'Visible', 'unsupported_content'),
+                ('deleted run', paragraph('Visible', '<w:del><w:r><w:t>Old</w:t></w:r></w:del>'),
+                 'Visible', 'unsupported_content'),
                 ('the source of a tracked move is not a second copy',
                  '<w:p><w:moveFrom w:id="1"><w:r><w:t>Taşınan paragraf</w:t></w:r></w:moveFrom></w:p>' + paragraph('Arada')
                  + '<w:p><w:moveTo w:id="2"><w:r><w:t>Taşınan paragraf</w:t></w:r></w:moveTo></w:p>',
@@ -210,7 +200,6 @@ class DocxContentTest(unittest.TestCase):
                 self.assertEqual(extract_docx(docx_bytes(body)),
                                  {'state': 'partial' if issues else 'ready', 'text': text, 'issues': issues})
 
-
 class CopiedCliDocxTest(CopiedCliCase):
     def capture_and_process(self):
         captured = self.command('ekle', self.file('müşteri-raporu.docx', docx_bytes(paragraph('Şifre değil, Müşteri özeti'))))
@@ -229,7 +218,3 @@ class CopiedCliDocxTest(CopiedCliCase):
         stored = (self.vault / row['ham']).read_text(encoding='utf-8')
         self.assertIn('Şifre değil, Müşteri özeti', stored)
         self.assertIn('visibility: private', stored)
-
-
-if __name__ == '__main__':
-    unittest.main()

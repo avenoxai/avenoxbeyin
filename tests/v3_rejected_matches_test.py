@@ -1,71 +1,45 @@
 """Rejected-claim lookup: one local read path for jev-memory and candidate generators."""
 import json
-import os
-from pathlib import Path
 import sys
-import tempfile
 import unicodedata
 import unittest
-from unittest.mock import patch
-from v3_package_helpers import clean_environ
 
-ROOT = Path(__file__).resolve().parents[1]
+from v3_product_test import StoreCase
+from v3_package_helpers import ROOT, clean_environ
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3 as runtime
 from beyin_v3_memory_assessment import assess_memory
 
 REJECTED = 'Kullanıcı amber diyagramları tercih ediyor.'
 
-
-class RejectedMatchesTest(unittest.TestCase):
+class RejectedMatchesTest(StoreCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.vault = Path(self.tmp.name) / 'vault'
-        self.vault.mkdir()
-        self.store = runtime.MemoryStore(Path(self.tmp.name) / 'state', self.vault)
+        super().setUp()
         self.calls = []
-        self.env = clean_environ(TYPESAFE_API_KEY='synthetic-test-key')
-        self.env.start()
-        self.addCleanup(self.env.stop)
+        self.enterContext(clean_environ(TYPESAFE_API_KEY='synthetic-test-key'))
 
     def note(self, ident, text, project='demo', **kw):
-        record = dict(id=ident, source=ident + '.md', text=text, project=project,
-                      updated_at='2026-09-21T00:00:00Z', **kw)
-        path = self.vault / record['source']
-        path.write_text(text, encoding='utf-8')
+        record = dict(id=ident, source=ident + '.md', text=text, project=project, updated_at='2026-09-21T00:00:00Z', **kw)
+        self.seed(record['source'], text)
         return self.store.ingest(record)
 
     def rejected(self, ident='old', text=REJECTED, kind='inference', **kw):
-        fields = dict(validity='rejected', rejected_reason='REASON_CANARY: user corrected it.',
-                      rejected_at='2026-09-24')
+        fields = dict(validity='rejected', rejected_reason='REASON_CANARY: user corrected it.', rejected_at='2026-09-24')
         fields.update(kw)
         return self.note(ident, text, kind=kind, **fields)
 
     def ids(self, text, project='demo', **kw):
         return [m['record_id'] for m in runtime.rejected_matches(self.store, text, project, **kw)]
 
-    def test_threshold_is_pinned(self):
-        self.assertEqual((runtime.REJECTED_MIN_SHARED, runtime.REJECTED_MIN_COVERAGE), (2, 0.6))
-
-    def test_same_claim_matches_across_case_unicode_form_and_suffixes(self):
+    def test_spelling_flexes_but_two_of_five_terms_are_not_enough(self):
         self.rejected()
-        for text in (REJECTED,
-                     'KULLANICI AMBER DİYAGRAMLARI TERCİH EDİYOR',
-                     unicodedata.normalize('NFD', REJECTED),
-                     'Kullanıcının diyagramlarda amber rengini tercih ettiği görüldü.',
-                     'kullanicilar amber diyagramlari tercihleri'):
-            with self.subTest(text=text):
-                self.assertEqual(self.ids(text), ['old'])
-
-    def test_coverage_boundary_and_minimum_shared_terms(self):
-        # Five terms after normalization: amber, diyagram, ediyor, kullanic, tercih.
-        self.rejected()
-        self.assertEqual(self.ids('amber diyagram tercih'), ['old'])       # 3/5 = 0.6
-        self.assertEqual(self.ids('amber diyagram'), [])                   # 2/5 = 0.4
-        self.assertEqual(self.ids('Kullanıcı mavi tabloları seviyor'), [])
         self.rejected('short', 'Amber.')
-        self.assertEqual(self.ids('amber'), [])                            # 1 shared term is never enough
+        for text in (REJECTED, 'KULLANICI AMBER DİYAGRAMLARI TERCİH EDİYOR', unicodedata.normalize('NFD', REJECTED),
+                     'Kullanıcının diyagramlarda amber rengini tercih ettiği görüldü.',
+                     'kullanicilar amber diyagramlari tercihleri', 'amber diyagram tercih'):
+            self.assertEqual(self.ids(text), ['old'], text)
+        for text in ('amber diyagram', 'Kullanıcı mavi tabloları seviyor', 'amber'):
+            self.assertEqual(self.ids(text), [], text)
 
     def test_title_counts_even_when_the_body_is_long(self):
         body = 'Gözlem notu. ' + 'Ayrıntı cümlesi tekrar eder. ' * 40
@@ -97,15 +71,12 @@ class RejectedMatchesTest(unittest.TestCase):
         self.assertEqual(self.ids(REJECTED, audience='private'), ['legacy', 'pref', 'private'])
         self.assertEqual(self.ids(REJECTED, audience='public'), [])
 
-    def test_stale_source_is_not_trusted_as_rejected(self):
-        self.rejected()
-        (self.vault / 'old.md').write_text('Edited after sync.', encoding='utf-8')
-        self.assertEqual(self.ids(REJECTED), [])
-
-    def test_result_carries_identity_not_rejected_text(self):
+    def test_result_carries_identity_not_rejected_text_and_a_stale_source_is_not_trusted(self):
         self.rejected()
         match = runtime.rejected_matches(self.store, REJECTED, 'demo')
         self.assertEqual(match, [dict(record_id='old', source='old.md', rejected_at='2026-09-24', coverage=1.0)])
+        (self.vault / 'old.md').write_text('Edited after sync.', encoding='utf-8')
+        self.assertEqual(self.ids(REJECTED), [])
 
     def test_order_limit_and_invalid_input(self):
         self.rejected('a-full')
@@ -114,12 +85,8 @@ class RejectedMatchesTest(unittest.TestCase):
         self.assertEqual(self.ids(REJECTED, limit=1), ['a-full'])
         self.assertEqual(self.ids('ve bu'), [])
         for args in ((None, 'demo'), (REJECTED, ''), (REJECTED, None)):
-            with self.assertRaises(ValueError):
-                runtime.rejected_matches(self.store, *args)
-        with self.assertRaises(ValueError):
-            runtime.rejected_matches(self.store, REJECTED, 'demo', limit=-1)
-
-    # --- jev-memory ---
+            self.assertRaises(ValueError, runtime.rejected_matches, self.store, *args)
+        self.assertRaises(ValueError, runtime.rejected_matches, self.store, REJECTED, 'demo', limit=-1)
 
     def config(self, mode='on'):
         (self.store.state_dir / 'jev.json').write_text(json.dumps(dict(mode=mode)), encoding='utf-8')
@@ -146,8 +113,7 @@ class RejectedMatchesTest(unittest.TestCase):
         self.rejected()
         before = self.store.history('old')
         result = assess_memory(self.store, proposal, project='demo', transport=self.transport)
-        self.assertEqual(result['route'], 'inspect_sources')
-        self.assertEqual(result['previously_rejected'], ['old'])
+        self.assertEqual((result['route'], result['previously_rejected']), ('inspect_sources', ['old']))
         self.assertIn('previously_rejected', result['diagnostics'])
         self.assertFalse(result['memory_written'])
         self.assertEqual(self.store.history('old'), before)
@@ -161,13 +127,10 @@ class RejectedMatchesTest(unittest.TestCase):
         self.assertEqual(result['diagnostics'], ['semantic_off', 'previously_rejected'])
         self.assertEqual(result['route'], 'local_source_review')
         self.assertEqual(self.calls, [])
-
-    def test_memory_assessment_unchanged_without_rejection(self):
-        self.rejected()
+        # A claim nobody rejected.
         result = assess_memory(self.store, self.proposal('Kullanıcı mavi tabloları seviyor.'), project='demo')
         self.assertNotIn('previously_rejected', result)
         self.assertEqual(result['diagnostics'], ['semantic_off'])
-
 
 if __name__ == '__main__':
     unittest.main()

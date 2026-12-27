@@ -1,4 +1,3 @@
-"""`yakala ekle ITEM...`: what each item is taken for. A source is stored as itself or refused, never as its path."""
 import contextlib
 import ctypes
 import io
@@ -6,11 +5,9 @@ import json
 import os
 import re
 import types
-import unittest
 from unittest.mock import Mock, patch
 
 from v3_yakala_helpers import YakalaCase, yakala
-
 
 class AddItemsTest(YakalaCase):
     def setUp(self):
@@ -25,8 +22,7 @@ class AddItemsTest(YakalaCase):
         return yakala.find_card(self.vault, json.loads(out.getvalue())['id'])
 
     def refuse(self, message, *items):
-        with self.assertRaisesRegex(ValueError, message):
-            self.add(*items)
+        self.assertRaisesRegex(ValueError, message, self.add, *items)
         self.assertEqual(yakala.cards(self.vault), [])  # nothing is reported as captured
 
     def test_further_links_join_the_card_as_links(self):
@@ -37,7 +33,6 @@ class AddItemsTest(YakalaCase):
         self.assertEqual(len(yakala.cards(self.vault)), 1)
 
     def test_another_address_of_the_same_page_stays_on_the_card(self):
-        """One page is one source, but its `#` part or a video's `t=` is what the user meant to keep."""
         video, sheet = 'https://youtu.be/aaaaaaaaaaa', 'https://docs.google.com/spreadsheets/d/x/edit'
         for items in ((video + '?t=60', video + '?t=900'), ('https://example.org/belge#kira', 'https://example.org/belge#depozito'),
                       (sheet + '#gid=0', sheet + '#gid=77', 'iki sekmeyi karsilastir'),
@@ -63,10 +58,6 @@ class AddItemsTest(YakalaCase):
         card = self.add(page, video + '?t=1')  # nothing new to say about addresses
         self.assertEqual(card['body'].count(video + '?t=1'), 1)
 
-    def test_a_later_link_does_not_erase_the_noted_address(self):
-        page, video = 'https://example.org/yazi', 'https://youtu.be/aaaaaaaaaaa'
-        self.add(page)
-        self.add(page, video + '?t=1', video + '?t=2')
         card = self.add(page, 'https://example.org/ucuncu')
         self.assertEqual(card['meta']['ek_urller'], [video + '?t=1', 'https://example.org/ucuncu'])
         self.assertIn('- ' + video + '?t=2\n', card['body'])
@@ -104,8 +95,7 @@ class AddItemsTest(YakalaCase):
                 self.assertEqual(yakala._section(card['body'], 'Secim'), yakala._quote(text))
         note = str(self.root) + '/notlar klasörünü temizle'  # a sentence that starts with a real place
         self.assertEqual(yakala._section(self.add(note)['body'], 'Secim'), '> ' + note)
-        with self.assertRaisesRegex(ValueError, 'Yakalanacak bir sey yok'):
-            self.add('')
+        self.assertRaisesRegex(ValueError, 'Yakalanacak bir sey yok', self.add, '')
 
     def test_send_to_shows_the_refusal_because_pythonw_has_no_console(self):
         folder = self.root / 'Tez'
@@ -123,7 +113,3 @@ class AddItemsTest(YakalaCase):
             box.reset_mock()
             self.refuse('Klasor yakalanmaz', folder)  # an agent or a terminal reads the error itself
             box.assert_not_called()
-
-
-if __name__ == '__main__':
-    unittest.main()

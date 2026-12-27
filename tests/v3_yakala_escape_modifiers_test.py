@@ -1,7 +1,4 @@
-"""The global Esc hook of beyin_v3_yakala's popup: which key presses it takes and which it passes on (#384).
-
-Synthetic input and Win32 call models only.
-"""
+"""The global Esc hook of beyin_v3_yakala's popup: which key presses it takes and which it passes on (#384)."""
 import unittest
 
 from v3_yakala_window_helpers import escape_guard
@@ -40,9 +37,7 @@ class EscapeHookTest(unittest.TestCase):
 
     def test_alt_context_key_up_other_keys_and_negative_codes_are_passed(self):
         with escape_guard() as (key, root, dismiss, _user):
-            self.assertEqual(key(0x1B, 0x104, flags=0x20), 73)
-            self.assertEqual(key(0x1B, 0x101, flags=0x80), 73)
-            self.assertEqual(key(0x1B, code=-1), 73)
+            self.assertEqual((key(27, 260, flags=32), key(27, 257, flags=128), key(27, code=-1)), (73, 73, 73))
             self.assertEqual(key(0x41), 73)
             root.after.call_args.args[1]()
             dismiss.assert_not_called()
@@ -57,7 +52,3 @@ class EscapeHookTest(unittest.TestCase):
                 check()
                 self.assertEqual(dismiss.call_args_list, [()] * dismissed)
             user.UnhookWindowsHookEx.assert_called_once_with(100)
-
-
-if __name__ == '__main__':
-    unittest.main()

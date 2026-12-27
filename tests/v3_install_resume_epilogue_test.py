@@ -1,28 +1,20 @@
-"""A rerun that finishes an interrupted install also finishes what the install does after its journal.
-
-An install stopped while it applies its journal is finished by the next run of the installer, which
-hands the journal to recover(). The steps the first run would have taken after the journal (saving
-the component exclusions to .beyin-exclusions.json and creating the companion notes) must still
-happen; otherwise the next update no longer knows a component was excluded and installs it.
-"""
+"""Recovery must also persist exclusions and create companion notes."""
 import base64
 import hashlib
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
 import unittest
 from unittest.mock import patch
 
-from v3_in_process import install_here
-from v3_package_helpers import ROOT, ScratchDirectory, build_package, isolated_env
+from v3_install_legacy_test import InstallCase
+from v3_package_helpers import ROOT, build_package
 
 INSTALLER = ROOT / 'scripts/install_v3.py'
 START = '<!-- beyin-v3:start -->'
 
-# Runs the installer and ends the process, as a closed terminal would, during the journal's third
-# replacement inside the vault: the journal is written and part of it is applied.
+# Interrupt a real installer inside journal application.
 INTERRUPT = r'''
 import os, runpy, sys
 from pathlib import Path
@@ -40,29 +32,13 @@ sys.argv = sys.argv[3:]
 runpy.run_path(sys.argv[0], run_name='__main__')
 '''
 
-
-class ResumedInstallEpilogueTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = ScratchDirectory(prefix='v3-install-resume-')
-        self.addCleanup(self.tmp.cleanup)
-        self.base = Path(self.tmp.name).resolve()
-        self.vault = self.base / 'Örnek Vault'
-        self.vault.mkdir()
-        self.state = self.base / 'state'
-        self.env = isolated_env(self.base / 'home')
-
-    def command(self, *args):
-        return [str(INSTALLER), '--vault', str(self.vault), '--state', str(self.state), '--version', '3.0.0', *args]
-
+class ResumedInstallEpilogueTest(InstallCase):
     def run_installer(self, *args):
-        result = subprocess.run([sys.executable, *self.command(*args)], cwd=ROOT, env=self.env,
-                                capture_output=True, text=True, encoding='utf-8', timeout=600)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return json.loads(result.stdout)
+        return self.cli('--version', '3.0.0', *args)
 
     def interrupted(self, *args):
         result = subprocess.run([sys.executable, '-c', INTERRUPT, str(self.state), str(self.vault),
-                                 *self.command(*args)], cwd=ROOT, env=self.env,
+                                 str(INSTALLER), '--vault', self.vault, '--state', self.state, '--version', '3.0.0', *args], cwd=ROOT, env=self.env,
                                 capture_output=True, text=True, encoding='utf-8', timeout=600)
         self.assertEqual(result.returncode, 137, result.stderr)
         self.assertTrue((self.state / 'update-journal.json').exists(), 'the install stopped inside its journal')
@@ -85,7 +61,6 @@ class ResumedInstallEpilogueTest(unittest.TestCase):
         self.assertEqual(self.stored(), ['agents_block', 'skills/beyin-doktor'])
         self.assertEqual(resumed['excluded_components'], ['agents_block', 'skills/beyin-doktor'])
         self.assertNotIn('pending_exclusions', resumed)
-        # The companion notes the interrupted install never reached are created too.
         self.assertTrue((self.state / 'companion-bootstrap.json').is_file())
         self.assertEqual(resumed['companion']['status'], 'initialized')
         self.assertIn('Core.md', resumed['companion']['created'])
@@ -97,8 +72,7 @@ class ResumedInstallEpilogueTest(unittest.TestCase):
         self.assertEqual((self.vault / '.beyin-version').read_text(encoding='utf-8').strip(), '9.9.9')
         self.assertEqual(self.skill_files('beyin-doktor'), [], 'an excluded skill stays out after the update')
         self.assertNotIn(START, agents.read_text(encoding='utf-8'), 'an excluded AGENTS.md block stays out')
-        manifest = json.loads((self.state / 'v3-install.json').read_text(encoding='utf-8'))
-        self.assertEqual(manifest.get('excluded_components'), ['agents_block', 'skills/beyin-doktor'])
+        self.assertEqual(self.record()['excluded_components'], ['agents_block', 'skills/beyin-doktor'])
 
     def test_a_flagless_rerun_saves_what_the_journal_applied(self):
         self.interrupted('--exclude-component', 'skills/beyin-guncelle')
@@ -107,9 +81,6 @@ class ResumedInstallEpilogueTest(unittest.TestCase):
         self.assertEqual(self.stored(), ['skills/beyin-guncelle'])
         self.assertEqual(self.skill_files('beyin-guncelle'), [])
 
-    def test_a_rerun_of_an_interrupted_include_drops_the_exclusion(self):
-        self.run_installer('--exclude-component', 'skills/beyin-guncelle')
-        self.assertEqual(self.stored(), ['skills/beyin-guncelle'])
         self.interrupted('--include-component', 'skills/beyin-guncelle')
         resumed = self.run_installer('--include-component', 'skills/beyin-guncelle')
         self.assertEqual(resumed['status'], 'recovered')
@@ -129,8 +100,7 @@ class ResumedInstallEpilogueTest(unittest.TestCase):
         self.assertEqual(resumed['options_not_applied'], ['--rebind-state'])
         self.assertTrue(resumed['notice'])
         again = self.run_installer()
-        self.assertEqual(again['status'], 'installed')
-        self.assertEqual(again['excluded_components'], ['launchers'])
+        self.assertEqual((again['status'], again['excluded_components']), ('installed', ['launchers']))
 
     def test_a_resumed_uninstall_saves_both_edits_made_in_the_same_second(self):
         def encoded(data):
@@ -150,9 +120,7 @@ class ResumedInstallEpilogueTest(unittest.TestCase):
         first.parent.mkdir(parents=True)
         first.write_bytes(b'first')
         with patch('time.strftime', return_value=first.parent.name):
-            result = install_here(self.vault, self.state, self.env, '--uninstall', '--restore-changed')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        saved = json.loads(result.stdout)['restored_changed']
+            saved = self.cli('--uninstall', '--restore-changed')['restored_changed']
         self.assertEqual(saved['files'], ['AGENTS.md'])
         self.assertEqual((Path(saved['folder']) / 'AGENTS.md').read_bytes(), edited)
         self.assertEqual(first.read_bytes(), b'first')
@@ -162,12 +130,9 @@ class ResumedInstallEpilogueTest(unittest.TestCase):
     def test_an_unknown_component_is_refused_before_the_journal_is_touched(self):
         self.interrupted()
         journal = (self.state / 'update-journal.json').read_bytes()
-        result = subprocess.run([sys.executable, *self.command('--exclude-component', 'core')], cwd=ROOT,
-                                env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=600)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn('Unknown or core component', result.stderr)
+        error = self.cli('--exclude-component', 'core', code=1)
+        self.assertIn('Unknown or core component', error['message'])
         self.assertEqual((self.state / 'update-journal.json').read_bytes(), journal)
-
 
 if __name__ == '__main__':
     unittest.main()

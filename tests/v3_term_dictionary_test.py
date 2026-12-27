@@ -1,22 +1,13 @@
-#!/usr/bin/env python3
-"""A user term dictionary (knowledge/Sozluk.md) expands only the explicit local `context` search (#1353).
-
-Hooks, Jev, candidates() and plain retrieve() never read it; no file, no change.
-"""
-import importlib.util
+"""Explicit search can use the local term dictionary (#1353)."""
+from itertools import combinations
 import json
-from pathlib import Path
-import subprocess
-import sys
-import tempfile
+import time
 import unittest
+from unittest import mock
 
-from v3_package_helpers import inherited_env
-
-ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('v3_term_dictionary_evaluator', ROOT / 'scripts/evaluate_v3.py')
-evaluator = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(evaluator)
+from v3_in_process import run_here
+from v3_package_helpers import isolated_env
+from v3_strict_context_test import ROOT, SearchCase, runtime
 
 NOTE = 'Kimlik dogrulama akisi: oturum acma token ile yapilir.'
 DIRECT = 'Auth notes: the auth service rotates keys monthly.'
@@ -24,183 +15,144 @@ FILLER = 'Grocery list for the weekend: apples, bread, olive oil.'
 DICTIONARY = '# Sozluk\n\n- auth = kimlik dogrulama = login\n- KDV = katma deger vergisi\n'
 
 
-class TermDictionaryTest(unittest.TestCase):
+class TermDictionaryTest(SearchCase):
     def setUp(self):
-        self.module = evaluator.load_runtime()
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-term-dictionary-')
-        self.addCleanup(self.tmp.cleanup)
-        root = Path(self.tmp.name)
-        self.vault = root / 'vault'
-        self.vault.mkdir()
-        self.root = root
-        self.store = self.module.MemoryStore(root / 'runtime', self.vault)
-        self.addCleanup(lambda: evaluator.close_store(self.store))
+        super().setUp()
         self.ingest('note', NOTE, 'knowledge/kimlik.md')
         self.ingest('direct', DIRECT, 'knowledge/auth.md')
         self.ingest('filler', FILLER, 'notes/grocery.md')
 
-    def ingest(self, id, text, source, visibility='internal', **extra):
-        path = self.vault / source
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding='utf-8')
-        self.store.ingest({'id': id, 'kind': 'note', 'status': 'active', 'visibility': visibility,
-                           'text': text, 'facts': {}, 'source': source, 'project': 'p',
-                           'updated_at': '2026-09-01T10:00:00Z', **extra})
+    def dictionary(self, text=DICTIONARY, **fields):
+        self.ingest('dict', text, 'knowledge/Sozluk.md', **fields)
 
     def ids(self, query, **kwargs):
-        return [r['id'] for r in self.store.candidates(query, **kwargs)]
+        return [r['id'] for r in self.store.candidates(query, limit=32, **kwargs)]
 
-    def test_without_dictionary_the_synonym_is_not_found(self):
+    def test_order_and_scope(self):
+        self.ingest('d2', 'Auth auth auth tokens and auth gateway auth.')
+        self.ingest('d3', 'Short auth line.')
         self.assertNotIn('note', self.ids('login'))
-
-    def test_dictionary_line_adds_the_other_terms_as_candidates(self):
-        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
+        before, grocery = self.ids('auth'), self.ids('grocery bread')
+        self.dictionary('\ufeff- auth = kimlik dogrulama = login\n')
         self.assertIn('note', self.ids('login'))
-
-    def test_original_term_keeps_ranking_priority(self):
-        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
-        ids = self.ids('auth')
-        self.assertLess(ids.index('direct'), ids.index('note'))
-
-    def test_unrelated_query_is_unchanged_by_the_dictionary(self):
-        before = self.ids('grocery bread')
-        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
-        self.assertEqual(self.ids('grocery bread'), before)
-
-    def test_expansion_is_capped_per_term(self):
-        words = [f'syn{i}' for i in range(12)]
-        self.ingest('dict', '- root = ' + ' = '.join(words) + '\n', 'knowledge/Sozluk.md')
-        for i, word in enumerate(words):
-            self.ingest(f'w{i}', f'Note about {word} only.', f'notes/w{i}.md')
-        found = {rid for rid in self.ids('root', limit=32) if rid.startswith('w')}
-        self.assertEqual(found, {f'w{i}' for i in range(self.module.TERM_DICTIONARY_CAP)})
-
-    def test_private_dictionary_is_not_used_for_internal_queries(self):
-        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md', visibility='private')
-        self.assertNotIn('note', self.ids('login'))
-
-    def test_a_dictionary_serves_its_own_project_and_a_shared_one_serves_all(self):
-        for owner, found in ((None, ['shop']), ('dava', [])):
-            with self.subTest(owner=owner):
-                self.setUp()
-                self.ingest('dict', '- müvekkil = Nergis\n', 'knowledge/Sozluk.md', project=owner)
-                self.ingest('shop', 'Nergis kırtasiyeden zarflar alınacak.', 'notes/siparis.md', project='dukkan')
-                self.ingest('court', 'Nergis duruşmaya gelecek.', 'notes/dosya.md', project='dava')
-                self.assertIn('court', self.ids('müvekkil', project='dava'))
-                self.assertEqual(self.ids('müvekkil', project='dukkan'), found)
-
-    def test_strict_hook_path_never_expands(self):
-        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
         self.assertNotIn('note', self.ids('login', strict=True))
-
-    def test_cap_is_shared_across_lines_of_one_term(self):
-        a = [f'aaa{i}' for i in range(6)]
-        b = [f'bbb{i}' for i in range(6)]
-        self.ingest('dict', '- root = ' + ' = '.join(a) + '\n- root = ' + ' = '.join(b) + '\n', 'knowledge/Sozluk.md')
-        for i, word in enumerate(a + b):
-            self.ingest(f'w{i}', f'Note about {word} only.', f'notes/w{i}.md')
-        found = {rid for rid in self.ids('root', limit=32) if rid.startswith('w')}
-        self.assertEqual(found, {f'w{i}' for i in range(self.module.TERM_DICTIONARY_CAP)})
-
-    def test_total_cap_bounds_the_whole_query(self):
-        lines = ''.join(f'- key{i} = ' + ' = '.join(f'k{i}x{j}' for j in range(8)) + '\n' for i in range(4))
-        self.ingest('dict', lines, 'knowledge/Sozluk.md')
-        expanded = self.module._dictionary_expansion(self.module._term_dictionary(
-            [{'id': 'dict', 'source': 'knowledge/Sozluk.md', 'text': lines, 'status': 'active'}]),
-            {self.module._stem(f'key{i}') for i in range(4)})
-        self.assertEqual(len(expanded), self.module.TERM_DICTIONARY_TOTAL_CAP)
-
-    def test_dictionary_read_is_bounded(self):
-        filler = '- zzz = qqq\n' * (self.module.TERM_DICTIONARY_MAX_LINES + 5)
-        self.ingest('dict', filler + '- login = late\n', 'knowledge/Sozluk.md')
-        parsed = self.module._term_dictionary([{'id': 'dict', 'source': 'knowledge/Sozluk.md',
-                                                'text': filler + '- login = late\n', 'status': 'active'}])
-        self.assertEqual(len(parsed), self.module.TERM_DICTIONARY_MAX_LINES)
-
-    def test_archived_dictionary_is_ignored(self):
-        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md', status='archived')
-        self.assertNotIn('note', self.ids('login'))
-
-    def test_superseded_dictionary_is_ignored(self):
-        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
-        self.ingest('newer', 'Replacement terms.', 'knowledge/Sozluk-2.md', supersedes=['knowledge/Sozluk.md'])
-        self.assertIn('dict', self.store._superseded_ids())
-        self.assertNotIn('note', self.ids('login'))
-
-    def test_direct_results_keep_their_exact_order(self):
-        self.ingest('d2', 'Auth auth auth tokens and auth gateway auth.', 'notes/auth2.md')
-        self.ingest('d3', 'Short auth line.', 'notes/auth3.md')
-        before = self.ids('auth', limit=32)
-        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
-        after = self.ids('auth', limit=32)
-        self.assertEqual([i for i in after if i in before], [i for i in before])
-        self.assertIn('note', after)
-        self.assertLess(max(after.index(i) for i in before if i in after), after.index('note'))
-
-    def test_list_mode_puts_every_direct_match_before_synonyms(self):
-        direct = {*self.ids('auth', limit=32), 'dict'}
-        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
+        self.assertEqual(self.ids('grocery bread'), grocery)
+        after = self.ids('auth')
+        self.assertEqual([i for i in after if i in before], before)
+        self.assertLess(max(after.index(i) for i in before), after.index('note'))
         ranked = self.store.retrieve('auth', explicit=True, limit=32, list_mode=True)['records']
-        flags = [r['id'] in direct for r in ranked]
-        self.assertIn(False, flags)
-        self.assertEqual(flags, sorted(flags, reverse=True))
+        self.assertEqual(ranked[-1]['id'], 'note')
         scores = [r['score'] for r in ranked]
         self.assertEqual(scores, sorted(scores, reverse=True))
 
-    def test_bom_does_not_hide_the_first_line(self):
-        # Windows editors save Markdown with a UTF-8 BOM; sync keeps it at the start of the text.
-        self.ingest('dict', '\ufeff- auth = kimlik dogrulama = login\n', 'knowledge/Sozluk.md')
+    def test_a_dictionary_serves_its_own_project_and_a_shared_one_serves_all(self):
+        for owner, found in (('dava', []), (None, ['shop'])):
+            with self.subTest(owner=owner):
+                self.setUp()
+                self.ingest('shop', 'Nergis kırtasiyeden zarflar alınacak.', 'notes/siparis.md', project='dukkan')
+                self.ingest('court', 'Nergis duruşmaya gelecek.', 'notes/dosya.md', project='dava')
+                self.dictionary('- müvekkil = Nergis\n', project=owner)
+                self.assertIn('court', self.ids('müvekkil', project='dava'))
+                self.assertEqual(self.ids('müvekkil', project='dukkan'), found)
+
+    def test_private_dictionary_is_ignored(self):
+        self.dictionary(visibility='private')
+        self.assertNotIn('note', self.ids('login'))
+
+    def test_archived_dictionary_is_ignored(self):
+        self.dictionary(status='archived')
+        self.assertNotIn('note', self.ids('login'))
+
+    def test_replaced_dictionary_is_ignored(self):
+        self.dictionary()
         self.assertIn('note', self.ids('login'))
+        self.ingest('newer', 'Replacement terms.', supersedes=['knowledge/Sozluk.md'])
+        self.assertNotIn('note', self.ids('login'))
 
-    def test_byte_limit_never_turns_a_cut_word_into_a_term(self):
-        line = '- ' + 'x' * 200 + ' = ' + 'y' * 200 + '\n'
-        filler = line * 161
-        text = filler + '- login = ' + 'a' * 153 + ' = groceries\n'
-        cut = text.encode('utf-8')[:self.module.TERM_DICTIONARY_MAX_BYTES]
-        self.assertTrue(cut.endswith(b' = groc'))
-        parsed = self.module._term_dictionary([{'id': 'dict', 'source': 'knowledge/Sozluk.md',
-                                                'text': text, 'status': 'active'}])
-        self.assertEqual(len(parsed), 161)
-        self.assertEqual(self.module._dictionary_expansion(parsed, {self.module._stem('login')}), set())
-        # A limit that ends right after a line break keeps that whole line.
-        text = filler + '- login = ' + 'a' * 147 + ' = groceries\n- zzz = qqq\n'
-        self.assertTrue(text.encode('utf-8')[:self.module.TERM_DICTIONARY_MAX_BYTES].endswith(b'groceries\n'))
-        parsed = self.module._term_dictionary([{'id': 'dict', 'source': 'knowledge/Sozluk.md',
-                                                'text': text, 'status': 'active'}])
-        self.assertEqual(len(parsed), 162)
-        self.assertIn(self.module._stem('groceries'),
-                      self.module._dictionary_expansion(parsed, {self.module._stem('login')}))
+    def test_cap_is_shared_across_lines(self):
+        self.check_cap(6)
 
-    def test_cap_keeps_the_same_words_in_every_process(self):
-        # One long multiword term: the cap must not keep whichever words a set happens to yield first.
+    def test_cap_on_a_single_line(self):
+        self.check_cap(12)
+
+    def check_cap(self, split):
+        words = [f'syn{i}' for i in range(12)]
+        for i, word in enumerate(words):
+            self.ingest(f'w{i}', f'Note about {word} only.')
+        self.dictionary(''.join('- root = ' + ' = '.join(words[i:i + split]) + '\n'
+                                for i in range(0, 12, split)))
+        found = {rid for rid in self.ids('root') if rid.startswith('w')}
+        self.assertEqual(found, {f'w{i}' for i in range(8)})
+
+    def test_expansion_boundaries(self):
+        def expand(text, *queries):
+            parsed = runtime._term_dictionary([dict(id='dict', source='knowledge/Sozluk.md', text=text, status='active')])
+            return runtime._dictionary_expansion(parsed, {runtime._stem(q) for q in queries})
+
+        keys = [f'key{i}' for i in range(4)]
+        text = ''.join(f'- {k} = ' + ' = '.join(f'{k}x{j}' for j in range(8)) + '\n' for k in keys)
+        self.assertEqual(len(expand(text, *keys)), 16)
+        self.assertFalse(expand('- zzz = qqq\n' * 512 + '- login = late\n', 'login'))
+        filler = ('- ' + 'x' * 200 + ' = ' + 'y' * 200 + '\n') * 161
+        for count, whole in ((153, False), (147, True)):
+            text = filler + '- login = ' + 'a' * count + ' = groceries\n- zzz = qqq\n'
+            self.assertEqual(bool(expand(text, 'login')), whole)
         words = [f'{chr(97 + i)}word{i}' for i in range(20)]
-        parsed = self.module._term_dictionary([{'id': 'dict', 'source': 'knowledge/Sozluk.md', 'status': 'active',
-                                                'text': '- root = ' + ' '.join(reversed(words)) + '\n'}])
-        stems = sorted(self.module._stem(word) for word in words)
-        self.assertEqual(self.module._dictionary_expansion(parsed, {self.module._stem('root')}),
-                         set(stems[:self.module.TERM_DICTIONARY_CAP]))
+        stems = sorted(runtime._stem(word) for word in words)
+        self.assertEqual(expand('- root = ' + ' '.join(reversed(words)), 'root'), set(stems[:8]))
+        self.assertFalse(expand('- ' + '='.join(f'term{i}' for i in range(40)), 'term39'))
+        repeated = '- auth = ' + ' = '.join(['kimlik dogrulama', 'login', 'auth'] * 500)
+        self.assertEqual(expand(repeated, 'auth'), expand(DICTIONARY, 'auth'))
+
+    def timed_search(self, query, parts):
+        self.ingest('pr', 'PR 1357 merged after review.')
+        self.dictionary('- ' + '='.join(parts) + '\n')
+        start = time.perf_counter()
+        self.assertIn('pr', self.ids(query))
+        self.assertLess(time.perf_counter() - start, 5)
+
+    def test_repeated_word(self):
+        self.timed_search('pr 1357', ['pr'] * 21844)
+
+    def test_repeated_digit(self):
+        self.timed_search('pr 3', ['3'] * 32766)
+
+    def test_many_pairs(self):
+        words = [f'w{i}' for i in range(60)]
+        self.timed_search('pr 1357 ' + ' '.join(words), [' '.join(p) for p in combinations(words, 2)])
+
+    def test_snippets_center_on_the_direct_term_or_the_synonym(self):
+        def excerpt(key):
+            records = self.store.retrieve('auth', explicit=True, limit=32, list_mode=True)['records']
+            return next(r['text'] for r in records if r['id'] == key)
+
+        self.ingest('ops', NOTE * 3 + 'filler text here. ' * 80 + 'The auth service rotates keys.')
+        self.ingest('synonym', 'filler text here. ' * 40 + NOTE + 'more filler. ' * 40)
+        before = excerpt('ops')
+        self.assertIn('auth', before)
+        self.dictionary()
+        self.assertEqual(excerpt('ops'), before)
+        self.assertIn('Kimlik dogrulama', excerpt('synonym'))
 
     def test_overdue_task_matched_by_a_synonym_only_in_its_fields_gets_no_due_bonus(self):
         # #1382: a hit only in next_action/completion_criterion earns no overdue boost; a synonym
         # hit there must not lift the task ahead of the notes that hold the synonym either.
         self.ingest('task', 'Waiting on the consulate.', 'tasks/renew-passport.md', kind='task',
                     status='waiting', due_at='2020-11-01', next_action='Kimlik belgesini yazdir.')
-        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
-        ids = self.ids('login', limit=32)
+        self.dictionary()
+        ids = self.ids('login')
         self.assertIn('task', ids)
         self.assertLess(ids.index('note'), ids.index('task'))
 
     def test_overdue_synonym_match_cannot_outrank_a_more_relevant_synonym_match(self):
-        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
+        self.dictionary()
         self.ingest('task', 'Kimlik belgesini yazdir.', 'tasks/renew-passport.md', kind='task',
                     status='waiting', due_at='2020-11-01')
-        ids = self.ids('auth', limit=32, today='2026-12-11')
+        ids = self.ids('auth', today='2026-12-11')
         self.assertLess(ids.index('direct'), ids.index('note'))
         self.assertLess(ids.index('note'), ids.index('task'))
 
     def test_automatic_paths_never_parse_the_dictionary(self):
-        # Its size cannot add work to a hook.
-        from unittest import mock
         self.ingest('dict', '- login = ' + ' = '.join(f'syn{i}' for i in range(4000)) + '\n', 'knowledge/Sozluk.md')
         import beyin_v3_search
         with mock.patch.object(beyin_v3_search, '_term_dictionary', side_effect=AssertionError('dictionary parsed')):
@@ -210,18 +162,14 @@ class TermDictionaryTest(unittest.TestCase):
                 self.ids('login')
 
     def test_cli_context_expands_and_orders_after_direct(self):
-        vault, state = self.root / 'cli-vault', self.root / 'cli-state'
-        (vault / 'knowledge').mkdir(parents=True)
-        (vault / 'knowledge/Sozluk.md').write_text(DICTIONARY, encoding='utf-8')
-        (vault / 'knowledge/kimlik.md').write_text(NOTE, encoding='utf-8')
-        (vault / 'knowledge/auth.md').write_text(DIRECT, encoding='utf-8')
-
+        self.dictionary()
+        env = isolated_env(self.vault.parent / 'home')
         def cli(*args):
-            run = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(vault),
-                                  '--state', str(state), *args], capture_output=True, text=True,
-                                 encoding='utf-8', env=inherited_env())
-            self.assertEqual(run.returncode, 0, run.stderr)
-            return json.loads(run.stdout)
+            result = run_here(ROOT / 'scripts/beyin_v3.py', ['--vault', self.vault, '--state', self.state, *args],
+                              ROOT, env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
         cli('sync')
         sources = [r['source'] for r in cli('context', 'login', '--list')['records']]
         self.assertIn('knowledge/kimlik.md', sources)

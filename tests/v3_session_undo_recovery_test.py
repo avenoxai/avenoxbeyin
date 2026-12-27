@@ -14,7 +14,8 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 from beyin_v3_sync import SyncEngine
-from v3_package_helpers import inherited_env
+from v3_package_helpers import inherited_env, run_python
+from v3_in_process import run_here
 
 
 def session_key(session):
@@ -41,26 +42,20 @@ log.apply_restore(engine, log.session_key(sys.argv[5]), 'claude', 'internal', No
 
 class SessionUndoRecoveryTest(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.vault = Path(temp.name) / 'vault'
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.vault = root / 'vault'
         self.vault.mkdir()
-        self.state = Path(temp.name) / 'state'
+        self.state = root / 'state'
         SyncEngine(self.vault, self.state).store.close()
 
-    def cli(self, *args, request=None, session=None, state=None, timeout=60):
+    def cli(self, *args, request=None, session=None, state=None, timeout=None):
         env = inherited_env()
-        for name in ('CLAUDE_CODE_SESSION_ID', 'PI_SESSION_ID', 'BEYIN_V3_NO_RECEIPT_REMINDER'):
-            env.pop(name, None)
         if session:
             env['CLAUDE_CODE_SESSION_ID'] = session
-        try:
-            done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
-                                   '--state', str(state or self.state), *args],
-                                  input=None if request is None else json.dumps(request), text=True, encoding='utf-8',
-                                  capture_output=True, timeout=timeout, env=env, cwd=str(self.vault))
-        except subprocess.TimeoutExpired:
-            self.fail('beyin ' + ' '.join(args) + ' did not return within %d s' % timeout)
+        # A pipe needs a real timeout. Writes for a named client exercise process-level session discovery.
+        run = run_python if timeout or session else run_here
+        done = run(ROOT / 'scripts/beyin_v3.py', ['--vault', self.vault, '--state', state or self.state, *args],
+                   self.vault, env, request, timeout=timeout or 60)
         return done.returncode, json.loads(done.stdout or done.stderr or '{}')
 
     def ok(self, *args, **kwargs):

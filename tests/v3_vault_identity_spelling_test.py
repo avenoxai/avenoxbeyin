@@ -1,22 +1,8 @@
-"""One vault under two spellings of its path.
-
-On a case-insensitive or normalization-insensitive volume (APFS, NTFS) one folder answers to
-`Kasa` and `kasa`, or to the NFC and NFD forms of a Turkish name. Path.resolve() keeps the
-spelling it was given, so the installer pinned the typed spelling into the hook commands while
-`beyin.py` run inside the vault used the stored one. memory.sqlite3 and the bound logs compared
-the vault as text: whichever side opened the index first won, and the other one failed every
-time ("runtime belongs to another vault"), and the update refused to run without --rebind-state.
-
-The index now follows the folder: a binding that differs only in letter case or Unicode form
-and names this same directory is this vault. A different folder, or the same folder reached
-through a link under another name, is still refused.
-"""
-from contextlib import closing
+"""A binding follows equivalent case or Unicode on a volume that aliases those spellings."""
 import hashlib
 import json
 import os
 from pathlib import Path
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -24,15 +10,9 @@ import unicodedata
 import unittest
 
 from v3_package_helpers import ROOT, build_package, inherited_env, isolated_env
+from v3_vault_rebind_test import CLI, INSTALLER, binding
 
-INSTALLER = ROOT / 'scripts/install_v3.py'
-CLI = ROOT / 'scripts/beyin_v3.py'
 NOTE = '---\nid: zebra-note\nkind: fact\nstatus: active\n---\nZebra protokolu toplantisi persembe.\n'
-
-
-def binding(state):
-    with closing(sqlite3.connect(Path(state) / 'memory.sqlite3')) as db:
-        return db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()[0]
 
 
 def aliases(path, other):
@@ -47,9 +27,7 @@ class VaultSpellingTest(unittest.TestCase):
     typed_name = 'kasa'
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-vault-spelling-')
-        self.addCleanup(tmp.cleanup)
-        self.base = Path(tmp.name).resolve()
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.real = self.base / self.real_name
         self.typed = self.base / self.typed_name
         (self.real / 'notes').mkdir(parents=True)
@@ -112,11 +90,6 @@ class VaultSpellingTest(unittest.TestCase):
         self.assertEqual(binding(self.state), bound)
         self.assertEqual(self.cli(self.real, *goal)['goals'], ['ilk hedef'])
 
-    def test_receipt_preview_reads_an_index_bound_under_the_other_spelling(self):
-        started = self.hook('SessionStart')
-        self.assertEqual(started.returncode, 0, started.stderr)
-        self.drain()
-        self.assertEqual(binding(self.state), str(self.typed))
         preview = self.cli(self.real, 'receipt-forget-preview', '--hash', '0' * 64)
         self.assertEqual(preview['indexed_rows'], 0)
 
@@ -169,9 +142,7 @@ class VaultSpellingTest(unittest.TestCase):
                                  ([], None, None))
 
     def test_an_interrupted_restore_saved_under_the_other_spelling_still_blocks_here(self):
-        # session-undo journals record the vault as the plan saw it (str(store.vault_root)). One saved
-        # under the other spelling is this index's own plan: it blocks a newer plan over the same note
-        # and can be rerun here. The same index reached through a link under another name is foreign.
+        # A different alias to this same index is foreign, a change of spelling still blocks.
         sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
         self.addCleanup(sys.path.remove, str(ROOT / 'template/.claude/scripts'))
         import beyin_v3
@@ -199,17 +170,13 @@ class VaultSpellingTest(unittest.TestCase):
         def run(vault, *args):
             return self.run_python(vault / 'beyin.py', '--json', *args)
 
-        def done(result, status):
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(result.stdout)['status'], status)
-
         package = build_package(self.base / 'next.zip', '99.0.0', self.env)
         before = (self.real / '.beyin-version').read_text(encoding='utf-8')
-        done(run(self.real, 'update', '--package', package), 'updated')
+        self.assertEqual(self.ok(self.real / 'beyin.py', '--json', 'update', '--package', package)['status'], 'updated')
         # Stopped at its last step: the journal is still there beside the finished backup.
         journal = self.state / 'update-journal.json'
         journal.write_bytes((self.state / 'last-update.json').read_bytes())
-        done(run(self.typed, 'recover'), 'recovered')
+        self.assertEqual(self.ok(self.typed / 'beyin.py', '--json', 'recover')['status'], 'recovered')
         self.assertFalse(journal.exists())
         # Moved, with a link left under the old name: that is a move, not a spelling.
         moved, link = self.base / 'Tasinan', self.real
@@ -232,8 +199,8 @@ class VaultSpellingTest(unittest.TestCase):
         if link is not None:
             link.unlink()
         os.rename(moved, self.real)
-        done(run(self.typed, 'recover'), 'recovered')
-        done(run(self.typed, 'rollback'), 'rolled_back')
+        self.assertEqual(self.ok(self.typed / 'beyin.py', '--json', 'recover')['status'], 'recovered')
+        self.assertEqual(self.ok(self.typed / 'beyin.py', '--json', 'rollback')['status'], 'rolled_back')
         self.assertEqual((self.real / '.beyin-version').read_text(encoding='utf-8'), before)
 
     def test_a_link_under_another_name_is_still_another_vault(self):
