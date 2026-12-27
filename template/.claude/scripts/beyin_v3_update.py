@@ -1127,9 +1127,11 @@ def update(vault, state, package=None, check=False, *, preview=False, rebind_sta
         manifest, files = validate_package(package)
         if release_meta is not None and manifest['version'] != expected: raise ValueError('release tag/package mismatch')
         stage = Path(temporary) / 'package'
-        _preflight(stage, files)
         old, new = current_version(vault), manifest['version']
         if version(new) < version(old): raise ValueError('downgrade requires rollback')
+        if old == new and not (check or preview or options or (state / 'update-journal.json').exists()):
+            return {'status': 'noop', 'version': old}  # nothing to install, so nothing to try out
+        _preflight(stage, files)
         if preview:
             report = {'status': 'plan', 'current_version': old, 'version': new,
                       'files': {}, 'trust_review_files': [], 'trust_review_required': False,
