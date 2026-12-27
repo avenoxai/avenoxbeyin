@@ -2800,11 +2800,11 @@ class MemoryStore:
         return project_records(self, records, self._records() if available is None else available)
 
     def _link_check(self):
-        """check(source) raises ValueError when the path is a link, or lies in a linked folder, that ends
-        in a folder sync never indexes: private, skipped or listed in index.json. A note moved there with
-        a link left at its old path keeps the indexed path and bytes until the next sync. Links to other
-        folders pass. One check serves one pass: it looks at each folder once, and reads the lists only
-        when it meets a link."""
+        """check(source) raises ValueError when the path lies in a folder listed in index.json since the last
+        sync, or is a link, or lies in a linked folder, that ends in a folder sync never indexes: private,
+        skipped or listed. A note moved there with a link left at its old path keeps the indexed path and
+        bytes until the next sync. Links to other folders pass. One check serves one pass: it looks at each
+        folder once, and reads the lists once."""
         @functools.lru_cache(maxsize=None)
         def linked(folder):
             return folder != self.vault_root and (_path_redirected(folder) or linked(folder.parent))
@@ -2816,10 +2816,12 @@ class MemoryStore:
             return keys, root_keys(report)
 
         def check(source):
+            from beyin_v3_index import path_excluded
+            if path_excluded(source, *listed()):
+                raise ValueError("source is in a folder that the next sync takes out of the index")
             path = self.vault_root / source
             if not (_path_redirected(path) or linked(path.parent)):
                 return
-            from beyin_v3_index import path_excluded
             from beyin_v3_source_paths import scan_skips_dir
             target = path.resolve().relative_to(self.vault_root)
             if (any(scan_skips_dir(name, sensitive_excluded) for name in target.parts[:-1])
