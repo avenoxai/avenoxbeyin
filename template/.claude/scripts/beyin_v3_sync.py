@@ -1021,7 +1021,7 @@ def _source_warning(source, reason, path, refused=False):
         private = _PRIVACY_REFUSAL.match(reason) or (
             _is_regular_local_file(path, float('inf')) and _note_says_private(path, refused))
     except (OSError, UnicodeError):
-        private = False
+        private = not refused  # a copy another program holds open may be private; the scan names what it cannot read itself
     return {'source': source, **({'kind': 'privacy_refused'} if private else {}), 'reason': reason}
 
 

@@ -396,6 +396,10 @@ class SourceSyncTest(unittest.TestCase):
         self.assertEqual(created['status'], 'succeeded')
         self.assertEqual(created['source_sync']['status'], 'succeeded')
         self.assertIn('possible file sync copy', created['source_sync']['warnings'][0]['reason'])
+        # Held open by a sync client, the copy may be a private one: an agent is not told its name.
+        with patch.object(self.module, '_note_says_private', side_effect=PermissionError(13, 'busy')):
+            report = self.engine.note_create('notes/Plan.md', 'Nebula plan.')['source_sync']
+        self.assertEqual([(w.get('source'), w.get('kind')) for w in report['warnings']], [(None, 'privacy_refused')])
         snapshot = self.engine.note_read('notes/Sezon 2.md')
         edited = self.engine.note_edit({'source': 'notes/Sezon 2.md', 'expected_sha256': snapshot['sha256'],
                                         'edits': [{'old': 'iki', 'new': 'IKI'}]})

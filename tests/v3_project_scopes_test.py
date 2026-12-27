@@ -41,6 +41,8 @@ class ProjectScopesTest(unittest.TestCase):
                                       updated_at='2026-09-28T00:00:00Z', **fields))
 
     def scopes(self, data):
+        import beyin_v3_projects
+        beyin_v3_projects._scope_warning.cache_clear()  # each file is another command
         text = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False)
         (self.vault / runtime.PROJECT_SCOPES_FILE).write_text(text, encoding='utf-8')
 
@@ -252,7 +254,8 @@ class ProjectScopesTest(unittest.TestCase):
                     actual = runtime.read_project_scopes(self.vault)
                 with redirect_stderr(io.StringIO()) as helper_err:
                     helper = projects.read_project_scopes(self.vault)
-                self.assertEqual(runtime_err.getvalue(), helper_err.getvalue())
+                self.assertIn('Warning: ', runtime_err.getvalue())
+                self.assertEqual(helper_err.getvalue(), '', 'a command says it once')
                 self.assertEqual({k: actual[k] for k in ('folders', 'shared_unscoped', 'blocked')},
                                  {k: helper[k] for k in ('folders', 'shared_unscoped', 'blocked')})
                 self.assertFalse(actual['shared_unscoped'])
