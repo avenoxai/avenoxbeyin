@@ -31,8 +31,8 @@ Not gelmezse kasada `python3 beyin.py context "Turnusol feneri"` ile ara. Not bu
 
 ## Yarım kalan işi başka istemciye devretmeyi denemek
 
-Özel bilgi içermeyen bir deneme kasası kullan. Örneğin `deneme/stok.csv` dosyası `urun,adet` başlığının altında `fener,7` ve `ip,5` satırlarını içersin. İlk istemcide yalnız fener satırını doğrula. `Last-Session.md` dosyasındaki [devir kartına](COMPANION-PARITY.md) fener satırını doğruladığını yaz. Kalan adım olarak ip satırını açmayı, iki miktarı toplamayı ve kaynak satırlarını belirtmeyi kaydet. Sonucu karta yazma.
+1. Deneme kasasında `deneme/stok.csv` dosyasına `urun,adet`, `fener,7` ve `ip,5` satırlarını yaz.
+2. İlk istemciye yalnız fener satırını okut. [Devir kartına](COMPANION-PARITY.md) bunu ve kalan adımı yazdır: ip satırını oku, iki adedi topla. Toplamı karta yazdırma.
+3. Aynı kasada başka bir istemciyle **yeni** oturum aç ve "Son oturum kartındaki açık işi kaldığın yerden tamamla" de. Tabloyu okuyup **12** bulmalı.
 
-Aynı kasada başka bir istemciyle **yeni** oturum aç. Yalnız “Son oturum kartındaki açık işi kaldığın yerden tamamla” de. İlk adımda yeni oturumun dosya adını ve kalan işi açılış bağlamından aldığını, ikinci adımda ise kaynak tabloyu gerçekten okuyup **12** sonucuna ulaştığını doğrula. İstemci kartı dosyadan bulup okursa iş yine devredilebilir, ancak otomatik açılış bağlamı bu koşuda doğrulanmış olmaz.
-
-Kart hiç gelmezse önce devralan istemcinin `SessionStart` olayını kontrol et. Kart geliyor ama tablo okunamıyorsa okumayı aynı izinlerle ayrı dene. Salt okunur bir denemede kartı ilk oturumda yaz ve yeni oturumun yalnız okuma yapmasını sağla. Böylece kartın aktarılması ile istemcinin kaynak dosyaya erişimi ayrı ayrı doğrulanır.
+Kart hiç gelmezse o istemcinin `SessionStart` olayına bak. Kart gelip tablo okunamıyorsa istemcinin dosya iznine bak. İstemci kartı dosyadan kendisi bulduysa iş devredilir, ama otomatik açılış bağlamı doğrulanmış olmaz.
