@@ -6,6 +6,7 @@ what a real install, hook turn and worker write, and to the exclusion mechanism.
 A part's paths are the area it writes, not a claim that every file there is Beyin's: never decide
 to delete or overwrite from owners(); that stays with the install manifest's file digests.
 """
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -83,11 +84,17 @@ FILE_SWITCHED = tuple(part['id'] for part in PARTS if part['switch'] == 'parts_f
 HOOK_PARTS = {part['id']: part['paths'] for part in PARTS if part['id'].startswith('hooks/')}
 
 
-def hook_states(switches):
-    """Non-default ownership only. A held registration must stay exactly as found."""
-    states = {entry['name']: 'held' for entry in switches['held']}
+def _states(switches, held='held'):
+    """{part: state} for the parts the file does not leave on."""
+    states = {entry['name']: held for entry in switches['held']}
     states.update(dict.fromkeys(switches['off'], 'off'))
     states.update(dict.fromkeys(switches.get('replaced', ()), 'replaced'))
+    return states
+
+
+def hook_states(switches):
+    """Non-default ownership only. A held registration must stay exactly as found."""
+    states = _states(switches)
     return {key: states[key] for key in HOOK_PARTS if key in states}
 
 
@@ -95,21 +102,17 @@ def unmanaged_hooks(vault):
     return {path for name in hook_states(read_switches(vault)) for path in HOOK_PARTS[name]}
 
 
-def _ignored_reason(name):
-    if name in EXCLUDABLE_COMPONENTS:
-        return 'exclusion'  # .beyin-exclusions.json stays the one place for these names
-    part = next((part for part in PARTS if part['id'] == name), None)
-    if part is None:
-        return 'unknown_part'
-    return 'core' if part['kind'] == 'core' else 'not_switchable'
+# Why an entry of the file has no effect. .beyin-exclusions.json stays the one place for its own names.
+_IGNORED = {p['id']: 'core' if p['kind'] == 'core' else 'not_switchable' for p in PARTS}
+_IGNORED.update(dict.fromkeys(EXCLUDABLE_COMPONENTS, 'exclusion'))
 
 
 def _no_duplicates(pairs):
     """A JSON object whose keys are all different: a name given twice (a careless merge) has no one answer."""
-    names = [name for name, _ in pairs]
-    if len(set(names)) != len(names):
+    data = dict(pairs)
+    if len(data) != len(pairs):
         raise ValueError('a key is given more than once')
-    return dict(pairs)
+    return data
 
 
 def _value_text(value):
@@ -137,17 +140,14 @@ def read_switches(vault):
     try:
         try:
             info = os.lstat(path)
-        except FileNotFoundError:
-            return result
-        if stat.S_ISLNK(info.st_mode):
-            raise ValueError('a symbolic link is not read; use a regular file')
-        if not stat.S_ISREG(info.st_mode):
-            raise ValueError('not a regular file')
-        # No link followed and no pipe waited on, even if the file is swapped after the check above.
-        flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0)
-        try:
+            if stat.S_ISLNK(info.st_mode):
+                raise ValueError('a symbolic link is not read; use a regular file')
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError('not a regular file')
+            # No link followed and no pipe waited on, even if the file is swapped after the check above.
+            flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0)
             descriptor = os.open(path, flags)
-        except FileNotFoundError:  # removed between the two calls: as missing
+        except FileNotFoundError:  # also removed between the two calls
             return result
         with os.fdopen(descriptor, 'rb') as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
@@ -168,21 +168,18 @@ def read_switches(vault):
         result['held'] = [{'name': name, 'reason': 'unreadable_file'} for name in FILE_SWITCHED]
         return result
     for name, value in parts.items():
-        if name in FILE_SWITCHED:
-            if value == 'off':
-                result['off'].append(name)
-            elif value == 'replaced' and name in HOOK_PARTS:
-                result.setdefault('replaced', []).append(name)
-            elif value != 'on':  # "on" is the same as no entry
-                result['held'].append({'name': name, 'reason': 'unknown_state', 'value': _value_text(value)})
-        else:
-            result['ignored'].append({'name': name, 'reason': _ignored_reason(name)})
+        if name not in FILE_SWITCHED:
+            result['ignored'].append({'name': name, 'reason': _IGNORED.get(name, 'unknown_part')})
+        elif value == 'off' or (value == 'replaced' and name in HOOK_PARTS):
+            result.setdefault(value, []).append(name)
+        elif value != 'on':  # "on" is the same as no entry
+            result['held'].append({'name': name, 'reason': 'unknown_state', 'value': _value_text(value)})
     return result
 
 
 def stopped(switches):
     """The parts no installer, worker or command may run: switched off, or held by the file."""
-    return frozenset(switches['off']) | frozenset(switches.get('replaced', ())) | frozenset(entry['name'] for entry in switches['held'])
+    return frozenset(_states(switches))
 
 
 SHOWN_NAMES, SHOWN_LENGTH = 10, 60
@@ -194,29 +191,24 @@ def _shown(name, limit=SHOWN_LENGTH):
     return text if len(text) <= limit else text[:limit - 3] + '...'
 
 
-def _relative(path):
-    return unicodedata.normalize('NFC', str(path).replace('\\', '/')).removeprefix('./')
-
-
-def _matches(text, entry):
-    if entry.endswith('/'):
-        return text.startswith(entry)
-    if '*' in entry:
-        return re.fullmatch('[^/]*'.join(map(re.escape, entry.split('*'))), text) is not None
-    return text == entry
-
-
 def owners(path):
     """Ids of the parts whose area holds a vault-relative path: one, none (the user's), or a tie (a bug).
 
     Case-sensitive: on a case-insensitive file system a lower-case agents.md is reported as the user's."""
-    text, best, found = _relative(path), 0, []
+    text = unicodedata.normalize('NFC', str(path).replace('\\', '/')).removeprefix('./')
+    matches = {}
     for part in PARTS:
-        length = max((len(entry) for entry in part['paths'] if _matches(text, entry)), default=0)
-        if length and length >= best:
-            found = ([] if length > best else found) + [part['id']]
-            best = length
-    return found
+        for entry in part['paths']:
+            if entry.endswith('/'):
+                hit = text.startswith(entry)
+            elif '*' in entry:
+                hit = re.fullmatch('[^/]*'.join(map(re.escape, entry.split('*'))), text)
+            else:
+                hit = text == entry
+            if hit:
+                matches[part['id']] = max(len(entry), matches.get(part['id'], 0))
+    longest = max(matches.values(), default=0)
+    return [name for name, length in matches.items() if length == longest]
 
 
 def part_for(path):
@@ -242,25 +234,18 @@ def status(vault):
         person_template = None
         result['person_template_error'] = str(exc)
     switches = read_switches(vault)
-    if switches['error']:
-        result['parts_file_error'] = switches['error']
-    if switches['held']:
-        result['parts_file_held'] = switches['held']
-    if switches['ignored']:
-        result['parts_file_ignored'] = switches['ignored']
-    held = {entry['name'] for entry in switches['held']}
+    for key in ('error', 'held', 'ignored'):
+        if switches[key]:
+            result['parts_file_' + key] = switches[key]
+    states = _states(switches, held='unknown')  # held: the file cannot say, so the part waits until it is fixed
     for part in PARTS:
+        name = part['id']
+        state = states.get(name, 'on')
         if part['switch'] == 'exclusion':
             state = ('unknown' if excluded is None else
-                     'off' if part['id'] in excluded or part['group'] in excluded else 'on')
-        elif part['switch'] == 'parts_file':
-            # Held: the file cannot say, so the part does not run until it is fixed.
-            state = ('unknown' if part['id'] in held else 'off' if part['id'] in switches['off']
-                     else 'replaced' if part['id'] in switches.get('replaced', ()) else 'on')
-            if part['id'] == 'seed/person-template' and state == 'on':
-                state = 'unknown' if person_template is None else 'off' if person_template == 'off' else 'on'
-        else:
-            state = 'on'
+                     'off' if name in excluded or part['group'] in excluded else 'on')
+        elif name == 'seed/person-template' and state == 'on':
+            state = 'unknown' if person_template is None else 'off' if person_template == 'off' else 'on'
         result['parts'].append({**part, 'paths': list(part['paths']), 'state': state})
     return result
 
@@ -296,8 +281,8 @@ def held_text(error, held):
 def format_human(result):
     names = {'on': 'açık', 'off': 'kapalı', 'replaced': 'devralındı', 'unknown': 'bilinmiyor'}
     parts = result['parts']
-    counts = ', '.join(str(sum(p['state'] == key for p in parts)) + ' ' + name
-                       for key, name in names.items() if any(p['state'] == key for p in parts))
+    totals = Counter(part['state'] for part in parts)
+    counts = ', '.join(f'{totals[key]} {name}' for key, name in names.items() if totals[key])
     width, label = max(len(p['id']) for p in parts), max(len(name) for name in names.values())
     lines = ['Beyin parçaları, ayara göre (' + str(len(parts)) + '): ' + counts + '.']
     lines += ['  ' + names[p['state']].ljust(label + 2) + p['id'].ljust(width + 2) + switch_text(p) for p in parts]

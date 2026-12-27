@@ -79,6 +79,16 @@ class TermDictionaryTest(unittest.TestCase):
         self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md', visibility='private')
         self.assertNotIn('note', self.ids('login'))
 
+    def test_a_dictionary_serves_its_own_project_and_a_shared_one_serves_all(self):
+        for owner, found in ((None, ['shop']), ('dava', [])):
+            with self.subTest(owner=owner):
+                self.setUp()
+                self.ingest('dict', '- müvekkil = Nergis\n', 'knowledge/Sozluk.md', project=owner)
+                self.ingest('shop', 'Nergis kırtasiyeden zarflar alınacak.', 'notes/siparis.md', project='dukkan')
+                self.ingest('court', 'Nergis duruşmaya gelecek.', 'notes/dosya.md', project='dava')
+                self.assertIn('court', self.ids('müvekkil', project='dava'))
+                self.assertEqual(self.ids('müvekkil', project='dukkan'), found)
+
     def test_strict_hook_path_never_expands(self):
         self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
         self.assertNotIn('note', self.ids('login', strict=True))

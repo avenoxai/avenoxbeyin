@@ -238,19 +238,6 @@ class WebKopruPackTest(Bridge):
         self.assertEqual(text.count("- [open] "), 20)
         self.assertIn("Daha eski 3 açık görev bu özette yok.", text)
         self.assertEqual({item["source"] for item in info["skipped"] if item["reason"] == "task_limit"}, left)
-        for name in left:
-            (self.vault / name).unlink()
-        text, info = self.summary()
-        self.assertEqual(text.count("- [open] "), 20)
-        self.assertNotIn("Daha eski", text)
-        self.assertEqual(info["skipped"], [])
-        for name, extra in (("gizli", "visibility: private"), ("yerel", "remote_allowed: false")):
-            write(self.vault / f"tasks/{name}.md", f"---\nstatus: open\n{extra}\n---\n# {name}\n")
-        after, report = self.summary()
-        self.assertNotIn("Daha eski", after)
-        self.assertEqual({item["reason"] for item in report["skipped"]}, {"privacy_or_trust_blocked"})
-        for key in ("chars", "included_count"):
-            self.assertEqual(report[key], info[key])
 
     def test_ozet_lists_tasks_in_subfolders_and_leaves_out_replaced_ones(self):
         """`beyin.py recap` shows the first and drops the second; the summary did the opposite."""
@@ -282,6 +269,39 @@ class WebKopruPackTest(Bridge):
         self.assertEqual(listed(), both)
         SyncEngine(self.vault, state).sync()
         self.assertEqual(listed(), both - {"Eski teklifi gonder"})
+
+    def test_ozet_leaves_out_an_archived_or_replaced_note_and_says_so(self):
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
+        from beyin_v3_sync import SyncEngine
+        write(self.comp / "Kurallar.md", "---\nid: kural\n---\nPastane yazın satılacak.\n")
+        write(self.vault / "yeni.md", "---\nvisibility: private\nsupersedes: kural\n---\nPastane kalıyor.\n")
+        write(self.vault / "eski.md", "---\ndurum: arşiv\nsource: https://example.com\n---\nEski fiyat 10 lira.\n")
+        self.state.mkdir()
+        SyncEngine(self.vault, self.state).sync()
+        text, info = self.summary("eski.md", state=self.state)
+        for gone in ("Pastane", "Eski fiyat"):
+            self.assertNotIn(gone, text)
+        self.assertIn("Kullanici: Demo Test", text)
+        told = [row["source"] for row in info["skipped"] if row["reason"] == "retired"]
+        self.assertEqual(told, [COMPANION + "/Kurallar.md", "eski.md"])
+        self.assertFalse(set(told) & set(info["included"]))
+
+    def test_ozet_never_counts_a_hidden_or_closed_task_past_the_limit(self):
+        for i in range(20):
+            task = self.vault / "tasks" / f"t-{i:02}.md"
+            task.write_text(f"---\nstatus: open\n---\n# Gorev {i}\n", encoding="utf-8")
+            os.utime(task, (4_000_000_000 - i, 4_000_000_000 - i))
+        (self.vault / "tasks" / "t-open.md").unlink()
+        _, before = self.summary()
+        self.assertEqual(before["skipped"], [])
+        for name, extra in (("gizli", "visibility: private"), ("yerel", "remote_allowed: false")):
+            write(self.vault / f"tasks/{name}.md", f"---\nstatus: open\n{extra}\n---\n# {name}\n")
+        text, info = self.summary()
+        self.assertNotIn("Daha eski", text)
+        self.assertEqual({item["reason"] for item in info["skipped"]}, {"privacy_or_trust_blocked"})
+        for key in ("chars", "included_count"):
+            self.assertEqual(info[key], before[key])
 
     def test_ozet_skips_a_note_that_is_not_utf8_and_says_so(self):
         ansi = "# Core\nTürkçe tercih: kısa yaz.\n".encode("cp1254")

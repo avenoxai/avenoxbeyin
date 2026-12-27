@@ -1,8 +1,4 @@
-"""Report in-vault links in instruction and skill files that resolve to nothing.
-
-Reads files only: no model call, no network, no write. Code (fenced blocks and inline spans) is
-skipped so examples in skills never count, and a link that leaves the vault is not ours to judge.
-"""
+"""Doctor checks local links outside code examples in instructions and skills."""
 import os
 from pathlib import Path
 import re
@@ -45,7 +41,6 @@ def _walk(root, *, skip_hidden=False):
 
 
 def instruction_files(vault):
-    """AGENTS.md, CLAUDE.md, the companion Kurallar.md and every Markdown file in the skill roots."""
     import beyin_v3_companion
     files = [vault / 'AGENTS.md', vault / 'CLAUDE.md']
     folder = beyin_v3_companion.directory(vault, strict=True)
@@ -56,33 +51,25 @@ def instruction_files(vault):
             files += sorted(path for path in _walk(vault / root) if path.match('*.md'))
     unique = {}
     for path in files:
-        if _is_type(path, stat.S_ISREG) and not _mirror(vault, path):
-            unique.setdefault(os.path.realpath(path), path)  # CLAUDE.md -> AGENTS.md is read once
+        if not _is_type(path, stat.S_ISREG):
+            continue
+        # Report identical client mirrors once, under .agents.
+        parts = path.relative_to(vault).parts
+        if parts[:2] in (('.claude', 'skills'), ('.kiro', 'skills')):
+            twin = vault.joinpath('.agents', *parts[1:])
+            if _is_type(twin, stat.S_ISREG) and twin.read_bytes() == path.read_bytes():
+                continue
+        unique.setdefault(os.path.realpath(path), path)  # CLAUDE.md -> AGENTS.md is read once
     return list(unique.values())
 
 
-def _mirror(vault, path):
-    """Identical client mirrors are reported once, under .agents."""
-    for root in ('.claude/skills', '.kiro/skills'):
-        try:
-            twin = vault / '.agents/skills' / path.relative_to(vault / root)
-        except ValueError:
-            continue
-        return _is_type(twin, stat.S_ISREG) and twin.read_bytes() == path.read_bytes()
-    return False
-
-
 def _key(text):
-    """Obsidian matches links case-insensitively and in NFC; macOS may store names in NFD."""
+    """Obsidian ignores case; macOS may store names in NFD."""
     return unicodedata.normalize('NFC', text).casefold()
 
 
 def _note_index(vault):
-    """Every trailing path of every file and folder outside hidden folders, with and without .md.
-
-    Obsidian resolves [[name]], [[sub/name]] and [[root/sub/name]] by path suffix, case-insensitively,
-    so one set answers bare names, partial paths and full paths on every file system alike.
-    """
+    """Index all suffixes for Obsidian's case-insensitive partial links."""
     keys = set()
     for path in _walk(vault, skip_hidden=True):
         full = path.relative_to(vault).parts
@@ -95,7 +82,6 @@ def _note_index(vault):
 
 
 def _blank_code(text):
-    """Blank code and comments while keeping every line, so line numbers stay true."""
     from beyin_v3_lint import _blank_inline_code
     from beyin_v3_passage import visible_lines
     return '\n'.join('' if line is None else _blank_inline_code(line) for line in visible_lines(text.split('\n')))
@@ -103,8 +89,7 @@ def _blank_code(text):
 
 def _inside(vault, path):
     try:
-        path.resolve().relative_to(vault)
-        return True
+        return path.resolve().is_relative_to(vault)
     except (ValueError, OSError):
         return False
 
@@ -117,112 +102,63 @@ def _exists(path):
         return False
 
 
-def _skill_root(vault, source):
-    """Skill references are written relative to the skill folder, whichever file they sit in."""
+def _dead(vault, source, target, index):
+    """Report only missing targets with at least one in-vault interpretation."""
+    if not target or PLACEHOLDER.intersection(target):
+        return False
+    windows = target.startswith('\\') or DRIVE.match(target)
+    if windows or target.startswith('/'):
+        # Never probe a UNC share or interpret a Windows path as a POSIX filename.
+        if windows and (os.name != 'nt' or target.startswith('\\\\')):
+            return False
+        written = Path(target)
+        inside = _inside(vault, written)
+        if _exists(written):
+            return False
+        # A leading slash can also mean the vault root in Obsidian.
+        if target.startswith('/'):
+            local = vault / target.lstrip('/')
+            if _inside(vault, local):
+                return not _exists(local)
+        return inside
+
+    bases = [source.parent, vault]
     for folder in source.parents:
         if (folder / 'SKILL.md').is_file():
-            return folder
+            bases.append(folder)
+            break
         if folder == vault:
-            return None
-    return None
-
-
-def _live(vault, source, target, index):
-    """True when the target resolves, None when it leaves the vault, False when it is dead.
-
-    A relative path is tried from the file's folder, the vault root and the skill folder, then by
-    Obsidian's case-insensitive path-suffix lookup, so the answer is the same on macOS, Linux and
-    Windows. An absolute path names one place instead of a folder to search (see _target_paths).
-    """
-    paths = _target_paths(vault, source, target)
-    if paths is None:
-        return None  # the link leaves the vault
+            break
     inside = False
-    for path in paths:
-        if not _inside(vault, path):
-            continue
-        inside = True
-        relative = Path(os.path.relpath(os.path.normpath(path), vault)).as_posix()
-        if _exists(path) or not _absolute(target) and _key(relative) in index:
-            return True
-    return False if inside else None
-
-
-def _target_paths(vault, source, target):
-    """Every path a link may name, in the order it is tried, or None when the link leaves the vault.
-
-    A relative path is searched from the file's folder, the vault root and the skill folder. An
-    absolute path names one place instead of a folder to search, so it is read as written: a link that
-    names a file in the vault by full path is judged like any other, and a path that exists outside
-    the vault leaves it, which is not ours to judge. The other platform's spelling cannot be opened
-    here and says nothing about the machine that wrote the link, so it is skipped the same way. A
-    leading slash also spells a vault-root link in Obsidian, so that reading is kept.
-    """
-    if not _absolute(target):
-        bases = (source.parent, vault, _skill_root(vault, source))
-        return [base / target for base in bases if base is not None]
-    written = Path(target) if _openable(target) else None
-    if written is not None and not _inside(vault, written) and _exists(written):
-        return None
-    paths = [written] if written is not None else []
-    if target.startswith('/'):
-        paths.append(vault / target.lstrip('/'))
-    return paths
-
-
-def _absolute(target):
-    """True when the target names one place instead of a folder to search.
-
-    The shape decides rather than Path.is_absolute, so `/x`, `C:\\x`, `C:/x` and `\\\\host\\share` read
-    the same on every platform.
-    """
-    return target.startswith('/') or _windows_path(target)
-
-
-def _windows_path(target):
-    """A drive, UNC or root-of-drive path, whether or not this platform can open it."""
-    return target.startswith('\\') or DRIVE.match(target) is not None
-
-
-def _openable(target):
-    """True when this file system can read the spelling of an absolute path.
-
-    Another platform's spelling is one odd local file name here, and a share on another machine is
-    that machine's disk, so neither is opened: the check never leaves this computer.
-    """
-    return not target.startswith('\\\\') and (os.name == 'nt' or not _windows_path(target))
-
-
-def _wiki_dead(vault, source, target, index):
-    target = target.split('|', 1)[0].rstrip('\\').split('#', 1)[0].split('^', 1)[0].strip()
-    if not target or PLACEHOLDER & set(target):
-        return None
-    return target if _live(vault, source, target, index) is False else None
-
-
-def _link_dead(vault, source, target, index):
-    target = unquote(target.strip('<>').split('#', 1)[0].split('?', 1)[0]).strip()
-    if not target or target.startswith('//') or PLACEHOLDER & set(target):
-        return None
-    if SCHEME.match(target) and not _absolute(target):  # `C:\\x` is a drive, not a one-letter URI
-        return None
-    return target if _live(vault, source, target, index) is False else None
+    for base in dict.fromkeys(bases):
+        path = base / target
+        if _inside(vault, path):
+            inside = True
+            relative = os.path.relpath(os.path.normpath(path), vault)
+            if _exists(path) or _key(Path(relative).as_posix()) in index:
+                return False
+    return inside
 
 
 def check(vault):
-    """Report complete link findings; doctor reports discovery/read errors as unavailable."""
     vault = Path(vault).resolve()
     files = instruction_files(vault)
     dead, index = [], None
     for source in files:
         text = _blank_code(source.read_text(encoding='utf-8-sig'))
         for number, line in enumerate(text.split('\n'), 1):
-            wikis, links = list(WIKI.finditer(line)), list(LINK.finditer(line))
+            wikis, links = WIKI.findall(line), LINK.findall(line)
             if (wikis or links) and index is None:
                 index = _note_index(vault)
-            found = [_wiki_dead(vault, source, match.group(1), index) for match in wikis]
-            found += [_link_dead(vault, source, match.group(1), index) for match in links]
-            dead += [{'file': source.relative_to(vault).as_posix(), 'line': number, 'target': target[:TARGET_LIMIT]}
-                     for target in found if target]
+            targets = [name.split('|', 1)[0].rstrip('\\').split('#', 1)[0].split('^', 1)[0].strip()
+                       for name in wikis]
+            for link in links:
+                name = unquote(link.strip('<>').split('#', 1)[0].split('?', 1)[0]).strip()
+                if not name.startswith('//') and (not SCHEME.match(name) or DRIVE.match(name)):
+                    targets.append(name)
+            for target in targets:
+                if _dead(vault, source, target, index):
+                    dead.append({'file': source.relative_to(vault).as_posix(), 'line': number,
+                                 'target': target[:TARGET_LIMIT]})
     return {'checked_files': len(files), 'dead_count': len(dead), 'dead': dead[:LIMIT],
             'truncated': len(dead) > LIMIT}

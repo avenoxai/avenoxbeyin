@@ -1,15 +1,8 @@
-"""Read the session write log (#771 item 4): which sources a session wrote, which sessions wrote a source.
-
-`write_log` rows are written by the CLI writers (kind `cli`, `refresh`) and the editor hook
-worker (kind `editor`). A row holds hashes only. A reader names a source only when `authorized`
-allows it; any other row is left out whole, so a hidden source looks like an unknown one.
-
-The log is its own database in the state directory: a damaged, locked or missing log can never
-fail, lock or corrupt the memory index whose writes it observes. The readers serve the `public`
-and `internal` audiences only.
+"""Session write history, receipt evidence and reviewed undo.
+The separate log stores hashes. Only authorized() can turn them back into note names.
 """
 import base64
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from datetime import datetime, timezone
 import errno
 import hashlib
@@ -36,17 +29,12 @@ LIMITS = ('Retained observations only: rows go after about 30 days, a failed or 
           'hash the file after the tool ran and may hold the bytes of another writer. `current` compares bytes only. '
           'A note changed since the last sync, or with a revision the audience may not see, is left out until it qualifies.')
 _SHA256 = re.compile(r'[0-9a-f]{64}')
-# A selection of at most 100 entries is a few tens of KiB; a backup holds a note of at most 16 MiB in base64.
 JOURNAL_LIMIT = 1024 * 1024
-BACKUP_LIMIT = 24 * 1024 * 1024
-
-
-# The log is optional: a locked log costs a row, never a wait of the command it observes.
-LOG_BUSY_TIMEOUT = 0.5
+BACKUP_LIMIT = 24 * 1024 * 1024  # a note of at most 16 MiB in base64
+LOG_BUSY_TIMEOUT = 0.5  # a locked log costs a row, never a wait of the command it observes
 
 
 def log_path(state, generation):
-    """Resolve the log chosen when this index was created; only an index ID may enter the filename."""
     if generation is None:
         return Path(state) / LOG_DATABASE
     if not isinstance(generation, str) or not re.fullmatch(r'[0-9a-f]{32}', generation):
@@ -54,20 +42,14 @@ def log_path(state, generation):
     return Path(state) / ('writes-' + generation + '.sqlite3')
 
 
-@contextmanager
 def connect_log(store, *, write=False, timeout=LOG_BUSY_TIMEOUT):
-    """A connection to the write log of `store`, or None when there is none yet and `write` is False.
-
-    A writer creates the file (0600) on first use; a reader never creates anything. The log is bound
-    to the index and its vault root, so a reinstall or a forked index cannot adopt another vault's rows."""
+    """Readers yield None for a missing log. Only a writer may create one."""
     path = log_path(store.state_dir, store.write_log_generation)
-    with connect_bound_database(store, path, write, timeout) as db:
-        yield db
+    return connect_bound_database(store, path, write, timeout)
 
 
 @contextmanager
 def connect_bound_database(store, path, write, timeout=LOG_BUSY_TIMEOUT):
-    """Bind a dedicated local SQLite file to this index and vault."""
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise ValueError('write log must be a regular file')
     if not path.exists():
@@ -80,22 +62,19 @@ def connect_bound_database(store, path, write, timeout=LOG_BUSY_TIMEOUT):
     except ImportError:  # an older one or none beside this file (interrupted update, rollback)
         sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
     uri = sqlite_uri(path.resolve(), 'rw' if write else 'ro')
-    with closing(sqlite3.connect(uri, uri=True, timeout=0)) as db:
+    with closing(sqlite3.connect(uri, uri=True, timeout=0)) as db, db:
         if not write:
             db.execute('PRAGMA query_only=ON')
-        with db:
-            # First writers must not race the binding check.
-            _first_lock(db, 'BEGIN IMMEDIATE' if write else 'SELECT 1 FROM sqlite_master LIMIT 1', timeout)
-            # One folder may answer to several spellings; the log carries the one the index recorded.
-            root = str(store.vault_root)
-            _bind(db, store.index_id, getattr(store, 'vault_binding', None) or root, write, root)
-            yield db
+        # First writers must not race the binding check.
+        _first_lock(db, 'BEGIN IMMEDIATE' if write else 'SELECT 1 FROM sqlite_master LIMIT 1', timeout)
+        # One folder may answer to several spellings; the log carries the one the index recorded.
+        root = str(store.vault_root)
+        _bind(db, store.index_id, getattr(store, 'vault_binding', None) or root, write, root)
+        yield db
 
 
 def _first_lock(db, statement, timeout):
-    """Run the statement that takes the first lock, waiting at most `timeout` seconds by the clock.
-
-    SQLite's busy timeout adds up the sleeps it asked for, and Windows rounds each one up: twice the time."""
+    """Use elapsed time for the first lock because Windows rounds SQLite sleeps up."""
     until = time.monotonic() + timeout
     while True:
         try:
@@ -126,19 +105,11 @@ def _has_log(log):
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_log'").fetchone() is not None
 
 
-def _recorded_at(at):
-    try:
-        return datetime.fromtimestamp(at, timezone.utc).isoformat(timespec='seconds')
-    except (TypeError, ValueError, OverflowError, OSError):
-        return None  # a damaged time; Windows also refuses years past 3000
-
-
 def source_key(source):
     return hashlib.sha256(source.encode('utf-8')).hexdigest()[:24]
 
 
 def scoped_session(raw, vault=None, cwd=None, *, state=None, harness=None):
-    """Use the bridge grant for linked projects, the cwd for legacy roots, and the raw ID in the vault."""
     if vault is None:
         return raw
     cwd = Path(cwd or Path.cwd()).resolve()
@@ -158,7 +129,6 @@ def scoped_session(raw, vault=None, cwd=None, *, state=None, harness=None):
             if link:
                 scope = link['id']
             elif harness != 'antigravity':
-                # A subfolder of one verified git --project-root is that project (Claude Code carries `cd`).
                 from beyin_v3_bridge import bridge_roots, repo_root
                 owner = repo_root(cwd, bridge_roots(harness, state, vault))
                 if owner is not None:
@@ -171,34 +141,24 @@ def _bridged_path(state, raw):
 
 
 def remember_bridged(state, harness, raw, session):
-    """The bridge's SessionStart: this client's raw ID is the namespaced `session` of an outside project (#1738).
-
-    Hashes only, like the hook queue: no path and no raw ID. `session` None forgets it, because a
-    session that starts inside the vault has the vault's own key."""
-    try:
+    """This client's raw ID is the namespaced `session` of an outside project (#1738). Hashes only."""
+    with suppress(OSError, ValueError):
         path = _bridged_path(state, raw)
         if session is None:
             path.unlink(missing_ok=True)
         else:
             from beyin_v3_hook import atomic
             atomic(path, {'harness': harness, 'session': hashlib.sha256(session.encode('utf-8')).hexdigest()})
-    except (OSError, ValueError):
-        pass  # without it a command run in the vault root keeps the vault's own key, as before
 
 
 def session_digest(raw, vault=None, cwd=None, *, state=None, harness=None):
-    """The hash that names a session's reminder markers; its first 24 characters are the write-log key.
-
-    An agent may run a command in the vault root although its session was opened in a bridged outside
-    project. It is still that session, so the key the bridge gave it applies, not the vault's (#1738)."""
+    """A command run in the vault root still belongs to its bridged outside session (#1738)."""
     session = scoped_session(raw, vault, cwd, state=state, harness=harness)
     if session == raw and state is not None:
-        try:
+        with suppress(OSError, ValueError, TypeError, KeyError):
             known = json.loads(_bridged_path(state, raw).read_text(encoding='utf-8'))
             if harness in (None, known['harness']) and _SHA256.fullmatch(known['session']):
                 return known['session']
-        except (OSError, ValueError, TypeError, KeyError):
-            pass
     return hashlib.sha256(session.encode('utf-8')).hexdigest()
 
 
@@ -207,18 +167,14 @@ def session_key(raw, vault=None, cwd=None, *, state=None, harness=None):
 
 
 def log_clients(harness):
-    """The two `harness` labels (often the same) under which this client's rows are found.
-
-    OMP's shell exports PI_SESSION_ID, so the CLI logs its writes as `pi` while its receipts say
-    `omp` (#1736). The session key must still match, so no other session's row counts."""
+    """OMP also writes as pi when the shell supplies PI_SESSION_ID (#1736)."""
     return harness, 'pi' if harness == 'omp' else harness
 
 
 def check_source(source):
-    """A source selector must be spelled as the writer stores it: relative, forward slashes, no `.` or `..`."""
-    parts = PurePosixPath(source).parts if isinstance(source, str) else ()
-    if (not parts or '\\' in source or ':' in source or PurePosixPath(source).is_absolute()
-            or PurePosixPath(source).as_posix() != source or any(part in ('.', '..') for part in parts)):
+    path = PurePosixPath(source) if isinstance(source, str) else None
+    if (path is None or not path.parts or '\\' in source or ':' in source or path.is_absolute()
+            or path.as_posix() != source or '..' in path.parts):
         raise ValueError('source must be a vault-relative path with forward slashes, as stored')
     return source
 
@@ -235,21 +191,14 @@ def inside(vault, source):
 
 
 def _sha(path):
-    try:
-        return hashlib.sha256(path.read_bytes()).hexdigest() if path else None
-    except OSError:
-        return None
+    if path:
+        with suppress(OSError):
+            return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def authorized(store, vault, keys, audience):
-    """{source key: (path, record, current sha256, revisions)} for the keys whose source the audience may see.
-
-    `history` must show every retained revision of the record to the audience. `revisions` holds their
-    byte hashes: a row is about this note only when its written bytes are one of them, not when
-    another note used the path before.
-
-    No index transaction stays open while files are read, so a slow disk never blocks a note write.
-    The event sequences are compared afterwards: new, hidden or expired events leave the note out.
+    """Map keys to (path, record, current digest, revision hashes) only for fully visible histories.
+    Recheck event sequences after disk reads so a concurrent change invalidates the result.
     """
     from beyin_v3 import _rejected_inference, sensitive_source
     with store._connect() as db:
@@ -286,7 +235,6 @@ def _rows(db, where, values):
 
 
 def report(store, vault, key=None, source=None, client=None, audience='internal'):
-    """Rows of one session (`key`, optionally one `client`) or one source path that the audience may see."""
     if audience not in AUDIENCES or bool(key) == bool(source):
         raise ValueError('give one of a session or a source, and a valid audience')
     if source is not None:
@@ -310,8 +258,9 @@ def report(store, vault, key=None, source=None, client=None, audience='internal'
         if hashed not in allowed or after not in allowed[hashed][3]:
             continue  # not authorized, or not a revision of this note: left out whole
         path, _, current, revisions = allowed[hashed]
-        recorded_at = _recorded_at(at)
-        if recorded_at is None:
+        try:
+            recorded_at = datetime.fromtimestamp(at, timezone.utc).isoformat(timespec='seconds')
+        except (TypeError, ValueError, OverflowError, OSError):
             continue
         result['writes'].append({'source': path, 'session': session, 'harness': harness, 'kind': kind,
                                  'recorded_at': recorded_at,
@@ -323,10 +272,7 @@ def report(store, vault, key=None, source=None, client=None, audience='internal'
 
 
 def _regular_bytes(path, limit):
-    """The bytes of the regular file at `path`, at most `limit` of them; FileNotFoundError when it is missing.
-
-    A synced or unpacked folder can put a named pipe or device under the name. Opening one must not wait,
-    often under the vault-wide writer lock, and a final link is not followed."""
+    """Refuse links and devices before and after open. Never block on a pipe under the writer lock."""
     if not stat.S_ISREG(os.lstat(path).st_mode):
         raise ValueError('expected a regular file')
     flags = (os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) |
@@ -352,30 +298,27 @@ UNDO_LIMITS = ('Plan only: nothing was changed. The log cannot prove who wrote a
 
 
 def _backup(vault, source, sha256, allowed):
-    """('found', path) for a readable note-edit backup of `source` whose bytes hash to `sha256` and whose
-    frontmatter the audience may see; ('unreadable', None) when a matching backup cannot be verified; else ('none', None)."""
     from beyin_v3 import _rejected_inference, _untrusted
     from beyin_v3_sync import parse
     root = Path(vault).resolve()
     folder = root / '.beyin-note-write' / 'backups'
-    # A symlink or a Windows junction resolves elsewhere: the backup folder must be where it is named.
+    # A link or Windows junction resolves elsewhere: the backup folder must be where it is named.
     if not folder.is_dir() or folder.resolve() != folder or any(p.is_symlink() for p in (folder, folder.parent)):
         return 'none', None
     unreadable = False
     for path in sorted(folder.glob('*.json')):
         try:
             data = json.loads(_regular_bytes(path, BACKUP_LIMIT).decode('utf-8'))
-        except (OSError, ValueError, UnicodeError):
-            continue  # an unrelated unreadable file, or a link, says nothing about this note
+        except (OSError, ValueError):
+            continue
         if not isinstance(data, dict) or data.get('source') != source or data.get('sha256') != sha256:
             continue
         try:
             raw = base64.b64decode(data['bytes_base64'], validate=True)
             metadata, _ = parse(raw.decode('utf-8'))
-        except (KeyError, TypeError, ValueError, UnicodeError):
-            unreadable = True
-            continue
-        if hashlib.sha256(raw).hexdigest() != sha256 or not isinstance(metadata, dict):
+            if hashlib.sha256(raw).hexdigest() != sha256 or not isinstance(metadata, dict):
+                raise ValueError
+        except (KeyError, TypeError, ValueError):
             unreadable = True
             continue
         if (metadata.get('visibility', 'internal') not in allowed or _untrusted(metadata)
@@ -386,8 +329,6 @@ def _backup(vault, source, sha256, allowed):
 
 
 def undo_plan(store, vault, key, client=None, audience='internal'):
-    """For each note the session wrote that the audience may see: `candidate` (with its backup), `already_at_target`
-    or `skip` with a reason. Ownership is never proven by the log, so a candidate is not a verdict."""
     if audience not in AUDIENCES:
         raise ValueError('invalid audience')
     allowed = {'public': {'public'}, 'internal': {'public', 'internal'}}[audience]
@@ -396,7 +337,6 @@ def undo_plan(store, vault, key, client=None, audience='internal'):
         if not _has_log(log):
             return result
         result['log'] = 'present'
-        # Every row of the notes this session wrote, also those of other writers.
         everything = _rows(log, 'source IN (SELECT source FROM write_log WHERE session=?'
                            + (' AND harness=?' if client else '') + ')', (key, client) if client else (key,))
     mine = [row for row in everything if row[0] == key and (not client or row[1] == client)]
@@ -407,8 +347,10 @@ def undo_plan(store, vault, key, client=None, audience='internal'):
         raise ValueError('this session key has rows from several clients; give --client')
     client = client or next(iter(clients), None)
     result['client'] = client
-    histories = {source: [row for row in everything if row[4] == source] for source in sorted(visible)
-                 if (source, client) in eligible}
+    histories = {source: [] for source in sorted(visible) if (source, client) in eligible}
+    for row in everything:  # include later writes by others in the same chronological pass
+        if row[4] in histories:
+            histories[row[4]].append(row)
     for hashed, history in histories.items():
         path, _, current, revisions = visible[hashed]
         own = lambda row: row[0] == key and row[1] == client
@@ -441,7 +383,7 @@ def undo_plan(store, vault, key, client=None, audience='internal'):
         elif target == current:
             note.update(action='already_at_target')
         elif target not in revisions:
-            # Only bytes the audience may see in this note's own retained history are offered.
+            # Only bytes the audience may see in this note's own history are offered.
             note.update(action='skip', reason='the bytes before the session are not a retained revision of this note')
             note.pop('target_sha256')
         else:
@@ -465,7 +407,6 @@ EVIDENCE_LIMITS = ('Evidence from the write log up to the receipt time, for the 
 
 
 def remember_receipt(store, event, session, cutoff):
-    """Keep local evidence separate from the immutable receipt and its rollback-compatible payload."""
     from beyin_v3 import _json
     from beyin_v3_retention import PRUNE_BATCH, window_start
     fingerprint = hashlib.sha256(_json(event).encode('utf-8')).hexdigest()
@@ -481,53 +422,40 @@ def remember_receipt(store, event, session, cutoff):
                        (window_start(db, table, 'cutoff', cutoff), PRUNE_BATCH))
             db.execute(f'INSERT OR IGNORE INTO {table} VALUES (?,?,?)', (fingerprint, value, cutoff))
 
-    try:
+    with suppress(Exception):  # The receipt already succeeded. Evidence is optional.
         keep('receipt_write_context', 'session', session, 'receipt_write_cutoff')
         # Save the verdict at submission: opening context must never rescan the history of every ref.
-        # A missing snapshot reads as unknown, and an external receipt carries its own declaration.
         status = receipt_evidence(store, store.vault_root, event)['status']
         if status in ('verified', 'partial', 'claim_only'):
             keep('receipt_evidence_snapshot', 'status', status, 'snapshot_cutoff')
-    except Exception:
-        pass  # Evidence is optional: the receipt itself already succeeded.
 
 
 def snapshot_status(store, event):
-    """Read the local submission verdict only for the exact, already audience-filtered event."""
     from beyin_v3 import _json
     from beyin_v3_projections import external_work_reason
     if external_work_reason(event):
         return 'external'
     fingerprint = hashlib.sha256(_json(event).encode('utf-8')).hexdigest()
-    try:
-        with connect_log(store) as db:
-            if db is not None:
-                row = db.execute('SELECT status FROM receipt_evidence_snapshot JOIN receipt_write_context '
-                                 'USING (fingerprint) WHERE fingerprint=?', (fingerprint,)).fetchone()
-                if row and row[0] in ('verified', 'partial', 'claim_only'):
-                    return row[0]
-    except (ValueError, OSError, sqlite3.Error):
-        pass
+    with suppress(ValueError, OSError, sqlite3.Error), connect_log(store) as db:
+        if db is not None:
+            row = db.execute('SELECT status FROM receipt_evidence_snapshot JOIN receipt_write_context '
+                             'USING (fingerprint) WHERE fingerprint=?', (fingerprint,)).fetchone()
+            if row and row[0] in ('verified', 'partial', 'claim_only'):
+                return row[0]
     return 'unknown'
 
 
 def _stored_form(indexed, vault, ref):
-    """The indexed source that `ref` names in another Unicode form, or None.
-
-    macOS opens a typed `ç` for a name Finder stored as c + cedilla. Letter case is not folded, and
-    where the two forms are two files the typed one is not this note."""
+    """macOS opens a typed ç for a name Finder stored in two characters. Require file identity too."""
     form = unicodedata.normalize('NFC', ref)
     for source in () if ref.isascii() else indexed:
-        try:
+        with suppress(OSError):
             if unicodedata.normalize('NFC', source) == form and os.path.samefile(Path(vault) / source, Path(vault) / ref):
                 return source
-        except OSError:
-            continue
     return None
 
 
 def receipt_evidence(store, vault, event, audience='internal'):
-    """`verified`, `partial`, `claim_only` or `unknown` for an accepted receipt event, with a state per ref."""
     result = {'status': 'unknown', 'limits': EVIDENCE_LIMITS}
     session, harness, refs = event.get('session'), event.get('harness'), event.get('refs')
     if audience != 'internal':
@@ -540,8 +468,7 @@ def receipt_evidence(store, vault, event, audience='internal'):
         accepted = json.loads(stored[0]) if stored else None
     except ValueError:
         accepted = None
-    # One answer for every refusal, so it gives no hint of what is hidden. The receipt file must
-    # still say what the engine accepted: a later edit of the file cannot borrow evidence.
+    # Every refusal is identical so an edited receipt cannot probe for hidden notes.
     if (not isinstance(accepted, dict)
             or any(accepted.get(field) != event.get(field)
                    for field in ('refs', 'links', 'session', 'harness', 'client', 'created_at'))
@@ -555,7 +482,6 @@ def receipt_evidence(store, vault, event, audience='internal'):
         return {'status': 'external', 'reason': reason, 'limits': 'Agent-declared outside-vault work.'}
     if not isinstance(session, str) or harness in (None, 'manual') or not isinstance(refs, list) or not refs:
         return dict(result, reason='the receipt names no session or client')
-    # Rows are kept under the stored spelling, so an exact name comes first.
     stored_as = {ref: ref if ref in indexed else _stored_form(indexed, vault, ref) for ref in refs}
     keys = {ref: source_key(source) for ref, source in stored_as.items() if source is not None}
     if len(keys) != len(stored_as):
@@ -587,7 +513,6 @@ def receipt_evidence(store, vault, event, audience='internal'):
 
 
 def receipt_evidence_for(sync, vault, source, audience='internal'):
-    """Evidence for the receipt at `source` as the engine accepted it; `unknown` when it cannot be read."""
     try:
         return receipt_evidence(sync.store, vault, sync._receipt_event(source), audience)
     except Exception:
@@ -600,7 +525,6 @@ TOUCHED_LIMITS = ('Notes with write log rows of this session and client so far, 
 
 
 def touched(store, vault, key, client, audience='internal', limit=20):
-    """The visible notes this session's client has rows for, at most `limit` plus a count of the rest (#968 item 4)."""
     if not isinstance(key, str) or not key or client in (None, 'manual'):
         return {'status': 'unknown', 'reason': 'no session or client', 'limits': TOUCHED_LIMITS}
     with connect_log(store) as log:
@@ -616,8 +540,8 @@ def touched(store, vault, key, client, audience='internal', limit=20):
     notes = [{'source': allowed[source][0], 'kinds': sorted(found)} for source, found in kinds.items()]
     return {'status': 'logged_so_far', 'notes': notes[:limit], 'more': max(0, len(notes) - limit), 'limits': TOUCHED_LIMITS}
 
+
 def turn_write_count(vault, state, client, event, payload, delivery, editor_keys):
-    """Read-and-consume one native turn's union of observed path hashes. Persist no paths or prompt text."""
     from beyin_v3 import MemoryStore
     from beyin_v3_hook import has_opt_out, prompt_text
     raw = payload.get('session_id')
@@ -677,10 +601,7 @@ def turn_write_count(vault, state, client, event, payload, delivery, editor_keys
 
 
 def restore_selection(store, plan, audience, note=None):
-    """What the plan_id pins: the reviewed source hashes, archive choices, audience, session and index.
-
-    It pins the bytes to restore, not the backup file: a later write of the same bytes adds another
-    identical backup. Apply picks one again and verifies its source and hash before it writes."""
+    """Pin the reviewed bytes. A later identical backup may supply them."""
     entries = []
     for row in plan['notes']:
         source = row.get('source')
@@ -782,10 +703,7 @@ def _undo_paths(engine, folder, row):
 
 
 def _rollback_restore(engine, folder, saved):
-    """Compensate only from known postimages. A foreign edit stops recovery with the backup intact.
-
-    The pending journal then names only the notes still to compensate: a retry must not revert a note
-    that this rollback already restored and a newer reviewed plan has changed since."""
+    """Leave foreign edits intact. A retry compensates only entries still pending."""
     from beyin_v3_notes import NoteConflict
     from beyin_v3_sync import atomic
     remaining = saved.get('remaining')
@@ -796,14 +714,13 @@ def _rollback_restore(engine, folder, saved):
         try:
             path, original, archive = _undo_paths(engine, folder, row)
             if row['action'] == 'archive':
-                if archive.exists():
-                    if path.exists() and path.samefile(archive):
-                        _checked_bytes(path, row['before'])
-                        remove_file(archive)
-                    else:
-                        _move_without_replace(archive, path, row['before'])
-                else:
+                if not archive.exists():
                     _checked_bytes(path, row['before'])
+                elif path.exists() and path.samefile(archive):
+                    _checked_bytes(path, row['before'])
+                    remove_file(archive)
+                else:
+                    _move_without_replace(archive, path, row['before'])
             elif not path.is_file() or _sha(path) != row['before']:
                 current = _checked_bytes(path, row['target'])
                 _rewrite(engine, row['source'], current, _checked_bytes(original, row['before']))
@@ -819,7 +736,6 @@ def _rollback_restore(engine, folder, saved):
 
 
 def _owned(selection, store):
-    """Whether this index may rerun a saved selection: apply_restore accepts no other, so no other may block."""
     import beyin_v3
     same = getattr(beyin_v3, 'same_vault_spelling', None)
     vault, root = selection['vault'], str(store.vault_root)
@@ -827,12 +743,7 @@ def _owned(selection, store):
 
 
 def restore_journals(vault, sources, *, store, own=None):
-    """(blocking, foreign): other interrupted restores that would still compensate one of these notes.
-
-    Their retry rewrites notes back to session bytes, so a newer plan over the same notes must wait for
-    one this index can rerun. A journal of another index or vault (another device that syncs hidden
-    folders, an earlier state directory) can never be rerun here; it is reported as foreign and does not
-    block. Each item is (plan_id, selection); an unreadable journal has no selection and blocks every note."""
+    """Only pending restores this index can retry block overlapping notes. Unreadable journals block all."""
     from beyin_v3_notes import LOCAL_DIRECTORY, _unlinked
     if not sources:
         return [], []
@@ -867,7 +778,6 @@ def restore_journals(vault, sources, *, store, own=None):
 
 
 def _rerun_hint(name, selection):
-    """How to rerun a pending plan: its own session, client, audience and note, not the current ones."""
     try:
         session, client = selection['session'], selection['client']
         audience, note = selection['audience'], selection['selected_note']

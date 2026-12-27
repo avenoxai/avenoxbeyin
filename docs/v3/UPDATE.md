@@ -137,8 +137,8 @@ Kurmadığın parçaları atla. Kasanın yerini değiştirdiysen Yakala kısayol
    python3 scripts/install_v3.py --vault "/tam/yol/Beynim" --uninstall
    ```
 
-   `Uninstall conflict` varsa önce değişikliğini yedekle. Yalnız geri yüklemeyi kabul ediyorsan `--restore-changed` ekle.
-3. Komut ayrı durum klasörünün yolunu gösterir. İçinde notlarının kopyası ve geçmiş bulunabilir. Silersen geri gelmez. Makbuzlar, günlükler, kendi becerilerin ve ortak dosyalara eklediğin metin de kasada kalır.
+   `Uninstall conflict` elle değiştirdiğin bir sistem dosyasını adıyla söyler. Komutu `--restore-changed` ekleyerek yinele; senin halinin kopyası durum klasöründe `changed-files/` altında kalır.
+3. Komut ayrı durum klasörünün yolunu gösterir. İçinde notlarının kopyası ve geçmiş bulunabilir. Silersen geri gelmez. **İçinde `changed-files/` varsa önce onu al:** elle değiştirdiğin Beyin dosyalarının tek kopyası odur. Makbuzlar, günlükler, kendi becerilerin ve ortak dosyalara eklediğin metin de kasada kalır.
 
 ## Sürüm bildirimleri
 

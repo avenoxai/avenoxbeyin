@@ -132,11 +132,11 @@ class BoundaryTest(unittest.TestCase):
         self.assertEqual(report['code_dirs'], ['app/node_modules'])
         self.assertEqual(report['nested_repositories'], ['clone', 'worktree'])
 
-    def test_conflict_copy_needs_its_original(self):
+    def test_sync_copies_are_left_to_sync_which_knows_the_private_ones(self):
         (self.vault / '.obsidian').mkdir()
         for name in ('Plan.md', 'Plan 2.md', 'Bolum 3.md', 'eski.bak'):
             (self.vault / name).write_text('x', encoding='utf-8')
-        self.assertEqual(hygiene.boundary(self.vault)['backup_artifacts'], ['Plan 2.md', 'eski.bak'])
+        self.assertEqual(hygiene.boundary(self.vault)['backup_artifacts'], ['eski.bak'])
 
 
 class ClosedTasksTest(unittest.TestCase):

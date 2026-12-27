@@ -1,6 +1,6 @@
 """User-scoped command that opens a native client inside the selected vault."""
 import errno
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import importlib.util
 import io
@@ -17,7 +17,7 @@ from types import SimpleNamespace
 try:
     from beyin_v3_files import about, explain
 except ImportError:  # not beside this module: an interrupted update, or a load by path
-    from contextlib import nullcontext as about
+    about = nullcontext
 
     def explain(_exc):
         return {}
@@ -78,8 +78,7 @@ def update_path(directory, data, config, remove=False):
     current = path.read_bytes() if path.exists() else b''
     if remove:
         if current.count(block) == 1:
-            # Other installers (pipx, uv) share the folder and may rely on this block instead of adding
-            # their own line: while it holds anything of theirs, or cannot be read, the block stays.
+            # Keep shared bins on PATH even when their other users have no profile entry.
             try:
                 shared = any(name != 'beyin' and name != '.DS_Store' and not name.startswith('.beyin-launcher-')
                              for name in os.listdir(directory))
@@ -112,7 +111,7 @@ def update_path(directory, data, config, remove=False):
 
 
 def runnable(path):
-    """True for an executable file; one the user cannot look at is not one (3.11's pathlib would raise)."""
+    """A file the user cannot look at is not runnable; 3.11's pathlib would raise."""
     try:
         return os.path.isfile(path) and os.access(path, os.X_OK)
     except (OSError, ValueError):
@@ -120,10 +119,7 @@ def runnable(path):
 
 
 def _on_path(name, suffixes, skip_cwd=False):
-    """The first runnable name + suffix in an absolute PATH entry, or None.
-
-    shutil.which also looks in the current folder on Windows: the vault, whose own beyin.py would
-    count as a command when PATHEXT lists .PY."""
+    """Search only absolute PATH entries. Windows which() can also search the vault."""
     for item in os.get_exec_path():
         folder = Path(item.strip().strip('"'))
         if not folder.is_absolute() or skip_cwd and folder == Path.cwd():
@@ -143,7 +139,6 @@ def native(client, suffixes=None):
 
 
 def path_command(name):
-    """A `name` command a shell would run from an absolute PATH entry, or None."""
     suffixes = ('',)
     if os.name == 'nt':
         pathext = [ext.strip() for ext in (os.environ.get('PATHEXT') or '.COM;.EXE;.BAT;.CMD').split(';')]
@@ -152,8 +147,7 @@ def path_command(name):
 
 
 def client_environment():
-    """The client's environment. It runs with the vault as current folder, where Windows would look for
-    every bare command name first."""
+    """On Windows, keep bare commands from searching the vault first."""
     if os.name != 'nt':
         return None
     env = {key: value for key, value in os.environ.items() if key.upper() != 'NODEFAULTCURRENTDIRECTORYINEXEPATH'}
@@ -171,7 +165,6 @@ _NPM_NODE_EXEC = 'endlocal & goto #_undefined_# 2>nul || title %comspec% & "%_pr
 
 
 def npm_program(shim):
-    """Return the executable argv prefix for a recognized npm shim and matching package bin."""
     if shim.suffix.lower() != '.cmd' or shim.stat().st_size > 8192:
         return None
     try:
@@ -244,7 +237,6 @@ def wrapper(vault):
 
 
 def _files():
-    """beyin_v3_files, also where this module was loaded by its path, without its folder on sys.path."""
     def load(name):
         try:
             return importlib.import_module(name)
@@ -299,8 +291,7 @@ def settings_lock(directory):
 
 
 def vault_gone(path):
-    """True only when nothing is at the recorded vault path any more: it was renamed, moved or deleted.
-    A path that cannot be checked (another disk, no permission) proves nothing."""
+    """An inaccessible disk or directory is not evidence of a move."""
     try:
         os.lstat(path)
     except (FileNotFoundError, NotADirectoryError):
@@ -311,7 +302,6 @@ def vault_gone(path):
 
 
 def same_vault(path, vault):
-    """The recorded path is this folder, also in another spelling or through a link at the old name."""
     try:
         return path == str(vault) or os.path.samefile(path, vault)
     except (OSError, ValueError, TypeError):
@@ -319,7 +309,6 @@ def same_vault(path, vault):
 
 
 def bound_vault():
-    """The vault path the user command opens; None without one or with settings that cannot be read."""
     _, config = directories()
     if not config.is_file() or config.is_symlink():
         return None
@@ -331,14 +320,12 @@ def bound_vault():
 
 
 def uninstall_bound(vault, moved_from=None):
-    """moved_from: the path this vault had when it was installed, once nothing is there any more."""
     bound = bound_vault()
     if same_vault(bound, vault) or (moved_from is not None and bound == moved_from and vault_gone(bound)):
         manage(vault, ['uninstall'])
 
 
 def renew_bound(vault, moved_from):
-    """Point the command of a vault that moved at its new path; None when it opens another vault."""
     if bound_vault() != moved_from or not vault_gone(moved_from):
         return None
     return manage(vault, ['repair'], report=False)
@@ -354,9 +341,8 @@ def manage(vault, argv, report=True):
     parser.add_argument('--permission', help='inherit, codex: read-only/workspace-write, claude: default/plan')
     opt = parser.parse_args(argv)
     directory, config = directories()
-    if opt.action == 'status':
-        return manage_locked(vault, opt, directory, config, report)
-    with settings_lock(config.parent):
+    lock = nullcontext() if opt.action == 'status' else settings_lock(config.parent)
+    with lock:
         return manage_locked(vault, opt, directory, config, report)
 
 
@@ -369,7 +355,7 @@ def manage_locked(vault, opt, directory, config, report):
         data = json.loads(config.read_text(encoding='utf-8-sig')) if exists else {}
         if not isinstance(data, dict):
             raise ValueError('Kullanıcı ayarı okunamadı: ' + str(config))
-    # Settings of a vault that is gone from its recorded path are free for the vault the user stands in.
+    # Settings of a vault that is gone from its recorded path are free for this vault.
     moved = exists and not same_vault(data.get('vault'), vault)
     if moved and not vault_gone(data.get('vault')):
         raise ValueError('Mevcut kullanıcı ayarı başka bir kasaya ait: ' + str(data.get('vault')) + ' (' + str(config) + ')')
@@ -437,7 +423,7 @@ def manage_locked(vault, opt, directory, config, report):
     try:
         native(data['default'])
     except ValueError:
-        # Said before the shell profile changes, so the user can still stop and pick another client.
+        # Said before the shell profile changes, so the user can still pick another client.
         missing = (data['default'] + ' bu terminalin PATH ayarında bulunamadı. beyin komutu, bu istemci kurulup yeni bir '
                    'terminal açılınca çalışır. Başka istemci seçmek için: beyin.py launcher configure --default <istemci>')
         print(missing, file=sys.stderr, flush=True)

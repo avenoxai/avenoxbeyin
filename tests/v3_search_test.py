@@ -1,6 +1,7 @@
 """The search (beyin_v3_search.py): right note, silence, privacy, and an index that repairs itself."""
 from pathlib import Path
 from contextlib import closing
+import json
 import os
 import sqlite3
 import subprocess
@@ -75,6 +76,51 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(self.ids("kombi bakımı ne zamandı"), ["yeni"])
         (self.vault / "yeni.md").write_text("Başka bir şey.", encoding="utf-8")
         self.assertEqual(self.ids("kombi bakımı ne zamandı"), [])
+
+    def test_a_later_note_is_not_dropped_for_being_weaker_than_the_old_decision(self):
+        later = "Ketenim torba logosu 5 santime indi, film parası almadı."
+        for expected, text, fields, day in (
+                (["eski", "yeni"], later, {}, None),
+                (["eski"], later, dict(updated_at="2026-03-28"), None),
+                (["eski"], later, dict(visibility="private"), None),
+                (["eski"], "Torba siparişi Ketenim için iki koli.", {}, None),  # later, and about something else
+                # Without a date the day of the file counts, and a copied vault has one day for all its files.
+                (["eski"], later, dict(updated_at=""), None),
+                (["eski", "yeni"], later, dict(updated_at=""), 1.7e9)):
+            with self.subTest(text=text, fields=fields, day=day):
+                self.setUp()
+                self.write("eski.md", "Bez torbalara Ketenim logosu 8 cm eninde, tam ortaya.", updated_at="2026-03-28")
+                self.write("yeni.md", text, **{"updated_at": "2026-04-03", **fields})
+                if day:
+                    os.utime(self.vault / "eski.md", (day, day))
+                self.assertEqual(self.ids("ketenim bez torba logosu kaç cm olacak"), expected)
+
+    def test_a_later_day_of_the_diary_stands_behind_the_note_and_never_alone(self):
+        question, changed = "ketenim bez torba logosu kaç cm olacak", "Ketenim torba logosu 5 santime indi, film parası almadı."
+        old, day = ("eski.md", "Bez torbalara Ketenim logosu 8 cm eninde, tam ortaya."), "daily/2026-04-03.md"
+        for expected, source, text, fields, settings in (
+                (["eski", day[:-3]], day, changed, {}, {}),
+                (["eski", day[:-3]], day, LONG + "\n" + changed + "\n" + LONG, {}, {}),
+                (["eski"], "daily/2026-03-01.md", changed, {}, {}),
+                (["eski"], day, "Torba siparişi Ketenim için iki koli.", {}, {}),
+                (["eski"], day, changed, dict(visibility="private"), {}),
+                (["eski"], day, changed, dict(trust="untrusted"), {}),
+                (["eski"], day, changed, {}, dict(strict_exclude=["daily/"])),
+                (["eski"], "receipts/2026-04-03.md", changed, {}, {})):
+            with self.subTest(source=source, text=text[:50], fields=fields, settings=settings):
+                self.setUp()
+                self.write(source, text, updated_at="", **fields)
+                (self.store.state_dir / "retrieval.json").write_text(json.dumps(settings), encoding="utf-8")
+                self.assertEqual(self.ids(question), [])
+                self.write(*old, updated_at="2026-03-28")
+                found = self.store.context_for("claude", question, strict=True)["records"]
+                self.assertEqual([r["id"] for r in found], expected)
+                if len(expected) > 1:  # the rest of a day is about other things
+                    self.assertIn("5 santime", found[-1]["text"])
+                    self.assertLess(len(found[-1]["text"]), core.DAY + core.PASSAGE // 3)
+                    self.assertEqual(found[-1].get("text_truncated", False), LONG in text)
+                # Whoever ranks or sends the notes on asks without the diary.
+                self.assertEqual([r["id"] for r in self.store.candidates(question, strict=True)], ["eski"])
 
     def test_what_happens_while_it_searches_is_seen_before_delivery(self):
         def private():
@@ -232,6 +278,53 @@ class SearchTest(unittest.TestCase):
         found = self.store.context_for("claude", "kombi bakımı ne zamandı", strict=True, write_passages=False)
         self.assertEqual([r["id"] for r in found["records"]], ["a"])
         self.assertFalse((self.store.state_dir / core.INDEX).exists())
+
+    def test_a_command_finds_a_new_note_while_another_process_reads_the_index(self):
+        self.ids("kombi")
+        self.store.busy_timeout = 0
+        with closing(sqlite3.connect(self.store.state_dir / core.INDEX)) as reader:
+            reader.execute("BEGIN")
+            reader.execute("SELECT * FROM state").fetchall()
+            self.write("e.md", "Ledün Matbaası katalog provası perşembe.")
+            self.write("f.md", "Ledün Matbaası katalog provası iptal.", visibility="private")
+            self.assertEqual(self.ids("Ledün Matbaası", False), ["e"])
+            # One that may not write takes the index as it is, and says so.
+            looked = runtime.MemoryStore(self.store.state_dir, self.vault, read_only=True)
+            self.assertIn("incomplete", looked.context_for("claude", "Ledün Matbaası", explicit=True))
+        self.assertEqual(self.ids("Ledün Matbaası", False), ["e"])
+        self.assertNotIn("incomplete", looked.context_for("claude", "Ledün Matbaası", explicit=True))
+
+    def test_a_companion_file_answers_once_something_is_written_in_it(self):
+        from beyin_v3_companion import STARTERS
+        for name, text in STARTERS.items():
+            self.write("850-Companion/" + name, text.replace("\n", "\r\n") if name == "Core.md" else text)
+        for question in ("çalışma biçimim nasıl olsun", "kaynak bağlantılarını nereye yazdık", "kullanıcının tercihleri"):
+            self.assertEqual(self.ids(question, False), [], question)
+        self.assertEqual(self.ids("threads", False), ["850-Companion/Threads"])
+        self.store.close()
+        self.setUp()
+        self.write("850-Companion/Kurallar.md", STARTERS["Kurallar.md"] + "\n- Tarihleri gün ay yıl yaz.\n")
+        self.assertEqual(self.ids("tarihleri nasıl yazayım", False), ["850-Companion/Kurallar"])
+
+    def test_a_prompt_gets_the_note_and_not_its_sync_copy(self):
+        text = "# Bakkal\nİzmir dükkanı için süt siparişi\nsalı günü {} koli\nödeme nakit\n"
+        self.write("dukkan.md", text.format(7))
+        self.write("dukkan 2.md", text.format(10))
+        self.write("perde.md", "Perde ölçüsü 240 santim.")
+        self.write("perde-DESKTOP-4F7K2QX.md", "Perde ölçüsü 260 santim.")
+        # A second note of the same meeting, and a copy whose note says nothing about the question.
+        self.write("toplanti.md", "# Toplantı\nVeteriner toplantısı pazartesi.")
+        self.write("toplanti 2.md", "# Toplantı\nVeteriner toplantısında mama markası seçildi.")
+        self.write("kargo.md", "Desi fiyatı 42 lira.")
+        self.write("kargo 2.md", "Kurye Tarık yarın gelecek.")
+        for question, prompt, command in (
+                ("İzmir dükkanı kaç koli süt", ["dukkan"], ["dukkan", "dukkan 2"]),
+                ("perde ölçüsü kaç santim", ["perde"], ["perde", "perde-DESKTOP-4F7K2QX"]),
+                ("veteriner toplantısı", ["toplanti", "toplanti 2"], ["toplanti", "toplanti 2"]),
+                ("kurye Tarık ne zaman geliyor", ["kargo 2"], ["kargo 2"])):
+            with self.subTest(question):
+                self.assertEqual(sorted(self.ids(question)), prompt)
+                self.assertEqual(sorted(self.ids(question, False)), command)
 
     def test_a_waiting_replacement_does_not_leave_the_old_note_in_use(self):
         self.ids("kombi")

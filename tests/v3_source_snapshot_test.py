@@ -233,6 +233,14 @@ class SourceSnapshotTest(unittest.TestCase):
             # Oversized requests preserve the original scan without exceeding SQL limits.
             self.assert_equivalent(names + [f'absent-{i}.md' for i in range(1100)], budget_chars=100000)
 
+    def test_an_archived_or_replaced_file_is_not_shown_as_current(self):
+        self.add('core', 'echo/Core.md', durum='Arşiv')
+        self.add('rule', 'echo/Kurallar.md')
+        self.add('new', 'notes/Yeni.md', visibility='private', supersedes=['rule'])
+        self.add('today', 'echo/Last-Session.md')
+        found = self.store.source_snapshot(['Core.md', 'Kurallar.md', 'Last-Session.md'], source_directory='echo')
+        self.assertEqual([row['id'] for row in found['records']], ['today'])
+
     def test_json_decodes_do_not_scale_with_unrelated_records(self):
         self.add('companion', 'echo/Core.md')
         loads = subject.json.loads

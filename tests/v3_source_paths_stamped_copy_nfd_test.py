@@ -17,6 +17,7 @@ class SourcePathsStampedCopyNfdTests(unittest.TestCase):
             "not (çakışan kopya).md",
             "kasa-Şule (çakışma kopyası).md",
             "rapor (kasa-Şule - çakışan kopya 2026-10-06).md",
+            "dükkan (Ece’nin çakışan kopyası).md",
         ]
         for name in nfc_cases:
             nfc = unicodedata.normalize("NFC", name)

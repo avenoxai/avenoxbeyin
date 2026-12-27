@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.40.0** Beyin yalnız emin olduğunda konuşuyor: gereksiz not neredeyse hiç gelmiyor, gelen not daha doğru. Ajanının `ara` komutu `kiram ne kadar`, `Türkan Hanım kim` ya da `2025/733` gibi soruları da buluyor. Büyük kasada arama üç dört kat hızlı, kod 11.500 satır küçük. [Sürüm notu](docs/v3/releases/3.40.0.md) · [Önceki sürüm](docs/v3/releases/3.39.0.md).
+> **V3.40.1** Kararını değiştirdiysen yeni karar da geliyor, eskisi tek başına kalmıyor. Oturum açılışı yarı yarıya kısaldı, kart metni kaybolmuyor, gizli notların adı hiçbir uyarıda geçmiyor. 3.40 ile Beyin yalnız emin olduğunda konuşuyor. [Sürüm notu](docs/v3/releases/3.40.1.md) · [Önceki sürüm](docs/v3/releases/3.40.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
@@ -102,11 +102,11 @@ Kurulumdan sonra ajanına şunları söyle. Bunlar örnek mesajlar; kendi bilgil
 | Adım | Ajanına söyle |
 | --- | --- |
 | **Tanış** | “Beni tanımak için birkaç kısa soru sor ve cevaplarımı Beyin'e kaydet.” |
-| **Kaydet** | “Örnek proje için Python seçtim, çünkü ekip Python biliyor. Bunu karar notu olarak kaydet.” |
-| **Geri bul** | Yeni bir sohbet aç: “Örnek projede hangi dili seçmiştik, neden? Kaynak notu göster.” |
-| **Görev oluştur** | “Örnek projenin ilk taslağını hazırlamam için bir görev oluştur.” |
+| **Kaydet** | “Çınar Fırını için mavi kutu seçtik, çünkü rafta kolay görünüyor. Bunu karar notu olarak kaydet.” |
+| **Geri bul** | Yeni bir sohbet aç: “Çınar Fırını için hangi kutuyu seçtik, neden? Kaynak notu göster.” |
+| **Görev oluştur** | “Çınar Fırını kutularının siparişi için bir görev oluştur.” |
 
-Üçüncü adımda cevabı ve notun dosya adını görürsen yeni sohbet notlarına ulaşıyor demektir. Beyin her mesajda not göstermez, yalnız emin olunca gösterir. Cevap gelmezse “Beyin'de ‘örnek proje’ diye ara ve dosya adını göster” de. [Not bulunamıyorsa](docs/v3/KOMUTLAR.md#bir-not-bulunamıyorsa)
+Üçüncü adımda cevabı ve notun dosya adını görürsen yeni sohbet notlarına ulaşıyor demektir. Beyin her mesajda not göstermez, yalnız emin olunca gösterir. Cevap gelmezse “Beyin'de ‘Çınar Fırını’ diye ara ve dosya adını göster” de. [Not bulunamıyorsa](docs/v3/KOMUTLAR.md#bir-not-bulunamıyorsa)
 
 <details>
 <summary><strong>Kurulan beş skill ve isteğe bağlı paketler</strong></summary>

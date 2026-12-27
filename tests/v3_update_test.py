@@ -408,6 +408,14 @@ class OfflineUpdateTest(unittest.TestCase):
             self.assertTrue(stamp.is_symlink())
             self.assertEqual(stamp.read_bytes(), b'3.0.0\n')
 
+    def test_a_package_of_the_installed_version_is_not_tried_out(self):
+        same = build_package(self.base / 'same.zip', self.version(), self.env)
+        with patch.object(self.module, '_preflight', side_effect=AssertionError('tried out')):
+            self.assertEqual(self.module.update(self.vault, self.state, same)['status'], 'noop')
+            for options in ({'check': True}, {'restore_changed': True}):
+                with self.assertRaisesRegex(AssertionError, 'tried out'):
+                    self.module.update(self.vault, self.state, same, **options)
+
     def test_preview_noop_and_deleted_file(self):
         same = build_package(self.base / 'same.zip', self.version(), self.env)
         name = '.claude/scripts/beyin_v3.py'

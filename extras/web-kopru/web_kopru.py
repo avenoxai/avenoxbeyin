@@ -668,6 +668,7 @@ def _collect_open_tasks(
     included: list[str],
     skipped: list[dict[str, str]],
     budget: list[int],
+    retired: frozenset[str],
     limit: int = 20,
 ) -> list[str]:
     vault, core = sources.vault, sources.core
@@ -680,7 +681,6 @@ def _collect_open_tasks(
     for root, dirs, names in os.walk(tasks_dir):  # tasks/<alan>/gorev.md is a task too, as in the core
         dirs[:] = [d for d in dirs if not d.startswith(".") and not _is_link_or_junction(Path(root) / d)]
         children += [Path(root) / name for name in names if not (sync.scan_skips_file(name) or sync.stamped_copy(name))]
-    retired = _retired_sources(vault, core, sources.state_dir)
     for p in children:
         rel = p.relative_to(vault).as_posix()
         if _has_link_in_chain(vault, p):
@@ -787,8 +787,15 @@ def cmd_ozet(args: argparse.Namespace) -> int:
     if comp_err:
         return _hata(comp_err)
 
+    retired = _retired_sources(vault, core, state_dir)
+
     def read_body(path):
-        return _read_vault_note(sources, path, included, skipped, budget)[0]
+        """The text of a note that still holds: an archived or replaced rule stays here, as in the opening."""
+        text, record = _read_vault_note(sources, path, included, skipped, budget)
+        if record is not None and (included[-1] in retired or not core["beyin_v3"]._status_allowed(record, None)):
+            skipped.append({"source": included.pop(), "reason": "retired"})
+            return None
+        return text
 
     try:
         core_txt = kurallar_txt = threads_txt = last_txt = None
@@ -804,7 +811,7 @@ def cmd_ozet(args: argparse.Namespace) -> int:
                 last_txt = _trim_heading(last_txt, PREVIOUS_SESSIONS_RE)
 
         index_txt = read_body(vault / "knowledge" / "index.md")
-        open_tasks = _collect_open_tasks(sources, included, skipped, budget)
+        open_tasks = _collect_open_tasks(sources, included, skipped, budget, retired)
 
         extra_blocks: list[str] = []
         for rel_str in config.get("ek_notlar", []):
