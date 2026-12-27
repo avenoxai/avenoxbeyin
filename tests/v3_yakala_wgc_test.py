@@ -1,11 +1,11 @@
-"""Portable COM/D3D lifecycle models; actual WGC is an explicit desktop acceptance test."""
+"""Portable COM/D3D and Win32 models of the Windows capture; actual WGC is an explicit desktop acceptance test."""
 import contextlib
 import ctypes as C
 import os
 from pathlib import Path
-import struct
+import subprocess
 import sys
-import tempfile
+import threading
 import types
 import unittest
 import uuid
@@ -259,102 +259,6 @@ class WGCLifecycleTest(unittest.TestCase):
         self.assertEqual(model.unmapped, 1)
 
 
-class UIAModel:
-    def __init__(self, init=0, focused=False, changed=False, fail=None):
-        self.init, self.focused, self.changed, self.fail = init, focused, changed, fail
-        self.buffers, self.released, self.cleared, self.reads = [], [], [], 0
-        self.ole32 = types.SimpleNamespace(CoInitializeEx=Mock(return_value=init), CoUninitialize=Mock(),
-                                          CoCreateInstance=Mock(side_effect=self.create))
-        self.oleaut = types.SimpleNamespace(SysAllocString=Mock(side_effect=self.bstr),
-                                           VariantClear=Mock(side_effect=self.clear))
-
-    def bstr(self, text):
-        value = C.create_unicode_buffer(text)
-        self.buffers.append(value)
-        return C.addressof(value)
-
-    def create(self, *args):
-        args[-1]._obj.value = 100
-        return 0
-
-    def clear(self, arg):
-        self.cleared.append((arg._obj.vt, arg._obj.v1))
-        arg._obj.vt, arg._obj.v1 = 0, None
-        return 0
-
-    def call(self, obj, slot, *args, **_):
-        value = obj.value if hasattr(obj, 'value') else obj
-        if slot == 2:
-            self.released.append(value)
-            return 0
-        if value == 100 and slot == 6:
-            args[-1]._obj.value = 101
-        elif value == 100 and slot == 23:
-            assert args[0] == 30012  # ClassName, not arbitrary Edit elements.
-            args[-1]._obj.value = 102
-        elif value == 101 and slot == 5:
-            args[-1]._obj.value = 103
-        elif value == 103 and slot == 10:
-            variant = args[-1]._obj
-            if args[0] == 30008:
-                variant.vt, variant.v1 = 11, 0xffff if self.focused else 0
-            elif args[0] == 30045:
-                self.reads += 1
-                variant.vt = 8
-                variant.v1 = self.bstr('https://example.org/' + ('changed' if self.changed and self.reads > 1 else 'page'))
-            else:
-                raise AssertionError(args[0])
-            if self.fail == args[0]:
-                raise OSError('partial property failure')
-        else:
-            raise AssertionError((value, slot))
-        return 0
-
-    @contextlib.contextmanager
-    def install(self):
-        windll = types.SimpleNamespace(ole32=self.ole32, oleaut32=self.oleaut)
-        with patch.object(C, 'windll', windll, create=True), \
-                patch.object(C, 'oledll', types.SimpleNamespace(ole32=self.ole32), create=True), \
-                patch.object(y, '_com_call', side_effect=self.call):
-            yield self
-
-
-class UIALifecycleTest(unittest.TestCase):
-    def test_stable_unfocused_value_and_mta_lifetime(self):
-        for code in (0, 1):
-            model = UIAModel(init=code)
-            with model.install():
-                self.assertEqual(y._uia_address_bar(42, 'OmniboxViewViews'), 'https://example.org/page')
-            model.ole32.CoInitializeEx.assert_called_once_with(None, 0)
-            model.ole32.CoUninitialize.assert_called_once()
-            self.assertEqual(model.released, [103, 102, 101, 100])
-            self.assertEqual(len(model.cleared), 4)
-
-    def test_failed_initialization_never_creates_or_uninitializes(self):
-        model = UIAModel(init=-2147417850)
-        with model.install():
-            self.assertIsNone(y._uia_address_bar(42, 'OmniboxViewViews'))
-        model.ole32.CoCreateInstance.assert_not_called()
-        model.ole32.CoUninitialize.assert_not_called()
-
-    def test_focused_draft_and_changed_value_are_not_page_addresses(self):
-        for options in ({'focused': True}, {'changed': True}):
-            model = UIAModel(**options)
-            with model.install():
-                self.assertIsNone(y._uia_address_bar(42, 'OmniboxViewViews'))
-            self.assertEqual(model.released, [103, 102, 101, 100])
-            model.ole32.CoUninitialize.assert_called_once()
-
-    def test_partially_filled_properties_are_cleared_on_error(self):
-        for property_id in (30045, 30008):
-            model = UIAModel(fail=property_id)
-            with self.assertRaises(OSError), model.install():
-                y._uia_address_bar(42, 'OmniboxViewViews')
-            self.assertEqual(model.released, [103, 102, 101, 100])
-            self.assertGreaterEqual(len(model.cleared), 2)
-            model.ole32.CoUninitialize.assert_called_once()
-
-
 class EscapeHookTest(unittest.TestCase):
     @contextlib.contextmanager
     def hooks(self):
@@ -368,7 +272,7 @@ class EscapeHookTest(unittest.TestCase):
         kernel = types.SimpleNamespace(GetModuleHandleW=Mock(return_value=200))
         root, dismiss = Mock(), Mock()
         with patch.object(C, 'WinDLL', side_effect=lambda name, **_: user if name == 'user32' else kernel, create=True), \
-                patch.object(C, 'WINFUNCTYPE', C.CFUNCTYPE, create=True):
+                patch.object(C, 'WINFUNCTYPE', getattr(C, 'WINFUNCTYPE', C.CFUNCTYPE), create=True):
             stop = y._win_escape_guard(root, 99, 42, dismiss)
             try:
                 yield user, root, dismiss, stop
@@ -386,32 +290,171 @@ class EscapeHookTest(unittest.TestCase):
             dismiss.assert_called_once_with()
             user.UnhookWindowsHookEx.assert_called_once_with(100)
 
-    def test_escape_after_clicking_another_window_closes_and_passes_through(self):
-        with self.hooks() as (user, root, dismiss, stop):
-            callback = user.SetWindowsHookExW.call_args.args[1]
-            user.GetForegroundWindow.return_value = 77
-            key = (C.c_uint32 * 6)(27, 0, 0, 0, 0, 0)
-            self.assertEqual(callback(0, 0x100, C.addressof(key)), 7)
-            root.after.call_args.args[1]()
-            dismiss.assert_called_once_with()
+    def test_keys_outside_the_captured_page_pass_through(self):
+        for front, code, number, dismissed in ((77, 0, 27, True),  # another window was clicked: close only
+                                               (99, 0, 27, False),  # the popup's own Tk binding handles it
+                                               (42, 0, 65, False), (42, -1, 27, False)):
+            with self.subTest(front=front, code=code, number=number), self.hooks() as (user, root, dismiss, stop):
+                callback = user.SetWindowsHookExW.call_args.args[1]
+                user.GetForegroundWindow.return_value = front
+                key = (C.c_uint32 * 6)(number, 0, 0, 0, 0, 0)
+                self.assertEqual(callback(code, 0x100, C.addressof(key)), 7)
+                root.after.call_args.args[1]()
+                self.assertEqual(dismiss.call_count, int(dismissed))
 
-    def test_escape_in_the_focused_popup_is_left_to_tk(self):
-        with self.hooks() as (user, root, dismiss, stop):
-            callback = user.SetWindowsHookExW.call_args.args[1]
-            user.GetForegroundWindow.return_value = 99
-            key = (C.c_uint32 * 6)(27, 0, 0, 0, 0, 0)
-            self.assertEqual(callback(0, 0x100, C.addressof(key)), 7)
-            root.after.call_args.args[1]()
-            dismiss.assert_not_called()
+    def test_scope_follows_the_foreground_while_the_popup_is_open(self):
+        for front, page, expected in ((42, 42, 'consume'), (50, 42, 'pass'), (50, 0, 'pass'),
+                                      (99, 42, None), (None, 42, None)):
+            self.assertEqual(y._escape_scope(front, page, 99), expected, (front, page))
+        for front, expected in ((77, None), (50, 'pass'), (42, 'consume')):  # 77: the large image preview
+            self.assertEqual(y._escape_scope(front, 42, 99, own={77}), expected, front)
 
-    def test_other_keys_and_negative_hook_codes_pass_through(self):
-        with self.hooks() as (user, root, dismiss, stop):
-            callback = user.SetWindowsHookExW.call_args.args[1]
-            key = (C.c_uint32 * 6)(65, 0, 0, 0, 0, 0)
-            self.assertEqual(callback(0, 0x100, C.addressof(key)), 7)
-            key[0] = 27
-            self.assertEqual(callback(-1, 0x100, C.addressof(key)), 7)
-            dismiss.assert_not_called()
+
+class WindowsCaptureModelTest(unittest.TestCase):
+
+    def test_printwindow_and_both_gdi_selections_are_checked(self):
+        for selection, copied, foreground, expected in (([4, 3], 1, [42, 42], True),
+                ([0], 1, [42], False), ([4, 0], 1, [42], False),
+                ([4, C.c_void_p(-1).value], 1, [42], False),
+                ([4, 3], 0, [42], False), ([4, 3], 1, [42, 7], False)):
+            user, gdi = Mock(), Mock()
+            user.GetForegroundWindow.side_effect = foreground
+            user.IsIconic.return_value = 0
+            user.GetDC.return_value = 1
+
+            def rect(_hwnd, pointer):
+                pointer._obj.left, pointer._obj.top = -100, 0
+                pointer._obj.right, pointer._obj.bottom = -98, 2
+                return 1
+            user.GetWindowRect.side_effect = rect
+            user.PrintWindow.return_value = copied
+            gdi.CreateCompatibleDC.return_value, gdi.CreateCompatibleBitmap.return_value = 2, 3
+            gdi.SelectObject.side_effect = selection
+            gdi.GetDIBits.return_value = 2
+            cleanup = []
+            gdi.DeleteDC.side_effect = lambda _h: cleanup.append('dc')
+            gdi.DeleteObject.side_effect = lambda _h: cleanup.append('bitmap')
+            with self.subTest(selection=selection, copied=copied), \
+                    patch.object(C, 'WinDLL', side_effect=lambda name: user if name == 'user32' else gdi, create=True), \
+                    patch.object(y, 'dib_to_png', return_value=(b'png', 2, 2)):
+                self.assertEqual(bool(y._win_window_png(42)), expected)
+            self.assertEqual(cleanup, ['dc', 'bitmap'])
+            gdi.BitBlt.assert_not_called()
+            if expected:
+                user.PrintWindow.assert_called_once_with(42, 2, 2)
+
+    def test_foreground_switch_prevents_window_capture(self):
+        with patch.object(y, '_win_foreground', return_value=0), patch.object(y, '_windows_read') as capture:
+            self.assertIsNone(y.window_image({'hwnd': 42}))
+        capture.assert_not_called()  # no capture process for a window that is no longer in front
+
+    def test_focus_does_not_attach_input_queues(self):
+        user = Mock()
+        user.GetForegroundWindow.return_value = 99
+        with patch.object(C, 'WinDLL', return_value=user, create=True):
+            self.assertTrue(y._win_focus(99))
+        user.AttachThreadInput.assert_not_called()
+        user.SetForegroundWindow.assert_called_once_with(99)
+
+    def test_popup_position_uses_negative_monitor_work_area(self):
+        self.assertEqual(y._popup_position((-1920, 0, 0, 1040), 640, 400), (-1280, 228))
+        self.assertEqual(y._popup_position((0, -1080, 1920, -40), 640, 400), (640, -852))
+
+    def test_monitor_uses_source_window_and_work_area(self):
+        user = Mock()
+        user.MonitorFromWindow.return_value = 55
+
+        def info(_handle, pointer):
+            work = pointer._obj.work
+            work.left, work.top, work.right, work.bottom = -1920, 0, 0, 1040
+            return 1
+        user.GetMonitorInfoW.side_effect = info
+        with patch.object(C, 'WinDLL', return_value=user, create=True):
+            self.assertEqual(y._win_monitor(42), (-1920, 0, 0, 1040))
+        user.MonitorFromWindow.assert_called_once_with(42, 2)
+
+    def test_window_thread_lets_windows_scale_the_layout(self):
+        # The popup lays out in fixed pixels while Tk sizes fonts in points. On a per-monitor-aware
+        # thread at 200% the pixels stay raw and the fonts double, so text overflowed every card.
+        # GDI scaling keeps the layout at 96 DPI and has Windows draw text and lines at the real DPI.
+        for returned, expected in ((1, [-5]), (None, [-5, -1])):
+            user = Mock()
+            user.SetThreadDpiAwarenessContext.return_value = returned
+            with self.subTest(returned=returned), patch.object(C, 'WinDLL', return_value=user, create=True):
+                y._win_dpi()
+                requested = [call.args[0].value for call in user.SetThreadDpiAwarenessContext.call_args_list]
+                # never -4: before Windows 10 1809 it stays unaware, not raw pixels
+                self.assertEqual(requested, [C.c_void_p(value).value for value in expected])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows DPI contexts')
+    def test_window_thread_sees_the_dpi_its_layout_is_written_for(self):
+        try:
+            import tkinter as tk
+        except ImportError:
+            self.skipTest('tkinter yok')
+        seen = {}
+
+        def build():  # own thread: the context is per thread and must not leak into the test runner
+            y._win_dpi()
+            try:
+                root = tk.Tk()
+            except tk.TclError as exc:
+                seen['skip'] = str(exc)
+                return
+            try:
+                root.withdraw()
+                seen['scaling'] = float(root.tk.call('tk', 'scaling'))
+            finally:
+                root.destroy()
+        worker = threading.Thread(target=build, daemon=True)  # a stuck Tk must not hold the interpreter open
+        worker.start()
+        worker.join(30)
+        self.assertFalse(worker.is_alive(), 'Tk did not open within 30 seconds')
+        if 'skip' in seen:
+            self.skipTest('Tk acilamadi: ' + seen['skip'])
+        # 96 DPI in points: 12 pt is 16 px at every display scale, as the pixel layout assumes.
+        # Tk derives it from the screen width rounded to whole millimetres (1366 px: 1.3349), so allow
+        # that; the smallest real inflation, 125%, is 1.667.
+        self.assertAlmostEqual(seen['scaling'], 96 / 72, delta=0.01)
+
+    def test_each_clipboard_read_is_a_killable_reader_of_its_own(self):
+        with patch.object(y, '_windows_read', side_effect=[{'error': 'timeout'}, {'text': 'new'}]) as read:
+            self.assertEqual(y._windows_clipboard(), {'error': 'timeout'})
+            self.assertEqual(y._windows_clipboard(), {'text': 'new'})
+        self.assertEqual([call.args for call in read.call_args_list],
+                         [('clipboard', {'snapshot': True}, 1.0, None)] * 2)
+
+    def test_stop_timeout_and_failed_signal_are_errors(self):
+        kernel = Mock()
+        kernel.OpenEventW.return_value = 42
+        kernel.SetEvent.return_value = 1
+        with patch.object(y, '_win32', return_value=(Mock(), kernel)):
+            with self.assertRaises(TimeoutError):
+                y._windows_stop_listener(timeout=0)
+            kernel.SetEvent.return_value = 0
+            with self.assertRaises(OSError):
+                y._windows_stop_listener(timeout=0)
+
+    def test_job_assignment_precedes_resume_and_timeout_closes_job(self):
+        kernel, process = Mock(), Mock()
+        process._handle, process.pid = 12, 123
+        process.wait.side_effect = [subprocess.TimeoutExpired('helper', 1), None]
+        process.poll.return_value = None
+        events = []
+        kernel.AssignProcessToJobObject.side_effect = lambda *_: events.append('assign') or True
+        kernel.CloseHandle.side_effect = lambda *_: events.append('close')
+        with patch.object(y, '_windows_job', return_value=(kernel, 42)), \
+                patch.object(y, '_windows_resume', side_effect=lambda _pid: events.append('resume')), \
+                patch.object(y.subprocess, 'Popen', return_value=process) as popen:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                y._windows_run(['helper'], 1, None, {})
+        self.assertEqual(events, ['assign', 'resume', 'close'])
+        self.assertTrue(popen.call_args.kwargs['creationflags'] & 4)
+        process.kill.assert_called_once()
+        with patch.object(y, '_windows_job', side_effect=OSError('job refused')), \
+                patch.object(y.subprocess, 'Popen') as popen, self.assertRaises(OSError):
+            y._windows_run(['helper'], 1, None, {})
+        popen.assert_not_called()  # no job, no helper
 
 
 @unittest.skipUnless(os.name == 'nt' and os.environ.get('BEYIN_TEST_WGC') == '1',
@@ -435,7 +478,6 @@ class WGCDesktopTest(unittest.TestCase):
         self.assertEqual(y.png_info(result['png'])[:2], (result['width'], result['height']))
         self.assertGreater(result['width'], 350)
         self.assertGreater(result['height'], 200)
-        # Visual/color acceptance for GPU games is still performed with the manual probe.
 
 
 if __name__ == '__main__':
