@@ -632,7 +632,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     alone = _only_name(query, words.keys() - light - aside) if automatic and words else None
     wanted = set().union(*(forms for word in _tokens(alone or "") & words.keys()
                            for forms in (*words[word], fixes.get(word, ()))))
-    size, at, named, held = 24 if dotted or doubts or asked else 8, 0, set(), 0
+    size, at, named, held, later = 24 if dotted or doubts or asked else 8, 0, set(), 0, None
     while at < len(found) and (limit is None or len(chosen) < limit):
         _check_deadline()
         part, at = found[at:at + size], at + size
@@ -646,20 +646,27 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
                 continue
             # The best note a reader may get decides, not the best one there is.
             weaker = automatic and bool(chosen) and share < 9 and score < WEAKER * chosen[0][0]
-            if weaker or share < 9 and score < line and (share < enough or score < NAMED * ratio or called and id not in named):
+            if weaker:
+                # The next one (or a weaker named one) may hold the newer decision. That the person asks for notes is settled by now.
+                if (later is None and score >= CERTAIN * ratio and share >= held / 2
+                        and _later(store, fresh[id], chosen[0][1]) and (not alone or _stands(alone, wanted, fresh[id]))):
+                    later = [score, fresh[id], number, second, wording]
+                if id in named:
+                    continue
+                at = len(found)
+                break
+            if share < 9 and score < line and (share < enough or score < NAMED * ratio or called and id not in named):
                 if id in named or not chosen and score >= NAMED * ratio:  # a weaker one may hold more of what was asked
                     continue
                 at = len(found)
-                # The next one may hold the newer decision. That the person asks for notes is settled by now.
-                if not weaker or score < CERTAIN * ratio or share < held / 2 or not _later(store, fresh[id], chosen[0][1]):
-                    break
+                break
             if alone and not _stands(alone, wanted, fresh[id]):
                 continue
             line = 0 if score >= line or not called else line
             held = held if chosen else share
             chosen.append([score, fresh[id], number, second, wording])
-            if weaker:
-                break
+    if later and (limit is None or len(chosen) < limit):
+        chosen.append(later)
     if certain and not chosen and config["floor"] < 1 and (own or _requested_name(query)):
         fresh = read(found[:64])
         only = _named(query, [r for r in fresh.values() if statuses or not _is_closed_task(r)], project, own)
