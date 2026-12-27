@@ -123,8 +123,8 @@ class Vault:
         if way != "hook":
             project = ["--project", question["project"]] if question.get("project") else []
             words = [question["search"][0], "--also", question["search"][1]] if way == "reworded" else [question["prompt"]]
-            out, ms = self.command("context", *words, "--no-sync", *project, check=False)
-            records = json.loads(out).get("records", []) if out.strip().startswith("{") else []
+            out, ms = self.command("context", *words, "--no-sync", *project)
+            records = json.loads(out)["records"]  # a failed command stops the measurement, it is no silence
             return records, sum(len(r.get("text", "")) for r in records), ms
         session = f"{run}-{question['id']}"
         earlier = self.hook(question["previous"], session)[0] if question.get("previous") else []
@@ -215,25 +215,25 @@ def main():
                     for turn in range(2 if args.notes > 5000 else 3) for prompt in SPEED]
             print(f"{args.notes} notes, {way}: median {statistics.median(took):.0f} ms, slowest {max(took):.0f} ms")
     else:
-        run, private = str(time.time_ns()), {r["id"] for name in ("notes.jsonl", "sealed_notes.jsonl")
-                                             for r in lines(name) if r.get("visibility") == "private"}
+        run, notes = str(time.time_ns()), lines("notes.jsonl")
         if args.set == "repo":
-            jobs = [(Vault(work / name, extra), q) for name in REPO_SETS for q in fixture(name)[1]]
+            sets = [(name, *fixture(name)) for name in REPO_SETS]
         elif args.set in ("sealed", "last"):
-            vault = Vault(work / "760", extra)
-            jobs = [(vault, q) for q in lines(f"{args.set}_questions.jsonl")]
+            sets = [("760", notes + lines("sealed_notes.jsonl"), lines(f"{args.set}_questions.jsonl"))]
         else:
-            vault = Vault(work / "700", extra)
-            jobs = [(vault, q) for q in lines("questions.jsonl") if closed(q) == (args.set == "closed")]
+            sets = [("700", notes, [q for q in lines("questions.jsonl") if closed(q) == (args.set == "closed")])]
+        # Private notes are counted among the notes of the question's own vault: two sets can use one id.
+        jobs = [(Vault(work / name, extra), q, {r["id"] for r in rows if r.get("visibility") == "private"})
+                for name, rows, questions in sets for q in questions]
         if args.way == "reworded":
             if args.set != "open":
                 parser.error("only the open questions have rewordings")
             found = {r["id"]: r["search"] for r in lines("rewordings.jsonl")}
-            jobs = [(vault, dict(q, search=found[q["id"]])) for vault, q in jobs if q["id"] in found]
+            jobs = [(vault, dict(q, search=found[q["id"]]), private) for vault, q, private in jobs if q["id"] in found]
 
         def one(job):
             records, chars, ms = job[0].ask(job[1], args.way, run)
-            return dict(score(job[1], records, private), chars=chars, ms=ms)
+            return dict(score(job[1], records, job[2]), chars=chars, ms=ms)
         with ThreadPoolExecutor(os.cpu_count()) as pool:
             rows = list(pool.map(one, jobs))
         report(rows, f"{args.set}, {args.way}", args.set not in ("closed", "last"))
