@@ -1000,28 +1000,15 @@ class SourceSyncTest(unittest.TestCase):
         self.assertEqual(path.read_bytes(), before)
 
     def test_update_task_refuses_visibility_change_when_privacy_alias_keeps_it_private(self):
-        for name, header in (('alias', 'private: true'), ('tag', 'tags: [private]')):
-            with self.subTest(name=name):
-                path = self.vault / f'{name}.md'
-                path.write_text(
-                    f'---\nid: {name}\nkind: task\nstatus: active\nowner: ali\n{header}\n---\nbody\n',
-                    encoding='utf-8',
-                )
-        plain = self.vault / 'plain_priv.md'
-        plain.write_text(
-            '---\nid: plain_priv\nkind: task\nstatus: active\nowner: ali\nvisibility: private\n---\nbody\n',
-            encoding='utf-8',
-        )
+        for name, header in (('alias', 'private: true'), ('tag', 'tags: [gizli]'), ('plain', 'visibility: private')):
+            (self.vault / f'{name}.md').write_text(f'---\nid: {name}\nkind: task\nstatus: active\n{header}\n---\nbody\n', encoding='utf-8')
         self.assertEqual(self.engine.sync()['status'], 'succeeded')
         for name in ('alias', 'tag'):
-            with self.subTest(name=name):
-                path = self.vault / f'{name}.md'
-                before = path.read_bytes()
-                with self.assertRaisesRegex(ValueError, 'another privacy field or tag'):
-                    self.engine.update_task(name, 1, {'visibility': 'internal'})
-                self.assertEqual(path.read_bytes(), before)
-        updated = self.engine.update_task('plain_priv', 1, {'visibility': 'internal'})
-        self.assertEqual(updated['visibility'], 'internal')
+            before = (self.vault / f'{name}.md').read_bytes()
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'another privacy field or tag'):
+                self.engine.update_task(name, 1, {'visibility': 'internal'})
+            self.assertEqual((self.vault / f'{name}.md').read_bytes(), before)
+        self.assertEqual(self.engine.update_task('plain', 1, {'visibility': 'internal'})['visibility'], 'internal')
 
     def test_block_list_vault_sync_and_context_cli_succeed(self):
         (self.vault / 'plain.md').write_text('Nebula calibration plain note.\n', encoding='utf-8')
