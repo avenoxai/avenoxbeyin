@@ -578,6 +578,29 @@ def _read_gemini_md(path):
     return ('\ufeff', text[1:]) if text.startswith('\ufeff') else ('', text)
 
 
+def _rewrite_in_place(target, text, what, undo, check=None):
+    """A file with other hard links is rewritten in place, so every link keeps seeing it; a failed
+    write puts the old bytes back."""
+    payload = text.encode('utf-8')
+    with target.open('r+b', buffering=0) as handle:
+        original = handle.read()
+        if check is not None:
+            check(handle)
+        handle.seek(0)
+        handle.truncate(0)
+        try:
+            if handle.write(payload) != len(payload):
+                raise OSError(f'Incomplete {what} write')
+            os.fsync(handle.fileno())
+        except OSError:
+            handle.seek(0)
+            if handle.write(original) != len(original):
+                raise OSError(f'Incomplete {what} {undo}')
+            handle.truncate()
+            os.fsync(handle.fileno())
+            raise
+
+
 def _write_gemini_md(path, text):
     """Replace the user's GEMINI.md whole or not at all: a failed or interrupted write leaves the
     previous text, never a truncated file. A symlinked GEMINI.md keeps its link (the target is
@@ -589,23 +612,7 @@ def _write_gemini_md(path, text):
         raise FileNotFoundError(f'GEMINI.md folder is missing: {target.parent}')
     current = _global_json_stat(target)
     if current is not None and current.st_nlink > 1:
-        payload = text.encode('utf-8')
-        with target.open('r+b', buffering=0) as handle:
-            original = handle.read()
-            handle.seek(0)
-            handle.truncate(0)
-            try:
-                if handle.write(payload) != len(payload):
-                    raise OSError('Incomplete GEMINI.md write')
-                os.fsync(handle.fileno())
-            except OSError:
-                handle.seek(0)
-                handle.truncate(0)
-                if handle.write(original) != len(original):
-                    raise OSError('Incomplete GEMINI.md restore')
-                os.fsync(handle.fileno())
-                raise
-        return
+        return _rewrite_in_place(target, text, 'GEMINI.md', 'restore')
 
     original = None if current is None else target.read_bytes()
 
@@ -677,10 +684,10 @@ def _antigravity_owner(state, home=None, vault=None):
     if not target.exists():
         return 'absent'
     try:
-        data = json.loads(target.read_text(encoding='utf-8-sig')) if target.is_file() else None
-    except (OSError, ValueError, UnicodeError):
+        data = _read_global_settings(target) if target.is_file() else None
+    except ValueError:
         data = None
-    return _bridge_owner('antigravity', state, data, vault)['state'] if isinstance(data, dict) else 'unidentified'
+    return 'unidentified' if data is None else _bridge_owner('antigravity', state, data, vault)['state']
 
 
 def antigravity_pointer(state, home=None, vault=None):
@@ -849,14 +856,10 @@ def _copy_windows_security_metadata(source, staged):
     import ctypes
     from ctypes import wintypes
 
-    set_security = None
-
     def _apply(parts, descriptor):
-        nonlocal set_security
-        if set_security is None:
-            set_security = ctypes.WinDLL('advapi32', use_last_error=True).SetFileSecurityW
-            set_security.argtypes = [ctypes.c_wchar_p, wintypes.DWORD, ctypes.c_void_p]
-            set_security.restype = wintypes.BOOL
+        set_security = ctypes.WinDLL('advapi32', use_last_error=True).SetFileSecurityW
+        set_security.argtypes = [ctypes.c_wchar_p, wintypes.DWORD, ctypes.c_void_p]
+        set_security.restype = wintypes.BOOL
         return bool(set_security(str(staged), parts, descriptor))
 
     descriptor = _windows_security_descriptor(source, 0x06)  # group + DACL
@@ -1014,8 +1017,7 @@ def _write_global_json(path, data, *, expected=None, text=None):
     stamp = _global_json_stamp(current)
 
     def check_target():
-        if _global_json_snapshot(path) != (target, stamp):
-            raise OSError('Global settings changed before write')
+        _check_snapshot(path, (target, stamp))
 
     if expected is not None:
         if expected != (target, stamp):
@@ -1024,26 +1026,11 @@ def _write_global_json(path, data, *, expected=None, text=None):
         check_target()
 
     if current is not None and current.st_nlink > 1:
-        payload = text.encode('utf-8')
-        with target.open('r+b', buffering=0) as handle:
-            original = handle.read()
+        def same_file(handle):
             if _global_json_stamp(os.fstat(handle.fileno())) != stamp:
                 raise OSError('Global settings changed before write')
             check_target()
-            handle.seek(0)
-            handle.truncate(0)
-            try:
-                if handle.write(payload) != len(payload):
-                    raise OSError('Incomplete global settings write')
-                os.fsync(handle.fileno())
-            except OSError:
-                handle.seek(0)
-                if handle.write(original) != len(original):
-                    raise OSError('Incomplete global settings rollback')
-                handle.truncate()
-                os.fsync(handle.fileno())
-                raise
-        return
+        return _rewrite_in_place(target, text, 'global settings', 'rollback', same_file)
 
     def prepare_replace(staged):
         check_target()
