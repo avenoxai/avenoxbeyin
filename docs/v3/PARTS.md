@@ -80,7 +80,7 @@ kökü `.agents/skills/`, `.claude/skills/` ve `.kiro/skills/` klasörleridir.
   Kaldırma (`--uninstall`) bu kullanıcı kararlarını yerinde bırakır. `core/note-lock` dizinini yalnız içinde
   kilitten başka bir şey yoksa siler; not yedeği varsa ya da o anda bir not yazılıyorsa dizin kalır.
 
-**Yol nasıl eşleşir** (`beyin_v3_parts.owners`). Kayıt girdisi ya tam dosya adıdır, ya `/` ile biten
+**Yol nasıl eşleşir** (`tests/parts_area.py` bunu gerçek kurulumla sınar). Kayıt girdisi ya tam dosya adıdır, ya `/` ile biten
 klasördür ya da `*` içeren desendir (`*` tek adın içinde kalır). Dosya girdisi önek değildir:
 `AGENTS.md.bak` kullanıcınındır. Birden çok girdi uyarsa en uzunu kazanır:
 `.claude/scripts/beyin_v3_hermes_compat.py` çekirdeğin değil Hermes adaptörünündür. Hiçbirine uymayan
