@@ -15,6 +15,9 @@ questions, two wordings by a language model that saw only the question. It gave 
 and those questions are left out. So judge `paraphrase` there and not by the hook alone.
 
 gold: any one of these notes answers; also: useful too; outdated: holds the old value; answer: strings of the answer.
+The original first and three count both gold and also. gold_first and gold_three count only gold.
+also_only means at least one also and no gold anywhere. outdated_before_gold counts an old note before the
+first gold, or anywhere if no gold was returned. All four rates use questions that need a note.
 Questions without gold need no note, so every note that comes is a useless one.
 """
 import argparse
@@ -135,13 +138,18 @@ def score(question, records, private):
     def flat(text):
         return re.sub(r"\s+", " ", str(text))
     got = [r["id"] for r in records]
-    right, old = set(question.get("gold", [])) | set(question.get("also", [])), set(question.get("outdated", []))
+    gold = set(question.get("gold", []))
+    right, old = gold | set(question.get("also", [])), set(question.get("outdated", []))
     first = next((i for i, key in enumerate(got) if key in right), None)
+    first_gold = next((i for i, key in enumerate(got) if key in gold), None)
     text = [flat(r.get("title", "")) + " " + flat(r.get("text", "")) for r in records if r["id"] not in old]
-    return dict(id=question["id"], kind=question["kind"], needs=bool(question.get("gold")), got=got, first=first == 0,
+    return dict(id=question["id"], kind=question["kind"], needs=bool(gold), got=got, first=first == 0,
                 three=first is not None and first < 3, useless=bool(got) and first is None, silent=not got,
                 answer=any(flat(a) in t for a in question.get("answer", []) for t in text),
-                outdated=any(key in old for key in (got if first is None else got[:first])),
+                outdated=any(key in old for key in got[:first]),
+                gold_first=first_gold == 0, gold_three=first_gold is not None and first_gold < 3,
+                also_only=first is not None and first_gold is None,
+                outdated_before_gold=any(key in old for key in got[:first_gold]),
                 leaks=len(private.intersection(got)))
 
 
@@ -155,6 +163,8 @@ def report(rows, title, detail):
     print(f"{title}: {len(need)} questions need a note, {len(none)} need none")
     print(f"  right note first {share(need, 'first')}, in the first three {share(need, 'three')}, answer in the text sent {share(need, 'answer')}")
     print(f"  only useless notes {share(need, 'useless')}, silent {share(need, 'silent')}, outdated note above the right one {share(need, 'outdated')}")
+    print(f"  gold first {share(need, 'gold_first')}, gold in the first three {share(need, 'gold_three')}, "
+          f"also without gold {share(need, 'also_only')}, outdated before gold {share(need, 'outdated_before_gold')}")
     if none:
         print(f"  none needed: a useless note {share(none, 'useless')}, right silence {share(none, 'silent')}")
     print(f"  characters sent {chars:.0f} (about {chars / 3:.0f} tokens), private notes {sum(r['leaks'] for r in rows)}, "
