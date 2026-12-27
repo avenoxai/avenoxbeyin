@@ -444,8 +444,7 @@ class FlowWithoutFfmpegTest(unittest.TestCase):
     def run_inspect(self, responses, calls, **overrides):
         out, err = io.StringIO(), io.StringIO()
         with patch.object(kg, "hazirla", return_value=self.plan), \
-                patch.object(kg, "agy_gerekli", return_value="/fake/agy"), \
-                patch.object(kg, "_caffeinate", return_value=None), \
+                patch.object(kg, "arac", side_effect={"agy": "/fake/agy"}.get), \
                 patch.object(kg, "agy_cagir", side_effect=fake_agy_factory(responses, calls)), \
                 redirect_stdout(out), redirect_stderr(err):
             code = kg.incele("dinle", inspect_args(**overrides))
