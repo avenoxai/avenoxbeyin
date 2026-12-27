@@ -1,27 +1,39 @@
-"""macOS browser readers: contract fixtures only, no desktop, browser or AX permission needed.
+"""macOS capture: browser and Finder readers, the hotkey's hand-over to the window, the dialog without tkinter.
 
-Fake AX objects exercise provenance and ambiguous trees. They do not claim browser-device
-coverage; the ctypes ABI, OS permissions and real vendor trees need the documented smoke test.
+Contract fixtures only: no desktop, browser, hotkey or AX permission needed. Fake AX objects exercise
+provenance and ambiguous trees. They do not claim browser-device coverage; the ctypes ABI, OS
+permissions and real vendor trees need the documented smoke test.
 """
+import contextlib
 import copy
 import ctypes as C
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
+import threading
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
+
+from v3_package_helpers import isolate_user_state
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+SCRIPTS = ROOT / 'template/.claude/scripts'
+sys.path.insert(0, str(SCRIPTS))
 import beyin_v3_yakala as y  # noqa: E402
-
+isolate_user_state(y)
 
 FRONT = {'bundle': 'org.mozilla.firefox', 'uygulama': 'Firefox', 'pid': 41,
          'mac_window': 77, 'mac_bounds': [0, 0, 800, 600], 'imlec': [40, 125]}
 PAGE = 'https://example.com/page?x=1#part'
 LINK = 'https://example.com/link'
+SECRET = 'HOTKEYCANARY7731'
+CONTEXT = {'uygulama': 'Safari', 'bundle': 'com.apple.Safari', 'schema': 2,
+           'url': 'https://accounts.example.com/reset?token=' + SECRET,
+           'baslik': 'Sifre sifirla ' + SECRET, 'dosyalar': ['/Users/kisi/Gizli/' + SECRET + '.pdf']}
 
 
 class FakeAX:
@@ -94,6 +106,10 @@ class MacAXProvenanceTest(unittest.TestCase):
         self.assertTrue(self.ax.closed)
         return result
 
+    def assert_page_only(self, result):
+        self.assertEqual(result['url'], PAGE)
+        self.assertNotIn('url_imlec', result)
+
     def test_committed_document_and_exact_pointer_link(self):
         result = self.snapshot()
         self.assertEqual(result['url'], PAGE)
@@ -124,43 +140,33 @@ class MacAXProvenanceTest(unittest.TestCase):
         self.ax.graph['window']['children'].append('web2')
         self.assertEqual(self.snapshot()['url'], PAGE)
 
-    def test_unloaded_or_invalid_document_cannot_fallback(self):
-        for bad_url in ('', 'about:blank', 'https://example.com/\n', 'https://u:p@example.com/'):
-            self.ax.graph['web']['AXURL'] = bad_url
-            self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
-        self.ax.graph['web']['AXURL'] = PAGE
-        self.ax.graph['web']['AXLoaded'] = False
-        self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
-
-    def test_loaded_true_cannot_override_incomplete_or_invalid_progress(self):
-        for progress in (0, 0.5, -1, 1.01, float('nan'), float('inf'), float('-inf'), True, '1'):
-            with self.subTest(progress=progress):
-                self.ax.graph['web']['AXLoadingProgress'] = progress
-                self.assertTrue(self.ax.graph['web']['AXLoaded'])
+    def test_unloaded_invalid_or_untyped_document_is_ambiguous_and_no_frame_replaces_it(self):
+        urls = ('', 'about:blank', 'https://example.com/\n', 'https://u:p@example.com/')
+        unfinished = (0, 0.5, -1, 1.01, float('nan'), float('inf'), float('-inf'), True, '1')
+        for changes in (*({'AXURL': url} for url in urls), *({'AXRole': role} for role in (None, '', 'AXUnknown')),
+                        {'bounds': None}, *({'AXLoadingProgress': progress} for progress in unfinished),
+                        *({'AXLoaded': False, 'AXLoadingProgress': progress} for progress in (None, 1, 1.0))):
+            with self.subTest(changes=changes):
+                self.ax = FakeAX()
+                self.ax.graph['web'].update(changes)
                 self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
-
-    def test_optional_progress_preserves_the_loaded_guard(self):
-        for progress in (None, 1, 1.0):
+        for progress in (None, 1, 1.0):  # not every browser reports progress
             with self.subTest(progress=progress):
+                self.ax = FakeAX()
                 self.ax.graph['web']['AXLoadingProgress'] = progress
-                self.ax.graph['web']['AXLoaded'] = True
                 self.assertEqual(self.snapshot()['url'], PAGE)
-                self.ax.graph['web']['AXLoaded'] = False
-                self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
 
-    def test_readiness_change_between_document_reads_rejects_page_and_hover(self):
-        for progress in ([1.0, 0.5], [1.0, 0.0], [1.0, None], [None, 1.0]):
-            with self.subTest(progress=progress):
-                self.ax.sequences[('web', 'AXLoadingProgress')] = progress.copy()
+    def test_change_between_the_two_document_reads_rejects_page_and_hover(self):
+        for element, name, answers in (
+                ('web', 'AXLoadingProgress', [1.0, 0.5]), ('web', 'AXLoadingProgress', [1.0, 0.0]),
+                ('web', 'AXLoadingProgress', [1.0, None]), ('web', 'AXLoadingProgress', [None, 1.0]),
+                ('web', 'AXURL', [PAGE, 'https://example.com/new']), ('window', 'children', [['web'], ['web2']]),
+                ('app', 'AXFocusedWindow', ['window', 'other-window'])):
+            with self.subTest(name=name, answers=answers):
+                self.ax = FakeAX()
+                self.ax.graph['web2'] = dict(self.ax.graph['web'])
+                self.ax.sequences[element, name] = answers.copy()
                 self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
-
-    def test_document_navigation_or_replacement_between_reads(self):
-        self.ax.sequences[('web', 'AXURL')] = [PAGE, 'https://example.com/new']
-        self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
-        self.ax.sequences.clear()
-        self.ax.graph['web2'] = dict(self.ax.graph['web'])
-        self.ax.sequences[('window', 'children')] = [['web'], ['web2']]
-        self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
 
     def test_foreground_pid_window_or_window_bounds_change(self):
         for key, value in (('pid', 42), ('mac_window', 78), ('mac_bounds', [10, 0, 800, 600]),
@@ -175,57 +181,30 @@ class MacAXProvenanceTest(unittest.TestCase):
             self.ax.graph['window'].update(change)
             self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
             self.ax.graph['window'] = original
-        self.ax.sequences[('app', 'AXFocusedWindow')] = ['window', 'other-window']
-        self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
 
     def test_pointer_movement_drops_hover_and_retains_page(self):
-        result = self.snapshot([self.front, dict(self.front, imlec=[41, 125])])
-        self.assertEqual(result['url'], PAGE)
-        self.assertNotIn('url_imlec', result)
+        self.assert_page_only(self.snapshot([self.front, dict(self.front, imlec=[41, 125])]))
 
     def test_point_must_hit_link_in_selected_document(self):
         for hit in ('toolbar', 'frame', 'window', None):
             self.ax.hit_value = hit
-            result = self.snapshot()
-            self.assertEqual(result['url'], PAGE)
-            self.assertNotIn('url_imlec', result)
+            self.assert_page_only(self.snapshot())
 
     def test_link_bounds_url_and_ancestry_are_all_required(self):
         original = self.ax.graph['link'].copy()
         for change in ({'AXURL': '/relative'}, {'bounds': [500, 500, 20, 20]}, {'AXParent': 'toolbar'},
                        {'AXHidden': True}, {'AXParent': 'link'}, {'AXRole': 'AXButton'}):
             self.ax.graph['link'] = dict(original, **change)
-            result = self.snapshot()
-            self.assertEqual(result['url'], PAGE)
-            self.assertNotIn('url_imlec', result)
+            self.assert_page_only(self.snapshot())
 
     def test_hover_link_changes_between_reads(self):
         self.ax.sequences[('link', 'AXURL')] = [LINK, 'https://example.com/replaced']
-        result = self.snapshot()
-        self.assertEqual(result['url'], PAGE)
-        self.assertNotIn('url_imlec', result)
+        self.assert_page_only(self.snapshot())
 
-    def test_navigation_during_second_hit_invalidates_page_and_hover(self):
-        hits = [0]
-
-        def hit(at):
-            hits[0] += 1
-            if hits[0] == 2:
-                self.ax.graph['web']['AXURL'] = 'https://example.com/navigated'
-            return 'text'
-
-        self.ax.hit = hit
-        self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
-
-    def test_native_hover_failure_keeps_revalidated_page(self):
-        self.ax.hit = Mock(side_effect=ValueError('ax-cannot-complete'))
-        result = self.snapshot()
-        self.assertEqual(result['url'], PAGE)
-        self.assertNotIn('url_imlec', result)
-
-    def test_window_state_changes_during_second_hit_are_rejected(self):
-        for changes in ({'sheets': True}, {'AXMinimized': True}, {'bounds': [20, 0, 800, 600]},
-                        {'pid': 42}, {'AXRole': 'AXDialog'}):
+    def test_navigation_or_window_change_during_second_hit_is_rejected(self):
+        for element, changes in (('web', {'AXURL': 'https://example.com/navigated'}), ('window', {'sheets': True}),
+                                 ('window', {'AXMinimized': True}), ('window', {'bounds': [20, 0, 800, 600]}),
+                                 ('window', {'pid': 42}), ('window', {'AXRole': 'AXDialog'})):
             with self.subTest(changes=changes):
                 self.ax = FakeAX()
                 hits = [0]
@@ -233,31 +212,27 @@ class MacAXProvenanceTest(unittest.TestCase):
                 def hit(at):
                     hits[0] += 1
                     if hits[0] == 2:
-                        self.ax.graph['window'].update(changes)
+                        self.ax.graph[element].update(changes)
                     return 'text'
 
                 self.ax.hit = hit
                 self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
 
-    def test_missing_document_role_does_not_promote_embedded_frame(self):
-        for missing in (None, '', 'AXUnknown'):
-            with self.subTest(role=missing):
-                self.ax.graph['web']['AXRole'] = missing
-                self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
+    def test_native_hover_failure_keeps_revalidated_page(self):
+        self.ax.hit = Mock(side_effect=ValueError('ax-cannot-complete'))
+        self.assert_page_only(self.snapshot())
 
     def test_no_permission_returns_unavailable_without_querying_tree(self):
         self.ax.trusted = False
         self.ax.element = Mock(side_effect=AssertionError('AX read without permission'))
         self.assertEqual(self.snapshot(), {'status': 'unavailable'})
 
-    def test_cycles_and_limits_and_unknown_webarea_geometry_fail_closed(self):
+    def test_cycles_and_limits_fail_closed(self):
         self.ax.graph['toolbar']['children'] = ['toolbar']
         self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
         self.ax.graph['toolbar']['children'] = []
         with patch.object(y, 'MAC_AX_NODES', 1):
             self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
-        self.ax.graph['web']['bounds'] = None
-        self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
 
 
 class MacScriptAndDeadlineTest(unittest.TestCase):
@@ -391,6 +366,27 @@ class MacScriptAndDeadlineTest(unittest.TestCase):
             self.assertIsNone(y._osascript('fixed', timeout=.2))
 
 
+def dialog(test, run):
+    """The prompt of the one dialog `run` was asked for, as AppleScript reads it back from its string literal.
+
+    The dialog stays open while the user types, and any local account reads argv with ps, so the
+    prompt travels on stdin inside the script, never on argv.
+    """
+    run.assert_called_once()
+    test.assertEqual(run.call_args.args[0], ['/usr/bin/osascript', '-'])
+    test.assertEqual(run.call_args.kwargs['timeout'], 300)
+    source = run.call_args.kwargs['input'].decode('utf-8')
+    head = 'set argv to {"'
+    test.assertTrue(source.startswith(head), source[:80])
+    prompt, index = [], len(head)
+    while source[index] != '"':
+        index += source[index] == '\\'
+        prompt.append(source[index])
+        index += 1
+    test.assertEqual(source[index:], '"}\n' + y._MAC_FALLBACK_SCRIPT)  # the fixed script and nothing else
+    return ''.join(prompt)
+
+
 class MacNativeFallbackTest(unittest.TestCase):
     def invoke(self, context, answer=b'\n', code=0, error=None):
         result = subprocess.CompletedProcess([], code, answer, b'')
@@ -399,24 +395,6 @@ class MacNativeFallbackTest(unittest.TestCase):
                 patch.object(y, 'capture', return_value={'status': 'yakalandi'}) as save:
             done = y._popup_fallback(Path('/tmp/mac-native-fallback-unused'), context)
         return done, run, save
-
-    def dialog(self, run):
-        """-> (argv, the prompt as the one AppleScript string literal holds it, the fixed script after it).
-
-        The dialog stays open while the user types, and any local account reads argv with ps, so the
-        prompt travels on stdin inside the script, never on argv.
-        """
-        argv, source = run.call_args.args[0], run.call_args.kwargs['input'].decode('utf-8')
-        self.assertEqual(argv, ['/usr/bin/osascript', '-'])
-        head = 'set argv to {"'
-        self.assertTrue(source.startswith(head), source[:80])
-        prompt, index = [], len(head)
-        while source[index] != '"':
-            index += source[index] == '\\'
-            prompt.append(source[index])
-            index += 1
-        self.assertEqual(source[index:], '"}\n' + y._MAC_FALLBACK_SCRIPT)
-        return argv, ''.join(prompt), source[index + 3:]
 
     def test_cancel_timeout_and_dialog_error_never_capture(self):
         context = {'url': PAGE, 'url_imlec': LINK, 'baslik': 'Page'}
@@ -433,7 +411,7 @@ class MacNativeFallbackTest(unittest.TestCase):
         done, run, save = self.invoke({'url': PAGE, 'url_imlec': LINK,
                                       'baslik': 'Page', 'baslik_imlec': 'Hover'})
         self.assertEqual(done, {'status': 'yakalandi'})
-        argv, prompt, script = self.dialog(run)
+        prompt = dialog(self, run)
         displayed = prompt.splitlines()[1]
         self.assertEqual(displayed, PAGE)
         self.assertEqual(save.call_args.kwargs['url'], displayed)
@@ -442,7 +420,7 @@ class MacNativeFallbackTest(unittest.TestCase):
         self.assertIn('yalniz bu sayfa', prompt)
         self.assertIn('imlec linki secilemez', prompt)
         self.assertNotIn(LINK, prompt)
-        self.assertIn('cancel button "Vazgec"', script)
+        self.assertIn('cancel button "Vazgec"', y._MAC_FALLBACK_SCRIPT)
         self.assertFalse(run.call_args.kwargs.get('shell', False))
 
     def test_script_and_argument_boundaries_are_fixed_for_hostile_data(self):
@@ -451,9 +429,8 @@ class MacNativeFallbackTest(unittest.TestCase):
         for context in ({'url': quoted_url}, {'metin': hostile}):
             with self.subTest(context=context):
                 done, run, save = self.invoke(context, answer=b'bir neden\n')
-                argv, prompt, script = self.dialog(run)
-                self.assertNotIn('do shell script', script)
-                self.assertNotIn(quoted_url, script)
+                prompt = dialog(self, run)
+                self.assertNotIn('do shell script', y._MAC_FALLBACK_SCRIPT)
                 self.assertNotIn('\x00', prompt)
                 self.assertNotIn('stdin', run.call_args.kwargs)
                 self.assertEqual(done, {'status': 'yakalandi'})
@@ -683,6 +660,184 @@ class MacNativeBindingTest(unittest.TestCase):
         self.native.AXUIElementGetAttributeValueCount.side_effect = lambda *args: -25204
         with self.assertRaises(ValueError):
             self.ax.children(self.app)
+
+
+@unittest.skipUnless(os.name == 'posix', 'Finder paths are POSIX paths')
+class FinderSelectionTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='yakala-ctx-finder-')
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.private = self.root / 'Users/victim/Documents/private.txt'
+        self.private.parent.mkdir(parents=True)
+        self.private.write_text('not selected', encoding='utf-8')
+        self.front = {'bundle': 'com.apple.finder', 'uygulama': 'Finder', 'pid': 1}
+
+    def finder(self, *selected, output=None):
+        """mac_context() for a Finder selection; the stub prints what the Finder script prints."""
+        if output is None:
+            output = str(len(selected)) + ''.join('\n' + item for item in selected) + '\n'
+        with contextlib.chdir(self.root), patch.object(y, '_osascript', return_value=output):
+            return y.mac_context(front=dict(self.front))
+
+    def test_line_separator_in_a_selected_path_is_not_a_record_break(self):
+        for separator in (' ', ' ', '\r', '\x85', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e'):
+            with self.subTest(separator=ascii(separator)):
+                folder = self.root / ('Rapor' + separator + 'Users') / 'victim' / 'Documents'
+                folder.mkdir(parents=True, exist_ok=True)
+                decoy = folder / 'private.txt'
+                decoy.write_text('selected', encoding='utf-8')
+                self.assertEqual(self.finder(str(decoy)).get('dosyalar'), [str(decoy)])
+
+    def test_linefeed_in_a_selected_path_drops_the_selection(self):
+        folder = self.root / 'Rapor\n' / self.private.parent.relative_to('/')
+        folder.mkdir(parents=True)
+        decoy = folder / 'private.txt'
+        decoy.write_text('selected', encoding='utf-8')
+        self.assertTrue(Path(str(decoy).split('\n', 1)[1]).is_file())  # the tail names a real file
+        self.assertNotIn('dosyalar', self.finder(str(decoy)))
+
+    def test_malformed_output_drops_the_selection(self):
+        good = self.root / 'a.txt'
+        good.write_text('x', encoding='utf-8')
+        for output in ('', str(good) + '\n', '2\n' + str(good) + '\n', 'x\n' + str(good) + '\n',
+                       '1\nUsers/victim/Documents/private.txt\n', '٣\n' + str(good) + '\n'):
+            with self.subTest(output=output):
+                self.assertNotIn('dosyalar', self.finder(output=output))
+        with contextlib.chdir(self.root), patch.object(y, '_osascript', return_value=None):
+            self.assertNotIn('dosyalar', y.mac_context(front=dict(self.front)))
+
+    def test_selection_keeps_files_and_skips_folders(self):
+        first, second = self.root / 'a b.txt', self.root / 'Şifre ığ.pdf'
+        for item in (first, second):
+            item.write_text('x', encoding='utf-8')
+        self.assertEqual(self.finder(str(first), str(self.root) + '/', str(second)).get('dosyalar'),
+                         [str(first), str(second)])
+        self.assertNotIn('dosyalar', self.finder())
+
+
+class FakeProcess:
+    def __init__(self):
+        read, write = os.pipe()
+        self.output, self.stdin = os.fdopen(read, 'rb'), os.fdopen(write, 'wb')
+
+    def received(self):
+        return self.output.read()
+
+    def close(self):
+        for stream in (self.stdin, self.output):
+            stream.close()
+
+
+class HotkeyContextTest(unittest.TestCase):
+    """Any local account reads argv with ps, and the window lives as long as the user is typing: the page
+    address (with tokens in its query), title and Finder paths reach it over a pipe. Carbon is stubbed."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.vault = Path(self.tmp.name) / 'vault'
+        self.vault.mkdir()
+        self.state = Path(self.tmp.name) / 'state'
+
+    def press(self):
+        """Runs the real listener once: the stubbed Carbon loop fires the hotkey callback."""
+        carbon, spawned = MagicMock(), []
+        carbon.InstallEventHandler.return_value = carbon.RegisterEventHotKey.return_value = 0
+        carbon.InstallEventHandler.side_effect = lambda target, callback, *rest: setattr(carbon, 'callback', callback) or 0
+        carbon.RunApplicationEventLoop.side_effect = lambda: carbon.callback(None, None, None)
+
+        def popen(argv, **options):
+            process = FakeProcess()
+            self.addCleanup(process.close)
+            spawned.append((list(argv), options, process))
+            return process
+        threads = set(threading.enumerate())
+        with patch.object(y, '_objc', side_effect=OSError('no AppKit in tests')), \
+                patch.object(C, 'CDLL', return_value=carbon), \
+                patch.object(y, 'mac_context', return_value=dict(CONTEXT)), \
+                patch.object(y.subprocess, 'Popen', side_effect=popen):
+            y.listen_mac(self.vault, SCRIPTS / 'beyin_v3_yakala.py')
+        for thread in set(threading.enumerate()) - threads:
+            thread.join(10)
+        self.assertEqual(len(spawned), 1, 'the hotkey did not start the window')
+        return spawned[0]
+
+    def open_window(self, argv, environ, stdin):
+        seen = []
+        with patch.dict(os.environ, environ), \
+                patch.object(sys, 'stdin', io.TextIOWrapper(io.BytesIO(stdin))), \
+                patch.object(y, 'popup', side_effect=lambda vault, context, state: seen.append(context) or {'ok': True}), \
+                patch.object(y, 'gather_context', return_value={'okundu': 'pencerede'}), \
+                patch.object(sys, 'stdout', io.StringIO()):
+            y.main(argv, vault=self.vault, state=self.state)
+        self.assertEqual(len(seen), 1)
+        return seen[0]
+
+    def test_context_never_reaches_the_window_argv(self):
+        argv, options, process = self.press()
+        self.assertEqual(argv[2:4], ['pencere', '--vault'])
+        for part in argv:
+            self.assertNotIn(SECRET, str(part))
+        self.assertNotIn('--baglam', argv)
+        self.assertIs(options.get('stdin'), subprocess.PIPE)
+        sent = process.received()
+        self.assertLessEqual(len(sent), y.WIN_MESSAGE_LIMIT)
+        self.assertEqual(json.loads(sent), CONTEXT)
+        # The window started exactly as the listener starts it receives the same context.
+        environ = {key: value for key, value in (options.get('env') or {}).items() if key not in os.environ}
+        self.assertEqual(self.open_window(argv[2:], environ, sent), CONTEXT)
+
+    def test_window_without_the_pipe_reads_an_old_listeners_argument_or_the_context_itself(self):
+        # The listener runs its own copy until the next `kur`; after an update it still sends --baglam.
+        plain = ['pencere', '--vault', str(self.vault)]
+        self.assertEqual(self.open_window(plain + ['--baglam', json.dumps(CONTEXT)], {}, b''), CONTEXT)
+        self.assertEqual(self.open_window(plain, {}, json.dumps(CONTEXT).encode()), {'okundu': 'pencerede'})
+
+    def test_bad_pipe_falls_back_to_reading_the_context(self):
+        argv, options, _process = self.press()
+        environ = {key: value for key, value in (options.get('env') or {}).items() if key not in os.environ}
+        self.assertTrue(environ, 'the listener must mark the pipe for the window')
+        for payload in (b'', b'not json', b'[1, 2]', b'{"url": "' + b'a' * (y.WIN_MESSAGE_LIMIT + 1) + b'"}'):
+            with self.subTest(size=len(payload)):
+                self.assertEqual(self.open_window(argv[2:], environ, payload), {'okundu': 'pencerede'})
+
+
+class NoTkinterDialogTest(unittest.TestCase):
+    """Without tkinter the window asks through an osascript dialog that stays open while the user
+    types; the page it shows must not be on that process's argv either."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.vault = Path(self.tmp.name) / 'vault'
+        self.vault.mkdir()
+        self.state = Path(self.tmp.name) / 'state'
+
+    def open_window(self, context, answer=b'', code=1):
+        """The real `pencere`, started the way the listener starts it, on a Python without tkinter."""
+        done = subprocess.CompletedProcess([], code, answer, b'')
+        with patch.dict(os.environ, {y.WINDOW_CONTEXT_PIPE: '1'}), \
+                patch.dict(sys.modules, {'tkinter': None}), \
+                patch.object(sys, 'stdin', io.TextIOWrapper(io.BytesIO(json.dumps(context).encode()))), \
+                patch.object(y.sys, 'platform', 'darwin'), \
+                patch.object(y.subprocess, 'run', return_value=done) as run, \
+                patch.object(y, 'capture', return_value={'status': 'yakalandi'}) as save, \
+                patch.object(sys, 'stdout', io.StringIO()):
+            y.main(['pencere', '--vault', str(self.vault)], vault=self.vault, state=self.state)
+        return dialog(self, run), save
+
+    def test_page_shown_by_the_dialog_is_not_on_its_argv(self):
+        prompt, save = self.open_window(CONTEXT)
+        self.assertEqual(prompt.splitlines()[:2], ['Kaydedilecek sayfa:', CONTEXT['url']])
+        save.assert_not_called()  # Cancel still saves nothing
+
+    def test_dialog_answer_still_saves_and_hostile_names_stay_inside_the_literal(self):
+        hostile = '/Users/kisi/Belgeler/a"} & (do shell script "id") & {"\\b ' + SECRET + '.pdf'
+        prompt, save = self.open_window({'uygulama': 'Finder', 'dosyalar': [hostile]}, b'bir neden\n', 0)
+        self.assertEqual(prompt, 'Neden kaydediyorsun?\n' + Path(hostile).name)
+        self.assertEqual(save.call_args.kwargs['files'], [hostile])
+        self.assertEqual(save.call_args.kwargs['why'], 'bir neden')
 
 
 if __name__ == '__main__':
