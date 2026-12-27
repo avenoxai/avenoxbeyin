@@ -737,19 +737,13 @@ def _read_hook_files(vault, names, *, required=None):
 def other_hooks(files, commands=(), kept=()):
     """Label other handlers on shared events without exposing command arguments."""
     kept = [path for path in kept if isinstance(path, str)]
-    beyin_events, found = {}, []
-    for name, data in files.items():
-        client = OTHER_HOOK_FILES.get(name)
-        if client is None or not isinstance(data, dict):
-            continue
-        for beyin_key, event, handler in _hook_entries(name, data):
-            if beyin_key or _beyin_handler(handler, commands, kept):
-                beyin_events.setdefault(client, set()).add(event)
-            else:
-                found.append((client, name, event, handler))
+    entries = [(name, event, handler, beyin_key or _beyin_handler(handler, commands, kept))
+               for name, data in files.items() if name in OTHER_HOOK_FILES and isinstance(data, dict)
+               for beyin_key, event, handler in _hook_entries(name, data)]
+    shared = {(OTHER_HOOK_FILES[name], event) for name, event, _, beyin in entries if beyin}
     rows = []
-    for client, name, event, handler in found:
-        if event not in beyin_events.get(client, ()):
+    for name, event, handler, beyin in entries:
+        if beyin or (OTHER_HOOK_FILES[name], event) not in shared:
             continue
         row = {"file": name, "event": event, "handler": hook_label(handler)}
         if row not in rows:
@@ -769,12 +763,10 @@ def beyin_registrations(files, commands=()):
     for name, data in files.items():
         if OTHER_HOOK_FILES.get(name) not in ("claude", "codex") or not isinstance(data, dict):
             continue
-        events = []
-        for _key, event, handler in _hook_entries(name, data):
-            if event not in events and _beyin_handler(handler, commands, ()):
-                events.append(event)
+        events = dict.fromkeys(event for _key, event, handler in _hook_entries(name, data)
+                               if _beyin_handler(handler, commands, ()))
         if events:
-            rows.append({"file": name, "events": events})
+            rows.append({"file": name, "events": list(events)})
     return rows
 
 

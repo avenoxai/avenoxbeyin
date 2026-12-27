@@ -4,24 +4,18 @@ The registry is data. The installer and the hook worker read only read_switches(
 .beyin-parts.json; nothing here writes. tests/v3_parts_contract_test.py keeps the registry equal to
 what a real install, hook turn and worker write, and to the exclusion mechanism.
 A part's paths are the area it writes, not a claim that every file there is Beyin's: never decide
-to delete or overwrite from owners(); that stays with the install manifest's file digests.
+to delete or overwrite from them; that stays with the install manifest's file digests.
 """
 from collections import Counter
 import json
 import os
 from pathlib import Path
-import re
 import stat
-import unicodedata
 
 from beyin_v3_exclusions import EXCLUDABLE_COMPONENTS, read_exclusions
 from beyin_v3_managed import COMPONENT_PATHS, SKILL_ROOTS
 from beyin_v3_preferences import read_person_template
 
-KINDS = ('core', 'files', 'region', 'seed', 'job')
-# exclusion: a name in .beyin-exclusions.json (the part's id, or only its group);
-# parts_file: .beyin-parts.json; none: always on today.
-SWITCHES = ('exclusion', 'parts_file', 'none')
 GROUPS = ('adapters', 'skills')
 # Kept equal to install_v3.PERSON_TEMPLATE_PATH, install_v3.EMBEDDED_SKILLS and
 # beyin_v3_companion.DEFAULT_DIRECTORY / STARTERS by the contract test.
@@ -38,6 +32,8 @@ LEGACY_RUNNERS = (*('.claude/hooks/' + name + suffix
                   '.claude/scripts/flush.py', '.claude/scripts/compile.py')
 
 
+# kind: core, files, region, seed or job. switch: exclusion (a name in .beyin-exclusions.json, the part's
+# id or only its group), parts_file (.beyin-parts.json) or none (always on today).
 def _part(part_id, kind, paths, switch, group=None):
     return {'id': part_id, 'kind': kind, 'paths': tuple(paths), 'switch': switch, 'group': group}
 
@@ -189,34 +185,6 @@ def _shown(name, limit=SHOWN_LENGTH):
     """A name read from the user's file as one short token a terminal prints as is."""
     text = ''.join(ch if ch.isprintable() else '?' for ch in str(name))
     return text if len(text) <= limit else text[:limit - 3] + '...'
-
-
-def owners(path):
-    """Ids of the parts whose area holds a vault-relative path: one, none (the user's), or a tie (a bug).
-
-    Case-sensitive: on a case-insensitive file system a lower-case agents.md is reported as the user's."""
-    text = unicodedata.normalize('NFC', str(path).replace('\\', '/')).removeprefix('./')
-    matches = {}
-    for part in PARTS:
-        for entry in part['paths']:
-            if entry.endswith('/'):
-                hit = text.startswith(entry)
-            elif '*' in entry:
-                hit = re.fullmatch('[^/]*'.join(map(re.escape, entry.split('*'))), text)
-            else:
-                hit = text == entry
-            if hit:
-                matches[part['id']] = max(len(entry), matches.get(part['id'], 0))
-    longest = max(matches.values(), default=0)
-    return [name for name, length in matches.items() if length == longest]
-
-
-def part_for(path):
-    """The id of the one part that owns path, or None for a path no part writes."""
-    found = owners(path)
-    if len(found) > 1:
-        raise ValueError('vault path owned by several parts: ' + ', '.join(found))
-    return found[0] if found else None
 
 
 def status(vault):
