@@ -2,7 +2,7 @@
 """The judge of every change to the search: 400 dictated questions over 700 lazy notes, through the installed hook.
 
   python3 bench/search_eval.py build --repo . --work DIR                 install that checkout's vaults
-  python3 bench/search_eval.py run --work DIR [--set open|closed|sealed|last|repo] [--way hook|command|reworded]
+  python3 bench/search_eval.py run --work DIR [--set open|closed|sealed|last|repo|outdated] [--way hook|command|reworded]
   python3 bench/search_eval.py speed --repo . --work DIR --notes 3000    a new process per question
 
 Notes and questions (bench/search_eval/) were written by hand by two authors who knew no search; everything in them is
@@ -11,6 +11,10 @@ search nor the older questions, over the same notes and 60 more. `sealed` had it
 ordinary set since. `closed`, 40 % of the first questions, and `last` only ever print totals: look at them once, at the
 end, because every look makes them worth less. `repo` are the older sets under tests/fixtures/v3. DIR must be a new folder.
 NAME=VALUE arguments go into the environment of the measured program.
+
+`outdated`: 60 decisions that a later note changed and 60 look-alikes where the older note is still right, over 240 notes
+of their own. Watch "only the outdated note": there the person hears the old decision and nothing says that it changed.
+It cannot reach 0 with the hook, which never reads daily/: the later note of 12 of the 60 stands there.
 
 `reworded` is the search an agent runs next when the hook brought nothing that fits: rewordings.jsonl holds, for the open
 questions, two wordings by a language model that saw only the question. It gave none where it would not look into the notes,
@@ -141,11 +145,12 @@ def score(question, records, private):
     right = gold | set(question.get("also", []))
     first, best = (next((i for i, key in enumerate(got) if key in good), None) for good in (right, gold))
     text = [flat(r.get("title", "")) + " " + flat(r.get("text", "")) for r in records if r["id"] not in old]
-    return dict(id=question["id"], kind=question["kind"], needs=bool(gold), got=got, first=first == 0,
+    return dict(id=question["id"], kind=question["kind"], needs=bool(gold), got=got, first=first == 0, changed=bool(old),
                 gold_first=best == 0, gold_three=best is not None and best < 3,
                 three=first is not None and first < 3, useless=bool(got) and first is None, silent=not got,
                 answer=any(flat(a) in t for a in question.get("answer", []) for t in text),
                 outdated=any(key in old for key in (got if first is None else got[:first])),
+                stale=not old.isdisjoint(got) and gold.isdisjoint(got),
                 wrong=len(set(got) - right), leaks=len(private.intersection(got)))
 
 
@@ -160,6 +165,8 @@ def report(rows, title, detail):
     print(f"  right note first {share(need, 'first')}, in the first three {share(need, 'three')}, answer in the text sent {share(need, 'answer')}")
     print(f"  the answering note itself first {share(need, 'gold_first')}, in the first three {share(need, 'gold_three')}")
     print(f"  only useless notes {share(need, 'useless')}, silent {share(need, 'silent')}, outdated note above the right one {share(need, 'outdated')}")
+    if changed := [r for r in need if r["changed"]]:
+        print(f"  of {len(changed)} changed decisions only the outdated note {share(changed, 'stale')}")
     if none:
         print(f"  none needed: a useless note {share(none, 'useless')}, right silence {share(none, 'silent')}")
     wrong = sum(r["wrong"] for r in rows)
@@ -191,16 +198,16 @@ def main():
     parser.add_argument("env", nargs="*", metavar="NAME=VALUE")
     parser.add_argument("--repo", default=HERE.parent)
     parser.add_argument("--work", type=Path, required=True)
-    parser.add_argument("--set", choices=("open", "closed", "sealed", "last", "repo"), default="open")
+    parser.add_argument("--set", choices=("open", "closed", "sealed", "last", "repo", "outdated"), default="open")
     parser.add_argument("--way", choices=("hook", "command", "reworded"), default="hook")
     parser.add_argument("--notes", type=int, default=300)
     parser.add_argument("--out", type=Path, help="write one JSON line per question (not for closed and last)")
     args = parser.parse_args()
     work, extra = args.work.resolve(), [pair.split("=", 1) for pair in args.env]
     if args.job == "build":
-        for name in ("700", "760", *REPO_SETS):
+        for name in ("700", "760", "outdated", *REPO_SETS):
             rows = (lines("notes.jsonl") + (lines("sealed_notes.jsonl") if name == "760" else [])
-                    if name in ("700", "760") else fixture(name)[0])
+                    if name in ("700", "760") else lines("outdated_notes.jsonl") if name == "outdated" else fixture(name)[0])
             print(name, Vault(work / name, extra).install(args.repo, rows))
     elif args.job == "speed":
         vault = Vault(work / f"speed-{args.notes}", extra)
@@ -218,6 +225,8 @@ def main():
         run, notes = str(time.time_ns()), lines("notes.jsonl")
         if args.set == "repo":
             sets = [(name, *fixture(name)) for name in REPO_SETS]
+        elif args.set == "outdated":
+            sets = [("outdated", lines("outdated_notes.jsonl"), lines("outdated_questions.jsonl"))]
         elif args.set in ("sealed", "last"):
             sets = [("760", notes + lines("sealed_notes.jsonl"), lines(f"{args.set}_questions.jsonl"))]
         else:

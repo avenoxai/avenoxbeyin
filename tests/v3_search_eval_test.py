@@ -1,11 +1,17 @@
 import contextlib
 import io
+import json
+from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
 from bench import search_eval
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "template/.claude/scripts"))
+from beyin_v3_sync import SyncEngine  # noqa: E402
 
 
 class SearchScoreTest(unittest.TestCase):
@@ -35,3 +41,21 @@ class SearchScoreTest(unittest.TestCase):
         self.assertIn("right silence 100.0 %", self.run_repo(b'{"records": []}'))
         with self.assertRaises(SystemExit):
             self.run_repo(b'{"records": []}', status=1)
+
+    def test_a_changed_decision_brings_its_later_note_and_an_older_valid_one_stays(self):
+        with tempfile.TemporaryDirectory(prefix="v3-outdated-") as tmp:
+            vault = Path(tmp) / "vault"
+            for note in search_eval.lines("outdated_notes.jsonl"):
+                path = vault / note["folder"] / note["file"]
+                path.parent.mkdir(parents=True, exist_ok=True)
+                head = "".join(f"{key}: {json.dumps(note[key], ensure_ascii=False)}\n" for key in search_eval.HEADER if note.get(key))
+                path.write_text(f"---\n{head}---\n{note['body']}\n", encoding="utf-8")
+            engine = SyncEngine(vault, Path(tmp) / "state")
+            self.addCleanup(engine.store.close)
+            engine.sync(index_only=True)
+            rows = [search_eval.score(q, engine.store.context_for("claude", q["prompt"], strict=True, budget_chars=5000)["records"], set())
+                    for q in search_eval.lines("outdated_questions.jsonl")]
+            engine.store.close()
+        # 3.40.0 gave 27 and 52. Of the 60 later notes 12 stand in daily/, which an automatic turn never reads.
+        self.assertLessEqual(sum(r["stale"] for r in rows), 15)
+        self.assertGreaterEqual(sum(r["gold_three"] for r in rows if not r["changed"]), 53)
