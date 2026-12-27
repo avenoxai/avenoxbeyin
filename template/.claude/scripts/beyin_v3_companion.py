@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 import functools
 import hashlib
 import io
+from itertools import accumulate
 import json
 import os
 from pathlib import Path
@@ -88,7 +89,7 @@ def directory(vault, *, strict=False):
     vault = Path(vault).resolve()
     candidates = []
     named = []
-    inspection_errors = []
+    unreadable = []
     for path in vault.iterdir():
         is_named = (path.name == DEFAULT_DIRECTORY or
                     path.name.casefold().endswith(('companion', 'echo')))
@@ -100,16 +101,15 @@ def directory(vault, *, strict=False):
                 named.append(path)
             elif any(is_type(path / name, 'file') for name in ('Core.md', 'Soul.md')):
                 candidates.append(path)
-        except OSError as exc:
+        except OSError:
             # It may still compete with readable identities: never silently select another one.
             if strict and is_named:
-                inspection_errors.append((path, exc))
+                unreadable.append(str(path))
                 continue
             raise
     candidates = named or candidates
-    if strict and inspection_errors:
-        paths = ', '.join(str(path) for path, _ in inspection_errors)
-        raise RuntimeError('cannot inspect companion directory candidates: ' + paths)
+    if unreadable:
+        raise RuntimeError('cannot inspect companion directory candidates: ' + ', '.join(unreadable))
     if len(candidates) > 1:
         return None
     return candidates[0] if candidates else vault / DEFAULT_DIRECTORY
@@ -283,11 +283,9 @@ def client_rebudget(harness, budget, text):
 
 def _fit_client_units(harness, text, units):
     widest = 2 if CLIENT_TEXT_LIMITS[harness][1] == 'utf-16' else 4
-    over = client_size(harness, text) - units
-    while over > 0:
+    while (over := client_size(harness, text) - units) > 0:
         # A character is one to four units: cut at least one, at most what is over.
         text = text[:len(text) - max(1, over // widest)]
-        over = client_size(harness, text) - units
     return text
 
 
@@ -326,9 +324,7 @@ def _markdown_text(text):
     A line-level subset of CommonMark: frontmatter, fenced and indented code, HTML blocks,
     block comments, link definitions and thematic breaks are left out. Where a construct is
     unclear (an indented line, an unclosed fence) the line is left out too."""
-    text = text.replace('\r\n', '\n').replace('\r', '\n')
-    if text.startswith('﻿'):
-        text = text[1:]
+    text = text.removeprefix('﻿').replace('\r\n', '\n').replace('\r', '\n')
     if text.startswith('---') and text.find('---', 3) >= 0 and (front := FRONTMATTER.match(text)):
         text = text[front.end():]
     blocks, block = [], []
@@ -547,7 +543,7 @@ def companion_chars(name, text):
     """Count visible content and leave checkpoint retry metadata outside the Threads limit."""
     if name != 'Threads.md':
         return len(text)
-    text = without_parked(text)  # not opened and not moved, so not what the limit is about (#1284)
+    text = without_parked(text)  # not opened and not moved, so not what the limit is about
     # Match the untranslated universal newlines used by size(), including bare CR.
     lines = (match[0] for match in re.finditer(r'[^\r\n]*(?:\r\n?|\n)|[^\r\n]+\Z', text))
     return sum(len(line) for line in lines if not THREAD_CHECKPOINT_MARKER.fullmatch(line))
@@ -620,13 +616,11 @@ def _project_companion_dirs(vault, state=None):
         from beyin_v3_hygiene import sensitive_source
         for parent_name in candidate_project_folders(vault):
             for entry in _project_folders(vault, vault / parent_name, seen_parents):
-                resolved_entry = entry.resolve()
-                if not resolved_entry.is_relative_to(vault):
+                resolved = entry.resolve()
+                if not resolved.is_relative_to(vault):
                     continue
-                rel_parts = resolved_entry.relative_to(vault).parts
-                if excluded(rel_parts):
-                    continue
-                if sensitive_source((resolved_entry / 'Threads.md').relative_to(vault).as_posix()):
+                source = resolved.relative_to(vault) / 'Threads.md'
+                if excluded(source.parent.parts) or sensitive_source(source.as_posix()):
                     continue
                 if any((entry / name).is_file() and not (entry / name).is_symlink()
                        for name in ('Threads.md', 'Last-Session.md', 'Core.md', 'Soul.md')):
@@ -744,17 +738,15 @@ def hygiene(vault, state=None, names=NAMES, target=None, include_projects=False)
             report['status'] = 'over_limit'
         return report
 
-    def mark_withheld(reports):
-        over = {(Path(r['directory']) / name).as_posix(): r['files'][name] for r in reports for name in r['over_limit']}
-        for source in _withheld_sources(vault, state, over):
-            over[source]['withheld'] = True
-            if _front_matter_fault(vault / source):
-                over[source]['unreadable'] = True
-
     report = scan_dir(target)
     include_projects = include_projects and report['status'] != 'ambiguous_directory'
     projects = [scan_dir(path) for path in _project_companion_dirs(vault, state=state)] if include_projects else []
-    mark_withheld([report, *projects])
+    over = {(Path(part['directory']) / name).as_posix(): part['files'][name]
+            for part in (report, *projects) for name in part['over_limit']}
+    for source in _withheld_sources(vault, state, over):
+        over[source]['withheld'] = True
+        if _front_matter_fault(vault / source):
+            over[source]['unreadable'] = True
     if include_projects:
         report.update(project_directories=[project['directory'] for project in projects], projects=projects)
         for project in projects:
@@ -816,18 +808,12 @@ def sources_health(vault, state=None):
     target = directory(vault_resolved, strict=True)
     if target is None:
         return dict(absent, status='ambiguous_directory')
-    if not _is_vault_entry(target, vault_resolved, stat.S_ISDIR):
+    gone = not _is_vault_entry(target, vault_resolved, stat.S_ISDIR)
+    if gone:
         target = _bootstrapped_directory(vault_resolved, state)
         if target is None:
             return absent
-        if not _is_vault_entry(target, vault_resolved, stat.S_ISDIR):
-            return {
-                'status': 'missing',
-                'directory': target.relative_to(vault_resolved).as_posix(),
-                'directory_missing': True,
-                'identity_missing': True,
-                'missing': ['Core.md', *EXPECTED_SOURCES],
-            }
+        gone = not _is_vault_entry(target, vault_resolved, stat.S_ISDIR)
 
     def lacks(name):
         return not _is_vault_entry(target / name, vault_resolved, stat.S_ISREG)
@@ -836,6 +822,7 @@ def sources_health(vault, state=None):
     return {
         'status': 'missing' if missing else 'ok',
         'directory': target.relative_to(vault_resolved).as_posix(),
+        **({'directory_missing': True} if gone else {}),
         'identity_missing': identity_missing,
         'missing': missing,
     }
@@ -876,14 +863,11 @@ def note_edit_limit_notice(vault, state, source, text):
     name = path.name
     if name not in LIMITS:
         return ''
-    limit = read_limits(state)[0][name]
-    if not limit or len(text) <= limit:
+    limit, chars = read_limits(state)[0][name], companion_chars(name, text)
+    if not limit or chars <= limit:
         return ''
     target = directory(vault)
     if target is None or target.is_symlink() or target.resolve() != (Path(vault) / path.parent).resolve():
-        return ''
-    chars = companion_chars(name, text)
-    if chars <= limit:
         return ''
     # The size line names no path, so it stays; a withheld file's topic is never named.
     withheld = name == 'Threads.md' and bool(_withheld_sources(vault, state, [path.as_posix()]))
@@ -944,9 +928,7 @@ def hygiene_notice(report, rules=None, *, parallel=False):
                 lines.append(f'Memory hygiene: {count} {kind} handoff {noun}; '
                              f'`beyin.py doctor --human` names {pronoun} locally.\n')
     if rules and rules.get('clipped'):
-        share = rules.get('share', 0)
-        chars = rules.get('chars', 0)
-        lines.append(f'Memory hygiene: Kurallar.md opens clipped (fit ceiling {share} of {chars} chars). '
+        lines.append(f'Memory hygiene: Kurallar.md opens clipped (fit ceiling {rules["share"]} of {rules["chars"]} chars). '
                      'Shorten each rule to one line and move reasons to a detail note; '
                      'move project rules to projects/<proje>/Kurallar.md.\n')
     return ''.join(lines)
@@ -1208,10 +1190,7 @@ def excerpt(name, text, project=None):
             index = max(dated, key=lambda item: (item[0], -item[1] if newest_first else item[1]))[1] if dated else len(entries) - 1
             # An undated entry at the end the newest writing lands on is the latest thought.
             undated = set(range(len(entries))) - {i for _, i in dated}
-            if len({moment for moment, _ in dated}) > 1:
-                edges = (0,) if newest_first else (len(entries) - 1,)
-            else:
-                edges = (len(entries) - 1, 0)
+            edges = (0,) if newest_first else (len(entries) - 1,) if rising else (len(entries) - 1, 0)
             index = next((edge for edge in edges if edge in undated), index)
             return text[entries[index].start():entries[index + 1].start() if index + 1 < len(entries) else len(text)]
     if name == 'Last-Session.md':
@@ -1278,8 +1257,8 @@ def without_reasons(text):
     # REASON reads code as opaque: a quoted `**neden:**` is no reason, and the drop never cuts a code
     # span or a fence in two.
     masked = _masked_code(text)
-    out, last, count = [], 0, 0
-    for match in REASON.finditer(masked):
+    out, last = [], 0
+    for count, match in enumerate(REASON.finditer(masked), 1):
         start, end = match.span()
         out.append(text[last:start])
         # A pin written after the reason stays with its rule when the reason goes.
@@ -1289,8 +1268,8 @@ def without_reasons(text):
             # line it would keep the fence from closing.
             after_fence = start > 0 and masked[start] == '\n' and masked[start - 1] == FENCED != text[start - 1]
             out.append(re.match(r'\n[ \t]*', text[start:end])[0] + found[0] if after_fence else ' ' + found[0])
-        last, count = end, count + 1
-    if not count:
+        last = end
+    if not out:
         return text
     out.append(text[last:])
     return ''.join(out).rstrip('\n') + f'\n[{count} rule reasons (**neden:**) omitted to fit the opening; read source]\n'
@@ -1391,15 +1370,9 @@ def _masked_item(item):
 
 def rule_scopes(rule_text):
     """Set of lower-cased scope names for a rule, or empty set for global. A tag in code is an example."""
-    scopes = set()
-    for match in SCOPE_TAG.finditer(_masked_item(rule_text)):
-        raw = match.group(1) or match.group(2)
-        if raw:
-            for item in raw.split(','):
-                cleaned = scope_key(item.replace(INLINE, ''))
-                if cleaned and cleaned not in ('global', 'genel', 'all', 'herkes'):
-                    scopes.add(cleaned)
-    return scopes
+    scopes = {scope_key(name.replace(INLINE, '')) for match in SCOPE_TAG.finditer(_masked_item(rule_text))
+              for name in (match[1] or match[2]).split(',')}
+    return scopes - {'', 'global', 'genel', 'all', 'herkes'}
 
 
 def _fence_end(lines, start, mark):
@@ -1523,16 +1496,13 @@ def _inline_spans(line):
     return spans
 
 
-def _strip_inline_code(line):
-    """Remove Markdown inline code spans (`...`, ``...``) on one line."""
-    if '`' not in line:
-        return line
-    out, last = [], 0
+def _strip_inline_code(line, mask=''):
+    """The line without its Markdown inline code spans, or with `mask` for each character of them."""
+    out, last = '', 0
     for start, end in _inline_spans(line):
-        out.append(line[last:start])
+        out += line[last:start] + mask * (end - start)
         last = end
-    out.append(line[last:])
-    return ''.join(out)
+    return out + line[last:]
 
 
 def _item_lines(item):
@@ -1582,14 +1552,7 @@ def _masked_code(text):
         for index, (line, fenced) in enumerate(lines):
             if index:
                 out.append(FENCED if fenced and not line and index < len(lines) - 1 else '\n')
-            if fenced:
-                out.append(FENCED * len(line))
-                continue
-            last = 0
-            for start, end in _inline_spans(line):
-                out.append(line[last:start] + INLINE * (end - start))
-                last = end
-            out.append(line[last:])
+            out.append(FENCED * len(line) if fenced else _strip_inline_code(line, INLINE))
     return ''.join(out)
 
 
@@ -1602,23 +1565,21 @@ def identity_pins(body, room):
     fit in room. Returns (pinned text, chosen item spans, every pinned item span). An item is its
     first line and the indented or blank lines that continue it; a marker in code does not pin."""
     lines = body.split('\n')
-    offsets = [0]
-    for line in lines:
-        offsets.append(offsets[-1] + len(line) + 1)
+    offsets = [0, *accumulate(len(line) + 1 for line in lines)]
     starts = set(rule_starts(body))
     pinned = []
-    for index in range(len(lines)):
-        if offsets[index] not in starts:
+    for index, offset in enumerate(offsets[:-1]):
+        if offset not in starts:
             continue
         end = index + 1
         while end < len(lines) and (lines[end][:1] in (' ', '\t') or (
                 not lines[end].strip() and end + 1 < len(lines) and lines[end + 1][:1] in (' ', '\t'))):
             end += 1
-        if _is_pinned(body[offsets[index]:offsets[end]]):
-            pinned.append((offsets[index], min(offsets[end], len(body))))
+        if _is_pinned(body[offset:offsets[end]]):
+            pinned.append((offset, min(offsets[end], len(body))))
     text, chosen = '', []
     for a, b in pinned:
-        item = body[a:b] if body[a:b].endswith('\n') else body[a:b] + '\n'
+        item = body[a:b].removesuffix('\n') + '\n'
         if len(text) + len(item) <= room:
             chosen.append((a, b))
             text += item
@@ -1631,59 +1592,42 @@ def pinned_view(body, pin, budget):
     text, spans, _ = pin
     if budget < len(text) + len(CLIP_MARKER):
         return clip(text, budget)
-    rest, last = '', 0
-    for a, b in spans:
-        rest += body[last:a]
-        last = b
-    rest += body[last:]
+    edges = [0, *(edge for span in spans for edge in span), len(body)]
+    rest = ''.join(body[a:b] for a, b in zip(edges[::2], edges[1::2]))
     keep = budget - len(text) - len(CLIP_MARKER)
     return text + rest[:keep] + CLIP_MARKER
 
 
 def _pinned(items, room, repeated=None):
     """Pinned items in source order, as many as fit in half the rule room. Pins past it clip like any
-    other rule and the report counts them as pinned_omitted."""
-    chosen, used = [], 0
-    for i, item in enumerate(items):
-        if _is_pinned(item) and used + len(item) <= max(0, room) // 2:
-            chosen.append(i)
-            used += len(item)
+    other rule and the report counts them as pinned_omitted. Rules the user had to repeat come next."""
+    order = [i for i, item in enumerate(items) if _is_pinned(item)]
     if repeated:
-        ranked = []
-        for i, item in enumerate(items):
-            if i not in chosen:
-                line = item.partition('\n')[0].strip()
-                count = repeated.get(hashlib.sha256(line.encode()).hexdigest(), 0)
-                if count > 1:
-                    ranked.append((-count, i))
-        for _, i in sorted(ranked):
-            if used + len(items[i]) <= max(0, room) // 2:
-                chosen.append(i)
-                used += len(items[i])
-        chosen.sort()  # A correction changes retention priority, never reading order.
-    return chosen
+        counts = {i: repeated.get(hashlib.sha256(item.partition('\n')[0].strip().encode()).hexdigest(), 0)
+                  for i, item in enumerate(items) if i not in order}
+        order += sorted((i for i in counts if counts[i] > 1), key=lambda i: -counts[i])
+    chosen, used = [], 0
+    for i in order:
+        if used + len(items[i]) <= max(0, room) // 2:
+            chosen.append(i)
+            used += len(items[i])
+    return sorted(chosen)  # A correction changes retention priority, never reading order.
 
 
-def _rule_gap(head, tail, first, last, total, report, items=(), shown=()):
+def _rule_gap(head, tail, first, last, total, report, items, shown):
     """head, the pinned items shown from first-last, the marker, tail. The marker and the
     report count only the rules really left out of that range. When those pins are the whole
     range, only the prose before the first rule was left out: the plain marker stands where
     that prose was, before the pins."""
     count = last - first + 1 - len(shown)
+    pins = ''.join(items[i] for i in shown)
     if not count:
-        if report is not None:
-            report.pop('omitted_rules', None)
-            report.pop('pinned_omitted', None)
-        return head + CLIP_MARKER + ''.join(items[i] for i in shown) + tail
-    pinned_omitted = sum(1 for i in range(first - 1, last) if i not in shown and _is_pinned(items[i])) if items else 0
+        return head + CLIP_MARKER + pins + tail
     if report is not None:
         report['omitted_rules'] = {'first': first, 'last': last, 'count': count, 'total': total}
-        if pinned_omitted:
+        if pinned_omitted := sum(1 for i in range(first - 1, last) if i not in shown and _is_pinned(items[i])):
             report['pinned_omitted'] = pinned_omitted
-        else:
-            report.pop('pinned_omitted', None)
-    head += ''.join(items[i] for i in shown)
-    return head + f'\n[truncated: rules {first}-{last} ({count} of {total}) omitted here; read source]\n' + tail
+    return head + pins + f'\n[truncated: rules {first}-{last} ({count} of {total}) omitted here; read source]\n' + tail
 
 
 def ends(text, budget, *, rules_report=None, repeated=None):
@@ -1702,24 +1646,9 @@ def ends(text, budget, *, rules_report=None, repeated=None):
         widest = f'\n[truncated: rules {total}-{total} ({total} of {total}) omitted here; read source]\n'
         gap = max(gap, widest, key=len)
     keep = budget - len(gap)
-    items = [text[rules[i]:rules[i + 1] if i + 1 < total else len(text)] for i in range(total)]
-    if total and text.startswith(LATEST_RULES + '\n'):
-        if keep < 0:
-            return CLIP_MARKER.strip()[:budget]
-        pins = _pinned(items, keep, repeated)
-        # Room the pins before item i take; complete items from the source's end use the rest.
-        before = [0] * (total + 1)
-        for i in range(total):
-            before[i + 1] = before[i] + (len(items[i]) if i in pins else 0)
-        first_kept = next((i for i, offset in enumerate(rules) if len(text) - offset + before[i] <= keep), total)
-        tail = text[rules[first_kept]:] if first_kept < total else ''
-        if first_kept == 0:
-            # Only prose before the first item was omitted.
-            return '\n[truncated: read source]\n' + tail
-        return _rule_gap('', tail, 1, first_kept, total, rules_report, items,
-                         [p for p in pins if p < first_kept])
-    if keep < 80:
-        return None
+    latest = total and text.startswith(LATEST_RULES + '\n')
+    if keep < (0 if latest else 80):
+        return CLIP_MARKER.strip()[:budget] if latest else None
     if not total:
         # Cut on line boundaries so neither end is a half line; the closing part also takes
         # whatever the opening gave back.
@@ -1733,51 +1662,46 @@ def ends(text, budget, *, rules_report=None, repeated=None):
         while grown:
             grown = False
             cut = text.rfind('\n', len(head), start - 1) + 1 or len(head)
-            if cut < start and len(head) + len(closing) + start - cut <= keep:
-                closing, start, grown = text[cut:], cut, True
+            if cut < start and len(head) + len(text) - cut <= keep:
+                start, grown = cut, True
             end = text.find('\n', len(head), start) + 1
-            if end and len(closing) + end <= keep and end < start:
+            if end and len(text) - start + end <= keep and end < start:
                 head, grown = text[:end], True
-        what = f'{start - len(head)} characters'
-        return head + f'\n[truncated: {what} omitted here; read source]\n' + closing
+        return head + f'\n[truncated: {start - len(head)} characters omitted here; read source]\n' + text[start:]
 
-    # Cut on rule boundaries; the closing part also takes whatever the opening gave back. Pinned
-    # rules reserve their room first; a pin that lands in head or closing gives it back.
+    # Pinned rules reserve their room first; a pin that lands in a shown part gives it back.
+    bounds = [*rules, len(text)]
+    items = [text[a:b] for a, b in zip(bounds, bounds[1:])]
     pins = _pinned(items, keep, repeated)
-    room = keep - sum(len(items[p]) for p in pins)
+    before = [0, *accumulate(len(item) if i in pins else 0 for i, item in enumerate(items))]  # pinned room up to each item
+    if latest:
+        # Complete items from the source's end use the rest.
+        first_kept = next((i for i, offset in enumerate(rules) if len(text) - offset + before[i] <= keep), total)
+        tail = text[bounds[first_kept]:]
+        if first_kept == 0:
+            # Only prose before the first item was omitted.
+            return '\n[truncated: read source]\n' + tail
+        return _rule_gap('', tail, 1, first_kept, total, rules_report, items,
+                         [p for p in pins if p < first_kept])
 
-    def pinned_gap(k, j):
-        return sum(len(items[p]) for p in pins if k <= p < j)
-
-    target = room - room // 2
-    k = sum(r <= target for r in rules[1:]) if rules[0] <= target else 0
+    # Cut on rule boundaries, the opening text[:rules[k]] and the closing text[bounds[j]:]; the closing
+    # part also takes whatever the opening gave back.
+    room = keep - before[total]
+    k = sum(offset <= room - room // 2 for offset in rules[1:])
     head = text[:rules[k]] if (k > 0 or rules[0] <= room) else ''
-    rem = room - len(head)
-    j = total
-    for candidate in range(k + 1, total):
-        if len(text) - rules[candidate] <= rem:
-            j = candidate
-            break
-    closing = text[rules[j]:] if j < total else ''
-
+    j = next((i for i in range(k + 1, total) if len(text) - rules[i] <= room - len(head)), total)
     # The same for whole rules.
     grown = True
     while grown:
         grown = False
-        if j - 1 > k:
-            cand_len = len(text) - rules[j - 1]
-            if len(head) + cand_len + pinned_gap(k, j - 1) <= keep:
-                j -= 1
-                closing = text[rules[j]:]
-                grown = True
-        if k + 1 < j:
-            cand_len = rules[k + 1]
-            if cand_len + len(closing) + pinned_gap(k + 1, j) <= keep:
-                k += 1
-                head = text[:rules[k]]
-                grown = True
-
-    return _rule_gap(head, closing, k + 1, j, total, rules_report, items, [p for p in pins if k <= p < j])
+        if j - 1 > k and len(head) + len(text) - rules[j - 1] + before[j - 1] - before[k] <= keep:
+            j -= 1
+            grown = True
+        if k + 1 < j and rules[k + 1] + len(text) - bounds[j] + before[j] - before[k + 1] <= keep:
+            k += 1
+            head = text[:rules[k]]
+            grown = True
+    return _rule_gap(head, text[bounds[j]:], k + 1, j, total, rules_report, items, [p for p in pins if k <= p < j])
 
 
 CLIP_MARKER = '\n[truncated: read source]\n'
@@ -1960,14 +1884,10 @@ def _task_line(record, store=None):
 
 def _omitted_section(total_chars, budget):
     """Single-line omission pointer when a section's share cannot hold a usable excerpt."""
-    if budget <= 0:
-        return ''
-    for candidate in (f'[omitted ({total_chars} chars); read source]\n',
-                      '[omitted: read full source]\n',
-                      '[omitted: read source]\n'):
+    for candidate in (f'[omitted ({total_chars} chars); read source]\n', '[omitted: read full source]\n'):
         if len(candidate) <= budget:
             return candidate
-    return '[omitted: read source]\n'[:budget]
+    return '[omitted: read source]\n'[:max(0, budget)]
 
 
 def fit_opening_overflow(harness, text, budget):
@@ -1990,11 +1910,10 @@ def clip(text, budget, tail=False, both=False, *, rules_report=None, repeated=No
         kept = ends(text, budget, rules_report=rules_report, repeated=repeated)
         if kept:
             return kept
-    marker = CLIP_MARKER
-    if budget <= len(marker):
-        return marker.strip()[:budget]
-    keep = budget - len(marker)
-    return marker + text[-keep:] if tail else text[:keep] + marker
+    if budget <= len(CLIP_MARKER):
+        return CLIP_MARKER.strip()[:budget]
+    keep = budget - len(CLIP_MARKER)
+    return CLIP_MARKER + text[-keep:] if tail else text[:keep] + CLIP_MARKER
 
 
 def headings(text, level, *, lf_only=False):
@@ -2175,12 +2094,11 @@ def thread_cards(text, brief=False):
                           body, flags=re.I)
         selected = [p.strip() for field in fields for p in re.split(r'\n[ \t]*\n', field)
                     if THREAD_FIELD.match(p)]
-        has_next = any(THREAD_FIELD.match(p)[1].lower() not in ('status', 'durum') for p in selected)
-        if has_next:
-            current = {}
-            for paragraph in selected:
-                key = 'status' if THREAD_FIELD.match(paragraph)[1].lower() in ('status', 'durum') else 'next'
-                current.setdefault(key, paragraph)
+        current = {}
+        for paragraph in selected:
+            key = 'status' if THREAD_FIELD.match(paragraph)[1].lower() in ('status', 'durum') else 'next'
+            current.setdefault(key, paragraph)
+        if 'next' in current:
             selected = list(current.values())
         else:
             sentences = re.split(r'(?<=[.!?])\s+(?=[A-ZÇĞİÖŞÜ*0-9])', body.strip())
@@ -2224,17 +2142,16 @@ def clip_threads(text, budget):
         if len(body) + 1 <= allowance:
             result += body + '\n'
             room -= len(body) + 1
-            shown += bool(body.strip())
-            continue
-        # Spend a short allocation on both state and pending action, instead of
-        # letting a long first paragraph hide every later topic and next step.
-        lines = [line for line in body.splitlines() if line.strip()]
-        for j, line in enumerate(lines):
-            width = min(len(line) + 1, allowance // (len(lines) - j))
-            if width:
-                result += line[:max(0, width - 1)] + '\n'
-                allowance -= width
-                room -= width
+        else:
+            # Spend a short allocation on both state and pending action, instead of
+            # letting a long first paragraph hide every later topic and next step.
+            lines = [line for line in body.splitlines() if line.strip()]
+            for j, line in enumerate(lines):
+                width = min(len(line) + 1, allowance // (len(lines) - j))
+                if width:
+                    result += line[:width - 1] + '\n'
+                    allowance -= width
+                    room -= width
         shown += bool(result[before:].strip())
     # Hundreds of headings can take nearly all of the room. Whole topics in order, then
     # the next headings while they fit, win when they give more topics their status.
@@ -2275,6 +2192,13 @@ def project_rule_directory(vault, folder):
         return current
     except (ValueError, OSError, RuntimeError):
         return None
+
+
+def _rule_files(folder, vault):
+    """Names of the rule files in one project folder of the resolved vault, in order of precedence."""
+    for name in ('Kurallar.md', '.rules.md', 'rules.md'):
+        if not _redirected(folder / name, vault) and _is_file(folder / name):
+            yield name
 
 
 def excerpt_person(text, limit=400):
@@ -2369,46 +2293,30 @@ def client_header(session, harness):
 
 def project_rule_record(store, rules_project, budget=200000):
     """Return the first current rule source selected by the opening's existing precedence."""
-    if rules_project and isinstance(rules_project, str) and rules_project.strip():
-        proj_clean = rules_project.strip()
-        if not (proj_clean.startswith(('/', '\\')) or '..' in proj_clean.replace('\\', '/').split('/')):
-            candidate_dirs = []
+    name = rules_project.strip() if isinstance(rules_project, str) else ''
+    if not name or name.startswith(('/', '\\')) or '..' in name.replace('\\', '/').split('/'):
+        return None
+    from beyin_v3_projects import candidate_project_folders, read_project_scopes, _scope_key
+    vault, folders = store.vault_root, []
+    try:
+        scopes = read_project_scopes(vault) or {'folders': ()}
+        folders += [folder for folder, owner in scopes['folders'] if _scope_key(owner) == _scope_key(name)]
+    except Exception:
+        pass
+    for folder in ('projects', 'Projeler', 'projeler'):
+        folders.append(f'{folder}/{name}')
+    folders += [f'{folder}/{name}' for folder in candidate_project_folders(vault)]
+    for folder in filter(None, (project_rule_directory(vault, item) for item in dict.fromkeys(folders))):
+        for file_name in _rule_files(folder, vault):
             try:
-                from beyin_v3_projects import read_project_scopes, _scope_key
-                scopes = read_project_scopes(store.vault_root)
-                if scopes and scopes.get('folders'):
-                    p_key = _scope_key(proj_clean)
-                    for f_key, p_name in scopes['folders']:
-                        if _scope_key(p_name) == p_key:
-                            candidate_dirs.append(project_rule_directory(store.vault_root, f_key))
-            except Exception:
-                pass
-            for folder in ('projects', 'Projeler', 'projeler'):
-                candidate_dirs.append(project_rule_directory(store.vault_root, folder + '/' + proj_clean))
-            try:
-                from beyin_v3_projects import candidate_project_folders
-                for folder in candidate_project_folders(store.vault_root):
-                    candidate_dirs.append(project_rule_directory(store.vault_root, folder + '/' + proj_clean))
-            except Exception:
-                pass
-
-            for cand_dir in filter(None, candidate_dirs):
-                for p_name in ('Kurallar.md', '.rules.md', 'rules.md'):
-                    lexical = cand_dir / p_name
-                    if _redirected(lexical, store.vault_root):
-                        continue
-                    candidate = lexical.resolve()
-                    try:
-                        if candidate.is_relative_to(store.vault_root.resolve()) and candidate.is_file():
-                            p_rel = candidate.relative_to(store.vault_root.resolve()).parent.as_posix()
-                            project_snapshot = store.source_snapshot(
-                                [p_name], source_directory=p_rel, budget_chars=budget,
-                                text_transform=lambda name, text: without_v2_window(text))
-                            for record in project_snapshot['records']:
-                                if record['text'].strip():
-                                    return record
-                    except (ValueError, OSError):
-                        pass
+                snapshot = store.source_snapshot(
+                    [file_name], source_directory=folder.relative_to(vault).as_posix(), budget_chars=budget,
+                    text_transform=lambda _, text: without_v2_window(text))
+            except (ValueError, OSError):
+                continue
+            for record in snapshot['records']:
+                if record['text'].strip():
+                    return record
     return None
 
 
@@ -2477,9 +2385,9 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             rules_project=None, *, ambient_snapshot=True, identity_bytes=0, client_used=0, deadline=None):
     """Budget actual displayed text, not repeated JSON metadata; never cut a record header.
 
-    A dict passed as report receives the Kurallar.md share (#374) and the retrieved
+    A dict passed as report receives the Kurallar.md share and the retrieved
     records included in the opening. project scopes rules and retrieval;
-    rules_project, the project found from the working directory, scopes the rules alone (#288).
+    rules_project, the project found from the working directory, scopes the rules alone.
     client_used is what the caller puts before this text, in the client's own measure.
     deadline bounds only the search for notes related to query; the rest of the text never waits for it."""
     if not (isinstance(rules_project, str) and rules_project.strip()):
@@ -2524,8 +2432,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         notice += 'Missing/unavailable companion sources: ' + ', '.join(missing) + '.\n'
         for name in missing:
             # The line above already names the file. Its content stays out until the user repairs it.
-            path = target / name if target is not None else None
-            fault = _front_matter_fault(path) if path and _is_file(path) and not path.is_symlink() else ''
+            path = target / name
+            fault = _front_matter_fault(path) if _is_file(path) and not path.is_symlink() else ''
             if fault and not _can_be_read(path):
                 # A lock or a cloud file that is not downloaded says nothing about the front matter. It may
                 # also be a file the user marked private, so the agent is never told to open it itself.
@@ -2557,9 +2465,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                 if body:
                     try:
                         from beyin_v3_sync import parse
-                        meta, _ = parse(p_file.read_text(encoding='utf-8', errors='replace'))
-                        facts = meta.get('facts')
-                        if isinstance(facts, dict) and facts:
+                        facts = parse(p_file.read_text(encoding='utf-8', errors='replace'))[0].get('facts')
+                        if isinstance(facts, dict):
                             fact_items = [one_line(f'{k}: {v}') for k, v in facts.items() if v and isinstance(v, (str, int))]
                             if fact_items:
                                 body = f'{body}\n[Bilgiler: {" · ".join(fact_items)}]'
@@ -2570,12 +2477,9 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         except (ValueError, OSError):
             pass
     def omitted_opening_files():
-        files = {}
-        for _, body, name in sections[:len(records)]:
-            files[name] = {'chars': len(body), 'share': 0, 'clipped': True, 'omitted': True, 'rendered_chars': 0}
-            if name in IDENTITY:
-                files[name]['source_chars'] = 0
-        return files
+        return {name: {'chars': len(body), 'share': 0, 'clipped': True, 'omitted': True, 'rendered_chars': 0,
+                       **({'source_chars': 0} if name in IDENTITY else {})}
+                for _, body, name in sections[:len(records)]}
 
     fixed = len(header) + len(notice) + sum(len(label) for label, _, _ in sections)
     if fixed > budget:
@@ -2593,16 +2497,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     identity = 'Soul.md' if 'Soul.md' in opened and 'Core.md' not in opened else 'Core.md'
     floors[identity] = floors.pop('Core.md')
     # Its pinned items join the protected core after the rules, within IDENTITY_PIN_SHARE of the budget.
-    pins = {}
-    # Every pinned item, also when none fits the cap: the report counts those left out.
-    pinned_items = {}
-    for _, body, name in sections:
-        if name == identity and name not in pins:
-            pin_text, pin_spans, pin_total = identity_pins(body, int(budget * IDENTITY_PIN_SHARE))
-            if pin_total:
-                pinned_items[name] = pin_total
-            if pin_text:
-                pins[name] = (pin_text, pin_spans, pin_total)
+    pin = identity_pins(next((body for _, body, name in sections if name == identity), ''), int(budget * IDENTITY_PIN_SHARE))
+    pins = {identity: pin} if pin[0] else {}
 
     # The complete rules (reasons dropped first), every open topic's overview and the newest dated
     # handoff card are the protected core: core_need() is the room it takes in each source. The
@@ -2666,7 +2562,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                 # The whole core does not fit. Identity, journal and other optional sources
                 # yield to a short head; the handoff keeps its newest card and at least its
                 # floor; the topic overview takes the rest, as long as that rest is no less
-                # than the proportional split (the rule before #528) would give it.
+                # than the proportional split would give it.
                 base = share(available, parts)
                 minimum = [len(body) if name == 'Kurallar.md' else
                            min(len(body), max(needs[i], lengths[i])) if name == 'Last-Session.md' else
@@ -2706,10 +2602,13 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                     spare = available - sum(minimum)
                     gaps = [want - floor for want, floor in zip(preferred, minimum)]
                     lengths = [floor + gap * spare // sum(gaps) for floor, gap in zip(minimum, gaps)]
-        spare = available - sum(lengths)
+        fill(lengths, parts, available - sum(lengths))
+        return lengths
+
+    def fill(lengths, parts, spare, skip=()):
         # One character per unfilled source per round, in source order. Whole rounds are added
         # at once; only the last, partial round is handed out one by one.
-        remaining = [i for i, (_, body, _) in enumerate(parts) if lengths[i] < len(body)]
+        remaining = [i for i, (_, body, _) in enumerate(parts) if i not in skip and lengths[i] < len(body)]
         while spare > 0 and remaining:
             rounds = int(min(spare // len(remaining), min(len(parts[i][1]) - lengths[i] for i in remaining)))
             if not rounds:
@@ -2720,7 +2619,6 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                 lengths[i] += rounds
             spare -= rounds * len(remaining)
             remaining = [i for i in remaining if lengths[i] < len(parts[i][1])]
-        return lengths
 
     def file_entry(i, displayed, share, omitted=False):
         # share is the allocation; the rendered section can be shorter or include
@@ -2738,17 +2636,16 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                                      else max(0, share - len(CLIP_MARKER)))
         if name == 'Threads.md' and entry['clipped'] and report is not None and report.get('measure_topics'):
             entry.update(longest_open_topic(body, displayed, store.state_dir))
-        if name in pinned_items and not len(body) <= share:
-            # Pinned items that did not reach the opening, past the cap or cut.
-            missing = sum(1 for a, b in pinned_items[name]
-                          if omitted or body[a:b].rstrip('\n') not in displayed)
+        if name == identity and share < len(body):
+            # Pinned items that did not reach the opening, past the cap (also when none fits it) or cut.
+            missing = sum(1 for a, b in pin[2] if omitted or body[a:b].rstrip('\n') not in displayed)
             if missing:
                 entry['pinned_omitted'] = missing
         return entry
 
     drawings = {}  # rendered text -> (offset, text) of each section in it
 
-    def companion(available, header_text=None):
+    def companion(available, header_text=header):
         parts = sections
         lengths = share(available, parts)
         if any(name == 'Kurallar.md' and lengths[i] < len(body) for i, (_, body, name) in enumerate(parts)):
@@ -2769,7 +2666,6 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                         lengths = share(available, parts, protect=True)
         omitted_stubs = {}
         spare_saved = 0
-        lengths = list(lengths)
         for i, (label, body, name) in enumerate(parts):
             if (name not in ('Kurallar.md', 'Threads.md', 'Last-Session.md')
                     and lengths[i] < len(body) and lengths[i] <= MIN_USABLE_EXCERPT):
@@ -2777,14 +2673,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                 omitted_stubs[i] = stub
                 spare_saved += max(0, lengths[i] - len(stub))
                 lengths[i] = len(stub)
-        while spare_saved > 0 and any(
-                i not in omitted_stubs and lengths[i] < len(item[1]) for i, item in enumerate(parts)):
-            for i, (_, body, _) in enumerate(parts):
-                if spare_saved > 0 and i not in omitted_stubs and lengths[i] < len(body):
-                    lengths[i] += 1
-                    spare_saved -= 1
-        h = header if header_text is None else header_text
-        rendered, rules, project_rules, opening_files = h + notice, None, [], {}
+        fill(lengths, parts, spare_saved, skip=omitted_stubs)
+        rendered, rules, project_rules, opening_files = header_text + notice, None, [], {}
         shown = []
         for i, (label, body, name) in enumerate(parts):
             rules_report = None
@@ -2854,12 +2744,12 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     # The protected core comes before maps, receipts and retrieval, as far as the budget can hold it.
     core_size = fixed + sum(needs)
     rules_size = fixed + sum(len(body) if name == 'Kurallar.md' else min(80, len(body)) for _, body, name in without)
-    if core_size > budget and rules_size <= budget:
-        core_size = budget
     if core_size <= budget:
         # The identity's share widens a core that fits, up to the budget.
-        core_size = min(budget, core_size + sum(max(0, want - need) for need, want in zip(needs, reserve)))
-    available = max(0, max(int(budget * .83), core_size if core_size <= budget else 0) - fixed)
+        core_size = min(budget, fixed + sum(map(max, needs, reserve)))
+    else:
+        core_size = budget if rules_size <= budget else 0
+    available = max(0, max(int(budget * .83), core_size) - fixed)
     companion_clipped = needed > available
     text, rules, project_rules, opening_files = companion(available)
     extra = ''
@@ -2915,11 +2805,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     if not query:
         # The unqueried opening stays within the person notes shown above; a person note the
         # prompt itself matches is still retrieval's to show.
-        try:
-            used.update(p.relative_to(store.vault_root.resolve()).as_posix()
-                        for p in all_persons)
-        except (ValueError, OSError):
-            pass
+        used.update(p.relative_to(store.vault_root).as_posix() for p in all_persons)
     retrieval_used = 0
     retrieval_cap = retrieval_share if companion_clipped else remaining
     found = ranked.get('records', [])
@@ -2954,9 +2840,9 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     if receipt and len(text) + len(extra) + receipt_head + 80 < budget:
         extra += clip(receipt, budget - len(text) - len(extra))
     # Every character retrieval did not use goes back to the clipped companion sources.
-    regained, regained_rules, regained_project_rules, regained_files = companion(budget - fixed - len(extra))
-    if len(text) < len(regained) <= budget - len(extra):
-        text, rules, project_rules, opening_files = regained, regained_rules, regained_project_rules, regained_files
+    regained = companion(budget - fixed - len(extra))
+    if len(text) < len(regained[0]) <= budget - len(extra):
+        text, rules, project_rules, opening_files = regained
     if rules and rules.get('clipped'):
         # Room for the widest number the notice can hold: reclaiming its spare digits can oscillate.
         rules_line = hygiene_notice(None, rules=dict(rules, share=rules['chars']))
@@ -2979,20 +2865,15 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         allocation = budget - new_fixed - len(extra)
         _, final_rules, _, _ = companion(allocation, header_text=reserved_header)
         full_header = hygiene_line + hygiene_notice(None, rules=final_rules) + header_tail
-        text, final_rules, project_rules, opening_files = companion(allocation, header_text=full_header)
-        if report is not None and final_rules:
-            report['Kurallar.md'] = final_rules
-    elif report is not None and rules:
-        report['Kurallar.md'] = rules
-    if report is not None:
-        report['plain'] = text + extra  # the hook decides on the opening without the floor
+        text, rules, project_rules, opening_files = companion(allocation, header_text=full_header)
+    plain = text + extra
     text = lift_identity(text, opening_files)
-    if report is not None and opening_files:
-        report['files'] = opening_files
-    if report is not None and project_rules:
-        report['project_rules'] = project_rules
-    if report is not None and extra:
-        report['related_records'] = related_records
+    if report is not None:
+        # The hook decides on the opening without the floor: 'plain'.
+        parts = {'Kurallar.md': rules, 'plain': plain, 'files': opening_files, 'project_rules': project_rules}
+        report.update((key, value) for key, value in parts.items() if value)
+        if extra:
+            report['related_records'] = related_records
     return text + extra
 
 
@@ -3064,12 +2945,10 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
 
     raw_dirs = []
     try:
-        scopes = read_project_scopes(vault)
-        if scopes and scopes.get('folders'):
-            for f_key, proj_name in scopes['folders']:
-                d = project_rule_directory(vault, f_key)
-                if d is not None:
-                    raw_dirs.append((proj_name, d))
+        for f_key, proj_name in (read_project_scopes(vault) or {'folders': ()})['folders']:
+            d = project_rule_directory(vault, f_key)
+            if d is not None:
+                raw_dirs.append((proj_name, d))
     except Exception:
         pass
     seen_parents = set()
@@ -3096,8 +2975,7 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
             resolved_dir = cand_dir.resolve()
             if not resolved_dir.is_relative_to(vault):
                 continue
-            rel_parts = resolved_dir.relative_to(vault).parts
-            if excluded(rel_parts):
+            if excluded(resolved_dir.relative_to(vault).parts):
                 continue
             p_rel = resolved_dir.relative_to(vault).as_posix()
             # One rule file is counted once, with each name that reaches it: global rules scoped to one
@@ -3106,19 +2984,11 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
                 if proj_name not in seen[p_rel]:
                     seen[p_rel].append(proj_name)
                 continue
-            for p_name in ('Kurallar.md', '.rules.md', 'rules.md'):
-                lexical = cand_dir / p_name
-                if _redirected(lexical, vault):
-                    continue
-                candidate = lexical.resolve()
-                if not candidate.is_relative_to(vault) or not candidate.is_file():
-                    continue
-                rel_source = f'{p_rel}/{p_name}'
-                if sensitive_source(rel_source):
-                    continue
-                names = seen[p_rel] = [proj_name]
-                found.append((names, p_rel, p_name))
-                break
+            for p_name in _rule_files(cand_dir, vault):
+                if not sensitive_source(f'{p_rel}/{p_name}'):
+                    names = seen[p_rel] = [proj_name]
+                    found.append((names, p_rel, p_name))
+                    break
         except (ValueError, OSError):
             continue
     if report is not None:
@@ -3137,6 +3007,8 @@ class _SharedOpeningStore:
         self._read = {}
 
     def __getattr__(self, name):
+        if name in ('snapshot_context', 'due_tasks_context'):
+            return functools.partial(self._once, name)
         return getattr(self._store, name)
 
     def _once(self, name, *args, **kwargs):
@@ -3144,12 +3016,6 @@ class _SharedOpeningStore:
         if key not in self._read:
             self._read[key] = getattr(self._store, name)(*args, **kwargs)
         return copy.deepcopy(self._read[key])
-
-    def snapshot_context(self, **kwargs):
-        return self._once('snapshot_context', **kwargs)
-
-    def due_tasks_context(self, **kwargs):
-        return self._once('due_tasks_context', **kwargs)
 
     def source_snapshot(self, source_names, **kwargs):
         if kwargs.get('text_transform') is not None:
@@ -3214,12 +3080,8 @@ def _measured_opening_rule(store, match, harness, limit, receipt, query='', iden
     if shown is None:
         return dict(match, source=record['source'], rule_status='no_room', chars=len(record['text']),
                     share=0, clipped=True, reasons_omitted=False)
-    clipped = bool(shown.get('clipped'))
-    result = dict(match, source=record['source'], rule_status='clipped' if clipped else 'fits',
-                  chars=shown.get('chars', len(record['text'])), share=shown.get('share', 0),
-                  clipped=clipped, reasons_omitted=bool(shown.get('reasons_omitted')))
-    result.update({key: shown[key] for key in ('omitted_rules', 'pinned_omitted') if shown.get(key)})
-    return result
+    return dict(match, source=record['source'], rule_status='clipped' if shown['clipped'] else 'fits',
+                **{key: value for key, value in shown.items() if key != 'source'})
 
 
 def _measured_turn_rule(store, match, limit):
