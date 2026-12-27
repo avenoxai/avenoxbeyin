@@ -286,7 +286,8 @@ class StateRetentionTest(unittest.TestCase):
         folder = self.state / 'receipt-reminders'
         age = retention.EVENT_RETENTION_DAYS * DAY + 60
         old = [self.stale(folder / (HEX64 + suffix), age=age)
-               for suffix in ('.done', '.kdone', '.edited', '.cli', '.prompt', '.pending-receipt', '.pending-knowledge')]
+               for suffix in ('.done', '.kdone', '.edited', '.cli', '.prompt', '.pending-receipt', '.pending-knowledge',
+                              '.pending-context-fill')]
         for path in old[:3]:
             path.write_text('{"at": 1}', encoding='utf-8')
             os.utime(path, (time.time() - age,) * 2)

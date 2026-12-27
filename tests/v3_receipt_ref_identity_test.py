@@ -767,6 +767,30 @@ class SecondMachineReceiptTest(VaultCase):
         for text in self.shown(first):
             self.assertIn('Randevu alındı', text)
 
+    def test_a_receipt_edited_in_place_is_shown_only_as_its_file_now_reads(self):
+        folder, internal = self.vault / 'receipts', b'"internal"'
+        engine = sync.SyncEngine(self.vault, self.root / 'first')
+        path = folder / (hashlib.sha256(b'is-1').hexdigest() + '.md')
+        original = path.read_bytes()
+        for label, status, *change in (
+                ('private', 'succeeded', internal, b'"private"'), ('broken header', 'degraded', internal, b'"private",'),
+                ('other id', 'degraded', b'"is-1"', b'"is-9"'), ('words taken out', 'conflict', b'Kirpi notu ', b'')):
+            with self.subTest(label):
+                path.write_bytes(original)
+                os.utime(folder, (1_600_000_000,) * 2)
+                self.assertEqual(engine.sync(full=True)['status'], 'succeeded')
+                self.assertTrue(all('Kirpi notu yazıldı' in text for text in self.shown(engine)))
+                before = folder.stat().st_mtime_ns
+                _, kept = self.restrict(b'is-1', *change)
+                self.assertEqual(folder.stat().st_mtime_ns, before, 'an editor saves in place')
+                for full in (False, False, True):
+                    self.assertEqual(engine.sync(full=full)['status'], status)
+                    for text in self.shown(engine):
+                        self.assertIn('Randevu alındı', text)
+                        self.assertNotIn('Kirpi notu', text)
+                        self.assertNotIn('is-1', text)
+                self.assertEqual(path.read_bytes(), kept)
+
 
 if __name__ == '__main__':
     unittest.main()

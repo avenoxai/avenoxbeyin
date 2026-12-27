@@ -56,6 +56,12 @@ class PanelCwdVaultTest(PanelCase):
         for cwd in (self.root, self.root / 'ust'):
             self.assert_runs_no_planted_code(script, cwd, ('durum',), ('ozet', '--days', '0'))
 
+    def test_a_panel_without_a_vault_does_not_load_the_repository_cli(self):
+        checkout = self.root / 'depo'
+        self.plant(checkout / 'scripts' / 'beyin_v3.py')
+        self.assert_runs_no_planted_code(self.install_panel(checkout / 'extras'), checkout,
+                                         ('durum',), ('ozet', '--days', '0'), ('guncelle',))
+
     def test_a_named_state_needs_no_code_of_the_vault_the_panel_is_in(self):
         vault = self.make_vault('kasa')
         self.plant(vault / '.claude' / 'scripts' / 'beyin_v3_cli.py')

@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from v3_extras_kulak_goz_test import Base, PACK, kg, result_line, tool_line
 from v3_package_helpers import inherited_env
@@ -49,7 +49,8 @@ class FakeMedia:
         return None if self.last_packet is None else esik <= self.last_packet
 
     def __enter__(self):
-        self.tools = patch.multiple(kg, ffmpeg_gerekli=lambda: ("/fake/ffmpeg", "/fake/ffprobe"),
+        self.lookups = Mock(return_value=("/fake/ffmpeg", "/fake/ffprobe"))
+        self.tools = patch.multiple(kg, ffmpeg_gerekli=self.lookups,
                                     calistir=self.calistir, ffmpeg_boru=lambda *a, **kw: 0,
                                     _ffmpeg=self.ffmpeg, _kaynakta_paket_var=self.packet_after)
         self.tools.start()
@@ -91,11 +92,24 @@ class MediaInputOfflineTest(Base):
             with self.subTest(tur=tur):
                 fake = FakeMedia(self.source, format_name=source_format, duration=duration)
                 self.prepared(fake, tur)
+                self.assertEqual(fake.lookups.call_count, 1)
                 probe = next(k for k in fake.probes if k[-1] == str(self.source))
                 self.assertEqual((probe[probe.index("-protocol_whitelist") + 1], len(fake.slices)), ("file", count))
                 for komut in fake.slices:
                     i = komut.index(str(self.source))
                     self.assertEqual(komut[i - 5:i], ["-protocol_whitelist", "file", "-f", demuxer, "-i"])
+
+    def test_frame_extraction_looks_for_the_tools_once(self):
+        info = {"video": True, "sure": 5.0, "goruntu_sonu": None}
+
+        def ffmpeg(komut, **_):
+            Path(komut[-1]).write_bytes(b"frame")
+            return 0, ""
+        with FakeMedia(self.source) as fake, patch.object(kg, "calistir", ffmpeg), \
+                patch.object(kg, "kaynak_bilgisi", return_value=info) as probed:
+            kg.kare_cikar(self.source, [2], self.root / "kareler")
+        self.assertEqual(fake.lookups.call_count, 1)
+        self.assertEqual(probed.call_args.args[1:], ("/fake/ffprobe",))
 
     def test_slicing_stops_where_the_source_really_ends(self):
         # Declares 1 h 23 min (inside the cap) but holds one slice of real content.

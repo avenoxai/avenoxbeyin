@@ -233,8 +233,9 @@ class FlowWithoutFfmpegTest(Base):
         self.assertEqual([(b["dilim"], b["an"]) for b in report["bulgular"]], [([1, 2], "0:50")])  # merged
         self.assertEqual(report["token"], 240)
         self.assertTrue((result_dirs[0] / "bulgular.md").is_file())
-        code, _, calls = self.run_inspect(respond, istek="dinle-tekrar")
-        self.assertEqual((code, calls), (0, []))
+        with patch.object(kg, "bulgulari_cikar", wraps=kg.bulgulari_cikar) as decode:
+            code, _, calls = self.run_inspect(respond, istek="dinle-tekrar")
+        self.assertEqual((code, calls, decode.call_count), (0, [], 2))  # each saved answer is decoded once
         self.plan["imza"] = {"kaynak": "a.wav", "boyut": 2}  # the source changed: its old answers are not used
         self.assertEqual(self.run_inspect(respond, istek="dinle-tekrar")[2], self.BOTH)
 

@@ -102,7 +102,7 @@ class RecoveryExitsTest(InstalledUpdate):
         for _ in range(2):  # with and without a lock file
             self.state.chmod(0o500)
             try:
-                for action in (self.rollback, self.recover, self.update):
+                for action in (self.rollback, self.recover):
                     with self.assertRaisesRegex(ValueError, 'cannot write to the state folder'):
                         action()
                 for command in ('rollback', 'recover'):

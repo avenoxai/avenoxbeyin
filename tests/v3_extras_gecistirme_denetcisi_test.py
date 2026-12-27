@@ -91,6 +91,18 @@ class GecistirmeDenetcisiTest(unittest.TestCase):
             dosya.rename(self.root / dosya.name)
         self.assertEqual((self.calistir(path='.'), [o['sonuc'] for o in self.olaylar()]), ('', ['FileNotFoundError']))
         self.assertFalse((self.root / 'girdi.txt').exists())
+    def test_ev_yolu_ve_yerel_kod_sayfasinda_hata(self):
+        ev = self.root / 'ev'
+        ev.mkdir()
+        ortam = {'HOME': str(ev), 'USERPROFILE': str(ev), 'PYTHONIOENCODING': 'cp1252'}
+        self.calistir('--durum', '~/.claude/deneme', path='.', ortam=ortam)
+        self.assertTrue((ev / '.claude/deneme/olaylar.jsonl').is_file())
+        self.assertFalse((self.root / '~').exists())
+        engel = ev / 'Şule'
+        engel.write_bytes(b'x')
+        self.calistir('--durum', str(engel), path='.', ortam=ortam)
+        self.assertIn('Şule', self.hata)
+        self.assertNotIn('UnicodeEncodeError', self.hata)
     def test_zaman_asiminda_yargicin_sureci_olur_tur_biter(self):
         sahte_claude(self.bin, DUR)
         self.addCleanup(os.chdir, os.getcwd())

@@ -273,6 +273,23 @@ class JobsTest(Base):
                          ("x-y", "gpt-image-2.6-flare", "from file", [str(ref.resolve())]))
         self.assertEqual((jobs[1]["id"], jobs[1]["model"], jobs[1]["size"]), ("j03", "m", "2048x1152"))
 
+    def test_readme_commands_and_examples_have_a_dry_run_for_each_route(self):
+        commands = [line.split() for line in re.findall(
+            r"^python3 uret.py (.+ --kuru)$", (PACK / "README.md").read_text(encoding="utf-8"), re.M)]
+        self.assertEqual({line[0] for line in commands}, {"api", "codex", "agy"})
+        for path in ("api", "codex", "agy"):
+            commands += [[path, "--temel", "ornek/temel.txt", "--acilar", "ornek/acilar.txt", "--out", "o", "--kuru"],
+                         [path, "--jobs", "ornek/jobs.jsonl", "--out", "o", "--kuru"]]
+        out = self.tmp / "o"
+        for line in commands:
+            with self.subTest(line=line):
+                line = [str(PACK / word) if word.startswith("ornek/") else word for word in line]
+                line[line.index("--out") + 1] = str(out)
+                code, shown, err = run_main(line)
+                self.assertEqual(code, 0, err)
+                self.assertIn("Hiçbir şey üretilmedi", shown)
+                self.assertFalse(out.exists())
+
     def test_bad_definitions_and_colliding_names_are_refused(self):
         _, temel, _, acilar = example_args(self.tmp)
         for case in (dict(temel=temel), dict(temel=temel, acilar=acilar, refs=[str(self.tmp / "yok.png")]),
@@ -390,7 +407,9 @@ class ApiPathTest(Base):
             self.assertFalse((self.out / "onizleme").exists())
             self.assertIn('src="v01.png"', (self.out / "index.html").read_text(encoding="utf-8"))
             self.put(edited)
-            output = self.rerun(api, 0, 3)
+            with mock.patch.object(Path, "read_bytes", autospec=True, side_effect=Path.read_bytes) as read:
+                output = self.rerun(api, 0, 3)
+            self.assertEqual(read.call_args_list.count(mock.call(self.out / "v02.png")), 2)  # planning and execution
             self.assert_kept(edited)
             self.assertIn("v02", output)
             self.assertIn("üstüne yazılmadı", output)

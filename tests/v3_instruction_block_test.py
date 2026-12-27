@@ -20,11 +20,11 @@ import beyin_v3_companion as companion
 
 START, END = '<!-- beyin-v3:start -->', '<!-- beyin-v3:end -->'
 ROUTERS = ('AGENTS.md', 'CLAUDE.md')
-ENGLISH = ('A preference, decision or fact the user states directly is not an inference; '
-           'record it promptly without waiting to be asked.')
+ENGLISH = ('What the user states directly (a preference, decision or fact) is not an inference: record it promptly '
+           'without waiting to be asked, and never record your own inference as fact.')
 # #375: "record it promptly" is about timing; the target of a correction is chosen first.
-SCOPE_ENGLISH = ('Promptly is about timing, not target: a rule for every job goes to Kurallar.md, a correction that belongs to one project or area goes to '
-                 '`Kurallar.md` in the existing project folder (`🏰 300-Projects/<project>/` in the official template, or legacy `projects/<project>/`; do not create a second folder for the same project), leaving at most a one-line pointer in Kurallar.md.')
+SCOPE_ENGLISH = ('Choose the place first: a rule for every job goes to Kurallar.md, a rule of one project to `Kurallar.md` in its existing folder '
+                 '(`🏰 300-Projects/<project>/` or `projects/<project>/`) with a one-line pointer in the main file.')
 CLAUSES = (ENGLISH, SCOPE_ENGLISH)
 NOTE = '\nKullanıcının kendi notu: bu paragraf blok dışında ve korunmalı.\n'
 RULES = '# Kurallarım\nUSER_RULE_SENTINEL: yalnız AGENTS.md içinde yaşar.\n'
@@ -84,16 +84,24 @@ class BlockTextTest(InstalledCase):
     def test_generated_block_gives_each_rule_once(self):
         for name, block in self.blocks.items():
             with self.subTest(file=name):
-                for rule in (*CLAUSES, '`note-read`', '`note-edit`'):  # #465
+                for rule in (*CLAUSES, 'existing notes change only through `note-read` and `note-edit`'):  # #465
                     self.assertIn(rule, block)
+                self.assertEqual(block.count('`note-edit`'), 1)
+                self.assertNotIn('istenmesini beklemeden', block)  # the same rule a second time, in Turkish
+                self.assertLess(len(block.encode('utf-8')), 3700)  # every session pays for it
                 self.assertNotIn("kural olarak Kurallar'a", block)  # the target of a correction is chosen first (#375)
                 for paragraph in block.strip().split('\n\n'):
                     if not paragraph.strip().startswith('##'):
                         self.assertNotIn('\n', paragraph.strip())
+                closing = next(line for line in block.split('\n') if 'rehber kapanis' in line)
+                self.assertLess(closing.index('Threads.md'), closing.index('`rehber bilgi`'))
+                self.assertTrue(closing.endswith('and the source-linked receipt last.'), closing)
         router = (ROOT / 'template/CLAUDE.md').read_text(encoding='utf-8')
-        for text in (*self.blocks.values(), router):
-            for term in ('note-read', 'note-edit', 'knowledge/index.md', 'knowledge/connections/', 'receipt en son'):
-                self.assertIn(term, text)
+        for term in ('note-read', 'note-edit', 'knowledge/index.md', 'knowledge/connections/', 'receipt en son'):
+            self.assertIn(term, router)
+        steps = self.beyin('rehber', 'bilgi', text=True)  # the block names the steps, `rehber` holds them
+        for term in ('knowledge/index.md kaydını tek satır olacak biçimde güncelle', '`knowledge/connections/`'):
+            self.assertIn(term, steps)
 
     def test_the_skill_names_a_correction_target_the_hook_really_scopes(self):
         skill = ' '.join((ROOT / 'template/.claude/scripts/beyin_v3_rehber.py').read_text(encoding='utf-8').split())
@@ -120,8 +128,11 @@ class BlockTextTest(InstalledCase):
             self.assertFalse(hard_wrapped_lines(path.read_text(encoding='utf-8')), path)
         installed = {p.name for p in (self.vault / '.agents/skills').iterdir()}
         self.assertIn('veri-cek', installed)
-        for name in installed:
-            self.assertIn(f'`.agents/skills/{name}/SKILL.md`', self.blocks['AGENTS.md'])
+        named = self.blocks['AGENTS.md'].partition('Skills are in `.agents/skills/<name>/SKILL.md`. ')[2].partition('\n')[0]
+        self.assertEqual(set(re.findall(r'`(beyin[a-z-]*|veri-cek)`', named)), installed)
+        asked = named.partition('Only when the user asks: ')[2]
+        self.assertIn('`beyin-kontrol` checks whether', asked)
+        self.assertIn('`veri-cek` brings over', asked)
 
     def test_block_carries_no_machine_path(self):
         # #112: AGENTS.md may be synced between machines; the block must read the same on each.
@@ -212,12 +223,13 @@ class RouterFilesTest(InstalledCase):
             for sentence in CLAUSES:
                 text, count = re.subn(r'\s*' + re.escape(sentence), '', text, count=1)
                 self.assertEqual(count, 1, 'clause missing from generated ' + name)
-            before, block = text.split(START)
+            before, rest = text.split(START)
+            block, after = rest.split(END)
             if wrap:
-                block = '\n\n'.join(part if part.lstrip().startswith(('##', END)) else
-                                    textwrap.fill(part, 80, break_long_words=False, break_on_hyphens=False)
-                                    for part in block.split('\n\n'))
-            found[name] = (before + START + block).encode()
+                block = '\n' + '\n\n'.join(part if part.startswith('##') else
+                                           textwrap.fill(part, 80, break_long_words=False, break_on_hyphens=False)
+                                           for part in block.strip().split('\n\n')) + '\n'
+            found[name] = (before + START + block + END + after).encode()
         return found
 
     def downgrade(self, wrap=False):

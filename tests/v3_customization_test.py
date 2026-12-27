@@ -455,7 +455,7 @@ class LocalTextTest(VaultTest):
         for name in names:
             self.assertIn('  - ' + name + ' (değişmiş)', text)
         self.assertIn('  - ' + deleted + ' (silinmiş)', text)
-        self.assertIn('beyin.py update --restore-changed', text)
+        self.assertIn('beyin.py update --restore-changed\n', text)  # copied as it stands, without a full stop
         self.assertIn('.agents/skills-local/<beceri-adı>.md', text)
         self.assertNotIn('Reinstall conflict', text)
 

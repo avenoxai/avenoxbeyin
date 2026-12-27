@@ -1,21 +1,9 @@
 #!/usr/bin/env python3
-"""Video motoru ön kontrolü: HyperFrames hattının istediği araçları tek turda raporlar.
-
-Kullanım:
-    python on-kontrol.py            # insan okunur tablo
-    python on-kontrol.py --json     # ajan/otomasyon için
-    python on-kontrol.py --vault "<kasa yolu>"   # kasa köküne yazma iznini de dene
-
-Çıkış kodu: zorunlu bir araç eksikse 1, hepsi hazırsa 0. Uyarılar çıkış kodunu değiştirmez.
-
-Yalnız standart kütüphane kullanır. Kurulum yapmaz ve paket indirmez (`npx --offline --no-install`
-yalnız kurulu olanı çalıştırır). Araçları kasa dışındaki bir klasörden yoklar; kasada duran
-bir `node_modules` ya da komut kopyası çalışmaz. `--vault` verildiğinde kasa kökünde tek bir
-geçici dosya oluşturup siler; klasör oluşturmaz, başka dosyaya dokunmaz.
-"""
+"""HyperFrames araçlarını çevrimdışı denetler. Kullanım için --help."""
 import argparse
 import json
 import os
+from pathlib import Path
 import platform
 import re
 import shutil
@@ -47,11 +35,7 @@ def run(command, timeout=20):
 
 
 def neutral_folder():
-    """Probes run from a folder no vault or project lives in and ordinary users cannot write to.
-
-    npx runs a bare command from node_modules/.bin in the current folder and each parent, reads
-    package.json and .npmrc there, and Windows looks for commands in the current folder first.
-    The agent starts this script inside the vault, so that folder must not decide what runs."""
+    """npx, npm ve Windows komutları kasadaki dosyaları kullanmasın."""
     if os.name == "nt":
         folder = os.environ.get("SystemRoot") or os.environ.get("windir") or ""
     else:
@@ -61,21 +45,17 @@ def neutral_folder():
 
 def npm_project_above(folder):
     """The first node_modules/.bin/hyperframes or package.json that npx would use from folder."""
-    current = os.path.realpath(folder)
-    while True:
-        bindir = os.path.join(current, "node_modules", ".bin")
+    here = Path(os.path.realpath(folder))
+    for parent in (here, *here.parents):
+        bindir = parent / "node_modules/.bin"
         try:
-            names = os.listdir(bindir)
+            if any(name.lower().split(".")[0] == "hyperframes" for name in os.listdir(bindir)):
+                return str(bindir)
         except OSError:
-            names = []
-        if any(name.lower().split(".")[0] == "hyperframes" for name in names):
-            return bindir
-        if os.path.isfile(os.path.join(current, "package.json")):
-            return os.path.join(current, "package.json")
-        parent = os.path.dirname(current)
-        if parent == current:
-            return None
-        current = parent
+            pass
+        package = parent / "package.json"
+        if os.path.isfile(package):
+            return str(package)
 
 
 def first_line(text):
@@ -105,8 +85,7 @@ def check_node(report):
             f"Node.js {MIN_NODE}+ gerekli. {NODE_HINT.get(platform.system(), '')}".strip())
 
 
-def check_npx(report):
-    binary = shutil.which("npx")
+def _check_npx(report, binary):
     if not binary:
         return _record(report, "npx", "missing", "bulunamadı", "npm ile birlikte gelir; Node.js kurulumunu tamamla.")
     code, output = run([binary, "--version"])
@@ -131,8 +110,7 @@ def check_ffmpeg(report):
         _record(report, "ffprobe", "missing", "bulunamadı", "ffmpeg paketiyle birlikte gelir; ayrı kurulum gerekmez.")
 
 
-def check_hyperframes(report, folder=None):
-    npx = shutil.which("npx")
+def _check_hyperframes(report, npx, folder):
     if not npx:
         return _record(report, "hyperframes", "unknown", "npx yok, kontrol edilemedi")
     try:
@@ -225,9 +203,10 @@ def main(argv=None):
     report = []
     try:
         check_node(report)
-        check_npx(report)
+        npx = shutil.which("npx")
+        _check_npx(report, npx)
         check_ffmpeg(report)
-        check_hyperframes(report, folder)
+        _check_hyperframes(report, npx, folder)
     finally:
         if previous:
             try:

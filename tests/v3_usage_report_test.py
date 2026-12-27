@@ -587,7 +587,7 @@ class UsageSummaryMaterializationTest(unittest.TestCase):
         with closing(self.usage.connect(self.state)) as con:
             self.assertEqual(con.execute("SELECT value FROM meta WHERE key='schema'").fetchone()[0], '2')
 
-    def test_summary_scans_ureq_at_most_once(self):
+    def test_each_view_reads_the_request_history_once(self):
         connect, queries = self.usage.connect, []
         with closing(connect(self.state)) as con, con:
             con.execute("INSERT INTO sessions VALUES('s1','proj','2026-12-10T10:00:00Z','2026-12-10T12:00:00Z')")
@@ -601,9 +601,14 @@ class UsageSummaryMaterializationTest(unittest.TestCase):
             return con
 
         with patch.object(self.usage, 'connect', traced):
-            out = self.usage.summary(self.state, days=30, now=1796900000)
-        self.assertEqual(out["toplam"]["istek"], 600)
-        self.assertLessEqual(sum("from ureq" in sql.lower() for sql in queries), 1)
+            for view in ('summary', 'detail'):
+                with self.subTest(view):
+                    queries.clear()
+                    if view == 'summary':
+                        self.assertEqual(self.usage.summary(self.state, days=30, now=1796900000)['toplam']['istek'], 600)
+                    else:
+                        self.assertEqual(len(self.usage.session_detail(self.state, 's1')['istekler']), 600)
+                    self.assertEqual(sum('from ureq' in sql.lower() for sql in queries), 1)
 
 
 if __name__ == '__main__':

@@ -19,33 +19,36 @@ NOW = datetime(2026, 10, 9, 15, tzinfo=timezone.utc)
 NOTE = "1" * 64
 
 
-class Weekly(unittest.TestCase):
+class Project(unittest.TestCase):
+    at = NOW
+
     def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name).resolve()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.proj = self.root / "-Kule"
         self.proj.mkdir()
         self.state = self.root / "private"
         self.path = self.proj / "source-session.jsonl"
         # Even when installed in a vault, tests should never consult real user state.
-        fake = patch.object(w.ozet, "motor", return_value=None)
-        fake.start()
-        self.addCleanup(fake.stop)
+        self.enterContext(patch.object(w.ozet, "motor", return_value=None))
 
-    def add(self, text="Kurgusal kule için çizim", role="user", path=None, age=1, **flags):
-        row = dict(type=role, timestamp=(NOW - timedelta(days=age)).isoformat(),
+    def add(self, text="Kurgusal kule için çizim", role="user", path=None, age=1, at=None, **flags):
+        row = dict(type=role, timestamp=(at or self.at - timedelta(days=age)).isoformat(),
                    message=dict(content=text), **flags)
         with (path or self.path).open("a", encoding="utf-8") as out:
             out.write(json.dumps(row, ensure_ascii=False) + "\n")
 
     def view(self, **kwargs):
-        return w.preview(self.proj, self.state, enabled=True, now=NOW, **kwargs)
+        return w.preview(self.proj, self.state, enabled=True, now=self.at, **kwargs)
 
     def done(self, view, decisions=None, **kwargs):
         return w.close(self.proj, self.state, view["batch"], decisions or [], confirmed=True,
-                       enabled=True, now=NOW, **kwargs)
+                       enabled=True, now=self.at, **kwargs)
 
+    def history(self):
+        return w.history(self.proj, self.state, enabled=True)
+
+
+class Weekly(Project):
     def cli(self, *args):
         done = subprocess.run([sys.executable, "-B", "-X", "utf8", str(Path(w.__file__).with_name("ruya.py")), *map(str, args)],
                               capture_output=True, encoding="utf-8", timeout=60)
@@ -129,7 +132,6 @@ class Weekly(unittest.TestCase):
     def test_a_healthy_trial_database_that_cannot_be_opened_is_not_called_damaged(self):
         import sqlite3
         import strategy
-        from unittest.mock import patch
         database = self.root/"trial.db"
         database.write_bytes(b"x")
         for text in ("unable to open database file", "attempt to write a readonly database"):
@@ -140,8 +142,7 @@ class Weekly(unittest.TestCase):
             self.assertNotIn("bozuk", str(raised.exception))
 
     def decision(self, choice, ids, **kwargs):
-        return {**dict(topic="İlk çizim", decision=choice, reason="Kule tasarımı değişti",
-                       source_ids=ids), **kwargs}
+        return dict(topic="İlk çizim", decision=choice, reason="Kule tasarımı değişti", source_ids=ids) | kwargs
 
     def test_default_off_before_any_io(self):
         with self.assertRaises(PermissionError):
@@ -194,7 +195,7 @@ class Weekly(unittest.TestCase):
         self.add("eş zamanlı")
         with self.assertRaises(ValueError):
             self.done(first)
-        self.assertEqual(w.history(self.proj, self.state, enabled=True), [])
+        self.assertEqual(self.history(), [])
         second = self.view()
         self.assertEqual(len(second["messages"]), 2)
         self.done(second)
@@ -213,7 +214,7 @@ class Weekly(unittest.TestCase):
             out.write('{"type":')
         with self.assertRaises(ValueError):
             self.view()
-        self.assertEqual(len(w.history(self.proj, self.state, enabled=True)), 1)
+        self.assertEqual(len(self.history()), 1)
 
     def test_damaged_file_older_than_the_first_bound_does_not_block(self):
         old = self.proj / "old-session.jsonl"
@@ -274,11 +275,15 @@ class Weekly(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.done(next_view, [self.decision("accept", [next_view["messages"][0]["id"]])])
 
-    def test_pending_to_accept_without_new_messages(self):
+    def defer_message(self):
         self.add()
-        first = self.view()
-        ids = [first["messages"][0]["id"]]
-        self.done(first, [self.decision("defer", ids)])
+        view = self.view()
+        decision = self.decision("defer", [view["messages"][0]["id"]])
+        self.done(view, [decision])
+        return decision
+
+    def test_pending_to_accept_without_new_messages(self):
+        ids = self.defer_message()["source_ids"]
         second = self.view()
         self.assertEqual(second["messages"], [])
         self.assertEqual(second["pending"][0]["source_ids"], ids)
@@ -287,13 +292,10 @@ class Weekly(unittest.TestCase):
         saved = self.done(second, [self.decision("accept", ids)])
         self.assertEqual(saved["decisions"][0]["source_ids"], ids)
         self.assertFalse(self.view()["pending"])
-        self.assertEqual(len(w.history(self.proj, self.state, enabled=True)), 2)
+        self.assertEqual(len(self.history()), 2)
 
     def test_pending_recheck_does_not_drop_old_reference(self):
-        self.add()
-        first = self.view()
-        ids = [first["messages"][0]["id"]]
-        self.done(first, [self.decision("defer", ids)])
+        self.defer_message()
         self.path.write_text("", encoding="utf-8")
         self.add("farklı ileti")
         second = self.view()
@@ -314,10 +316,7 @@ class Weekly(unittest.TestCase):
         self.assertFalse(self.view()["pending"])
 
     def test_pending_preserved_during_next_week(self):
-        self.add()
-        view = self.view()
-        d = self.decision("defer", [view["messages"][0]["id"]])
-        self.done(view, [d])
+        d = self.defer_message()
         self.add("Kule planına devam")
         self.assertEqual(self.done(self.view(), [d])["decisions"], [])
         self.assertEqual(len(self.view()["pending"]), 1)

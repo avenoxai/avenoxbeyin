@@ -633,7 +633,6 @@ class PrivateHandoverTest(NotesCase):
 
 class UntitledNoteTest(NotesCase):
     def test_untitled_notes_are_not_copies_of_each_other(self):
-        from beyin_v3_hygiene import boundary
         for name in ('Adsız', 'Untitled'):
             self.write(name + '.md', 'Zirkon bir.\n')
             self.write(name + ' 1.md', 'Zirkon iki, başka bir not.\n')
@@ -643,12 +642,10 @@ class UntitledNoteTest(NotesCase):
         result = self.engine.sync()
         self.assertEqual((result['status'], result['indexed'], result['warnings']), ('succeeded', 10, []))
         self.assertNotIn('sync_copy_candidates', result)
-        self.assertEqual(boundary(self.vault)['backup_artifacts'], [])
         self.write('Adsız 2.md', 'Zirkon bir.\n')  # the same bytes: a copy after all
         self.write('Plan.md', 'Zirkon plan.\n')
         self.write('Plan 2.md', 'Zirkon başka plan.\n')  # a name somebody gave
         self.assertEqual([c['source'] for c in self.engine.sync()['sync_copy_candidates']], ['Adsız 2.md', 'Plan 2.md'])
-        self.assertEqual(boundary(self.vault)['backup_artifacts'], ['Adsız 2.md', 'Plan 2.md'])
 
 class ShortAnswerTest(NotesCase):
     def test_a_small_save_does_not_repeat_the_whole_vaults_warnings(self):

@@ -295,6 +295,7 @@ class ConflictAndCopyTest(SyncCase):
     def test_a_turkish_stamp_is_known_in_both_unicode_forms(self):
         for name, stamped in (('not (çakışan kopya).md', True), ('kasa-Şule (çakışma kopyası).md', True),
                               ('rapor (kasa-Şule - çakışan kopya 2026-10-06).md', True),
+                              ('dükkan (Ece’nin çakışan kopyası).md', True),
                               ('kasa-Şule toplantı notu.md', False)):
             for form in (name, unicodedata.normalize('NFD', name)):
                 with self.subTest(name=form):
@@ -316,8 +317,7 @@ class ConflictAndCopyTest(SyncCase):
             for name, original, same in expected])
         self.assertEqual(report['sync_copy_candidate_count'], len(expected))
         self.assertCountEqual([w['source'] for w in report['warnings']], [f'notes/{n}.md' for n, _, _ in expected])
-        sources = {r['source'] for r in self.engine.store.retrieve('Nebula', limit=20)['records']}
-        self.assertTrue(set(before) <= sources)
+        self.assertLessEqual(set(before), {r['source'] for r in self.engine.store._records()})
         self.assertEqual(before, self.snapshot())
 
     def test_writing_a_note_with_a_numbered_name_beside_its_name_succeeds(self):
@@ -460,6 +460,17 @@ class TaskWriteTest(SyncCase):
         self.assertEqual(path.read_bytes(), saved)
         self.engine.sync()
         self.assertEqual(self.records()[0]['status'], 'waiting')
+
+    def test_update_task_refuses_visibility_change_when_privacy_alias_keeps_it_private(self):
+        for name, header in (('alias', 'private: true'), ('tag', 'tags: [gizli]'), ('plain', 'visibility: private')):
+            (self.vault / f'{name}.md').write_text(f'---\nid: {name}\nkind: task\nstatus: active\n{header}\n---\nbody\n', encoding='utf-8')
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        for name in ('alias', 'tag'):
+            before = (self.vault / f'{name}.md').read_bytes()
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'another privacy field or tag'):
+                self.engine.update_task(name, 1, {'visibility': 'internal'})
+            self.assertEqual((self.vault / f'{name}.md').read_bytes(), before)
+        self.assertEqual(self.engine.update_task('plain', 1, {'visibility': 'internal'})['visibility'], 'internal')
 
     def test_restored_task_rejects_pre_quarantine_revision_after_event_retention(self):
         self.write()
@@ -930,16 +941,16 @@ class ReceiptTest(SyncCase):
     def age_folder(self):
         os.utime(self.receipts, ns=(self.past, self.past))
 
-    def test_warm_sync_skips_receipt_scan_until_directory_changes(self):
+    def test_warm_sync_skips_receipt_scan_until_a_file_changes(self):
         self.past = (int(time.time()) - 60) * 10**9
         self.submit('event-1', 'First device.')
         self.age_folder()
         self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        with patch.object(self.module, 'render_receipt', side_effect=AssertionError('a warm sync read a receipt')):
+            self.assertEqual(self.engine.sync()['status'], 'succeeded')
         crafted = self.file_of('ev-crafted')
         crafted.write_text('Not a receipt.\n', encoding='utf-8')
-        self.age_folder()
-        self.assertEqual(self.engine.sync()['status'], 'succeeded', 'nothing is listed or parsed')
-        os.utime(self.receipts)
+        self.age_folder()  # the folder looks unchanged, its listing does not
         self.assertIn('receipts/' + crafted.name, self.warned())
         crafted.unlink()
         other = self.reset()
@@ -948,13 +959,12 @@ class ReceiptTest(SyncCase):
         self.assertEqual(self.engine.sync()['conflicts'], [])
         self.assertIn('Second device.', self.outcomes.read_text(encoding='utf-8'))
 
-        # Where a filesystem keeps the folder's mtime, a missed receipt costs one degraded sync, not a deadlock.
+        # A receipt is found also where a filesystem keeps the folder's mtime.
         self.age_folder()
         self.engine.sync()
         self.assertEqual(self.submit('event-3', 'Third device.', other)['status'], 'succeeded')
         self.age_folder()
-        self.assertTrue(any(w.get('kind') == 'receipt_view' for w in self.engine.sync()['warnings']))
-        self.assertEqual(self.engine.sync()['conflicts'], [])
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
         self.assertEqual(self.submit('event-4', 'Back in step.')['status'], 'succeeded')
 
 

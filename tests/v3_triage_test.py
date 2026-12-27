@@ -104,7 +104,7 @@ class FrontmatterTest(TriageCase):
 
     def test_local_dates_of_a_task_and_a_note(self):
         for date in ('5.12.2026', 'Cumartesi 05.12.2026', '05 12 2026', '(05.12.2026)', '05.12.2026',
-                     '5/12/2026', '5-12-2026', '2026/12/05', '2026-12-05'):
+                     '5/12/2026', '5-12-2026', '2026/12/05', '2026-12-05', '[[2026-12-05]]', '(2026-12-05)', 'Cumartesi 2026-12-05'):
             self.assertEqual(triage._parse_timestamp(date), datetime(2026, 12, 5).timestamp(), date)
         for bad in ('32.12.2026', '12/31/2026', '5.12.26'):
             self.assertIsNone(triage._parse_timestamp(bad), bad)
@@ -415,6 +415,8 @@ class DigestTest(TriageCase):
                   '---\ntitle: Eski Bilgi\ncreated: 2026-07-01\nupdated: 2026-10-11\n---\n# Eski\n', 1)
         self.note('knowledge/yeni-bilgi.md', '---\ntitle: Yeni Bilgi\ncreated: 2026-10-10\n---\n# Yeni\n', 2)
         self.note('knowledge/tarihsiz.md', '# Tarihsiz\nNot\n', 2)
+        for key in ('last_modified', 'date_modified'):
+            self.note(f'knowledge/{key}.md', f'---\n{key}: 2026-07-01\n---\nEski.\n', 1)
         self.assertEqual(self.digest_titles(), ['Tarihsiz', 'Yeni Bilgi'])
         self.assertEqual(self.digest()['mtime_count'], 1)
         report = triage.triage(self.vault, now=self.now)

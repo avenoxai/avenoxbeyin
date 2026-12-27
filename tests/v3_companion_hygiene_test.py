@@ -734,12 +734,15 @@ class HygieneCliTest(HygieneCase):
             'template/.claude/scripts/beyin_v3_rehber.py', 'scripts/install_v3.py', 'template/CLAUDE.md'))
         starter = ' '.join(companion_module.STARTERS['Last-Session.md'].split())
         for phrase, texts in (
-                ('## YYYY-MM-DD HH:MM · <etiket> · <session_id[:8]>', (skill, installer, router, starter)),
-                ('kartı yazdığın turdaki hook bağlamının `now=`', (skill, installer, router, starter)),
-                ('kendi kartını', (skill, installer, router, starter)),
-                ('dosyanın tamamını yeniden yazma', (skill, installer, router)),
-                ('Receipt session', (skill, installer, router)),
-                ('companion-compact', (skill, installer))):
+                ('## YYYY-MM-DD HH:MM · <etiket> · <session_id[:8]>', (skill, router, starter)),
+                ('kartı yazdığın turdaki hook bağlamının `now=`', (skill, router, starter)),
+                ('kendi kartını', (skill, router, starter)),
+                ('dosyanın tamamını yeniden yazma', (skill, router)),
+                ('Receipt session', (skill, router)),
+                ('companion-compact', (skill,)),
+                # The block sends the agent to those steps and keeps the one rule that protects other sessions.
+                ('(not every reply, ', (installer,)),
+                ("follow `python3 beyin.py rehber kapanis`: your own card on top of Last-Session.md, never another session's", (installer,))):
             for text in texts:
                 with self.subTest(phrase=phrase, text=text[:40]):
                     self.assertIn(phrase, text)
@@ -1278,6 +1281,18 @@ class CompactionRaceTest(unittest.TestCase):
                 compact_module.compact(self.vault, self.state, now=NOW)
             self.assertEqual({path: path.read_bytes() for path in self.vault.rglob('*') if path.is_file()}, before)
             self.assertFalse(self.state.exists())
+
+    def test_unreadable_unrelated_folder_does_not_break_valid_named_companion(self):
+        (self.vault / 'Kilitli').mkdir()
+        real = Path.stat
+
+        def stat(path, *args, **kwargs):  # chmod locks nobody out on Windows or as root
+            if path.parent.name == 'Kilitli':
+                raise PermissionError('locked')
+            return real(path, *args, **kwargs)
+        with mock.patch.object(Path, 'stat', stat), mock.patch.object(Path, 'is_file', lambda path: bool(path.stat())):
+            for strict in (True, False):
+                self.assertEqual(companion_module.directory(self.vault, strict=strict), self.directory.resolve())
 
     def test_handoff_and_rules_warnings_can_coexist(self):
         # #461. The handoff limit counts stored characters including both halves of CRLF.

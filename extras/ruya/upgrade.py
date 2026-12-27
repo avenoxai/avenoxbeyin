@@ -59,6 +59,7 @@ PUBLISHED = {
     "3.36.0": "09462530853522b2df5093aa96064fdcd1c5adfda1dde1818731b22688f268fa",
     "3.37.0": "4be1b36e41bf35c5059d91107efa6daacea9bffdfe2dd718804405c21d943383",
     "3.39.0": "ca37bc8d8aba8ba236254cbbba06f49b751bef755145d51e0257572d27f3f0e0",
+    "3.40.0": "15315e52e59540e0e54c02976a66550a247f05ca94724ae44e88b62a220d79db",
 }
 SOURCE = Path(__file__).resolve().parent
 

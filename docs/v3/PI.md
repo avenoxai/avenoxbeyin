@@ -101,8 +101,7 @@ Extension'ı çalıştıran testler Bun ister, yoksa atlanır; CI Bun kurmaz. Bu
 `PI_TEST_PACKAGE=/tam/yol/node_modules/@earendil-works/pi-coding-agent` verilirse kurulu Pi paketinin
 gerçek yükleyicisi de model çağırmadan denenir (1.3.0 ve 1.11.0 ile geçti).
 
-Gerçek oturumlar Pi 1.3.0 ile denendi: Linux'ta gerçek modelle RPC
-([kayıt](evidence/pi-live-linux.json)), macOS'ta yerel test sunucusuyla TUI ve `-p`. Pi 1.11.0 Linux'ta sahte
+Gerçek oturumlar Pi 1.3.0 ile denendi: Linux'ta gerçek modelle RPC, macOS'ta yerel test sunucusuyla TUI ve `-p`. Pi 1.11.0 Linux'ta sahte
 modelle denendi ([canlı denemeler](LIVE-CLIENTS.md)). Windows'ta hiç denenmedi; Linux'ta TUI denenmedi.
 
 Pi belgeleri: [extensions](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md),

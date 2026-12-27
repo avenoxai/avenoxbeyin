@@ -77,6 +77,24 @@ class CheckpointTest(CheckpointFixture):
         self.assertNotIn(secret, updated)
         self.assertEqual(session_goal(self.sync.store, 'claude', key, history=True), [goal, updated])
 
+    def test_a_new_label_alone_keeps_the_text_of_the_card(self):
+        def save(card):
+            return self.save({"card": card}, session="kurs")["steps"]["card"]
+
+        text = "Ayşe cuma sınava girecek.\n2. servisi ara."
+        save({"label": "Kurs", "body": text})
+        for card in ({"title": "Kurs saati"}, {"label": "Sınav", "body": "  "}):
+            with self.subTest(card=card):
+                self.assertEqual(save(card), "written")
+                after = self.card_text()
+                self.assertEqual((after.count(text), after.count("<!-- beyin-checkpoint:")), (1, 1))
+                self.assertIn(card.get("label") or card["title"], after)
+                self.assertEqual((save(card), save(dict(card, body=text))), ("unchanged", "unchanged"))
+        edited = text.replace("cuma", "salı")
+        self.last.write_text(after.replace(text, edited), encoding="utf-8")
+        self.assertEqual(save({"label": "Yeni tarih"}), "written")
+        self.assertIn(edited, self.card_text())
+
     def test_bad_requests_cannot_erase_an_existing_handoff(self):
         card = {"label": "iş", "body": "Devir notu."}
         session = "alan1234"
@@ -1215,6 +1233,25 @@ class CheckpointTest(CheckpointFixture):
                 self.assertNotIn(name, shown)
                 self.assertNotIn("SENTINEL", shown)
                 self.assertFalse((self.state / "learning-state.jsonl").exists())
+
+
+    def test_a_card_does_not_repeat_a_private_note_that_is_large_or_cited_through_a_receipt(self):
+        private, filler = '---\nvisibility: private\n---\n# Not', '\n' + 'x' * (8 * 1024 * 1024)
+        texts = {'büyük-gizli.md': private + filler, 'büyük-açık.md': '# Not' + filler, 'açık.md': '# Not',
+                 'gizli.md': private, 'taşınan.md': private, 'sonradan.md': '# Not'}
+        for name, text in texts.items():
+            (self.vault / name).write_text(text, encoding='utf-8')
+        cited = {name: self.sync.receipt(name, 'İş', [name], 'claude')['source'] for name in list(texts)[2:]}
+        (self.vault / 'taşınan.md').rename(self.vault / 'yeni yeri.md')
+        (self.vault / 'sonradan.md').write_text(private, encoding='utf-8')
+        for name, open_ in (('büyük-gizli.md', False), ('büyük-açık.md', True), ('açık.md', True),
+                            ('gizli.md', False), ('taşınan.md', False), ('sonradan.md', False)):
+            with self.subTest(name):
+                result = self.save({'card': {'body': 'SÖZ ' + name}, 'receipt': {
+                    'event_id': 'yeni ' + name, 'summary': 'Bitti.', 'refs': [cited.get(name, name)]}},
+                    harness='claude', session='s')
+                self.assertEqual(result['steps']['receipt'], 'succeeded')
+                self.assertEqual(('SÖZ ' + name) in self.last.read_text(encoding='utf-8'), open_, result)
 
     def test_quickstart_checkpoint_example(self):
         quickstart = Path(__file__).resolve().parents[1] / "docs" / "v3" / "QUICKSTART.md"

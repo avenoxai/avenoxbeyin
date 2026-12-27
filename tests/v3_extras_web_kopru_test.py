@@ -72,18 +72,18 @@ class WebKopruCase(unittest.TestCase):
                              XDG_STATE_HOME=str(self.home / ".local/state"),
                              LOCALAPPDATA=str(self.home / "AppData/Local"))
 
-    def run_cli(self, *args, script=SCRIPT, process=False):
+    def run_cli(self, *args, script=SCRIPT, process=False, prepare=None):
         if process:
             return subprocess.run([sys.executable, "-I", "-B", str(script), *map(str, args)], capture_output=True,
                                   text=True, encoding="utf-8", env=self.env(), timeout=60)
-        return as_text(run_here(script, args, self.base, self.env()))
+        return as_text(run_here(script, args, self.base, self.env(), prepare=prepare))
 
-    def ozet(self, *args, notes=None, process=False):
+    def ozet(self, *args, notes=None, **options):
         self.out.unlink(missing_ok=True)
         if notes is not None:
             self.config.write_text(json.dumps({"ek_notlar": notes}), encoding="utf-8")
             args += ("--config", self.config)
-        result = self.run_cli("ozet", "--vault", self.vault, "--out", self.out, "--json", *args, process=process)
+        result = self.run_cli("ozet", "--vault", self.vault, "--out", self.out, "--json", *args, **options)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return json.loads(result.stdout), self.out.read_text(encoding="utf-8")
 
@@ -296,6 +296,19 @@ class OzetTest(WebKopruCase):
         SyncEngine(self.vault, self.state).sync()
         self.assertEqual(listed(), both - {"Eski teklifi gonder"})
 
+    def test_an_archived_or_replaced_note_is_left_out_and_named(self):
+        self.write(COMPANION + "/Kurallar.md", "---\nid: kural\n---\nPastane yazın satılacak.\n")
+        self.write("yeni.md", "---\nvisibility: private\nsupersedes: kural\n---\nPastane kalıyor.\n")
+        self.write("eski.md", "---\ndurum: arşiv\nsource: https://example.com\n---\nEski fiyat 10 lira.\n")
+        SyncEngine(self.vault, self.state).sync()
+        info, text = self.ozet("--state", self.state, notes=["eski.md"])
+        self.assertNotRegex(text, "Pastane|Eski fiyat")
+        self.assertIn("Kullanici: Demo Test", text)
+        told = [row["source"] for row in info["skipped"] if row["reason"] == "retired"]
+        self.assertEqual(told, [COMPANION + "/Kurallar.md", "eski.md"])
+        self.assertFalse(set(told) & set(info["included"]))
+
+
 class PrivacyGateTest(WebKopruCase):
     def test_a_note_that_is_not_utf8_stays_here_and_is_named(self):
         private = ("---\nözel: true\nkind: task\nid: t\nrevision: 1\nstatus: active\nowner: a\ntitle: GIZLI\n---\n"
@@ -347,6 +360,25 @@ class PrivacyGateTest(WebKopruCase):
         self.assertNotIn("Acik Gorev", text)
         self.write(".beyin-remote.json", '{"local_only_folders": ["Özel"], "local_only_folders": []}')
         self.refused("remote_policy_invalid")
+
+    def test_a_policy_entry_is_prepared_once_and_covers_no_longer_name(self):
+        self.write(".beyin-remote.json", json.dumps({"local_only_folders": ["GUNLUK-NOTLAR", "acik.md"]}))
+        self.write("gunluk-notlar/bir.md", "YEREL_KANARYA\n")
+        self.write("acik.md", "YEREL_KANARYA\n")
+        self.write("gunluk-notlarim.md", "KOMSU\n")
+        prepared = []
+
+        def prepare():  # in the modules of this one run
+            sys.path.insert(0, str(CORE_SCRIPTS))
+            import beyin_v3_jev as jev
+            key = jev._policy_key
+            jev._policy_key = lambda value: prepared.append(value) or key(value)
+        info, text = self.ozet(notes=["gunluk-notlar/bir.md", "acik.md", "gunluk-notlarim.md"], prepare=prepare)
+        self.assertNotIn("YEREL_KANARYA", text)
+        self.assertIn("KOMSU", text)
+        self.assertEqual({name: reasons(info).get(name) for name in ("gunluk-notlar/bir.md", "acik.md")},
+                         dict.fromkeys(("gunluk-notlar/bir.md", "acik.md"), "remote_policy"))
+        self.assertEqual(prepared.count("GUNLUK-NOTLAR"), 1)
 
     def test_every_send_gate_holds_on_every_input(self):
         (self.state / "secret-patterns.txt").write_text(CUSTOM_SECRET + "\n", encoding="utf-8")

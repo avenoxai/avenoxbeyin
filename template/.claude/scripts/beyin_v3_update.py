@@ -1,5 +1,5 @@
 """Verified stable-release updates with local journal recovery. Standard library only."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, suppress
 import base64
 import hashlib
 import importlib.util
@@ -29,7 +29,6 @@ except ImportError:  # not beside this module: an interrupted update, or a load 
 MAX_PACKAGE = 32 * 1024 * 1024
 # Managed hook definitions whose change asks the client for a trust review (beyin_entry.TRUST_REVIEW).
 HOOK_FILES = ('.claude/settings.local.json', '.codex/hooks.json', '.agents/hooks.json', '.kiro/hooks/beyin-v3.json')
-# The skill files that install_v3 manages.
 MANAGED_SKILL_PATHS = frozenset(root + '/skills/' + name + '/SKILL.md' for root in ('.agents', '.claude', '.kiro')
                                 for name in ('beyin', 'beyin-doktor', 'beyin-guncelle'))
 
@@ -110,10 +109,8 @@ def remove_file(path, waits=WAITS, recheck=None):
 
 
 def _forget(path):
-    try:
+    with suppress(OSError):
         remove_file(path)
-    except OSError:
-        pass
 
 
 def atomic(path, data, recheck=None):
@@ -126,12 +123,12 @@ def atomic(path, data, recheck=None):
             handle.flush()
             os.fsync(handle.fileno())
         _patiently(os.replace, temporary, path, recheck=recheck)
-        try:
+        with suppress(OSError):
             fd = os.open(path.parent, os.O_RDONLY)
-            try: os.fsync(fd)
-            finally: os.close(fd)
-        except OSError:
-            pass
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
     finally:
         _forget(temporary)
 
@@ -164,8 +161,7 @@ def roots(vault, state):
 
 
 def _this_vault(recorded, vault):
-    """The same path, or the same folder in another letter case or Unicode form. A copy of the index's
-    same_vault_spelling rule: recover and rollback also run beside a half-replaced runtime."""
+    """Match the index rule even during a partial rollback when the index module may not load."""
     if recorded == str(vault):
         return True
     def key(text):
@@ -183,7 +179,6 @@ def _read_journal(path):
             journal = json.loads(path.read_bytes())  # as bytes: a file saved with a BOM is not damaged
             if not isinstance(journal, dict) or not isinstance(journal.get('operations'), list):
                 raise ValueError('not a journal')
-            # Every stored file is checked here, before any of them is written back.
             for operation in journal['operations']:
                 decode(operation['old']), decode(operation['new'])
             decode(journal.get('migration_backup')), decode(journal.get('migration_result'))
@@ -216,7 +211,6 @@ def _evaluate_condition(condition, vault, state, result):
     if condition == 'yakala_installed':
         return (state / 'yakala.json').is_file()
     if condition == 'bridge_installed' or condition.startswith('bridge_installed:'):
-        # A caller that loaded this module by path has no scripts folder on sys.path.
         scripts = str(Path(vault) / '.claude/scripts')
         if scripts not in sys.path:
             sys.path.append(scripts)
@@ -246,11 +240,9 @@ def _evaluate_condition(condition, vault, state, result):
 
 
 def _filter_after_update_steps(steps, vault, state, result, excluded=()):
-    """The steps of a manifest (their shape is proven by validate_package) that apply here."""
     filtered = []
     for step in steps or ():
-        # A step about one component is moot when that component or its group is excluded.
-        # A key, not a condition: older updaters ignore it and keep showing the step.
+        # Older updaters ignore the component key and always show the step.
         component = step.get('component')
         if isinstance(component, str) and any(component == name or component.startswith(name + '/')
                                                for name in excluded if isinstance(name, str)):
@@ -312,7 +304,7 @@ def validate_package(package):
         steps, bundled = manifest.get('after_update_steps'), 'after-update.json' in names
         if bundled:
             try:
-                steps = json.loads(archive.read('after-update.json'))
+                steps = json.loads(files['after-update.json'])
             except json.JSONDecodeError as exc:
                 raise ValueError('invalid after-update json') from exc
             if isinstance(steps, dict):
@@ -372,11 +364,9 @@ def locked(vault, state):
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     connections = []
     try:
-        # Use the same SQLite writer lock as participating runtime operations.
         for path in (state / 'update-lock.sqlite3', state / 'memory.sqlite3'):
             if path.name == 'memory.sqlite3':
-                # Locking must not create an empty index: mode=rw never does. as_uri() escapes '#', '?'
-                # and '%': another path would be locked, and runtime writers could run during apply.
+                # Open the existing index only, escaping path characters that could select a different file.
                 if not path.is_file():
                     continue
                 connection = sqlite3.connect(path.resolve().as_uri() + '?mode=rw', uri=True, timeout=5)
@@ -389,7 +379,6 @@ def locked(vault, state):
     except sqlite3.DatabaseError as exc:
         code = (getattr(exc, 'sqlite_errorcode', None) or 0) & 0xff
         if code in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
-            # "file is not a database" names no file.
             with about(path):
                 raise ValueError(path.name + ' in the state folder is damaged; ' +
                                  ('it holds no data: move it out of that folder and run this again'
@@ -409,7 +398,6 @@ def locked(vault, state):
 
 
 def _is_link(path):
-    """A symlink or junction: a name that can lead out of its directory (not a file OneDrive manages)."""
     info = os.lstat(path)
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0))
 
@@ -459,26 +447,22 @@ SKILL_FILE = re.compile(r'(?:\.agents|\.claude|\.kiro)/skills/[^/]+/SKILL\.md')
 
 
 def _prune_emptied_skill_folders(vault, state, journal):
-    """Remove the skill folders this journal left empty: skill sync takes a known one without SKILL.md
-    for a conflict (#589). A folder that still holds anything stays."""
+    """Skill sync treats a leftover skill folder without SKILL.md as a conflict."""
     for operation in journal['operations']:
         if operation.get('scope') != 'vault' or operation.get('new') is not None:
             continue
         if not SKILL_FILE.fullmatch(operation['name']):
             continue
         folder = _destination(vault, state, operation).parent
-        try:
+        with suppress(OSError):
             if folder.is_dir() and not folder.is_symlink() and not any(folder.iterdir()):
                 folder.rmdir()
-        except OSError:
-            pass
 
 
 def _runtime_health(state):
     path = state / 'memory.sqlite3'
     if not path.exists(): return
-    connection = sqlite3.connect(path)
-    try:
+    with closing(sqlite3.connect(path)) as connection:
         if connection.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
             raise ValueError('installed runtime database integrity check failed')
         required_tables = {'records': {'id','payload'}, 'receipts': {'id','payload'}, 'events': {'sequence','event_type','record_id','revision','record'}}
@@ -490,8 +474,6 @@ def _runtime_health(state):
         for name, required in required_tables.items():
             if name in table_cols and not required <= table_cols[name]:
                 raise ValueError('installed runtime schema unsupported: ' + name)
-    finally:
-        connection.close()
 
 
 # No runtime has ever indexed these trees: the sync walk skips dot folders and node_modules.
@@ -503,11 +485,7 @@ _HOMEPAGE_FLAG_ANY = re.compile(r'["\']?workspace_homepage["\']?\s*:\s*(?:true|T
 
 
 def _bound_homepage(source):
-    """Whether one open note is a bound homepage as the runtime reads it.
-
-    Mirrors beyin_v3_homepages.is_projection: `workspace_homepage: true` counts only as a frontmatter
-    key, a marker only in the body. A header the runtime cannot parse is searched whole (fails closed).
-    """
+    """Match homepage flags in frontmatter and markers in the body. Treat unreadable headers conservatively."""
     head = source.read(HOMEPAGE_GUARD_HEAD)
     # surrogateescape keeps every byte, so the body offset below is exact.
     lines = head.decode('utf-8', 'surrogateescape').splitlines(keepends=True)
@@ -548,11 +526,7 @@ def _bound_homepage(source):
 
 
 def _homepage_rollback_guard(vault, operations):
-    """Do not restore readers that forget copied facts' dependency policies.
-
-    Reads only this vault, never linked or granted directories. Unreadable Markdown fails closed; a pipe
-    or device named `*.md` is not opened. The refusal names the pages so the user can act on them.
-    """
+    """Refuse to restore an older reader if a page could expose private source text."""
     name = '.claude/scripts/beyin_v3_homepages.py'
     target = next((decode(item['new']) for item in operations
                    if item.get('scope') == 'vault' and item['name'] == name), None)
@@ -599,7 +573,6 @@ def _homepage_rollback_guard(vault, operations):
 
 
 def _unlink_skill_mirrors(vault, journal):
-    """Replay only the uninstall's verified links, preserving any replacement the user made."""
     managed = {op['name'] for op in journal['operations'] if op['scope'] == 'vault'}
     for name in journal.get('skill_mirrors', []):
         parts = PurePosixPath(name).parts
@@ -628,24 +601,17 @@ def _unlink_skill_mirrors(vault, journal):
             raise ValueError('uninstall skill mirror is no longer a link: ' + name)
 
 
-# atomic()'s temp name: tempfile.mkstemp's 8 characters of [a-z0-9_] after the prefix.
 UPDATE_TEMP = re.compile(r'\.beyin-update-[a-z0-9_]{8}')
 
 
 def _sweep_update_temps(vault, state, journal):
-    """Remove the temp copies a killed atomic() left beside this journal's vault targets.
-
-    Only the updater writes this prefix into the vault and the caller holds its lock, so none is in use.
-    In the state root other writers share the prefix outside this lock: beyin_v3_retention sweeps there.
-    """
+    """Sweep only locked vault targets. Other writers use the same prefix in the state folder."""
     folders = set()
     for operation in journal['operations']:
         if operation.get('scope') != 'vault':
             continue
-        try:
+        with suppress(ValueError, OSError, KeyError, TypeError):
             folders.add(_destination(vault, state, operation).parent)
-        except (ValueError, OSError, KeyError, TypeError):
-            continue
     for folder in folders:
         try:
             if _is_link(folder):
@@ -656,11 +622,9 @@ def _sweep_update_temps(vault, state, journal):
         for entry in entries:
             if not UPDATE_TEMP.fullmatch(entry.name):
                 continue
-            try:
+            with suppress(OSError):
                 if entry.is_file(follow_symlinks=False) and not _is_link(entry.path):
                     os.unlink(entry.path)
-            except OSError:
-                pass
 
 
 def _writable(path):
@@ -669,11 +633,7 @@ def _writable(path):
 
 
 def _planned_mode(new_mode, old_mode):
-    """Mode for a planned file: the plan's owner bits, group and other bits only where it had them.
-
-    A client config kept at 0600 may hold credentials and stays private; a file the user locked read-only
-    stays locked, also when recover finishes the replacement.
-    """
+    """Never grant new group or world access, or unlock a read-only file."""
     if new_mode is None or old_mode is None:
         return new_mode
     mode = (new_mode & ~0o077) | (new_mode & old_mode & 0o077)
@@ -723,8 +683,7 @@ def _apply(vault, state, journal, migration=None):
     if journal['direction'] == 'rollback':
         _homepage_rollback_guard(vault, journal['operations'])
         if any(_writes_index(item) and item['new'] is None for item in journal['operations']):
-            # Before anything is replaced: the updater that comes back does not know the index, and it finishes
-            # a rollback stopped after this. The module that writes the index goes next (see rollback).
+            # Purge before removing the writer. An interruption may leave only the older updater.
             left = _remove_search_index(state)
     for index, operation in enumerate(journal['operations']):
         path = _destination(vault, state, operation)
@@ -748,8 +707,7 @@ def _apply(vault, state, journal, migration=None):
             # The recorded old mode: after the replacement a recovery sees the temporary file's mode on disk.
             new_mode = _planned_mode(new_mode, operation.get('old_mode'))
         elif journal['direction'] == 'uninstall' and new_mode is not None:
-            # The file is the user's again: the mode it has now counts, also when they changed it after a stop.
-            # The plan gives a V2 shell runner its execute bit back, where the file can be read.
+            # Keep the user's current mode and restore execute bits for readable V2 shell runners.
             mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else None
             new_mode = None if mode is None else mode | (mode & 0o444) >> 2 & new_mode
         # A rollback restores the mode recorded before the update, as it restores the bytes.
@@ -763,8 +721,7 @@ def _apply(vault, state, journal, migration=None):
                                       if journal['direction'] == 'uninstall' else
                                       '; to cancel the stopped operation and keep this file, run beyin.py rollback'))
             unchanged()
-            # Windows refuses to replace or delete a read-only file (WinError 5). Lift the flag for the
-            # replacement only and put it back below: a user who locked a managed file keeps the lock.
+            # Temporarily lift the Windows read-only flag, then restore it after replacement.
             read_only = path.exists() and not _writable(path)
             if read_only:
                 try:
@@ -809,18 +766,12 @@ INDEX_LEFT = 'arama-dizini-silinemedi.txt'  # beyin_v3_retention sweeps it
 
 
 def _writes_index(item):
-    """Whether an operation installs or removes the module that writes the index, under the lock of locked().
-    By its file name: a linked .claude/scripts is recorded under the folder it leads to."""
+    """Match by basename because the scripts folder may itself be a link."""
     return item['scope'] == 'vault' and Path(item['name']).name == 'beyin_v3_search.py'
 
 
 def _remove_search_index(state, wait=None):
-    """Delete the search index of the release that is undone or removed; the files that stay with their contents.
-
-    It holds words of the notes, and a release that does not know the file would never take a deleted
-    note out of it. Windows refuses to delete a file another process has open; an empty one is as harmless.
-    What stays all the same is also named in a file beside it.
-    """
+    """An older release cannot purge deleted notes from this index. Empty or report any locked files."""
     left, until = [], time.monotonic() + (INDEX_WAIT if wait is None else wait)
     for path in (state / ('search.sqlite3' + end) for end in ('', '-journal', '-wal', '-shm')):
         while True:
@@ -850,18 +801,13 @@ def _remove_search_index(state, wait=None):
 
 
 def _own_cutover_receipt(receipt, plan):
-    """Whether receipt is the success receipt this plan's own cutover already wrote."""
     return (isinstance(receipt, dict) and isinstance(plan, dict) and not plan.get('previous')
             and receipt.get('status') == 'succeeded' and isinstance(plan.get('cutover_at'), str)
             and receipt.get('cutover_at') == plan['cutover_at'] and receipt.get('migration') == plan.get('migration'))
 
 
 def _resumed_plan(original, current):
-    """The journal's plan, with the receipt its own cutover wrote before the stop as previous.
-
-    That cutover is done, so a note edited since must not fail the plan's source digests. Without such a
-    receipt the plan still proves its sources.
-    """
+    """After cutover the original source digests no longer apply, as the user may have edited notes."""
     receipt = current.get('previous') if isinstance(current, dict) else None
     if _own_cutover_receipt(receipt, original):
         return dict(original, previous=receipt)
@@ -876,13 +822,11 @@ def _load(name, path):
 
 
 def _load_beside(name):
-    """A module of this release from the folder of this one; callers also load this module by path."""
     return _load('beyin_update_' + name, Path(__file__).resolve().parent / (name + '.py'))
 
 
 @contextmanager
 def _imports_from(directory):
-    """For a module that imports its neighbours: a caller that loaded this one by path has no such folder."""
     sys.path.insert(0, str(directory))
     try:
         yield
@@ -914,12 +858,7 @@ def hook_ownership(vault):
 
 
 def _without_moved_hooks(vault, state, journal):
-    """A stopped journal without the hook-file writes its own decision no longer allows.
-
-    The journal records the decision it was planned under (`hook_ownership`; without it, every client was
-    registered). Where another machine synced a different one since, that client's hook files are not
-    written and the install record keeps its entry on disk, so record and file agree. An uninstall still
-    takes its registration out of a client now `on` or `off`: the runner it starts is going."""
+    """Skip writes revoked since the interruption and keep the matching on-disk install records."""
     found = hook_ownership(vault)
     if found is None:
         return journal
@@ -1036,8 +975,7 @@ def _managed_helpers():
 
 
 def _require_bound_vault(vault, state):
-    """Stop in a renamed or moved vault, whatever the versions say: its hooks and index still name the
-    old folder, and "already up to date" would hide that. The CLI adds the way out to this message."""
+    """Even an up-to-date vault can be bound to its old location."""
     try:
         managed = _managed_helpers()
     except FileNotFoundError:
@@ -1050,7 +988,6 @@ def _require_bound_vault(vault, state):
 
 
 def _release_install(stage, vault, state, manifest, **options):
-    """The downloaded package's own installer, asked for a plan or a full install."""
     installer = _load('beyin_release_installer', stage / 'scripts/install_v3.py')
     return installer.install(vault, state, version=manifest["version"],
                              legacy_hashes=manifest.get('legacy_hashes', {}),
@@ -1073,7 +1010,6 @@ def _installation_plan(stage, vault, state, manifest, **options):
 
 
 def _planned_preimage(vault, name, preimage_hashes):
-    """Bind the journal preimage to the bytes accepted by the incoming installer."""
     path = vault / name
     previous = path.read_bytes() if path.exists() else None
     actual_hash = digest(previous) if previous is not None else None
@@ -1082,10 +1018,9 @@ def _planned_preimage(vault, name, preimage_hashes):
     return previous
 
 
-def _explicit_update(stage, vault, state, manifest, options):
-    """`update` with rebind_state or restore_changed, also at the installed version: the package's
-    installer does the whole step, with its own refusals, backup and journal."""
-    old, new = current_version(vault), manifest['version']  # before recover: a stopped run said nothing of its steps
+def _explicit_update(stage, vault, state, manifest, options, old):
+    """Repairs use the incoming installer even when the release hasn't changed."""
+    new = manifest['version']
     recover(vault, state)
     if version(new) < version(current_version(vault)): raise ValueError('downgrade requires rollback')
     _plan, trust_review = _installation_plan(stage, vault, state, manifest, **options)
@@ -1107,9 +1042,7 @@ def _explicit_update(stage, vault, state, manifest, options):
 
 
 def update(vault, state, package=None, check=False, *, preview=False, rebind_state=False, restore_changed=False):
-    """rebind_state: this vault was moved or renamed; bind its state to the new path (#593).
-    restore_changed: put the installed text back where the user changed Beyin's own, after keeping a copy
-    of their version in the state folder, and write deleted managed files again. Both also work when the installed version is the newest."""
+    """Explicit repairs also apply at the installed version."""
     vault, state = roots(vault, state)
     options = {key: True for key, chosen in (('rebind_state', rebind_state), ('restore_changed', restore_changed),
                                              ('restore_deleted', restore_changed)) if chosen}
@@ -1127,9 +1060,11 @@ def update(vault, state, package=None, check=False, *, preview=False, rebind_sta
         manifest, files = validate_package(package)
         if release_meta is not None and manifest['version'] != expected: raise ValueError('release tag/package mismatch')
         stage = Path(temporary) / 'package'
-        _preflight(stage, files)
         old, new = current_version(vault), manifest['version']
         if version(new) < version(old): raise ValueError('downgrade requires rollback')
+        if old == new and not (check or preview or options or (state / 'update-journal.json').exists()):
+            return {'status': 'noop', 'version': old}  # nothing to install, so nothing to try out
+        _preflight(stage, files)
         if preview:
             report = {'status': 'plan', 'current_version': old, 'version': new,
                       'files': {}, 'trust_review_files': [], 'trust_review_required': False,
@@ -1162,7 +1097,7 @@ def update(vault, state, package=None, check=False, *, preview=False, rebind_sta
                         preserved_excluded=plan.get('preserved_excluded', []))
         if check: return {'status': 'noop' if new == old else 'available', 'current_version': old, 'version': new}
         if options:
-            return _explicit_update(stage, vault, state, manifest, options)
+            return _explicit_update(stage, vault, state, manifest, options, old)
         with locked(vault, state):
             _recover_locked(vault, state)
             old = current_version(vault)
@@ -1170,7 +1105,6 @@ def update(vault, state, package=None, check=False, *, preview=False, rebind_sta
                 if new == old: return {'status': 'noop', 'version': old}
                 raise ValueError('downgrade requires rollback')
             with _migration_guard(vault, state, stage / 'template/.claude/scripts') as migration:
-                # The installer keys in-vault links by the target it actually plans.
                 stamp = vault / '.beyin-version'
                 stamp_name = stamp.resolve().relative_to(vault).as_posix()
                 plan, trust_review = _installation_plan(stage, vault, state, manifest)
@@ -1202,7 +1136,7 @@ def update(vault, state, package=None, check=False, *, preview=False, rebind_sta
                                                  if entry['state'] != 'on'}
                 atomic(state / 'update-journal.json', jbytes(journal))
                 _apply(vault, state, journal, migration)
-                try:
+                with suppress(Exception):
                     import beyin_v3_releases as releases
                     if release_meta is not None:
                         now = time.time()
@@ -1217,8 +1151,6 @@ def update(vault, state, package=None, check=False, *, preview=False, rebind_sta
                         })
                     else:
                         (state / 'release-cache.json').unlink(missing_ok=True)
-                except Exception:
-                    pass
         result = {'status': 'updated', 'from_version': old, 'version': new, 'trust_review_required': bool(trust_review)}
         excluded = plan['manifest'].get('excluded_components')
         steps = _filter_after_update_steps(manifest.get('after_update_steps'), vault, state, result, excluded or ())
@@ -1227,8 +1159,7 @@ def update(vault, state, package=None, check=False, *, preview=False, rebind_sta
                            ('preserved_excluded', plan.get('preserved_excluded')), ('excluded_components', excluded)):
             if value:
                 result[key] = value
-        # A V2 flush that died mid-summary, or a stale prompt-counter lock: nothing else tells the user.
-        # What the cutover receipt lists was reported by that install; repeating it would never end.
+        # Report only newly interrupted V2 work since the previous cutover receipt.
         for key in ('orphaned_legacy_state', 'stale_legacy_locks'):
             if migration and migration[1].get(key):
                 receipt = migration[1].get('previous')
@@ -1240,8 +1171,7 @@ def update(vault, state, package=None, check=False, *, preview=False, rebind_sta
 
 
 def _with_old_commands(base, current, target):
-    """base and current with the hook commands an update rewrote as the target has them. A hook event merges
-    as one value, so a hook of the user beside a rewritten command would stop the rollback as an overlap."""
+    """Undo command rewrites before merging user hooks in the same event."""
     def handlers(data):
         hooks = data.get('hooks') if isinstance(data, dict) else None
         return [(event, handler) for event, groups in (hooks.items() if isinstance(hooks, dict) else ()) if isinstance(groups, list)
@@ -1266,7 +1196,6 @@ CHANGED_HINT = ('{} son guncellemeden sonra degismis; geri alma durdu, hicbir do
 
 
 def _names_another_vault(managed, vault, state):
-    """The vault path in the recorded hook commands when it is another folder; None otherwise."""
     other = None
     try:
         for command in json.loads((state / 'v3-install.json').read_text(encoding='utf-8')).get('commands', []):
@@ -1282,7 +1211,6 @@ def _names_another_vault(managed, vault, state):
 
 
 def _own_choice_removed(group):
-    """A hook group without the settings the user may tune on Beyin's handlers (timeout, Codex's opening limit)."""
     def plain(handler):
         if not isinstance(handler, dict): return handler
         return {key: value for key, value in handler.items()
@@ -1327,10 +1255,9 @@ def _merge_json(base, current, target):
     return jbytes(merge(json.loads(base), json.loads(current), json.loads(target)))
 
 
-def _router_restore(before, after, actual):
-    """The pre-update AGENTS.md or CLAUDE.md with what the user wrote since outside the Beyin block;
-    None when that change reaches the block, or the update changed more than the block."""
-    managed = _managed_helpers()
+def _router_restore(before, after, actual, managed=None):
+    """Restore only the old blocks, preserving edits outside them."""
+    managed = managed or _managed_helpers()
     AGENTS_BLOCK, AGENTS_IMPORT, unpaired_marker_line = managed.AGENTS_BLOCK, managed.AGENTS_IMPORT, managed.unpaired_marker_line
     if before is None or after is None or actual is None:
         return None
@@ -1352,28 +1279,26 @@ def _router_restore(before, after, actual):
 
 
 def _keep_user_additions(name, installed, current, target):
-    """What a rollback leaves at a file the user edited after the update: Beyin's part as it was before,
-    the user's own additions kept, by the rule uninstall uses. ValueError when they cannot be told apart."""
+    """Keep edits outside managed regions. Refuse overlapping edits."""
     managed = _managed_helpers()
     if current is None or name not in managed.USER_REGION_FILES:
         raise ValueError('not a file with a part of the user')
     if name in ('AGENTS.md', 'CLAUDE.md'):
-        restore = _router_restore(target, installed, current)
+        restore = _router_restore(target, installed, current, managed)
         if restore is not None:
             return restore
     if name in ('AGENTS.md', 'CLAUDE.md', '.codex/config.toml'):
         return managed.reverted_text(name, installed, current, target)
     installed, current_as_before = _with_old_commands(installed, current, target) if target is not None else (installed, current)
     merged = _merge_json(installed, current_as_before, target if target is not None else b'{}')
-    if json.loads(merged) == json.loads(current):
-        return current  # nothing of Beyin's to take back: the user's formatting stays too
-    return None if target is None and not json.loads(merged) else merged
+    result = json.loads(merged)
+    if result == json.loads(current):
+        return current  # the user's formatting stays too
+    return None if target is None and not result else merged
 
 
 def _set_aside(state, pending):
-    """Keep a pending journal that is cancelled only in part, or a damaged backup, beside the state.
-
-    It holds the only copy of the bytes it recorded for the files it could not touch."""
+    """An abandoned journal may hold the only copy of a conflicting file."""
     stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
     target, number = state / (pending.stem + '.abandoned-' + stamp + '.json'), 1
     while target.exists():
@@ -1386,7 +1311,6 @@ def _rolled_back(vault, state, kept, aside, left=()):
     stamped = (vault / '.beyin-version').exists()
     result = {'status': 'rolled_back' if stamped else 'uninstalled', 'version': current_version(vault) if stamped else None}
     if kept:
-        # Left as they are: each was changed after the stopped operation, by the user or a sync.
         result.update(kept_conflicts=sorted(kept), abandoned_journal=aside)
     if left:
         result['search_index_left'] = left
@@ -1401,10 +1325,7 @@ def _rolled_back(vault, state, kept, aside, left=()):
 
 
 def _moved_from(operations, vault, state):
-    """The other vault or state folder a backup leads back to; None when it was made for these two.
-
-    The commands in the install record it restores name both folders, as .beyin-runtime.json and every
-    hook file of that time do."""
+    """Find a different vault or state directory named by the backup’s hook commands."""
     def same(recorded, folder):
         try:
             return Path(recorded) == folder or os.path.samefile(recorded, folder)
@@ -1435,8 +1356,7 @@ def _moved_from(operations, vault, state):
 
 
 def _lost_state(operations, vault, state):
-    """The state folder that cancelling a stopped move would pin again, when it is gone and recover can
-    finish the move instead: recover takes every target only at its recorded old or new bytes."""
+    """Detect a stopped move that recover can finish but rollback would send to a missing state."""
     try:
         pin = next(item for item in operations if item['scope'] == 'vault' and item['name'] == '.beyin-runtime.json')
         old = Path(json.loads(decode(pin['old']))['state'])
@@ -1464,16 +1384,13 @@ def rollback(vault, state):
         if from_pending and original.get('direction') == 'uninstall':
             raise ValueError('an uninstall stopped part way; finish it with install_v3.py --uninstall, '
                              'or run the installer to finish it and install again')
-        # Undoing the first install takes Beyin out of the vault, as an uninstall does: what it put into
-        # the clients' own folders goes first, or the hooks and shortcut would outlive what they start.
+        # Remove client hooks and shortcuts before undoing the installation they call.
         removes = not from_pending and any(item['name'] == '.beyin-version' and item['old'] is None
                                            for item in original['operations'])
         if removes and (state / 'yakala.json').is_file():
             raise ValueError("Bu geri alma Beyin'i kasadan kaldırır, Yakala ise hala kurulu. Hiçbir şey değiştirilmedi. "
                              'Önce beyin.py yakala kaldir çalıştır, sonra rollback komutunu yinele.')
-        # A stopped operation has no other exit when one of its targets changed since: recover refuses
-        # to overwrite it. So its rollback restores what it can and lists each changed target in `kept`;
-        # the rollback of a finished update still stops on the first conflict.
+        # Only a stopped operation may leave conflicts in place. Recovery cannot finish past them.
         kept = []
         # A pending rollback already contains the intended restore direction.
         # Reversing it again would restore the upgrade instead of finishing rollback.
@@ -1499,8 +1416,7 @@ def rollback(vault, state):
                 original = resumed
                 atomic(pending, jbytes(original))
             return _rolled_back(vault, state, kept, aside, _apply(vault, state, original))
-        # Cancelling a stopped install is a way back to what was there; a finished move is not undone:
-        # the old .beyin-runtime.json would start an empty memory in the folder the state left.
+        # Undoing a finished move could start an empty memory at the old state path.
         moved = None if from_pending else _moved_from(original['operations'], vault, state)
         if moved:
             raise ValueError('rollback refused: this backup is from before the vault or its state folder was moved and '
@@ -1521,23 +1437,21 @@ def rollback(vault, state):
                 continue
             path = _destination(vault, state, item)
             actual = path.read_bytes() if path.exists() else None
-            restore = decode(item['old'])
-            # A seeded note template is user data: edits and deletions stay.
-            if item.get('scope') == 'vault' and item['name'] == '📋 Templates/Kisi.md':
+            before, installed = decode(item['old']), decode(item['new'])
+            # A seeded template belongs to its user, including edits and deletions.
+            restore = before
+            if item['scope'] == 'vault' and item['name'] == '📋 Templates/Kisi.md':
                 restore = actual
-            # The update left Codex's config as it was: nothing to put back, and what the user added
-            # since (an MCP server) is theirs to keep.
-            if item['scope'] == 'vault' and item['name'] == '.codex/config.toml' and unchanged(
-                    decode(item['old']), decode(item['new'])) and not unchanged(actual, decode(item['new'])):
-                continue
-            if not unchanged(actual, decode(item['new']), restore):
+            if not unchanged(actual, installed, restore):
+                if item['scope'] == 'vault' and item['name'] == '.codex/config.toml' and unchanged(before, installed):
+                    continue  # no change of ours to undo
                 try:
                     if item['scope'] != 'vault': raise ValueError(item['name'])
                     if item['name'].endswith('.json') and actual is not None:
                         with about(path):
                             json.loads(actual)
-                    restore = _keep_user_additions(item['name'], decode(item['new']), actual, restore)
-                    if restore is not None and restore != decode(item['old']):
+                    restore = _keep_user_additions(item['name'], installed, actual, restore)
+                    if restore is not None and restore != before:
                         merged.append(item['name'])
                 except (ValueError, TypeError, AttributeError) as exc:
                     if not from_pending:
@@ -1550,8 +1464,7 @@ def rollback(vault, state):
                     kept.append(item['name'])
                     continue
             if skipped and restore and item['scope'] == 'state' and item['name'] == 'v3-install.json':
-                # A pre-parts uninstall must not claim the registrations we left to the user. The evidence
-                # a later `off` needs moves aside (retained_hooks, which an older release ignores).
+                # Set retired registrations aside for a later off switch, out of older uninstallers' reach.
                 record, now = json.loads(restore), json.loads(actual) if actual else {}
                 changed = bool(skipped.intersection(record['files']))
                 for name in sorted(skipped):
@@ -1566,7 +1479,7 @@ def rollback(vault, state):
                     restore = jbytes(record)
             operations.append(dict(item, old=encode(actual), new=encode(restore), old_mode=item.get('new_mode'), new_mode=item.get('old_mode'),
                                    # A merged settings file holds edits made after the update: keep its new mtime.
-                                   new_mtime=item.get('old_mtime') if restore == decode(item['old']) else None))
+                                   new_mtime=item.get('old_mtime') if restore == before else None))
         marker = state / 'v2-migration.json'
         migration_result = original.get('migration_result')
         recorded = 'migration_result' in original
@@ -1585,8 +1498,7 @@ def rollback(vault, state):
                 error.beyin_hint = CHANGED_HINT.format(marker.name)
                 raise error
             operations.append({'scope':'state','name':'v2-migration.json','old':encode(actual),'new':original.get('migration_backup')})
-        # The module that writes the search index goes first (see _apply). Any other module the older release does
-        # not have goes after the modules that import it are back; the version is last.
+        # Remove the search writer first, other obsolete modules after their importers, and stamp last.
         operations.sort(key=lambda item: 3 if item['name'] == '.beyin-version' else 0 if _writes_index(item) else
                         2 if item['new'] is None and item['name'].startswith('.claude/scripts/') else 1)
         journal = {'schema': 1, 'vault': str(vault), 'direction': 'rollback', 'operations': operations,
@@ -1608,8 +1520,7 @@ def rollback(vault, state):
             result['kapi'] = kapi
         moved = None if removes else _names_another_vault(managed, vault, state)
         if moved is not None:
-            # The step taken back was the one after a move: the older files name the folder that is gone,
-            # and their hooks end quietly there.
+            # After undoing a move, the older hooks can point to a missing folder and fail silently.
             result['notice'] = ('Geri dönülen kancalar kasanın eski yolunu gösteriyor: ' + moved + '. Yeni yolda çalışmaları '
                                 'için: ' + ('py -3' if os.name == 'nt' else 'python3') + ' beyin.py hook-reconcile')
         if merged:
@@ -1618,8 +1529,7 @@ def rollback(vault, state):
 
 
 def _same_backup(state, journal):
-    """Whether last-update.json already is this stopped update's own backup: cancelling the update then
-    consumes it, as a rollback of the finished update would."""
+    """Cancel a stopped update’s own backup only, never its predecessor."""
     try:
         return json.loads((state / 'last-update.json').read_bytes()) == journal
     except (OSError, ValueError, UnicodeError):

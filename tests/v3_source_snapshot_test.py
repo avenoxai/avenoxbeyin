@@ -110,6 +110,14 @@ class SourceSnapshotTest(unittest.TestCase):
                 self.assertEqual(self.ids(['Core.md', 'Threads.md'], source_directory=folder), [])
         self.assertEqual(self.ids(['Threads.md'], source_directory='diary', audience='private'), ['private'])
 
+    def test_an_archived_or_replaced_file_is_not_shown_as_current(self):
+        self.add('core', 'echo/Core.md', durum='Arşiv')
+        self.add('rule', 'echo/Kurallar.md')
+        self.add('new', 'notes/Yeni.md', visibility='private', supersedes=['rule'])
+        self.add('today', 'echo/Last-Session.md')
+        found = self.store.source_snapshot(['Core.md', 'Kurallar.md', 'Last-Session.md'], source_directory='echo')
+        self.assertEqual([row['id'] for row in found['records']], ['today'])
+
     def test_clipping_keeps_journal_tail_and_both_ends_of_rules(self):
         # #374. Check what a user can read, including the space reclaimed from a short note.
         names = ['Core.md', 'Journal.md', 'Kurallar.md', 'Short.md']

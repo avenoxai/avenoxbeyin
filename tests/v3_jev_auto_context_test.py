@@ -129,6 +129,18 @@ class AutoContextTest(DeploymentCase):
         self.filtered(transport=self.accept)
         self.assertCountEqual(self.sent_titles(), ['deploy', 'pricing', 'rollback'])
 
+    def test_a_later_day_is_never_sent_and_does_not_stay_alone(self):
+        self.config()
+        self.record('day', 'Quartz deploy steps: the site server no longer pulls.', source='daily/2026-01-01.md')
+        for name in ('deploy', 'pricing'):
+            os.utime(self.vault / (name + '.md'), (1.7e9, 1.7e9))
+        self.assertEqual(self.ids(self.local())[-1], 'day')
+        for scores, expected in ((dict(deploy=0.9, pricing=0.05), ['day', 'deploy']), (dict(deploy=0.05, pricing=0.05), [])):
+            self.answers.update(scores)
+            shutil.rmtree(self.state / '.cache', ignore_errors=True)
+            self.assertEqual(sorted(self.ids(self.filtered())), expected)
+            self.assertNotIn('no longer pulls', json.dumps([call[0] for call in self.calls]))
+
     def test_a_drop_returns_its_room_to_the_kept_record_text(self):
         detail = ' '.join('Deploy step %d checks the quartz site build.' % i for i in range(20))
         self.record('price-long', 'Quartz site pricing: deploy the yearly plan at ninety dollars. ' + detail)
@@ -266,7 +278,7 @@ class AutoContextTest(DeploymentCase):
         self.assertEqual(self.ids(self.filtered(query)), ['rollback'])
         self.assertEqual(self.sent_titles(), ['rollback'])
 
-    def test_a_long_note_answering_in_one_section_reaches_a_card(self):
+    def long_note_vault(self):
         # #533: ten short notes repeat the prompt but only the handbook answers it.
         (self.state / 'retrieval.json').write_text(json.dumps({'strict_floor': 0.9}), encoding='utf-8')
         filler = 'Notes on layout, colours, fonts, spacing, images, menus and footers for the pages we publish. '
@@ -277,7 +289,10 @@ class AutoContextTest(DeploymentCase):
             self.record('tip%d' % i, 'Quartz preview server tip %d: restart the quartz preview server.' % i)
             self.answers['tip%d' % i] = 0.05
         self.answers['handbook'] = 0.9
-        query = 'which port does the quartz preview server listen on'
+        return 'which port does the quartz preview server listen on'
+
+    def test_a_long_note_answering_in_one_section_reaches_a_card(self):
+        query = self.long_note_vault()
         self.config()
         self.assertEqual(self.ids(self.local(query)), [])
         self.assertEqual(self.ids(self.filtered(query)), ['handbook'])
@@ -286,6 +301,24 @@ class AutoContextTest(DeploymentCase):
         self.assertIn('handbook', sent)
         for note in self.calls[0][0]['state']['notes'].values():
             self.assertLessEqual(len(note['excerpt']), advisor.AUTO_EXCERPT)
+
+
+    def test_full_pool_stops_screening_but_rechecks_sent_notes(self):
+        query = self.long_note_vault()
+        self.config('shadow')
+        gate = advisor.advisor_gate(self.store)
+        checked = []
+
+        def screen(record):
+            checked.append(record['title'])
+            return gate(record)
+
+        with patch.object(advisor, 'advisor_gate', return_value=screen):
+            self.filtered(query)
+        sent = self.sent_titles()
+        self.assertEqual(len(sent), advisor.AUTO_POOL)
+        self.assertEqual(set(checked), set(sent))
+        self.assertTrue(all(checked.count(title) > 1 for title in sent))
 
 def run_hook(vault, state, prompt):
     import beyin_v3_hook as hook

@@ -51,11 +51,14 @@ class DoctorUnreadableAndCompanionTest(InstalledCase):
         state_before, doc_json = snapshot(self.state), self.doctor()
         self.assertEqual((doc_json['status'], doc_json['sync_warnings']['count']), ('needs_attention', 4))
         warn_sources = {w['source'] for w in doc_json['sync_warnings']['warnings']}
-        self.assertEqual(warn_sources, {'notes/' + name for name in damaged})
+        named = [name for name in damaged if name != 'bad-field.md']  # its visibility value was refused: only sync names it
+        self.assertEqual(warn_sources, {None, *('notes/' + name for name in named)})
+        self.assertIn('notes/bad-field.md', str(sync['warnings']))
         human = self.beyin('doctor', '--human')
         self.assertEqual(snapshot(self.state), state_before, 'doctor must remain read-only')
-        for fragment in (*damaged, "'---'", 'UTF-8', 'visibility', '(4)'):
+        for fragment in (*named, "'---'", 'UTF-8', 'visibility', '(4)'):
             self.assertIn(fragment, human)
+        self.assertNotIn('bad-field.md', human)
         self.assertNotIn('UNREADABLE_SECRET_BODY_CANARY_1', human)
         self.drain_hook()
         for name in damaged:
@@ -213,6 +216,15 @@ class DoctorUnreadableAndCompanionTest(InstalledCase):
         human = self.beyin('doctor', '--human')
         self.assertNotIn('gizli-dava', human)
         self.assertIn('Adı ? görünen notun adını sync yazar', human)
+    def test_hook_warnings_hide_private_copies_even_without_a_spelling_warning(self):
+        for name in ('Velayet', 'Velayet 1'):
+            (self.vault / (name + '.md')).write_text(
+                '---\nid: aile-davasi\nvisibility: private\n---\nDuruşma salı.\n', encoding='utf-8')
+        self.drain_hook()
+        report = self.beyin_json('doctor')
+        self.assertEqual(report['sync_warnings']['count'], 2)
+        self.assertNotIn('aile-davasi', str(report))
+        self.assertNotIn('Velayet', str(report) + self.beyin('doctor', '--human'))
     def test_prompt_turn_keeps_the_short_sync_line_without_filenames(self):
         notes = self.notes()
         for idx in range(1, 4):
@@ -277,7 +289,7 @@ class DoctorUnreadableAndCompanionTest(InstalledCase):
             self.assertNotIn('gizli.md', opening, harness)
             self.assertNotIn('Zirkongizli', opening, harness)
             self.assertIn(attention_notice(1), opening, harness)
-        self.assertIn('notlar/gizli.md', self.beyin('doctor', '--human'))
+        self.assertNotIn('notlar/gizli.md', self.beyin('doctor', '--human') + str(self.beyin_json('doctor')))
 
     def test_session_start_names_no_sync_warning_source_of_a_real_sync(self):
         cases = {'notlar/gizli.md': b'---\nvisibility: private\ninvalid: [\n---\nGizli not.\n',
@@ -301,7 +313,9 @@ class DoctorUnreadableAndCompanionTest(InstalledCase):
             opening = self.session_start_output(harness)
             self.assert_no_names(opening, cases)
             self.assertIn(attention_notice(count), opening, harness)
-        self.assertIn('notlar/gizli.md', self.beyin('doctor', '--human'))
+        human = self.beyin('doctor', '--human')
+        self.assertNotIn('notlar/gizli.md', human)
+        self.assertIn('notlar/kapanmamis.md', human)
 
     def test_session_start_without_actionable_warnings_keeps_the_3_18_line(self):
         self.drain_hook()

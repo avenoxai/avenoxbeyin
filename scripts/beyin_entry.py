@@ -3,8 +3,7 @@
 import sys
 
 if __name__ == "__main__" and sys.path and not getattr(sys.flags, "safe_path", False):
-    # Python put this script's folder, the vault root, first on sys.path. Nothing is imported from
-    # the notes folder, and a stray json.py there must not replace the standard library.
+    # Keep vault files such as json.py out of standard library imports.
     del sys.path[0]
 
 if __name__ == "__main__" and sys.version_info < (3, 11):
@@ -13,7 +12,6 @@ if __name__ == "__main__" and sys.version_info < (3, 11):
     import shutil
     import subprocess
 
-    # Match a versioned interpreter even when an older python3 occurs first on PATH.
     executable = next(filter(None, (shutil.which("python3.%d" % minor) for minor in range(11, 21))), None)
     command = ([executable] if executable else
                (["py", "-3.11"] if os.name == "nt" else ["python3.11"]))
@@ -30,7 +28,6 @@ sys.dont_write_bytecode = True
 
 JEV_MODES = {'off': 'kapalı', 'shadow': 'gölge', 'on': 'açık'}
 _TURKISH_SAMPLE = 'çÇğĞıİöÖşŞüÜ'
-# Circumflex vowels of older spelling (Kâğıt, hâlâ) show up in note names and text.
 _TURKISH_ASCII = str.maketrans(_TURKISH_SAMPLE + 'âÂîÎûÛ', 'cCgGiIoOsSuUaAiIuU')
 
 
@@ -68,7 +65,6 @@ def _on(value):
 
 
 def _part(result, key):
-    """The report a result holds under this key; {} when it is absent or has another shape."""
     value = result.get(key)
     return value if isinstance(value, dict) else {}
 
@@ -83,7 +79,6 @@ def _clipped(value, limit):
 
 
 def _positive(value):
-    """A counted number above zero; 0 for anything else, a boolean included."""
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
@@ -370,7 +365,6 @@ def passage_cache_lines(passages):
     return ['Pasaj önbelleği kurulamadı: ' + plain_text(str(passages.get('error', status))) + '.']
 
 
-# The privacy warnings of sync, in the words of its human output; the JSON keeps the engine's text.
 _PRIVACY_REASONS = (
     (r"'(?P<a>.+)' does not keep this note private - .*",
      "'{a}' alanı bu notu gizlemiyor. Gizlemek için üst bilgiye visibility: private yazın"),
@@ -691,8 +685,7 @@ def companion_opening_lines(opening):
     lines, name = [], plain_text(name)
     if opening.get('status') == 'warn':
         if identity.get('omitted'):
-            # In this case the identity's own size does not matter: the protected core
-            # (rules, newest handoff card, topic overview) took the whole opening first.
+            # The protected core exhausted the budget before the identity was considered.
             lines.append(f'{name} açılışa sığmıyor (uyarı): {identity.get("chars", "?")} karakter; '
                          f'Claude Code açılışı ({opening.get("budget")} karakter) yalnız okuma işareti gösteriyor. '
                          'Açılış payını önce Kurallar.md, Last-Session.md ve Threads.md alıyor; bunları kısaltın '
@@ -813,7 +806,6 @@ def missing_registration_lines(result):
     """One doctor line per client that worked here and whose hook registration is gone."""
     names = {'claude': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity'}
     lines = []
-    # hook-reconcile puts these back with one command; doctor names that way, and each file once.
     repairable = {row['file'] for row in (result.get('hook_paths') or {}).get('missing') or []}
     for row in result.get('hook_registrations_missing') or []:
         if not isinstance(row, dict) or row.get('client') not in names or row.get('file') in repairable:
@@ -834,10 +826,7 @@ def missing_registration_lines(result):
 
 
 def doctor_attention_count(result):
-    """Count distinct actionable items needing user attention in a doctor report.
-
-    Every counted item prints its own line in doctor --human and every problem line there is counted, so the
-    summary never says "nothing to do" above one. '(bilgi)' advice is not counted."""
+    """Count actionable findings, once per problem even when it has several lines."""
     if not isinstance(result, dict):
         return 0
 
@@ -845,7 +834,7 @@ def doctor_attention_count(result):
         return _part(result, key).get('status')
 
     # The sync line and the unreadable-notes block report one fault, whichever sync recorded it.
-    sync_fault = doctor_sync_status(result) in ('conflict', 'degraded', 'error') or bool(unreadable_notes_lines(result))
+    sync_fault = doctor_sync_status(result) in ('conflict', 'degraded', 'error') or bool(left_out_notes(result)[1])
     tasks, validity = _part(result, 'task_completion'), _part(result, 'validity')
     task_fault = bool(tasks.get('strict_issue_count') or tasks.get('error'))
     validity_fault = bool(validity.get('ignored_rejection_count') or validity.get('error'))
@@ -855,6 +844,7 @@ def doctor_attention_count(result):
     devices, index_scope = _part(result, 'devices'), _part(result, 'index_exclusions')
     gitattributes = _part(devices, 'gitattributes')
     hygiene = _part(result, 'companion_hygiene')
+    damaged = damaged_file_lines(result)
     count = sum(map(bool, (
         sync_fault, task_fault, validity_fault, stale_hooks,
         missing_companion_lines(result.get('companion_sources')),
@@ -885,13 +875,12 @@ def doctor_attention_count(result):
         status('receipt_line_endings') == 'warning',
         status('tracked_machine_files') in ('warning', 'unavailable'))))
     count += sum(isinstance(row, dict) and row.get('status') in ('clipped', 'stale') for row in rules.get('project_rules') or [])
-    count += (len(missing_registration_lines(result)) + len(changed_files) + len(damaged_file_lines(result)) +
+    count += (len(missing_registration_lines(result)) + len(changed_files) + len(damaged) +
               len(parts_held_lines(result)) + (len(_companion_hygiene_entries(hygiene, result.get('sync_warnings'))) or
                                                hygiene.get('status') == 'unavailable'))
     if count == 0 and result.get('status') in ('needs_attention', 'pending'):
         count = 1
-    # The last scheduled run is a record of an earlier check, and its notice sends the user here.
-    # It counts unless every kind it names is already counted live.
+    # Count the last scheduled warning only when the live check does not already cover it.
     scheduled = _part(result, 'scheduled_check')
     if scheduled.get('status') == 'error':
         count += 1
@@ -899,7 +888,7 @@ def doctor_attention_count(result):
         live = {'sync_conflict': sync_fault, 'sync_degraded': sync_fault, 'task': task_fault, 'validity': validity_fault,
                 'hook': result.get('hook-error.json') or result.get('hook_registrations_missing') or stale_hooks,
                 'skill_or_instruction': result.get('skill_conflicts') or result.get('instruction_conflicts'),
-                'managed_files': changed_files, 'damaged_files': damaged_file_lines(result)}
+                'managed_files': changed_files, 'damaged_files': damaged}
         kinds = [kind for kind in _part(scheduled, 'issues') if kind in live]
         if any(not live[kind] for kind in kinds) or (not kinds and count == 0):
             count += 1
@@ -943,7 +932,6 @@ def _thread_count_lines(threads, command):
 
 
 def _queue_needs_action(queue):
-    """True when the offline queue line names something the user has to run."""
     if not (queue.get('enabled') or queue.get('queue_exists')):
         return False  # doctor prints no queue line
     return queue.get('status') == 'invalid' or any(
@@ -967,7 +955,6 @@ _HOOK_FILE_CLIENTS = {
 
 
 def _client_doctor_issues(result):
-    """Client name -> the hook and config problems doctor reports elsewhere."""
     issues = {}
 
     def add(client, reason):
@@ -1069,11 +1056,7 @@ def lifecycle_lines(result):
 
 
 def _companion_hygiene_entries(hygiene, sync_warnings=None):
-    """(label, file name, size entry, is_project) for every over-limit companion file (#922).
-
-    over_limit names root files bare and project files as '<directory>/<name>'; a name without a size reading
-    gets an empty entry. A file with open Git conflict markers is left out: companion-compact refuses it,
-    and the sync warning already names it."""
+    """Over-limit files (#922), without those with conflict markers: sync reports them, compact refuses them."""
     if not isinstance(hygiene, dict):
         return []
     sizes = {name: entry for name, entry in _part(hygiene, 'files').items() if '/' not in name}
@@ -1302,25 +1285,26 @@ def missing_companion_lines(report):
             '. Oturum başlangıcı bu dosyaları yükleyemez; yedekten geri yükleyin ya da yeniden oluşturun.']
 
 
-# What the runtime, recover and rollback say in a vault that was moved or renamed: one way out for all.
 MOVED_VAULT_ERRORS = ('runtime belongs to another vault', 'journal belongs to another vault', 'backup belongs to another vault')
 
 
 def update_conflict_text(message):
     """Turkish view of the installer's refusal: every blocked file and the next step (#995)."""
+    if not isinstance(message, str):
+        return None
     outside = 'Managed destination escapes vault: '
-    if isinstance(message, str) and message.startswith(outside) and ' leads outside the vault' in message:
+    if message.startswith(outside) and ' leads outside the vault' in message:
         return ('Güncelleme durdu, kasada hiçbir dosya değişmedi. Bir bağlantı kasanın dışına çıkıyor: ' +
                 plain_text(message[len(outside):].split(' leads outside the vault', 1)[0]) +
                 '. Beyin yalnız kasanın içindeki dosyaları yönetir; bağlantının gösterdiği dosyayı ya da '
                 'klasörü kasanın içine alıp güncellemeyi yeniden çalıştırın.')
-    if isinstance(message, str) and message.startswith('cannot write to the state folder'):
+    if message.startswith('cannot write to the state folder'):
         return ('Beyin state klasörüne yazamıyor: disk dolu ya da bu klasöre yazma izni yok. Yer açın ya da klasörün '
                 'iznini düzeltin, sonra komutu yeniden çalıştırın. Klasörün yeri .beyin-runtime.json dosyasındaki '
                 '"state" değeridir.')
     import re
     unread = re.fullmatch(r"(.+?) is not (UTF-8 \((.*)\)|valid JSON: (.*)|a JSON object .*?); [^;]*This file was not changed\.",
-                          message, re.DOTALL) if isinstance(message, str) else None
+                          message, re.DOTALL)
     if unread:
         name, what, place, slip = unread.groups()
         if what.startswith('UTF-8'):
@@ -1330,7 +1314,7 @@ def update_conflict_text(message):
         detail = place or slip
         return ('Güncelleme durdu: ' + plain_text(name) + said + (' (' + plain_text(detail) + ')' if detail else '') +
                 '. Beyin bu dosyayı değiştirmedi. ' + step + ' güncellemeyi yeniden çalıştırın.')
-    if not isinstance(message, str) or not message.startswith(('Reinstall conflict', 'Unmanaged file conflict')):
+    if not message.startswith(('Reinstall conflict', 'Unmanaged file conflict')):
         return None
     rows, unmanaged = [], False
     for part in message.split('. Nothing was changed', 1)[0].split('; '):
@@ -1347,8 +1331,8 @@ def update_conflict_text(message):
              'dosyasına taşıyın; hangi satırların ek olduğunu beyin.py doctor --human gösterir. '
              'Dosyaların hepsi kurulu haline dönünce güncellemeyi yeniden çalıştırın.']
     if any(not row.endswith(' (kurulum kaydında yok)') for row in rows):
-        lines.append("Ya da Beyin'in metnini tek komutla geri koyun: " + python_command() + ' beyin.py update --restore-changed . '
-                     'Değiştirdiğiniz hal silinmez, bir kopyası kayıt klasöründe kalır.')
+        lines += ["Ya da Beyin'in metnini tek komutla geri koyun: " + python_command() + ' beyin.py update --restore-changed',
+                  'Değiştirdiğiniz hal silinmez, bir kopyası kayıt klasöründe kalır.']
     if any(row.endswith(' (silinmiş)') for row in rows):
         lines.append('Silinmiş dosyalar da aynı komutla geri gelir; notlarınıza dokunmaz.')
     if unmanaged:
@@ -1360,9 +1344,8 @@ def update_conflict_text(message):
 
 
 def skill_sync_lines(result):
-    """What a skill sync did: the skills it left alone, the copies it replaced and where the old ones are."""
     synced = result.get('synced') or []
-    lines = ['Beceriler eşitlendi (' + str(len(synced)) + ')' + (': ' + ', '.join(map(plain_text, synced)) if synced else '') + '.']
+    lines = ['Beceriler eşitlendi (' + str(len(synced)) + ')' + (': ' + _names(synced) if synced else '') + '.']
     for name in result.get('conflicts') or []:
         name = plain_text(name)
         lines.append('Eşitlenmedi: ' + name + '. Kopyaları birbirinden farklı, biri silinmiş ya da klasörünün içinde sembolik bağlantı var; hiçbirine dokunulmadı. '
@@ -1388,7 +1371,7 @@ def outside_parts_line():
 
 def skill_conflict_line(names, py_cmd):
     """A sync result holds only the names of the skills it left alone, so the line gives every reason."""
-    return ('Beceri (skill) eşitlenmedi: ' + ', '.join(plain_text(name) for name in names) +
+    return ('Beceri (skill) eşitlenmedi: ' + _names(names) +
             '. Kopyaları birbirinden farklı, biri silinmiş ya da klasörünün içinde sembolik bağlantı var (örneğin '
             'node_modules/.bin); hiçbirine dokunulmadı. .agents/skills, .claude/skills ve .kiro/skills altındaki aynı adlı '
             'klasörleri karşılaştırın: doğru olanı ötekilerin yerine koyun, beceriyi istemiyorsanız üçünden de silin. '
@@ -1428,14 +1411,15 @@ def human_result(result, command, installed_version=None, *, brief=False):
         lines.extend(map(turkish_to_ascii, _thread_count_lines(result.get('threads'), 'beyin.py')))
         return '\n'.join(lines)
     if result.get('error'):
-        if command in ('update', 'rollback', 'recover') and update_conflict_text(result.get('message')):
-            return update_conflict_text(result['message'])
+        if command in ('update', 'rollback', 'recover'):
+            conflict = update_conflict_text(result.get('message'))
+            if conflict:
+                return conflict
         result = with_recovery_hint(result)
         message = str(result.get('message', result['error']))
         if result.get('hint') and (message.startswith(MOVED_VAULT_ERRORS) or ' blocked: source sync ' in message):
             return 'İşlem tamamlanamadı.\n' + terminal_text(result['hint'])  # the hint says it all, in Turkish
         return ('İşlem tamamlanamadı: ' + message + ('\n' + terminal_text(result['hint']) if result.get('hint') else '') +
-                # The hint names a file by its last part; the place it lies in is said once.
                 ('\nDosya: ' + plain_text(result['file']) if result.get('hint') and result.get('file') and
                  str(result['file']) not in message else ''))
     if command == 'learn' and 'pending' in result:
@@ -1784,7 +1768,7 @@ def human_result(result, command, installed_version=None, *, brief=False):
         if goal:
             lines.append('Bu oturumun hedefi: ' + plain_text(goal['text']))
             if goal.get('other_named_sources'):
-                lines.append('Hedefte adı geçmeyen notlar: ' + ', '.join(plain_text(path) for path in goal['other_named_sources']))
+                lines.append('Hedefte adı geçmeyen notlar: ' + _names(goal['other_named_sources']))
         touched = result.get('touched')
         if isinstance(touched, dict) and isinstance(touched.get('notes'), list):
             # The notes the session changed, from the write log (#968 item 4), not from the agent's claim.
@@ -1860,7 +1844,6 @@ def human_result(result, command, installed_version=None, *, brief=False):
             lines.append('Çakışan notlar var (ör. aynı id iki notta). Hangileri olduğunu ve ne yapacağınızı görmek için: ' +
                          py_cmd + ' beyin.py sync')
         elif sync_status == 'error' and not left_out or sync_status == 'degraded' and not left_out and not told:
-            # With a list of notes, the list ends in the step that helps.
             lines.append('Kaynak eşitlemesinde sorun var; durumu düzeltmek için: ' + py_cmd + ' beyin.py sync')
         privacy_spellings = privacy_spelling_count(result)
         if privacy_spellings:
@@ -1956,7 +1939,6 @@ def human_result(result, command, installed_version=None, *, brief=False):
         cov = _part(result, 'receipt_coverage')
         if cov.get('total', 0) > 0:
             week = cov.get('last_7d', {})
-            # A question-only session needs no receipt; name how many of the missing ones saw no edit.
             unobserved = _positive(cov.get('missing_no_observed_edit'))
             info(f"Oturum kaydı kapsamı: %{round((cov.get('ratio') or 0) * 100)} ({cov['covered']}/{cov['total']} oturum" +
                          (f", son 7 gün: %{round(week['ratio'] * 100)}" if week.get('ratio') is not None else '') + ')' +
@@ -1983,7 +1965,6 @@ def human_result(result, command, installed_version=None, *, brief=False):
         if scheduled.get('status') == 'ok':
             info('Zamanlanmış denetim (bilgi): son kontrol ' + str(scheduled.get('age_hours', '?')) + ' saat önce, sağlıklı.')
         elif scheduled.get('status') in ('needs_attention', 'error'):
-            # Its sync findings come from a sync this report does not run: name them, how to see them and how to clear the record.
             found = _part(scheduled, 'issues')
             kinds = ', '.join(label + ' (' + str(found[kind]) + ')' for kind, label in _SCHEDULED_ISSUES if kind in found)
             # sync does not list managed file changes or damaged files; doctor does. A mixed record still starts with sync.
@@ -2038,8 +2019,7 @@ def human_result(result, command, installed_version=None, *, brief=False):
             prefix = ('Hafıza hijyeni: ' + plain_text(label) +
                       (f' {entry["chars"]} karakter (sınır {entry["limit"]}). ' if sized else ' sınırı aşıyor. '))
             if project:
-                # companion-compact only shortens the main companion folder; naming it here sends the
-                # user to a command that leaves this file untouched.
+                # companion-compact only works on the main companion folder.
                 lines.append(prefix + 'companion-compact yalnız ana companion klasörünü kısaltır, bu proje dosyasını '
                              'kapsamaz; ajanınızdan eski kayıtları silmeden ayrı bir arşiv notuna taşımasını isteyin.')
             else:
@@ -2094,7 +2074,7 @@ def human_result(result, command, installed_version=None, *, brief=False):
             'parent_obsidian_index': ('üst klasörde de bir .obsidian var; Obsidian üst klasörü açıp bu kasayı alt klasör sayabilir.', '', 0),
             'code_inside_vault': ('kasa içinde kod klasörü var ({}); kod deposunu hafıza kasasının dışında tutun.', 'code_dirs', 5),
             'nested_git_repository': ('kasa içinde ayrı Git deposu var ({}).', 'nested_repositories', 3),
-            'backup_artifacts': ('kökte yedek ya da eşitleme kopyası var ({}); özel bir kopya taşıyor olabilir.', 'backup_artifacts', 5),
+            'backup_artifacts': ('kökte yedek kopyası var ({}); özel bir kopya taşıyor olabilir.', 'backup_artifacts', 5),
         }
         for finding in boundary_report.get('findings') or []:
             text, key, limit = boundary_texts.get(str(finding).split(':', 1)[0], ('', '', 0))
@@ -2387,7 +2367,7 @@ def human_result(result, command, installed_version=None, *, brief=False):
         message = 'Beyin güncel: ' + str(result.get('version', installed_version or '?'))
     elif status == 'dismissed':
         message = 'Bu sürümün oturum bildirimi susturuldu: ' + result['version']
-    elif status in ('uninstalled', 'rolled_back'):
+    elif status in ('uninstalled', 'rolled_back') and command != 'bridge':
         message = ('Kurulum geri alındı: Beyin bu klasörden kaldırıldı. Notlarınız duruyor.\nYeniden kurmak için: ' + INSTALL_URL +
                    ('\n' + kept_state_text(result['state_folder']) if result.get('state_folder') else '')
                    if status == 'uninstalled' else 'Önceki sürüme dönüldü: ' + str(result.get('version', '?')))
@@ -2415,8 +2395,9 @@ def human_result(result, command, installed_version=None, *, brief=False):
         records = result.get('records', [])
         message = '\n\n'.join(plain_text(r.get('source', '')) + '\n' + terminal_text(r.get('text', ''))
                                 for r in records) or 'Eşleşen not bulunamadı. Daha az sözcükle ya da notun başlığıyla yeniden arayın.'
-        if result.get('hint'):
-            message += '\n' + plain_text(result['hint'])
+        for note in ('incomplete', 'hint'):
+            if result.get(note):
+                message += '\n' + plain_text(result[note])
     elif command == 'project-scope':
         action = result.get('action', 'list')
         if action == 'list':
@@ -2520,7 +2501,6 @@ def human_result(result, command, installed_version=None, *, brief=False):
     return message
 
 
-# Hook definition file -> the step its client needs before the new hooks run (SETUP-V3.md step 5).
 TRUST_REVIEW = {
     '.codex/hooks.json': 'Codex: /hooks (masaüstünde Settings > Hooks) güven incelemesi',
     '.kiro/hooks/beyin-v3.json': 'Kiro: Agent Hooks paneli veya CLI /hooks incelemesi',
@@ -2569,8 +2549,7 @@ def with_recovery_hint(error):
     except (OSError, ValueError, RuntimeError):
         pending = False
     if not pending:
-        # A deleted .claude folder, or a vault copied without its hidden files. Only a Beyin module that the
-        # error names and the folder lacks: a missing note or package of the user's is no reason to install.
+        # Suggest reinstalling only for a missing Beyin module in the installed scripts folder.
         import re
         named = re.search(r"No module named '(beyin_v3\w*)'|[\\/]\.claude[\\/]+scripts[\\/]+(beyin_v3\w*)\.py",
                           str(error.get('message')))
@@ -2591,8 +2570,7 @@ def print_error(error):
             sys.stderr.reconfigure(encoding='utf-8')
         except (OSError, ValueError):
             pass
-    # Control characters (DEL, C1), bidi and other format controls, line separators and lone
-    # surrogates stay escaped.
+    # Keep terminal controls, line separators and lone surrogates escaped.
     text = ''.join(json.dumps(ch)[1:-1] if unicodedata.category(ch) in ('Cc', 'Cf', 'Cs', 'Zl', 'Zp') else ch
                    for ch in json.dumps(error, ensure_ascii=False))
     try:
@@ -2638,11 +2616,7 @@ def read_runtime_pin(vault):
 
 
 def _guard_scripts_folder(directory):
-    """Put the vault's scripts folder first on sys.path, serving only Beyin's own modules.
-
-    A stray json.py there must not replace the standard library, and this vault's runtime must win over
-    a Beyin copy elsewhere on the path. The guard is therefore read from the folder by path. Without it
-    (an interrupted update, a rollback) the folder goes after the standard library instead."""
+    """Only Beyin imports get priority. Without the guard, keep the vault behind the standard library."""
     folder = str(directory)
     path = Path(directory) / 'beyin_v3_import_guard.py'
     try:
@@ -2664,8 +2638,6 @@ def _guard_scripts_folder(directory):
 
 
 def _cache_modules(state, vault):
-    """Take compiled Beyin modules from the folder the hooks keep them in, under the hooks' rules
-    (beyin_v3_import_guard.cache_in). Without it every command compiles some 2 MB of source again."""
     try:
         sys.modules['beyin_v3_import_guard'].cache_in(state if isinstance(state, str) else None, str(vault))
     except Exception:
@@ -2697,9 +2669,7 @@ _ALWAYS_JSON_COMMANDS = frozenset(('hook', 'note-read', 'note-edit', 'homepage-c
 
 
 def _scan_leading_argv(argv):
-    """Scan leading global options before the subcommand (#955): (command_or_none, can_default_doctor).
-
-    can_default_doctor is True only without a subcommand and without anything argparse should handle itself."""
+    """Return the command and whether argparse can safely default to doctor (#955)."""
     left, can_default = iter(argv), True
     for arg in left:
         if arg == '--':
@@ -2716,9 +2686,7 @@ def _scan_leading_argv(argv):
 
 
 def _leading_values(argv):
-    """The --vault/--state values typed before the subcommand, and argv from the subcommand on (#1769).
-
-    Read as argparse reads them: a unique prefix (--v, --st) names the flag and the last value wins."""
+    """Parse leading flags as argparse does, including abbreviations and repeated values."""
     values, short_json, i = {}, [], 0
     while i < len(argv):
         if argv[i] in ('--j', '--js', '--jso'):  # argparse reads these as --json; only the CLI takes them
@@ -2742,10 +2710,7 @@ def _leading_values(argv):
 
 
 def _refuse_other_vaults_state(cli, vault, state):
-    """Stop before an entry command with leading flags writes to a state that serves another vault (#1769).
-
-    A pending update names its vault, and so does the last one; the engine is loaded only when neither does:
-    a broken update can leave it unusable, and recover and rollback must still run. An empty folder is free."""
+    """Check the journals first (#1769). Interrupted updates can leave the engine unable to open the index."""
     def recorded(name):
         try:
             owner = json.loads((state / name).read_text(encoding='utf-8-sig')).get('vault')
@@ -2775,7 +2740,6 @@ def _refuse_other_vaults_state(cli, vault, state):
 
 
 def _known_command(cli, name):
-    """True for a command the installed CLI has. Its own parser is built only for a name not listed here."""
     if name in _CLI_COMMANDS:
         return True
     import argparse
@@ -2785,7 +2749,6 @@ def _known_command(cli, name):
         return True
 
 
-# `--help`: what a person uses from day to day. `--help --tum` lists every command.
 _EVERYDAY = (
     ('context', 'ara "aradığım konu"', 'Notlarda ara'),
     ('recap', 'bugün', 'Bugün ne yapıldığını özetle'),
@@ -2801,7 +2764,6 @@ _EVERYDAY = (
     ('recover', 'recover', 'Yarıda kalan güncellemeyi tamamla'),
     ('kaldir', 'kaldir', "Beyin'in nasıl kaldırılacağını anlat"),
 )
-# Second names of the same commands, also accepted without Turkish letters and with capitals.
 _TURKISH_NAMES = {'ara': 'context', 'bugun': 'recap', 'esitle': 'sync', 'doktor': 'doctor', 'ayarlar': 'preferences',
                   'guncelle': 'update'}
 # Dispatched here, so the installed CLI's own command list does not hold them.
@@ -2812,8 +2774,7 @@ _ENTRY_ONLY = (('launcher', 'her klasörden çalışan `beyin` komutu: install, 
 _HELP_WORDS = frozenset(('help', 'yardim', 'yardım'))
 _REMOVE_WORDS = frozenset(('kaldir', 'kaldır', 'uninstall'))
 _ALL_FLAGS = ('--tum', '--tüm')
-# The installed CLI's commands (kept equal to its parser by a test). A name outside this list is asked
-# of the real parser before it is called unknown: after an interrupted update the two can differ.
+# Check unfamiliar names against the live parser too. An interrupted update may mix versions.
 _CLI_COMMANDS = frozenset((
     'audit', 'bridge', 'chat-trace', 'checkpoint', 'companion-compact', 'context', 'devices', 'doctor', 'feedback', 'goal',
     'history', 'homepage-create', 'hook', 'hook-reconcile', 'ingest', 'ingest-server', 'init', 'jev', 'jev-answer', 'jev-audit',
@@ -2821,7 +2782,6 @@ _CLI_COMMANDS = frozenset((
     'observation', 'parts', 'preferences', 'project-scope', 'recap', 'receipt', 'receipt-forget', 'receipt-forget-preview',
     'recover-views', 'rehber', 'scheduled-check', 'selftest', 'session-undo', 'session-writes', 'skill-import', 'skill-sync',
     'state-compact', 'sync', 'task-create', 'task-update', 'triage', 'workspace'))
-# Words people try first, for the suggestion only.
 _MEANT = {**_TURKISH_NAMES, 'arama': 'context', 'search': 'context', 'bul': 'context', 'senkron': 'sync', 'onar': 'doctor',
           'status': 'doctor', 'upgrade': 'update', 'ozet': 'recap', 'ayar': 'preferences',
           'settings': 'preferences', 'geri-al': 'rollback', 'gerial': 'rollback', 'kurtar': 'recover',
@@ -2853,7 +2813,8 @@ def unknown_command_lines(name):
 def kept_state_text(state):
     """What a removal leaves outside the vault. Someone removing Beyin for privacy has to know it."""
     return ('Kayıt klasörü de yerinde kalır; içinde notlarınızın bir kopyası olabilir: ' + plain_text(state) +
-            '. Beyin kaldırıldıktan sonra, yeniden kurmayacaksanız bu klasörü kendiniz silin.')
+            '. Beyin kaldırıldıktan sonra, yeniden kurmayacaksanız bu klasörü kendiniz silin.'
+            ' İçinde changed-files klasörü varsa önce onu alın: elle değiştirdiğiniz Beyin dosyalarının tek kopyası odur.')
 
 
 def removal_lines(vault, state):
@@ -2889,7 +2850,6 @@ def rollback_removes_beyin(state):
 
 
 def _confirm_removal(human, state):
-    """Say what this rollback does; in a terminal, ask. False when the user stops it."""
     print_human("Dikkat: bu kasada önceki bir Beyin sürümü yok. rollback ilk kurulumu geri alır, yani Beyin'i bu klasörden "
                 'kaldırır. Notlarınız silinmez. Yeniden kurmak için: ' + INSTALL_URL + '\n' + kept_state_text(state), sys.stderr)
     if not (human and sys.stdin is not None and sys.stdin.isatty()):
@@ -2906,7 +2866,6 @@ def _confirm_removal(human, state):
 
 
 def _with_command_name(argv, typed, human):
-    """argv with a Turkish command name replaced by the command it stands for."""
     command = _TURKISH_NAMES.get(turkish_to_ascii(typed).lower())
     if command is None:
         return argv
@@ -2973,10 +2932,8 @@ def main(argv=None):
                                   found_command is None and any(arg in ('-h', '--help') for arg in argv))
     everything = helping and any(arg in _ALL_FLAGS for arg in argv)
     removing = found_command in _REMOVE_WORDS
-    # Kapı and web print text of their own without --human; agents read it through a pipe.
     if human or guide or helping or removing or command in ('bagla', 'ayir', 'durum', 'kapi', 'web'):
-        # A piped Windows console uses a legacy code page (cp1252 has no s-cedilla): redirected text goes out
-        # as UTF-8, a terminal keeps its encoding.
+        # Use UTF-8 for pipes on Windows and preserve the terminal's own encoding.
         for stream in (sys.stdout, sys.stderr):
             if hasattr(stream, 'reconfigure'):
                 try:
@@ -3042,8 +2999,7 @@ def main(argv=None):
                     pinned_state = Path(raw_state).expanduser().resolve()
                 except (OSError, ValueError, RuntimeError):
                     pass
-            # A pin that is not absolute here came from another OS through a synced vault, or was edited by hand.
-            # Every command says so on stderr; stdout stays the command's own result.
+            # Warn on stderr when a synced or edited pin does not apply to this machine.
             if state == pinned_state:
                 pass
             elif command in ('receipt-forget-preview', 'receipt-forget'):
@@ -3060,8 +3016,7 @@ def main(argv=None):
         if leading in _ENTRY_COMMANDS:
             argv = rest
             if '--state' in given:
-                # These commands never reach cli.main, which refuses this too. Checked without its helper:
-                # recover must also run beside the CLI file of an interrupted update.
+                # These commands bypass cli.main and must also work during an interrupted update.
                 import os
                 import re
                 if os.name != 'nt' and re.match(r'(?:[A-Za-z]:|\\|%\w+%(?:$|[\\/]))', given['--state']):
@@ -3080,7 +3035,6 @@ def main(argv=None):
             text = '\n'.join(removal_lines(vault, state))
             print(json.dumps({'status': 'manual', 'message': text}, indent=2)) if force_json else print_human(text)
             return 0
-        # Capture, Kapı and the web view have a small CLI of their own: no index or sync engine is loaded for them.
         own_command, own_args = argv[0] if argv else None, (['--json'] if force_json else []) + argv[1:]
         if own_command == 'yakala':
             import beyin_v3_yakala as yakala
@@ -3114,7 +3068,6 @@ def main(argv=None):
             parser.add_argument('--restore-changed', action='store_true',
                                 help='put changed Beyin files back to the installed text, keeping a copy of each')
             args = parser.parse_args(argv)
-            # Passed only when typed: an updater from before these options is called as before.
             repairs = {name: True for name in ('rebind_state', 'restore_changed') if getattr(args, name)}
             if args.command != 'update' and (args.check or args.plan or args.package or args.metadata_only or args.dismiss is not None
                                              or repairs):

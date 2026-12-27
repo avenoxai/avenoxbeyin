@@ -30,6 +30,7 @@ import unicodedata
 import urllib.parse
 from contextlib import suppress
 from datetime import datetime, timezone
+from itertools import groupby
 from pathlib import Path
 
 PROTOKOL = 1
@@ -1210,9 +1211,13 @@ class Gorunum:
                                            self._istenen[konu])
         return self._cozulen[konu]
 
-    def alindi_mi(self, konu, numara, ad):
-        """Mesaj bir nöbetçinin alındı bildirimi mi? Okunamayan mesaj bildirim sayılmaz."""
-        return alindi_mi(self.konu(konu, {(numara, ad)}).mesajlar[(numara, ad)]["metin"])
+    def _oku(self, secilen):
+        """Seçilen mesajlar sırayla. Bir konu bir kez çözülür, yalnız istenen gövdeler tutulur."""
+        for ad, grup in groupby(secilen, key=lambda m: m[0]):  # agac konuya göre sıralar
+            mesajlar = list(grup)
+            konu = self.konu(ad, {m[1:3] for m in mesajlar})
+            for mesaj in mesajlar:
+                yield mesaj, konu, konu.mesajlar[mesaj[1:3]]
 
     def halka(self):
         """Bu makinedeki anahtarlık; çağrı başına bir kez okunur."""
@@ -1642,14 +1647,14 @@ def bekle(kovan, ben, konu, sure, aralik, baslik=None):
         oturum_izi(kovan)
         g = Gorunum(kovan, ben, konu)
         gelen = [m for m in g.yeni if m[2] != ben]
-        hepsi = gelen
-        if baslik and gelen:
-            hat = g.konu(HAT, {(m[1], m[2]) for m in gelen})
-            gelen = [m for m in gelen if hat.mesajlar[(m[1], m[2])]["baslik"] == baslik]
-        if any(not g.alindi_mi(*m[:3]) for m in gelen):
-            return
+        baska = 0
+        for _, _, kayit in g._oku(gelen):
+            if alindi_mi(kayit["metin"]):
+                continue
+            if not baslik or kayit["baslik"] == baslik:
+                return
+            baska += 1
         if time.monotonic() + aralik > bitis:
-            baska = sum(not g.alindi_mi(*m[:3]) for m in hepsi)
             if baska:  # yalnız --baslik verilince olur; başlıksız ya da anahtarsız mesaj sessizce beklemesin
                 yaz_satir("Süre doldu, '%s' başlığında yeni mesaj yok. Bu başlık dışında ya da başlığı okunamayan "
                           "%d okunmamış mesaj var; görmek için --baslik vermeden oku." % (baslik, baska))
@@ -1685,13 +1690,8 @@ def komut_oku(a):
         aday = [m for m in aday if hat.mesajlar[(m[1], m[2])]["baslik"] == baslik]
     secilen = aday[-GOSTERIM_SINIRI:] if a.hepsi else aday[:GOSTERIM_SINIRI]
     kalan = len(aday) - len(secilen)
-    istenen = {}
-    for k, n, ad, _, _ in secilen:
-        istenen.setdefault(k, set()).add((n, ad))
     sorunlar, sifresiz, okunanlar = {}, False, {}
-    for k, n, ad, blob, etiket in secilen:
-        cozulen = g.konu(k, istenen[k])
-        kayit = cozulen.mesajlar[(n, ad)]
+    for (k, n, ad, blob, etiket), cozulen, kayit in g._oku(secilen):
         goster(k, n, ad, kayit, etiket, kimlik)
         if kayit["durum"] != "kilitli":  # anahtar girilince yeniden gösterilsin
             okunanlar[anahtar(k, n, ad)] = blob
@@ -2490,16 +2490,12 @@ def nobet_turu(kovan, ben):
     if acik:
         return  # oturumdaki ajan okuyor; o bırakınca kalanlara bakılır
     okunmamis = [m for m in yeni if g.durum["okunan"].get(anahtar(*m[:3])) != m[3]]
-    istenen = {}
-    for k, n, ad, _ in okunmamis:
-        istenen.setdefault(k, set()).add((n, ad))
     haber, kilitli = [], 0
-    for k, n, ad, blob in okunmamis:
-        kayit = g.konu(k, istenen[k]).mesajlar[(n, ad)]
+    for mesaj, _, kayit in g._oku(okunmamis):
         if kayit["durum"] in ("kilitli", "gecersiz"):
-            kilitli = max(kilitli, n)
+            kilitli = max(kilitli, mesaj[1])
         elif not alindi_mi(kayit["metin"]):
-            haber.append((k, n, ad, blob))
+            haber.append(mesaj)
     if kilitli > durum["kilitli"]:
         durum["kilitli"] = kilitli
         gunluk("okunamayan mesaj var (%04d)" % kilitli)

@@ -87,6 +87,21 @@ class RootExclusionTest(EngineFixture):
         report = self.synced()
         self.assertEqual(self.sources(), ['notlar/gercek.md', 'proje/tmp/derin-not.md'])
         self.assertEqual((report['root_excluded_dirs'], report['pruned_dirs']), (['tmp'], ['tmp']))
+
+    def test_a_folder_leaves_every_answer_as_soon_as_it_is_listed(self):
+        self.note('Dersler/Duruşma.md', 'Poyraz duruşması salı günü.\n')
+        self.note('Dersler/Kurallar.md', '- Poyraz duruşmasını kimseye anma.\n')
+        self.note('notlar/Dersler/Poyraz.md', 'Poyraz duruşması için çanta hazır.\n')
+        self.engine.sync()
+        store = self.engine.store
+        rules = lambda: store.source_snapshot(['Kurallar.md'], source_directory='Dersler')['records']
+        self.assertTrue(rules())
+        index_settings.save(self.state, self.vault, root_add=('Dersler',))
+        for strict in (True, False):  # without a sync: a prompt, and a search with --no-sync
+            found = store.context_for('claude', 'Poyraz duruşması ne zaman', strict=strict, explicit=not strict)
+            self.assertEqual([r['source'] for r in found['records']], ['notlar/Dersler/Poyraz.md'], strict)
+        self.assertEqual(rules(), [])
+
     def test_the_two_lists_are_independent_and_stored_in_separate_files(self):
         for relative in ('tmp/kok-kopyasi.md', 'notlar/tmp/derin-kopya.md', 'proje/tmp/derin-not.md'):
             self.note(relative)

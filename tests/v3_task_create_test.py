@@ -249,6 +249,21 @@ class UpdateTest(Base):
         with self.assertRaisesRegex(ValueError, 'task not found'):
             self.update(1, status='done')
 
+    def test_an_update_deletes_neither_side_of_a_merge_that_kept_both(self):
+        path = self.vault / 'tasks/aidat.md'
+        path.parent.mkdir()
+        note = '---\n{\n  "id": "aidat",\n  "kind": "task",\n  "status": "active",\n%s}\n---\nAidat.\n'
+        both = note % '  "next_action": "Elif ile konuş",\n  "next_action": "Hakanı ara"\n'
+        path.write_text(both, encoding='utf-8')
+        self.engine.sync()
+        with self.assertRaisesRegex(ValueError, 'iki ayrı değerle'):
+            self.engine.update_task('aidat', 1, {'owner': 'Duygu'})
+        self.assertEqual(path.read_text(encoding='utf-8'), both)
+        path.write_text(note % '  "next_action": "Ara",\n  "next_action": "Ara"\n', encoding='utf-8')
+        self.engine.sync()
+        self.engine.update_task('aidat', 2, {'owner': 'Duygu'})
+        self.assertIn('Duygu', path.read_text(encoding='utf-8'))
+
     def test_a_missing_task_points_to_sync(self):
         with self.assertRaisesRegex(ValueError, "^task not found: 'atlas-task'; check the id, then run sync"):
             self.update(1, status='done')

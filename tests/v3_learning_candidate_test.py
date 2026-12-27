@@ -104,6 +104,14 @@ class LedgerTest(LearningCase):
         self.assertEqual([row['id'] for row in resolved], [first['id'], second['id']])
         self.assertTrue(all('resolved_at' in row for row in resolved))
 
+    def test_a_session_list_decodes_only_rows_that_can_match_also_an_escaped_id(self):
+        other = '{"session":"earlier","status":"candidate"}\n'
+        self.ledger.write_text(other * 100 + r'{"session":"\u0074oday","status":"candidate"}', encoding='utf-8')
+        with patch.object(json, 'loads', wraps=json.loads) as loads:
+            rows = learning.list_candidates(self.state, 'today', include_cli_fallback=False)
+        self.assertEqual(rows, [{'session': 'today', 'status': 'candidate'}])
+        self.assertEqual(loads.call_count, 1)
+
     def test_an_empty_text_is_refused(self):
         with self.assertRaises(ValueError):
             self.stage('one', '   ')

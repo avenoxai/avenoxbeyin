@@ -45,6 +45,16 @@ class TermDictionaryTest(SearchCase):
         scores = [r['score'] for r in ranked]
         self.assertEqual(scores, sorted(scores, reverse=True))
 
+    def test_a_dictionary_serves_its_own_project_and_a_shared_one_serves_all(self):
+        for owner, found in (('dava', []), (None, ['shop'])):
+            with self.subTest(owner=owner):
+                self.setUp()
+                self.ingest('shop', 'Nergis kırtasiyeden zarflar alınacak.', 'notes/siparis.md', project='dukkan')
+                self.ingest('court', 'Nergis duruşmaya gelecek.', 'notes/dosya.md', project='dava')
+                self.dictionary('- müvekkil = Nergis\n', project=owner)
+                self.assertIn('court', self.ids('müvekkil', project='dava'))
+                self.assertEqual(self.ids('müvekkil', project='dukkan'), found)
+
     def test_private_dictionary_is_ignored(self):
         self.dictionary(visibility='private')
         self.assertNotIn('note', self.ids('login'))

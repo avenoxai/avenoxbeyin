@@ -101,7 +101,8 @@ class BoundaryTest(HygieneCase):
 
         for name in ('Plan.md', 'Plan 2.md', 'Bolum 3.md', 'eski.bak'):
             self.note(name)
-        self.assertEqual(hygiene.boundary(self.vault)['backup_artifacts'], ['Plan 2.md', 'eski.bak'])
+        # Plan 2.md is left to sync, which knows whether a copy is private.
+        self.assertEqual(hygiene.boundary(self.vault)['backup_artifacts'], ['eski.bak'])
 
 
 class HygieneTest(HygieneCase):

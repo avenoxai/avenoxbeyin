@@ -294,7 +294,7 @@ class SummaryTest(CompanionCase):
                 self.assertEqual(self.count(text), expected)
 
     def test_rules_are_counted_without_frontmatter_comments_and_examples(self):
-        body = '# Kurallar\n\n- bir\n  - alt madde\n\n```md\n- ornek\n1. ornek\n```\n1. iki\n'
+        body = '# Kurallar\n\n- bir\n  - alt madde\n- %% eski %%\n- <!-- eski -->\n\n```md\n- ornek\n1. ornek\n```\n1. iki\n'
         front = '---\ntags:\n- companion\n- kurallar\naliases:\n- kural\n---\n'
         examples = ('- ```sh\n  - ornek\n  ```', '- komut\n  ```\n  - ornek\n  ```', '- komut\n  ```\n  ls',
                     '10. komut\n    ~~~\n    - ornek\n    ~~~', '- komut\n\t```\n\t- ornek\n\t```')

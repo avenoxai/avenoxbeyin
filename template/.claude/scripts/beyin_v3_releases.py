@@ -25,7 +25,7 @@ if __name__ == '__main__' and sys.path and not getattr(sys.flags, 'safe_path', F
     else:
         sys.path.append(_folder)
     del _guarded, _folder, _first
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, suppress
 import hashlib
 import json
 import math
@@ -34,7 +34,6 @@ from pathlib import Path
 import re
 import sqlite3
 import subprocess
-import sys
 import threading
 import time
 sys.dont_write_bytecode = True
@@ -51,9 +50,8 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
         return lambda read: read
 
 OFFICIAL = 'https://api.github.com/repos/avenoxai/avenoxbeyin/releases/latest'
-# Exact official repository slugs. A GitHub rename (avenoxai/avenoxbeyin -> avenoxai/beyin)
-# keeps the old API URL working through a redirect, but the API then reports asset URLs under
-# the new name. Both names are accepted, nothing broader: the old name must never be recreated.
+# Exact repository names before and after the rename: the old API URL redirects, but asset URLs come under
+# the new name. Nothing broader; the old name must never be recreated.
 OFFICIAL_WEBS = tuple('https://github.com/' + slug + '/releases/' for slug in ('avenoxai/avenoxbeyin', 'avenoxai/beyin'))
 MAX_PACKAGE = 32 * 1024 * 1024
 DAY = 86400
@@ -82,11 +80,9 @@ def safe_url(url):
 
 
 def __getattr__(name):
-    """`urllib` and OfficialRedirect on first use: the HTTP client takes 14 ms to import, and a session
-    start only reads what an earlier check saved."""
+    """Keep the HTTP client (14 ms to import) off the session start path."""
     if name not in ('urllib', 'OfficialRedirect'):
         raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
-    import urllib.error
     import urllib.request
 
     class OfficialRedirect(urllib.request.HTTPRedirectHandler):
@@ -117,14 +113,13 @@ def request_bytes(url, limit, etag=None):
             if exc.code == 304:
                 return None, exc.headers
             retry = 0
-            try:
-                retry = max(float(exc.headers.get('Retry-After', 0)),
+            with suppress(ValueError, TypeError):
+                delay = max(float(exc.headers.get('Retry-After', 0)),
                             float(exc.headers.get('X-RateLimit-Reset', 0)) - time.time())
-                if not math.isfinite(retry): retry = 0
-            except (ValueError, TypeError):
-                pass
+                if math.isfinite(delay):
+                    retry = delay
             raise ReleaseError('http_' + str(exc.code), max(0, retry)) from None
-    except (OSError, urllib.error.URLError):
+    except OSError:
         raise ReleaseError('network_unavailable') from None
 
 
@@ -137,19 +132,26 @@ def release_metadata(release):
     expected = 'beyin-v3-' + v + '.zip'
     assets = release.get('assets', [])
     if not isinstance(assets, list): raise ReleaseError('invalid_assets')
-    matches = [a for a in assets if isinstance(a, dict) and a.get('name') == expected]
+    matches, checksum = [], []
+    for item in assets:
+        if not isinstance(item, dict):
+            continue
+        name = item.get('name')
+        if name == expected:
+            matches.append(item)
+        elif name == expected + '.sha256':
+            checksum.append(item)
     if len(matches) != 1: raise ReleaseError('missing_package')
     asset = matches[0]
-    web = next((base for base in OFFICIAL_WEBS if asset.get('browser_download_url') == base + 'download/' + tag + '/' + expected), None)
+    url = asset.get('browser_download_url')
+    web = next((base for base in OFFICIAL_WEBS if url == base + 'download/' + tag + '/' + expected), None)
     if asset.get('state') != 'uploaded' or web is None:
         raise ReleaseError('invalid_asset')
-    url = web + 'download/' + tag + '/' + expected
     size = asset.get('size')
     if type(size) is not int or not 0 < size <= MAX_PACKAGE: raise ReleaseError('invalid_asset_size')
     digest = asset.get('digest')
     if digest is not None and not (isinstance(digest, str) and re.fullmatch(r'sha256:[a-f0-9]{64}', digest)):
         raise ReleaseError('invalid_asset_digest')
-    checksum = [a for a in assets if isinstance(a, dict) and a.get('name') == expected + '.sha256']
     checksum_url = None
     if checksum:
         checksum_url = url + '.sha256'
@@ -214,17 +216,13 @@ def check(vault, state=None):
 
 def read_json(path):
     with about(path):
-        return _read_json(path)
-
-
-def _read_json(path):
-    path = Path(path)
-    if path.is_symlink(): raise ReleaseError('unsafe_state_file')
-    if not path.exists(): return None
-    with path.open('rb') as stream:
-        data = stream.read(16385)
-    if len(data) > 16384: raise ReleaseError('invalid_state_file')
-    return json.loads(data)
+        path = Path(path)
+        if path.is_symlink(): raise ReleaseError('unsafe_state_file')
+        if not path.exists(): return None
+        with path.open('rb') as stream:
+            data = stream.read(16385)
+        if len(data) > 16384: raise ReleaseError('invalid_state_file')
+        return json.loads(data)
 
 
 def atomic_json(path, value):
@@ -276,14 +274,9 @@ def cache(state):
 
 
 def predates_install(vault, value, now, key='checked_at'):
-    """A cached latest older than the installed version, checked before that version was stamped.
+    """Discard an older 'latest' only if checked before install (#188). Attempts still have backoff.
 
-    An update or rollback run by an older updater leaves the cache it found (#188): the cached
-    latest then describes the release before the update, and the installed version reads as
-    ahead of it until the cache expires. Only that case is set aside; a dev install ahead of a
-    check made after it, and every other status, keep the cache. A stamp dated in the future
-    (clock skew, a synced vault) never counts, so a refresh always settles it. The worker gate
-    asks with key='attempted_at': one attempt per install, an offline failure keeps its backoff.
+    A stamp in the future (clock skew, a synced vault) never counts, so a refresh always settles it.
     """
     try:
         release = value.get('release')
@@ -319,15 +312,11 @@ def coordination(state):
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = state / 'release-notices.sqlite3'
     if path.is_symlink(): raise ReleaseError('unsafe_state_file')
-    db = sqlite3.connect(path, timeout=0.1)
-    try:
-        with db:
-            db.execute('CREATE TABLE IF NOT EXISTS claims (name TEXT PRIMARY KEY, at REAL)')
-            db.execute('CREATE TABLE IF NOT EXISTS notices (vault TEXT, version TEXT, PRIMARY KEY(vault,version))')
-            db.execute('CREATE TABLE IF NOT EXISTS reminders (vault TEXT, version TEXT, shown_at REAL, PRIMARY KEY(vault,version))')
-            yield db
-    finally:
-        db.close()
+    with closing(sqlite3.connect(path, timeout=0.1)) as db, db:
+        db.execute('CREATE TABLE IF NOT EXISTS claims (name TEXT PRIMARY KEY, at REAL)')
+        db.execute('CREATE TABLE IF NOT EXISTS notices (vault TEXT, version TEXT, PRIMARY KEY(vault,version))')
+        db.execute('CREATE TABLE IF NOT EXISTS reminders (vault TEXT, version TEXT, shown_at REAL, PRIMARY KEY(vault,version))')
+        yield db
 
 
 def claim_worker(state, now=None, vault=None):
@@ -352,6 +341,7 @@ def claim_worker(state, now=None, vault=None):
 
 def refresh(state, now=None):
     now = time.time() if now is None else now
+    previous = {}
     try:
         if not preferences(state)['effective']: return
         previous = cache(state)
@@ -362,7 +352,6 @@ def refresh(state, now=None):
         value = {'schema': 1, 'checked_at': now, 'attempted_at': now, 'next_check_at': now + DAY,
                  'etag': etag, 'release': metadata, 'failures': 0}
     except ReleaseError as exc:
-        previous = locals().get('previous', {})
         failures = min(previous.get('failures', 0) + 1, 3)
         value = dict(previous, schema=1, failures=failures, attempted_at=now,
                      next_check_at=now + max((3600, 21600, DAY)[failures - 1], exc.retry_after),
@@ -407,7 +396,8 @@ def notification(vault, state, now=None):
 
 def session_start(vault, state):
     """No network on the hook path; an independent short-lived process handles discovery."""
-    try:
+    text = ''
+    with suppress(Exception):
         text = notification(vault, state)
         if os.environ.get('BEYIN_V3_NO_SPAWN') != '1' and claim_worker(state, vault=vault):
             options = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL,
@@ -415,9 +405,7 @@ def session_start(vault, state):
             if os.name == 'nt': options['creationflags'] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
             else: options['start_new_session'] = True
             subprocess.Popen([sys.executable, '-B', str(Path(__file__).resolve()), '--worker', str(state)], **options)
-        return text
-    except Exception:
-        return locals().get('text', '')
+    return text
 
 
 if __name__ == '__main__':

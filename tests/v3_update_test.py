@@ -404,6 +404,15 @@ class OfflineUpdateTest(InstalledUpdate):
             self.assertTrue(stamp.is_symlink())
             self.assertEqual(stamp.read_bytes(), b'3.0.0\n')
 
+
+    def test_a_package_of_the_installed_version_is_not_tried_out(self):
+        same = build_package(self.base / 'same.zip', self.version(), self.env)
+        with patch.object(self.module, '_preflight', side_effect=AssertionError('tried out')):
+            self.assertEqual(self.update(same)['status'], 'noop')
+            for options in ({'check': True}, {'restore_changed': True}):
+                with self.assertRaisesRegex(AssertionError, 'tried out'):
+                    self.update(same, **options)
+
     def update_that_brought_the_index(self, knows=False):
         """An installed update and its passage index; knows: the release before it had one too.
         The update runs for the first caller; the next ones get the whole folder as it left it."""

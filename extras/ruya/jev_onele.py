@@ -1,39 +1,5 @@
-"""Rüya için isteğe bağlı Jev ön elemesi (varsayılan kapalı, yalnız ölçüm).
-
-Kullanıcının her mesajına Jev'e tek bir Noul sorusu sorar: bu mesaj düzeltme, karar, kalıcı
-tercih ya da yeni bir olgu mu? Rüya akışını değiştirmez, yalnız sonuç dosyası yazar. Rüya
-bitince `--olc` ile ajanın önerilerinin dayandığı mesajların kaçını Jev'in işaretlediği ölçülür.
-Yakalama yüksekse ileride ajan yalnız işaretli mesajları okuyabilir ve özet küçülür.
-
-Gönderim iki adımdır ve kullanıcı arada gidecek metni görür. İkisi de ozet.py'nin yazdırdığı
-özet yolunu alır ve dosyalarını o koşunun klasörüne yazar; böylece `ozet.py --kapat` onları da
-siler ve önizleme özetle tam olarak aynı kapsamı (aynı proje, aynı başlangıç) okur.
-
-1. `--onizle`: ağa çıkmaz, anahtar istemez. Gidecek her isteğin metnini `jev-onizleme.jsonl`
-   dosyasına yazar ve yolunu yazdırır. Metin, özet oluşturulurken özette görünen metindir (kasanın
-   çekirdek sır filtresinden ve ozet.py'nin ek maskesinden geçmiş): kullanıcı mesajının
-   `--mesaj-sinir` ile kesilmiş hali (en çok 1500 karakter) ve önceki asistan cevabının özette
-   görünen kısmının son 300 karakteri. `--cevap-sinir 0` ise önceki cevap boş gider; özette
-   görünmeyen metin Jev'e gitmez.
-   Karar kesilmemiş metne göre verilir: sır filtresine takılan mesaj gitmez, takılan cevap önceki
-   cevap olarak boş gider. Kullanıcı bu dosyayı okur, istemediği satırı silebilir. Paketin eski bir
-   sürümüyle alınmış anlık görüntü kabul edilmez.
-2. `--gonder`: yalnız önizleme dosyasındaki satırları gönderir; sonucu `jev-sonuc.jsonl` dosyasına
-   yazar. Dökümü yeniden okumaz. Sır filtresine takılan satır (önizleme elle düzenlenmiş olabilir)
-   gönderilmez, sayısı `gizli_atlanan` olarak yazdırılır. Sonuç dosyası varsa durur; ağ hatasından
-   sonra yeniden denemek için `--yeniden` verilir.
-
-Anahtar: `TYPESAFE_API_KEY` ortam değişkeni (docs/v3/JEV.md ile aynı kural). Adres:
-`TYPESAFE_BASE_URL`, yoksa https://api.typesafe.ai. Gönderim çekirdek Jev istemcisinin kurallarına
-uyar: `BEYIN_JEV_DISABLE=1` ya da state klasöründeki `jev.disabled` gönderimi durdurur; adres https
-ya da yalnız bu makinedeki http olabilir; yönlendirme izlenmez. Kasanın çekirdek motoru
-(`.claude/scripts`) bulunamazsa gönderim yapılmaz.
-
-Kullanım:
-  python3 -I jev_onele.py --onizle <özet yolu>
-  python3 -I jev_onele.py --gonder <özet yolu> [--yeniden]
-  python3 -I jev_onele.py --olc <sonuc.jsonl> --rapor <Ruya/tarih.md> [--esik 0.3]
-"""
+"""Rüya özetinin isteğe bağlı Jev ölçümü. Kullanım ve kapsam README.md içinde.
+--onizle yereldir. Yalnız --gonder, gözden geçirilen satırları Jev'e yollar."""
 import argparse
 import importlib.util
 import json

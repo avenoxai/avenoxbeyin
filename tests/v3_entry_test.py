@@ -132,6 +132,15 @@ class EntryFormattingTest(unittest.TestCase):
         for command, result, expected in cases:
             with self.subTest(command=command, expected=expected):
                 self.assertIn(expected, entry.human_result(result, command))
+    def test_a_removed_bridge_is_not_a_removed_beyin(self):
+        entry = load_entry()
+        text = entry.human_result({'status': 'uninstalled', 'harness': 'codex', 'hook_file': '/ev/.codex/hooks.json',
+                                   'removed_count': 2, 'gemini_md_manual_cleanup': '/ev/GEMINI.md'}, 'bridge')
+        self.assertIn('Global köprü kaldırıldı (codex)', text)
+        self.assertIn('GEMINI.md elle temizlenmeli', text)
+        self.assertNotIn('bu klasörden', text)
+        self.assertIn('Beyin bu klasörden kaldırıldı', entry.human_result({'status': 'uninstalled'}, 'rollback'))
+
     def test_trust_review_names_only_the_clients_whose_hooks_changed(self):
         entry = load_entry()
         updated = {'status': 'updated', 'from_version': '3.10.0', 'version': '3.11.0', 'trust_review_required': True}

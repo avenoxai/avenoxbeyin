@@ -121,98 +121,74 @@ python -I -B -X utf8 ruya.py monthly --enable --input secim.json --project P --s
 
 Test için üst klasörden `python -I -B -X utf8 -m unittest discover -s ruya` çalıştırın.
 
-
 ## Önceki özet aracının kullanımı
 
-### İlk sürüm
+`ozet.py` tek bir Claude Code projesi için yerel özet çıkarır. Model çağırmaz.
+Listeden proje adını seçin. `KASA` yerine kasanın tam yolunu yazın. Adın başındaki eksi işareti için `--proje=AD` yazın.
 
-Onaylı hafıza bakımı. Ajan, son koşudan bu yana açılan oturumların dökümlerini kasayla
-karşılaştırır ve tek bir inceleme notunda öneriler yazar:
+~~~text
+python3 -I -B ozet.py --listele
+python3 -I -B ozet.py --proje=AD --ruya "KASA/📥 000-Inbox/Ruya"
+~~~
 
-- aynı düzeltmenin iki ayrı oturumda tekrarı (kural adayı),
-- sonraki bir oturumla çelişen eski bilgi,
-- birleştirilecek ya da kullanıcının kelimeleriyle zenginleştirilecek notlar,
-- dökümde kalıp kasaya hiç girmemiş öğrenim ve kararlar,
-- projeler arası bağlantılar,
-- durum dosyalarında açık kalıp Threads'e hiç taşınmamış işler.
+İlk çalıştırmada son yedi gün okunur. Başlangıcı değiştirmek için örneğin
+`--since 2026-11-01T00:00+01:00` ekleyin. Sonraki çalıştırmalar projenin kendi izinden başlar.
+Yalnız kullanıcının yazdıkları ve asistanın metin yanıtları alınır. Araç, kanca ve alt ajan
+çıktıları atlanır. Bağlantılı proje klasörü açılmaz. Atlanan bağlantılı dökümlerin sayısını
+`atlanan_baglanti` gösterir. `[kaydetme]` veya `[nosave]` yazdığınız mesaj ve yanıtı
+özete ve haftalık incelemeye girmez. Metin çekirdek sır filtresinden ve ek maskeden geçer.
+Çekirdek yoksa yalnız ek maske çalışır ve Jev kullanılamaz.
 
-Her öneri alıntı, oturum kimliği ve mutlak zamanla gelir. Kullanıcı kabul etmeden hiçbir not
-değişmez, hiçbir şey silinmez.
+Özetin yazdırılan tam yolunu aşağıda `OZET` yerine kullanın. Yalnız size açık geçici
+klasörde özet ve bu çalıştırmayı tanıtan `.ruya-kosu` bulunur. Projede yeni mesaj varsa
+Ruya klasöründe tarihli bir inceleme notu açılır. Aynı gün tekrar çalıştırırsanız yeni
+dosya `-2`, `-3` gibi bir ek alır. Ruya klasörü bağlantı olamaz.
 
-Fikir, Anthropic'in [The components of agent memory](https://www.anthropic.com/research/components-of-agent-memory)
-yazısındaki "dreaming" bölümünden geliyor: ajan boşta kalan zamanda dökümlere bakıp notlarını sınar,
-düzeltir ve yeni notlar çıkarır. Yazı iki riski de söylüyor: yanlış bir not her oturuma taşınabilir
-ve bakım hesaplama ister. Bu paket ilk riske onay adımıyla, ikincisine elle başlatmayla cevap verir.
+### İsteğe bağlı Jev ölçümü
 
-## İçindekiler
+Jev yalnız ölçer. Önizleme yereldir ve dökümü yeniden okumaz. Özetten görünen her kullanıcı
+mesajının en çok 1500 karakterini ve önceki görünür yanıtın son 300 karakterini içerir.
+Özeti alırken `--mesaj-sinir` ile mesaj uzunluğunu seçebilir, `--cevap-sinir 0` ile yanıtı
+dışarıda bırakabilirsiniz. Filtreye takılan mesaj atlanır ve böyle bir yanıtın yeri boş kalır.
 
-- `SKILL.md`: haftalık akış, ajan görevi ve aylık stratejik rüya.
-- `ozet.py`: Claude Code dökümlerinden modelsiz özet. Yalnız kullanıcı mesajı ve asistan metni;
-  araç çıktısı, hook metni ve alt ajan dökümü atlanır. `[kaydetme]` ya da `[nosave]` yazdığın mesaj ve ona
-  verilen cevap özete de haftalık incelemeye de girmez. Gizli değerler kasanın çekirdek sır filtresiyle
-  (çekirdeğin kayıtta ve gönderimde kullandığı filtre), ardından paketin ek maskesiyle gizlenir.
-- `jev_onele.py`: isteğe bağlı Jev ön elemesi. Varsayılan kapalı; yalnız ölçer, rüyayı değiştirmez.
+~~~text
+python3 -I -B jev_onele.py --onizle OZET
+~~~
 
-## Ne okunur, nereye yazılır, ne zaman silinir
+[Jev gizlilik bölümünü](https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/JEV.md)
+ve `jev-onizleme.jsonl` dosyasını okuyun. Göndermek istemediğiniz satırları silin.
+Filtre her hassas bilgiyi tanıyamaz. Yalnız kalan satırları paylaşmayı seçerseniz
+`TYPESAFE_API_KEY` ile şu komutu çalıştırın.
 
-- **Okunan:** yalnız senin seçtiğin tek proje klasörü (`~/.claude/projects/<ad>/`). Varsayılan tarama
-  yoktur; `ozet.py --listele` adları gösterir, hiçbirini okumaz. Proje klasörü bir bağlantıysa
-  reddedilir. Klasördeki bağlantı ya da Windows reparse noktası olan dökümler okunmaz, sayısı
-  çıktıda `atlanan_baglanti` olarak görünür. Alt ajan dökümleri (alt klasörler) okunmaz.
-- **Nereden başlar:** her proje için rüyaya dahil olan en son oturum ve ondan alınan son mesajın
-  zamanı `📥 000-Inbox/Ruya/durum/` altında, her proje için ayrı bir dosyada tutulur; ortak
-  durum dosyası yoktur, iki proje aynı anda kapansa da birbirinin izine dokunmaz. Sonraki koşu yalnız bu zamandan sonraki
-  mesajları alır. İki projeyi art arda işlersen izleri birbirini etkilemez. İz yalnız koşunun son
-  adımındaki `--kapat` ile ilerler; yarım kalan ya da vazgeçilen koşu izi değiştirmez.
-- **Geçici özet:** sistemin geçici klasöründe yeni bir `ruya-xxxx/` klasörü. Klasör ve dosyalar
-  yalnız sana açıktır (0700 ve 0600). İçinde özet, bu koşuyu tanıtan `.ruya-kosu` işaret dosyası ve
-  Jev açıksa önizleme ile sonuç dosyası durur. Komut tam yolu yazdırır, skill bu yolu sana söyler.
-- **Silme:** `ozet.py --kapat <yol>` (ya da vazgeçince `--temizle <yol>`) yalnız bu dört dosyayı
-  siler, sonra boş klasörü kaldırır. İşaret dosyası olmayan bir klasöre dokunmaz. Klasörde başka bir
-  dosya varsa ona dokunmaz, klasörü bırakır, kalan dosyaları listeler ve hata koduyla döner.
-  Klasör, işaret dosyasına yazılan kimliğiyle (cihaz ve inode) doğrulanır; işaret başka bir
-  klasöre kopyalanmışsa hiçbir şey silinmez. Vazgeçmede inceleme notu korunur.
-  Aynı proje için kapanışlar, iz dosyasının yanındaki kalıcı `.lock` dosyası üzerinde sıraya girer.
-- **Kasaya yazılan:** Ruya klasörü bir bağlantıysa reddedilir. Yalnız `📥 000-Inbox/Ruya/` altında inceleme notu (`<tarih>-<proje>.md`, yalnız
-  yoksa açılır; aynı gün ikinci koşu `-2` ekli yeni not alır), `durum/` altındaki iz dosyaları ve skill'in tuttuğu
-  `Durum.md` ile `Reddedilenler.md`. Kabul ettiğin öneriler ayrıca kendi notlarına işlenir. Betikler
-  Python önbelleği (`__pycache__`) yazmaz.
-- **Jev'e giden (yalnız açarsan):** İşaret dosyası özet oluşturulurken görünen maskeli mesajların
-  önizleme satırlarını içerir ve koşu temizlenirken silinir. Önizleme dökümleri yeniden okumaz; önce `--onizle` özetle aynı kapsamdaki gidecek metni koşu
-  klasörüne yazar ve ağa çıkmaz. Dosyayı okursun, istemediğin satırı silersin. `--gonder` yalnız o
-  dosyadaki satırları yollar.
+~~~text
+python3 -I -B jev_onele.py --gonder OZET
+~~~
 
-## Kurulum
+Gönderimden önce her satır tekrar taranır. Eski veya eksik filtreyle alınmış özeti
+yeniden oluşturun. Kasanın `.beyin-runtime.json` dosyası okunamıyorsa gönderim durur.
+`BEYIN_JEV_DISABLE=1` veya state klasöründeki `jev.disabled` da gönderimi durdurur.
+`TYPESAFE_BASE_URL` için HTTPS ya da yalnız bu makinedeki HTTP kullanılabilir.
+Yönlendirmeler izlenmez. Sonuç dosyası varsa üzerine yazmak için `--yeniden` gerekir.
 
-Bu paket çekirdek kurulumun parçası değildir, kurucu onu kendiliğinden getirmez. Vault klasöründe:
+Kapatmadan önce raporunuzdaki `(oturum8, YYYY-MM-DD HH:MM)` dayanaklarını sonuçla karşılaştırabilirsiniz.
 
-```text
-python3 beyin.py skill-import --source /yol/avenoxbeyin/extras/ruya
-```
+~~~text
+python3 -I -B jev_onele.py --olc SONUC --rapor RAPOR --esik 0.3
+~~~
 
-Sonra ajanına **"rüyaya başla"** de. Bir projenin ilk koşusu son 7 güne bakar.
+### Kapatma veya vazgeçme
 
-## Bilmen gerekenler
-
-- Hook ile tetiklenmez. Yalnız sen istediğinde ya da kendi kurduğun hatırlatmayla başlar.
-- Maliyet özetin boyutuyla büyür. Saha ölçümünde 31 oturumluk bir hafta 268 bin karakterlik özet
-  verdi ve ajan yaklaşık 270 bin token harcadı. Özet 300 bin karakteri aşarsa skill önce sorar.
-- `ozet.py` şimdilik yalnız Claude Code dökümlerini okur. Diğer istemciler için girdi olarak
-  `chat-trace` kayıtları düşünülebilir; henüz yazılmadı.
-- Jev ön elemesi `TYPESAFE_API_KEY` ister ve onayladığın önizlemedeki mesajları Jev'e gönderir (en
-  çok 1500 karakter, çekirdek sır filtresinden geçmiş). Gönderimden hemen önce her satır yeniden
-  taranır; sır filtresine takılan satır gönderilmez, filtreye takılan bir cevap da önceki cevap
-  olarak gitmez. Paketin eski bir sürümüyle ya da kasanın çekirdek motoru ve state klasörü
-  bulunamadan alınmış özetin önizlemesi ve gönderimi yapılmaz; motor yerindeyken yeni bir özet oluştur. Çekirdek Jev istemcisinin kuralları burada da
-  geçerlidir: `BEYIN_JEV_DISABLE=1` ya da state klasöründeki `jev.disabled` gönderimi durdurur,
-  `TYPESAFE_BASE_URL` yalnız https ya da bu makinedeki http olabilir, yönlendirme izlenmez. Kasanın
-  çekirdek motoru bulunamazsa gönderim yapılmaz. State klasörü kasanın `.beyin-runtime.json` dosyasından
-  beyin.py'nin okuduğu gibi okunur (BOM'lu dosya da); dosya var ama okunamıyorsa varsayılan state
-  tahmin edilmez, gönderim yapılmaz. Örüntü taraması garanti değildir; önizlemeyi oku.
-  Açmadan önce [JEV.md](https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/JEV.md) gizlilik bölümünü oku.
-- Paket içe aktarıldıktan sonra senindir. Güncelleme onu ezmez.
+Bitirdiğinizde `python3 -I -B ozet.py --kapat OZET` projenin `durum/` altındaki izini ilerletir.
+Aynı proje için kapanışlar `.lock` dosyasıyla sıraya girer. Vazgeçerseniz
+`python3 -I -B ozet.py --temizle OZET` izi değiştirmez. İki komut da inceleme notunu korur.
+Yalnız doğrulanmış geçici klasördeki özet, işaret, Jev önizlemesi ve sonuç dosyası silinir.
+Başka dosya varsa klasör korunur ve kalan dosyalar bildirilir.
 
 ## Saha ölçümü
+
+İlk sürüm, [Anthropic’in yazısında](https://www.anthropic.com/research/components-of-agent-memory)
+anlatılan oturum sonrası incelemeden esinlendi. Ajan önerileri alıntı, oturum ve zamanla
+birlikte yazdı. Notların değişmesi için kullanıcı onayı gerekiyordu.
 
 Tek kasa, Claude Code, 3.15.0:
 

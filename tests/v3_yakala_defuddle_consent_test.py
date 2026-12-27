@@ -159,18 +159,14 @@ class DefuddleConsentTest(YakalaCase):
                 f'print(y._prompt_defuddle_approval(Path({str(self.state)!r})))')
         for pending in (b'', b'y', b'yes\n'):
             with self.subTest(pending=pending):
-                child = subprocess.Popen([sys.executable, '-c', code], stdin=subprocess.PIPE,
-                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=inherited_env())
-                try:
-                    if pending:
-                        child.stdin.write(pending)
-                        child.stdin.flush()
-                    child.wait(timeout=5)  # stdin deliberately remains OPEN, unlike communicate(input=...)
-                    self.assertEqual((child.returncode, child.stdout.read().decode().strip()), (0, 'False'))
-                finally:
-                    if child.poll() is None:
-                        child.kill()
-                        child.wait(timeout=5)
-                    for stream in (child.stdin, child.stdout, child.stderr):
-                        stream.close()
+                read, write = os.pipe()
+                with os.fdopen(read, 'rb') as stdin:
+                    with os.fdopen(write, 'wb') as writer:
+                        # Queue input before launch and keep the pipe open until the child exits.
+                        writer.write(pending)
+                        writer.flush()
+                        result = subprocess.run([sys.executable, '-c', code], stdin=stdin, capture_output=True,
+                                                env=inherited_env(), timeout=5)
+                    self.assertEqual((result.returncode, result.stdout.strip()), (0, b'False'), result.stderr)
+                    self.assertEqual(stdin.read(), pending)
         self.assertFalse(self.path.exists())

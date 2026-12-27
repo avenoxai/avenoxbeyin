@@ -221,7 +221,7 @@ class ContextRefreshTest(unittest.TestCase):
         self.ok('sync')
         checkout = self.root / 'read-only checkout'
         for name in ('scripts/beyin_v3.py', *('template/.claude/scripts/beyin_v3' + part + '.py' for part in (
-                '', '_search', '_passage', '_evidence', '_files', '_index', '_source_paths'))):
+                '', '_search', '_passage', '_evidence', '_files', '_index', '_companion', '_source_paths'))):
             target = checkout / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, target)

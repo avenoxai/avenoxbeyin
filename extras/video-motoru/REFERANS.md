@@ -1,83 +1,40 @@
-# Referanstan öğrenme (ajan için)
+# Örnek videodan öğrenme
 
-Kullanıcı beğendiği bir videoyu gösterip "böyle olsun" ya da "bundan öğren" dediğinde bu sayfayı
-izle. Amaç videoyu kopyalamak değil, onu iyi yapan mekanizmaları adlandırıp deftere geçirmek.
-Sonuç `Referanslar.md` içine yazılır ve sonraki her videoda okunur.
+Kullanıcıya videoda neyi beğendiğini sor. [Referanslar.md](sablonlar/Referanslar.md)
+içine kendi sözleriyle yaz. Genelini beğendiyse incelemeyi daraltma.
+Verdiği dosyayı kullan. Bağlantı verdiyse araç kurmadan ve indirmeden önce izin al.
+Videoyu kasa dışındaki iş kökünde kısa, nötr bir adla sakla (`referanslar/sakin-anlatim-1/`).
 
-## 1. Kaynağı al
+## Kareleri incele
 
-- Kullanıcı dosya verdiyse onu kullan. Bağlantı verdiyse indirmeden önce sor: indirme aracı
-  kurmak ve dosyayı diske yazmak kullanıcının onayını ister.
-- Video dosyası vault'a girmez. İş klasörü kökünde `referanslar/<kaynak-adi>/` altına koy.
-  Klasöre kısa ve nötr bir ad ver (`referanslar/sakin-anlatim-1/` gibi).
-- Kullanıcıya tek soru sor: bu videoda neyi beğeniyor? Cevabı kendi sözleriyle `Referanslar.md`
-  içine yaz. Cevap "bilmiyorum, genel hali" ise bunu da yaz ve analizi dar tutma.
-
-## 2. Videoya bak
-
-Dökümden tahmin yürütme, karelere bak. Önce genel bakış şeridi:
+Dökümle yetinme. İlk komut her on saniyeden bir kare alıp yirmilik sayfalara dizer.
+İkincisi kesim anlarını `kesimler.txt` içine `pts_time` olarak yazar.
+Üçüncüsüyle ilgilendiğin anların karelerini al.
 
 ```text
 ffmpeg -i kaynak.mp4 -vf "fps=1/10,scale=320:-1,tile=5x4" serit-%02d.jpg
-```
-
-Bu her on saniyeden bir kare alıp yirmilik sayfalara dizer. Kesim yerlerini bulmak için:
-
-```text
 ffmpeg -i kaynak.mp4 -vf "select='gt(scene,0.3)',showinfo" -f null - 2> kesimler.txt
-```
-
-`kesimler.txt` içindeki `pts_time` değerleri kesim anlarıdır. Bir mekanizmayı yakından görmek
-için o andan birkaç kare al:
-
-```text
 ffmpeg -ss 00:01:23 -i kaynak.mp4 -frames:v 1 -vf scale=640:-1 kare-0123.jpg
 ```
 
-Ses önemliyse konuşmanın dökümünü çıkar (`npx hyperframes transcribe`) ve müziğin, efektlerin
-nerede girip çıktığını not et.
+- İlk on saniyeye, kesim sıklığına, yazı süre ve boyutlarına, renk sayısına, geçişlere,
+  yakınlaştırmalara, boşluklara ve kapanışa bak. Ses önemliyse `npx hyperframes transcribe`
+  ile döküm al. Müzik ve efektlerin giriş çıkışlarını konuşmayla karşılaştır.
+- Her bulguya zaman aralığı, ölçü, izleyiciye etkisi ve markana nasıl uyarlanacağını yaz.
+  Örneğin "Her rakam ortada 1,5 saniye kalıyor, altında bir satır açıklama var."
+- Her bulgunun karesini defter yanında `referans-kareleri/<kaynak-adi>/` içine koy
+  (JPEG, en çok 640 piksel genişlik). Açıp doğru anı gösterdiğini denetle.
+  Kareler özel çalışma notudur. Paylaşma ve yayınlama.
 
-## 3. Mekanizmaları adlandır
+## Onay al
 
-Her bulgu tek bir mekanizmadır ve dört şey taşır:
+Bulguları kısa liste halinde göster, hangilerinin alınacağını sor. `Marka.md` ile
+çelişenleri ayrıca sor. Her kararın yerini veya ret nedenini `Referanslar.md` içine
+yaz. Sonraki her videoda bu kayıtlara bak.
 
-| Alan | İçerik |
-| --- | --- |
-| Zaman | Videoda nerede (`01:23-01:31`) |
-| Ne oluyor | Gördüğün şey, ölçüyle: kaç saniye, ekranın neresinde, kaç öğe |
-| Neden çalışıyor | İzleyicide ne yapıyor |
-| Bizde nasıl | Kendi markamızla nasıl uygulanır, hangi sahne türüne denk gelir |
+- Onaylanan genel kuralı `Marka.md` içine ekle.
+- Sahneye özgü kuralı `Sahne-Envanteri.md` içine "referans" notuyla yaz.
+- Denenecekleri `Acik-Isler.md` içine taşı. Reddedileni "alınmadı" diye işaretle.
 
-Bakılacak yerler: açılışın ilk on saniyesi, kesim sıklığı, yazının ekranda kalma süresi ve
-boyutu, renk sayısı, geçiş türleri, yakınlaştırmalar, müziğin ve efektlerin konuşmayla ilişkisi,
-boş bırakılan yerler, kapanış.
-
-"Güzel görünüyor" bir bulgu değildir. "Her rakam tek başına, ekranın ortasında, 1,5 saniye
-kalıyor ve altında tek satır açıklama var" bir bulgudur.
-
-## 4. Kareyi sakla
-
-Her mekanizmanın yanında onu gösteren kare durur, yoksa üç ay sonra not anlaşılmaz. Kareleri
-küçült (en çok 640 piksel genişlik, JPEG) ve defterin yanındaki `referans-kareleri/<kaynak-adi>/`
-klasörüne koy. Küçük kareler vault'ta durabilir, video durmaz. Kareyi yazdıktan sonra aç ve
-anlattığın anı gerçekten gösterdiğini kontrol et.
-
-## 5. Kullanıcıya göster, sonra yaz
-
-Bulguları kullanıcıya kısa bir liste olarak göster ve hangilerini istediğini sor. Yalnız
-onaylananlar kurala dönüşür:
-
-- Her videoda geçerli olan `Marka.md` içine,
-- Belirli bir sahne türüne ait olan `Sahne-Envanteri.md` içine "referans" notuyla,
-- Denenecek ama henüz kesinleşmemiş olan `Acik-Isler.md` içine gider.
-
-Reddedilen bulguyu da `Referanslar.md` içinde "alınmadı" diye bırak. Aynı öneriyi ikinci kez
-getirmemek için.
-
-## Sınırlar
-
-- Mekanizmayı al, içeriği alma. Başkasının görüntüsü, müziği, logosu, metni ve karakteri kendi
-  videona girmez.
-- Tek bir referans marka değildir. Referanstan gelen kural kullanıcının `Marka.md` içindeki açık
-  bir tercihiyle çelişiyorsa kullanıcıya sor.
-- Kareler çalışma notudur. Onları yayınlama, paylaşma.
+Yalnız yöntemi öğren. Başkasının görüntüsünü, müziğini, logosunu, metnini veya
+karakterini videona alma.

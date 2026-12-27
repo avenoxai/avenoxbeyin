@@ -564,7 +564,7 @@ class PublishedIntentTest(BoundaryCase):
             'id': 'synthetic-task', 'title': 'Ship', 'owner': 'Synthetic Owner', 'status': 'active'})
         return path, created['revision'], path.read_bytes()
 
-    def killed_recovery(self):
+    def refused_update(self):
         path, revision, before = self.task()
         original = os.replace
 
@@ -577,7 +577,11 @@ class PublishedIntentTest(BoundaryCase):
             with self.assertRaises(PermissionError):
                 self.engine.update_task('synthetic-task', revision, {'status': 'done'})
         self.assertEqual(path.read_bytes(), before)
-        self.assertEqual(len(self.entries()), 1)
+        entry, = self.entries()
+        return path, before, entry
+
+    def killed_recovery(self):
+        path, before, _ = self.refused_update()
         entry = self.child(RECOVERING_CHILD)
         self.assertIn('"status": "done"', path.read_text(encoding='utf-8'))
         return entry, path, before
@@ -633,6 +637,23 @@ class PublishedIntentTest(BoundaryCase):
         entry, path, before = self.killed_recovery()
         path.write_bytes(before)
         self.assert_undo_kept(path, before, entry)
+
+    def test_a_save_between_the_replays_read_and_its_rename_is_kept(self):
+        # The editor saves right after the replay compared the note with the journal.
+        path, before, entry = self.refused_update()
+        saved, snapshot = before + b'\nA sentence the person just wrote.\n', beyin_v3_note_metadata._snapshot
+
+        def save_first(target):
+            if path.read_bytes() == before:
+                path.write_bytes(saved)
+            return snapshot(target)
+
+        with mock.patch.object(beyin_v3_note_metadata, '_snapshot', save_first):
+            result = self.engine.sync()
+        self.assertEqual(path.read_bytes(), saved)
+        self.assertEqual(result['status'], 'conflict', result)
+        self.assertTrue(entry.exists(), 'the unfinished change is kept for review')
+        self.assert_undo_kept(path, saved, entry)
 
     def test_killed_recovery_replay_without_undo_completes_quietly(self):
         _, path, _ = self.killed_recovery()

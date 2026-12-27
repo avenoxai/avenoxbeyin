@@ -367,18 +367,12 @@ class ReceiptScanTest(ReceiptViewFixture):
             self.assertIn(old, [call.args[0] for call in parsed.call_args_list])
         self.assertFalse(self.indexed('old'))
 
-    def signature(self):
-        return self.rows("SELECT value FROM metadata WHERE key='receipt_scan_signature'")
-
     def test_edit_invalidates_the_cache_once_and_recovery_rescans(self):
         self.seed_view()
         self.settle(syncs=1)
         self.hide('mtime-hidden')
         self.view.write_bytes(KEPT)
         self.assert_view_warning(self.engine.sync())
-        self.assertFalse(self.indexed('mtime-hidden'))
-        self.assertFalse(self.signature())
-        self.engine.sync()
         self.assertTrue(self.indexed('mtime-hidden'))
         self.settle()
         count, report = self.reads()

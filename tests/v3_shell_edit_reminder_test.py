@@ -423,6 +423,18 @@ class ClaudeReminderTest(ClaudeTurns, SharedReminderTests, ShellEditCase):
         self.turn('many', 'echo x >> notes/a.md', 'notes/a.md')
         self.assertEqual(self.stop('many').get('decision'), 'block')
 
+    def test_a_missing_name_is_left_out_before_its_folders_are_resolved(self):
+        # On Windows resolve() tries the parents of a missing name one by one, and the scan has two seconds.
+        probe, resolved, resolve = shell_edits._Probe(self.vault, None), [], Path.resolve
+
+        def spy(path, *args, **kwargs):
+            resolved.append(path.name)
+            return resolve(path, *args, **kwargs)
+        with patch.object(Path, 'resolve', spy):
+            self.assertIsNone(probe._inside(self.vault / 'notes/yok.md'))
+            self.assertIsNotNone(probe._inside(self.vault / 'notes/a.md'))
+        self.assertEqual(resolved, ['a.md'])
+
     def notices(self):
         self.engine().sync()
         receipt_notice(self.state, 'on')

@@ -1,6 +1,7 @@
 """Triage and digestion routines: inbox scanning, stale tasks, and weekly knowledge digest."""
 from __future__ import annotations
 
+from contextlib import suppress
 from datetime import datetime, timezone
 import json
 import os
@@ -11,26 +12,13 @@ import time
 import unicodedata
 
 from beyin_v3_hygiene import (
-    fold,
-    sensitive_excluded,
-    companion_names,
-    CODE_DIRS,
-    inbox_report,
-    iso_date_text,
-    read_head,
-    read_inbox_settings,
+    CODE_DIRS, companion_names, flat_front_value, fold, inbox_report,
+    iso_date_text, read_head, read_inbox_settings, sensitive_excluded,
 )
 
 
-def _is_safe_file(path: Path, onerror=None) -> bool:
-    if path.name.startswith('.') or path.name.endswith('~'):
-        return False
-    try:
-        return stat.S_ISREG(path.lstat().st_mode)
-    except OSError as exc:
-        if onerror is not None:
-            onerror(exc)
-        return False
+def _is_safe_file(path: Path) -> bool:
+    return not path.name.startswith('.') and not path.name.endswith('~') and stat.S_ISREG(path.lstat().st_mode)
 
 
 def _front_values(text: str, keys: tuple[str, ...], fold_values: bool = True) -> dict[str, str]:
@@ -50,7 +38,6 @@ def _front_values(text: str, keys: tuple[str, ...], fold_values: bool = True) ->
                     for k in keys if k in data and data[k] is not None}
         except Exception:
             return {}
-    from beyin_v3_hygiene import flat_front_value
     from beyin_v3_sync import _BLOCK_START, _block_text
     found = {}
     for number, line in enumerate(lines[1:end], 2):
@@ -66,10 +53,7 @@ def _front_values(text: str, keys: tuple[str, ...], fold_values: bool = True) ->
 
 
 def _parse_timestamp(val: str) -> float | None:
-    """Parse a date (`2026-10-12`, `2026/10/12`, `5.10.2026`, `12/10/2026`, `12-10-2026`) or a timestamp.
-
-    A date starts with the local calendar day, as in recap. A timestamp is UTC unless it names its offset.
-    """
+    """Calendar dates are local. Timestamps default to UTC."""
     if not isinstance(val, str):
         return None
     text = val.strip()
@@ -81,8 +65,7 @@ def _parse_timestamp(val: str) -> float | None:
                 return None
             moment = datetime.fromisoformat(text.replace('Z', '+00:00'))
             return (moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment).timestamp()
-        # A weekday or a bracket may stand before the day, and blanks between its parts.
-        day = re.search(r'\d{1,2}[-/. ]\d{1,2}[-/. ]\d{4}|\d{4}/\d{2}/\d{2}', text)
+        day = re.search(r'\d{1,2}[-/. ]\d{1,2}[-/. ]\d{4}|\d{4}[-/]\d{2}[-/]\d{2}', text)
         match = re.match(r'(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?',
                          iso_date_text(text) or day and iso_date_text(day[0].replace(' ', '.')) or '')
         return datetime(*(int(part) for part in match.groups() if part),
@@ -91,62 +74,21 @@ def _parse_timestamp(val: str) -> float | None:
         return None
 
 
-def _front_timestamp(text: str, keys: tuple[str, ...]) -> float | None:
-    """The first readable date among these frontmatter keys."""
-    values = _front_values(text, keys, fold_values=False)
-    return next((stamp for key in keys if (stamp := _parse_timestamp(values.get(key))) is not None), None)
-
-
-def _note_age_and_source(path: Path, head: str, now: float) -> tuple[float, str]:
-    """Age of a knowledge note in days and the date source used ('created', 'updated', or 'mtime').
-    Prioritizes creation date for knowledge production rhythm (#469).
-    """
-    stamp, source = _front_timestamp(head, ('created', 'created_at', 'date', 'tarih')), 'created'
-    if stamp is None:
-        stamp, source = _front_timestamp(head, ('updated_at', 'updated', 'modified')), 'updated'
-    if stamp is None:
-        try:
-            stamp, source = path.stat().st_mtime, 'mtime'
-        except OSError:
-            return 0.0, 'mtime'
-    return max(0.0, (now - stamp) / 86400.0), source
+def _first_date(values, keys):
+    dates = (_parse_timestamp(values.get(key)) for key in keys)
+    return next((stamp for stamp in dates if stamp is not None), None)
 
 
 def _path_key(path: Path) -> tuple:
-    """Canonical identifier for a filesystem path across case-insensitive and symlinked systems."""
     try:
-        resolved = Path(path).resolve()
-        st = resolved.stat()
-        return (st.st_dev, st.st_ino, str(resolved).lower())
+        path = path.resolve()
+        st = path.stat()
+        return st.st_dev, st.st_ino, str(path).lower()
     except OSError:
-        try:
-            return (str(Path(path).resolve()).lower(),)
-        except OSError:
-            return (str(path).lower(),)
-
-
-def _find_top_matching_dirs(vault: Path, matcher, onerror) -> list[Path]:
-    try:
-        entries = sorted(vault.iterdir())
-    except OSError as exc:
-        onerror(exc)
-        return []
-    matched = {}
-    for entry in entries:
-        name = entry.name
-        if name.startswith('.') or sensitive_excluded(name) or name in CODE_DIRS or not matcher(name, fold(name)):
-            continue
-        try:
-            if stat.S_ISDIR(entry.lstat().st_mode):
-                resolved = entry.resolve()
-                matched.setdefault(_path_key(resolved), resolved)
-        except OSError as exc:
-            onerror(exc)
-    return list(matched.values())
+        return (str(path).lower(),)
 
 
 def _inbox_error_code(value):
-    """Only diagnostic codes, never exception text or source paths."""
     codes = ('PermissionError', 'FileNotFoundError', 'NotADirectoryError', 'IsADirectoryError',
              'OSError', 'UnicodeDecodeError', 'ValueError', 'TypeError', 'RuntimeError',
              'ImportError', 'RecursionError', 'not_found')
@@ -162,12 +104,6 @@ def _inbox_unavailable(reason, error=None):
 
 
 def scan_inbox(vault: Path, now: float, state: Path | None = None, *, include_note=None) -> dict:
-    """Scan inbox items using the unified hygiene inbox report (#253).
-
-    Respects user-configured --inbox-folder / inbox-report.json settings and
-    index-excluded lists (#275). Only counts Markdown capture notes, ignoring
-    configuration or asset files (such as web clipper JSONs).
-    """
     vault = Path(vault).resolve()
     folders = None
     if state is not None:
@@ -212,42 +148,39 @@ def _scan_exclusion_keys(vault, state):
 
 
 def _scan_front_values(path, keys):
-    """Frontmatter values, or None when the header cannot be read closed.
-
-    A private note whose header is a BOM, longer than the old 4 KiB peek, unterminated, or not
-    parseable must not be treated as public. None means fail closed.
-    """
+    """None when the header cannot be read closed: a private note with a BOM, a long, unterminated or
+    unparseable header must not be treated as public."""
     from beyin_v3_sync import note_text, parse, raw_header_hides
     limit = 1024 * 1024
-    # Keep small header probes independent of the platform's default file buffer.
     with path.open(encoding='utf-8', errors='replace', buffering=8192) as handle:
-        lines, size = [], 0
-        while size <= limit:
-            chunk = handle.readline(limit - size + 1)
+        lines, remaining = [], limit
+        while True:
+            chunk = handle.readline(remaining + 1)
             if not chunk:
                 return None if lines else {}
-            # readline recognizes physical CR/LF lines; sync.parse uses splitlines,
-            # which also recognizes NEL, Unicode separators and ASCII line controls.
-            # Keep the same logical boundaries without reading an unbounded body.
+            # Use sync's logical boundaries, including NEL and Unicode line separators.
             for line in chunk.splitlines(keepends=True):
                 if not lines and line.lstrip('\ufeff').strip() != '---':
-                    # Two such marks open a UTF-16 file, whose header this does not read.
                     return None if line.startswith('\ufffd') and raw_header_hides(path.read_bytes()[:limit]) else {}
-                lines.append(line)
-                size += len(line)
-                if size > limit:
+                remaining -= len(line)
+                if remaining < 0:
                     return None
+                lines.append(line)
                 if len(lines) > 1 and line.strip() == '---':
-                    if any('\ufffd' in row for row in lines) and raw_header_hides(path.read_bytes()[:limit]):
-                        return None
-                    try:
-                        # An indented one may not end the header: the parser has to see what follows.
-                        metadata, _ = parse(''.join(lines) if line.startswith('---') else note_text(path.read_bytes()[:limit]))
-                    except (TypeError, ValueError, RecursionError):
-                        return None
-                    return {key: None if metadata[key] is None else fold(str(metadata[key])).strip()
-                            for key in keys if key in metadata and (metadata[key] is not None or key == 'visibility')}
-    return None
+                    break
+            else:
+                continue
+            break
+    header = ''.join(lines)
+    if '\ufffd' in header and raw_header_hides(path.read_bytes()[:limit]):
+        return None
+    try:
+        # An indented separator may belong to a block. Let sync see what follows.
+        metadata, _ = parse(header if line.startswith('---') else note_text(path.read_bytes()[:limit]))
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return {key: None if metadata[key] is None else fold(str(metadata[key])).strip()
+            for key in keys if key in metadata and (metadata[key] is not None or key == 'visibility')}
 
 
 def _scan_allowed(path, vault, excluded, onerror=None, *, index_walk_skips=(), root_excluded=frozenset()):
@@ -260,14 +193,13 @@ def _scan_allowed(path, vault, excluded, onerror=None, *, index_walk_skips=(), r
             return False
         if parts and dir_key(parts[0]) in root_excluded and parts[0].casefold() not in index_walk_skips:
             return False
-        if not _is_safe_file(path, onerror=onerror):
+        if not _is_safe_file(path):
             return False
         values = _scan_front_values(path, ('visibility', 'trust', 'trusted', 'status', 'durum', 'kind'))
         if values is None:
             return False
         from beyin_v3 import _untrusted, effective_visibility
-        # Missing visibility keeps the internal default. Explicit null, empty, private, restricted,
-        # and non-string values such as ["private"] are invalid to sync and stay out.
+        # Missing visibility defaults to internal, explicit null must stay out.
         return effective_visibility(values) in ('public', 'internal') and not _untrusted(values)
     except OSError as exc:
         if onerror is not None:
@@ -277,15 +209,41 @@ def _scan_allowed(path, vault, excluded, onerror=None, *, index_walk_skips=(), r
         return False
 
 
-def _notes_below(folders, vault, excluded, root_excluded, onerror, skip=lambda relative: False):
-    """Yield (path, vault-relative name) of each Markdown note below the folders that a report may name."""
+def _notes_below(vault, state, onerror, *, tasks):
+    """Walk only matching top-level folders. Deduplicate resolved junction targets."""
     from beyin_v3 import _path_redirected
     from beyin_v3_index import dir_key
+    from beyin_v3_projections import is_distillation_path_excluded
+    excluded, root_excluded = _scan_exclusion_keys(vault, state)
+    words = ('task', 'gorev') if tasks else ('knowledge', 'bilgi', 'decision', 'karar')
+    try:
+        entries = sorted(vault.iterdir())
+    except OSError as exc:
+        onerror(exc)
+        entries = ()
     seen = set()
-    for folder in folders:
-        # A junction to another disk is not indexed either.
+    for entry in entries:
+        name = entry.name
+        if name.startswith('.') or name in CODE_DIRS or sensitive_excluded(name):
+            continue
+        folded = fold(name)
+        if not any(word in folded for word in words):
+            continue
+        if tasks and dir_key(name) in excluded | root_excluded:
+            continue
+        try:
+            if not stat.S_ISDIR(entry.lstat().st_mode):
+                continue
+            folder = entry.resolve()
+        except OSError as exc:
+            onerror(exc)
+            continue
         if not folder.is_relative_to(vault) or dir_key(folder.name) in excluded | root_excluded:
             continue
+        key = _path_key(folder)
+        if key in seen:
+            continue
+        seen.add(key)
         for root, dirs, files in os.walk(folder, onerror=onerror):
             readable = []
             for name in dirs:
@@ -300,65 +258,70 @@ def _notes_below(folders, vault, excluded, root_excluded, onerror, skip=lambda r
             for name in files:
                 path = Path(root) / name
                 relative = path.relative_to(vault).as_posix()
-                if (path.suffix.lower() != '.md' or skip(relative)
+                if (path.suffix.lower() != '.md' or (not tasks and is_distillation_path_excluded(relative))
                         or not _scan_allowed(path, vault, excluded, onerror=onerror, root_excluded=root_excluded)):
                     continue
                 key = _path_key(path)
                 if key not in seen:
                     seen.add(key)
                     yield path, relative
+    if not tasks and _scan_allowed(vault / 'outcomes.md', vault, excluded, onerror, root_excluded=root_excluded):
+        yield vault / 'outcomes.md', 'outcomes.md'
 
 
-def _front_title(text):
-    values = _front_values(text, ('title', 'baslik'), fold_values=False)
-    return values.get('title') or values.get('baslik')
+def _stale_report(items, now, stale_days, kind):
+    """Classify by exact age before rounding, and sort by displayed age."""
+    stale, undated = [], []
+    for stamp, item in items:
+        age = max(0.0, (now - stamp) / 86400) if stamp is not None else None
+        item['age_days'] = round(age, 1) if age is not None else None
+        if age is None:
+            undated.append(item)
+        elif age >= stale_days:
+            stale.append(item)
+    stale.sort(key=lambda item: item['age_days'], reverse=True)
+    report = {'status': 'ok'} if kind == 'threads' else {}
+    report.update(open_count=len(items), stale_count=len(stale), undated_count=len(undated),
+                  stale_days_threshold=stale_days)
+    if kind == 'threads':
+        report['date_basis'] = 'latest_iso_mention'
+    report['stale_' + kind] = stale
+    report['undated_' + kind] = undated
+    return report
 
 
 def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path | None = None) -> dict:
-    """Scan open tasks (active, waiting and blocked ones) for inactivity.
-
-    Only a frontmatter date counts: synced vaults rewrite the file mtime. A task without
-    one is listed as undated (age_days: None).
-    """
+    """Synced files change mtime. A task without a frontmatter date is undated."""
     from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _status_word
-    from beyin_v3_index import dir_key
     from beyin_v3_lint import is_moc
     from beyin_v3_sync import parse
     not_open = CLOSED_TASK_STATUSES | RETIRED_STATUSES  # as in recap
     vault = Path(vault).resolve()
-    excluded, root_excluded = _scan_exclusion_keys(vault, state)
     open_tasks = []
-    # Only exception classes leave this scanner: unreadable source names or raw
-    # filesystem messages may contain private information.
-    errors = set()
+    errors = set()  # File names in exception messages may be private.
 
     def scan_error(exc):
         errors.add(type(exc).__name__)
 
-    def is_task_dir(name: str, folded: str) -> bool:
-        return ('task' in folded or 'gorev' in folded) and dir_key(name) not in excluded | root_excluded
-
-    task_folders = _find_top_matching_dirs(vault, is_task_dir, scan_error)
-    for file_path, relative in _notes_below(task_folders, vault, excluded, root_excluded, scan_error):
+    dates = ('updated_at', 'updated', 'modified', 'last_modified', 'date_modified',
+             'created_at', 'created', 'date', 'tarih')
+    for file_path, relative in _notes_below(vault, state, scan_error, tasks=True):
         try:
             text = file_path.read_text(encoding='utf-8', errors='replace')
         except OSError as exc:
             scan_error(exc)
             continue
 
-        # Closed by the core rule on the top-level metadata the sync parses (#761).
         try:
             front, body = parse(text)
         except (TypeError, ValueError, RecursionError):
             front, body = _front_values(text, ('status', 'durum'), fold_values=False), text
         if front.get('kind') != 'task' and is_moc(file_path.name, body):
             continue
-        status = _status_word(dict(front, kind='task')) or 'open'
+        status = _status_word(dict(front, kind='task')) or 'open'  # the core rule on the parsed metadata (#761)
         if status in not_open:
             continue
-        # Older notes use 'open' as a placeholder and put the actual status in the body.
-        # A V3 status such as 'active' or 'waiting' remains authoritative.
-        # Four spaces or a tab start a code indent, not task metadata.
+        # Only legacy 'open' tasks may be closed by unindented body text.
         if status == 'open' and any(
                 (match := re.match(r'(?i)status:\s*(.+)', line.strip()))
                 and _status_word({'kind': 'task', 'status': match[1]}) in not_open
@@ -366,38 +329,22 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
             continue
 
         try:
-            stamp = _front_timestamp(read_head(file_path), (
-                'updated_at', 'updated', 'modified', 'last_modified', 'date_modified',
-                'created_at', 'created', 'date', 'tarih'))
+            values = _front_values(read_head(file_path), dates, fold_values=False)
+            stamp = _first_date(values, dates)
         except OSError as exc:
             scan_error(exc)
             continue
-        age = max(0.0, (now - stamp) / 86400.0) if stamp is not None else None
-        open_tasks.append((age, {
-            'path': relative,
-            'title': _front_title(text) or _heading_title(body.splitlines()) or file_path.stem,
-            'status': status,
-            'age_days': round(age, 1) if age is not None else None,
-        }))
+        values = _front_values(text, ('title', 'baslik'), fold_values=False)
+        title = values.get('title') or values.get('baslik') or _heading_title(body.splitlines()) or file_path.stem
+        open_tasks.append((stamp, dict(path=relative, title=title, status=status)))
 
-    stale_tasks = [task for age, task in open_tasks if age is not None and age >= stale_days]
-    stale_tasks.sort(key=lambda task: task['age_days'], reverse=True)
-    undated_tasks = [task for age, task in open_tasks if age is None]
-    report = {
-        'open_count': len(open_tasks),
-        'stale_count': len(stale_tasks),
-        'undated_count': len(undated_tasks),
-        'stale_days_threshold': stale_days,
-        'stale_tasks': stale_tasks,
-        'undated_tasks': undated_tasks,
-    }
+    report = _stale_report(open_tasks, now, stale_days, 'tasks')
     if errors:
         report.update(status='partial', reason='task_scan_incomplete', errors=sorted(errors))
     return report
 
 
 def _threads_source(vault, state):
-    """Choose the configured identity or the same unambiguous bootstrap discovery."""
     from beyin_v3_companion import directory, enabled
     if not enabled(vault):
         return None, 'off'
@@ -430,15 +377,12 @@ def _threads_source(vault, state):
         return None, 'unavailable_source'
 
 
-_RULE_ITEM = re.compile(r'([ \t]*)(?:[-*+]|\d+[.)])[ \t](?=[ \t]*\S)')
+_RULE_ITEM = re.compile(r'([ \t]*)(?:[-*+]|\d+[.)])[ \t](?=[ \t\0]*[^\s\0])')  # \0: a comment
 _RULE_FENCE = re.compile(r'[ \t]*(`{3,}(?=[^`]*$)|~{3,})')
 
 
 def _rule_count(lines):
-    """List items of Kurallar.md outside fenced examples and comments.
-
-    A rule may carry its example: the fence then opens on the item's own line or indented below
-    it, and ends with the item at the latest, so one missing closer cannot hide the later rules."""
+    """Count rules outside comments and examples. A sibling item ends an unclosed example."""
     from beyin_v3_passage import visible_lines
     # visible_lines gives None for a code line; the fences are read below, where an item ends an unclosed one.
     lines = [raw if shown is None else shown for raw, shown in zip(lines, visible_lines(lines))]
@@ -460,7 +404,6 @@ def _rule_count(lines):
 
 
 def _unfenced_thread_lines(lines):
-    """Yield thread source lines outside fenced examples and comments, as every other reader sees them."""
     from beyin_v3_passage import visible_lines
     lines = list(lines)
     for raw, line in zip(lines, visible_lines(lines)):
@@ -473,10 +416,6 @@ def _unfenced_thread_lines(lines):
 
 
 def _heading_title(lines, level=6):
-    """Text of the first heading down to `level` outside fences, '' without one.
-
-    #etiket is an Obsidian tag, not a heading: a heading has a space after its #s.
-    """
     from beyin_v3_passage import _heading
     for line in _unfenced_thread_lines(lines):
         heading = _heading(line)
@@ -486,15 +425,13 @@ def _heading_title(lines, level=6):
 
 
 def _bullet_topics(lines):
-    """Yield (title, body) from top-level list items in active lines."""
     topics = []
     for line in lines:
         bullet = re.match(r'(?:[-*+]|\d+[.)])[ \t]+(.+)$', line)
         if bullet:
             title = re.sub(r'^\[[ \t]*\][ \t]*', '', bullet[1].strip())
             title = re.sub(r'^\*\*(.*?)\*\*(.*)$', r'\1\2', title)
-            # A completed or cancelled ([-]) item and its continuation belong to no open topic, and an item
-            # that held only a %% comment %% has no title left.
+            # Completed and cancelled items also swallow their continuation lines.
             closed = re.match(r'\[[xX-]\](?:\s|$)', bullet[1])
             topics.append(('' if closed else title, [line]))
         elif topics:
@@ -505,78 +442,59 @@ def _bullet_topics(lines):
 
 
 def _heading_word(label):
-    """First word of a section heading, folded, without the emoji, number or bold marks around it."""
     label = fold(label).strip()
     word = re.search(r'[^\W\d_](?:\S*[^\W\d_])?', label)
     # "Aktif olmayan konular" and a crossed out heading hold what is no longer open.
     if label.startswith('~~') or word and re.match(r'(?:aktif|acik)\W+(?:olmayan|degil)', label[word.start():]):
         return 'kapali'
-    return word[0] if word else ''
+    word = word[0] if word else ''
+    return 'active' if word.startswith('aktif') or word in ('acik', 'open') else word
 
 
-def _open_section(level, label):
-    """Whether topics below this # or ## heading are open: ## names the active ones, # only closed ones."""
-    word = _heading_word(label)
-    if level == 2:
-        return word.startswith('aktif') or word in ('active', 'acik', 'open')
-    return not (word == 'closed' or word.startswith(('kapan', 'kapali')))
-
-
-def _thread_bullet_topics(lines):
-    """Parse each active container separately so dates cannot cross headings."""
-    active, section = True, []
+def _active_sections(lines):
+    """Keep topic dates inside their section. Indented headings belong to a list item."""
     from beyin_v3_passage import _heading
+    active, section = True, []
     for line in lines:
-        heading = _heading(line) if line.startswith('#') else None  # an indented one is text of its item
-        if heading and heading[1] and heading[0] <= 2:  # "##" alone names no section
-            yield from _bullet_topics(section)
+        heading = _heading(line) if line.startswith('#') else None
+        if heading and heading[1] and heading[0] <= 2:
+            yield section
             section = []
-            active = _open_section(*heading)
-        elif not heading and active:
-            section.append(line)
-    yield from _bullet_topics(section)
+            level, label = heading
+            word = _heading_word(label)
+            active = word == 'active' if level == 2 else not (word == 'closed' or word.startswith(('kapan', 'kapali')))
+        elif active:
+            section.append((line, heading))
+    yield section
 
 
 def _thread_topics(text):
-    """Yield active thread topics (### headings or top-level list items when no ### exist)
-    in active containers, excluding fenced examples/history.
-    """
+    """Active ### topics, falling back to top-level list items."""
     from beyin_v3_compact import _frontmatter_end
-    from beyin_v3_passage import _heading
     lines = text.splitlines()
-    unfenced = list(_unfenced_thread_lines(lines[_frontmatter_end(lines):]))
-
+    sections = list(_active_sections(_unfenced_thread_lines(lines[_frontmatter_end(lines):])))
     topics = []
-    active, in_topic = True, False
-    for line in unfenced:
-        # An indented one is text of its item. "##" alone names no section, but a ### that held only
-        # a comment ends the topic above it.
-        heading = _heading(line) if line.startswith('#') else None
-        if heading and (heading[1] or re.fullmatch(r'###[ \t]{2,}', line)) and heading[0] <= 3:
-            level, label = heading
-            in_topic = active and level == 3 and bool(label)
-            if level < 3:
-                active = _open_section(level, label)
-            elif in_topic:
-                topics.append((label, [label]))
-        elif in_topic:
-            topics[-1][1].append(line)
+    for section in sections:
+        body = None
+        for line, heading in section:
+            if heading and heading[0] == 3 and (heading[1] or re.fullmatch(r'###[ \t]{2,}', line)):
+                body = [heading[1]] if heading[1] else None
+                if body:
+                    topics.append(body)
+            elif body:
+                body.append(line)
     if topics:
-        yield from ((title, '\n'.join(body)) for title, body in topics)
+        for body in topics:
+            yield body[0], '\n'.join(body)
     else:
-        yield from _thread_bullet_topics(unfenced)
+        for section in sections:
+            yield from _bullet_topics(line for line, heading in section if not heading)
 
 
 def scan_stale_threads(vault: Path, now: float, stale_days: int = 14, state: Path | None = None) -> dict:
-    """Read-only freshness hints from newest valid dates (`2026-12-25`, `25 Aralık 2026`, `25.12.2026`), not verified updates.
-
-    Dates inside fences are ignored. No mtime fallback or status inference; a future
-    mention has age zero, and an undated topic remains age None.
-    """
+    """Use the latest date mentioned outside examples, never file mtime."""
     vault = Path(vault).resolve()
-    report = {'status': 'ok', 'open_count': 0, 'stale_count': 0, 'undated_count': 0,
-              'stale_days_threshold': stale_days, 'date_basis': 'latest_iso_mention',
-              'stale_threads': [], 'undated_threads': []}
+    report = _stale_report([], now, stale_days, 'threads')
     source, reason = _threads_source(vault, state)
     if reason == 'off':
         return dict(report, status='off')
@@ -589,7 +507,7 @@ def scan_stale_threads(vault: Path, now: float, stale_days: int = 14, state: Pat
         if not _scan_allowed(source, vault, excluded, root_excluded=root_excluded):
             return dict(report, status='unavailable', reason='excluded_or_unreadable_source')
         text = source.read_text(encoding='utf-8').lstrip('\ufeff')
-        # Recheck the full normalized header so BOM-prefixed or long privacy metadata cannot leak topic titles/dates.
+        # Recheck the full header before exposing titles and dates.
         values = _front_values(text, ('visibility', 'trust', 'trusted'))
         from beyin_v3 import _untrusted
         if values.get('visibility') == 'private' or _untrusted(values):
@@ -597,89 +515,65 @@ def scan_stale_threads(vault: Path, now: float, stale_days: int = 14, state: Pat
     except (OSError, ValueError):
         return dict(report, status='unavailable', reason='unreadable_source')
     from beyin_v3_compact import DATE, _iso
+    topics = []
     for title, body in _thread_topics(text):
-        dates = []
-        for match in DATE.finditer(unicodedata.normalize('NFC', body)):
-            value = _iso(match)
-            timestamp = _parse_timestamp(value) if value else None
-            if timestamp is not None:
-                dates.append((value, timestamp))
-        latest, stamp = max(dates) if dates else (None, None)
-        age = max(0.0, (now - stamp) / 86400.0) if stamp is not None else None
-        row = {'path': source.relative_to(vault).as_posix(), 'title': title,
-               'last_date': latest, 'age_days': round(age, 1) if age is not None else None}
-        report['open_count'] += 1
-        if age is None:
-            report['undated_threads'].append(row)
-        elif age >= stale_days:
-            report['stale_threads'].append(row)
-    report['stale_threads'].sort(key=lambda row: row['age_days'], reverse=True)
-    report['stale_count'] = len(report['stale_threads'])
-    report['undated_count'] = len(report['undated_threads'])
-    return report
+        dates = map(_iso, DATE.finditer(unicodedata.normalize('NFC', body)))
+        valid = ((day, stamp) for day in dates if (stamp := _parse_timestamp(day)) is not None)
+        latest, stamp = max(valid, default=(None, None))
+        row = dict(path=source.relative_to(vault).as_posix(), title=title, last_date=latest)
+        topics.append((stamp, row))
+    return _stale_report(topics, now, stale_days, 'threads')
 
 
 def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: Path | None = None) -> dict:
     from beyin_v3_compact import _frontmatter_end
-    from beyin_v3_projections import is_distillation_path_excluded
-
     vault = Path(vault).resolve()
-    excluded, root_excluded = _scan_exclusion_keys(vault, state)
     recent_items = []
-    errors = set()  # exception classes only, as in scan_stale_tasks: a source name may be private
+    errors = set()
 
     def scan_error(exc):
         if not isinstance(exc, FileNotFoundError):  # absent, or deleted during the scan
             errors.add(type(exc).__name__)
 
-    def is_knowledge_dir(name: str, folded: str) -> bool:
-        return 'knowledge' in folded or 'bilgi' in folded or 'decision' in folded or 'karar' in folded
+    # Creation comes first: the digest shows the rhythm of knowledge production (#469).
+    created = ('created', 'created_at', 'date', 'tarih')
+    updated = ('updated_at', 'updated', 'modified', 'last_modified', 'date_modified')
 
-    def add_recent(path, relative, title=''):
-        try:
+    for path, relative in _notes_below(vault, state, scan_error, tasks=False):
+        head = ''
+        with suppress(OSError):
             head = read_head(path)
-        except OSError:
-            head = ''
-        age, date_source = _note_age_and_source(path, head, now)
+        values = _front_values(head, created + updated + ('title', 'baslik'), fold_values=False)
+        stamp, source = _first_date(values, created), 'created'
+        if stamp is None:
+            stamp, source = _first_date(values, updated), 'updated'
+        if stamp is None:
+            stamp, source = now, 'mtime'
+            with suppress(OSError):
+                stamp = path.stat().st_mtime
+        age = max(0.0, (now - stamp) / 86400)
         if age <= digest_days:
             lines = head.splitlines()
-            recent_items.append({
-                'path': relative,
-                'title': title or _front_title(head) or _heading_title(lines[_frontmatter_end(lines):]) or path.stem,
-                'age_days': round(age, 1),
-                'date_source': date_source,
-            })
-
-    knowledge_folders = _find_top_matching_dirs(vault, is_knowledge_dir, scan_error)
-    for path, relative in _notes_below(knowledge_folders, vault, excluded, root_excluded, scan_error,
-                                       skip=is_distillation_path_excluded):
-        add_recent(path, relative)
-    outcomes_file = vault / 'outcomes.md'
-    if _scan_allowed(outcomes_file, vault, excluded, onerror=scan_error, root_excluded=root_excluded):
-        add_recent(outcomes_file, 'outcomes.md', 'Kazanimlar ve Sonuclar')
+            title = 'Kazanimlar ve Sonuclar' if relative == 'outcomes.md' else values.get('title') or values.get('baslik')
+            title = title or _heading_title(lines[_frontmatter_end(lines):]) or path.stem
+            recent_items.append(dict(path=relative, title=title, age_days=round(age, 1), date_source=source))
 
     recent_items.sort(key=lambda x: x['age_days'])
-    report = {
-        'digest_days': digest_days,
-        'count': len(recent_items),
-        'mtime_count': sum(item['date_source'] == 'mtime' for item in recent_items),
-        'items': recent_items,
-    }
+    report = dict(digest_days=digest_days, count=len(recent_items),
+                  mtime_count=sum(item['date_source'] == 'mtime' for item in recent_items), items=recent_items)
     if errors:
         report.update(status='partial', reason='digest_scan_incomplete', errors=sorted(errors))
     return report
 
 
 def _active_thread_count(lines):
-    """Open topics among the visible lines of Threads.md: below its active ## headings, or without one
-    everything above the first closed section."""
+    """Prefer active ## sections. Without one, count headings until the first closed section."""
     words = [_heading_word(line.strip()[2:]) if re.match(r'\s*##\s+\S', line) else None for line in lines]
-    opens = [word is not None and (word.startswith('aktif') or word in ('active', 'acik', 'open')) for word in words]
-    if any(opens):
+    if 'active' in words:
         active, inside = [], False
-        for line, word, opening in zip(lines, words, opens):
+        for line, word in zip(lines, words):
             if word is not None:
-                inside = opening  # as in _thread_topics: only an active heading opens a section
+                inside = word == 'active'
             elif inside:
                 active.append(line)
         labelled = active
@@ -687,26 +581,20 @@ def _active_thread_count(lines):
         end = next((index for index, word in enumerate(words)
                     if word and word.startswith(('closed', 'kapan', 'kapal', 'onceki', 'arsiv'))), len(lines))
         active, labelled = lines[:end], lines
-    # Existing headingless records may contain action bullets.
     from beyin_v3_compact import _frontmatter_end
     return (len(re.findall(r'(?m)^###[ \t]+\S', '\n'.join(active)))
             or len(re.findall(r'(?i)\*\*(?:status|durum):\*\*[ \t]*(?:[^\w\n]*)[ \t]*(?:active|aktif)',
                               '\n'.join(labelled)))
-            or sum(1 for _ in _thread_bullet_topics(lines[_frontmatter_end(lines):])))
+            or sum(1 for section in _active_sections(lines[_frontmatter_end(lines):])
+                   for _ in _bullet_topics(line for line, heading in section if not heading)))
 
 
 def scan_companion(vault: Path, state: Path | None = None, now: float | None = None) -> dict:
-    """Scan companion folder: rule count, active threads, and latest session stamp.
-
-    Active threads are counted from '### ' headings under ## Active Threads section,
-    matching both the template structure and companion-compact conventions.
-    """
     vault = Path(vault).resolve()
     info = {'rules_count': 0, 'active_threads': 0, 'last_session': None, 'active_presence': 0}
     unreadable = set()
 
     def read(path):
-        """The text of a companion file; None when it is absent or no regular readable UTF-8 file."""
         mode = None
         try:
             mode = path.lstat().st_mode
@@ -720,7 +608,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
                 unreadable.add(path.name)
         return None
 
-    from beyin_v3_companion import enabled
+    from beyin_v3_companion import enabled, without_parked
     if not enabled(vault):
         return dict(info, status='off')
     names = (*companion_names(vault, state), '🔮 850-Companion', 'Companion', '850-Companion', 'companion')
@@ -728,16 +616,10 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
                      if (vault / name).is_dir() and not (vault / name).is_symlink()), None)
     if comp_dir:
         from beyin_v3_compact import _frontmatter_end
-        rules = read(comp_dir / 'Kurallar.md')
-        if rules is not None:
-            lines = rules.splitlines()
-            # Frontmatter lists (Obsidian writes tags that way) and fenced examples are not rules.
-            info['rules_count'] = _rule_count(lines[_frontmatter_end(lines):])
-        threads = read(comp_dir / 'Threads.md')
-        if threads is not None:
-            from beyin_v3_companion import without_parked
-            lines = list(_unfenced_thread_lines(without_parked(threads).splitlines()))
-            info['active_threads'] = _active_thread_count(lines)
+        rules = (read(comp_dir / 'Kurallar.md') or '').splitlines()
+        info['rules_count'] = _rule_count(rules[_frontmatter_end(rules):])
+        threads = without_parked(read(comp_dir / 'Threads.md') or '')
+        info['active_threads'] = _active_thread_count(list(_unfenced_thread_lines(threads.splitlines())))
         session = re.search(r'##\s*(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})', read(comp_dir / 'Last-Session.md') or '')
         if session:
             info['last_session'] = session[1]
@@ -745,21 +627,21 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
     if unreadable:
         info.update(status='partial', unreadable_sources=sorted(unreadable))
 
-    # Presence check for active sessions across devices (aligned with beyin_v3_parallel)
     presence_dir = vault / '.presence'
     if presence_dir.is_dir() and not presence_dir.is_symlink():
         from beyin_v3_parallel import ACTIVE_SECONDS, _load_presence, _state_key
         now_ts = time.time() if now is None else now
         current_state_key = _state_key(state) if state is not None else None
-        try:
+        with suppress(OSError):
             for p_file in presence_dir.glob('*.json'):
-                pdata = _load_presence(p_file) if _is_safe_file(p_file) else None
+                try:
+                    pdata = _load_presence(p_file) if _is_safe_file(p_file) else None
+                except OSError:
+                    continue
                 if (pdata is not None and p_file.name == pdata['session'] + '.json'
                         and (current_state_key is None or pdata['state'] != current_state_key)
                         and -60 <= now_ts - pdata['last_at'] <= ACTIVE_SECONDS):
                     info['active_presence'] += 1
-        except OSError:
-            pass
 
     return info
 
@@ -795,37 +677,28 @@ def generate_recommendations(inbox: dict, tasks: dict, digest: dict, companion: 
     return recs
 
 
-def triage(
-    vault: Path,
-    state: Path | None = None,
-    stale_days: int = 14,
-    digest_days: int = 7,
-    now: float | None = None,
-    review: dict | None = None,
-) -> dict:
-    now_ts = time.time() if now is None else now
+def triage(vault: Path, state: Path | None = None, stale_days: int = 14, digest_days: int = 7,
+           now: float | None = None, review: dict | None = None) -> dict:
+    now = time.time() if now is None else now
     vault = Path(vault).resolve()
-    inbox_report_res = scan_inbox(vault, now_ts, state=state)
-    tasks_report = scan_stale_tasks(vault, now_ts, stale_days=stale_days, state=state)
-    digest_report = scan_knowledge_digest(vault, now_ts, digest_days=digest_days, state=state)
-    companion_report = scan_companion(vault, state, now=now_ts)
-    threads_report = scan_stale_threads(vault, now_ts, stale_days=stale_days, state=state)
-    recs = generate_recommendations(inbox_report_res, tasks_report, digest_report, companion_report, threads=threads_report)
-    if review and review.get('due_count', 0):
-        recs.append(f"{review['due_count']} notun yeniden bakma tarihi (review_at) geldi; kaynaklari gozden gecirin. Bu bir gorev veya otomatik terfi degildir.")
-
-    return {
+    report = {
         'schema': 1,
         'vault': str(vault),
-        'generated_at': datetime.fromtimestamp(now_ts, timezone.utc).isoformat(),
-        'inbox': inbox_report_res,
-        'tasks': tasks_report,
-        'digest': digest_report,
-        'companion': companion_report,
-        'threads': threads_report,
-        **({'review': review} if review is not None else {}),
-        'recommendations': recs,
+        'generated_at': datetime.fromtimestamp(now, timezone.utc).isoformat(),
+        'inbox': scan_inbox(vault, now, state),
+        'tasks': scan_stale_tasks(vault, now, stale_days, state),
+        'digest': scan_knowledge_digest(vault, now, digest_days, state),
+        'companion': scan_companion(vault, state, now),
+        'threads': scan_stale_threads(vault, now, stale_days, state),
     }
+    if review is not None:
+        report['review'] = review
+    recs = generate_recommendations(report['inbox'], report['tasks'], report['digest'],
+                                    report['companion'], report['threads'])
+    if review and review.get('due_count', 0):
+        recs.append(f"{review['due_count']} notun yeniden bakma tarihi (review_at) geldi; kaynaklari gozden gecirin. Bu bir gorev veya otomatik terfi degildir.")
+    report['recommendations'] = recs
+    return report
 
 
 # Bidi overrides reorder what a terminal shows (Trojan Source); C0/C1 carry ESC, BEL and 8-bit CSI.
@@ -951,6 +824,4 @@ def format_human(report: dict) -> str:
         lines.append('[Sindirim Onerileri]')
         lines += [f'  {number}. {text}' for number, text in enumerate(recs, 1)]
 
-    # Every remaining field (session name, recommendation text) goes through the same filter;
-    # the report's own line breaks and tabs stay.
     return _TERMINAL_CONTROLS.sub('', '\n'.join(lines))

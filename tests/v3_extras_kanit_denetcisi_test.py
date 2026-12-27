@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 import importlib.util, json
 from pathlib import Path
-import subprocess, sys, tempfile, unittest
+import subprocess, sys, tempfile, unicodedata, unittest
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from v3_package_helpers import inherited_env  # noqa: E402
@@ -83,6 +83,14 @@ class KanitDenetcisiTest(unittest.TestCase):
         self.kanit_yaz(self.istek_zamani + timedelta(seconds=7))
         self.assertEqual(self.calistir(self.dokum(ek=[self.ozet(GIZLI_ISTEK)])), {})
         self.assertEqual([o['sonuc'] for o in self.olaylar()], ['eksik', 'tamam'])
+
+    def test_alt_ajan_istegi_kullanicinin_istegini_gizlemez(self):
+        self.yaz_kurallar('engelle', niyet=['geldi mi'])
+        ek = {'type': 'user', 'isSidechain': True, 'timestamp': iso(self.istek_zamani + timedelta(seconds=5)),
+              'message': {'content': 'Dosyaları özetle'}}
+        olay = self.dokum(istek='Mail geldi mi kontrol et', ek=[ek])
+        self.assertEqual(self.calistir(olay).get('decision'), 'block')
+
     def test_ikinci_stopta_engellemez(self):
         self.yaz_kurallar('engelle')
         self.assertEqual(self.calistir(dict(self.dokum(), stop_hook_active=True)), {})
@@ -136,6 +144,8 @@ class KanitDenetcisiTest(unittest.TestCase):
     def test_hatali_parca_yanitta_anilmazsa_engeller(self):
         self.yaz_kurallar('engelle')
         self.kanit_yaz(self.istek_zamani + timedelta(seconds=7), {'Gmail': 'tamam', 'Outlook': 'hata'})
+        # Dosyadaki son kayıt daha eski olabilir. Yanıtta en yeni sonucun hatası bildirilmeli.
+        self.kanit_yaz(self.istek_zamani + timedelta(seconds=3), {'Outlook': 'tamam'})
         cikti = self.calistir(self.dokum(yanit='Yeni mail yok.'))
         self.assertEqual(cikti['decision'], 'block')
         self.assertIn('Outlook', cikti['reason'])
@@ -200,11 +210,19 @@ class KanitDenetcisiTest(unittest.TestCase):
         self.assertFalse((calisma / '~').exists())
         kanit.ekle(ev / 'kanit', kanit.OLAY_DOSYASI, {'kural': 'posta', 'sonuc': 'eksik'})
         self.assertEqual(json.loads(kos('rapor', '--durum', '~/kanit'))['posta']['eksik'], 1)
-    def test_acilamayan_tilde_kancayi_cokertmez(self):
-        sonuc = subprocess.run([sys.executable, str(KANIT), 'stop', '--durum', '~boyle-kullanici-yok/kanit',
-                                '--kurallar', str(self.kurallar)], input='{}', cwd=self.root,
-                               capture_output=True, text=True, env=inherited_env(), timeout=30)
+
+    def komut(self, *args, girdi='', durum=None):
+        return subprocess.run([sys.executable, str(KANIT), *args, '--durum', str(durum or self.durum)], input=girdi,
+                              capture_output=True, encoding='utf-8', env=inherited_env(), cwd=self.root, timeout=30)
+    def sessiz_stop(self, girdi, *args, **ek):
+        sonuc = self.komut('stop', *args, girdi=girdi, **ek)
         self.assertEqual((sonuc.returncode, json.loads(sonuc.stdout)), (0, {}), sonuc.stderr)
+        self.assertNotIn('Traceback', sonuc.stderr)
+        return sonuc.stderr
+
+    def test_acilamayan_tilde_kancayi_cokertmez(self):
+        self.sessiz_stop('{}', '--kurallar', str(self.kurallar), durum='~boyle-kullanici-yok/kanit')
+
     def test_kaydet_dogrular_ve_yazar(self):
         kanit.kaydet(self.durum, 'posta-kontrol', ['Gmail=tamam', 'Outlook=hata'])
         kayit = kanit.satirlar(self.durum / kanit.KANIT_DOSYASI)[-1]
@@ -213,14 +231,13 @@ class KanitDenetcisiTest(unittest.TestCase):
             kanit.kaydet(self.durum, 'posta-kontrol', ['Gmail=belki'])
         with self.assertRaises(ValueError):
             kanit.kaydet(self.durum, '../kacis', [])
-    def test_bozuk_kurallar_turu_durdurmaz(self):
-        self.kurallar.write_text('{bozuk', encoding='utf-8')
-        olay = self.dokum()
-        sonuc = subprocess.run([sys.executable, str(KANIT), 'stop', '--durum', str(self.durum),
-                                '--kurallar', str(self.kurallar)], input=json.dumps(olay),
-                               capture_output=True, text=True, env=inherited_env(), timeout=30)
-        self.assertEqual((sonuc.returncode, json.loads(sonuc.stdout)), (0, {}))
-        self.assertIn('kanit-denetcisi', sonuc.stderr)
+
+    def test_stop_olayi_bom_ile_okunur(self):
+        self.yaz_kurallar('engelle')
+        olay = json.dumps(self.dokum(), ensure_ascii=False)
+        sonuc = self.komut('stop', '--kurallar', str(self.kurallar), girdi='\ufeff' + olay)
+        self.assertEqual((sonuc.returncode, sonuc.stderr), (0, ''))
+        self.assertEqual(json.loads(sonuc.stdout)['decision'], 'block')
 
     def kanca_cp1252(self, *args, girdi=b''):
         return subprocess.run([sys.executable, str(KANIT), *args], input=girdi, capture_output=True, timeout=30,
@@ -242,27 +259,13 @@ class KanitDenetcisiTest(unittest.TestCase):
         self.assertIn('Kanıt denetçisi', sonuc.stdout.decode())
     def test_bozuk_stdin_ve_eksik_dokum_sessiz(self):
         for girdi in ('', 'bozuk', json.dumps({'transcript_path': str(self.root / 'yok.jsonl')})):
-            sonuc = subprocess.run([sys.executable, str(KANIT), 'stop', '--durum', str(self.durum),
-                                    '--kurallar', str(self.kurallar)], input=girdi,
-                                   capture_output=True, text=True, env=inherited_env(), timeout=30)
-            self.assertEqual(sonuc.returncode, 0, girdi)
-            self.assertEqual(json.loads(sonuc.stdout), {}, girdi)
+            self.sessiz_stop(girdi, '--kurallar', str(self.kurallar))
     def test_yanlis_kurulmus_kanca_ve_bozuk_kural_turu_durdurmaz(self):
         olay = json.dumps(self.dokum())
-        for kurallar in ('{"kurallar": ["metin"]}', '{"kurallar": [{"ad": "a", "kanit": "b", "niyet": [1]}]}'):
+        self.sessiz_stop(olay)  # --kurallar eksik
+        for kurallar in ('{bozuk', '{"kurallar": ["metin"]}', '{"kurallar": [{"ad": "a", "kanit": "b", "niyet": [1]}]}'):
             self.kurallar.write_text(kurallar, encoding='utf-8')
-            sonuc = subprocess.run([sys.executable, str(KANIT), 'stop', '--durum', str(self.durum),
-                                    '--kurallar', str(self.kurallar)], input=olay,
-                                   capture_output=True, text=True, env=inherited_env(), timeout=30)
-            self.assertEqual((sonuc.returncode, json.loads(sonuc.stdout)), (0, {}), kurallar)
-            self.assertNotIn('Traceback', sonuc.stderr)
-        sonuc = subprocess.run([sys.executable, str(KANIT), 'stop', '--durum', str(self.durum)], input=olay,
-                               capture_output=True, text=True, env=inherited_env(), timeout=30)
-        self.assertEqual((sonuc.returncode, json.loads(sonuc.stdout)), (0, {}))
-
-    def komut(self, *args, girdi=''):
-        return subprocess.run([sys.executable, str(KANIT), *args, '--durum', str(self.durum)], input=girdi,
-                              capture_output=True, encoding='utf-8', env=inherited_env(), timeout=30)
+            self.assertIn('kanit-denetcisi', self.sessiz_stop(olay, '--kurallar', str(self.kurallar)))
 
     def test_bozuk_dosyanin_adi_nedeni_ve_sonraki_adim_yazilir(self):
         olay = json.dumps(self.dokum())
@@ -280,11 +283,10 @@ class KanitDenetcisiTest(unittest.TestCase):
                     self.kurallar.mkdir()
                 else:
                     self.kurallar.write_bytes(veri)
-                sonuc = self.komut('stop', '--kurallar', str(self.kurallar), girdi=olay)
-                self.assertEqual((sonuc.returncode, json.loads(sonuc.stdout)), (0, {}))
-                self.assertIn(f'{self.kurallar} ', sonuc.stderr)
-                self.assertIn(neden, sonuc.stderr)
-                self.assertNotIn('gizli', sonuc.stderr.replace(str(self.kurallar), ''))
+                hata = self.sessiz_stop(olay, '--kurallar', str(self.kurallar))
+                self.assertIn(f'{self.kurallar} ', hata)
+                self.assertIn(neden, hata)
+                self.assertNotIn('gizli', hata.replace(str(self.kurallar), ''))
     def test_yazilamayan_kayit_iz_yigini_basmaz(self):
         (self.durum / kanit.KANIT_DOSYASI).mkdir(parents=True)
         sonuc = self.komut('kaydet', '--ad', 'posta-kontrol')
@@ -306,7 +308,8 @@ class KanitDenetcisiTest(unittest.TestCase):
         self.assertNotIn('JSON', str(hata.exception))
     def test_buyuk_harfli_turkce_istek_ve_parca_adi_eslesir(self):
         self.yaz_kurallar('engelle', niyet=['geldi mi'])
-        self.assertEqual(self.calistir(self.dokum(istek='E-POSTA GELDİ Mİ?'))['decision'], 'block')
+        for istek in ('E-POSTA GELDİ Mİ?', unicodedata.normalize('NFD', 'MAİL GELDİ Mİ')):
+            self.assertEqual(self.calistir(self.dokum(istek=istek))['decision'], 'block')
         self.kanit_yaz(self.istek_zamani + timedelta(seconds=1), {'İş': 'hata'})
         self.assertEqual(self.calistir(self.dokum(istek='E-POSTA GELDİ Mİ?', yanit='iş kutusuna ulaşılamadı.')), {})
     def test_readme_kanca_komutu_bosluklu_yolda_calisir(self):

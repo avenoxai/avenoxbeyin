@@ -7,8 +7,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from v3_extras_video_motoru_test import check_pipe, broken_json
+from v3_extras_video_motoru_test import check_pipe, broken_json, load_module
 from v3_package_helpers import ROOT, inherited_env
 
 PACK = ROOT / "extras/threejs-motoru"
@@ -82,6 +83,13 @@ class KontrolTest(Base):
             self.assertEqual(result["durum"], "yok")
             return result["ayrinti"]
         broken_json(self, target, check)
+
+        target.write_bytes(b'{"version":')
+        rapor = []
+        with patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text) as read:
+            load_module("threejs_kontrol", PACK / "arac/kontrol.py").paket_bak(rapor, self.tmp, "three")
+        self.assertIn("satır 1", rapor[0]["ayrinti"])
+        self.assertEqual([call.args[0] for call in read.call_args_list].count(target), 1)
 
     def test_copy_above_the_project_is_not_installed(self):
         project, above = self.tmp / "kullanici/sahne", self.tmp / "node_modules"

@@ -24,11 +24,12 @@ TOOLS = {"node": "v22.1.0", "npx": "10.9.8", "ffmpeg": "ffmpeg version 6.0", "ff
 class ProbeCase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.probes, self.lookups = [], []
+        self.probes, self.lookups, self.asked = [], [], []
 
     def probe(self, *args, npx=True, cached=True, code=0, blocking=()):
         def which(name):
             self.lookups.append(Path.cwd().resolve())
+            self.asked.append(name)
             return f"/fake/bin/{name}" if name in TOOLS else None
 
         def run(command, **options):
@@ -94,6 +95,7 @@ class PreflightNpxCwdTest(ProbeCase):
 class PreflightTest(ProbeCase):
     def test_responding_tools_and_blocking_npx_failure(self):
         self.assertEqual(set(self.probe()), set(TOOLS) | {"hyperframes"})
+        self.assertEqual(self.asked.count("npx"), 1)  # one lookup for both probes
         self.assertEqual(self.probe(npx=False, code=1, blocking=("npx",))["npx"]["status"], "error")
 
     def test_vault_probe_expands_home_and_leaves_no_files_or_folders(self):

@@ -46,6 +46,7 @@ class RecallDeadlineTest(unittest.TestCase):
             'notes/tercihler.md': '# Tercihler\n\nTercihlerim: kısa cevap, koyu tema.',
             'notes/prefs.md': '# Preferences\n\nMy preferences: dark theme.',
             'notes/uzun.md': '# Pusula ayarı\n\n[ ] Pusula ayarı ' + 'uzun bir satır ' * 900,
+            'İşler/itiraz.md': 'Ali aradı, ödemeyi hallettik.', 'İşler/piknik.md': 'Bu hafta sonu köfteyi Selin alacak.',
             'adli/Kestane Sitesi.md': '---\ntitle: Kestane Sitesi\n---\nEleventy ile yayınlanıyor.',
             'adli/Kulüp.md': '---\ntitle: Kulüp\n---\nKulüp vernik astar günü yapıldı.',
             'adli/Köpek evi.md': '---\ntitle: Köpek evi\n---\nKulübesini marangoz ölçtü.',})
@@ -110,6 +111,13 @@ class RecallDeadlineTest(unittest.TestCase):
             text = companion.context(store, budget, '0' * 24, 'claude', question, deadline=deadline)
         return text, re.findall(r'\[Related source: ([^\]]+)\]', text), calls
 
+    def test_a_recipe_or_another_person_does_not_reopen_the_session(self):
+        for question, reopens in (('4 kişilik mercimek çorbası tarifi verir misin?', False), ('Kişiliğim hakkında ne biliyorsun?', True),
+                                  ("Tarkan'ın kim olduğunu açıkla", False), ('Senin kim olduğunu anlat', True),
+                                  ('Kim olduğunu hatırlıyor musun?', True)):
+            with self.subTest(question):
+                self.assertEqual(companion.relevant(question), reopens)
+
     def test_the_topic_of_a_question_is_what_is_left_of_it(self):
         for question, topic in (
                 ('son oturumda Sunucu Planı için ne yaptık', 'Sunucu Planı için'), ('NEREDE KALMIŞTIK Nebula', 'Nebula'),
@@ -119,6 +127,15 @@ class RecallDeadlineTest(unittest.TestCase):
                 ('Bahçe nerede kaldıkları', 'Bahçe nerede kaldıkları')):
             self.assertEqual(companion.recall_topic(question), topic, question)
             self.assertEqual(companion.relevant(question), topic != question, question)
+
+    def test_a_question_about_open_work_is_about_the_handoff(self):
+        for question, found in (('Geçen hafta neler yaptık, açık işler var mı?', []), ('Projelerde nerede kaldık?', []),
+                                ('İtiraz işinde nerede kalmıştık?', ['İşler/itiraz.md']),
+                                ('Geçen hafta piknik için ne yaptık?', ['İşler/piknik.md'])):
+            with self.subTest(question):
+                text, related, _ = self.related(question)
+                self.assertIn(HANDOFF, text)
+                self.assertEqual(related, found)
 
     def test_unrelated_we_or_time_are_not_search_topics(self):
         for question in ('Where were we?', 'nerede kalmıştık'):

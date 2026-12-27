@@ -100,25 +100,19 @@ class UnreadablePrivateRefTest(ReceiptVault):
 class ChangedReceiptTest(ReceiptVault):
     HEALTHY = 'succeeded', [], []
 
-    def pin_signature(self):
-        """The receipts folder counts as already read, so a normal sync does not look into it."""
-        st = (self.vault / 'receipts').stat()
-        self.sql("INSERT OR REPLACE INTO metadata VALUES ('receipt_scan_signature', ?)",
-                 (f'{st.st_dev}:{st.st_ino}:{st.st_mtime_ns}',))
-        return st.st_mtime_ns
-
-    def test_full_sync_finds_a_change_in_place_that_a_warm_sync_does_not_look_for(self):
-        source = self.receipt('shared-event', 'Summary written on device B')
-        self.pin_signature()
-        self.assertEqual(self.sync('--full'), self.HEALTHY)
-        before = self.pin_signature()
+    def test_every_sync_finds_a_change_in_place(self):
+        source, folder = self.receipt('shared-event', 'Summary written on device B'), self.vault / 'receipts'
+        os.utime(folder, (1_600_000_000,) * 2)  # last changed long ago: the next sync keeps the scan signature
+        for args in ((), ('--full',)):
+            self.assertEqual(self.sync(*args), self.HEALTHY)
+        before = folder.stat().st_mtime_ns
         path = self.vault / source
         path.write_bytes(path.read_bytes().replace(b'written on device B', b'changed on device A'))
-        self.assertEqual((self.vault / 'receipts').stat().st_mtime_ns, before)
-        self.assertEqual(self.sync()[::2], ('succeeded', []))
-        status, _warnings, conflicts = self.sync('--full')
-        self.assertEqual(status, 'conflict')
-        self.assertIn(('receipt_divergence', source), [(item.get('kind'), item.get('source')) for item in conflicts])
+        self.assertEqual(folder.stat().st_mtime_ns, before)
+        for args in ((), ('--full',)):
+            status, _warnings, conflicts = self.sync(*args)
+            self.assertEqual(status, 'conflict')
+            self.assertIn(('receipt_divergence', source), [(item.get('kind'), item.get('source')) for item in conflicts])
 
     def rename_linked_note(self, crlf=False):
         """Two receipts link notes/a.md; the person renames it in Obsidian, which updates the links."""

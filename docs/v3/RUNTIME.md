@@ -8,11 +8,13 @@ Bu belge Beyin'in yerel motorunun ne yaptığını, neyi nerede sakladığını 
 
 ## Çalışma alanları, bağlantı denetimi ve MOC
 
+Bu örnek yeni bir kasada `kariyer` alanını açar. Alan zaten varsa ilk iki komutu atla.
+
 ```sh
 python3 beyin.py workspace plan kariyer
 python3 beyin.py workspace provision kariyer
 python3 beyin.py lint --folder notes
-python3 beyin.py moc --folder knowledge
+python3 beyin.py moc --folder notes/kariyer
 ```
 
 `workspace`, `lint` ve `moc` yalnız çağrıldığında çalışır; SessionStart, `sync` ve `doctor` bunları çalıştırmaz. `workspace list`, `inspect`, `plan`, `provision --dry-run` ve `lint` salt okunurdur ve durum klasörü oluşturmaz.
@@ -51,10 +53,12 @@ Alan ana sayfaları: [WORKSPACE-HOMEPAGES.md](WORKSPACE-HOMEPAGES.md).
 
 ## Proje klasörü kapsamlarını yönetme
 
+`provision` klasörü zaten bağlar. Kendi açtığın bir klasörü bağlamak için var olan klasörün yolunu ver; örnek, yukarıda açılan alanı kullanır:
+
 ```sh
+python3 beyin.py project-scope add --folder "projects/kariyer" --project kariyer
 python3 beyin.py project-scope list
-python3 beyin.py project-scope add --folder "Projeler/Deneme" --project deneme
-python3 beyin.py project-scope remove --folder "Projeler/Deneme"
+python3 beyin.py project-scope remove --folder "projects/kariyer"
 python3 beyin.py project-scope prune
 ```
 
@@ -63,7 +67,7 @@ python3 beyin.py project-scope prune
 `--shared-unscoped on`, hiçbir projeye atanmamış uygun notları bütün açık proje sorgularına ekler; dış proje köprüsü de buna dahildir. Başka projenin veya `private` notlarını açmaz. Varsayılan kapalıdır. Yalnız `add` ile kullanılır; var olan bir eşlemede ayarı değiştirmek için aynı `add` komutunu yeniden çalıştır:
 
 ```sh
-python3 beyin.py project-scope add --folder "Projeler/Deneme" --project deneme --shared-unscoped on
+python3 beyin.py project-scope add --folder "projects/kariyer" --project kariyer --shared-unscoped on
 ```
 
 Kapatmak için aynı komutu `--shared-unscoped off` ile çalıştır. Bayrağı vermezsen kayıtlı değer korunur.
@@ -214,15 +218,6 @@ python3 beyin.py receipt --harness claude --session ID --event-id OLAY --summary
 
 Açılış, haftalık denetim ve günlük özet bunu "kasa dışı iş" olarak ayırır. Bu, ajanın beyanıdır; doğrulanmış kanıt değildir.
 
-## Benzer kural uyarısı
-
-`note-edit` ile `Kurallar.md` dosyasına aynı kapsamdaki bir maddeye benzeyen madde eklenirse çıktıda `similar_rule` görünür. Yazım engellenmez. Benzerlik kelime örtüşmesidir; tekrarı, tersine çevrilmiş kuralı ve bağımsız kuralı ayıramaz.
-
-- Tekrar sayısı yalnız birebir aynı satır yeniden yazıldığında artar. Tek bir `old`/`new` düzenlemesi eski maddeyi benzer yenisiyle değiştirirse sayı taşınır, artmaz.
-- `rule_change`, bir düzenlemenin hangi kuralı hangisiyle değiştirdiği belliyse ikisini `old` ve `new` olarak verir. Yalnız bilgidir ve yalnız ilk yazımın yanıtında döner.
-- Eski notta 1.000'den fazla kural veya düzenlemede 20'den fazla ek kural varsa ikisi de çalışmaz. Denetlenecek Markdown 2 MiB'ı aşarsa `rule_change` çıkmaz. Eski metinde sır bulunursa ikisi de gösterilmez.
-- `doctor` tekrar sayılarını bildirir. Açılış bütçesi daralınca önce kullanıcının sabitledikleri, sonra tekrarlanan kurallar korunur.
-
 ## İndeks kilidini beklemeden rapor alma
 
 `recap`, `history KAYIT_KİMLİĞİ` ve `journey` komutlarına `--no-wait` eklersen yerel indeks kilitliyken yaklaşık 10 saniye beklemek yerine hemen 1 koduyla çıkar. Birkaç saniye sonra yeniden dene. Eski indeks sonradan gizlenen notları içerebileceği için sonuç gösterilmez. `journey --write` ile kullanılmaz; komutun toplam süresini sınırlamaz.
@@ -245,15 +240,6 @@ Bütün aramalar (otomatik bağlam, `context`, panel, Hatırla) durum klasörün
 
 **Süre.** İstem kancasının başlangıçtan itibaren 3,8 saniyesi vardır. Yetişmezse o turda not getirmez ve bunu [oturumda bir kez bildirir](PARTS.md#receipt-kapısını-devretmek); kısmi sonuç verilmez. `hook-error.json` son hatayı tutar (`ContextDeadlineExceeded`), başarılı bir işçi onu silebilir. Son yedi günün aşımları `context-timeouts.json` içinde kalır ve doctor'da `context_timeouts` olarak görünür. İstem metni saklanmaz. Bağımsız `hook run prompt-context` bir şey yazmaz, süre dolarsa `timed_out` döndürür. Elle aramada bu sınır yoktur.
 
-### Derlenmiş modüller
-
-Kanca ve `beyin.py`, Beyin modüllerini her seferinde yeniden derlememek için varsayılan `beyin-v3/` klasörünün yanındaki `beyin-v3-modules/` içinde tutar (yaklaşık 3 MB; sürüm değiştikçe artar).
-
-- Klasörü istediğin zaman silebilirsin; sonraki komut ya da istem yeniden kurar. Eski sürümlerin dosyaları kendiliğinden silinmez.
-- **Bu klasörü sandbox'ın yazma izinli yollarına ekleme:** içindeki kod sandbox dışındaki kancada çalışır.
-- Her dosya kaynağıyla birlikte SHA-256 ile denetlenir; tutmayan dosya yok sayılır ve modül yeniden derlenir.
-- Özel `--state` yolunda, kasanın içinde, bağlantı veya junction üzerinden, başka hesabın yazabildiği ya da Beyin'in `.beyin-v3-modules` işaretini taşımayan klasörde kullanılmaz. `python -B` ve `PYTHONDONTWRITEBYTECODE` da kapatır. O zaman modüller her çalışmada derlenir.
-
 ## Kanca süreleri
 
 `python3 beyin.py doctor --human`, Claude Code bu kasada kullanıldıysa istem ve oturum açılışı kancalarının son yedi gündeki ortanca, en yavaş yüzde 5 (p95) ve en uzun süresini gösterir (JSON'da `claude_hook_times`). Claude Code'un zaten tuttuğu yerel oturum kayıtlarını okur; bir şey yazmaz.
@@ -270,7 +256,7 @@ Otomatik bağlam (`UserPromptSubmit`) açık aramayla aynı dizine sorar ama yal
 
 - **Kapılar her yolda aynıdır.** `public` okur yalnız public, `internal` okur public ve internal notları görür; `private` yalnız motor API'sinde açıkça istenir, CLI sunmaz. Güvenilmeyen kayıt bağlama girmez. Proje süzgeci tamdır. Süzgeçler sıralamadan önce uygulanır.
 - **Emekli notlar.** Başka bir güvenilir notun [`supersedes`](MARKDOWN.md#supersedes-references) ile yerine geçtiği notlar ve durumu `superseded`, `retired`, `archived`, `deprecated`, `obsolete`, `replaced`, `arşiv`, `eski`, `emekli`, `geçersiz` ile başlayanlar gelmez. `--status` ile açıkça isteyebilirsin.
-- **`daily/` ve `receipts/`** otomatik aramaya girmez.
+- **`receipts/`** otomatik aramaya girmez. `daily/` tek başına gelmez; [daha yeni bir gün](PREFERENCES.md#tur-başı-bağlam-pasaj-düzeyinde-strict-arama) gelen notun arkasına eklenebilir.
 - **Kısa devam mesajları.** Son 20 dakikadaki konu yeni mesajı da yanıtlıyorsa en çok üç kaynağı, güncel dosyayla doğrulanarak yeniden okunur. Yalnız onay sözcüğü olan mesaj arama yapmaz.
 - **Proje adı.** En çok 160 karakterlik soru yalnız seçili projenin adından ve bir notun adından oluşuyorsa o not önce gelir: `Lale Bahçe kararları`, projenin `Kararlar.md` notunu bulur. Beşten çok not uyarsa bu kural uygulanmaz.
 - **Codex.** IDE bağlamı açıkken eklenen etkin dosya, seçim ve sekmeler aranmaz, yalnız senin mesajın aranır. Yanıt açıklamalarında yalnız yorumların ve isteğin aranır; ikisi de yoksa seçilen metin.
@@ -286,13 +272,6 @@ Copilot oturum açılırken ilk mesajını da gönderirse Beyin o mesajla ilgili
 
 26 Aralık 2026'da [GitHub](https://docs.github.com/en/copilot/reference/hooks-reference) ve [VS Code](https://code.visualstudio.com/docs/agent-customization/hooks) belgelerinde anlatılan olaylarla çevrimdışı denendi. Canlı oturumda doğrulanmadı.
 
-### Hatırlama sorusunda ilgili notlar
-
-"Nerede kalmıştık", "son oturumda ne yaptık" sorularının yanıtı devir notlarından gelir. İlgili notlar ektir:
-
-- Sorunun yalnız konusu aranır ("son oturumda Bahçe Planı için ne yaptık" için "Bahçe Planı"). Konusu olmayan soru arama yapmaz.
-- Arama kancanın 3,3 saniyesinde bitmezse kesilir; elde not yoksa `[Related notes: the search ran out of time]` yazar.
-
 ### Kaynak tazeliği
 
 Dizin her kaynağın SHA-256 özetini tutar; değişmiş veya silinmiş kaynak getirilmez ve `stale_count` içinde sayılır. Arama ve oturum açılışı yalnız getirmeyi düşündükleri notları okur ve teslimden hemen önce bir kez daha bakar; sayı da yalnız bunları kapsar. Yolu özel veya dışlanmış bir klasöre giden bağlantıya dönüşen kaynak değişmiş sayılır.
@@ -307,12 +286,6 @@ Kullanıcı bir düzeltme veya tercih söyledi, ama sonra hiçbir kural dosyası
 - Bu dosyalardan herhangi birinin herhangi biri tarafından değiştirilmesi önceki bütün oturumları kapatır. Sinyal 7 gün sonra düşer; dosyaları işçi siler. Bir kural dosyası okunamazsa hiçbir oturum adlandırılmaz.
 - Alt ajan, sentetik ve gözetimsiz turlar (`claude -p`, `codex exec` gibi) ipucu sayılmaz. Claude Code'a telefondan ya da claude.ai'dan Uzaktan Kontrol ile yazdığın mesaj, oturumun ilk mesajı dışında sayılır. `[kaydetme]` (veya `[nosave]`) oturumun ipucunu siler ve sonrakileri durdurur.
 - [Sohbet izi](CHAT-TRACE.md) defterinde `written` veya `skipped` olan Claude Code oturumu sayılmaz; defter okunamıyorsa hiçbir Claude Code oturumu sayılmaz.
-
-## Düzenleme gözlemi ve Stop hatırlatması
-
-Editör düzenlemesi, istemcinin PostToolUse olayı kurulu kancanın tanıdığı aracı bildirirse gözlenir. Codex yalnız dıştaki `exec` çağrısını bildirirse içteki `apply_patch` görünmez ve `receipt_coverage` eksik sayabilir; anlamlı işten sonra receipt'i kendin yaz. Kasa dışındaki düzenlemeler de görülmez: son 7 günün eksik receipt'lerinin hiçbirinde düzenleme gözlenmediyse açılış uyarısı çıkmaz, sayı doctor'daki `missing_no_observed_edit` alanında kalır.
-
-Stop'taki öğrenim hatırlatması bir kavram notuna atfı tek başına yeterli saymaz. Düzenleme penceresinde değişmiş ve `refs` içinde verilmiş bir kavram notu, aynı pencerede editörle yazılmış bir kavram notu veya bu oturumda eklenmiş bir aday onu susturur. Bu bir zaman denetimidir; dersin gerçekten yazıldığını kanıtlamaz. Hatırlatmanın kendisi: [PREFERENCES.md](PREFERENCES.md#stopta-receipt-hatırlatması).
 
 ## Depo ve kasa bağı
 
@@ -343,7 +316,7 @@ Katkıcılar için motor çağrıları:
 | Veri | Ne kadar kalır |
 | --- | --- |
 | Güncel kaydın en yeni sürümü | hep |
-| Eski sürümler ve silinmiş kaydın izi | kayıt başına en yeni 10, en çok 30 gün |
+| Eski sürümler ve silinmiş kaydın izi | kayıt başına en yeni 10; 30 günü geçenleri günlük temizlik siler, temizlik çalışmadıysa daha uzun kalır |
 | Yazım kaydı ve receipt bağlamı (`writes.sqlite3`) | 30 gün |
 | Receipt hatırlatma dosyaları | 30 gün; `[kaydetme]` işareti kalıcı |
 | Düzeltme ipuçları | 7 gün |
@@ -351,7 +324,7 @@ Katkıcılar için motor çağrıları:
 | Antigravity konuşma işaretleri ve bekleyen bildirimleri | 1 gün; bir günden uzun boş kalan konuşma açılışını bir kez daha alır |
 | Süresi dolmuş Jev puanları (`.cache/jev/`) | 1 gün (yalnız macOS ve Linux'ta silinir) |
 | Yarım kalmış geçici dosyalar | 1 gün |
-| İşlenmiş kanca olaylarının özetleri | süresiz (aşağıda) |
+| İşlenmiş kanca olaylarının özetleri | süresiz; istem ve not metni tutmaz |
 
 Bunları arka plan işçisi günde bir, en çok 500 satırlık adımlarla temizler; bir istemin beklediği işçi temizlik yapmaz. Yaş, `metadata` içindeki günlük sıra numarası işaretlerinden hesaplanır; ilk işaretten önceki olaylar 30 gün boyunca yeni sayılır. Yanlış saat geçmişi boşaltmasın diye, son temizlikten sonra iki günden uzun bir boşluk varsa ya da saat geri gittiyse yeni tarih bir gün boyunca geçerli kalana kadar yaş ilerlemez; yazım kaydında bu boşluk yarım yıldır.
 
@@ -365,12 +338,6 @@ python3 beyin.py state-compact
 `--dry-run` neyin gideceğini söyler. Komut vadesi gelenleri siler ve indeksi `VACUUM` eder; indeks meşgulse yaklaşık 10 saniye bekler, hiçbir şeyi değiştirmeden `status: busy` yazar; sonra yeniden çalıştır. Doctor bunu, boş alan en az 64 MiB ve dosyanın dörtte biri olduğunda önerir (`state_storage`). Receipt'lere dokunmaz.
 
 Kasada yalnız Beyin'in yarıda kesilmiş yazımlarından kalan geçici kopyaları siler: tam Beyin adını taşıyan, bu kullanıcıya ait, 15 dakikadan eski ve Beyin'in yazdığı klasörlerde duranları. Kasayı baştan sona taramaz, not silmez.
-
-### İşlenmiş kanca olayları
-
-Her işlenen olay `hook-done/<sha256>.json` işareti bırakır; aynı olay yeniden gelirse iki kez işlenmez. Yedi günü geçen işaretler, çalışma başına en çok 256 tane, `memory.sqlite3` içindeki `hook_done_ledger` tablosuna geçer. Önce tablo yazılır, sonra dosya silinir. Tabloda yalnız olay özeti, istemci ve olay adı vardır. Çok geç yinelenen olaylar tanınsın diye bu özetler silinmez. Yedek alırken veya geri yüklerken `memory.sqlite3` ve `hook-done/` birlikte taşınmalıdır.
-
-`hook-error.json` son kanca hatasının zamanını, türünü ve varsa `errno` değerini tutar; ayar dosyası bozuksa onun adını da. Hata iletisi ve istem saklanmaz.
 
 ## Oturum yazım kaydı
 

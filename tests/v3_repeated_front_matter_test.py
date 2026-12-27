@@ -2,6 +2,7 @@
 import json
 import sys
 import unittest
+from unittest.mock import patch
 
 from v3_product_test import InstalledVault
 from v3_package_helpers import ROOT, patient_hook
@@ -22,6 +23,13 @@ class ParserTest(unittest.TestCase):
                                    ('---\n\n# not\na: 1\nb:\n  a: x\n\na:\n---\n', 8, 4),
                                    ('---\nmodified:\nmodified-at: 1\nmodified: 2\n---\n', 4, 2)):
             self.assertIn(f'line {again} repeats the field of line {first};', self.refusal(text + 'x'), text)
+
+    def test_a_long_mapping_is_not_compared_pairwise(self):
+        lines = '---\nfacts:\n' + ''.join(f'  alan{i}: {i}\n' for i in range(100)) + '  iş: açık\n'
+        with patch.object(sync, '_nfc', wraps=sync._nfc) as normalize:
+            self.assertEqual(sync.parse(lines + '---\n')[0]['facts']['iş'], 'açık')
+        self.assertLess(normalize.call_count, 200)
+        self.assertIn('line 104', self.refusal(lines + '  is\u0327: kapalı\n---\n'))
 
     def test_no_repeated_field_is_accepted(self):
         # The last value would turn a private note into an internal one, the first one a trusted one untrusted.

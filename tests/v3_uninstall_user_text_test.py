@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import os
+from pathlib import Path
 import shutil
 import re
 import unittest
@@ -28,6 +29,8 @@ CONFLICT = 'Uninstall conflict: managed file changed; preserve and reconcile '
 
 
 class UninstallKeepsUserTextTest(InstallerCase):
+    own_process = False
+
     def setUp(self):
         super().setUp()
         self.vault, self.state = self.fresh()
@@ -350,6 +353,15 @@ class UninstallKeepsUserTextTest(InstallerCase):
         self.assertIn(CONFLICT, self.uninstall_conflict())
         self.assertEqual(tree(self.vault), before)
 
+    def test_the_advice_to_delete_the_state_folder_names_the_only_copy_of_an_edit(self):
+        name = '.claude/skills/beyin/SKILL.md'
+        self.install()
+        self.append(name, NOTE)
+        self.assertIn('changed-files', self.ok(self.path('beyin.py'), 'kaldir', '--json')['message'])
+        result = self.install('--uninstall', '--restore-changed')
+        self.assertIn(NOTE, (Path(result['restored_changed']['folder']) / name).read_text(encoding='utf-8'))
+        self.assertIn('changed-files', '\n'.join(result['remaining']))
+
     def test_an_edited_settings_file_keeps_its_key_order(self):
         name = '.claude/settings.json'
         original = {'model': 'm1', 'hooks': {'Stop': [GROUP]}, 'env': {'A': '1'}}
@@ -409,6 +421,17 @@ class UninstallKeepsUserTextTest(InstallerCase):
                 record.write_text(json.dumps(manifest), encoding='utf-8')
                 self.uninstall()
                 self.assertEqual(path.read_bytes(), text.encode('utf-8'))
+
+    def test_codex_hooks_comment_added_after_install_stays(self):
+        for extra in ((), ('--restore-changed',)):
+            with self.subTest(extra=extra):
+                self.reset_vault()
+                self.install()
+                path = self.vault / CONFIG
+                path.write_bytes(path.read_bytes().replace(b'hooks = true', b'hooks = true # Beyin'))
+                result = self.install('--uninstall', *extra)
+                self.assertIn(CONFIG, result['kept_user_text'])
+                self.assertEqual(path.read_bytes().split(), [b'[features]', b'#', b'Beyin'])
 
     def test_a_partial_uninstall_can_be_resumed_or_reinstalled_but_never_rolled_back(self):
         self.install()

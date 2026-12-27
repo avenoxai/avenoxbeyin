@@ -1,34 +1,5 @@
-"""Rüya için oturum özeti.
-
-Claude Code dökümlerinden (`~/.claude/projects/<klasör>/*.jsonl`) yalnız kullanıcının yazdığı
-mesajları ve asistanın metin cevaplarını zaman damgasıyla çıkarır. Araç çıktısı, hook metni,
-sistem hatırlatması, skill metni (isMeta), sıkıştırma özeti ve alt ajan dökümü atlanır.
-Model çağırmaz, ağa çıkmaz.
-
-Kapsam: yalnız kullanıcının açıkça seçtiği tek proje klasörü. Klasör bağlantı (symlink) olamaz;
-yalnız klasörün kendi düz `.jsonl` dosyaları okunur, bağlantı ve Windows reparse noktaları
-atlanır ve sayılır. Claude Code klasör adı `-` ile başladığı için `--proje=<ad>` biçimiyle verilir.
-
-İz: her proje için rüyaya dahil olan en son oturum ve ondan alınan son mesajın zamanı
-`<Ruya klasörü>/durum/<proje>-<özet>.json` içinde tutulur; her projenin kendi dosyası vardır, ortak
-durum dosyası yoktur. Dosya adındaki özet tam proje adından gelir, sonu aynı iki ad çakışmaz.
-Sonraki koşu yalnız bu zamandan sonraki mesajları alır. İz yalnız `--kapat` ile ilerler; yarım
-kalan koşu izi değiştirmez. Yazım bu çağrıya özel geçici dosyayla yapılır, sabit geçici ad yoktur.
-
-Dosyalar:
-- Geçici özet: yeni bir `ruya-xxxx` klasöründe, yalnız sahibine açık. Klasörü bu koşuya ait
-  gösteren `.ruya-kosu` işaret dosyası yanındadır. `--kapat` ve `--temizle` yalnız bu koşunun
-  bilinen dosyalarını siler; başka dosya varsa klasörü bırakır ve hata verir.
-- İnceleme notu: `<Ruya klasörü>/<YYYY-AA-GG>-<proje>.md`, yalnız yoksa oluşturulur; aynı gün
-  ikinci koşu `-2`, `-3` ekiyle yeni not alır, önceki not korunur. Yeni oturum yoksa not açılmaz.
-  Vazgeçildiğinde inceleme notu korunur.
-
-Kullanım:
-  python3 -I ozet.py --listele
-  python3 -I ozet.py --proje=<ad> --ruya <Ruya klasörü> [--since 2026-11-01T00:00+01:00]
-  python3 -I ozet.py --kapat <yazdırılan özet yolu>     # izi ilerletir, geçici dosyaları siler
-  python3 -I ozet.py --temizle <yazdırılan özet yolu>   # vazgeçme: izi ilerletmez, notu korur
-"""
+"""Tek Claude Code projesinin yerel özeti. Kullanım ve saklama kuralları README.md içinde.
+İzi yalnız --kapat ilerletir. --temizle inceleme notunu korur."""
 from contextlib import contextmanager
 import argparse
 import hashlib
@@ -755,7 +726,7 @@ def ozet_yaz(a):
                 out.append(f"[{saat}] KULLANICI: {gorunen}{kesik}")
                 # Karar kesilmemiş metne göre verilir: bir kesim maske işaretini düşürüp arkasında
                 # kalan değeri tutabilir (çekirdek Jev kuralı, beyin_v3_jev._holds_secret).
-                # Jev'e yalnız özette görünen metin gider (--mesaj-sinir, --cevap-sinir); README, "Jev'e giden".
+                # Jev'e yalnız özette görünen metin gider (--mesaj-sinir, --cevap-sinir); README, "İsteğe bağlı Jev ölçümü".
                 satir = None if CEKIRDEK_ISARETI in t else jev_satiri(f.stem[:8], saat, gorunen[:1500], onceki)
                 if satir:
                     jev_kayitlari.append(satir)
