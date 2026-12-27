@@ -158,46 +158,39 @@ def apply(engine, event_id, digest):
     path = folder / (digest + '.md')
     marker = folder / (digest + SUFFIX)
     pending = folder / ('.' + digest + '.forget-pending')
-    for allow_queued in (False, True):
-        check_queue = False
-        with vault_locked(engine.root), engine.store._connect() as db:
-            # Zero the deleted row's bytes in the page instead of leaving them as free space.
-            db.execute('PRAGMA secure_delete=ON')
-            db.execute('BEGIN IMMEDIATE')
-            already = receipt_forgotten(engine.root, digest)
-            if event_id is None:
-                event_id = next((key for key, in db.execute('SELECT id FROM receipts') if _digest(key) == digest), None)
-            row = db.execute('SELECT payload FROM receipts WHERE id=?', (event_id,)).fetchone()
-            payload = json.loads(row[0]) if row else None
-            if _stat(pending) is not None:
-                if not already:
-                    raise PreviewError('Pending receipt has no matching marker; preserved')
-                _finish_pending(engine, pending, path.name, event_id, payload)
-            expected = _receipt_source(engine, path, path.name, event_id, payload)
-            if not already and not row and expected is None and not allow_queued:
-                check_queue = True
-            else:
-                _record_local(engine.state, digest)
-                if not already:
-                    folder.mkdir(exist_ok=True)
-                    _fsync_parent(folder)
-                    with marker.open('xb') as stream:
-                        os.fsync(stream.fileno())
-                    _fsync_parent(marker)
-                _remove_checked(path, expected, pending)
-                _fsync_parent(path)
-                db.execute('DELETE FROM receipts WHERE id=?', (event_id,))
-                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_view_receipts'").fetchone():
-                    # The view quarantine keys rows by the exact event id, even after the receipt row is gone.
-                    for ident, in db.execute('SELECT id FROM receipt_view_receipts').fetchall():
-                        if isinstance(ident, str) and _digest(ident) == digest:
-                            db.execute('DELETE FROM receipt_view_receipts WHERE id=?', (ident,))
-                db.execute("DELETE FROM metadata WHERE key='receipt_scan_signature'")
-        if not check_queue:
-            break
-        # Check the queue only after releasing the vault lock, preserving replay's lock order.
-        if not _queue(engine.state, digest, scrub=False):
+    with vault_locked(engine.root), engine.store._connect() as db:
+        # Zero the deleted row's bytes in the page instead of leaving them as free space.
+        db.execute('PRAGMA secure_delete=ON')
+        db.execute('BEGIN IMMEDIATE')
+        already = receipt_forgotten(engine.root, digest)
+        if event_id is None:
+            event_id = next((key for key, in db.execute('SELECT id FROM receipts') if _digest(key) == digest), None)
+        row = db.execute('SELECT payload FROM receipts WHERE id=?', (event_id,)).fetchone()
+        payload = json.loads(row[0]) if row else None
+        if _stat(pending) is not None:
+            if not already:
+                raise PreviewError('Pending receipt has no matching marker; preserved')
+            _finish_pending(engine, pending, path.name, event_id, payload)
+        expected = _receipt_source(engine, path, path.name, event_id, payload)
+        # The queue is only read here, without its lock: replay takes that one before the vault's.
+        if not already and not row and expected is None and not _queue(engine.state, digest, scrub=False):
             raise PreviewError('No matching local receipt; no marker created')
+        _record_local(engine.state, digest)
+        if not already:
+            folder.mkdir(exist_ok=True)
+            _fsync_parent(folder)
+            with marker.open('xb') as stream:
+                os.fsync(stream.fileno())
+            _fsync_parent(marker)
+        _remove_checked(path, expected, pending)
+        _fsync_parent(path)
+        db.execute('DELETE FROM receipts WHERE id=?', (event_id,))
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_view_receipts'").fetchone():
+            # The view quarantine keys rows by the exact event id, even after the receipt row is gone.
+            for ident, in db.execute('SELECT id FROM receipt_view_receipts').fetchall():
+                if isinstance(ident, str) and _digest(ident) == digest:
+                    db.execute('DELETE FROM receipt_view_receipts WHERE id=?', (ident,))
+        db.execute("DELETE FROM metadata WHERE key='receipt_scan_signature'")
     # Take the queue lock only after releasing the vault lock, as replay does.
     scrubbed = _queue(engine.state, digest, scrub=True)
     refreshed = engine.sync()
