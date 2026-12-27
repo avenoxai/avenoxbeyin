@@ -35,5 +35,4 @@ attribute'ları kalan kayıtlar için korumalıdır; `render_context` ve `beyin_
   korunur. Baştan sona yalnız önceki nesneye gönderme yapan kısa istek bunun dışındadır.
 - Doğrulanamayan veya bozuk dosya yerel arama sonucuna düşer; pasajın yeri tahmin edilmez.
 
-Testler: `v3_continuity_evidence_test.py`, `v3_dedupe_evidence_test.py`, `v3_jev_evidence_test.py`,
-`v3_jev_evidence_test.py`.
+Testler: `v3_continuity_evidence_test.py`, `v3_dedupe_evidence_test.py`, `v3_jev_evidence_test.py`.

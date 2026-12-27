@@ -107,7 +107,7 @@ class AdvisorVault(unittest.TestCase):
 
 class AdvisorTest(AdvisorVault):
     def setUp(self):
-        AdvisorVault.setUp(self)  # by name: v3_jev_answer_test borrows this method
+        super().setUp()
         steady_clock(self)
         self.a = self.record('a')
         self.b = self.record('b')
