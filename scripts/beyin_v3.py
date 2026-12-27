@@ -3290,8 +3290,8 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 if withheld:
                     # The other side of the same warning: a property that hides nothing (`is_private: true`).
                     last_sync["privacy_open_count"] = privacy_counts(last_sync["warnings"])["privacy_open_count"]
-                    last_sync["warnings"] = kept
                     last_sync["privacy_frontmatter_count"] = withheld
+                last_sync["warnings"] = kept
             if not isinstance(last_sync, dict):
                 last_sync = {}
             # Without a readable index nobody can say which note is private, so these lists stay out.

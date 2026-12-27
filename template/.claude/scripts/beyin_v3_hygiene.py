@@ -642,20 +642,11 @@ def _only_entry_bytecode(cache):
         return False
 
 
-def _differs(first, second):
-    """True only when both files could be read and hold different bytes."""
-    try:
-        return not second.is_symlink() and (first.stat().st_size != second.stat().st_size
-                                            or first.read_bytes() != second.read_bytes())
-    except OSError:
-        return False
-
-
 def boundary(vault):
     """Code, second repositories, Obsidian roots and leftovers where they do not belong; for the doctor.
 
-    Reads only paths, except that notes named `Adsız` and `Adsız 2` are compared. The kasa check names
-    the sensitive folders the scans already exclude.
+    Reads only paths. The kasa check names the sensitive folders the scans already exclude. Sync, which
+    knows the private notes, looks for sync copies ("Plan 2.md").
     """
     vault = Path(vault).resolve()
     top = sorted(vault.iterdir(), key=lambda entry: entry.name)
@@ -701,19 +692,11 @@ def boundary(vault):
     if nested:
         report['findings'].append('nested_git_repository: ' + ', '.join(nested[:3]) +
                                   '; a subfolder is its own git repository inside the vault.')
-    names = {entry.name for entry in top}
-    for entry in top:
-        if not entry.is_file() or entry.is_symlink():
-            continue
-        # A sync conflict copy ("Plan 2.md") counts only beside its original ("Plan.md");
-        # a note that merely ends in a number is not a leftover.
-        copy = re.fullmatch(r'(.+) \d{1,2}(\.md)', entry.name)
-        if entry.name.endswith(('.bak', '.orig', '.yedek')) or (
-                copy and copy[1] + copy[2] in names and not (untitled(copy[1]) and _differs(entry, vault / (copy[1] + copy[2])))):
-            leftovers.append(entry.name)
+    leftovers += [entry.name for entry in top if entry.name.endswith(('.bak', '.orig', '.yedek'))
+                  and entry.is_file() and not entry.is_symlink()]
     if leftovers:
         report['findings'].append('backup_artifacts: ' + ', '.join(leftovers[:5]) +
-                                  '; duplicate editor or sync copies may carry a private copy.')
+                                  '; editor copies may carry a private copy.')
     if report['findings']:
         report['status'] = 'attention'  # information only; doctor status is raised by sync, not here
     return report

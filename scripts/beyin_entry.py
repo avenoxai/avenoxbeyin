@@ -2094,7 +2094,7 @@ def human_result(result, command, installed_version=None, *, brief=False):
             'parent_obsidian_index': ('üst klasörde de bir .obsidian var; Obsidian üst klasörü açıp bu kasayı alt klasör sayabilir.', '', 0),
             'code_inside_vault': ('kasa içinde kod klasörü var ({}); kod deposunu hafıza kasasının dışında tutun.', 'code_dirs', 5),
             'nested_git_repository': ('kasa içinde ayrı Git deposu var ({}).', 'nested_repositories', 3),
-            'backup_artifacts': ('kökte yedek ya da eşitleme kopyası var ({}); özel bir kopya taşıyor olabilir.', 'backup_artifacts', 5),
+            'backup_artifacts': ('kökte yedek kopyası var ({}); özel bir kopya taşıyor olabilir.', 'backup_artifacts', 5),
         }
         for finding in boundary_report.get('findings') or []:
             text, key, limit = boundary_texts.get(str(finding).split(':', 1)[0], ('', '', 0))

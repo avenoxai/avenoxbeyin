@@ -2632,8 +2632,8 @@ class SyncEngine:
                 'at': time.time(),
                 'status': sync_status,
                 'count': len(actionable_warnings),
-                'warnings': [{'source': None if w.get('hidden') else w.get('source'), 'reason': w.get('reason')}
-                             for w in actionable_warnings[:100]],
+                'warnings': [{'source': w.get('source'), 'reason': w.get('reason')}
+                             for w in agent_sync_warnings(actionable_warnings[:100])[0]],
                 'truncated': len(actionable_warnings) > 100,
             }
             if not index_only and provenance_durable and not layout_issue:
