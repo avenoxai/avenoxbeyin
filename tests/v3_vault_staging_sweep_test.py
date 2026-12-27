@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import time
 import unittest
 
@@ -195,6 +196,11 @@ class VaultStagingSweepTest(unittest.TestCase):
         result = self.json('state-compact')
         self.assertEqual(self.leftovers() - foreign - {fresh, link, folder}, set(), result)
         self.assertEqual(result.get('vault_temp_files_removed'), len(top), result)
+        human = runpy.run_path(str(self.vault / 'beyin.py'))['human_result']
+        self.assertIn(f'yarım kalmış yazım kopyası: {len(top)}', human(plan, 'state-compact'))
+        self.assertIn(f'geçici kopya silindi: {len(top)}', human(result, 'state-compact'))
+        empty = dict(result, vault_temp_files_removed=0)
+        self.assertIn('Vault dosyalarına dokunulmadı.', human(empty, 'state-compact'))
         self.assertFalse(journal_temp.exists())
         for path in foreign:
             self.assertEqual(path.read_bytes(), b'user text\n', path)

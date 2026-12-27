@@ -273,6 +273,14 @@ class WriteLogTest(LogCase):
             self.assertEqual(self.rows()[-1], (log.session_key('writer', self.vault), 'claude', 'cli',
                                                session_key(source), None, self.digest(source)))
 
+    def test_a_brief_lock_lets_readers_and_writers_retry(self):
+        self.create('notes/seed.md', 'seed', 'seed-s')
+        with self.log() as holder, patch.object(log.time, 'sleep', lambda _: holder.rollback()):
+            for write in (True, False):
+                holder.execute('BEGIN EXCLUSIVE')
+                with log.connect_log(self.engine.store, write=write) as db:
+                    self.assertEqual(db.execute('SELECT count(*) FROM write_log').fetchone(), (1,))
+
     def test_a_damaged_or_blocked_log_costs_no_write_and_leaves_the_index_whole(self):
         self.create('notes/seed.md', 'seed', 'seed-s')
         damage_log_page(self.state)
@@ -870,7 +878,9 @@ class ReceiptEvidenceTest(LogCase):
             refs = [f'notes/{name}.md' for name in names]
             result = self.receipt(event, refs, 'ev-s')
             self.assertEqual((result['status'], result['evidence']['status']), ('succeeded', expected))
-            self.assertEqual('Uyarı' in entry.human_result(result, 'receipt'), expected != 'verified')
+            message = entry.human_result(result, 'receipt')
+            self.assertIn('Kayıt kanıtı: ' + expected, message)
+            self.assertEqual('Uyarı' in message, expected != 'verified')
             statuses = {ref: ('written' if ref == 'notes/a.md' else 'no_row') for ref in refs}
             self.assertEqual(result['evidence']['refs'], statuses)
             self.assertNotIn('evidence', (self.vault / result['source']).read_text(encoding='utf-8'))
@@ -938,7 +948,11 @@ class ReceiptEvidenceTest(LogCase):
 
     def test_a_private_ref_gives_unknown_with_no_detail(self):
         self.create('notes/p.md', 'base', 'ev-s', metadata=dict(visibility='private'))
-        evidence = self.receipt('ev-p', ['notes/p.md'], 'ev-s')['evidence']
+        result = self.receipt('ev-p', ['notes/p.md'], 'ev-s')
+        evidence = result['evidence']
+        from v3_update_test import load
+        entry = load(ROOT / 'scripts/beyin_entry.py', 'log_entry')
+        self.assertIn('Uyarı: Kayıt kanıtı: unknown', entry.human_result(result, 'receipt'))
         self.assertEqual(evidence['status'], 'unknown')
         self.assertNotIn('refs', evidence)
 
@@ -966,7 +980,7 @@ class CheckpointTouchedTest(LogCase):
         from v3_update_test import load
         entry = load(ROOT / 'scripts/beyin_entry.py', 'checkpoint_entry')
         human = entry.human_result(dict(result, evidence={'status': 'partial'}), 'checkpoint', None)
-        for word in ('notes/a.md', 'notes/b.md', 'partial'):
+        for word in ('Bu oturumda değişen notlar', 'notes/a.md', 'notes/b.md', 'partial'):
             self.assertIn(word, human)
 
     def test_checkpoint_uses_the_write_log_key_for_raw_and_external_sessions(self):

@@ -28,6 +28,8 @@ CONFLICT = 'Uninstall conflict: managed file changed; preserve and reconcile '
 
 
 class UninstallKeepsUserTextTest(InstallerCase):
+    own_process = False
+
     def setUp(self):
         super().setUp()
         self.vault, self.state = self.fresh()
