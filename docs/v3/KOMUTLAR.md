@@ -17,7 +17,7 @@ Bu işlerin çoğunu ajanına söyleyerek de yaptırabilirsin. Terminalde komutl
 | Ayarları gör | `python3 beyin.py ayarlar` ([hepsi](PREFERENCES.md)) |
 | Beyin'i nasıl kaldırırım? (yalnız anlatır) | `python3 beyin.py kaldir` ([adımlar](../../README.md#kaldırma)) |
 
-Türkçe harf kullanmadan da yazabilirsin: `bugun`, `esitle`, `guncelle`. Bu adlar 3.39.0 ile geldi. Eski adlar da çalışır: `context`, `recap`, `sync`, `doctor`, `update`, `preferences`. Belgelerde ve ajanının yazdıklarında bunları görürsün.
+Türkçe harf kullanmadan da yazabilirsin: `bugun`, `esitle`, `guncelle`. Eski adlar da çalışır: `context`, `recap`, `sync`, `doctor`, `update`, `preferences`. Belgelerde ve ajanının yazdıklarında bunları görürsün.
 
 Hiç güncelleme yapmadıysan `rollback` ilk kurulumu geri alır, yani Beyin'i kaldırır. Terminalde önce sorar. Notların kalır.
 
@@ -32,7 +32,7 @@ Hiç güncelleme yapmadıysan `rollback` ilk kurulumu geri alır, yani Beyin'i k
 ## Bir not bulunamıyorsa
 
 1. `python3 beyin.py sync` çalıştır ve uyarı varsa oku.
-2. Not `Müşteriler`, `Finans`, `Özel` gibi bir klasördeyse ya da `visibility: private` taşıyorsa bilerek aranmaz. [Gizlilik](../../README.md#gizlilik)
+2. Not `Müşteriler`, `Finans`, `Özel` gibi bir klasördeyse ya da `visibility: private` taşıyorsa ajanın aramasında çıkmaz. Özel notlarını [Hatırla](YAKALA.md#hatırla-kaydettiğini-geri-getir) ile kendin bulabilirsin. Hassas klasörler orada da aranmaz. [Gizlilik](../../README.md#gizlilik)
 3. Notta geçen bir sözcükle yeniden ara. Arama anlamı değil sözcükleri eşleştirir.
 
 ## Bir şey ters giderse

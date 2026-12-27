@@ -1,27 +1,6 @@
 #!/usr/bin/env node
-// bak.mjs: sahneyi başlıksız Chrome ya da Edge'de açar, kare alır, istersen kayıt alır,
-// konsol hatalarını, başarısız istekleri ve fps'i JSON rapor olarak basar.
-// Kendi geçici sunucusunu açıp kapatır; ayrıca sunucu çalıştırman gerekmez. Ağa çıkmaz, bir şey kurmaz:
-// tarayıcının ağı bu geçici sunucu dışına kapalıdır, sunucu yalnız proje içindeki dosyaları verir ve
-// kareler yalnız proje içine yazılır (yoldaki bağlantı izlenmez).
-//
-// Kullanım (proje klasöründen):
-//   node <skill>/arac/bak.mjs <sahne> [--an 2,6,12] [--t 6,6.1,6.2] [--cikti ekran/<ad>] [--boyut 1280x720]
-//        [--sorgu "?demo=1"] [--kayit 12] [--tus "ArrowUp:1500,Space:100"] [--tikla "640,360"]
-//        [--webgpu] [--kok <klasör>] [--tarayici <yol>]
-//
-//   <sahne>     proje köküne göre sahne klasörü; kökteki index.html için "."
-//   --an        sayfa yüklendikten sonra kare alınacak saniyeler (varsayılan 2,6,12)
-//   --t         donmuş anlar: her biri için sayfa ?t=<sn> ile yeniden açılır (adımlı kare dizisi)
-//   --cikti     kare klasörü (varsayılan ekran/<sahne adı>)
-//   --sorgu     adrese eklenecek sorgu, ör. "?demo=1" ya da "?masa=1&aci=yan"
-//   --kayit     bu kadar saniyelik webm kaydı (playwright'in ffmpeg'ini ister)
-//   --tus       karelerden önce sırayla basılacak tuşlar, Tus:süre_ms
-//   --tikla     yüklenince tıklanacak nokta (ses kilidini açmak, "başla" düğmesi)
-//   --webgpu    WebGPU bayraklarını aç
-//   --kok       proje kökü (varsayılan: çalıştırdığın klasör); playwright-core yalnız buradaki node_modules'tan yüklenir
-//   --tarayici  Chrome ya da Edge yoksa kullanılacak Chromium yolu
-// Çıkış kodu: 0 rapor temiz, 1 hata ya da başarısız istek var, 2 kurulum ya da kullanım sorunu, 3 beklenmedik hata.
+// Başlıksız tarayıcıda yerel sahne denetimi. Seçenekler ve örnekler için SKILL.md.
+// Çıkış kodu 0 temiz, 1 sahne hatası, 2 kullanım veya kurulum sorunu, 3 beklenmedik hata.
 
 import http from 'node:http';
 import fs from 'node:fs';

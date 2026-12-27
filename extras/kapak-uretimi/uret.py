@@ -67,9 +67,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-# ---------------------------------------------------------------------------------------------
 # Tek yer: model adları, fiyatlar ve ölçümler eskir. Değiştirirken tarihini de güncelle.
-# ---------------------------------------------------------------------------------------------
 API_TABAN = 'https://api.openai.com/v1'
 API_MODELLER = {  # takma ad -> tam ad (3 Aralık 2026)
     'sunburst': 'gpt-image-2.6-sunburst',  # sahne mantığı daha sağlam, varsayılan
@@ -204,9 +202,6 @@ def temizle(text, key=''):
     return KIRP_DESEN.sub('[gizli]', text)
 
 
-# ---------------------------------------------------------------------------------------------
-# Görsel başlığı (PNG ve JPEG), stdlib ile
-# ---------------------------------------------------------------------------------------------
 PNG_IMZA = b'\x89PNG\r\n\x1a\n'
 JPEG_SOF = set(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
 
@@ -262,9 +257,6 @@ def gorsel_bilgi(path):
     raise ValueError('WebP, PNG değil' if gorsel_turu(data) == 'image/webp' else 'PNG ya da JPEG değil')
 
 
-# ---------------------------------------------------------------------------------------------
-# JPG dönüştürücü: sırayla ffmpeg, (macOS) sips; ikisi de yoksa açıkça söyler
-# ---------------------------------------------------------------------------------------------
 def yoldan_bul(ad):
     """Yalnız mutlak PATH girdilerinde ara. Kasaya bırakılmış bir programı çalıştırmamak için
     bulunduğun klasörü atla. shutil.which Windows'ta önce bu klasöre bakabilir."""
@@ -353,9 +345,6 @@ def jpg_yap(src, dst, width, height, alpha, kirp=False, zemin='0a0a0a', sinir=No
     return False, f'JPG {sinir // 1024} KB sınırının altına inmedi'
 
 
-# ---------------------------------------------------------------------------------------------
-# İş tanımı
-# ---------------------------------------------------------------------------------------------
 def okuma_nedeni(path, exc):
     """Dosya neden okunamadı ve ne yapmalı; içeriği yazılmaz."""
     if os.path.isdir(path):
@@ -566,9 +555,6 @@ def _kuru_liste(jobs, referanslar=True):
     return 0
 
 
-# ---------------------------------------------------------------------------------------------
-# Ortak çıktı: manifest, galeri, önizleme, atlama kuralı
-# ---------------------------------------------------------------------------------------------
 class Cikti:
     def __init__(self, out, yol):
         self.out = Path(out).expanduser()
@@ -600,23 +586,15 @@ class Cikti:
         return hashlib.md5(data).hexdigest()
 
     def bitti_mi(self, job):
-        """Bu iş yeniden çalıştırmada atlanır mı? Yalnız dosya var VE kaydı başarılıysa ya da dosyayı bu
-        betik koymadıysa."""
-        md5 = self.dosya_md5(job['id'])
-        if md5 is None:
-            return False
-        row = self.rows.get(job['id'])
-        if row is None:
-            return True  # elle konmuş dosya: üstüne yazma
-        # Hatalı ya da kopya işin yerine elle konan dosya da korunur.
-        return row.get('durum') in DURUM_BITTI or row.get('md5') != md5
+        return self.korunan_md5(job['id']) is not None
 
-    def elle_degismis(self, job):
-        """Bitmiş işin dosyası manifest'teki md5'ten farklı mı (üretimden sonra elle değiştirilmiş)?"""
-        row = self.rows.get(job['id'])
-        if not row or row.get('durum') not in DURUM_BITTI or not row.get('md5'):
-            return False
-        return self.dosya_md5(job['id']) not in (None, row['md5'])
+    def korunan_md5(self, rid):
+        """Bitmiş veya elle konmuş dosyanın özeti. Hatalı ya da kopya işin yerine konan da korunur."""
+        md5 = self.dosya_md5(rid)
+        row = self.rows.get(rid)
+        if row and row.get('durum') not in DURUM_BITTI and row.get('md5') == md5:
+            return None
+        return md5
 
     def kaydet(self, row=None):
         if row is not None and row.get('durum') == 'hata':
@@ -657,20 +635,6 @@ class Cikti:
                     row.pop('hata', None)
             self._yaz()
             return sorted(dups)
-
-    def onizleme(self, row, png):
-        """1280 genişlikte opak önizleme JPG'si; dönüştürücü yoksa not düşer."""
-        try:
-            info = gorsel_bilgi(png)
-        except (OSError, ValueError):
-            return
-        height = max(2, int(round(info['yukseklik'] * 1280 / info['genislik'] / 2)) * 2)
-        ok, why = jpg_yap(png, self.out / 'onizleme' / f"{row['id']}.jpg", 1280, height, info['alfa'])
-        if ok:
-            row['onizleme'] = f"onizleme/{row['id']}.jpg"
-        else:
-            row.pop('onizleme', None)
-            row.setdefault('notlar', []).append('önizleme yok: ' + why)
 
     def galeri(self):
         cards = []
@@ -739,7 +703,14 @@ def bitir_satir(cikti, row, png, started):
     if info['bayt'] < KUCUK_PNG:
         notes.append(f"çok küçük dosya ({info['bayt'] // 1024} KB): görsel aracı yerine kodla çizilmiş olabilir, aç ve bak")
     row['notlar'] = notes
-    cikti.onizleme(row, png)
+    preview = f"onizleme/{row['id']}.jpg"
+    height = max(2, round(info['yukseklik'] * 1280 / info['genislik'] / 2) * 2)
+    ok, why = jpg_yap(png, cikti.out / preview, 1280, height, info['alfa'])
+    if ok:
+        row['onizleme'] = preview
+    else:
+        row.pop('onizleme', None)
+        notes.append('önizleme yok: ' + why)
     return row
 
 
@@ -752,15 +723,17 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
     (out / 'istek').mkdir(exist_ok=True)
     todo = []
     for job in jobs:
-        if not force and cikti.bitti_mi(job):
+        md5 = None if force else cikti.korunan_md5(job['id'])
+        if md5 is not None:
             old = cikti.rows.get(job['id'])
             if old and old.get('istek_sha256') and old['istek_sha256'] != satir(job, yol)['istek_sha256']:
                 print(f"  uyarı {job['id']}: istek değişmiş ama görsel var, atlandı (yeni tur için yeni --out "
                       f"ya da --yeniden)", file=sys.stderr)
-            if cikti.elle_degismis(job):
+            finished = old and old.get('durum') in DURUM_BITTI
+            if finished and old.get('md5') and old['md5'] != md5:
                 print(f"  uyarı {job['id']}: dosya üretimden sonra değişmiş, üstüne yazılmadı (yeniden üretmek "
                       f"için --yeniden)", file=sys.stderr)
-            if old is None or old.get('durum') not in DURUM_BITTI:
+            if not finished:
                 row = satir(job, yol)
                 bitir_satir(cikti, row, out / row['dosya'], time.monotonic())
                 notlar = [row.pop('hata')] if row['durum'] == 'hata' else []  # PNG değil
@@ -769,7 +742,7 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
                 if notlar or old:
                     print(f"  uyarı {job['id']}: {', '.join(['elle konmuş görünen dosya var', *notlar])}, üstüne yazılmadı "
                           f"(yeniden üretmek için dosyayı başka yere taşı)", file=sys.stderr)
-                row.update(durum='atlandi', md5=cikti.dosya_md5(job['id']))
+                row.update(durum='atlandi', md5=md5)
                 cikti.kaydet(row)
             continue
         todo.append(job)
@@ -848,9 +821,7 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
     return 1 if failed or duplicates else 0
 
 
-# ---------------------------------------------------------------------------------------------
 # API yolu
-# ---------------------------------------------------------------------------------------------
 def api_url_dogrula(base):
     parsed = urllib.parse.urlparse(base)
     # Düz http yalnız bu makineye: yerel_baglan localhost adını DNS'e sormaz, anahtar başka adrese gidemez.
@@ -991,9 +962,7 @@ def cmd_api(args):
                     {'model': jobs[0]['model'], 'paralel': paralel})
 
 
-# ---------------------------------------------------------------------------------------------
 # Codex yolu
-# ---------------------------------------------------------------------------------------------
 CANLI = set()
 # Yeniden girilebilir: ön denetimde ana iş parçacığı kilidi tutarken gelen sinyalin işleyicisi de alabilsin.
 CANLI_KILIT = threading.RLock()
@@ -1519,9 +1488,7 @@ def cmd_codex(args):
         _isleyicileri_geri_koy(eski_isleyiciler)
 
 
-# ---------------------------------------------------------------------------------------------
 # agy (Antigravity CLI) yolu
-# ---------------------------------------------------------------------------------------------
 def agy_brain():
     """agy'nin ürettiği görselleri konuşma klasörüne yazdığı yer (hedef yola kendisi kopyalamaz)."""
     return Path(os.environ.get(ORTAM_AGY_BRAIN) or Path.home() / '.gemini' / 'antigravity-cli' / 'brain')
@@ -1739,9 +1706,6 @@ def cmd_agy(args):
             GECICI_KLASORLER.remove(kosu)
 
 
-# ---------------------------------------------------------------------------------------------
-# kontrol
-# ---------------------------------------------------------------------------------------------
 def _ilk_satir(text):
     for line in (text or '').splitlines():
         if line.strip():
@@ -1857,9 +1821,6 @@ def cmd_kontrol(args):
     return 0 if ready else 1
 
 
-# ---------------------------------------------------------------------------------------------
-# denetle
-# ---------------------------------------------------------------------------------------------
 def oran_coz(text):
     try:
         a, b = (float(x) for x in re.split(r'[:x]', str(text)))
@@ -1970,9 +1931,6 @@ def cmd_denetle(args):
     return 1 if errors else 0
 
 
-# ---------------------------------------------------------------------------------------------
-# teslim
-# ---------------------------------------------------------------------------------------------
 def cmd_teslim(args):
     folder = Path(args.klasor).expanduser()
     if not folder.is_dir():
@@ -2029,9 +1987,6 @@ def cmd_teslim(args):
     return 1 if failed else 0
 
 
-# ---------------------------------------------------------------------------------------------
-# CLI
-# ---------------------------------------------------------------------------------------------
 def is_argumanlari(sub, varsayilan_paralel):
     sub.add_argument('--prompts', nargs='+', help='istek klasörü ya da .txt dosyaları (her biri bir iş)')
     sub.add_argument('--temel', help='ortak sahne tarifi (.txt)')

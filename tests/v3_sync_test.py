@@ -999,6 +999,17 @@ class SourceSyncTest(unittest.TestCase):
                 self.engine.update_task('t-1', 2, {field: None})
         self.assertEqual(path.read_bytes(), before)
 
+    def test_update_task_refuses_visibility_change_when_privacy_alias_keeps_it_private(self):
+        for name, header in (('alias', 'private: true'), ('tag', 'tags: [gizli]'), ('plain', 'visibility: private')):
+            (self.vault / f'{name}.md').write_text(f'---\nid: {name}\nkind: task\nstatus: active\n{header}\n---\nbody\n', encoding='utf-8')
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        for name in ('alias', 'tag'):
+            before = (self.vault / f'{name}.md').read_bytes()
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'another privacy field or tag'):
+                self.engine.update_task(name, 1, {'visibility': 'internal'})
+            self.assertEqual((self.vault / f'{name}.md').read_bytes(), before)
+        self.assertEqual(self.engine.update_task('plain', 1, {'visibility': 'internal'})['visibility'], 'internal')
+
     def test_block_list_vault_sync_and_context_cli_succeed(self):
         (self.vault / 'plain.md').write_text('Nebula calibration plain note.\n', encoding='utf-8')
         (self.vault / 'flow.md').write_text('---\ntags: [nebula, calibration]\n---\nNebula calibration flow note.\n', encoding='utf-8')
@@ -1091,10 +1102,11 @@ class SourceSyncTest(unittest.TestCase):
 
     def test_a_private_hashtag_below_tags_without_a_dash_still_keeps_the_note_out(self):
         for lines in ('tags:\n  #gizli\n  #sağlık', 'tags:\n  - sağlık\n  #gizli', 'tags:\n#gizli\n  - sağlık', 'etiketler:\n  #özel',
-                      'tags:\n  #iş #özel', 'tags:\n  - sağlık\n  #ÖZEL #iş'):
+                      'tags:\n  #iş #özel', 'tags:\n  #kişisel #özel', 'tags:\n  - sağlık\n  #ÖZEL #iş'):
             with self.subTest(lines=lines), self.assertRaisesRegex(ValueError, 'private'):
                 self.module.parse(f'---\n{lines}\n---\nm\n')
-        for lines in ('tags:\n  #iş\n  - ev', 'tags:\n  - ev\n  # gizli değil', 'tags:\n  #iş #okul\n  - ev', 'tags:\n  #kişisel #günlük\n  - ev',
+        for lines in ('tags:\n  #iş\n  - ev', 'tags:\n  - ev\n  # gizli değil', 'tags:\n  #iş #okul\n  - ev',
+                      'tags:\n  #kişisel #günlük\n  - ev', 'tags:\n  #kişisel\n  - ev', 'tags:\n  #personal\n  - ev',
                       'visibility: internal\ntags:\n  #gizli\n  - ev'):
             with self.subTest(lines=lines):
                 self.assertEqual(self.module.parse(f'---\n{lines}\n---\nm\n')[0]['tags'], ['ev'])

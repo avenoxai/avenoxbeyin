@@ -13,7 +13,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 from tests.v3_package_helpers import inherited_env
 
@@ -64,8 +64,10 @@ class PreflightTest(unittest.TestCase):
                     else:
                         self.assertIn("ön kontrolü", output)
 
-    def test_all_tools_present_exits_zero(self):
-        code, output = self.run_main(["--json"])
+    def test_all_tools_present_one_npx_lookup_for_both_probes(self):
+        lookup = Mock(side_effect=fake_which)
+        code, output = self.run_main(["--json"], which=lookup)
+        self.assertEqual(lookup.call_args_list.count(call("npx")), 1)
         payload = json.loads(output)
         self.assertEqual(code, 0)
         self.assertTrue(payload["summary"]["ok"])

@@ -549,8 +549,10 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     """([[score, record, passage number, second one, its wording]], [{word: spellings} of each wording], notes changed
     since the sync), best first: fresh, visible and of the statuses asked for; `limit` of them, or None for all."""
     query, about, spelled, best, names, doubts = wordings[0], automatic and asks_about_topic(wordings[0]), [], {}, [], []
+    asks = set()  # the words of all wordings
     for wording in wordings:
         words, own, linked, second = _question(wording, project, automatic)
+        asks |= words.keys()
         meant = {} if automatic else _users_words(store, db, words, audience, project)
         # The site of a link that only goes along with a question is not what it asks for.
         beside = " ".join(word for word in wording.split() if "://" not in word)
@@ -565,14 +567,15 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         doubts += [(word, stem, test, weights[stem]) for word, (stem, test) in second.items() if stem in weights]
         for row in rows:  # a note is as good as the better wording says, and better when both bring it
             better, worse = sorted((best.get(row[1], [0]), [*row, wording]), key=lambda row: -row[0])
-            best[row[1]] = [better[0] + 0.3 * worse[0], *better[1:]]
+            # The number of a file stays certain, whichever wording holds it.
+            best[row[1]] = [better[0] + 0.3 * worse[0], *better[1:5], max(better[5:6] + worse[5:6]), better[6]]
     found = sorted(best.values(), key=lambda row: -row[0]) if len(wordings) > 1 else list(best.values())
-    if not words and not automatic and project and own & _tokens(query):
+    if not asks and not automatic and project and own & _tokens(query):
         # Nothing but the name of the project: its notes, the latest ones first.
         found = [[0, id, digest, 0, None, 0, query] for id, digest in db.execute(
             "SELECT id, digest FROM notes WHERE level <= ? AND NOT retired ORDER BY updated DESC, id", (LEVELS[audience],))]
     coded = [row for row in found if row[5] == 9]  # a code is certain, and then nothing else is
-    numbered = any("/" in word and word[0].isdigit() for word in words) and re.search(r"\d ?/ ?\d", query)
+    numbered = any("/" in word and word[0].isdigit() for word in asks) and re.search(r"\d ?/ ?\d", " ".join(wordings))
     if automatic and (coded or numbered) or coded and numbered:
         found = coded  # of 2026/481 another file can match all the rest
     elif numbered:  # no note has that number: the rest of the question, but never the note of another case
@@ -714,20 +717,25 @@ def search(store, query, project=None, audience="internal", statuses=None, limit
     # promised to write nothing (--no-sync, the panel) takes the index as it is.
     chosen, spelled, stale, partial = _ask(store, 1.0 if strict else 20.0, write and (strict or not store.read_only), ask)
     # A note can move or turn private while others were read: look once more before it leaves.
-    ready, more = chosen[:2 * limit], chosen[2 * limit:]
-    still = {r["id"] for r in store._eligible(audience, project, records=[row[1] for row in ready])[0]}
-    ready = [row for row in ready if row[1]["id"] in still]
-    if any(_is_task(row[1]) and not row[1].keys().isdisjoint(TASK_SEARCH_FIELDS) for row in ready):
-        # Secrets in the fields of a task stay here, and a note that only they brought.
-        screen = store.task_screen()
-        for row in ready[:]:
-            shown = screen(row[1])
-            if shown != row[1]:
-                asked = _question(row[4], project, strict)[0]
-                if asked and asked.keys().isdisjoint(_counts(_delivered_text([shown.get(key) for key in shown if key != "source_sha256"]))):
-                    ready.remove(row)
-                row[1] = shown
-    return ready + more, spelled, stale, partial
+    # One that drops out lets the next ones in: these are looked at in the same way.
+    ready, more = [], chosen
+    while True:
+        part, more = more[:2 * limit], more[2 * limit:]
+        still = {r["id"] for r in store._eligible(audience, project, records=[row[1] for row in part])[0]}
+        part = [row for row in part if row[1]["id"] in still]
+        if any(_is_task(row[1]) and not row[1].keys().isdisjoint(TASK_SEARCH_FIELDS) for row in part):
+            # Secrets in the fields of a task stay here, and a note that only they brought.
+            screen = store.task_screen()
+            for row in part[:]:
+                shown = screen(row[1])
+                if shown != row[1]:
+                    asked = _question(row[4], project, strict)[0]
+                    if asked and asked.keys().isdisjoint(_counts(_delivered_text([shown.get(key) for key in shown if key != "source_sha256"]))):
+                        part.remove(row)
+                    row[1] = shown
+        ready += part
+        if not more or len(ready) >= 2 * limit:
+            return ready + more, spelled, stale, partial
 
 
 def _originals(chosen):

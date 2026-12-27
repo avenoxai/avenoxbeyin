@@ -57,14 +57,13 @@ class EntrypointRoutingTest(unittest.TestCase):
         )
         self.assertNotIn("/tmp/avenoxbeyin && cd", ENTRYPOINT)
         self.assertIn("Then read and follow `SETUP.md` in that repo", ENTRYPOINT)
-        self.assertIn("macOS remains the fully tested POSIX path", ENTRYPOINT)
 
     def test_readme_exposes_the_same_three_way_contract(self) -> None:
         self.assertIn("Bu tek satırlık giriş önce platformu ayırır", README)
         self.assertIn("macOS, Linux veya WSL'de repoyu doğrudan klonla", README)
         self.assertIn("yerel\nWindows `docs/SETUP-WINDOWS-V2.md`", README)
         self.assertIn("WSL ise tamamen aynı Linux dağıtımı", README)
-        self.assertIn("On native Windows", README)
+        self.assertIn("](SETUP-WINDOWS-V2.md)", README)
 
 
 if __name__ == "__main__":

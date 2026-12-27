@@ -305,7 +305,8 @@ class _Probe:
 
     def _inside(self, path):
         try:
-            if other_share(path, self.root) or path.is_symlink():
+            # A missing name ends here: resolve() on Windows would try its parents one by one, and the time is short.
+            if other_share(path, self.root) or not os.path.lexists(path) or path.is_symlink():
                 return None
             resolved = path.resolve()
             key = self._key(resolved)

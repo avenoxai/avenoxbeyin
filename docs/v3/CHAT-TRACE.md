@@ -5,7 +5,7 @@ kapalıdır. Özeti sen veya ajan yazar; Beyin sohbeti toplamaz, model çağırm
 
 ## Aç ve yaz
 
-Kasa klasöründe çalıştır. Windows'ta `python3` yerine `py -3` yaz.
+Kasa klasöründe çalıştır. Windows'ta `python3` yerine `py -3` yaz. Önce özetini `iz.txt` dosyasına yaz; `OTURUM` yerine kendi oturum kimliğini koy.
 
 ```sh
 python3 beyin.py chat-trace on

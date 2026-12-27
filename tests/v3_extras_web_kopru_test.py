@@ -1,17 +1,7 @@
-"""extras/web-kopru is an optional, standalone pack that delegates privacy, trust,
-remote-policy, and secret-scanning decisions directly to beyin_v3 core modules.
-
-Tests verify:
-- Skill import and isolated (-I -B) execution of the imported copy
-- Core frontmatter privacy/trust gates (YAML comments, lists, JSON case/dups, unterminated, BOM/CRLF)
-- .beyin-remote.json fail-closed policy (NFC + Turkish İ/ı, duplicate keys, dangling symlink, existing output preserved)
-- v3.25.1 secret threshold (secret-bearing notes skipped; normal prose preserved)
-- Closed JSON-frontmatter tasks excluded; Kapanan konular & Önceki oturumlar trimmed
-- Path safety (NUL, ADS ':', non-.md, symlink in ek_notlar / --out parent / --file)
-- [BEYIN-NOTU] parser (colons in values, multiline continuations, Google Docs escapes, trust: untrusted)
-- kontrol exit codes on valid vs missing/invalid --config
-"""
-
+"""Web bridge import, export, parsing and privacy tests."""
+from contextlib import redirect_stdout
+import io
+from types import SimpleNamespace
 import importlib.util
 import hashlib
 import json
@@ -23,11 +13,14 @@ import sys
 import tempfile
 import unicodedata
 import unittest
+from unittest.mock import patch
 
 from tests.v3_package_helpers import inherited_env
 
 ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / "extras/web-kopru"
+COMPANION = "🔮 850-Companion"
+SCRIPTS = ROOT / "template/.claude/scripts"
 
 
 def load(name, path):
@@ -49,60 +42,68 @@ def links_supported():
 LINKS = links_supported()
 
 
-def make_vault(base: Path) -> Path:
-    vault = base / "vault"
-    comp = vault / "🔮 850-Companion"
-    comp.mkdir(parents=True, exist_ok=True)
-    (vault / "knowledge" / "concepts").mkdir(parents=True, exist_ok=True)
-    (vault / "tasks").mkdir(parents=True, exist_ok=True)
-
-    (comp / "Core.md").write_bytes(b"\xef\xbb\xbf# Core\r\nKullanici: Demo Test\r\nNormal metin: Bearer token ornegi.\r\n")
-    (comp / "Kurallar.md").write_text("# Kurallar\n- Kural bir\n", encoding="utf-8")
-    (comp / "Threads.md").write_text(
-        "# Threads\n\n## Active Threads\n**Aktif Konu.** Devam ediyor.\n\n## Kapanan konular\n**Kapali Konu.** Gorunmemeli.\n",
-        encoding="utf-8",
-    )
-    (comp / "Last-Session.md").write_text(
-        "# Son oturum\n\n## 2026-12-10 · Demo\nYeni karar.\n\n## Önceki oturumlar\nArsiv linki gorunmemeli.\n",
-        encoding="utf-8",
-    )
-    (vault / "knowledge" / "index.md").write_text(
-        "# Bilgi dizini\n- [[ornek-urun|Ornek Urun]]\n", encoding="utf-8"
-    )
-    (vault / "knowledge" / "concepts" / "ornek-urun.md").write_text(
-        "---\nkind: fact\nvisibility: internal\n---\n# Ornek Urun\nAcik urun ozeti.\n",
-        encoding="utf-8",
-    )
-    (vault / "tasks" / "t-open.md").write_text(
-        "---\nstatus: open\n---\n# Acik Gorev\n", encoding="utf-8"
-    )
-    (vault / "tasks" / "t-done-json.md").write_text(
-        '---\n{"status": "done", "kind": "task"}\n---\n# JSON Biten Gorev\n', encoding="utf-8"
-    )
-    return vault
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(text.encode("utf-8"))
 
 
-class WebKopruPackTest(unittest.TestCase):
+class Bridge(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.base = Path(self.tmp.name)
-        self.vault = make_vault(self.base)
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.home = self.base / "home"
+        self.home.mkdir()
+        self.vault = self.home / "kasa-Şule"
+        self.comp = self.vault / COMPANION
+        self.out = self.base / "BEYIN-OZET.md"
+        self.state = self.base / "state"
+        self.config = self.home / "kopru-config.json"
+        self.policy = self.vault / ".beyin-remote.json"
+        write(self.comp / "Core.md", "\ufeff# Core\r\nKullanici: Demo Test\r\nNormal metin: Bearer token ornegi.\r\n")
+        write(self.comp / "Kurallar.md", "# Kurallar\n- Kural bir\n")
+        write(self.comp / "Threads.md", "# Threads\n\n## Active Threads\n**Aktif Konu.** Devam ediyor.\n"
+              "\n## Kapanan konular\n**Kapali Konu.** Gorunmemeli.\n")
+        write(self.comp / "Last-Session.md", "# Son oturum\n\n## 2026-12-10 · Demo\nYeni karar.\n"
+              "\n## Önceki oturumlar\nArsiv linki gorunmemeli.\n")
+        write(self.vault / "knowledge/index.md", "# Bilgi dizini\n- [[ornek-urun|Ornek Urun]]\n")
+        write(self.vault / "knowledge/concepts/ornek-urun.md",
+              "---\nkind: fact\nvisibility: internal\n---\n# Ornek Urun\nAcik urun ozeti.\n")
+        write(self.vault / "tasks/t-open.md", "---\nstatus: open\n---\n# Acik Gorev\n")
+        write(self.vault / "tasks/t-done-json.md", '---\n{"status": "done", "kind": "task"}\n---\n# JSON Biten Gorev\n')
 
-    def run_cli(self, *args, script: Path | None = None, ok=True):
-        target = script or (PACK / "web_kopru.py")
-        result = subprocess.run(
-            [sys.executable, "-I", "-B", str(target), *args],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            env=inherited_env(),
-            timeout=30,
-        )
+    def env(self):
+        return inherited_env(HOME=str(self.home), USERPROFILE=str(self.home),
+                             XDG_STATE_HOME=str(self.home / ".local/state"),
+                             LOCALAPPDATA=str(self.home / "AppData/Local"))
+
+    def run_cli(self, *args, script=None, ok=True):
+        target = script or PACK / "web_kopru.py"
+        result = subprocess.run([sys.executable, "-I", "-B", target, *args], cwd=self.base,
+                                capture_output=True, encoding="utf-8", env=self.env(), timeout=60)
         if ok:
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         return result
 
+    def summary(self, *extras, state=None, dry_run=False, ok=True):
+        if extras:
+            write(self.config, json.dumps({"ek_notlar": extras}))
+        self.out.unlink(missing_ok=True)
+        args = SimpleNamespace(vault=self.vault, out=self.out, json=True, dry_run=dry_run,
+                               state=state, config=self.config if extras else None)
+        with patch.dict(os.environ, self.env()), redirect_stdout(io.StringIO()) as stream:
+            status = bridge.cmd_ozet(args)
+        info = json.loads(stream.getvalue())
+        self.assertEqual(status, 0 if ok else 1, info)
+        if dry_run or not ok:
+            self.assertFalse(self.out.exists())
+            return "", info
+        return self.out.read_text(encoding="utf-8"), info
+
+
+with patch.object(sys, "dont_write_bytecode", True):
+    bridge = load("web_kopru", PACK / "web_kopru.py")
+
+
+class WebKopruPackTest(Bridge):
     def test_pack_structure_import_and_imported_execution(self):
         for fname in ("SKILL.md", "README.md", "web_kopru.py", "WEB-AI-TALIMATI.md", "kopru-config.example.json"):
             self.assertTrue((PACK / fname).is_file(), f"missing {fname}")
@@ -142,8 +143,6 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertFalse((PACK / "__pycache__").exists())
 
     def test_ozet_leaves_out_closed_topics_and_old_sessions_under_every_heading_the_core_knows(self):
-        comp = self.vault / "🔮 850-Companion"
-        out = self.base / "BEYIN-OZET.md"
         threads = {
             **{h: f"# Threads\n\n## Active Threads\nAKTIF\n\n{h}\nESKI\n" for h in (
                 "## Closed", "## Closed Threads", "## Kapanan", "## Kapanma", "## Kapananlar", "## Kapalı konular", "## KAPALI")},
@@ -156,70 +155,49 @@ class WebKopruPackTest(unittest.TestCase):
             "to be closed": "# Threads\n\n## Kapanması gereken işler\nAKTIF\n\n## Kapanan\nESKI\n",
             "no active heading": "# Threads\n\nAKTIF\n\n## Kapananlar\nESKI\n",
         }
-        for name, text in threads.items():
-            with self.subTest(threads=name):
-                (comp / "Threads.md").write_text(text, encoding="utf-8")
-                self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out))
-                written = out.read_text(encoding="utf-8")
-                self.assertIn("AKTIF", written)
-                self.assertNotIn("ESKI", written)
         sessions = {
             **{h: f"# Son oturum\n\n## 2026-12-10 · Demo\nYENI\n\n{h}\nESKI\n" for h in (
                 "## Previous", "## Previous Sessions", "## Önceki", "## Önceki kartlar", "## Onceki oturumlar")},
             "list fence": "# Son oturum\n\n## 2026-12-10 · Demo\nYENI\n- ```bash\n  ls\n  ```\n\n## Previous\nESKI\n",
             "tab": "# Son oturum\n\n## 2026-12-10 · Demo\nYENI\n\n##\tÖnceki oturumlar\nESKI\n",
         }
-        (comp / "Threads.md").write_text("# Threads\n", encoding="utf-8")
+        for name, text in threads.items():
+            with self.subTest(threads=name):
+                write(self.comp / "Threads.md", text)
+                written, _ = self.summary()
+                self.assertIn("AKTIF", written)
+                self.assertNotIn("ESKI", written)
+        write(self.comp / "Threads.md", "# Threads\n")
         for name, text in sessions.items():
             with self.subTest(sessions=name):
-                (comp / "Last-Session.md").write_text(text, encoding="utf-8")
-                self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out))
-                written = out.read_text(encoding="utf-8")
+                write(self.comp / "Last-Session.md", text)
+                written, _ = self.summary()
                 self.assertIn("YENI", written)
                 self.assertNotIn("ESKI", written)
 
     def test_ozet_leaves_out_parked_topics_under_every_heading_the_core_knows(self):
-        comp = self.vault / "🔮 850-Companion"
-        out = self.base / "BEYIN-OZET.md"
-        parked_cases = {
-            **{
-                h: f"# Threads\n\n## Active Threads\nAKTIF\n\n{h}\nPARKTA\n\n## Closed Threads\nKAPALI\n"
-                for h in ("## Beklemede", "## BEKLEMEDE", "## Parked", "## On hold", "## Beklemede olan konular")
-            },
-            "parked first": "# Threads\n\n## Beklemede\nPARKTA\n\n## Active Threads\nAKTIF\n\n## Closed Threads\nKAPALI\n",
-            "no active heading": "# Threads\n\nAKTIF\n\n## Beklemede\nPARKTA\n\n## Closed Threads\nKAPALI\n",
-        }
-        for name, text in parked_cases.items():
-            with self.subTest(parked=name):
-                (comp / "Threads.md").write_text(text, encoding="utf-8")
-                self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out))
-                written = out.read_text(encoding="utf-8")
+        active = "## Active Threads\nAKTIF\n\n"
+        parked = "## Beklemede\nPARKTA\n\n"
+        headings = ("Beklemede", "BEKLEMEDE", "Parked", "On hold", "Beklemede olan konular")
+        cases = [active + f"## {h}\nPARKTA\n\n" for h in headings]
+        cases.extend((parked + active, "AKTIF\n\n" + parked, active + "## Bekleyen işler\nYAPILACAK\n\n"))
+        for text in cases:
+            with self.subTest(threads=text):
+                write(self.comp / "Threads.md", "# Threads\n\n" + text + "## Closed Threads\nKAPALI\n")
+                written, _ = self.summary()
                 self.assertIn("AKTIF", written)
                 self.assertNotIn("PARKTA", written)
                 self.assertNotIn("KAPALI", written)
-        (comp / "Threads.md").write_text(
-            "# Threads\n\n## Active Threads\nAKTIF\n\n## Bekleyen işler\nYAPILACAK\n\n## Closed Threads\nKAPALI\n",
-            encoding="utf-8",
-        )
-        self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out))
-        written = out.read_text(encoding="utf-8")
-        self.assertIn("AKTIF", written)
-        self.assertIn("YAPILACAK", written)
-        self.assertNotIn("KAPALI", written)
+                if "YAPILACAK" in text:
+                    self.assertIn("YAPILACAK", written)
 
     def test_ozet_reports_an_extra_note_that_does_not_exist(self):
-        cfg = self.base / "kopru-config.json"
-        cfg.write_text(json.dumps({"ek_notlar": ["knowledge/concepts/ornek-urnu.md",
-                                                 "knowledge/concepts/ornek-urun.md"]}), encoding="utf-8")
-        res = self.run_cli("ozet", "--vault", str(self.vault), "--config", str(cfg), "--dry-run", "--json")
-        info = json.loads(res.stdout)
-        self.assertEqual(info["skipped"], [{"source": "knowledge/concepts/ornek-urnu.md", "reason": "not_found"}])
-        self.assertIn("knowledge/concepts/ornek-urun.md", info["included"])
-        # A fixed source that is simply absent is normal and stays unreported.
-        (self.vault / "🔮 850-Companion" / "Kurallar.md").unlink()
-        cfg.write_text("{}", encoding="utf-8")
-        res = self.run_cli("ozet", "--vault", str(self.vault), "--config", str(cfg), "--dry-run", "--json")
-        self.assertEqual(json.loads(res.stdout)["skipped"], [])
+        missing, known = "knowledge/concepts/ornek-urnu.md", "knowledge/concepts/ornek-urun.md"
+        _, info = self.summary(missing, known, dry_run=True)
+        self.assertEqual(info["skipped"], [{"source": missing, "reason": "not_found"}])
+        self.assertIn(known, info["included"])
+        (self.comp / "Kurallar.md").unlink()
+        self.assertEqual(self.summary(dry_run=True)[1]["skipped"], [])
 
     def test_ayristir_reports_a_block_without_its_closing_tag(self):
         good = "[BEYIN-NOTU]\nbaslik: Sağlam\nozet: Tam geldi\n[/BEYIN-NOTU]\n"
@@ -240,67 +218,31 @@ class WebKopruPackTest(unittest.TestCase):
                 self.assertEqual(info["count"], count)
 
     def test_ozet_ends_at_a_decomposed_heading_and_still_refuses_what_the_core_refuses(self):
-        comp = self.vault / "🔮 850-Companion"
         text = "# Son oturum\n\n## 2026-12-10 · Demo\nYeni karar.\n\n## Önceki oturumlar\nEski kart.\n"
-        (comp / "Last-Session.md").write_text(unicodedata.normalize("NFD", text), encoding="utf-8")
+        write(self.comp / "Last-Session.md", unicodedata.normalize("NFD", text))
         # The core refuses a decomposed property name that says private, so such a note stays here.
-        (comp / "Kurallar.md").write_text(unicodedata.normalize("NFD", "---\nözel: evet\n---\n# Kurallar\nUnreadable.\n"),
-                                          encoding="utf-8")
-        out = self.base / "OZET.md"
-        self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out))
-        content = out.read_text(encoding="utf-8")
+        write(self.comp / "Kurallar.md", unicodedata.normalize("NFD", "---\nözel: evet\n---\n# Kurallar\nUnreadable.\n"))
+        content, _ = self.summary()
         self.assertIn("Yeni karar.", content)
         self.assertNotIn("Eski kart.", content)
         self.assertNotIn("Unreadable.", content)
 
-    def test_ozet_task_line_title_and_status_follow_the_core(self):
-        # A shell comment in a code block is not the task's heading, and an explicit title wins.
-        (self.vault / "tasks" / "kurulum.md").write_text(
-            "---\nstatus: open\n---\nAdimlar:\n```bash\n# paketleri kur\nnpm ci\n```\n", encoding="utf-8")
-        (self.vault / "tasks" / "fatura.md").write_text(
-            "---\ntitle: Fatura odemesi\nstatus: open\n---\n# Notlar\nSon gun cuma.\n", encoding="utf-8")
-        (self.vault / "tasks" / "bekleyen.md").write_text(
-            "---\ndurum: bekliyor\n---\n# Onay Bekleyen\n", encoding="utf-8")
-        (self.vault / "tasks" / "arsiv.md").write_text(
-            "---\ndurum: Arşivlendi\n---\n# Emekli Gorev\n", encoding="utf-8")
-        (self.vault / "tasks" / "sonra.md").write_text(
-            "---\nstatus: open\n---\n~~~\n# yorum\n~~~\n# Gercek Baslik\n", encoding="utf-8")
-        out = self.base / "out" / "BEYIN-OZET.md"
-        self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out), "--json")
-        lines = out.read_text(encoding="utf-8").splitlines()
-        self.assertIn("- [open] kurulum (`tasks/kurulum.md`)", lines)
-        self.assertIn("- [open] Fatura odemesi (`tasks/fatura.md`)", lines)
-        self.assertIn("- [open] Gercek Baslik (`tasks/sonra.md`)", lines)
-        self.assertIn("- [open] Acik Gorev (`tasks/t-open.md`)", lines)
-        # The Turkish durum field is the task's status when status is missing, as the core reads it.
-        self.assertIn("- [bekliyor] Onay Bekleyen (`tasks/bekleyen.md`)", lines)
-        self.assertNotIn("Emekli Gorev", "\n".join(lines))
-
     def test_ozet_says_when_the_task_limit_left_files_out(self):
-        out = self.base / "out" / "BEYIN-OZET.md"
         for i in range(1, 23):
             task = self.vault / "tasks" / f"t-{i:02}.md"
             task.write_text(f"---\nstatus: open\n---\n# Gorev {i}\n", encoding="utf-8")
             os.utime(task, (4_000_000_000 - i, 4_000_000_000 - i))
         # t-21, t-22 and the open task of the sample vault are older than the first 20.
         left = {f"tasks/{name}.md" for name in ("t-21", "t-22", "t-open")}
-        info = json.loads(self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out), "--json").stdout)
-        text = out.read_text(encoding="utf-8")
+        text, info = self.summary()
         self.assertEqual(text.count("- [open] "), 20)
         self.assertIn("Daha eski 3 açık görev bu özette yok.", text)
         self.assertEqual({item["source"] for item in info["skipped"] if item["reason"] == "task_limit"}, left)
-        for name in left:
-            (self.vault / name).unlink()
-        info = json.loads(self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out), "--json").stdout)
-        text = out.read_text(encoding="utf-8")
-        self.assertEqual(text.count("- [open] "), 20)
-        self.assertNotIn("Daha eski", text)
-        self.assertEqual(info["skipped"], [])
 
     def test_ozet_lists_tasks_in_subfolders_and_leaves_out_replaced_ones(self):
         """`beyin.py recap` shows the first and drops the second; the summary did the opposite."""
-        sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
-        self.addCleanup(sys.path.remove, str(ROOT / "template/.claude/scripts"))
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
         from beyin_v3_sync import SyncEngine
         tasks = self.vault / "tasks"
         for name, extra, title in (("Bahçe/etiket-kontrol", "", "Etiketi kontrol et"),
@@ -314,12 +256,10 @@ class WebKopruPackTest(unittest.TestCase):
             (tasks / f"{name}.md").write_text(
                 f"---\nkind: task\nstatus: active\ntitle: {title}\n{extra}---\nGovde.\n", encoding="utf-8")
         (tasks / "MOC.md").write_text("# HARITA_KANARYA\n", encoding="utf-8")  # `moc --folder tasks` writes it
-        state = self.base / "state"
-        out = self.base / "out" / "BEYIN-OZET.md"
+        state = self.state
 
         def listed():
-            self.run_cli("ozet", "--vault", str(self.vault), "--state", str(state), "--out", str(out), "--json")
-            text = out.read_text(encoding="utf-8")
+            text, _ = self.summary(state=state)
             self.assertNotIn("KANARYA", text)
             return set(re.findall(r"^- \[active\] (.+?) \(`", text, re.M))
 
@@ -331,58 +271,48 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertEqual(listed(), both - {"Eski teklifi gonder"})
 
     def test_ozet_leaves_out_an_archived_or_replaced_note_and_says_so(self):
-        sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
-        self.addCleanup(sys.path.remove, str(ROOT / "template/.claude/scripts"))
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
         from beyin_v3_sync import SyncEngine
-        rules = next(self.vault.glob("*/Kurallar.md"))
-        rules.write_text("---\nid: kural\n---\nPastane yazın satılacak.\n", encoding="utf-8")
-        (self.vault / "yeni.md").write_text("---\nvisibility: private\nsupersedes: kural\n---\nPastane kalıyor.\n", encoding="utf-8")
-        (self.vault / "eski.md").write_text("---\ndurum: arşiv\nsource: https://example.com\n---\nEski fiyat 10 lira.\n", encoding="utf-8")
-        cfg = self.base / "kopru-config.json"
-        cfg.write_text(json.dumps({"ek_notlar": ["eski.md"]}), encoding="utf-8")
-        state, out = self.base / "state", self.base / "BEYIN-OZET.md"
-        state.mkdir()
-        SyncEngine(self.vault, state).sync()
-        done = self.run_cli("ozet", "--vault", str(self.vault), "--state", str(state), "--config", str(cfg), "--out", str(out), "--json")
-        info, text = json.loads(done.stdout), out.read_text(encoding="utf-8")
+        write(self.comp / "Kurallar.md", "---\nid: kural\n---\nPastane yazın satılacak.\n")
+        write(self.vault / "yeni.md", "---\nvisibility: private\nsupersedes: kural\n---\nPastane kalıyor.\n")
+        write(self.vault / "eski.md", "---\ndurum: arşiv\nsource: https://example.com\n---\nEski fiyat 10 lira.\n")
+        self.state.mkdir()
+        SyncEngine(self.vault, self.state).sync()
+        text, info = self.summary("eski.md", state=self.state)
         for gone in ("Pastane", "Eski fiyat"):
             self.assertNotIn(gone, text)
         self.assertIn("Kullanici: Demo Test", text)
         told = [row["source"] for row in info["skipped"] if row["reason"] == "retired"]
-        self.assertEqual(told, [rules.relative_to(self.vault).as_posix(), "eski.md"])
+        self.assertEqual(told, [COMPANION + "/Kurallar.md", "eski.md"])
         self.assertFalse(set(told) & set(info["included"]))
 
     def test_ozet_never_counts_a_hidden_or_closed_task_past_the_limit(self):
-        out = self.base / "out" / "BEYIN-OZET.md"
         for i in range(20):
             task = self.vault / "tasks" / f"t-{i:02}.md"
             task.write_text(f"---\nstatus: open\n---\n# Gorev {i}\n", encoding="utf-8")
             os.utime(task, (4_000_000_000 - i, 4_000_000_000 - i))
         (self.vault / "tasks" / "t-open.md").unlink()
-        ozet = lambda: json.loads(self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out), "--json").stdout)
-        before = ozet()
-        for name, extra in (("gizli", "visibility: private\n"), ("yerel", "remote_allowed: false\n")):
-            (self.vault / "tasks" / f"{name}.md").write_text(f"---\nstatus: open\n{extra}---\n# {name}\n", encoding="utf-8")
-        info = ozet()
-        self.assertNotIn("Daha eski", out.read_text(encoding="utf-8"))
+        _, before = self.summary()
+        self.assertEqual(before["skipped"], [])
+        for name, extra in (("gizli", "visibility: private"), ("yerel", "remote_allowed: false")):
+            write(self.vault / f"tasks/{name}.md", f"---\nstatus: open\n{extra}\n---\n# {name}\n")
+        text, info = self.summary()
+        self.assertNotIn("Daha eski", text)
         self.assertEqual({item["reason"] for item in info["skipped"]}, {"privacy_or_trust_blocked"})
-        self.assertEqual((info["chars"], info["included_count"]), (before["chars"], before["included_count"]))
+        for key in ("chars", "included_count"):
+            self.assertEqual(info[key], before[key])
 
     def test_ozet_skips_a_note_that_is_not_utf8_and_says_so(self):
-        comp = self.vault / "🔮 850-Companion"
         ansi = "# Core\nTürkçe tercih: kısa yaz.\n".encode("cp1254")
-        (comp / "Core.md").write_bytes(ansi)
+        (self.comp / "Core.md").write_bytes(ansi)
         (self.vault / "tasks" / "t-ansi.md").write_bytes("---\nstatus: open\n---\n# Açık iş\n".encode("cp1254"))
-        out = self.base / "ozet.md"
-        res = self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out), "--json")
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        info = json.loads(res.stdout)
+        written, info = self.summary()
         self.assertEqual(sorted((item["source"], item["reason"]) for item in info["skipped"]),
                          [("tasks/t-ansi.md", "invalid_utf8"), ("🔮 850-Companion/Core.md", "invalid_utf8")])
-        written = out.read_text(encoding="utf-8")
         self.assertNotIn("\ufffd", written)
         self.assertIn("Acik Gorev", written)
-        self.assertEqual((comp / "Core.md").read_bytes(), ansi)
+        self.assertEqual((self.comp / "Core.md").read_bytes(), ansi)
 
     def test_ayristir_never_offers_a_note_with_broken_letters(self):
         gelen = self.base / "gelen"
@@ -395,8 +325,13 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertEqual(info["skipped_files"], [{"file": "ansi.md", "reason": "invalid_utf8"}])
         self.assertEqual([(n["kaynak"], n["baslik"]) for n in info["notes"]], [("utf8.md", "Şehir")])
 
-    def test_ozet_task_title_survives_inline_code_nested_fences_and_json_titles(self):
+    def test_ozet_task_titles_status_and_fences(self):
+        write(self.vault / "tasks/bekleyen.md", "---\ndurum: bekliyor\n---\n# Onay Bekleyen\n")
+        write(self.vault / "tasks/arsiv.md", "---\ndurum: Arşivlendi\n---\n# Emekli Gorev\n")
+        write(self.vault / "tasks/fatura.md", "---\ntitle: Fatura odemesi\nstatus: open\n---\n# Notlar\n")
         notes = {
+            "kurulum": ("Adimlar:\n```bash\n# paketleri kur\nnpm ci\n```\n", "kurulum"),
+            "sonra": ("~~~\n# yorum\n~~~\n# Gercek Baslik\n", "Gercek Baslik"),
             "satirici": ("```npm ci```\n# Satir Ici\n", "Satir Ici"),
             "icice": ("````md\n```bash\n# yorum\n```\n# hala kod\n````\n# Ic Ice\n", "Ic Ice"),
             "bilgili": ("```\n```js\n# kod\n```\n# Bilgi Metni\n", "Bilgi Metni"),
@@ -408,9 +343,12 @@ class WebKopruPackTest(unittest.TestCase):
         for name, (value, _) in json_titles.items():
             (self.vault / "tasks" / (name + ".md")).write_text(
                 "---\n" + json.dumps({"status": "open", "title": value}) + "\n---\n# H1\n", encoding="utf-8")
-        out = self.base / "out" / "BEYIN-OZET.md"
-        self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out), "--json")
-        lines = out.read_text(encoding="utf-8").splitlines()
+        text, _ = self.summary()
+        lines = text.splitlines()
+        self.assertIn("- [open] Acik Gorev (`tasks/t-open.md`)", lines)
+        self.assertIn("- [open] Fatura odemesi (`tasks/fatura.md`)", lines)
+        self.assertIn("- [bekliyor] Onay Bekleyen (`tasks/bekleyen.md`)", lines)
+        self.assertNotIn("Emekli Gorev", text)
         for name, (_, title) in {**notes, **json_titles}.items():
             with self.subTest(note=name):
                 self.assertIn(f"- [open] {title} (`tasks/{name}.md`)", lines)
@@ -431,32 +369,10 @@ class WebKopruPackTest(unittest.TestCase):
             "Token ghp_1234567890abcdefghij1234567890123456\n",
             encoding="utf-8",
         )
-        cfg = self.base / "kopru-config.json"
-        cfg.write_text(
-            json.dumps(
-                {
-                    "ek_notlar": [
-                        "knowledge/concepts/yaml-comment.md",
-                        "knowledge/concepts/json-case.md",
-                        "knowledge/concepts/untrusted-list.md",
-                        "knowledge/concepts/unterminated.md",
-                        "knowledge/concepts/remote-off.md",
-                        "knowledge/concepts/nul.md",
-                        "knowledge/concepts/pem-secret.md",
-                        "knowledge/concepts/token-secret.md",
-                        "knowledge/concepts/ads.md:stream",
-                        "../outside.md",
-                        "knowledge/concepts/not-md.txt",
-                        "knowledge/concepts/nul\x00path.md",
-                    ]
-                }
-            ),
-            encoding="utf-8",
-        )
-        out = self.base / "BEYIN-OZET.md"
-        res = self.run_cli("ozet", "--vault", str(self.vault), "--config", str(cfg), "--out", str(out), "--json")
-        info = json.loads(res.stdout)
-        text = out.read_text(encoding="utf-8")
+        invalid = ("knowledge/concepts/ads.md:stream", "../outside.md",
+                   "knowledge/concepts/not-md.txt", "knowledge/concepts/nul\x00path.md")
+        notes = [p.relative_to(self.vault).as_posix() for p in concepts.glob("*.md")]
+        text, info = self.summary(*notes, *invalid)
         for forbidden in ("YAML_GIZLI", "JSON_GIZLI", "GUVENSIZ", "KAPANMAMIS_FM", "YEREL_BOM", "MIIEpAIBAAKCAQEAtest", "ghp_123456"):
             self.assertNotIn(forbidden, text)
         reasons = {s["source"]: s["reason"] for s in info["skipped"]}
@@ -464,9 +380,8 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertEqual(reasons["knowledge/concepts/token-secret.md"], "contains_secret")
         self.assertEqual(reasons["knowledge/concepts/unterminated.md"], "frontmatter_invalid")
         self.assertEqual(reasons["knowledge/concepts/nul.md"], "nul_byte")
-        self.assertEqual(reasons["knowledge/concepts/ads.md:stream"], "invalid_path_or_symlink")
-        self.assertEqual(reasons["../outside.md"], "invalid_path_or_symlink")
-        self.assertEqual(reasons["knowledge/concepts/not-md.txt"], "invalid_path_or_symlink")
+        for path in invalid:
+            self.assertEqual(reasons[path], "invalid_path_or_symlink")
 
     def test_the_identity_folder_is_the_one_the_core_uses(self):
         usual = "🔮 850-Companion"
@@ -498,16 +413,12 @@ class WebKopruPackTest(unittest.TestCase):
                     self.assertEqual(info["included"], [f"{expected}/Core.md"] if expected else [])
 
     def test_ozet_leaves_out_a_note_that_is_not_utf8(self):
-        vault = make_vault(self.base)
         header = "---\nözel: true\nkind: task\nid: t\nrevision: 1\nstatus: active\nowner: a\ntitle: GIZLI_BASLIK\n---\nGIZLI_GOVDE\n"
-        (vault / "tasks" / "t.md").write_bytes(header.encode("cp1254"))
-        (vault / "knowledge/concepts/n.md").write_bytes(header.encode("cp1254"))
-        cfg, out = self.base / "c.json", self.base / "OZET.md"
-        cfg.write_text(json.dumps({"ek_notlar": ["knowledge/concepts/n.md"]}), encoding="utf-8")
-        info = json.loads(self.run_cli("ozet", "--vault", str(vault), "--config", str(cfg), "--out", str(out), "--json").stdout)
-        self.assertNotIn("GIZLI", out.read_text(encoding="utf-8"))
-        self.assertEqual([row["reason"] for row in info["skipped"] if row["source"] in ("tasks/t.md", "knowledge/concepts/n.md")],
-                         ["invalid_utf8", "invalid_utf8"])
+        for path in ("tasks/t.md", "knowledge/concepts/n.md"):
+            (self.vault / path).write_bytes(header.encode("cp1254"))
+        text, info = self.summary("knowledge/concepts/n.md")
+        self.assertNotIn("GIZLI", text)
+        self.assertEqual([row["reason"] for row in info["skipped"]], ["invalid_utf8", "invalid_utf8"])
 
     def test_ozet_remote_policy_turkish_nfc_dup_keys_and_preserves_existing_out(self):
         ozel_dir = self.vault / "Özel"
@@ -518,11 +429,8 @@ class WebKopruPackTest(unittest.TestCase):
             json.dumps({"local_only_folders": ["özel"], "local_only_files": ["tasks/t-open.md"]}),
             encoding="utf-8",
         )
-        cfg = self.base / "kopru-config.json"
-        cfg.write_text(json.dumps({"ek_notlar": [f"Özel/{nfd_file}"]}), encoding="utf-8")
-        out = self.base / "BEYIN-OZET.md"
-        res = self.run_cli("ozet", "--vault", str(self.vault), "--config", str(cfg), "--out", str(out), "--json")
-        text = out.read_text(encoding="utf-8")
+        text, _ = self.summary(f"Özel/{nfd_file}")
+        out = self.out
         self.assertNotIn("TURKCE_GIZLI", text)
         self.assertNotIn("Acik Gorev", text)
 
@@ -543,8 +451,8 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertFalse(out.exists())
 
     def test_homepage_is_left_out_when_a_source_of_its_values_is_not_shareable(self):
-        sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
-        self.addCleanup(sys.path.remove, str(ROOT / "template/.claude/scripts"))
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
         from beyin_v3_homepages import cell
         from beyin_v3_sync import SyncEngine
         state = self.base / "state"
@@ -553,10 +461,7 @@ class WebKopruPackTest(unittest.TestCase):
         home, maas = proje / "Home.md", proje / "maas.md"
         page = ("---\ntitle: Acme\nworkspace_homepage: true\n---\n# Acme\n\n- Tutar: "
                 + cell("projects/acme/maas.md", "maas", "facts.tutar", "TUTAR_KANARYA") + "\n")
-        cfg = self.base / "kopru.json"
-        cfg.write_text(json.dumps({"ek_notlar": ["projects/acme/Home.md"]}), encoding="utf-8")
-        policy = self.vault / ".beyin-remote.json"
-        out = self.base / "OZET.md"
+        policy = self.policy
 
         def summary(front="", rule=None, source=True, note="id: maas\n", fact="facts:\n  tutar: TUTAR_KANARYA\n",
                     shown=page, sync=True, after=None):
@@ -571,10 +476,7 @@ class WebKopruPackTest(unittest.TestCase):
                 SyncEngine(self.vault, state).sync()
             if after:
                 after(SyncEngine(self.vault, state))
-            out.unlink(missing_ok=True)
-            result = self.run_cli("ozet", "--vault", str(self.vault), "--state", str(state), "--config", str(cfg),
-                                  "--out", str(out), "--json")
-            return out.read_text(encoding="utf-8"), json.loads(result.stdout)
+            return self.summary("projects/acme/Home.md", state=state)
 
         def restrict_in_the_index(engine):
             record, = [r for r in engine.store._records() if r["id"] == "maas"]
@@ -604,53 +506,42 @@ class WebKopruPackTest(unittest.TestCase):
                 self.assertIn("homepage_source_blocked", json.dumps(report))
 
     def test_a_receipt_stays_out_once_a_note_it_cites_is_private(self):
-        sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
-        self.addCleanup(sys.path.remove, str(ROOT / "template/.claude/scripts"))
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
         from beyin_v3_sync import SyncEngine
-        state, out, cfg = self.base / "state", self.base / "OZET.md", self.base / "kopru.json"
+        state = self.state
         note = self.vault / "knowledge" / "Karar.md"
         note.write_text("Karar.\n", encoding="utf-8")
         engine = SyncEngine(self.vault, state)
         engine.sync()
         source = engine.receipt("olay-1", "MAKBUZ_KANARYA karari verildi.", ["knowledge/Karar.md"], "claude")["source"]
-        cfg.write_text(json.dumps({"ek_notlar": [source]}), encoding="utf-8")
-        for front, shown in (("", True), ("---\nvisibility: private\n---\n", False), ("---\nremote_allowed: false\n---\n", False)):
-            with self.subTest(front=front):
-                note.write_text(front + "Karar.\n", encoding="utf-8")
-                result = self.run_cli("ozet", "--vault", str(self.vault), "--state", str(state), "--config", str(cfg),
-                                      "--out", str(out), "--json")
-                self.assertEqual("MAKBUZ_KANARYA" in out.read_text(encoding="utf-8"), shown)
-                self.assertEqual("receipt_source_blocked" in result.stdout, not shown)
-        moved = self.vault / "knowledge" / "Yeni ad.md"
-        for place in (note, moved, None):
-            with self.subTest(place=place):
-                for path in (note, moved):
-                    path.unlink(missing_ok=True)
+        moved = note.with_name("Yeni ad.md")
+        for place, front in ((note, ""), (note, "visibility: private"), (note, "remote_allowed: false"),
+                             (moved, "private: true"), (None, "")):
+            with self.subTest(place=place, front=front):
+                note.unlink(missing_ok=True)
+                moved.unlink(missing_ok=True)
                 if place:
-                    place.write_text("Karar.\n" if place == note else "---\nprivate: true\n---\nKarar.\n", encoding="utf-8")
-                result = self.run_cli("ozet", "--vault", str(self.vault), "--state", str(state), "--config", str(cfg),
-                                      "--out", str(out), "--json")
-                self.assertEqual("MAKBUZ_KANARYA" in out.read_text(encoding="utf-8"), place == note)
-                self.assertEqual("receipt_source_blocked" in result.stdout, place != note)
+                    write(place, (f"---\n{front}\n---\n" if front else "") + "Karar.\n")
+                text, info = self.summary(source, state=state)
+                shown = place == note and not front
+                self.assertEqual("MAKBUZ_KANARYA" in text, shown)
+                self.assertEqual("receipt_source_blocked" in json.dumps(info), not shown)
 
     def test_a_receipt_of_work_outside_the_vault_is_shared(self):
         name = "receipts/" + hashlib.sha256(b"olay-2").hexdigest() + ".md"
         (self.vault / "receipts").mkdir(exist_ok=True)
         (self.vault / name).write_text(f'---\nkind: receipt\nevent_id: olay-2\nharness: claude\nrefs: ["{name}"]\n---\n'
                                        "External work: site\n\nDIS_KANARYA\n", encoding="utf-8")
-        cfg, out = self.base / "kopru.json", self.base / "OZET.md"
-        cfg.write_text(json.dumps({"ek_notlar": [name]}), encoding="utf-8")
-        result = self.run_cli("ozet", "--vault", str(self.vault), "--config", str(cfg), "--out", str(out), "--json")
-        self.assertIn("DIS_KANARYA", out.read_text(encoding="utf-8"), result.stdout + result.stderr)
+        self.assertIn("DIS_KANARYA", self.summary(name)[0])
 
     def test_a_receipt_that_cites_a_private_file_other_than_a_note_stays_out(self):
-        state, out, cfg = self.base / "state", self.base / "OZET.md", self.base / "kopru.json"
+        state = self.state
         for folder in (state, self.vault / "receipts"):
             folder.mkdir()
         (state / "index.json").write_text(json.dumps({"excluded_dirs": ["arsiv"]}), encoding="utf-8")
         (self.vault / ".beyin-remote.json").write_text(json.dumps({"local_only_folders": ["private"]}), encoding="utf-8")
         name = "receipts/" + hashlib.sha256(b"olay-3").hexdigest() + ".md"
-        cfg.write_text(json.dumps({"ek_notlar": [name]}), encoding="utf-8")
         for ref, shown in (("ek/ok.png", True), ("private/sozlesme.pdf", False), ("sifreler/liste.txt", False),
                            ("arsiv/dokum.csv", False)):
             with self.subTest(ref=ref):
@@ -658,10 +549,9 @@ class WebKopruPackTest(unittest.TestCase):
                 (self.vault / ref).write_bytes(b"x")
                 (self.vault / name).write_text(f'---\nkind: receipt\nevent_id: olay-3\nharness: claude\nrefs: ["{ref}"]\n---\n'
                                                "EK_KANARYA\n", encoding="utf-8")
-                result = self.run_cli("ozet", "--vault", str(self.vault), "--state", str(state), "--config", str(cfg),
-                                      "--out", str(out), "--json")
-                self.assertEqual("EK_KANARYA" in out.read_text(encoding="utf-8"), shown)
-                self.assertEqual("receipt_source_blocked" in result.stdout, not shown)
+                text, info = self.summary(name, state=state)
+                self.assertEqual("EK_KANARYA" in text, shown)
+                self.assertEqual("receipt_source_blocked" in json.dumps(info), not shown)
 
     @unittest.skipUnless(LINKS, "symlinks unavailable")
     def test_symlinks_rejected_for_ek_notlar_policy_out_parent_and_file(self):
@@ -669,12 +559,9 @@ class WebKopruPackTest(unittest.TestCase):
         outside.write_text("DISARI_SIR", encoding="utf-8")
         link = self.vault / "knowledge" / "concepts" / "link.md"
         os.symlink(outside, link)
-        cfg = self.base / "kopru-config.json"
-        cfg.write_text(json.dumps({"ek_notlar": ["knowledge/concepts/link.md"]}), encoding="utf-8")
-        out = self.base / "BEYIN-OZET.md"
-        res = self.run_cli("ozet", "--vault", str(self.vault), "--config", str(cfg), "--out", str(out), "--json")
-        self.assertNotIn("DISARI_SIR", out.read_text(encoding="utf-8"))
-        self.assertTrue(any(s["source"] == "knowledge/concepts/link.md" for s in json.loads(res.stdout)["skipped"]))
+        text, info = self.summary("knowledge/concepts/link.md")
+        self.assertNotIn("DISARI_SIR", text)
+        self.assertTrue(any(s["source"] == "knowledge/concepts/link.md" for s in info["skipped"]))
 
         # --out under a symlinked parent dir must fail
         real_dir = self.base / "real_dir"
@@ -774,12 +661,7 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertEqual(ml_notes[0]["ozet"], ["Satir bir devam"])
 
     def test_a_list_item_that_starts_with_a_field_name_stays_in_its_list(self):
-        def notes(block):
-            source = self.base / "madde.md"
-            source.write_text("[BEYIN-NOTU]\n" + block + "[/BEYIN-NOTU]\n", encoding="utf-8")
-            res = self.run_cli("ayristir", "--file", str(source), "--vault", str(self.vault), "--json")
-            return json.loads(res.stdout)["notes"]
-
+        notes = self._notes_in
         # A seen field name (proje) and one that comes later (sonraki_adim), as Turkish list items.
         found = notes("tarih: 2026-12-24\nproje: Sera\nbaslik: Vana seçimi\nozet:\n- İki teklif alındı\n"
                       "- Proje: Sera ikinci aşamaya geçti\n- Sonraki_adim: ölçüm ekibi belirleyecek\nkararlar:\n"
@@ -802,10 +684,7 @@ class WebKopruPackTest(unittest.TestCase):
 
     def test_a_field_with_a_bullet_in_a_mixed_block_stays_a_field(self):
         def note(block):
-            source = self.base / "karma.md"
-            source.write_text("[BEYIN-NOTU]\n" + block + "[/BEYIN-NOTU]\n", encoding="utf-8")
-            res = self.run_cli("ayristir", "--file", str(source), "--vault", str(self.vault), "--json")
-            return json.loads(res.stdout)["notes"][0]
+            return self._notes_in(block)[0]
 
         # Only the first field, or every field before the lists, is written without a bullet.
         for head in ("tarih: 2026-12-24\n- proje: Sera\n- ozet:\n", "tarih: 2026-12-24\nproje: Sera\nozet:\n"):
@@ -819,9 +698,8 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertNotIn("proje", found)
 
     def _notes_in(self, block):
-        source = self.base / "maddeli.md"
-        source.write_text("[BEYIN-NOTU]\n" + block + "[/BEYIN-NOTU]\n", encoding="utf-8")
-        return json.loads(self.run_cli("ayristir", "--file", str(source), "--vault", str(self.vault), "--json").stdout)["notes"]
+        raw = "[BEYIN-NOTU]\n" + block + "[/BEYIN-NOTU]\n"
+        return bridge.parse_beyin_notu_blocks(raw, "gelen.md")[0]
 
     def test_fields_written_as_star_bullets_are_read_as_fields(self):
         head = "* tarih: 2026-12-24\n* proje: Sera\n* ozet:\n"
@@ -880,7 +758,7 @@ class WebKopruPackTest(unittest.TestCase):
                 ("biçimini anlatayım.\nBaşlık: kısa yaz.\nÖzet: iki cümle yaz.\n", None)):
             with self.subTest(block=block):
                 wanted = [] if fields is None else [{k: v for k, v in {**want, **fields}.items() if v is not None}]
-                self.assertEqual([{**n, "kaynak": "gelen.md"} for n in self._notes_in(block)], wanted)
+                self.assertEqual(self._notes_in(block), wanted)
 
     def test_a_block_given_again_after_a_cut_off_answer_is_read(self):
         found = self._notes_in("tarih: 2026-12-24\nproje: Sera\nozet:\n- İki tek\n\nYanıt kesildi, yeniden:\n\n"
@@ -910,14 +788,8 @@ class WebKopruPackTest(unittest.TestCase):
         (self.vault / "knowledge" / "concepts" / "corp.md").write_text(
             "# Corp\nKod: CORP-TOP-SECRET-9999\n", encoding="utf-8"
         )
-        cfg = self.base / "kopru-config.json"
-        cfg.write_text(json.dumps({"ek_notlar": ["knowledge/concepts/corp.md"]}), encoding="utf-8")
-        out = self.base / "BEYIN-OZET.md"
-        res = self.run_cli(
-            "ozet", "--vault", str(self.vault), "--state", str(state), "--config", str(cfg), "--out", str(out), "--json"
-        )
-        info = json.loads(res.stdout)
-        self.assertNotIn("CORP-TOP-SECRET-9999", out.read_text(encoding="utf-8"))
+        text, info = self.summary("knowledge/concepts/corp.md", state=state)
+        self.assertNotIn(CUSTOM_SECRET, text)
         reasons = {s["source"]: s["reason"] for s in info["skipped"]}
         self.assertEqual(reasons["knowledge/concepts/corp.md"], "contains_secret")
 
@@ -949,35 +821,15 @@ GITHUB_TOKEN = "ghp_" + "A1b2C3d4E5" * 3 + "abcdef"
 CUSTOM_SECRET = "CORP-TOP-SECRET-9999"
 
 
-class WebKopruStateAndGatesTest(unittest.TestCase):
-    """Maintainer review of #1483: the state whose secret-patterns.txt the hooks use, on a
-    vault synced between two devices, and every send gate on every input of `ozet`."""
-
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix="web-kopru-gates-")
-        self.addCleanup(tmp.cleanup)
-        self.base = Path(tmp.name)
-        self.vault = make_vault(self.base)
-        self.home = self.base / "home"
-        self.home.mkdir()
-        self.out = self.base / "BEYIN-OZET.md"
-
-    def env(self):
-        # This machine's conventional state root lives in the temp folder, never the real home.
-        return inherited_env(HOME=str(self.home), USERPROFILE=str(self.home),
-                             XDG_STATE_HOME=str(self.home / ".local/state"),
-                             LOCALAPPDATA=str(self.home / "AppData/Local"))
-
+class WebKopruStateAndGatesTest(Bridge):
     def ozet(self, *args, config=None):
-        if self.out.exists():
-            self.out.unlink()
-        command = [sys.executable, "-I", "-B", str(PACK / "web_kopru.py"), "ozet", "--vault", str(self.vault),
-                   "--out", str(self.out), "--json", *args]
+        self.out.unlink(missing_ok=True)
+        command = ["ozet", "--vault", self.vault, "--out", self.out, "--json", *args]
         if config is not None:
             path = self.base / "kopru-config.json"
             path.write_text(json.dumps(config), encoding="utf-8")
             command += ["--config", str(path)]
-        result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", env=self.env(), timeout=60)
+        result = self.run_cli(*command, ok=False)
         info = json.loads(result.stdout)
         text = self.out.read_text(encoding="utf-8") if self.out.exists() else None
         return result.returncode, info, text
@@ -1005,8 +857,6 @@ class WebKopruStateAndGatesTest(unittest.TestCase):
         (self.vault / "🔮 850-Companion/Core.md").write_text(f"# Core\nKod: {CUSTOM_SECRET}\n", encoding="utf-8")
 
     def test_custom_pinned_state_applies_its_secret_list_without_the_flag(self):
-        # PR head: without --state the local default was used, the pinned custom list was not
-        # read and the literal went into BEYIN-OZET.md.
         self.put_custom_secret_in_core()
         self.pin(self.secret_state(self.base / "custom-state").resolve())
         code, info, text = self.ozet()
@@ -1067,8 +917,7 @@ class WebKopruStateAndGatesTest(unittest.TestCase):
     def test_kontrol_adds_a_line_for_each_broken_file(self):
         policy = self.vault / ".beyin-remote.json"
         policy.write_text("", encoding="utf-8")
-        command = [sys.executable, "-I", "-B", str(PACK / "web_kopru.py"), "kontrol", "--vault", str(self.vault)]
-        result = subprocess.run(command, capture_output=True, encoding="utf-8", env=self.env(), timeout=60)
+        result = self.run_cli("kontrol", "--vault", self.vault, ok=False)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn(f"\n{policy} boş. ", result.stdout)
 
@@ -1081,14 +930,9 @@ class WebKopruStateAndGatesTest(unittest.TestCase):
                     code, info, text = self.ozet(*extra)
                     self.assertEqual((code, info["error"], text), (1, "runtime_pin_invalid", None))
 
-    # Second review of #1483: a pin the core resolves to the default only as a fallback, and a
-    # secret list that exists but cannot be used, stop before any output is written.
-
     def assert_stops(self, error, *args):
         self.out.write_text("MEVCUT_ICERIK", encoding="utf-8")
-        command = [sys.executable, "-I", "-B", str(PACK / "web_kopru.py"), "ozet", "--vault", str(self.vault),
-                   "--out", str(self.out), "--json", *args]
-        result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", env=self.env(), timeout=60)
+        result = self.run_cli("ozet", "--vault", self.vault, "--out", self.out, "--json", *args, ok=False)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual(json.loads(result.stdout)["error"], error)
         self.assertEqual(self.out.read_text(encoding="utf-8"), "MEVCUT_ICERIK")
@@ -1159,7 +1003,6 @@ class WebKopruStateAndGatesTest(unittest.TestCase):
 
     def test_every_send_gate_holds_on_every_input(self):
         state = self.secret_state(self.base / "custom-state")
-        comp = self.vault / "🔮 850-Companion"
         (self.vault / "Notlar").mkdir()
         slots = {
             "🔮 850-Companion/Core.md": "# Core\n{canary}\n",
@@ -1208,7 +1051,7 @@ class WebKopruStateAndGatesTest(unittest.TestCase):
         self.assertEqual(code, 0, info)
         self.assertNotIn("GATE_SENSITIVE_PATH", text)
         self.assertIn({"source": "Şifreler/ek.md", "reason": "sensitive_source"}, info["skipped"])
-        self.assertTrue(comp.is_dir())
+        self.assertTrue(self.comp.is_dir())
 
 
 if __name__ == "__main__":

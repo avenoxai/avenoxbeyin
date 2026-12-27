@@ -492,6 +492,18 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
                 self.uninstall()
                 self.assertEqual(path.read_bytes(), text.encode('utf-8'))
 
+    def test_codex_hooks_comment_added_after_install_stays(self):
+        name = '.codex/config.toml'
+        for extra in ((), ('--restore-changed',)):
+            with self.subTest(extra=extra):
+                self.fresh()
+                self.install()
+                path = self.path(name)
+                path.write_bytes(path.read_bytes().replace(b'hooks = true', b'hooks = true # Beyin'))
+                result = self.install('--uninstall', *extra)
+                self.assertIn(name, result['kept_user_text'])
+                self.assertEqual(path.read_bytes().split(), [b'[features]', b'#', b'Beyin'])
+
     def test_codex_config_keeps_user_tables(self):
         profile = '\n[profiles.kendi]\nmodel = "x"\n'
         self.install()

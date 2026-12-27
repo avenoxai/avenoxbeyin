@@ -519,7 +519,7 @@ class ChangedTextTest(Case):
         self.install()
         self.router, self.skill = self.old / 'AGENTS.md', self.old / '.agents/skills/beyin/SKILL.md'
         self.clean = self.router.read_text(encoding='utf-8'), self.skill.read_text(encoding='utf-8')
-        self.edited = (self.clean[0].replace('Bilmedi\u011fin kullan\u0131c\u0131', 'Bilmedi\u011fin hi\u00e7bir kullan\u0131c\u0131') +
+        self.edited = (self.clean[0].replace('Bilmedi\u011fin ge\u00e7mi\u015fi', 'Bilmedi\u011fin hi\u00e7bir ge\u00e7mi\u015fi') +
                        '\nBenim kural\u0131m.\n', self.clean[1].replace('\n\n', '\n\nKendi sat\u0131r\u0131m.\n\n', 1))
         self.assertTrue(self.edited[0].replace('\nBenim kural\u0131m.\n', '') != self.clean[0] and self.edited[1] != self.clean[1])
         self.router.write_text(self.edited[0], encoding='utf-8')
@@ -567,7 +567,7 @@ class ChangedTextTest(Case):
     def test_update_does_it_at_the_same_version_and_doctor_names_the_lines(self):
         rows = {row['path']: row for row in
                 self.ok(self.old / 'beyin.py', '--json', 'doctor', cwd=self.old)['katman']['degisen_yonetilen']}
-        line = self.edited[0].split('\n').index(next(row for row in self.edited[0].split('\n') if 'hi\u00e7bir kullan' in row)) + 1
+        line = self.edited[0].split('\n').index(next(row for row in self.edited[0].split('\n') if 'hi\u00e7bir ge\u00e7mi\u015fi' in row)) + 1
         self.assertIn('de\u011fi\u015fen sat\u0131rlar: ' + str(line) + '. ', rows['AGENTS.md']['hint'])
         self.assertIn('beyin-v3:end', rows['AGENTS.md']['hint'])
         package = build_package(self.base / 'ayni.zip', VERSION, self.env)

@@ -42,25 +42,6 @@ yerler, sembolik bağlantı veya junction içeren yollar. Senin düzenlediğin b
 **Başka kasaya geçiş veya kasayı taşıma:** Yeni kasadan önce `--print-config --replace`, sonra
 `--install --replace` çalıştır.
 
-## Çevrimdışı veritabanı incelemesi
-
-Gerekli değildir. OpenBot'un sağlayıcı, erişim ve yerleşik hafıza ayarını görmek istersen, elindeki
-bağımsız bir SQLite yedeğini plana ver. Canlı veritabanının ana dosyasını tek başına kopyalama; WAL
-içindeki işlemler kaybolabilir.
-
-```sh
-python3 beyin.py bridge --harness openbot --project-root "<ajan-klasörü>" --print-config --openbot-db "<çevrimdışı-yedek.db>"
-```
-
-`db_status` değeri: verilmediyse `skipped`, dosya yoksa `absent`, okunduysa `ok`; WAL biçimi, yanında
-günlük dosyası, 64 MiB üstü dosya, okurken değişme veya tanınmayan şemada `unavailable`. Dosya salt
-okunur açılır, sorgu bellekteki kopyada çalışır.
-
-Çıktı kasanın ek klasörler arasında olup olmadığını da söyler. Claude'da `Workspace only` modu
-kullanıcı hook'larını sınırlar (`allowManagedHooksOnly`); hook'lar için `Full access` ve
-`Use my Claude Code setup` ikisi birden gerekir. Yukarıdaki açık CLI komutları bu genişletmeyi
-kendiliğinden gerektirmez. Sağlayıcının kendi köprüsü ayrı kurulur: [genel köprü](GLOBAL-BRIDGE.md).
-
 ## Kaldırma ve eski sürüme dönme
 
 ```sh

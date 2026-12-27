@@ -344,9 +344,3 @@ Katkıcılar için. Kasaya yazan her değişiklik bu kurallara uyar. Numaraları
     uygulama ya tamamlanır ya da geri alınır. Sembolik bağ üzerinden yazılmaz.
 11. **Kancaya ölçülmemiş iş eklenmez (hedef).** Parça durumunu kancada okumak gecikmesi ölçülmeden
     girmez; okunamayan ayar dosyası kancayı durdurmaz.
-
-## Yol haritası
-
-Henüz yok: parça kararını kurulum beklemeden uygulamak; kasaya yazmayan kanca işlerine ayrı anahtar;
-doctor'da parça bölümü; kayıt, görev ve görünüm depoları için parça ve yer ayarı; companion klasörünü elle
-seçmek; kurulu bir "yalnız bağlan" profili.

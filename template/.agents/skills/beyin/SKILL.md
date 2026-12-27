@@ -1,6 +1,6 @@
 ---
 name: beyin
-description: Kasaya not, görev, karar, kural ve kişi kaydı yazar, kasada arar, anlamlı iş bitince sonucu kaydeder. "hatırla", "bunu not al", "kararı değiştirdik", "görev ekle", "kasada ara", "proje durumu", "geçen hafta ne yaptık".
+description: Kasaya not, görev, karar, kural ve kişi kaydı yazar, kasada arar, anlamlı iş bitince sonucu kaydeder. "hatırla", "bunu not al", "kararı değiştirdik", "görev ekle", "kasada ara", "proje durumu", "bugün ne yaptık", "geçen hafta ne yaptık".
 ---
 
 # Beyin
@@ -66,7 +66,7 @@ Kullanıcının seçtiği klasörü ve mevcut dosyaları koru. **Yeni görev iç
 
 Kullanıcı önceki bir kararını açıkça değiştirdiyse yazmadan önce eski kararın notunu ara. O not tümüyle geçersiz kaldıysa yeni nota `"supersedes":["eski-id"]` ekle (`note-create` için `metadata` içine): eski not aramadan hemen çıkar, ileri tarihli değişiklikte kullanma. Yalnız bir parçası değiştiyse ya da aynı notu düzenliyorsan eski metni koru, `note-edit` ile yanına yeni kararı tarihiyle yaz. Kapsam farklıysa ya da emin değilsen eski nota dokunma.
 
-JSON isteğini `.beyin-note-write/` içinde benzersiz adlı bir dosyaya yaz ve `--file` ile ver (`--file -` stdin okur). Git'e ekleme, iş bitince yalnız o dosyayı sil. `.beyin-note-write/` klasörünü ve içindeki yedekleri silme; kilit dosyası `writer.lock` da kalır.
+JSON isteğini `.beyin-note-write/` içinde benzersiz adlı bir dosyaya yaz ve `--file` ile ver (`--file -` stdin okur; Windows PowerShell 5.1 borusu Türkçe harfleri bozar, orada kullanma). Git'e ekleme, iş bitince yalnız o dosyayı sil. `.beyin-note-write/` klasörünü ve içindeki yedekleri silme; kilit dosyası `writer.lock` da kalır.
 
 Yeni `notes/` veya `knowledge/` kaydı `python3 beyin.py note-create --file ISTEK_JSON`, var olanın üzerine yazmaz:
 

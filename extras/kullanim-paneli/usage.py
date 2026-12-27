@@ -1,14 +1,7 @@
-"""Token kullanımı: Claude Code transkriptlerinden ham mesaj metinsiz kalıcı ambar ve özetler.
+"""Claude Code dökümlerinden sayaçları alır. Kaynak silinse de ölçümler ambarda kalır.
 
-Kaynak: ~/.claude/projects/<proje>/<oturum>.jsonl, <oturum>/subagents/agent-*.jsonl ve workflow
-ajanları için <oturum>/subagents/workflows/<workflow>/agent-*.jsonl (veya CLAUDE_CONFIG_DIR
-altındaki projects/). Eski transkriptler istemci tarafından silinse bile ölçülen sayaçlar state
-klasöründeki SQLite ambarında birikir; vault'a hiçbir şey yazılmaz.
-
-Gizlilik sınırı: kullanıcı mesajlarının metni, oturum başlıkları/özetleri ve subagent
-görev açıklamaları hiçbir tabloda saklanmaz ve API çıktısında dönmez. Yalnız token
-sayaçları, tur/istek sıra numaraları, zaman damgaları, model/proje/ajan türü adları ve
-araç/hook/açılış karakter uzunlukları tutulur.
+Mesaj, başlık, özet ve görev metinleri saklanmaz. Araç, hook ve açılış
+içeriklerinden yalnız karakter sayıları alınır.
 """
 from contextlib import closing
 from datetime import datetime, timedelta
@@ -211,16 +204,13 @@ def _json_len(value):
         return 0
 
 
-# Sözdizimi geçerli ama yerel saate çevrilemeyen zaman damgası: aralık dışı (OverflowError) ya da
-# Windows'ta 1970 öncesi (OSError).
-_TS_ERRORS = (ValueError, AttributeError, OverflowError, OSError)
-
-
-def _local_day(ts):
+def _local_time(ts):
+    """Geçersiz damgalar ve Windows'ta yerel saate çevrilemeyen tarihler."""
     try:
-        return datetime.fromisoformat(ts.replace('Z', '+00:00')).astimezone().strftime('%Y-%m-%d')
-    except _TS_ERRORS:
-        return None
+        local = datetime.fromisoformat(ts.replace('Z', '+00:00')).astimezone()
+        return local.strftime('%Y-%m-%d'), local.hour
+    except (ValueError, AttributeError, OverflowError, OSError):
+        return None, None
 
 
 def _text_len(content):
@@ -291,14 +281,13 @@ def parse_file(path, agent_type):
                 if not isinstance(entry, dict):
                     continue
                 kind = entry.get('type')
-                ts = _str(entry.get('timestamp')) or None
-                day = _local_day(ts) if ts else None
-                if not day:
-                    # Yerel güne çevrilemeyen damga hiç saklanmaz; yoksa özet süzgeci her açılışta patlar.
-                    ts = None
-                if ts:
+                ts = _str(entry.get('timestamp'))
+                day, _ = _local_time(ts) if ts else (None, None)
+                if day:
                     first_ts = first_ts or ts
                     last_ts = ts
+                else:
+                    ts = None
                 if kind in ('ai-title', 'custom-title', 'summary'):
                     # Başlık ve özet metinleri konuşma içeriği taşıyabildiği için saklanmaz.
                     continue
@@ -524,8 +513,7 @@ def summary(state, days=30, project=None, day=None, hour=None, projects_dir=None
     Araç çıktıları ve hook bağlamı saat taşımadığından yalnız güne göre süzülür."""
     root = projects_root(projects_dir)
     with closing(connect(state)) as con:
-        # Materialize the deduplicated request view once per summary call instead of running
-        # the full ROW_NUMBER() window sort across every aggregation below.
+        # Her sorguda bütün geçmişi yeniden sıralamamak için.
         con.execute('CREATE TEMP TABLE _ureq_once AS SELECT * FROM ureq')
         req = '_ureq_once'
         cutoff = _cutoff_day(days, now=now)
@@ -542,7 +530,7 @@ def summary(state, days=30, project=None, day=None, hour=None, projects_dir=None
         out['gunluk'] = _rows(con.execute('SELECT day, ' + SUMS + f' FROM {req}' + base + ' GROUP BY day ORDER BY day', bargs))
         out['saatlik'] = _rows(con.execute(f'SELECT {LOCAL_HOUR} saat, ' + SUMS +
                                            f' FROM {req}' + base + ' GROUP BY saat ORDER BY saat', bargs))
-        out['gun_sayisi'] = con.execute(f'SELECT COUNT(DISTINCT day) FROM {req}' + base, bargs).fetchone()[0]
+        out['gun_sayisi'] = sum(row['day'] is not None for row in out['gunluk'])
         out['model'] = _rows(con.execute('SELECT model, ' + SUMS + f' FROM {req}' + where + ' GROUP BY model ORDER BY toplam DESC', args))
         out['proje'] = _rows(con.execute('SELECT project, ' + SUMS + f' FROM {req}' + where + ' GROUP BY project ORDER BY toplam DESC', args))
         out['ajan'] = _rows(con.execute("SELECT COALESCE(agent_type, 'ana oturum') ajan, " + SUMS + f' FROM {req}' + where +
@@ -577,14 +565,10 @@ def summary(state, days=30, project=None, day=None, hour=None, projects_dir=None
         starts = _rows(con.execute('SELECT ts, first_ctx, parts FROM startup' + sw + ' ORDER BY ts', sargs))
         if cutoff or day or hour is not None:
             def _in_filter(ts):
-                try:
-                    local = datetime.fromisoformat(ts.replace('Z', '+00:00')).astimezone()
-                except _TS_ERRORS:
+                local_day, local_hour = _local_time(ts)
+                if not local_day or (cutoff and local_day < cutoff):
                     return False
-                local_day = local.strftime('%Y-%m-%d')
-                if cutoff and local_day < cutoff:
-                    return False
-                return (not day or local_day == day) and (hour is None or local.hour == hour)
+                return (not day or local_day == day) and (hour is None or local_hour == hour)
             starts = [x for x in starts if _in_filter(x['ts'])]
         parts_total, ctx_values = {}, []
         for s in starts:
@@ -636,15 +620,17 @@ def session_detail(state, session):
     with closing(connect(state)) as con:
         s = con.execute('SELECT session, project, first_ts, last_ts FROM sessions WHERE session=?', (session,)).fetchone()
         out = {'oturum': dict(s) if s else {'session': session}}
+        # Önce çatallanan oturumların ortak isteklerini teke indir, sonra oturumu seç.
+        con.execute('CREATE TEMP TABLE selected AS SELECT * FROM ureq WHERE session=?', (session,))
         out['istekler'] = _rows(con.execute(
             'SELECT ts, model, agent_type, prompt_idx, ctx_idx, inp, out, cc5, cc1h, cr, ' + TOTAL + ' toplam '
-            'FROM ureq WHERE session=? AND agent_type IS NULL ORDER BY ts', (session,)))
+            'FROM selected WHERE agent_type IS NULL ORDER BY ts'))
         out['turlar'] = _rows(con.execute(
-            'SELECT r.prompt_idx, MIN(r.ts) ts, ' + SUMS + ' FROM ureq r '
-            'WHERE r.session=? AND r.agent_type IS NULL GROUP BY r.prompt_idx ORDER BY r.prompt_idx', (session,)))
+            'SELECT prompt_idx, MIN(ts) ts, ' + SUMS + ' FROM selected '
+            'WHERE agent_type IS NULL GROUP BY prompt_idx ORDER BY prompt_idx'))
         out['ajanlar'] = _rows(con.execute(
-            'SELECT f.agent_type, ' + SUMS + ' FROM ureq r JOIN files f ON f.path=r.file '
-            'WHERE r.session=? AND r.agent_type IS NOT NULL GROUP BY r.file ORDER BY toplam DESC', (session,)))
+            'SELECT f.agent_type, ' + SUMS + ' FROM selected r JOIN files f ON f.path=r.file '
+            'WHERE r.agent_type IS NOT NULL GROUP BY r.file ORDER BY toplam DESC'))
         out['araclar'] = _rows(con.execute(
             'SELECT tool, COUNT(*) cagri, SUM(chars) karakter FROM utools WHERE session=? GROUP BY tool ORDER BY karakter DESC',
             (session,)))

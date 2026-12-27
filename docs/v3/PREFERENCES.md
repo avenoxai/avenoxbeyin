@@ -104,7 +104,8 @@ Varsayılan kapalıdır; Claude Code ve Codex'te yalnız son receipt, `off` seç
 - Ayar yalnız `context` komutunu etkiler, kanca bağlamını değiştirmez. Komuttaki `--share` ayardan önce gelir; `--jev` ve `--list` ile birlikte verilemez.
 - `--list` her aday için kaynak, başlık, puan ve en çok 150 karakterlik parça verir. Varsayılan 20 adaydır, sığmayanların sayısı `omitted_count` alanındadır. Gizlilik ve kapsam kuralları normal aramayla aynıdır. Seçtiğin notu `note-read` ile aç.
 
-## Tur başı bağlam: pasaj düzeyinde strict arama
+<a id="tur-başı-bağlam-pasaj-düzeyinde-strict-arama"></a>
+## Mesaj yazınca ne zaman not gelir?
 
 `--context-mode turn` iken mesajla çok iyi eşleşen en çok üç not gelir: kısa not bütün, uzun notun eşleşen bölümü çevresiyle. Ayarlanacak bir şey yoktur; eşik ve klasörler için [`retrieval.json`](#retrievaljson).
 
@@ -130,7 +131,7 @@ Varsayılan kapalıdır; Claude Code ve Codex'te yalnız son receipt, `off` seç
 - 1.500 karakteri ya da 120 kelimeyi aşan mesaj yapıştırılmış metin sayılır: en nadir 12 kelimeye bakılır ve bölüm bunlardan dördünü paylaşmalıdır.
 - Bölümler yaklaşık 900 karakterdir. Başlık, takma ad ve `facts` da aranır; öbür üst bilgi alanları aranmaz.
 
-Yanlış ya da eksik not geliyorsa `beyin.py doctor` çalıştır. Sorun bildirirken sürümleri ve uyarının ilk mesajda mı sonra mı çıktığını yaz; not, istem ve ham günlük paylaşma.
+Not gelmediyse içinde geçen bir sözcükle [kendin ara](RUNTIME.md#açık-arama). Yanlış ya da eksik not gelmeye devam ederse `python3 beyin.py doctor` çalıştır. Sorun bildirirken sürümleri ve uyarının ilk mesajda mı sonra mı çıktığını yaz; not, istem ve ham günlük paylaşma.
 
 <a id="eşleşmeyen-terimler-ve-isteğe-bağlı-çekimserlik-909"></a>
 
@@ -159,10 +160,6 @@ Runtime klasöründe elle yazılan, isteğe bağlı ve makineye özel dosyadır 
 | `strict_keep` | en çok 64 dosya ya da klasör | `strict_exclude` ve Jev puan elemesinden korur. `receipts/` yine girmez; gizlilik, proje, eşik ve bütçe kuralları sürer. |
 
 Yollar kasa köküne göredir; büyük/küçük harf ve Unicode yazımı fark etmez. Bozuk dosyada ya da geçersiz değerde varsayılan kullanılır. Dosyayı BOM'suz UTF-8 kaydet; BOM'lu `retrieval.json` yok sayılır (öbür ayar dosyalarında BOM sorun olmaz). Klasörü her aramadan çıkarmak için [`--index-exclude-dir`](#indeks-dışı-klasörler) kullan.
-
-### Vadenin arama sırasına etkisi
-
-Vadesi gelen görev aramada yalnız puanlar eşitse öne geçer. Açılış özetinde ve yalnız proje adıyla alınan listede vade önceliklidir.
 
 ### Ölçüm ve varsayılan `strict_floor`
 
@@ -541,11 +538,11 @@ Son görünür receipt bir ders bildirip kavram notu göstermiyorsa yeni oturumd
 
 ### Sürüm bildirimi
 
-`preferences --update-notifications off`. Varsayılan açıktır: günde en çok bir kez GitHub'dan sürüm bilgisi okunur. Not gönderilmez, kendiliğinden güncelleme kurulmaz. `BEYIN_UPDATES_OFF=1` ortam değişkeni de kapatır.
+`python3 beyin.py preferences --update-notifications off`. Varsayılan açıktır: günde en çok bir kez GitHub'dan sürüm bilgisi okunur. Not gönderilmez, kendiliğinden güncelleme kurulmaz. `BEYIN_UPDATES_OFF=1` ortam değişkeni de kapatır.
 
 ### Not dili
 
-`preferences --note-language en`. Notlarının dilini kaydeder; yerel aramada sonuç çıkmazsa ajana sorguyu bu dilde denemesi hatırlatılır. `--note-language=` temizler. Notları çevirmez.
+`python3 beyin.py preferences --note-language en`. Notlarının dilini kaydeder; yerel aramada sonuç çıkmazsa ajana sorguyu bu dilde denemesi hatırlatılır. `--note-language=` temizler. Notları çevirmez.
 
 ### Oturum hedefi ve düzenleme sayısı
 

@@ -65,7 +65,7 @@ def _parse_timestamp(val: str) -> float | None:
                 return None
             moment = datetime.fromisoformat(text.replace('Z', '+00:00'))
             return (moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment).timestamp()
-        day = re.search(r'\d{1,2}[-/. ]\d{1,2}[-/. ]\d{4}|\d{4}/\d{2}/\d{2}', text)
+        day = re.search(r'\d{1,2}[-/. ]\d{1,2}[-/. ]\d{4}|\d{4}[-/]\d{2}[-/]\d{2}', text)
         match = re.match(r'(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?',
                          iso_date_text(text) or day and iso_date_text(day[0].replace(' ', '.')) or '')
         return datetime(*(int(part) for part in match.groups() if part),
@@ -377,7 +377,7 @@ def _threads_source(vault, state):
         return None, 'unavailable_source'
 
 
-_RULE_ITEM = re.compile(r'([ \t]*)(?:[-*+]|\d+[.)])[ \t](?=[ \t]*\S)')
+_RULE_ITEM = re.compile(r'([ \t]*)(?:[-*+]|\d+[.)])[ \t](?=[ \t\0]*[^\s\0])')  # \0: a comment
 _RULE_FENCE = re.compile(r'[ \t]*(`{3,}(?=[^`]*$)|~{3,})')
 
 
@@ -537,7 +537,7 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
 
     # Creation comes first: the digest shows the rhythm of knowledge production (#469).
     created = ('created', 'created_at', 'date', 'tarih')
-    updated = ('updated_at', 'updated', 'modified')
+    updated = ('updated_at', 'updated', 'modified', 'last_modified', 'date_modified')
 
     for path, relative in _notes_below(vault, state, scan_error, tasks=False):
         head = ''

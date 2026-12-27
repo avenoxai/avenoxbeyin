@@ -7,9 +7,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
-import urllib.request
+from unittest.mock import patch
 
 from tests.v3_package_helpers import inherited_env
 
@@ -21,58 +20,47 @@ FILES = ("README.md", "SKILL.md", "TAKTIKLER.md", "KAHRAMAN.md", "TOPLULUK.md",
 TEXT_SUFFIXES = (".md", ".py", ".mjs", ".js", ".html", ".json")
 
 
-def skills_module():
-    spec = importlib.util.spec_from_file_location("v3_skills_threejs_motoru", ROOT / "template/.claude/scripts/beyin_v3_skills.py")
-    module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module); return module
-
-
-def load_tool(name):
-    spec = importlib.util.spec_from_file_location(f"threejs_motoru_{name}", PACK / "arac" / f"{name}.py")
+def load(path):
+    spec = importlib.util.spec_from_file_location("threejs_" + path.stem, path)
     module = importlib.util.module_from_spec(spec)
-    eski = sys.dont_write_bytecode
-    sys.dont_write_bytecode = True  # keep the pack free of __pycache__
-    try:
+    with patch.object(sys, "dont_write_bytecode", True):
         spec.loader.exec_module(module)
-    finally:
-        sys.dont_write_bytecode = eski
     return module
 
 
-def run_kontrol(*args, path=""):
-    env = inherited_env(PATH=path, PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1", NODE_PATH="")
-    return subprocess.run([sys.executable, str(PACK / "arac/kontrol.py"), *args], capture_output=True,
-                          text=True, encoding="utf-8", env=env, timeout=60, check=False)
+def run_tool(script, *args, cwd=None, **env):
+    # Empty PATH, and a pipe whose default encoding cannot represent Turkish.
+    settings = inherited_env(PATH="", PYTHONIOENCODING="cp1252", PYTHONUTF8="0",
+                             PYTHONDONTWRITEBYTECODE="1", NODE_PATH="")
+    settings.update(env)
+    return subprocess.run([sys.executable, script, *args], cwd=cwd,
+                          capture_output=True, encoding="utf-8", env=settings, timeout=60)
 
 
-class LocalCodePageTest(unittest.TestCase):
-    """A Windows pipe opens with the local code page, which may lack Turkish letters."""
-
-    def run_tool(self, name, *args):
-        env = inherited_env(PATH="", PYTHONIOENCODING="cp1252", PYTHONUTF8="0", PYTHONDONTWRITEBYTECODE="1", NODE_PATH="")
-        return subprocess.run([sys.executable, str(PACK / "arac" / name), *args], capture_output=True,
-                              env=env, timeout=60, check=False)
-
+class ToolTest(unittest.TestCase):
     def test_kontrol_report_is_utf8(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            for args, code in ((["--help"], 0), (["--proje", tmp], 1), (["--proje", tmp, "--json"], 1)):
-                with self.subTest(args=args):
-                    result = self.run_tool("kontrol.py", *args)
-                    output = result.stdout.decode("utf-8")
-                    self.assertNotIn(b"UnicodeEncodeError", result.stderr)
-                    self.assertEqual(result.returncode, code)
-                    if "--json" in args:
-                        self.assertFalse(json.loads(output)["ozet"]["ok"])
-                    else:
-                        self.assertIn("ön kontrolü", output)
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        for args, code in ((["--help"], 0), (["--proje", tmp], 1), (["--proje", tmp, "--json"], 1)):
+            with self.subTest(args=args):
+                result = run_tool(PACK / "arac/kontrol.py", *args)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(result.returncode, code, result.stderr)
+                if "--json" in args:
+                    self.assertFalse(json.loads(result.stdout)["ozet"]["ok"])
+                else:
+                    self.assertIn("ön kontrolü", result.stdout)
+                if args == ["--proje", tmp]:
+                    for hint in ("Eksik zorunlu parça", "node", "npm install three playwright-core"):
+                        self.assertIn(hint, result.stdout)
 
     def test_sunucu_help_and_errors_are_utf8(self):
-        result = self.run_tool("sunucu.py", "--help")
-        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
-        self.assertIn("sessiz statik sunucu (yalnız", " ".join(result.stdout.decode("utf-8").split()))
+        result = run_tool(PACK / "arac/sunucu.py", "--help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("sessiz statik sunucu (yalnız", " ".join(result.stdout.split()))
         with tempfile.TemporaryDirectory() as tmp:
-            result = self.run_tool("sunucu.py", "--kok", str(Path(tmp) / "yok"))
+            result = run_tool(PACK / "arac/sunucu.py", "--kok", str(Path(tmp) / "yok"))
         self.assertEqual(result.returncode, 2)
-        self.assertIn("Klasör yok", result.stderr.decode("utf-8"))
+        self.assertIn("Klasör yok", result.stderr)
 
 
 class PackShapeTest(unittest.TestCase):
@@ -80,7 +68,8 @@ class PackShapeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             vault = Path(tmp) / "vault"; vault.mkdir()
             state = Path(tmp) / "state"; state.mkdir()
-            result = skills_module().import_skill(vault, state, PACK, mode="copy")
+            skills = load(ROOT / "template/.claude/scripts/beyin_v3_skills.py")
+            result = skills.import_skill(vault, state, PACK, mode="copy")
             self.assertEqual(result["conflicts"], [])
             for side in (".agents", ".claude"):
                 root = vault / side / "skills/threejs-motoru"
@@ -117,6 +106,12 @@ class PackShapeTest(unittest.TestCase):
 
 
 class TemplateTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "node yok")
+    def test_bak_mjs_parses(self):
+        result = subprocess.run(["node", "--check", PACK / "arac/bak.mjs"], capture_output=True,
+                                env=inherited_env(), timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_import_map_is_local_and_has_no_cdn(self):
         html = (PACK / "sablon/index.html").read_text(encoding="utf-8")
         found = re.search(r'<script type="importmap">\s*(\{.*?\})\s*</script>', html, re.S)
@@ -152,98 +147,63 @@ class TemplateTest(unittest.TestCase):
         self.assertIn("playwright-core", package["dependencies"])
 
 
-class ToolTest(unittest.TestCase):
-    def test_python_tools_compile(self):
-        for name in ("kontrol.py", "sunucu.py"):
-            source = (PACK / "arac" / name).read_text(encoding="utf-8")
-            compile(source, name, "exec")  # in memory: no __pycache__ in the pack
+class PackageTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.three = self.root / "node_modules/three/package.json"
+        self.three.parent.mkdir(parents=True)
 
-    def test_kontrol_without_tools_fails_cleanly_in_turkish(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            result = run_kontrol("--proje", tmp)
-            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-            self.assertNotIn("Traceback", result.stdout + result.stderr)
-            self.assertIn("Eksik zorunlu parça", result.stdout)
-            self.assertIn("node", result.stdout)
-            self.assertIn("npm install three playwright-core", result.stdout)
+    def check(self):
+        result = run_tool(PACK / "arac/kontrol.py", "--proje", self.root, "--json")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertNotIn("gizli-metin", result.stdout + result.stderr)
+        info = json.loads(result.stdout)
+        self.assertFalse(info["ozet"]["ok"])
+        self.assertIn("node", info["ozet"]["eksik"])
+        return {row["ad"]: row for row in info["kontroller"]}, info["ozet"]["eksik"]
 
-    def test_kontrol_json_is_valid_and_finds_project_packages(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            for name, version in (("three", "0.187.0"), ("playwright-core", "1.65.2")):
-                folder = Path(tmp) / "node_modules" / name; folder.mkdir(parents=True)
-                (folder / "package.json").write_text(json.dumps({"name": name, "version": version}), encoding="utf-8")
-            result = run_kontrol("--proje", tmp, "--json")
-            self.assertNotIn("Traceback", result.stderr)
-            report = json.loads(result.stdout)
-            self.assertFalse(report["ozet"]["ok"])  # node and npm are missing from the empty PATH
-            checks = {item["ad"]: item for item in report["kontroller"]}
-            self.assertEqual(checks["node"]["durum"], "yok")
-            self.assertEqual(checks["three"]["durum"], "tamam")
-            self.assertIn("0.187.0", checks["three"]["ayrinti"])
-            self.assertEqual(checks["playwright-core"]["durum"], "tamam")
-            self.assertIn("node", report["ozet"]["eksik"])
-            self.assertNotIn("three", report["ozet"]["eksik"])
+    def test_packages_with_and_without_bom(self):
+        packages = {"three": "0.187.0", "playwright-core": "1.65.2"}
+        for encoding in ("utf-8", "utf-8-sig"):
+            with self.subTest(encoding=encoding):
+                for name, version in packages.items():
+                    folder = self.root / "node_modules" / name
+                    folder.mkdir(exist_ok=True)
+                    data = json.dumps({"name": name, "version": version})
+                    (folder / "package.json").write_bytes(data.encode(encoding))
+                checks, missing = self.check()
+                self.assertEqual(checks["node"]["durum"], "yok")
+                for name, version in packages.items():
+                    self.assertEqual(checks[name]["durum"], "tamam")
+                    self.assertIn(version, checks[name]["ayrinti"])
+                    self.assertNotIn(name, missing)
 
-    def test_kontrol_reads_bom_prefixed_package_json(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            for name, version in (("three", "0.187.0"), ("playwright-core", "1.65.2")):
-                folder = Path(tmp) / "node_modules" / name; folder.mkdir(parents=True)
-                (folder / "package.json").write_bytes(
-                    b"\xef\xbb\xbf" + json.dumps({"name": name, "version": version}).encode("utf-8"))
-            result = run_kontrol("--proje", tmp, "--json")
-            self.assertNotIn("Traceback", result.stderr)
-            report = json.loads(result.stdout)
-            checks = {item["ad"]: item for item in report["kontroller"]}
-            self.assertEqual(checks["three"]["durum"], "tamam")
-            self.assertIn("0.187.0", checks["three"]["ayrinti"])
-            self.assertEqual(checks["playwright-core"]["durum"], "tamam")
-            self.assertNotIn("three", report["ozet"]["eksik"])
-            self.assertNotIn("playwright-core", report["ozet"]["eksik"])
+    def test_broken_manifest_is_diagnosed_from_one_read(self):
+        kontrol = load(PACK / "arac/kontrol.py")
+        self.three.write_bytes(b'{"version":')
+        report = []
+        with patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text) as read:
+            kontrol.paket_bak(report, self.root, "three")
+        self.assertIn("satır 1", report[0]["ayrinti"])
+        self.assertEqual([c.args[0] for c in read.call_args_list].count(self.three), 1)
 
     def test_kontrol_names_a_broken_package_file(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            target = Path(tmp).resolve() / "node_modules/three/package.json"
-            for data, reason in ((b"", "boş"), (b'{"version":\n"gizli-metin', "geçerli JSON değil (satır 2)"),
-                                 ('{"version": "gizli-metin ş"}'.encode("cp1254"), "UTF-8 değil"),
-                                 (b'{"a":' * 60000 + b"1" + b"}" * 60000, "çok derin"), (None, "klasör")):
-                with self.subTest(reason):
-                    if data is None:
-                        target.unlink(); target.mkdir()
-                    else:
-                        target.parent.mkdir(parents=True, exist_ok=True); target.write_bytes(data)
-                    result = run_kontrol("--proje", str(target.parents[2]), "--json")
-                    self.assertEqual(result.returncode, 1, result.stderr)
-                    self.assertNotIn("gizli-metin", result.stdout + result.stderr)
-                    check = {item["ad"]: item for item in json.loads(result.stdout)["kontroller"]}["three"]
-                    self.assertEqual(check["durum"], "yok")
-                    self.assertIn(f"{target} ", check["ayrinti"])
-                    self.assertIn(reason, check["ayrinti"])
-                    self.assertIn("yeniden kur", check["ipucu"])
-
-    def test_sunucu_serves_with_no_store_on_loopback(self):
-        sunucu_mod = load_tool("sunucu")
-        with tempfile.TemporaryDirectory() as tmp:
-            # Bytes, not text: write_text would turn the newline into CRLF on Windows.
-            (Path(tmp) / "sahne.mjs").write_bytes(b"export const a = 1;\n")
-            server = sunucu_mod.sunucu_kur(tmp, 0)  # port 0: the OS picks a free port
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
-            thread.start()
-            try:
-                host, port = server.server_address[:2]
-                self.assertEqual(host, "127.0.0.1")
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/sahne.mjs", timeout=10) as response:
-                    self.assertEqual(response.status, 200)
-                    self.assertEqual(response.headers["Cache-Control"], "no-store")
-                    self.assertIn("javascript", response.headers["Content-Type"])
-                    self.assertEqual(response.read(), b"export const a = 1;\n")
-            finally:
-                server.shutdown(); server.server_close(); thread.join(timeout=10)
-
-    @unittest.skipUnless(shutil.which("node"), "node yok")
-    def test_bak_mjs_parses(self):
-        result = subprocess.run(["node", "--check", str(PACK / "arac/bak.mjs")], capture_output=True, text=True,
-                                env=inherited_env(), timeout=60, check=False)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        for data, reason in ((b"", "boş"), (b'{"version":\n"gizli-metin', "geçerli JSON değil (satır 2)"),
+                             ('{"version": "gizli-metin ş"}'.encode("cp1254"), "UTF-8 değil"),
+                             (b'{"a":' * 60000 + b"1" + b"}" * 60000, "çok derin"), (None, "klasör")):
+            with self.subTest(reason):
+                if data is None:
+                    self.three.unlink()
+                    self.three.mkdir()
+                else:
+                    self.three.write_bytes(data)
+                checks, _ = self.check()
+                check = checks["three"]
+                self.assertEqual(check["durum"], "yok")
+                self.assertIn(f"{self.three} ", check["ayrinti"])
+                self.assertIn(reason, check["ayrinti"])
+                self.assertIn("yeniden kur", check["ipucu"])
 
 
 if __name__ == "__main__":

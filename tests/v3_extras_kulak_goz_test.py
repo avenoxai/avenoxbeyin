@@ -1,5 +1,4 @@
 """extras/kulak-goz: optional agy listen/watch pack. No network, no real agy; ffmpeg tests skip without it."""
-import argparse
 import errno
 import importlib.util
 import io
@@ -24,25 +23,33 @@ PACK = ROOT / "extras/kulak-goz"
 ISTEKLER = ("dinle-tekrar", "dinle-icerik", "izle-taslak", "izle-soguk", "referans-ses", "referans-goruntu")
 
 
-def load_module():
-    spec = importlib.util.spec_from_file_location("kulak_goz_extras", PACK / "kulak_goz.py")
+def load_module(name, script):
+    spec = importlib.util.spec_from_file_location(name, script)
     module = importlib.util.module_from_spec(spec)
-    eski = sys.dont_write_bytecode
-    sys.dont_write_bytecode = True  # keep the pack free of __pycache__
-    try:
+    with patch.object(sys, "dont_write_bytecode", True):
         spec.loader.exec_module(module)
-    finally:
-        sys.dont_write_bytecode = eski
     return module
 
 
-kg = load_module()
+SCRIPT = PACK / "kulak_goz.py"
+kg = load_module("kulak_goz_extras", SCRIPT)
 HAS_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 
 
-def skills_module():
-    spec = importlib.util.spec_from_file_location("v3_skills_kulak_goz", ROOT / "template/.claude/scripts/beyin_v3_skills.py")
-    module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module); return module
+def cli(*args):
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        code = kg.main(list(map(str, args)))
+    return code, out.getvalue(), err.getvalue()
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+class Workspace(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
 
 def tool_line(name, path):
@@ -60,7 +67,8 @@ class PackShapeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             vault = Path(tmp) / "vault"; vault.mkdir()
             state = Path(tmp) / "state"; state.mkdir()
-            result = skills_module().import_skill(vault, state, PACK, mode="copy")
+            skills = load_module("v3_skills_kulak_goz", ROOT / "template/.claude/scripts/beyin_v3_skills.py")
+            result = skills.import_skill(vault, state, PACK, mode="copy")
             self.assertEqual(result["conflicts"], [])
             for side in (".agents", ".claude"):
                 root = vault / side / "skills/kulak-goz"
@@ -151,10 +159,6 @@ class PlanAndPromptTest(unittest.TestCase):
         self.assertEqual(kg.dilim_plani(100, 240, 15), [(0.0, 100.0)])
         plan = kg.dilim_plani(500, 240, 15)
         self.assertEqual(plan, [(0.0, 240.0), (225.0, 465.0), (450.0, 500.0)])
-        for (a0, a1), (b0, b1) in zip(plan, plan[1:]):
-            self.assertEqual(a1 - b0, 15)
-            self.assertEqual(b0, int(b0))
-        self.assertGreater(plan[-1][1] - plan[-1][0], 15)
         for bad in ((100, 20, 0), (100, 60, 30), (100, 60, -1)):
             with self.assertRaises(kg.Hata):
                 kg.dilim_plani(*bad)
@@ -165,11 +169,12 @@ class PlanAndPromptTest(unittest.TestCase):
         self.assertEqual(kg.dilim_plani(270, 240, 15), [(0.0, 270.0)])
         self.assertEqual(kg.dilim_plani(271, 240, 15), [(0.0, 240.0), (225.0, 271.0)])
         self.assertEqual(kg.dilim_plani(490, 240, 15), [(0.0, 240.0), (225.0, 490.0)])
-        for sure in (241, 300, 465.2, 489, 496, 1260.4, 3600):
+        for sure in (241, 300, 465.2, 489, 496, 500, 1260.4, 3600):
             plan = kg.dilim_plani(sure, 240, 15)
             self.assertEqual((plan[0][0], plan[-1][1]), (0.0, float(sure)), sure)
             for (a0, a1), (b0, b1) in zip(plan, plan[1:]):
                 self.assertEqual(a1 - b0, 15, sure)
+                self.assertEqual(b0, int(b0))
             self.assertTrue(all(b - a <= 270 for a, b in plan), sure)
             self.assertGreater(plan[-1][1] - (plan[-2][1] if len(plan) > 1 else 0), 30 if len(plan) > 1 else 0, sure)
 
@@ -393,236 +398,145 @@ class ScoringTest(unittest.TestCase):
             self.assertGreater(peak(1.02), 3 * peak(2.0))
 
 
-def fake_agy_factory(responses, calls):
-    """Stand-in for kulak_goz.agy_cagir: writes stream-json like the real CLI."""
-    def fake(command, cwd, log, err, timeout):
-        prompt = command[-1]
-        name = re.search(r"Open the file (\S+)", prompt).group(1)
-        calls.append(name)
-        response = responses(name) if callable(responses) else responses
-        if isinstance(response, dict):  # raw result object, as agy prints it; no file read
-            lines = [json.dumps({"event": "result", "result": response})]
-        else:
-            lines = [tool_line("read_file", Path(cwd) / name)]
-        if isinstance(response, tuple):
-            lines.append(result_line(response[0], status=response[1]))
-        elif isinstance(response, str):
-            lines.append(result_line(response))
-        Path(log).write_text("\n".join(lines), encoding="utf-8")
-        Path(err).write_text("", encoding="utf-8")
-        return 0
-    return fake
-
-
-def inspect_args(**overrides):
-    values = dict(dosya="x", is_klasoru=None, istek=None, soru=None, tarz=None, dil="tr", model="test-model",
-                  paralel=2, dilim=None, ortusme=None, zaman_asimi=60, yeniden=False, kuru=False, saat=False,
-                  yukseklik=None)
-    values.update(overrides)
-    return argparse.Namespace(**values)
-
-
-class FlowWithoutFfmpegTest(unittest.TestCase):
-    """dinle/izle end to end with a ready-made plan and a fake agy; no ffmpeg needed."""
-
+class FlowWithoutFfmpegTest(Workspace):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
-        self.folder = self.root / "is" / "ses"
-        self.folder.mkdir(parents=True)
-        slices = []
-        for no, (start, end) in enumerate([(0.0, 60.0), (45.0, 100.0)], 1):
-            name = f"dilim-{no:02d}.mp4"
-            (self.folder / name).write_bytes(b"fake")
-            slices.append({"no": no, "dosya": name, "baslangic": start, "bitis": end})
-        self.plan = {"tur": "ses", "kaynak": str(self.root / "kayit.wav"), "sure": 100.0, "saatli": True,
-                     "dilimler": slices, "klasor": str(self.folder)}
+        super().setUp()
+        self.audio = self.root / "ses.wav"
+        self.audio.write_bytes(b"audio")
+        self.folder = self.root / "ses"
+        self.enterContext(patch.object(kg, "arac", side_effect=lambda name: "/fake/" + name))
+        self.enterContext(patch.object(kg, "kaynak_bilgisi", return_value={
+            "sure": 100, "ses": True, "bicim": "wav", "sure_duzeltildi": False, "sure_tahmini": False}))
+        self.enterContext(patch.object(kg, "ffmpeg_boru", return_value=0))
+        self.enterContext(patch.object(kg, "_dilim_bos", return_value=False))
 
-    def tearDown(self):
-        self.tmp.cleanup()
+        def slice_file(command, *args):
+            Path(command[-1]).write_bytes(b"slice")
+            return 0
 
-    def run_inspect(self, responses, calls, **overrides):
-        out, err = io.StringIO(), io.StringIO()
-        with patch.object(kg, "hazirla", return_value=self.plan), \
-                patch.object(kg, "arac", side_effect={"agy": "/fake/agy"}.get), \
-                patch.object(kg, "agy_cagir", side_effect=fake_agy_factory(responses, calls)), \
-                redirect_stdout(out), redirect_stderr(err):
-            code = kg.incele("dinle", inspect_args(**overrides))
-        return code, out.getvalue()
+        self.enterContext(patch.object(kg, "_ffmpeg", slice_file))
+        self.enterContext(patch.object(kg, "agy_cagir", self.reply))
 
-    def test_findings_written_and_rerun_skips_finished_slices(self):
-        def answer(name):
-            t = "0:50" if name == "dilim-01.mp4" else "0:51"
-            return json.dumps({"findings": [{"t": t, "type": "retake", "note": "n", "quote": "q",
-                                             "confidence": "high"}], "summary": name})
-        calls = []
-        code, output = self.run_inspect(answer, calls, istek="dinle-tekrar")
-        self.assertEqual(code, 0, output)
-        self.assertEqual(sorted(calls), ["dilim-01.mp4", "dilim-02.mp4"])
-        result_dirs = [p for p in self.folder.iterdir() if p.is_dir()]
-        self.assertEqual(len(result_dirs), 1)
-        self.assertTrue(result_dirs[0].name.startswith("dinle-tekrar-"))
-        report = json.loads((result_dirs[0] / "bulgular.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(report["bulgular"]), 1)  # same retake in the overlap, merged
-        self.assertEqual(report["bulgular"][0]["dilim"], [1, 2])
-        self.assertEqual(report["bulgular"][0]["an"], "0:50")
-        self.assertEqual(report["token"], 240)
-        self.assertTrue((result_dirs[0] / "bulgular.md").is_file())
-        again = []
-        code, _ = self.run_inspect(answer, again, istek="dinle-tekrar")
-        self.assertEqual((code, again), (0, []))
+    def reply(self, command, cwd, log, err, timeout):
+        prompt = command[-1]
+        name = re.search(r"Open the file (\S+)", prompt)[1]
+        self.prompts[name] = prompt
+        if isinstance(self.answer, dict):
+            lines = [json.dumps({"event": "result", "result": self.answer})]
+        else:
+            lines = [tool_line("read_file", name), result_line(self.answer)]
+        Path(log).write_text("\n".join(lines), encoding="utf-8")
+        return 0
 
-    def test_style_file_with_a_bom_reaches_the_prompt_without_it(self):
+    def listen(self, answer, *options, expected=0):
+        self.answer, self.prompts = answer, {}
+        code, out, err = cli("dinle", self.audio, "--is", self.root, "--motor", "agy",
+                             "--dilim", 60, "--istek", "dinle-tekrar", *options)
+        self.assertEqual(code, expected, err or out)
+        return out
+
+    def test_resume_decodes_each_saved_answer_once(self):
         style = self.root / "tarz.txt"
         style.write_bytes("Sade kurgu.\n".encode("utf-8-sig"))
-        with patch.object(kg, "istem_kur", wraps=kg.istem_kur) as build:
-            self.run_inspect(json.dumps({"findings": []}), [], tarz=str(style))
-        self.assertEqual(build.call_args.args[5], "Sade kurgu.")
-
-    def test_changed_source_does_not_reuse_old_answers(self):
-        ok = json.dumps({"findings": [], "summary": "none"})
-        first, second = [], []
-        self.plan["imza"] = {"kaynak": "a.wav", "boyut": 1}
-        self.run_inspect(ok, first, istek="dinle-icerik")
-        self.plan["imza"] = {"kaynak": "a.wav", "boyut": 2}
-        self.run_inspect(ok, second, istek="dinle-icerik")
-        self.assertEqual((len(first), len(second)), (2, 2))
+        answer = '{"findings":[{"t":"0:50","type":"retake","note":"n","quote":"q"}]}'
+        self.listen(answer, "--tarz", style)
+        self.assertEqual(sorted(self.prompts), ["dilim-01.mp4", "dilim-02.mp4"])
+        self.assertIn("type style: Sade kurgu.", self.prompts["dilim-01.mp4"])
+        report, = self.folder.glob("dinle-tekrar-*/bulgular.json")
+        self.assertTrue(report.with_suffix(".md").is_file())
+        first = read_json(report)
+        merged, = first["bulgular"]
+        self.assertEqual((merged["an"], merged["dilim"], first["token"]), ("0:50", [1, 2], 240))
+        with patch.object(kg, "bulgulari_cikar", wraps=kg.bulgulari_cikar) as decode:
+            self.listen(answer, "--tarz", style)
+        self.assertFalse(self.prompts)
+        self.assertEqual(read_json(report)["bulgular"], first["bulgular"])
+        self.assertEqual(decode.call_count, 2)
+        self.audio.write_bytes(b"different source")
+        self.listen(answer, "--tarz", style)
+        self.assertEqual(len(self.prompts), 2)
 
     def test_quota_stops_and_partial_run_resumes(self):
-        calls = []
-        code, output = self.run_inspect(("Individual quota reached. Resets in 2h.", "ERROR"), calls,
-                                        paralel=1, soru="List the dogs.")
-        self.assertEqual(code, 2)
-        self.assertEqual(calls, ["dilim-01.mp4"])  # second slice not sent after quota error
-        self.assertIn("kota", output.lower())
-        resumed = []
-        ok = json.dumps({"findings": [], "summary": "none"})
-        code, _ = self.run_inspect(ok, resumed, paralel=1, soru="List the dogs.")
-        self.assertEqual((code, resumed), (0, ["dilim-01.mp4", "dilim-02.mp4"]))
+        for key in ("response", "error"):
+            failure = {"status": "ERROR", key: "Individual quota reached. Resets in 2h."}
+            output = self.listen(failure, "--paralel", 1, expected=2)
+            self.assertEqual(list(self.prompts), ["dilim-01.mp4"])
+            self.assertIn("kotası doldu", output)
+            self.assertIn("Resets in 2h", output)
+        self.listen('{"findings":[]}')
+        self.assertEqual(len(self.prompts), 2)
 
-    def test_unreadable_answer_is_reported_not_dropped(self):
-        code, output = self.run_inspect("I could not open the file.", [], istek="izle-soguk")
-        self.assertEqual(code, 2)
-        report_md = next(self.folder.glob("izle-soguk-*/bulgular.md")).read_text(encoding="utf-8")
-        self.assertIn("Okunamayan yanıtlar", report_md)
-        self.assertIn("I could not open the file.", report_md)
-        again = []  # an unreadable answer is not a finished slice: the rerun asks again
-        code, _ = self.run_inspect(json.dumps({"findings": [], "summary": "ok"}), again, istek="izle-soguk")
-        self.assertEqual((code, sorted(again)), (0, ["dilim-01.mp4", "dilim-02.mp4"]))
-
-    def test_quota_error_in_result_error_field_stops_the_run(self):
-        # Shape of a real agy failure: status ERROR, empty response, message in "error".
-        failure = {"status": "ERROR", "response": "", "error": "Individual quota reached. Resets in 2h.",
-                   "usage": {"input_tokens": 0, "output_tokens": 0}}
-        calls = []
-        code, output = self.run_inspect(failure, calls, paralel=1, soru="List the dogs.")
-        self.assertEqual((code, calls), (2, ["dilim-01.mp4"]))
-        self.assertIn("kotası doldu", output)
-        calls = []
-        failure = dict(failure, error="invalid model selection: model x is not recognized")
-        code, output = self.run_inspect(failure, calls, paralel=1, soru="List the dogs.")
-        self.assertEqual(len(calls), 2)
-        self.assertIn("is not recognized", output)
-        self.assertIn("hata: model tanınmadı, `kontrol` çalıştır", output)
-
-    def test_model_flag_in_the_error_is_not_an_unsupported_mode_flag(self):
-        failure = {"status": "ERROR", "response": "", "usage": {"input_tokens": 0, "output_tokens": 0}}
-        for error, expected in (
-                ('invalid model selection (--model "gemini-flagship" --effort "high"): not recognized', "model tanınmadı"),
-                ("unknown flag: --mode", "bayrağını tanımadı"), ("flag provided but not defined: --sandbox=true", "bayrağını tanımadı")):
-            with self.subTest(error=error):
-                _, output = self.run_inspect(dict(failure, error=error), [], paralel=1, soru="List the dogs.")
-                self.assertIn(expected, output)
-
-    def test_success_without_reading_the_file_is_not_a_clean_slice(self):
-        answer = {"status": "SUCCESS", "response": json.dumps({"findings": [], "summary": "nothing"}),
-                  "usage": {"input_tokens": 1, "output_tokens": 1}}
-        code, output = self.run_inspect(answer, [], soru="List the dogs.")
-        self.assertEqual(code, 2)
+    def test_unreadable_or_unseen_is_retried(self):
+        raw = "I could not open the file."
+        self.listen(raw, expected=2)
+        report = next(self.folder.glob("*/bulgular.md")).read_text(encoding="utf-8")
+        self.assertIn("Okunamayan yanıtlar", report)
+        self.assertIn(raw, report)
+        output = self.listen({"status": "SUCCESS", "response": '{"findings":[]}'}, expected=2)
         self.assertIn("okunmadi", output)
-        again = []
-        self.run_inspect(json.dumps({"findings": [], "summary": "ok"}), again, soru="List the dogs.")
-        self.assertEqual(len(again), 2)
+        self.assertEqual(len(self.prompts), 2)
+        self.listen('{"findings":[]}')
+        self.assertEqual(len(self.prompts), 2)
+
+    def test_model_and_sandbox_errors_are_distinct(self):
+        for error, expected in (
+                ('invalid model selection (--model "x"): not recognized', "model tanınmadı, `kontrol` çalıştır"),
+                ("unknown flag: --mode", "bayrağını tanımadı"),
+                ("flag provided but not defined: --sandbox=true", "bayrağını tanımadı")):
+            output = self.listen({"status": "ERROR", "error": error}, expected=2)
+            self.assertIn(expected, output)
+            self.assertIn(error, output)
+            self.assertEqual(len(self.prompts), 2)
 
     def test_request_and_question_together_is_an_error(self):
-        with self.assertRaises(kg.Hata):
-            kg.incele("dinle", inspect_args(istek="dinle-tekrar", soru="x"))
-
-
-class CheckCommandTest(unittest.TestCase):
-    TOOLS = ("ffmpeg", "ffprobe", "agy")
-
-    def run_check(self, which, run, model="gemini-4-neon-high"):
-        out = io.StringIO()
-        with patch.object(kg, "arac", side_effect=which), patch.object(kg, "calistir", side_effect=run), \
-                redirect_stdout(out):
-            code = kg.komut_kontrol(argparse.Namespace(json=True, model=model))
-        return code, json.loads(out.getvalue())
-
-    @staticmethod
-    def fake_run(command, zaman_asimi=60):
-        name, args = Path(command[0]).name, command[1:]
-        if name in ("ffmpeg", "ffprobe"):
-            return 0, f"{name} version 7.0\n"
-        if args == ["--version"]:
-            return 0, "1.5.26\n"
-        if args == ["usage", "--json"]:
-            return 0, json.dumps({"status": "SUCCESS", "command": {"data": {"groups": [{"name": "Gemini Models",
-                "buckets": [{"window": "weekly", "remaining_fraction": 0.57, "reset_time": "T1"},
-                            {"window": "5h", "remaining_fraction": 0.99, "reset_time": "T2"}]}]}}})
-        if args == ["models"]:
-            return 0, "Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\n"
-        return 1, ""
-
-    def test_all_present_reports_quota_and_model(self):
-        code, payload = self.run_check(lambda n: f"/fake/{n}" if n in self.TOOLS else None, self.fake_run)
-        self.assertEqual(code, 0)
-        self.assertTrue(payload["ozet"]["tamam"])
-        quota = next(r for r in payload["kontroller"] if r["ad"] == "oturum ve kota")
-        self.assertIn("%57", quota["ayrinti"])
-        self.assertEqual(next(r for r in payload["kontroller"] if r["ad"] == "model")["durum"], "tamam")
-
-    def test_missing_ffmpeg_is_blocking_with_hint(self):
-        code, payload = self.run_check(lambda n: "/fake/agy" if n == "agy" else None, self.fake_run)
-        self.assertEqual(code, 1)
-        self.assertIn("ffmpeg", payload["ozet"]["engel"])
-        self.assertTrue(next(r for r in payload["kontroller"] if r["ad"] == "ffmpeg")["cozum"])
-
-    def test_unknown_model_warns_without_blocking(self):
-        code, payload = self.run_check(lambda n: f"/fake/{n}" if n in self.TOOLS else None, self.fake_run,
-                                       model="old-model")
-        self.assertEqual(code, 0)
-        model = next(r for r in payload["kontroller"] if r["ad"] == "model")
-        self.assertEqual(model["durum"], "uyari")
-        self.assertIn("gemini-4-neon-high", model["cozum"])
-
-    def test_logged_out_agy_is_blocking(self):
-        def run(command, zaman_asimi=60):
-            if command[1:] in (["usage", "--json"], ["-p", "/usage"]):
-                return 1, "not signed in"
-            return self.fake_run(command, zaman_asimi)
-        code, payload = self.run_check(lambda n: f"/fake/{n}" if n in self.TOOLS else None, run)
-        self.assertEqual(code, 1)
-        self.assertIn("oturum ve kota", payload["ozet"]["engel"])
-
-    def test_piped_output_is_utf8_on_a_legacy_code_page(self):
-        # Windows gives a pipe the local code page; an agent reads the bytes as UTF-8.
-        env = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0", "PYTHONDONTWRITEBYTECODE": "1"}
-        for args, expected in ((["istekler"], "Ne anlatıldığını"), (["sor", "yok.wav", "?"], "bulunamadı")):
-            with self.subTest(args=args):
-                result = subprocess.run([sys.executable, str(PACK / "kulak_goz.py"), *args], env=env,
-                                        capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
-                self.assertIn(expected, (result.stdout + result.stderr).decode("utf-8"))
+        self.assertIn("birlikte", self.main_error("dinle", self.audio, "--istek", "dinle-tekrar", "--soru", "x"))
 
     def main_error(self, *args):
-        err = io.StringIO()
-        with redirect_stderr(err), redirect_stdout(io.StringIO()):
-            code = kg.main([str(a) for a in args])
+        code, _, err = cli(*args)
         self.assertEqual(code, 1)
-        self.assertNotIn("gizli-metin", err.getvalue())
-        return err.getvalue()
+        self.assertNotIn("gizli-metin", err)
+        return err
 
     DEEP = '{"a":' * 60000 + "1" + "}" * 60000
+
+    def test_a_broken_saved_plan_is_named(self):
+        plan = self.folder / "plan.json"
+        self.folder.mkdir()
+        plan.write_text('["gizli-metin"]', encoding="utf-8")
+        args = ("hazirla", self.audio, "--tur", "ses", "--is", self.root)
+        self.assertIn(f"{plan}: beklenen biçimde değil. Dosyayı sil", self.main_error(*args))
+        plan.unlink()
+        plan.mkdir()
+        self.assertIn(f"{plan}: bir dosya değil, klasör.", self.main_error(*args))
+
+    def test_reused_plan_and_saved_answer_are_preserved_and_named_separately(self):
+        self.listen('{"findings":[]}')
+        plan = self.folder / "plan.json"
+        answer = next(self.folder.glob("*/cevap-01.json"))
+        good = read_json(answer)
+        args = ("dinle", self.audio, "--is", self.root, "--dilim", 60, "--istek", "dinle-tekrar", "--motor", "agy")
+        with patch.object(kg, "tek_cagri", side_effect=AssertionError("ücretli çağrı")):
+            good["kullanim"]["input_tokens"] = "5"
+            answer.write_text(json.dumps(good), encoding="utf-8")
+            self.assertEqual(cli(*args)[0], 0)
+            for bad in ({"kullanim": {"input_tokens": "x"}}, {"kullanim": [1]}, {"ihlal": "gizli-metin"},
+                        "[]", self.DEEP):
+                text = bad if isinstance(bad, str) else json.dumps({**good, **bad})
+                answer.write_text(text, encoding="utf-8")
+                message = self.main_error(*args)
+                self.assertIn(f"Kayıtlı cevap okunamadı: {answer}", message)
+                self.assertNotIn(" sil", message)
+                self.assertEqual(answer.read_text(encoding="utf-8"), text)
+            data = read_json(plan)
+            del data["saatli"]
+            missing_start = read_json(plan)
+            del missing_start["dilimler"][0]["baslangic"]
+            for text in (json.dumps(data), json.dumps(missing_start), self.DEEP):
+                plan.write_text(text, encoding="utf-8")
+                message = self.main_error(*args)
+                self.assertIn(f"Dilim planı okunamadı: {plan}", message)
+                self.assertNotIn(str(answer), message)
+                self.assertEqual(plan.read_text(encoding="utf-8"), text)
 
     def test_broken_text_and_findings_files_are_named_with_a_next_step(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -643,62 +557,6 @@ class CheckCommandTest(unittest.TestCase):
                     self.assertIn(f"Bulgu dosyası okunamadı: {path}: ", message)
                     self.assertIn(reason, message)
 
-    def test_a_broken_saved_plan_is_named(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp = Path(tmp).resolve()
-            video, plan = tmp / "v.mp4", tmp / "is/video/plan.json"
-            video.write_bytes(b"x")
-            plan.parent.mkdir(parents=True)
-            with patch.object(kg, "ffmpeg_gerekli", return_value=("ffmpeg", "ffprobe")), \
-                    patch.object(kg, "kaynak_bilgisi", return_value={"video": True, "ses": True, "sure": 3.0, "sure_duzeltildi": False, "sure_tahmini": False}):
-                plan.write_text('["gizli-metin"]', encoding="utf-8")
-                self.assertIn(f"{plan}: beklenen biçimde değil. Dosyayı sil", self.main_error("hazirla", video, "--is", tmp / "is"))
-                plan.unlink()
-                plan.mkdir()
-                self.assertIn(f"{plan}: bir dosya değil, klasör.", self.main_error("hazirla", video, "--is", tmp / "is"))
-
-    def test_a_reused_plan_or_saved_answer_is_blamed_only_for_its_own_fault(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(kg, "ffmpeg_gerekli", return_value=("ffmpeg", "ffprobe")), \
-                patch.object(kg, "kaynak_bilgisi", return_value={"video": True, "ses": True, "sure": 3.0, "bicim": None, "sure_duzeltildi": False,
-                                                                   "sure_tahmini": False}), \
-                patch.object(kg, "motor_gerekli", return_value="agy"), \
-                patch.object(kg, "tek_cagri", side_effect=AssertionError("ücretli çağrı")):
-            tmp = Path(tmp).resolve()
-            video, folder = tmp / "v.mp4", tmp / "is/video"
-            video.write_bytes(b"x")
-            folder.mkdir(parents=True)
-            (folder / "dilim-01.mp4").write_bytes(b"x")
-            info, plan = video.stat(), folder / "plan.json"
-            part = {"no": 1, "dosya": "dilim-01.mp4", "baslangic": 0.0, "bitis": 3.0, "boyut": 1}
-            good = {"tur": "video", "kaynak": str(video), "sure": 3.0, "saatli": False, "dilimler": [part],
-                    "imza": {"kaynak": str(video), "boyut": info.st_size, "degisim": info.st_mtime_ns, "ayar": kg.AYAR_VIDEO}}
-            args = ("izle", video, "--is", tmp / "is", "--motor", "agy")
-            plan.write_text(json.dumps(good), encoding="utf-8")
-            out = io.StringIO()
-            with redirect_stdout(out), redirect_stderr(out), self.assertRaisesRegex(AssertionError, "ücretli"):
-                kg.main([str(a) for a in args])
-            answer = next(folder.glob("izle-*")) / "cevap-01.json"
-            answer.write_text('{"durum": "tamam", "yanit": "{\\"findings\\": []}", "kullanim": {"input_tokens": "5"}}',
-                              encoding="utf-8")
-            with redirect_stdout(out), redirect_stderr(out):
-                code = kg.main([str(a) for a in args])
-            self.assertFalse(code, out.getvalue())  # a number written as text is still a usable saved answer
-            for text in ('{"durum": "tamam", "yanit": "{\\"findings\\": []}", "kullanim": {"input_tokens": "x"}}',
-                         '{"durum": "tamam", "yanit": "{\\"findings\\": []}", "kullanim": [1]}',
-                         '{"durum": "tamam", "yanit": "{\\"findings\\": []}", "ihlal": "gizli-metin"}', "[]", self.DEEP):
-                answer.write_text(text, encoding="utf-8")
-                message = self.main_error(*args)
-                self.assertIn(f"Kayıtlı cevap okunamadı: {answer}", message)
-                self.assertNotIn(" sil", message)
-                self.assertEqual(answer.read_text(encoding="utf-8"), text)
-            for text in (json.dumps({k: v for k, v in good.items() if k != "saatli"}),
-                         json.dumps({**good, "dilimler": [{k: v for k, v in part.items() if k != "baslangic"}]}), self.DEEP):
-                plan.write_text(text, encoding="utf-8")
-                message = self.main_error(*args)
-                self.assertIn(f"Dilim planı okunamadı: {plan}", message)
-                self.assertNotIn(str(answer), message)
-                self.assertEqual(plan.read_text(encoding="utf-8"), text)
-
     def test_a_full_temp_disk_and_a_closed_folder_are_named_instead_of_the_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             video = Path(tmp).resolve() / "v.mp4"
@@ -710,6 +568,49 @@ class CheckCommandTest(unittest.TestCase):
             self.assertNotIn(str(video), message)
             message = str(kg.dosya_hatasi("Dilim planı", Path(tmp) / "yok/plan.json", PermissionError()))
             self.assertIn(f"Klasörün iznini düzelt: {Path(tmp) / 'yok'}", message)
+
+
+class CheckCommandTest(unittest.TestCase):
+    def check(self, *args, missing=(), signed_in=True, expected=0):
+        quota = {"name": "Gemini Models", "buckets": [{"window": "weekly", "remaining_fraction": 0.57}]}
+        commands = {"usage": json.dumps({"command": {"data": {"groups": [quota]}}}),
+                    "models": "Fetching models\ngemini-4-neon-high\tGemini 4 Neon\n"}
+
+        def run(command, zaman_asimi=60):
+            if not signed_in and command[1] in ("usage", "-p"):
+                return 1, "not signed in"
+            return 0, commands.get(command[1], "1.0")
+
+        tools = {ad: "/fake/" + ad for ad in ("ffmpeg", "ffprobe", "agy") if ad not in missing}
+        with patch.object(kg, "arac", tools.get), patch.object(kg, "calistir", run):
+            code, out, err = cli("kontrol", "--motor", "agy", "--json", *args)
+        self.assertEqual(code, expected, err)
+        report = json.loads(out)
+        self.assertEqual(report["ozet"]["tamam"], expected == 0)
+        return report["ozet"]["engel"], {r["ad"]: r for r in report["kontroller"]}
+
+    def test_model_and_quota(self):
+        _, rows = self.check()
+        self.assertIn("%57", rows["oturum ve kota"]["ayrinti"])
+        self.assertEqual(rows["model"]["durum"], "tamam")
+        _, rows = self.check("--model", "old-model")
+        self.assertEqual(rows["model"]["durum"], "uyari")
+        self.assertIn("gemini-4-neon-high", rows["model"]["cozum"])
+
+    def test_missing_tools_and_login_block(self):
+        missing, rows = self.check(missing=("ffmpeg", "ffprobe"), expected=1)
+        self.assertIn("ffmpeg", missing)
+        self.assertTrue(rows["ffmpeg"]["cozum"])
+        self.assertEqual(self.check(signed_in=False, expected=1)[0], ["oturum ve kota"])
+
+    def test_piped_output_is_utf8_on_a_legacy_code_page(self):
+        # Windows gives a pipe the local code page; an agent reads the bytes as UTF-8.
+        env = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0", "PYTHONDONTWRITEBYTECODE": "1"}
+        for args, expected in ((["istekler"], "Ne anlatıldığını"), (["sor", "yok.wav", "?"], "bulunamadı")):
+            with self.subTest(args=args):
+                result = subprocess.run([sys.executable, str(PACK / "kulak_goz.py"), *args], env=env,
+                                        capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+                self.assertIn(expected, (result.stdout + result.stderr).decode("utf-8"))
 
     def test_missing_agy_through_main_prints_turkish_error(self):
         err = io.StringIO()
@@ -723,7 +624,7 @@ class CheckCommandTest(unittest.TestCase):
 
 @unittest.skipUnless(HAS_FFMPEG, "ffmpeg/ffprobe yok")
 class FfmpegTest(unittest.TestCase):
-    def test_prepare_audio_wraps_clock_video_and_reuses_plan(self):
+    def test_audio_wraps_clock_and_reuses_only_an_intact_plan(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             audio = tmp / "kayit.wav"
@@ -738,7 +639,7 @@ class FfmpegTest(unittest.TestCase):
                 self.assertTrue(info["video"] and info["ses"])
                 self.assertAlmostEqual(info["sure"], part["bitis"] - part["baslangic"], delta=1.1)
                 self.assertLess(part["boyut"], kg.BOYUT_SINIRI)
-            saved = json.loads((Path(plan["klasor"]) / "plan.json").read_text(encoding="utf-8"))
+            saved = read_json(Path(plan["klasor"]) / "plan.json")
             self.assertEqual(len(saved["dilimler"]), 2)
             out = io.StringIO()
             with redirect_stdout(out):
@@ -747,12 +648,7 @@ class FfmpegTest(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in Path(plan["klasor"]).iterdir()),
                              ["dilim-01.mp4", "dilim-02.mp4", "plan.json"])
 
-    def test_interrupted_reprepare_never_reuses_a_stale_plan(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp = Path(tmp)
-            audio = tmp / "kayit.wav"
-            kg.wav_yaz(audio, 70, [], random.Random(5), ornekleme=8000)
-            first = kg.hazirla(audio, tmp / "is", "ses", {"dilim": 40, "ortusme": 10}, sessiz=True)
+            # Interrupt a different plan after one slice. Neither plan may be reused now.
             real = kg._ffmpeg
             calls = []
 
@@ -769,7 +665,7 @@ class FfmpegTest(unittest.TestCase):
             self.assertNotIn("yeniden kullanıldı", out.getvalue())
             path = Path(again["klasor"]) / "dilim-01.mp4"
             self.assertAlmostEqual(kg.kaynak_bilgisi(path)["sure"], 40, delta=1.1)
-            self.assertEqual(again["dilimler"], first["dilimler"])
+            self.assertEqual(again["dilimler"], plan["dilimler"])
 
     def test_card_video_prepare_with_clock_and_frame_extraction(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -806,19 +702,12 @@ class FfmpegTest(unittest.TestCase):
                     last = kg.kare_cikar(video, [3.99 - 1 / fps], tmp / f"s{fps}-{sound}")[0]["dosya"]
                     self.assertEqual(Path(last).read_bytes(), Path(frames[1]["dosya"]).read_bytes())
 
-    def test_last_picture_far_behind_an_unknown_end_is_still_found(self):
-        # The container does not say where the picture ends; the last frame is 26 seconds before the asked time.
-        with tempfile.TemporaryDirectory() as tmp:
-            video = Path(tmp) / "v.mkv"
-            code, out = kg.calistir([
-                kg.arac("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=160x120:r=5:d=4",
-                "-f", "lavfi", "-i", "sine=d=30", "-c:v", "mpeg4", "-c:a", "aac", str(video)])
-            self.assertEqual(code, 0, out)
-            video.write_bytes(video.read_bytes().replace(b"DURATION", b"DURATIOX"))
-            self.assertIsNone(kg.kaynak_bilgisi(video)["goruntu_sonu"])
-            found = kg.kare_cikar(video, [30.0], Path(tmp) / "k")[0]["dosya"]
-            last = kg.kare_cikar(video, [3.79], Path(tmp) / "s")[0]["dosya"]
-            self.assertEqual(Path(found).read_bytes(), Path(last).read_bytes())
+                    if kind == "mkv":
+                        # With no duration tag the last picture is still 26 seconds behind the sound.
+                        video.write_bytes(video.read_bytes().replace(b"DURATION", b"DURATIOX"))
+                        self.assertIsNone(kg.kaynak_bilgisi(video)["goruntu_sonu"])
+                        found = kg.kare_cikar(video, [sound], tmp / "unknown")[0]["dosya"]
+                        self.assertEqual(Path(found).read_bytes(), Path(last).read_bytes())
 
     def test_an_old_frame_that_cannot_be_removed_is_a_plain_error(self):
         # Windows refuses to delete a file that another program holds open.
