@@ -196,7 +196,7 @@ class ReceiptViewIsolationTest(unittest.TestCase):
         self.assertFalse(any(r['source'].lower() == 'knowledge/v3/outcomes.md' for r in self.records()))
         self.assertEqual(alias.read_bytes(), original)
 
-    def test_view_warning_invalidates_receipt_cache_even_when_directory_mtime_stays(self):
+    def test_a_receipt_the_directory_mtime_hides_is_found_beside_a_view_warning(self):
         self.seed_view()
         directory = self.vault / 'receipts'
         old_ns = time.time_ns() - 10_000_000_000
@@ -211,13 +211,7 @@ class ReceiptViewIsolationTest(unittest.TestCase):
         self.view.write_bytes(b'Preserved cache invalidation trigger.\n')
         report = self.engine.sync()
         self.assert_view_warning(report)
-        with self.engine.store._connect() as db:
-            self.assertIsNone(db.execute("SELECT 1 FROM receipts WHERE id='mtime-hidden'").fetchone())
-            self.assertIsNone(db.execute(
-                "SELECT value FROM metadata WHERE key='receipt_scan_signature'").fetchone())
-        self.engine.sync()
-        with self.engine.store._connect() as db:
-            self.assertIsNotNone(db.execute("SELECT 1 FROM receipts WHERE id='mtime-hidden'").fetchone())
+        self.assertTrue(self.indexed('mtime-hidden'))
 
     def settled_receipts(self):
         """The scan signature is only kept once the directory mtime is older than a timestamp tick."""

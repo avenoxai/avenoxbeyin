@@ -2214,14 +2214,18 @@ class SyncEngine:
             receipts_dir = self._path('receipts')
             if not receipts_dir.is_dir():
                 return [], []
-            # Every new source is a new directory entry and changes this signature, so warm syncs stop at one
-            # stat; --full also finds an in-place change that left the directory mtime intact.
+            # A warm sync stops at one listing. An editor saves in place, which leaves the directory's own mtime:
+            # without the files' sizes and times a receipt made private stayed in the views until --full.
             stat = receipts_dir.stat()
-            signature = f'{stat.st_dev}:{stat.st_ino}:{stat.st_mtime_ns}'
+            with os.scandir(receipts_dir) as listing:
+                files = {entry.name: entry.stat(follow_symlinks=False) if entry.name.endswith('.md') else None
+                         for entry in listing}
+            names = sorted(files)
+            saved = [(name, files[name].st_size, files[name].st_mtime_ns) for name in names if files[name]]
+            signature = f'{stat.st_dev}:{stat.st_ino}:{stat.st_mtime_ns}:{_hash(repr(saved))}'
             if not full and db.execute("SELECT 1 FROM metadata WHERE key='receipt_scan_signature' AND value=?", (signature,)).fetchone():
                 self._receipts_unchanged = True
                 return [], []
-            names = sorted(os.listdir(receipts_dir))
         except (ValueError, OSError) as exc:
             return [{'source': 'receipts', 'reason': str(exc)}], []
         warnings, conflicts, relinked = [], [], {}
@@ -2437,6 +2441,7 @@ class SyncEngine:
             completed, recovery_conflicts = ([], []) if index_only else self._recover(db, note_locks, recovery_warnings)
             # Recovery replaces the views, the only trace of a receipt the directory mtime hides.
             receipt_warnings, receipt_conflicts = self._scan_receipts(db, full=full or recover_views)
+            unconfirmed = {issue['source'] for issue in receipt_warnings + receipt_conflicts}
             # The layout file is shared through git and can arrive malformed. Everything else keeps
             # working; receipt views stay as they are until it is valid again.
             layout_issue = None
@@ -2492,6 +2497,7 @@ class SyncEngine:
                            WHERE typeof(payload) != 'text' OR instr(payload, '"workspace_homepage"')
                               OR instr(payload, '\u00')""")
             records, warnings, conflicts = self._scan(cache, view_paths, alias_identities)
+            self.unreadable_sources.update(unconfirmed)  # their rows stay, but no reader shows them
             if self.unreadable_dirs:
                 # Notes in a directory that cannot be listed are removed below as if deleted. Say so, and
                 # keep them on the unreadable list while it stays closed: otherwise a private note there

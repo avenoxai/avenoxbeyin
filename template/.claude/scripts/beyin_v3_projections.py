@@ -487,6 +487,10 @@ def protected_receipt_refs(db, events, vault, hidden=(), *, source_allowed=None,
         return blocked
     if _stored_names(db, _PRIVACY_UNAVAILABLE):
         return {event['event_id']: set(_event_refs(event)) for event in by_hash.values()}
+    # The last sync could not read this receipt as its row has it: its file may ask for privacy now.
+    for name in _stored_names(db, UNREADABLE_SOURCES_ROW):
+        if event := by_hash.get(name.removeprefix('receipts/').removesuffix('.md')):
+            blocked[event['event_id']].update(_event_refs(event))
     tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND "
                                            "name IN ('receipt_private_refs','receipt_ref_origins','events')")}
     failed = _stored_names(db, _UNREADABLE_PRIVATE_REFS)
