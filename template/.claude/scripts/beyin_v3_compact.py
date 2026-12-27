@@ -26,7 +26,7 @@ import time
 import unicodedata
 from urllib.parse import unquote
 
-from beyin_v3_companion import (LIMITS, PARKED_THREADS, STARTERS, THREAD_CHECKPOINT_MARKER, THREAD_FIELD, companion_chars,
+from beyin_v3_companion import (LIMITS, PARKED_THREADS, STARTERS, THREAD_CHECKPOINT_MARKER, THREAD_FIELD, _columns, companion_chars,
                                  directory, headings, item_line_fence, parked_sections, read_limits, thread_section,
                                  without_parked)
 from beyin_v3_note_metadata import NoteReplacementRefused
@@ -751,10 +751,8 @@ def _deferred_active_cards(text, name, limit, active_sessions=None, protected_ow
     # Deferral cannot resolve overflow caused by the non-card content alone.
     if len(text) - sum(len(lines[i]) for block in entries for i in range(block['start'], block['end'])) > limit:
         return 0
-    active_keys = {k.lower() for k in active_sessions} if active_sessions else set()
-    owner_keys = {k.lower() for k in protected_owners} if protected_owners else set()
-    if not active_keys and not owner_keys:
-        return 0
+    active_keys = {k.lower() for k in active_sessions or ()}
+    owner_keys = {k.lower() for k in protected_owners or ()}
     return len(entries) if all(_card_session_protected(block, lines, active_keys, owner_keys) for block in entries) else 0
 
 
@@ -924,13 +922,13 @@ def _decision_block(lines, index, line, moved, dated=False):
     return '\n'.join(block)
 
 
-def decisions(text, moved_lines, pattern=DECISION, checkpoint_cards=False):
+def decisions(text, moved_lines, checkpoint_cards=False):
     """(card heading, decision) pairs among the moved lines, in file order, each decision whole."""
     lines = LINE.findall(text.removeprefix('\ufeff'))
     moved = set(moved_lines)
     rows = _moved_card_lines(lines, moved, checkpoint_cards)
     return [(heading, _decision_block(lines, index, line, moved, dated=not checkpoint_cards))
-            for index, heading, line in rows if pattern.match(lines[index])]
+            for index, heading, line in rows if DECISION.match(lines[index])]
 
 
 def _following_open_list(lines, start, moved):
@@ -954,7 +952,7 @@ def _following_open_list(lines, start, moved):
         if in_item(index):
             nested = True
             continue
-        column = _column(line)
+        column = _columns(line)
         if indent is not None and (column > indent or _wraps(lines[index - 1], line)):
             fence, child = _open_fence(body), ITEM.match(body)
             if labelled:
@@ -985,9 +983,6 @@ def _following_open_list(lines, start, moved):
     return items
 
 
-def _column(line):
-    """Width of the indentation; a tab counts as four."""
-    return len(line[:len(line) - len(line.lstrip(' \t'))].expandtabs(4))
 
 
 def _open_box_below(parent, body):
@@ -1026,7 +1021,7 @@ def _held_text(section):
     single, values, items, indent, last = [], [], [], 0, None
     for index, _, line in _moved_card_lines(lines, range(len(lines)), False):
         line, body = line.rstrip(), line.strip()
-        column = _column(line)
+        column = _columns(line)
         follows = last == index - 1  # no heading or code between them
         if follows and _wraps(single[-1], line):
             values[-1].append(body)

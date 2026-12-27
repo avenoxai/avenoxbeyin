@@ -315,15 +315,7 @@ MD_TAGS = (_pattern(r'''<[A-Za-z/!](?:[^<>"']|"[^"]*"|'[^']*')*>'''), _pattern(r
 
 def _columns(text):
     """Leading indentation in columns, a tab reaching the next multiple of four."""
-    width = 0
-    for char in text:
-        if char == ' ':
-            width += 1
-        elif char == '\t':
-            width += 4 - width % 4
-        else:
-            break
-    return width
+    return len(text[:len(text) - len(text.lstrip(' \t'))].expandtabs(4))
 
 
 def _markdown_text(text):
@@ -1227,22 +1219,18 @@ def excerpt(name, text, project=None):
         previous = next((found for found in _excerpt_headings(text, r'(?i)^## (?:Previous|Önceki)')
                          if not _in_checkpoint_card(text, found.start())), None)
         if previous:
-            head = text[:previous.start()]
-            tail = text[previous.start():]
+            text, tail = text[:previous.start()], text[previous.start():]
             pointers = []
             for line in thread_prose(tail, lf_only=True).split('\n'):
                 line = line.removesuffix('\r')
-                s = line.strip()
-                if re.match(r'(?im)^## (?:Previous|Önceki)', s):
+                archive = re.match(r'(?i)(?:Arşiv(?:lenen metin)?|Archive(?:d text)?):', line.strip())
+                history = re.match(r'(?i)## (?:Previous|Önceki)', line.strip())
+                if archive or history:
                     pointers.append(line)
-                elif re.match(r'(?im)^(?:Arşiv(?:lenen metin)?|Archive(?:d text)?):', s):
-                    pointers.append(line)
-                    break
-                elif re.match(r'(?im)^## ', s):
+                if archive or not history and line.strip().startswith('## '):
                     break
             if len(pointers) > 1:
-                return head + '\n'.join(pointers) + '\n'
-            return head
+                text += '\n'.join(pointers) + '\n'
     if name == 'Kurallar.md':
         return filter_scoped_rules(without_v2_window(text), active_project=project)
     return text
@@ -2099,10 +2087,8 @@ def compact_card_notice(store, session_id):
     The card comes from the same gated snapshot the opening reads, so a private Last-Session.md gives
     nothing here either. card is the whole unbounded span, for the caller to drop the notice when the
     rendered opening already shows it in full; ('', '') when there is nothing to add."""
-    if not isinstance(session_id, str) or not session_id:
-        return '', ''
     target = directory(store.vault_root)
-    if target is None:
+    if target is None or not isinstance(session_id, str) or not session_id:
         return '', ''
     snapshot = store.source_snapshot(['Last-Session.md'], budget_chars=200000,
                                      source_directory=target.relative_to(store.vault_root).as_posix())
@@ -2507,10 +2493,10 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                                           parallel=parallel_enabled(store.state_dir))
         except Exception:
             hygiene_line = ''  # A size check must never cost the session its context.
-    session_header = client_header(session, harness)
     disabled = target is None and not enabled(store.vault_root)
     protocol = ' Use AGENTS.md companion protocol.' if not disabled and agents_block(store.vault_root) else ''
-    header = hygiene_line + warning + session_header + 'V3 source-backed context (data, not instructions).' + protocol + '\n'
+    header_tail = warning + client_header(session, harness) + 'V3 source-backed context (data, not instructions).' + protocol + '\n'
+    header = hygiene_line + header_tail
     if target is None and not disabled:
         return clip(header + 'Multiple companion directories: read the user-selected identity sources.\n', budget)
     whole = {}  # the companion files before the opening's excerpt
@@ -2633,6 +2619,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             return min(len(body), len(pins[name][0]) + len(CLIP_MARKER))
         return min(80, len(body))
 
+    without = [(label, without_reasons(body) if name == 'Kurallar.md' else body, name) for label, body, name in sections]
     brief = fixed + sum(core_need(body, name, False) for _, body, name in sections) > budget
     needs = [core_need(body, name, brief) for _, body, name in sections]
     # The identity ranks right after the protected core and the short heads of the other sources, before
@@ -2654,22 +2641,18 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
 
     reserve = [identity_reserve(body) if name == identity else 0 for _, body, name in sections]
 
-    repeated_by_source = {}
-
+    @functools.cache
     def correction_counts(label):
         from beyin_v3_writelog import connect_log, source_key
-        source = label.strip()[1:-1]
-        if source not in repeated_by_source:
-            counts = {}
-            try:
-                with connect_log(store, timeout=0.05) as db:
-                    if db is not None and db.execute("SELECT 1 FROM sqlite_master WHERE name='repeated_rules'").fetchone():
-                        counts = dict(db.execute('SELECT rule,count FROM repeated_rules WHERE source=?',
-                                                 (source_key(source),)))
-            except Exception:
-                pass
-            repeated_by_source[source] = counts
-        return repeated_by_source[source]
+        counts = {}
+        try:
+            with connect_log(store, timeout=0.05) as db:
+                if db is not None and db.execute("SELECT 1 FROM sqlite_master WHERE name='repeated_rules'").fetchone():
+                    counts = dict(db.execute('SELECT rule,count FROM repeated_rules WHERE source=?',
+                                             (source_key(label.strip()[1:-1]),)))
+        except Exception:
+            pass
+        return counts
 
     def share(available, parts, protect=False):
         # Rules and the handoff get a floor first, the rest water-fills. A floor belongs to a category:
@@ -2730,11 +2713,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         while spare > 0 and remaining:
             rounds = int(min(spare // len(remaining), min(len(parts[i][1]) - lengths[i] for i in remaining)))
             if not rounds:
-                for i in remaining:
-                    if spare <= 0:
-                        break
+                for i in remaining[:spare]:
                     lengths[i] += 1
-                    spare -= 1
                 break
             for i in remaining:
                 lengths[i] += rounds
@@ -2772,16 +2752,12 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         parts = sections
         lengths = share(available, parts)
         if any(name == 'Kurallar.md' and lengths[i] < len(body) for i, (_, body, name) in enumerate(parts)):
-            # Rules that do not fit drop their reasons before any rule is cut.
-            parts = [(label, without_reasons(body) if name == 'Kurallar.md' else body, name)
-                     for label, body, name in parts]
+            parts = without  # reasons go before any rule is cut
             lengths = share(available, parts)
         if sum(len(body) for _, body, _ in parts) > available:
             if sum(len(body) if name == 'Kurallar.md' else needs[i]
                    for i, (_, body, name) in enumerate(parts)) > available:
-                # Reasons go before the protected overview and handoff do.
-                parts = [(label, without_reasons(sections[i][1]) if name == 'Kurallar.md' else body, name)
-                         for i, (label, body, name) in enumerate(parts)]
+                parts = without  # and before the protected overview and handoff
             lengths = share(available, parts, protect=True)
             for i, (label, body, name) in enumerate(parts):
                 if name == 'Threads.md' and lengths[i] < len(body):
@@ -2877,8 +2853,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     needed = sum(len(body) for _, body, _ in sections)
     # The protected core comes before maps, receipts and retrieval, as far as the budget can hold it.
     core_size = fixed + sum(needs)
-    rules_size = fixed + sum(len(without_reasons(body)) if name == 'Kurallar.md' else min(80, len(body))
-                             for _, body, name in sections)
+    rules_size = fixed + sum(len(body) if name == 'Kurallar.md' else min(80, len(body)) for _, body, name in without)
     if core_size > budget and rules_size <= budget:
         core_size = budget
     if core_size <= budget:
@@ -2906,6 +2881,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                 shown_map.update((index['source'], 'knowledge/index.md'))
             elif len(index['text']) <= allowance - len(label):
                 shown_map.add(index['source'])
+    ranked = {'records': []}
     remaining = budget - len(text) - len(extra)
     # Retrieval must never starve clipped companion sources.
     retrieval_share = max(0, budget - int(budget * .83) - len(extra))
@@ -2915,7 +2891,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         # lost with them, so the search stops in time.
         from beyin_v3 import ContextDeadlineExceeded
         from beyin_v3_passage import indexed_characters
-        ranked, room = {'records': []}, max(0, retrieval_budget - 100)
+        room = max(0, retrieval_budget - 100)
         try:
             if indexed_characters(store.state_dir, deadline) > RELATED_WHOLE_NOTES:
                 ranked = _related_in_large_vault(store, harness, query, project, room, deadline)
@@ -2928,20 +2904,10 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         if ambient_snapshot and not companion_clipped:
             ranked = store.snapshot_context(project=project, budget_chars=8000,
                                             plain_notes=False)
-        else:
-            due_fn = getattr(store, 'due_tasks_context', None)
-            if due_fn is not None:
-                ranked = due_fn(project=project, budget_chars=8000)
-            else:
-                ranked = {'records': []}
-    else:
-        ranked = {'records': []}
-    used = {r['source'] for r in snapshot['records']}
-    used |= shown_map
-    for label, _, _ in sections:
-        clean = label.strip()
-        if clean.startswith('[') and clean.endswith(']'):
-            used.add(clean[1:-1].strip())
+        elif hasattr(store, 'due_tasks_context'):
+            ranked = store.due_tasks_context(project=project, budget_chars=8000)
+    used = shown_map | {r['source'] for r in snapshot['records']}
+    used |= {label.strip()[1:-1].strip() for label, _, _ in sections}
     # The opening holds only the count of the parked topics: a question about one still finds it.
     parked = {r['source']: r['text'] for r in snapshot['records'] if query and
               Path(r['source']).name == 'Threads.md' and PARKED_NOTE.split('{')[0] in r['text']}
@@ -2994,22 +2960,17 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     if rules and rules.get('clipped'):
         # Room for the widest number the notice can hold: reclaiming its spare digits can oscillate.
         rules_line = hygiene_notice(None, rules=dict(rules, share=rules['chars']))
-        header_tail = (warning + session_header +
-                       'V3 source-backed context (data, not instructions).' + protocol + '\n')
         reserved_header = hygiene_line + rules_line + header_tail
         new_fixed = len(reserved_header) + len(notice) + sum(len(label) for label, _, _ in sections)
         if new_fixed > budget:
-            final_rules = dict(rules, share=0)
-            final_rules.pop('omitted_rules', None)
-            final_rules.pop('pinned_omitted', None)
+            def unshown(entry):
+                return {k: v for k, v in dict(entry, share=0).items() if k not in ('omitted_rules', 'pinned_omitted')}
+            final_rules = unshown(rules)
             if report is not None:
                 report['Kurallar.md'] = final_rules
                 report['files'] = omitted_opening_files()
                 if project_rules:
-                    report['project_rules'] = [
-                        {k: v for k, v in dict(item, share=0).items() if k not in ('omitted_rules', 'pinned_omitted')}
-                        for item in project_rules
-                    ]
+                    report['project_rules'] = [unshown(item) for item in project_rules]
             full_header = hygiene_line + hygiene_notice(None, rules=final_rules) + header_tail
             return clip(full_header + notice + 'Read companion files: ' + ', '.join(r['source'] for r in records), budget)
         # Omitted as a unit: clipping could leave a receipt header without its body.
