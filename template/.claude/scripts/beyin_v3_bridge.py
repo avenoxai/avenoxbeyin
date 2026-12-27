@@ -60,7 +60,6 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
 sys.dont_write_bytecode = True
 
 EVENTS = ('SessionStart', 'Stop', 'PreCompact', 'SessionEnd')
-# Observe edits for Stop. Never put PostToolUse or UserPromptSubmit in --event on disk.
 # Edit observation for the Stop receipt reminder. No --event choice: an older bridge would refuse it.
 EDIT_EVENT = 'PostToolUse'
 EDIT_MATCHER = 'Edit|Write|apply_patch|MultiEdit|NotebookEdit'
@@ -204,18 +203,11 @@ def bridge_roots(harness, state, vault, home=None):
         want = (Path(state).resolve(), Path(vault).resolve())
         roots = []
         for _, handler in _handlers(settings.get('hooks')):
-            for command in _bridge_commands(handler):
-                if not command:
-                    continue
+            for command in filter(None, _bridge_commands(handler)):
                 arguments = hook_arguments(command)
-                if _owner_binding(arguments) != want:
-                    continue
-                for flag, value in zip(arguments, arguments[1:]):
-                    if flag == '--project-root':
-                        path = Path(value)
-                        if path.is_absolute() and path.is_dir():
-                            roots.append(path.resolve())
-        return list(dict.fromkeys(roots))
+                if _owner_binding(arguments) == want:
+                    roots += [Path(value) for flag, value in zip(arguments, arguments[1:]) if flag == '--project-root']
+        return list(dict.fromkeys(root.resolve() for root in roots if root.is_absolute() and root.is_dir()))
     except (OSError, ValueError, RuntimeError):
         return []
 
@@ -504,48 +496,32 @@ def _read_gemini_md(path):
     return '', None, path.exists()
 
 
-def _rewrite_in_place(target, text, what, undo, check=None):
+def _rewrite_in_place(target, text, check):
     """Keep hard links together, restoring the original bytes on a failed write."""
     payload = text.encode('utf-8')
     with target.open('r+b', buffering=0) as handle:
         original = handle.read()
-        if check is not None:
-            check(handle)
+        check(handle)
         handle.seek(0)
         handle.truncate(0)
         try:
             if handle.write(payload) != len(payload):
-                raise OSError(f'Incomplete {what} write')
+                raise OSError('Incomplete global settings write')
             os.fsync(handle.fileno())
         except OSError:
             handle.seek(0)
             if handle.write(original) != len(original):
-                raise OSError(f'Incomplete {what} {undo}')
+                raise OSError('Incomplete global settings rollback')
             handle.truncate()
             os.fsync(handle.fileno())
             raise
 
 
 def _write_gemini_md(path, text):
-    from beyin_v3_sync import atomic
-    target = Path(path).resolve()
-    if not target.parent.is_dir():
-        raise FileNotFoundError(f'GEMINI.md folder is missing: {target.parent}')
-    current = _global_json_stat(target)
-    if current is not None and current.st_nlink > 1:
-        return _rewrite_in_place(target, text, 'GEMINI.md', 'restore')
-
-    original = None if current is None else target.read_bytes()
-
-    def prepare_replace(staged):
-        if current is not None:
-            _copy_global_json_metadata(target, staged, current)
-
-    def unchanged():
-        if (target.read_bytes() if target.exists() else None) != original:
-            raise OSError('GEMINI.md changed before write')
-
-    atomic(target, text, prepare_replace=prepare_replace, before_replace=unchanged)
+    folder = Path(path).resolve().parent
+    if not folder.is_dir():
+        raise FileNotFoundError(f'GEMINI.md folder is missing: {folder}')
+    _write_global_json(path, None, text=text, what='GEMINI.md')
 
 
 def _gemini_eol(text):
@@ -572,10 +548,6 @@ def gemini_md_content():
 
 def _legacy_paths(text):
     return bool(text) and any(_GEMINI_LEGACY_LINE.search(m.group()) for m in GEMINI_BLOCK.finditer(text))
-
-
-def gemini_md_has_paths(home=None):
-    return _legacy_paths(_read_gemini_md(global_gemini_md_path(home))[1])
 
 
 def gemini_md_unclear(home=None):
@@ -845,7 +817,7 @@ def _global_json_snapshot(path):
     return resolved, _global_json_stamp(_global_json_stat(resolved))
 
 
-def _write_global_json(path, data, *, expected=None, text=None):
+def _write_global_json(path, data, *, expected=None, text=None, what='Global settings'):
     from beyin_v3_sync import atomic
     path = Path(path)
     target = path.resolve()
@@ -855,7 +827,7 @@ def _write_global_json(path, data, *, expected=None, text=None):
     stamp = _global_json_stamp(current)
 
     def check_target():
-        _check_snapshot(path, (target, stamp))
+        _check_snapshot(path, (target, stamp), what)
 
     if expected is not None:
         if expected != (target, stamp):
@@ -866,9 +838,9 @@ def _write_global_json(path, data, *, expected=None, text=None):
     if current is not None and current.st_nlink > 1:
         def same_file(handle):
             if _global_json_stamp(os.fstat(handle.fileno())) != stamp:
-                raise OSError('Global settings changed before write')
+                raise OSError(what + ' changed before write')
             check_target()
-        return _rewrite_in_place(target, text, 'global settings', 'rollback', same_file)
+        return _rewrite_in_place(target, text, same_file)
 
     def prepare_replace(staged):
         check_target()
@@ -1073,9 +1045,9 @@ def _read_global_settings(path):
     return data
 
 
-def _check_snapshot(path, snapshot):
+def _check_snapshot(path, snapshot, what='Global settings'):
     if _global_json_snapshot(path) != snapshot:
-        raise OSError('Global settings changed before write')
+        raise OSError(what + ' changed before write')
 
 
 def _settings_snapshot(path):
@@ -1474,13 +1446,22 @@ def _runtime_pin_bytes(vault):
     return data
 
 
-def _resolve_runtime_state(vault, raw_state):
+def _pinned_state(vault):
+    """The state folder that the vault's runtime locator names, as this machine reads it."""
     from beyin_v3 import default_state, resolve_state
-
-    pinned = Path(raw_state)
-    if not pinned.expanduser().is_absolute():
-        return default_state(vault).resolve()
-    return resolve_state(vault, pinned)
+    name = '.beyin-runtime.json'
+    with about(vault / name):
+        try:
+            pinned = json.loads(_runtime_pin_bytes(vault).decode('utf-8-sig'))['state']
+        except RecursionError:  # as beyin_v3.load_json: nesting past the decoder's limit is malformed JSON
+            raise json.JSONDecodeError(name + ' is not valid JSON: nested too deeply', '', 0) from None
+        except json.JSONDecodeError as exc:
+            raise json.JSONDecodeError(name + ' is not valid JSON: ' + exc.msg, exc.doc, exc.pos) from None
+        except UnicodeDecodeError as exc:
+            raise UnicodeDecodeError(exc.encoding, exc.object, exc.start, exc.end,
+                                     f'{exc.reason} ({name} is not UTF-8)') from None
+    pinned = Path(pinned)
+    return resolve_state(vault, pinned) if pinned.expanduser().is_absolute() else default_state(vault).resolve()
 
 
 def utf8_result():
@@ -1568,12 +1549,8 @@ def main(argv=None):
             target_state = args.state.expanduser() if args.state else None
             vault_dir = args.vault.expanduser().resolve() if args.vault else None
             if not target_state and vault_dir:
-                try:
-                    pinned_state = json.loads(_runtime_pin_bytes(vault_dir).decode('utf-8-sig'))['state']
-                except (OSError, ValueError, RecursionError, KeyError, TypeError):
-                    pinned_state = None
-                if isinstance(pinned_state, str):
-                    target_state = _resolve_runtime_state(vault_dir, pinned_state)
+                with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+                    target_state = _pinned_state(vault_dir)
             if target_state is None:
                 raise ValueError('Uninstall requires --state or a vault with installed runtime settings')
             return answer(uninstall_bridge(harness, state=target_state, vault=vault_dir))
@@ -1596,21 +1573,7 @@ def main(argv=None):
         vault = args.vault.expanduser().resolve()
         if not vault.is_dir() or not 0 <= args.context_chars <= 4000:
             raise ValueError('Invalid vault or context budget')
-        if args.state:
-            state = args.state.expanduser()
-        else:
-            with about(vault / '.beyin-runtime.json'):
-                try:
-                    runtime = json.loads(_runtime_pin_bytes(vault).decode('utf-8-sig'))
-                except RecursionError:  # as beyin_v3.load_json: nesting past the decoder's limit is malformed JSON
-                    raise json.JSONDecodeError('.beyin-runtime.json is not valid JSON: nested too deeply', '', 0) from None
-                except json.JSONDecodeError as exc:
-                    raise json.JSONDecodeError('.beyin-runtime.json is not valid JSON: ' + exc.msg, exc.doc, exc.pos) from None
-                except UnicodeDecodeError as exc:
-                    raise UnicodeDecodeError(exc.encoding, exc.object, exc.start, exc.end,
-                                             exc.reason + ' (.beyin-runtime.json is not UTF-8)') from None
-                pinned = runtime['state']
-            state = _resolve_runtime_state(vault, pinned)
+        state = args.state.expanduser() if args.state else _pinned_state(vault)
         if not state.is_absolute():
             raise ValueError('Runtime state must be absolute')
         state = state.resolve()
@@ -1716,7 +1679,6 @@ def main(argv=None):
             with contextlib.suppress(OSError):
                 from beyin_v3_hook import atomic
                 atomic(marker, {'at': time.time()})
-        # Equal session ids in different projects or generations of a grant are unrelated.
         # Per project, so that equal session IDs in two projects do not satisfy each other's receipts. A
         # linked folder is named by its grant id: nothing recorded under an old grant reaches a new one.
         payload['cwd'] = str(cwd)
