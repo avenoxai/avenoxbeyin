@@ -2356,8 +2356,10 @@ def main():
         if args.plan:
             result = plan_report(result)
         if not args.uninstall:
-            try:  # what the first scan indexes, apart from what is written
-                scope = index_scope(args.vault, selected_state, args.index_exclude_dir, args.index_exclude_root_dir)
+            # What the first scan indexes, apart from what is written. An install has saved the new names by now.
+            new_names = (args.index_exclude_dir, args.index_exclude_root_dir) if args.plan else ()
+            try:
+                scope = index_scope(args.vault, selected_state, *new_names)
             except (OSError, ValueError) as exc:
                 if args.plan:
                     raise
