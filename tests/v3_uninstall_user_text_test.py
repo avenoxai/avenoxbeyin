@@ -515,6 +515,22 @@ class UninstallKeepsUserTextTest(InstallerCase):
                 self.assertFalse(self.path('beyin.py').exists())
                 self.assertFalse((self.state / 'update-journal.json').exists())
 
+    def test_a_stopped_uninstall_refuses_an_edited_file_its_record_does_not_know(self):
+        self.seed('CLAUDE.md', CLAUDE)
+        self.install()
+        self.stop_uninstall(None)
+        record = self.state / 'v3-install.json'
+        manifest = json.loads(record.read_bytes())
+        manifest['files'].pop('CLAUDE.md')
+        record.write_text(json.dumps(manifest), encoding='utf-8')
+        self.append('CLAUDE.md', NOTE)
+        edited = self.path('CLAUDE.md').read_bytes()
+        refused = self.run_cli(INSTALLER, '--vault', self.vault, '--uninstall')
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertIn('managed target changed CLAUDE.md', json.loads(refused.stderr)['message'])
+        self.assertEqual(self.path('CLAUDE.md').read_bytes(), edited)
+        self.assertTrue((self.state / 'update-journal.json').exists())
+
     def test_a_codex_config_edited_after_a_stopped_uninstall_does_not_block_it(self):
         self.seed(CONFIG, '[features]\nhooks = false\n')
         self.install()

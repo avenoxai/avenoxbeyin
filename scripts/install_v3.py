@@ -691,8 +691,8 @@ def follow_edits(updater, vault, state, journal, inactive, restore_changed):
     result = journal.setdefault("result", {"status": "uninstalled"})
     for operation in journal["operations"]:
         name, item = operation["name"], records.get(operation["name"])
-        if operation["scope"] != "vault":
-            continue
+        if operation["scope"] != "vault" or item is None and manifest["files"]:
+            continue  # a name the record does not know: _apply refuses it if it changed
         path = vault / name
         if not updater._contained(vault, path):
             raise ValueError("Uninstall conflict: managed destination escapes vault: " + name)
