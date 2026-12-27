@@ -14,7 +14,7 @@ import unittest
 import zipfile
 
 from v3_in_process import beyin_here, install_here, run_here
-from v3_package_helpers import (ROOT, ScratchDirectory, build_package, inherited_env, patient_hook, run_installer,
+from v3_package_helpers import (ROOT, ScratchDirectory, build_package, inherited_env, patient_hook,
                                  run_python, snapshot)
 
 NEW = ('beyin-kontrol', 'veri-cek')

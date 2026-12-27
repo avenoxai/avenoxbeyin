@@ -1,5 +1,4 @@
 """Evidence transport regressions. Entirely synthetic and offline."""
-import json
 import os
 from pathlib import Path
 import sys

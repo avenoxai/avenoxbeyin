@@ -11,7 +11,7 @@ import urllib.request
 from unittest.mock import patch
 
 import v3_jev_openrouter_test as openrouter
-from v3_jev_openrouter_test import OR_KEY, QUERY, TS_KEY, client
+from v3_jev_openrouter_test import OR_KEY, TS_KEY, client
 
 GEMINI_KEY = 'MARKERGEMINIKEYNEVERREAL'
 ALL_KEYS = dict(TYPESAFE_API_KEY=TS_KEY, OPENROUTER_API_KEY=OR_KEY, GEMINI_API_KEY=GEMINI_KEY)

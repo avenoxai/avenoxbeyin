@@ -4,7 +4,6 @@ What OMP shares with the other clients (same context, receipts, uninstall) is in
 import hashlib
 import importlib.util
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess

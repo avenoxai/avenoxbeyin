@@ -1,7 +1,6 @@
 """Offline release discovery, notification and download-integrity contracts."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
-import importlib.util
 import io
 import json
 import os

@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """The header of a note: what sync reads from it, what it refuses, and how a change leaves the person's lines alone."""
-import json
 import time
 import unittest
 

@@ -3,7 +3,6 @@
 The reference is the same query with no index at all: every passage tokenised, held in memory and
 scored. bench/passage_index_equality.py compares whole releases the same way on larger vaults.
 """
-import json
 import os
 from pathlib import Path
 import random
