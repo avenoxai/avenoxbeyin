@@ -450,7 +450,7 @@ class StateRetentionTest(unittest.TestCase):
 
     def test_hook_atomic_removes_its_temp_when_the_write_fails(self):
         target = self.state / 'hook-health.json'
-        with patch.object(os, 'replace', side_effect=PermissionError), self.assertRaises(PermissionError):
+        with patch.object(os, 'replace', side_effect=PermissionError(13, 'denied')), self.assertRaises(PermissionError):
             hook.atomic(target, {'at': 1})
         with self.assertRaises(TypeError):
             hook.atomic(target, {'at': object()})

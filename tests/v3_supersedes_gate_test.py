@@ -15,7 +15,7 @@ import beyin_entry as entry
 QUERY = 'kalibrasyon kovası yedekleme kuralı'
 NOTE_QUERY = 'synthetic calibration amber'
 KEPT = ('active', 'aktif', 'current', 'verified', 'waiting later', 'Draft-review')
-RETIRED = ('superseded', 'archived', 'ARŞİV', 'Eski')
+RETIRED = ('superseded', 'archived', 'ARŞİV', 'Eski', 'Superseded, see v3')
 AMBIGUOUS = 'ambiguous supersedes reference'
 UNRESOLVED = 'unresolved supersedes reference'
 CYCLE = 'supersedes reference is part of a cycle'

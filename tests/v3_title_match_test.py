@@ -170,6 +170,11 @@ class TitleMatchSearchTest(SearchCase):
                 self.assertEqual(before, {p: p.read_bytes() for p in self.vault.rglob('*.md')})
                 (self.vault / source).unlink()
 
+    def test_only_a_numbered_title_matches_an_open_by_name_request(self):
+        for prefix in ('001.', '001−', '001—'):
+            self.ingest(prefix, 'Yaz okulu takvimi.', f'notes/{prefix}Yaz-Okulu.md')
+        self.assertEqual(self.ids('Yaz Okulu notunu aç', strict=True), ['001—'])
+
     def test_specific_titles_and_aliases(self):
         self.ingest('base', 'Atlas temel kütüphanesi.', 'Atlas.md', title='Atlas')
         self.ingest('project', 'Atlas Projesi yol haritası ve takvimi.', 'Atlas-Projesi.md', title='Atlas Projesi')

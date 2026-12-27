@@ -536,6 +536,7 @@ class InboxTest(TriageCase):
         self.assertEqual((report['count'], report['status'], report['folders']), (2, 'partial', rows))
         human = triage.format_human({'inbox': report})
         self.assertIn('Taranabilen bekleyen kaynak: 2 (eksik tarama)', human)
+        self.assertIn('inbox: 2 not sayilabildi', human)
 
 
 if __name__ == '__main__':

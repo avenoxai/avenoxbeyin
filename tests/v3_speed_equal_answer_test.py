@@ -31,12 +31,14 @@ class HookArgumentsTest(unittest.TestCase):
     def test_the_short_way_agrees_with_argparse_or_steps_aside(self):
         import beyin_v3_hook as hook
         installed = ['--vault', '/k v', '--state', '/s', '--harness', 'claude']
-        for extra in ([], ['--worker', '--maintenance'], ['--event', 'Stop', '--metadata-only'], ['--drain-queue']):
+        for extra in ([], ['--worker', '--maintenance'], ['--worker', '--warm-passages'],
+                      ['--event', 'Stop', '--metadata-only'], ['--drain-queue']):
             argv = installed + extra
             with patch.object(sys, 'argv', ['hook', *argv]):
                 self.assertEqual(vars(hook._plain_arguments(argv)), vars(hook._parsed_arguments()), argv)
-        for extra in ('--help', '--work', '-x', '--event'):
-            self.assertIsNone(hook._plain_arguments(installed + [extra]))
+        for extra in (['--help'], ['--work'], ['-x'], ['--event'], ['--drain_queue'],
+                      ['--state', '--worker'], ['--harness', 'emacs']):
+            self.assertIsNone(hook._plain_arguments(installed + extra))
 
 
 class WaitWorkerTest(unittest.TestCase):
@@ -179,12 +181,16 @@ print(len(made))
                          (['[]', '//registry.npmjs.org/:_authToken=${NPM_TOKEN}'], ''))
 
     def test_a_module_alone_in_a_folder_still_loads(self):
-        with tempfile.TemporaryDirectory() as folder:
-            alone = Path(folder) / 'beyin_v3_managed.py'
-            alone.write_bytes((ROOT / 'template/.claude/scripts/beyin_v3_managed.py').read_bytes())
-            done = subprocess.run([sys.executable, '-I', '-B', '-c', 'import runpy, sys; runpy.run_path(sys.argv[1])', str(alone)],
-                                  cwd=folder, capture_output=True, text=True)
-        self.assertEqual(done.returncode, 0, done.stderr)
+        for name in ('beyin_v3_managed.py', 'beyin_v3.py', 'beyin_v3_skills.py'):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
+                alone = Path(folder) / name
+                alone.write_bytes((ROOT / 'template/.claude/scripts' / name).read_bytes())
+                code = 'import runpy, sys; module = runpy.run_path(sys.argv[1])'
+                if name == 'beyin_v3_skills.py':
+                    code += '; module["sync_skills"]("vault", "state", mode="copy")'
+                done = subprocess.run([sys.executable, '-I', '-B', '-c', code, str(alone)],
+                                      cwd=folder, capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stderr)
 
 
 if __name__ == "__main__":

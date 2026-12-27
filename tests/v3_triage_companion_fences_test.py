@@ -338,6 +338,7 @@ class PrivacyTest(CompanionCase):
                     report = self.topics(start + front + '\n---\n' + self.SECRET)
                     self.assertEqual((report['open_count'], report['status']), (0, 'unavailable'))
                     self.assertNotIn('SECRET', json.dumps(report))
+        self.note('Custom Memory/Core.md', '# Older identity\n')
         (self.state / 'index.json').write_text('{"schema": 1, "excluded_dirs": ["Personal Echo"]}', encoding='utf-8')
         self.assertEqual(self.topics(self.SECRET)['open_count'], 0)
 
