@@ -61,7 +61,7 @@ EVERYDAY = frozenset(map(_stem, """
     uzerinde ustune vakit var vardi ver verdi veriyor ya yahu yan yani yap yapacagim yaptik yapiyor yapar yarin yaz yazacagim
     yazar yazdi yazi yaziyor yeni yer yerine yerde yoksa yukari yuzden zaman zaten zor yazsana soylesene bakar misin olmus
     olacak olmasi yapmak yapmasi istemiyorum bilmem birden ariyor arayacagim bekle buradaki suradaki yardim liste basina
-    sonuna sira ornek kontrol metin cumle acikla cevir duzelt ekle sil degistir dosya
+    notunu ac goster oku bul getir proje asama belge open read show tell please note document sonuna sira ornek kontrol metin cumle acikla cevir duzelt ekle sil degistir dosya
     actually after again all also always another any anything as ask back be because been before being best better between but
     by call can change check come could day doing don done down each english even ever every explain first fix give go going
     good got had help here him his i if into just keep know last less let like little long look made make many maybe me mean
@@ -80,6 +80,9 @@ CODE = frozenset(map(_stem, """
     ekran degisken dizi sorgu derle calistir yukle ayar
 """.split()))
 _LIGHT = EVERYDAY | CODE
+# A name of nothing but these says no more than a folder does; every project has its Kurallar.md (#811).
+_STOCK = frozenset(map(_stem, "durum proje projeler not notlar karar kararlar arsiv sablon genel ozet guncel kural kurallar".split()))
+_STOCK_HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+kural(?:lar)?(?:[ \t]+#+)?[ \t]*\r?$", re.I | re.M)
 # The person means something that was said, done or decided before.
 _REMEMBERED = re.compile(r"\b(?!(?:artik|plastik|klasik|otomatik|grafik|pratik|elastik|mantik|sandik|yastik|bitik|acik)\b)"
                          r"(?:\w{2,}[dt][iu]k|\w{2,}m[iu]s(?:t[iu][kmn]?|[iu][mz])|\w+[iu]yordu\w*|\w+[ae]cakt[iu]\w*|ney[dt]i|kimdi|"
@@ -104,6 +107,7 @@ CODED = 1.0  # and more again when such a prompt speaks of code, in two words or
 LENGTHY = 0.2  # and for every time that a prompt is 2.7 times as long as one of 8 words: it meets more by chance
 WHOLE = 0.66  # "X hakkında ne var" asks for notes: one that holds this share of X is certain
 NAMED = 0.8  # and so is one that holds every word of a prompt that says nothing but names ("zirkon"), from this score on
+BY_NAME = 1.5  # a note whose name holds all that was asked for goes before others by this much; it makes none certain
 EVERYDAY_WEIGHT = 0.3
 SPELLED_WEIGHT = 0.6  # of a word one letter away from the one that was written
 WEAKER = 0.7  # an automatic turn leaves out notes below this share of the best one
@@ -142,7 +146,7 @@ def _counts(text):
     return counts
 
 
-VERSION = "8:" + hashlib.sha256(" ".join(sorted(_counts(_PROBE))).encode()).hexdigest()[:16]
+VERSION = "9:" + hashlib.sha256(" ".join(sorted(_counts(_PROBE))).encode()).hexdigest()[:16]
 
 
 @contextmanager
@@ -248,9 +252,11 @@ def _add(db, id, record, digest, rows):
         # Of the folder the part a person named: without the numbered shelves of the vault.
         shelf = [part for part in source.parts[:-1] if not re.search(r"\d00-", part)]
         place = set(_counts(" ".join(shelf[-2:]) + " " + str(record.get("project") or ""))) - STOPWORDS - name
-        beside = name | place
-        counts = [_counts(record["text"][start:end]) for start, end in spans]
-        for word, often in _counts(json.dumps(record["facts"], ensure_ascii=False)[:META_CHARS]).items() if record.get("facts") else ():
+        if name <= _STOCK:
+            place, name = place | name - {_stem("kural")}, set()
+        beside, blank = name | place, blank_person_form(record)
+        counts = [_counts(_STOCK_HEADING.sub("", record["text"][start:end])) for start, end in spans]
+        for word, often in _counts(json.dumps(record["facts"], ensure_ascii=False)[:META_CHARS]).items() if record.get("facts") and not blank else ():
             counts[0][word] = counts[0].get(word, 0) + often
         if _is_task(record):
             fields = _counts(" ".join(record[key] for key in TASK_SEARCH_FIELDS if isinstance(record.get(key), str)))
@@ -336,7 +342,7 @@ def _spelled(db, word, level):
         "SELECT 1 FROM notes WHERE note = p.passage >> ? AND level <= ? AND NOT retired)", [*near[at:at + 900], BITS, level])]
 
 
-def rank(db, words, level, long=False, light=_LIGHT):
+def rank(db, words, level, long=False, light=frozenset()):
     """([[score, note id, digest, passage number, the note's second passage or None, share]], {word: spellings one letter
     away}, {spelling: its weight}), best first.
 
@@ -449,8 +455,9 @@ def _named(query, records, project, own):
     return found if len(found) == 1 else set()
 
 
-def _look(db, row, record, dotted, doubts):
-    """What only the text can tell: mavi.example.com is one name, not three words, and kulübesini is not kulüp."""
+def _look(db, row, record, asked, dotted, doubts):
+    """What only the note itself can tell: that mavi.example.com is one name and not three words, that kulübesini is not
+    kulüp, and (returned) whether its name holds all that was asked for."""
     start, end = passages(record)[row[3]]
     row[0] += _dotted_match_score(record, start, end, dotted)
     text = "\n".join((*_name_candidates(record), record["text"][start:end])) if doubts else ""
@@ -459,6 +466,7 @@ def _look(db, row, record, dotted, doubts):
             for value, in db.execute("SELECT value FROM postings JOIN notes ON note = passage >> ? WHERE word=? AND id=? AND passage & ? = ?",
                                      (BITS, stem, row[1], (1 << BITS) - 1, row[3])):
                 row[0], row[5] = row[0] - weight * value / 1000, 0
+    return bool(asked) and asked <= _counts(" ".join(_name_candidates(record))).keys()
 
 
 def _find(store, db, wordings, project, audience, statuses, automatic, limit, gone, today=None):
@@ -472,8 +480,10 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         beside = re.sub(r"\S+://\S+", " ", wording)
         names += _query_dotted_names(beside if _tokens(beside) - STOPWORDS else wording)
         length = sum(len(word) + 1 for word in wording.split() if len(word) <= 64)  # a pasted key or hash is one word
-        rows, fixes, weights = rank(db, words, LEVELS[audience], long=length > LONG_CHARS or len(words) > LONG_TERMS,
-                           light=(EVERYDAY if about else _LIGHT) | linked)
+        # Beside the name of a project an everyday word is the topic: "Lale Bahçe kontrol listesi".
+        common = frozenset() if own else EVERYDAY if about else _LIGHT
+        light = linked | {word for word in words if common & (words[word][0] | {word})}
+        rows, fixes, weights = rank(db, words, LEVELS[audience], long=length > LONG_CHARS or len(words) > LONG_TERMS, light=light)
         spelled.append({**meant, **{word: near for word, near in fixes.items() if near}})
         doubts += [(word, stem, test, weights[stem]) for word, (stem, test) in second.items() if stem in weights]
         for row in rows:  # a note is as good as the better wording says, and better when both bring it
@@ -504,33 +514,39 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         return {r["id"]: r for r in fresh if _status_allowed(r, allowed)}
     ratio = config["floor"] / FLOOR  # strict_floor of the user's settings moves the lines in the same proportion
     line = certain = _needed(query, words) * ratio if automatic and words else 0
-    enough = WHOLE if about else 1 if words.keys().isdisjoint(_LIGHT | linked) else 9
-    size, at = 24 if dotted or doubts else 8, 0
+    enough = WHOLE if about else 1 if words.keys().isdisjoint(light) else 9
+    asked = words.keys() - light if words else set()
+    asked = asked if len(asked) <= 3 else set()
+    size, at, named = 24 if dotted or doubts or asked else 8, 0, set()
     while at < len(found) and (limit is None or len(chosen) < limit):
         _check_deadline()
         part, at = found[at:at + size], at + size
         fresh = read(part)
-        if dotted or doubts:
+        if dotted or doubts or asked:
             for row in part:
                 if row[1] in fresh:
-                    _look(db, row, fresh[row[1]], dotted, doubts)
-            part.sort(key=lambda row: -row[0])
+                    if _look(db, row, fresh[row[1]], asked, dotted, doubts):
+                        named.add(row[1])
+            part.sort(key=lambda row: -row[0] - BY_NAME * (row[1] in named))
         for score, id, _, number, second, share, wording in part:
             if id not in fresh:
                 continue
             # The best note a reader may get decides, not the best one there is.
             if share < 9 and (score < line and (share < enough or score < NAMED * ratio)
                               or automatic and chosen and score < WEAKER * chosen[0][0]):
+                if id in named:
+                    continue
                 at = len(found)
                 break
             line = 0
             chosen.append([score, fresh[id], number, second, wording])
     if certain and not chosen and config["floor"] < 1 and (own or _requested_name(query)):
         fresh = read(found[:64])
-        named = _named(query, [r for r in fresh.values() if statuses or not _is_closed_task(r)], project, own)
-        chosen = [[row[0], fresh[row[1]], row[3], row[4], query] for row in found[:64] if row[1] in named]
+        only = _named(query, [r for r in fresh.values() if statuses or not _is_closed_task(r)], project, own)
+        chosen = [[row[0], fresh[row[1]], row[3], row[4], query] for row in found[:64] if row[1] in only]
     # Closed tasks last; of two that match alike, the one that is due first.
-    chosen.sort(key=lambda row: (statuses is None and _is_closed_task(row[1]), -row[0], not is_due_task(row[1], today)))
+    chosen.sort(key=lambda row: (statuses is None and _is_closed_task(row[1]), -row[0] - BY_NAME * (row[1]["id"] in named),
+                                 not is_due_task(row[1], today)))
     return chosen[:limit], spelled, stale
 
 

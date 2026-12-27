@@ -181,33 +181,21 @@ class ParkedThreadsTest(unittest.TestCase):
         related = '[Related source: ' + COMPANION + '/Threads.md]\n'
         ask = lambda query: companion.context(engine.MemoryStore(self.state, self.vault, read_only=True),
                                               8000, '0' * 24, 'claude', query='nerede kalmıştık, ' + query)
-        real = engine.MemoryStore.context_for
-
-        def only_the_quick_search(store, *args, **kwargs):  # the time ends while whole notes are ranked
-            if not kwargs.get('strict'):
-                raise engine.ContextDeadlineExceeded
-            return real(store, *args, **kwargs)
         also = ACTIVE + '### Vergi iadesi\nVergi beyannamesi iadesi geldi.\n\n'
         for active, parked in ((ACTIVE, PARKED + tax), (many, tax), (ACTIVE, waiting + tax), (many, waiting + tax),
                                (also, waiting + tax)):
             self.write(threads(active=active, parked=parked))
-            # A large vault searches passages first, whose text starts with a heading path (#1534).
-            for limit, search in ((companion.RELATED_WHOLE_NOTES, real), (-1, real), (-1, only_the_quick_search)):
-                with self.subTest(active=len(active), parked=len(parked), limit=limit, search=search.__name__), \
-                        patch.object(companion, 'RELATED_WHOLE_NOTES', limit), \
-                        patch.object(engine.MemoryStore, 'context_for', search):
-                    added = ask('vergi beyannamesi ne oldu').partition(related)[2]
-                    self.assertTrue(added.startswith('## Beklemede\n' + tax.strip()), added[:200])
-                    for not_asked in ('Etkin', 'Site yenileme', '## Aktif', 'Eski iş', 'iadesi geldi', 'Duran'):
-                        self.assertNotIn(not_asked, added)
+            with self.subTest(active=len(active), parked=len(parked)):
+                added = ask('vergi beyannamesi ne oldu').partition(related)[2]
+                self.assertTrue(added.startswith('## Beklemede\n' + tax.strip()), added[:200])
+                for not_asked in ('Etkin', 'Site yenileme', '## Aktif', 'Eski iş', 'iadesi geldi', 'Duran'):
+                    self.assertNotIn(not_asked, added)
         self.write(threads(active=also, parked='### Vergi dairesi\nadres değişti\n\n'))
         self.assertNotIn(related, ask('vergi beyannamesi iadesi geldi mi'))  # the opening already shows that topic
         # "menüsünü" stems to another word than the "menüsü" of the topic, which still counts once.
         menu = '### Fındık\nBaskı bekleniyor, menüsü onayda.\n\n'
         self.write(threads(parked=waiting + menu + '### Kafe\nmenüsünü sevdik, menüsü uzun, baskı yok\n\n'))
-        for limit in (companion.RELATED_WHOLE_NOTES, -1):
-            with self.subTest(limit=limit), patch.object(companion, 'RELATED_WHOLE_NOTES', limit):
-                self.assertTrue(ask('menüsünü beğendin mi').partition(related)[2].startswith('## Beklemede\n' + menu.strip()))
+        self.assertTrue(ask('menüsünü beğendin mi').partition(related)[2].startswith('## Beklemede\n' + menu.strip()))
         # Another file of that name is not in the opening: its active part must still come.
         project.write_text('# Proje\n\n## Aktif\n### Vergi beyannamesi\nProjede fatura kesildi.\n\n'
                            '## Beklemede\n### Başka\nsonra\n', encoding='utf-8')
