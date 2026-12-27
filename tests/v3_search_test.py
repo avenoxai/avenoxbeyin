@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
 import beyin_v3 as runtime  # noqa: E402
 import beyin_v3_search as core  # noqa: E402
 from beyin_v3_evidence import delivered_ranges  # noqa: E402
+from beyin_v3_learning import _ledger_lock  # noqa: E402
 
 LONG = "\n".join(f"Satır {n}: bugün atölyede olağan işler, kayda değer bir şey yok." for n in range(60))
 NOTES = {
@@ -246,6 +247,25 @@ class SearchTest(unittest.TestCase):
             self.assertEqual((found["records"][0]["id"], found["incomplete"]), ("a", core.INCOMPLETE))
         self.assertEqual(self.ids("kombi bakımı ne zamandı"), ["a"])
         self.assertNotIn("incomplete", self.store.context_for("claude", "kombi bakımı", explicit=True))
+
+    def test_the_worker_finishes_an_index_that_was_stopped_and_never_runs_twice(self):
+        for n in range(30):
+            self.write(f"n{n}.md", f"Karavan{n} aküsü değişti.")
+        command = [sys.executable, str(ROOT / "template/.claude/scripts/beyin_v3_hook.py"), "--vault", str(self.vault), "--state",
+                   str(self.store.state_dir), "--harness", "claude", "--worker", "--warm-passages"]
+
+        def worker():
+            done = subprocess.run(command, capture_output=True, text=True, timeout=60, env={**os.environ, "BEYIN_V3_INTERNAL": "1"})
+            self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+        with patch.object(core, "STEP", 0):
+            core.fill(self.store, 0)  # stopped after its first part
+        self.assertTrue(core.missing(self.store))
+        with _ledger_lock(self.store.state_dir, lock_name="passage-warm.lock"):  # another one is at work
+            worker()
+        self.assertTrue(core.missing(self.store))
+        worker()
+        self.assertFalse(core.missing(self.store))
+        self.assertEqual(self.ids("karavan29 aküsü")[0], "n29")
 
     def test_what_a_person_asks_for_in_few_words(self):
         for source, text in {"cm.md": "claude-mem kurulmayacak, sebep: her oturumda ayrı süreç açıyor.", "Klasörler.md": "Klasör düzeni: iş, ev, arşiv.",
