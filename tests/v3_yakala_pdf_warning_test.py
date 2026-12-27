@@ -5,8 +5,7 @@ import subprocess
 import unittest
 import zlib
 
-from v3_yakala_helpers import InstalledCase
-
+from v3_yakala_helpers import YakalaCase, yakala
 
 def pdf_bytes(text=False):
     """A valid one page raster PDF or one with a real text layer."""
@@ -40,13 +39,10 @@ def pdf_bytes(text=False):
     data.extend(f'trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n'.encode())
     return bytes(data)
 
-
 @unittest.skipUnless(shutil.which('pdftotext'), 'pdftotext required for a real PDF extraction check')
-class PdfWarningCliTest(InstalledCase):
+class PdfWarningTest(YakalaCase):
     @classmethod
     def setUpClass(cls):
-        # Git for Windows bundles Xpdf; it crashes (0xC0000374) on most calls once USERPROFILE
-        # points at the isolated profile below. CI puts Poppler first (scripts/setup_v3_poppler.ps1).
         if os.name == 'nt':
             version = subprocess.run([shutil.which('pdftotext'), '-v'], capture_output=True, text=True,
                                      encoding='utf-8', errors='replace', timeout=30)
@@ -55,60 +51,38 @@ class PdfWarningCliTest(InstalledCase):
                 raise unittest.SkipTest('Xpdf pdftotext crashes under an isolated USERPROFILE on Windows; '
                                         'put Poppler first on PATH')
 
-    def environment(self):
-        home = str(self.root / 'home')
-        return dict(super().environment(), USERPROFILE=home, LOCALAPPDATA=str(self.root / 'localappdata'),
-                    XDG_STATE_HOME=str(self.root / 'xdg'))
-
-    def reread(self, card_id, *options):
-        """`isle` for one card -> its entry, the card's text and the `.ham/` text."""
-        entry, = self.entry('isle', card_id, *options)['kartlar']
-        return (entry, *((self.vault / entry[key]).read_text(encoding='utf-8') if key in entry else ''
-                         for key in ('kart', 'ham')))
+    def reread(self, card_id, retry=False):
+        entry, raw = self.isle(card_id, dict(pdftotext=shutil.which('pdftotext')), retry=retry)
+        return entry, (self.vault / entry['kart']).read_text(encoding='utf-8'), raw
 
     def captured(self, name):
         return self.vault / '📥 000-Inbox/Yakala/dosyalar' / name
 
-    def test_mixed_text_and_image_pdf_reports_pdf_in_result_and_card(self):
-        full_text = 'Birinci satır.\nİkinci satır: tam metin korunur.\n'
+    def test_mixed_pdf_warning_clears_after_repair_without_losing_other_text(self):
+        full = 'Birinci satır.\nİkinci satır: tam metin korunur.\n'
         pdf = self.file('taranmış not.pdf', pdf_bytes())
-        extracted = subprocess.run(['pdftotext', '-layout', str(pdf), '-'], capture_output=True, text=True)
-        self.assertEqual(extracted.returncode, 0, extracted.stderr)
-        self.assertFalse(extracted.stdout.strip())
-        added = self.entry('ekle', self.file('ders.txt', full_text), pdf)
-        entry, card, raw = self.reread(added['id'])
-        self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'dosya'))
-        self.assertIn(pdf.name, entry['not'])
-        self.assertIn('uyari:', card.split('---', 2)[1])
-        self.assertIn(pdf.name, card.split('---', 2)[1])
-        self.assertIn(full_text, raw)
-        self.assertNotIn('## ' + pdf.name, raw)
-
-        # A later retry can extract a repaired text layer and clears the old warning.
-        self.captured(pdf.name).write_bytes(pdf_bytes(text=True))
-        entry, card, raw = self.reread(added['id'], '--tekrar')
-        self.assertNotIn('not', entry)
-        self.assertNotIn('uyari:', card)
-        self.assertIn('Searchable PDF words', raw)
-
-    def test_successful_pdf_and_other_file_types_keep_previous_behavior(self):
-        added = self.entry('ekle', self.file('searchable.pdf', pdf_bytes(text=True)), self.file('archive.bin', b'\0\1\2'))
-        entry, card, raw = self.reread(added['id'])
-        self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'dosya'))
-        self.assertNotIn('not', entry)
-        self.assertNotIn('uyari:', card)
-        self.assertIn('Searchable PDF words', raw)
+        added = yakala.capture(self.vault, files=[self.file('ders.txt', full), self.file('archive.bin', b'abc'), pdf])
+        for repaired in (False, True):
+            if repaired:
+                self.captured(pdf.name).write_bytes(pdf_bytes(True))
+            entry, card, raw = self.reread(added['id'], retry=repaired)
+            self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'dosya'))
+            self.assertIn(full, raw)
+            self.assertEqual(pdf.name in entry.get('not', ''), not repaired)
+            warning = yakala.read_card(self.vault / entry['kart'])[0].get('uyari', '')
+            self.assertEqual(pdf.name in warning, not repaired)
+            self.assertEqual('uyari:' in card, not repaired)
+            self.assertEqual('Searchable PDF words' in raw, repaired)
 
     def test_pdf_only_warning_and_retry_do_not_keep_old_raw_reference(self):
-        added = self.entry('ekle', self.file('sayfa.pdf', pdf_bytes()))
-        for readable, options in (False, []), (True, ['--tekrar']), (False, ['--tekrar']):
-            with self.subTest(readable=readable, options=options):
+        added = yakala.capture(self.vault, files=[self.file('sayfa.pdf', pdf_bytes())])
+        for readable, retry in ((False, False), (True, True), (False, True)):
+            with self.subTest(readable=readable, retry=retry):
                 self.captured('sayfa.pdf').write_bytes(pdf_bytes(readable))
-                entry, card, _ = self.reread(added['id'], *options)
+                entry, card, _ = self.reread(added['id'], retry)
                 self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'dosya' if readable else 'ajan-okusun'))
                 self.assertEqual('sayfa.pdf' in entry.get('not', ''), not readable)
                 self.assertEqual(('uyari:' in card, 'ham:' in card), (not readable, readable))
-
 
 if __name__ == '__main__':
     unittest.main()

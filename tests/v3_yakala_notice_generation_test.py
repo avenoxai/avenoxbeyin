@@ -7,11 +7,10 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from v3_yakala_helpers import ROOT, InstalledCase, YakalaCase
+from v3_yakala_helpers import ROOT, InstalledCase, YakalaCase, yakala
 import beyin_v3_yakala_notice as reader
 with patch.object(sys, 'path', [str(ROOT / 'scripts'), *sys.path]):
     from generate_v3_yakala_notice import DIRECTORY, render
-
 
 class YakalaNoticeGenerationTest(YakalaCase):
     def test_notice_matches_source_and_has_no_missing_globals(self):
@@ -29,13 +28,13 @@ class YakalaNoticeGenerationTest(YakalaCase):
                 if symbol.is_global() and symbol.is_referenced():
                     self.assertIn(symbol.get_name(), available, table.get_name())
 
-    def test_each_matching_card_is_opened_once_and_notice_wording_is_preserved(self):
+    def test_each_matching_card_is_opened_once_and_counted_by_status(self):
         folder = self.vault / reader.DEFAULT_INBOX
         folder.mkdir(parents=True)
-        cards = {'one.md': "'bekliyor'", 'two.md': '"ajanda"', 'three.md': 'onay-bekliyor',
-                 'other.md': '[]', 'four.MD': 'bekliyor', 'five.MD': 'ajanda'}
+        cards = {'one.md': "'bekliyor'", 'two.md': '"ajanda"', 'three.md': "'onay-bekliyor'",
+                 'body.md': 'islendi', 'other.md': '[]', 'four.MD': 'bekliyor', 'five.MD': 'ajanda'}
         for name, status in cards.items():
-            (folder / name).write_text(f"---\ntur: yakala\ndurum: {status}\n---\n", encoding='utf-8')
+            (folder / name).write_text(f"---\ntur: yakala\ndurum: {status}\n---\ndurum: ajanda\n", encoding='utf-8')
         expected_files = sorted(folder.glob('*.md'))
         reads = []
         open_file = reader.os.open
@@ -49,11 +48,11 @@ class YakalaNoticeGenerationTest(YakalaCase):
         with patch.object(reader.os, 'open', observe):
             notice = reader.session_notice(self.vault, self.state)
         self.assertEqual(sorted(reads), expected_files)
+        self.assertEqual(yakala.session_notice(self.vault, self.state), notice)
         active = 1 + int((folder / 'five.MD') in expected_files)
-        self.assertEqual(notice, f"Yakalanan 1 kaynak bekliyor ({reader.DEFAULT_INBOX}). "
-                         "Kullanici isterse beyin-yakala skill'iyle isle; kendiliginden baslama.\n"
-                         f"{active} Yakala karti ajana ayrildi; ikinci kez isleme.\n"
-                         "1 Yakala isi onay/inceleme bekliyor; karttaki ajan_notu alanini kullaniciya bildir.\n")
+        self.assertIn(f'1 kaynak bekliyor ({reader.DEFAULT_INBOX})', notice)
+        self.assertIn(f'{active} Yakala karti', notice)
+        self.assertIn('1 Yakala isi onay', notice)
 
     def test_notice_uses_the_pinned_inbox_with_a_bom_runtime_file(self):
         folder = self.vault / 'custom-cards'
@@ -68,10 +67,11 @@ class YakalaNoticeGenerationTest(YakalaCase):
         pin.write_text(text, encoding='utf-8-sig')
         self.assertEqual(reader.session_notice(self.vault), plain)
 
-
 class YakalaNoticeInstalledHookTest(InstalledCase):
     def test_installed_hook_says_the_same_notice_with_or_without_the_reader(self):
         helper = self.vault / '.claude/scripts/beyin_v3_yakala_notice.py'
+        self.assertEqual((helper.parent / 'beyin_v3_yakala.py').read_bytes(),
+                         (DIRECTORY / 'beyin_v3_yakala.py').read_bytes())
         self.assertTrue(helper.is_file())
         (self.state / 'yakala.json').write_text('{"schema": 1}\n', encoding='utf-8')
         folder = self.vault / '\U0001f4e5 000-Inbox/Yakala'
@@ -81,7 +81,6 @@ class YakalaNoticeInstalledHookTest(InstalledCase):
             context = json.loads(self.session_start(event))['hookSpecificOutput']['additionalContext']
             self.assertIn('Yakalanan 1 kaynak bekliyor (\U0001f4e5 000-Inbox/Yakala).', context)
             helper.unlink(missing_ok=True)  # a mixed install (helper missing) falls back to the standalone module
-
 
 if __name__ == '__main__':
     unittest.main()

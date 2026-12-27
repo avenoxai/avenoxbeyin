@@ -1,17 +1,10 @@
-"""Yakala's loopback proxies serve only the helper they were started for.
-
-Loopback is shared by every local account and process. The egress guard carries the user's own
-proxy login, and the music gateway spends a per-job budget, so each one requires a per-run
-credential. The credential reaches the helper through its environment or a private config file,
-never through a command line, which other local accounts can read (`ps`).
-"""
+"""Both local proxies must reject strangers and keep the helper login out of argv."""
 import base64
 import json
 import os
 import socket
 import socketserver
 import sys
-import textwrap
 import threading
 import time
 import unittest
@@ -24,10 +17,8 @@ from v3_yakala_helpers import PUBLIC, YakalaCase, yakala
 
 USER_LOGIN = 'kullanici:Parola-7731'
 
-
 def basic(text):
     return 'Basic ' + base64.b64encode(text.encode()).decode()
-
 
 class EgressGuardCredentialTest(YakalaCase):
     """The guard of a helper run, with the user's authenticated proxy behind it."""
@@ -80,32 +71,47 @@ class EgressGuardCredentialTest(YakalaCase):
         with yakala._HelperNetwork() as first, yakala._HelperNetwork() as second:
             self.assertNotEqual(urlparse(first.url).password, urlparse(second.url).password)
 
+# Executed by both child processes. Report the checks, never the login or the command line.
+CHECK_CONFIG = r"""
+import base64, json, os, shlex, socket, stat, sys
+from pathlib import Path
+from urllib.parse import urlparse
 
-# Stands in for yt-dlp as a real child process. Like yt-dlp it reads the files named by
-# --config-locations even under --ignore-config, takes --proxy from there, and sends the proxy URL's
-# login as Basic Proxy-Authorization (urllib). It reports what it saw.
-YTDLP = textwrap.dedent('''
-    import json, os, shlex, stat, sys, urllib.request
-    argv = sys.argv[1:]
-    config = argv[argv.index('--config-locations') + 1] if '--config-locations' in argv else None
-    options = shlex.split(open(config, encoding='utf-8').read(), comments=True) if config else []
-    proxy = options[options.index('--proxy') + 1] if '--proxy' in options else None
-    body = None
-    if proxy:  # never a direct lookup of the test's made-up name
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({'http': proxy, 'https': proxy}))
-        try:
-            body = opener.open('http://ornek.example/acik', timeout=20).read().decode('utf-8')
-        except Exception as exc:
-            body = 'HATA ' + str(exc)
-    report = {'argv': argv, 'config': config, 'options': options, 'proxy': proxy, 'body': body,
-              'environment': os.environ.get('ALL_PROXY'),
-              'mode': stat.S_IMODE(os.stat(config).st_mode) if config else None,
-              'folder': stat.S_IMODE(os.stat(os.path.dirname(config)).st_mode) if config else None}
-    with open(os.environ['YAKALA_TEST_REPORT'], 'w', encoding='utf-8') as handle:
-        json.dump(report, handle)
-    print(json.dumps({'id': 'dQw4w9WgXcQ', 'language': 'en', 'subtitles': {}, 'automatic_captions': {}}))
-''')
+argv = sys.argv[1:]
+config = Path(argv[argv.index('--config-locations') + 1])
+options = shlex.split(config.read_text(encoding='utf-8'), comments=True)
+url = options[options.index('--proxy') + 1]
+proxy = urlparse(url)
+safe = (proxy.hostname == '127.0.0.1' and bool(proxy.password)
+        and '--proxy' not in argv and '--geo-verification-proxy' not in argv
+        and all(proxy.password not in arg for arg in argv))
+if os.name != 'nt':
+    safe = safe and stat.S_IMODE(config.stat().st_mode) == 0o600
+report = dict(config=str(config), safe=safe)
+"""
 
+YTDLP = CHECK_CONFIG + r"""
+import urllib.request
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({'http': url, 'https': url}))
+with opener.open('http://ornek.example/acik', timeout=20) as response:
+    report['ok'] = (b'Acik makale metni.' in response.read() and os.environ.get('ALL_PROXY') == url
+                    and argv.index('--ignore-config') < argv.index('--config-locations')
+                    and (os.name == 'nt' or stat.S_IMODE(config.parent.stat().st_mode) == 0o700))
+Path(os.environ['YAKALA_TEST_REPORT']).write_text(json.dumps(report), encoding='utf-8')
+print(json.dumps({'id': 'dQw4w9WgXcQ', 'language': 'en', 'subtitles': {}, 'automatic_captions': {}}))
+"""
+
+MUSIC_YTDLP = CHECK_CONFIG + r"""
+login = base64.b64encode(f'{proxy.username}:{proxy.password}'.encode())
+with socket.create_connection(('127.0.0.1', proxy.port), 5) as client:
+    client.sendall(b'CONNECT youtube.com:443 HTTP/1.1\r\nHost: youtube.com:443\r\n'
+                   b'Proxy-Authorization: Basic ' + login + b'\r\n\r\n')
+    reply = client.recv(1000)
+    client.sendall(b'fixture payload')
+    report['ok'] = (reply.startswith(b'HTTP/1.1 200') and client.recv(1000) == b'fixture payload'
+                    and options[options.index('--geo-verification-proxy') + 1] == url)
+print(json.dumps({'id': 'abcdefghijk', '_type': 'video', 'report': report}))
+"""
 
 class YtDlpCredentialTest(YakalaCase):
     def setUp(self):
@@ -129,46 +135,8 @@ class YtDlpCredentialTest(YakalaCase):
             tracks = yakala.youtube_tracks('https://www.youtube.com/watch?v=dQw4w9WgXcQ', {'yt_dlp': 'yt-dlp'}, workdir)
         self.assertIsNotNone(tracks)
         report = json.loads(self.report.read_text(encoding='utf-8'))
-        argv = report['argv']
-        self.assertNotIn('--proxy', argv)
-        self.assertTrue(report['config'], argv)
-        self.assertLess(argv.index('--ignore-config'), argv.index('--config-locations'))
-        proxy = urlparse(report['proxy'])
-        self.assertEqual((proxy.hostname, proxy.username), ('127.0.0.1', urlparse(report['environment']).username))
-        self.assertEqual(report['proxy'], report['environment'])  # the same guard, through env and file
-        self.assertTrue(proxy.password)
-        self.assertFalse(any(proxy.password in part for part in argv), argv)
-        self.assertIn('Acik makale metni.', report['body'])  # the credential works: the guard let it through
-        if os.name != 'nt':
-            self.assertEqual((report['mode'], report['folder']), (0o600, 0o700))
-        self.assertFalse(Path(report['config']).exists())  # removed with the guard
-
-
-# Stands in for yt-dlp in the music path: the proxy URL comes only from the config file; the
-# stand-in opens one CONNECT with that login and echoes a payload through the tunnel.
-MUSIC_YTDLP = textwrap.dedent('''
-    import base64, json, os, shlex, socket, stat, sys
-    from urllib.parse import urlparse
-    argv = sys.argv[1:]
-    config = argv[argv.index('--config-locations') + 1] if '--config-locations' in argv else None
-    options = shlex.split(open(config, encoding='utf-8').read(), comments=True) if config else []
-    named = {key: options[options.index(key) + 1] for key in ('--proxy', '--geo-verification-proxy') if key in options}
-    proxy = urlparse(named.get('--proxy', ''))
-    reply = echo = b''
-    if proxy.port:
-        login = base64.b64encode(('%s:%s' % (proxy.username, proxy.password)).encode()).decode()
-        with socket.create_connection(('127.0.0.1', proxy.port), 5) as client:
-            client.sendall(('CONNECT youtube.com:443 HTTP/1.1\\r\\nHost: youtube.com:443\\r\\n'
-                            'Proxy-Authorization: Basic %s\\r\\n\\r\\n' % login).encode())
-            reply = client.recv(1000)
-            if reply.startswith(b'HTTP/1.1 200'):
-                client.sendall(b'fixture payload')
-                echo = client.recv(1000)
-    print(json.dumps({'id': 'abcdefghijk', '_type': 'video', 'report': {
-        'argv': argv, 'named': named, 'reply': reply.decode('latin-1'), 'echo': echo.decode('latin-1'), 'config': config,
-        'mode': stat.S_IMODE(os.stat(config).st_mode) if config else None}}))
-''')
-
+        self.assertTrue(report['safe'] and report['ok'])
+        self.assertFalse(Path(report['config']).exists())
 
 class MusicGatewayCredentialTest(YakalaCase):
     def test_music_gateway_secret_reaches_ytdlp_only_through_a_private_file(self):
@@ -198,20 +166,8 @@ class MusicGatewayCredentialTest(YakalaCase):
                                                   'https://www.youtube.com/watch?v=abcdefghijk', time.monotonic() + 20)
             worker.join(2)
         report = value['report']
-        argv = report['argv']
-        self.assertNotIn('--proxy', argv)
-        self.assertNotIn('--geo-verification-proxy', argv)
-        proxy = urlparse(report['named'].get('--proxy', ''))
-        self.assertEqual(report['named'].get('--geo-verification-proxy'), report['named'].get('--proxy'))
-        self.assertEqual(proxy.hostname, '127.0.0.1')
-        self.assertTrue(proxy.password)
-        self.assertFalse(any(proxy.password in part for part in argv), argv)
-        self.assertTrue(report['reply'].startswith('HTTP/1.1 200'), report['reply'])
-        self.assertEqual(report['echo'], 'fixture payload')
-        if os.name != 'nt':
-            self.assertEqual(report['mode'], 0o600)
+        self.assertTrue(report['safe'] and report['ok'])
         self.assertFalse(Path(report['config']).exists())
-
 
 if __name__ == '__main__':
     unittest.main()
