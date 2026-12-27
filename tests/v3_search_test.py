@@ -95,6 +95,21 @@ class SearchTest(unittest.TestCase):
                     os.utime(self.vault / "eski.md", (day, day))
                 self.assertEqual(self.ids("ketenim bez torba logosu kaç cm olacak"), expected)
 
+    def test_a_later_named_note_is_not_dropped_for_being_weaker_than_the_old_decision(self):
+        later = " ".join(f"madde{i}" for i in range(60)) + " Ketenim logosu 5 santime indi."
+        for expected, updated_at, extra in (
+                (["eski", "yeni"], "2026-04-03", {"title": "Ketenim logosu"}),
+                (["eski", "yeni"], "2026-04-03", {"aliases": ["Ketenim logosu"]}),
+                (["eski"], "2026-03-20", {"title": "Ketenim logosu"})):
+            with self.subTest(updated_at=updated_at, extra=extra):
+                self.setUp()
+                for i in range(15):
+                    self.write(f"diger{i}.md", f"Alakasız not {i}: bahçe sulama ve kargo takibi.", updated_at="2026-01-01")
+                self.write("eski.md", "Ketenim logosu karar konuştuk: Ketenim logosu 8 cm olacak, tam ortaya basılacak diye karar konuştuk.",
+                           updated_at="2026-03-28", title="Ketenim logosu")
+                self.write("yeni.md", later, updated_at=updated_at, **extra)
+                self.assertEqual(self.ids("ketenim logosu ne karar konuştuk"), expected)
+
     def test_a_later_day_of_the_diary_stands_behind_the_note_and_never_alone(self):
         question, changed = "ketenim bez torba logosu kaç cm olacak", "Ketenim torba logosu 5 santime indi, film parası almadı."
         old, day = ("eski.md", "Bez torbalara Ketenim logosu 8 cm eninde, tam ortaya."), "daily/2026-04-03.md"
