@@ -2840,6 +2840,8 @@ class SyncEngine:
                     raise ValueError(issue)
                 self._canonical_refs(metadata)
             self.store._validate(dict(metadata, id=id, source=record['source'], text=body))
+            if 'visibility' in changes and normalize_privacy_metadata(metadata)[0].get('visibility') != changes['visibility']:
+                raise ValueError('cannot change visibility while another privacy field or tag keeps this task private; edit the frontmatter directly')
             intended = rewrite_header(text, body, metadata) + body
             self._intent(record['source'], record['source_sha256'], intended, 'task')
         result = self.sync()
