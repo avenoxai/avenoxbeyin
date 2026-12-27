@@ -163,21 +163,14 @@ COMPONENT_PATHS = {
     # Not excludable by its own name (EXCLUDABLE_COMPONENTS in beyin_v3_exclusions says why).
     "adapters/pi": (".pi/extensions/beyin-v3.ts",),
 }
-_ADAPTERS = tuple(path for name, paths in COMPONENT_PATHS.items() if name.startswith("adapters/")
-                  for path in paths)
+COMPONENT_PATHS["adapters"] = tuple(path for name, paths in COMPONENT_PATHS.items() if name.startswith("adapters/")
+                                    for path in paths)
 
 
 def is_component_excluded(target, excluded):
-    for name in excluded:
-        if name.startswith("skills/"):
-            prefixes = tuple(f"{root}/{name}/" for root in SKILL_ROOTS)
-        elif name == "adapters":
-            prefixes = _ADAPTERS
-        else:
-            prefixes = COMPONENT_PATHS.get(name, ())
-        if prefixes and target.startswith(prefixes):
-            return True
-    return False
+    """A name without paths of its own is one skill, `skills/<name>`, or no file at all."""
+    return any(target.startswith(COMPONENT_PATHS.get(name) or tuple(f"{root}/{name}/" for root in SKILL_ROOTS))
+               for name in excluded)
 
 
 def line_endings_only(baseline, current):

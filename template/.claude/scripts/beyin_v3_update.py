@@ -206,25 +206,15 @@ def current_version(vault):
 def _evaluate_condition(condition, vault, state, result):
     if not isinstance(condition, str):
         return False
-    if condition == 'always':
-        return True
-    if condition == 'yakala_installed':
-        return (state / 'yakala.json').is_file()
-    if condition == 'bridge_installed' or condition.startswith('bridge_installed:'):
+    name, _, rel = condition.partition(':')
+    if name == 'bridge_installed':
         scripts = str(Path(vault) / '.claude/scripts')
         if scripts not in sys.path:
             sys.path.append(scripts)
         from beyin_v3_bridge import global_bridge_paths
-        harness = condition.partition(':')[2] or None
-        if harness not in (None, 'claude', 'codex', 'antigravity', 'opencode'):
-            return False
-        return bool(global_bridge_paths(vault, state, only_harness=harness))
-    if condition == 'vault_in_git':
-        return (vault / '.git').exists()
-    if condition == 'trust_review_required':
-        return bool(result.get('trust_review_required'))
-    if condition.startswith('file_exists:'):
-        rel = condition.split(':', 1)[1]
+        return rel in ('', 'claude', 'codex', 'antigravity', 'opencode') and bool(
+            global_bridge_paths(vault, state, only_harness=rel or None))
+    if name == 'file_exists':
         p = PurePosixPath(rel)
         if not rel or p.is_absolute() or '..' in p.parts or '\\' in rel or ':' in rel:
             return False
@@ -236,7 +226,10 @@ def _evaluate_condition(condition, vault, state, result):
             except (OSError, RuntimeError):
                 continue
         return False
-    return False
+    return (condition == 'always'
+            or condition == 'yakala_installed' and (state / 'yakala.json').is_file()
+            or condition == 'vault_in_git' and (vault / '.git').exists()
+            or condition == 'trust_review_required' and bool(result.get('trust_review_required')))
 
 
 def _filter_after_update_steps(steps, vault, state, result, excluded=()):
@@ -1009,6 +1002,33 @@ def _installation_plan(stage, vault, state, manifest, **options):
     return plan, trust_review
 
 
+def forward_journal(vault, state, plan, seen, record, installed, stamp_name, migration_plan, by_update=True):
+    """The journal of an installer's plan: every planned file, the install record, and the version stamp last.
+
+    seen: the bytes each planned file holds now; record: those of v3-install.json. stamp_name: the file the
+    stamp is written to, also when a link gives it another name. Only an update records file times."""
+    def row(name):
+        path = vault / name
+        info = path.stat() if path.exists() else None
+        return {'scope': 'vault', 'name': name, 'old': encode(seen[name]), 'new': encode(plan['planned'][name]),
+                'old_mode': info and stat.S_IMODE(info.st_mode), **({'old_mtime': info and info.st_mtime} if by_update else {}),
+                'new_mode': plan['modes'].get(name, 0o644)}
+    stamp = row(stamp_name)
+    if stamp_name == '.beyin-version' or stamp['old'] is None or not by_update:
+        stamp = {key: stamp[key] for key in ('scope', 'name', 'old', 'new')}
+    if stamp_name != '.beyin-version':
+        stamp.update(name='.beyin-version', stamp_target=stamp_name)
+    marker = state / 'v2-migration.json'
+    return {'schema': 1, 'vault': str(vault), 'direction': 'update', 'from_version': installed,
+            'to_version': plan['manifest']['version'],
+            'operations': [*(row(name) for name in plan['planned'] if name != stamp_name),
+                           {'scope': 'state', 'name': 'v3-install.json', 'old': encode(record),
+                            'new': encode(jbytes(plan['manifest']))}, stamp],
+            'migration_plan': migration_plan, 'migration_backup': encode(marker.read_bytes() if marker.exists() else None),
+            # The decision this plan honoured: a resumed journal must not write past a newer one.
+            'hook_ownership': {part: entry['state'] for part, entry in plan['hook_ownership'].items() if entry['state'] != 'on'}}
+
+
 def _planned_preimage(vault, name, preimage_hashes):
     path = vault / name
     previous = path.read_bytes() if path.exists() else None
@@ -1108,32 +1128,12 @@ def update(vault, state, package=None, check=False, *, preview=False, rebind_sta
                 stamp = vault / '.beyin-version'
                 stamp_name = stamp.resolve().relative_to(vault).as_posix()
                 plan, trust_review = _installation_plan(stage, vault, state, manifest)
-                preimage_hashes = plan['preimage_hashes']
-                operations = []
-                for name, data in plan['planned'].items():
-                    if name == stamp_name: continue
-                    path = vault / name
-                    previous = _planned_preimage(vault, name, preimage_hashes)
-                    operations.append({'scope': 'vault', 'name': name, 'old': encode(previous), 'new': encode(data), 'old_mode': stat.S_IMODE(path.stat().st_mode) if path.exists() else None, 'old_mtime': path.stat().st_mtime if path.exists() else None, 'new_mode': plan.get('modes', {}).get(name, 0o644)})
-                path = state / 'v3-install.json'
-                operations.append({'scope': 'state', 'name': 'v3-install.json', 'old': encode(path.read_bytes() if path.exists() else None), 'new': encode(jbytes(plan['manifest']))})
+                seen = {name: _planned_preimage(vault, name, plan['preimage_hashes']) for name in plan['planned']}
                 if stamp.resolve() != vault / stamp_name:
                     raise ValueError('update conflict: managed target changed after planning .beyin-version')
-                previous_stamp = _planned_preimage(vault, stamp_name, preimage_hashes)
-                stamp_op = {'scope': 'vault', 'name': '.beyin-version', 'old': encode(previous_stamp),
-                            'new': encode((new + '\n').encode())}
-                if stamp_name != '.beyin-version':
-                    stamp_op['stamp_target'] = stamp_name
-                    if previous_stamp is not None:
-                        info = stamp.stat()
-                        stamp_op.update(old_mode=stat.S_IMODE(info.st_mode), old_mtime=info.st_mtime,
-                                        new_mode=plan.get('modes', {}).get(stamp_name, 0o644))
-                operations.append(stamp_op)
-                journal = {'schema': 1, 'vault': str(vault), 'direction': 'update', 'from_version': old, 'to_version': new, 'operations': operations, 'migration_plan': migration[1] if migration else None, 'migration_backup': encode((state/'v2-migration.json').read_bytes() if (state/'v2-migration.json').exists() else None)}
-                if 'hook_ownership' in plan:
-                    # The decision this plan honoured: a resumed journal must not write past a newer one.
-                    journal['hook_ownership'] = {part: entry['state'] for part, entry in plan['hook_ownership'].items()
-                                                 if entry['state'] != 'on'}
+                record = state / 'v3-install.json'
+                journal = forward_journal(vault, state, plan, seen, record.read_bytes() if record.exists() else None,
+                                          old, stamp_name, migration[1] if migration else None)
                 atomic(state / 'update-journal.json', jbytes(journal))
                 _apply(vault, state, journal, migration)
                 with suppress(Exception):
@@ -1304,27 +1304,26 @@ def _moved_from(operations, vault, state):
             return Path(recorded) == folder or os.path.samefile(recorded, folder)
         except (OSError, ValueError):
             return False
+    record = next((decode(item['old']) for item in operations
+                   if item['scope'] == 'state' and item['name'] == 'v3-install.json'), None)
+    try:
+        commands = json.loads(record or b'{}').get('commands') or []
+    except (ValueError, AttributeError):
+        return None
     moved = None
-    for item in operations:
-        if item['scope'] != 'state' or item['name'] != 'v3-install.json' or item['old'] is None:
-            continue
+    for command in commands:
         try:
-            commands = json.loads(decode(item['old'])).get('commands') or []
-        except (ValueError, AttributeError):
+            words = shlex.split(command)
+        except ValueError:
             continue
-        for command in commands:
-            try:
-                words = shlex.split(command)
-            except ValueError:
-                continue
-            named = dict(zip(words, words[1:]))
-            if '--vault' not in named or '--state' not in named:
-                continue
-            other = next((named[flag] for flag, folder in (('--state', state), ('--vault', vault))
-                          if not same(named[flag], folder)), None)
-            if other is None:
-                return None
-            moved = moved or other
+        named = dict(zip(words, words[1:]))
+        if '--vault' not in named or '--state' not in named:
+            continue
+        other = next((named[flag] for flag, folder in (('--state', state), ('--vault', vault))
+                      if not same(named[flag], folder)), None)
+        if other is None:
+            return None
+        moved = moved or other
     return moved
 
 
@@ -1381,14 +1380,10 @@ def rollback(vault, state):
                     kept.append(item['name'])
             aside = _set_aside(state, pending) if kept else None
             # _apply refuses any target that differs from its recorded bytes: name what is there now.
-            if operations != original['operations']:
-                original = dict(original, operations=operations)
-                atomic(pending, jbytes(original))
-            resumed = _without_moved_hooks(vault, state, original)
-            if resumed is not original:
-                original = resumed
-                atomic(pending, jbytes(original))
-            return _rolled_back(vault, state, kept, aside, _apply(vault, state, original))
+            resumed = _without_moved_hooks(vault, state, dict(original, operations=operations))
+            if resumed != original:
+                atomic(pending, jbytes(resumed))
+            return _rolled_back(vault, state, kept, aside, _apply(vault, state, resumed))
         # Undoing a finished move could start an empty memory at the old state path.
         moved = None if from_pending else _moved_from(original['operations'], vault, state)
         if moved:

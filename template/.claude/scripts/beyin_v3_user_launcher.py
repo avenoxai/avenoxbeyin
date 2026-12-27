@@ -2,25 +2,29 @@
 import errno
 from contextlib import contextmanager, nullcontext
 import hashlib
-import importlib.util
 import io
 import json
 import ntpath
 import os
 from pathlib import Path, PureWindowsPath
 import re
-import shutil
 import subprocess
 import sys
-from types import SimpleNamespace
 
 try:
-    from beyin_v3_files import about, explain
+    from beyin_v3_files import about, explain, remove_file, write_file as replace_bytes
 except ImportError:  # not beside this module: an interrupted update, or a load by path
     about = nullcontext
 
     def explain(_exc):
         return {}
+
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
+
+    def replace_bytes(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 
 CLIENTS = ('agy', 'claude', 'codex', 'hermes', 'pi', 'opencode', 'omp', 'kiro-cli')
 MODES = {'codex': {'read-only': ['--sandbox', 'read-only'], 'workspace-write': ['--sandbox', 'workspace-write']},
@@ -95,7 +99,7 @@ def update_path(directory, data, config, remove=False):
             head, tail = current.split(block)
             remaining = head + (b'\n' if head and tail and not head.endswith(b'\n') else b'') + tail
             if not remaining and data.get('created_profile'):
-                _files().remove_file(path)
+                remove_file(path)
             else:
                 # A symlinked profile keeps its link and its mode.
                 target = path.resolve()
@@ -236,25 +240,9 @@ def wrapper(vault):
     return stub + ('#!"' + sys.executable + '" -I\n').encode() + data.getvalue()
 
 
-def _files():
-    def load(name):
-        try:
-            return importlib.import_module(name)
-        except ImportError:
-            spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + '.py'))
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            return module
-    try:
-        return load('beyin_v3_files')
-    except FileNotFoundError:  # interrupted update, rollback
-        return SimpleNamespace(write_file=lambda path, data, **_: load('beyin_v3_update').atomic(path, data),
-                               remove_file=lambda path: Path(path).unlink(missing_ok=True))
-
-
 def write_file(path, content, create=False, mode=0o600):
     if not create:
-        _files().write_file(path, content, mode=mode)
+        replace_bytes(path, content, mode=mode)
         return
     import tempfile
     descriptor, name = tempfile.mkstemp(dir=path.parent, prefix='.beyin-launcher-')
@@ -269,7 +257,7 @@ def write_file(path, content, create=False, mode=0o600):
             raise OSError(errno.ENOSYS, 'hard links are not available on this platform')
         os.link(tmp, path)  # never replaces a command that is already there
     finally:
-        _files().remove_file(tmp)
+        remove_file(tmp)
 
 
 def save(path, data):
@@ -379,12 +367,12 @@ def manage_locked(vault, opt, directory, config, report):
         raise ValueError('Mevcut komut korundu: ' + str(command) + '. Bu dosyayı başka yere taşıyıp yeniden deneyin.')
     if opt.action == 'uninstall':
         try:
-            _files().remove_file(command)
+            remove_file(command)
         except PermissionError as exc:
             raise ValueError('Kasada çalıştırın: py -3 beyin.py launcher uninstall') from exc
         if data.get('path_setup'):
             update_path(directory, data, config, remove=True)
-        _files().remove_file(config)
+        remove_file(config)
         return 0
     data['vault'] = str(vault)
     data['default'] = opt.default or data['default']

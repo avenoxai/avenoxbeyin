@@ -266,12 +266,10 @@ def _hook_handlers(raw):
 def retired_handlers(original, installed):
     """The handlers install took out of the original hook file: Beyin runners the installed file no longer
     holds. From the record, not the disk: a volume mounted or a file restored since must not change the answer."""
-    def runner(handler):
-        words = hook_words(handler_text(handler)) + hook_words(encoded_script(handler.get("command", "")) or "")
-        return any(_is_runner(word, path) for word in words for path in (V3_HOOK_RUNNER, *LEGACY_ENTRIES))
     key = lambda handler: json.dumps(handler, sort_keys=True)
     still = {key(h) for h in _hook_handlers(installed) if isinstance(h, dict)}
-    return {key(h) for h in _hook_handlers(original) if isinstance(h, dict) and key(h) not in still and runner(h)}
+    return {key(h) for h in _hook_handlers(original) if isinstance(h, dict) and key(h) not in still
+            and managed._beyin_handler(h, (), LEGACY_ENTRIES)}
 
 
 def digest(data):
@@ -327,26 +325,25 @@ def import_bypasses(vault, names):
     for folder, stems in sorted(folders.items()):
         directory = vault / folder
         try:
-            entries = {entry.name: entry for entry in os.scandir(directory)}
+            entries = sorted(os.scandir(directory), key=lambda entry: entry.name)
         except FileNotFoundError:
             continue  # a first install creates the folder: nothing in it yet
         except OSError:
             shadows.append(folder)
             continue
-        by_name = [stem for stem in stems if stem == "beyin_v3" or stem.startswith("beyin_v3_")]
-        for entry_name, entry in sorted(entries.items()):
-            if any((entry_name == stem and _folder_or_unknown(entry)) or
-                   (entry_name.startswith(stem + ".") and entry_name.endswith((".so", ".pyd")))
-                   for stem in by_name):
-                shadows.append(folder + "/" + entry_name)
+        for entry in entries:
+            stem, dot, _ = entry.name.partition(".")
+            if stem in stems and (stem + "_").startswith("beyin_v3_") and (
+                    entry.name.endswith((".so", ".pyd")) if dot else _folder_or_unknown(entry)):
+                shadows.append(folder + "/" + entry.name)
         # Caseless: macOS and Windows resolve <folder>/__pycache__/<stem>.<tag>.pyc to any spelling of it.
         prefixes = tuple(stem.casefold() + "." for stem in stems)
-        for cache_name, cache in sorted(entries.items()):
-            if cache_name.casefold() != "__pycache__" or not _folder_or_unknown(cache):
+        for cache in entries:
+            if cache.name.casefold() != "__pycache__" or not _folder_or_unknown(cache):
                 continue
             try:
                 # A linked cache folder (symlink or junction) is never entered: it may lead out of the vault.
-                expected = os.path.normcase(os.path.join(os.path.realpath(directory), cache_name))
+                expected = os.path.normcase(os.path.join(os.path.realpath(directory), cache.name))
                 if cache.is_symlink() or os.path.normcase(os.path.realpath(cache.path)) != expected:
                     raise OSError("linked cache folder")
                 found = [Path(entry.path) for entry in os.scandir(cache.path)
@@ -356,7 +353,7 @@ def import_bypasses(vault, names):
                 if found and not os.access(cache.path, os.W_OK | os.X_OK):
                     raise OSError("cache folder cannot be changed")
             except OSError:
-                shadows.append(folder + "/" + cache_name)
+                shadows.append(folder + "/" + cache.name)
                 continue
             caches.extend(found)
     return caches, shadows
@@ -1333,22 +1330,17 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     add(".beyin-version", (version + "\n").encode())
     disabled = parts.stopped(switches)
     companion_off = 'seed/companion' in disabled
-    for name in STARTER_SKILLS:
-        content = (ROOT / "template/.agents/skills" / name / "SKILL.md").read_bytes()
-        if companion_off and name == "beyin":
-            content = without_identity_protocol(content.decode('utf-8')).encode('utf-8')
+    kept_user_skills = []
+    skills = {name: (ROOT / "template/.agents/skills" / name / "SKILL.md").read_bytes() for name in STARTER_SKILLS}
+    skills.update((name, text.encode("utf-8")) for name, text in EMBEDDED_SKILLS)
+    for name, without in (("beyin", without_identity_protocol), (AUDIT_SKILL, without_companion_audit)) if companion_off else ():
+        skills[name] = without(skills[name].decode("utf-8")).encode("utf-8")
+    for name, content in skills.items():
+        if name not in STARTER_SKILLS and foreign_skill(vault, manifest, name, content):
+            kept_user_skills.append(name)
+            continue
         for root in SKILL_ROOTS:
             add(root + "/skills/" + name + "/SKILL.md", content)
-    kept_user_skills = []
-    for skill_name, skill_text in EMBEDDED_SKILLS:
-        if companion_off and skill_name == AUDIT_SKILL:
-            skill_text = without_companion_audit(skill_text)
-        skill_bytes = skill_text.encode("utf-8")
-        if foreign_skill(vault, manifest, skill_name, skill_bytes):
-            kept_user_skills.append(skill_name)
-        else:
-            for root in SKILL_ROOTS:
-                add(root + "/skills/" + skill_name + "/SKILL.md", skill_bytes)
     # Seed once; a customized template is never a managed upgrade target.
     preferences = load_module('beyin_install_preferences', ENGINE / 'beyin_v3_preferences.py')
     if ('seed/person-template' not in disabled and preferences.read_person_template(vault) == 'seed'
@@ -1781,6 +1773,7 @@ Before cloning, installing or building code check that the target is outside the
             "" if os.path.lexists(vault / ".beyin-parts.json") else
             ", .beyin-parts.json yalnız kapattığın istemci kancalarıyla geri yazıldı" if lost_parts else
             ", .beyin-parts.json ile kapattığın parçalar yeniden açıldı")
+    plan = {"planned": planned, "manifest": next_manifest, "modes": modes, "hook_ownership": ownership}
     if plan_only:
         found_other_hooks = managed.other_hooks(hook_views, next_manifest["commands"], kept)
         # Older updaters apply plan modes verbatim. Cap them here too.
@@ -1803,10 +1796,8 @@ Before cloning, installing or building code check that the target is outside the
                 left = managed.beyin_registrations_in(vault, [name for name in entry["files"] if name not in planned], manifest)
                 if left:
                     entry["registered"] = {row["file"]: row["events"] for row in left}
-        plan = {"planned": planned, "manifest": next_manifest, "modes": modes, "removed": removed,
-                "preserved_excluded": preserved_excluded,
-                "preimage_hashes": {name: digest(data) if data is not None else None for name, data in seen.items()},
-                "other_hooks": found_other_hooks, "hook_ownership": ownership}
+        plan.update(removed=removed, preserved_excluded=preserved_excluded, other_hooks=found_other_hooks,
+                    preimage_hashes={name: digest(data) if data is not None else None for name, data in seen.items()})
         prior_release = updater.previous_release(vault, state, installed, version)
         notes = {"preserved_rollback_version": prior_release and prior_release["from_version"],
                  "rebind": rebind and {"from": rebind, "to": str(vault)},
@@ -1831,28 +1822,9 @@ Before cloning, installing or building code check that the target is outside the
             folder.rmdir()
         except OSError:
             pass  # still holds other files: left as it is
-    # Publish the stamp last, even when a link gives it another name in the plan.
-    stamp_name = stamp_target.relative_to(vault).as_posix()
-    operations = []
-    for name, content in planned.items():
-        if name == stamp_name: continue
-        path = vault / name
-        operations.append({'scope':'vault','name':name,'old':encode(seen[name]),'new':encode(content),
-                           'old_mode':stat.S_IMODE(path.stat().st_mode) if path.exists() else None,
-                           'new_mode':modes.get(name,0o644)})
-    operations.append({'scope':'state','name':'v3-install.json',
-                       'old':encode(manifest_bytes),
-                       'new':encode(jbytes(next_manifest))})
-    stamp_op = {'scope':'vault','name':'.beyin-version',
-                'old':encode(seen[stamp_name]),'new':encode(planned[stamp_name])}
-    if stamp_name != '.beyin-version':
-        stamp_op['stamp_target'] = stamp_name
-    operations.append(stamp_op)
-    marker = state / 'v2-migration.json'
-    journal = {'schema':1,'vault':str(vault),'direction':'update',
-               'from_version':installed,'to_version':version,'operations':operations,
-               'migration_plan':migration_plan,'migration_backup':encode(marker.read_bytes() if marker.exists() else None),
-               'hook_ownership':{key: entry['state'] for key, entry in ownership.items() if entry['state'] != 'on'}}
+    journal = updater.forward_journal(vault, state, plan, seen, manifest_bytes, installed,
+                                      stamp_target.relative_to(vault).as_posix(), migration_plan, by_update=False)
+    operations = journal['operations']
     with updater.locked(vault,state):
         if (state/'update-journal.json').exists():
             raise ValueError('Pending installation; run installed beyin.py recover or rollback first')
@@ -1945,27 +1917,16 @@ def index_scope(vault, state, add=(), root_add=()):
     with runtime_modules():
         import beyin_v3_index as index_settings
         vault, state = Path(vault).resolve(), Path(state).resolve()
+        names, error, _ = index_settings.read(state, vault)
+        root_names, root_error, _ = index_settings.read_root(state, vault)
         if add or root_add:
             names, root_names = index_settings.plan_lists(state, vault, add, (), root_add)
-            error = None if add else index_settings.read(state, vault)[1]
-            root_error = None if root_add else index_settings.read_root(state, vault)[1]
-        else:
-            names, error, _present = index_settings.read(state, vault)
-            root_names, root_error, _root_present = index_settings.read_root(state, vault)
+            error, root_error = error if not add else None, root_error if not root_add else None
         found = index_settings.sensitive_folders(vault, names + root_names)
-    report = {}
-    if names:
-        report['excluded_dirs'] = names
-    if root_names:
-        report['root_excluded_dirs'] = root_names
-    if error is not None:
-        report['error'] = error
-    if root_error is not None:
-        report['root_error'] = root_error
-        if error is None:
-            report['error'] = f'{index_settings.ROOT_CONFIG_NAME}: {root_error}'
-    if found['skipped']:
-        report['skipped'] = found['skipped']
+    report = {'excluded_dirs': names, 'root_excluded_dirs': root_names,
+              'error': error or root_error and f'{index_settings.ROOT_CONFIG_NAME}: {root_error}',
+              'root_error': root_error, 'skipped': found['skipped']}
+    report = {key: value for key, value in report.items() if value}
     if found['review']:
         report['review'] = found['review']
         if found.get('truncated'):
@@ -2284,9 +2245,7 @@ def plan_report(plan):
             "preserved_excluded": sorted(plan.get("preserved_excluded", [])),
             "diger_hooklar": plan.get("other_hooks", []),
             **({"diger_hooklar_notu": managed.OTHER_HOOKS_NOTE} if plan.get("other_hooks") else {}),
-            **({"preserved_rollback_version": plan["preserved_rollback_version"]}
-               if "preserved_rollback_version" in plan else {}),
-            **({key: plan[key] for key in ("rebind", "restore_changed", "restored_deleted", "settings_notice") if plan.get(key)})}
+            **({key: plan[key] for key in ("preserved_rollback_version", "rebind", "restore_changed", "restored_deleted", "settings_notice") if plan.get(key)})}
 
 
 def main():
@@ -2396,22 +2355,16 @@ def main():
                 result['launcher'] = {'status': 'needs_attention', 'message': str(exc)}
         if args.plan:
             result = plan_report(result)
-            # Kept apart from plan_report: what the first scan would index, not what is written.
-            scope = index_scope(args.vault, selected_state, args.index_exclude_dir, args.index_exclude_root_dir)
-            if scope:
-                result['index_scope'] = scope
-        elif not args.uninstall:
-            try:
-                scope = index_scope(args.vault, selected_state)
-            except (OSError, ValueError) as exc:  # the install is done: this only describes it
-                scope = {'error': str(exc)}
-            if scope:
-                result['index_scope'] = scope
-        nested = None if args.uninstall else other_vaults(args.vault.resolve())
-        if nested:
-            result['other_vaults'] = nested
-        if not args.uninstall and elevated_windows():
-            result['elevated_shell_warning'] = ELEVATED_SHELL_WARNING
+        if not args.uninstall:
+            try:  # what the first scan indexes, apart from what is written
+                scope = index_scope(args.vault, selected_state, args.index_exclude_dir, args.index_exclude_root_dir)
+            except (OSError, ValueError) as exc:
+                if args.plan:
+                    raise
+                scope = {'error': str(exc)}  # the install is done: this only describes it
+            found = {'index_scope': scope, 'other_vaults': other_vaults(args.vault.resolve()),
+                     'elevated_shell_warning': elevated_windows() and ELEVATED_SHELL_WARNING}
+            result.update({key: value for key, value in found.items() if value})
         if at_terminal(sys.stdout) and not args.plan:
             show((uninstall_lines if args.uninstall else install_lines)(result, args.vault.resolve()), sys.stdout)
         else:

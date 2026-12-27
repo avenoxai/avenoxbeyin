@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from v3_package_helpers import ROOT, inherited_env
 from v3_in_process import as_text, run_here
 from v3_update_test import load
+sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))  # its neighbours, as beyin.py and the installer provide them
 
 
 MARKER = b'# Beyin user launcher'
