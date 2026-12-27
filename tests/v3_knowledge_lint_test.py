@@ -158,6 +158,33 @@ class HeadingLinkTest(LintVault):
             report = linter.lint_vault(self.vault)
         self.assertEqual((report['broken_links_count'], read.call_count), (20, 2))
 
+    def test_turkish_dotted_i_case_differences_resolve_links_headings_and_attachments(self):
+        report = self.lint({
+            'knowledge/İş Planı.md': '# İş Planı\n## İlk Kurulum\n## İş Akışı\n## ilk adımlar\n[[kaynak]]\n',
+            'knowledge/İstanbul.md': '# İstanbul\n[[kaynak]]\n',
+            'knowledge/iş-akışı.md': '# iş-akışı\n[[kaynak]]\n',
+            'İzmir/Toplantı.md': '# Toplantı\n[[kaynak]]\n',
+            'ekler/İmza.png': b'\x89PNG\r\n\x1a\n',
+            'Arşiv/İstatistik.md': '# İstatistik\n',
+            'knowledge/kaynak.md': '\n'.join((
+                '[[iş planı]]',
+                '[[istanbul]]',
+                '[[İş-akışı]]',
+                '[[izmir/toplantı]]',
+                '[İstanbul](istanbul.md)',
+                '[[İş Planı#ilk kurulum]]',
+                '[[İş Planı#iş akışı]]',
+                '[İlk adımlar](İş%20Planı.md#İlk-adımlar)',
+                '![[imza.png]]',
+                '[[istatistik]]',
+            )) + '\n',
+        })
+        self.assertEqual(report['status'], 'ok')
+        self.assertEqual(report['broken_links_count'], 0)
+        self.assertEqual(report['withheld_targets_count'], 1)
+        self.assertEqual(report['unlinked'], [])
+        self.assertEqual(report['orphans'], [])
+
 
 class LinkTextTest(LintVault):
     def test_a_text_without_that_kind_of_link_is_not_walked(self):
