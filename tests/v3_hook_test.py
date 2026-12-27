@@ -646,6 +646,24 @@ class HookInstallerTest(unittest.TestCase):
         self.assertIn('160.000', result['reason'])
         self.assertNotIn('160.000', json.dumps(self.lifecycle('UserPromptSubmit', 'unwritable', prompt='Next')))
 
+    def test_claude_context_fill_defer_does_not_shadow_sync_pending_or_ignore_disable(self):
+        from beyin_v3_context_fill import save_config
+        transcript = self.fill_transcript()
+        self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'context'
+        # 1. With no pending marker on disk, a casual prompt stays silent (no false sync-running warning).
+        self.assertEqual(self.lifecycle('UserPromptSubmit', 'quiet', prompt='merhaba'), {})
+        # 2. Disabling context-fill after Stop suppresses delivery and clears the stale marker.
+        self.assertEqual(self.lifecycle('Stop', 'disabled', transcript=transcript), {})
+        save_config(self.state, dict(enabled=False, first_threshold=150000, repeat_threshold=75000))
+        self.assertEqual(self.lifecycle('UserPromptSubmit', 'disabled', prompt='merhaba'), {})
+        self.assertFalse(list((self.state / 'receipt-reminders').glob('*.pending-context-fill')))
+        # 3. Muting reminders via BEYIN_V3_NO_RECEIPT_REMINDER=1 suppresses delivery and clears the stale marker.
+        save_config(self.state, dict(enabled=True, first_threshold=150000, repeat_threshold=75000))
+        self.assertEqual(self.lifecycle('Stop', 'muted', transcript=transcript), {})
+        self.env['BEYIN_V3_NO_RECEIPT_REMINDER'] = '1'
+        self.assertEqual(self.lifecycle('UserPromptSubmit', 'muted', prompt='merhaba'), {})
+        self.assertFalse(list((self.state / 'receipt-reminders').glob('*.pending-context-fill')))
+
     def test_claude_context_mode_checks_receipt_and_opt_out_before_delivery(self):
         engine = self.seed()
         self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'context'

@@ -2133,10 +2133,13 @@ def main(*, grant_origin=None, gate=None):
         if (fill and prompt and _defer_reminder(harness) and not is_synthetic_prompt(payload)
                 and prompt_text(payload).strip()):
             try:
-                pending = _pending_fill(state, payload)
-                reason = pending.read_text(encoding='utf-8').strip()
-                remove_file(pending, waits=())
-                notice += 'Reminder from the previous turn: ' + reason + '\n'
+                pending_fill = _pending_fill(state, payload)
+                reason = pending_fill.read_text(encoding='utf-8').strip()
+                remove_file(pending_fill, waits=())
+                if reason and os.environ.get('BEYIN_V3_NO_RECEIPT_REMINDER') != '1':
+                    from beyin_v3_context_fill import load_config
+                    if load_config(state)['enabled']:
+                        notice += 'Reminder from the previous turn: ' + reason + '\n'
             except (OSError, UnicodeError, KeyError, TypeError, AttributeError):
                 pass
         if fill and not reminder and event == 'Stop' and harness in ('claude', 'antigravity'):
@@ -2144,9 +2147,9 @@ def main(*, grant_origin=None, gate=None):
             reminder = context_fill_reminder(payload, state, harness, event)
             if reminder and _defer_reminder(harness):
                 try:
-                    pending = _pending_fill(state, payload)
-                    pending.parent.mkdir(parents=True, exist_ok=True)
-                    write_file(pending, reminder['reason'].encode('utf-8'), durable=False, waits=())
+                    pending_fill = _pending_fill(state, payload)
+                    pending_fill.parent.mkdir(parents=True, exist_ok=True)
+                    write_file(pending_fill, reminder['reason'].encode('utf-8'), durable=False, waits=())
                     reminder = None
                 except OSError:
                     pass  # not kept: say it now, as without the setting
