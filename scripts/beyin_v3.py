@@ -586,6 +586,12 @@ def _files():
         return argparse.Namespace(write_file=write_file)
 
 
+def _index_uri(database):
+    """Read-only. An older beyin_v3_files.py (interrupted update, rollback) has no address for a network share."""
+    sqlite_uri = lambda file: file.as_uri() + '?mode=ro'
+    return getattr(_files(), 'sqlite_uri', sqlite_uri)(database.resolve())
+
+
 def _ensure_scripts_path():
     """Put the runtime scripts directory on sys.path without importing the sync engine.
     In the source tree it must stay first, so `beyin_v3` is the runtime and never this CLI file."""
@@ -804,7 +810,7 @@ def moved_vault_hint(state, vault):
 
     try:
         database = Path(state) / "memory.sqlite3"
-        db = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
+        db = sqlite3.connect(_index_uri(database), uri=True, timeout=1)
         try:
             row = db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
         finally:
@@ -1025,7 +1031,7 @@ def damaged_index(state):
     try:
         if database.is_symlink() or not database.is_file():
             return False
-        db = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
+        db = sqlite3.connect(_index_uri(database), uri=True, timeout=1)
         try:
             row = db.execute('PRAGMA quick_check(1)').fetchone()
         finally:
@@ -3643,8 +3649,10 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             # state/hygiene.json: a default install gets no new doctor lines and no whole-vault read.
             def hygiene_report(key):
                 import beyin_v3_hygiene as hygiene
-                if key in ('boundary', 'closed_tasks'):
-                    return getattr(hygiene, key)(vault)
+                if key == 'boundary':
+                    return hygiene.boundary(vault)
+                if key == 'closed_tasks':
+                    return hygiene.closed_tasks(vault, state=state)
                 opted = (hygiene.read_inbox_settings if key == 'inbox' else hygiene.read_settings)(state)[0]
                 if not opted[{'word_cap': 'word_cap_warning', 'inbox': 'enabled'}.get(key, key)]:
                     return {'enabled': False}

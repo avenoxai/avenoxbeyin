@@ -251,6 +251,67 @@ class HygieneTest(HygieneCase):
         self.assertFalse((self.state / 'soruldu').exists(), 'doctor never stamps a question')
         self.assertFalse((self.state / 'touch-log.tsv').exists())
 
+    def test_index_excluded_folders_are_skipped_by_every_hygiene_report(self):
+        for rel, body in (
+            ('Terapi/seans-1.md', '# seans\n'),
+            ('Wallet/hesap.md', '# hesap\n'),
+            ('Makaleler/normal.md', '# normal\n'),
+            ('Inbox/Terapi/seans-notu.md', '# gizli inbox\n'),
+            ('Inbox/bekleyen.md', '# bekleyen\n'),
+            ('Gelen Kutusu/bekleyen.md', '# gelen\n'),
+            ('tasks/Terapi/randevu.md', '---\nkind: task\nstatus: done\n---\n'),
+            ('tasks/normal.md', '---\nkind: task\nstatus: done\n---\n'),
+            ('Projeler/Terapi/gizli.md', '# gizli\n'),
+        ):
+            path = self.note(rel, body, 40)
+            self.age(path.parent)
+            if path.parent.parent != self.vault:
+                self.age(path.parent.parent)
+        (self.state / 'index.json').write_text(
+            json.dumps({'schema': 1, 'excluded_dirs': ['Terapi']}), encoding='utf-8')
+        (self.state / 'index-root.json').write_text(
+            json.dumps({'schema': 1, 'root_excluded_dirs': ['Wallet', 'Gelen Kutusu']}), encoding='utf-8')
+        now_int = int(time.time())
+        log = self.state / 'touch-log.tsv'
+        log.write_text(''.join(
+            f'{now_int}\t{rel}\n' for rel in (
+                'Terapi/seans-1.md', 'Wallet/hesap.md', 'Projeler/Terapi/gizli.md', 'Makaleler/normal.md')),
+            encoding='utf-8')
+
+        questions = hygiene.folder_questions(self.vault, self.state, cooldown_days=14)
+        self.assertEqual(len(questions), 2)
+        self.assertTrue(any('Makaleler' in q for q in questions))
+        self.assertTrue(any('Projeler' in q for q in questions))
+        self.assertFalse(any('Terapi' in q or 'Wallet' in q for q in questions))
+        self.assertFalse((self.state / 'soruldu' / 'Terapi.stamp').exists())
+        self.assertFalse((self.state / 'soruldu' / 'Wallet.stamp').exists())
+
+        promo = hygiene.promotion(self.vault, self.state, days=30)
+        self.assertEqual([entry['folder'] for entry in promo['hot']], ['Makaleler'])
+        self.assertNotIn('Terapi', [entry['folder'] for entry in promo['cold']])
+        self.assertNotIn('Wallet', [entry['folder'] for entry in promo['cold']])
+
+        log.unlink()
+        for rel in ('Terapi/seans-1.md', 'Wallet/hesap.md', 'Projeler/Terapi/gizli.md'):
+            hygiene.touch_log(self.state, self.vault, self.payload(self.vault / rel))
+        self.assertFalse(log.exists())
+        hygiene.touch_log(self.state, self.vault, self.payload(self.vault / 'Makaleler/normal.md'))
+        self.assertIn('Makaleler/normal.md', log.read_text(encoding='utf-8'))
+
+        inbox = hygiene.inbox_report(self.vault, self.state, now=self.now)
+        rows = {row['folder']: row for row in inbox['folders']}
+        # What waits in an inbox that is not searched is still counted (PREFERENCES.md, İndeks dışı klasörler).
+        self.assertEqual(rows['Gelen Kutusu']['notes'], 1)
+
+        closed = hygiene.closed_tasks(self.vault, days=30, now=self.now, state=self.state)
+        self.assertEqual([entry['source'] for entry in closed['closed']], ['tasks/normal.md'])
+        doctor_closed = self.cli('doctor')['closed_tasks']
+        self.assertEqual([entry['source'] for entry in doctor_closed['closed']], ['tasks/normal.md'])
+
+        (self.state / 'index-root.json').write_text(
+            json.dumps({'schema': 1, 'root_excluded_dirs': ['Wallet', 'Gelen Kutusu', 'tasks']}), encoding='utf-8')
+        self.assertEqual(hygiene.closed_tasks(self.vault, days=30, now=self.now, state=self.state)['closed_count'], 0)
+
 
 class InboxReportTest(HygieneCase):
     def setUp(self):

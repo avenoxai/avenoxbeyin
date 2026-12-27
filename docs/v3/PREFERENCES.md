@@ -385,7 +385,7 @@ Hepsi varsayılan olarak kapalıdır, dosya taşımaz ve bölmez; `off` ile kapa
 - **`--folder-questions`:** oturum başında, 14 gündür sessiz en çok üç üst klasör için "yazmaya değer bir not var mı" diye sorar. Yalnız klasöre ve ilk düzeyine bakar. Klasör yeniden hareketlenene kadar bir kez sorulur.
 - **`--promotion`:** düzenlenen notların yolunu makinedeki `touch-log.tsv` dosyasına yazar; `doctor` son 30 günün sıcak ve soğuk klasörlerini gösterir.
 
-Companion, hassas adlı, arşiv ve nokta klasörleri üçünden de muaftır. Klasör soruları ve sıcak/soğuk raporu ayrıca şu üst klasörleri atlar: `notes`, `knowledge` (`🧠 500-Knowledge` dahil), `daily`, `tasks`, `receipts`, `raw`, `docs`, gelen kutusu, şablon, ek, `scripts`, `tests`. `src` gibi başka kod klasörleri atlanmaz.
+Companion, hassas adlı, arşiv, indeks dışı ve nokta klasörleri üçünden de muaftır. Klasör soruları ve sıcak/soğuk raporu ayrıca şu üst klasörleri atlar: `notes`, `knowledge` (`🧠 500-Knowledge` dahil), `daily`, `tasks`, `receipts`, `raw`, `docs`, gelen kutusu, şablon, ek, `scripts`, `tests`. `src` gibi başka kod klasörleri atlanmaz.
 
 ### Gelen kutusu raporu
 

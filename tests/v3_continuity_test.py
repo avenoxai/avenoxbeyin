@@ -230,6 +230,36 @@ class FollowUpTopicTest(ContinuityCase):
         self.assertFalse(inherited)
         self.assertIn(DEPLOYMENT, runtime.render_context(result, 5000)[0])
 
+    def test_daily_companion_note_does_not_break_followup_continuity(self):
+        for project, keep_daily, expected in (
+                (None, False, ['notes/alpha.md']),
+                ('alpha', False, ['notes/alpha.md']),
+                (None, True, ['notes/alpha.md', 'daily/2026-12-27.md'])):
+            with self.subTest(project=project, keep_daily=keep_daily):
+                vault = self.root / f'daily-{project}-{keep_daily}'
+                state = self.root / f'daily-state-{project}-{keep_daily}'
+                (vault / 'notes').mkdir(parents=True)
+                (vault / 'daily').mkdir(parents=True)
+                hdr = f'---\nproject: {project}\nupdated_at: 2026-12-01\n---\n' if project else '---\nupdated_at: 2026-12-01\n---\n'
+                (vault / 'notes/alpha.md').write_text(hdr + 'Helios migration checklist and rollback steps.\n', encoding='utf-8')
+                (vault / 'daily/2026-12-27.md').write_text(
+                    '---\nupdated_at: 2026-12-27\n---\nHelios migration database shard cutover finished with latency spike.\n',
+                    encoding='utf-8')
+                engine = sync_mod.SyncEngine(vault, state)
+                try:
+                    if keep_daily:
+                        (state / 'retrieval.json').write_text('{"strict_keep": ["daily/"]}', encoding='utf-8')
+                    engine.sync()
+                    ctx1 = engine.store.context_for('claude', 'Helios migration durumu nedir?', strict=True, budget_chars=8000)
+                    self.assertEqual([r['source'] for r in ctx1['records']], ['notes/alpha.md', 'daily/2026-12-27.md'])
+                    continuity.remember(engine.store, 'claude', 'sess-1', 'Helios migration durumu nedir?', ctx1)
+                    ctx2, inherited = continuity.resolve(
+                        engine.store, 'claude', 'sess-1', 'bunu detaylandır', {'records': []}, budget_chars=8000)
+                    self.assertTrue(inherited)
+                    self.assertEqual([r['source'] for r in ctx2['records']], expected)
+                finally:
+                    engine.store.close()
+
     def test_a_reference_or_a_delivered_word_preserves_the_delivered_passage(self):
         for query in ('bunu detaylandır', 'şunu kontrol et', 'explain this', 'amber switch anlat',
                       unicodedata.normalize('NFD', 'Şuna da bak.'), 'Şuna da bak.', 'Onu da yapar mısın?',

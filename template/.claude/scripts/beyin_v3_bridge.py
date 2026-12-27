@@ -43,9 +43,10 @@ except ImportError:  # this file alone, or an update that is not finished
     _pattern = re.compile
 
 try:
-    from beyin_v3_files import about, explain, remove_file
-except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    from beyin_v3_files import about, explain, remove_file, sqlite_uri
+except ImportError:  # an older one or none beside this file (interrupted update, rollback)
     from contextlib import nullcontext as about
+    sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
 
     def explain(_exc):
         return {}
@@ -305,7 +306,7 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
     database = Path(state) / 'memory.sqlite3'
     if database.is_symlink() or not database.is_file():
         return ''
-    uri = database.resolve().as_uri() + '?mode=ro'
+    uri = sqlite_uri(database.resolve())
     with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
         db.execute('PRAGMA query_only=ON')
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}

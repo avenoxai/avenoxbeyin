@@ -174,6 +174,18 @@ class IncomingTreeTest(unittest.TestCase):
         self.assertEqual((code, payload["status"]), (0, "synced"), payload)
         self.assertEqual((self.b / "rapor-a.md").read_text(encoding="utf-8"), "A\n")
         self.assertEqual((self.b / "rapor-b.md").read_text(encoding="utf-8"), "B\n")
+    def test_case_clash_after_local_case_rename_is_refused(self):
+        git(self.b, "config", "core.ignorecase", "true")
+        (self.b / "Rapor.md").write_text("B\n", encoding="utf-8")
+        self.commit(self.b, "note on B")
+        git(self.b, "mv", "Rapor.md", "rapor.md")
+        self.commit(self.b, "rename to lowercase on B")
+        (self.a / "Rapor.md").write_text("A\n", encoding="utf-8")
+        git(self.a, "add", "Rapor.md")
+        self.push_from_a()
+        payload = self.assert_refused(["Rapor.md"])
+        self.assertEqual(payload["unsafe_paths"], [{"path": "Rapor.md", "reason": "case_clash"}])
+        self.assertEqual((self.b / "rapor.md").read_text(encoding="utf-8"), "B\n")
     def test_a_rename_that_only_changes_letter_case_still_syncs(self):
         git(self.b, "config", "core.ignorecase", "true")
         git(self.a, "rm", "-q", "--cached", "shared.md")

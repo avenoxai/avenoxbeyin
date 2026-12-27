@@ -212,20 +212,19 @@ def save_settings(state, changes):
 
 
 def _index_excluded(state, vault):
-    """Predicate for directory names the user keeps out of the index (state/index.json, index-root.json).
+    """Predicate for vault-relative paths in a folder the user keeps out of the index (state/index.json, index-root.json).
 
     Without a state, a list or a valid file nothing is skipped.
     """
     if state is not None:
         try:
-            from beyin_v3_index import dir_key, exclusions, root_keys
+            from beyin_v3_index import exclusions, path_excluded, root_keys
             keys, report = exclusions(state, vault)
             rkeys = root_keys(report)
-            if keys or rkeys:
-                return lambda name, top=False: dir_key(name) in keys or (top and dir_key(name) in rkeys)
+            return lambda source: path_excluded(source, keys, rkeys)
         except Exception:  # a report or a hook signal never fails on this setting
             pass
-    return lambda name, top=False: False
+    return lambda source: False
 
 
 def companion_names(vault, state=None):
@@ -424,10 +423,8 @@ def file_over_cap(vault, path, cap=DEFAULT_CAP, state=None):
     from beyin_v3_companion import enabled
     if path.name.casefold() in HANDOFF_NAMES and not enabled(vault):
         return None
-    if relative is None or _excluded(relative, companion_names(vault, state)):
-        return None
-    skipped = _index_excluded(state, vault)
-    if any(skipped(part, top=(index == 0)) for index, part in enumerate(relative.split('/')[:-1])):
+    if (relative is None or _excluded(relative, companion_names(vault, state))
+            or _index_excluded(state, vault)(relative)):
         return None
     try:
         text = path.read_text(encoding='utf-8', errors='replace')
@@ -458,9 +455,10 @@ def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
         if not top and ('.git' in folders or '.git' in files):
             folders[:] = []  # a nested repository is code, not notes
             continue
+        inside = '' if top else Path(directory).relative_to(vault).as_posix() + '/'
         folders[:] = [name for name in folders if not name.startswith('.') and name not in CAP_EXCLUDED_DIRS
                       and name not in CODE_DIRS and _nfc(name) not in companions and not _archive(name)
-                      and not sensitive_excluded(name) and not skipped(name, top=top)]
+                      and not sensitive_excluded(name) and not skipped(inside + name + '/')]
         for name in files:
             path = Path(directory) / name
             relative = path.relative_to(vault).as_posix()
@@ -520,11 +518,12 @@ def hook_cap_warning(vault, payload, cap=DEFAULT_CAP, harness=None, state=None):
     return ''.join(lines)
 
 
-def _user_folders(vault, companions):
+def _user_folders(vault, companions, skipped):
     """Names of the top-level folders a report here may show; none when the vault cannot be listed."""
     try:
         return sorted(entry.name for entry in vault.iterdir()
-                      if entry.is_dir() and not entry.is_symlink() and not _skip_top_folder(entry.name, companions))
+                      if entry.is_dir() and not entry.is_symlink() and not _skip_top_folder(entry.name, companions)
+                      and not skipped(entry.name + '/'))
     except OSError:
         return []
 
@@ -542,7 +541,7 @@ def folder_questions(vault, state, cooldown_days=14, limit=3):
     now = time.time()
     cutoff = now - cooldown_days * 86400
     questions = []
-    for name in _user_folders(vault, companion_names(vault, state)):
+    for name in _user_folders(vault, companion_names(vault, state), _index_excluded(state, vault)):
         newest, empty = _shallow_newest(vault / name, cutoff)
         stamp = state / 'soruldu' / (name + '.stamp')
         if not newest:
@@ -568,18 +567,18 @@ def folder_questions(vault, state, cooldown_days=14, limit=3):
 def touch_log(state, vault, payload):
     """Append touched-path lines for the promotion report; about 2000 lines, then the oldest half goes.
 
-    Companion, kasa-class, archive and machine folders are never logged.
+    Companion, kasa-class, archive and machine folders and those kept out of the index are never logged.
     """
     if payload.get('hook_event_name') != 'PostToolUse':
         return
     vault, state = Path(vault).resolve(), Path(state).resolve()
     if state == vault or vault in state.parents:
         return
-    companions = companion_names(vault, state)
+    companions, skipped = companion_names(vault, state), _index_excluded(state, vault)
     rows = []
     for path in edited_paths(payload, limit=None):
         relative = _vault_relative(vault, path)
-        if relative is None or '/' not in relative or _excluded(relative, companions):
+        if relative is None or '/' not in relative or _excluded(relative, companions) or skipped(relative):
             continue  # a root-level file has no folder to promote
         rows.append('%d\t%s\n' % (int(time.time()), _ROW_BREAKS.sub(' ', relative)))
     if not rows:
@@ -597,7 +596,7 @@ def touch_log(state, vault, payload):
 def promotion(vault, state, days=30, limit=8):
     """Reads only: hot = most touched folders, cold = user folders with no touch in the window."""
     vault, state = Path(vault).resolve(), Path(state).resolve()
-    companions = companion_names(vault, state)
+    companions, skipped = companion_names(vault, state), _index_excluded(state, vault)
     now = time.time()
     cutoff = now - days * 86400
     counts = {}
@@ -609,11 +608,11 @@ def promotion(vault, state, days=30, limit=8):
                 if len(parts) < 2 or not parts[0].isdigit() or '/' not in parts[1]:
                     continue
                 top = parts[1].split('/')[0]
-                if int(parts[0]) >= cutoff and not _skip_top_folder(top, companions):
+                if int(parts[0]) >= cutoff and not _skip_top_folder(top, companions) and not skipped(parts[1]):
                     counts[top] = counts.get(top, 0) + 1
     hot = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:limit]
     cold = []
-    for name in _user_folders(vault, companions):
+    for name in _user_folders(vault, companions, skipped):
         newest = 0 if name in counts else _shallow_newest(vault / name, cutoff)[0]
         if newest and newest < cutoff:
             cold.append({'folder': name, 'days_quiet': int((now - newest) // 86400)})
@@ -725,7 +724,7 @@ def _markdown_files(folder, onerror=None):
                 yield path
 
 
-def closed_tasks(vault, days=30, limit=20, now=None):
+def closed_tasks(vault, days=30, limit=20, now=None, state=None):
     """Tasks under tasks/ whose frontmatter says closed and whose file is `days` old; the oldest first.
 
     A report, not a move. A private task is counted (`closed_private_count`), never named.
@@ -739,7 +738,11 @@ def closed_tasks(vault, days=30, limit=20, now=None):
     folder = vault / 'tasks'
     if not folder.is_dir() or folder.is_symlink():
         return {'closed_count': 0, 'closed': [], 'truncated': False, 'days': days}
+    skipped = _index_excluded(state, vault)
     for path in _markdown_files(folder):
+        source = path.relative_to(vault).as_posix()
+        if skipped(source):
+            continue
         try:
             modified = path.stat().st_mtime
             if modified > cutoff:
@@ -752,8 +755,7 @@ def closed_tasks(vault, days=30, limit=20, now=None):
         if _private(front):
             private += 1
         else:
-            closed.append({'source': path.relative_to(vault).as_posix(),
-                           'days_old': int((now - modified) // 86400)})
+            closed.append({'source': source, 'days_old': int((now - modified) // 86400)})
     closed.sort(key=lambda entry: (-entry['days_old'], entry['source']))
     return {'closed_count': len(closed) + private, 'closed': closed[:limit],
             **({'closed_private_count': private} if private else {}), 'truncated': len(closed) > limit, 'days': days}

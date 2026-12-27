@@ -743,10 +743,12 @@ def _incoming_unsafe(vault, target):
         # Rebase replays every local commit, so even a name renamed away later can collide.
         tracked = inspect('ls-files', '-z')
         replayed = inspect('log', '--format=', '--name-only', '--no-renames', '-z', target + '..HEAD', '--')
-        names = (tracked + '\0' + replayed).split('\0')
-        spelled = {name.lower(): name for name in (item.lstrip('\n') for item in names) if name not in removed}
+        names = {name.lstrip('\n') for name in (tracked + '\0' + replayed).split('\0')} - removed
+        spelled = {}
+        for name in names.union(added):
+            spelled.setdefault(name.lower(), []).append(name)
         for path in added:
-            if spelled.setdefault(path.lower(), path) != path:
+            if len(spelled[path.lower()]) > 1:
                 unsafe.setdefault(path, 'case_clash')
     if landing:
         # Git may replace an ignored local file, even on a path this machine stopped tracking.

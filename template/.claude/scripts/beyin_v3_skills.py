@@ -10,9 +10,10 @@ import tempfile
 import time
 import uuid
 try:
-    from beyin_v3_files import rename_file
-except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    from beyin_v3_files import rename_file, sqlite_uri
+except ImportError:  # an older one or none beside this file (interrupted update, rollback)
     from os import rename as rename_file
+    sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
 
 
 def _real(path):
@@ -457,7 +458,7 @@ def copies_behind(vault, state):
     db = None
     try:
         if db_path.is_file() and not db_path.is_symlink():
-            db = sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True, timeout=1)
+            db = sqlite3.connect(sqlite_uri(db_path), uri=True, timeout=1)
             recorded = dict(db.execute('SELECT name, hash FROM skills'))
             cache = _TreeCache(db)  # Remembered hashes only; save() is never called here.
         roots = [vault / side / 'skills' for side in SIDES]
