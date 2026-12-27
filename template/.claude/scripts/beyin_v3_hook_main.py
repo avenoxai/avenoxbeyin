@@ -779,6 +779,10 @@ def _waits_for_agent(payload):
         for task in tasks)
 
 
+def _defer_reminder(harness, bridge_cli=None):
+    return harness == "claude" and (bridge_cli is not None or os.environ.get("BEYIN_V3_RECEIPT_REMINDER") == "context")
+
+
 def _receipt_reminder_result(marker, pending, event, deferred, reason, harness=None, window=None):
     if deferred and event == "Stop":
         # Empty, per-session markers carry neither transcript nor rendered text.
@@ -832,8 +836,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         optout = folder / (digest + ".optout")
         pending_receipt = folder / (digest + ".pending-receipt")
         pending_knowledge = folder / (digest + ".pending-knowledge")
-        context_mode = gate and harness == "claude" and (bridge_cli is not None
-                                                         or os.environ.get("BEYIN_V3_RECEIPT_REMINDER") == "context")
+        context_mode = gate and _defer_reminder(harness, bridge_cli)
         # The global bridge defers only for a session whose UserPromptSubmit reached it (#1581): an
         # older install has no such hook to deliver the notice.
         prompt_seen = folder / (digest + ".prompt")
@@ -2330,7 +2333,7 @@ def main(*, grant_origin=None, gate=None):
                     if args.harness in ('claude', 'antigravity') and (state / 'context-fill').is_dir():
                         from beyin_v3_context_fill import reset_session_state
                         if isinstance(payload.get('session_id'), str):
-                            reset_session_state(state, payload['session_id'])
+                            reset_session_state(state, payload['session_id'], discard_pending=_defer_reminder(args.harness))
             except Exception:
                 pass
         if (event == 'SessionStart' and not args.metadata_only and payload.get('source') != 'compact'
@@ -2391,9 +2394,17 @@ def main(*, grant_origin=None, gate=None):
         if event == "UserPromptSubmit" and reminder:
             notice = (notice + "\n" if notice else "") + reminder["context"] + "\n"
             reminder = None
+        if (gate and not args.metadata_only and not sync_note and event == 'UserPromptSubmit'
+                and _defer_reminder(args.harness) and os.environ.get('BEYIN_V3_NO_RECEIPT_REMINDER') != '1'
+                and not is_synthetic_prompt(payload) and prompt_text(payload).strip()
+                and not has_opt_out(prompt_text(payload))):
+            from beyin_v3_context_fill import take_pending_fill
+            reason = take_pending_fill(state, payload.get('session_id'))
+            if reason:
+                notice += 'Reminder from the previous turn: ' + reason + '\n'
         if gate and not args.metadata_only and not sync_note and not reminder and event == 'Stop' and args.harness in ('claude', 'antigravity') and (state / 'context-fill.json').is_file():
             from beyin_v3_context_fill import context_fill_reminder
-            reminder = context_fill_reminder(payload, state, args.harness, event)
+            reminder = context_fill_reminder(payload, state, args.harness, event, defer=_defer_reminder(args.harness))
         if (gate and turn and not args.metadata_only and not sync_note and args.harness in ('claude', 'codex')
                 and event in ('UserPromptSubmit', 'PostToolUse', 'Stop')
                 and (state / 'receipt-notice.enabled').is_file() and not is_synthetic_prompt(payload)):

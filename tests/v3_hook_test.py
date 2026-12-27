@@ -689,6 +689,79 @@ class HookInstallerTest(unittest.TestCase):
         self.lifecycle('PostToolUse', 'other-client', 'codex')
         self.assertEqual(self.lifecycle('Stop', 'other-client', 'codex')['decision'], 'block')
 
+    def fill_transcript(self):
+        from beyin_v3_context_fill import save_config
+        self.seed()
+        save_config(self.state, dict(enabled=True, first_threshold=150000, repeat_threshold=75000))
+        return [{'role': 'assistant', 'usage': {'input_tokens': 160000}}]
+
+    def test_claude_context_fill_blocks_unless_context_mode_is_selected(self):
+        from beyin_v3_context_fill import reminder_reason
+        transcript = self.fill_transcript()
+        for session in ('default', 'other'):
+            if session == 'other':
+                self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'other'
+            self.assertEqual(self.lifecycle('Stop', session, transcript=transcript),
+                             {'decision': 'block', 'reason': reminder_reason(160000, 150000)})
+            self.assertEqual(self.lifecycle('Stop', session, transcript=transcript), {})
+        self.assertFalse(list((self.state / 'receipt-reminders').glob('*.pending-context-fill')))
+
+    def test_claude_context_fill_waits_for_one_human_prompt_alongside_receipt(self):
+        transcript = self.fill_transcript()
+        self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'context'
+        self.lifecycle('PostToolUse', 'both')
+        self.assertEqual(self.lifecycle('Stop', 'both', transcript=transcript), {})
+        for session, prompt in (('other', 'Next'), ('both', '<task-notification>done</task-notification>')):
+            result = self.lifecycle('UserPromptSubmit', session, prompt=prompt)
+            self.assertNotIn('160.000', json.dumps(result))
+        result = self.lifecycle('UserPromptSubmit', 'both', prompt='Next')
+        context = result['hookSpecificOutput']['additionalContext']
+        self.assertEqual(context.count('Bağlam 160.000 tokene ulaştı (eşik 150.000)'), 1)
+        self.assertIn('no receipt was written', context)
+        again = self.lifecycle('UserPromptSubmit', 'both', prompt='More')
+        self.assertNotIn('160.000', json.dumps(again))
+        self.assertNotIn('no receipt was written', json.dumps(again))
+
+    def test_claude_context_fill_compaction_discards_pending_and_rearms_threshold(self):
+        transcript = self.fill_transcript()
+        self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'context'
+        self.assertEqual(self.lifecycle('Stop', 'compact', transcript=transcript), {})
+        self.lifecycle('PreCompact', 'compact')
+        result = self.lifecycle('UserPromptSubmit', 'compact', prompt='Next')
+        self.assertNotIn('160.000', json.dumps(result))
+        self.assertEqual(self.lifecycle('Stop', 'compact', transcript=transcript), {})
+        empty = self.lifecycle('UserPromptSubmit', 'compact', prompt='')
+        self.assertNotIn('160.000', json.dumps(empty))
+        result = self.lifecycle('UserPromptSubmit', 'compact', prompt='More')
+        self.assertIn('160.000', result['hookSpecificOutput']['additionalContext'])
+
+    def test_claude_context_fill_opt_out_cancels_pending_for_the_session(self):
+        transcript = self.fill_transcript()
+        self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'context'
+        self.assertEqual(self.lifecycle('Stop', 'private', transcript=transcript), {})
+        for prompt in ('[kaydetme] Next', 'More'):
+            result = self.lifecycle('UserPromptSubmit', 'private', prompt=prompt)
+            self.assertNotIn('160.000', json.dumps(result))
+        self.assertFalse(list((self.state / 'receipt-reminders').glob('*.pending-context-fill')))
+
+    def test_claude_context_fill_bad_pending_marker_keeps_stop_block(self):
+        transcript = self.fill_transcript()
+        self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'context'
+        folder = self.state / 'receipt-reminders'
+        folder.mkdir(exist_ok=True)
+        for session in ('corrupt', 'unwritable'):
+            pending = folder / (hashlib.sha256(session.encode()).hexdigest() + '.pending-context-fill')
+            if session == 'corrupt':
+                pending.write_bytes(b'broken marker')
+            else:
+                pending.mkdir()
+            result = self.lifecycle('Stop', session, transcript=transcript)
+            self.assertEqual(result['decision'], 'block')
+            self.assertIn('160.000', result['reason'])
+            result = self.lifecycle('UserPromptSubmit', session, prompt='Next')
+            self.assertNotIn('broken marker', json.dumps(result))
+            self.assertNotIn('160.000', json.dumps(result))
+
     def test_claude_context_mode_checks_receipt_and_opt_out_before_delivery(self):
         engine = self.seed()
         self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'context'

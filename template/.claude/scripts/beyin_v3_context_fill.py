@@ -337,7 +337,48 @@ def should_remind(state_dir, session_id, config, state):
     return False, state, None
 
 
-def context_fill_reminder(payload, state_dir, harness, event, *, transcript_session=None):
+def _pending_fill(state_dir, session_id):
+    digest = hashlib.sha256(session_id.encode()).hexdigest()
+    folder = Path(state_dir) / "receipt-reminders"
+    _unlinked(folder)
+    return folder / (digest + ".pending-context-fill")
+
+
+def _pending_counts(path):
+    # Never inject marker text. Only the counts needed to reconstruct the notice are stored.
+    _unlinked(path)
+    if not path.is_file() or path.stat().st_size > 128:
+        raise ValueError("invalid context-fill marker")
+    counts = json.loads(path.read_bytes())
+    if (not isinstance(counts, list) or len(counts) != 2 or not all(type(n) is int for n in counts)
+            or not counts[0] >= counts[1] > 0):
+        raise ValueError("invalid context-fill counts")
+    return counts
+
+
+def take_pending_fill(state_dir, session_id):
+    """Claim the vault reminder once, under the same lock as Stop and compaction."""
+    if not isinstance(session_id, str) or not session_id:
+        return None
+    try:
+        pending = _pending_fill(state_dir, session_id)
+        if not pending.is_file():
+            return None
+        from beyin_v3_hook import reminder_opt_out
+        with _ledger_lock(_state_dir(state_dir), timeout=0.25, lock_name="writer.lock"):
+            try:
+                counts = _pending_counts(pending)
+            finally:
+                remove_file(pending, waits=())
+            if (load_config(state_dir)["enabled"] and not reminder_opt_out(pending.parent, pending.stem, strict=True)
+                    and load_session_state(state_dir, _session_digest(session_id)).get("last_reminded_tokens") == counts[0]):
+                return reminder_reason(*counts)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def context_fill_reminder(payload, state_dir, harness, event, *, transcript_session=None, defer=False):
     """Main entry point for context-fill reminder at Stop event.
 
     Returns {"decision": "block", "reason": "..."} for Claude Code or
@@ -422,6 +463,17 @@ def context_fill_reminder(payload, state_dir, harness, event, *, transcript_sess
                 return None
             save_session_state(state_dir, session_digest, new_state)
             _cleanup_old_states(state_dir)
+            if defer and harness == "claude":
+                try:
+                    from beyin_v3_files import write_file
+                    pending = _pending_fill(state_dir, session_id)
+                    pending.parent.mkdir(parents=True, exist_ok=True)
+                    if os.path.lexists(pending):
+                        _pending_counts(pending)
+                    write_file(pending, json.dumps([tokens, threshold]).encode(), durable=False, waits=())
+                    return None
+                except (ImportError, OSError, ValueError):
+                    pass  # Keep the Stop block if the marker is damaged or cannot be written.
 
         return {
             "decision": "continue" if harness == "antigravity" else "block",
@@ -432,14 +484,16 @@ def context_fill_reminder(payload, state_dir, harness, event, *, transcript_sess
         return None  # fail open
 
 
-def reset_session_state(state_dir, session_id):
+def reset_session_state(state_dir, session_id, *, discard_pending=False):
     """Reset context-fill state for a session (called on PreCompact, SessionEnd, SessionStart)."""
     session_digest = _session_digest(session_id)
     try:
         path = _session_state_path(state_dir, session_digest)
-        if path.is_file():
+        if path.is_file() or discard_pending:
             with _ledger_lock(path.parent, timeout=0.25, lock_name="writer.lock"):
                 remove_file(path, waits=())  # a short hook; the next count replaces the file
+                if discard_pending:
+                    remove_file(_pending_fill(state_dir, session_id), waits=())
     except (OSError, ValueError):
         pass
 
