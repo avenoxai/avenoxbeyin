@@ -47,6 +47,25 @@ class InstalledHumanUtf8Test(unittest.TestCase):
                     self.assertIn(summary.encode('utf-8'), output)
                     self.assertIn(source.encode('utf-8'), output)
 
+    def test_redirected_errors_are_utf8_without_human(self):
+        with ScratchDirectory(prefix='v3-entry-stderr-') as tmp:
+            root = Path(tmp)
+            vault, state, folder = root / 'vault', root / 'state', root / 'klasör'
+            vault.mkdir()
+            folder.mkdir()
+            env = isolated_env(root / 'home')
+            installed = install(vault, state, env)
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+            env = dict(env, PYTHONIOENCODING='cp1254')
+            env.pop('PYTHONUTF8', None)
+            for args, code, expected in ((['serach'], 2, 'çalıştırın'),
+                                         (['ingest-server', '--token-file', folder], 2, 'token dosyası'),
+                                         (['rollback'], 0, 'Dikkat: bu kasada önceki')):  # last: it uninstalls
+                with self.subTest(command=args[0]):
+                    done = run_python(vault / 'beyin.py', args, vault, env)
+                    self.assertEqual(done.returncode, code, done.stderr)
+                    self.assertIn(expected, done.stderr.decode('utf-8'))
+
     def test_bridge_management_reports_turkish_project_roots_in_cp1252_redirects(self):
         with tempfile.TemporaryDirectory(prefix='v3-bridge-utf8-') as tmp:
             root = Path(tmp).resolve()  # macOS reaches it through a link, and OpenBot refuses links
