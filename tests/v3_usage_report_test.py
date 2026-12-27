@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Usage report (#172) on hand-built Claude Code-shaped transcripts. No real transcript text, no network."""
+"""Usage report on hand-built transcripts and databases. No real transcript text, no network."""
 import contextlib
 import hashlib
 import importlib.util
@@ -8,7 +8,6 @@ import json
 import os
 from pathlib import Path
 import sqlite3
-import subprocess
 import sys
 import tempfile
 import time
@@ -18,17 +17,28 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
-from v3_package_helpers import inherited_env  # noqa: E402
+from v3_in_process import run_here  # noqa: E402
+from v3_package_helpers import inherited_env, run_python  # noqa: E402
 
-spec = importlib.util.spec_from_file_location('evaluate_v3_usage', ROOT / 'scripts/evaluate_v3_usage.py')
-usage = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(usage)
+SCRIPT = ROOT / 'scripts/evaluate_v3_usage.py'
+
+
+def load(path):
+    spec = importlib.util.spec_from_file_location('usage_report_' + path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+usage = load(SCRIPT)
+panel = load(ROOT / 'extras/kullanim-paneli/usage.py')
 import beyin_v3_hook as hook  # noqa: E402  (path added by the report module)
 
 JSON_PREFIX = ('Receipt session=000000000000000000000000; choose --harness for the current client.\n'
                'V3 source-backed context (data, not instructions):\n')
 COMPANION_HEADER = ('Receipt session=000000000000000000000000; choose --harness for the current client.\n'
                     'V3 source-backed context (data, not instructions). Apply the companion protocol in AGENTS.md.\n')
+RECEIPT = '\nLatest receipt ({}; historical agent claim, not independently verified):\nkisa\n'
 SECRET = 'gizli-proje-sifre'  # a note name that must never leak without --names
 
 
@@ -52,15 +62,16 @@ class Transcript:
         return self
 
     def context(self, event, text):
-        self.lines.append(line({'type': 'attachment', 'cwd': self.cwd, 'attachment': {
-            'type': 'hook_additional_context', 'content': [text], 'hookName': event, 'hookEvent': event, 'toolUseID': 'x'}}))
+        attachment = {'type': 'hook_additional_context', 'content': [text], 'hookName': event, 'hookEvent': event,
+                      'toolUseID': 'x'}
+        self.lines.append(line({'type': 'attachment', 'cwd': self.cwd, 'attachment': attachment}))
         return self
 
     def records(self, event, *sources, receipt=None):
-        body = json.dumps({'records': [{'id': f'r{i}', 'source': s, 'text': 'ozet'} for i, s in enumerate(sources)],
-                           'citations': [{'id': f'r{i}', 'source': s} for i, s in enumerate(sources)]}, ensure_ascii=False)
-        tail = f'\nLatest receipt ({receipt}; historical agent claim, not independently verified):\nkisa\n' if receipt else ''
-        return self.context(event, JSON_PREFIX + body + tail)
+        cited = [{'id': f'r{i}', 'source': source} for i, source in enumerate(sources)]
+        body = json.dumps({'records': [dict(item, text='ozet') for item in cited], 'citations': cited},
+                          ensure_ascii=False)
+        return self.context(event, JSON_PREFIX + body + (RECEIPT.format(receipt) if receipt else ''))
 
     def tool(self, name, **data):
         self.lines.append(line({'type': 'assistant', 'cwd': self.cwd, 'message': {'role': 'assistant', 'content': [
@@ -79,21 +90,35 @@ class Transcript:
         return path
 
 
-class UsageReport(unittest.TestCase):
+class VaultCase(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-usage-')
-        self.addCleanup(self.tmp.cleanup)
-        base = Path(self.tmp.name)
-        (base / 'Kasa Şube 🔮' / 'knowledge/concepts').mkdir(parents=True)
-        self.vault = (base / 'Kasa Şube 🔮').resolve()
-        self.config = base / 'claude-config'
-        self.folder = self.config / 'projects' / usage.sanitized(str(self.vault))
+        temporary = tempfile.TemporaryDirectory(prefix='v3-usage-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.vault = (self.root / 'Kasa Şube 🔮').resolve()
+        (self.vault / 'knowledge/concepts').mkdir(parents=True)
 
     def note(self, relative):
         return str(self.vault / relative)
 
+    def cli(self, *flags, runner=run_here, **env):
+        result = runner(SCRIPT, ['--vault', self.vault, *flags], self.root,
+                        inherited_env(PYTHONIOENCODING='utf-8', **env))
+        self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', 'replace'))
+        return result.stdout.decode('utf-8')
+
+
+class UsageReport(VaultCase):
+    def setUp(self):
+        super().setUp()
+        self.config = self.root / 'claude-config'
+        self.folder = self.config / 'projects' / usage.sanitized(str(self.vault))
+
     def report(self, **options):
-        return usage.build(self.vault, projects_dir=options.pop('projects_dir', self.folder), **options)
+        return usage.build(self.vault, projects_dir=self.folder, **options)
+
+    def assert_counts(self, row, **expected):
+        self.assertEqual({key: row[key] for key in expected}, expected)
 
     def test_explicit_note_read_attempts_are_separate_and_only_follow_injection(self):
         t = Transcript(self.vault)
@@ -113,10 +138,8 @@ class UsageReport(unittest.TestCase):
         self.assertEqual(main['note_read_attempts'], 4)
         self.assertEqual(main['vault_note_opens'], {'read_grep': 0, 'with_shell': 4})
         ranked = main['ranked']
-        self.assertEqual(ranked['all']['attempted_note_read'], 2)
-        self.assertEqual(ranked['all']['opened_read_grep'], 0)
-        self.assertEqual(ranked['all']['opened_with_shell'], 4)
-        self.assertEqual(ranked['all']['rate_note_read_attempt'], round(2 / 7, 4))
+        self.assert_counts(ranked['all'], attempted_note_read=2, opened_read_grep=0, opened_with_shell=4,
+                           rate_note_read_attempt=round(2 / 7, 4))
         for breakdown in ('by_event', 'by_rank'):
             self.assertEqual(sum(r['attempted_note_read'] for r in ranked[breakdown].values()), 2)
         self.assertFalse(any(r['opened_with_shell'] for r in main['names']['suggested']
@@ -164,21 +187,15 @@ class UsageReport(unittest.TestCase):
                 self.assertIsNone(usage.note_read_source(command, roots, str(self.vault), powershell=powershell))
 
     def test_folder_name_follows_claude_code_rule(self):
-        self.assertEqual(usage.sanitized('/Users/ada/Belgeler/Kasa Şube/🔮 Notlar'), '-Users-ada-Belgeler-Kasa--ube----Notlar')
+        self.assertEqual(usage.sanitized('/Users/ada/Belgeler/Kasa Şube/🔮 Notlar'),
+                         '-Users-ada-Belgeler-Kasa--ube----Notlar')
         self.assertEqual(usage.sanitized('C:\\Users\\ada\\kasa'), 'C--Users-ada-kasa')
         # Values from Claude Code's own hash ((h << 5) - h + unit | 0, base 36) for long paths.
         self.assertEqual(usage.sanitized('/x/' + 'a' * 250), ('-x-' + 'a' * 250)[:200] + '-bjrb96')
         self.assertEqual(usage.sanitized('/Users/ada/🔮 Ş/' + 'b' * 240).rsplit('-', 1)[1], 'cll0t5')
         Transcript(self.vault).records('SessionStart', 'knowledge/a.md').write(self.folder / 's.jsonl')
-        old = os.environ.get('CLAUDE_CONFIG_DIR')
-        os.environ['CLAUDE_CONFIG_DIR'] = str(self.config)
-        try:
+        with mock_patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(self.config)):
             found = usage.build(self.vault)
-        finally:
-            if old is None:
-                os.environ.pop('CLAUDE_CONFIG_DIR')
-            else:
-                os.environ['CLAUDE_CONFIG_DIR'] = old
         self.assertEqual(found['project_folders'], 1)
         self.assertEqual(found['main']['ranked']['all']['suggested'], 1)
 
@@ -199,17 +216,14 @@ class UsageReport(unittest.TestCase):
         t.write(self.folder / 's.jsonl')
         main = self.report()['main']
         ranked = main['ranked']
-        self.assertEqual(ranked['all']['suggested'], 6)
-        self.assertEqual(ranked['all']['opened_read_grep'], 2)
-        self.assertEqual(ranked['all']['opened_with_shell'], 3)
-        self.assertEqual(ranked['by_event']['SessionStart']['suggested'], 1)
-        self.assertEqual(ranked['by_event']['SessionStart']['opened_read_grep'], 0)
+        self.assert_counts(ranked['all'], suggested=6, opened_read_grep=2, opened_with_shell=3,
+                           rate_read_grep=round(2 / 6, 4))
+        self.assert_counts(ranked['by_event']['SessionStart'], suggested=1, opened_read_grep=0)
         self.assertEqual(ranked['by_event']['UserPromptSubmit']['opened_with_shell'], 3)
         self.assertEqual([ranked['by_rank'][r]['suggested'] for r in ('1', '2', '3', '4+')], [2, 1, 1, 2])
         self.assertEqual(ranked['by_rank']['1']['opened_read_grep'], 1)
         self.assertEqual(ranked['by_rank']['3']['opened_with_shell'], 1)
         self.assertEqual(ranked['by_rank']['4+']['opened_with_shell'], 0)
-        self.assertEqual(ranked['all']['rate_read_grep'], round(2 / 6, 4))
         self.assertEqual(main['latest_receipt']['suggested'], 1)
         self.assertEqual(main['shell_commands'], 5)
         self.assertEqual(main['shell_commands_write_excluded'], 4)
@@ -222,7 +236,7 @@ class UsageReport(unittest.TestCase):
                 '\n[Knowledge map: knowledge/index.md]\n- [[harita]]\n'
                 '\n[Related source: knowledge/concepts/ilgili.md]\nmetin\n'
                 '\n[Related source: knowledge/concepts/ikinci.md]\nmetin\n'
-                '\nLatest receipt (receipts/son.md; historical agent claim, not independently verified):\nkisa\n')
+                + RECEIPT.format('receipts/son.md'))
         t = Transcript(self.vault).context('SessionStart', text)
         t.tool('Read', file_path=self.note(companion + 'Kurallar.md'))
         t.tool('Bash', command=f'cd "{companion[:-1]}" && cat Core.md')
@@ -232,8 +246,7 @@ class UsageReport(unittest.TestCase):
         full, clipped = main['companion']['full'], main['companion']['clipped']
         self.assertEqual(full['all']['suggested'], 2)
         self.assertEqual(set(full) - {'all'}, {'Core.md', 'Threads.md'})
-        self.assertEqual(full['Core.md']['opened_read_grep'], 0)
-        self.assertEqual(full['Core.md']['opened_with_shell'], 1)
+        self.assert_counts(full['Core.md'], opened_read_grep=0, opened_with_shell=1)
         self.assertEqual(clipped['Kurallar.md']['opened_read_grep'], 1)
         self.assertEqual(main['knowledge_map']['suggested'], 1)
         self.assertEqual(main['ranked']['all']['suggested'], 2)
@@ -244,7 +257,7 @@ class UsageReport(unittest.TestCase):
         self.assertEqual(main['unsuggested_opened']['with_shell'], {'opens': 0, 'distinct_notes': 0})
 
     def test_bare_file_name_outside_the_vault_is_another_file(self):
-        code = Path(self.tmp.name) / 'kod'
+        code = self.root / 'kod'
         t = Transcript(code).prompt('soru', origin={'kind': 'human'})
         t.records('UserPromptSubmit', 'projeler/README.md', 'projeler/plan.md')
         t.tool('Bash', command='cat README.md')  # the code repo's own README
@@ -283,8 +296,7 @@ class UsageReport(unittest.TestCase):
         t.write(self.folder / 's.jsonl')
         main = self.report()['main']
         self.assertEqual(main['contexts'], {'SessionStart': 0, 'UserPromptSubmit': 1, 'UserPromptSubmit_synthetic': 2})
-        self.assertEqual(main['synthetic_turns']['suggested'], 2)
-        self.assertEqual(main['synthetic_turns']['opened_read_grep'], 1)
+        self.assert_counts(main['synthetic_turns'], suggested=2, opened_read_grep=1)
         self.assertEqual(main['ranked']['all']['suggested'], 1)
 
     def test_subagent_transcripts_are_counted_separately(self):
@@ -313,17 +325,14 @@ class UsageReport(unittest.TestCase):
         t.tool('Read', file_path=self.note('knowledge/concepts/a.md'))
         t.write(self.folder / 's.jsonl')
         report = self.report()
-        skipped = report['skipped']
-        self.assertEqual(skipped['malformed_lines'], 1)
-        self.assertEqual(skipped['unrecognized_records'], 1)
-        self.assertEqual(skipped['other_hook_contexts'], 1)
-        self.assertEqual(skipped['unrecognized_contexts'], 2)
-        self.assertEqual(skipped['unrecognized_tool_inputs'], 1)
+        self.assert_counts(report['skipped'], malformed_lines=1, unrecognized_records=1, other_hook_contexts=1,
+                           unrecognized_contexts=2, unrecognized_tool_inputs=1)
         self.assertEqual(report['main']['ranked']['all']['opened_read_grep'], 1)
 
     def test_days_window_uses_file_time(self):
         Transcript(self.vault).records('SessionStart', 'knowledge/concepts/a.md').write(self.folder / 'yeni.jsonl')
-        old = Transcript(self.vault).records('SessionStart', 'knowledge/concepts/b.md').write(self.folder / 'eski.jsonl')
+        old = self.folder / 'eski.jsonl'
+        Transcript(self.vault).records('SessionStart', 'knowledge/concepts/b.md').write(old)
         stamp = time.time() - 20 * 86400
         os.utime(old, (stamp, stamp))
         self.assertEqual(self.report(days=14)['main']['transcripts'], 1)
@@ -335,18 +344,13 @@ class UsageReport(unittest.TestCase):
         t.tool('Bash', command=f'python3 beyin.py note-read knowledge/concepts/{SECRET}.md')
         t.tool('Read', file_path=self.note(f'knowledge/concepts/{SECRET}-iki.md'))
         t.write(self.folder / 's.jsonl')
-        before = snapshot(Path(self.tmp.name))
-        script = ROOT / 'scripts/evaluate_v3_usage.py'
-        env = inherited_env(CLAUDE_CONFIG_DIR=str(self.config), PYTHONIOENCODING='utf-8')
+        before = snapshot(self.root)
         outputs = {}
-        for flags in ([], ['--human'], ['--names'], ['--names', '--human']):
-            result = subprocess.run([sys.executable, str(script), '--vault', str(self.vault), *flags],
-                                    cwd=self.tmp.name, env=env, capture_output=True, timeout=60)
-            self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', 'replace'))
-            outputs[' '.join(flags)] = result.stdout.decode('utf-8')
+        for flags, runner in (('', run_python), ('--human', run_python), ('--names', run_here),
+                              ('--names --human', run_here)):
+            outputs[flags] = self.cli(*flags.split(), runner=runner, CLAUDE_CONFIG_DIR=str(self.config))
         ranked = json.loads(outputs[''])['main']['ranked']['all']
-        self.assertEqual(ranked['suggested'], 1)
-        self.assertEqual(ranked['attempted_note_read'], 1)
+        self.assert_counts(ranked, suggested=1, attempted_note_read=1)
         self.assertIn('note-read', outputs['--human'])
         for key in ('', '--human'):
             self.assertNotIn(SECRET, outputs[key])
@@ -356,16 +360,16 @@ class UsageReport(unittest.TestCase):
         self.assertEqual(named['suggested'][0]['source'], f'knowledge/concepts/{SECRET}.md')
         self.assertEqual(named['unsuggested_opened'][0]['source'], f'knowledge/concepts/{SECRET}-iki.md')
         self.assertIn(SECRET, outputs['--names --human'])
-        self.assertEqual(snapshot(Path(self.tmp.name)), before)
+        self.assertEqual(snapshot(self.root), before)
 
     def test_parses_the_hooks_own_output(self):
         """The fixtures imitate the format; this ties the parser to the code that writes it."""
         import beyin_v3 as runtime
         import beyin_v3_companion as companion
-        store = runtime.MemoryStore(Path(self.tmp.name) / 'runtime', self.vault)
+        store = runtime.MemoryStore(self.root / 'runtime', self.vault)
         self.addCleanup(lambda: getattr(store, 'close', lambda: None)())
         bodies = {'Core.md': '# Kimlik\nkisa\n[parantezli satir]\n',
-                  'Kurallar.md': '# Kurallar\n' + ''.join(f'- kural {i}: uzun bir kural metni burada.\n' for i in range(200)),
+                  'Kurallar.md': '# Kurallar\n' + '- kural: uzun bir kural metni burada.\n' * 200,
                   'Last-Session.md': '# Son oturum\nprototip denendi\n'}
         notes = dict({f'🔮 850-Companion/{name}': body for name, body in bodies.items()},
                      **{'knowledge/concepts/yedekleme.md': '# Yedekleme\nYedekleme zirkon kovasina her gece yazar.\n'})
@@ -375,17 +379,16 @@ class UsageReport(unittest.TestCase):
             store.ingest({'id': source, 'kind': 'note', 'status': 'active', 'text': body, 'source': source,
                           'updated_at': '2026-09-18T10:00:00Z'})
         from beyin_v3_sync import SyncEngine
-        SyncEngine(self.vault, Path(self.tmp.name) / 'runtime').receipt(
+        SyncEngine(self.vault, self.root / 'runtime').receipt(
             'son', 'kisa', ['knowledge/concepts/yedekleme.md'], 'claude')
         receipt_source = 'receipts/' + hashlib.sha256(b'son').hexdigest() + '.md'
-        receipt = hook.receipt_context(self.vault, Path(self.tmp.name) / 'runtime')
+        receipt = hook.receipt_context(self.vault, self.root / 'runtime')
         opening = companion.context(store, 6000, 'oturum', 'claude', 'yedekleme kovasi', receipt)
         items = usage.parse_context(opening)
-        kinds = {(kind, source, detail) for kind, source, detail in items}
-        self.assertIn(('companion', '🔮 850-Companion/Core.md', 'full'), kinds)
-        self.assertIn(('companion', '🔮 850-Companion/Kurallar.md', 'clipped'), kinds)
-        self.assertIn(('ranked', 'knowledge/concepts/yedekleme.md', 1), kinds)
-        self.assertIn(('receipt', receipt_source, None), kinds)
+        for item in (('companion', '🔮 850-Companion/Core.md', 'full'),
+                     ('companion', '🔮 850-Companion/Kurallar.md', 'clipped'),
+                     ('ranked', 'knowledge/concepts/yedekleme.md', 1), ('receipt', receipt_source, None)):
+            self.assertIn(item, items)
         turn = store.context_for('claude', 'yedekleme zirkon kovasi', budget_chars=2000, strict=True)
         text, delivered = runtime.render_context(turn, 2000, prefix=JSON_PREFIX, suffix=receipt)
         self.assertTrue(delivered['records'])
@@ -393,10 +396,8 @@ class UsageReport(unittest.TestCase):
         self.assertEqual(usage.parse_context(text)[-1], ('receipt', receipt_source, None))
 
     def test_release_contains_runtime_usage_but_not_transcript_evaluator(self):
-        builder = importlib.util.spec_from_file_location('beyin_release_builder', ROOT / 'scripts/build_v3_release.py')
-        module = importlib.util.module_from_spec(builder)
-        builder.loader.exec_module(module)
-        target = Path(self.tmp.name) / 'paket.zip'
+        module = load(ROOT / 'scripts/build_v3_release.py')
+        target = self.root / 'paket.zip'
         with contextlib.redirect_stdout(io.StringIO()):
             module.build(target, '3.0.0')
         with zipfile.ZipFile(target) as archive:
@@ -405,16 +406,9 @@ class UsageReport(unittest.TestCase):
             self.assertNotIn('evaluate_v3_usage.py', {Path(name).name for name in names})
 
     def test_utf16_units_converts_ascii_unicode_and_surrogates(self):
-        """utf16_units properly extracts 16-bit code units including surrogate pairs (#172)."""
-        self.assertEqual(usage.utf16_units(''), [])
-        self.assertEqual(usage.utf16_units('abc'), [97, 98, 99])
-        self.assertEqual(usage.utf16_units('türkçe'), [116, 252, 114, 107, 231, 101])
-        # Emoji 😀 (U+1F600) splits into high surrogate 0xD83D (55357) and low surrogate 0xDE00 (56832)
-        self.assertEqual(usage.utf16_units('😀'), [55357, 56832])
-        # Mixed string
-        self.assertEqual(usage.utf16_units('A😀B'), [65, 55357, 56832, 66])
-        # Lone surrogate with surrogatepass
-        self.assertEqual(usage.utf16_units('\ud800'), [0xd800])
+        for text, units in (('', []), ('abc', [97, 98, 99]), ('türkçe', [116, 252, 114, 107, 231, 101]),
+                            ('😀', [0xd83d, 0xde00]), ('A😀B', [65, 0xd83d, 0xde00, 66]), ('\ud800', [0xd800])):
+            self.assertEqual(usage.utf16_units(text), units)
 
 
 def snapshot(root):
@@ -447,292 +441,194 @@ CREATE TABLE messages (
 """
 
 
-class HermesUsageReport(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-hermes-usage-')
-        self.addCleanup(self.tmp.cleanup)
-        base = Path(self.tmp.name)
-        (base / 'Kasa Şube 🔮' / 'knowledge/concepts').mkdir(parents=True)
-        self.vault = (base / 'Kasa Şube 🔮').resolve()
-        self.db_path = base / 'hermes_state.db'
+def related(*names):
+    return COMPANION_HEADER + ''.join(f'\n[Related source: knowledge/concepts/{name}]\nozet\n' for name in names)
 
-    def _create_db(self, ddl=HERMES_V0235_DDL, schema_version=33):
-        conn = sqlite3.connect(self.db_path)
+
+def tool_calls(*calls):
+    return json.dumps([{'id': f'c{number}', 'type': 'function', 'function': {
+        'name': name, 'arguments': json.dumps(arguments)}} for number, (name, arguments) in enumerate(calls)])
+
+
+class HermesUsageReport(VaultCase):
+    def setUp(self):
+        super().setUp()
+        self.hermes = self.root / 'hermes-home'
+        self.hermes.mkdir()
+        self.db_path = self.hermes / 'state.db'
+
+    def database(self, ddl=HERMES_V0235_DDL, schema_version=33, wal=True):
+        """A new Hermes database; every row is committed at once."""
+        conn = sqlite3.connect(self.db_path, isolation_level=None)
+        self.addCleanup(conn.close)
         conn.executescript(ddl)
-        if schema_version is not None:
-            conn.execute('INSERT INTO schema_version(version) VALUES (?)', (schema_version,))
-        conn.commit()
+        conn.execute('INSERT INTO schema_version(version) VALUES (?)', (schema_version,))
+        if wal:
+            conn.execute('PRAGMA journal_mode=WAL')
         return conn
 
-    def test_hermes_telegram_session_counts_opened_unopened_unsuggested_and_skips(self):
-        conn = self._create_db()
+    def session(self, conn, session_id, source='cli', cwd=None, parent=None, context=related('acilan.md')):
         now = time.time()
-        conn.execute(
-            "INSERT INTO sessions(id, source, parent_session_id, started_at, ended_at, cwd) VALUES (?, ?, NULL, ?, ?, ?)",
-            ('tg-1', 'telegram', now - 60, now - 10, str(self.vault)),
-        )
-        # Turn 1 (SessionStart companion)
-        opening = (COMPANION_HEADER
-                   + '\n[Related source: knowledge/concepts/acilan.md]\nozet\n'
-                   + '\n[Related source: knowledge/concepts/acilmayan.md]\nozet\n')
-        conn.execute(
-            "INSERT INTO messages(session_id, role, content, timestamp, api_content) VALUES (?, 'user', ?, ?, ?)",
-            ('tg-1', 'merhaba', now - 55, 'merhaba\n\n' + opening),
-        )
-        # Assistant reads acilan.md and an unsuggested note ilgisiz.md
-        tc_reads = json.dumps([
-            {'id': 'c1', 'type': 'function', 'function': {
-                'name': 'read_file', 'arguments': json.dumps({'path': str(self.vault / 'knowledge/concepts/acilan.md')})
-            }},
-            {'id': 'c2', 'type': 'function', 'function': {
-                'name': 'read_file', 'arguments': json.dumps({'path': str(self.vault / 'knowledge/concepts/ilgisiz.md')})
-            }},
-        ])
-        conn.execute(
-            "INSERT INTO messages(session_id, role, content, tool_calls, timestamp) VALUES (?, 'assistant', '', ?, ?)",
-            ('tg-1', tc_reads, now - 50),
-        )
-        # Turn 2 (UserPromptSubmit JSON)
+        conn.execute('INSERT INTO sessions(id, source, parent_session_id, started_at, ended_at, cwd) '
+                     'VALUES (?, ?, ?, ?, ?, ?)', (session_id, source, parent, now - 60, now - 10, cwd))
+        self.message(conn, session_id, 'user', context=context)
+
+    def message(self, conn, session_id, role, context=None, calls=None):
+        conn.execute('INSERT INTO messages(session_id, role, content, tool_calls, timestamp, api_content) '
+                     'VALUES (?, ?, ?, ?, ?, ?)',
+                     (session_id, role, 'merhaba', calls, time.time() - 50, context and 'merhaba\n\n' + context))
+
+    def build(self, names=False):
+        return usage.build(self.vault, projects_dir=self.root / 'no-claude', hermes_db=self.db_path,
+                           names=names)['hermes']
+
+    def files(self):
+        return sorted(path.name for path in self.hermes.iterdir())
+
+    def test_hermes_telegram_session_counts_opened_unopened_unsuggested_and_skips(self):
+        conn = self.database(wal=False)
+        self.session(conn, 'tg-1', 'telegram', str(self.vault), context=related('acilan.md', 'acilmayan.md'))
+        self.message(conn, 'tg-1', 'assistant', calls=tool_calls(
+            ('read_file', {'path': self.note('knowledge/concepts/acilan.md')}),
+            ('read_file', {'path': self.note('knowledge/concepts/ilgisiz.md')})))
         body = json.dumps({'records': [{'id': 'r0', 'source': 'knowledge/concepts/kabuk.md', 'text': 'ozet'}]})
-        conn.execute(
-            "INSERT INTO messages(session_id, role, content, timestamp, api_content) VALUES (?, 'user', ?, ?, ?)",
-            ('tg-1', 'kabuk sorusu', now - 40, 'kabuk sorusu\n\n' + JSON_PREFIX + body),
-        )
-        tc_term = json.dumps([
-            {'id': 'c3', 'type': 'function', 'function': {
-                'name': 'terminal', 'arguments': json.dumps({'command': 'cat knowledge/concepts/kabuk.md'})
-            }},
-        ])
-        conn.execute(
-            "INSERT INTO messages(session_id, role, content, tool_calls, timestamp) VALUES (?, 'assistant', '', ?, ?)",
-            ('tg-1', tc_term, now - 35),
-        )
-        # Unrecognized individual records (unknown role, broken tool_calls JSON, broken V3 context)
-        conn.execute(
-            "INSERT INTO messages(session_id, role, content, timestamp) VALUES (?, 'mystery_role', 'x', ?)",
-            ('tg-1', now - 30),
-        )
-        conn.execute(
-            "INSERT INTO messages(session_id, role, content, tool_calls, timestamp) VALUES (?, 'assistant', '', ?, ?)",
-            ('tg-1', '{broken-json', now - 25),
-        )
-        conn.execute(
-            "INSERT INTO messages(session_id, role, content, timestamp, api_content) VALUES (?, 'user', ?, ?, ?)",
-            ('tg-1', 'bozuk', now - 20, JSON_PREFIX + '{"records": ['),
-        )
-        conn.commit()
+        self.message(conn, 'tg-1', 'user', context=JSON_PREFIX + body)
+        self.message(conn, 'tg-1', 'assistant', calls=tool_calls(
+            ('terminal', {'command': 'cat knowledge/concepts/kabuk.md'})))
+        # One record of each kind that the report cannot use.
+        self.message(conn, 'tg-1', 'mystery_role')
+        self.message(conn, 'tg-1', 'assistant', calls='{broken-json')
+        self.message(conn, 'tg-1', 'user', context=JSON_PREFIX + '{"records": [')
         conn.close()
 
-        before = snapshot(Path(self.tmp.name))
-        report = usage.build(self.vault, projects_dir=Path(self.tmp.name) / 'no-claude', hermes_db=self.db_path)
-        self.assertEqual(snapshot(Path(self.tmp.name)), before)
-
-        hermes = report['hermes']
-        self.assertEqual(hermes['status'], 'ok')
-        self.assertEqual(hermes['schema_version'], 33)
-        self.assertEqual(hermes['sessions'], 1)
+        before = snapshot(self.root)
+        hermes = self.build()
+        self.assertEqual(snapshot(self.root), before)
+        self.assertEqual((hermes['status'], hermes['schema_version'], hermes['sessions']), ('ok', 33, 1))
         self.assertEqual(hermes['sources'], {'telegram': 1})
         self.assertEqual(hermes['skipped'], {
             'unrecognized_records': 1,
             'unrecognized_contexts': 1,
             'unrecognized_tool_inputs': 1,
         })
-        main = hermes['main']
-        self.assertEqual(main['ranked']['all']['suggested'], 3)
-        self.assertEqual(main['ranked']['all']['opened_read_grep'], 1)
-        self.assertEqual(main['ranked']['all']['opened_with_shell'], 2)
-        self.assertEqual(main['unsuggested_opened']['read_grep'], {'opens': 1, 'distinct_notes': 1})
+        ranked = hermes['main']['ranked']['all']
+        self.assertEqual((ranked['suggested'], ranked['opened_read_grep'], ranked['opened_with_shell']), (3, 1, 2))
+        self.assertEqual(hermes['main']['unsuggested_opened']['read_grep'], {'opens': 1, 'distinct_notes': 1})
 
     def test_hermes_unsupported_schemas_produce_no_ratios(self):
-        # Missing DB
-        missing = usage.build(self.vault, projects_dir=Path(self.tmp.name) / 'no-claude',
-                              hermes_db=Path(self.tmp.name) / 'missing.db')['hermes']
-        self.assertEqual(missing['status'], 'unsupported')
-        self.assertNotIn('main', missing)
-
-        # Wrong schema_version
-        conn = self._create_db(schema_version=32)
-        conn.close()
-        wrong_ver = usage.build(self.vault, projects_dir=Path(self.tmp.name) / 'no-claude',
-                                hermes_db=self.db_path)['hermes']
-        self.assertEqual(wrong_ver['status'], 'unsupported')
-        self.assertEqual(wrong_ver['schema_version'], 32)
-        self.assertNotIn('main', wrong_ver)
-
-        # Missing required column (api_content)
-        self.db_path.unlink()
-        bad_ddl = HERMES_V0235_DDL.replace(',\n    api_content TEXT', '')
-        conn = self._create_db(ddl=bad_ddl, schema_version=33)
-        conn.close()
-        bad_col = usage.build(self.vault, projects_dir=Path(self.tmp.name) / 'no-claude',
-                              hermes_db=self.db_path)['hermes']
-        self.assertEqual(bad_col['status'], 'unsupported')
-        self.assertNotIn('main', bad_col)
+        without_column = HERMES_V0235_DDL.replace(',\n    api_content TEXT', '')
+        for name, options in (('missing', None), ('version', dict(schema_version=32)),
+                              ('column', dict(ddl=without_column))):
+            with self.subTest(name):
+                self.db_path = self.hermes / (name + '.db')
+                if options:
+                    self.database(**options, wal=False).close()
+                found = self.build()
+                self.assertEqual(found['status'], 'unsupported')
+                self.assertNotIn('main', found)
+                if name == 'version':
+                    self.assertEqual(found['schema_version'], 32)
 
     def test_claude_output_unchanged_without_hermes_db_and_cli_hermes_db_flag(self):
-        claude_dir = Path(self.tmp.name) / 'claude-proj'
+        claude_dir = self.root / 'claude-proj'
         Transcript(self.vault).records('SessionStart', 'knowledge/concepts/a.md').write(claude_dir / 's.jsonl')
         baseline = usage.build(self.vault, projects_dir=claude_dir)
         self.assertNotIn('hermes', baseline)
 
-        conn = self._create_db()
-        conn.execute(
-            "INSERT INTO sessions(id, source, started_at, cwd) VALUES ('tg-2', 'telegram', ?, ?)",
-            (time.time() - 10, str(self.vault)),
-        )
-        conn.execute(
-            "INSERT INTO messages(session_id, role, content, timestamp, api_content) VALUES ('tg-2', 'user', 'hi', ?, ?)",
-            (time.time() - 5, 'hi\n\n' + JSON_PREFIX + json.dumps({'records': [{'id': 'r0', 'source': f'knowledge/concepts/{SECRET}.md', 'text': 'x'}]})),
-        )
-        conn.commit()
+        conn = self.database(wal=False)
+        body = json.dumps({'records': [{'id': 'r0', 'source': f'knowledge/concepts/{SECRET}.md', 'text': 'x'}]})
+        self.session(conn, 'tg-2', 'telegram', str(self.vault), context=JSON_PREFIX + body)
         conn.close()
-
-        script = ROOT / 'scripts/evaluate_v3_usage.py'
-        env = inherited_env(PYTHONIOENCODING='utf-8')
-        res_json = subprocess.run(
-            [sys.executable, str(script), '--vault', str(self.vault), '--projects-dir', str(claude_dir), '--hermes-db', str(self.db_path)],
-            cwd=self.tmp.name, env=env, capture_output=True, timeout=60,
-        )
-        self.assertEqual(res_json.returncode, 0, res_json.stderr.decode('utf-8', 'replace'))
-        out_json = res_json.stdout.decode('utf-8')
-        self.assertNotIn(SECRET, out_json)
-        parsed = json.loads(out_json)
+        flags = ('--projects-dir', claude_dir, '--hermes-db', self.db_path)
+        output, human = self.cli(*flags, runner=run_python), self.cli(*flags, '--human')
+        parsed = json.loads(output)
         self.assertEqual(parsed['main'], baseline['main'])
-        self.assertEqual(parsed['hermes']['status'], 'ok')
-
-        res_human = subprocess.run(
-            [sys.executable, str(script), '--vault', str(self.vault), '--projects-dir', str(claude_dir), '--hermes-db', str(self.db_path), '--human'],
-            cwd=self.tmp.name, env=env, capture_output=True, timeout=60,
-        )
-        self.assertEqual(res_human.returncode, 0, res_human.stderr.decode('utf-8', 'replace'))
-        self.assertIn('Hermes', res_human.stdout.decode('utf-8'))
-        self.assertNotIn(SECRET, res_human.stdout.decode('utf-8'))
-
-    # Maintainer review of #1458: a WAL database, sessions of other vaults, raw source values.
-
-    def _wal_db(self):
-        hermes = Path(self.tmp.name) / 'hermes-home'
-        hermes.mkdir(exist_ok=True)
-        self.db_path = hermes / 'state.db'
-        conn = self._create_db()
-        conn.execute('PRAGMA journal_mode=WAL')
-        return hermes, conn
-
-    def _session(self, conn, session_id, source, cwd, parent=None):
-        now = time.time()
-        conn.execute('INSERT INTO sessions(id, source, parent_session_id, started_at, ended_at, cwd) '
-                     'VALUES (?, ?, ?, ?, ?, ?)', (session_id, source, parent, now - 60, now - 10, cwd))
-        conn.execute("INSERT INTO messages(session_id, role, content, timestamp, api_content) "
-                     "VALUES (?, 'user', 'merhaba', ?, ?)",
-                     (session_id, now - 50, 'merhaba\n\n' + COMPANION_HEADER
-                      + '\n[Related source: knowledge/concepts/acilan.md]\nozet\n'))
+        self.assertEqual((parsed['hermes']['status'], parsed['hermes']['sessions']), ('ok', 1))
+        self.assertIn('Hermes', human)
+        self.assertNotIn(SECRET, output + human)
 
     def test_hermes_wal_database_is_read_through_a_copy_and_gains_no_side_file(self):
-        hermes, conn = self._wal_db()
-        self._session(conn, 'cli-1', 'cli', str(self.vault))
-        conn.commit()
+        conn = self.database()
+        self.session(conn, 'cli-1', cwd=str(self.vault))
         conn.close()
-        self.assertEqual(sorted(p.name for p in hermes.iterdir()), ['state.db'])
-        before = snapshot(hermes)
-        report = usage.build(self.vault, projects_dir=Path(self.tmp.name) / 'no-claude', hermes_db=self.db_path)
-        self.assertEqual(report['hermes']['sessions'], 1)
-        # PR head: mode=ro still created state.db-shm and state.db-wal beside the database.
-        self.assertEqual(snapshot(hermes), before)
+        self.assertEqual(self.files(), ['state.db'])
+        before = snapshot(self.hermes)
+        self.assertEqual(self.build()['sessions'], 1)
+        # Opening it read-only in place would create state.db-shm and state.db-wal beside it.
+        self.assertEqual(snapshot(self.hermes), before)
 
         # A running Hermes keeps new rows in the WAL: the copy reads them, nothing is added.
-        live = sqlite3.connect(self.db_path)
+        live = sqlite3.connect(self.db_path, isolation_level=None)
+        self.addCleanup(live.close)
         live.execute('PRAGMA wal_autocheckpoint=0')
-        self._session(live, 'cli-2', 'cli', str(self.vault))
-        live.commit()
-        names = sorted(p.name for p in hermes.iterdir())
-        report = usage.build(self.vault, projects_dir=Path(self.tmp.name) / 'no-claude', hermes_db=self.db_path)
-        live.close()
-        self.assertEqual(report['hermes']['sessions'], 2)
-        self.assertEqual(names, ['state.db', 'state.db-shm', 'state.db-wal'])
+        self.session(live, 'cli-2', cwd=str(self.vault))
+        self.assertEqual(self.build()['sessions'], 2)
+        self.assertEqual(self.files(), ['state.db', 'state.db-shm', 'state.db-wal'])
 
     def test_hermes_counts_only_this_vaults_sessions_and_known_sources(self):
-        base = Path(self.tmp.name)
-        other = base / 'Baska Kasa'
+        other, state = self.root / 'Baska Kasa', self.root / 'state'
         other.mkdir()
-        state = base / 'state'
         state.mkdir()
         (self.vault / '.beyin-runtime.json').write_text(json.dumps({'state': str(state.resolve()), 'schema': 1}),
                                                        encoding='utf-8')
-        served = hashlib.sha256('tg-served'.encode()).hexdigest()
+        served = hashlib.sha256(b'tg-served').hexdigest()
         (state / 'hermes-turns.json').write_text(json.dumps({'schema': 2, 'sessions': {
             served: {'turns': 3, 'platform': 'telegram', 'at': time.time() - 30}}}), encoding='utf-8')
-        _, conn = self._wal_db()
-        self._session(conn, 'cli-own', 'cli', str(self.vault / 'knowledge'))
-        self._session(conn, 'cli-other', 'cli', str(other))
-        self._session(conn, 'cli-prefix', 'cli', str(self.vault) + '-kopya')
-        self._session(conn, 'tg-served', 'telegram', None)
-        self._session(conn, 'tg-child', 'telegram', None, parent='tg-served')
-        self._session(conn, 'tg-foreign', 'telegram', None)
-        self._session(conn, 'raw-source', 'telegram:chat=4815162342 ' + str(other), str(self.vault))
-        conn.commit()
+        conn = self.database()
+        self.session(conn, 'cli-own', 'cli', str(self.vault / 'knowledge'))
+        self.session(conn, 'cli-other', 'cli', str(other))
+        self.session(conn, 'cli-prefix', 'cli', str(self.vault) + '-kopya')
+        self.session(conn, 'tg-served', 'telegram')
+        self.session(conn, 'tg-child', 'telegram', parent='tg-served')
+        self.session(conn, 'tg-foreign', 'telegram')
+        self.session(conn, 'raw-source', 'telegram:chat=4815162342 ' + str(other), str(self.vault))
         conn.close()
-        report = usage.build(self.vault, projects_dir=base / 'no-claude', hermes_db=self.db_path)
-        hermes = report['hermes']
-        self.assertEqual(hermes['sessions'], 4, hermes)
-        self.assertEqual(hermes['sessions_outside_vault'], 3)
+        hermes = self.build()
+        self.assertEqual((hermes['sessions'], hermes['sessions_outside_vault']), (4, 3), hermes)
         self.assertEqual(hermes['sources'], {'cli': 1, 'other': 1, 'telegram': 2})
         self.assertEqual((hermes['main']['transcripts'], hermes['subagent']['transcripts']), (3, 1))
-        dumped = json.dumps(report, ensure_ascii=False)
+        dumped = json.dumps(hermes, ensure_ascii=False)
         for private in ('4815162342', 'Baska Kasa', 'tg-foreign', 'cli-other'):
             self.assertNotIn(private, dumped)
 
-    # Second review of #1458: snapshot consistency, size cap, canonical membership, precedence.
-
-    def _build(self, names=False):
-        return usage.build(self.vault, projects_dir=Path(self.tmp.name) / 'no-claude', hermes_db=self.db_path,
-                           names=names)['hermes']
-
-    def _racing_open(self, live, times, tag):
+    def racing_open(self, live, times, tag):
         """os.open that commits a new session in the live Hermes database while the report copies it."""
         real_open, calls = usage.os.open, []
 
         def racing(path, flags, *args, **kwargs):
             if str(path) == str(self.db_path) and len(calls) < times:
                 calls.append(path)
-                self._session(live, f'during-copy-{tag}-{len(calls)}', 'cli', str(self.vault))
-                live.commit()
+                self.session(live, f'during-copy-{tag}-{len(calls)}', cwd=str(self.vault))
                 live.execute('PRAGMA wal_checkpoint(TRUNCATE)')
             return real_open(path, flags, *args, **kwargs)
         return mock_patch.object(usage.os, 'open', racing)
 
     def test_hermes_copy_taken_while_hermes_writes_is_retried_then_reported_unavailable(self):
-        hermes, live = self._wal_db()
+        live = self.database()
         live.execute('PRAGMA wal_autocheckpoint=0')
-        self._session(live, 'cli-1', 'cli', str(self.vault))
-        live.commit()
-        self.addCleanup(live.close)
-        with self._racing_open(live, 1, 'once'):
-            once = self._build()
-        # PR head took the copy as it was: one write between WAL and main file went unnoticed.
+        self.session(live, 'cli-1', cwd=str(self.vault))
+        with self.racing_open(live, 1, 'once'):
+            once = self.build()
         self.assertEqual((once['status'], once['sessions']), ('ok', 2), once)
-        with self._racing_open(live, 1000, 'always'):
-            always = self._build()
+        with self.racing_open(live, 1000, 'always'):
+            always = self.build()
         self.assertEqual((always['status'], always['reason']), ('unavailable', 'unstable_snapshot'))
         self.assertNotIn('main', always)
-        self.assertEqual(sorted(p.name for p in hermes.iterdir()), ['state.db', 'state.db-shm', 'state.db-wal'])
+        self.assertEqual(self.files(), ['state.db', 'state.db-shm', 'state.db-wal'])
 
     def test_hermes_database_over_the_copy_cap_is_skipped(self):
-        _, conn = self._wal_db()
-        self._session(conn, 'cli-1', 'cli', str(self.vault))
-        conn.commit()
+        conn = self.database()
+        self.session(conn, 'cli-1', cwd=str(self.vault))
         conn.close()
-        size = self.db_path.stat().st_size
-        with mock_patch.object(usage, 'HERMES_COPY_MAX_BYTES', size - 1, create=True):
-            skipped = self._build()
+        with mock_patch.object(usage, 'HERMES_COPY_MAX_BYTES', self.db_path.stat().st_size - 1):
+            skipped = self.build()
         self.assertEqual((skipped['status'], skipped['reason']), ('skipped', 'too_large'))
         self.assertNotIn('main', skipped)
-        self.assertEqual(self._build()['status'], 'ok')
+        self.assertEqual(self.build()['status'], 'ok')
 
     def test_hermes_membership_is_canonical_containment(self):
-        base = Path(self.tmp.name)
-        outside = base / 'disarisi'
+        outside = self.root / 'disarisi'
         (outside / 'alt').mkdir(parents=True)
-        _, conn = self._wal_db()
         cases = {'vault-root': (str(self.vault), True), 'vault-child': (str(self.vault / 'knowledge'), True),
                  'relative': ('knowledge', False), 'missing': (str(self.vault / 'yok'), False),
                  'prefix': (str(self.vault) + '-kopya', False)}
@@ -746,68 +642,86 @@ class HermesUsageReport(unittest.TestCase):
         if case_sensitive:
             upper.mkdir()  # a different folder whose name differs only by case
         cases['case-variant'] = (str(upper), not case_sensitive)
+        conn = self.database()
         for session_id, (cwd, _) in cases.items():
-            self._session(conn, session_id, 'cli', cwd)
-        conn.commit()
+            self.session(conn, session_id, cwd=cwd)
         conn.close()
         expected = {sid for sid, (_, inside) in cases.items() if inside}
-        hermes = self._build()
-        # PR head: relative, missing and symlinked cwds counted as inside by spelling.
+        hermes = self.build()
         self.assertEqual((hermes['sessions'], hermes['sessions_outside_vault']),
                          (len(expected), len(cases) - len(expected)), cases)
         rows = [{'id': sid, 'cwd': cwd, 'parent_session_id': None} for sid, (cwd, _) in cases.items()]
         self.assertEqual(usage._hermes_in_vault(rows, self.vault, set()), expected)
 
     def test_hermes_membership_precedence_own_cwd_then_served_then_parent(self):
-        other = Path(self.tmp.name) / 'Baska Kasa'
+        other = self.root / 'Baska Kasa'
         other.mkdir()
         served = {hashlib.sha256(b'served').hexdigest(), hashlib.sha256(b'served-child-elsewhere').hexdigest()}
         rows = [
-            {'id': 'served', 'cwd': None, 'parent_session_id': None},
-            {'id': 'foreign', 'cwd': None, 'parent_session_id': None},
-            # 1. own cwd decides, whatever the parent or the served record says
-            {'id': 'child-in-other-vault', 'cwd': str(other), 'parent_session_id': 'served'},
-            {'id': 'served-child-elsewhere', 'cwd': str(other), 'parent_session_id': 'served'},
-            {'id': 'child-in-vault', 'cwd': str(self.vault), 'parent_session_id': 'foreign'},
-            # 3. no own evidence: the parent's membership, through several levels
-            {'id': 'child-of-served', 'cwd': '', 'parent_session_id': 'served'},
-            {'id': 'grandchild', 'cwd': None, 'parent_session_id': 'child-of-served'},
-            {'id': 'child-of-foreign', 'cwd': None, 'parent_session_id': 'foreign'},
-            # 4. no evidence at all, including a parent cycle and a missing parent
-            {'id': 'cycle-a', 'cwd': None, 'parent_session_id': 'cycle-b'},
-            {'id': 'cycle-b', 'cwd': None, 'parent_session_id': 'cycle-a'},
-            {'id': 'orphan', 'cwd': None, 'parent_session_id': 'gone'},
+            ('served', None, None),
+            ('foreign', None, None),
+            # The own folder decides, whatever the parent or the served record says.
+            ('child-in-other-vault', str(other), 'served'),
+            ('served-child-elsewhere', str(other), 'served'),
+            ('child-in-vault', str(self.vault), 'foreign'),
+            # Without one: the parent's membership, through several levels.
+            ('child-of-served', '', 'served'),
+            ('grandchild', None, 'child-of-served'),
+            ('child-of-foreign', None, 'foreign'),
+            # No evidence at all, including a parent cycle and a missing parent.
+            ('cycle-a', None, 'cycle-b'),
+            ('cycle-b', None, 'cycle-a'),
+            ('orphan', None, 'gone'),
         ]
+        rows = [{'id': sid, 'cwd': cwd, 'parent_session_id': parent} for sid, cwd, parent in rows]
         self.assertEqual(usage._hermes_in_vault(rows, self.vault, served),
                          {'served', 'child-in-vault', 'child-of-served', 'grandchild'})
 
     def test_hermes_session_outside_the_vault_adds_no_names_or_counts(self):
-        other = Path(self.tmp.name) / 'Baska Kasa'
+        other = self.root / 'Baska Kasa'
         other.mkdir()
-        _, conn = self._wal_db()
-        self._session(conn, 'own', 'cli', str(self.vault))
-        conn.commit()
-        conn.close()
-        alone = self._build(names=True)
-        conn = sqlite3.connect(self.db_path)
-        now = time.time()
-        conn.execute('INSERT INTO sessions(id, source, started_at, ended_at, cwd) VALUES (?, ?, ?, ?, ?)',
-                     ('foreign', 'cli', now - 60, now - 10, str(other)))
-        conn.execute("INSERT INTO messages(session_id, role, content, timestamp, api_content) "
-                     "VALUES ('foreign', 'user', 'x', ?, ?)",
-                     (now - 50, 'x\n\n' + COMPANION_HEADER + '\n[Related source: knowledge/concepts/DISARI_ONERI.md]\nozet\n'))
-        calls = json.dumps([{'id': 'c1', 'type': 'function', 'function': {'name': 'read_file', 'arguments': json.dumps(
-            {'path': str(self.vault / 'knowledge/concepts/DISARI_OKUMA.md')})}}])
-        conn.execute("INSERT INTO messages(session_id, role, content, tool_calls, timestamp) "
-                     "VALUES ('foreign', 'assistant', '', ?, ?)", (calls, now - 40))
-        conn.commit()
-        conn.close()
-        with_foreign = self._build(names=True)
+        conn = self.database()
+        self.session(conn, 'own', cwd=str(self.vault))
+        alone = self.build(names=True)
+        self.session(conn, 'foreign', cwd=str(other), context=related('DISARI_ONERI.md'))
+        self.message(conn, 'foreign', 'assistant', calls=tool_calls(
+            ('read_file', {'path': self.note('knowledge/concepts/DISARI_OKUMA.md')})))
+        with_foreign = self.build(names=True)
         self.assertEqual(with_foreign['sessions_outside_vault'], 1)
         for scope in ('main', 'subagent'):
             self.assertEqual(with_foreign[scope], alone[scope])
-        dumped = json.dumps(with_foreign, ensure_ascii=False)
-        self.assertNotIn('DISARI_', dumped)
+        self.assertNotIn('DISARI_', json.dumps(with_foreign, ensure_ascii=False))
+
+
+class UsagePanelStoreTest(VaultCase):
+    """extras/kullanim-paneli/usage.py"""
+
+    def test_the_store_keeps_the_version_that_3_38_reads(self):
+        # An older panel drops the sessions, tools and hooks of a store with a newer version, also those whose
+        # transcripts are gone. A change that needs a new version must be worth that.
+        with contextlib.closing(panel.connect(self.root / 'state')) as con:
+            self.assertEqual(con.execute("SELECT value FROM meta WHERE key='schema'").fetchone()[0], '2')
+
+    def test_a_summary_reads_the_slow_request_view_once(self):
+        state, day = self.root / 'state', '2026-12-10'
+        with contextlib.closing(panel.connect(state)) as con, con:
+            con.execute('INSERT INTO sessions VALUES(?, ?, ?, ?)',
+                        ('s1', 'proj', day + 'T10:00:00Z', day + 'T12:00:00Z'))
+            con.executemany('INSERT INTO requests VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', [
+                ('/f/s1.jsonl', f'k{i}', f'{day}T10:{i:02d}:00Z', day, 's1', 'proj', 'm1', None, i // 10, i + 1,
+                 100, 50, 0, 0, 1000) for i in range(60)])
+        statements, connect = [], panel.connect
+
+        def traced(state):
+            con = connect(state)
+            con.set_trace_callback(statements.append)
+            return con
+
+        with mock_patch.object(panel, 'connect', traced):
+            found = panel.summary(state, days=30, now=1796900000)
+        self.assertEqual(found['toplam']['istek'], 60)
+        self.assertTrue(statements)
+        self.assertLessEqual(len([sql for sql in statements if 'from ureq' in sql.lower()]), 1)
 
 
 if __name__ == '__main__':
