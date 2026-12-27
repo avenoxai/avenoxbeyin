@@ -1153,6 +1153,46 @@ class NoteEditTest(unittest.TestCase):
                 self.engine.note_edit(request)
         self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
 
+    def test_invalid_frontmatter_is_rejected_before_writing_or_consuming_idempotency(self):
+        orig = b'---\ntitle: Alpha\nproject: alpha\nvisibility: internal\n---\nImportant decisions.\n'
+        path = self.write('notes/alpha.md', orig)
+        self.engine.sync()
+        sha = self.engine.note_read('notes/alpha.md')['sha256']
+        with self.assertRaises(ValueError):
+            self.engine.note_edit({
+                'source': 'notes/alpha.md', 'expected_sha256': sha,
+                'edits': [{'old': 'visibility: internal', 'new': 'visibility: team'}],
+                'idempotency_key': 'bad-vis-1',
+            })
+        with self.assertRaises(ValueError):
+            self.engine.note_edit({
+                'source': 'notes/alpha.md', 'expected_sha256': sha,
+                'edits': [{'old': 'project: alpha', 'new': 'project: 2026'}],
+            })
+        with self.assertRaises(ValueError):
+            self.engine.note_edit({
+                'source': 'notes/gamma.md', 'expected_sha256': None,
+                'content': '---\ntitle: Gamma\nfacts:\n  - a\n  - b\n---\nBody.\n',
+            })
+        self.assertEqual(path.read_bytes(), orig)
+        self.assertFalse((self.vault / 'notes/gamma.md').exists())
+        with self.engine.store._connect() as db:
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM markdown_sources WHERE source='notes/alpha.md'").fetchone()[0], 1)
+        # Rejected edit must not consume its idempotency key.
+        edited = self.engine.note_edit({
+            'source': 'notes/alpha.md', 'expected_sha256': sha,
+            'edits': [{'old': 'visibility: internal', 'new': 'visibility: private'}],
+            'idempotency_key': 'bad-vis-1',
+        })
+        self.assertEqual(edited['status'], 'written')
+        # Scalar string alias normalized to a list by sync remains accepted.
+        aliased = self.engine.note_edit({
+            'source': 'notes/alias.md', 'expected_sha256': None,
+            'content': '---\ntitle: Alias\naliases: Ali\n---\nBody.\n',
+        })
+        self.assertEqual(aliased['status'], 'written')
+
     def test_managed_configuration_hidden_outside_and_device_paths_rejected(self):
         cases = ['tasks/a.md', 'TASKS/a.md', 'receipts/a.md', 'daily/v3/a.md',
                  'knowledge/v3/outcomes.md', 'AGENTS.md', 'nested/CLAUDE.md', 'SKILL.md',
