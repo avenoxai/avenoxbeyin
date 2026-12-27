@@ -197,7 +197,7 @@ def _query_terms(query, ignored, loose=False):
 
     loose: somebody asked for a search, so a single letter, a short number and a particle count as well."""
     query = _clean_query_urls(query)
-    if empty_question(query):
+    if not loose and empty_question(query):
         return set(), {}
     if loose:
         terms = _explicit_query_tokens(strip_query_fillers(query)) - ignored
