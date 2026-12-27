@@ -185,6 +185,48 @@ class ShownCommandsTest(unittest.TestCase):
         self.assertIn('Deniz', record['text'])
         self.assertTrue(list((self.vault / 'receipts').glob('*.md')))
 
+    def test_index_selftest_finds_the_example_sentence(self):
+        self.install()
+        page = read('docs/v3/README.md')
+        note = self.vault / 'notes/Kopru.md'
+        note.parent.mkdir(exist_ok=True)
+        note.write_text('Köprü için mavi seçildi.\n', encoding='utf-8')
+        commands = next(lines for _, lines in split(page)[1] if any('--add-question' in line for line in lines))
+        for line in commands:
+            done = self.python(*shlex.split(line)[1:])
+            self.assertEqual(done.returncode, 0, (line, done.stderr))
+        result = json.loads(self.python('beyin.py', 'selftest', '--mode', 'context').stdout)
+        self.assertEqual((result['total'], result['passed']), (1, 1), result)
+
+    def test_project_example_uses_a_folder_created_by_provision(self):
+        self.install()
+        page = 'docs/v3/RUNTIME.md'
+        for step in ('workspace plan', 'workspace provision', 'lint --folder', 'moc --folder',
+                     'project-scope add', 'project-scope list'):
+            with self.subTest(step=step):
+                line = shown(page, step)
+                done = self.python(*shlex.split(line)[1:])
+                self.assertEqual(done.returncode, 0, (line, done.stderr))
+        self.assertEqual(json.loads(done.stdout)['folders']['projects/kariyer'], 'kariyer')
+
+    def test_markdown_task_and_receipt_can_be_followed_in_order(self):
+        self.install()
+        page = 'docs/v3/MARKDOWN.md'
+        lines = read(page).splitlines()
+        for step in ('task-create', 'task-update'):
+            line = shown(page, 'beyin.py ' + step)
+            command, end = line.split(' <<')
+            start = lines.index(line) + 1
+            body = '\n'.join(lines[start:lines.index(end.strip("'"), start)])
+            done = self.python(*shlex.split(command)[1:], input=body.encode())
+            self.assertEqual(done.returncode, 0, done.stderr)
+        task = json.loads(done.stdout)
+        line = shown(page, 'beyin.py receipt ')
+        receipt = self.python(*shlex.split(line)[1:])
+        self.assertEqual(receipt.returncode, 0, receipt.stderr)
+        recap = self.python(*shlex.split(shown(page, 'beyin.py recap'))[1:])
+        self.assertIn(task['source'], json.loads(recap.stdout)['items'][0]['refs'])
+
     def test_quickstart_checkpoint_after_forgetting_the_example_receipt(self):
         self.install()
         page = 'docs/v3/QUICKSTART.md'
@@ -225,6 +267,7 @@ class ShownCommandsTest(unittest.TestCase):
         for page, field, key, expected in (
             ('JEV', 'state_location', 'effective_state', str(self.base / 'state')),
             ('GLOBAL-BRIDGE', 'global_bridge_paths', 'status', 'ok'),
+            ('MULTI-MACHINE', 'hook_paths', 'status', 'ok'),
         ):
             with self.subTest(page=page):
                 line = next(line for line in read(f'docs/v3/{page}.md').splitlines()

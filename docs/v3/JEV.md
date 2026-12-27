@@ -1,6 +1,6 @@
 # İsteğe bağlı Jev danışmanı
 
-Jev, yerel aramanın bulduğu notları bir modele sorup ilgisizleri eleyen, ilgili olanları öne alan isteğe bağlı bir danışmandır. Hazır bir iddianın kaynağıyla uyuşup uyuşmadığına da bakabilir. **Varsayılan kapalıdır**; kurulum sormaz, sen açmadıkça hiçbir not dışarı gitmez.
+Jev, yerel aramanın bulduğu notları bir modele sorup ilgisizleri eleyen, ilgili olanları öne alan isteğe bağlı bir danışmandır. Hazır bir iddianın kaynağıyla uyuşup uyuşmadığına da bakabilir. **Varsayılan kapalıdır**; kurulum sormaz, sen açmadıkça Jev'e not gönderilmez.
 
 Jev not yazmaz, kayıt onaylamaz, proje veya gizlilik sınırını genişletmez. Yerel aramanın hiç bulmadığı bir notu da bulamaz. Hata verirse yerel sonuç kullanılır.
 
@@ -11,13 +11,13 @@ Jev not yazmaz, kayıt onaylamaz, proje veya gizlilik sınırını genişletmez.
 Komutları kasa klasöründe çalıştır. Windows'ta `python3` yerine `py -3` yaz.
 
 1. Anahtarı kendi kabuk ortamına koy. TypeSafe için değişken `TYPESAFE_API_KEY`; ötekiler [tabloda](#sağlayıcı-seçimi). Anahtarı sohbete, nota veya komuta yazma: `jev` komutu anahtar kabul etmez ve göstermez.
-2. Önce gölge modda dene, sonra aç:
+2. Önce gölge modda dene, sonra aç. Gölgede de veri gider ve ücret doğabilir:
 
 | Komut | Ne yapar |
 | --- | --- |
 | `python3 beyin.py jev shadow` | Puanlar kaydedilir, sonuç değişmez |
 | `python3 beyin.py jev status --human` | Mod, anahtar var mı, son 24 saat |
-| `python3 beyin.py jev on` | Puanlar sonuca uygulanır |
+| `python3 beyin.py jev on` | Ölçülmüş modellerde puanlar sonuca uygulanır |
 | `python3 beyin.py jev off` | Kapatır |
 
 | Mod | Ne olur |

@@ -42,7 +42,7 @@ Aşağıdaki `scripts/install_v3.py` komutlarını, indirip doğruladığın sü
 | `.beyin-preferences.json`, `.beyin-daily-layout.json`, `.beyin-exclusions.json`, `.beyin-parts.json`, `.beyin-projects.json`, `.beyin-workspaces.json` ve kökteki öbür `.beyin-*.json` ayarları | evet | Kasanın ortak ayarlarıdır. Hariç tutma seçimi öbür makinede sonraki kurulum veya sürüm güncellemesinde uygulanır; o zamana kadar `doctor` onu `pending_exclusions` alanında gösterir. `.beyin-runtime.json` bir ayar değildir, eşitlenmez. |
 | `knowledge/conversations/` | sen seç | Konuşma özetleridir, içerik taşır. |
 | `.presence/` | sen seç | Yalnız [paralel oturum bildirimi](PREFERENCES.md#paralel-oturum-bildirimi) açıksa oluşur. Oturum kimliğinin özeti, istemci adı, zaman ve rastgele cihaz kimliği taşır; istem metni taşımaz. |
-| `daily/v3/`, `knowledge/v3/` | hayır | Her makine receipt'lerden kendisi üretir. |
+| `daily/v3/`, `knowledge/v3/` | hayır | Her makine receipt'lerden kendisi üretir. `knowledge/v3/` içine kendin yazdığın `selftest.json` ve `query-aliases.json` da dışarıda kalır; onları ayrıca yedekle. |
 | Kurulum dosyaları | hayır | Bu makinenin yollarını ve sürümünü taşır. |
 | State klasörü | hayır | Kasanın dışındadır; SQLite indeksi eşitlenirse bozulabilir. |
 
@@ -177,8 +177,8 @@ Git ya `Your local changes` diyerek durur ya da kurulum dosyalarını siler.
    python3 scripts/install_v3.py --vault "KASA_YOLU" --state "BU_MAKİNENİN_STATE_YOLU"
    ```
 
-   Sonuçtaki `restored_deleted` geri yazılan dosyalardır. Kasada `python3 beyin.py doctor` çalıştır; `hook_paths`
-   `ok` olmalıdır.
+   Sonuçtaki `restored_deleted` geri yazılan dosyalardır. Kasada `python3 beyin.py doctor --json` çalıştır; `hook_paths`
+   altındaki `status` `ok` olmalıdır.
 
 Başka makinenin `.beyin-runtime.json` ya da `v3-install.json` dosyasını kopyalama.
 
@@ -366,7 +366,7 @@ hesapta ya da makinede `doctor` bunu `hook_paths: stale` olarak gösterir.
    ```
 
 3. Aynı komutu `--plan` olmadan çalıştır. Sonuçta `"status": "installed"` ve `rebound` görünür.
-4. Yeni klasörde `python3 beyin.py doctor` çalıştır; `hook_paths` `ok` olmalıdır.
+4. Yeni klasörde `python3 beyin.py doctor --json` çalıştır; `hook_paths` altındaki `status` `ok` olmalıdır.
 5. [Genel köprü](GLOBAL-BRIDGE.md#vaultun-yeri-değiştiğinde) kurduysan her istemci için `bridge --install` komutunu
    önceki seçimlerinle yeniden çalıştır. `hook_paths: ok` köprüyü kapsamaz.
 
@@ -402,7 +402,7 @@ bak.
 
 3. Mesajda `Unmanaged file conflict` ile başlayan her dosyayı, klasör düzenini koruyarak kasanın **dışına** taşı.
    Silme; kendi eklediğin satırlar yalnız orada kalır. `G\u00fcncelle` görünen ad `Güncelle`dir.
-4. Komutu `--plan` olmadan çalıştır, sonra kasada `python3 beyin.py doctor` ile `hook_paths: ok` gör.
+4. Komutu `--plan` olmadan çalıştır, sonra kasada `python3 beyin.py doctor --json` çıktısında `hook_paths` altındaki `status` değerinin `ok` olduğuna bak.
 5. Kendi satırlarını geri ekle. Bir skill'e eklediğin metnin yeri `.agents/skills-local/SKILL_ADI.md` dosyasıdır.
 
 Başka cihazdan gelen kasada `beyin.py update` çalıştırma; doğruladığın paketin kurucusunu kullan.

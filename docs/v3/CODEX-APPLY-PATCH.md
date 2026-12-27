@@ -88,10 +88,3 @@ Aynı gün Linux'ta `-s read-only` ile yapılan karşılaştırmada fark 0.163.0
 Windows'taki açığın nedeni budur; Windows'un kendisinde ölçüm yapılmadı.
 
 En düşük desteklenen sürüm `CODEX_MIN_VERSION` ile 0.155.1'dir.
-
-## Kaynaklar
-
-- [Codex izin profilleri](https://learn.chatgpt.com/docs/permissions)
-- [Codex Windows sandbox](https://learn.chatgpt.com/docs/windows/windows-sandbox)
-- [`apply_patch` işleyicisi, 0.163.0](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/core/src/tools/handlers/apply_patch.rs)
-- [Profil ve eski sandbox önceliği, 0.163.0](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/core/src/config/mod.rs)
