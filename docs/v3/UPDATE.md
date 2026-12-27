@@ -37,7 +37,7 @@ python3 beyin.py update --package "/indirilen/beyin-v3-X.Y.Z.zip"
 
 - Sonuçta "Güncelleme sonrası adımlar" varsa onları uygula.
 - 3.39.0 ya da daha eski bir sürümden geldiysen ve kasan büyükse bir kez `python3 beyin.py sync --passages` çalıştır. Çalıştırmazsan arama dizini arkada kurulurken ilk birkaç mesaj notsuz kalabilir.
-- Kullandığın eklentileri (`extras`) depodan yeniden al, `update` onları yenilemez.
+- Kullandığın eklentileri (`extras`) depodan yeniden al, `update` onları yenilemez. Beceri olarak içe aktardığını önce kaldır, sonra yenisini içe aktar: `skill-import` var olan adın üstüne yazmaz ([nasıl yapılır](DIS-PARCALAR.md#karar-vermeden-önce)).
 - `trust_review_required: true` ise kanca tanımları değişmiştir. `trust_review_files` hangileri olduğunu söyler: `.codex/hooks.json` için Codex'te `/hooks`, `.kiro/hooks/beyin-v3.json` için Kiro Agent Hooks paneli veya CLI `/hooks`, `.agents/hooks.json` için Antigravity klasör güveni, `.claude/settings.local.json` için Claude Code'da yeni oturum. Beyin güven kaydını senin yerine yazmaz.
 - Hermes kullanıyorsan gateway'i veya Desktop arka ucunu yeniden başlat ([Hermes adımları](HERMES.md#güncellemeden-sonra-yerel-oturumlar-ve-kanallar)).
 
