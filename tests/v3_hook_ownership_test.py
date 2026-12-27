@@ -151,11 +151,12 @@ class OwnershipTest(unittest.TestCase):
                     'hooks/claude': 'replaced', 'jobs/receipt-gate': 'off', 'seed/companion': companion}}).encode())
                 self.cli(repeated=False)  # every run writes the whole block again
                 block = (self.vault / 'AGENTS.md').read_text(encoding='utf-8')
+                self.assertNotIn('receipt gönder', block)
                 self.assertNotIn('receipt last', block)
                 self.assertIn("skill'lerdeki Beyin receipt adımlarını atla", block)
         self.parts.unlink()
         self.cli()
-        self.assertIn('source-linked receipt last', (self.vault / 'AGENTS.md').read_text(encoding='utf-8'))
+        self.assertIn('the source-linked receipt last', (self.vault / 'AGENTS.md').read_text(encoding='utf-8'))
 
     def test_held_and_independent(self):
         self.switches('future', 'on')

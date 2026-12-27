@@ -496,10 +496,12 @@ Claude Code arka planda çalışan bir alt ajanı ya da iş akışını beklerke
 | Yalnız bu oturumda | Mesajına `[kaydetme]` yaz |
 | Hep kapalı | `BEYIN_V3_NO_RECEIPT_REMINDER=1` ortam değişkeni |
 | Bu kasada kapalı | [`.beyin-parts.json`](PARTS.md#receipt-kapısını-devretmek) içinde `jobs/receipt-gate` |
-| Durdurma, sonraki mesajımda söyle (kasada, yalnız Claude Code) | `BEYIN_V3_RECEIPT_REMINDER=context` |
+| Receipt ve [bağlam doluluğu](#bağlam-doluluğu-hatırlatması) uyarılarını sonraki mesajıma ertele (kasada, yalnız Claude Code) | `BEYIN_V3_RECEIPT_REMINDER=context` |
 | Aynısını kasa dışında | [Köprüde ertelenmiş hatırlatma](GLOBAL-BRIDGE.md#ertelenmiş-hatırlatma-isteğe-bağlı) |
 
 Manuel profilde (`auto_sync` kapalı) hatırlatma yoktur. Ertelenen uyarı başka oturuma taşınmaz.
+
+`--context-fill on` ile ertelemeyi birlikte seçersen doluluk uyarısı Stop kancasını engellemez. Uyarı aynı oturumdaki bir sonraki mesajında bir kez gelir. Arada bağlam sıkıştırılırsa bu uyarı silinir. Uyarı kaydedilemezse Stop kancası eskisi gibi `block` döndürür.
 
 **Receipt'in sayılması için** hatırlatmadaki `session` değeri verilmelidir: `python3 beyin.py receipt --harness claude --session DEĞER --event-id ... --summary ... --ref ...`. JSON dosyasında aynı değer `session` alanına yazılır. Antigravity'nin kendi kabuğunda `--session` gerekmez.
 
