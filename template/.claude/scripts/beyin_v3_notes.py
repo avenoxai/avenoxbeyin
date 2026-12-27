@@ -316,26 +316,6 @@ def _human(text):
     return metadata
 
 
-def _validate_indexable(engine, source, text):
-    """Reject metadata sync would refuse before replacing the source file or journaling idempotency."""
-    from beyin_v3 import _json
-    from beyin_v3_sync import SyncEngine, _hash, parse
-    fields, body = parse(text)
-    SyncEngine._check_text_fields(text, fields)
-    record = dict(fields, source=source, text=body)
-    record.setdefault('id', 'md-' + _hash(source)[:24])
-    if record.get('kind') is None:
-        record['kind'] = 'note'
-    if isinstance(record.get('aliases'), str):
-        record['aliases'] = [record['aliases']]
-    record = engine.store._validate(record, _written=False)
-    try:
-        _json(record).encode('utf-8')
-    except UnicodeEncodeError:
-        raise ValueError('frontmatter holds a lone surrogate escape (such as \\ud800); '
-                         'write the intended character instead') from None
-
-
 def _refuse_tracked_view(engine, source):
     # The projection tables still identify a generated view if its header was removed.
     with engine.store._connect() as db:
@@ -1014,13 +994,15 @@ def _apply(engine, request, committed, finalize=None):
         if engine._protect(text)[1] or _header_secret(engine, before, fields):
             engine._refuse_or(text, text, 1)  # outside the vault: with that refusal's own words
             raise ValueError('secret_filter rejected note-edit content; remove secrets before retrying')
-        if not _index_excluded(engine, source):
-            _validate_indexable(engine, source, text)
-            if fields.get('id') != before.get('id') and hasattr(engine, '_refuse_id_in_use'):
-                record_id = fields.get('id')
-                if isinstance(record_id, str):
-                    with engine.store._connect() as db:
-                        engine._refuse_id_in_use(db, source, record_id)
+        if fields != before and not _index_excluded(engine, source):
+            # As in note-create: a header sync refuses would leave the note out of the index and use the key up.
+            # A header that was already so does not stop an edit of the text below it.
+            engine._check_text_fields(text, fields)
+            engine.store._validate({'id': 'md-' + _hash(source)[:24], **fields, 'text': text}, _written=False)
+            record_id = fields.get('id')
+            if record_id != before.get('id') and isinstance(record_id, str) and hasattr(engine, '_refuse_id_in_use'):
+                with engine.store._connect() as db:
+                    engine._refuse_id_in_use(db, source, record_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         path = source_path(engine, source)
         with staged_note(path, updated, expected_exists=raw is not None) as publish:

@@ -18,7 +18,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 from beyin_v3_sync import SyncEngine
-from beyin_v3_notes import LOCAL_DIRECTORY, NoteConflict, Utf8InputError, _source_name, locked
+from beyin_v3_notes import LOCAL_DIRECTORY, NoteConflict, NotePartialWrite, Utf8InputError, _source_name, locked
 from v3_package_helpers import ScratchDirectory, inherited_env, run_installer
 
 SPEC = importlib.util.spec_from_file_location('note_cli', ROOT / 'scripts/beyin_v3.py')
@@ -1192,6 +1192,14 @@ class NoteEditTest(unittest.TestCase):
             'content': '---\ntitle: Alias\naliases: Ali\n---\nBody.\n',
         })
         self.assertEqual(aliased['status'], 'written')
+        # The person's own header may be refused already: the text below it is still written, as before.
+        old = self.write('notes/eski.md', b'---\nproject: 2026\n---\nBir.\n')
+        with self.assertRaises(NotePartialWrite):
+            self.engine.note_edit({
+                'source': 'notes/eski.md', 'expected_sha256': self.engine.note_read('notes/eski.md')['sha256'],
+                'edits': [{'old': 'Bir.', 'new': 'Iki.'}],
+            })
+        self.assertEqual(old.read_bytes(), b'---\nproject: 2026\n---\nIki.\n')
 
     def test_managed_configuration_hidden_outside_and_device_paths_rejected(self):
         cases = ['tasks/a.md', 'TASKS/a.md', 'receipts/a.md', 'daily/v3/a.md',
