@@ -250,6 +250,8 @@ class ClientTests(unittest.TestCase):
         self.assertIn('quantized_probability',result['diagnostics']);self.assertEqual(result['scores'],{'one':.63})
         cached=j.evaluate(self.vault,'q',self.cards,transport=response)
         self.assertTrue(cached['cache_hit']);self.assertEqual(cached['quantized_probability_count'],1)
+        rounded=self.choice(probabilities=dict(supports=.93,contradicts=.03,says_nothing=.03))
+        self.assertEqual([self.answer_client(rounded)['cache_hit'] for _ in range(2)],[False,True])
         self.config(provider='typesafe')
         self.assertTrue(j.evaluate(self.vault,'q',self.cards,transport=response)['degraded'])
 

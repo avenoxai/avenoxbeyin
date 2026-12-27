@@ -9,6 +9,7 @@ sha256 changes and the note is delivered again.
 The latest receipt block that a turn appends after its records is a session fact as well: `receipt`
 is the sha256 of the receipt text last delivered, so the same receipt is said once per session and
 again only when a new receipt (or an edited one) changes that text, or after the ledger is cleared.
+Claude Code and Codex get it once without the toggle too (receipt_once).
 The receipt coverage notice (`Prior checkpoints may lack structured receipts ...`) is also tracked
 under `notice`, independently of the `context-dedupe` toggle (#960): the session hears it once and
 not again on later turns even when its count changes, until the ledger is cleared on compaction or
@@ -124,6 +125,12 @@ def is_enabled(state):
     """Convenience predicate for hook fastpath."""
     enabled, _ = read_settings(state)
     return enabled
+
+
+def receipt_once(state, harness):
+    """The receipt stands in the opening of these clients: a rewind keeps that, a compaction repeats it. A note
+    is different, no hook says that a rewind took it out of the conversation, so notes need the toggle."""
+    return is_enabled(state) or harness in ('claude', 'codex') and not os.path.lexists(Path(state) / SETTINGS_FILE)
 
 
 def _window(record):
@@ -302,7 +309,7 @@ def _without(context, duplicates):
 
 def receipt_delivered(state, harness, session, receipt, now=None):
     """True only if this exact receipt text was already delivered in the session. Fail open: False."""
-    if not isinstance(receipt, str) or not receipt or not is_enabled(state):
+    if not isinstance(receipt, str) or not receipt or not receipt_once(state, harness):
         return False
     path = _session_file(state, harness, session)
     if path is None:
@@ -333,12 +340,12 @@ def record_delivered(state, harness, session, records, now=None, receipt=None, n
     showed them, the receipt and notice keys. `passages` (passages_of) names the passages a
     delivered record may join, so each one it holds counts as given.
 
-    Records and receipts are recorded only when context-dedupe is enabled; session notices
-    are always recorded so they stay once-per-session even when dedupe is off (#960). Fail open.
+    Records are recorded only when context-dedupe is enabled, receipts as receipt_once says; session
+    notices always, so they stay once-per-session even when dedupe is off (#960). Fail open.
     """
     if not is_enabled(state):
-        records, receipt = [], None
-    receipt = receipt_key(receipt) if isinstance(receipt, str) and receipt else None
+        records = []
+    receipt = receipt_key(receipt) if isinstance(receipt, str) and receipt and receipt_once(state, harness) else None
     notice = receipt_key(notice) if isinstance(notice, str) and notice else None
     if not records and receipt is None and notice is None and not learning:
         return

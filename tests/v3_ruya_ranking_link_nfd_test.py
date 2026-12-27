@@ -16,7 +16,7 @@ import ranking  # noqa: E402
 
 class RuyaRankingLinkNfdTest(unittest.TestCase):
     def test_link_key_matches_nfc_wikilink_and_nfd_filename(self) -> None:
-        nfc_link = "[[kasa-Şule Öğle#Başlık|etiket]]"
+        nfc_link = "[[notlar/kasa-Şule Öğle#Başlık|etiket]]"
         nfd_path = unicodedata.normalize("NFD", "notlar/kasa-Şule Öğle.md")
         self.assertNotEqual(
             unicodedata.normalize("NFC", nfd_path),

@@ -923,10 +923,10 @@ def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
     lines = [
         (line, None if line.startswith(("  ", "\t")) else line_field_re.match(line.strip())) for line in block.splitlines()
     ]
-    plain_keys = {m.group(1).lower() for _, m in lines if m and not m.group(0).startswith(bullet)}
+    plain_keys = {_field_name(m.group(1)) for _, m in lines if m and not m.group(0).startswith(bullet)}
 
     for raw_line, m in lines:
-        key = m.group(1).lower() if m else ""
+        key = _field_name(m.group(1)) if m else ""
         # In a block with bullet-free fields, `- Proje: ...` under a list is an item of that list when the
         # field stands bullet-free elsewhere or belongs before the lists; any other `- field:` line is a field.
         # Where every field carries a bullet, only a field before the lists that was already given is an item.
@@ -939,7 +939,7 @@ def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
                 return None, "duplicate_field"
             current_key = key
             val = m.group(2).strip()
-            inline_hits = {hit.lower() for hit in inline_field_re.findall(val)}
+            inline_hits = {_field_name(hit) for hit in inline_field_re.findall(val)}
             if len(inline_hits) >= 2:
                 inline_field_lines.append(inline_hits)
             if key in ("ozet", "kararlar"):
@@ -984,7 +984,7 @@ def _parse_singleline_docs_block(block: str, *, spelled: bool = False) -> dict[s
             return None
         if spellings.issubset(NOTE_FIELDS):
             return None
-    keys = [_field_name(m.group(1)) if spelled else m.group(1).lower() for m in found]
+    keys = [_field_name(m.group(1)) for m in found]
     if len(keys) < 2 or len(set(keys)) != len(keys):
         return None
     parsed: dict[str, object] = {}
@@ -1008,7 +1008,7 @@ SPELLED_FIELD = re.compile(rf"([-*][ \t]+)?(\*\*)?({FIELD_SPELLINGS})(\*\*)?[ \t
 NEEDED_FIELDS = frozenset(NOTE_FIELDS[:5])
 
 
-def _field_name(spelled: str) -> str:
+def _field_name(spelled: str) -> str:  # `İlgili_not`.lower() keeps a combining dot
     return spelled.lower().replace("\u0307", "").translate(str.maketrans("ıüöş ", "iuos_", "\\"))
 
 
@@ -1041,7 +1041,7 @@ def _parse_spelled_lines(block: str) -> dict[str, object] | None:
     if names.count("tarih") > 1 and names.count("ozet") > 1:
         return None  # two notes in one block
     taken = {number for number, field in zip(fields, _in_place(names)) if field}
-    if all(found[number][3].lower() in NOTE_FIELDS and not found[number][2] for number in taken):
+    if all(re.fullmatch("|".join(NOTE_FIELDS), found[number][3], re.IGNORECASE) and not found[number][2] for number in taken):
         return None  # spelled as asked: refused above for its own reason
     for number, m in enumerate(found):
         if number in taken:
@@ -1070,8 +1070,6 @@ def _parse_block(block: str) -> tuple[dict[str, object] | None, str]:
     parsed, status = _parse_multiline_block(block)
     if status == "single_line":
         parsed = _parse_singleline_docs_block(block)
-    if parsed:  # `İlgili_not`.lower() keeps a combining dot
-        parsed = {key if _field_name(key) in parsed else _field_name(key): value for key, value in parsed.items()}
     return parsed, status
 
 

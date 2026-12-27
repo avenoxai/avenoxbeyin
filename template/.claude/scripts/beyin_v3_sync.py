@@ -2258,6 +2258,10 @@ class SyncEngine:
                 continue
             rel = 'receipts/' + name
             try:
+                row = known.get(name)
+                if (row and not full and 'links' not in row  # the rules for links can change, so those are parsed
+                        and self._scan_path(rel)[0].read_bytes() == render_receipt(row).encode('utf-8')):
+                    continue  # still what receipt() writes for this row
                 header = {}
                 event = self._receipt_event(rel, known.get(name, {}).get('summary'), header=header)
                 if effective_visibility(header) not in ('public', 'internal') or _untrusted(header):

@@ -2637,13 +2637,16 @@ def utf8_output():
                 pass  # the stream keeps its encoding; print_error still writes valid JSON
 
 
-def readable_json(value, *, separators=None):
+def readable_json(value, **layout):
     """JSON with real characters (#587). Characters a terminal acts on, hides or reorders (control
-    characters such as DEL and the C1 range, bidi and other format controls, line separators) and
-    lone surrogates stay escaped, as ensure_ascii wrote them."""
+    characters such as DEL and the C1 range, bidi and other format controls, line separators), lone
+    surrogates and what only looks like a plain space or letter (a no-break space, a letter with its mark
+    apart: note-edit compares exactly) stay escaped, as ensure_ascii wrote them."""
     import unicodedata
-    return "".join(json.dumps(ch)[1:-1] if unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp") else ch
-                   for ch in json.dumps(value, ensure_ascii=False, separators=separators))
+    text = json.dumps(value, ensure_ascii=False, **layout)
+    # A raw line break is the layout's own: inside a string JSON writes it as \n.
+    return text.translate({ord(ch): json.dumps(ch)[1:-1] for ch in set(text) - {"\n", " "}
+                           if unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp", "Zs") or "\u0300" <= ch <= "\u036f"})
 
 
 def writes_utf8(stream):
@@ -2820,7 +2823,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             sync.secret_policy = policy
         if writes_source(args) and write_log_client() is not None:
             sync.writes = []
-        store, exit_code, readable = None, 0, False
+        store, exit_code = None, 0
         if sync is not None:
             store = sync.store
             import beyin_v3 as engine
@@ -2895,7 +2898,6 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 return code
             else:
                 argument_parser.error("specify one of --install, --uninstall, or --print-config")
-            readable = True
         elif args.command == "ingest-server":
             import beyin_v3_ingest_server
             utf8_output()
@@ -3768,7 +3770,6 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 if args.show:
                     result = backfill.show(vault, state, args.session, args.projects_dir,
                                            1 if args.page is None else args.page)
-                    readable = True  # a digest is read by people and agents
                     if not return_result and hasattr(sys.stdout, "reconfigure"):
                         sys.stdout.reconfigure(encoding="utf-8")
                 elif args.skip:
@@ -4411,15 +4412,13 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
         if (args.command == "recap" and "daily_summary" in result or args.command == "journey") and args.human and not args.json:
             report = importlib.import_module("beyin_v3_" + args.command)
             report.write_human_output(report.format_human(result), stream=sys.stdout)
-        elif args.command == "context" and args.compact_json:
-            utf8_output()
-            separators = (",", ":")
-            print(readable_json(result, separators=separators) if writes_utf8(sys.stdout)
-                  else json.dumps(result, ensure_ascii=True, separators=separators))
-        elif args.command == "context" and args.list_mode:
-            print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))
         else:
-            print(json.dumps(result, ensure_ascii=not readable, indent=2))
+            compact = args.command == "context" and (args.compact_json or args.list_mode)
+            layout = {"separators": (",", ":")} if compact else {"indent": 2}
+            if compact and args.compact_json:
+                utf8_output()
+            # Agents read this, and "\u0131" costs six characters. Another encoding (a Windows pipe) gets plain ASCII.
+            print(readable_json(result, **layout) if writes_utf8(sys.stdout) else json.dumps(result, **layout))
         return exit_code
     except Exception as exc:
         if args.command == "sync" and type(exc) is sqlite3.DatabaseError and state is not None and damaged_index(state):

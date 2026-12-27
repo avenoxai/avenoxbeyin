@@ -106,6 +106,21 @@ class TestCorpus(unittest.TestCase):
         self.assertEqual(shown, ["Ayrıntı özet içinde."] * 2 + ["Ayrıntı tablo içinde.", "Ayrıntı sürüm içinde.",
                                                                  "| Ayrıntı | özet |"])
 
+    def test_ranking_follows_a_link_to_the_folder_it_names_and_no_web_address(self):
+        import ranking
+        self.note("Gun/Odak.md", "# Odak\n\n[[Projeler/ev/Kararlar]] [[A/Karar]] [GitHub](https://github.com) "
+                  "[[Gun/24.12.2026 Ekip]]\n")
+        for path in ("Projeler/ev/Kararlar", "Projeler/is/Kararlar", "Gun/A/Karar", "Araclar/GitHub",
+                     "Gun/24.12.2026 Ekip", "Gun/24.12.2026 Rapor"):
+            self.note(path + ".md", "# Not\n\nAyrıntı yazıldı.\n")
+        self.note("A/Karar.md", "")  # without a passage; [[A/Karar]] can still mean this one
+        self.corpus.refresh()
+        chunks = {chunk.id: chunk.path for chunk in self.corpus.chunks()}
+        focus = [ident for ident, path in chunks.items() if path == "Gun/Odak.md"]
+        lanes = ranking._local(self.corpus, None, focus, ())[1]
+        self.assertEqual({chunks[ident] for lane in lanes.values() for ident in lane["links"]},
+                         {"Projeler/ev/Kararlar.md", "Gun/24.12.2026 Ekip.md"})
+
     def test_policy_rebuild_keeps_ids_and_rolls_back_on_error(self):
         from unittest.mock import patch
         c = self.corpus

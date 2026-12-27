@@ -416,7 +416,7 @@ def resolve_active_project(vault, cwd):
 
     if not current.is_relative_to(vault_root):
         # The folder and up to three above it, never the root; every source at each depth before going outward.
-        for cand in [current.name, *(parent.name for parent in current.parents[:-1][:3])]:
+        for cand in [folder.name for folder in (current, *current.parents)[:-1][:4]]:
             cand_key = _scope_key(cand)
             mapped = {project for folder, project in (scopes or {}).get("folders", [])
                       if cand_key in (_scope_key(project), _scope_key(folder.split("/")[-1]))}

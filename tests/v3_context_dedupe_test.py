@@ -404,18 +404,31 @@ hook.run_installed()"""), encoding='utf-8')
 
     def test_dedupe_off_repeats_the_receipt_like_before(self):
         self.write_receipt('receipt-one', 'Receipt marker zebra-one: the ferry handoff is finished.')
-        for setting in (None, 'off'):
-            if setting:
-                self.cli('preferences', '--context-dedupe', setting)
-            session = 'off-%s' % setting
-            first = self.assert_turn(self.invoke('UserPromptSubmit', session_id=session, prompt='why is the GoPlus quota wasted'),
-                                     ['knowledge/goplus-quota.md'], 'zebra-one')
-            second = self.assert_turn(self.invoke('UserPromptSubmit', session_id=session,
-                                                  prompt='how does postgres performance indexing work'),
-                                      ['knowledge/postgres-index.md'], 'zebra-one')
-            receipt = first[first.index('\nLatest receipt ('):]
-            self.assertTrue(second.endswith(receipt))
+        self.cli('preferences', '--context-dedupe', 'off')
+        first = self.assert_turn(self.invoke('UserPromptSubmit', prompt='why is the GoPlus quota wasted'),
+                                 ['knowledge/goplus-quota.md'], 'zebra-one')
+        second = self.assert_turn(self.invoke('UserPromptSubmit', prompt='how does postgres performance indexing work'),
+                                  ['knowledge/postgres-index.md'], 'zebra-one')
+        self.assertTrue(second.endswith(first[first.index('\nLatest receipt ('):]))
         self.assertFalse((self.state / 'session-delivery').exists())
+
+    def test_by_default_the_receipt_comes_once_and_a_note_every_time(self):
+        # A rewound conversation has lost the note, and no hook says so. The receipt is still in its opening.
+        def ask(session, receipt=None):
+            self.assert_turn(self.invoke('UserPromptSubmit', session_id=session, prompt='why is the GoPlus quota wasted'),
+                             ['knowledge/goplus-quota.md'], receipt)
+        self.write_receipt('receipt-one', 'Receipt marker zebra-one: the ferry handoff is finished.')
+        ask('a', 'zebra-one')
+        ask('a')
+        self.write_receipt('receipt-two', 'Receipt marker zebra-two: the timetable is printed.')
+        ask('a', 'zebra-two')
+        self.invoke('PreCompact', session_id='a')
+        ask('a', 'zebra-two')
+        self.assertIn('zebra-two', self.context_of(self.invoke('SessionStart', session_id='b', source='startup')))
+        ask('b')
+        from beyin_v3_dedupe import receipt_once
+        self.assertEqual([receipt_once(self.state, harness) for harness in ('claude', 'codex', 'opencode', 'hermes')],
+                         [True, True, False, False])
 
     def test_new_receipt_is_delivered_alone_when_every_record_is_held_back(self):
         self.cli('preferences', '--context-dedupe', 'on')
@@ -446,9 +459,9 @@ hook.run_installed()"""), encoding='utf-8')
         self.invoke('PreCompact')
         self.assert_turn(self.invoke('UserPromptSubmit', prompt='how does postgres performance indexing work'),
                          ['knowledge/postgres-index.md'], 'zebra-one')
-        self.invoke('SessionStart', source='compact')
+        self.assertIn('zebra-one', self.context_of(self.invoke('SessionStart', source='compact')))
         self.assert_turn(self.invoke('UserPromptSubmit', prompt='why is the GoPlus quota wasted'),
-                         ['knowledge/goplus-quota.md'], 'zebra-one')
+                         ['knowledge/goplus-quota.md'])
 
     # The receipt coverage notice is once per session regardless of context-dedupe (#960):
     # parallel-session churn in N must not repeat the warning on every turn.
@@ -853,11 +866,11 @@ class DedupeLedgerTest(unittest.TestCase):
         key = 'receipt_coverage_gap'
         one = '\nLatest receipt (receipts/one.md; ...):\nbody one'
 
-        # Both absent settings file and explicit enabled=False leave dedupe off.
-        (self.state / d.SETTINGS_FILE).unlink()
-        for off_mode in ('absent', 'false'):
-            if off_mode == 'false':
-                d.save_settings(self.state, False)
+        # Both a damaged settings file and explicit enabled=False leave dedupe off.
+        for off_mode in ('false', 'damaged'):
+            d.save_settings(self.state, False)
+            if off_mode == 'damaged':
+                (self.state / d.SETTINGS_FILE).write_text('{', encoding='utf-8')
             sess = f's-{off_mode}'
             # Records and receipts must NOT create a ledger when dedupe is off.
             d.record_delivered(self.state, 'claude', sess, [self.record('a')], receipt=one)

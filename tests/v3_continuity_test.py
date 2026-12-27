@@ -141,6 +141,9 @@ class ContinuityTest(unittest.TestCase):
         self.assertEqual(continuity._current(self.store, saved), full_scan_current(self.store, saved))
         saved = self.saved(rows[0], rows[2])
         self.assertEqual(continuity._current(self.store, saved), [])
+        # A folder the person kept with strict_keep also answers the follow-up question.
+        (self.store.state_dir / 'retrieval.json').write_text('{"strict_keep": ["daily/"]}', encoding='utf-8')
+        self.assertEqual([r['id'] for r in continuity._current(self.store, self.saved(rows[-4]))], ['daily'])
 
     def test_current_preserves_explicit_project_scope_and_exact_saved_project(self):
         tagged = self.note('tagged', source='Projects/tagged.md')

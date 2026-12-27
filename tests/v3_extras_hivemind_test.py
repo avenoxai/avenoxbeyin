@@ -725,7 +725,8 @@ class HivemindPackTest(Hives, unittest.TestCase):
         self.assertEqual(self.raw("defter/ayse.md").decode("utf-8"), full)
         drafted = self.hive(self.a, "defter", "--sil", "30").stdout  # the owner picks what goes
         self.assertIn("olgu 30", drafted)
-        self.by_hand("defter/ayse.md", full.replace("olgu 30\n", "") + "araya giren\n")  # the ledger changed meanwhile
+        # The ledger changed meanwhile. Its new line would be refused today, so it must still be possible to take it out.
+        self.by_hand("defter/ayse.md", full.replace("olgu 30\n", "") + "**Şifre:** kedi2026ev\n")
         stale = self.hive(self.a, "gonder", "--taslak", re.search(r"Taslak kimliği: ([0-9a-f]{8})", drafted).group(1), ok=False)
         self.assertIn("taslak çıkarıldıktan sonra değişmiş", stale.stderr)  # what was approved is what gets published
         self.ledger(self.a, "--sil", "30")

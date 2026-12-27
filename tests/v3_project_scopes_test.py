@@ -683,6 +683,7 @@ class ProjectScopesTest(unittest.TestCase):
 
         # Negative controls: vault root itself or outside directories return None
         self.assertIsNone(projects.resolve_active_project(self.vault, self.vault))
+        self.assertIsNone(projects.resolve_active_project(self.vault, self.vault.resolve().anchor))  # a drive root
         outside = Path(self.tmp.name) / 'outside'
         outside.mkdir(parents=True, exist_ok=True)
         self.assertIsNone(projects.resolve_active_project(self.vault, outside))

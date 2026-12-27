@@ -2574,7 +2574,8 @@ def main(*, grant_origin=None, gate=None):
                 coverage_notice = (f'Prior checkpoints may lack structured receipts ({detail}); '
                                    f'check {sources} for unfinished work.\n')
         topic_session = payload.get('session_id', 'unknown')
-        dedupe_enabled = (state / 'context-dedupe.json').is_file() or os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1'
+        dedupe_enabled = (args.harness in ('claude', 'codex') or (state / 'context-dedupe.json').is_file()
+                          or os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1')
         # Once per session regardless of context-dedupe (#960), whatever N becomes.
         if coverage_notice:
             try:
@@ -2589,10 +2590,11 @@ def main(*, grant_origin=None, gate=None):
         def remember_notice(shown):
             coverage = coverage_notice and coverage_notice.strip() in shown
             learned = bool(learning_notice and learning_notice.strip() in shown)
-            if coverage or learned:
+            said = receipt if receipt.strip() and receipt.strip() in shown else None
+            if coverage or learned or said:
                 try:
                     from beyin_v3_dedupe import record_delivered
-                    record_delivered(state, args.harness, topic_session, [],
+                    record_delivered(state, args.harness, topic_session, [], receipt=said,
                                      notice=COVERAGE_NOTICE_KEY if coverage else None,
                                      **({'learning': True} if learned else {}))
                 except Exception:
@@ -2727,15 +2729,14 @@ def main(*, grant_origin=None, gate=None):
              suffix, receipt_only, abstained) = prompt_context(
                 store, args.harness, payload, limit, lookup=(notice, context, inherited, search_turn),
                 warning=warning, session=session, receipt=receipt, dedupe_enabled=dedupe_enabled)
-            if dedupe_enabled and (delivered.get("records") or receipt_only):
+            if dedupe_enabled and delivered.get("records"):
                 try:
                     from beyin_v3_dedupe import passages_of, record_delivered
-                    # Only a note or a receipt the client is shown in full counts as delivered.
+                    # Only a note the client is shown in full counts as delivered.
                     shown = fit_client(args.harness, (notice + text)[:limit])
                     record_delivered(state, args.harness, topic_session,
                                      [r for r in delivered["records"]
                                       if json.dumps(r.get("text"), ensure_ascii=False) in shown],
-                                     receipt=receipt if suffix and shown.endswith(suffix.lstrip("\n")) else None,
                                      passages=passages_of(context))
                 except Exception:
                     pass

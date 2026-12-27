@@ -83,7 +83,7 @@ Varsayılan `Last-Session.md` için 3.000, `Threads.md` için 8.000 karakterdir.
 python3 beyin.py preferences --context-dedupe on
 ```
 
-Varsayılan kapalıdır. Açıkken bir oturumda verilmiş not parçası, son receipt dahil, yeniden verilmez; boşalan yer yeni kayıtlara kalır. Yeni bir şey yoksa bağlam eklenmez. "Nerede kalmıştık?" sorusuna gelen devir kartı ve konular her seferinde yeniden gelir.
+Varsayılan kapalıdır; Claude Code ve Codex'te yalnız son receipt, `off` seçilmedikçe, oturumda bir kez gelir. Açıkken bir oturumda verilmiş not parçası, son receipt dahil, yeniden verilmez; boşalan yer yeni kayıtlara kalır. Yeni bir şey yoksa bağlam eklenmez. "Nerede kalmıştık?" sorusuna gelen devir kartı ve konular her seferinde yeniden gelir.
 
 - Not ya da receipt değişirse yeniden gelir. Uzun notun henüz verilmemiş bölümü yeni sayılır.
 - Bağlam sıkıştırılınca ve oturum bitince defter sıfırlanır. Antigravity'de sıkıştırma, kayıttaki yeni `CHECKPOINT` adımından anlaşılır. Hermes ve Kiro sıkıştırmayı bildirmez; orada yalnız aynı parça tekrar sayılır.

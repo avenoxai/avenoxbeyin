@@ -225,10 +225,20 @@ class ReceiptViewIsolationTest(unittest.TestCase):
         os.utime(self.vault / 'receipts', ns=(old_ns, old_ns))
 
     def reads(self):
-        """Receipt files the next sync parses, with its report."""
-        with patch.object(self.engine, '_receipt_event', wraps=self.engine._receipt_event) as read:
+        """Receipt files the next sync compares with their row, with its report."""
+        with patch.object(subject, 'render_receipt', wraps=subject.render_receipt) as read:
             report = self.engine.sync()
         return read.call_count, report
+
+    def test_a_new_receipt_does_not_parse_the_old_ones_again(self):
+        old = self.engine.receipt('old', 'Old synthetic outcome.', ['notes/task.md'], 'claude')['source']
+        with patch.object(self.engine, '_receipt_event', wraps=self.engine._receipt_event) as parsed:
+            self.engine.receipt('new', 'New synthetic outcome.', ['notes/task.md'], 'claude')
+            self.assertNotIn(old, [call.args[0] for call in parsed.call_args_list])
+            self.write(old, (self.vault / old).read_text(encoding='utf-8').replace('"internal"', '"private"'))
+            self.engine.sync()
+            self.assertIn(old, [call.args[0] for call in parsed.call_args_list])
+        self.assertFalse(self.indexed('old'))
 
     def test_a_kept_view_edit_rescans_the_receipts_once(self):
         self.damage_view()

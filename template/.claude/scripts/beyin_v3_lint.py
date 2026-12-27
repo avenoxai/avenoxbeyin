@@ -92,7 +92,7 @@ def _inline_code_candidates(line):
 def _blank_inline_code(line):
     """Blank code spans in opening order, leaving unmatched runs as text."""
     parts, kept = [], 0
-    for start, stop in _inline_code_candidates(line):
+    for start, stop in _inline_code_candidates(line) if "`" in line else ():
         if start >= kept:
             parts += [line[kept:start], " " * (stop - start)]
             kept = stop
@@ -190,7 +190,7 @@ def _heading_anchors(text):
 
 def extract_wikilinks(text):
     """The wikilinks of a Markdown text: dicts with raw, file_target, heading, display, is_embed, line."""
-    if not isinstance(text, str):
+    if not isinstance(text, str) or "[[" not in text:
         return []
 
     results = []
@@ -224,7 +224,7 @@ MARKDOWN_LINK_PATTERN = re.compile(r"(!?)\s*\[([^\]\r\n]{1,500})\]\("
 
 def extract_markdown_links(text):
     """The local Markdown links of a text, as extract_wikilinks returns them; no URLs, no bare #anchors."""
-    if not isinstance(text, str):
+    if not isinstance(text, str) or "](" not in text:
         return []
 
     results = []
@@ -568,7 +568,7 @@ def lint_vault(vault_root, folder=None, *, state=None):
             if '#' in heading:
                 if entry[4] is None:
                     entry[4] = _heading_paths(entry[0])
-                *above, last = [part for part in map(_loose_heading, heading.split('#')) if part]
+                *above, last = [part for part in map(_loose_heading, heading.split('#')) if part] or [None]  # only code
                 for titles in entry[4].get(last, ()):
                     rest = iter(titles)
                     if all(part in rest for part in above):
