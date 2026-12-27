@@ -126,37 +126,36 @@ def runnable(path):
         return False
 
 
-def native(client, suffixes=None):
-    # Only absolute PATH entries. On Windows shutil.which may implicitly search cwd.
+def _on_path(name, suffixes, skip_cwd=False):
+    """The first runnable name + suffix in an absolute PATH entry, or None.
+
+    shutil.which also looks in the current folder on Windows: the vault, whose own beyin.py would
+    count as a command when PATHEXT lists .PY."""
     for item in os.get_exec_path():
         folder = Path(item.strip().strip('"'))
-        if not folder.is_absolute() or folder == Path.cwd():
-            continue
-        for suffix in suffixes or (('.exe', '.cmd', '.bat') if os.name == 'nt' else ('',)):
-            path = folder / (client + suffix)
-            if runnable(path):
-                return path
-    raise ValueError(f'{client} PATH üzerinde bulunamadı')
-
-
-def path_command(name):
-    """A `name` command a shell would run from an absolute PATH entry, or None.
-
-    shutil.which also looks in the current folder on Windows, and launcher install runs from
-    the vault, whose own beyin.py would count as a command when PATHEXT lists .PY."""
-    suffixes = ('',)
-    if os.name == 'nt':
-        pathext = [ext.strip() for ext in (os.environ.get('PATHEXT') or '.COM;.EXE;.BAT;.CMD').split(';')]
-        suffixes = tuple(dict.fromkeys([ext for ext in pathext if ext] + ['.ps1']))
-    for item in os.get_exec_path():
-        folder = Path(item.strip().strip('"'))
-        if not folder.is_absolute():
+        if not folder.is_absolute() or skip_cwd and folder == Path.cwd():
             continue
         for suffix in suffixes:
             path = folder / (name + suffix)
             if runnable(path):
                 return path
     return None
+
+
+def native(client, suffixes=None):
+    path = _on_path(client, suffixes or (('.exe', '.cmd', '.bat') if os.name == 'nt' else ('',)), skip_cwd=True)
+    if path is None:
+        raise ValueError(f'{client} PATH üzerinde bulunamadı')
+    return path
+
+
+def path_command(name):
+    """A `name` command a shell would run from an absolute PATH entry, or None."""
+    suffixes = ('',)
+    if os.name == 'nt':
+        pathext = [ext.strip() for ext in (os.environ.get('PATHEXT') or '.COM;.EXE;.BAT;.CMD').split(';')]
+        suffixes = tuple(dict.fromkeys([ext for ext in pathext if ext] + ['.ps1']))
+    return _on_path(name, suffixes)
 
 
 def client_environment():
@@ -188,11 +187,11 @@ def npm_program(shim):
         body = shim.read_bytes().decode('utf-8-sig')
     except UnicodeDecodeError:
         return None
-    lines = [line.strip().lower() for line in body.splitlines() if line.strip()]
-    if lines[:-1] not in (_NPM_HEADER, _NPM_HEADER + _NPM_NODE):
+    *head, last = [line.strip() for line in body.splitlines() if line.strip()] or ['']
+    head = [line.lower() for line in head]
+    if head not in (_NPM_HEADER, _NPM_HEADER + _NPM_NODE):
         return None
-    uses_node = lines[:-1] != _NPM_HEADER
-    last = [line.strip() for line in body.splitlines() if line.strip()][-1]
+    uses_node = head != _NPM_HEADER
     prefix = re.escape(_NPM_NODE_EXEC) + r'\s+' if uses_node else ''
     target = re.fullmatch(prefix + r'"%dp0%\\(node_modules\\[^"]+)"\s+%\*', last, re.I)
     if not target:
