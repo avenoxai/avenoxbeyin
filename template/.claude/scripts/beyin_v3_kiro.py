@@ -30,7 +30,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 
 
 EVENTS = ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop")
@@ -53,13 +52,12 @@ def context(vault, state, event, payload):
                                 timeout=18 if os.name == "nt" else 7)
         if result.returncode:
             return ""
-        output = json.loads(result.stdout)
-        specific = output.get("hookSpecificOutput") if isinstance(output, dict) else None
-        value = specific.get("additionalContext") if isinstance(specific, dict) else None
-        return value if isinstance(value, str) else ""
+        match json.loads(result.stdout):
+            case {"hookSpecificOutput": {"additionalContext": str(value)}}:
+                return value
     except (OSError, ValueError, RecursionError, subprocess.TimeoutExpired):
-        # A hook transport failure cannot block a prompt or leak runtime JSON into context.
-        return ""
+        pass
+    return ""
 
 
 def main():
