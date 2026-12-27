@@ -1,111 +1,58 @@
+"""The last real user request needs evidence, including in decomposed text and BOM input."""
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unicodedata
 import unittest
 
+from v3_package_helpers import ROOT, isolated_env
 
-def _load_kanit():
-    path = Path(__file__).resolve().parents[1] / 'extras' / 'kanit-denetcisi' / 'kanit.py'
-    spec = importlib.util.spec_from_file_location('kanit_sidechain_nfd', path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-kanit = _load_kanit()
+SCRIPT = ROOT / 'extras/kanit-denetcisi/kanit.py'
+spec = importlib.util.spec_from_file_location('kanit', SCRIPT)
+kanit = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(kanit)
 
 
-class TestKanitSidechainAndNfd(unittest.TestCase):
+class KanitTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
-        self.durum = self.root / 'durum'
-        self.durum.mkdir()
-        self.kurallar = self.root / 'kurallar.json'
-        self.kurallar.write_text(
-            json.dumps({
-                'kurallar': [{
-                    'ad': 'posta-kontrol',
-                    'kanit': 'posta-kontrol',
-                    'mod': 'engelle',
-                    'niyet': [r'posta|mail\s+geldi\s+mi'],
-                }],
-            }, ensure_ascii=False),
-            encoding='utf-8',
-        )
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.rules = self.root / 'kurallar.json'
+        rule = dict(ad='posta', kanit='posta', mod='engelle', niyet=[r'posta|mail\s+geldi\s+mi'])
+        self.rules.write_text(json.dumps({'kurallar': [rule]}), encoding='utf-8')
 
-    def tearDown(self):
-        self.tmp.cleanup()
+    def request(self, prompt, sidechain=False):
+        rows = [dict(type='user', timestamp='2026-12-25T10:00:00Z', message=dict(content=prompt))]
+        if sidechain:
+            rows.append(dict(type='user', isSidechain=True, timestamp='2026-12-25T10:00:05Z',
+                             message=dict(content='Dosyaları özetle')))
+        rows.append(dict(type='assistant', timestamp='2026-12-25T10:01:10Z', message=dict(content='Tamam.')))
+        path = self.root / 'session.jsonl'
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+        return dict(session_id='s1', transcript_path=str(path), stop_hook_active=False)
 
-    def _write_transcript(self, rows):
-        p = self.root / 'session.jsonl'
-        p.write_text('\n'.join(json.dumps(r, ensure_ascii=False) for r in rows) + '\n', encoding='utf-8')
-        return p
+    def test_last_user_request(self):
+        for prompt, side in (('Mail geldi mi kontrol et', True), (unicodedata.normalize('NFD', 'MAİL GELDİ Mİ'), False)):
+            with self.subTest(prompt=prompt):
+                result = kanit.stop(self.request(prompt, side), self.rules, self.root)
+                self.assertEqual(result['decision'], 'block')
 
-    def test_sidechain_prompt_does_not_hide_user_request(self):
-        transcript = self._write_transcript([
-            {
-                'type': 'user',
-                'timestamp': '2026-12-25T10:00:00+00:00',
-                'message': {'content': 'Mail geldi mi kontrol et'},
-            },
-            {
-                'type': 'user',
-                'isSidechain': True,
-                'timestamp': '2026-12-25T10:00:05+00:00',
-                'message': {'content': 'Alt gorev: dosyalari ozetle'},
-            },
-            {
-                'type': 'assistant',
-                'timestamp': '2026-12-25T10:00:10+00:00',
-                'message': {'content': 'Tamam, ozetledim.'},
-            },
-        ])
-        res = kanit.stop({'transcript_path': str(transcript), 'session_id': 's1'}, self.kurallar, self.durum)
-        self.assertEqual(res.get('decision'), 'block')
+    def test_newest_evidence_wins_over_last_line(self):
+        rows = [dict(zaman='2026-12-25T10:' + stamp + '+00:00', ad='posta', parcalar={'Outlook': status})
+                for stamp, status in (('01:00', 'hata'), ('00:30', 'tamam'))]
+        (self.root / kanit.KANIT_DOSYASI).write_text(''.join(json.dumps(r) + '\n' for r in rows), encoding='utf-8')
+        result = kanit.stop(self.request('mail geldi mi'), self.rules, self.root)
+        self.assertEqual(result['decision'], 'block')
+        self.assertIn('Outlook', result['reason'])
 
-    def test_nfd_turkish_request_matches_rule(self):
-        nfd_request = unicodedata.normalize('NFD', 'MAİL GELDİ Mİ')
-        transcript = self._write_transcript([
-            {
-                'type': 'user',
-                'timestamp': '2026-12-25T10:00:00+00:00',
-                'message': {'content': nfd_request},
-            },
-            {
-                'type': 'assistant',
-                'timestamp': '2026-12-25T10:00:05+00:00',
-                'message': {'content': 'Yeni posta yok.'},
-            },
-        ])
-        res = kanit.stop({'transcript_path': str(transcript), 'session_id': 's2'}, self.kurallar, self.durum)
-        self.assertEqual(res.get('decision'), 'block')
-
-    def test_kanit_bul_picks_newest_timestamp_not_last_line(self):
-        (self.durum / kanit.KANIT_DOSYASI).write_text(
-            '\n'.join([
-                json.dumps({'zaman': '2026-12-25T10:01:00+00:00', 'ad': 'posta-kontrol', 'parcalar': {'Outlook': 'hata'}}),
-                json.dumps({'zaman': '2026-12-25T10:00:30+00:00', 'ad': 'posta-kontrol', 'parcalar': {'Outlook': 'tamam'}}),
-            ]) + '\n',
-            encoding='utf-8',
-        )
-        transcript = self._write_transcript([
-            {
-                'type': 'user',
-                'timestamp': '2026-12-25T10:00:00+00:00',
-                'message': {'content': 'mail geldi mi'},
-            },
-            {
-                'type': 'assistant',
-                'timestamp': '2026-12-25T10:01:10+00:00',
-                'message': {'content': 'Yeni posta yok.'},
-            },
-        ])
-        res = kanit.stop({'transcript_path': str(transcript), 'session_id': 's3'}, self.kurallar, self.durum)
-        self.assertEqual(res.get('decision'), 'block')
-        self.assertIn('Outlook', res.get('reason', ''))
+    def test_stop_accepts_bom_on_stdin(self):
+        raw = json.dumps(self.request('posta kutusunu kontrol et')).encode('utf-8-sig')
+        done = subprocess.run([sys.executable, SCRIPT, 'stop', '--durum', self.root, '--kurallar', self.rules],
+                              input=raw, capture_output=True, env=isolated_env(self.root), timeout=15)
+        self.assertEqual((done.returncode, done.stderr), (0, b''))
+        self.assertEqual(json.loads(done.stdout)['decision'], 'block')
 
 
 if __name__ == '__main__':

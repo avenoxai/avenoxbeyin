@@ -1,68 +1,71 @@
-"""Regression tests for `~` expansion of state path in extras/kullanim-paneli/usage.py."""
-from __future__ import annotations
-
+"""Tilde paths in the usage database, vault discovery and context measurement."""
+from contextlib import chdir
 import importlib.util
+import json
 import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+
+from v3_package_helpers import ROOT, isolated_env, run_python
 
 
-USAGE_PATH = Path(__file__).resolve().parents[1] / "extras" / "kullanim-paneli" / "usage.py"
-
-
-def _load_usage():
-    spec = importlib.util.spec_from_file_location("usage_tilde_test_mod", USAGE_PATH)
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / 'extras/kullanim-paneli' / (name + '.py'))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-class UsageStateTildeTests(unittest.TestCase):
+class TildeTest(unittest.TestCase):
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory(prefix="avx-usage-tilde-")
-        self.root = Path(self._tmp.name)
-        self.home = self.root / "home"
-        self.home.mkdir(parents=True, exist_ok=True)
-        self.cwd = self.root / "cwd"
-        self.cwd.mkdir(parents=True, exist_ok=True)
-        self._old_cwd = os.getcwd()
-        self._old_env = {k: os.environ.get(k) for k in ("HOME", "USERPROFILE", "APPDATA")}
-        os.environ["HOME"] = str(self.home)
-        os.environ["USERPROFILE"] = str(self.home)
-        os.environ["APPDATA"] = str(self.home / "AppData")
-        os.chdir(self.cwd)
-        self.usage = _load_usage()
+        self.cwd = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.home = self.cwd / 'home'
+        self.env = isolated_env(self.home)
+        self.enterContext(patch.dict(os.environ, self.env))
+        self.enterContext(chdir(self.cwd))
 
-    def tearDown(self):
-        os.chdir(self._old_cwd)
-        for k, v in self._old_env.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-        self._tmp.cleanup()
+    def test_usage_database_is_at_home(self):
+        usage = load('usage')
+        self.assertEqual(usage.db_path('~/durum'), self.home / 'durum' / usage.DB_NAME)
+        self.assertEqual(usage.prepare_state('~/durum'), self.home / 'durum')
+        self.assertTrue((self.home / 'durum').is_dir())
+        Path('empty').mkdir()
+        self.assertEqual(usage.main(['~/cli', '--projects-dir', 'empty']), 0)
+        self.assertTrue((self.home / 'cli' / usage.DB_NAME).is_file())
+        self.assertFalse(Path('~').exists())
 
-    def test_db_path_expands_tilde(self):
-        self.assertEqual(
-            self.usage.db_path("~/durum-ornek"),
-            self.home / "durum-ornek" / self.usage.DB_NAME,
-        )
+    def test_panel_finds_installed_cli_and_state(self):
+        panel = load('panel')
+        vault = self.home / 'kasa'
+        script = vault / '.claude/scripts/beyin_v3_cli.py'
+        script.parent.mkdir(parents=True)
+        script.write_text("MARKER = 'synthetic'\n", encoding='utf-8')
+        for path in ('~/kasa', Path('~/kasa')):
+            self.assertEqual(panel.load_cli(path).MARKER, 'synthetic')
+            self.assertEqual(panel.resolve_state(path, '~/durum'), (vault, self.home / 'durum'))
 
-    def test_prepare_state_expands_tilde_instead_of_literal_dir(self):
-        result = self.usage.prepare_state("~/durum-ornek")
-        self.assertEqual(result, self.home / "durum-ornek")
-        self.assertTrue((self.home / "durum-ornek").is_dir())
-        self.assertFalse((self.cwd / "~").exists())
+    def test_context_measurement_uses_traces_hooks_and_vault_at_home(self):
+        vault = self.home / 'kasa-Şule'
+        vault.mkdir()
+        (vault / 'AGENTS.md').write_bytes(b'synthetic agents\n')
+        for name, tokens, output, hook in (('base', 100, 10, {'hookSpecificOutput': {'additionalContext': 'merhaba'}}),
+                                           ('en', 80, 12, {})):
+            usage = dict(input_tokens=tokens, cached_input_tokens=0, output_tokens=output)
+            events = [dict(type='thread.started'), dict(type='turn.started'), dict(type='turn.completed', usage=usage)]
+            (self.home / (name + '.jsonl')).write_text(''.join(json.dumps(e) + '\n' for e in events), encoding='utf-8')
+            (self.home / (name + '.json')).write_text(json.dumps(hook), encoding='utf-8')
+        args = ['~/base.jsonl', '~/en.jsonl', '--baseline-hook', '~/base.json', '--enabled-hook', '~/en.json',
+                '--vault', '~/kasa-Şule']
+        proc = run_python(ROOT / 'scripts/measure_codex_context.py', args, self.cwd, self.env)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        report = json.loads(proc.stdout)
+        self.assertEqual(report['baseline']['session_start_context_bytes'], len(b'merhaba'))
+        self.assertEqual(report['enabled']['session_start_context_bytes'], 0)
+        self.assertEqual(report['enabled_minus_baseline']['input_tokens'], -20)
+        self.assertEqual(report['static_file_bytes']['AGENTS.md'], len(b'synthetic agents\n'))
 
-    def test_main_expands_tilde_state_and_creates_db_under_home(self):
-        empty_projects = self.root / "projects"
-        empty_projects.mkdir()
-        rc = self.usage.main(["~/cli-durum", "--projects-dir", str(empty_projects)])
-        self.assertEqual(rc, 0)
-        self.assertTrue((self.home / "cli-durum" / self.usage.DB_NAME).is_file())
-        self.assertFalse((self.cwd / "~").exists())
 
-
-if __name__ == "__main__":
+if __name__ == '__main__':
     unittest.main()

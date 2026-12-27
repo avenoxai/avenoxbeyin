@@ -29,9 +29,7 @@ class TurkishLocaleTest(unittest.TestCase):
         except locale.Error:
             self.skipTest('tr_TR.UTF-8 locale is not installed')
         self.addCleanup(locale.setlocale, locale.LC_CTYPE, previous)
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.vault = self.root / 'vault'
         self.vault.mkdir()
         self.state = self.root / 'state'
@@ -53,8 +51,7 @@ class TurkishLocaleTest(unittest.TestCase):
 
     def test_a_release_is_announced_once(self):
         (self.vault / '.beyin-version').write_text('3.0.2')
-        env = clean_environ(BEYIN_V3_NO_SPAWN='1')
-        env.start(); self.addCleanup(env.stop)
+        self.enterContext(clean_environ(BEYIN_V3_NO_SPAWN='1'))
         with patch.object(releases, 'fetch_metadata',
                           return_value=(releases.release_metadata(fixture('3.1.0')), '"synthetic-etag"')):
             releases.refresh(self.state, now=1000)

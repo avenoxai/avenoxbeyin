@@ -1,81 +1,224 @@
-"""Cross-session learning feedback, using real local receipts and an isolated installation."""
-import hashlib
+"""Learning declarations, Stop reminders, receipt review and session opening."""
+import functools
 import json
-from pathlib import Path
 import sys
+import time
 import unittest
 from unittest import mock
 
-from v3_package_helpers import ScratchDirectory, clean_environ, install, isolated_env, run_python, snapshot
+from v3_in_process import run_here
+from v3_learning_candidate_test import LearningCase, session_key
+from v3_package_helpers import ROOT, patient_hook, snapshot
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+SCRIPTS = ROOT / 'template/.claude/scripts'
+sys.path.insert(0, str(SCRIPTS))
+import beyin_v3_dedupe as dedupe
 import beyin_v3_hook as hook
 import beyin_v3_learning as learning
-from beyin_v3_sync import SyncEngine
+import beyin_v3_projections as projections
+from beyin_v3_projections import latest_receipts, recent_receipts
+from beyin_v3_recap import source_filter
 
 
-class LearningReviewTest(unittest.TestCase):
+class DeclarationTest(unittest.TestCase):
+    def test_only_a_real_label_with_content_declares_a_lesson(self):
+        for summary in ('~~~md\nÖğrenilen: örnek\n~~~', '    Learned: indented example',
+                        '> Learned: quoted example', '<!--\nDers: gizli\n-->', 'Öğrenilen:\n- Başlık',
+                        'Örnek `a\nÖğrenilen: gizli\nb`', '<details>\nÖğrenilen: gizli\n</details>',
+                        '---\nders: gizli\n---\nİş bitti.', '[a](x.md "\nÖğrenilen: `gizli`") burada',
+                        '~~~\nDers: gizli\n~~~\nÖğrenilen: yok (rutin)',
+                        'Öğrenilen: HİÇBİRİ', 'Öğrenilen: yok (rutin)', 'Machine learning: examples',
+                        'Learned: <one sentence>', 'Öğrenilen: <tek cümle>'):
+            with self.subTest(summary=summary):
+                self.assertNotEqual(learning.receipt_learning(summary)[0], 'declared')
+        for summary in ('Öğrenilen:', 'Öğrenilen: yok (rutin kontrol)', '~~~\nÖĞRENİLEN: yok\n~~~'):
+            self.assertNotEqual(learning.receipt_learning(summary)[0], 'bare_none')
+        for text, kind in (
+                ('Öğrenilen: <!-- açıklama -->', 'empty_label'), ('Öğrenilen: \u200b\u200d\ufeff', 'empty_label'),
+                ('Öğrenilen: yok (rutin) <!-- açıklama -->', 'none'), ('Öğrenilen: **yok** (rutin)', 'none'),
+                ('Öğrenilen: _yok_ <!-- açıklama -->', 'bare_none'), ('İş bitti.\nÖğrenilen: yok', 'bare_none'),
+                ('İş bitti.\nÖĞRENİLEN: YOK', 'bare_none'), ('İş bitti.\nOgrenilen: hiçbiri', 'bare_none'),
+                ('İş bitti.\nLearned: none', 'bare_none'),
+                ('Öğrenilen: <tek cümle> veya yok (gerekçe)', 'empty_label'),
+                ('Öğrenilen: <one sentence> or none (reason)', 'empty_label'), ('Öğrenilen: `ayar.ini`', 'declared'),
+                ('Öğrenilen: yok (rutin) ama `ayar` değişti.', 'declared'),
+                ('Öğrenilen: Önce **kilit** al.', 'declared'),
+                ('## ÖĞRENİLEN: Kayıt denetlendi', 'declared'), ('- **Ders:** Sıralama değişti', 'declared'),
+                ('KALICI ÖĞRENİM: yoklama tamamlanır', 'declared'), ('Learned: retry once', 'declared'),
+                ('Ders: Önce ölç', 'declared')):
+            with self.subTest(text=text):
+                self.assertEqual(learning.receipt_learning(text)[0], kind)
+
+    def test_a_label_after_a_finished_sentence_is_read_like_one_on_its_own_line(self):
+        for summary, kind, *lessons in (
+                ('Yedek alındı. Öğrenilen: Kilidi önce al.', 'declared', 'Kilidi önce al.'),
+                ('Yedek alındı (iki kez). **Öğrenilen:** Önce ölç', 'declared', 'Önce ölç'),
+                ('Done! Lessons learned: lock first', 'declared', 'lock first'),
+                ('Yedek alındı. Öğrenilen: yok (rutin)', 'none'),
+                ('Yedek alındı. Öğrenilen: yok', 'bare_none'),
+                # A label on its own line still decides alone.
+                ('Eski kart. Ders: eski\nÖğrenilen: yok (rutin)', 'none'),
+                # Prose, code and a lower-case word are no declaration.
+                ('Model kuruldu, machine learning: iyi', 'missing_label'),
+                ('Program çıktı; ders: matematik', 'missing_label'),
+                ('Örnek: `Bitti. Öğrenilen: x`', 'missing_label'),
+                ('```\nBitti. Öğrenilen: x\n```', 'missing_label'),
+                # "No lesson" before another sentence of the same line stays no lesson.
+                ('Yedek alındı. Öğrenilen: yok. Testler geçti.', 'bare_none'),
+                ('Yedek alındı. Öğrenilen: yok (rutin). Sonraki iş: fatura.', 'none'),
+                ('Done. Learned: none. Next: docs.', 'bare_none'),
+                ('Yedek alındı. Öğrenilen: yok. 12 test geçti.', 'bare_none'),
+                ('Yedek alındı. Öğrenilen: yok, rutin iş.', 'none'),
+                ('Yedek alındı. Öğrenilen: yok - rutin iş.', 'none'),
+                ('Yedek alındı. Öğrenilen: Yok sayılan dosya da kilitli. Ölç.', 'declared',
+                 'Yok sayılan dosya da kilitli. Ölç.'),
+                ('Priz takıldı. Öğrenilen: No. 5 kablo ısınıyor.', 'declared', 'No. 5 kablo ısınıyor.'),
+                # School words in the line are no lesson.
+                ('Haftalık plan hazır. Dersler: matematik, fizik. Öğrenilen: yok (rutin)', 'none'),
+                ('Program hazır. Ders: Matematik, saat 10:00.', 'missing_label'),
+                ('Page is ready. Lesson: Unit 3 past tense.', 'missing_label')):
+            with self.subTest(summary=summary):
+                self.assertEqual(learning.receipt_learning(summary), (kind, tuple(lessons)))
+
+    def test_no_lesson_with_a_reason_on_its_own_line_is_no_lesson(self):
+        for answer, kind in (
+                ('yok, rutin iş.', 'none'), ('Yok - rutin iş', 'none'), ('yok; rutin iş', 'none'),
+                ('**yok** — rutin iş.', 'none'), ('none, routine work', 'none'), ('yok. Rutin iş.', 'bare_none'),
+                ('yok (rutin iş).', 'none'), ('yok, sadece rutin iş', 'none'),
+                ('yok, ama kilidi önce almak gerekiyormuş', 'declared'), ('yok,  ama önce yedek al', 'declared'),
+                ('yok, lakin önce yedek al', 'declared'), ('yok, yine de önce yedek al', 'declared'),
+                ('Yok sayılan dosya da kilitli.', 'declared'), ('Yok-sayma listesi büyük harfe duyarlı', 'declared'),
+                ('No. 5 kablo ısınıyor.', 'declared')):
+            with self.subTest(answer=answer):
+                self.assertEqual(learning.receipt_learning('Yedek alındı.\nÖğrenilen: ' + answer),
+                                 (kind, (answer,) if kind == 'declared' else ()))
+
+
+class ReminderTest(LearningCase):
+    def event(self, session, name, **options):
+        return hook.receipt_reminder({'session_id': session, 'hook_event_name': name}, self.state, 'claude', name,
+                                     vault=self.vault, **options)
+
+    def edit(self, session, **options):
+        with mock.patch.object(time, 'time', return_value=time.time() - 2):
+            self.event(session, 'PostToolUse', **options)
+
+    def stop(self, session, **options):
+        return self.event(session, 'Stop', **options)
+
+    def edited(self, session, summary):
+        self.edit(session)
+        self.receipt(session, summary, session=session_key(session))
+
+    def test_stop_challenges_an_explicit_no_learning_once_with_a_command_that_works(self):
+        self.edited('told', 'Refactored auth module.\nÖğrenilen: yok')
+        first = self.stop('told')
+        self.assertEqual(first['decision'], 'block')
+        self.assertIn('Öğrenilen: yok', first['reason'])
+        # The command names this session, so a harness without a session variable (Codex) stages into the right window.
+        key = session_key('told')
+        self.assertIn(hook._local_cli('python3 beyin.py') + ' learn --session ' + key
+                      + ' --candidate "Lesson" --source PATH', first['reason'])
+        self.assertIsNone(self.stop('told'))
+        # #757. The command as told, with the two placeholders filled in; the next receipt that cites the source closes it.
+        staged = self.cli('learn', '--session', key, '--candidate', 'Sentetik ders', '--source', 'notes/a.md')
+        self.assertEqual(staged['source'], 'notes/a.md')
+        self.assertEqual(self.texts(session=key), ['Sentetik ders'])
+        later = self.receipt('told-2', 'Notu damıttım.\nÖğrenilen: yok (rutin)', session=key)
+        self.assertEqual(later.get('candidates_resolved'), 1)
+        self.assertEqual(self.texts(session=key), [])
+
+    def test_every_vault_reminder_names_the_windows_launcher_and_the_bridge_keeps_its_own(self):
+        windows = functools.partial(hook._local_cli, platform='nt', which=str)
+        reasons = {}
+        with mock.patch.object(hook, '_local_cli', windows):
+            for name, bridge in (('vault', None), ('bridge', 'BRIDGE_CLI')):
+                self.edit(name, bridge_cli=bridge)
+                reasons[name] = [self.stop(name, bridge_cli=bridge)['reason']]
+                self.receipt(name, 'Refactored auth module.\nÖğrenilen: yok', session=session_key(name))
+                reasons[name].append(self.stop(name, bridge_cli=bridge)['reason'])
+            advice = learning.receipt_advice(self.engine, self.receipt('launcher', 'Öğrenilen: Tek satır'))
+        self.assertIn('py -3 beyin.py learn --review', advice['hint'])
+        for command, reason in zip(('receipt', 'learn'), reasons['vault']):
+            self.assertIn('py -3 beyin.py ' + command, reason)
+            self.assertNotIn('python3', reason)
+        for reason in reasons['bridge']:
+            self.assertIn('BRIDGE_CLI', reason)
+            self.assertNotIn('beyin.py', reason)
+
+        # The opening line of a session, through the hook's own entry point.
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        self.stage('earlier', 'Sentetik ders', 'notes/a.md')
+
+        def on_windows():
+            sys.path.insert(0, str(SCRIPTS))
+            import beyin_v3_hook as started
+            started._local_cli = functools.partial(started._local_cli, platform='nt', which=str)
+        opened = run_here(patient_hook(self.root, SCRIPTS / 'beyin_v3_hook.py'),
+                          ['--vault', self.vault, '--state', self.state, '--harness', 'claude'], self.vault, self.env,
+                          {'hook_event_name': 'SessionStart', 'session_id': 'launcher-opening'}, prepare=on_windows)
+        self.assertEqual(opened.returncode, 0, opened.stderr)
+        self.assertIn(b'learning candidates with py -3 beyin.py learn --list --all', opened.stdout)
+
+    def test_a_list_under_the_label_or_a_candidate_of_this_window_answers_the_reminder(self):
+        self.edited('list', 'İş bitti.\nÖğrenilen:\n- WAL zaman aşımı en az 5 sn')
+        self.assertIsNone(self.stop('list'))
+        # Staged for this session, then declared.
+        self.edit('staged')
+        self.stage(session_key('staged'), 'Staged learning before receipt', 'auth.py')
+        self.receipt('staged', 'Refactored auth module.\nÖğrenilen: Staged learning before receipt',
+                     session=session_key('staged'))
+        self.assertIsNone(self.stop('staged'))
+        # Staged by the command in a shell without a session variable, then a bare "none".
+        self.edit('shell')
+        self.assertEqual(self.cli('learn', '--candidate', 'Connection pooling must handle timeouts')['session'], 'cli')
+        self.receipt('shell', 'Fixed edge case.\nÖğrenilen: yok', session=session_key('shell'))
+        self.assertIsNone(self.stop('shell'))
+
+    def test_candidate_from_before_the_edit_window_does_not_answer_for_a_new_session(self):
+        old = self.stage('cli', 'Eski bir Codex oturumunda kaydedilen aday')
+        old['created_at'] = '2001-10-01T09:00:00+00:00'
+        self.ledger.write_text(json.dumps(old) + '\n', encoding='utf-8')
+        for name, line, expected in (('declared', 'Öğrenilen: WAL en az 5 sn', 'knowledge'),
+                                     ('bare-yok', 'Öğrenilen: yok', 'learn --session'), ('no-receipt', '', 'receipt')):
+            with self.subTest(name):
+                self.edit(name)
+                if line:
+                    self.receipt(name, 'İş bitti.\n' + line, session=session_key(name))
+                result = self.stop(name)
+                self.assertEqual(result['decision'], 'block')
+                for words in (expected, 'end with your full answer', 'create or change a note'):
+                    self.assertIn(words, result['reason'])
+
+    def test_stop_walks_the_knowledge_tree_only_when_a_reminder_is_due(self):
+        for name, summary in (('plain', 'Refactored auth module.'),
+                              ('explained-yok', 'Refactored auth module.\nÖğrenilen: yok (rutin)')):
+            with self.subTest(name):
+                self.edited(name, summary)
+                with mock.patch.object(hook, '_has_knowledge_update', return_value=False) as walk, \
+                        mock.patch.object(hook, '_has_staged_candidates', return_value=False) as ledger:
+                    self.assertIsNone(self.stop(name))
+                self.assertEqual((walk.call_count, ledger.call_count), (0, 0))
+
+
+class ReviewCase(LearningCase):
     def setUp(self):
-        tmp = ScratchDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name).resolve()
-        self.vault = self.root / 'Sınama'
-        self.state = self.root / 'state'
-        self.env = isolated_env(self.root / 'home')
-        self.env['BEYIN_UPDATES_OFF'] = '1'
-        self.enterContext(clean_environ(**self.env))
-        for name, text in (('notes/a.md', '# Bir'), ('notes/b.md', '# İki'),
-                           ('knowledge/concepts/real.md', '# Kavram'),
-                           ('knowledge/concepts/auto.md', '---\ngenerated: true\n---\n# Otomatik'),
-                           ('knowledge/index.md', '# Dizin')):
-            self.note(name, text)
-        self.engine = SyncEngine(self.vault, self.state)
-        self.addCleanup(self.engine.store.close)
+        super().setUp()
+        for name, text in (('real.md', '# Kavram'), ('auto.md', '---\ngenerated: true\n---\n# Otomatik')):
+            self.note('knowledge/concepts/' + name, text)
+        self.note('knowledge/index.md', '# Dizin')
 
-    def note(self, name, text):
-        path = self.vault / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes((text + '\n').encode('utf-8'))
-        return path
-
-    def submit(self, ident, summary, *refs, session=None):
-        return self.engine.receipt(ident, summary, list(refs) or ['notes/a.md'], 'claude',
-                                   session=session or ident)['source']
+    def submit(self, *args, **options):
+        return self.receipt(*args, **options)['source']
 
     def review(self):
-        from beyin_v3_projections import recent_receipts
-        from beyin_v3_recap import source_filter
         with self.engine.store._connect() as db:
             recent = recent_receipts(db, days=7, limit=100, vault=self.vault,
                                      source_allowed=source_filter(self.vault, self.state), include_session=True)
         return learning.learning_review(self.vault, recent)
 
-    def test_stop_and_review_agree_on_examples_and_negative_declarations(self):
-        for summary in ('~~~md\nÖğrenilen: örnek\n~~~', '    Learned: indented example',
-                        '> Learned: quoted example', '<!--\nDers: gizli\n-->', 'Öğrenilen:\n- Başlık',
-                        'Örnek `a\nÖğrenilen: gizli\nb`', '<details>\nÖğrenilen: gizli\n</details>',
-                        '---\nders: gizli\n---\nİş bitti.', '[a](x.md "\nÖğrenilen: `gizli`") burada', '~~~\nDers: gizli\n~~~\nÖğrenilen: yok (rutin)',
-                        'Öğrenilen: HİÇBİRİ', 'Öğrenilen: yok (rutin)', 'Machine learning: examples',
-                        'Learned: <one sentence>', 'Öğrenilen: <tek cümle>'):
-            with self.subTest(summary=summary):
-                self.assertNotEqual(learning.receipt_learning(summary)[0], 'declared')
-        self.assertNotEqual(learning.receipt_learning('~~~\nÖĞRENİLEN: yok\n~~~')[0], 'bare_none')
-        for summary in ('## ÖĞRENİLEN: Kayıt denetlendi', '- **Ders:** Sıralama değişti',
-                        'KALICI ÖĞRENİM: yoklama tamamlanır', 'Learned: retry once'):
-            with self.subTest(summary=summary):
-                self.assertEqual(learning.receipt_learning(summary)[0], 'declared')
 
-    def test_only_meaningful_label_content_can_trigger_learning(self):
-        for text, kind in (
-                ('<!-- açıklama -->', 'empty_label'), ('\u200b\u200d\ufeff', 'empty_label'),
-                ('yok (rutin) <!-- açıklama -->', 'none'), ('**yok** (rutin)', 'none'),
-                ('_yok_ <!-- açıklama -->', 'bare_none'), ('<tek cümle> veya yok (gerekçe)', 'empty_label'),
-                ('<one sentence> or none (reason)', 'empty_label'), ('`ayar.ini`', 'declared'),
-                ('yok (rutin) ama `ayar` değişti.', 'declared'), ('Önce **kilit** al.', 'declared')):
-            with self.subTest(text=text):
-                self.assertEqual(learning.receipt_learning('Öğrenilen: ' + text)[0], kind)
-
+class ReviewTest(ReviewCase):
     def test_concept_checks_use_the_complete_header_and_only_the_generated_field(self):
         ref = 'knowledge/concepts/scope.md'
         padding = 'a' * 4200
@@ -101,69 +244,6 @@ class LearningReviewTest(unittest.TestCase):
         self.assertIn(latest, hook.receipt_context(self.vault, self.state, learning_review=hint))
         self.assertEqual(hint, {'session': 'authored'})
 
-    def test_a_label_after_a_finished_sentence_is_read_like_one_on_its_own_line(self):
-        from beyin_v3_learning import receipt_learning
-        cases = (
-            ('Yedek alındı. Öğrenilen: Kilidi önce al.', ('declared', ('Kilidi önce al.',))),
-            ('Yedek alındı (iki kez). **Öğrenilen:** Önce ölç', ('declared', ('Önce ölç',))),
-            ('Done! Lessons learned: lock first', ('declared', ('lock first',))),
-            ('Yedek alındı. Öğrenilen: yok (rutin)', ('none', ())),
-            ('Yedek alındı. Öğrenilen: yok', ('bare_none', ())),
-            # A label on its own line still decides alone.
-            ('Eski kart. Ders: eski\nÖğrenilen: yok (rutin)', ('none', ())),
-            # Prose, code and a lower-case word are no declaration.
-            ('Model kuruldu, machine learning: iyi', ('missing_label', ())),
-            ('Program çıktı; ders: matematik', ('missing_label', ())),
-            ('Örnek: `Bitti. Öğrenilen: x`', ('missing_label', ())),
-            ('```\nBitti. Öğrenilen: x\n```', ('missing_label', ())),
-        )
-        for summary, expected in cases:
-            with self.subTest(summary=summary):
-                self.assertEqual(receipt_learning(summary), expected)
-
-    def test_no_lesson_before_another_sentence_of_the_same_line_stays_no_lesson(self):
-        from beyin_v3_learning import receipt_learning
-        for summary, expected in (
-                ('Yedek alındı. Öğrenilen: yok. Testler geçti.', ('bare_none', ())),
-                ('Yedek alındı. Öğrenilen: yok (rutin). Sonraki iş: fatura.', ('none', ())),
-                ('Done. Learned: none. Next: docs.', ('bare_none', ())),
-                ('Yedek alındı. Öğrenilen: yok. 12 test geçti.', ('bare_none', ())),
-                ('Yedek alındı. Öğrenilen: yok, rutin iş.', ('none', ())),
-                ('Yedek alındı. Öğrenilen: yok - rutin iş.', ('none', ())),
-                ('Yedek alındı. Öğrenilen: Yok sayılan dosya da kilitli. Ölç.',
-                 ('declared', ('Yok sayılan dosya da kilitli. Ölç.',))),
-                ('Priz takıldı. Öğrenilen: No. 5 kablo ısınıyor.', ('declared', ('No. 5 kablo ısınıyor.',)))):
-            with self.subTest(summary=summary):
-                self.assertEqual(receipt_learning(summary), expected)
-
-    def test_no_lesson_with_a_reason_on_its_own_line_is_no_lesson(self):
-        """The hint asks for a line of its own; there "yok, rutin iş." became a lesson to distill."""
-        from beyin_v3_learning import receipt_learning
-        for answer, expected in (
-                ('yok, rutin iş.', ('none', ())), ('Yok - rutin iş', ('none', ())), ('yok; rutin iş', ('none', ())),
-                ('**yok** — rutin iş.', ('none', ())), ('none, routine work', ('none', ())),
-                ('yok. Rutin iş.', ('bare_none', ())), ('yok (rutin iş).', ('none', ())),
-                ('yok, ama kilidi önce almak gerekiyormuş', ('declared', ('yok, ama kilidi önce almak gerekiyormuş',))),
-                ('yok,  ama önce yedek al', ('declared', ('yok,  ama önce yedek al',))),
-                ('yok, lakin önce yedek al', ('declared', ('yok, lakin önce yedek al',))),
-                ('yok, yine de önce yedek al', ('declared', ('yok, yine de önce yedek al',))),
-                ('yok, sadece rutin iş', ('none', ())),
-                ('Yok sayılan dosya da kilitli.', ('declared', ('Yok sayılan dosya da kilitli.',))),
-                ('Yok-sayma listesi büyük harfe duyarlı', ('declared', ('Yok-sayma listesi büyük harfe duyarlı',))),
-                ('No. 5 kablo ısınıyor.', ('declared', ('No. 5 kablo ısınıyor.',)))):
-            with self.subTest(answer=answer):
-                self.assertEqual(receipt_learning('Yedek alındı.\nÖğrenilen: ' + answer), expected)
-        self.submit('rutin', 'Yedek alındı.\nÖğrenilen: yok, rutin iş.')
-        self.assertEqual((self.review()['declared'], self.review()['pending']), (0, 0))
-
-    def test_school_words_in_the_line_are_no_lesson(self):
-        from beyin_v3_learning import receipt_learning
-        self.assertEqual(receipt_learning('Haftalık plan hazır. Dersler: matematik, fizik. Öğrenilen: yok (rutin)'),
-                         ('none', ()))
-        for summary in ('Program hazır. Ders: Matematik, saat 10:00.', 'Page is ready. Lesson: Unit 3 past tense.'):
-            self.assertEqual(receipt_learning(summary), ('missing_label', ()), summary)
-        self.assertEqual(receipt_learning('Ders: Önce ölç')[0], 'declared')  # its own line, as before
-
     def test_review_groups_exact_claims_and_retains_scope_and_unrelated_lessons(self):
         lesson = 'Öğrenilen: Dosya kilidini önce al.'
         self.submit('old', lesson)
@@ -177,14 +257,13 @@ class LearningReviewTest(unittest.TestCase):
         self.submit('empty', 'Öğrenilen:\n- Başlık')
         missing = self.submit('missing', 'İş bitti.')
         self.submit('none', 'Learned: none (routine)')
+        self.submit('rutin', 'Yedek alındı.\nÖğrenilen: yok, rutin iş.')
         report = self.review()
-        self.assertEqual(report['reviewed'], 11)
+        self.assertEqual(report['reviewed'], 12)
         self.assertEqual((report['missing_label'], report['empty_label']), (1, 1))
         self.assertEqual((report['declared'], report['with_concept_ref'], report['pending']), (8, 1, 4))
-        self.assertEqual(report['missing_sources'], [missing])
-        self.assertEqual(report['items'][0]['source'], newest)
-        self.assertEqual(report['items'][0]['occurrences'], 3)
-        self.assertEqual(report['items'][0]['session_count'], 2)
+        self.assertEqual((report['missing_sources'], report['items'][0]['source']), ([missing], newest))
+        self.assertEqual((report['items'][0]['occurrences'], report['items'][0]['session_count']), (3, 2))
         self.assertNotIn('kilidini', json.dumps(report))
         self.assertNotIn('notes/', json.dumps(report))
         self.submit('closed', lesson, 'knowledge/concepts/real.md', 'notes/a.md')
@@ -192,8 +271,7 @@ class LearningReviewTest(unittest.TestCase):
         # A later unlinked claim needs its own review even if an older one cited a concept.
         self.submit('new', lesson)
         report = self.review()
-        self.assertEqual(report['pending'], 4)
-        self.assertEqual(report['items'][0]['occurrences'], 1)
+        self.assertEqual((report['pending'], report['items'][0]['occurrences']), (4, 1))
 
     def test_live_gates_and_source_comparison_remove_stale_or_hidden_pointers(self):
         text = 'Öğrenilen: CANARY'
@@ -218,7 +296,6 @@ class LearningReviewTest(unittest.TestCase):
         self.assertEqual(self.review()['reviewed'], 0)
 
     def test_opening_uses_only_the_latest_visible_receipt_and_bounded_refs(self):
-        from beyin_v3_projections import latest_receipts
         def opening():
             hint = {}
             with mock.patch('beyin_v3_projections.latest_receipts', wraps=latest_receipts) as latest, \
@@ -244,7 +321,7 @@ class LearningReviewTest(unittest.TestCase):
         self.assertFalse(opening())
 
     def test_coverage_and_learning_notice_survive_each_other_and_store_no_claims(self):
-        import beyin_v3_dedupe as dedupe
+
         args = self.state, 'claude', 'session-one'
         dedupe.record_delivered(*args, [], learning=True)
         dedupe.record_delivered(*args, [], notice='coverage')
@@ -268,32 +345,8 @@ class LearningReviewTest(unittest.TestCase):
         self.assertEqual(result['reviewed'], 0)
         self.assertNotIn('CANARY', json.dumps(result))
 
-    def test_installed_receipt_advice_agrees_with_review_on_generated_and_private_refs(self):
-        self.note('knowledge/concepts/hidden.md', '---\nvisibility: private\n---\n# Özel')
-        installed = install(self.vault, self.state, self.env)
-        self.assertEqual(installed.returncode, 0, installed.stderr)
-
-        def submit(name):
-            args = ['receipt', '--event-id', name, '--summary', 'Öğrenilen: Ortak ders',
-                    '--ref', 'notes/a.md', '--ref', 'knowledge/concepts/' + name + '.md', '--json']
-            result = run_python(self.vault / 'beyin.py', args, self.vault, self.env)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            return json.loads(result.stdout)
-
-        self.assertEqual(submit('auto')['learning']['reason'], 'no_concept_ref')
-        self.assertNotIn('learning', submit('real'))
-        self.assertNotIn('learning', submit('hidden'))
-        report = self.review()
-        self.assertEqual((report['reviewed'], report['with_concept_ref'], report['pending']), (2, 1, 1))
-
-    def test_receipt_advice_names_the_windows_launcher(self):
-        import functools
-        receipt = self.engine.receipt('launcher', 'Öğrenilen: Tek satır', ['notes/a.md'], 'claude')
-        with mock.patch.object(hook, '_local_cli', functools.partial(hook._local_cli, platform='nt', which=str)):
-            self.assertIn('py -3 beyin.py learn --review', learning.receipt_advice(self.engine, receipt)['hint'])
-
     def test_receipt_advice_obeys_committed_attribution_live_gates_and_ref_bounds(self):
-        import beyin_v3_projections as projections
+
         receipt = self.engine.receipt('accepted', 'Öğrenilen: Tek satır', ['notes/a.md'], 'claude')
         self.assertEqual(learning.receipt_advice(self.engine, receipt)['reason'], 'no_concept_ref')
         with mock.patch.object(projections, 'protected_receipt_refs', create=True, return_value={'accepted'}):
@@ -310,56 +363,62 @@ class LearningReviewTest(unittest.TestCase):
         self.note('notes/a.md', '---\nvisibility: private\n---\n# Örnek')
         self.assertIsNone(learning.receipt_advice(self.engine, receipt))
 
-    def test_installed_new_session_can_act_once_without_saving_claims(self):
-        installed = install(self.vault, self.state, self.env)
-        self.assertEqual(installed.returncode, 0, installed.stderr)
 
-        def cli(*args):
-            result = run_python(self.vault / 'beyin.py', args, self.vault, self.env)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            return result.stdout.decode('utf-8')
+class InstalledReviewTest(ReviewCase):
+    installed = True
 
-        def start(session, harness='claude', **payload):
-            result = run_python(self.vault / '.claude/scripts/beyin_v3_hook.py',
-                                ['--vault', self.vault, '--state', self.state, '--harness', harness],
-                                self.vault, self.env, dict(hook_event_name='SessionStart', session_id=session, **payload))
-            self.assertEqual(result.returncode, 0, result.stderr)
-            return json.loads(result.stdout).get('hookSpecificOutput', {}).get('additionalContext', '')
+    def test_receipt_advice_agrees_with_review_on_generated_and_private_refs(self):
+        self.note('knowledge/concepts/hidden.md', '---\nvisibility: private\n---\n# Özel')
 
-        missing = json.loads(cli('receipt', '--event-id', 'omitted', '--summary', 'İş tamamlandı.',
-                                 '--ref', 'notes/a.md', '--json'))
+        def submit(name):
+            return self.cli('receipt', '--event-id', name, '--summary', 'Öğrenilen: Ortak ders',
+                            '--ref', 'notes/a.md', '--ref', 'knowledge/concepts/' + name + '.md')
+
+        self.assertEqual(submit('auto')['learning']['reason'], 'no_concept_ref')
+        self.assertNotIn('learning', submit('real'))
+        self.assertNotIn('learning', submit('hidden'))
+        report = self.review()
+        self.assertEqual((report['reviewed'], report['with_concept_ref'], report['pending']), (2, 1, 1))
+
+    def test_a_new_session_can_act_once_without_saving_claims(self):
+        def start(session, harness='claude', env=(), **payload):
+            done = run_here(self.vault / '.claude/scripts/beyin_v3_hook.py',
+                            ['--vault', self.vault, '--state', self.state, '--harness', harness],
+                            self.vault, {**self.env, **dict(env)},
+                            dict(hook_event_name='SessionStart', session_id=session, **payload))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            shown = json.loads(done.stdout).get('hookSpecificOutput', {}).get('additionalContext', '')
+            return shown.count('learn --review')
+
+        def human(*args):
+            return self.run_cli(*args, '--human').stdout.decode('utf-8')
+
+        missing = self.cli('receipt', '--event-id', 'omitted', '--summary', 'İş tamamlandı.', '--ref', 'notes/a.md')
         self.assertEqual(missing['learning']['reason'], 'missing_label')
-        own = hashlib.sha256(b'submitter').hexdigest()[:24]
-        submitted = json.loads(cli('receipt', '--event-id', 'positive', '--harness', 'claude', '--session', own,
-                                   '--summary', 'Yazım\nÖğrenilen: öğrenim işareti', '--ref', 'notes/a.md', '--json'))
+        submitted = self.cli('receipt', '--event-id', 'positive', '--harness', 'claude', '--session',
+                             session_key('submitter'), '--summary', 'Yazım\nÖğrenilen: öğrenim işareti',
+                             '--ref', 'notes/a.md')
         self.assertEqual(submitted['learning']['reason'], 'no_concept_ref')
         before = snapshot(self.vault), snapshot(self.state)
-        review = json.loads(cli('learn', '--review', '--json'))
-        self.assertEqual(review['pending'], 1)
-        self.assertEqual(review['items'][0]['source'], submitted['source'])
-        self.assertIn(submitted['source'], cli('learn', '--review', '--human'))
-        doctor = json.loads(cli('doctor', '--json'))['learning_review']
+        review = self.cli('learn', '--review')
+        self.assertEqual((review['pending'], review['items'][0]['source']), (1, submitted['source']))
+        self.assertIn(submitted['source'], human('learn', '--review'))
+        doctor = self.cli('doctor')['learning_review']
         self.assertEqual((doctor['missing_label'], doctor['pending']), (1, 1))
         self.assertNotIn('items', doctor)
         self.assertNotIn('missing_sources', doctor)
-        self.assertIn('learn --review', cli('doctor', '--human'))
+        self.assertIn('learn --review', human('doctor'))
         self.assertEqual(before, (snapshot(self.vault), snapshot(self.state)))
-        self.assertNotIn('learn --review', start('submitter'))
-        self.assertNotIn('learn --review', start('held', no_memory=True))
-        self.assertNotIn('learn --review', start('opt-out', prompt='[NoSave] kontrol'))
-        self.assertNotIn('learn --review', start('compact', source='compact'))
-        with mock.patch.dict(self.env, BEYIN_V3_NO_RECEIPT_REMINDER='1'):
-            self.assertNotIn('learn --review', start('muted'))
+        for session, options in [('submitter', {}), ('held', {'no_memory': True}), ('compact', {'source': 'compact'}),
+                                 ('opt-out', {'prompt': '[NoSave] kontrol'}),
+                                 ('muted', {'env': {'BEYIN_V3_NO_RECEIPT_REMINDER': '1'}})]:
+            self.assertEqual(start(session, **options), 0, session)
         for harness in ('claude', 'codex'):
-            first = start('fresh', harness)
-            self.assertEqual(first.count('learn --review'), 1, first)
-            self.assertNotIn('learn --review', start('fresh', harness))
-        self.assertFalse((self.state / 'learning-state.jsonl').exists())
+            self.assertEqual([start('fresh', harness), start('fresh', harness)], [1, 0])
         self.assertEqual(snapshot(self.vault), before[0])
         # Combining a read with a write must neither stage a candidate nor create a ledger.
-        invalid = run_python(self.vault / 'beyin.py', ['learn', '--review', '--candidate', 'wrong'], self.vault, self.env)
-        self.assertEqual(invalid.returncode, 2)
-        self.assertFalse((self.state / 'learning-state.jsonl').exists())
+        self.assertEqual(self.run_cli('learn', '--review', '--candidate', 'wrong').returncode, 2)
+        self.assertFalse(self.ledger.exists())
 
 
 if __name__ == '__main__':

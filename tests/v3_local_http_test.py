@@ -20,9 +20,7 @@ import beyin_v3_web as web
 
 class LocalHTTPTest(unittest.TestCase):
     def setUp(self):
-        scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
-        self.root = Path(scratch.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def start(self, server):
         self.addCleanup(server.server_close)

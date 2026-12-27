@@ -39,18 +39,29 @@ class LearningSourceMapTest(unittest.TestCase):
     def check(self, *sources):
         return learning._hidden_sources(self.state, sources, vault=self.vault)
 
-    def decoded(self, ref):
-        seen = []
-        parse = json.loads
+    def measured(self, read, *args):
+        seen, parse = [], json.loads
 
         def track(raw, *args, **kwargs):
-            data = parse(raw, *args, **kwargs)
-            if isinstance(data, dict) and 'source_sha256' in data:
-                seen.append(data['id'])
-            return data
-        with patch.object(learning.json, 'loads', track):
-            hidden = self.check(ref)
-        return hidden, seen
+            row = parse(raw, *args, **kwargs)
+            if isinstance(row, dict) and 'source_sha256' in row:
+                seen.append(row['id'])
+            return row
+        with patch.object(json, 'loads', track):
+            return read(*args), sorted(seen)
+
+    def decoded(self, ref):
+        return self.measured(self.check, ref)
+
+    def payload(self, key):
+        return json.loads(self.db.execute("SELECT payload FROM records WHERE id=?", (key,)).fetchone()[0])
+
+    def continuation(self, *keys):
+        import beyin_v3_continuity as continuity
+        refs = [self.payload(key) for key in keys]
+        saved = {'refs': refs, 'project': refs[0].get('project')}
+        rows, seen = self.measured(continuity._current, self.engine.store, saved)
+        return [row['id'] for row in rows], seen
 
     def test_synced_store_decodes_only_the_requested_identity_and_still_checks_the_file(self):
         before = self.db.execute('PRAGMA data_version').fetchone()
@@ -78,7 +89,7 @@ class LearningSourceMapTest(unittest.TestCase):
     def test_old_writer_can_modify_both_mapping_and_record(self):
         with self.db:
             self.db.execute("UPDATE markdown_sources SET source='elsewhere.md' WHERE id='sample'")
-            data = json.loads(self.db.execute("SELECT payload FROM records WHERE id='sample'").fetchone()[0])
+            data = self.payload('sample')
             data.update(visibility='private')
             self.db.execute("UPDATE records SET payload=? WHERE id='sample'", (json.dumps(data),))
         self.assertEqual(self.check('notes/main.md'), {'notes/main.md'})
@@ -88,13 +99,14 @@ class LearningSourceMapTest(unittest.TestCase):
     def test_restoring_old_metadata_cannot_hide_a_new_private_alias(self):
         saved = list(self.db.execute("SELECT key,value FROM metadata"))
         with self.db:
-            payload = json.loads(self.db.execute("SELECT payload FROM records WHERE id='hidden'").fetchone()[0])
-            payload['source'] = 'NOTES\\MAIN.MD'
+            payload = self.payload('hidden')
+            payload.update(source='NOTES\\MAIN.MD', supersedes=['sample'])
             self.db.execute("UPDATE records SET payload=? WHERE id='hidden'", (json.dumps(payload),))
         self.assertEqual(self.check('notes/main.md'), {'notes/main.md'})
         with self.db:
             self.db.executemany("INSERT OR REPLACE INTO metadata VALUES (?,?)", saved)
         self.assertEqual(self.check('notes/main.md'), {'notes/main.md'})
+        self.assertEqual(self.continuation('sample')[0], [])
         with self.assertRaises(ValueError):
             learning.stage_candidate(self.state, 'gate', 'no', 'notes/main.md', vault=self.vault)
         self.assertFalse((self.state / learning.LEARNING_STATE_FILE).exists())
@@ -124,11 +136,12 @@ class LearningSourceMapTest(unittest.TestCase):
         name = 'invalidate_learning_records_update'
         with self.db:
             self.db.execute('DROP TRIGGER ' + name)
-            payload = json.loads(self.db.execute("SELECT payload FROM records WHERE id='hidden'").fetchone()[0])
-            payload['source'] = 'notes/main.md'
+            payload = self.payload('hidden')
+            payload.update(source='notes/main.md', supersedes=['sample'])
             self.db.execute("UPDATE records SET payload=? WHERE id='hidden'", (json.dumps(payload),))
             self.db.execute(learning._MAP_TRIGGERS[name])
         self.assertEqual(self.check('notes/main.md'), {'notes/main.md'})
+        self.assertEqual(self.continuation('sample')[0], [])
         with self.assertRaises(ValueError):
             learning.stage_candidate(self.state, 'sample', 'stay hidden', 'notes/main.md', vault=self.vault)
         self.assertEqual(self.engine.sync()['status'], 'succeeded')
@@ -172,26 +185,11 @@ class LearningSourceMapTest(unittest.TestCase):
             self.path.write_text('---\nid: sample\nvisibility: private\n---\n# Changed\n', encoding='utf-8')
             return ready
 
-        with patch.object(learning, '_current_map', observe):
+        with patch.object(learning, '_current_map', side_effect=observe) as observed:
             self.assertEqual(self.check('notes/main.md'), {'notes/main.md'})
-
-    def continuation(self, *keys):
-        import beyin_v3_continuity as continuity
-        refs = [json.loads(self.db.execute("SELECT payload FROM records WHERE id=?", (key,)).fetchone()[0])
-                for key in keys]
-        saved = {'refs': refs, 'project': refs[0].get('project')}
-        seen = []
-        parse = json.loads
-
-        def track(raw, *args, **kwargs):
-            row = parse(raw, *args, **kwargs)
-            if isinstance(row, dict) and 'source_sha256' in row:
-                seen.append(row['id'])
-            return row
-
-        with patch.object(json, 'loads', track):
-            rows = continuity._current(self.engine.store, saved)
-        return [row['id'] for row in rows], sorted(seen)
+            self.path.write_text(self.original, encoding='utf-8')
+            self.assertEqual(self.continuation('sample'), ([], ['sample']))
+            self.assertEqual(observed.call_count, 2)
 
     def test_continuation_decodes_only_saved_ids_and_rechecks_live_policy(self):
         initial = self.db.execute('PRAGMA data_version').fetchone()
@@ -213,42 +211,6 @@ class LearningSourceMapTest(unittest.TestCase):
         self.assertEqual(self.engine.sync()['status'], 'succeeded')
         self.assertEqual(self.continuation('sample'), (['sample'], ['sample']))
 
-    def test_continuation_restoring_metadata_cannot_hide_an_old_writers_edge(self):
-        rows = list(self.db.execute('SELECT key,value FROM metadata'))
-        item = json.loads(self.db.execute("SELECT payload FROM records WHERE id='hidden'").fetchone()[0])
-        item['supersedes'] = ['sample']
-        with self.db:
-            self.db.execute("UPDATE records SET payload=? WHERE id='hidden'", (json.dumps(item),))
-            self.db.executemany("INSERT OR REPLACE INTO metadata VALUES (?,?)", rows)
-        self.assertEqual(self.continuation('sample')[0], [])
-
-    def test_continuation_checks_schema_even_if_trigger_looks_unchanged(self):
-        name = 'invalidate_learning_records_update'
-        sql = learning._map_guards(self.db)[name]
-        item = json.loads(self.db.execute("SELECT payload FROM records WHERE id='hidden'").fetchone()[0])
-        item['supersedes'] = ['sample']
-        with self.db:
-            self.db.execute('DROP TRIGGER ' + name)
-            self.db.execute("UPDATE records SET payload=? WHERE id='hidden'", (json.dumps(item),))
-            self.db.execute(sql)
-        self.assertEqual(self.continuation('sample')[0], [])
-
-    def test_continuation_uses_one_snapshot_and_then_checks_the_file(self):
-        current = learning._current_map
-        observed = []
-
-        def check(db):
-            self.assertTrue(db.in_transaction)
-            valid = current(db)
-            self.assertTrue(valid)
-            observed.append(True)
-            self.path.write_text('---\nid: sample\nvisibility: private\n---\n# Changed\n', encoding='utf-8')
-            return valid
-
-        with patch.object(learning, '_current_map', check):
-            self.assertEqual(self.continuation('sample'), ([], ['sample']))
-        self.assertEqual(observed, [True])
-
     def test_old_topic_marker_does_not_cover_a_new_generation_with_an_edge(self):
         value = self.db.execute('SELECT value FROM metadata WHERE key=?', (learning._MAP_KEY,)).fetchone()[0]
         self.blocked.write_text('---\nid: hidden\nvisibility: private\nsupersedes: ["sample"]\n---\n# New\n',
@@ -262,7 +224,7 @@ class LearningSourceMapTest(unittest.TestCase):
 
     def test_replacing_a_row_between_proof_and_lookup_cannot_mix_snapshots(self):
         self.assertEqual(self.db.execute('PRAGMA journal_mode=WAL').fetchone()[0], 'wal')
-        previous = json.loads(self.db.execute("SELECT payload FROM records WHERE id='sample'").fetchone()[0])
+        previous = self.payload('sample')
         current = learning._current_map
 
         def update(db):
@@ -300,7 +262,7 @@ class LearningSourceMapTest(unittest.TestCase):
 
     def test_diagnostic_scan_cannot_certify_a_mismatched_json_id(self):
         self.assertEqual(self.engine._supersedes_issues(self.db), ([], True))
-        row = json.loads(self.db.execute("SELECT payload FROM records WHERE id='hidden'").fetchone()[0])
+        row = self.payload('hidden')
         with self.db:
             self.db.execute("UPDATE records SET payload=? WHERE id='hidden'", (json.dumps(dict(row, id='sample')),))
         self.assertEqual(self.engine._supersedes_issues(self.db), ([], False))
