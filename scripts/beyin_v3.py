@@ -86,7 +86,14 @@ HOOK_CLIENTS = tuple(name for name in RECEIPT_HARNESSES if name not in ("dsh", "
 # is off, they are refused when their input holds a recognized secret (refuse_outside_secret).
 OUTSIDE_SECRET_COMMANDS = SOURCE_WRITE_COMMANDS + ("receipt", "checkpoint", "chat-trace", "mutation-queue", "observation")
 REPORT_COMMANDS = ("recap", "history", "journey")
-SYNC_COMMANDS = SOURCE_WRITE_COMMANDS + ("sync", "recover-views", "receipt", "context", "jev-review", "jev-answer", "jev-memory")
+SYNC_COMMANDS = SOURCE_WRITE_COMMANDS + (
+    "sync", "recover-views", "receipt", "context", "jev-review", "jev-answer", "jev-memory")
+# These commands skip both bytecode writes and the default store.
+NO_BYTECODE_COMMANDS = ("parts", "triage", "feedback", "session-writes", "session-undo",
+                        "receipt-forget-preview", "receipt-forget")
+NO_STORE_COMMANDS = NO_BYTECODE_COMMANDS + (
+    "jev", "project-scope", "ingest-server", "bridge", "chat-trace", "mutation-queue",
+    "devices", "workspace", "lint", "moc", "checkpoint", "scheduled-check")
 
 # Strict allowlist of non-secret BEYIN_V3_* runtime toggle env vars (#961).
 # Never iterate arbitrary os.environ keys or expose session/token variables here.
@@ -1080,15 +1087,9 @@ def _at_or_around(path, root):
 
 
 def state_write_refused(exc, state):
-    """True when a write to the runtime state was refused for lack of permission.
-
-    The refusals are the hook's (a win32 wrapper can raise WinError 5 or 19 with errno unset), counted only
-    on a path at or under the state folder or on a parent created for it. SQLite reports a read-only
-    database without a path; every database this CLI opens for writing is in state."""
-    # Not imported here: a command that never loaded sqlite3 cannot have raised its error.
-    sqlite = sys.modules.get("sqlite3")
-    if sqlite is not None and isinstance(exc, sqlite.OperationalError):
-        return getattr(exc, "sqlite_errorcode", None) in (sqlite.SQLITE_READONLY, sqlite.SQLITE_READONLY_DIRECTORY)
+    """Detect read-only SQLite and permission failures on state paths, including Windows errors."""
+    if isinstance(exc, sqlite3.OperationalError):
+        return getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_READONLY_DIRECTORY)
     if not isinstance(exc, OSError):
         return False
     if getattr(exc, "winerror", None) not in (5, 19) and exc.errno not in STATE_PERMISSION_REFUSALS:
@@ -2222,33 +2223,28 @@ def on_off(command, name, about=None):
 def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     class ResultParser(argparse.ArgumentParser):
         def error(self, message):
-            # argparse assigns the root command before parsing the subparser.
-            # The shared namespace also covers unknown options reported by root.
-            if (self.prog.endswith((" receipt-forget-preview", " receipt-forget")) or
-                    getattr(note_namespace, "command", None) in ("receipt-forget-preview", "receipt-forget")):
+            # Unknown options can reach the root parser after it has selected a command.
+            command = getattr(note_namespace, "command", None)
+            forget = ("receipt-forget-preview", "receipt-forget")
+            if self.prog.endswith((" receipt-forget-preview", " receipt-forget")) or command in forget:
                 raise ArgumentParsingError("receipt-forget-preview requires exactly one event ID or receipt hash")
-            if self.prog.endswith(" observation") or getattr(note_namespace, "command", None) == "observation":
-                # Fixed text: the message never repeats an argument, which can hold the user's words.
+            if self.prog.endswith(" observation") or command == "observation":
                 raise ArgumentParsingError(OBSERVATION_USAGE)
-            if self.prog.endswith(" jev") or getattr(note_namespace, "command", None) == "jev":
+            if self.prog.endswith(" jev") or command == "jev":
                 message = without_typed_values(message, typed)
-            if getattr(note_namespace, 'command', None) in NOTE_JSON_COMMANDS:
+            if command in NOTE_JSON_COMMANDS:
                 raise NoteUsageError(message)
             if is_json:
                 raise ArgumentParsingError(message)
             super().error(message)
 
         def print_help(self, file=None):
-            # argparse prints the help itself, before utf8_output(), and the text is not ASCII. As the entry's
-            # human output: a pipe or a file gets UTF-8, a terminal keeps its encoding. An embedded call
-            # (return_result) leaves the caller's streams as they are.
+            # Help runs before utf8_output. Keep the terminal's encoding and send UTF-8 to pipes.
             stream = sys.stdout if file is None else file
             if not embedded and hasattr(stream, "reconfigure"):
                 try:
-                    if stream.isatty():
-                        stream.reconfigure(errors="replace")
-                    else:
-                        stream.reconfigure(encoding="utf-8")
+                    options = {"errors": "replace"} if stream.isatty() else {"encoding": "utf-8"}
+                    stream.reconfigure(**options)
                 except (OSError, ValueError):
                     pass  # the stream keeps its encoding
             super().print_help(file)
@@ -2778,8 +2774,8 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
         read_only_review = args.command == "learn" and args.review
         dry_checkpoint = args.command == "checkpoint" and args.dry_run
         skill_plan = args.command == "skill-import" and args.plan
-        if skill_plan or context_selftest or read_only_context or read_only_doctor or read_only_review or args.command in ("parts", "triage", "feedback", "session-writes", "session-undo", "receipt-forget-preview", "receipt-forget") or dry_checkpoint:
-            # Merely importing runtime code must not write a bytecode cache.
+        if (args.command in NO_BYTECODE_COMMANDS or dry_checkpoint or skill_plan or context_selftest
+                or read_only_context or read_only_doctor or read_only_review):
             sys.dont_write_bytecode = True
         _ensure_scripts_path()
         if os.path.exists(state / "memory.sqlite3-journal"):
@@ -2811,7 +2807,6 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 raise ValueError("--also requires local context with a positional query")
             if len(args.also) != 1 or not args.also[0].strip():
                 raise ValueError("--also accepts one nonempty alternate query")
-        sync = None
         if args.command in REPORT_COMMANDS + SYNC_COMMANDS + ("checkpoint", "observation"):  # they open the index first
             refuse_unscanned_copy(state, vault)
         if args.command in REPORT_COMMANDS:
@@ -2836,13 +2831,12 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             store = sync.store
             import beyin_v3 as engine
         else:
-            # The advisor switch reads and writes one small file; it needs no index or sync engine.
-            engine = load_engine() if not context_selftest and not skill_plan and args.command not in ("parts", "jev", "project-scope", "ingest-server", "bridge", "chat-trace", "mutation-queue", "devices", "workspace", "lint", "moc", "triage", "feedback", "checkpoint", "session-writes", "session-undo", "receipt-forget-preview", "receipt-forget", "scheduled-check") else None
+            engine = None if context_selftest or skill_plan or args.command in NO_STORE_COMMANDS else load_engine()
             database = state / "memory.sqlite3"
             doctor_without_index = read_only_doctor and not (database.exists() or database.is_symlink())
-            if engine and not doctor_without_index and args.command != "hook-reconcile":
-                refuse_unscanned_copy(state, vault)
             if engine and not doctor_without_index:
+                if args.command != "hook-reconcile":
+                    refuse_unscanned_copy(state, vault)
                 # These only list or measure; they neither write the index nor wait for its lock (#1739).
                 read_only_list = (args.command == "audit" or (args.command == "observation" and args.action == "list")
                                   or (args.command == "learn" and args.list and not args.resolve and not args.candidate))
@@ -2901,9 +2895,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                     bridge_args.extend(["--openbot-db", str(args.openbot_db)])
                 for event in events: bridge_args.extend(["--event", event])
                 code = bridge_mod.main(bridge_args)
-                if return_result:
-                    return None, code
-                return code
+                return (None, code) if return_result else code
             else:
                 argument_parser.error("specify one of --install, --uninstall, or --print-config")
         elif args.command == "ingest-server":
@@ -3125,8 +3117,9 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                         f"Tercih dosyası oluştu: Claude Code ve Codex'te oturum başı bağlamı artık {settings['context_chars']} karakter. "
                         f'{companion.DEFAULT_OPENING} için: beyin.py preferences --companion-context-chars {companion.DEFAULT_OPENING}')
             widest = max(result['companion_context']['context_chars'], settings['context_chars'])
-            if companion.client_budget('claude', widest) < widest:  # #175: say so instead of silently using less
-                result['client_context_notice'] = (f"Claude Code ve Codex oturumlarında otomatik bağlam {companion.client_budget('claude', widest)} "
+            effective = companion.client_budget('claude', widest)  # #175: say so instead of silently using less
+            if effective < widest:
+                result['client_context_notice'] = (f"Claude Code ve Codex oturumlarında otomatik bağlam {effective} "
                                                    'karakterde tutulur: Claude Code 10.000 karakteri, Codex yaklaşık 10.000 baytı '
                                                    'aşan hook bağlamını dosyaya taşıyıp modele yalnız bir önizleme gösterir.')
             if args.update_notifications is not None:
@@ -3231,7 +3224,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             done = {'acknowledged_events': 0, 'lifecycle': {}}  # unknown while the index is damaged
             if doctor_index_damage is None:
                 try:
-                    done = hook_done_summary(state, ('codex', 'claude', 'antigravity', 'hermes', 'opencode', 'omp', 'kiro', 'pi'))
+                    done = hook_done_summary(state, HOOK_CLIENTS)
                 except sqlite3.DatabaseError as exc:
                     if type(exc) is not sqlite3.DatabaseError or not damaged_index(state):
                         raise
@@ -3281,19 +3274,19 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                     continue
                 result[filename] = doctor_state_json(state / filename, damaged)
             # Doctor output reaches agents: only the count of such notes (#963), `sync` names the path.
-            last_sync = (result["hook-health.json"] or {}).get("sync") if isinstance(result["hook-health.json"], dict) else None
-            if not gate and isinstance(last_sync, dict):
+            health = result["hook-health.json"] or {}
+            hook_sync = health.get("sync") if isinstance(health.get("sync"), dict) else None
+            last_sync = hook_sync if hook_sync is not None else {}
+            if not gate:
                 for key in ('potential_missing_receipts', 'recent_missing_receipts', 'recent_no_observed_edit'):
                     last_sync.pop(key, None)
-            if isinstance(last_sync, dict) and isinstance(last_sync.get("warnings"), list):
+            if isinstance(last_sync.get("warnings"), list):
                 kept, withheld = engine.agent_sync_warnings(last_sync["warnings"])
                 if withheld:
                     # The other side of the same warning: a property that hides nothing (`is_private: true`).
                     last_sync["privacy_open_count"] = privacy_counts(last_sync["warnings"])["privacy_open_count"]
                     last_sync["warnings"] = kept
                     last_sync["privacy_frontmatter_count"] = withheld
-            if not isinstance(last_sync, dict):
-                last_sync = {}
             # Without a readable index nobody can say which note is private, so these lists stay out.
             homepages = None  # what the last refresh of the workspace homepages left open, whichever sync ran it
             try:
@@ -3379,7 +3372,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             doctor_state_json(state / 'v2-migration.json', damaged)
             result['kept_legacy_runners'] = manifest_data.get('kept_legacy', [])
             result['excluded_components'] = manifest_data.get('excluded_components', [])
-            load_sync()
+            SyncEngine = load_sync()
             import beyin_v3_exclusions as exclusions
             try:
                 configured_excluded = exclusions.read_exclusions(vault)
@@ -3533,7 +3526,6 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                     result['first_sync_done'] = synced_index(store)
                 except sqlite3.Error:
                     result['first_sync_done'] = None
-            health = result['hook-health.json'] or {}
             gaps_info = result['receipt-gaps.json']
             result['potential_missing_receipts'] = gaps_info.get('potential_missing_receipts') if gaps_info is not None else None
             result['receipt_coverage'] = None
@@ -3574,7 +3566,6 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                                                  else load_skills().copies_behind(vault, state))
             except Exception:  # an unreadable copy or a held part must never hide the rest of doctor
                 result['skill_copies_behind'] = []
-            hook_sync = health.get('sync') if isinstance(health.get('sync'), dict) else None
             hook_at = 0.0
             if hook_sync is not None:
                 hook_at = _time(health.get('at'))
@@ -3589,11 +3580,12 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             use_db_sync = isinstance(db_sync, dict) and (hook_sync is None or _time(db_sync.get('at')) > hook_at)
             # The privacy counts too: the newer of the hook's sync and the last `sync` a person ran.
             cli_privacy = stored_row(store, PRIVACY_SYNC_ROW)
-            if (isinstance(cli_privacy, dict) and all(type(cli_privacy.get(key)) is int for key in privacy_counts(()))
+            counts = privacy_counts(())
+            if (isinstance(cli_privacy, dict) and all(type(cli_privacy.get(key)) is int for key in counts)
                     and type(cli_privacy.get('at')) in (int, float) and (hook_sync is None or cli_privacy['at'] > hook_at)):
-                result['sync_privacy'] = {key: cli_privacy[key] for key in privacy_counts(())} | {'source': 'cli'}
+                result['sync_privacy'] = {key: cli_privacy[key] for key in counts} | {'source': 'cli'}
             elif hook_sync is not None:
-                result['sync_privacy'] = {key: hook_sync.get(key) or 0 for key in privacy_counts(())} | {'source': 'hook'}
+                result['sync_privacy'] = {key: hook_sync.get(key) or 0 for key in counts} | {'source': 'hook'}
             newest = (db_sync if use_db_sync else hook_sync) or {}
             raw_sync_warnings = [w for w in (newest.get('warnings') or []) if is_actionable_sync_warning(w)]
             raw_count = newest.get('count') if use_db_sync else 0
@@ -3632,7 +3624,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                     ('review', {'due_count': 0, 'due': [], 'invalid_count': 0, 'invalid': [], 'truncated': False})):
                 health_of = {'task_completion': 'completion_health'}.get(key, key + '_health')
                 try:
-                    result[key] = empty if store is None else getattr(load_sync().reader(store), health_of)()
+                    result[key] = empty if store is None else getattr(SyncEngine.reader(store), health_of)()
                 except Exception as exc:
                     result[key] = (dict(empty, error=(type(exc).__name__ + ': ' + str(exc))[:240])
                                    if key in ('task_completion', 'validity') else
@@ -4118,22 +4110,20 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             else:
                 result = devices_mod.status(vault, state)
         elif args.command == "context":
-            default_limit = 20 if args.list_mode else 5
-            params = {"query": args.query, "project": args.project, "audience": args.audience,
-                      "statuses": args.statuses,
-                      "limit": default_limit if args.limit is None else args.limit,
-                      "budget_chars": args.budget_chars}
+            fields = ("query", "project", "audience", "statuses", "limit", "budget_chars")
+            params = {key: getattr(args, key) for key in fields}
+            if args.limit is None:
+                params["limit"] = 20 if args.list_mode else 5
             if args.near_name and args.jev:
                 raise ValueError("--near-name requires local context")
-            explicit_share = args.share
+            share = args.share
             if args.file:
                 supplied = read_json(args.file)
                 if not isinstance(supplied, dict) or set(supplied) - (set(params) | {"share"}):
                     raise ValueError("Context JSON contains unsupported fields")
-                if "share" in supplied:
-                    file_share = supplied.pop("share")
-                    if explicit_share is None:
-                        explicit_share = file_share
+                file_share = supplied.pop("share", None)
+                if share is None:
+                    share = file_share
                 params.update(supplied)
             if args.near_name:
                 params["near_name"] = True
@@ -4162,10 +4152,9 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             if also is not None and also.strip():
                 params["also"] = also
             if args.list_mode:
-                if explicit_share is not None:
+                if share is not None:
                     raise ValueError("--share cannot be combined with --list")
                 params["list_mode"] = True
-            share = explicit_share
             if share is not None:
                 if args.jev:
                     raise ValueError("--share is only available for local context")
@@ -4191,42 +4180,38 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                         raise
                     context_refusal = exc
                     store = engine.MemoryStore(state, vault, read_only=True)
-            if read_only_context or context_refusal is not None:
+            if args.jev:
+                from beyin_v3_jev import advise_context
+                result = advise_context(sync.store, **params)
+            else:
                 result = store.context_for(args.harness, explicit=True, share=share, term_dictionary=True, **params)
+            if read_only_context or context_refusal is not None:
                 result['source_sync'] = {'status': 'skipped', 'reason': 'explicit_no_sync' if read_only_context
                                          else 'state_not_writable'}
             else:
-                if args.jev:
-                    from beyin_v3_jev import advise_context
-                    result = advise_context(sync.store, **params)
-                else:
-                    result = sync.store.context_for(args.harness, explicit=True, share=share, term_dictionary=True, **params)
                 if view_conflicts:
                     result['view_conflicts'] = view_conflicts
                 if refreshed.get('status') == 'degraded':
                     result['partial'] = True
                     # The count comes before the list in this answer.
                     result['source_sync'] = {'status': '', 'warning_count': 0, **degraded_sync(engine, refreshed)}
-            # Only the delivered payload, never hidden or unselected records. Lexical coverage, not proof of absence.
-            def delivered_text(value):
-                if isinstance(value, (dict, list)):
-                    return ' '.join(map(delivered_text, value.values() if isinstance(value, dict) else value))
-                return '' if value is None else str(value)
-
+            # Only delivered values count. A clipped tail or an omitted note must reveal nothing.
             covered, delivered = set(), []
             for record in result.get('records', []):
-                delivered.append(delivered_text([record.get('text', ''), record.get('title', '')]))
                 keys = ('text', 'title', 'facts', 'aliases')
                 if not args.jev and engine._is_task(record):
                     keys += engine.TASK_SEARCH_FIELDS
-                covered.update(engine._tokens(' '.join(
-                    delivered_text(record.get(key, '')) for key in keys)))
+                parts = [engine._delivered_text(record.get(key, '')) for key in keys]
+                delivered.append(' '.join(parts[:2]))
+                covered.update(engine._tokens(' '.join(parts)))
+
             def unmatched(wording):
                 words = set(re.findall(r'[a-z0-9]+', engine._fold(wording)))
-                written = {stem for stem, (_, spells) in engine.second_stem_tests(wording, set(map(engine._stem, words))).items()
-                           if any(map(spells, delivered))}  # 18500 where the text says 18.500
-                return sorted(word for word in words
-                              if engine._stem(word) not in engine.STOPWORDS | covered | written)
+                stems = {word: engine._stem(word) for word in words}
+                tests = engine.second_stem_tests(wording, set(stems.values()))
+                written = {stem for stem, (_, spells) in tests.items() if any(map(spells, delivered))}
+                known = engine.STOPWORDS | covered | written
+                return sorted(word for word, stem in stems.items() if stem not in known)
 
             hints = [] if context_refusal is None else [
                 STATE_HELD_CONTEXT if getattr(context_refusal, "winerror", None) in (32, 33) else STATE_NOT_WRITABLE_CONTEXT]
