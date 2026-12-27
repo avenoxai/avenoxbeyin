@@ -1137,6 +1137,16 @@ def fresh_sync(sync, blocked, **options):
     return refreshed, views
 
 
+def compact_answer(engine, result):
+    """Of each note the fields a prompt gets, the day it was made and the revision that task-update asks for. The rest is
+    index data, and `citations` repeats the ids and sources of the records."""
+    def view(record):
+        kept = ("created", "revision") if engine._is_task(record) else ("created",)
+        return dict(engine._delivery_view(record), **{k: record[k] for k in kept if k in record})
+    said = {k: v for k, v in result.items() if k not in ("citations", "used_chars", "budget_chars")}
+    return dict(said, records=[view(r) for r in result["records"]])
+
+
 def degraded_sync(engine, refreshed, allowed=None):
     """The source_sync part of an answer after a degraded sync. With `allowed`, for a report a person reads,
     it names only the kinds of the warnings about sources that report may show."""
@@ -2447,7 +2457,7 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     devices.add_argument("--phone-sync", choices=["icloud", "obsidian-sync", "other"], help="How the phone sees the vault")
     flag(devices, "--push", "With --sync-once: push local commits after a clean rebase and local sync")
     context = sub.add_parser("context", help="Retrieve source-backed shared context")
-    flag(context, "--compact-json", "Use compact UTF-8 when displaying the result as JSON")
+    flag(context, "--compact-json", "Compact UTF-8 JSON with the fields a prompt gets; without it the index fields come too")
     context.add_argument("query", nargs="?", help="Query; alternatively use --file")
     flag(context, "--near-name", "Expand a missing word to a unique nearby title or alias in local context")
     context.add_argument("--also", action="append", metavar="QUERY",
@@ -4410,6 +4420,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             layout = {"separators": (",", ":")} if compact else {"indent": 2}
             if compact and args.compact_json:
                 utf8_output()
+                result = compact_answer(engine, result)
             # Agents read this, and "\u0131" costs six characters. Another encoding (a Windows pipe) gets plain ASCII.
             readable = writes_utf8(sys.stdout) and (compact and args.compact_json or reads_utf8(sys.stdout))
             print((readable_json if readable else json.dumps)(result, **layout))

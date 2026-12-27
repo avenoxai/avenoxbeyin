@@ -39,6 +39,10 @@ try:
     from beyin_v3_files import remove_file, sqlite_uri
 except ImportError:  # an older one or none beside this file (interrupted update, rollback)
     remove_file, sqlite_uri = os.unlink, lambda file, mode="ro": file.as_uri() + "?mode=" + mode
+try:
+    from beyin_v3 import stored_record
+except ImportError:  # an older core reads rows as they are
+    stored_record = json.loads
 from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _CASE_SUFFIX, _CODE,
                               _compile_dotted_patterns, _dotted_match_score, _folded_identifiers, _path_key, _query_dotted_names,
                               _query_terms, _requested_name, note_name, pool, second_stems, settings, split_blocks,
@@ -156,7 +160,8 @@ def _counts(text):
     return counts
 
 
-VERSION = "11:" + hashlib.sha256(" ".join(sorted(_counts(_PROBE))).encode()).hexdigest()[:16]
+# With an older core the passages are those of 11, and the next complete update builds the index of 12.
+VERSION = ("11:" if stored_record is json.loads else "12:") + hashlib.sha256(" ".join(sorted(_counts(_PROBE))).encode()).hexdigest()[:16]
 
 
 @contextmanager
@@ -232,7 +237,7 @@ def _step(db, seconds, rebuild=False):
             db.execute("DELETE FROM notes WHERE id=?", (id,))
         if payload is not None:
             try:
-                _add(db, id, json.loads(payload), digest, rows)
+                _add(db, id, stored_record(payload), digest, rows)
             except (ValueError, TypeError, KeyError, AttributeError, RecursionError):  # an odd row costs only itself
                 db.execute("INSERT INTO notes(id, digest, level, replaces, updated, words) VALUES (?,?,?,0,'','1')", (id, digest, NOBODY))
         edges += 1
@@ -551,9 +556,11 @@ def _later(store, record, other):
     return days[0] > days[1]
 
 
-def _find(store, db, wordings, project, audience, statuses, automatic, limit, gone, today=None, diary=False):
+def _find(store, db, wordings, project, audience, statuses, automatic, limit, gone, today=None, diary=False, plenty=None):
     """([[score, record, passage number, second one, its wording]], [{word: spellings} of each wording], notes changed
-    since the sync), best first: fresh, visible and of the statuses asked for; `limit` of them, or None for all."""
+    since the sync, how many were not read), best first: fresh, visible and of the statuses asked for; `limit` of them, or
+    None for all. Of all, those that only stand behind `plenty` open notes are not read, unless a project or a status is
+    asked for: the index does not know these."""
     query, about, spelled, best, names, doubts = wordings[0], automatic and asks_about_topic(wordings[0]), [], {}, [], []
     asks = set()  # the words of all wordings
     for wording in wordings:
@@ -599,7 +606,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         for _, id, digest, *_ in rows:
             payload = (db.execute("SELECT payload FROM vault.records WHERE id=?", (id,)).fetchone() or (None,))[0]
             if payload and id not in gone and hashlib.sha256(payload.encode("utf-8", "surrogatepass")).digest() == digest:
-                records.append(json.loads(payload))
+                records.append(stored_record(payload))
         fresh, old = store._eligible(audience, project, records=records)
         stale += old
         if automatic:
@@ -617,7 +624,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         rows = [[*row, query] for row in rows
                 if row[1] in fresh and _fold(name) in map(_fold, _name_candidates(fresh[row[1]]))]
         if automatic and rows:
-            return [[row[0], fresh[row[1]], row[3], row[4], query] for row in rows] if len(rows) == 1 else [], spelled, stale
+            return [[row[0], fresh[row[1]], row[3], row[4], query] for row in rows] if len(rows) == 1 else [], spelled, stale, 0
         for row in rows:
             row[0] += 2 * BY_NAME + max((other[0] for other in found), default=0)
         found, stale = rows + [row for row in found if row[1] not in {named[1] for named in rows}], 0
@@ -635,6 +642,9 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     size, at, named, held, later = 24 if dotted or doubts or asked else 8, 0, set(), 0, []
     while at < len(found) and (limit is None or len(chosen) < limit):
         _check_deadline()
+        if (plenty and at >= 2 * size and project is None and statuses is None and found[at][0] < found[at - 1][0]
+                and sum(not _is_closed_task(row[1]) for row in chosen) >= plenty):
+            break
         part, at = found[at:at + size], at + size
         fresh = read(part)
         if (dotted or doubts or asked) and at <= 2 * size:  # farther down nothing is delivered, only counted
@@ -684,7 +694,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         if id in days and share >= held / 2 and (not alone or _stands(alone, wanted, days[id])) and _later(store, days[id], chosen[0][1]):
             chosen[limit - 1:] = [[score, days[id], number, number, wording]]
             break
-    return chosen, spelled, stale
+    return chosen, spelled, stale, max(0, len(found) - at)
 
 
 def _ask(store, seconds, write, ask):
@@ -716,8 +726,9 @@ def _ask(store, seconds, write, ask):
 def search(store, query, project=None, audience="internal", statuses=None, limit=5, strict=False, today=None, also=None,
            write=True, every=False, diary=False):
     """([[score, record, passage number, second one, its wording]], [{word: spellings} of each wording], notes changed
-    since the sync, whether notes are missing in the index), best first. strict: an automatic turn, which may stay silent.
-    every: all that match, for a caller that counts what it leaves out; 2 * limit of them are ready to be delivered.
+    since the sync, how many more match and were not read, whether notes are missing in the index), best first.
+    strict: an automatic turn, which may stay silent. every: for a caller that counts what it leaves out; 2 * limit of
+    them are ready to be delivered.
     diary: a later day of daily/ may stand last, for a prompt; the second passage is then the first one again."""
     if audience not in LEVELS or not isinstance(query, str) or type(limit) is not int or limit < 0:
         raise ValueError("invalid query, audience or limit")
@@ -726,12 +737,13 @@ def search(store, query, project=None, audience="internal", statuses=None, limit
 
     def ask(db, waiting):
         if strict and waiting > FEW + PENDING * db.execute("SELECT COUNT(*) FROM vault.records").fetchone()[0]:
-            return [], [], 0, True
+            return [], [], 0, 0, True
         gone = store._superseded_ids() if waiting else ()  # a waiting note may replace one that would still be delivered
-        return *_find(store, db, wordings, project, audience, statuses, strict, None if every else limit, gone, today, diary), bool(waiting)
+        return *_find(store, db, wordings, project, audience, statuses, strict, None if every else limit, gone, today,
+                      diary, 4 * limit if every else None), bool(waiting)
     # A read-only store protects the notes, not this file: a prompt during a sync still keeps its progress. A search that
     # promised to write nothing (--no-sync, the panel) takes the index as it is.
-    chosen, spelled, stale, partial = _ask(store, 1.0 if strict else 20.0, write and (strict or not store.read_only), ask)
+    chosen, spelled, stale, unread, partial = _ask(store, 1.0 if strict else 20.0, write and (strict or not store.read_only), ask)
     # A note can move or turn private while others were read: look once more before it leaves.
     # One that drops out lets the next ones in: these are looked at in the same way.
     ready, more = [], chosen
@@ -751,19 +763,21 @@ def search(store, query, project=None, audience="internal", statuses=None, limit
                     row[1] = shown
         ready += part
         if not more or len(ready) >= 2 * limit:
-            return ready + more, spelled, stale, partial
+            return ready + more, spelled, stale, unread, partial
 
 
 def _originals(chosen):
     """Without the sync copy ("Kira 2.md") of a note that came too: only a command shows both sides of a clash. A person
     names notes like that as well, so a copy says nearly the same; "Toplantı 2" with a text of its own stays."""
     lines = {row[1]["source"]: set(filter(str.strip, row[1]["text"].splitlines())) for row in chosen}
+    folded = {source.casefold(): source for source in lines}  # "kira.md" is the original of "Kira 2.md" too
 
     def copied(source):
-        if not any(other != source and source.startswith(other[:-3]) for other in lines):
+        name = source.casefold()
+        if not any(other != name and name.startswith(other[:-3]) for other in folded):
             return False
         from beyin_v3_sync import numbered_copy_of
-        first = numbered_copy_of(source, {other.casefold(): other for other in lines})
+        first = numbered_copy_of(source, folded)
         return first and (re.search("-(DESKTOP|LAPTOP)-", source) or 3 * len(lines[source] & lines[first]) >= 2 * len(lines[source]))
     return [row for row in chosen if not copied(row[1]["source"])]
 
@@ -778,12 +792,12 @@ def context_for(store, harness, query, project=None, audience="internal", status
         raise ValueError("invalid budget, share or list")
     if also is not None and (not explicit or strict or not isinstance(also, str) or not also.strip()):
         raise ValueError("also requires a nonempty alternate for explicit local context")
-    chosen, fixes, stale, partial = search(store, query, project, audience, statuses, min(limit, MOST) if strict else limit,
-                                           strict, today, also, write, every=not strict, diary=strict)
+    chosen, fixes, stale, unread, partial = search(store, query, project, audience, statuses, min(limit, MOST) if strict else limit,
+                                                   strict, today, also, write, every=not strict, diary=strict)
     chosen = chosen if explicit else _originals(chosen)
     if strict:
         return _strict_pack(chosen, limit, budget_chars, stale, project)
-    chosen, more = chosen[:2 * limit], len(chosen[2 * limit:])
+    chosen, more = chosen[:2 * limit], len(chosen[2 * limit:]) + unread
     wording, records = {row[1]["id"]: row[4] for row in chosen}, [row[1] for row in chosen]
     # A note without the word that was typed is cut around the one that brought it.
     around, other = dict(wording), dict(zip((query, also), fixes))
