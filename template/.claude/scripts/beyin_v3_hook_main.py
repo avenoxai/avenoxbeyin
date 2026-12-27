@@ -2459,6 +2459,8 @@ def main(*, grant_origin=None, gate=None):
         except subprocess.TimeoutExpired:
             pending = True
         if process is not None and not pending and process.returncode:
+            from beyin_v3_hook_done import acknowledged
+            acknowledged(state, "")  # a damaged index raises its own error here: failure_notice names the file
             raise RuntimeError("Source sync worker failed")
         from beyin_v3 import MemoryStore
         if pending or deferred or sync_note:

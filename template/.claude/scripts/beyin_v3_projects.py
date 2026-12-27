@@ -1,4 +1,5 @@
 """Folder-based project scope management (.beyin-projects.json) for explicit-project gates. No models."""
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -68,6 +69,7 @@ def _skipped_scope_targets(vault_root, value):
     return keys
 
 
+@cache  # every step of a command reads the file again; one line says it
 def _scope_warning(message):
     try:
         sys.stderr.write("Warning: " + message + "\n")

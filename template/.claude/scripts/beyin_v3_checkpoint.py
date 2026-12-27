@@ -82,6 +82,9 @@ def session_goal(store, harness, key, text=None, *, replace=False, history=False
             return None
         rows = db.execute('SELECT revision, goal FROM session_goals WHERE client=? AND session=? '
                           'ORDER BY revision DESC', (harness, key)).fetchall()
+        if not rows and text is not None:  # the log is younger than the [kaydetme]: goals came on later, or the index was rebuilt
+            from beyin_v3_chat_trace import _reminder_opt_out
+            rows = [(0, '')] if _reminder_opt_out(store.state_dir, key) else []
         if rows and rows[-1][0] == 0:
             if replace:
                 raise ValueError('session goal suppressed by [kaydetme]')

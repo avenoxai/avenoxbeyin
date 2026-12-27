@@ -516,7 +516,9 @@ class HookInstallerTest(unittest.TestCase):
     def test_goal_on_first_prompt_and_after_compaction(self):
         from beyin_v3_checkpoint import goal_setting
         self.seed()
+        self.lifecycle('UserPromptSubmit', 'optout-before', prompt='[kaydetme] konuşalım')
         goal_setting(self.state, 'on')
+        self.assertNotIn('Session goal:', str(self.lifecycle('UserPromptSubmit', 'optout-before', prompt='yeni istek')))
         first = self.lifecycle('UserPromptSubmit', 'local-goal', prompt='A notunu düzelt')
         self.assertIn('Session goal: A notunu düzelt', str(first))
         self.assertNotIn('Session goal:', str(self.lifecycle('UserPromptSubmit', 'local-goal', prompt='devam')))

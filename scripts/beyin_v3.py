@@ -2668,7 +2668,7 @@ def print_error(error, stream, embedded=False):
         print(json.dumps(error, ensure_ascii=True), file=stream)
 
 
-def main(argv=None, return_result=False, outside_check=True):
+def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
     started = time.monotonic()
     if hasattr(sys.stdin, "reconfigure"):
         sys.stdin.reconfigure(encoding="utf-8-sig")
@@ -4404,6 +4404,8 @@ def main(argv=None, return_result=False, outside_check=True):
                 and result.get("status") in ("conflict", "dirty_worktree", "busy", "push_rejected", "push_timeout",
                                              "sync_degraded", "unsafe_incoming")):
             exit_code = 2
+        if rebuilt:
+            result["index_rebuilt"] = rebuilt
         if return_result:
             return result, exit_code
         if (args.command == "recap" and "daily_summary" in result or args.command == "journey") and args.human and not args.json:
@@ -4428,13 +4430,7 @@ def main(argv=None, return_result=False, outside_check=True):
             except (OSError, sqlite3.Error):
                 pass  # another program holds it, or it is another vault's: the error below names the file
             else:
-                result, code = main(argv, return_result=True, outside_check=outside_check)
-                if aside:
-                    result["index_rebuilt"] = aside
-                if return_result:
-                    return result, code
-                print(json.dumps(result, ensure_ascii=True, indent=2))
-                return code
+                return main(argv, return_result, outside_check, rebuilt=aside)
         error = {"error": type(exc).__name__, "message": str(exc)}
         if args.command in ("receipt-forget", "receipt-forget-preview"):
             if type(exc).__name__ != "PreviewError":

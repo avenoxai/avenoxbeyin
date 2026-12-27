@@ -173,7 +173,10 @@ APP_JS = r"""
     const response = await fetch('.' + path, options);
     let data = null;
     try { data = await response.json(); } catch (error) { data = null; }
-    if (response.status === 401) { window.location.replace('/'); }
+    if (response.status === 401) {  // the login page would discard a task that is not saved yet
+      const form = $('yeni-gorev');
+      if (!form.baslik.value && !form.aciklama.value) { window.location.replace('/'); }
+    }
     if (!response.ok) { throw new Error((data && data.mesaj) || ('HTTP ' + response.status)); }
     return data;
   }
