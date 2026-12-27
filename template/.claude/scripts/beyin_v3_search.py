@@ -758,12 +758,14 @@ def _originals(chosen):
     """Without the sync copy ("Kira 2.md") of a note that came too: only a command shows both sides of a clash. A person
     names notes like that as well, so a copy says nearly the same; "Toplantı 2" with a text of its own stays."""
     lines = {row[1]["source"]: set(filter(str.strip, row[1]["text"].splitlines())) for row in chosen}
+    folded = {source.casefold(): source for source in lines}  # "kira.md" is the original of "Kira 2.md" too
 
     def copied(source):
-        if not any(other != source and source.startswith(other[:-3]) for other in lines):
+        name = source.casefold()
+        if not any(other != name and name.startswith(other[:-3]) for other in folded):
             return False
         from beyin_v3_sync import numbered_copy_of
-        first = numbered_copy_of(source, {other.casefold(): other for other in lines})
+        first = numbered_copy_of(source, folded)
         return first and (re.search("-(DESKTOP|LAPTOP)-", source) or 3 * len(lines[source] & lines[first]) >= 2 * len(lines[source]))
     return [row for row in chosen if not copied(row[1]["source"])]
 
