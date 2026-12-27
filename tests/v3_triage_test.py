@@ -1016,6 +1016,21 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertNotIn('Uretilen/guncellenen', human)
         self.assertEqual(report['recommendations'], [])
 
+    def test_knowledge_digest_reads_every_recency_alias_before_mtime(self):
+        now = datetime(2026, 12, 26, 12, 0, 0, tzinfo=timezone.utc).timestamp()
+        knowledge = self.vault / 'knowledge'
+        knowledge.mkdir(exist_ok=True)
+        aliases = ('updated_at', 'updated', 'modified', 'last_modified', 'date_modified')
+        for alias in aliases:
+            for age, day in (('old', '2026-01-02'), ('recent', '2026-12-24')):
+                note = knowledge / f'{age}-{alias}.md'
+                note.write_text(f'---\ntitle: {age}-{alias}\n{alias}: {day}\n---\nNot.\n', encoding='utf-8')
+                os.utime(note, (now - 86400, now - 86400))  # a sync or checkout rewrote it yesterday
+        digest = triage_module.scan_knowledge_digest(self.vault, now, digest_days=7, state=self.state)
+        self.assertEqual({(item['title'], item['date_source']) for item in digest['items']},
+                         {(f'recent-{alias}', 'updated') for alias in aliases})
+        self.assertEqual(digest['mtime_count'], 0)
+
     def test_a_day_written_with_one_digit_dates_a_task_and_a_note(self):
         for raw in ('5.12.2026', 'Cumartesi 05.12.2026', '05 12 2026', '(05.12.2026)', '05.12.2026', '5/12/2026', '5-12-2026', '2026/12/05', '2026-12-05'):
             with self.subTest(raw=raw):

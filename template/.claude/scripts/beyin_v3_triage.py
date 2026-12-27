@@ -103,7 +103,8 @@ def _note_age_and_source(path: Path, head: str, now: float) -> tuple[float, str]
     """
     stamp, source = _front_timestamp(head, ('created', 'created_at', 'date', 'tarih')), 'created'
     if stamp is None:
-        stamp, source = _front_timestamp(head, ('updated_at', 'updated', 'modified')), 'updated'
+        stamp, source = _front_timestamp(head, (
+            'updated_at', 'updated', 'modified', 'last_modified', 'date_modified')), 'updated'
     if stamp is None:
         try:
             stamp, source = path.stat().st_mtime, 'mtime'
