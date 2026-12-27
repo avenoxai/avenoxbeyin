@@ -1,12 +1,12 @@
 """Regression tests: silme-kapisi/kapi.py accepts UTF-8 BOM on stdin."""
 
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from v3_package_helpers import inherited_env
 
 SCRIPT = Path(__file__).resolve().parents[1] / "extras" / "silme-kapisi" / "kapi.py"
 
@@ -14,31 +14,10 @@ SCRIPT = Path(__file__).resolve().parents[1] / "extras" / "silme-kapisi" / "kapi
 class SilmeKapisiStdinBomTest(unittest.TestCase):
     def test_hook_blocks_rm_when_stdin_has_utf8_bom(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            payload = {
-                "tool_name": "Bash",
-                "tool_input": {"command": 'rm "/srv/kasa-Şule/not.md"'},  # never run; rm under /tmp is free
-                "cwd": str(root),
-            }
-            raw = b"\xef\xbb\xbf" + json.dumps(payload, ensure_ascii=False).encode("utf-8")
-
-            env = dict(os.environ)
-            env["HOME"] = str(root)
-            env["USERPROFILE"] = str(root)
-            env["APPDATA"] = str(root)
-
-            proc = subprocess.run(
-                [sys.executable, str(SCRIPT)],
-                input=raw,
-                capture_output=True,
-                env=env,
-                timeout=15,
-            )
-
-            stderr = proc.stderr.decode("utf-8", "replace")
-            self.assertEqual(proc.returncode, 2, stderr)
-            self.assertIn("DURDU", stderr)
-
-
-if __name__ == "__main__":
-    unittest.main()
+            # Never executed. The hook exempts files under /tmp.
+            payload = {"tool_name": "Bash", "tool_input": {"command": 'rm "/srv/kasa-Şule/not.md"'}, "cwd": tmp}
+            proc = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, timeout=15,
+                                  input=json.dumps(payload, ensure_ascii=False).encode("utf-8-sig"),
+                                  env=inherited_env(HOME=tmp, USERPROFILE=tmp, APPDATA=tmp))
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            self.assertIn(b"DURDU", proc.stderr)
