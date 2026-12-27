@@ -78,10 +78,8 @@ def update_path(directory, data, config, remove=False):
     current = path.read_bytes() if path.exists() else b''
     if remove:
         if current.count(block) == 1:
-            # The block publishes the whole folder, which other installers (pipx, uv, native agent
-            # CLIs) share and may rely on instead of adding their own line. While the folder holds
-            # anything besides Beyin's command and temp files, the block (and a profile Beyin
-            # created) stays and becomes the user's. An unreadable folder counts as shared.
+            # Other installers (pipx, uv) share the folder and may rely on this block instead of adding
+            # their own line: while it holds anything of theirs, or cannot be read, the block stays.
             try:
                 shared = any(name != 'beyin' and name != '.DS_Store' and not name.startswith('.beyin-launcher-')
                              for name in os.listdir(directory))
@@ -94,15 +92,13 @@ def update_path(directory, data, config, remove=False):
                       'Gerekmiyorsa ' + str(path) + ' içindeki "# Beyin user launcher" bloğunu silebilirsiniz.',
                       file=sys.stderr)
                 return 'shared'
-            # The block's leading newline may end the user's last line; a line added after the
-            # block then needs it back. Nothing after the block: the profile returns byte for byte.
+            # The block's leading newline may end the user's last line; text after the block needs it back.
             head, tail = current.split(block)
             remaining = head + (b'\n' if head and tail and not head.endswith(b'\n') else b'') + tail
             if not remaining and data.get('created_profile'):
                 _files().remove_file(path)
             else:
-                # One rename: an interrupted removal leaves the profile as it was, block included,
-                # and a rerun finishes it. A symlinked profile keeps its link and its mode.
+                # A symlinked profile keeps its link and its mode.
                 target = path.resolve()
                 write_file(target, remaining, mode=target.stat().st_mode & 0o7777)
     elif block not in current:
@@ -116,10 +112,7 @@ def update_path(directory, data, config, remove=False):
 
 
 def runnable(path):
-    """True for an executable file; a candidate the user cannot look at is simply not one.
-
-    Python 3.11's pathlib raises PermissionError for a file inside an untraversable PATH entry
-    (another user's bin folder, a folder macOS privacy settings deny); shutil.which skips it."""
+    """True for an executable file; one the user cannot look at is not one (3.11's pathlib would raise)."""
     try:
         return os.path.isfile(path) and os.access(path, os.X_OK)
     except (OSError, ValueError):
@@ -159,10 +152,8 @@ def path_command(name):
 
 
 def client_environment():
-    """The client's environment: on Windows no bare command name resolves from the vault.
-
-    The client runs with the vault as current folder. cmd.exe running a .cmd shim, and Windows
-    process lookups in the client's own children, would otherwise try that folder first."""
+    """The client's environment. It runs with the vault as current folder, where Windows would look for
+    every bare command name first."""
     if os.name != 'nt':
         return None
     env = {key: value for key, value in os.environ.items() if key.upper() != 'NODEFAULTCURRENTDIRECTORYINEXEPATH'}
@@ -226,7 +217,7 @@ def wrapper(vault):
     if os.name != 'nt':
         import shlex
         return ('#!/bin/sh\nexec ' + shlex.join(args) + ' "$@"\n').encode()
-    # The console stub shipped with CPython's bundled pip accepts argv without cmd.exe.
+    # The console stub in CPython's bundled pip accepts argv without cmd.exe.
     import platform
     import sysconfig
     import zipfile
@@ -320,8 +311,7 @@ def vault_gone(path):
 
 
 def same_vault(path, vault):
-    """The recorded path is this folder: spelled the same, in another letter case or Unicode form on a
-    volume that does not tell them apart, or through a link left at the old name."""
+    """The recorded path is this folder, also in another spelling or through a link at the old name."""
     try:
         return path == str(vault) or os.path.samefile(path, vault)
     except (OSError, ValueError, TypeError):
@@ -379,8 +369,7 @@ def manage_locked(vault, opt, directory, config, report):
         data = json.loads(config.read_text(encoding='utf-8-sig')) if exists else {}
         if not isinstance(data, dict):
             raise ValueError('Kullanıcı ayarı okunamadı: ' + str(config))
-    # A vault that is gone from its recorded path cannot be opened by the command any more, so the
-    # settings are free for the vault the user stands in: the same one renamed, or another one.
+    # Settings of a vault that is gone from its recorded path are free for the vault the user stands in.
     moved = exists and not same_vault(data.get('vault'), vault)
     if moved and not vault_gone(data.get('vault')):
         raise ValueError('Mevcut kullanıcı ayarı başka bir kasaya ait: ' + str(data.get('vault')) + ' (' + str(config) + ')')

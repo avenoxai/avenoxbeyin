@@ -64,18 +64,15 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
 sys.dont_write_bytecode = True
 
 EVENTS = ('SessionStart', 'Stop', 'PreCompact', 'SessionEnd')
-# Edit observation for the Stop receipt reminder (#500). It is not an --event choice: the
-# installed command line stays the one older bridges parse, and they answer {} for this event.
+# Edit observation for the Stop receipt reminder. No --event choice: an older bridge would refuse it.
 EDIT_EVENT = 'PostToolUse'
 EDIT_MATCHER = 'Edit|Write|apply_patch|MultiEdit|NotebookEdit'
-# Installing it defers the receipt and context-fill reminders to the next prompt
-# (#1581). Installed only when asked for (--event UserPromptSubmit); the installed command line
-# does not name it, so an older bridge still parses that line and answers {} for the event.
+# Defers the receipt and context-fill reminders to the next prompt. Installed only when asked for; the
+# installed command line does not name it, so an older bridge still parses that line.
 NEXT_PROMPT_EVENT = 'UserPromptSubmit'
 # Antigravity has no SessionEnd/PreCompact; its conversation start and idle Stop are the boundaries.
-# --native-event keeps the two values every bridge since 3.10 parses. SessionStart and PostToolUse
-# handlers carry no --native-event: the bridge reads hookEventName, and the 3.17.0 bridge (the one
-# tested) answers {} for them, so a rollback to it that leaves them in hooks.json breaks nothing (#903).
+# --native-event keeps the two values every bridge since 3.10 parses; the other handlers go without it,
+# so that a rolled back bridge answers {} for them.
 ANTIGRAVITY = {'PreInvocation': 'SessionStart', 'Stop': 'Stop'}
 ANTIGRAVITY_NATIVE = dict(ANTIGRAVITY, SessionStart='SessionStart', PostToolUse=EDIT_EVENT)
 # Mirrors beyin_v3_hook.ANTIGRAVITY_EDIT_MATCHER: the tools whose PostToolUse opens the edit window.
@@ -83,7 +80,6 @@ ANTIGRAVITY_EDIT_MATCHER = '^(?:write_file|edit_file|code_action|write_to_file|r
 
 
 def _prompt_marker(state, payload, suffix):
-    """The per-session receipt-reminders file the hook names after the namespaced session (#1581)."""
     digest = hashlib.sha256(payload['session_id'].encode('utf-8')).hexdigest()
     return Path(state) / 'receipt-reminders' / (digest + suffix)
 
@@ -124,7 +120,6 @@ def handled_events(harness, events):
 
 
 def hook_groups(shell, harness, events):
-    """One handler group per handled event; --install and --print-config write the same JSON."""
     groups = {}
     for event in handled_events(harness, events):
         handler = {'type': 'command', 'command': shell,
@@ -137,12 +132,8 @@ def hook_groups(shell, harness, events):
 
 
 def antigravity_groups(command, events):
-    """The named hook's event lists; --install and --print-config write the same JSON.
-
-    Antigravity's SessionStart runs once per conversation, while PreInvocation's invocationNum
-    restarts at 0 on every user message (#903): PreInvocation starts a conversation only when
-    no SessionStart did (a client without that event, or a conversation begun before it was
-    installed). PostToolUse is grouped under a tool-name matcher, the other events are flat."""
+    """The named hook's event lists. PreInvocation starts a conversation only when no SessionStart did
+    (a client without that event): its invocationNum restarts at 0 on every user message."""
     def handler(argv):
         return {'type': 'command', 'command': shell_command(argv), 'timeout': 20 if os.name == 'nt' else 5}
     groups = {}
@@ -176,19 +167,16 @@ def working_directory(payload, harness):
         path = Path(value)
         return path.resolve(strict=True) if path.is_absolute() else None
     except (RuntimeError, OSError, ValueError):
-        # Deleted process directories, invalid paths and symlink loops carry no origin.
         return None
 
 
 def _held_by(cwd, root):
     """root as cwd spells it when cwd is that folder or lies inside it, else None.
 
-    A root is kept as it was typed at install, the client reports the folder as the disk spells it:
-    another letter case or Unicode form of one folder is still that folder (Finder stores decomposed
-    names). Only the disk decides that, by a file identity that Kapı trusts too, and only two names
-    that read alike are put to it: a volume without one (a network share) reports every folder as the
-    same, and a wrong match would open another folder to the bridge. The home folder and those above it
-    are never matched this way: an install from before refused_root() may hold one that served nothing.
+    A root is kept as typed at install; the client may report another letter case or Unicode form of it.
+    Only the disk's file identity decides that, and only for two names that read alike: a network share
+    can report every folder as the same, and a wrong match would open another folder to the bridge. The
+    home folder and those above it are never matched this way.
     """
     if cwd.is_relative_to(root):
         return root
@@ -209,10 +197,8 @@ def _held_by(cwd, root):
 def repo_root(cwd, roots):
     """The explicit --project-root that is one verified git repo and owns cwd, else None.
 
-    Claude Code carries `cd`, so a subfolder is the same project as its root. Only a root that is
-    itself a git repo counts (a plain folder or a generic container stays split per folder), the
-    longest owning root wins, and a nested repo or worktree between cwd and the root keeps its own
-    boundary.
+    Claude Code carries `cd`, so a subfolder is the same project as its root. The longest owning root
+    wins; a nested repo or worktree between cwd and the root keeps its own boundary.
     """
     if cwd is None:
         return None
@@ -270,7 +256,7 @@ def origin(payload, harness, vault=None):
         from beyin_v3_projects import resolve_active_project
         name = resolve_active_project(vault, cwd)
     if not name:
-        # Composed first, as Kapı names a folder: a separate mark is not alphanumeric and would be dropped.
+        # Composed first: a separate mark is not alphanumeric and would be dropped.
         name = ''.join(c for c in unicodedata.normalize('NFC', cwd.name) if c.isalnum() or c in ' ._-')[:80] or 'project'
     return dict(project=name, project_id=hashlib.sha256(str(cwd).encode()).hexdigest()[:24])
 
@@ -294,7 +280,6 @@ def read_project_context(state):
 
 
 def save_project_context(state, enabled):
-    """Save machine-local project-context setting atomically."""
     path = Path(state) / 'project-context.json'
     from beyin_v3_sync import atomic
     atomic(path, json.dumps({'schema': 1, 'enabled': bool(enabled)}))
@@ -356,13 +341,9 @@ def review_notice(vault, state):
 def project_context(vault, state, project_id, project_name, budget=1200, today_iso=None, other_count=True, tasks=True):
     """Scoped, read-only project block for an opted-in external SessionStart.
 
-    - Latest receipt of this project_id (receipt_checkpoints session match) by created_at;
-      skipped when its source file is gone or it or any ref is private/untrusted. The gate is
-      beyin_v3_projections.current_receipt, shared with the vault SessionStart hook.
-    - Due tasks (due_at <= local today, an open status word) of this project, after the retrieval
-      visibility/trust, supersession and source-freshness gates; sorted by due date, title.
-    - Other due tasks: count only, never titles; none at all with other_count=False (a linked folder).
-    - Whole lines only, within budget; no model call, no write.
+    The latest receipt of this project_id (gate: beyin_v3_projections.current_receipt) and its due open
+    tasks behind the retrieval gates. Other due tasks: count only, never titles; none at all with
+    other_count=False (a linked folder). Whole lines only, within budget.
     """
     if budget < 80 or not project_id:
         return ''
@@ -375,7 +356,6 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
     database = Path(state) / 'memory.sqlite3'
     if database.is_symlink() or not database.is_file():
         return ''
-    # Short read-only timeout: a busy worker must not push SessionStart past the host limit.
     db = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
     try:
         db.execute('PRAGMA query_only=ON')
@@ -473,7 +453,7 @@ def eligible(cwd, vault, roots):
     return any(_held_by(cwd, root) is not None for root in roots)
 
 
-# Print-config and ownership inspection can run with only this bridge module installed.
+# Not imported: hook commands are written and read back with only this file present.
 _PS_QUOTES = "'‘’‚‛"
 _PS_ESCAPE = str.maketrans({quote: quote * 2 for quote in _PS_QUOTES})
 
@@ -496,16 +476,14 @@ def _powershell_unescape(value):
 def shell_command(argv):
     """The global hook command for [python, bridge script, ...], run by the client's shell.
 
-    It exits 0 and runs nothing once the bridge script is gone (an uninstalled, rolled back, moved
-    or deleted vault): the interpreter would exit 2 on a missing script, the code clients read as
-    a blocking hook result, in every session on the machine. hook_arguments reads it back as argv."""
+    It exits 0 and runs nothing once the bridge script is gone: the interpreter would exit 2, which
+    clients read as a blocking hook result. hook_arguments reads it back as argv."""
     if any(any(c in str(value) for c in '\r\n\x00') for value in argv):
         raise ValueError('Unsupported command path')
     if os.name != 'nt':
         return f'test -f {shlex.quote(str(argv[1]))} && exec {shlex.join(map(str, argv))} ; exit 0'
-    # Test-Path can load Microsoft.PowerShell.Management on every event. Keep it for
-    # ConstrainedLanguage, which disallows File.Exists. Single-quoted values are still
-    # exactly argv, in order, even for a previous release reading the command on rollback.
+    # Test-Path can load a module on every event: only for ConstrainedLanguage, which disallows
+    # File.Exists. The single-quoted values stay exactly argv, in order: older releases read them.
     python, file, *args = map(_powershell_literal, argv)
     script = (f'$py={python}; $file={file}; '
               '$exists = if ("FullLanguage" -eq $ExecutionContext.SessionState.LanguageMode) '
@@ -555,22 +533,19 @@ def global_opencode_settings_path(home=None):
 
 
 # The markers count only on a line of their own: an earlier release wrote project roots inside
-# the block, and a folder name may hold the literal end marker. Install, uninstall and doctor
-# share this one matcher, so a replacement never leaves a root behind that doctor calls current.
+# the block, and a folder name may hold the literal end marker.
 GEMINI_BLOCK = _pattern(r"^<!-- beyin-v3-bridge:start -->[ \t\r]*$.*?^<!-- beyin-v3-bridge:end -->[ \t\r]*$",
                           re.S | re.M)
 _GEMINI_SPAN = _pattern(r"(?:\r?\n)*" + GEMINI_BLOCK.pattern + r"(?:\r?\n)*", re.S | re.M)
-# Every earlier writer opened its block with this line before the vault path (3.12: "Vault konumu:").
+# Earlier releases opened their block with this line before the vault path (3.12: "Vault konumu:").
 _GEMINI_LEGACY_LINE = _pattern(r"^Vault konumu(?: \(veri\))?:", re.M)
-# Left outside every complete block, a marker or the earlier vault line means an old install was cut
-# short (a root named with the end marker, installed twice): which lines are ours is unclear there.
+# Outside every complete block, these lines mean that which lines are ours is unclear.
 _GEMINI_STRAY = _pattern(r"^(?:<!-- beyin-v3-bridge:(?:start|end) -->[ \t\r]*|Vault konumu \(veri\):.*)$", re.M)
 
 
 def _read_gemini_md(path):
-    """('\\ufeff' or '', text) of a regular GEMINI.md (a symlink to one counts), None when absent.
-    A FIFO or other special file is never opened, so doctor cannot block on it; a leading BOM
-    (Notepad) is split off so the line-anchored markers see line 1, and written back."""
+    """('\\ufeff' or '', text) of a regular GEMINI.md, None when absent or a special file (a pipe would
+    block doctor). The BOM is split off so that the line-anchored markers see line 1."""
     if not path.is_file():
         return None
     with path.open(encoding='utf-8', newline='') as handle:  # keep the file's own line endings
@@ -602,10 +577,7 @@ def _rewrite_in_place(target, text, what, undo, check=None):
 
 
 def _write_gemini_md(path, text):
-    """Replace the user's GEMINI.md whole or not at all: a failed or interrupted write leaves the
-    previous text, never a truncated file. A symlinked GEMINI.md keeps its link (the target is
-    replaced) and its mode; one with other hard links is rewritten in place and restored on a
-    failed write, so every link keeps seeing it. No newline translation."""
+    """Replace the user's GEMINI.md whole or not at all; a symlink stays, its target is replaced."""
     from beyin_v3_sync import atomic
     target = Path(path).resolve()
     if not target.parent.is_dir():
@@ -628,16 +600,11 @@ def _write_gemini_md(path, text):
 
 
 def _gemini_eol(text):
-    """The user's line ending for what the bridge inserts; the rest of the file is not converted."""
     return '\r\n' if '\r\n' in text else '\n' if '\n' in text else os.linesep
 
 
 def gemini_md_content():
-    """The user-level pointer Antigravity loads in every workspace: it names no path.
-
-    The vault location and the bound project roots stay out of it (earlier releases wrote both).
-    The bridge decides the scope in code; its own hook messages carry the Beyin CLI, and local
-    instructions (a vault's own hooks) and explicit user commands are left to stand."""
+    """The user-level pointer Antigravity loads in every workspace: it must name no vault or project path."""
     return (
         "<!-- beyin-v3-bridge:start -->\n"
         "## İsteğe bağlı Beyin köprüsü\n"
@@ -655,8 +622,7 @@ def gemini_md_content():
 
 
 def gemini_md_has_paths(home=None):
-    """Read only: GEMINI.md still holds a managed block written by an earlier release, which
-    named the vault path (and, later, the project roots)."""
+    """GEMINI.md still holds an earlier release's block, which named the vault path."""
     try:
         read = _read_gemini_md(global_gemini_md_path(home=home))
     except (OSError, UnicodeError):
@@ -665,10 +631,8 @@ def gemini_md_has_paths(home=None):
 
 
 def gemini_md_unclear(home=None):
-    """Read only: install and uninstall leave GEMINI.md alone and the user cleans it by hand.
-
-    True for a path that exists but is no regular file, and for a marker or an earlier vault line
-    outside every complete block (what belongs to the bridge is ambiguous there)."""
+    """Install and uninstall leave GEMINI.md alone: no regular file, or a marker or an earlier vault
+    line outside every complete block."""
     path = global_gemini_md_path(home=home)
     try:
         read = _read_gemini_md(path)
@@ -691,9 +655,7 @@ def _antigravity_owner(state, home=None, vault=None):
 
 
 def antigravity_pointer(state, home=None, vault=None):
-    """Doctor's read-only view of GEMINI.md: an earlier release's path block, or text the bridge
-    will not edit, reported whether or not a handler remains (an older hooks.json can drop it and
-    leave the paths loaded everywhere), with the hook owner for the hint. None when clean."""
+    """Doctor's read-only view of GEMINI.md, reported whether or not a handler remains; None when clean."""
     if gemini_md_unclear(home=home):
         status = 'manual_cleanup'
     elif gemini_md_has_paths(home=home):
@@ -708,8 +670,7 @@ def _backup_file(path, *, source=None):
     if not source.is_file():
         return None
     raw = source.read_bytes()
-    # Client settings can carry API keys: the copy is owner-only whatever the source mode or umask,
-    # and numbered copies keep the .bak suffix so ignore rules written for *.bak still match.
+    # Client settings can carry API keys: the copy is owner-only whatever the source mode or umask.
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
     index = 0
     while True:
@@ -730,9 +691,8 @@ def _backup_file(path, *, source=None):
         return backup
 
 
-# The auto-inherited flag says how a DACL came to be, not who may use the file. Windows drops it
-# when a descriptor is applied to another file and Set-Acl adds it back, so two descriptors with
-# the same access rules would differ because of it alone (#1518).
+# Says how a DACL came to be, not who may use the file; Windows drops it when a descriptor is applied
+# to another file, so equal access rules would differ because of it alone.
 _SE_DACL_AUTO_INHERITED = 0x0400
 
 
@@ -757,9 +717,8 @@ def _windows_security_descriptor(path, parts):
 
 
 def _windows_label(path):
-    """The mandatory integrity label entries of path, b'' without one."""
+    """The mandatory integrity label entries of path, b'' without one (header flags differ by themselves)."""
     raw = _windows_security_descriptor(path, 0x10)  # LABEL_SECURITY_INFORMATION
-    # Only the entries: header flags can differ between two files that carry no label.
     start = int.from_bytes(raw[12:16], 'little')
     return raw[start + 8:start + int.from_bytes(raw[start + 2:start + 4], 'little')] if start else b''
 
@@ -843,15 +802,10 @@ def _windows_owner_name(path):
 
 
 def _copy_windows_security_metadata(source, staged):
-    r"""Give the staged file the note's own owner (when permitted), primary group and DACL.
+    """Give the staged file the note's own primary group, DACL and, when Windows permits it, owner.
 
-    A note that another session wrote keeps that session's primary group (#1518) and
-    possibly its default owner (#1600, e.g. BUILTIN\Administrators vs. the user in
-    elevated vs. non-elevated sessions). Copying the note's group and DACL makes the
-    replacement keep the note's own access metadata. Owner assignment is attempted
-    best-effort: Windows only permits setting owners allowed by the current token,
-    and the comparison that follows still refuses replacement if the owner remains
-    different.
+    An elevated session can have written the note under another owner or group. The owner is best
+    effort: _check_windows_replacement_metadata still refuses the replacement if it stays different.
     """
     import ctypes
     from ctypes import wintypes
@@ -863,9 +817,8 @@ def _copy_windows_security_metadata(source, staged):
         return bool(set_security(str(staged), parts, descriptor))
 
     descriptor = _windows_security_descriptor(source, 0x06)  # group + DACL
-    # Write nothing when the staged file already matches. A volume without Windows ACLs
-    # (FAT, exFAT, some virtual drives) can refuse SetFileSecurityW, and its notes passed
-    # the comparison before this copy existed.
+    # Write nothing when the staged file already matches: a volume without Windows ACLs (FAT, exFAT)
+    # can refuse SetFileSecurityW.
     if descriptor != _windows_security_descriptor(staged, 0x06):
         if not _apply(0x06, descriptor):
             raise ctypes.WinError(ctypes.get_last_error())
@@ -873,8 +826,8 @@ def _copy_windows_security_metadata(source, staged):
     owner = _windows_security_descriptor(source, 0x01)  # owner
     if owner != _windows_security_descriptor(staged, 0x01):
         try:
-            # The gate does not see integrity labels. A note with its own label keeps the owner
-            # refusal: the replacement would drop the label and with it a client's access.
+            # The gate does not see integrity labels, which the replacement would drop: a note with its
+            # own label keeps the owner refusal.
             if _windows_label(source) == _windows_label(staged):
                 _apply(0x01, owner)
         except OSError:
@@ -886,7 +839,7 @@ def _check_windows_replacement_metadata(source, staged):
     import ctypes
     from ctypes import wintypes
 
-    # Preserve the combined owner/group/DACL decision; partial reads only explain a refusal.
+    # The combined owner/group/DACL read decides; partial reads only explain a refusal.
     if _windows_security_descriptor(source, 0x07) != _windows_security_descriptor(staged, 0x07):
         try:
             owner_only = (_windows_security_descriptor(source, 0x06) ==
@@ -993,8 +946,7 @@ def _global_json_stat(path):
 def _global_json_stamp(current):
     if current is None:
         return None
-    # Windows path stat and descriptor fstat can use different meanings for
-    # ctime on the same file (CPython #157671). Compare creation time on both.
+    # On Windows stat and fstat can mean different things by ctime (CPython #157671).
     identity_time = (getattr(current, 'st_birthtime_ns', current.st_ctime_ns)
                      if os.name == 'nt' else current.st_ctime_ns)
     return (current.st_dev, current.st_ino, current.st_nlink, current.st_mode,
@@ -1007,7 +959,6 @@ def _global_json_snapshot(path):
 
 
 def _write_global_json(path, data, *, expected=None, text=None):
-    """Update global settings through symlinks and keep shared inodes intact."""
     from beyin_v3_sync import atomic
     path = Path(path)
     target = path.resolve()
@@ -1099,7 +1050,6 @@ def _settings_path(harness, home=None):
 
 
 def bridge_owner(harness, state=None, home=None):
-    """Return one verified binding, or classify absent, unidentified, or mixed records."""
     _, settings = _settings_snapshot(_settings_path(harness, home))
     return _bridge_owner(harness, state, settings)
 
@@ -1141,9 +1091,8 @@ def _bridge_owner(harness, state, settings, vault=None):
 
 
 def python_gone(python):
-    """True when an installed command names a Python by full path and nothing is there any more.
-
-    Any other failure to look (no permission, an unreachable drive) is not proof that it is gone."""
+    """True when an installed command names a Python by full path and nothing is there any more; any other
+    failure to look (no permission, an unreachable drive) proves nothing."""
     if not isinstance(python, str) or not os.path.isabs(python):
         return False
     try:
@@ -1156,11 +1105,8 @@ def python_gone(python):
 
 
 def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) -> dict | None:
-    """Read only global bridge paths owned by this state, without executing commands.
-
-    A different vault may legitimately own the user's global bridge. Inspect only
-    commands explicitly bound to this state; absent or invalid settings stay optional.
-    """
+    """Read only: whether the global bridges bound to this state still run this vault. Another vault may
+    legitimately own the user's bridge, so other commands and unreadable settings are passed over."""
     here, owner = vault.resolve(), state.resolve()
     expected = (here / '.claude/scripts/beyin_v3_bridge.py').resolve()
     stale, checked = [], 0
@@ -1255,8 +1201,7 @@ def _settings_snapshot(path):
 
 
 def _backup_text(path, matches):
-    """Text of a .bak this bridge made whose content is what uninstall leaves, so the user's own
-    formatting comes back; None when they edited the file since, or removed the backup."""
+    """Text of a .bak whose content is what uninstall leaves, so the user's own formatting comes back."""
     for backup in sorted(path.parent.glob(glob.escape(path.name) + '*.bak'),
                          key=lambda item: item.lstat().st_mtime_ns, reverse=True):
         try:
@@ -1577,7 +1522,6 @@ def _managed_opencode_file(path):
 
 
 def _state_in_vault(state, vault):
-    """By file identity too: another letter case or Unicode form of the vault folder is the vault."""
     try:
         from beyin_v3_managed import within
     except ImportError:  # an older beyin_v3_managed left beside this module by an interrupted update
@@ -1594,7 +1538,7 @@ def _same_directory(a, b):
 
 
 def refused_root(root, vault, home=None):
-    # A project root this broad would make the bridge active across the whole machine.
+    """Why a project root is so broad that the bridge would serve the whole machine; None when it is not."""
     root = Path(root)
     vault = Path(vault)
     home = Path(home).expanduser().resolve() if home is not None else Path.home().resolve()
@@ -1619,8 +1563,7 @@ def _checked_roots(roots, vault, home=None):
 
 
 def install_bridge(vault, state, harness, roots, events=None, context_chars=1500, home=None, *, replace=False, kapi=False, openbot_db=None):
-    """kapi=True (`beyin.py kapi kur`): no --project-root at all, the bridge serves the folders linked
-    in <state>/kapi.json. A bridge from before Kapı answers quietly for such a command line."""
+    """kapi=True (`beyin.py kapi kur`): no --project-root, the bridge serves the folders in <state>/kapi.json."""
     vault = Path(vault).expanduser().resolve()
     if not vault.is_dir() or not 0 <= context_chars <= 4000:
         raise ValueError('Invalid vault or context budget')
@@ -1793,13 +1736,8 @@ RUNTIME_PIN_BYTES = 64 * 1024  # the installer writes about a hundred bytes
 
 
 def _runtime_pin_bytes(vault):
-    """The raw .beyin-runtime.json, read like `beyin.py` reads it (scripts/beyin_entry.py).
-
-    Only a regular file of at most RUNTIME_PIN_BYTES is read, and a pipe or device never blocks
-    the reader (a bridge hook without --state would otherwise wait until the client's timeout).
-    Raises OSError or ValueError. The caller decodes with utf-8-sig, so a UTF-8 BOM (Notepad,
-    PowerShell 5) is accepted, as the installer accepts it.
-    """
+    """The raw .beyin-runtime.json, read like `beyin.py` reads it (scripts/beyin_entry.py): only a small
+    regular file, so that a pipe or device never blocks a hook. Raises OSError or ValueError."""
     path = os.path.join(vault, '.beyin-runtime.json')
     if not stat.S_ISREG(os.stat(path).st_mode):
         raise OSError('.beyin-runtime.json normal bir dosya degil')
@@ -1824,10 +1762,8 @@ def _resolve_runtime_state(vault, raw_state):
 
 
 def utf8_result():
-    """Let stdout take a management result, which names the project roots as typed. A redirected
-    Windows stdout uses the ANSI code page (cp1252 has no s-cedilla) and failed the report after the
-    hooks were written: a pipe or a file gets UTF-8, a terminal keeps its encoding. A character that
-    still does not fit (a Linux folder name that is not UTF-8) is escaped, not an error."""
+    """Let stdout take a management result, which names the project roots as typed: a pipe or a file gets
+    UTF-8 (Windows would use the ANSI code page), and what a terminal cannot show is escaped."""
     if hasattr(sys.stdout, 'reconfigure'):
         try:
             if sys.stdout.isatty():
@@ -1839,11 +1775,7 @@ def utf8_result():
 
 
 def main(argv=None):
-    """Return argument-error/help codes to embedders; unrelated runtime exits propagate.
-
-    The script entry point still exits with this code, preserving argparse's CLI
-    status and stdout/stderr contract rather than treating invalid arguments as success.
-    """
+    """Return argument-error/help codes to embedders; unrelated runtime exits propagate."""
     try:
         return _main(argv)
     except _ParserExit as exc:
@@ -1861,8 +1793,7 @@ def _read_payload():
 
 
 def _main(argv=None):
-    # Python 3.14 argparse names `python -m <module>` as prog when __main__ came from -m;
-    # pin the pre-3.14 script-name behaviour so embedders and the CLI print the same usage.
+    # Python 3.14 argparse would name `python -m <module>` here.
     parser = _bridge_parser(prog=os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else 'beyin_v3_bridge.py',
                             description=__doc__)
     parser.add_argument('--vault', type=Path, help='Path to vault root')
@@ -2012,9 +1943,8 @@ def _main(argv=None):
             # Keyed like the receipt session: one conversation id in two projects is two sessions.
             marker = (antigravity_session_marker(state, json.dumps(['bridge', conversation, payload.get('workspacePaths')]))
                       if isinstance(conversation, str) and conversation else None)
-            # Same boundaries as the vault adapter: the conversation's start, once (#903), and a
-            # normal, fully idle Stop; a PostToolUse counts only for a successful file write. A nested
-            # agent's start and turns (#885: no user input) stay silent here as they do there.
+            # Same boundaries as the vault adapter: the conversation's start, once, a normal, fully idle
+            # Stop and a successful file write. A nested agent (no user input) stays silent.
             if native == 'SessionStart':
                 first = not _antigravity_nonhuman_start(payload)
             elif native == 'PreInvocation':
@@ -2069,18 +1999,14 @@ def _main(argv=None):
             print(quiet); return 0
         if (settings['auto_sync'] and args.harness == 'antigravity' and native in ('SessionStart', 'PreInvocation')
                 and marker is not None):
-            # Only now, once this conversation is one the bridge serves (an allowed project, no
-            # skip or no-memory, sync on), does it leave the once-per-conversation marker.
+            # Only a conversation the bridge serves leaves the once-per-conversation marker.
             try:
                 from beyin_v3_hook import atomic
                 atomic(marker, {'at': time.time()})
             except OSError:
-                pass  # without the marker a later message repeats the bootstrap, as before #903
-        # Stable per-project session namespace prevents identical session IDs in
-        # two external projects from satisfying each other's receipt checkpoints.
-        # A linked folder is namespaced by its grant id: a subfolder (Claude Code carries `cd`) is the
-        # same project, and a session that resumes after an unlink and relink is a new one, so
-        # nothing recorded under the old grant can reach the new grant's sessions.
+                pass  # without the marker a later message repeats the bootstrap
+        # Per project, so that equal session IDs in two projects do not satisfy each other's receipts. A
+        # linked folder is named by its grant id: nothing recorded under an old grant reaches a new one.
         payload['cwd'] = str(cwd)
         scope = link['id'] if link else str(cwd)
         grant_origin = dict(project=link['project'], project_id=link['id']) if link else None
@@ -2126,8 +2052,7 @@ def _main(argv=None):
             if opened:
                 print(quiet); return 0  # the conversation already had its opening
         if event == EDIT_EVENT:
-            # Opens this session's receipt edit window, like the vault's own PostToolUse hook, but
-            # queues nothing and starts no sync: an external file edit changes nothing in the vault.
+            # Opens the receipt edit window, but queues nothing: an outside edit changes nothing in the vault.
             remind(payload, event)
             print(quiet); return 0
         if event == NEXT_PROMPT_EVENT:
@@ -2177,8 +2102,7 @@ def _main(argv=None):
                         pass
             if reminder:
                 print(json.dumps(reminder)); return 0
-        # Never inject Companion/history into an unrelated repository. The agent
-        # can explicitly request scoped context after reading this tiny bootstrap.
+        # Never inject Companion/history into an unrelated repository: the agent asks for scoped context.
         if event != 'SessionStart' or not args.context_chars or settings['context_mode'] == 'off':
             print(quiet); return 0
         from beyin_v3_companion import receipt_header
@@ -2236,7 +2160,6 @@ def _main(argv=None):
                 if len(prefix + scoped + suffix) <= args.context_chars:
                     note = scoped
             # An unlinked project gets its recall line above; a linked one only when it displaces nothing.
-            # Search matches words only: the agent's own synonyms, as the second query, reach a note worded otherwise.
             for also in (' --also "same topic in synonyms and English"', ''):
                 recall = f'\nFor recall within this project: context "topic"{also} --project {shlex.quote(link["project"])} --json.'
                 if len(prefix + note + suffix + recall) <= args.context_chars:

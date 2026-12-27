@@ -1,28 +1,15 @@
 """Hermes Agent plugin for Beyin V3: same hook contract, no model or network calls.
 
-Hermes (NousResearch/hermes-agent) loads plugins from ``~/.hermes/plugins/<name>/``
-and calls ``register(ctx)``. This module is the vault-owned implementation; the
-plugin directory only needs a thin ``__init__.py`` that locates the vault and
-imports this file (see ``plan_plugin`` and ``docs/v3/HERMES.md``).
+Hermes (NousResearch/hermes-agent) loads the thin ``~/.hermes/plugins/<name>/__init__.py`` that
+``plan_plugin`` writes; it loads this file by its path and calls ``register(ctx)`` (docs/v3/HERMES.md).
 
-Hook contract (verified against hermes-agent ``agent/turn_context.py`` and
-``hermes_cli/cli_session_mixin.py``):
+* ``pre_llm_call(session_id, turn_id, user_message, is_first_turn)``: ``{"context": text}`` is the
+  only injection channel (``SessionStart`` on the first turn, ``UserPromptSubmit`` afterwards).
+* ``on_session_finalize(session_id)``: the real session boundary, queued as ``SessionEnd``.
 
-* ``pre_llm_call(session_id, turn_id, user_message, is_first_turn)`` — returning
-  ``{"context": text}`` injects ``text`` into that turn's user message. This is the
-  only supported injection channel, so V3 context arrives here: ``SessionStart`` on
-  the first turn, ``UserPromptSubmit`` afterwards.
-* ``on_session_finalize(session_id)`` — the real session boundary (shutdown,
-  ``/new``, ``/reset``). It queues ``SessionEnd`` so receipt-gap tracking works the
-  same way it does for Claude Code and Codex.
-
-Everything runs through ``beyin_v3_hook.py`` as a subprocess with ``--harness
-hermes``: one lifecycle adapter, one preference file, one health file for every
-client. The subprocess waits at most ``HOOK_TIMEOUT`` so a stalled sync cannot hold
-a Hermes turn beyond that budget. Failures the adapter handles itself land in its
-``hook-error.json`` and surface through ``doctor``; transport failures (spawn,
-timeout, exit status, malformed output) happen outside the adapter, so they are
-logged through Hermes' plugin logger instead and the turn proceeds without context.
+Everything runs through ``beyin_v3_hook.py`` as a subprocess that waits at most ``HOOK_TIMEOUT``. The
+adapter keeps its own failures in ``hook-error.json``; transport failures go to Hermes' plugin logger
+and the turn proceeds without context.
 """
 from __future__ import annotations
 
@@ -47,23 +34,18 @@ MAX_HOOK_TIMEOUT = 25.0  # Leave room inside Hermes' 30-second hook budget.
 _INVALID_HOOK_TIMEOUT_WARNED = False
 PLUGIN_NAME = "beyin-v3"
 LOGGER = logging.getLogger(__name__)
-# Sessions nobody sits in front of (scheduled jobs, chat bots) never submit receipts, so
-# their SessionEnd must not be counted as a checkpoint: otherwise every later interactive
-# start warns about "missing receipts" for work that was never receipt-shaped. Hermes
-# reports a generic platform at finalize, so the platform seen on the first turn is kept.
+# Sessions nobody sits in front of never submit receipts, so their SessionEnd must not count as a
+# missing one. Hermes reports a generic platform at finalize: the one seen on the first turn is kept.
 DEFAULT_UNATTENDED_PLATFORMS = frozenset({"a2a", "cron", "telegram", "discord", "slack", "whatsapp", "signal", "matrix", "email", "sms", "webhook"})
-# Gateway context (see ``make_hooks``): the callback's own platform is one
-# of Hermes' built-in messaging channels (gateway/config.py ``Platform``, minus the ones Hermes
-# itself counts as non-messaging: ``local``, ``api_server``, ``msgraph_webhook``; ``webhook``
-# stays as it always did), ``a2a``/``cron``, or a channel named in hermes-platforms.json.
-# Configuration never makes a local surface a channel.
+# Gateway context (see ``make_hooks``) is for Hermes' built-in messaging channels (gateway/config.py
+# ``Platform``), ``a2a``/``cron`` and channels named in hermes-platforms.json, never for a local surface.
 MESSAGING_PLATFORMS = frozenset({"telegram", "discord", "whatsapp", "whatsapp_cloud", "slack", "signal", "mattermost",
                                  "matrix", "email", "sms", "dingtalk", "feishu", "wecom", "wecom_callback", "weixin",
                                  "bluebubbles", "qqbot", "yuanbao", "relay"})
 GATEWAY_PLATFORMS = DEFAULT_UNATTENDED_PLATFORMS | MESSAGING_PLATFORMS
 LOCAL_PLATFORMS = frozenset({"cli", "tui", "gui", "desktop", "acp", "tool", "oneshot", "local"})
 SETTINGS_FILE = "hermes-platforms.json"
-# Same cadence as the V2 nudge: remind a long interactive session to write a receipt.
+# Remind a long interactive session to write a receipt.
 REMINDER_EVERY = 15
 REMINDER = "[Hafıza] {n}. mesaj. Anlamlı iş bittiyse `beyin.py receipt --harness hermes` ile kaynak bağlantılı makbuz yaz."
 # Per-session turn count and first-turn platform, kept in state so a gateway restart neither
@@ -329,12 +311,8 @@ RUNTIME_PIN_BYTES = 64 * 1024  # the installer writes about a hundred bytes
 
 
 def _runtime_pin_bytes(vault):
-    """The raw .beyin-runtime.json, read like `beyin.py` reads it (scripts/beyin_entry.py).
-
-    Only a regular file of at most RUNTIME_PIN_BYTES is read, and a pipe or device never blocks
-    the reader. Raises OSError or ValueError. The caller decodes with utf-8-sig, so a UTF-8 BOM
-    (Notepad, PowerShell 5) is accepted, as the installer accepts it.
-    """
+    """The raw .beyin-runtime.json, read like `beyin.py` reads it (scripts/beyin_entry.py): only a small
+    regular file, so that a pipe or device never blocks Hermes. Raises OSError or ValueError."""
     import stat
     path = os.path.join(vault, ".beyin-runtime.json")
     if not stat.S_ISREG(os.stat(path).st_mode):
@@ -350,10 +328,8 @@ def _runtime_pin_bytes(vault):
 
 
 def _runtime(vault):
-    """Resolve the state directory from the vault's installer-written runtime file."""
     runtime = Path(vault) / ".beyin-runtime.json"
-    # A file that does not parse names itself (#587); the exception type, which register()
-    # logs, is kept. A pipe at the name never blocks the Hermes host.
+    # A file that does not parse names itself; the exception type, which register() logs, is kept.
     try:
         data = json.loads(_runtime_pin_bytes(vault).decode("utf-8-sig"))
     except RecursionError:  # as beyin_v3.load_json: nesting past the decoder's limit is malformed JSON
@@ -376,12 +352,8 @@ LOCAL_CONTEXT_FILE = "hermes-local-context.json"
 
 
 def record_local_context(state, enabled):
-    """Remember whether this Hermes revision lets the plugin serve the local CLI/TUI (#1085).
-
-    Only a Hermes that passes ``is_viewer_submission`` and ``submission_cwd`` (the packaged
-    compatibility patch) gets local context; ``doctor`` reads this file. Best effort: a
-    state that cannot be written never affects Hermes or the hooks.
-    """
+    """For ``doctor``: whether this Hermes has the packaged compatibility patch and so gets local context.
+    Best effort: a state that cannot be written never affects Hermes."""
     try:
         value = {"enabled": bool(enabled), "at": time.time(), "module_sha256": LOADED_SHA256}
         _files().write_file(Path(state) / LOCAL_CONTEXT_FILE, json.dumps(value).encode("utf-8"), durable=False)
@@ -532,8 +504,7 @@ def make_hooks(vault, state=None, python=None, session_cwd=None, submission_cwd=
             session_cwds = _recent_turns(session_cwds, time.time())
         unattended = resolve_unattended_platforms(vault, state)
         due = turns % REMINDER_EVERY == 0 and platform not in unattended
-        # Hermes loads this standalone plugin without the runtime on sys.path. Let its usual
-        # hook subprocess read a configured switch, without another process or a second parser.
+        # The runtime is not on sys.path here: the usual hook subprocess reads a configured switch.
         configured = False
         if due:
             try:
@@ -580,15 +551,14 @@ def register(ctx, vault=None, state=None):
     if not vault or not (Path(vault) / ".beyin-runtime.json").is_file():
         return  # An unmounted or uninstalled vault must leave Hermes fully usable.
     try:
-        # Older Hermes releases expose register_hook only. Resolve the optional API
-        # inside each turn, not at registration (the gateway serves many sessions).
+        # Older Hermes releases expose register_hook only. session_cwd is read inside each turn: the
+        # gateway serves many sessions.
         cwd_reader = getattr(ctx, "session_cwd", None)
         hooks = make_hooks(vault, state, session_cwd=(lambda: ctx.session_cwd()) if callable(cwd_reader) else None,
                            submission_cwd=getattr(ctx, "submission_cwd", None),
                            is_viewer_submission=getattr(ctx, "is_viewer_submission", None))
     except (OSError, ValueError, TypeError, KeyError) as exc:
-        # Fail open: a damaged runtime file disables this plugin, never Hermes. The
-        # class is enough to diagnose; the file contents stay out of the log.
+        # A damaged runtime file disables this plugin, never Hermes; its contents stay out of the log.
         LOGGER.warning("Beyin V3 runtime unavailable (%s); memory hooks not registered", type(exc).__name__)
         return
     for name, hook in hooks.items():
@@ -598,11 +568,7 @@ def register(ctx, vault=None, state=None):
 
 
 def plan_plugin(vault, state):
-    """Files the installer drops into the vault for the user to link into ``~/.hermes/plugins``.
-
-    The vault copy is the source of truth; ``hermes-plugin/__init__.py`` only pins the
-    vault path for this machine, like ``.beyin-runtime.json`` does for the CLI.
-    """
+    """Files the installer drops into the vault for the user to link into ``~/.hermes/plugins``."""
     vault = Path(vault).resolve()
     init = (
         '"""Hermes plugin shim for Beyin V3; the implementation lives in the vault."""\n'
