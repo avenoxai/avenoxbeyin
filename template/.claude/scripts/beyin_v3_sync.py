@@ -798,8 +798,9 @@ def _yaml_header(header_lines, offset):
                     index += 1
                 fresh = fresh or any(line.startswith((' ', '\t')) for line in header_lines[index:after])
                 # `#gizli` without a dash is a comment to YAML and a tag to the person who wrote it.
-                block = [line.strip(' \t#') for i, line in enumerate(header_lines[top:after], top)
-                         if re.match(r'[ \t]*#[^\s#]', line) and (i < index or line[0] in ' \t')]
+                block = [part for i, line in enumerate(header_lines[top:after], top)
+                         if re.match(r'[ \t]*#[^\s#]', line) and (i < index or line[0] in ' \t')
+                         for part in (line.strip(' \t#'), *(re.findall(r'#\S+', line) if line.count('#') > 1 else ()))]
                 metadata[key] = {'list': items, 'mapping': mapping, None: None}[mode]
             elif _BLOCK_START.fullmatch(value.strip()):
                 metadata[key], block, index = _block_text(header_lines, index, value[0] == '>')

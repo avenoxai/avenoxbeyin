@@ -732,13 +732,12 @@ def _collect_open_tasks(
         return []
     entries: list[tuple[float, Path]] = []
     children: list[Path] = []
+    sync = core["beyin_v3_sync"]
     for root, dirs, names in os.walk(tasks_dir):  # tasks/<alan>/gorev.md is a task too, as in the core
         dirs[:] = [d for d in dirs if not d.startswith(".") and not _is_link_or_junction(Path(root) / d)]
-        children += [Path(root) / name for name in names]
+        children += [Path(root) / name for name in names if not (sync.scan_skips_file(name) or sync.stamped_copy(name))]
     retired = _retired_sources(vault, core, state_dir)
     for p in children:
-        if not p.name.lower().endswith(".md"):
-            continue
         rel = p.relative_to(vault).as_posix()
         if _has_link_in_chain(vault, p):
             skipped.append({"source": rel, "reason": "symlink"})

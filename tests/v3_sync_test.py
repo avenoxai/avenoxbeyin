@@ -1086,10 +1086,12 @@ class SourceSyncTest(unittest.TestCase):
                 self.module.parse(f'---\n{text}\n---\nm\n')
 
     def test_a_private_hashtag_below_tags_without_a_dash_still_keeps_the_note_out(self):
-        for lines in ('tags:\n  #gizli\n  #sağlık', 'tags:\n  - sağlık\n  #gizli', 'tags:\n#gizli\n  - sağlık', 'etiketler:\n  #özel'):
+        for lines in ('tags:\n  #gizli\n  #sağlık', 'tags:\n  - sağlık\n  #gizli', 'tags:\n#gizli\n  - sağlık', 'etiketler:\n  #özel',
+                      'tags:\n  #iş #özel', 'tags:\n  - sağlık\n  #ÖZEL #iş'):
             with self.subTest(lines=lines), self.assertRaisesRegex(ValueError, 'private'):
                 self.module.parse(f'---\n{lines}\n---\nm\n')
-        for lines in ('tags:\n  #iş\n  - ev', 'tags:\n  - ev\n  # gizli değil', 'visibility: internal\ntags:\n  #gizli\n  - ev'):
+        for lines in ('tags:\n  #iş\n  - ev', 'tags:\n  - ev\n  # gizli değil', 'tags:\n  #iş #okul\n  - ev',
+                      'visibility: internal\ntags:\n  #gizli\n  - ev'):
             with self.subTest(lines=lines):
                 self.assertEqual(self.module.parse(f'---\n{lines}\n---\nm\n')[0]['tags'], ['ev'])
 

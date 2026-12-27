@@ -112,6 +112,14 @@ class WebKopruExcludedDirsTest(unittest.TestCase):
         self.assertIn("PAYLASILABILIR-ICERIK-67890", summary)
         self.assertIn({"source": "KİŞİSEL/gunluk.md", "reason": "excluded_dir"}, report["skipped"])
 
+    def test_open_tasks_leave_out_the_files_the_index_never_reads(self):
+        (self.vault / "tasks" / "ev").mkdir(parents=True)
+        for name in ("ev/kira.md", "ev/kira (Ayşe conflicted copy 2026-10-06).md", "AGENTS.md", ".taslak.md"):
+            (self.vault / "tasks" / name).write_text("# Başlık\n", encoding="utf-8")
+        rc, report = self._run_ozet()
+        self.assertEqual(rc, 0, report)
+        self.assertEqual([name for name in report["included"] if name.startswith("tasks/")], ["tasks/ev/kira.md"])
+
     def test_fails_closed_when_tasks_dir_is_in_index_exclusions(self):
         (self.vault / "tasks").mkdir(parents=True)
         (self.vault / "tasks" / "gizli-gorev.md").write_text(
