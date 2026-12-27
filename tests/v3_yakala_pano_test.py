@@ -1,9 +1,13 @@
-"""Clipboard image for the capture popup (#274): Windows screenshots become a file card, not a path note.
+"""Clipboard and capture window: a screenshot becomes a file card (#274), a copied secret never leaks.
 
 The conversion and the decision are plain functions, tested on every OS with synthetic bitmaps and a
 strict PNG reader. The popup wiring runs against a scripted stand-in for tkinter, so no window opens.
 The real Windows clipboard is exercised only on a Windows CI runner (or with BEYIN_TEST_PANO=1),
-because those tests replace whatever the clipboard holds.
+because those tests replace whatever the clipboard holds; macOS uses a private named pasteboard.
+
+Privacy: every local account can read another process's argv, so a kdialog/zenity label only describes
+what is saved. Password managers (and Hatirla's own copy of a private passage) mark a copied secret "do
+not capture"; Yakala reads the clipboard like any monitor, so it must never offer such a clipboard.
 """
 import contextlib
 import ctypes
@@ -32,6 +36,8 @@ isolate_user_state(yakala)  # card locks stay out of the real user state root
 BYTE_OF = {0xFF: 0, 0xFF00: 1, 0xFF0000: 2, 0xFF000000: 3}
 REPORTED = ('C:/Users/Özdemir/AppData/Local/Packages/MicrosoftWindows.Client.Core_cw5n1h2txyewy/'
             'TempState/ScreenClip/{4F1C2A6E-0B7D-4C55-9E21-7A3D5B8C9F10}.png')
+SECRET = 'Pw-7fK2-GIZLI-hunter2-Q9'
+TOKEN_URL = 'https://ornek.com/sifre-sifirla?token=URLTOKEN-GIZLI-55aa'
 
 
 def picture(width, height):
@@ -102,50 +108,29 @@ def make_png(pixels, alpha=200):
 
 
 class BitmapToPngTest(unittest.TestCase):
-    def convert(self, pixels, **options):
-        made = yakala.dib_to_png(make_dib(pixels, **options))
-        self.assertIsNotNone(made, options)
-        png, width, height = made
-        decoded = decode_png(png)
-        self.assertEqual(decoded[:3], (width, height, 3))
-        self.assertEqual((width, height), (len(pixels[0]), len(pixels)))
-        self.assertEqual(yakala.png_info(png), (width, height, len(png)))
-        return decoded[3]
-
-    def test_24_bit_bottom_up_with_row_padding(self):
-        for width in (1, 2, 3, 4, 5):  # strides 4, 8, 12, 12, 16: one to three padding bytes, or none
-            pixels = picture(width, 3)
-            self.assertEqual(self.convert(pixels), pixels, width)
-
-    def test_24_bit_top_down(self):
-        pixels = picture(5, 4)
-        self.assertEqual(self.convert(pixels, top_down=True), pixels)
-
-    def test_32_bit_rgb_is_opaque_whatever_the_fourth_byte_holds(self):
-        pixels = picture(4, 3)
-        for fourth in (0, 255, lambda x: (0, 77, 255, 1)[x]):  # all zero after a screen grab; garbage elsewhere
-            for top_down in (False, True):
-                self.assertEqual(self.convert(pixels, bits=32, top_down=top_down, fourth=fourth), pixels)
-
-    def test_32_bit_bitfields_in_any_byte_order(self):
-        pixels = picture(3, 2)
+    def test_supported_layouts_keep_every_pixel(self):
+        small, wide = picture(3, 2), picture(4, 3)
         bgr, rgb, shifted = (0xFF0000, 0xFF00, 0xFF), (0xFF, 0xFF00, 0xFF0000), (0xFF000000, 0xFF0000, 0xFF00)
-        for masks in (bgr, rgb, shifted):
-            self.assertEqual(self.convert(pixels, bits=32, compression=3, masks=masks), pixels, masks)
-            self.assertEqual(self.convert(pixels, bits=32, compression=3, masks=masks, top_down=True), pixels, masks)
-
-    def test_v4_and_v5_headers_keep_masks_inside_and_tolerate_a_repeated_copy(self):
-        pixels = picture(3, 2)
-        masks = (0xFF0000, 0xFF00, 0xFF)
-        for header in (108, 124):
-            self.assertEqual(self.convert(pixels, bits=32, header=header), pixels)
-            self.assertEqual(self.convert(pixels, bits=32, header=header, compression=3, masks=masks), pixels)
-            self.assertEqual(self.convert(pixels, bits=32, header=header, compression=3, masks=masks, repeat_masks=True), pixels)
-
-    def test_colour_table_and_allocation_slack_are_skipped(self):
-        pixels = picture(3, 3)
-        self.assertEqual(self.convert(pixels, table=2), pixels)
-        self.assertEqual(self.convert(pixels, bits=32, table=3, slack=13), pixels)  # GlobalSize rounds up
+        cases = [(picture(width, 3), {}) for width in (1, 2, 3, 4, 5)]  # one to three padding bytes, or none
+        cases += [(picture(5, 4), dict(top_down=True)), (small, dict(table=2)),
+                  (small, dict(bits=32, table=3, slack=13))]  # GlobalSize rounds up
+        for top_down in (False, True):
+            # The fourth byte is all zero after a screen grab and garbage elsewhere: the picture is opaque.
+            cases += [(wide, dict(bits=32, top_down=top_down, fourth=fourth))
+                      for fourth in (0, 255, lambda x: (0, 77, 255, 1)[x])]
+            cases += [(small, dict(bits=32, top_down=top_down, compression=3, masks=masks))
+                      for masks in (bgr, rgb, shifted)]
+        for header in (108, 124):  # V4 and V5 keep the masks inside; some writers repeat them
+            cases += [(small, dict(bits=32, header=header, **masks)) for masks in (
+                {}, dict(compression=3, masks=bgr), dict(compression=3, masks=bgr, repeat_masks=True))]
+        for pixels, options in cases:
+            with self.subTest(width=len(pixels[0]), **options):
+                made = yakala.dib_to_png(make_dib(pixels, **options))
+                self.assertIsNotNone(made)
+                png, width, height = made
+                self.assertEqual((width, height), (len(pixels[0]), len(pixels)))
+                self.assertEqual(decode_png(png), (width, height, 3, pixels))
+                self.assertEqual(yakala.png_info(png), (width, height, len(png)))
 
     def test_other_layouts_are_refused_not_guessed(self):
         pixels = picture(3, 2)
@@ -400,7 +385,6 @@ class FakeWin32:
         return len(data) + self.slack
 
     def _GlobalLock(self, handle):
-        import ctypes
         assert self.is_open and handle not in self.locked
         code = handle - 0x7FF000000000
         if code in self.unlockable:
@@ -441,7 +425,6 @@ class WindowsReaderFlowTest(unittest.TestCase):
     """
 
     def read(self, formats, limit=None, **options):
-        import ctypes
         snapshot = options.pop('snapshot', False)
         fake = FakeWin32(formats, **options)
         with patch.object(ctypes, 'WinDLL', lambda _name: fake, create=True), patch.object(time, 'sleep') as sleep:
@@ -489,7 +472,6 @@ class WindowsReaderFlowTest(unittest.TestCase):
         self.assertEqual(self.read({})[0], {'image': False, 'png': None, 'dib': None})
 
     def test_error_inside_the_reader_still_closes_the_clipboard(self):
-        import ctypes
         fake = FakeWin32({8: OSError('exception: access violation reading 0x0000000000000000')})
         with patch.object(ctypes, 'WinDLL', lambda _name: fake, create=True):
             with self.assertRaises(OSError):
@@ -499,26 +481,46 @@ class WindowsReaderFlowTest(unittest.TestCase):
                 self.assertIsNone(yakala.clipboard_image('', {}))  # the popup sees "no picture", not the error
         self.assertEqual(fake.closed, 2)
 
-    def test_file_drop_format_is_extracted_when_snapshot_requested(self):
+    def test_file_drop_lists_the_files_only_for_a_snapshot(self):
         with tempfile.NamedTemporaryFile(suffix='.txt') as tmp1, tempfile.NamedTemporaryFile(suffix='.pdf') as tmp2:
             paths = [tmp1.name, tmp2.name]
-            drop = file_drop(*paths)
-            payload, fake, _ = self.read({15: drop}, snapshot=True)
-            self.assertEqual(payload.get('dosyalar'), paths)
-            self.assertEqual(payload.get('text'), '')
-            self.assertFalse(payload['image'])
-
-    def test_file_drop_above_the_limit_reports_how_many_stay_out(self):
-        with tempfile.NamedTemporaryFile(suffix='.txt') as tmp:
-            for count, left in ((20, None), (21, 1), (30, 10)):
-                payload, _, _ = self.read({15: file_drop(*[tmp.name] * count)}, snapshot=True)
-                self.assertEqual((len(payload['dosyalar']), payload.get('dosyalar_disinda')), (20, left))
-
-    def test_file_drop_is_ignored_when_snapshot_not_requested(self):
-        with tempfile.NamedTemporaryFile(suffix='.txt') as tmp:
-            payload, fake, _ = self.read({15: file_drop(tmp.name)}, snapshot=False)
+            payload, _, _ = self.read({15: file_drop(*paths)}, snapshot=True)
+            self.assertEqual((payload['dosyalar'], payload['text'], payload['image']), (paths, '', False))
+            payload, _, _ = self.read({15: file_drop(*paths)})
             self.assertNotIn('dosyalar', payload)
             self.assertFalse(payload['image'])
+            for count, left in ((20, None), (21, 1), (30, 10)):  # above the limit: how many stay out
+                payload, _, _ = self.read({15: file_drop(*[tmp1.name] * count)}, snapshot=True)
+                self.assertEqual((len(payload['dosyalar']), payload.get('dosyalar_disinda')), (20, left))
+
+    def test_text_next_to_a_do_not_capture_marker_is_never_read(self):
+        text = (SECRET + '\0').encode('utf-16-le')
+        for marker in ({0xC010: b'\0'}, {0xC011: b'\0'}, {0xC012: struct.pack('<I', 0)}):
+            payload, fake, _ = self.read({13: text, **marker}, snapshot=True)
+            self.assertTrue(payload.get('gizli'), marker)
+            self.assertEqual(payload.get('text'), '', marker)
+            self.assertNotIn(13, fake.asked, marker)  # the secret never leaves the clipboard owner
+            self.assertFalse(payload.get('image'))
+        for allowed in ({}, {0xC012: struct.pack('<I', 1)}):
+            payload, _, _ = self.read({13: text, **allowed}, snapshot=True)
+            self.assertFalse(payload.get('gizli'), allowed)
+            self.assertEqual(payload.get('text'), SECRET, allowed)
+
+    def test_window_offers_nothing_from_a_concealed_clipboard(self):
+        with tempfile.TemporaryDirectory(prefix='v3-yakala-gizli-') as tmp:
+            vault = Path(tmp) / 'Beyin'
+            vault.mkdir()
+            payload = {'image': False, 'png': None, 'dib': None, 'text': SECRET, 'sequence': 101, 'gizli': True}
+            with patch.object(yakala, '_windows_clipboard', return_value=payload), \
+                    patch.object(yakala, 'clipboard_fresh', return_value=True), \
+                    patch.object(yakala, 'windows_enrich', side_effect=lambda value, cancel=None: value), \
+                    patch.object(yakala, 'window_image', return_value=None):
+                prepared = yakala._collect_windows({'uygulama': 'notepad', 'schema': 2}, vault, Path(tmp) / 'state')
+                self.assertEqual(prepared['sources'], [])
+                self.assertEqual(prepared['clip'], '')
+                payload['gizli'] = False
+                prepared = yakala._collect_windows({'uygulama': 'notepad', 'schema': 2}, vault, Path(tmp) / 'state')
+                self.assertEqual([(s['key'], s['value'], s['on']) for s in prepared['sources']], [('m', SECRET, True)])
 
 
 class Widget:
@@ -783,66 +785,37 @@ class PopupWiringTest(ScreenshotFiles, unittest.TestCase):
         self.assertFalse(Path(Photo.opened[0]).parent.exists())
         self.assertIn('✓  Beyne atıldı', root.canvas.texts())
 
-    def test_tab_takes_the_picture_off_and_the_typed_line_is_the_note(self):
-        result, root, _ = self.popup(self.shot_file(age=40), self.bitmap, [('key', '<Tab>'), ('look', None), ('type', 'yarın ara'), ('key', '<Return>')])
-        self.assertEqual((result['status'], result['kaynak_turu']), ('yakalandi', 'metin'))
-        body = self.card(result)['body']
-        self.assertIn('> yarın ara', body)
-        self.assertNotIn('ScreenClip', body)
-        self.assertNotIn('## Dosyalar', body)
-        self.assertEqual(self.saved_files(), [])
-        _, texts, placeholder = root.seen[0]
-        self.assertEqual(placeholder, 'Aklındakini yaz…')
-        self.assertIn('Panodaki görüntü eklenmeyecek', texts)
-        self.assertIn('8×5 · az önce · Tab ile ekle', texts)
-        self.assertFalse(Path(Photo.opened[0]).parent.exists())
-
-    def test_old_screenshot_waits_for_tab(self):
-        # Hours later the same screenshot is still on the clipboard: shown, but a quick note stays a note.
-        for clip in (self.shot_file(age=3 * 3600), REPORTED):  # an old temp file, and one Windows already deleted
-            script = [('look', None), ('type', 'süt al'), ('key', '<Return>')]
-            result, root, _ = self.popup(clip, self.bitmap, script)
-            self.assertEqual(result['kaynak_turu'], 'metin', clip)
-            body = self.card(result)['body']
-            self.assertIn('> süt al', body)
-            self.assertNotIn('ScreenClip', body)
-            self.assertEqual(self.saved_files(), [])
-            _, texts, placeholder = root.seen[0]
-            self.assertEqual(placeholder, 'Aklındakini yaz…')
-            self.assertIn('Panodaki görüntü eklenmeyecek', texts)
-        result, root, _ = self.popup(REPORTED, self.bitmap, [('key', '<Tab>'), ('look', None), ('type', 'eski hata'), ('key', '<Return>')])
-        self.assertEqual(result['kaynak_turu'], 'dosya')
-        self.assertEqual(len(self.saved_files()), 1)
-        self.assertIn('8×5 · eski, geçici dosyası silinmiş · Tab ile çıkar', root.seen[0][1])
-
-    def test_picture_of_unknown_age_waits_for_tab(self):
-        # No temp file next to it (a copied web image, an old PrtScn): shown, told how to add it, not attached.
-        result, root, _ = self.popup('', self.bitmap, [('look', None), ('type', 'aklıma gelen'), ('key', '<Return>')])
-        self.assertEqual(result['kaynak_turu'], 'metin')
-        self.assertIn('> aklıma gelen', self.card(result)['body'])
-        self.assertEqual(self.saved_files(), [])
-        _, texts, placeholder = root.seen[0]
-        self.assertEqual(placeholder, 'Aklındakini yaz…')
-        self.assertIn('GÖRSEL', texts)
-        self.assertIn('Panodaki görüntü eklenmeyecek', texts)
-        self.assertIn('8×5 · Tab ile ekle', texts)
-        self.assertFalse(Path(Photo.opened[0]).parent.exists())
-        result, root, _ = self.popup('', self.bitmap, [('key', '<Tab>'), ('look', None), ('key', '<Return>')])
-        self.assertEqual(result['kaynak_turu'], 'dosya')
-        self.assertEqual(len(self.saved_files()), 1)
-        self.assertNotIn('not yok', self.card(result)['body'])
-        _, texts, placeholder = root.seen[0]
-        self.assertEqual(placeholder, 'Neden kaydediyorsun?')
-        self.assertIn('Panodaki görüntü', texts)
-        self.assertIn('8×5 · Tab ile çıkar', texts)
-
-    def test_tab_twice_puts_it_back_and_enter_alone_saves_the_picture(self):
-        script = [('key', '<Tab>'), ('key', '<Tab>'), ('look', None), ('key', '<Return>')]
-        result, root, _ = self.popup(self.shot_file(age=40), self.bitmap, script)
-        self.assertEqual(result['kaynak_turu'], 'dosya')
-        self.assertEqual(len(self.saved_files()), 1)
-        self.assertNotIn('not yok', self.card(result)['body'])
-        self.assertEqual(root.seen[0][2], 'Neden kaydediyorsun?')
+    def test_the_picture_is_saved_only_while_it_is_switched_on(self):
+        # Hours later the same screenshot is still on the clipboard, and a copied web image has no age at
+        # all: both are shown, but a quick note stays a note until Tab adds the picture.
+        off, on = 'Panodaki görüntü eklenmeyecek', 'Panodaki görüntü'
+        cases = (  # clipboard text or age of the temp file, Tab presses, typed line, saved?, lines on screen
+            (40, 1, 'yarın ara', False, (off, '8×5 · az önce · Tab ile ekle')),
+            (40, 2, '', True, (on, '8×5 · az önce · Tab ile çıkar')),
+            (3 * 3600, 0, 'süt al', False, (off, '8×5 · 3 saat önce · Tab ile ekle')),
+            (REPORTED, 0, 'süt al', False, (off,)),  # Windows already deleted the temp file
+            (REPORTED, 1, 'eski hata', True, (on, '8×5 · eski, geçici dosyası silinmiş · Tab ile çıkar')),
+            ('', 0, 'aklıma gelen', False, ('GÖRSEL', off, '8×5 · Tab ile ekle')),
+            ('', 1, '', True, (on, '8×5 · Tab ile çıkar')))
+        for clip, tabs, typed, saved, shown in cases:
+            with self.subTest(clip=clip, tabs=tabs):
+                Photo.opened, before = [], len(self.saved_files())
+                script = [('key', '<Tab>')] * tabs + [('look', None)] + ([('type', typed)] if typed else [])
+                result, root, _ = self.popup(self.shot_file(age=clip) if isinstance(clip, int) else clip, self.bitmap,
+                                             script + [('key', '<Return>')])
+                kind = 'dosya' if saved else 'metin'
+                self.assertEqual((result['status'], result['kaynak_turu']), ('yakalandi', kind))
+                self.assertEqual(len(self.saved_files()) - before, int(saved))
+                body = self.card(result)['body']
+                self.assertEqual('## Dosyalar' in body, saved)
+                self.assertIn(typed if saved else '> ' + typed, body)
+                self.assertNotIn('ScreenClip', body)
+                self.assertNotIn('not yok', body)
+                _, texts, placeholder = root.seen[0]
+                self.assertEqual(placeholder, 'Neden kaydediyorsun?' if saved else 'Aklındakini yaz…')
+                for line in shown:
+                    self.assertIn(line, texts)
+                self.assertFalse(Path(Photo.opened[0]).parent.exists())
 
     def test_placeholder_is_outside_the_entry_and_reappears_after_edits(self):
         def click(entry):
@@ -864,21 +837,18 @@ class PopupWiringTest(ScreenshotFiles, unittest.TestCase):
                           ('', 'Neden kaydediyorsun?')])
         self.assertNotIn('not yok', self.card(result)['body'])
 
-    def test_picture_switched_off_and_nothing_typed_saves_nothing(self):
+    def test_nothing_is_saved_by_escape_or_an_empty_enter(self):
         # Off from the start (unknown age), or taken off by hand (fresh screenshot): Enter has nothing to save.
-        for clip, keys in (('', []), (self.shot_file(age=40), [('key', '<Tab>')])):
+        empty = [('key', '<Return>'), ('look', None), ('key', '<Escape>')]
+        for clip, script in (('', empty), (self.shot_file(age=40), [('key', '<Tab>')] + empty),
+                             (self.shot_file(age=40), [('key', '<Escape>')])):
             Photo.opened = []
-            result, root, _ = self.popup(clip, self.bitmap, keys + [('key', '<Return>'), ('look', None), ('key', '<Escape>')])
+            result, root, _ = self.popup(clip, self.bitmap, script)
             self.assertEqual(result, {'status': 'vazgecildi'}, clip)
-            self.assertIn('Önce bir şey yaz', root.seen[0][1])
+            for _, texts, _ in root.seen:
+                self.assertIn('Önce bir şey yaz', texts)
             self.assertFalse((self.vault / INBOX).exists())
             self.assertFalse(Path(Photo.opened[0]).parent.exists())
-
-    def test_escape_saves_nothing_and_removes_the_temp_copy(self):
-        result, _, _ = self.popup(self.shot_file(age=40), self.bitmap, [('key', '<Escape>')])
-        self.assertEqual(result, {'status': 'vazgecildi'})
-        self.assertFalse((self.vault / INBOX).exists())
-        self.assertFalse(Path(Photo.opened[0]).parent.exists())
 
     def test_text_next_to_a_picture_is_captured_as_before(self):
         # A spreadsheet copies cells as text and as a bitmap; the text is still the capture.
@@ -1039,12 +1009,18 @@ class PopupWiringTest(ScreenshotFiles, unittest.TestCase):
             self.assertEqual(result, {'status': 'vazgecildi'})
         self.assertEqual(yakala.cards(self.vault), [])
 
-    def test_windows_stale_text_has_no_tile_or_hidden_attachment(self):
-        result, root, _ = self.popup('eski özel metin', None,
-                                     [('look', None), ('type', 'yeni not'), ('key', '<Return>')],
-                                     {'url': 'https://example.com/page'}, windows=True)
-        self.assertFalse(any('Pano metni' in text or 'eski özel metin' in text for text in root.seen[0][1]))
-        self.assertNotIn('eski özel metin', self.card(result)['body'])
+    def test_windows_stale_text_has_no_tile_and_leaves_only_the_note(self):
+        for context in ({'url': 'https://example.com/page'}, None):  # None: the window capture failed too
+            with self.subTest(context=context):
+                result, root, _ = self.popup('eski özel metin', None,
+                                             [('look', None), ('type', 'yeni not'), ('key', '<Return>')],
+                                             context, windows=True)
+                self.assertFalse(any('Pano metni' in text or 'eski özel metin' in text for text in root.seen[0][1]))
+                body = self.card(result)['body']
+                self.assertIn('yeni not', body)
+                self.assertNotIn('eski özel metin', body)
+        # Without any source there is no list, not one with a negative height.
+        self.assertFalse(any(isinstance(item.get('window'), Canvas) for item in root.canvas.items.values()))
 
     def test_windows_fresh_text_is_visible_and_can_be_added_from_the_note_field(self):
         result, root, _ = self.popup('taze metin', None,
@@ -1116,17 +1092,6 @@ class PopupWiringTest(ScreenshotFiles, unittest.TestCase):
         self.assertTrue(any('Kaydet' in text for text in root.seen[0][1]))
         self.assertFalse((self.vault / INBOX).exists())
 
-    def test_empty_windows_sources_keep_the_note_field_without_a_negative_viewport(self):
-        # Clipboard age is unknown and window capture failed: only the note remains.
-        result, root, _ = self.popup('old clipboard text', None,
-            [('type', 'yalnız bir not'), ('key', '<Return>')], windows=True)
-        self.assertEqual(result['status'], 'yakalandi')
-        self.assertIn('yalnız bir not', self.card(result)['body'])
-        self.assertNotIn('old clipboard text', self.card(result)['body'])
-        rows = [item['window'] for item in root.canvas.items.values()
-                if isinstance(item.get('window'), Canvas)]
-        self.assertEqual(rows, [])
-
     def test_windows_sequence_makes_image_fresh_without_snipping_tool_path(self):
         result, root, _ = self.popup('', self.bitmap, [('look', None), ('key', '<Return>')],
                                      windows=True, fresh=True)
@@ -1151,8 +1116,7 @@ class PopupWiringTest(ScreenshotFiles, unittest.TestCase):
         self.assertFalse(Path(shot['folder']).exists())
 
     def test_windows_escape_guard_is_armed_even_when_the_popup_got_focus(self):
-        # A click on the page after the popup opened takes the key away from Tk, so the Esc hook
-        # must already be there; it was armed only when focus was refused before (#383).
+        # A click on the page after the popup opened takes the key away from Tk (#383).
         guards = []
 
         def hwnd(_root):
@@ -1219,6 +1183,162 @@ class PopupWiringTest(ScreenshotFiles, unittest.TestCase):
         self.assertFalse(yakala.clipboard_fresh(self.vault, None, state))
 
 
+class LinuxDialogArgvTest(unittest.TestCase):
+    """popup() on Linux with no tkinter: what kdialog/zenity get on their command line."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='v3-yakala-gizli-')
+        self.addCleanup(self.tmp.cleanup)
+        self.vault = Path(self.tmp.name) / 'Beyin'
+        self.vault.mkdir()
+        self.state = Path(self.tmp.name) / 'state'
+
+    def ask(self, context, answer=(1, ''), tool='kdialog'):
+        """-> (popup result, the dialog's argv)."""
+        lock = (patch.object(yakala, '_WindowsCommitLock', lambda _vault: contextlib.nullcontext())
+                if os.name == 'nt' else contextlib.nullcontext())
+        with patch.dict(sys.modules, {'tkinter': None}), patch.object(yakala.sys, 'platform', 'linux'), \
+                patch.object(yakala, '_which', lambda *names: next(('/usr/bin/' + n for n in names if n == tool), None)), \
+                patch.object(yakala, '_try', return_value=answer) as dialog, lock:
+            result = yakala.popup(self.vault, dict(context), self.state)
+        self.assertEqual(dialog.call_count, 1)
+        return result, dialog.call_args[0][0]
+
+    def assert_hidden(self, command, *values):
+        for value in values:
+            for part in command:
+                self.assertNotIn(value, part)
+
+    def test_clipboard_text_is_described_not_shown(self):
+        for tool in ('kdialog', 'zenity'):
+            result, command = self.ask({'metin': SECRET}, tool=tool)
+            self.assertEqual(result, {'status': 'vazgecildi'})
+            self.assert_hidden(command, SECRET, 'hunter2', 'GIZLI')
+            self.assertIn('Panodaki metin (%d karakter)' % len(SECRET), command[4 if tool == 'kdialog' else 5])
+        self.assertEqual(yakala.cards(self.vault), [])
+
+    def test_page_url_shows_only_its_host(self):
+        context = {'url': TOKEN_URL, 'metin': 'baska metin', 'uygulama': 'Firefox'}
+        for tool in ('kdialog', 'zenity'):
+            _, command = self.ask(context, tool=tool)
+            self.assert_hidden(command, TOKEN_URL, 'URLTOKEN', 'sifre-sifirla', 'token=', 'baska metin')
+            self.assertIn('Sayfa: ornek.com', command[4 if tool == 'kdialog' else 5])
+
+    def test_copied_file_names_are_counted_not_listed(self):
+        files = [str(Path(self.tmp.name) / name) for name in ('banka-sifreleri.txt', 'kimlik.pdf')]
+        for path in files:
+            Path(path).write_text('x', encoding='utf-8')
+        _, command = self.ask({'dosyalar': files})
+        self.assert_hidden(command, 'banka-sifreleri', 'kimlik')
+        self.assertIn('2 dosya', command[4])
+
+    def test_the_whole_text_is_still_what_gets_saved(self):
+        result, command = self.ask({'metin': 'kopyalanan paragraf ' + 'x' * 300}, answer=(0, 'tek satir neden\n'))
+        self.assert_hidden(command, 'kopyalanan paragraf')
+        self.assertEqual(result['status'], 'yakalandi')
+        body = yakala.cards(self.vault)[0]['body']
+        self.assertIn('kopyalanan paragraf ' + 'x' * 300, body)
+        self.assertIn('tek satir neden', body)
+
+
+def completed(command, out, code=0):
+    return subprocess.CompletedProcess(command, code, out.encode('utf-8'), b'')
+
+
+class LinuxConcealedClipboardTest(unittest.TestCase):
+    """A KDE password-manager hint on the clipboard: nothing is read from it, nothing is offered."""
+
+    def run_linux(self, offered, call, wayland=True):
+        commands = []
+
+        def run(command, **_kwargs):
+            commands.append(command)
+            listing = '--list-types' in command or command[-1] == 'TARGETS'
+            return completed(command, offered if listing else SECRET)
+        environment = {'WAYLAND_DISPLAY': 'wayland-0'} if wayland else {}
+        with patch.object(yakala.sys, 'platform', 'linux'), patch.dict(yakala.os.environ, environment), \
+                patch.object(yakala, 'linux_browser_context', return_value={}), \
+                patch.object(yakala, '_which', lambda *names: '/usr/bin/' + names[0]), \
+                patch.object(yakala.subprocess, 'run', run):
+            if not wayland:
+                yakala.os.environ.pop('WAYLAND_DISPLAY', None)
+            return call(), commands
+
+    def test_a_concealed_clipboard_is_neither_read_nor_offered(self):
+        root = types.SimpleNamespace(clipboard_get=lambda: SECRET)
+        plain = 'text/plain\nUTF8_STRING'
+        for wayland in (True, False):
+            for name, read, nothing, offered in (('context', yakala.gather_context, {}, {'metin': SECRET}),
+                                                 ('window', lambda: yakala._clipboard(root), '', SECRET)):
+                with self.subTest(wayland=wayland, reader=name):
+                    result, commands = self.run_linux(plain + '\nx-kde-passwordManagerHint', read, wayland)
+                    self.assertEqual(result, nothing)
+                    self.assertEqual(len(commands), 1, commands)  # the target list only; the secret is never read
+                    self.assertEqual(self.run_linux(plain, read, wayland)[0], offered)
+
+    def test_window_asks_tk_for_the_targets_without_xclip(self):
+        """X11 (or XWayland) with neither xclip nor wl-paste: the window reads the text through Tk, so Tk lists the targets."""
+        class Root:
+            def __init__(self, targets):
+                self.targets, self.asked = targets, []
+
+            def clipboard_get(self, **options):
+                self.asked.append(options.get('type'))
+                if options.get('type') == 'TARGETS':
+                    if isinstance(self.targets, Exception):
+                        raise self.targets
+                    return self.targets
+                return SECRET
+
+        def read(root):
+            environment = dict(yakala.os.environ)
+            environment.pop('WAYLAND_DISPLAY', None)
+            with patch.object(yakala.sys, 'platform', 'linux'), patch.dict(yakala.os.environ, environment, clear=True), \
+                    patch.object(yakala, '_which', lambda *_names: None), \
+                    patch.object(yakala.subprocess, 'run', side_effect=AssertionError('no clipboard tool exists')):
+                return yakala._clipboard(root)
+        marked = 'TARGETS MULTIPLE TIMESTAMP text/plain UTF8_STRING STRING x-kde-passwordManagerHint'
+        for listed in (marked, tuple(marked.split())):
+            root = Root(listed)
+            self.assertEqual(read(root), '', listed)
+            self.assertNotIn(None, root.asked)  # the secret itself is never read
+        for listed in ('TARGETS text/plain UTF8_STRING STRING', ('UTF8_STRING', 'STRING'), '',
+                       ValueError('CLIPBOARD selection doesn\'t exist or form "TARGETS" not defined')):
+            self.assertEqual(read(Root(listed)), SECRET, listed)
+
+
+class MacConcealedClipboardTest(unittest.TestCase):
+
+    def test_window_reader_skips_concealed_and_transient_types(self):
+        root = types.SimpleNamespace(clipboard_get=lambda: SECRET)
+        for marker, expected in (({'org.nspasteboard.ConcealedType'}, ''), ({'org.nspasteboard.TransientType'}, ''),
+                                 (set(), SECRET)):
+            with self.subTest(marker=marker), patch.object(yakala.sys, 'platform', 'darwin'), \
+                    patch.object(yakala, '_mac_pasteboard_types', return_value={'public.utf8-plain-text', *marker}):
+                self.assertEqual(yakala._clipboard(root), expected)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'AppKit pasteboard')
+    def test_pasteboard_types_are_read_from_appkit(self):
+        objc, send = yakala._objc()
+
+        def string(value):
+            return send(objc.objc_getClass(b'NSString'), b'stringWithUTF8String:', ctypes.c_void_p,
+                        ctypes.c_char_p(value.encode('utf-8')))
+        # A private, uniquely named pasteboard: the user's own clipboard is never touched.
+        board = send(objc.objc_getClass(b'NSPasteboard'), b'pasteboardWithUniqueName')
+        if not board:
+            self.skipTest('pasteboard sunucusuna ulasilamiyor')
+        try:
+            send(board, b'clearContents', ctypes.c_long)
+            for kind in ('public.utf8-plain-text', 'org.nspasteboard.ConcealedType'):
+                send(board, b'setString:forType:', ctypes.c_bool, ctypes.c_void_p(string('x')), ctypes.c_void_p(string(kind)))
+            types = yakala._mac_pasteboard_types(board)
+        finally:
+            send(board, b'releaseGlobally', None)
+        self.assertIn('org.nspasteboard.ConcealedType', types)
+        self.assertIn('public.utf8-plain-text', types)
+
+
 class StandaloneCopyTest(unittest.TestCase):
     def test_single_file_copy_runs_alone(self):
         # The macOS listener runs a copy of this one file from the state folder: no sibling module may be needed.
@@ -1236,7 +1356,6 @@ class StandaloneCopyTest(unittest.TestCase):
 
 def set_clipboard(formats):
     """Replace the real clipboard with {format id or registered name: bytes}. Skips when the session has none."""
-    import ctypes
     from ctypes import wintypes
     user32, kernel32 = ctypes.WinDLL('user32'), ctypes.WinDLL('kernel32')
     user32.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD] + [ctypes.c_int] * 4 + \
@@ -1405,6 +1524,14 @@ class WindowsClipboardTest(unittest.TestCase):
             self.assertEqual(payload.get('dosyalar'), [tmp.name])
             self.assertEqual(payload.get('text'), '')
             self.assertFalse(payload['image'])
+
+    def test_hatirla_private_copy_is_concealed_for_yakala(self):
+        import beyin_v3_hatirla as hatirla
+        self.addCleanup(hatirla._windows_set_clipboard, '')
+        hatirla._windows_set_clipboard(SECRET)
+        payload = self.payload(snapshot=True)
+        self.assertTrue(payload.get('gizli'))
+        self.assertEqual(payload.get('text'), '')
 
 
 if __name__ == '__main__':
