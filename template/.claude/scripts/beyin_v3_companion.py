@@ -79,7 +79,10 @@ def directory(vault, *, strict=False):
 
     def is_type(path, kind):
         if not strict:
-            return getattr(path, 'is_' + kind)()
+            try:
+                return getattr(path, 'is_' + kind)()
+            except OSError:
+                return False
         try:
             mode = path.stat(follow_symlinks=kind != 'symlink').st_mode
         except (FileNotFoundError, NotADirectoryError):
@@ -90,6 +93,7 @@ def directory(vault, *, strict=False):
     candidates = []
     named = []
     unreadable = []
+    unreadable_other = []
     for path in vault.iterdir():
         is_named = (path.name == DEFAULT_DIRECTORY or
                     path.name.casefold().endswith(('companion', 'echo')))
@@ -106,8 +110,13 @@ def directory(vault, *, strict=False):
             if strict and is_named:
                 unreadable.append(str(path))
                 continue
+            if strict:
+                unreadable_other.append(str(path))
+                continue
             raise
     candidates = named or candidates
+    if not named and unreadable_other:
+        unreadable.extend(unreadable_other)
     if unreadable:
         raise RuntimeError('cannot inspect companion directory candidates: ' + ', '.join(unreadable))
     if len(candidates) > 1:

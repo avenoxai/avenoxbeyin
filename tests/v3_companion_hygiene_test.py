@@ -1485,6 +1485,32 @@ class CompactionRaceTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'cannot inspect companion directory candidates'):
                 compact_module.compact(self.vault, self.state, now=NOW)
 
+    def test_unreadable_unrelated_folder_does_not_break_valid_named_companion(self):
+        locked = self.vault / 'UnrelatedLocked'
+        locked.mkdir()
+        real_stat = Path.stat
+        real_is_file = Path.is_file
+
+        def stat(path, *args, **kwargs):
+            if os.fspath(path) == os.fspath(locked) or os.fspath(path).startswith(os.fspath(locked) + os.sep):
+                raise PermissionError('synthetic unrelated lock')
+            return real_stat(path, *args, **kwargs)
+
+        def is_file(path, *args, **kwargs):
+            if os.fspath(path).startswith(os.fspath(locked) + os.sep):
+                raise PermissionError('synthetic Python 3.11-3.13 is_file failure')
+            return real_is_file(path, *args, **kwargs)
+
+        with mock.patch.object(Path, 'stat', stat), mock.patch.object(Path, 'is_file', is_file):
+            self.assertEqual(companion_module.directory(self.vault, strict=True), self.directory.resolve())
+            self.assertEqual(companion_module.directory(self.vault, strict=False), self.directory.resolve())
+        # Without any named companion folder, an unreadable unrelated candidate still fails closed in strict mode.
+        import shutil
+        shutil.rmtree(self.directory)
+        with mock.patch.object(Path, 'stat', stat):
+            with self.assertRaisesRegex(RuntimeError, 'cannot inspect companion directory candidates'):
+                companion_module.directory(self.vault, strict=True)
+
     def test_hygiene_notice_reports_clipped_rules_and_handoff_files(self):
         report = companion_module.hygiene(self.vault, self.state)
         # 1. Rules alone clipped (#461)
