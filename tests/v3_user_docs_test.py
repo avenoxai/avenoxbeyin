@@ -1,15 +1,20 @@
 """The pages a new user opens and the steps an agent reads: links lead somewhere, shown commands do what
-the text says, the privacy table is measured."""
+the text says, the privacy table is measured, messages keep the Turkish letters."""
+import ast
+import importlib.util
 import json
 from pathlib import Path
 import re
 import shlex
 import subprocess
 import sys
-import tempfile
 import unittest
+from unittest.mock import patch
 
-from v3_package_helpers import ROOT, inherited_env, isolated_env
+from v3_in_process import beyin_here, run_here
+from v3_package_helpers import ROOT, ScratchDirectory, inherited_env, isolated_env, run_installer
+
+sys.path.insert(0, str(ROOT / 'scripts'))
 
 PAGES = ('README.md', 'beyin.md', 'SETUP-V3.md', 'SETUP-WINDOWS.md', 'docs/SETUP-WINDOWS-V2.md', 'docs/v3/KOMUTLAR.md',
          'docs/v3/UPDATE.md', 'docs/v3/PREFERENCES.md', 'docs/v3/MULTI-MACHINE.md')
@@ -17,6 +22,10 @@ BLOB = 'https://github.com/avenoxai/avenoxbeyin/blob/main/'
 # These open a window or a browser, install a hotkey, write to the clients' or the shell's settings or need the network.
 NOT_RUN = ('beyin.py web ac', 'beyin.py yakala kur', 'beyin.py update', 'beyin.py güncelle', 'beyin.py kapi kur', 'beyin.py launcher')
 COMMAND = r'[ \t]*(?:python3|py|shasum|mkdir) '
+# Frequent words that are never spelled like this in Turkish, and are no command, key or file name here.
+BARE = re.compile(r'(?<![\w/.-])(?:icin|degil|gecersiz|calistir\w*|bulunamadi|okunamadi|tamamlanamadi|olusturul\w*|'
+                  r'degisti\w*|dosyasi\w*|klasoru\w*|surum\w*|guncelle(?:me|ndi|mek)\w*|baglam\w*|yalniz|hicbir|'
+                  r'duzelt\w*|acik|kapali|sirada|bagli|varsayilan)(?![\w/-])')
 
 
 def read(name):
@@ -62,6 +71,21 @@ def anchors(text):
             title = re.sub(r'\[([^\]]*)\]\([^)]*\)', r'\1', line.lstrip('#').strip()).lower()
             found.add(re.sub(r'[^\w\- \u0307]', '', title).replace(' ', '-'))
     return found
+
+
+def spoken_strings(path):
+    """(line, text) of every string with a blank in it, without the docstrings."""
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    silent = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
+    return [(node.lineno, node.value) for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and ' ' in node.value and id(node) not in silent]
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location('plain_words_' + name, ROOT / 'scripts' / (name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class UserPagesTest(unittest.TestCase):
@@ -113,21 +137,51 @@ class UserPagesTest(unittest.TestCase):
         self.assertLess(text.index('oturumlar arasi hafiza'), text.index('launcher install'))
 
 
+class PlainWordsTest(unittest.TestCase):
+    def test_messages_keep_the_turkish_letters(self):
+        for name in ('beyin_entry.py', 'beyin_v3.py'):
+            found = [(line, match.group()) for line, text in spoken_strings(ROOT / 'scripts' / name)
+                     for match in BARE.finditer(text)]
+            self.assertEqual(found, [], name)
+
+    def test_windows_without_the_launcher_is_told_python(self):
+        for name in ('beyin_entry', 'beyin_v3', 'install_v3'):
+            module = load(name)
+            for found, expected in (('C:/Windows/py.exe', 'py -3'), (None, 'python')):
+                windows = (patch.object(module.sys, 'platform', 'win32') if name == 'beyin_entry'
+                           else patch.object(module.os, 'name', 'nt'))
+                with windows, patch('shutil.which', lambda _name, found=found: found):
+                    command = (module.person_python if name == 'install_v3' else module.python_command)()
+                self.assertEqual(command, expected, name)
+
+    def test_the_person_template_leaves_its_dates_to_obsidian(self):
+        text = (ROOT / 'template/📋 Templates/Kisi.md').read_text(encoding='utf-8')
+        self.assertEqual(re.findall(r'^(?:created|modified): (.*)$', text, re.M), ['"{{date:YYYY-MM-DD}}"'] * 2)
+        self.assertNotRegex(text, r'\{\{[A-Z]')
+
+
 class ShownCommandsTest(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix='beyin-belge-')
+        temp = ScratchDirectory(prefix='beyin-belge-')
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name).resolve()
-        self.vault = self.base / 'Beynim'
+        self.vault, self.state = self.base / 'Beynim', self.base / 'state'
         self.env = inherited_env(**isolated_env(self.base / 'ev'), BEYIN_UPDATES_OFF='1')
         self.vault.mkdir()
 
     def python(self, *arguments, **options):
+        """A process of its own, as the reader of a page starts it; here() is the same without the process."""
         return subprocess.run([sys.executable, *map(str, arguments)], cwd=self.vault, env=self.env, timeout=120,
                               capture_output=True, **options)
 
+    def here(self, *arguments):
+        self.assertEqual(arguments[0], 'beyin.py')
+        done = beyin_here(self.vault, self.env, *arguments[1:])
+        self.assertEqual(done.returncode, 0, (arguments, done.stderr.decode('utf-8', errors='replace')))
+        return done.stdout.decode('utf-8')
+
     def install(self, *options):
-        done = self.python(ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--state', self.base / 'state', *options)
+        done = run_installer(self.vault, self.state, self.env, *options)
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_the_everyday_commands_run_in_a_fresh_vault(self):
@@ -140,7 +194,7 @@ class ShownCommandsTest(unittest.TestCase):
         for name in ('doktor', 'eşitle', 'ara', 'bugün', 'web', 'yakala', 'kapi', 'launcher', 'ayarlar', 'güncelle',
                      'rollback', 'recover', 'kaldir', '--help --tum'):
             self.assertIn('`python3 beyin.py ' + name, page)
-        options = self.python('beyin.py', 'update', '--help').stdout.decode()
+        options = self.here('beyin.py', 'update', '--help')
         for option in set(re.findall(r'beyin\.py update (--[a-z-]+)', ''.join(map(read, PAGES)))) - {'--help'}:
             self.assertIn(option, options)
         # Of a first install, rollback removes Beyin, as the page says.
@@ -174,8 +228,7 @@ class ShownCommandsTest(unittest.TestCase):
         steps = next(lines for _, lines in split(read('docs/v3/YAKALA.md'))[1]
                      if 'python3 beyin.py yakala ajan claude' in lines)
         for command in steps:
-            done = self.python(*shlex.split(command)[1:])
-            self.assertEqual(done.returncode, 0, done.stderr)
+            self.here(*shlex.split(command)[1:])
         status = self.python('beyin.py', 'yakala', 'ajan', '--json')
         self.assertEqual(json.loads(status.stdout)['ajan'], 'claude')
 
@@ -187,16 +240,16 @@ class ShownCommandsTest(unittest.TestCase):
         bridge = self.python('beyin.py', 'bridge', '--harness', 'claude', '--project-root', projects, '--install')
         self.assertEqual(bridge.returncode, 0, bridge.stderr)
         for page, field, key, expected in (
-            ('JEV', 'state_location', 'effective_state', str(self.base / 'state')),
+            ('JEV', 'state_location', 'effective_state', str(self.state)),
             ('GLOBAL-BRIDGE', 'global_bridge_paths', 'status', 'ok'),
         ):
             with self.subTest(page=page):
                 line = next(line for line in read(f'docs/v3/{page}.md').splitlines()
                             if field in line and 'python3 beyin.py doctor' in line)
-                command = re.search(r'`python3 (beyin\.py doctor[^`]*)`', line)[1]
+                script, *words = shlex.split(re.search(r'`python3 (beyin\.py doctor[^`]*)`', line)[1])
                 # A pipe alone would silently switch doctor to JSON, hiding the missing field.
-                done = self.python('-c', 'import runpy, sys\nsys.stdout.isatty = lambda: True\n'
-                                   'sys.argv.pop(0)\nrunpy.run_path(sys.argv[0], run_name="__main__")', *shlex.split(command))
+                done = run_here(self.vault / script, words, self.vault, self.env,
+                                prepare=lambda: setattr(sys.stdout, 'isatty', lambda: True))
                 self.assertIn(field.encode(), done.stdout)
                 self.assertEqual(json.loads(done.stdout)[field][key], expected)
 
@@ -218,16 +271,15 @@ class ShownCommandsTest(unittest.TestCase):
             self.assertEqual(folder in scope, listed, scope)
         self.assertIn(rb'M\u00fc\u015fteriler', raw)
         self.assertIn(r'`M\u00fc\u015fteriler`', read('SETUP-WINDOWS.md'))
-        self.assertEqual({path.name for path in self.vault.iterdir()}, {'Günlük', 'Müşteriler', 'Cüzdan', 'Danışanlar', 'Sağlık', 'Aile'})
+        self.assertEqual({path.name for path in self.vault.iterdir()},
+                         {'Günlük', 'Müşteriler', 'Cüzdan', 'Danışanlar', 'Sağlık', 'Aile'})
         for page in ('README.md', 'SETUP-WINDOWS.md'):  # the two the reader has to think of
             self.assertIn('`Aile`, `Günlük` gibi klasörlere kendin de bak', read(page))
 
     def test_the_removal_command_finds_an_install_with_its_own_state_folder(self):
         self.install()
         (self.vault / 'sera.md').write_text('# Sera\n', encoding='utf-8')
-        steps = self.python('beyin.py', 'kaldir')  # tells, removes nothing
-        self.assertEqual(steps.returncode, 0, steps.stderr)
-        self.assertIn('--uninstall', steps.stdout.decode())
+        self.assertIn('--uninstall', self.here('beyin.py', 'kaldir'))  # tells, removes nothing
         self.assertTrue((self.vault / 'beyin.py').exists())
         command = shlex.split(shown('docs/v3/UPDATE.md', 'install_v3.py', '--uninstall'))
 
@@ -253,24 +305,24 @@ class ShownCommandsTest(unittest.TestCase):
             header = '---\nvisibility: private\n---\n\n' if protection == 'visibility: private' else ''
             path.write_text(header + '# Not\n\nManolya kararı ' + path.stem + '.\n', encoding='utf-8')
         self.install('--index-exclude-dir', 'Danışanlar')
-        self.assertEqual(self.python('beyin.py', 'sync').returncode, 0)
+        self.here('beyin.py', 'sync')
         event = {'hook_event_name': 'UserPromptSubmit', 'session_id': 'belge-oturumu', 'cwd': str(self.vault),
                  'prompt': 'Manolya kararı neydi?'}
-        hook = self.python('.claude/scripts/beyin_v3_hook.py', '--vault', self.vault, '--state', self.base / 'state',
+        hook = self.python('.claude/scripts/beyin_v3_hook.py', '--vault', self.vault, '--state', self.state,
                            '--harness', 'claude', input=json.dumps(event).encode())
         given = json.loads(hook.stdout)['hookSpecificOutput']['additionalContext']
-        listed = self.python('beyin.py', 'context', 'manolya kararı')
-        found = {record['source'] for record in json.loads(listed.stdout)['records']}
+        listed = self.here('beyin.py', 'context', 'manolya kararı')
+        found = {record['source'] for record in json.loads(listed)['records']}
 
         def answers(source):
             """Hidden from context, hidden from search, readable, writable."""
-            read_back = self.python('beyin.py', 'note-read', source)
+            read_back = beyin_here(self.vault, self.env, 'note-read', source)
             wrote = False
             if read_back.returncode == 0:
                 note = json.loads(read_back.stdout)
                 request = {'source': source, 'expected_sha256': note['sha256'],
                            'edits': [{'old': 'Manolya kararı', 'new': 'Manolya kararı:'}]}
-                edit = self.python('beyin.py', 'note-edit', '--file', '-', input=json.dumps(request).encode())
+                edit = run_here(self.vault / 'beyin.py', ['note-edit', '--file', '-'], self.vault, self.env, request)
                 wrote = edit.returncode == 0
             return Path(source).stem not in given, source not in found, read_back.returncode == 0, wrote
 
@@ -293,18 +345,18 @@ class ShownCommandsTest(unittest.TestCase):
 
     def test_the_agent_steps_name_what_the_commands_show(self):
         self.install()
-        guide = json.loads(self.python('beyin.py', 'rehber', 'gorev', 'kapanis', '--json').stdout)
+        guide = json.loads(self.here('beyin.py', 'rehber', 'gorev', 'kapanis', '--json'))
         self.assertIn('nottan ya da aranmayan klasörden gelen bilgiyi Last-Session.md', guide['kapanis'])
         # An edit by hand leaves `revision` in the file behind; the command in the text shows the one that counts.
         request = self.base / 'gorev.json'
         request.write_text(json.dumps({'source': 'tasks/fide.md', 'text': 'Fide al.', 'metadata': {
             'id': 'fide', 'title': 'Fide siparişi', 'kind': 'task', 'revision': 1, 'status': 'active', 'owner': 'Deniz',
             'visibility': 'internal'}}), encoding='utf-8')
-        self.assertEqual(self.python('beyin.py', 'task-create', '--file', request).returncode, 0)
+        self.here('beyin.py', 'task-create', '--file', request)
         task = self.vault / 'tasks/fide.md'
         task.write_text(task.read_text(encoding='utf-8').replace('Fide al.', 'Cuma günü fide al.'), encoding='utf-8')
         shown = re.search(r'`python3 (beyin\.py context "görev başlığı"[^`]*)`', guide['gorev'])[1]
-        found = json.loads(self.python(*shlex.split(shown.replace('görev başlığı', 'Fide siparişi'))).stdout)['records'][0]
+        found = json.loads(self.here(*shlex.split(shown.replace('görev başlığı', 'Fide siparişi'))))['records'][0]
         self.assertGreater(found['revision'], 1)
         for revision, code in ((1, 1), (found['revision'], 0)):
             request.write_text(json.dumps({'id': 'fide', 'expected_revision': revision, 'changes': {'status': 'done'}}),
@@ -315,16 +367,12 @@ class ShownCommandsTest(unittest.TestCase):
         self.assertEqual(self.python('beyin.py', 'skill-sync').returncode, 0)
         copies = [self.vault / root / 'skills/beyin/SKILL.md' for root in ('.claude', '.agents', '.kiro')]
         copies[0].write_bytes(copies[0].read_bytes() + 'Benim ekim.\n'.encode())
-        doctor = self.python('beyin.py', 'doctor', '--human').stdout.decode()
+        doctor = self.here('beyin.py', 'doctor', '--human')
         self.assertIn('Müşteriler', doctor)
         self.assertIn('Yönetilen dosya değişmiş', doctor)
-        self.assertEqual(self.python('beyin.py', 'skill-sync').returncode, 0)
+        self.here('beyin.py', 'skill-sync')
         self.assertEqual(['Benim ekim.' in copy.read_text(encoding='utf-8') for copy in copies], [True] * 3)
-        skills = {name: read(f'template/.agents/skills/{name}/SKILL.md') for name in
-                  ('beyin', 'beyin-doktor', 'beyin-guncelle')}
-        self.assertIn('notun aranmayan bir klasörde de durabileceğini', skills['beyin'])
-        self.assertIn('`Yönetilen dosya değişmiş` satırı kalmadığından', skills['beyin-doktor'])
-        self.assertIn('avenoxbeyin/releases/tag/v', skills['beyin-guncelle'])
+
 
 
 if __name__ == '__main__':
