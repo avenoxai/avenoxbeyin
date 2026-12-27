@@ -41,7 +41,7 @@ class TurkishFormsTest(unittest.TestCase):
         words = sampler._normalize_paragraph(nfd("Şule'nin özeti güçlü ölçüm içerir"))[1]
         self.assertLessEqual({"şule", "özeti", "güçlü", "ölçüm"}, set(words))
         self.assertEqual(notes_auto._terms(nfd("şekilde önceki şimdi")), set())  # stop words
-        self.assertEqual(ranking._link_key("[[notlar/kasa-Şule Öğle#Başlık|etiket]]"),
+        self.assertEqual(ranking._link_key(ranking.path_link("notlar/kasa-Şule Öğle#Başlık|etiket")),
                          ranking._link_key(nfd("notlar/kasa-Şule Öğle.md")))
 
     def test_an_overlapping_note_that_revokes_the_plan_is_recognised(self):

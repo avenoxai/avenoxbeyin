@@ -666,7 +666,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
             line = 0 if score >= line or not called else line
             held = held if chosen else share
             chosen.append([score, fresh[id], number, second, wording])
-    chosen = (chosen + later)[:limit]
+    if limit is None or len(chosen) < limit:
+        chosen += later
     if certain and not chosen and config["floor"] < 1 and (own or _requested_name(query)):
         fresh = read(found[:64])
         only = _named(query, [r for r in fresh.values() if statuses or not _is_closed_task(r)], project, own)
