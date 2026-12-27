@@ -60,9 +60,8 @@ def close_store(store):
 
 
 def normalized_context(module, store, harness, query, kwargs):
-    # This MUST invoke production adapter code, never simply compare two retrieve calls.
-    adapter = getattr(module, harness + '_context')
-    return adapter(store, query, **kwargs)
+    # This MUST be the call the clients' hooks make, never simply two retrieve calls.
+    return store.context_for(harness, query, **kwargs)
 
 
 def score_case(module, store, case, fixture_by_id):

@@ -33,13 +33,14 @@ class AdvisorTest(unittest.TestCase):
         clock = patch.object(advisor.client, 'time', wraps=time)
         clock.start().monotonic.return_value = 1.0
         self.addCleanup(clock.stop)
-        self.a = self.record('a', updated_at='2026-01-01')
-        self.b = self.record('b', updated_at='2026-01-02')  # of two that match alike the later one comes first
+        self.a = self.record('a')
+        self.b = self.record('b')
 
     def record(self, ident, **extra):
         text = 'Quartz project prefers short notes.'
         path = self.vault / (ident + '.md')
         path.write_text(text, encoding='utf-8')
+        extra.setdefault('updated_at', '2026-01-02' if ident == 'b' else '2026-01-01')  # of two that match alike the later first
         return self.store.ingest(dict(id=ident, text=text, source=path.name,
                                      project=extra.pop('project', 'quartz'), **extra))
 
