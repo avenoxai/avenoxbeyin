@@ -727,13 +727,19 @@ def _client(harness, state, vault=None):
     """Read ownership and this state's project roots from the same settings snapshot."""
     import beyin_v3_bridge as bridge
     try:
-        _, settings = bridge._settings_snapshot(bridge._settings_path(harness))
+        _, settings = bridge._settings_snapshot(
+            bridge.global_opencode_settings_path() if harness == 'opencode' else bridge.global_hook_path(harness))
         if harness == 'opencode':
             commands = [settings.get('command')] if settings.get('managed_by') == bridge.OPENCODE_MANAGED else []
         else:
             events = settings.get('beyin-v3-bridge' if harness == 'antigravity' else 'hooks')
+            groups = [group for entries in events.values() if isinstance(entries, list)
+                      for group in entries if isinstance(group, dict)] if isinstance(events, dict) else []
+            nested = [group.get('hooks', [group]) for group in groups]
+            handlers = [handler for hooks in nested if isinstance(hooks, list)
+                        for handler in hooks if isinstance(handler, dict)]
             commands = []
-            for _, handler in bridge._handlers(events):
+            for handler in handlers:
                 for field in ('command', 'commandWindows'):
                     command = handler.get(field)
                     if 'beyin_v3_bridge.py' in bridge._decoded_command(command):
@@ -745,9 +751,10 @@ def _client(harness, state, vault=None):
     for arguments in commands:
         if not isinstance(arguments, list) or not all(isinstance(arg, str) for arg in arguments):
             continue
-        bound = bridge._flag(arguments, '--state')
+        if arguments.count('--state') != 1 or arguments[-1] == '--state':
+            continue
         try:
-            if bound is None or Path(bound).resolve() != Path(state).resolve():
+            if Path(arguments[arguments.index('--state') + 1]).resolve() != Path(state).resolve():
                 continue
         except (OSError, ValueError, RuntimeError):
             continue

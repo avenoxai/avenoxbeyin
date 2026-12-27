@@ -676,12 +676,21 @@ def _replace_anchor(text, start, end, new, crlf):
 
 
 def _rule_lines(text, *, body_only=False):
-    from beyin_v3_companion import RULE, code_lines
+    from beyin_v3_companion import FENCE, RULE, item_line_fence
     from beyin_v3_sync import parse
     if not body_only:
         _, text = parse(text.removeprefix('\ufeff'))
-    for line, code in code_lines(text.splitlines()):
-        if code in ('', 'item') and len(line) <= 1000 and RULE.match(line):
+    fence, lines = None, text.splitlines()
+    in_item = item_line_fence(lines)
+    for index, line in enumerate(lines):
+        marker = None if fence is None and in_item(index) else FENCE.match(line)
+        if marker:
+            delimiter = marker.group(1)
+            if fence is None:
+                fence = delimiter
+            elif delimiter.startswith(fence) and not line[marker.end():].strip():
+                fence = None
+        elif fence is None and len(line) <= 1000 and RULE.match(line):
             yield line.strip()
 
 

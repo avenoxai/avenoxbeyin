@@ -10,7 +10,7 @@ from pathlib import Path
 import unicodedata
 
 from beyin_v3 import _receipt_lf, _trusted_record
-from beyin_v3_companion import FENCE, code_lines, directory as locate_companion, excerpt, headings, thread_section
+from beyin_v3_companion import FENCE, directory as locate_companion, excerpt, headings, item_line_fence, thread_section
 from beyin_v3_compact import (ITEM, LINE, REPLACED_CARD, _archive_history, _checkpoint_ranges, _close_fence, _line_starts,
                               _open_fence, archive_directory, blocks, compact as companion_compact)
 from beyin_v3_notes import read as note_read, apply as note_apply, NoteConflict, locked, _index_excluded, _unlinked
@@ -171,12 +171,16 @@ def _line_headings(content, level):
 
 
 def _left_open(text):
-    """Unclosed fence including its indentation, using the opening's Markdown rules."""
-    opened = ""
-    for line, code in code_lines(text.splitlines()):
-        if code == "edge":
-            opened = "" if opened else FENCE.match(line)[0]
-    return opened
+    """The code fence, with its indent, that text opens and never closes, as headings() reads it."""
+    opened, lines = None, text.splitlines()
+    in_item = item_line_fence(lines)
+    for index, line in enumerate(lines):
+        mark = FENCE.match(line)
+        if not opened:
+            opened = None if in_item(index) else mark
+        elif mark and mark[1].startswith(opened[1]) and not line[mark.end():].strip():
+            opened = None
+    return opened[0] if opened else ""
 
 
 # A card's opening heading or closing line. A hand-written card has only a date.
