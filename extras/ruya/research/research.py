@@ -246,6 +246,35 @@ def _normalize_text(text: str) -> str:
     return _SPACE_RE.sub(" ", text.strip()).casefold()
 
 
+def distinct_events(records):
+    """Count each text once, with the ranges of all its copies."""
+    groups = {}
+    for row in records:
+        groups.setdefault(row["text_hash"], []).append(row)
+
+    def overlaps(a, b):
+        if a.get("event") and a["event"] == b.get("event"):
+            return True
+        return (a["doc_id"] == b["doc_id"] and a["start"] <= b["end"]
+                and b["start"] <= a["end"])
+
+    # Keep the earliest-finish rule. With copies, equal ends in different
+    # documents can compete, so break those ties independently of input order.
+    candidates = list(groups.values())
+    if any(len(group) > 1 for group in candidates):
+        candidates.sort(key=lambda group: min(r["id"] for r in group))
+    candidates.sort(key=lambda group: min(r["end"] for r in group))
+    kept, duplicates = [], []
+    for group in candidates:
+        match = next((prev for prev in kept if any(
+            overlaps(a, b) for a in prev for b in group)), None)
+        if match is None:
+            kept.append(group)
+        owner = (match or group)[0]["id"]
+        duplicates.extend((owner, r["id"]) for r in group if r["id"] != owner)
+    return len(kept), duplicates
+
+
 def _text_hash(text: str) -> str:
     return hashlib.sha256(_normalize_text(text).encode("utf-8")).hexdigest()[:16]
 
@@ -422,18 +451,7 @@ class _ArchiveState:
         return item
 
     def count_distinct_events(self, evidence_ids):
-        # Bitiş sırası, geniş bir pasajın içindeki iki ayrı kanıtı gizlemesini önler.
-        records = (self.evidence[k] for k in _unique_strs(evidence_ids) if k in self.evidence)
-        kept, duplicates = [], []
-        for cur in sorted(records, key=lambda r: r["end"]):
-            for prev in kept:
-                overlap = (cur["doc_id"] == prev["doc_id"] and cur["start"] <= prev["end"])
-                if overlap or cur["text_hash"] == prev["text_hash"]:
-                    duplicates.append((prev["id"], cur["id"]))
-                    break
-            else:
-                kept.append(cur)
-        return len(kept), duplicates
+        return distinct_events(self.evidence[k] for k in _unique_strs(evidence_ids) if k in self.evidence)
 
     def remaining_tool_budget(self, role):
         return max(0, self.budgets["max_tool_calls_per_researcher"] - self.tool_calls_by_role[role])

@@ -231,6 +231,22 @@ class ResearchLibraryTests(unittest.TestCase):
         self.assertEqual(draft["status"], "rejected")
         self.assertEqual(repeated["status"], "rejected")
 
+    def test_an_excerpt_cannot_become_independent_through_a_copy(self):
+        import itertools
+        state = self.state()
+        for key, doc, start, end, text in (
+            ("wide", "sera", 1, 2, "Cam silindi. Kapı kapandı."),
+            ("tail", "sera", 2, 2, "Kapı kapandı."),
+            ("copy", "rapor", 1, 2, "Cam silindi. Kapı kapandı."),
+            ("next", "rapor", 3, 3, "Işık söndü."),
+        ):
+            state.register_chunk(dict(id=key, doc_id=doc, start=start, end=end, text=text),
+                                 source="seed", shown_to=[A])
+        for ids in itertools.permutations(["wide", "tail", "copy"]):
+            count, duplicates = state.count_distinct_events(ids)
+            self.assertEqual((count, len(duplicates)), (1, 2))
+            self.assertEqual(state.count_distinct_events([*ids, "next"])[0], 2)
+
     def test_same_document_inclusive_ranges_count_as_one_event(self):
         state = self.state()
         for ident, doc, start, end in [
