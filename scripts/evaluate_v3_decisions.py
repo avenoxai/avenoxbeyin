@@ -133,6 +133,8 @@ def experiment(source, fixture, mode, ablation, repetitions):
                     path = vault / value['source']; path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_text(value['text'] + '\n', encoding='utf-8')
                     store.ingest(value)
+                # Each question is judged by itself, also when an earlier one of its session already brought the note.
+                (store.state_dir / 'context-dedupe.json').write_text('{"schema": 1, "enabled": false}', encoding='utf-8')
                 (store.state_dir / 'jev.json').write_text(json.dumps(dict(mode=mode, features=['context', 'auto_context'])), encoding='utf-8')
                 for kind in ('turns', 'manual'):
                     for case in fixture[kind]:
