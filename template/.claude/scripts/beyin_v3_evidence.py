@@ -81,13 +81,14 @@ def query_terms(query, project=None):
     return _strict_terms(_tokens(query) - STOPWORDS - _tokens(project or ''))
 
 
-def loose_passages(record, query, project=None):
-    """Select within an already admitted loose source; no new admission or policy gate."""
+def loose_passages(record, query, project=None, within=None):
+    """Select within an already admitted loose source; no new admission or policy gate. within: only near these spans."""
     from beyin_v3_passage import split_blocks, _partial
     from beyin_v3 import STOPWORDS, _tokens
     terms = query_terms(query, project)
     ignored = STOPWORDS | _tokens(project or '')
-    blocks = split_blocks(record['text'])
+    blocks = [block for block in split_blocks(record['text'])
+              if within is None or any(block[1] < end and start < block[2] for start, end, _ in within)]
     # Selected body evidence keeps its source-order ties (#530). Shared heading
     # words must not crowd it off the two-passage card. Heading-only matches are
     # a fallback when no body matches, retaining upstream's subsection repair.

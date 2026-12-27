@@ -787,6 +787,10 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
             ref = evidence.get(record['id'])
             if ref is None:
                 return card_excerpt(record, query, project)
+            found = ref['variants'][-1]
+            if ref['channel'] == 'strict' and len(found['text']) > AUTO_EXCERPT and record['id'] in whole:
+                # A passage of the search is longer than the card and may answer in two places.
+                ref = loose_passages(whole[record['id']], query, project, found['spans'])[2]
             return passage_card(query, record, wider.get(record['id']), ref, AUTO_EXCERPT, project=project)
 
         cards = [dict(id=k, title=str(r.get('title') or '')[:160], excerpt=excerpt(r),
@@ -920,7 +924,7 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     # Report delivered membership changes, not pre-budget model intentions.
     result = PackedContext(context, **packed)
     result.sources, result.wider = packed.sources, packed.wider  # the final envelope repacks from these
-    result.seconds = getattr(context, 'seconds', {})
+    result.matching, result.beside = getattr(context, 'matching', {}), getattr(context, 'beside', {})
     result.evidence = {ident: evidence[ident] for ident in selected_ids if ident in evidence}
     result['jev'] = dict(dropped=len(known - selected_ids), added=len(selected_ids - known))
     return result
