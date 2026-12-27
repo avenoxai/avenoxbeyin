@@ -1,4 +1,5 @@
 """Opt-in context reminders for Claude and Antigravity Stop events."""
+from contextlib import suppress
 import hashlib
 import json
 import os
@@ -8,22 +9,19 @@ import time
 from pathlib import Path
 
 from beyin_v3_notes import _unlinked
-from beyin_v3_learning import _ledger_lock
 try:
-    from beyin_v3_files import remove_file
+    from beyin_v3_files import remove_file, write_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
     def remove_file(path, **_):
         Path(path).unlink(missing_ok=True)
 
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
+
 CONTEXT_FILL_FILE = "context-fill.json"
 CONTEXT_FILL_DIR = "context-fill"
-DEFAULT_FIRST_THRESHOLD = 150000
-DEFAULT_REPEAT_THRESHOLD = 75000
-DEFAULT_CONFIG = {
-    "enabled": False,
-    "first_threshold": DEFAULT_FIRST_THRESHOLD,
-    "repeat_threshold": DEFAULT_REPEAT_THRESHOLD,
-}
+DEFAULT_CONFIG = {"enabled": False, "first_threshold": 150000, "repeat_threshold": 75000}
 THRESHOLD_RANGE = (1000, 1000000)
 _CONFIG_MAX_BYTES = 4096
 MAX_STATE_FILES = 128
@@ -48,20 +46,16 @@ def read_config(state_dir):
     path = Path(state_dir) / CONTEXT_FILL_FILE
     try:
         info = os.lstat(path)
+        if stat.S_ISREG(info.st_mode) and not getattr(info, "st_reparse_tag", 0) and info.st_size <= _CONFIG_MAX_BYTES:
+            with path.open("r", encoding="utf-8-sig") as handle:
+                raw = handle.read(_CONFIG_MAX_BYTES + 1)
+            if len(raw) <= _CONFIG_MAX_BYTES:
+                return check_config(json.loads(raw)), True
     except FileNotFoundError:
         return dict(DEFAULT_CONFIG), True
-    except OSError:
-        return dict(DEFAULT_CONFIG), False
-    try:
-        if not stat.S_ISREG(info.st_mode) or getattr(info, "st_reparse_tag", 0) or info.st_size > _CONFIG_MAX_BYTES:
-            return dict(DEFAULT_CONFIG), False
-        with path.open("r", encoding="utf-8-sig") as handle:
-            raw = handle.read(_CONFIG_MAX_BYTES + 1)
-        if len(raw) > _CONFIG_MAX_BYTES:
-            return dict(DEFAULT_CONFIG), False
-        return check_config(json.loads(raw)), True
     except (ValueError, OSError, RecursionError):
-        return dict(DEFAULT_CONFIG), False
+        pass
+    return dict(DEFAULT_CONFIG), False
 
 
 def load_config(state_dir):
@@ -94,11 +88,9 @@ def _session_state_path(state_dir, session_digest):
 def load_session_state(state_dir, session_digest):
     path = _session_state_path(state_dir, session_digest)
     empty = dict(tokens=0, last_reminded_at=0, reminders_sent=0)
-    if not path.exists() or path.is_symlink():
-        return empty
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+        data = None if path.is_symlink() else json.loads(path.read_text(encoding="utf-8-sig"))
+    except (ValueError, OSError):
         return empty
     if not isinstance(data, dict):
         return empty
@@ -132,10 +124,8 @@ def _cleanup_old_states(state_dir):
                 files.append((modified, path))
         except OSError:
             continue
-    if len(files) > MAX_STATE_FILES:
-        files.sort()
-        for _, path in files[:-MAX_STATE_FILES]:
-            remove_file(path)
+    for _, path in sorted(files)[:-MAX_STATE_FILES]:
+        remove_file(path)
 
 
 def _usage_tokens(usage, keys=("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")):
@@ -241,11 +231,9 @@ def _session_digest(session_id):
 
 def _threshold(config, state):
     """Token count the next reminder waits for: the first threshold, then last reminder + repeat."""
-    first_threshold = config.get("first_threshold", DEFAULT_FIRST_THRESHOLD)
-    if state.get("reminders_sent", 0) == 0:
-        return first_threshold
-    repeat_threshold = config.get("repeat_threshold", DEFAULT_REPEAT_THRESHOLD)
-    return state.get("last_reminded_tokens", first_threshold) + repeat_threshold
+    if not state.get("reminders_sent"):
+        return config["first_threshold"]
+    return state.get("last_reminded_tokens", config["first_threshold"]) + config["repeat_threshold"]
 
 
 def _format_tokens(count):
@@ -259,84 +247,85 @@ def reminder_reason(tokens, threshold):
             "sonra receipt yaz.")
 
 
-def should_remind(state_dir, session_id, config, state):
-    if not config.get("enabled") or os.environ.get("BEYIN_V3_NO_RECEIPT_REMINDER") == "1":
-        return False, state, None
-    tokens = state.get("tokens", 0)
-    if tokens >= _threshold(config, state):
-        updated = dict(state, last_reminded_tokens=tokens, last_reminded_at=time.time(),
-                       reminders_sent=state.get("reminders_sent", 0) + 1)
-        return True, updated, "context_fill_threshold"
-    return False, state, None
+def _note(state_dir, session_id):
+    """The reminder a Stop kept for the next prompt of its session."""
+    digest = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
+    return Path(state_dir) / "receipt-reminders" / (digest + ".pending-context-fill")
+
+
+def _kept_reminder(payload, note, bridged):
+    from beyin_v3_hook import is_synthetic_prompt, prompt_text
+    if is_synthetic_prompt(payload) or not bridged and not prompt_text(payload).strip():
+        return None
+    reason = note.read_text(encoding="utf-8").strip()
+    remove_file(note, waits=())
+    return {"context": "Reminder from the previous turn: " + reason} if reason else None
 
 
 def context_fill_reminder(payload, state_dir, harness, event, *, transcript_session=None):
-    if harness not in ("claude", "antigravity") or event != "Stop":
-        return None
-
-    if os.environ.get("BEYIN_V3_NO_RECEIPT_REMINDER") == "1":
-        return None
-    if payload.get("stop_hook_active") is True:
-        return None
-    if harness == "antigravity":
-        count = payload.get("executionNum")
-        if payload.get("continuationActive") is True or (type(count) is int and count > 0):
-            return None
-
+    """The answer to a Stop past a threshold. With deferred reminders Stop keeps it instead, and the next prompt
+    of a person gets it as {'context': ...}. Only the global bridge passes transcript_session: there reminders
+    wait once its prompt hook was seen to work (#1581)."""
+    bridged = transcript_session is not None
     try:
         session_id = payload.get("session_id")
-        if not isinstance(session_id, str) or not session_id:
+        if harness not in ("claude", "antigravity") or not isinstance(session_id, str) or not session_id:
             return None
-
+        note = _note(state_dir, session_id)
+        deferred = harness == "claude" and (note.with_suffix(".prompt").is_file() if bridged else
+                                            os.environ.get("BEYIN_V3_RECEIPT_REMINDER") == "context")
+        if event == "UserPromptSubmit" and deferred:
+            return _kept_reminder(payload, note, bridged)
+        from beyin_v3_hook import antigravity_continued_stop, reminder_opt_out
+        if (event != "Stop" or payload.get("stop_hook_active") is True
+                or os.environ.get("BEYIN_V3_NO_RECEIPT_REMINDER") == "1"
+                or harness == "antigravity" and antigravity_continued_stop(payload)):
+            return None
         config = load_config(state_dir)
         if not config["enabled"]:
             return None
         # [kaydetme] holds for the whole session.
-        from beyin_v3_hook import reminder_opt_out
-        digest = hashlib.sha256(session_id.encode()).hexdigest()
-        if reminder_opt_out(Path(state_dir) / "receipt-reminders", digest):
+        if reminder_opt_out(note.parent, note.stem):
             return None
         fields = ("prompt", "lastUserInput") if harness == "antigravity" else ("prompt",)
-        for key in fields:
-            text = payload.get(key)
-            if text and (_has_optout_text(text) or _has_optout_text(str(text))):
-                return None
+        if any(_has_optout_text(str(payload.get(key))) for key in fields):
+            return None
 
         if harness == "antigravity":
             tokens, checkpoint_step = _extract_antigravity_context_tokens(payload)
         else:
             tokens, checkpoint_step = _extract_context_tokens(payload, transcript_session), None
-        if tokens == 0 and checkpoint_step is None:
-            return None
-
-        session_digest = digest[:24]
-        if tokens == 0 and not _session_state_path(state_dir, session_digest).is_file():
+        session_digest = _session_digest(session_id)
+        # A checkpoint alone may reset existing progress, never create a new session.
+        if tokens == 0 and (checkpoint_step is None or not _session_state_path(state_dir, session_digest).is_file()):
             return None
         folder = _state_dir(state_dir)
         _unlinked(folder)
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        from beyin_v3_learning import _ledger_lock
         with _ledger_lock(folder, timeout=0, lock_name="writer.lock"):
+            had_progress = _session_state_path(state_dir, session_digest).is_file()
             state = load_session_state(state_dir, session_digest)
-            saved_cp = state.get("checkpoint_step")
-            compacted = checkpoint_step is not None and (saved_cp is None or checkpoint_step > saved_cp)
+            compacted = checkpoint_step is not None and checkpoint_step > state.get("checkpoint_step", -1)
             if compacted:
-                # A checkpoint alone may reset existing progress, never create a new session.
-                had_progress = (state.get("reminders_sent", 0) > 0 or state.get("last_reminded_tokens", 0) > 0
-                                or _session_state_path(state_dir, session_digest).is_file())
                 state = dict(tokens=0, last_reminded_at=0, reminders_sent=0, checkpoint_step=checkpoint_step)
             state["tokens"] = tokens
-            remind, updated, _ = should_remind(state_dir, session_id, config, state)
-            if remind or (compacted and had_progress):
-                save_session_state(state_dir, session_digest, updated)
-            if not remind:
+            threshold = _threshold(config, state)
+            if tokens < threshold:
+                if compacted and had_progress:
+                    save_session_state(state_dir, session_digest, state)
                 return None
+            save_session_state(state_dir, session_digest, dict(
+                state, last_reminded_tokens=tokens, last_reminded_at=time.time(),
+                reminders_sent=state.get("reminders_sent", 0) + 1))
             _cleanup_old_states(state_dir)
-
-        return {
-            "decision": "continue" if harness == "antigravity" else "block",
-            "reason": reminder_reason(tokens, _threshold(config, state)),
-        }
-
+        reason = reminder_reason(tokens, threshold)
+        if deferred:
+            with suppress(OSError):  # not kept: say it now
+                note.parent.mkdir(parents=True, exist_ok=True)
+                write_file(note, reason.encode("utf-8"), durable=False, waits=())
+                return None
+        return {"decision": "continue" if harness == "antigravity" else "block", "reason": reason}
     except Exception:
         return None  # fail open
 
@@ -347,10 +336,13 @@ def reset_session_state(state_dir, session_id):
     try:
         path = _session_state_path(state_dir, session_digest)
         if path.is_file():
+            from beyin_v3_learning import _ledger_lock
             with _ledger_lock(path.parent, timeout=0.25, lock_name="writer.lock"):
                 remove_file(path, waits=())  # a short hook; the next count replaces the file
     except (OSError, ValueError):
         pass
+    with suppress(OSError):
+        remove_file(_note(state_dir, session_id), waits=())  # the count is stale now
 
 
 def get_doctor_status(state_dir):

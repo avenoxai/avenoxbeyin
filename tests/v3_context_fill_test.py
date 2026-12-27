@@ -79,15 +79,15 @@ class ContextFillTest(ContextFillFixture):
         cf.reset_session_state(self.state, 'session')
         self.assertEqual(cf.load_session_state(self.state, digest), FRESH)
 
-    def test_should_remind_at_the_first_and_each_repeat_threshold(self):
+    def test_reminds_at_the_first_and_each_repeat_threshold(self):
+        digest = cf._session_digest('session')
         for tokens, sent, enabled, expected in ((200000, 0, True, True), (250000, 1, True, True),
                                                 (100000, 0, True, False), (200000, 0, False, False)):
             with self.subTest(tokens=tokens, sent=sent, enabled=enabled):
-                remind, after, reason = cf.should_remind(self.state, 'session', dict(CONFIG, enabled=enabled),
-                                                         {'tokens': tokens, 'reminders_sent': sent})
-                self.assertEqual(remind, expected)
-                if expected:
-                    self.assertEqual((after['reminders_sent'], reason), (sent + 1, 'context_fill_threshold'))
+                cf.save_config(self.state, dict(CONFIG, enabled=enabled))
+                cf.save_session_state(self.state, digest, dict(tokens=1, last_reminded_at=0, reminders_sent=sent))
+                self.assertEqual(self.stop(usage={'input_tokens': tokens}) is not None, expected)
+                self.assertEqual(cf.load_session_state(self.state, digest)['reminders_sent'], sent + expected)
 
     def test_reminder_reports_tokens_and_crossed_threshold(self):
         cf.save_config(self.state, CONFIG)

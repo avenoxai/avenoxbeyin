@@ -156,6 +156,30 @@ console.log(JSON.stringify(result))
 process.exit(0)
 """
 
+# Every place of the plugin that sees a prompt or a tool, with an interpreter that only writes down what it is sent.
+OPENCODE_PRIVACY_DRIVER = OPENCODE_HOOKS + r"""
+import { readFileSync, writeFileSync } from "node:fs"
+const [plugin, settings, python, recorder, sent, project] = process.argv.slice(1)
+writeFileSync(settings, JSON.stringify({ managed_by: "beyin-v3-bridge", python, command: [recorder, sent] }))
+const mod = await import(pathToFileURL(plugin).href)
+const session = { id: "s", location: { directory: project }, directory: project }
+const ctx = { session: { hook: register("session"), get: async () => session }, tool: { hook: register("tool") },
+              event: { subscribe: async function* () {} } }
+const cleanup = await mod.default.setup(ctx)
+await openSession("two")
+await openSession("two")
+await hooks["tool.execute.after"]?.({ sessionID: "two", tool: "edit", status: "completed", input: { text: "hi" } })
+await cleanup()
+const old = await mod.BeyinV3({ client: { session: { get: async () => ({ data: session }) } } })
+const parts = [{ type: "text", text: "hi" }]
+await old["chat.message"]({ sessionID: "one" }, { parts })
+await old["chat.message"]({ sessionID: "one" }, { parts })
+await old["tool.execute.after"]?.({ sessionID: "one", tool: "edit", args: { text: "hi" } })
+await old["experimental.session.compacting"]({ sessionID: "one" })
+console.log(JSON.stringify(readFileSync(sent, "utf8").trim().split("\n").map(JSON.parse)))
+process.exit(0)
+"""
+
 
 class BridgeFixture(unittest.TestCase):
     home_dir = 'home'
@@ -847,6 +871,26 @@ class BridgeTest(BridgeFixture):
             removed = self.standalone(*args, '--uninstall', script=direct)
             self.assertGreater(removed['removed_count'], 0)
             self.assertEqual(json.loads(settings.read_bytes()), user_settings)
+
+    def test_gemini_md_changed_during_the_write_is_kept_and_named(self):
+        target = self.home / 'GEMINI.md'
+        for linked in (False, True):
+            with self.subTest(linked=linked):
+                target.write_text('# mine\n', encoding='utf-8')
+                if linked:
+                    os.link(target, self.home / 'other.md')
+                stamp = bridge._global_json_stamp
+
+                def edit_after_stamp(current):
+                    result = stamp(current)
+                    if target.read_text(encoding='utf-8') == '# mine\n':
+                        target.write_text('# mine, edited\n', encoding='utf-8')
+                    return result
+
+                with patch.object(bridge, '_global_json_stamp', side_effect=edit_after_stamp):
+                    with self.assertRaisesRegex(OSError, 'GEMINI.md changed before write'):
+                        bridge._write_gemini_md(target, 'new')
+                self.assertEqual(target.read_text(encoding='utf-8'), '# mine, edited\n')
 
     def test_owner_and_mutation_use_the_same_global_settings_snapshot(self):
         for harness in ('claude', 'opencode'):
@@ -1649,16 +1693,20 @@ class BridgeTest(BridgeFixture):
                 + ''.join(f'- "{root}"\n' for root in roots)
                 + 'Diğer çalışma alanlarında bu yönergeyi uygulama.\n<!-- beyin-v3-bridge:end -->')
 
+    def names_paths(self):
+        pointer = bridge.antigravity_pointer(self.state, home=self.home)
+        return pointer is not None and pointer['status'] == 'legacy_paths'
+
     def test_antigravity_pointer_replaces_an_earlier_path_block_in_place(self):
         target = self.gemini_path()
         target.write_text('# Mine\nBefore.\n\n' + self.legacy_block([self.project]) + '\n\nAfter.\n', encoding='utf-8')
-        self.assertTrue(bridge.gemini_md_has_paths(home=self.home))
+        self.assertTrue(self.names_paths())
         self.install('antigravity')
         text = target.read_text(encoding='utf-8')
         self.assertEqual(text, '# Mine\nBefore.\n\n' + bridge.gemini_md_content() + '\n\nAfter.\n')
         self.assertNotIn(str(self.vault), text)
         self.assertIn(str(self.vault), target.with_name('GEMINI.md.bak').read_text(encoding='utf-8'))
-        self.assertFalse(bridge.gemini_md_has_paths(home=self.home))
+        self.assertFalse(self.names_paths())
 
     @unittest.skipIf(os.name == 'nt', 'Windows folder names cannot hold the < and > of the marker')
     def test_a_root_named_like_the_end_marker_leaves_no_root_behind(self):
@@ -1676,7 +1724,7 @@ class BridgeTest(BridgeFixture):
                 else:
                     bridge.uninstall_bridge('antigravity', home=self.home, state=self.state)
                     self.assertEqual(target.read_text(encoding='utf-8'), '# Mine\n')
-                self.assertFalse(bridge.gemini_md_has_paths(home=self.home))
+                self.assertFalse(self.names_paths())
 
     def test_only_an_earlier_writers_vault_line_counts_as_a_path_block(self):
         target = self.gemini_path()
@@ -1688,7 +1736,7 @@ class BridgeTest(BridgeFixture):
                                (self.legacy_block([self.project]), True)):
             with self.subTest(text=text[:70]):
                 target.write_text('# Mine\n\n' + text + '\n', encoding='utf-8')
-                self.assertIs(bridge.gemini_md_has_paths(home=self.home), expected)
+                self.assertIs(self.names_paths(), expected)
 
     def test_gemini_md_keeps_the_users_bom_and_line_endings(self):
         target = self.gemini_path()
@@ -1699,7 +1747,6 @@ class BridgeTest(BridgeFixture):
                         return (bom + text.replace('\n', eol)).encode('utf-8')
                     legacy = raw(self.legacy_block([self.project]) + '\n\n# Mine\nKeep.\n')
                     target.write_bytes(legacy)
-                    self.assertTrue(bridge.gemini_md_has_paths(home=self.home))
                     self.assertEqual(bridge.antigravity_pointer(self.state, home=self.home)['status'], 'legacy_paths')
                     for _ in range(2):
                         self.install('antigravity')
@@ -1815,7 +1862,7 @@ class BridgeTest(BridgeFixture):
         text = target.read_text(encoding='utf-8')
         self.assertIn(bridge.OPENCODE_MARKER, text)
         # The module is the same for every install; paths and roots live in the settings file.
-        self.assertEqual(text, bridge.OPENCODE_PLUGIN)
+        self.assertEqual(text, bridge.opencode_plugin())
         self.assertNotIn(str(self.vault), text)
         data = json.loads(settings.read_bytes())
         self.assertEqual(data['managed_by'], 'beyin-v3-bridge')
@@ -1883,6 +1930,15 @@ class BridgeTest(BridgeFixture):
         self.assertEqual({e['project'] for e in done}, {self.project.name},
                          'The session directory names the project, not the service directory')
         self.assertEqual(sorted(e['event'] for e in done), ['SessionEnd', 'SessionStart', 'Stop'])
+
+    def test_opencode_bridge_plugin_never_sends_a_prompt_or_a_tool(self):
+        recorder, sent = self.root / 'recorder.py', self.root / 'sent.jsonl'
+        recorder.write_text('import sys\nopen(sys.argv[1], "a").write(sys.stdin.read() + "\\n")\n', encoding='utf-8')
+        rows = self.run_plugin(OPENCODE_PRIVACY_DRIVER, bridge.global_opencode_settings_path(home=self.home),
+                               sys.executable, recorder, sent, self.project)
+        self.assertEqual(rows, [dict(hook_event_name=event, session_id=session, cwd=str(self.project))
+                                for session, event in (('two', 'SessionStart'), ('two', 'SessionEnd'),
+                                                       ('one', 'SessionStart'), ('one', 'PreCompact'))])
 
     def test_opencode_bridge_plugin_without_a_session_folder_sends_nothing(self):
         data = self.run_plugin(OPENCODE_NO_FOLDER_DRIVER, cwd=self.project)
