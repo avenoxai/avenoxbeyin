@@ -32,9 +32,9 @@ _TURKISH_NAME = (r"(?:(?:parola|şifre|sifre)(?:s[ıi]|m[ıi]z|n[ıi]z|m|n)?"
 # Bare PWD can name a directory. Require an ODBC separator for pwd and a prefix for pass.
 _CREDENTIAL_SPELLING = (r"pass[_ -]?phrase|subscription[_ -]?key|pgpassword|mysql_pwd"
                         r"|(?<=_)pass|(?<=;)pwd|(?<=;[ \t])pwd")
-# Only a case-sensitive seam starts a camelCase suffix. Exclude escaped line breaks.
+# Only a case-sensitive seam starts a camelCase or PascalCase suffix. Exclude escaped line breaks.
 _SECRET_NAME = (r"(?!(?<=\\)(?-i:[nrt](?=[A-Z_])|[nr](?=[a-z])(?!ecovery)))(?!(?:pad|eos|bos|unk|sep|cls|mask)_?token(?a:(?![a-z0-9_])))"
-                r"(?:(?a:[a-z_][a-z0-9_]*_|_)|(?-i:[a-z][a-zA-Z0-9]*(?=[A-Z])))?"
+                r"(?:(?a:[a-z_][a-z0-9_]*_|_)|(?-i:[A-Za-z][a-zA-Z0-9]*(?:(?<=[a-z0-9])(?=[A-Z])|(?=[A-Z][a-z]))))?"
                 r"(?:api[_ -]?key|access[_ -]?token|token|secret(?:[_ -]?access)?[_ -]?key(?:[_ -]?base)?"
                 r"|private[_ -]?key|(?:client|encryption|signing|master)[_ -]?(?:key|secret)"
                 r"|(?:account|shared[_ -]?access)[_ -]?key"
@@ -306,7 +306,7 @@ def _is_prose_token(match):
 _XML_SECRET_NAME = (
     r"(?:(?a:[a-z_][a-z0-9_.-]{0,64}):)?"
     r"(?!(?:pad|eos|bos|unk|sep|cls|mask)[_-]?token(?=[ \t>/]))"
-    r"(?:(?a:[a-z_][a-z0-9_.-]{0,64}[_.-]|[_.-])|(?-i:[a-z][a-zA-Z0-9]{0,64}(?=[A-Z])))?"
+    r"(?:(?a:[a-z_][a-z0-9_.-]{0,64}[_.-]|[_.-])|(?-i:[A-Za-z][a-zA-Z0-9]{0,64}(?:(?<=[a-z0-9])(?=[A-Z])|(?=[A-Z][a-z]))))?"
     r"(?:api[_-]?key|access[_-]?token|token|secret(?:[_-]?access)?[_-]?key"
     r"|private[_-]?key|(?:client|encryption|signing|master)[_-]?(?:key|secret)"
     r"|(?:account|shared[_-]?access)[_-]?key"
