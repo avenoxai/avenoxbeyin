@@ -116,6 +116,26 @@ class CheckpointTest(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), before)
                 self.assertIn("keeps its text", answer["message"])
 
+    def test_a_new_label_alone_keeps_the_text_of_the_card(self):
+        path = self.comp / "Last-Session.md"
+
+        def save(card):
+            return run_checkpoint(self.sync, self.vault, self.state, {"card": card}, session="kurs")["steps"]["card"]
+
+        text = "Ayşe cuma sınava girecek.\n2. servisi ara."
+        save({"label": "Kurs", "body": text})
+        for card in ({"title": "Kurs saati"}, {"label": "Sınav", "body": "  "}):
+            with self.subTest(card=card):
+                self.assertEqual(save(card), "written")
+                after = path.read_text(encoding="utf-8")
+                self.assertEqual((after.count(text), after.count("<!-- beyin-checkpoint:")), (1, 1))
+                self.assertIn(card.get("label") or card["title"], after)
+                self.assertEqual((save(card), save(dict(card, body=text))), ("unchanged", "unchanged"))
+        edited = text.replace("cuma", "salı")
+        path.write_text(after.replace(text, edited), encoding="utf-8")
+        self.assertEqual(save({"label": "Yeni tarih"}), "written")
+        self.assertIn(edited, path.read_text(encoding="utf-8"))
+
     def test_single_checkpoint_creates_and_updates(self):
         beyin_v3_chat_trace.configure(self.state, True)
         session_id = "123456789012345678901234"
