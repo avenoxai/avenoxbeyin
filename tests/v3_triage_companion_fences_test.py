@@ -119,6 +119,14 @@ class CompanionFenceSummaryTest(unittest.TestCase):
         rules.write_text('---\n- bir\n- iki\n', encoding='utf-8')
         self.assertEqual(triage.scan_companion(self.vault, self.state)['rules_count'], 2)
 
+    def test_rules_count_skips_inline_commented_items(self):
+        rules = self.folder / 'Kurallar.md'
+        rules.write_text(
+            '# Kurallar\n\n- aktif kural\n- %% eski kural %%\n- <!-- gizlenmis kural -->\n1. ikinci kural\n',
+            encoding='utf-8',
+        )
+        self.assertEqual(triage.scan_companion(self.vault, self.state)['rules_count'], 2)
+
     def test_an_example_inside_a_rule_does_not_hide_the_rules_below_it(self):
         rules = self.folder / 'Kurallar.md'
         for example in ('- ```sh\n  - ornek\n  ```', '- komut\n  ```\n  - ornek\n  ```', '- komut\n  ```\n  ls',

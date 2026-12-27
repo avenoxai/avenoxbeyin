@@ -441,7 +441,8 @@ def _rule_count(lines):
     it, and ends with the item at the latest, so one missing closer cannot hide the later rules."""
     from beyin_v3_passage import visible_lines
     # visible_lines gives None for a code line; the fences are read below, where an item ends an unclosed one.
-    lines = [raw if shown is None else shown for raw, shown in zip(lines, visible_lines(lines))]
+    lines = [raw if shown is None else (re.sub('\0+', ' ', shown) if '\0' in shown and '\0' not in raw else shown)
+             for raw, shown in zip(lines, visible_lines(lines))]
     count, fence, owner, last = 0, None, None, None  # owner, last: indentation of a list item
     for line in lines:
         item = _RULE_ITEM.match(line)
