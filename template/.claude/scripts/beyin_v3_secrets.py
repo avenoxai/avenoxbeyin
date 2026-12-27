@@ -32,14 +32,16 @@ _TURKISH_NAME = (r"(?:(?:parola|şifre|sifre)(?:s[ıi]|m[ıi]z|n[ıi]z|m|n)?"
 # Bare PWD can name a directory. Require an ODBC separator for pwd and a prefix for pass.
 _CREDENTIAL_SPELLING = (r"pass[_ -]?phrase|subscription[_ -]?key|pgpassword|mysql_pwd"
                         r"|(?<=_)pass|(?<=;)pwd|(?<=;[ \t])pwd")
-# Only a case-sensitive seam starts a camelCase or PascalCase suffix. Exclude escaped line breaks.
-_SECRET_NAME = (r"(?!(?<=\\)(?-i:[nrt](?=[A-Z_])|[nr](?=[a-z])(?!ecovery)))(?!(?:pad|eos|bos|unk|sep|cls|mask)_?token(?a:(?![a-z0-9_])))"
-                r"(?:(?a:[a-z_][a-z0-9_]*_|_)|(?-i:[A-Za-z][a-zA-Z0-9]*(?:(?<=[a-z0-9])(?=[A-Z])|(?=[A-Z][a-z]))))?"
-                r"(?:api[_ -]?key|access[_ -]?token|token|secret(?:[_ -]?access)?[_ -]?key(?:[_ -]?base)?"
+# Only a case-sensitive seam starts a suffix: dbPassword, myDBPASSWORD, DbPassword and JWTSecret, but not DBPASSWORD.
+_JOINED = r"(?-i:[a-z][a-zA-Z0-9]*(?=[A-Z])|[A-Z][a-zA-Z0-9]*(?:(?<=[a-z0-9])(?=[A-Z])|(?=[A-Z][a-z])))"
+_SECRET_WORD = (r"(?:api[_ -]?key|access[_ -]?token|token|secret(?:[_ -]?access)?[_ -]?key(?:[_ -]?base)?"
                 r"|private[_ -]?key|(?:client|encryption|signing|master)[_ -]?(?:key|secret)"
                 r"|(?:account|shared[_ -]?access)[_ -]?key"
                 r"|mnemonic(?:[_ -]?phrase)?|(?:seed|recovery)[_ -]?phrase"
                 r"|secret|password|passwd|" + _CREDENTIAL_SPELLING + "|" + _TURKISH_NAME + ")")
+# Exclude escaped line breaks.
+_SECRET_NAME = (r"(?!(?<=\\)(?-i:[nrt](?=[A-Z_])|[nr](?=[a-z])(?!ecovery)))(?!(?:pad|eos|bos|unk|sep|cls|mask)_?token(?a:(?![a-z0-9_])))"
+                r"(?:(?a:[a-z_][a-z0-9_]*_|_)|" + _JOINED + ")?" + _SECRET_WORD)
 # ASCII boundaries matter here. Unicode IGNORECASE includes İ and ı in [a-z].
 _NAME_START = r"(?:(?a:(?<![a-z0-9_]))|(?-i:(?<=\\[nrt])))"
 _LINE_END = r"(?=[ \t]*(?:\r?\n|\Z))"
@@ -306,7 +308,7 @@ def _is_prose_token(match):
 _XML_SECRET_NAME = (
     r"(?:(?a:[a-z_][a-z0-9_.-]{0,64}):)?"
     r"(?!(?:pad|eos|bos|unk|sep|cls|mask)[_-]?token(?=[ \t>/]))"
-    r"(?:(?a:[a-z_][a-z0-9_.-]{0,64}[_.-]|[_.-])|(?-i:[A-Za-z][a-zA-Z0-9]{0,64}(?:(?<=[a-z0-9])(?=[A-Z])|(?=[A-Z][a-z]))))?"
+    r"(?:(?a:[a-z_][a-z0-9_.-]{0,64}[_.-]|[_.-])|" + _JOINED.replace("*", "{0,64}") + ")?"
     r"(?:api[_-]?key|access[_-]?token|token|secret(?:[_-]?access)?[_-]?key"
     r"|private[_-]?key|(?:client|encryption|signing|master)[_-]?(?:key|secret)"
     r"|(?:account|shared[_-]?access)[_-]?key"
@@ -1025,9 +1027,19 @@ def _is_table_text(value):
     return all(map(_TABLE_WORD.fullmatch, pieces))
 
 
+_BARE_NAME = _pattern("(?i)" + _SECRET_WORD)
+
+
+def _is_component(match, value):
+    """True for ResetPassword or CancellationToken before anything but a credential: screens and classes are called so."""
+    name = match['name'].strip()
+    return (name[0].isupper() and name.isalnum() and _BARE_NAME.fullmatch(name) is None
+            and _is_table_text(_own_line(value).strip(_MASK_MARKS)))
+
+
 def _match_span(pattern, text, match):
     if pattern in _ASSIGNMENTS:
-        return None if _is_prose_token(match) else match.span()
+        return None if _is_component(match, match['value']) or _is_prose_token(match) else match.span()
     if pattern is _APP_PASSWORD:
         # Two common words in the four groups suggest prose.
         words = re.split("[ \u00a0]", match[0])
@@ -1044,7 +1056,7 @@ def _match_span(pattern, text, match):
         is_text = _is_login_text(match)
     elif pattern is _MARKED_ASSIGNMENT:
         name, qualified = match['name'], match['qualified'] is not None
-        is_text = (_is_user_name(match, value) or _is_marked_text(value, qualified)
+        is_text = (_is_component(match, value) or _is_user_name(match, value) or _is_marked_text(value, qualified)
                    or _BARE_TOKEN_NAME.match(name.strip()) and _dotted_count(value)
                    or qualified and _is_described(name, value))
     elif pattern is _STATEMENT_PASSWORD:

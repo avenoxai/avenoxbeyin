@@ -817,7 +817,8 @@ class SecretFilterTest(unittest.TestCase):
                 ('OpenAIApiKey = "MySecretKey12345"', 'MySecretKey12345'),
                 ('WifiSifresi: EvinGizliSifresi99', 'EvinGizliSifresi99'),
                 ('https://example.invalid/cb?AuthToken=MySecretToken123', 'MySecretToken123'),
-                ('foo\\nDBPassword=MySecretPass123', 'MySecretPass123')):
+                ('foo\\nDBPassword=MySecretPass123', 'MySecretPass123'),
+                ('myDBPASSWORD: MySecretPass123', 'MySecretPass123'), ('**DbPassword:** MySecretPass123', 'MySecretPass123')):
             with self.subTest(positive=text):
                 masked, count = redact(text, self.state)
                 self.assertGreaterEqual(count, 1, masked)
@@ -834,7 +835,13 @@ class SecretFilterTest(unittest.TestCase):
                 'PadToken: Synth3ticValue99xyz',
                 'PasswordHash: sha256value12345',
                 'ByPass = "MySecretPass123"',
-                '<DBPASSWORD>MySecretPass123</DBPASSWORD>'):
+                '<DBPASSWORD>MySecretPass123</DBPASSWORD>',
+                # Screens, components and classes are called so in the notes of a developer.
+                'ResetPassword: kullanıcı mail ile sıfırlar', "ForgotPassword: component'i login ekranında", 'AppSecret: panelden alınır',
+                'CancellationToken: asenkron işi durdurur', 'MaxToken: 12500000', 'ResetPassword: https://example.com/reset2',
+                "ResetPassword => navigate('/reset')", 'class ResetPassword: BaseView', 'string ResetPassword = string.Empty;',
+                'var CancellationToken = tokenSource.Token;', 'DesignToken: colors.primary.500', 'OldPassword: varchar(255)',
+                "**ForgotPassword:** component'i bitti", '- **DesignToken:** colors.primary.500'):
             with self.subTest(negative=text):
                 self.assertEqual(redact(text, self.state), (text, 0))
         self.assertIsNone(secret_field({'DBPASSWORD': 'MySecretPass123'}, self.state, ''))
