@@ -32,7 +32,9 @@ HEAD_TITLE_CHARS = 160  # characters kept of each heading title in a block's hea
 # them, nothing is injected. A single other word (a topic, an identifier, "durum") keeps the prompt alive.
 # Compared as stems; commands that name an object or a tool (kur, sil, commitle, pushla) are not in the list.
 ACK_WORDS = _tokens("evet hayır tamam peki olur devam bitti onayla onaylıyorum hepsi hepsini yap "
-                    "teşekkürler sağol ok okay yes done go continue")
+                    "teşekkürler sağol ok okay yes done go continue merhaba selam günaydın iyi geceler akşamlar kolay gelsin "
+                    "sağ ol eyvallah görüşürüz tamamdır anlaştık aynen süper harika başlıyoruz başlayalım başlat çalıştır "
+                    "kaydet kopyala yapıştır kapat yenile güncelle onaylandı gönder durdur bitir hallet hello hi thanks")
 
 
 # Turkish particles and discourse fillers: in a chat prompt they name no topic, yet almost any note shares two of
@@ -62,7 +64,9 @@ def _particle_stripped_tokens(query):
 # A date or a project name may stand before it: 2026-12-01-GÖREV-42.md, proje-ADR-0007.md.
 _IDENTIFIER = re.compile(r"(?<![a-z0-9])[a-z]{1,10}-[0-9]{2,10}(?:-[0-9]{1,10})*(?![a-z0-9])")
 # 2026/481, or K.12/34 in an archive; E.2026/481 is read as the first.
-_FILE_NUMBER = re.compile(r"(?<![a-z0-9/])(?:((?:19|20)[0-9]{2})/([1-9][0-9]{1,9})"
+# No file name holds a slash: there 2025/733 is 2025-733 or 2025_733. Not a span of years, a date or CVE-2026-1096.
+_FILE_NUMBER = re.compile(r"(?<![a-z0-9/])(?:((?:19|20)[0-9]{2})(?: ?/ ?([1-9][0-9]{1,9})"
+                          r"|(?<!-....)[-_](?!(?:19|20)[0-9]{2}\b)([1-9][0-9]{2,9})(?!-))"
                           r"|[a-z]{1,10}\.(?!(?:19|20)[0-9]{2}/)[0-9]{1,10}/[0-9]{1,10})(?![a-z0-9/])")
 
 
@@ -74,11 +78,11 @@ _GROUPED = re.compile(r"(?<![\w.,])[1-9]\d{0,2}(?:\.\d{3})+(?!\w|\.\d)")  # 18.5
 
 def _folded_identifiers(text):
     out = {".".join(day) for day in _DAY.findall(text)}.union(_SYMBOL.findall(text), _GROUPED.findall(text))
-    if "/" in text:
-        for match in _FILE_NUMBER.finditer(text):
-            # Keep months (2026/12) and school years (2026/2027) as ordinary date words.
-            if not match[2] or int(match[2]) > 12 and int(match[2]) != int(match[1]) + 1:
-                out.add(match[0])
+    for match in _FILE_NUMBER.finditer(text):
+        # Keep months (2026/12) and school years (2026/2027) as ordinary date words.
+        number = match[2] or match[3]
+        if not number or int(number) > 12 and int(number) != int(match[1]) + 1:
+            out.add(f"{match[1]}/{number}" if number else match[0])
     # ADR-0007 and ADR0007 are one code.
     return out | {code.replace("-", "") for code in _IDENTIFIER.findall(text.replace("\u2010", "-"))}
 
@@ -583,8 +587,9 @@ def pool(store, eligible, statuses=None, exclude=DEFAULT_EXCLUDE, superseded=Non
 # A request can contain several words but only one literal name. This is a
 # closed set of *whole* surfaces for a second attempt after normal abstention.
 # No new global stopwords, stemming or changes to the indexed vocabulary.
-_NOTE_WORDS = frozenset(("notu", "notum", "notunu", "notumu"))
-_REQUEST_WORDS = _NOTE_WORDS | frozenset("""
+_NOTE_NAME = re.compile(r"(?:(?:bana|şu|lütfen|peki)\s+)*(\S.*?)(?:\.md)?\s+(?:not(?:u|um)(?:nu|u)?|dosyas[ıi](?:n[ıi])?)((?:\s+\w+)*)", re.I)
+_REQUEST_WORDS = frozenset("""
+    notu notum notunu notumu
     tamam peki ya olur evet lütfen teşekkürler şimdi sonra yine tekrar bir biraz daha
     de da şu bu için ile ne mi mı mu mü misin mısın neler var aynı şekilde
     aç açar açabilir bak bakar kontrol et göster gösterir anlat anlatır açıkla açıklar
@@ -596,6 +601,12 @@ _CASE_SUFFIX = frozenset('i ı u ü yi yı yu yü ni nı nu nü a e ya ye na ne 
                          'ın in un ün nın nin nun nün la le yla yle'.split())
 
 
+def note_name(query):
+    """What stands before "notunu göster" or "dosyasını aç": the name of a note, whatever words it is made of."""
+    found = _NOTE_NAME.fullmatch(unicodedata.normalize('NFC', query[:200]).strip().rstrip('.?!…'))
+    return found[1] if found and set(found[2].lower().split()) <= _REQUEST_WORDS else None
+
+
 def _requested_name(query):
     if len(query) > 160:
         return None
@@ -603,7 +614,7 @@ def _requested_name(query):
     if not 2 <= len(words) <= 10:
         return None
     name = None
-    for word, following in zip(words, (*words[1:], '')):
+    for word in words:
         word = word.removesuffix(',')
         lower = word.replace('İ', 'i').lower()
         if lower in _REQUEST_WORDS and (word.islower() or word.istitle()):
@@ -616,9 +627,7 @@ def _requested_name(query):
         if base.isalnum() and any(c.isalpha() for c in base):
             if not (any(c.isupper() or c.isdigit() for c in base[1:]) or
                     (mark and base.istitle())):
-                if following.lower() not in _NOTE_WORDS:
-                    return None
-                base += '.md'  # "internet notunu göster" asks for the file of that name
+                return None
         elif not re.fullmatch(r'\.[\w-]+|[\w.-]+\.(?:md|txt|py|js|ts|json|toml|yaml|yml|ini)', base):
             return None
         name = base

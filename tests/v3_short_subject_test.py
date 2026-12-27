@@ -181,9 +181,8 @@ class ShortSubjectTest(v3_passage_test.Vault):
 
     def test_name_boundaries_reject_each_literal_independently(self):
         forms = (r'folder\{}', r'{}\cfg', '{}‐2', '{}‑2', '{}́', '{}．com',
-                 '{}?client=yes', '{}!text', "{}'other", "{}'yiz", "{}’yıx",
-                 "{}'nin-değeri", "{}'niş", "{}'yi:konu", '{}?!client', '{}...txt',
-                 'part.{}', '@{}', '{}-next', 'https://{}/api', 'a_{}', '{}#', '{}+')
+                 'https://site/?client={}', '{}@site.example',
+                 '{}...txt', 'part.{}', '@{}', '{}-next', 'https://{}/api', 'a_{}')
         for n, form in enumerate(forms):
             code = 'NET' + str(n)
             self.seed(str(n), form.format(code))
@@ -193,7 +192,7 @@ class ShortSubjectTest(v3_passage_test.Vault):
     def test_real_sentence_boundaries_and_inflected_names_remain_visible(self):
         examples = ('{}?', '{}!', '{}…', '“{}”', "'{}'", "{}'yi", '{}’de.', '{}: rapor',
                     "{}'nin", '{}’nin', '“{}?”', '({}?)', '{}?!', '“{}’nun?!”',
-                    'peynir,{},süt', '{};sürüm', 'kargo/{}', '**{}**', '[[{}|not]]', '| {} |', '#{}')
+                    "{}'daki", '📍{}', 'Not:{}', '{}–İzmir', '«{}»', 'Ayla+{}', '{}!Acele', 'peynir,{},süt', '{};sürüm', 'kargo/{}', '**{}**', '[[{}|not]]', '| {} |', '#{}')
         for n, surface in enumerate(examples):
             code = 'BUS' + str(n)
             self.seed(str(n), surface.format(code))

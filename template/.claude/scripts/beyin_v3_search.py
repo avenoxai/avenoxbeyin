@@ -33,15 +33,16 @@ from beyin_v3 import (CONTEXT_MARKER, CONTEXT_SHARE_MODES, HARNESSES, STOPWORDS,
                       pack_context, pack_list_context, pack_widened, resolve_supersedes, sensitive_source,
                       _allowed_statuses, _check_deadline, _context_deadline, _delivered_text, _dictation_aliases,
                       _dictionary_expansion, _fold, _folded_counts, _grouped_numbers, _is_closed_task, _is_task,
-                      _link_topic, _name_candidates, _rejected_inference, _short_root, _status_allowed, _stem,
-                      _term_dictionary, _tokens, _untrusted)
+                      _link_topic, _name_candidates, _rejected_inference, _ROOTS_IN_N, _short_root, _status_allowed,
+                      _stem, _term_dictionary, _tokens, _untrusted)
 try:
     from beyin_v3_files import remove_file, sqlite_uri
 except ImportError:  # an older one or none beside this file (interrupted update, rollback)
     remove_file, sqlite_uri = os.unlink, lambda file, mode="ro": file.as_uri() + "?mode=" + mode
 from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _CASE_SUFFIX, _CODE,
                               _compile_dotted_patterns, _dotted_match_score, _folded_identifiers, _query_dotted_names,
-                              _query_terms, _requested_name, pool, second_stems, settings, split_blocks, written_names)
+                              _query_terms, _requested_name, note_name, pool, second_stems, settings, split_blocks,
+                              written_names)
 
 # What people say to each other and to an assistant in any conversation, whatever it is about.
 EVERYDAY = frozenset(map(_stem, """
@@ -82,6 +83,12 @@ CODE = frozenset(map(_stem, """
     ekran degisken dizi sorgu derle calistir yukle ayar
 """.split()))
 _LIGHT = EVERYDAY | CODE
+# A note about Türkan need not call her Hanım, nor hold what is asked about her: her number, or where she lives.
+_TITLE = re.compile(r"(?:hanim|bey|hanimefendi|beyefendi|efendi|abi|abla|hoca|dayi|amca|teyze|yenge|eniste|usta|mudur)"
+                    r"(?:n?[iu]n|[yn]?[aeiu]|[dt][ae]n?|y?l[ae])?")
+_TITLE_ALSO = {"doktor": "dr", "avukat": "av", "profesor": "prof"}
+_ASKS = frozenset(map(_stem, "kim kimdi kimin kime kac kaca kacta kacti kadar kadardi zaman zamandi nerede nere nereye lira tl".split()))
+_ASKED_OF = re.compile(r"\b(?:numarasi|telefonu|adresi|maili|ibani|\w+[iu]yor)\b")
 # A name of nothing but these says no more than a folder does; every project has its Kurallar.md (#811).
 _STOCK = frozenset(map(_stem, "durum proje projeler not notlar karar kararlar arsiv sablon genel ozet guncel kural kurallar".split()))
 _STOCK_HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+kural(?:lar)?(?:[ \t]+#+)?[ \t]*\r?$", re.I | re.M)
@@ -93,7 +100,7 @@ _REMEMBERED = re.compile(r"\b(?!(?:artik|plastik|klasik|otomatik|grafik|pratik|e
 INDEX = "search.sqlite3"
 # Another way to read words is another index: the version holds what this release makes of a few. Not the Unicode
 # version: with two Pythons on one computer each would build the index of the other again.
-_PROBE = "Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests İstanbul ŞEHİR 2026 kurulmalı D-68"
+_PROBE = "Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests İstanbul ŞEHİR 2026 kurulmalı D-68 2026_481"
 PASSAGE = 900  # characters
 TEXT_CHARS = 3_600_000  # leading text of a note that is searched
 BITS = 13  # a passage is note << BITS | its number
@@ -344,13 +351,13 @@ def _spelled(db, word, level):
         "SELECT 1 FROM notes WHERE note = p.passage >> ? AND level <= ? AND NOT retired)", [*near[at:at + 900], BITS, level])]
 
 
-def rank(db, words, level, long=False, light=frozenset(), meant={}):
+def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozenset()):
     """([[score, note id, digest, passage number, the note's second passage or None, share]], {word: spellings one letter
     away}, {spelling: its weight}), best first.
 
     words: {word: [spellings, those of a vault without the first ones]}. meant: {word: the user's own words for it}.
     A score is counted in words that only one note holds: 1.0 is one such word, met once. share: how much of what was
-    asked, the light words aside, the passage holds; 9 when it holds a code like D-68.
+    asked, without the words of `light` and `aside`, the passage holds; 9 when it holds a code like D-68.
     """
     # Three notes say nothing about which words are rare, so a small vault counts as one of a hundred.
     # Only the notes this reader may see count: private ones must not change what the others bring.
@@ -370,7 +377,7 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}):
                 asked.append((weight * (EVERYDAY_WEIGHT if word in light else 1), spelled, word,
                               99 if _CODE.fullmatch(word) or "/" in word else word in subject))
         return any(found for _, found in rows)
-    subject = words.keys() - light
+    subject = words.keys() - light - aside
     for word in sorted(words, key=lambda word: (-len(word), word)):
         if (not any(ask(word, sorted(spellings)) for spellings in words[word])
                 and len(fixes) < 12 and 5 <= len(word) <= 24 and word.isalpha()):
@@ -394,9 +401,15 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}):
             best[id] = [score, id, digest, number, None, 9 if held >= 99 else held / len(subject) if subject else 0]
         elif best[id][4] is None:
             best[id][4] = number
-    if any("/" in word and word[0].isdigit() for word in words):  # 2026/481: another file can match all the rest
-        return [row for row in best.values() if row[5] == 9], fixes, weights
     return list(best.values()), fixes, weights
+
+
+def _without_my(stem):
+    """kiram, kiran and kiramın are kira to a note, evimiz is ev; _stem peels what follows a longer consonant root."""
+    stem = re.sub("(?<=..[mn])[iu]z$", "", stem)
+    if len(stem) < 4 or stem in _ROOTS_IN_N or not re.search("[aeiou][mn]$", stem):
+        return None
+    return _stem(stem[:-2] if len(stem) == 4 and stem[2] in "iu" else stem[:-1])
 
 
 def _question(query, project, automatic):
@@ -408,8 +421,11 @@ def _question(query, project, automatic):
         return {}, own, set(), {}
     second = second_stems(query, terms, STOPWORDS)
     second = {term: found for term, found in second.items() if term.isalpha()}
+    # Kerem is not kere: an automatic turn asks for kira in kiram only where the name of a note has to say so.
+    mine = not automatic or not _ASKS.isdisjoint(terms)
     # durum is a word of its own, and dur only what is left of it in a vault that never says durum.
-    words = {term: [{term, second.get(term, (term,))[0]}, {_short_root(term)} - own - {None}] for term in terms}
+    words = {term: [{term, second.get(term, (term,))[0], _TITLE_ALSO.get(term, term)},
+                    {_short_root(term), mine and _without_my(term)} - own - {None, False}] for term in terms}
     grouped = _grouped_numbers(query)
     for term in terms:  # a note writes 18.500, a question 18500
         if re.fullmatch(r"[\d.]+", term):
@@ -464,22 +480,38 @@ def _named(query, records, project, own):
     return found if len(found) == 1 else set()
 
 
-def _only_name(query, words, light):
+def _asked_of(query, words, light):
+    """(the words that a note about the name in this question need not hold, whether the name is a person with a title)."""
+    said = re.findall(r"\w+", _fold(query))
+    # Behind a name only: "abi bana kod yaz" speaks to somebody.
+    titles = {word for name, title in zip(said, said[1:]) if _TITLE.fullmatch(title) and not _TITLE.fullmatch(name)
+              and _tokens(name) & words.keys() - light for word in _tokens(title) & words.keys()}
+    aside = titles | _tokens(" ".join(_ASKED_OF.findall(_fold(query)))) & words.keys()
+    aside |= {word for word in words if _ASKS & (words[word][0] | {word})}
+    return (aside, bool(titles)) if words.keys() - light - aside else (frozenset(), False)
+
+
+def _only_name(query, subject):
     """The one name a prompt asks about, as it was typed. None: it asks for more, or the name is no plain word."""
-    name, subject = _requested_name(query), words.keys() - light
+    name = _requested_name(query)
     if name is None and len(subject) == 1:
         name = next((part for part in re.split(r"['’]\w*|[^\w.+#/-]+", query) if subject <= _tokens(part)), None)
     return name if name and name.isalnum() else None
 
 
+_ADDRESS = re.compile(r"(?<!\S)\S*?(?:://|@|\\)\S*")
+# A sign parts two words unless it can stand inside a name: a dot, a hyphen, a slash, an underscore. Those part them too
+# where a capital and a small letter follow: Dr.Selin, İzmir-Bodrum, but not NET-next or api.NET.
+_PARTS = re.compile(r"[^\w.\-/\u0300-\u036f\u2010\u2011\uff0e]+|(?<=\w)[.\-](?=[A-ZÇĞİÖŞÜ][a-zçğıöşü])|(?<=\d)\.(?=[^\W\d])")
+
+
 def _stands(name, wanted, record):
     """Whether a note names it: NET is not folder\\NET, NET-next, NET.txt or a part of an address."""
-    text = "\n".join((*_name_candidates(record), record["text"][:200_000]))
+    text = unicodedata.normalize("NFC", "\n".join((*_name_candidates(record), record["text"][:200_000])))
     plain = []
-    for part in re.split(r"[\s|()\[\]{}<>“”\"`*~,;]+", unicodedata.normalize("NFC", text)):
-        part, _, ending = part.lstrip("'‘’#_-–—").rstrip(".:!?…'‘’_-–—").replace("’", "'").partition("'")
-        if not ending or ending in _CASE_SUFFIX:
-            plain += [piece for piece in part.replace("-", "").split("/", part.count("/") == 1) if piece.isalnum()]
+    for part in _PARTS.split(_ADDRESS.sub(" ", text)):
+        part = part.strip(".-_").replace("-", "")
+        plain += [piece for piece in part.split("/", part.count("/") == 1) if piece.isalnum()]
     if _LIGHT & wanted and written_names(name):  # VaR, and not every "var"
         return any(piece.startswith(name) for piece in plain)
     return not wanted.isdisjoint(_counts(" ".join(plain)))
@@ -496,7 +528,8 @@ def _look(db, row, record, asked, dotted, doubts):
             for value, in db.execute("SELECT value FROM postings WHERE word=? AND passage = (SELECT note FROM notes WHERE id=?) << ? | ?",
                                      (stem, row[1], BITS, row[3])):
                 row[0], row[5] = row[0] - weight * value / 1000, 0
-    return bool(asked) and asked <= _counts(" ".join(_name_candidates(record))).keys()
+    names = _counts(" ".join(_name_candidates(record))) if asked else ()
+    return bool(asked) and not any(forms.isdisjoint(names) for forms in asked)
 
 
 def _find(store, db, wordings, project, audience, statuses, automatic, limit, gone, today=None):
@@ -513,7 +546,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         # Beside the name of a project an everyday word is the topic: "Lale Bahçe kontrol listesi".
         common = frozenset() if own else EVERYDAY if about else _LIGHT
         light = linked | {word for word in words if common & (words[word][0] | {word})} - written_names(wording)
-        rows, fixes, weights = rank(db, words, LEVELS[audience], length > LONG_CHARS or len(words) > LONG_TERMS, light, meant)
+        aside, person = _asked_of(wording, words, light) if automatic else (frozenset(), False)
+        rows, fixes, weights = rank(db, words, LEVELS[audience], length > LONG_CHARS or len(words) > LONG_TERMS, light, meant, aside)
         spelled.append({**meant, **{word: near for word, near in fixes.items() if near}})
         doubts += [(word, stem, test, weights[stem]) for word, (stem, test) in second.items() if stem in weights]
         for row in rows:  # a note is as good as the better wording says, and better when both bring it
@@ -524,8 +558,10 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         # Nothing but the name of the project: its notes, the latest ones first.
         found = [[0, id, digest, 0, None, 0, query] for id, digest in db.execute(
             "SELECT id, digest FROM notes WHERE level <= ? AND NOT retired ORDER BY updated DESC, id", (LEVELS[audience],))]
-    if automatic and any(row[5] == 9 for row in found):  # a code is certain, and then nothing else is
-        found = [row for row in found if row[5] == 9]
+    coded = [row for row in found if row[5] == 9]  # a code is certain, and then nothing else is
+    numbered = any("/" in word and word[0].isdigit() for word in words) and re.search(r"\d ?/ ?\d", query)
+    if automatic and (coded or numbered) or coded and numbered:
+        found = coded  # of 2026/481 another file can match all the rest
     allowed, config = _allowed_statuses(statuses), settings(store.state_dir)
     dotted, chosen, stale = _compile_dotted_patterns(tuple(names)), [], 0
 
@@ -542,12 +578,25 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         if automatic:
             fresh = pool(store, fresh, statuses, config["exclude"], superseded=(), strict_keep=config.get("strict_keep", ()))
         return {r["id"]: r for r in fresh if _status_allowed(r, allowed)}
+    name = note_name(query)
+    if name and len(wordings) == 1 and config["floor"] < 1:
+        rows = sorted(rank(db, _question(name, None, False)[0], LEVELS[audience])[0], key=lambda row: -row[0])[:64]
+        fresh = read(rows)
+        rows = [[*row, query] for row in rows
+                if row[1] in fresh and _fold(name) in map(_fold, _name_candidates(fresh[row[1]]))]
+        if automatic and rows:
+            return [[row[0], fresh[row[1]], row[3], row[4], query] for row in rows] if len(rows) == 1 else [], spelled, stale
+        for row in rows:
+            row[0] += 2 * BY_NAME + max((other[0] for other in found), default=0)
+        found, stale = rows + [row for row in found if row[1] not in {named[1] for named in rows}], 0
     ratio = config["floor"] / FLOOR  # strict_floor of the user's settings moves the lines in the same proportion
     line = certain = _needed(query, words) * ratio if automatic and words else 0
-    enough = WHOLE if about else 1 if words.keys().isdisjoint(light) else 9
-    asked = words.keys() - light if words and len(wordings) == 1 else set()
-    asked = asked if len(asked) <= 3 else set()
-    alone = _only_name(query, words, light) if automatic and words else None
+    enough = WHOLE if about else 1 if person or words.keys().isdisjoint(light - aside) else 9
+    # "dolar ne kadar" is about the world, unless a note is called so.
+    called = not about and not person and not aside.isdisjoint(light)
+    asked = [set().union(*words[word]) for word in words.keys() - light - aside] if words and len(wordings) == 1 else []
+    asked = asked if len(asked) <= 3 else []
+    alone = _only_name(query, words.keys() - light - aside) if automatic and words else None
     wanted = set().union(*(forms for word in _tokens(alone or "") & words.keys()
                            for forms in (*words[word], fixes.get(word, ()))))
     size, at, named = 24 if dotted or doubts or asked else 8, 0, set()
@@ -562,15 +611,15 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
             if id not in fresh:
                 continue
             # The best note a reader may get decides, not the best one there is.
-            if share < 9 and (score < line and (share < enough or score < NAMED * ratio)
+            if share < 9 and (score < line and (share < enough or score < NAMED * ratio or called and id not in named)
                               or automatic and chosen and score < WEAKER * chosen[0][0]):
-                if id in named:
+                if id in named or not chosen and score >= NAMED * ratio:  # a weaker one may hold more of what was asked
                     continue
                 at = len(found)
                 break
             if alone and not _stands(alone, wanted, fresh[id]):
                 continue
-            line = 0
+            line = 0 if score >= line or not called else line
             chosen.append([score, fresh[id], number, second, wording])
     if certain and not chosen and config["floor"] < 1 and (own or _requested_name(query)):
         fresh = read(found[:64])
