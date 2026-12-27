@@ -550,6 +550,24 @@ class SearchTest(unittest.TestCase):
         self.write("kat.md", "Depo 3 numarada.")
         self.assertEqual(self.ids("3", False)[:1], ["kat"])
 
+    def test_a_command_reads_the_notes_it_may_show_and_only_counts_the_rest(self):
+        for i in range(120):
+            self.write(f"elma{i:03}.md", "Elma ağacı budandı. " + "Bahçede olağan işler. " * (i % 40), project="a" if i % 2 else "b")
+        read, eligible = [], self.store._eligible
+
+        def counted(*args, records=None, **options):
+            read.extend(r["id"] for r in records)
+            return eligible(*args, records=records, **options)
+        with patch.object(self.store, "_eligible", counted):
+            found = self.store.context_for("claude", "elma ağacı", explicit=True)
+        self.assertLess(len(set(read)), 60)
+        self.assertEqual((len(found["records"]), found["omitted_count"], found["truncated"]), (5, 115, True))
+        # The index does not know projects: there every match is still looked at.
+        self.assertEqual(self.store.context_for("claude", "elma ağacı", explicit=True, project="a")["omitted_count"], 55)
+        for i in range(60):  # closed tasks match better and still come last
+            self.write(f"tasks/elma{i}.md", "Elma ağacı elma ağacı." + " iş" * i, kind="task", status="done", title="Elma ağacı")
+        self.assertEqual(self.ids("elma ağacı", strict=False), [r["id"] for r in found["records"]])
+
     def test_two_wordings_bring_the_notes_of_both(self):
         self.assertEqual(set(self.ids("bisiklet zinciri", False, also="kombi ustası")), {"a", "b"})
         self.write("dava.md", "Dosya 2026/481: zirkon kristal platin duruşma.")
