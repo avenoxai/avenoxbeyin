@@ -119,6 +119,10 @@ class RehberTest(unittest.TestCase):
     def test_command_prints_utf8_text_and_touches_nothing(self):
         self.install()
         before = snapshot(self.base)
+        help_text = beyin_here(self.vault, self.env, '--help', '--tum').stdout
+        self.assertRegex(help_text, rb'(?m)^ +rehber ')
+        explicit = beyin_here(self.vault, self.env, '--vault', '.', 'rehber', 'gorev')
+        self.assertEqual(explicit.stdout, self.guide_text('gorev').stdout)
         listed = self.guide_text()
         self.assertEqual((listed.returncode, listed.stderr), (0, b''))
         self.assertEqual(routes(re.sub(r'(?m)^- ([a-z-]+):', r'- `\1`:', listed.stdout.decode('utf-8').replace('\r\n', '\n'))),

@@ -9,7 +9,7 @@ from unittest.mock import patch
 import zipfile
 
 from v3_in_process import beyin_here, install_here, run_here
-from v3_package_helpers import (BUILDER, INSTALLER, ROOT, ScratchDirectory, build_package, install, isolated_env,
+from v3_package_helpers import (BUILDER, INSTALLER, ROOT, ScratchDirectory, install, isolated_env,
                                 patient_hook, run_python, snapshot)
 
 def load_script(path):
@@ -133,14 +133,17 @@ class ProductInstallationTest(ProductCase):
         self.assertFalse((self.state / 'update-journal.json').exists())
         self.assertEqual(note.read_text(), 'Synthetic note created while installation was interrupted.')
 
-    def test_release_builder_defaults_to_the_version_file_and_writes_the_checksum(self):
+    def build_release(self, *args):
         package = self.root / 'release.zip'
-        self.done(run_python(BUILDER, ['--output', package], self.root, self.env))
-        with zipfile.ZipFile(package) as archive:
-            manifest = json.loads(archive.read('manifest.json'))
-        self.assertEqual(manifest['version'], (ROOT / 'VERSION').read_text(encoding='utf-8-sig').strip())
+        self.done(run_python(BUILDER, ['--output', package, *args], self.root, self.env))
         expected = hashlib.sha256(package.read_bytes()).hexdigest()
         self.assertEqual((self.root / 'release.zip.sha256').read_text(encoding='utf-8'), f'{expected}  release.zip\n')
+        return package
+
+    def test_release_builder_defaults_to_the_version_file_and_writes_the_checksum(self):
+        with zipfile.ZipFile(self.build_release()) as archive:
+            manifest = json.loads(archive.read('manifest.json'))
+        self.assertEqual(manifest['version'], (ROOT / 'VERSION').read_text(encoding='utf-8-sig').strip())
 
     def test_extracted_release_installs_over_the_stock_files_of_v2(self):
         workers = [self.seed('.claude/scripts/' + name, (ROOT / 'template/.claude/scripts' / name).read_bytes())
@@ -149,7 +152,7 @@ class ProductInstallationTest(ProductCase):
                           (ROOT / 'template/.claude/skills/beyin-doktor/SKILL.md').read_bytes())
         self.seed('.beyin-version', '2.3.0')
         extracted = self.root / 'extracted'
-        with zipfile.ZipFile(build_package(self.root / 'release.zip', '3.0.1', self.env)) as archive:
+        with zipfile.ZipFile(self.build_release('--version', '3.0.1')) as archive:
             archive.extractall(extracted)
         self.done(run_python(extracted / 'scripts/install_v3.py', ['--vault', self.vault, '--state', self.state],
                              extracted, self.env))

@@ -208,17 +208,26 @@ class ReceiptCliTest(InstalledVault):
                     self.assertEqual(snapshot(self.vault), before)
         self.submit('--file', '-', payload=good)
 
+    def test_help_lists_file_and_link_options(self):
+        help_text = self.cli('--help', run=run_python).stdout
+        for flag in (b'--summary-file', b'--link'):
+            self.assertIn(flag, help_text)
+
     def test_wrong_flags_exit_two_and_write_nothing(self):
         event, summary, ref = ('--event-id', 'wrong'), ('--summary', 'Summary'), ('--ref', 'notes/ilk.md')
         summary_file, session = ('--summary-file', 'unused.txt'), ('--session', 'session')
-        cases = [(*summary, *ref), (*event, *ref), (*event, *summary, *summary_file, *ref), (*event, *summary)]
+        cases = [((*summary, *ref), b'--event-id is required'),
+                 ((*event, *ref), b'--summary or --summary-file is required'),
+                 ((*event, *summary, *summary_file, *ref), b'use exactly one of --summary and --summary-file'),
+                 ((*event, *summary), b'--ref is required')]
         for flag in (event, summary, summary_file, ref, session):
-            cases.extend((flag[:1], ('--file', '-', *flag), ('--file', 'receipt.json', *flag)))
+            cases.append((flag[:1], flag[0].encode()))
+            cases.extend((('--file', path, *flag), b'--file cannot be combined') for path in ('-', 'receipt.json'))
         before = snapshot(self.vault), snapshot(self.state)
-        for number, args in enumerate(cases):
+        for number, (args, message) in enumerate(cases):
             result = self.cli(*args, run=run_here if number else run_python)
             self.assertEqual((result.returncode, result.stdout), (2, b''), args)
-            self.assertIn(b'--', result.stderr)
+            self.assertIn(message, result.stderr, args)
             self.assertEqual((snapshot(self.vault), snapshot(self.state)), before)
 
     def test_links_name_external_results_beside_vault_refs(self):

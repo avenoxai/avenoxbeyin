@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from v3_product_test import InstalledVault, VaultCase, load_script
 from v3_in_process import run_here
-from v3_package_helpers import ROOT, clean_environ, inherited_env, run_python
+from v3_package_helpers import ROOT, clean_environ, inherited_env, isolated_env, run_python
 
 sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -407,6 +407,12 @@ class SessionEditMarkerTest(CoverageFixture):
         self.mark('knowledge/concepts/kilit.md', CLAUDE_CODE_SESSION_ID='session')
         self.assertIs(self.data('session').get('knowledge'), True)
         self.assertEqual(self.marker('session').stat().st_mtime, 1700000000)
+
+    def test_cli_write_outside_the_vault_still_marks_the_session(self):
+        env = dict(isolated_env(self.root / 'home'), CLAUDE_CODE_SESSION_ID='external')
+        with patch.dict(os.environ, env, clear=True), chdir(self.root):
+            cli_beyin_v3.mark_session_edit(self.state, self.vault)
+        self.assertEqual(len(list(self.markers.glob('*.edited'))), 1)
 
     def test_no_marker_without_a_session_or_with_reminders_off(self):
         self.mark()

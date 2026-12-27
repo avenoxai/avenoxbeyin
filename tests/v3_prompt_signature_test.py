@@ -335,5 +335,32 @@ class PromptSignatureTest(VaultCase):
             runtime.source_stat(__file__)
         self.assertLess(handles() - before, 100)
 
+class WindowsChangeTimeTest(unittest.TestCase):
+    def test_read_change_time_and_release_only_valid_handles(self):
+        kernel = Mock()
+        with patch.object(ctypes, 'WinDLL', return_value=kernel, create=True):
+            read = runtime._windows_change_time.__wrapped__()
+
+        for handle in (None, wintypes.HANDLE(-1).value):
+            kernel.CreateFileW.return_value = handle
+            with patch.object(time, 'time_ns', return_value=42):
+                self.assertEqual(read('note.md'), 42)
+            kernel.CloseHandle.assert_not_called()
+
+        kernel.CreateFileW.return_value = 7
+        tick = 116_444_736_000_000_001  # 100 ns after the Unix epoch
+        for ok, change, expected in ((True, tick, 100), (False, tick, 0), (True, 0, 0)):
+            def information(handle, kind, info, size):
+                info[3] = change
+                return ok
+
+            kernel.GetFileInformationByHandleEx.side_effect = information
+            follow = bool(change)
+            self.assertEqual(read('note.md', follow_symlinks=follow), expected)
+            _, access, share, _, creation, flags, _ = kernel.CreateFileW.call_args.args
+            self.assertEqual((access, share, creation, flags), (0x80, 7, 3, 0x02000000 if follow else 0x02200000))
+            kernel.CloseHandle.assert_called_once_with(7)
+            kernel.CloseHandle.reset_mock()
+
 if __name__ == '__main__':
     unittest.main()

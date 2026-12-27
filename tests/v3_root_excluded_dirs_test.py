@@ -644,7 +644,7 @@ class CommandsTest(IndexedVault):
         self.assertEqual(self.beyin('sync')['index_exclusions']['pruned_dirs'], ['tmp'])
         self.assertEqual(self.doctor()['status'], 'active')
         for command in ('preferences', 'sync', 'doctor'):
-            self.assertIn('tmp', self.human(command))
+            self.assertIn('yalnız vault kökünde): tmp', self.human(command))
         settings.write_bytes(BROKEN)
         report = self.doctor()
         self.assertEqual((report['status'], report['root_kept']), ('invalid', ['tmp']))

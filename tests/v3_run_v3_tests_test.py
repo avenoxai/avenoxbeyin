@@ -47,7 +47,7 @@ class TestRunnerCli(unittest.TestCase):
                   redirect_stdout(output), redirect_stderr(errors), self.assertRaises(SystemExit) as exited):
                 runpy.run_path(str(self.runner), run_name='__main__')
             output.seek(0)
-            return exited.exception.code, output.read() + errors.getvalue()
+            return exited.exception.code, output.buffer.read().decode('utf-8') + errors.getvalue()
 
     def test_shards_are_disjoint_and_cover_all_basenames(self):
         for name, padding in (('v3_c_test.py', 20), ('v3_a_test.py', 10), ('v3_b_test.py', 30)):

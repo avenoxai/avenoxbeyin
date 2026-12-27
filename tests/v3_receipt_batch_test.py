@@ -62,6 +62,8 @@ class ReceiptReader(unittest.TestCase):
                  alias + '/NOT.MD', alias + '/ARAC.PY', alias + '\\veri.json']
         beside = ['notlar/arac.py', 'notlar/not.md', 'araclar.md', 'notlar/araclar']
         self.assertEqual(_hidden_ref_sources(self.db, below + beside), set(below))
+        self.db.execute('DROP TABLE markdown_sources')
+        self.assertEqual(_hidden_ref_sources(self.db, below), set(below))
 
     def test_latest_skips_missing_refs_but_stops_after_a_bounded_walk(self):
         live = 'notlar/genel.md'
@@ -153,14 +155,15 @@ class ReceiptReader(unittest.TestCase):
             ('İ-i', 'knowledge/İstanbul.md', 'knowledge/istanbul.md'), ('I-ı', 'knowledge/Işık.md', 'knowledge/ışık.md'),
             ('ı-i', 'knowledge/ısı.md', 'knowledge/isi.md'),)
         for name, source, alias in pairs:
-            for state in ('private', 'unreadable'):
+            for state in ('private', 'unreadable', 'public'):
                 with self.subTest(name=name, state=state):
                     self.clear()
-                    if state == 'private':
-                        self.record(source, visibility='private')
-                    else:
+                    if state == 'unreadable':
                         self.setting('index_unreadable_sources', [source])
-                    self.assertEqual(_hidden_ref_sources(self.db, [alias, source]), {alias, source})
+                    else:
+                        self.record(source, visibility=state)
+                    for refs in ([alias], [alias, source]):
+                        self.assertEqual(_hidden_ref_sources(self.db, refs), set() if state == 'public' else set(refs))
 
     def test_alias_lookup_works_while_a_caller_iterates_the_same_connection(self):
         # SQLite cannot register a function while a statement is open on the connection.

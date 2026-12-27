@@ -57,6 +57,7 @@ class QueryPairsTest(unittest.TestCase):
         report = paired.evaluate(FIXTURE, VARIANTS)
         self.assertEqual((FIXTURE.read_bytes(), VARIANTS.read_bytes()), before)
         self.assertEqual(report['cases'], len(self.fixture['cases']))
+        self.assertIn('not precision', ' '.join(report['limits']))
         self.assertEqual(set(report['modes']), {'non_strict', 'context'})
         for mode in report['modes'].values():
             self.assertEqual(len(mode['pairs']), report['cases'])

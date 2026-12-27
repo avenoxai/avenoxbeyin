@@ -470,6 +470,8 @@ GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
 
 @unittest.skipUnless(shutil.which("git"), "git is not installed")
 class ReceiptLineEndingsTest(unittest.TestCase):
+    GUIDE = 'https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md'
+
     def setUp(self):
         self.base = Path(self.enterContext(ScratchDirectory())).resolve()
         self.enterContext(patch.dict(os.environ, GIT_ENV))
@@ -495,7 +497,7 @@ class ReceiptLineEndingsTest(unittest.TestCase):
                 self.assertEqual(report['status'], status)
                 if status == 'warning':
                     self.assertIn('receipts/** -text', report['warning'])
-                    self.assertIn('MULTI-MACHINE.md', report['warning'])
+                    self.assertIn(self.GUIDE, report['warning'])
 
     def test_a_vault_outside_git_or_a_missing_git_never_raises(self):
         plain = self.base / 'plain'
@@ -528,7 +530,7 @@ class ReceiptLineEndingsTest(unittest.TestCase):
         for data, count in [(quiet, 0), (warned, 1)]:
             human = ENTRY.human_result(data, 'doctor')
             self.assertEqual(human.count('receipts/** -text'), count)
-            self.assertEqual(human.count('MULTI-MACHINE.md'), count)
+            self.assertEqual(human.count(self.GUIDE), count)
 
 
 if __name__ == '__main__':

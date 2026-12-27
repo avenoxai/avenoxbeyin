@@ -140,6 +140,13 @@ class RecapRangeProjectionTest(ProjectionCase):
         self.assertEqual(result['items'][-1]['created_at'], '2026-09-23T21:01:00+00:00')
         self.assertEqual(self.names(self.recap(zone=UTC, since=DAY, until=DAY)), ['next-0001', 'day-2359', 'day-noon'])
 
+    def test_offset_and_fractional_bounds_end_on_the_local_day(self):
+        cli = load_script(ROOT / 'scripts/beyin_v3.py')
+        for stamp in ('2026-09-25T02:31+05:30', '2026-09-24T21:01:00.000000Z'):
+            instant = cli.recap_bound(stamp)
+            self.assertEqual(instant.isoformat(), STAMPS['next-0001'])
+            self.assertEqual(self.recap(until=instant)['through'], '2026-09-25')
+
     def test_since_alone_ends_with_today(self):
         self.add('tomorrow', '2026-09-25T21:01:00+00:00')  # 26 Sep 00:01 local
         with patch.object(projections, '_local_zone', lambda: PLUS3):
@@ -214,6 +221,7 @@ class InstalledRecapRangeTest(InstalledVault):
         after = (noon + timedelta(seconds=1)).isoformat()
         for args, expected in [(('--until', '2026-09-23'), ['prev-2359']), (('--since', '2026-09-25'), ['next-0001']),
             (('--since', since, '--until', until), ['next-0001', 'day-2359', TURKISH]),
+            (('--since', since, '--until', since), [TURKISH]),
             (('--since', after, '--until', DAY), ['day-2359']), (('--since', DAY, '--until', since), [TURKISH, 'day-0001']),
         ]:
             result = self.result(*args)
@@ -224,6 +232,7 @@ class InstalledRecapRangeTest(InstalledVault):
 
     def test_usage_errors_exit_2_on_stderr_with_empty_stdout_and_touch_nothing(self):
         cases = [('--since', '2026-W39-4'), ('--since', '２０２６-09-24'), ('--since', '20260924'),
+            ('--since', '2026-09-24 12:00:00+03:00'),
             ('--since', '2026-09-24T12:00:00+0300'), ('--until', '0001-01-01T00:00:00+14:00'),
             ('--since', 'nonsense', '--json'), ('--until', '2026-02-30', '--human'),
             ('--since', '2026-09-24T12:00:00', '--json'), ('--until', '2026-09-24T00:15:00+02:60', '--json'),
@@ -236,7 +245,13 @@ class InstalledRecapRangeTest(InstalledVault):
             with self.subTest(args=args):
                 done = self.recap(*args, run=run_python if not number else run_here)
                 self.assertEqual((done.returncode, done.stdout), (2, b''), done.stderr)
-                self.assertIn(args[0].encode(), done.stderr)
+                if args[0] == '--days':
+                    error = '--days: not allowed with argument --since/--until'
+                elif '--until' in args[2:]:
+                    error = '--since: must not be after --until'
+                else:
+                    error = f'{args[0]}: invalid date format: {args[1]!r}'
+                self.assertIn(error.encode(), done.stderr)
         self.assertEqual((snapshot(self.vault), snapshot(self.state)), before)
 
 class ThreadNextsNfdTest(unittest.TestCase):
@@ -317,7 +332,10 @@ class DailySummaryTest(InstalledVault):
         self.receipt('ev-sess-1', 'Rapor taslağı güncellendi', ['notes/rapor.md'],
                      self.now.replace(hour=0, minute=0, second=0), session='sess-alpha')
         self.receipt('ev-sess-2', 'Plan hedefleri netleştirildi', ['notes/plan.md'], session='sess-beta')
-        self.task('Teklif dosyasını gönder', 'id: task-teklif-1', 'revision: 1', 'owner: kullanici')
+        task = dict(id='task-teklif-1', title='Teklif dosyasını gönder', kind='task', revision=1,
+                    status='active', owner='kullanici', visibility='internal')
+        request = dict(source='tasks/teklif.md', text='Teklifi kontrol et.', metadata=task)
+        self.output('task-create', '--file', self.seed('task.json', json.dumps(request)), process=True)
 
         text = self.human(process=True)
         finished = self.section(text, DONE)

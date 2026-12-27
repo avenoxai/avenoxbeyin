@@ -10,7 +10,7 @@ import unicodedata
 import unittest
 from unittest.mock import patch
 
-from v3_product_test import VaultCase
+from v3_product_test import VaultCase, load_script
 from v3_in_process import as_text, run_here
 from v3_package_helpers import ROOT, inherited_env, patient_hook, run_python
 
@@ -297,6 +297,8 @@ class ReceiptViewIsolationTest(ReceiptViewFixture):
         recap = json.loads(recap.stdout)
         self.assertEqual(recap['source_sync']['status'], 'degraded')
         self.assertEqual([item['summary'] for item in recap['items']], ['Initial synthetic outcome.'])
+        entry = load_script(ROOT / 'scripts/beyin_entry.py')
+        self.assertIn('Uyarı: receipt view', entry.human_result(recap, 'recap'))
 
     def test_cli_invalid_source_and_view_report_both_warnings(self):
         self.damage_view()

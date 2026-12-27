@@ -196,7 +196,10 @@ class ReleasesTest(ProductCase):
             self.seed_cache(now=now)
             self.assertEqual(self.notice(now), '')
         self.seed_cache(now=now, v='3.2.0')
-        self.assertIn('3.2.0', self.notice(now))
+        releases.dismiss(self.vault, self.state, '3.2.0')
+        self.assertEqual(self.notice(now), '')
+        self.seed_cache(now=now, v='3.3.0')
+        self.assertIn('3.3.0', self.notice(now))
 
     def test_installed_target_stops_daily_reminders(self):
         self.seed_cache()

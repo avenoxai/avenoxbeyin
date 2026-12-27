@@ -318,6 +318,16 @@ class ScopedClientTest(ScopeFixture):
         self.assertIsNone(resolve('mutfak'))
 
 class ManageScopesTest(ScopeFixture):
+    def test_list_and_invalid_sharing_option_create_no_writer_files(self):
+        self.scope_file.write_text('{broken', encoding='utf-8')
+        before = snapshot(self.vault)
+        report = projects.manage(self.vault, 'list')
+        doctor = beyin_entry.human_result({'status': 'needs_attention', 'project_scopes': report}, 'doctor')
+        self.assertIn('.beyin-projects.json) geçersiz: invalid JSON', doctor)
+        with self.assertRaisesRegex(ValueError, '--shared-unscoped'):
+            projects.manage(self.vault, 'remove', folder=FOLDER, shared_unscoped='off')
+        self.assertEqual(snapshot(self.vault), before)
+
     def test_add_list_prune_and_remove(self):
         self.folder('Projeler/Alpha', 'Projeler/Beta')
         self.assertEqual(projects.check_project_scopes(self.vault)['status'], 'absent')
@@ -392,7 +402,7 @@ class ManageScopesTest(ScopeFixture):
             text = beyin_entry.human_result(data, command, '3.12.0')
             for keyword in ('../Dışarı', 'Projeler/Alpha', 'shared_unscoped', 'kapalı'):
                 self.assertIn(keyword, text)
-        with self.assertRaisesRegex(ValueError, 'Dışarı'):
+        with self.assertRaisesRegex(ValueError, r'Dışarı.*\.beyin-projects\.json.*project-scope prune'):
             projects.manage(self.vault, 'add', folder='Projeler/Alpha', project='alpha')
 
 class ProjectOfFolderOrQuestionTest(ScopeFixture):
@@ -581,6 +591,7 @@ class SharedOptionTest(InstalledVault):
         return self.output('project-scope', *args)
 
     def test_only_add_accepts_a_sharing_choice(self):
+        self.assertIn('add only:', self.cli('--help', run=run_python).stdout)
         for shared in (False, True, None):
             if shared is None:
                 self.scope_file.unlink()
@@ -598,8 +609,8 @@ class SharedOptionTest(InstalledVault):
                     done = self.cli(*action, '--shared-unscoped', 'off' if shared else 'on', mode, run=run)
                     self.assertEqual((done.returncode, done.stdout), (1, ''), done.stderr)
                     error = done.stderr if shared else json.loads(done.stderr)['message']
-                    self.assertIn('--shared-unscoped', error)
-                    self.assertIn('add', error)
+                    for part in ('project-scope add', '--folder', '--project', '--shared-unscoped on|off'):
+                        self.assertIn(part, error)
                     self.assertEqual(self.filesystem(), before)
         self.assertFalse(self.state.exists() or self.scope_file.exists())
 
@@ -616,6 +627,7 @@ class SharedOptionTest(InstalledVault):
                     if mode == '--json':
                         self.assertEqual(json.loads(text)['shared_unscoped'], after)
                     else:
+                        self.assertIn(f'{FOLDER} -> {PROJECT}', text)
                         self.assertIn('açık' if after else 'kapalı', text)
                     self.assertEqual(json.loads(self.scope_file.read_bytes()), expected)
         self.assertEqual(self.others(), before)
