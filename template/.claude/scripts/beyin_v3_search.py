@@ -632,7 +632,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     alone = _only_name(query, words.keys() - light - aside) if automatic and words else None
     wanted = set().union(*(forms for word in _tokens(alone or "") & words.keys()
                            for forms in (*words[word], fixes.get(word, ()))))
-    size, at, named, held, later = 24 if dotted or doubts or asked else 8, 0, set(), 0, None
+    size, at, named, held, later = 24 if dotted or doubts or asked else 8, 0, set(), 0, []
     while at < len(found) and (limit is None or len(chosen) < limit):
         _check_deadline()
         part, at = found[at:at + size], at + size
@@ -647,10 +647,11 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
             # The best note a reader may get decides, not the best one there is.
             weaker = automatic and bool(chosen) and share < 9 and score < WEAKER * chosen[0][0]
             if weaker:
-                # The next one (or a weaker named one) may hold the newer decision. That the person asks for notes is settled by now.
-                if (later is None and score >= CERTAIN * ratio and share >= held / 2
+                # It may hold the newer decision. That the person asks for notes is settled by now. One with the name
+                # in it stands before stronger ones, so those still get their turn.
+                if (not later and score >= CERTAIN * ratio and share >= held / 2
                         and _later(store, fresh[id], chosen[0][1]) and (not alone or _stands(alone, wanted, fresh[id]))):
-                    later = [score, fresh[id], number, second, wording]
+                    later = [[score, fresh[id], number, second, wording]]
                 if id in named:
                     continue
                 at = len(found)
@@ -665,8 +666,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
             line = 0 if score >= line or not called else line
             held = held if chosen else share
             chosen.append([score, fresh[id], number, second, wording])
-    if later and (limit is None or len(chosen) < limit):
-        chosen.append(later)
+    chosen = (chosen + later)[:limit]
     if certain and not chosen and config["floor"] < 1 and (own or _requested_name(query)):
         fresh = read(found[:64])
         only = _named(query, [r for r in fresh.values() if statuses or not _is_closed_task(r)], project, own)
@@ -828,16 +828,13 @@ def _strict_pack(chosen, limit, budget_chars, stale, project=None):
         blocks = split_blocks(text) if len(text) < 100_000 else []
         if second == first:  # of a day only the lines that match, the rest is about other things
             (start, end), asked = spans[first], _counts(wording).keys()
-            content, meaningful = asked - STOPWORDS - EVERYDAY, asked - STOPWORDS
-            parts = [(head or next((h for h, _, stop in blocks if stop > start + at), ""), start + at, start + stop)
-                     for head, at, stop in split_blocks(text[start:end], DAY, 0)] or [("", start, end)]
+            topic = asked - STOPWORDS - EVERYDAY
 
-            def _day_score(item):
-                words = _counts(f"{item[0]} {text[item[1]:item[2]]}").keys()
-                return len(content & words), len(meaningful & words), len(asked & words)
-
-            _, p_start, p_end = max(parts, key=_day_score)
-            part = (p_start, p_end)
+            def told(part):
+                words = _counts(part[0] + " " + text[start + part[1]:start + part[2]]).keys()
+                return len(topic & words), len(asked & words)
+            _, at, stop = max(split_blocks(text[start:end], DAY, 0) or [("", 0, end - start)], key=told)
+            part = start + at, start + stop
             spans, first, second = [part, *spans][:1 + (text[slice(*part)] != text.strip())], 0, 0
 
         def cut(numbers):
