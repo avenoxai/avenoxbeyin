@@ -1710,8 +1710,11 @@ RELATED_LATE = '\n[Related notes: the search ran out of time]\n'
 
 def _related_notes(store, harness, query, project, room, deadline):
     """Search only the topic of a recall question. One without a topic of its own is about the handoff."""
+    from beyin_v3 import _tokens
     from beyin_v3_passage import topicless
-    topic = recall_topic(query)
+    # "geçen hafta ne yaptık, açık işler var mı" names no topic either: a note with "hafta" or in İşler/ is no answer.
+    idle = _tokens('açık bekleyen geciken iş işler işinde görev yapılacak sırada sıradaki var hafta gün dün bugün proje konu')
+    topic = ' '.join(word for word in recall_topic(query).split() if _tokens(word) - idle)
     if topicless(topic, project):
         return {'records': []}
     return store.context_for(harness, topic, project=project, budget_chars=room, deadline=deadline)

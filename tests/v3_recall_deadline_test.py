@@ -146,6 +146,23 @@ class RecallDeadlineTest(unittest.TestCase):
         _, related, _ = self.related('What wording did I use for the subject line last time?')
         self.assertEqual(related[0], 'notes/billing.md')
 
+    def test_a_question_about_open_work_is_about_the_handoff(self):
+        self.addCleanup(sync.SyncEngine(self.vault, self.state).sync)
+        folder = self.vault / 'İşler'
+        folder.mkdir()
+        self.addCleanup(folder.rmdir)
+        for name, text in (('itiraz', 'Ali aradı, ödemeyi hallettik.'), ('piknik', 'Bu hafta sonu köfteyi Selin alacak.')):
+            (folder / f'{name}.md').write_text(text, encoding='utf-8')
+            self.addCleanup((folder / f'{name}.md').unlink)
+        sync.SyncEngine(self.vault, self.state).sync()
+        for question, found in (('Geçen hafta neler yaptık, açık işler var mı?', []), ('Projelerde nerede kaldık?', []),
+                                ('İtiraz işinde nerede kalmıştık?', ['İşler/itiraz.md']),
+                                ('Geçen hafta piknik için ne yaptık?', ['İşler/piknik.md'])):
+            with self.subTest(question):
+                text, related, _ = self.related(question)
+                self.assertIn(HANDOFF, text)
+                self.assertEqual(related, found)
+
     def test_english_recall_preserves_words_that_start_like_a_cue(self):
         for question, word in (('What did we download last time?', 'download'),
                                ('What was my namespace last session?', 'namespace')):
