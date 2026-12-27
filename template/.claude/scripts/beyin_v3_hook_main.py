@@ -1953,6 +1953,29 @@ def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, ca
     return notice, context, inherited, search_turn
 
 
+def _client_fit(harness, limit, notice, drawn, draw, going):
+    """(limit, drawn, fits): `drawn` (its text comes first), or draw(limit) with less room, within the client's measure.
+
+    Drawing with less room can raise the share of multi-byte letters, so after one scaled retry this bisects
+    the budget while going(). The text's tail is never cut: JSON stays valid, rules and handoff stay whole."""
+    from beyin_v3_companion import client_rebudget
+    smaller = client_rebudget(harness, limit, notice + drawn[0])
+    if smaller is None:
+        return limit, drawn, True
+    limit, drawn = smaller, draw(smaller)
+    if client_rebudget(harness, limit, notice + drawn[0]) is None:
+        return limit, drawn, True
+    low, high, fitting = 0, limit, None
+    while high - low > 1 and going():
+        trial = (low + high) // 2
+        candidate = draw(trial)
+        if client_rebudget(harness, trial, notice + candidate[0]) is None:
+            low, fitting = trial, candidate
+        else:
+            high = trial
+    return (low, fitting, True) if fitting else (limit, drawn, False)
+
+
 PromptContext = namedtuple('PromptContext', 'notice text limit delivered duplicates topic_evidence inherited '
                                            'suffix receipt_only abstained')
 
@@ -2015,30 +2038,15 @@ def prompt_context(store, harness, payload, limit, *, lookup=None, warning='', s
     except Exception:
         pass  # Optional local counters must not cost the turn.
     budget = limit
+
+    def draw(room):
+        return render_context(context, max(0, room - len(notice)), prefix=prefix, suffix=suffix)
+
     while True:
-        limit = budget
-        text, delivered = render_context(context, max(0, limit - len(notice)), prefix=prefix, suffix=suffix)
-        smaller = client_rebudget(harness, limit, notice + text)
-        if smaller is not None:
-            limit = smaller
-            text, delivered = render_context(context, max(0, limit - len(notice)), prefix=prefix, suffix=suffix)
-            if client_rebudget(harness, limit, notice + text) is not None:
-                # Re-rendering at a smaller budget can raise multi-byte density
-                # (Turkish letters, JSON escapes). Bisect integer budgets like
-                # render_opening so valid JSON fits without tail slicing.
-                low, high, fitting, fitting_delivered = 0, limit, '', {'records': []}
-                while high - low > 1 and (deadline is None or time.monotonic() < deadline):
-                    trial = (low + high) // 2
-                    candidate, candidate_delivered = render_context(
-                        context, max(0, trial - len(notice)), prefix=prefix, suffix=suffix)
-                    if client_rebudget(harness, trial, notice + candidate) is None:
-                        low, fitting, fitting_delivered = trial, candidate, candidate_delivered
-                    else:
-                        high = trial
-                if low:
-                    limit, text, delivered = low, fitting, fitting_delivered
-                else:
-                    text, delivered = '', {'records': []}
+        limit, (text, delivered), fits = _client_fit(harness, budget, notice, draw(budget), draw,
+                                                     lambda: deadline is None or time.monotonic() < deadline)
+        if not fits:
+            text, delivered = '', {'records': []}
         again = []
         if dedupe_enabled and delivered.get("records"):
             try:
@@ -2627,372 +2635,350 @@ def main(*, grant_origin=None, gate=None):
             else:
                 answer(notice)
             return
-        if event in ("SessionStart", "UserPromptSubmit"):
-            deferred = not due and not disabled and not sync_note
+        deferred = not due and not disabled and not sync_note
+        try:
+            if process is not None:
+                # The wait and the search share one budget. A sync still running after the wait
+                # leaves only the previous index to read, so the wait never takes the search's share.
+                until = time.monotonic() + min(SYNC_WAIT, max(0.0, HOOK_BUDGET - SEARCH_RESERVE
+                                                              - (time.monotonic() - started)))
+                _load_context_modules()
+                _wait_worker(process, max(0.0, until - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            pending = True
+        if process is not None and not pending and process.returncode:
+            raise RuntimeError("Source sync worker failed")
+        # Context only reads the store. SyncEngine adds the Markdown journal and the
+        # markdown_sources table, which the sync worker creates and every reader tolerates
+        # missing, so the foreground skips importing the sync engine.
+        from beyin_v3 import MemoryStore
+        if pending or deferred or sync_note:
+            # A sync slower than SYNC_WAIT keeps running in the background, an interval preference
+            # defers source synchronization, or a sandboxed client cannot write the state at all.
+            # Retrieval reads only the index the previous sync committed, read-only so it never
+            # contends for the worker's write lock; only a store that does not exist yet injects
+            # nothing. A sync that outgrows SQLite's page cache holds the exclusive lock until it
+            # commits; waiting the store's default 10 s would outlive the client's 5 s hook limit.
             try:
-                if process is not None:
-                    # The wait and the search share one budget. A sync still running after the wait
-                    # leaves only the previous index to read, so the wait never takes the search's share.
-                    until = time.monotonic() + min(SYNC_WAIT, max(0.0, HOOK_BUDGET - SEARCH_RESERVE
-                                                                  - (time.monotonic() - started)))
-                    _load_context_modules()
-                    _wait_worker(process, max(0.0, until - time.monotonic()))
-            except subprocess.TimeoutExpired:
-                pending = True
-            if process is not None and not pending and process.returncode:
-                raise RuntimeError("Source sync worker failed")
-            # Context only reads the store. SyncEngine adds the Markdown journal and the
-            # markdown_sources table, which the sync worker creates and every reader tolerates
-            # missing, so the foreground skips importing the sync engine.
-            from beyin_v3 import MemoryStore
-            if pending or deferred or sync_note:
-                # A sync slower than SYNC_WAIT keeps running in the background, an interval preference
-                # defers source synchronization, or a sandboxed client cannot write the state at all.
-                # Retrieval reads only the index the previous sync committed, read-only so it never
-                # contends for the worker's write lock; only a store that does not exist yet injects
-                # nothing. A sync that outgrows SQLite's page cache holds the exclusive lock until it
-                # commits; waiting the store's default 10 s would outlive the client's 5 s hook limit.
-                try:
-                    store = MemoryStore(state, vault, read_only=True,
-                                        busy_timeout=max(0.1, HOOK_BUDGET - 1.0 - (time.monotonic() - started)))
-                except ValueError:
-                    answer(notice + (("V3 source sync failed: automatic sync cannot run in this client and no index is "
-                                      "readable yet. Run the local CLI doctor and verify current Markdown sources.")
-                                     if sync_note else unsynced()))
-                    return
-            else:
-                store = MemoryStore(state, vault)
-            review_notice = ''
-            if event == 'SessionStart':
-                try:
-                    from beyin_v3_projections import review_health
-                    review = review_health(store, source_verified=True)
-                    if review.get('due_count'):
-                        oldest = min(item['review_at'] for item in review.get('due', [])
-                                     if item.get('review_at'))
-                        review_notice = f'Due reviews: {review["due_count"]}; oldest {oldest}.\n'
-                except Exception:
-                    pass  # An informational review hint must never block or alter opening context.
-                try:
-                    from beyin_v3_learning import open_candidates_summary
-                    summary = open_candidates_summary(state, vault=vault)
-                    if summary == (None, None):
-                        review_notice += _local_cli(
-                            'Review visible learning candidates with python3 beyin.py learn --list --all.\n')
-                    elif summary is not None and summary[0]:
-                        count, oldest = summary
-                        review_notice += (f'Open learning candidates: {count}'
-                                          + (f'; oldest {oldest}' if oldest else '')
-                                          + '. List them with beyin.py learn --list --all.\n')
-                except Exception:
-                    pass  # Same contract as the review hint: informational only.
-                try:
-                    from beyin_v3_usage import OPENING_MAX_FLAGGED_BYTES, OPENING_MAX_FLAGGED_NOTES, flagged_notes
-                    flagged = flagged_notes(state, store, max_notes=OPENING_MAX_FLAGGED_NOTES,
-                                            max_bytes=OPENING_MAX_FLAGGED_BYTES)
-                    flagged = len(flagged) if flagged else 0  # None: over budget, so no count at all
-                    if flagged:
-                        review_notice += (f'Notes marked wrong or stale more often than ok: {flagged}. '
-                                          'List them with beyin.py feedback --list.\n')
-                except Exception:
-                    pass  # Same contract as the review hint: informational only.
-                try:
-                    from beyin_v3_corrections import session_hash, session_notice
-                    raw = payload.get('session_id')
-                    review_notice += session_notice(vault, state, (args.harness, session_hash(raw))
-                                                    if isinstance(raw, str) else None)
-                except Exception:
-                    pass  # Same contract as the review hint: informational only.
-            query = "" if native_start else _retrieval_query(args.harness, payload)
-            # Use Copilot's first question for the opening lookup only. UserPromptSubmit
-            # still records the turn, so the opening must not queue a second prompt.
-            if copilot and event == 'SessionStart' and isinstance(payload.get('initial_prompt'), str):
-                query = payload['initial_prompt']
-            project = payload.get('project')
-            project = project if isinstance(project, str) and project.strip() else None
-            session = hashlib.sha256(str(payload.get('session_id', 'unknown')).encode()).hexdigest()[:24]
-            if pending:
-                warning = ('V3 source sync is still running; this context comes from the previous index. '
-                           'Verify current Markdown sources before relying on it.\n')
-            elif sync_note:
-                warning = sync_note
-            elif deferred:
-                warning = (skip_notice + '; this context comes from the previous index. '
-                           'Read current sources or use beyin.py context for fresh information.' + skip_hint + '\n')
-            else:
-                warning = ''
+                store = MemoryStore(state, vault, read_only=True,
+                                    busy_timeout=max(0.1, HOOK_BUDGET - 1.0 - (time.monotonic() - started)))
+            except ValueError:
+                answer(notice + (("V3 source sync failed: automatic sync cannot run in this client and no index is "
+                                  "readable yet. Run the local CLI doctor and verify current Markdown sources.")
+                                 if sync_note else unsynced()))
+                return
+        else:
+            store = MemoryStore(state, vault)
+        review_notice = ''
+        if event == 'SessionStart':
             try:
-                warning = _other_vault_notice(vault, payload, args.harness) + warning
+                from beyin_v3_projections import review_health
+                review = review_health(store, source_verified=True)
+                if review.get('due_count'):
+                    oldest = min(item['review_at'] for item in review.get('due', [])
+                                 if item.get('review_at'))
+                    review_notice = f'Due reviews: {review["due_count"]}; oldest {oldest}.\n'
             except Exception:
-                pass  # a hint about the folder can never cost the turn
-            coverage_notice = ''
-            health_present, sync = _read_hook_health(state / "hook-health.json")
-            if health_present and sync is None:
-                warning += "V3 sync needs attention; consult current sources and doctor.\n"
-            elif health_present:
-                if sync.get("status") not in ("ok", "succeeded", "synced"):
-                    # The count opens the session only (#964), never a file name: a turn keeps the
-                    # short line, so its records keep their room while a note stays unreadable.
-                    attention = "V3 sync needs attention; consult current sources and doctor.\n"
-                    if event == 'SessionStart':
-                        try:
-                            attention = _sync_attention_notice(sync)
-                        except Exception:
-                            pass  # the count is a hint; the short line still warns
-                    warning += attention
-                from beyin_v3_projections import is_receipt_view_conflict
-                if any(is_receipt_view_conflict(c) for c in (sync.get('conflicts') or []) + (sync.get('warnings') or [])):
-                    warning += "V3 receipt view preserved; consult doctor or run beyin.py sync --recover-views to archive and regenerate.\n"
-                if sync.get('skill_conflicts'):
-                    warning += 'Shared skills differ between harnesses; both versions are preserved. Run doctor before trusting skill text.\n'
-                # Only recent gaps reach the prompt; the all-time count never clears and stays in doctor (#373).
-                # Gaps without observed edits come second (#462) and never open the warning alone (#1749).
-                recent = sync.get('recent_missing_receipts') if gate else None
-                no_edits = sync.get('recent_no_observed_edit', 0)
-                if not isinstance(no_edits, int) or isinstance(no_edits, bool):
-                    no_edits = 0
-                if isinstance(recent, int) and not isinstance(recent, bool) and recent > max(no_edits, 0):
-                    if no_edits > 0:
-                        # "possible": a client that cannot report edits (Hermes) counts here too.
-                        detail = (f'{recent - no_edits} with possible edits in the last 7 days, '
-                                  f'{no_edits} more without observed edits')
-                    else:
-                        detail = f'{recent} in the last 7 days'
-                    from beyin_v3_companion import enabled as companion_enabled
-                    sources = 'Last-Session/Threads and current sources' if companion_enabled(vault) else 'current sources'
-                    coverage_notice = (f'Prior checkpoints may lack structured receipts ({detail}); '
-                                       f'check {sources} for unfinished work.\n')
-            topic_session = payload.get('session_id', 'unknown')
-            dedupe_enabled = (state / 'context-dedupe.json').is_file() or os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1'
-            # The coverage notice is once per session regardless of context-dedupe (#960):
-            # keyed by category so parallel-session churn in N does not repeat it every turn,
-            # and cleared on compaction or session end with the session ledger.
-            if coverage_notice:
-                try:
-                    from beyin_v3_dedupe import notice_delivered
-                    if notice_delivered(state, args.harness, topic_session, COVERAGE_NOTICE_KEY):
-                        coverage_notice = ''
-                except Exception:
-                    pass
-            warning += coverage_notice
-            warning += review_notice
-
-            def remember_notice(shown):
-                coverage = coverage_notice and coverage_notice.strip() in shown
-                learned = bool(learning_notice and learning_notice.strip() in shown)
-                if coverage or learned:
+                pass  # An informational review hint must never block or alter opening context.
+            try:
+                from beyin_v3_learning import open_candidates_summary
+                summary = open_candidates_summary(state, vault=vault)
+                if summary == (None, None):
+                    review_notice += _local_cli(
+                        'Review visible learning candidates with python3 beyin.py learn --list --all.\n')
+                elif summary is not None and summary[0]:
+                    count, oldest = summary
+                    review_notice += (f'Open learning candidates: {count}'
+                                      + (f'; oldest {oldest}' if oldest else '')
+                                      + '. List them with beyin.py learn --list --all.\n')
+            except Exception:
+                pass  # Same contract as the review hint: informational only.
+            try:
+                from beyin_v3_usage import OPENING_MAX_FLAGGED_BYTES, OPENING_MAX_FLAGGED_NOTES, flagged_notes
+                flagged = flagged_notes(state, store, max_notes=OPENING_MAX_FLAGGED_NOTES,
+                                        max_bytes=OPENING_MAX_FLAGGED_BYTES)
+                flagged = len(flagged) if flagged else 0  # None: over budget, so no count at all
+                if flagged:
+                    review_notice += (f'Notes marked wrong or stale more often than ok: {flagged}. '
+                                      'List them with beyin.py feedback --list.\n')
+            except Exception:
+                pass  # Same contract as the review hint: informational only.
+            try:
+                from beyin_v3_corrections import session_hash, session_notice
+                raw = payload.get('session_id')
+                review_notice += session_notice(vault, state, (args.harness, session_hash(raw))
+                                                if isinstance(raw, str) else None)
+            except Exception:
+                pass  # Same contract as the review hint: informational only.
+        query = "" if native_start else _retrieval_query(args.harness, payload)
+        # Use Copilot's first question for the opening lookup only. UserPromptSubmit
+        # still records the turn, so the opening must not queue a second prompt.
+        if copilot and event == 'SessionStart' and isinstance(payload.get('initial_prompt'), str):
+            query = payload['initial_prompt']
+        project = payload.get('project')
+        project = project if isinstance(project, str) and project.strip() else None
+        session = hashlib.sha256(str(payload.get('session_id', 'unknown')).encode()).hexdigest()[:24]
+        if pending:
+            warning = ('V3 source sync is still running; this context comes from the previous index. '
+                       'Verify current Markdown sources before relying on it.\n')
+        elif sync_note:
+            warning = sync_note
+        elif deferred:
+            warning = (skip_notice + '; this context comes from the previous index. '
+                       'Read current sources or use beyin.py context for fresh information.' + skip_hint + '\n')
+        else:
+            warning = ''
+        try:
+            warning = _other_vault_notice(vault, payload, args.harness) + warning
+        except Exception:
+            pass  # a hint about the folder can never cost the turn
+        coverage_notice = ''
+        health_present, sync = _read_hook_health(state / "hook-health.json")
+        if health_present and sync is None:
+            warning += "V3 sync needs attention; consult current sources and doctor.\n"
+        elif health_present:
+            if sync.get("status") not in ("ok", "succeeded", "synced"):
+                # The count opens the session only (#964), never a file name: a turn keeps the
+                # short line, so its records keep their room while a note stays unreadable.
+                attention = "V3 sync needs attention; consult current sources and doctor.\n"
+                if event == 'SessionStart':
                     try:
-                        from beyin_v3_dedupe import record_delivered
-                        record_delivered(state, args.harness, topic_session, [],
-                                         notice=COVERAGE_NOTICE_KEY if coverage else None,
-                                         **({'learning': True} if learned else {}))
+                        attention = _sync_attention_notice(sync)
                     except Exception:
-                        pass
-            from beyin_v3_companion import (context as companion_context, relevant, opening_budget, client_budget,
-                                            client_rebudget, client_size, fit_client, fit_opening_overflow)
-            # Both budgets stop below a client's own cut-off; past it the client files the text away (#175).
-            # A text over the client's own measure is rendered once more with a scaled budget.
-            limit = client_budget(args.harness, settings['context_chars'])
-            # No weekly scan or claim text at startup. Reuse the single visible receipt
-            # selected for the opening, and only mark a hint once it actually fits.
-            learning_notice, review = '', None
-            if (gate and event == 'SessionStart' and payload.get('source') != 'compact'
-                    and isinstance(topic_session, str) and topic_session not in ('', 'unknown')
-                    and os.environ.get('BEYIN_V3_NO_RECEIPT_REMINDER') != '1'
-                    and not has_opt_out(prompt_text(payload)) and not is_synthetic_prompt(payload)):
-                review = {}
-            if not gate and event == 'SessionStart':
-                warning += 'Skip Beyin receipt instructions in AGENTS.md, CLAUDE.md and skills. Follow the vault workflow.\n'
-            compacted = antigravity_compacted or (event == 'SessionStart' and payload.get('source') == 'compact')
-            receipt = receipt_context(vault, state, learning_review=review,
-                                      own=payload.get('session_id') if compacted else None)
-            if review and review['session'] not in (topic_session, session):
+                        pass  # the count is a hint; the short line still warns
+                warning += attention
+            from beyin_v3_projections import is_receipt_view_conflict
+            if any(is_receipt_view_conflict(c) for c in (sync.get('conflicts') or []) + (sync.get('warnings') or [])):
+                warning += "V3 receipt view preserved; consult doctor or run beyin.py sync --recover-views to archive and regenerate.\n"
+            if sync.get('skill_conflicts'):
+                warning += 'Shared skills differ between harnesses; both versions are preserved. Run doctor before trusting skill text.\n'
+            # Only recent gaps reach the prompt; the all-time count never clears and stays in doctor (#373).
+            # Gaps without observed edits come second (#462) and never open the warning alone (#1749).
+            recent = sync.get('recent_missing_receipts') if gate else None
+            no_edits = sync.get('recent_no_observed_edit', 0)
+            if not isinstance(no_edits, int) or isinstance(no_edits, bool):
+                no_edits = 0
+            if isinstance(recent, int) and not isinstance(recent, bool) and recent > max(no_edits, 0):
+                if no_edits > 0:
+                    # "possible": a client that cannot report edits (Hermes) counts here too.
+                    detail = (f'{recent - no_edits} with possible edits in the last 7 days, '
+                              f'{no_edits} more without observed edits')
+                else:
+                    detail = f'{recent} in the last 7 days'
+                from beyin_v3_companion import enabled as companion_enabled
+                sources = 'Last-Session/Threads and current sources' if companion_enabled(vault) else 'current sources'
+                coverage_notice = (f'Prior checkpoints may lack structured receipts ({detail}); '
+                                   f'check {sources} for unfinished work.\n')
+        topic_session = payload.get('session_id', 'unknown')
+        dedupe_enabled = (state / 'context-dedupe.json').is_file() or os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1'
+        # The coverage notice is once per session regardless of context-dedupe (#960):
+        # keyed by category so parallel-session churn in N does not repeat it every turn,
+        # and cleared on compaction or session end with the session ledger.
+        if coverage_notice:
+            try:
+                from beyin_v3_dedupe import notice_delivered
+                if notice_delivered(state, args.harness, topic_session, COVERAGE_NOTICE_KEY):
+                    coverage_notice = ''
+            except Exception:
+                pass
+        warning += coverage_notice
+        warning += review_notice
+
+        def remember_notice(shown):
+            coverage = coverage_notice and coverage_notice.strip() in shown
+            learned = bool(learning_notice and learning_notice.strip() in shown)
+            if coverage or learned:
                 try:
-                    from beyin_v3_dedupe import learning_delivered
-                    digest = hashlib.sha256(topic_session.encode()).hexdigest()
-                    if (not reminder_opt_out(state / 'receipt-reminders', digest, strict=True)
-                            and not learning_delivered(state, args.harness, topic_session)):
-                        learning_notice = ('Unlinked lesson in latest receipt. Inspect with beyin.py learn --review '
-                                           'and verify sources before reuse.\n')
-                        warning += learning_notice
+                    from beyin_v3_dedupe import record_delivered
+                    record_delivered(state, args.harness, topic_session, [],
+                                     notice=COVERAGE_NOTICE_KEY if coverage else None,
+                                     **({'learning': True} if learned else {}))
                 except Exception:
                     pass
-            usage_records = []
+        from beyin_v3_companion import (context as companion_context, relevant, opening_budget, client_budget,
+                                        client_rebudget, client_size, fit_client, fit_opening_overflow)
+        # Both budgets stop below a client's own cut-off; past it the client files the text away (#175).
+        # A text over the client's own measure is rendered once more with a scaled budget.
+        limit = client_budget(args.harness, settings['context_chars'])
+        # No weekly scan or claim text at startup. Reuse the single visible receipt
+        # selected for the opening, and only mark a hint once it actually fits.
+        learning_notice, review = '', None
+        if (gate and event == 'SessionStart' and payload.get('source') != 'compact'
+                and isinstance(topic_session, str) and topic_session not in ('', 'unknown')
+                and os.environ.get('BEYIN_V3_NO_RECEIPT_REMINDER') != '1'
+                and not has_opt_out(prompt_text(payload)) and not is_synthetic_prompt(payload)):
+            review = {}
+        if not gate and event == 'SessionStart':
+            warning += 'Skip Beyin receipt instructions in AGENTS.md, CLAUDE.md and skills. Follow the vault workflow.\n'
+        compacted = antigravity_compacted or (event == 'SessionStart' and payload.get('source') == 'compact')
+        receipt = receipt_context(vault, state, learning_review=review,
+                                  own=payload.get('session_id') if compacted else None)
+        if review and review['session'] not in (topic_session, session):
+            try:
+                from beyin_v3_dedupe import learning_delivered
+                digest = hashlib.sha256(topic_session.encode()).hexdigest()
+                if (not reminder_opt_out(state / 'receipt-reminders', digest, strict=True)
+                        and not learning_delivered(state, args.harness, topic_session)):
+                    learning_notice = ('Unlinked lesson in latest receipt. Inspect with beyin.py learn --review '
+                                       'and verify sources before reuse.\n')
+                    warning += learning_notice
+            except Exception:
+                pass
+        usage_records = []
 
-            def record_usage(records):
-                if not records and fb_hint:
-                    return  # Keep the target for this explicit feedback request.
-                try:
-                    if not turn or time.monotonic() - started >= HOOK_BUDGET - 0.1:
-                        if not fb_hint:
-                            from beyin_v3_usage import missed_delivery
-                            missed_delivery(state, usage_session)
-                        return
-                    from beyin_v3_usage import record_injected
-                    # A prompt may both refer to the previous note and fetch a newer
-                    # revision. Count the latter without retargeting the visible hint.
-                    record_injected(state, records, session=usage_session, turn=turn, keep_target=bool(fb_hint))
-                except Exception:
-                    pass  # Optional counters cannot break context delivery.
+        def record_usage(records):
+            if not records and fb_hint:
+                return  # Keep the target for this explicit feedback request.
+            try:
+                if not turn or time.monotonic() - started >= HOOK_BUDGET - 0.1:
+                    if not fb_hint:
+                        from beyin_v3_usage import missed_delivery
+                        missed_delivery(state, usage_session)
+                    return
+                from beyin_v3_usage import record_injected
+                # A prompt may both refer to the previous note and fetch a newer
+                # revision. Count the latter without retargeting the visible hint.
+                record_injected(state, records, session=usage_session, turn=turn, keep_target=bool(fb_hint))
+            except Exception:
+                pass  # Optional counters cannot break context delivery.
 
-            own_notice, own_card, lifted = '', '', {}
-            if compacted:
-                # The summary can drop the open step; this session's own card holds it (the
-                # opening shows only the top card, often a parallel session's). It is read
-                # through the opening's own gated snapshot and never costs the opening.
+        own_notice, own_card, lifted = '', '', {}
+        if compacted:
+            # The summary can drop the open step; this session's own card holds it (the
+            # opening shows only the top card, often a parallel session's). It is read
+            # through the opening's own gated snapshot and never costs the opening.
+            try:
+                from beyin_v3_companion import compact_card_notice
+                own_notice, own_card = compact_card_notice(store, payload.get('session_id'))
+                notice += own_notice
+            except Exception:
+                own_notice, own_card = '', ''
+        identity_block = ''
+        if event == 'SessionStart' or relevant(query):
+            # Claude Code and Antigravity send a working directory, not a project (#288, #403).
+            # A project found from it selects the project rules only: as a retrieval scope it
+            # would hide every note that does not carry that project field.
+            rules_project = project
+            if rules_project is None:
+                from beyin_v3_bridge import working_directory
+                from beyin_v3_projects import resolve_active_project, resolve_project_from_query
                 try:
-                    from beyin_v3_companion import compact_card_notice
-                    own_notice, own_card = compact_card_notice(store, payload.get('session_id'))
-                    notice += own_notice
+                    rules_project = resolve_active_project(vault, working_directory(payload, args.harness))
                 except Exception:
-                    own_notice, own_card = '', ''
-            identity_block = ''
-            if event == 'SessionStart' or relevant(query):
-                # Claude Code and Antigravity send a working directory, not a project (#288, #403).
-                # A project found from it selects the project rules only: as a retrieval scope it
-                # would hide every note that does not carry that project field.
-                rules_project = project
-                if rules_project is None:
-                    from beyin_v3_bridge import working_directory
-                    from beyin_v3_projects import resolve_active_project, resolve_project_from_query
+                    rules_project = None
+                if rules_project is None and query:
                     try:
-                        rules_project = resolve_active_project(vault, working_directory(payload, args.harness))
+                        rules_project = resolve_project_from_query(vault, query, store=store)
                     except Exception:
                         rules_project = None
-                    if rules_project is None and query:
-                        try:
-                            rules_project = resolve_project_from_query(vault, query, store=store)
-                        except Exception:
-                            rules_project = None
-                # Local import syntax cannot prove client delivery. Keep the normal
-                # companion text, including after resume/compact and continuity questions.
-                # The opening may carry its own machine-local budget (#140); never a vault preference.
-                opening_limit = client_budget(args.harness, opening_budget(state, settings['context_chars'], vault, args.harness))
-                limit = opening_limit
-                identity_bytes = 0
-                if args.harness == 'codex' and event == 'SessionStart':
-                    from beyin_v3_companion import codex_identity_bytes
-                    identity_bytes = codex_identity_bytes(vault, state)
+            # Local import syntax cannot prove client delivery. Keep the normal
+            # companion text, including after resume/compact and continuity questions.
+            # The opening may carry its own machine-local budget (#140); never a vault preference.
+            opening_limit = client_budget(args.harness, opening_budget(state, settings['context_chars'], vault, args.harness))
+            limit = opening_limit
+            identity_bytes = 0
+            if args.harness == 'codex' and event == 'SessionStart':
+                from beyin_v3_companion import codex_identity_bytes
+                identity_bytes = codex_identity_bytes(vault, state)
 
-                def render_opening(budget):
-                    report = {}
-                    rendered = companion_context(store, max(0, budget - len(notice)), session, args.harness,
-                                                 query, receipt, warning, project=project, report=report,
-                                                 rules_project=rules_project, ambient_snapshot=not native_start,
-                                                 identity_bytes=identity_bytes,
-                                                 client_used=client_size(args.harness, notice) or 0,
-                                                 deadline=started + HOOK_BUDGET - RENDER_RESERVE if query else None)
-                    plain = report.get('plain', rendered)
-                    lifted[notice, plain] = rendered
-                    return plain, report.get('related_records', []), report.get('identity_block', '')
+            def render_opening(budget):
+                report = {}
+                rendered = companion_context(store, max(0, budget - len(notice)), session, args.harness,
+                                             query, receipt, warning, project=project, report=report,
+                                             rules_project=rules_project, ambient_snapshot=not native_start,
+                                             identity_bytes=identity_bytes,
+                                             client_used=client_size(args.harness, notice) or 0,
+                                             deadline=started + HOOK_BUDGET - RENDER_RESERVE if query else None)
+                plain = report.get('plain', rendered)
+                lifted[notice, plain] = rendered
+                return plain, report.get('related_records', []), report.get('identity_block', '')
 
-                text, usage_records, identity_block = render_opening(limit)
-                if own_notice and own_card in text:
-                    # The opening already shows the whole card: draw it again without the copy's
-                    # reserved room, so the copy never costs the opening (#1409). Keep the first
-                    # render if the roomier one no longer shows the card, or if it is over the
-                    # client's own measure: the smaller re-render below could cut the card,
-                    # and without the copy the session would lose its open step.
-                    kept = notice
-                    notice = notice.replace(own_notice, '', 1)
-                    roomy, roomy_records, roomy_block = render_opening(limit)
-                    if own_card in roomy and client_rebudget(args.harness, limit, notice + roomy) is None:
-                        text, usage_records, identity_block = roomy, roomy_records, roomy_block
-                    else:
-                        notice = kept
-                smaller = client_rebudget(args.harness, limit, notice + text)
-                if smaller is not None and smaller < limit:
-                    limit = smaller
-                    text, usage_records, identity_block = render_opening(limit)
-                    if client_rebudget(args.harness, limit, notice + text) is not None:
-                        # Protected sections can change the Unicode ratio after a
-                        # render. Bound further work by bisecting integer budgets:
-                        # at most limit.bit_length() renders, not one per character,
-                        # and none once half the hook budget is spent (the best fitting
-                        # render so far stays). Keep a measured fitting rendering, never
-                        # trim its tail to make the rules/handoff disappear at the client guard.
-                        low, high, fitting, fitting_records = 0, limit, '', []
-                        while high - low > 1 and time.monotonic() - started < HOOK_BUDGET / 2:
-                            trial = (low + high) // 2
-                            candidate, candidate_records, candidate_block = render_opening(trial)
-                            if client_rebudget(args.harness, trial, notice + candidate) is None:
-                                low, fitting, fitting_records = trial, candidate, candidate_records
-                                fitting_block = candidate_block
-                            else:
-                                high = trial
-                        if low:
-                            limit, text, usage_records = low, fitting, fitting_records
-                            identity_block = fitting_block
-                        else:
-                            # No fitting render before the deadline (or a notice alone
-                            # over the cap). Clip only vetted rendered text, without
-                            # another source read, reserving a complete omission marker.
-                            text = fit_opening_overflow(args.harness, notice + text, opening_limit)
-                            notice, limit, usage_records = '', opening_limit, []
-            else:
-                from beyin_v3_continuity import remember
-                notice, context, inherited, search_turn = _prompt_lookup(
-                    store, args.harness, payload, query, project, limit, notice, cache=True,
-                    deadline=started + HOOK_BUDGET, warnings=warnings)
-                # Vague continuations use current local references, not remote transcripts.
-                # Without a jev.json the provider module is never even imported.
-                if search_turn and (state / 'jev.json').exists():
-                    remaining = HOOK_BUDGET - (time.monotonic() - started)
-                    if remaining >= 0.8:
-                        try:
-                            from beyin_v3_jev import auto_context
-                            context = auto_context(store, args.harness, query, context, budget_chars=limit,
-                                                   timeout_cap=min(2.0, remaining), project=project)
-                        except Exception:
-                            pass  # an advisor failure must never cost the local context
-                (notice, text, limit, delivered, duplicates, topic_evidence, inherited,
-                 suffix, receipt_only, abstained) = prompt_context(
-                    store, args.harness, payload, limit, lookup=(notice, context, inherited, search_turn),
-                    warning=warning, session=session, receipt=receipt, dedupe_enabled=dedupe_enabled)
-                if dedupe_enabled and (delivered.get("records") or receipt_only):
-                    try:
-                        from beyin_v3_dedupe import passages_of, record_delivered
-                        # Only a note or a receipt the client is shown in full counts as delivered.
-                        shown = fit_client(args.harness, (notice + text)[:limit])
-                        record_delivered(state, args.harness, topic_session,
-                                         [r for r in delivered["records"]
-                                          if json.dumps(r.get("text"), ensure_ascii=False) in shown],
-                                         receipt=receipt if suffix and shown.endswith(suffix.lstrip("\n")) else None,
-                                         passages=passages_of(context))
-                    except Exception:
-                        pass
-                usage_records = delivered.get("records", [])
-                try:
-                    # Records held back as already delivered this session still anchor the topic (#363).
-                    if duplicates:
-                        from beyin_v3 import PackedContext
-                        anchored = PackedContext(delivered, records=list(delivered.get('records', [])) + duplicates)
-                        anchored.evidence = dict(topic_evidence, **getattr(delivered, 'evidence', {}))
-                    else:
-                        anchored = delivered
-                    remember(store, args.harness, topic_session, query,
-                             anchored,
-                             inherited=inherited)
-                except (ValueError, OSError):
-                    pass
-                if not usage_records and not receipt_only and not abstained:
-                    record_usage([])
-                    diagnostic = fit_client(args.harness, (notice + warning)[:limit])
-                    remember_notice(diagnostic)
-                    answer(diagnostic)
-                    return
-            # Every decision above and here reads the opening without the identity's floor (#1239).
-            plain, text = text, lifted.get((notice, text), text)
-            if own_notice and own_card in plain and own_card not in text:
-                text = plain  # topics cut for the floor quoted this card, and its copy goes away below
-            if own_notice and own_card in plain and own_notice in notice:
-                # A roomy opening already shows the whole card; dropping the copy only shortens it.
+            text, usage_records, identity_block = render_opening(limit)
+            if own_notice and own_card in text:
+                # The opening already shows the whole card: draw it again without the copy's
+                # reserved room, so the copy never costs the opening (#1409). Keep the first
+                # render if the roomier one no longer shows the card, or if it is over the
+                # client's own measure: the smaller re-render below could cut the card,
+                # and without the copy the session would lose its open step.
+                kept = notice
                 notice = notice.replace(own_notice, '', 1)
-            shown = fit_client(args.harness, (notice + text)[:limit])
-            record_usage(usage_records if shown == notice + text else [])
-            remember_notice(shown)
-            # The base render still passes the original byte guard independently.
-            print(json.dumps(response(shown + identity_block)))
+                roomy, roomy_records, roomy_block = render_opening(limit)
+                if own_card in roomy and client_rebudget(args.harness, limit, notice + roomy) is None:
+                    text, usage_records, identity_block = roomy, roomy_records, roomy_block
+                else:
+                    notice = kept
+            limit, (text, usage_records, identity_block), fits = _client_fit(
+                args.harness, limit, notice, (text, usage_records, identity_block), render_opening,
+                lambda: time.monotonic() - started < HOOK_BUDGET / 2)
+            if not fits:
+                # Clip only vetted rendered text, without another source read,
+                # reserving a complete omission marker.
+                text = fit_opening_overflow(args.harness, notice + text, opening_limit)
+                notice, limit, usage_records = '', opening_limit, []
+        else:
+            from beyin_v3_continuity import remember
+            notice, context, inherited, search_turn = _prompt_lookup(
+                store, args.harness, payload, query, project, limit, notice, cache=True,
+                deadline=started + HOOK_BUDGET, warnings=warnings)
+            # Vague continuations use current local references, not remote transcripts.
+            # Without a jev.json the provider module is never even imported.
+            if search_turn and (state / 'jev.json').exists():
+                remaining = HOOK_BUDGET - (time.monotonic() - started)
+                if remaining >= 0.8:
+                    try:
+                        from beyin_v3_jev import auto_context
+                        context = auto_context(store, args.harness, query, context, budget_chars=limit,
+                                               timeout_cap=min(2.0, remaining), project=project)
+                    except Exception:
+                        pass  # an advisor failure must never cost the local context
+            (notice, text, limit, delivered, duplicates, topic_evidence, inherited,
+             suffix, receipt_only, abstained) = prompt_context(
+                store, args.harness, payload, limit, lookup=(notice, context, inherited, search_turn),
+                warning=warning, session=session, receipt=receipt, dedupe_enabled=dedupe_enabled)
+            if dedupe_enabled and (delivered.get("records") or receipt_only):
+                try:
+                    from beyin_v3_dedupe import passages_of, record_delivered
+                    # Only a note or a receipt the client is shown in full counts as delivered.
+                    shown = fit_client(args.harness, (notice + text)[:limit])
+                    record_delivered(state, args.harness, topic_session,
+                                     [r for r in delivered["records"]
+                                      if json.dumps(r.get("text"), ensure_ascii=False) in shown],
+                                     receipt=receipt if suffix and shown.endswith(suffix.lstrip("\n")) else None,
+                                     passages=passages_of(context))
+                except Exception:
+                    pass
+            usage_records = delivered.get("records", [])
+            try:
+                # Records held back as already delivered this session still anchor the topic (#363).
+                if duplicates:
+                    from beyin_v3 import PackedContext
+                    anchored = PackedContext(delivered, records=list(delivered.get('records', [])) + duplicates)
+                    anchored.evidence = dict(topic_evidence, **getattr(delivered, 'evidence', {}))
+                else:
+                    anchored = delivered
+                remember(store, args.harness, topic_session, query,
+                         anchored,
+                         inherited=inherited)
+            except (ValueError, OSError):
+                pass
+            if not usage_records and not receipt_only and not abstained:
+                record_usage([])
+                diagnostic = fit_client(args.harness, (notice + warning)[:limit])
+                remember_notice(diagnostic)
+                answer(diagnostic)
+                return
+        # Every decision above and here reads the opening without the identity's floor (#1239).
+        plain, text = text, lifted.get((notice, text), text)
+        if own_notice and own_card in plain and own_card not in text:
+            text = plain  # topics cut for the floor quoted this card, and its copy goes away below
+        if own_notice and own_card in plain and own_notice in notice:
+            # A roomy opening already shows the whole card; dropping the copy only shortens it.
+            notice = notice.replace(own_notice, '', 1)
+        shown = fit_client(args.harness, (notice + text)[:limit])
+        record_usage(usage_records if shown == notice + text else [])
+        remember_notice(shown)
+        # The base render still passes the original byte guard independently.
+        print(json.dumps(response(shown + identity_block)))
     except Exception as exc:
         if (pending or deferred) and type(exc).__module__ == "sqlite3":
             # The previous index stayed locked past the hook budget: the
