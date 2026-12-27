@@ -614,6 +614,14 @@ class HookInstallerTest(unittest.TestCase):
         self.assertNotIn('160.000', json.dumps(again))
         self.assertNotIn('no receipt was written', json.dumps(again))
 
+    def test_deferred_context_fill_is_not_taken_for_a_running_sync(self):
+        self.fill_transcript()
+        self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'context'
+        context = self.lifecycle('UserPromptSubmit', 'synced', prompt='Nebula calibration owner')
+        context = context['hookSpecificOutput']['additionalContext']
+        self.assertIn('Nebula calibration owner is Synthetic Reviewer', context)
+        self.assertNotIn('still running', context)
+
     def test_claude_context_fill_compaction_discards_pending_and_rearms_threshold(self):
         transcript = self.fill_transcript()
         self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'context'

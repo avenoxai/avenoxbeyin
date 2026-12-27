@@ -2133,9 +2133,9 @@ def main(*, grant_origin=None, gate=None):
         if (fill and prompt and _defer_reminder(harness) and not is_synthetic_prompt(payload)
                 and prompt_text(payload).strip()):
             try:
-                pending = _pending_fill(state, payload)
-                reason = pending.read_text(encoding='utf-8').strip()
-                remove_file(pending, waits=())
+                waiting = _pending_fill(state, payload)  # not `pending`, which says that the sync still runs
+                reason = waiting.read_text(encoding='utf-8').strip()
+                remove_file(waiting, waits=())
                 notice += 'Reminder from the previous turn: ' + reason + '\n'
             except (OSError, UnicodeError, KeyError, TypeError, AttributeError):
                 pass
@@ -2144,9 +2144,9 @@ def main(*, grant_origin=None, gate=None):
             reminder = context_fill_reminder(payload, state, harness, event)
             if reminder and _defer_reminder(harness):
                 try:
-                    pending = _pending_fill(state, payload)
-                    pending.parent.mkdir(parents=True, exist_ok=True)
-                    write_file(pending, reminder['reason'].encode('utf-8'), durable=False, waits=())
+                    waiting = _pending_fill(state, payload)
+                    waiting.parent.mkdir(parents=True, exist_ok=True)
+                    write_file(waiting, reminder['reason'].encode('utf-8'), durable=False, waits=())
                     reminder = None
                 except OSError:
                     pass  # not kept: say it now, as without the setting
