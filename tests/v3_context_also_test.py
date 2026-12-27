@@ -3,12 +3,10 @@ import json
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
 
 from v3_package_helpers import ROOT, ScratchDirectory, install, isolated_env, run_python, snapshot
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
-import beyin_v3 as runtime
 
 
 class AlternateContextTest(unittest.TestCase):

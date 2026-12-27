@@ -11,7 +11,6 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
 
 from v3_package_helpers import inherited_env
 

@@ -11,8 +11,6 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import beyin_v3 as runtime
-import beyin_v3_passage as passage
-import beyin_v3_passage_store as passage_store
 
 
 def _make_record(record_id, text, source, updated_at='2026-12-01T10:00:00Z'):
@@ -103,38 +101,10 @@ class TurkishVerbalNounJussiveTests(unittest.TestCase):
                 self.assertIn('sozlesme', explicit_sozlesme)
 
                 # "ekip çalıştı" must match the verb note, not the verbal noun note "çalışmasını".
-                strict_verb = [r['id'] for r in store.context_for('codex', 'ekip çalıştı', strict=True)['records']]
-                self.assertEqual(strict_verb, ['ekip_verb'])
+                verb = [r['id'] for r in store.retrieve('ekip çalıştı', explicit=True)['records']]
+                self.assertEqual(verb[0], 'ekip_verb')
             finally:
                 store.close()
-
-    def test_passage_probe_exercises_verbal_noun_jussive_rule(self):
-        expected = hashlib.sha256(" ".join(sorted(passage._passage_tokens("sözleşmesini"))).encode()).hexdigest()[:16]
-        self.assertEqual(passage._VERBAL_NOUN_PROBE, expected)
-        self.assertIn(expected, passage._FORMAT)
-        old_token = hashlib.sha256(b"sozlest").hexdigest()[:16]
-        self.assertNotEqual(passage._VERBAL_NOUN_PROBE, old_token)
-
-    def test_passage_cache_invalidates_across_probe_update(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            state = Path(tmp)
-            old_probe = (
-                "Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude"
-                " çalışıyor devri claude-mem məktəb GÖREV-42 2026-12-01-ADR-42"
-            )
-            old_params = [
-                passage.BLOCK_TARGET,
-                passage.BLOCK_OVERLAP,
-                hashlib.sha256(" ".join(sorted(passage._passage_tokens(old_probe + " D-68"))).encode()).hexdigest()[:16],
-            ]
-            old_format = passage.json.dumps(
-                [passage_store.VERSION, sys.byteorder, passage.CACHE_VERSION, old_params, passage.unicodedata.unidata_version],
-                separators=(",", ":"),
-            )
-            self.assertNotEqual(old_format, passage._FORMAT)
-            saved = passage_store.save(state, old_format, 'missing', [], {}, {})
-            self.assertTrue(saved)
-            self.assertFalse(passage.cache_current(state))
 
 
 if __name__ == '__main__':

@@ -1,18 +1,12 @@
 #!/usr/bin/env python3
 """Passage-level strict context (#83): synthetic local vaults only, no network, no model."""
-from codecs import BOM_UTF8
-import hashlib
-import importlib.util
 import json
-import os
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import time
 import unicodedata
 import unittest
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
