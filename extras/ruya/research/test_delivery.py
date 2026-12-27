@@ -379,6 +379,21 @@ class Delivery(DeliveryFixture):
         self.put('previous_offer',time.time()-48*3600-1)
         self.assertTrue(self.call())
 
+    def test_new_receipt_path_is_context_not_a_decision(self):
+        import hashlib
+        header = dict(kind="receipt", event_id="sample", refs=["notes/fener-kararlari.md"])
+        path = "receipts/" + hashlib.sha256(b"sample").hexdigest() + ".md"
+        text = "---\n" + json.dumps(header, indent=2) + "\n---\n"
+        item = dict(names=["fener-kararlari"], terms=["fener"], target="Fener kontrolü")
+        def conflict(name, body):
+            changes = delivery._ruya3_changed(self.c, "new", name, text+body)
+            return delivery._ruya3_conflict(item, name, changes, False)
+        self.assertFalse(conflict(path, "Çiçek listesine bir tür eklendi."))
+        self.assertTrue(conflict(path, "Not güncellendi. Önceki karar iptal edildi."))
+        self.assertTrue(conflict(path, "Fener kontrolü değişti."))
+        self.assertTrue(conflict("receipts/other.md", "Çiçek listesine bir tür eklendi."))
+
+
     def test_rolling_receipt_index_does_not_replay_the_surviving_first_entry(self):
         path = "knowledge/v3/outcomes.md"
         top = '---\n{\n  "generated": true,\n  "kind": "receipt-index"\n}\n---\n'

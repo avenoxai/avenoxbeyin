@@ -241,7 +241,28 @@ def _ruya3_changed(c,snap,path,text):
     row=None
     if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='delivery_lines'").fetchone():
         row=c.execute('SELECT hashes FROM delivery_lines WHERE snap=? AND path=?',(snap,path)).fetchone()
-    if not row:return [(h,t,parts[i-1][1] if i else '') for i,(h,t) in enumerate(parts)]
+    if not row:
+        # A new receipt cites its sources as JSON paths. They give context
+        # to a revocation in the body but are not by themselves a decision.
+        context = ''
+        if path.startswith('receipts/') and text.startswith('---'):
+            import hashlib, json
+            lines = text.splitlines()
+            try:
+                end = lines.index('---', 1)
+                header = json.loads('\n'.join(lines[1:end]))
+                event = header['event_id']
+                refs = header['refs']
+                if (lines[0] == '---' and header.get('kind') == 'receipt'
+                        and isinstance(event, str) and isinstance(refs, list)
+                        and all(isinstance(ref, str) for ref in refs)
+                        and path == 'receipts/' + hashlib.sha256(event.encode()).hexdigest() + '.md'
+                        and json.dumps(header, ensure_ascii=False, indent=2).splitlines() == lines[1:end]):
+                    context = ' '.join(refs)
+                    parts = list(_ruya3_parts('\n'.join(lines[end+1:])))
+            except (ValueError, KeyError, TypeError, RecursionError):
+                pass
+        return [((context+' '+h).strip(), t, parts[i-1][1] if i else '') for i,(h,t) in enumerate(parts)]
     raw=row[0]
     old=[raw[i:i+16] for i in range(0,len(raw),16)]
     new=_ruya3_digests(parts,snap)
