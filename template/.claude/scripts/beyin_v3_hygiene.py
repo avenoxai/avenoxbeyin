@@ -1,32 +1,18 @@
-"""Local hygiene mechanisms ported from MrMerkus/MMS into the V3 shape.
+"""Local hygiene reports and opt-in hook signals (after MrMerkus/MMS); human lines are ASCII Turkish.
 
-Reads files and directories only: no model call, no network. Writes are limited
-to the hook path the user opted into (soru cooldown markers and the touch log)
-and to the settings file the CLI saves, all under the runtime state, never
-inside the vault. The word cap reports; it never splits or moves a file. The
-done-task sweep reports; V3 stores record identity in the runtime database by
-source path, so moving a source out from under a record would orphan its
-history, which is why there is no automatic move here (MMS kapanis.sh moves
-because its vault has no index). Human lines are ASCII Turkish, matching the
-other modules.
+No model call, no network, and nothing is written inside the vault: only cooldown markers, the touch
+log and the settings files, under the runtime state. Reports never move a note: records are keyed by
+source path, so a move would orphan their history.
 
-Opt-in per the #130 design decision: every hook signal is silent unless the
-user turns it on with `beyin.py preferences --word-cap-warning on` (and
---folder-questions, --promotion, --max-words). The choice lives in
-`<state>/hygiene.json`, machine-local like companion-limits.json and
-project-context.json, never in `.beyin-preferences.json`: an older release
-rejects unknown preference keys, so a rollback would break its doctor and
-hooks. Performance profiles do not touch it. The doctor reads, never writes.
+The choices live in `<state>/hygiene.json`, never in `.beyin-preferences.json`: an older release
+rejects unknown preference keys, so a rollback would break its doctor and hooks.
 
-Unicode care: folder and file names in a real vault are Turkish ("Arşiv",
-"Şifre", "MÜŞTERİLER"), may carry an emoji or number prefix, and can arrive
-NFD-encoded from macOS or iCloud. Names are folded (NFC, Turkish İ/ı, ASCII)
-before any word match so a rule cannot silently stop applying on a real
-folder name.
+Folder names are Turkish, may carry an emoji or number prefix and can arrive NFD-encoded from macOS or
+iCloud: fold them (NFC, Turkish İ/ı, ASCII) before any word match, or a rule silently stops applying.
 """
 import codecs
 from datetime import datetime
-from itertools import chain
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -48,7 +34,6 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
         atomic(path, data)
 from beyin_v3 import (
     SENSITIVE_WORDS as SENSITIVE_WORDS,
-    _is_closed_task,
     sensitive_fold as fold,
     sensitive_excluded,
     sensitive_source as sensitive_source,
@@ -63,75 +48,51 @@ try:
 except ImportError:  # this file alone, or an update that is not finished
     _pattern = re.compile
 
-# Companion memory files grow by design and are compacted by the
-# companion-compact protocol, so they are fully exempt from every scan here
-# (#130 decision: tam muafiyet). A personalized companion directory name comes
-# from the runtime bootstrap marker; this default matches the template.
+# Companion memory grows by design and companion-compact shortens it: exempt from every scan here.
 DEFAULT_COMPANION = '🔮 850-Companion'
 
 SETTINGS_FILE = 'hygiene.json'
 SETTINGS_DEFAULTS = {'word_cap_warning': False, 'max_words': 500, 'folder_questions': False, 'promotion': False}
 MAX_WORDS_RANGE = (10, 100000)
-# The inbox report keeps its own file: a release before it rejects unknown hygiene.json keys and
-# would read every hygiene signal as off after a rollback (same reason as project-context.json).
+# Its own file: a release before it rejects unknown hygiene.json keys and would read every signal as off.
 INBOX_SETTINGS_FILE = 'inbox-report.json'
 INBOX_DEFAULTS = {'enabled': False, 'max_items': 10, 'max_days': 7, 'folders': []}
 INBOX_RANGES = {'max_items': (1, 100000), 'max_days': (1, 3650)}
 INBOX_MAX_FOLDERS = 20
-# Without a folder list, a top-level folder is an inbox by generic product words on its folded
-# name: "📥 000-Inbox", "00_INBOX", "Gelen Kutusu", "GelenKutusu". "gelen" alone is an ordinary
-# word ("Gelen Belgeler"), so only the phrase counts. Any other layout is named by the user
-# (`--inbox-folder`); a personal folder name never enters the code.
+# Without a folder list, the folded words of a top-level name decide: "📥 000-Inbox", "GelenKutusu".
+# "gelen" alone is an ordinary word ("Gelen Belgeler"), so only the phrase counts.
 INBOX_WORDS = _pattern(r'(?:inbox|inboxes|gelenkutusu|gelenkutum)')
 INBOX_FILE_LIMIT = 5000  # notes counted per inbox folder; the report says when it stopped early
 
-# Machine views and archives grow without being read into context, so they are
-# exempt from the word cap. Mirrors the MMS muafiyet list.
+# Machine views and archives grow without being read into context: exempt from the word cap.
 CAP_EXCLUDED_DIRS = {'daily', 'knowledge', 'receipts', 'raw', 'tasks'}
 ARCHIVE_WORDS = _pattern(r'(?:arsiv|archive|archives|arsivler)')
 SKILL_OR_INDEX = _pattern(r'(?i)(skill\.md|index\.md|indeks\.md)$')
-# Generated, template, archive or code-adjacent folders never carry residence
-# notes; matched against the folded words of a top-level name, so "📋 Templates"
-# and "📦 900-Archive" are skipped too. Generic product names only: a personal
-# vault layout never enters the code (#130 decision); kasa-class names are
-# covered by sensitive_excluded().
+# Matched against the folded words of a top-level name, so "📋 Templates" and "📦 900-Archive" are
+# skipped too. Generic product names only: a personal vault layout never enters the code.
 SORU_SKIP_DIRS = _pattern(r'(?:daily|knowledge|receipts|tasks|notes|nodes|node_modules|raw|tmp|out|output|bin|'
                             r'log|logs|scripts|tests|docs|templates?|sablon|sablonlar|attachments?|ekler|'
                             r'inbox|archives?|arsiv|arsivler)')
-# Kasa-class folders: personal or financial content that must never reach the
-# session context through the hygiene channels. The MMS vault answered this with
-# a dedicated 🔐 kasa/ folder its loader never opens; a V3 vault has no such
-# folder, so the same guarantee is enforced by name and by finding: any folder,
-# at any depth as in sync, whose name carries one of these words is skipped by the
-# signals here. boundary() names the top-level ones; doctor counts the deeper ones, whose path can tell too much.
-#
-# Matching is word-based on a folded name, not an anchored regex over the raw
-# name: real folders are "🔐 Kasa", "410-Şifreler", "MÜŞTERİLER" or arrive NFD
-# from macOS/iCloud, and none of those matched `^(şifre|...)$`. Python's
-# re.IGNORECASE does not fold Turkish İ/ı either, so the name is folded first.
-# Archives are not kasa-class: they are quiet by design, not private, and the
-# template ships "📦 900-Archive".
+# Kasa-class folders (sensitive_excluded) hold personal or financial content that must never reach the
+# session context through these channels: skipped at any depth, as in sync. boundary() names the
+# top-level ones; doctor only counts the deeper ones, whose path can tell too much.
 
 # Directories a walk must never descend into: they are code, not notes.
 CODE_DIRS = {'node_modules', 'venv', '.venv', '__pycache__'}
 WALK_LIMIT = 20000  # directories; a doctor report must stay bounded on any vault
 SHALLOW_LIMIT = 2000  # direct children stat'ed per folder on the SessionStart path
 DEFAULT_CAP = 500
-# Handoff files outside the companion (e.g. projects/<proje>/Threads.md): over the cap they get
-# archive advice instead of split advice (#707). Companion copies stay exempt from the cap.
+# Outside the companion (projects/<proje>/Threads.md) they get archive advice instead of split advice.
 HANDOFF_NAMES = {'threads.md', 'last-session.md'}  # casefolded: Threads.MD is the same handoff file
 FRONT = _pattern(r'\A---\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)', re.S)
 FRONT_LIMIT = 1024 * 1024  # characters; a header that has not closed by here is not read further
 # Codex reports apply_patch edits as tool_input.command; the file names are in the patch headers.
 PATCH_PATHS = _pattern(r'(?m)^\*\*\* (?:Add File|Update File|Move to): (.+?)\s*$')
-# A folder or file name shown in a hook notice is not text the user wrote: a shared vault, a
-# synced device or an extracted archive can carry a line break in it (macOS and Linux allow one),
-# which would start a new, label-shaped line in the agent's context. json.dumps escapes the
-# quote, the backslash and the ASCII controls; this class adds what it leaves as is: the C1
-# controls (NEL among them), the Unicode line and paragraph separators, bidirectional controls,
-# lone surrogates and the invisible format characters that can hide text (soft hyphen, zero-width
-# space, word joiner, BOM, tag characters). str.splitlines() then finds no break inside a shown
-# name. ZWJ and ZWNJ stay as they are: emoji and some scripts need them.
+# A name shown in a hook notice may come from a shared vault or an archive: a line break in it would
+# start a new, label-shaped line in the agent's context. json.dumps escapes the quote, the backslash
+# and the ASCII controls; this class adds the C1 controls, line and paragraph separators, bidirectional
+# controls, lone surrogates and invisible characters that can hide text. ZWJ and ZWNJ stay: emoji and
+# some scripts need them.
 DISPLAY_NAME_LIMIT = 160
 _DISPLAY_ESCAPE = _pattern(r'[\x7f-\x9f\xad\u061c\u180e\u200b\u200e\u200f\u2028\u2029\u202a-\u202e'
                              r'\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\ud800-\udfff\U000e0000-\U000e007f]')
@@ -155,16 +116,12 @@ def _escape_code_point(match):
     return '\\u%04x' % code if code <= 0xFFFF else '\\U%08x' % code
 
 
-
-
 def _name_words(name):
     return re.findall(r'[^\W\d_]+', fold(name))
 
 
 def _nfc(name):
     return unicodedata.normalize('NFC', str(name))
-
-
 
 
 def _archive(name):
@@ -234,16 +191,12 @@ def _save_checked(path, read, check, changes):
         raise ValueError(path.name + ' in the runtime state is invalid; fix or remove it first')
     result = check(dict(current, **changes))
     path.parent.mkdir(parents=True, exist_ok=True)
-    write_file(path, _settings_bytes(result))
+    write_file(path, (json.dumps(dict(schema=1, **result), ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
     return result
 
 
 def read_inbox_settings(state):
     return _read_checked(Path(state) / INBOX_SETTINGS_FILE, INBOX_DEFAULTS, check_inbox_settings)
-
-
-def _settings_bytes(result):
-    return (json.dumps(dict(schema=1, **result), ensure_ascii=False, indent=2) + '\n').encode('utf-8')
 
 
 def save_inbox_settings(state, changes):
@@ -262,32 +215,25 @@ def save_settings(state, changes):
 def _index_excluded(state, vault):
     """Predicate for directory names the user keeps out of the index (state/index.json, index-root.json).
 
-    Such a tree is not the user's notes, so the word cap leaves it alone like a code folder.
-    Without a state, a list or a valid file nothing is skipped, as before the setting existed.
+    Without a state, a list or a valid file nothing is skipped.
     """
-    if state is None:
-        return lambda name, top=False: False
-    try:
-        directory = str(Path(__file__).resolve().parent)
-        if directory not in sys.path:  # loaded by file path: keep the adjacent module importable
-            sys.path.insert(0, directory)
-        from beyin_v3_index import dir_key, exclusions, root_keys
-        keys, report = exclusions(state, vault)
-        rkeys = root_keys(report)
-    except Exception:  # a report or a hook signal never fails on this setting
-        keys, rkeys = frozenset(), frozenset()
-    if not keys and not rkeys:
-        return lambda name, top=False: False
-    return lambda name, top=False: dir_key(name) in keys or (top and dir_key(name) in rkeys)
+    if state is not None:
+        try:
+            from beyin_v3_index import dir_key, exclusions, root_keys
+            keys, report = exclusions(state, vault)
+            rkeys = root_keys(report)
+            if keys or rkeys:
+                return lambda name, top=False: dir_key(name) in keys or (top and dir_key(name) in rkeys)
+        except Exception:  # a report or a hook signal never fails on this setting
+            pass
+    return lambda name, top=False: False
 
 
 def companion_names(vault, state=None):
     """Top-level folder names (NFC) that hold companion memory and stay fully exempt.
 
-    The runtime companion-bootstrap marker names the directory. Without a marker
-    (no state, or bootstrap not run yet) the template default and the same
-    name rule the companion bootstrap uses (a top-level name ending in
-    'companion' or 'echo') keep a personalized folder exempt anyway.
+    The companion-bootstrap marker names the directory; without one, the template default and the name
+    rule of the bootstrap (ending in 'companion' or 'echo') count.
     """
     from beyin_v3_companion import enabled
     if not enabled(vault):
@@ -312,14 +258,14 @@ def _words(text):
     return len(FRONT.sub('', text.lstrip('\ufeff'), count=1).split())
 
 
-def _front_header(text):
+def _front_lines(text):
+    """The lines between the --- marks; None without a closed frontmatter block."""
     lines = text.splitlines()
-    if not lines or lines[0].lstrip('\ufeff').strip() != '---':
-        return None, []
-    end = next((index for index in range(1, len(lines)) if lines[index].strip() == '---'), None)
-    if end is None:
-        return None, []
-    return '\n'.join(lines[1:end]).strip(), lines[1:end]
+    if lines and lines[0].lstrip('\ufeff').strip() == '---':
+        for end in range(1, len(lines)):
+            if lines[end].strip() == '---':
+                return lines[1:end]
+    return None
 
 
 def read_head(path, encoding='utf-8-sig', size=4096):
@@ -330,8 +276,8 @@ def read_head(path, encoding='utf-8-sig', size=4096):
     """
     with path.open(encoding=encoding, errors='replace') as handle:
         head = handle.read(size)
-        if (head.splitlines() or [''])[0].lstrip('\ufeff').strip().startswith('---'):  # as _front_header reads it
-            while _front_header(head)[0] is None and len(head) < FRONT_LIMIT:
+        if (head.splitlines() or [''])[0].lstrip('\ufeff').strip().startswith('---'):  # as _front_lines reads it
+            while _front_lines(head) is None and len(head) < FRONT_LIMIT:
                 chunk = handle.read(len(head))  # doubling keeps the repeated header check linear
                 if not chunk:
                     return head
@@ -342,14 +288,12 @@ def read_head(path, encoding='utf-8-sig', size=4096):
 
 def _front_values(text, keys):
     """Folded frontmatter string values for keys, from JSON (what V3 writes) or flat YAML."""
-    header, lines = _front_header(text)
-    if header is None:
-        return {}
+    lines = _front_lines(text) or []
+    header = '\n'.join(lines).strip()
     if header.startswith('{'):
         try:
             data = json.loads(header)
-        except (ValueError, RecursionError):
-            # One pathologically nested header must not take the whole report down.
+        except (ValueError, RecursionError):  # nested too deep: must not take the whole report down
             return {}
         return {key: fold(data[key]).strip() for key in keys if isinstance(data, dict) and isinstance(data.get(key), str)}
     found = {}
@@ -370,8 +314,7 @@ def untitled(stem):
 def flat_front_value(value):
     """A one-line YAML value as text, read as sync reads it; None when sync would reject it.
 
-    `title: C# notes` keeps its `#` (a comment needs whitespace before it) and a quoted value
-    may hold the other quote, so triage and hygiene see the value the index stores.
+    `title: C# notes` keeps its `#`: a comment needs whitespace before it.
     """
     from beyin_v3_sync import _parse_yaml_value
     if not value.strip():
@@ -386,17 +329,6 @@ def flat_front_value(value):
         return None
     # Numbers and booleans keep their written text: `trusted: false` stays 'false'.
     return re.split(r'(?:^|\s)#', value, maxsplit=1)[0].strip()
-
-
-def _front_status(text):
-    """The frontmatter status, folded, from JSON (what V3 writes) or flat YAML frontmatter; else None."""
-    from beyin_v3 import _status_word
-    from beyin_v3_sync import parse
-    try:
-        front, _ = parse(text)
-    except (TypeError, ValueError, RecursionError):
-        return None
-    return _status_word(dict(front, kind='task'))
 
 
 def private_note(text):
@@ -419,34 +351,29 @@ def _archived_body(text):
     return values.get('type') == 'gecmis' or bool(words & (RETIRED_STATUSES | CLOSED_TASK_STATUSES))
 
 
-def _excluded(relative, companions=frozenset()):
-    parts = _nfc(relative).replace('\\', '/').split('/')
-    return (any(part in CAP_EXCLUDED_DIRS or part in companions or _archive(part) or
+def _excluded(relative, companions):
+    *folders, name = _nfc(relative).replace('\\', '/').split('/')
+    return (not name.lower().endswith('.md') or name.startswith('.') or name in companions or
+            SKILL_OR_INDEX.search(name) or
+            any(part in CAP_EXCLUDED_DIRS or part in companions or _archive(part) or
                 SKILL_OR_INDEX.search(part) or part in CODE_DIRS or part.startswith('.') or
-                sensitive_excluded(part) for part in parts[:-1]) or
-            parts[-1] in companions or SKILL_OR_INDEX.search(parts[-1]) or not parts[-1].lower().endswith('.md') or
-            parts[-1].startswith('.'))
+                sensitive_excluded(part) for part in folders))
 
 
-def _shallow_newest(folder, cutoff=None):
+def _shallow_newest(folder, cutoff):
     """Newest mtime among the folder itself and its direct children; 0 when unreadable.
 
-    Deliberately shallow (#130 decision): no rglob on the SessionStart path. A
-    deep tree that only gained a nested file keeps the folder quiet here; the
-    cooldown marker bounds how often that can turn into a question. Stops as
-    soon as one entry is newer than the cutoff and never stats more than
-    SHALLOW_LIMIT children, so a huge attachment folder cannot stall a hook.
+    Deliberately shallow, for the SessionStart path: no rglob, stops at the first entry newer than the
+    cutoff and after SHALLOW_LIMIT children, so a huge attachment folder cannot stall a hook.
     """
     try:
         newest = folder.stat().st_mtime
-        if cutoff is not None and newest > cutoff:
+        if newest > cutoff:
             return newest
         with os.scandir(folder) as entries:
-            for index, entry in enumerate(entries):
-                if index >= SHALLOW_LIMIT:
-                    break
+            for entry in islice(entries, SHALLOW_LIMIT):
                 newest = max(newest, entry.stat(follow_symlinks=False).st_mtime)
-                if cutoff is not None and newest > cutoff:
+                if newest > cutoff:
                     break
     except OSError:
         return 0
@@ -456,8 +383,7 @@ def _shallow_newest(folder, cutoff=None):
 def edited_paths(payload, limit=5, include_deleted=False):
     """Vault candidates from one PostToolUse payload: Claude file_path/path, Codex apply_patch headers.
 
-    Codex reports apply_patch as tool_input.command with the patch text; its file
-    headers are relative to the session cwd. At most `limit` paths when bounded, in order.
+    The patch headers are relative to the session cwd. At most `limit` paths when bounded, in order.
     Deleted paths are opt-in: they prove an edit, but not a surviving knowledge note.
     """
     tool_input = payload.get('tool_input')
@@ -471,17 +397,9 @@ def edited_paths(payload, limit=5, include_deleted=False):
         if include_deleted:
             found += re.findall(r'(?m)^\*\*\* Delete File: (.+?)\s*$', command)
     cwd = payload.get('cwd')
-    base = Path(cwd) if isinstance(cwd, str) and cwd.strip() and Path(cwd).is_absolute() else None
-    paths = []
-    for value in found:
-        path = Path(value.strip())
-        if not path.is_absolute():
-            if base is None:
-                continue
-            path = base / path
-        if path not in paths:
-            paths.append(path)
-    return paths[:limit] if limit is not None else paths
+    base = Path(cwd) if isinstance(cwd, str) and Path(cwd).is_absolute() else Path()
+    paths = [base / value.strip() for value in found]  # an absolute value stays as it is
+    return list(dict.fromkeys(path for path in paths if path.is_absolute()))[:limit]
 
 
 def _vault_relative(vault, path):
@@ -492,12 +410,9 @@ def _vault_relative(vault, path):
 
 
 def file_over_cap(vault, path, cap=DEFAULT_CAP, state=None):
-    """(words, over) for one Markdown file, or None when this file is not measured.
-
-    Symlinks are refused: a vault link has no body of its own to cap.
-    """
+    """(words, over) for one Markdown file, or None when this file is not measured."""
     path = Path(path)
-    if path.is_symlink() or path.suffix.lower() != '.md':
+    if path.is_symlink() or path.suffix.lower() != '.md':  # a link has no body of its own to cap
         return None
     relative = _vault_relative(vault, path)
     from beyin_v3_companion import enabled
@@ -528,9 +443,8 @@ def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
     skip_handoffs = not enabled(vault)
     companions = companion_names(vault, state)
     skipped = _index_excluded(state, vault)
-    over, private, checked, visited, truncated = [], 0, 0, 0, False
-    for directory, folders, files in os.walk(vault):
-        visited += 1
+    over, private, checked, truncated = [], 0, 0, False
+    for visited, (directory, folders, files) in enumerate(os.walk(vault), 1):
         if visited > WALK_LIMIT:
             truncated = True
             break
@@ -542,13 +456,10 @@ def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
                       and name not in CODE_DIRS and _nfc(name) not in companions and not _archive(name)
                       and not sensitive_excluded(name) and not skipped(name, top=top)]
         for name in files:
-            if SKILL_OR_INDEX.search(name) or not name.lower().endswith('.md') or name.startswith('.'):
-                continue
             path = Path(directory) / name
-            if path.is_symlink():
-                continue
             relative = path.relative_to(vault).as_posix()
-            if (skip_handoffs and name.casefold() in HANDOFF_NAMES) or _excluded(relative, companions):
+            if ((skip_handoffs and name.casefold() in HANDOFF_NAMES) or _excluded(relative, companions) or
+                    path.is_symlink()):
                 continue
             try:
                 text = note_text(path.read_bytes())
@@ -568,14 +479,9 @@ def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
 
 
 def hook_cap_warning(vault, payload, cap=DEFAULT_CAP, harness=None, state=None):
-    """PostToolUse warning lines for the just-written notes that cross the cap.
+    """PostToolUse warning lines for the just-written notes that cross the cap: a signal, not an action.
 
-    Opt-in: the caller only invokes this when word_cap_warning is on.
-    Harness gate (#130 decision): Claude/Codex receive additionalContext;
-    Pi appends it to the editor result, preserving structured output;
-    Antigravity queues it for the next PreInvocation because PostToolUse
-    answers {}. Other harnesses stay silent until their adapter behavior is proven.
-    A split signal, not a split action - the wording is MMS's on purpose.
+    Only for harnesses whose adapter is proven to deliver it; the others stay silent.
     """
     if harness is not None and harness not in ('claude', 'codex', 'pi', 'antigravity'):
         return ''
@@ -583,18 +489,16 @@ def hook_cap_warning(vault, payload, cap=DEFAULT_CAP, harness=None, state=None):
         return ''
     lines = []
     for path in edited_paths(payload):
-        measured = file_over_cap(vault, path, cap, state=state)
-        if not measured or not measured[1]:
+        words, over = file_over_cap(vault, path, cap, state=state) or (0, False)
+        if not over:
             continue
-        words = measured[0]
         relative = _vault_relative(vault, path) or str(path)
         if Path(relative).name.casefold() in HANDOFF_NAMES:
-            # A handoff file (project Threads.md) grows by closed topics, not by a second subject (#707).
+            # A handoff file (project Threads.md) grows by closed topics, not by a second subject.
             lines.append('Buyuk devir dosyasi: %s %d kelime - %d kelime tavan uzerinde. Bolme: kapanan ve '
                          'eski bolumleri ayni klasordeki Arsiv/ altina kelimesi kelimesine tasi, acik konular '
                          'yerinde kalsin.\n' % (display_name(relative), words, words - cap))
             continue
-        # Tailor advice by file type
         advice = ('dosya tek soruyu cevapliyorsa birak; birden fazla soruyu cevapliyorsa '
                   'alt dosyaya bol ve notlar arasina [[wikilink]] ile bagla.')
         rel_lower = relative.lower()
@@ -611,30 +515,29 @@ def hook_cap_warning(vault, payload, cap=DEFAULT_CAP, harness=None, state=None):
     return ''.join(lines)
 
 
+def _user_folders(vault, companions):
+    """Names of the top-level folders a report here may show; none when the vault cannot be listed."""
+    try:
+        return sorted(entry.name for entry in vault.iterdir()
+                      if entry.is_dir() and not entry.is_symlink() and not _skip_top_folder(entry.name, companions))
+    except OSError:
+        return []
+
+
 def folder_questions(vault, state, cooldown_days=14, limit=3):
     """Questions for top-level user folders that stayed empty or silent.
 
-    Mirrors MMS soru-sirasi, with the #130 budget decision: only the folder's
-    own mtime and its direct children are read, no rglob and no deep tree walk.
-    A per-folder marker under the runtime state keeps one ask per quiet
-    period; it is removed when the folder warms. Hook path only: this writes
-    markers, so the doctor must never call it. Companion, kasa-class, archive,
-    template and system folders are never asked about.
+    A per-folder marker under the runtime state keeps one ask per quiet period; it is removed when the
+    folder warms. Hook path only: this writes markers, so the doctor must never call it.
     """
     vault = Path(vault).resolve()
     state = Path(state).resolve()
     if state == vault or vault in state.parents:
         return []
-    companions = companion_names(vault, state)
     now = time.time()
     cutoff = now - cooldown_days * 86400
     questions = []
-    try:
-        roots = sorted(entry.name for entry in vault.iterdir()
-                       if entry.is_dir() and not entry.is_symlink() and not _skip_top_folder(entry.name, companions))
-    except OSError:
-        return []
-    for name in roots:
+    for name in _user_folders(vault, companion_names(vault, state)):
         folder = vault / name
         newest = _shallow_newest(folder, cutoff)
         stamp = state / 'soruldu' / (name + '.stamp')
@@ -645,13 +548,11 @@ def folder_questions(vault, state, cooldown_days=14, limit=3):
                 except OSError:
                     pass
             continue
-        if stamp.exists():
-            continue  # already asked in this quiet period; silence until the folder warms
         try:
             stamp.parent.mkdir(parents=True, exist_ok=True)
-            stamp.touch()
+            stamp.touch(exist_ok=False)
         except OSError:
-            continue
+            continue  # already asked in this quiet period: silence until the folder warms
         try:
             with os.scandir(folder) as entries:
                 empty = next(entries, None) is None
@@ -667,13 +568,9 @@ def folder_questions(vault, state, cooldown_days=14, limit=3):
 
 
 def touch_log(state, vault, payload):
-    """Append touched-path lines for the promotion report; bounded single file.
+    """Append touched-path lines for the promotion report; about 2000 lines, then the oldest half goes.
 
-    Opt-in (promotion): the hook only calls this when the user turned the terfi
-    report on. PostToolUse only, paths inside the vault (Claude file_path or
-    Codex apply_patch headers). Companion, kasa-class, archive and machine
-    folders are never logged. About 2000 lines: the oldest half is dropped
-    atomically once the file grows past the bound.
+    Companion, kasa-class, archive and machine folders are never logged.
     """
     if payload.get('hook_event_name') != 'PostToolUse':
         return
@@ -702,12 +599,7 @@ def touch_log(state, vault, payload):
 
 
 def promotion(vault, state, days=30, limit=8):
-    """Hot and cold top-level usage report from the touch log, MMS terfi-like.
-
-    Reads only: hot = most appended folders, cold = user folders with no touch
-    in the window (shallow mtimes, same budget and skip rules as
-    folder_questions). The move decision stays with the user, exactly like MMS.
-    """
+    """Reads only: hot = most touched folders, cold = user folders with no touch in the window."""
     vault, state = Path(vault).resolve(), Path(state).resolve()
     companions = companion_names(vault, state)
     now = time.time()
@@ -726,19 +618,11 @@ def promotion(vault, state, days=30, limit=8):
         except (OSError, ValueError):
             pass
     hot = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:limit]
-    touched = set(counts)
     cold = []
-    try:
-        for entry in sorted(vault.iterdir()):
-            if not entry.is_dir() or entry.is_symlink() or _skip_top_folder(entry.name, companions):
-                continue
-            if entry.name in touched:
-                continue
-            newest = _shallow_newest(entry, cutoff)
-            if newest and newest < cutoff:
-                cold.append({'folder': entry.name, 'days_quiet': int((now - newest) // 86400)})
-    except OSError:
-        pass
+    for name in _user_folders(vault, companions):
+        newest = 0 if name in counts else _shallow_newest(vault / name, cutoff)
+        if newest and newest < cutoff:
+            cold.append({'folder': name, 'days_quiet': int((now - newest) // 86400)})
     cold.sort(key=lambda entry: (-entry['days_quiet'], entry['folder']))
     return {'window_days': days, 'hot': [{'folder': name, 'touches': count} for name, count in hot],
             'cold': cold[:limit], 'truncated': len(cold) > limit}
@@ -751,11 +635,9 @@ def _only_entry_bytecode(cache):
         if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_reparse_tag', 0):
             return False
         with os.scandir(cache) as entries:
-            first = next(entries, None)
-            if first is None:
-                return False
-            return all(re.fullmatch(r'beyin\.cpython-[0-9]+(?:\.opt-[A-Za-z0-9]+)?\.pyc', entry.name)
-                       and entry.is_file(follow_symlinks=False) for entry in chain((first,), entries))
+            found = [re.fullmatch(r'beyin\.cpython-[0-9]+(?:\.opt-[A-Za-z0-9]+)?\.pyc', entry.name)
+                     and entry.is_file(follow_symlinks=False) for entry in entries]
+        return bool(found) and all(found)
     except OSError:
         return False
 
@@ -770,41 +652,33 @@ def _differs(first, second):
 
 
 def boundary(vault):
-    """Repository and vault-root boundary checks; information for the doctor.
+    """Code, second repositories, Obsidian roots and leftovers where they do not belong; for the doctor.
 
-    The MMS denetci guards four invariants here: one code root inside the vault
-    (node_modules / venv), one nested second repo, an Obsidian index above or
-    below the root, and privacy-facing leftovers. Each check reads only paths; two notes named
-    `Adsız` and `Adsız 2` are compared as well.
-    The kasa check reports the sensitive folders the hygiene scans already
-    exclude, naming the active guarantee instead of leaving it implicit.
+    Reads only paths, except that notes named `Adsız` and `Adsız 2` are compared. The kasa check names
+    the sensitive folders the scans already exclude.
     """
     vault = Path(vault).resolve()
-    report = {'status': 'ok', 'findings': [], 'sensitive_excluded': [], 'code_dirs': [],
-              'nested_repositories': [], 'backup_artifacts': [], 'walk_truncated': False}
     top = sorted(vault.iterdir(), key=lambda entry: entry.name)
     kasa = [entry.name for entry in top
             if entry.is_dir() and not entry.is_symlink() and not entry.name.startswith('.')
             and sensitive_excluded(entry.name)]
+    code, nested, leftovers = [], [], []
+    report = {'status': 'ok', 'findings': [], 'sensitive_excluded': kasa, 'code_dirs': code,
+              'nested_repositories': nested, 'backup_artifacts': leftovers, 'walk_truncated': False}
     if kasa:
-        report['sensitive_excluded'] = kasa
         report['findings'].append('kasa_excluded: ' + ', '.join(kasa) +
                                   '; sync and automatic context skip these folders. Use'
                                   ' visibility: private for additional protection when moving notes.')
-    parent = vault.parent
-    if (parent / '.obsidian').is_dir():
+    if (vault.parent / '.obsidian').is_dir():
         report['findings'].append('parent_obsidian_index: parent directory also holds a .obsidian vault root; '
                                   'Obsidian could open the parent and treat this folder as a subfolder.')
     if not (vault / '.obsidian').is_dir():
         report['findings'].append('no_root_obsidian: vault root has no .obsidian; open this exact folder in Obsidian, '
                                   'not a parent.')
-    nested, code, visited = [], [], 0
-    for directory, folders, files in os.walk(vault):
-        visited += 1
+    for visited, (directory, folders, files) in enumerate(os.walk(vault), 1):
         relative_dir = Path(directory).relative_to(vault).as_posix()
         if visited > WALK_LIMIT:
             report['walk_truncated'] = True
-            folders[:] = []
             break
         if relative_dir != '.' and ('.git' in folders or '.git' in files):
             # A .git file is a worktree or submodule link: still a second repository here.
@@ -812,27 +686,22 @@ def boundary(vault):
             nested.append(relative_dir)
             folders[:] = []
             continue
-        for name in folders:
-            relative = name if relative_dir == '.' else relative_dir + '/' + name
-            if name in CODE_DIRS:
-                if (relative_dir == '.' and name == '__pycache__' and 'beyin.py' in files
-                        and _only_entry_bytecode(vault / name)):
-                    continue
-                code.append(relative)
-        # Never descend into hidden folders or code trees: they are the finding, and a
-        # node_modules walk would cost the doctor its latency on exactly the vault it warns about.
+        for name in CODE_DIRS.intersection(folders):
+            if not (relative_dir == '.' and name == '__pycache__' and 'beyin.py' in files
+                    and _only_entry_bytecode(vault / name)):
+                code.append(name if relative_dir == '.' else relative_dir + '/' + name)
+        # A code tree is the finding itself: walking a node_modules would only cost the doctor time.
         folders[:] = [name for name in folders if not name.startswith('.') and name not in CODE_DIRS
                       and relative_dir.count('/') < 6]
+    code.sort()
+    nested.sort()
     if code:
-        report['code_dirs'] = sorted(code)
-        report['findings'].append('code_inside_vault: ' + ', '.join(report['code_dirs'][:5]) +
+        report['findings'].append('code_inside_vault: ' + ', '.join(code[:5]) +
                                   '; keep the code repo outside the memory vault.')
     if nested:
-        report['nested_repositories'] = sorted(nested)
-        report['findings'].append('nested_git_repository: ' + ', '.join(report['nested_repositories'][:3]) +
+        report['findings'].append('nested_git_repository: ' + ', '.join(nested[:3]) +
                                   '; a subfolder is its own git repository inside the vault.')
     names = {entry.name for entry in top}
-    leftovers = []
     for entry in top:
         if not entry.is_file() or entry.is_symlink():
             continue
@@ -843,7 +712,6 @@ def boundary(vault):
                 copy and copy[1] + copy[2] in names and not (untitled(copy[1]) and _differs(entry, vault / (copy[1] + copy[2])))):
             leftovers.append(entry.name)
     if leftovers:
-        report['backup_artifacts'] = leftovers
         report['findings'].append('backup_artifacts: ' + ', '.join(leftovers[:5]) +
                                   '; duplicate editor or sync copies may carry a private copy.')
     if report['findings']:
@@ -852,8 +720,6 @@ def boundary(vault):
 
 
 def _windows_turkish(error):
-    if not isinstance(error, UnicodeDecodeError):
-        raise error
     text = error.object[error.start:error.end].decode('cp1254', 'replace')
     # Only a Turkish letter or a no-break space is read; any other stray byte must not become part of the word beside it.
     return ''.join(char if char in 'çğıöşüÇĞİÖŞÜ\xa0' else '\ufffd' for char in text), error.end
@@ -873,18 +739,12 @@ def note_text(raw):
 
 
 def closed_tasks(vault, days=30, limit=20, now=None):
-    """Closed work that no longer belongs at the top level - a report, not a move.
+    """Tasks under tasks/ whose frontmatter says closed and whose file is `days` old; the oldest first.
 
-    Scans task sources under tasks/ for a done/cancelled (or kapandi) frontmatter
-    status, older than the number of days by file mtime (metadata carries
-    updated_at only when the writer set it, so mtime is the independent bound).
-    The status is read from the frontmatter only: V3 itself writes JSON
-    frontmatter (`"status": "done"`), Obsidian writes flat YAML, and a body line
-    that happens to start with "status: done" is not a task status. V3 keeps
-    source paths in the runtime database; a kapanis move would sever every
-    receipt ref and revision history, so nothing here moves or writes a file.
-    Lists the oldest first; a private task is counted (`closed_private_count`), never named.
+    A report, not a move. A private task is counted (`closed_private_count`), never named.
     """
+    from beyin_v3 import CLOSED_TASK_STATUSES, _status_word
+    from beyin_v3_sync import parse
     vault = Path(vault).resolve()
     now = time.time() if now is None else now
     cutoff = now - days * 86400
@@ -903,9 +763,10 @@ def closed_tasks(vault, days=30, limit=20, now=None):
                 if modified > cutoff:
                     continue
                 text = note_text(path.read_bytes())
-            except (OSError, ValueError):
+                front, _ = parse(text)
+            except (OSError, TypeError, ValueError, RecursionError):
                 continue
-            if not _is_closed_task({'kind': 'task', 'status': _front_status(text)}):
+            if _status_word(dict(front, kind='task')) not in CLOSED_TASK_STATUSES:
                 continue
             if private_note(text):
                 private += 1
@@ -926,14 +787,10 @@ def _inbox_folder(name, configured):
 
 
 def _capture_time(path):
-    """When a note was captured: a valid frontmatter `created` date, else the file mtime; None for a
-    processed yakala card (`tur: yakala`, `durum: islendi`), or index note (`type: index` / `Inbox.md`),
-    which no longer waits (#469).
+    """When a note was captured: its own `created` date, which survives a clone or a restore, else the
+    file mtime. None for a processed yakala card or an index note, which no longer wait.
 
-    A clone, a sync client or a restore rewrites mtimes, so a week-old capture would read as new;
-    the note's own date survives that. A missing or malformed date falls back to the mtime.
-    A read error propagates to the folder report: without metadata, even whether a card
-    is still pending is unknown and must not be guessed from its mtime.
+    A read error propagates to the folder report: whether the card still waits is then unknown.
     """
     if fold(path.stem) in ('inbox', 'index', 'gelenkutusu'):
         return None
@@ -942,7 +799,7 @@ def _capture_time(path):
     if values.get('type') == 'index' or values.get('kind') == 'index' or values.get('tur') == 'indeks':
         return None
     if values.get('tur') == 'yakala' and values.get('durum') == 'islendi':
-        return None  # a capture card the agent already processed is no longer waiting
+        return None
     created = values.get('created') or (values.get('yakalandi', '') if values.get('tur') == 'yakala' else '')
     match = re.match(r'(\d{4})-(\d{2})-(\d{2})', iso_date_text(created) or '')  # 01.11.2026 too, as sync reads it
     if not match:
@@ -956,13 +813,9 @@ def _capture_time(path):
 def inbox_report(vault, state=None, max_items=10, max_days=7, now=None, folders=None, *, include_note=None):
     """How much capture is waiting in top-level inbox folders - a report, not a processing run.
 
-    `folders` (the user's list, compared NFC and Turkish-case folded) names the inbox folders;
-    without it a top-level folder is an inbox by the generic words in INBOX_WORDS ("📥 000-Inbox",
-    "00_INBOX", "Gelen Kutusu"). Counts the Markdown notes under it (dot folders and symlinks
-    skipped) and the age of the oldest by its frontmatter `created` date, else its file mtime.
-    A folder over either threshold is marked `attention`; nothing is moved, classified or handed
-    to an agent. A folder that could not be read, or a named folder that is missing, is listed
-    with an error, never reported as empty.
+    `folders` is the user's list; without it the generic words in INBOX_WORDS decide. A folder over
+    either threshold is marked `attention`. One that could not be read, or a named one that is
+    missing, is listed with an error, never reported as empty.
     """
     vault = Path(vault).resolve()
     now = time.time() if now is None else now
@@ -981,21 +834,19 @@ def inbox_report(vault, state=None, max_items=10, max_days=7, now=None, folders=
                 sensitive_excluded(name) or not _inbox_folder(name, configured)):
             continue
         found.add(fold(name))
-        count, oldest, partial, error = 0, None, False, None
+        captured, partial, error = [], False, None
 
         def unreadable(exc):
             nonlocal error
             error = error or type(exc).__name__
 
         for directory, subfolders, files in os.walk(entry, onerror=unreadable):
-            subfolders[:] = sorted(sub for sub in subfolders
-                                   if not sub.startswith('.') and not (Path(directory) / sub).is_symlink()
-                                   and not sensitive_excluded(sub))
+            subfolders[:] = sorted(sub for sub in subfolders if not sub.startswith('.') and not sensitive_excluded(sub))  # walk follows no link
             for file in sorted(files):
                 path = Path(directory) / file
                 if not file.lower().endswith('.md') or file.startswith('.') or path.is_symlink():
                     continue
-                if count >= INBOX_FILE_LIMIT:
+                if len(captured) >= INBOX_FILE_LIMIT:
                     partial = True
                     break
                 try:
@@ -1005,15 +856,13 @@ def inbox_report(vault, state=None, max_items=10, max_days=7, now=None, folders=
                 except OSError as exc:
                     unreadable(exc)
                     continue
-                if modified is None:
-                    continue
-                count += 1
-                oldest = modified if oldest is None else min(oldest, modified)
+                if modified is not None:
+                    captured.append(modified)
             if partial:
                 break
-        oldest_days = None if oldest is None else max(0, int((now - oldest) // 86400))
-        row = {'folder': name, 'notes': count, 'oldest_days': oldest_days,
-               'attention': count >= max_items or (oldest_days is not None and oldest_days >= max_days)}
+        oldest_days = max(0, int((now - min(captured)) // 86400)) if captured else None
+        row = {'folder': name, 'notes': len(captured), 'oldest_days': oldest_days,
+               'attention': len(captured) >= max_items or (oldest_days is not None and oldest_days >= max_days)}
         if partial:
             row['truncated'] = True
         if error:
