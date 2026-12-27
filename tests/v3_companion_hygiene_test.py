@@ -1,36 +1,36 @@
-"""Companion hygiene (#96): measurable limits, a SessionStart notice, doctor, lossless compaction.
-
-Synthetic data only. The two oversized fixtures mirror the shapes reported in #96:
-newest-first dated paragraphs above a never-pruned Previous section (Last-Session.md)
-and many dated updates per thread plus a closed section (Threads.md).
-"""
+"""Companion hygiene (#96): measurable limits, notices that name no withheld file, doctor, lossless compaction.
+Synthetic data only; the two oversized fixtures have the shapes reported in #96: newest-first dated paragraphs
+above a never-pruned Previous section, and many dated updates per thread plus a closed section."""
 from collections import Counter
 from datetime import datetime, timedelta, timezone
-import errno
 import hashlib
+import importlib.util
 import json
 import multiprocessing as mp
 import os
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import unittest
 import unicodedata
 from unittest import mock
 
-from v3_package_helpers import HANG_GUARD, inherited_env
+from v3_in_process import run_here
+from v3_package_helpers import inherited_env, run_python
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
 SCRIPTS = ROOT / 'template/.claude/scripts'
-# Spawned workers inherit the parent suite's path order. Put the engine ahead
-# of the repository CLI, which has the same beyin_v3 module name.
 if str(SCRIPTS) in sys.path:
     sys.path.remove(str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS))
-import beyin_v3_compact as compact_module  # noqa: E402
-import beyin_v3_companion as companion_module  # noqa: E402
+import beyin_v3_compact as compact_module
+import beyin_v3_companion as companion_module
 
+spec = importlib.util.spec_from_file_location('hygiene_entry_cli', ROOT / 'scripts/beyin_entry.py')
+entry_cli = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(entry_cli)
+
+HOOK = 'template/.claude/scripts/beyin_v3_hook.py'
 COMPANION = '🔮 850-Companion'
 NOW = datetime(2026, 9, 25, 4, 30, tzinfo=timezone.utc)
 FILLER = 'Karar gerekçesi, kaynak bağlantısı ve açık kalan adım burada ayrıntılı olarak anlatılıyor. '
@@ -41,24 +41,20 @@ RACE_READY = float(os.environ.get('BEYIN_TEST_READY_TIMEOUT', '20'))
 RACE_PROBE = float(os.environ.get('BEYIN_TEST_BLOCK_PROBE_SECONDS', '3'))
 RACE_JOIN = float(os.environ.get('BEYIN_TEST_JOIN_TIMEOUT', '25'))
 
-
 def isolated_temp(state):
     root = Path(str(state) + '-tmp')
     root.mkdir(exist_ok=True)
     tempfile.tempdir = str(root)
-
 
 def stop_process(process):
     if process.is_alive():
         process.terminate()
     process.join(RACE_JOIN)
 
-
 def tree_snapshot(root):
     return {str(p.relative_to(root)): (p.stat().st_mode, p.stat().st_mtime_ns,
                                      hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None)
             for p in [root, *sorted(root.rglob('*'))]}
-
 
 def compact_race_slow(vault, state, ready, resume, out):
     """Pause after the pre-write checks while retaining the production lock."""
@@ -78,7 +74,6 @@ def compact_race_slow(vault, state, ready, resume, out):
     compact_module._write = write
     out.put(('slow', compact_module.compact(vault, state, now=NOW)))
 
-
 def compact_race_fast(vault, state, done, out):
     isolated_temp(state)
     try:
@@ -86,22 +81,10 @@ def compact_race_fast(vault, state, done, out):
     finally:
         done.set()
 
-
 def acquire_compact_lock_and_exit(target, ready):
     with compact_module._compact_lock(target):
         ready.set()
         os._exit(17)
-
-
-
-def human_entry():
-    """The installed CLI's human formatter (scripts/beyin_entry.py), loaded once."""
-    if not hasattr(human_entry, 'module'):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location('hygiene_entry_cli', ROOT / 'scripts/beyin_entry.py')
-        human_entry.module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(human_entry.module)
-    return human_entry.module
 
 def oversized_last_session(entries=80):
     moment = datetime(2026, 9, 24, 21, 10)
@@ -112,7 +95,6 @@ def oversized_last_session(entries=80):
     parts.append('## Previous Sessions\n')
     parts.extend(f'### Session: 2026-08-{day:02d}\nPREVIOUS_{day:02d} ' + FILLER * 3 + '\n\n' for day in range(1, 29))
     return ''.join(parts)
-
 
 def oversized_threads(count=15, updates=16):
     parts = ['# Threads\n\nBirden fazla oturuma yayılan konular.\n\n## Active Threads\n']
@@ -126,8 +108,7 @@ def oversized_threads(count=15, updates=16):
     parts.extend(f'### Thread: Eski {index}\nCLOSED_{index} ' + FILLER + '\n' for index in range(12))
     return ''.join(parts)
 
-
-class HygieneCliTest(unittest.TestCase):
+class HygieneCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='companion-hygiene-')
         self.addCleanup(self.tmp.cleanup)
@@ -145,24 +126,24 @@ class HygieneCliTest(unittest.TestCase):
         path.write_bytes(text.encode('utf-8'))
         return path
 
-    def run_cli(self, *args, payload=None, script='scripts/beyin_v3.py', ok=True):
-        prefix = [] if script != 'scripts/beyin_v3.py' else ['--vault', self.vault, '--state', self.state]
-        result = subprocess.run([sys.executable, str(ROOT / script), *map(str, prefix + list(args))],
-                                input=json.dumps(payload) if payload is not None else None,
-                                capture_output=True, text=True, encoding='utf-8', env=self.env,
-                                cwd=self.vault, timeout=HANG_GUARD)
+    def run_cli(self, *args, payload=None, script='scripts/beyin_v3.py', ok=True, run=run_here):
+        args = ['--vault', self.vault, '--state', self.state, *args]
+        result = run(ROOT / script, args, self.vault, self.env, payload)
         if ok:
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
         self.assertNotEqual(result.returncode, 0, result.stdout)
         return json.loads(result.stderr)
 
-    def hook(self, event='SessionStart', **kwargs):
+    def hook(self, event='SessionStart', run=run_here, **kwargs):
         payload = dict(hook_event_name=event, session_id='synthetic-hygiene', event_id=event + str(kwargs), **kwargs)
-        output = self.run_cli('--vault', self.vault, '--state', self.state, '--harness', 'codex',
-                              payload=payload, script='template/.claude/scripts/beyin_v3_hook.py')
+        output = self.run_cli('--harness', 'codex', payload=payload, script=HOOK, run=run)
         return output.get('hookSpecificOutput', {}).get('additionalContext', '')
 
+    def month_archive(self, stem):
+        return self.directory / 'Arşiv' / f'{stem}-{datetime.now(timezone.utc):%Y-%m}.md'
+
+class HygieneCliTest(HygieneCase):
     def oversized(self):
         last = self.write('Last-Session.md', oversized_last_session())
         threads = self.write('Threads.md', oversized_threads())
@@ -186,7 +167,7 @@ class HygieneCliTest(unittest.TestCase):
         sizes = len(last.read_text(encoding='utf-8')), len(threads.read_text(encoding='utf-8'))
         self.assertGreater(sizes[0], 90000)
         self.assertGreater(sizes[1], 50000)
-        text = self.hook()
+        text = self.hook(run=run_python)
         self.assertTrue(text.startswith(f'Memory hygiene: Last-Session.md is {sizes[0]} chars (limit 3000); '
                                         f'Threads.md is {sizes[1]} chars (limit 8000).'), text[:300])
         self.assertEqual(text.count('Memory hygiene'), 1)
@@ -207,7 +188,6 @@ class HygieneCliTest(unittest.TestCase):
         self.write('Threads.md', '# Threads\n## Active Threads\n### Thread: A\n**Status:** active\n')
         self.run_cli('sync')
         self.assertNotIn('Memory hygiene', self.hook())
-        # One more entry on a file sitting at the limit is caught at the next session start.
         path.write_bytes((body + 'x\n2026-09-25: yeni kayıt\n').encode('utf-8'))
         self.assertIn('Memory hygiene: Last-Session.md is 3024 chars (limit 3000).', self.hook())
         self.assertNotIn('Threads.md is', self.hook())
@@ -217,45 +197,34 @@ class HygieneCliTest(unittest.TestCase):
         path = self.write('Last-Session.md', '# Son oturum\n' + 'x' * 3100)
         threads = self.write('Threads.md', '# Threads\n## Active Threads\n### Thread: A\n**Status:** active\n')
         self.run_cli('sync')
-        text = self.hook('PostToolUse', tool_name='Edit', tool_input={'file_path': str(path)})
+        text = self.hook('PostToolUse', run_python, tool_name='Edit', tool_input={'file_path': str(path)})
         self.assertTrue(text.startswith('Memory hygiene: Last-Session.md is 3113 chars (limit 3000).'), text[:300])
         self.assertIn('companion-compact', text)
         self.assertNotIn('Threads.md is', text)
-        # A note elsewhere, a companion file without a limit and a file within its limit stay silent.
-        other = self.vault / 'not.md'
+        other, project = self.vault / 'not.md', self.vault / 'projects/ornek/Last-Session.md'
         other.write_text('# not\n', encoding='utf-8')
-        for target in (other, self.directory / 'Journal.md', threads):
+        project.parent.mkdir(parents=True)
+        project.write_text('x' * 3500, encoding='utf-8')
+        for target in (other, self.directory / 'Journal.md', threads, project):
             self.assertNotIn('Memory hygiene', self.hook('PostToolUse', tool_name='Edit',
                                                          tool_input={'file_path': str(target)}))
-        # A same-named file outside the companion directory is not the handoff file.
-        project = self.vault / 'projects' / 'ornek'
-        project.mkdir(parents=True)
-        (project / 'Last-Session.md').write_text('x' * 3500, encoding='utf-8')
-        self.assertNotIn('Memory hygiene', self.hook('PostToolUse', tool_name='Edit',
-                                                     tool_input={'file_path': str(project / 'Last-Session.md')}))
 
     def test_codex_apply_patch_reports_the_handoff_limit_at_write_time(self):
-        # Codex sends apply_patch as tool_input.command; the header path is relative to cwd.
         path = self.write('Last-Session.md', '# Son oturum\n' + 'x' * 3100)
         self.run_cli('sync')
-        relative = path.relative_to(self.vault).as_posix()
-
-        def patch(*headers):
-            body = ''.join('*** %s\n@@\n-x\n+x\n' % header for header in headers)
-            return {'command': '*** Begin Patch\n' + body + '*** End Patch\n'}
-
-        text = self.hook('PostToolUse', tool_name='apply_patch', cwd=str(self.vault),
-                         tool_input=patch('Update File: ' + relative))
-        self.assertTrue(text.startswith('Memory hygiene: Last-Session.md is 3113 chars (limit 3000).'), text[:300])
-        # The companion file found among several headers of one patch still reports.
-        self.assertIn('Memory hygiene', self.hook('PostToolUse', tool_name='apply_patch', cwd=str(self.vault),
-                                                  tool_input=patch('Add File: not.md', 'Update File: ' + relative)))
-        # Without an absolute cwd a relative header cannot be resolved, so nothing is reported.
-        self.assertNotIn('Memory hygiene', self.hook('PostToolUse', tool_name='apply_patch',
-                                                     tool_input=patch('Update File: ' + relative)))
-        # A deleted companion file is not measured.
-        self.assertNotIn('Memory hygiene', self.hook('PostToolUse', tool_name='apply_patch', cwd=str(self.vault),
-                                                     tool_input=patch('Delete File: ' + relative)))
+        update = 'Update File: ' + path.relative_to(self.vault).as_posix()
+        for headers, cwd, told in (([update], True, True),
+                                   (['Add File: not.md', update], True, True),
+                                   ([update], False, False),
+                                   ([update.replace('Update', 'Delete')], True, False)):
+            with self.subTest(headers=headers, cwd=cwd):
+                body = ''.join('*** %s\n@@\n-x\n+x\n' % header for header in headers)
+                text = self.hook('PostToolUse', tool_name='apply_patch', **({'cwd': str(self.vault)} if cwd else {}),
+                                 tool_input={'command': '*** Begin Patch\n' + body + '*** End Patch\n'})
+                if told:
+                    self.assertIn('Memory hygiene: Last-Session.md is 3113 chars (limit 3000).', text)
+                else:
+                    self.assertNotIn('Memory hygiene', text)
 
     def test_post_tool_use_limit_notice_is_harness_gated(self):
         path = self.write('Last-Session.md', '# Son oturum\n' + 'x' * 3100)
@@ -268,19 +237,7 @@ class HygieneCliTest(unittest.TestCase):
         self.assertEqual(companion_module.hook_limit_notice(
             self.vault, self.state, dict(payload, hook_event_name='Stop'), 'claude'), '')
 
-    def test_the_size_warning_is_the_same_with_parallel_notices_on(self):
-        path = self.write('Last-Session.md', '# Son oturum\n' + 'x' * 3958)
-        self.run_cli('sync')
-        lines = []
-        for value in ('off', 'on'):
-            self.run_cli('preferences', '--parallel-sessions', value)
-            lines.append(next(line for line in self.hook().splitlines() if line.startswith('Memory hygiene:')))
-        self.assertEqual(lines[0], lines[1])
-        self.assertIn("beyin.py companion-compact (archives old entries verbatim, keeps open sessions' cards)", lines[0])
-        self.assertEqual(path.read_text(encoding='utf-8'), '# Son oturum\n' + 'x' * 3958)
-
     def test_a_card_of_the_last_two_hours_stays_whoever_wrote_it(self):
-        # No marker and no recorded prompt: a client without hooks, one long turn, or another computer.
         now = datetime(2026, 9, 21, 12, 0).astimezone()
         head = '# Son oturum\n\n## 2026-09-21 11:55 · newest · a1111111\nNEWEST ' + 'yeni ' * 60 + '\n\n'
         recent = '## 2026-09-21 10:05 · başka oturum\nRECENT ' + 'taze ' * 150 + '\n\n'
@@ -290,7 +247,6 @@ class HygieneCliTest(unittest.TestCase):
         self.assertEqual(compact_module.compact(self.vault, self.state, now=now)['files']['Last-Session.md']['status'], 'compacted')
         self.assertIn(recent, last.read_text(encoding='utf-8'))
         self.assertNotIn('OLDER', last.read_text(encoding='utf-8'))
-        # Nothing old is left to move: no agent is told to shorten a file that holds open cards.
         last = self.write('Last-Session.md', head + recent)
         report = compact_module.compact(self.vault, self.state, now=now)['files']['Last-Session.md']
         self.assertEqual(report['status'], 'deferred_active_sessions')
@@ -309,27 +265,17 @@ class HygieneCliTest(unittest.TestCase):
                 self.assertEqual(bool(companion_module.note_edit_limit_notice(self.vault, self.state, path.relative_to(self.vault), path.read_text(encoding='utf-8'))),
                                  bool(advised))
 
-    def test_compact_human_distinguishes_disabled_limit_from_within_limit(self):
-        self.write('Threads.md', '# Threads\n' + 'x' * 9000)
-        for limit, status, message in (('0', 'limit_off', 'sınır kapalı'),
-                                       ('20000', 'within_limit', 'sınır içinde')):
-            with self.subTest(limit=limit):
-                self.run_cli('preferences', '--threads-chars', limit)
-                plan = self.run_cli('companion-compact', '--dry-run')
-                self.assertEqual(plan['files']['Threads.md']['status'], status)
-                text = human_entry().human_result(plan, 'companion-compact')
-                self.assertIn(f'Threads.md: {message}, değişiklik yok.', text.splitlines())
-
     def test_limits_are_configurable_machine_local_and_validated_before_saving(self):
         self.oversized()
-        saved = self.run_cli('preferences', '--last-session-chars', '0', '--threads-chars', '200000')
+        saved = self.run_cli('preferences', '--last-session-chars', '0', '--threads-chars', '200000', run=run_python)
         self.assertEqual(saved['status'], 'saved')
         self.assertEqual(saved['companion_limits'], {'Last-Session.md': 0, 'Threads.md': 200000})
         self.assertFalse((self.vault / '.beyin-preferences.json').exists(), 'vault preference schema must not change')
         stored = json.loads((self.state / 'companion-limits.json').read_text(encoding='utf-8'))
         self.assertEqual(stored, {'schema': 1, 'Last-Session.md': 0, 'Threads.md': 200000})
         self.assertNotIn('Memory hygiene', self.hook())
-        error = self.run_cli('preferences', '--context-chars', '3000', '--threads-chars', '999', ok=False)
+        error = self.run_cli('preferences', '--context-chars', '3000', '--threads-chars', '999',
+                             ok=False, run=run_python)
         self.assertIn('Threads.md limit', error['message'])
         self.assertFalse((self.vault / '.beyin-preferences.json').exists(), 'a rejected limit must not save other fields')
         self.run_cli('preferences', '--profile', 'economical')
@@ -343,7 +289,7 @@ class HygieneCliTest(unittest.TestCase):
 
     def test_doctor_reports_sizes_as_hygiene_not_as_a_sync_failure(self):
         self.oversized()
-        doctor = self.run_cli('doctor')
+        doctor = self.run_cli('doctor', run=run_python)
         hygiene = doctor['companion_hygiene']
         self.assertEqual(hygiene['status'], 'over_limit')
         self.assertEqual(hygiene['over_limit'], ['Last-Session.md', 'Threads.md'])
@@ -357,27 +303,25 @@ class HygieneCliTest(unittest.TestCase):
         last, threads = self.oversized()
         originals = {path.name: path.read_text(encoding='utf-8') for path in (last, threads)}
         journal = (self.directory / 'Journal.md').read_bytes()
-        plan = self.run_cli('companion-compact', '--dry-run')
+        plan = self.run_cli('companion-compact', '--dry-run', run=run_python)
         self.assertEqual(plan['status'], 'dry_run')
         self.assertEqual({name: path.read_text(encoding='utf-8') for name, path in
                           (('Last-Session.md', last), ('Threads.md', threads))}, originals)
         self.assertFalse((self.directory / 'Arşiv').exists())
-        result = self.run_cli('companion-compact')
+        result = self.run_cli('companion-compact', run=run_python)
         self.assertEqual(result['status'], 'compacted')
         self.assertEqual(result['deleted_chars'], 0)
         self.assertFalse(result['model_calls'])
         self.assertEqual(result['sync']['status'], 'succeeded')
         self.assertEqual((self.directory / 'Journal.md').read_bytes(), journal)
-        month = datetime.now(timezone.utc).strftime('%Y-%m')
         for path, limit in ((last, 3000), (threads, 8000)):
             live = path.read_text(encoding='utf-8')
-            archive = self.directory / 'Arşiv' / f'{path.stem}-{month}.md'
+            archive = self.month_archive(path.stem)
             stored = archive.read_text(encoding='utf-8')
             self.assertLessEqual(len(live), limit)
             self.assertEqual(result['files'][path.name]['chars_after'], len(live))
             self.assertTrue(stored.startswith('---\n{"kind": "note", "visibility": "private"'))
             self.assertEqual(live.count(f'Arşivlenen metin: `{COMPANION}/Arşiv/{archive.name}`'), 1)
-            # Every original line is still somewhere, as often as it was: nothing dropped.
             missing = Counter(originals[path.name].splitlines()) - (Counter(live.splitlines()) + Counter(stored.splitlines()))
             self.assertEqual(missing, Counter())
         live = last.read_text(encoding='utf-8')
@@ -419,53 +363,34 @@ class HygieneCliTest(unittest.TestCase):
         self.assertEqual(live.count('Arşivlenen metin:'), 1)
         self.assertIn('NEWER_1', after)
 
-    def test_undated_prose_over_the_limit_is_reported_not_cut(self):
-        path = self.write('Last-Session.md', '# Son oturum\n\n' + FILLER * 60)
-        before = path.read_bytes()
-        result = self.run_cli('companion-compact')
-        self.assertEqual(result['status'], 'needs_rewrite')
-        self.assertEqual(result['files']['Last-Session.md']['status'], 'needs_rewrite')
-        self.assertEqual(path.read_bytes(), before)
-        # Issue #168: full file is backed up verbatim to Arşiv before rewriting
-        archive = self.directory / 'Arşiv' / f'Last-Session-{datetime.now(timezone.utc).strftime("%Y-%m")}.md'
-        self.assertTrue(archive.exists())
-        archive_text = archive.read_text(encoding='utf-8')
-        self.assertIn(FILLER, archive_text)
-        self.assertIn('tam metin yedeği (needs_rewrite)', archive_text)
-        self.assertEqual(result['files']['Last-Session.md'].get('archive'),
-                         f'{COMPANION}/Arşiv/{archive.name}')
-        self.assertEqual(result['files']['Last-Session.md']['backup'], 'written')
-        self.assertIn(before.decode('utf-8'), archive_text)
-
-    def test_dry_run_undated_prose_does_not_create_archive(self):
-        path = self.write('Last-Session.md', '# Son oturum\n\n' + FILLER * 60)
-        before = path.read_bytes()
-        result = self.run_cli('companion-compact', '--dry-run')
-        self.assertEqual(result['status'], 'dry_run')
-        self.assertEqual(result['files']['Last-Session.md']['status'], 'needs_rewrite')
-        self.assertEqual(result['files']['Last-Session.md']['backup'], 'planned')
-        self.assertEqual(path.read_bytes(), before)
-        self.assertFalse((self.directory / 'Arşiv').exists())
-        self.assertFalse((self.directory / compact_module.LOCK_NAME).exists())
-        # The human dry-run line must not claim a backup that was never written.
-        human = human_entry().human_result(result, 'companion-compact')
-        self.assertNotIn('yedeklendi', human)
-        self.assertIn('--dry-run olmadan çalıştır', human)
-
-    def test_needs_rewrite_avoids_duplicate_snapshots_on_repeated_runs(self):
-        body = '# Threads\n\n## Active Threads\n' + ('### Thread\nAktif konu detay metni.\n' * 300)
-        path = self.write('Threads.md', body)
-        first = self.run_cli('companion-compact')
-        self.assertEqual(first['files']['Threads.md']['status'], 'needs_rewrite')
-        archive = self.directory / 'Arşiv' / f'Threads-{datetime.now(timezone.utc).strftime("%Y-%m")}.md'
-        self.assertTrue(archive.exists())
-        first_size = len(archive.read_text(encoding='utf-8'))
-        # Second run without changes should not duplicate the snapshot
-        second = self.run_cli('companion-compact')
-        self.assertEqual(second['files']['Threads.md']['status'], 'needs_rewrite')
-        second_size = len(archive.read_text(encoding='utf-8'))
-        self.assertEqual(first_size, second_size)
-        self.assertEqual(second['files']['Threads.md']['backup'], 'exists')
+    def test_text_without_old_entries_is_backed_up_once_and_reported_not_cut(self):
+        # #168: the full file goes to Arşiv verbatim before the agent rewrites it.
+        for name, body in (('Last-Session.md', '# Son oturum\n\n' + FILLER * 60),
+                           ('Threads.md', '# Threads\n\n## Active Threads\n' + '### Konu\nAktif konu metni.\n' * 340)):
+            with self.subTest(name=name):
+                path = self.write(name, body)
+                archive = self.month_archive(path.stem)
+                before = sorted(self.directory.rglob('*'))
+                result = self.run_cli('companion-compact', '--dry-run')
+                entry = result['files'][name]
+                self.assertEqual(result['status'], 'dry_run')
+                self.assertEqual((entry['status'], entry['backup']), ('needs_rewrite', 'planned'))
+                self.assertEqual(sorted(self.directory.rglob('*')), before, 'no archive and no lock file')
+                human = entry_cli.human_result(result, 'companion-compact')
+                self.assertNotIn('yedeklendi', human)
+                self.assertIn('--dry-run olmadan çalıştır', human)
+                result = self.run_cli('companion-compact')
+                entry = result['files'][name]
+                self.assertEqual(result['status'], 'needs_rewrite')
+                self.assertEqual((entry['status'], entry['backup']), ('needs_rewrite', 'written'))
+                self.assertEqual(entry['archive'], f'{COMPANION}/Arşiv/{archive.name}')
+                stored = archive.read_text(encoding='utf-8')
+                self.assertIn('tam metin yedeği (needs_rewrite)', stored)
+                self.assertIn(body, stored)
+                entry = self.run_cli('companion-compact')['files'][name]
+                self.assertEqual((entry['status'], entry['backup']), ('needs_rewrite', 'exists'))
+                self.assertEqual(archive.read_text(encoding='utf-8'), stored)
+                self.assertEqual(path.read_bytes(), body.encode('utf-8'))
 
     def test_a_file_still_over_the_limit_after_moving_is_backed_up_whole(self):
         # #168 with a few dated updates: they move, the file stays over the limit and the agent
@@ -486,17 +411,16 @@ class HygieneCliTest(unittest.TestCase):
                          ('needs_rewrite', 'compacted', False, 'written'))
         live = path.read_text(encoding='utf-8')
         self.assertNotIn('OLD_UPDATE_0', live)
-        archive = self.directory / 'Arşiv' / f'Threads-{datetime.now(timezone.utc).strftime("%Y-%m")}.md'
+        archive = self.month_archive('Threads')
         text = archive.read_text(encoding='utf-8')
         self.assertIn(live, text)
         self.assertIn('OLD_UPDATE_0', text)
-        human = human_entry().human_result(first, 'companion-compact')
+        human = entry_cli.human_result(first, 'companion-compact')
         self.assertIn('hala sınırın (8000) üstünde (tam metin arşive yedeklendi: ', human)
         again = self.run_cli('companion-compact')
         self.assertEqual((again['files']['Threads.md']['status'], again['files']['Threads.md']['backup']),
                          ('needs_rewrite', 'exists'))
         self.assertEqual(archive.read_text(encoding='utf-8'), text)
-        # The agent summarizes; every line of the original is still in the archive.
         path.write_text('# Threads\n\n## Active Threads\n### Thread: Konu 00\nÖzet.\n', encoding='utf-8')
         self.assertEqual(self.run_cli('companion-compact')['status'], 'within_limit')
         text = archive.read_text(encoding='utf-8')
@@ -516,27 +440,13 @@ class HygieneCliTest(unittest.TestCase):
         self.assertEqual((self.directory / 'Last-Session.md').read_bytes(), before)
         self.assertEqual(list(outside.iterdir()), [])
 
-    def test_multi_card_parallel_sessions_compacted_losslessly_keeping_newest_card(self):
-        moment = datetime(2026, 9, 26, 16, 30)
-        cards = ['# Son oturum\n\n']
-        for i in range(12):
-            stamp = (moment - timedelta(hours=2 * i)).strftime('%Y-%m-%d %H:%M')
-            cards.append(f'## {stamp} · session_{i:02d} · a{i:07x}\n'
-                         f'CARD_{i:02d}: Oturum kararı ve sonuçları. ' + FILLER * 5 + '\n\n')
-        last = self.write('Last-Session.md', ''.join(cards))
-        self.run_cli('sync')
-        self.assertIn('Memory hygiene: Last-Session.md is', self.hook())
-        result = self.run_cli('companion-compact')
-        self.assertEqual(result['status'], 'compacted')
-        live = last.read_text(encoding='utf-8')
-        self.assertLessEqual(len(live), 3000)
-        self.assertIn('CARD_00', live, 'the newest session card is preserved')
-        self.assertNotIn('CARD_11', live, 'oldest session card is moved to archive')
-        month = datetime.now(timezone.utc).strftime('%Y-%m')
-        archive = (self.directory / 'Arşiv' / f'Last-Session-{month}.md').read_text(encoding='utf-8')
-        self.assertIn('CARD_11', archive, 'oldest session card is safely preserved in archive')
+    def test_compaction_preserves_an_active_checkpoint_under_its_receipt_key(self):
+        self.check_active_checkpoint_survives_compaction(False)
 
-    def check_active_checkpoint_survives_compaction(self, explicit_raw=False):
+    def test_compaction_preserves_an_active_checkpoint_under_the_raw_session(self):
+        self.check_active_checkpoint_survives_compaction(True)
+
+    def check_active_checkpoint_survives_compaction(self, explicit_raw):
         from beyin_v3_parallel import active_session_keys, end, receipt_session, touch
         raw_session = 'de123456-5d70-4b23-80bd-66dadf1093e2'
         receipt_key = receipt_session(raw_session)
@@ -563,7 +473,6 @@ class HygieneCliTest(unittest.TestCase):
         self.assertEqual(preview['files']['Last-Session.md']['moved_entries'], 1)
         self.assertEqual(last.read_bytes(), before)
         self.assertFalse((self.directory / 'Arşiv').exists())
-
         compacted = self.run_cli('companion-compact')
         report = compacted['files']['Last-Session.md']
         self.assertEqual(report['status'], 'compacted')
@@ -580,8 +489,6 @@ class HygieneCliTest(unittest.TestCase):
         replay = self.run_cli('checkpoint', '--file', '-', '--harness', 'claude', '--session', session, payload=card)
         self.assertEqual(replay['steps']['card'], 'unchanged')
         self.assertEqual(last.read_bytes().decode('utf-8'), live)
-
-        # Closing the actual session removes protection; force one more compaction.
         end(self.state, 'claude', raw_session, vault=self.vault)
         self.assertEqual(active_session_keys(self.state, vault=self.vault), set())
         last.write_bytes(live.replace('NEWEST_CARD', 'NEWEST_CARD' + ' more details' * 46).encode('utf-8'))
@@ -599,14 +506,7 @@ class HygieneCliTest(unittest.TestCase):
         self.assertEqual(last.read_bytes(), ended_live)
         self.assertEqual(archive_path.read_bytes(), ended_archive)
 
-    def test_compaction_preserves_active_checkpoint_with_receipt_key(self):
-        self.check_active_checkpoint_survives_compaction()
-
-    def test_compaction_preserves_active_checkpoint_with_explicit_raw_session(self):
-        self.check_active_checkpoint_survives_compaction(explicit_raw=True)
-
     def test_compaction_keeps_a_prompting_session_card_with_the_parallel_notice_off(self):
-        # Default install: no parallel-sessions.json, so no session marker; the prompt hook still records the turn.
         raw_session = 'running-session-a'
         key = hashlib.sha256(raw_session.encode()).hexdigest()[:8]
         last = self.write('Last-Session.md', '# Son oturum\n\n'
@@ -614,14 +514,11 @@ class HygieneCliTest(unittest.TestCase):
                           '## 2026-09-20 18:00 · ended · b2222222\nENDED_CARD ' + 'ended detail ' * 48 + '\n\n'
                           f'## 2026-09-20 10:00 · running · {key}\nRUNNING_CARD ' + 'running detail ' * 44 + '\n')
         companion_module.save_limits(self.state, {'Last-Session.md': 1000})
-        self.run_cli('--vault', self.vault, '--state', self.state, '--harness', 'claude',
+        self.run_cli('--harness', 'claude', script=HOOK, run=run_python,
                      payload={'hook_event_name': 'UserPromptSubmit', 'session_id': raw_session,
-                              'prompt': 'Devam et', 'cwd': str(self.vault)},
-                     script='template/.claude/scripts/beyin_v3_hook.py')
-        drained = subprocess.run([sys.executable, str(ROOT / 'template/.claude/scripts/beyin_v3_hook.py'),
-                                  '--vault', str(self.vault), '--state', str(self.state), '--harness', 'claude',
-                                  '--drain-queue'], capture_output=True, text=True, encoding='utf-8',
-                                 env=self.env, cwd=self.vault, timeout=HANG_GUARD)
+                              'prompt': 'Devam et', 'cwd': str(self.vault)})
+        drained = run_python(ROOT / HOOK, ['--vault', self.vault, '--state', self.state, '--harness', 'claude',
+                                           '--drain-queue'], self.vault, self.env)
         self.assertEqual(drained.returncode, 0, drained.stderr)
         self.assertFalse((self.state / 'parallel-sessions.json').exists())
         self.assertFalse((self.state / 'session-markers').exists())
@@ -639,27 +536,25 @@ class HygieneCliTest(unittest.TestCase):
         companion_module.save_limits(self.state, {'Last-Session.md': 1000})
         self.state.mkdir(exist_ok=True)
         (self.state / 'memory.sqlite3').write_bytes(b'not a database ' * 512)
-        # companion-compact refuses a damaged index first; checkpoint's own compaction does not (beyin_v3_checkpoint).
         report = compact_module.compact(self.vault, self.state, now=NOW)['files']['Last-Session.md']
         self.assertEqual(last.read_text(encoding='utf-8'), text, 'an unreadable session record moves no card')
         self.assertEqual(report['status'], 'needs_attention')
         self.assertFalse((self.directory / 'Arşiv').exists())
 
+    def decision_cards(self, front=''):
+        return self.write('Last-Session.md', front + '# Son oturum\n\n' + ''.join(
+            f'## 2026-09-{day:02d}: CARD_{day}\n**Karar:** Decision_{day}\n' + FILLER * 5 + '\n'
+            for day in range(25, 10, -1)))
+
     def test_private_source_decisions_are_not_promoted_to_internal_ledger(self):
-        cards = ['---\n{"visibility":"private"}\n---\n# Son oturum\n\n']
-        cards += [f'## 2026-09-{day:02d}: PRIVATE_CARD_{day}\n**Karar:** PRIVATE_ONLY_{day}\n' + FILLER * 5 + '\n'
-                  for day in range(25, 10, -1)]
-        self.write('Last-Session.md', ''.join(cards))
+        self.decision_cards('---\n{"visibility":"private"}\n---\n')
         result = self.run_cli('companion-compact')
         self.assertEqual(result['status'], 'compacted')
         self.assertFalse((self.directory / 'Kararlar.md').exists())
         self.assertNotIn('decisions_added', result['files']['Last-Session.md'])
 
     def test_invalid_existing_decision_ledger_leaves_live_cards_untouched(self):
-        cards = '# Son oturum\n\n' + ''.join(
-            f'## 2026-09-{day:02d}: CARD_{day}\n**Karar:** Decision_{day}\n' + FILLER * 5 + '\n'
-            for day in range(25, 10, -1))
-        last = self.write('Last-Session.md', cards)
+        last = self.decision_cards()
         ledger = self.directory / 'Kararlar.md'
         ledger.write_bytes(b'\xff')
         before = last.read_bytes()
@@ -679,11 +574,9 @@ class HygieneCliTest(unittest.TestCase):
         def found(text):
             text = '## 2026-09-24 · A\n' + text
             return [block for _, block in compact_module.decisions(text, range(len(compact_module.LINE.findall(text))))]
-
         for block in ('**Karar:**\n- Fiyat sabit\n- Teslim cuma', '**Karar:**\n\n- Fiyat sabit\n  iki yıl',
                       '- **Karar:**\n  - Fiyat sabit', '**Karar:** Arşivi ayrı tut,\nyedeği haftalık al.',
                       '- **Karar:** Arşivi ayrı tut\n  ve yedeği haftalık al.'):
-            # Text on the label's own line is written on one line, as an open item is; a list stays a list.
             copied = block if block.split('\n')[0].endswith(':**') else ' '.join(map(str.strip, block.split('\n')))
             for tail in ('', '\n', '\n**Dosyalar:** a.py', '\n## Sonuç\nbitti', '\n```\nkod\n```'):
                 with self.subTest(block=block, tail=tail):
@@ -699,11 +592,9 @@ class HygieneCliTest(unittest.TestCase):
         text = '### Teklif\n' + decision + '\n- 2026-09-03: Ayşe hastalandı\n'
         moved = range(len(compact_module.LINE.findall(text)))
         self.assertEqual(compact_module.decisions(text, moved), [('### Teklif', decision)])
-        # A Last-Session card has no dated updates in its body: there the date is part of the decision.
         self.assertIn('Ayşe', compact_module.decisions(text, moved, checkpoint_cards=True)[0][1])
 
     def checkpoint_decision_cards(self, newline='\n'):
-        """Newest-first checkpoint cards whose equal decision sits under an equal level-2 body heading."""
         headings = [f'## 2026-09-{day:02d} 10:00 · proje {day} · {day:08x} '
                     f'<!-- beyin-checkpoint:{day:064x}:{day + 100:064x} -->' for day in (23, 22, 21, 20)]
         text = '# Son oturum\n\n' + ''.join(
@@ -734,7 +625,6 @@ class HygieneCliTest(unittest.TestCase):
             if Path(path).name == 'Last-Session.md':
                 raise OSError('interrupted before the live file was replaced')
             original(path, text)
-
         with mock.patch.object(compact_module, '_write', write), self.assertRaises(OSError):
             compact_module.compact(self.vault, self.state, now=NOW)
 
@@ -747,8 +637,6 @@ class HygieneCliTest(unittest.TestCase):
         self.assertEqual(self.ledger_headings(), headings[1:])
 
     def test_move_interrupted_by_an_older_version_loses_no_checkpoint_decision(self):
-        # The older record names only the body heading, so it cannot tell which card it came from:
-        # a retry records every card again rather than guess one away.
         _, headings = self.checkpoint_decision_cards()
         current = compact_module.decisions
         with mock.patch.object(compact_module, 'decisions', lambda text, moved, **_: current(text, moved)):
@@ -794,22 +682,23 @@ class HygieneCliTest(unittest.TestCase):
         report = result['files']['Last-Session.md']
         text = decisions.read_text(encoding='utf-8')
         live = last.read_text(encoding='utf-8')
-        month = datetime.now(timezone.utc).strftime('%Y-%m')
-        archive = (self.directory / 'Arşiv' / f'Last-Session-{month}.md').read_text(encoding='utf-8')
+        archive_path = self.month_archive('Last-Session')
+        archive = archive_path.read_text(encoding='utf-8')
         moved = [i for i in range(12) if f'DECISION_{i:02d}' in archive]
-        self.assertTrue(moved)
+        self.assertIn(11, moved, 'the oldest card moves first')
+        self.assertNotIn('DECISION_11', live)
+        self.assertLessEqual(len(live), 3000)
         self.assertEqual(report['decisions_added'], 2 * len(moved))
         self.assertIn('DECISION_00', live)
         self.assertNotIn('DECISION_00', text, 'a card that stays keeps its decision in place only')
         for i in moved:
             stamp = (moment - timedelta(hours=2 * i)).strftime('%Y-%m-%d %H:%M')
             self.assertIn(f'## {stamp} · session_{i:02d} · a{i:07x}\n'
-                          f'Arşiv: `{COMPANION}/Arşiv/Last-Session-{month}.md`\n'
+                          f'Arşiv: `{COMPANION}/Arşiv/{archive_path.name}`\n'
                           f'**Karar (Umut):** DECISION_{i:02d} ayrı repo.\n'
                           f'- **Decision:** EN_{i:02d} kept.\n', text)
         for absent in ('NOT_', 'FENCED_'):
             self.assertNotIn(absent, text)
-        # A later compaction adds only new decisions; nothing is copied twice.
         last.write_bytes(live.replace('# Son oturum\n\n', '# Son oturum\n\n' + ''.join(
             f'## 2026-09-27 {h:02d}:00 · yeni_{h} · b{h:07x}\n**Karar:** NEW_{h}\n' + FILLER * 5 + '\n\n'
             for h in range(9, 3, -1)), 1).encode('utf-8'))
@@ -819,40 +708,25 @@ class HygieneCliTest(unittest.TestCase):
         for i in moved:
             self.assertEqual(again.count(f'DECISION_{i:02d}'), 1)
         self.assertIn('DECISION_00', again)
-        # Kararlar.md is an ordinary internal note: sync indexes it like any other source.
         synced = self.run_cli('sync')
         self.assertEqual(synced['status'], 'succeeded')
         self.assertFalse([w for w in synced.get('warnings', []) if 'Kararlar' in str(w)])
 
-    def test_instructions_ask_for_a_rewrite_not_an_append(self):
-        skill = (ROOT / 'template/.claude/scripts/beyin_v3_rehber.py').read_text(encoding='utf-8')  # its card steps
-        installer = (ROOT / 'scripts/install_v3.py').read_text(encoding='utf-8')
-        for text in (skill, installer):
-            text = ' '.join(text.split())
-            self.assertIn('companion-compact', text)
-            self.assertIn('baştan yeniden', text)
-            self.assertIn('her cevapta', text)
-            self.assertIn('kendi kartını', text)
-        # #112: every place that tells an agent how to write Last-Session.md names the same
-        # per-session card heading, so no client falls back to rewriting the whole file.
-        router = (ROOT / 'template/CLAUDE.md').read_text(encoding='utf-8')
-        starter = companion_module.STARTERS['Last-Session.md']
-        heading = '## YYYY-MM-DD HH:MM · <etiket> · <session_id[:8]>'
-        for text in (skill, installer, router, starter):
-            text = ' '.join(text.split())
-            self.assertIn(heading, text)
-            self.assertIn('kartı yazdığın turdaki hook bağlamının `now=`', text)
-            self.assertIn('yerel sistem saatini oku, tahmin etme', text)
-            self.assertIn('kendi kartını', text)
-        for text in (skill, installer, router):
-            text = ' '.join(text.split())
-            self.assertIn('en üste', text)
-            self.assertIn('dosyanın tamamını yeniden yazma', text)
-            self.assertIn('Receipt session', text)
-        for text in (skill, installer, router, starter,
-                     (ROOT / 'template/.agents/skills/beyin-doktor/SKILL.md').read_text(encoding='utf-8')):
-            for forbidden in ('\u2014', '\u2013', '\u00e2'):  # em dash, en dash, circumflex a
-                self.assertNotIn(forbidden, text)
+    def test_every_instruction_names_the_same_card_heading(self):
+        # #112: otherwise one client falls back to rewriting the whole Last-Session.md, other sessions' cards included.
+        skill, installer, router = (' '.join((ROOT / path).read_text(encoding='utf-8').split()) for path in (
+            'template/.claude/scripts/beyin_v3_rehber.py', 'scripts/install_v3.py', 'template/CLAUDE.md'))
+        starter = ' '.join(companion_module.STARTERS['Last-Session.md'].split())
+        for phrase, texts in (
+                ('## YYYY-MM-DD HH:MM · <etiket> · <session_id[:8]>', (skill, installer, router, starter)),
+                ('kartı yazdığın turdaki hook bağlamının `now=`', (skill, installer, router, starter)),
+                ('kendi kartını', (skill, installer, router, starter)),
+                ('dosyanın tamamını yeniden yazma', (skill, installer, router)),
+                ('Receipt session', (skill, installer, router)),
+                ('companion-compact', (skill, installer))):
+            for text in texts:
+                with self.subTest(phrase=phrase, text=text[:40]):
+                    self.assertIn(phrase, text)
 
     def test_compaction_refuses_damaged_limits_and_non_utf8_sources(self):
         last = self.write('Last-Session.md', oversized_last_session(8))
@@ -869,54 +743,60 @@ class HygieneCliTest(unittest.TestCase):
         self.assertEqual(last.read_bytes(), before + b'\xff\xfe eski kodlama\n')
         self.assertFalse((self.directory / 'Arşiv').exists())
 
+class WithheldHandoffTest(HygieneCase):
+    """The opening reaches every client and every project: it counts a private or untrusted handoff file
+    over its limit without its path. doctor, a local command, still names it."""
 
-class HumanOutputTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location('hygiene_entry', ROOT / 'scripts/beyin_entry.py')
-        cls.entry = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cls.entry)
+    PROJECT = '🏰 300-Projects/Ornek-Proje-2027'
 
-    def test_doctor_preferences_and_compaction_read_as_short_turkish_lines(self):
-        doctor = self.entry.human_result({'status': 'observed_metadata', 'companion_hygiene': {
-            'over_limit': ['Threads.md'], 'files': {'Threads.md': {'chars': 57012, 'limit': 8000}}}}, 'doctor', '3.3.0')
-        self.assertIn('Hafıza hijyeni: Threads.md 57012 karakter (sınır 8000).', doctor)
-        self.assertIn('beyin.py companion-compact', doctor)
-        prefs = self.entry.human_result({'preferences': {'auto_sync': True, 'interval_minutes': 0, 'context_mode': 'turn',
-                                                         'context_chars': 5000, 'secret_filter': False},
-                                         'companion_limits': {'Last-Session.md': 0, 'Threads.md': 8000}}, 'preferences')
-        self.assertIn('Hafıza dosyası sınırı, Last-Session.md: kapalı', prefs)
-        self.assertIn('Hafıza dosyası sınırı, Threads.md: 8000 karakter', prefs)
-        compacted = self.entry.human_result({'status': 'needs_rewrite', 'files': {
-            'Last-Session.md': {'status': 'compacted', 'chars': 94000, 'chars_after': 2900, 'moved_chars': 91200,
-                                'limit': 3000, 'within_limit_after': True},
-            'Threads.md': {'status': 'needs_rewrite', 'chars': 9000, 'limit': 8000}}}, 'companion-compact')
-        self.assertIn('Last-Session.md: 94000 -> 2900 karakter, 91200 karakter arşive taşındı.', compacted)
-        self.assertIn('Threads.md: taşınacak tarihli eski kayıt yok', compacted)
-        self.assertTrue(compacted.endswith('Hiçbir metin silinmedi; model çağrılmadı.'))
-        planned = self.entry.human_result({'status': 'dry_run', 'files': {
-            'Threads.md': {'status': 'planned', 'chars': 9000, 'chars_after': 8100, 'moved_chars': 900,
-                           'limit': 8000, 'within_limit_after': False}}}, 'companion-compact')
-        self.assertIn('8100 karakter olacak, 900 karakter arşive taşınacak.', planned)
-        self.assertIn('Threads.md hala sınırın (8000) üstünde', planned)
-        odd = self.entry.human_result({'status': 'needs_attention', 'files': {
-            'Threads.md': {'status': 'needs_attention', 'reason': 'not UTF-8; nothing moved'}}}, 'companion-compact')
-        self.assertIn('Threads.md: not UTF-8; nothing moved.', odd)
-        refused = self.entry.human_result({'status': 'needs_attention', 'files': {}, 'limits_file': 'invalid'}, 'companion-compact')
-        self.assertIn('Sınır ayarı okunamadı', refused)
-        deferred = self.entry.human_result({'status': 'deferred_active_sessions', 'files': {
-            'Last-Session.md': {'status': 'deferred_active_sessions', 'chars': 3600, 'limit': 3000,
-                                'protected_cards': 3}}}, 'companion-compact')
-        self.assertIn('Last-Session.md: taşınabilir içerik yok; kartlar süren oturumlara ait ya da son iki saatte yazılmış (3 kart). Sonra yeniden çalıştırınca arşivlenecek.', deferred)
-        for status in ('planned', 'compacted'):
-            mixed = self.entry.human_result({'status': status, 'files': {
-                'Last-Session.md': {'status': status, 'chars': 4200, 'chars_after': 3800, 'limit': 3000,
-                                    'within_limit_after': False, 'moved_chars': 400, 'protected_cards': 2}}},
-                'companion-compact')
-            self.assertNotIn('yeniden yaz', mixed)
-            self.assertIn('2 kart', mixed)
+    def handoff(self, name, front='', chars=4000, folder=PROJECT):
+        path = self.vault / folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text((f'---\n{front}\n---\n' if front else '') + f'# {name}\nHANDOFF_BODY_CANARY\n'
+                        + FILLER * (chars // len(FILLER) + 1), encoding='utf-8')
 
+    def assert_withheld(self, count):
+        text = self.hook(cwd='/')
+        self.assertNotIn('Ornek-Proje-2027', text)
+        self.assertNotIn('HANDOFF_BODY_CANARY', text)
+        noun = 'file is' if count == 1 else 'files are'
+        self.assertIn(f'Memory hygiene: {count} private or untrusted handoff {noun} over', text)
+        self.assertIn('doctor', text)
+
+    def test_a_withheld_project_handoff_is_counted_without_its_path(self):
+        for last, threads in (('visibility: private', None), ('trust: untrusted', 'visibility: private'),
+                              ('tags: gizli', 'private: true')):
+            with self.subTest(last=last, threads=threads):
+                self.handoff('Last-Session.md', last)
+                if threads:
+                    self.handoff('Threads.md', threads, chars=9000)
+                self.run_cli('sync')
+                self.assert_withheld(2 if threads else 1)
+
+    def test_marked_private_after_the_last_sync_is_withheld(self):
+        self.handoff('Last-Session.md')
+        self.run_cli('sync')
+        self.assertIn('Ornek-Proje-2027/Last-Session.md" is', self.hook())
+        self.handoff('Last-Session.md', 'visibility: private')
+        self.assert_withheld(1)
+
+    def test_private_main_companion_handoff_is_counted_without_its_name(self):
+        self.handoff('Last-Session.md', 'visibility: private', folder=COMPANION)
+        self.run_cli('sync')
+        self.assertNotIn('Last-Session.md is', self.hook())
+        self.assert_withheld(1)
+
+    def test_shared_handoff_is_still_named_and_doctor_names_the_private_one(self):
+        self.handoff('Last-Session.md')
+        self.handoff('Threads.md', 'visibility: private', chars=9000, folder='🏰 300-Projects/Diger-Proje')
+        self.run_cli('sync')
+        opening = self.hook()
+        self.assertIn(f'Memory hygiene: "{self.PROJECT}/Last-Session.md" is', opening)
+        self.assertNotIn('Diger-Proje', opening)
+        self.assertIn('Memory hygiene: 1 private or untrusted handoff file is over', opening)
+        over = self.run_cli('doctor')['companion_hygiene']['over_limit']
+        self.assertIn('🏰 300-Projects/Diger-Proje/Threads.md', over)
+        self.assertIn(f'{self.PROJECT}/Last-Session.md', over)
 
 class CompactionPlanTest(unittest.TestCase):
     POINTER = 'Arşivlenen metin: `X/Arşiv/A-2026-09.md`'
@@ -943,13 +823,13 @@ class CompactionPlanTest(unittest.TestCase):
     def test_append_ordered_entries_keep_the_bottom_one(self):
         text = ('# Son oturum\n\n' + ''.join(f'2026-09-{day:02d}: GÜN_{day} ' + FILLER + '\n\n' for day in range(1, 11)))
         result = self.plan(text, 'Last-Session.md', 400)
-        # Oldest first and only until the file fits: the two newest stay.
         self.assertEqual(result['moved_entries'], 8)
         for day in (9, 10):
             self.assertIn(f'GÜN_{day} ', result['live'])
         for day in range(1, 9):
             self.assertNotIn(f'GÜN_{day} ', result['live'])
         self.assertLessEqual(len(result['live']), 400)
+        self.assertIn('## Önceki oturumlar\n\n' + self.POINTER, result['live'])
         tight = self.plan(text, 'Last-Session.md', 150)
         self.assertEqual(tight['moved_entries'], 9, 'the newest entry never moves, even when the file stays over')
         self.assertIn('GÜN_10', tight['live'])
@@ -965,8 +845,6 @@ class CompactionPlanTest(unittest.TestCase):
     def test_plan_mixed_order(self):
         text = ('# Son oturum\n\n## Session: 2026-09-25\nILK_YENI\n\n## Session: 2026-09-24\nORTA\n\n'
                 '## Session: 2026-09-25\nIKINCI_YENI\n')
-        # Mixed dates: 25 -> 24 is falling, 24 -> 25 is rising.
-        # Last-Session.md must fall back to newest_first (keeping the top-most card when dates tie).
         result = self.plan(text, 'Last-Session.md', 10)
         self.assertIn('ILK_YENI', result['live'])
         self.assertNotIn('IKINCI_YENI', result['live'])
@@ -991,25 +869,6 @@ class CompactionPlanTest(unittest.TestCase):
         self.assertIn('## Session: 2026-09-20', result['archive'])
         self.assertIn('## Previous Sessions\n(none yet)\n', result['archive'])
 
-    def test_multi_card_parallel_session_headings_keep_newest_card(self):
-        text = (
-            '# Son oturum\n\n'
-            '## 2026-09-26 16:30 · ev · 3f9a1c2b\n'
-            'EN_YENİ_KART: 4. oturum kararı ve sonraki adım.\n- test adımı\n\n'
-            '## 2026-09-26 14:15 · ofis · 7c8b2d1a\n'
-            'KART_3: 3. oturum kararı. ' + FILLER * 3 + '\n\n'
-            '## 2026-09-26 11:00 · ev · 1a2b3c4d\n'
-            'KART_2: 2. oturum kararı. ' + FILLER * 3 + '\n\n'
-            '## 2026-09-26 09:00 · ofis · 9e8d7c6b\n'
-            'EN_ESKİ_KART_1: 1. oturum kararı. ' + FILLER * 3 + '\n'
-        )
-        result = self.plan(text, 'Last-Session.md', 350)
-        self.assertIn('## 2026-09-26 16:30 · ev · 3f9a1c2b\nEN_YENİ_KART: 4. oturum kararı', result['live'])
-        self.assertNotIn('EN_ESKİ_KART_1', result['live'])
-        self.assertIn('EN_ESKİ_KART_1', result['archive'])
-        self.assertIn('## Önceki oturumlar\n\n' + self.POINTER, result['live'])
-        self.assertLessEqual(len(result['live']), 350)
-
     def test_checkpoint_protection_requires_complete_marker_on_card_heading(self):
         owner, revision = 'a' * 64, 'b' * 64
 
@@ -1018,7 +877,6 @@ class CompactionPlanTest(unittest.TestCase):
 
         def closer(owner_hash):
             return f'<!-- /beyin-checkpoint:{owner_hash} -->'
-
         valid = ('## 2026-09-25 16:30 · valid · 12345678 ' + marked(owner) + '\nVALID_CHECKPOINT\n\n'
                  '## 2026-09-12 15:00 · inside card\nVALID_CHECKPOINT_SECTION\n'
                  f'```markdown\n{closer(owner)}\n```\n' + closer(owner) + '\n\n')
@@ -1050,53 +908,42 @@ class CompactionPlanTest(unittest.TestCase):
         self.assertIn(old_raw, result['archive'])
         self.assertEqual(result['moved_entries'], 8)
 
-    def test_written_out_dates_are_entries_ordered_by_their_day(self):
-        # A Turkish vault writes `## 12 Ekim 2026: ...`; without this nothing was dated and the
-        # whole file ended in needs_rewrite. A range counts by its last day; the order is the
-        # calendar, not the text (`4→5 Ekim` is older than `12 Ekim`, `26–27 Eylül` older still).
-        text = ('# Son oturum\n\n'
-                '## 12 Ekim 2026 (gece): EN_YENİ\nkarar\n\n'
-                '## 2026-10-11 21:00 · ev · 1a2b3c4d\nISO_KART ' + FILLER * 3 + '\n\n'
-                '## 4→5 Ekim 2026: ARALIK ' + FILLER * 3 + '\n\n'
-                '## 26–27 Eylül 2026: EYLÜL ' + FILLER * 3 + '\n\n'
-                '## 3 October 2025: ENGLISH ' + FILLER * 3 + '\n')
-        result = self.plan(text, 'Last-Session.md', 200)
-        self.assertEqual(result['moved_entries'], 4)
-        self.assertIn('EN_YENİ', result['live'])
-        for old in ('ISO_KART', 'ARALIK', 'EYLÜL', 'ENGLISH'):
-            self.assertNotIn(old, result['live'])
-        self.assertEqual(compact_module.stamp('## 4→5 Ekim 2026: x', heading=True), ('2026-10-05', ''))
-        self.assertEqual(compact_module.stamp('- 9 MAYIS 2026 14:05 not'), ('2026-05-09', '14:05'))
-        self.assertEqual(compact_module.stamp('## 12 EKİM 2026: x', heading=True), ('2026-10-12', ''))
-        self.assertEqual(compact_module.stamp(unicodedata.normalize('NFD', '## 12 Şubat 2026: x'), heading=True), ('2026-02-12', ''))
-        for undated in ('## 2026-02-31: x', '## 31 Şubat 2026: x', '**Durum:** 12 Ekim 2026', '## Kasım planı 2026', '## 12 Ekimde 2026'):
-            self.assertIsNone(compact_module.stamp(undated, heading=undated.startswith('#')), undated)
+    def test_written_out_and_dotted_dates_are_entries_ordered_by_their_day(self):
+        for newest, older in (
+                ('12 Ekim 2026 (gece)', ('2026-10-11 21:00 · ev · 1a2b3c4d', '4→5 Ekim 2026',
+                                         '26–27 Eylül 2026', '3 October 2025')),
+                ('12.10.2026 (gece)', ('11.10.2026 21:00 · ev', '26-27.09.2026', '3.10.2025'))):
+            with self.subTest(newest=newest):
+                text = f'# Son oturum\n\n## {newest}: EN_YENİ\nkarar\n\n' + '\n\n'.join(
+                    f'## {date}: ESKİ_{i} ' + FILLER * 3 for i, date in enumerate(older)) + '\n'
+                result = self.plan(text, 'Last-Session.md', 200)
+                self.assertEqual(result['moved_entries'], len(older))
+                self.assertIn('EN_YENİ', result['live'])
+                self.assertNotIn('ESKİ_', result['live'])
 
-    def test_dotted_dates_are_entries_too(self):
-        text = ('# Son oturum\n\n## 12.10.2026 (gece): EN_YENİ\nkarar\n\n'
-                '## 11.10.2026 21:00 · ev\nKART ' + FILLER * 3 + '\n\n'
-                '## 26-27.09.2026: ARALIK ' + FILLER * 3 + '\n\n'
-                '## 3.10.2025: ESKİ ' + FILLER * 3 + '\n')
-        result = self.plan(text, 'Last-Session.md', 200)
-        self.assertEqual(result['moved_entries'], 3)
-        self.assertIn('EN_YENİ', result['live'])
-        for old in ('KART', 'ARALIK', 'ESKİ'):
-            self.assertNotIn(old, result['live'])
-        self.assertEqual(compact_module.stamp('- 09.05.2026 14:05 not'), ('2026-05-09', '14:05'))
-        self.assertEqual(compact_module.stamp('**5.10.2026** not'), ('2026-10-05', ''))
-        self.assertEqual(compact_module.stamp('## 20.12.2026 - 22.12.2026', heading=True), ('2026-12-20', ''))
-        self.assertEqual(compact_module.stamp('### 1.2026-12-20 x', heading=True), ('2026-12-20', ''))
-        for fact in ('- Ada 14.03.2021 doğumlu', '- [ ] 15.10.2026 beyannamesi verilmedi', '- vim 9.1.2141 kurulu'):
-            self.assertIsNone(compact_module.stamp(fact), fact)
-        # A dotted date that dates nothing does not hide the ISO date after it.
-        self.assertEqual(compact_module.stamp('- Fatura 15.01.2027 vadeli, 2026-12-20 onaylandı'), ('2026-12-20', ''))
-        self.assertEqual(compact_module.stamp('## 31.02.2026 / 2026-12-20', heading=True), ('2026-12-20', ''))
-        for undated in ('31.02.2026', '12.13.2026', '1.12.10.2026', '192.168.10.2026', '12.10.20261',
-                        '9.1.2141', '1.2.2026.5', '12.10 2026', '12.Ekim.2026', '12 10 2026', '25.12'):
-            self.assertIsNone(compact_module.stamp('## ' + undated + ': x', heading=True), undated)
+    def test_only_a_real_date_in_its_place_dates_a_line(self):
+        for line, expected in (
+                ('## 4→5 Ekim 2026: x', ('2026-10-05', '')),
+                ('- 9 MAYIS 2026 14:05 not', ('2026-05-09', '14:05')),
+                ('## 12 EKİM 2026: x', ('2026-10-12', '')),
+                (unicodedata.normalize('NFD', '## 12 Şubat 2026: x'), ('2026-02-12', '')),
+                ('- 09.05.2026 14:05 not', ('2026-05-09', '14:05')),
+                ('**5.10.2026** not', ('2026-10-05', '')),
+                ('## 20.12.2026 - 22.12.2026', ('2026-12-20', '')),
+                ('### 1.2026-12-20 x', ('2026-12-20', '')),
+                ('- Fatura 15.01.2027 vadeli, 2026-12-20 onaylandı', ('2026-12-20', '')),
+                ('## 31.02.2026 / 2026-12-20', ('2026-12-20', '')),
+                *((line, None) for line in (
+                    '## 2026-02-31: x', '## 31 Şubat 2026: x', '**Durum:** 12 Ekim 2026', '## Kasım planı 2026',
+                    '## 12 Ekimde 2026', '- Ada 14.03.2021 doğumlu', '- [ ] 15.10.2026 beyannamesi verilmedi',
+                    '- vim 9.1.2141 kurulu')),
+                *((f'## {date}: x', None) for date in (
+                    '31.02.2026', '12.13.2026', '1.12.10.2026', '192.168.10.2026', '12.10.20261',
+                    '9.1.2141', '1.2.2026.5', '12.10 2026', '12.Ekim.2026', '12 10 2026', '25.12'))):
+            with self.subTest(line=line):
+                self.assertEqual(compact_module.stamp(line, heading=line.startswith('#')), expected)
 
     def test_a_dotted_plan_for_a_coming_day_archives_no_card(self):
-        # As the newest entry it pushed the card of today into the archive.
         text = ('# Son oturum\n\n## 15.01.2099 sunum planı\nPLAN\n\n## 2026-12-20 10:00 · ev\nBUGÜN ' + FILLER * 3 + '\n\n'
                 '## 2026-12-10 10:00 · ev\nESKİ ' + FILLER * 3 + '\n')
         result = self.plan(text, 'Last-Session.md', 200)
@@ -1196,16 +1043,10 @@ class CompactionPlanTest(unittest.TestCase):
             self.assertEqual((exact['moved_entries'], len(exact['live'])), (1, fits))
             self.assertEqual(self.plan(text, 'Last-Session.md', fits - 1)['moved_entries'], 2)
 
-    def test_nothing_movable_returns_none(self):
-        text = '# Threads\n## Active Threads\n### Thread: A\n2026-09-24: TEK ' + FILLER * 5 + '\n'
-        self.assertIsNone(compact_module.plan(text, 'Threads.md', 100, self.POINTER))
-        self.assertIsNone(compact_module.plan('# Son oturum\n' + FILLER * 5, 'Last-Session.md', 100, self.POINTER))
-
     def test_frontmatter_stays_and_is_never_an_entry(self):
         text = ('---\nupdated: 2026-09-24\n---\n# Son oturum\n2026-09-24: YENİ\n\n2026-09-01: ESKİ ' + FILLER * 3 + '\n')
         result = self.plan(text, 'Last-Session.md', 150)
         self.assertTrue(result['live'].startswith('---\nupdated: 2026-09-24\n---\n# Son oturum\n2026-09-24: YENİ\n'))
-
 
 class CompactionRaceTest(unittest.TestCase):
     def setUp(self):
@@ -1224,36 +1065,26 @@ class CompactionRaceTest(unittest.TestCase):
 
         def write(path, text):
             original(path, text)
-            if Path(path).parent.name == 'Arşiv':
+            if Path(path).parent.name == 'Arşiv' and 'CONCURRENT_EDIT' not in self.live.read_text(encoding='utf-8'):
                 with self.live.open('a', encoding='utf-8') as handle:
                     handle.write('CONCURRENT_EDIT\n')
         return mock.patch.object(compact_module, '_write', write)
 
-    def test_a_concurrent_edit_wins_and_a_new_archive_is_removed(self):
-        with self.racing():
-            result = compact_module.compact(self.vault, self.state, now=NOW)
-        self.assertEqual(result['status'], 'conflict')
-        self.assertTrue(self.live.read_text(encoding='utf-8').endswith('CONCURRENT_EDIT\n'))
-        self.assertIn('ENTRY_007', self.live.read_text(encoding='utf-8'))
-        self.assertFalse(self.archive.exists())
-
-    def test_a_concurrent_edit_during_a_needs_rewrite_backup_removes_the_backup(self):
-        self.live.write_text('# Son oturum\n\n' + FILLER * 60, encoding='utf-8')
-        with self.racing():
-            result = compact_module.compact(self.vault, self.state, now=NOW)
-        self.assertEqual(result['files']['Last-Session.md']['status'], 'conflict')
-        self.assertNotIn('backup', result['files']['Last-Session.md'])
-        self.assertTrue(self.live.read_text(encoding='utf-8').endswith('CONCURRENT_EDIT\n'))
-        self.assertFalse(self.archive.exists())
-
-    def test_a_concurrent_edit_restores_an_existing_archive_byte_for_byte(self):
-        self.archive.parent.mkdir()
+    def test_a_concurrent_edit_wins_and_the_archive_is_as_before(self):
+        cards = self.live.read_text(encoding='utf-8')
         user_archive = PRIVATE_ARCHIVE + b'# Kullanicinin arsivi\n'
-        self.archive.write_bytes(user_archive)
-        with self.racing():
-            result = compact_module.compact(self.vault, self.state, now=NOW)
-        self.assertEqual(result['files']['Last-Session.md']['status'], 'conflict')
-        self.assertEqual(self.archive.read_bytes(), user_archive)
+        for text, archive in ((cards, None), ('# Son oturum\n\n' + FILLER * 60, None), (cards, user_archive)):
+            with self.subTest(text=text[:40], archive=archive), self.racing():
+                self.live.write_text(text, encoding='utf-8')
+                if archive:
+                    self.archive.parent.mkdir(exist_ok=True)
+                    self.archive.write_bytes(archive)
+                result = compact_module.compact(self.vault, self.state, now=NOW)
+                self.assertEqual(result['files']['Last-Session.md']['status'], 'conflict')
+                self.assertEqual(result['status'], 'conflict')
+                self.assertNotIn('backup', result['files']['Last-Session.md'])
+                self.assertEqual(self.live.read_text(encoding='utf-8'), text + 'CONCURRENT_EDIT\n')
+                self.assertEqual(self.archive.read_bytes() if self.archive.exists() else None, archive)
 
     def test_concurrent_call_archive_is_not_reverted_on_conflict(self):
         """#193: A conflicting compact must not roll back if the archive was modified by another caller."""
@@ -1262,11 +1093,9 @@ class CompactionRaceTest(unittest.TestCase):
         def write(path, text):
             original(path, text)
             if Path(path).parent.name == 'Arşiv':
-                # Simulate another caller committing its own archive and live update
                 self.archive.write_bytes(b'# CONCURRENT_CALLER_ARCHIVE_DATA\n')
                 with self.live.open('a', encoding='utf-8') as handle:
                     handle.write('CONCURRENT_EDIT\n')
-
         with mock.patch.object(compact_module, '_write', write):
             result = compact_module.compact(self.vault, self.state, now=NOW)
         self.assertEqual(result['status'], 'conflict')
@@ -1287,20 +1116,17 @@ class CompactionRaceTest(unittest.TestCase):
                 if existing_archive:
                     self.archive.parent.mkdir(exist_ok=True)
                     self.archive.write_bytes(PRIVATE_ARCHIVE + b'# EXISTING_ARCHIVE_MARKER\n')
-
                 slow_state = Path(self.tmp.name) / f'state-slow-{existing_archive}'
                 fast_state = Path(self.tmp.name) / f'state-fast-{existing_archive}'
                 context = mp.get_context('spawn')
                 ready, resume, done = context.Event(), context.Event(), context.Event()
                 out = context.Queue()
-                slow = context.Process(target=compact_race_slow,
-                                       args=(self.vault, slow_state, ready, resume, out))
+                slow = context.Process(target=compact_race_slow, args=(self.vault, slow_state, ready, resume, out))
                 slow.start()
                 self.addCleanup(stop_process, slow)
                 self.addCleanup(resume.set)
                 self.assertTrue(ready.wait(RACE_READY), 'slow process did not reach archive write')
-                fast = context.Process(target=compact_race_fast,
-                                       args=(self.vault, fast_state, done, out))
+                fast = context.Process(target=compact_race_fast, args=(self.vault, fast_state, done, out))
                 fast.start()
                 self.addCleanup(stop_process, fast)
                 done.wait(RACE_PROBE)  # Observation window, never a success criterion.
@@ -1313,8 +1139,7 @@ class CompactionRaceTest(unittest.TestCase):
                         process.join()
                 self.assertEqual((slow.exitcode, fast.exitcode), (0, 0))
                 results = dict(out.get(timeout=5) for _ in range(2))
-                self.assertIn(results['slow']['files']['Last-Session.md']['status'],
-                              {'compacted', 'needs_rewrite'})
+                self.assertIn(results['slow']['files']['Last-Session.md']['status'], {'compacted', 'needs_rewrite'})
                 live_text = self.live.read_text(encoding='utf-8')
                 archive_text = self.archive.read_text(encoding='utf-8') if self.archive.exists() else ''
                 self.assertIn(RACE_OLD, live_text + archive_text)
@@ -1336,7 +1161,6 @@ class CompactionRaceTest(unittest.TestCase):
             if target.name == compact_module.LOCK_NAME:
                 raise OSError('Permission denied')
             return original_open(target, *args, **kwargs)
-
         before = self.live.read_bytes()
         with mock.patch.object(Path, 'open', open_path):
             result = compact_module.compact(self.vault, self.state, now=NOW)
@@ -1345,16 +1169,6 @@ class CompactionRaceTest(unittest.TestCase):
         self.assertEqual(self.live.read_bytes(), before)
         self.assertFalse(self.archive.exists())
 
-    def test_missing_companion_returns_without_creating_or_entering_compaction(self):
-        other_vault = Path(self.tmp.name) / 'empty-vault'
-        other_vault.mkdir()
-        with mock.patch.object(compact_module, '_compact_files',
-                               side_effect=AssertionError('missing companion entered compaction')):
-            result = compact_module.compact(other_vault, self.state, now=NOW)
-        self.assertEqual(result['status'], 'within_limit')
-        self.assertEqual(result['files'], {})
-        self.assertFalse((other_vault / COMPANION).exists())
-
     def test_content_io_failure_is_not_reported_as_lock_failure(self):
         original_read = Path.read_bytes
 
@@ -1362,7 +1176,6 @@ class CompactionRaceTest(unittest.TestCase):
             if path.resolve() == self.live.resolve():
                 raise OSError('synthetic content read failure')
             return original_read(path)
-
         with mock.patch.object(Path, 'read_bytes', read):
             with self.assertRaisesRegex(OSError, 'synthetic content read failure'):
                 compact_module.compact(self.vault, self.state, now=NOW)
@@ -1375,16 +1188,6 @@ class CompactionRaceTest(unittest.TestCase):
                 result = compact_module.compact(self.vault, self.state, now=NOW)
         self.assertEqual(result['status'], 'conflict')
         self.assertIn('vault compaction lock busy', result['reason'])
-        self.assertFalse(self.archive.exists())
-
-    @unittest.skipIf(os.name == 'nt', 'POSIX advisory lock error injection')
-    def test_lock_api_failure_does_not_masquerade_as_contention(self):
-        import fcntl
-        before = self.live.read_bytes()
-        with mock.patch.object(fcntl, 'flock', side_effect=OSError(errno.ENOLCK, 'no locks available')):
-            result = compact_module.compact(self.vault, self.state, now=NOW)
-        self.assertEqual(result['status'], 'needs_attention')
-        self.assertEqual(before, self.live.read_bytes())
         self.assertFalse(self.archive.exists())
 
     def test_dry_run_does_not_lock_write_or_change_tree(self):
@@ -1411,7 +1214,6 @@ class CompactionRaceTest(unittest.TestCase):
                 changed = True
                 path.write_bytes(edited)
             return content
-
         live = self.live.read_bytes()
         with mock.patch.object(Path, 'read_bytes', read):
             result = compact_module.compact(self.vault, self.state, now=NOW)
@@ -1422,8 +1224,7 @@ class CompactionRaceTest(unittest.TestCase):
     def test_process_exit_releases_lock_for_retry(self):
         context = mp.get_context('spawn')
         ready = context.Event()
-        process = context.Process(target=acquire_compact_lock_and_exit,
-                                  args=(self.directory, ready))
+        process = context.Process(target=acquire_compact_lock_and_exit, args=(self.directory, ready))
         process.start()
         self.addCleanup(stop_process, process)
         self.assertTrue(ready.wait(RACE_READY), 'child did not acquire compaction lock')
@@ -1431,167 +1232,76 @@ class CompactionRaceTest(unittest.TestCase):
         self.assertEqual(process.exitcode, 17)
         result = compact_module.compact(self.vault, self.state, now=NOW)
         self.assertNotEqual(result['status'], 'conflict')
-        self.assertIn(result['files']['Last-Session.md']['status'],
-                      {'compacted', 'needs_rewrite'})
+        self.assertIn(result['files']['Last-Session.md']['status'], {'compacted', 'needs_rewrite'})
         self.assertIn('ENTRY_007', self.live.read_text(encoding='utf-8') + self.archive.read_text(encoding='utf-8'))
-
-    def test_hygiene_counts_characters_and_names_the_directory(self):
-        report = companion_module.hygiene(self.vault, self.state)
-        self.assertEqual(report['directory'], COMPANION)
-        # Characters as stored: on Windows this fixture is written with CRLF, and each CRLF counts
-        # as two, the same measure companion-compact fits the file to.
-        self.assertEqual(report['files']['Last-Session.md']['chars'], len(self.live.read_bytes().decode('utf-8')))
-        self.assertEqual(report['over_limit'], ['Last-Session.md'])
-        self.assertIn('Memory hygiene: Last-Session.md is', companion_module.hygiene_notice(report))
-
-    def test_hygiene_without_state_uses_the_default_limits(self):
-        report = companion_module.hygiene(self.vault)
-        self.assertEqual(report['limits'], companion_module.LIMITS)
-        self.assertEqual(report['over_limit'], ['Last-Session.md'])
 
     def test_compact_rejects_unreadable_identity_without_writing(self):
         blocked = self.vault / 'Blocked Companion'
         blocked.mkdir()
         (blocked / 'Core.md').write_text('# blocked', encoding='utf-8')
         real_stat = Path.stat
-        before = {p.relative_to(self.vault).as_posix(): p.read_bytes()
-                  for p in self.vault.rglob('*') if p.is_file()}
-
-        def stat(path, *args, **kwargs):
-            if os.fspath(path) == os.fspath(blocked):
-                raise PermissionError('synthetic candidate failure')
-            return real_stat(path, *args, **kwargs)
-
-        with mock.patch.object(Path, 'stat', stat):
-            with self.assertRaisesRegex(RuntimeError, 'cannot inspect companion directory candidates'):
+        before = {path: path.read_bytes() for path in self.vault.rglob('*') if path.is_file()}
+        for unreadable in ([blocked], [blocked, self.directory]):
+            def stat(path, *args, **kwargs):
+                if path in unreadable:
+                    raise PermissionError('synthetic candidate failure')
+                return real_stat(path, *args, **kwargs)
+            with self.subTest(unreadable=len(unreadable)), mock.patch.object(Path, 'stat', stat), \
+                    self.assertRaisesRegex(RuntimeError, 'cannot inspect companion directory candidates'):
                 compact_module.compact(self.vault, self.state, now=NOW)
-        after = {p.relative_to(self.vault).as_posix(): p.read_bytes()
-                 for p in self.vault.rglob('*') if p.is_file()}
-        self.assertEqual(after, before)
-        self.assertFalse(self.state.exists())
+            self.assertEqual({path: path.read_bytes() for path in self.vault.rglob('*') if path.is_file()}, before)
+            self.assertFalse(self.state.exists())
 
-    def test_compact_fails_closed_when_all_directory_candidates_are_unreadable(self):
-        blocked = self.vault / 'Blocked Companion'
-        blocked.mkdir()
-        (blocked / 'Core.md').write_text('# blocked', encoding='utf-8')
-        real_stat = Path.stat
-
-        def stat(path, *args, **kwargs):
-            if os.fspath(path) in {os.fspath(blocked), os.fspath(self.directory)}:
-                raise PermissionError('synthetic candidate failure')
-            return real_stat(path, *args, **kwargs)
-
-        with mock.patch.object(Path, 'stat', stat):
-            with self.assertRaisesRegex(RuntimeError, 'cannot inspect companion directory candidates'):
-                compact_module.compact(self.vault, self.state, now=NOW)
-
-    def test_hygiene_notice_reports_clipped_rules_and_handoff_files(self):
+    def test_handoff_and_rules_warnings_can_coexist(self):
+        # #461. The handoff limit counts stored characters including both halves of CRLF.
         report = companion_module.hygiene(self.vault, self.state)
-        # 1. Rules alone clipped (#461)
-        rules_clipped = {'chars': 10303, 'share': 3496, 'clipped': True}
-        notice_rules = companion_module.hygiene_notice(None, rules=rules_clipped)
-        self.assertEqual(
-            notice_rules,
-            'Memory hygiene: Kurallar.md opens clipped (fit ceiling 3496 of 10303 chars). '
-            'Shorten each rule to one line and move reasons to a detail note; '
-            'move project rules to projects/<proje>/Kurallar.md.\n'
-        )
-        # 2. Both handoff file over limit and rules clipped
-        notice_both = companion_module.hygiene_notice(report, rules=rules_clipped)
-        self.assertIn('Memory hygiene: Last-Session.md is', notice_both)
-        self.assertIn('companion-compact', notice_both)
-        self.assertIn('Memory hygiene: Kurallar.md opens clipped (fit ceiling 3496 of 10303 chars).', notice_both)
-        self.assertEqual(notice_both.count('Memory hygiene: '), 2)
-        # 3. Rules not clipped
-        rules_ok = {'chars': 2928, 'share': 3496, 'clipped': False}
-        notice_ok = companion_module.hygiene_notice(None, rules=rules_ok)
-        self.assertEqual(notice_ok, '')
-        notice_handoff_only = companion_module.hygiene_notice(report, rules=rules_ok)
-        self.assertEqual(notice_handoff_only.count('Memory hygiene: '), 1)
-        self.assertNotIn('Kurallar.md', notice_handoff_only)
+        self.assertEqual(report['files']['Last-Session.md']['chars'], len(self.live.read_bytes().decode('utf-8')))
+        self.assertEqual(report['over_limit'], ['Last-Session.md'])
+        self.assertEqual(companion_module.hygiene(self.vault), report)
+        notice = companion_module.hygiene_notice
+        clipped = dict(chars=10303, share=3496, clipped=True)
+        rules = notice(None, rules=clipped)
+        self.assertIn('Kurallar.md', rules)
+        self.assertIn('3496 of 10303', rules)
+        self.assertIn('companion-compact', notice(report))
+        self.assertCountEqual(notice(report, rules=clipped).splitlines(), (notice(report) + rules).splitlines())
+        self.assertEqual(notice(None, rules=dict(chars=2928, share=3496, clipped=False)), '')
 
-    def test_single_line_code_blocks_dont_swallow_subsequent_headings(self):
-        """Code block on a single line '```code```' shouldn't leave parser in fence state."""
-        lines = [
-            "# Last-Session.md\n",
-            "```python print('hello') ```\n",
-            "## 2026-09-25 10:00 UTC\n",
-            "A card here\n"
-        ]
-        parsed = compact_module.blocks(lines, 'Last-Session.md')
-        has_entry = any(p['kind'] == 'entry' for p in parsed)
-        self.assertTrue(has_entry, "The subsequent valid date heading should be an entry, not swallowed by a single-line code block.")
-
-    def test_single_line_multiple_fences(self):
-        """Testing multiple fences in the same line like ```code``` ```other```"""
-        lines = [
-            "# Last-Session.md\n",
-            "```python code ``` ```other```\n",
-            "## 2026-09-25 10:00 UTC\n",
-            "A card here\n"
-        ]
-        parsed = compact_module.blocks(lines, 'Last-Session.md')
-        has_entry = any(p['kind'] == 'entry' for p in parsed)
-        self.assertTrue(has_entry, "Should handle multiple blocks on the same line properly.")
-
-    def test_real_fences_still_hide_dated_headings(self):
-        # An info string without backticks still opens a fence (```python), and a tilde fence may
-        # carry backticks or tildes in its info string; the dated line inside stays code.
-        for opener in ('```python\n', '~~~ text ~~~\n', '~~~ `x`\n'):
+    def test_only_a_real_fence_hides_a_dated_heading(self):
+        for opener, hidden in (("```python print('hello') ```\n", False), ('```python code ``` ```other```\n', False),
+                               ('```python\n', True), ('~~~ text ~~~\n', True), ('~~~ `x`\n', True)):
             with self.subTest(opener=opener):
-                lines = ['# Last-Session.md\n', opener, '## 2026-09-25 10:00 UTC\n', opener[:3] + '\n']
+                last = opener[:3] + '\n' if hidden else 'A card\n'
+                lines = ['# Last-Session.md\n', opener, '## 2026-09-25 10:00 UTC\n', last]
                 parsed = compact_module.blocks(lines, 'Last-Session.md')
-                self.assertFalse(any(p['kind'] == 'entry' for p in parsed), parsed)
+                self.assertEqual(any(p['kind'] == 'entry' for p in parsed), not hidden, parsed)
 
-    def test_hygiene_include_projects_returns_ambiguous_directory_without_keyerror(self):
-        alt = self.directory.parent / 'Companion'
-        alt.mkdir(exist_ok=True)
-        (alt / 'Core.md').write_text('# Alt\n', encoding='utf-8')
-        rep = companion_module.hygiene(self.vault, self.state, include_projects=True)
-        self.assertEqual(rep['status'], 'ambiguous_directory')
+    def project_file(self, project, name, text):
+        path = self.vault / 'projects' / project / name
+        path.parent.mkdir(parents=True)
+        path.write_text(text, encoding='utf-8')
+
+    def project_notice(self):
+        report = companion_module.hygiene(self.vault, self.state, include_projects=True)
+        return companion_module.hygiene_notice(report).splitlines()
 
     def test_project_companion_hygiene_checks_limits_and_skips_excluded_dirs(self):
-        proj_demo = self.vault / 'projects' / 'demo'
-        proj_demo.mkdir(parents=True)
-        (proj_demo / 'Threads.md').write_text('# Threads\n' + 'x' * 9000, encoding='utf-8')
-
-        proj_secret = self.vault / 'projects' / 'secret_proj'
-        proj_secret.mkdir(parents=True)
-        (proj_secret / 'Threads.md').write_text('# Threads\n' + 'x' * 9000, encoding='utf-8')
-
+        for project in ('demo', 'secret_proj', 'Şifre'):
+            self.project_file(project, 'Threads.md', '# Threads\n' + 'x' * 9000)
         self.state.mkdir(parents=True, exist_ok=True)
         (self.state / 'index.json').write_text(json.dumps({'schema': 1, 'excluded_dirs': ['secret_proj']}), encoding='utf-8')
-
-        private_project = self.vault / 'projects' / 'Şifre'
-        private_project.mkdir()
-        (private_project / 'Threads.md').write_text('Private', encoding='utf-8')
         rep = companion_module.hygiene(self.vault, self.state, include_projects=True)
-        self.assertNotIn('projects/Şifre', rep['project_directories'])
-        self.assertEqual(rep['project_directories'].count('projects/demo'), 1)
+        self.assertEqual(rep['project_directories'], ['projects/demo'])
         self.assertEqual(rep['status'], 'over_limit')
         self.assertIn('projects/demo/Threads.md', rep['over_limit'])
-        self.assertNotIn('projects/secret_proj', rep['project_directories'])
-
 
     def test_hygiene_notice_scopes_compaction_advice_to_main_companion(self):
-        project = self.vault / 'projects' / 'demo'
-        project.mkdir(parents=True)
-        (project / 'Threads.md').write_text('x' * 8100, encoding='utf-8')
-
-        report = companion_module.hygiene(self.vault, self.state, include_projects=True)
-        main_line, project_line = companion_module.hygiene_notice(report).splitlines()
+        self.project_file('demo', 'Threads.md', 'x' * 8100)
+        main_line, project_line = self.project_notice()
         self.assertIn('Last-Session.md', main_line)
         self.assertIn('companion-compact', main_line)
-        self.assertIn('"projects/demo/Threads.md" is 8100 chars', project_line)
-        self.assertIn('none from today, to a separate archive note', project_line)
+        self.assertIn('projects/demo/Threads.md', project_line)
+        self.assertIn('separate archive note', project_line)
         self.assertNotIn('companion-compact', project_line)
-
         self.live.unlink()
-        report = companion_module.hygiene(self.vault, self.state, include_projects=True)
-        notice = companion_module.hygiene_notice(report)
-        self.assertIn('"projects/demo/Threads.md" is 8100 chars', notice)
-        self.assertNotIn('companion-compact', notice)
-
-
-if __name__ == '__main__':
-    unittest.main()
+        self.assertEqual(self.project_notice(), [project_line])

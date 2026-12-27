@@ -4,10 +4,10 @@ from pathlib import Path
 import sys
 import unittest
 
+from v3_in_process import run_here
 from v3_package_helpers import ROOT, ScratchDirectory, install, isolated_env, run_python, snapshot
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
-
 
 class AlternateContextTest(unittest.TestCase):
     def setUp(self):
@@ -28,15 +28,29 @@ class AlternateContextTest(unittest.TestCase):
         return path
 
     def cli(self, *args):
-        return run_python(self.vault / 'beyin.py', ['context', *args], self.vault, self.env)
+        return run_here(self.vault / 'beyin.py', ['context', *args], self.vault, self.env)
 
     def search(self, *args):
         result = self.cli(*args)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
+    def test_json_audience_cannot_open_private_notes(self):
+        self.note('hidden', 'Falcon PRIVATE_BODY_MARK', visibility='private')
+        self.note('shared', 'Falcon OBSERVATORY', visibility='internal')
+        path = self.vault.parent / 'request.json'
+        for value in ('private', 'PRIVATE', ['private'], None, 'internal', 'public'):
+            with self.subTest(value=value):
+                path.write_text(json.dumps({'query': 'Falcon', 'audience': value}), encoding='utf-8')
+                result = self.cli('--file', path)
+                self.assertEqual(result.returncode == 0, value in ('internal', 'public'))
+                self.assertEqual(b'OBSERVATORY' in result.stdout, value == 'internal')
+                self.assertNotIn(b'PRIVATE_BODY_MARK', result.stdout + result.stderr)
+        refused = self.cli('Falcon', '--audience', 'private')
+        self.assertEqual(refused.returncode, 2)
+        self.assertNotIn(b'PRIVATE_BODY_MARK', refused.stdout)
+
     def test_a_plain_number_finds_the_note_that_writes_it_with_dots(self):
-        """The hook found 18.500 for 18500 and the command did not."""
         for rid, text in (('kira', 'Ofis kira bedeli aylık 18.500 TL.'), ('cati', 'Çatı teklifi 18.500.000 TL, 500 kiremit.'),
                           ('kiler', 'Pirinç 45 TL, 500 gram.'), ('defter', 'Defterin 18 yaprağı, 500 satırı var.')):
             self.note(rid, text)
@@ -51,7 +65,6 @@ class AlternateContextTest(unittest.TestCase):
         self.assertEqual((found['unmatched_terms'], found['also_unmatched_terms']), (['aidati'], []))
 
     def test_a_case_ending_after_the_possessive_finds_the_plain_word(self):
-        """The hook found the note for "faturasını" and the command did not."""
         for rid, text in (('fatura', 'Fatura tarihi her ayın beşi.'), ('sunucu', 'Sunucu Ankara ofisinde duruyor.'),
                           ('tez', 'Tez konusu: arılar.'), ('liste', 'Toplantıda üç konu konuşuldu.')):
             self.note(rid, text)
@@ -76,8 +89,7 @@ class AlternateContextTest(unittest.TestCase):
         self.assertFalse(both['abstained'])
         self.assertEqual(both['unmatched_terms'], plain['unmatched_terms'])
         self.assertEqual(both['also_unmatched_terms'], found['unmatched_terms'])
-        filtered = self.search(primary + ' hakkında', '--also', alternate + ' hakkında',
-                               '--strip-fillers', *flags)
+        filtered = self.search(primary + ' hakkında', '--also', alternate + ' hakkında', '--strip-fillers', *flags)
         self.assertEqual(filtered, both)
         unscoped = self.search(primary, '--also', alternate)
         self.assertIn('schedule', [r['id'] for r in unscoped['records']])
@@ -227,7 +239,3 @@ class AlternateContextTest(unittest.TestCase):
         self.assertEqual([r['id'] for r in result['records']], ['a'])
         self.assertEqual(result['omitted_count'], 2)
         self.assertEqual(result['unmatched_terms'], ['kombi'])
-
-
-if __name__ == '__main__':
-    unittest.main()
