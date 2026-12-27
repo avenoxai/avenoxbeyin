@@ -330,6 +330,28 @@ class WebKopruPackTest(unittest.TestCase):
         SyncEngine(self.vault, state).sync()
         self.assertEqual(listed(), both - {"Eski teklifi gonder"})
 
+    def test_ozet_leaves_out_an_archived_or_replaced_note_and_says_so(self):
+        sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "template/.claude/scripts"))
+        from beyin_v3_sync import SyncEngine
+        rules = next(self.vault.glob("*/Kurallar.md"))
+        rules.write_text("---\nid: kural\n---\nPastane yazın satılacak.\n", encoding="utf-8")
+        (self.vault / "yeni.md").write_text("---\nvisibility: private\nsupersedes: kural\n---\nPastane kalıyor.\n", encoding="utf-8")
+        (self.vault / "eski.md").write_text("---\ndurum: arşiv\nsource: https://example.com\n---\nEski fiyat 10 lira.\n", encoding="utf-8")
+        cfg = self.base / "kopru-config.json"
+        cfg.write_text(json.dumps({"ek_notlar": ["eski.md"]}), encoding="utf-8")
+        state, out = self.base / "state", self.base / "BEYIN-OZET.md"
+        state.mkdir()
+        SyncEngine(self.vault, state).sync()
+        done = self.run_cli("ozet", "--vault", str(self.vault), "--state", str(state), "--config", str(cfg), "--out", str(out), "--json")
+        info, text = json.loads(done.stdout), out.read_text(encoding="utf-8")
+        for gone in ("Pastane", "Eski fiyat"):
+            self.assertNotIn(gone, text)
+        self.assertIn("Kullanici: Demo Test", text)
+        told = [row["source"] for row in info["skipped"] if row["reason"] == "retired"]
+        self.assertEqual(told, [rules.relative_to(self.vault).as_posix(), "eski.md"])
+        self.assertFalse(set(told) & set(info["included"]))
+
     def test_ozet_never_counts_a_hidden_or_closed_task_past_the_limit(self):
         out = self.base / "out" / "BEYIN-OZET.md"
         for i in range(20):
