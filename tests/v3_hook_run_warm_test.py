@@ -1,7 +1,7 @@
 """A vault whose client hooks are replaced gets passage context from the standalone prompt job.
 
-Nobody runs the lifecycle hook there, and the job itself never writes the state folder, so the
-passage cache stays cold unless the dispatcher's documented upkeep step builds it
+Nobody runs the lifecycle hook there, and the job itself never writes the state folder: the index
+is as current as the dispatcher's documented upkeep step left it
 (docs/v3/PARTS.md, "Dağıtıcıdan istem bağlamı alma").
 """
 import json
@@ -18,7 +18,6 @@ from v3_perf_budget_test import installed_runtime
 
 PARTS = {'version': 1, 'parts': {'hooks/claude': 'replaced', 'hooks/codex': 'replaced'}}
 PROMPT = 'Turnusol feneri'
-ROUNDS = 4
 
 
 class ReplacedHooksWarmTest(unittest.TestCase):
@@ -56,34 +55,25 @@ class ReplacedHooksWarmTest(unittest.TestCase):
         self.assertIs(answer['timed_out'], False)
         return answer['context']
 
-    def test_cold_cache_job_answers_after_warm_sync(self):
-        first = self.sync()
-        self.assertEqual(first['status'], 'succeeded')
-        self.assertNotIn('passages', first)
-        # Plain sync stays as cheap as before: it does not build the passage cache.
-        self.assertFalse(self.cache.exists())
-        with installed_runtime(self.vault) as (runtime, _sync, hook, _continuity, passage):
-            def too_slow(*_args, **_kwargs):
-                raise runtime.ContextDeadlineExceeded
-
-            # A large vault in small: one record of passage progress per call, and a note-level
-            # fallback that does not fit the budget.
-            with patch.object(passage, 'BUILD_SECONDS', -1.0), \
-                    patch.object(runtime.MemoryStore, '_retrieve', too_slow):
-                # Repeated jobs with plain sync never warm up: the job keeps its no-write contract.
-                for _ in range(ROUNDS):
-                    self.assertEqual(self.job(hook), '')
-                    self.sync()
+    def test_the_job_answers_from_the_index_a_sync_keeps(self):
+        with installed_runtime(self.vault) as (_runtime, _sync, hook, _continuity, search):
+            self.assertFalse(self.cache.exists())
+            first = self.sync()
+            self.assertEqual(first['status'], 'succeeded')
+            self.assertNotIn('passages', first)
+            before = self.cache.read_bytes()
+            context = self.job(hook)
+            self.assertIn('V3 source-backed context', context)
+            self.assertIn('mora boyanacak', context)
+            self.assertEqual(self.cache.read_bytes(), before)  # the job writes nothing
+            # A large vault whose index is not complete: no answer from a part of it, until the documented step.
+            with patch.object(search, 'FEW', -1), patch.object(search, 'PENDING', 0):
+                search.forget_index(self.state)
+                self.assertEqual(self.job(hook), '')
                 self.assertFalse(self.cache.exists())
-                # The documented upkeep step completes the cache; the next job answers from it.
-                warm = self.sync('--passages')
-                self.assertEqual(warm['status'], 'succeeded')
-                self.assertEqual(warm['passages']['status'], 'complete')
-                self.assertGreaterEqual(warm['passages']['records'], 13)
-                self.assertTrue(self.cache.is_file())
-                context = self.job(hook)
-        self.assertIn('V3 source-backed context', context)
-        self.assertIn('mora boyanacak', context)
+            warm = self.sync('--passages')
+            self.assertEqual((warm['status'], warm['passages']['status']), ('succeeded', 'complete'))
+            self.assertIn('mora boyanacak', self.job(hook))
 
     def test_warm_sync_on_unchanged_vault_leaves_the_cache_alone(self):
         self.assertEqual(self.sync('--passages')['passages']['status'], 'complete')
@@ -91,7 +81,7 @@ class ReplacedHooksWarmTest(unittest.TestCase):
         again = self.sync('--passages')['passages']
         self.assertEqual(again['status'], 'complete')
         self.assertEqual((self.cache.stat().st_mtime_ns, self.cache.read_bytes()), before)
-        # A changed note is re-tokenised and the cache saved again.
+        # A changed note is read again.
         (self.vault / 'Kuzey.md').write_text('# Kuzey\nTurnusol feneri yeşile boyanacak.\n', encoding='utf-8')
         self.assertEqual(self.sync('--passages')['passages']['status'], 'complete')
         self.assertNotEqual(self.cache.read_bytes(), before[1])

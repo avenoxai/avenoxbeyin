@@ -450,7 +450,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     for wording in wordings:
         words, own, linked = _question(wording, project, automatic)
         meant = {} if automatic else _users_words(store, db, words, audience)
-        rows, fixes = rank(db, words, LEVELS[audience], long=len(wording) > LONG_CHARS or len(words) > LONG_TERMS,
+        length = sum(len(word) + 1 for word in wording.split() if len(word) <= 64)  # a pasted key or hash is one word
+        rows, fixes = rank(db, words, LEVELS[audience], long=length > LONG_CHARS or len(words) > LONG_TERMS,
                            light=(EVERYDAY if about else _LIGHT) | linked)
         spelled.append({**meant, **{word: near for word, near in fixes.items() if near}})
         for row in rows:  # a note is as good as the better wording says, and better when both bring it
@@ -587,10 +588,14 @@ def context_for(store, harness, query, project=None, audience="internal", status
         return _strict_pack(chosen, limit, budget_chars, stale)
     chosen, more = chosen[:2 * limit], len(chosen[2 * limit:])
     wording, records = {row[1]["id"]: row[4] for row in chosen}, [row[1] for row in chosen]
+    # The text around a word that was corrected answers as well.
+    near = {words: " ".join([words, *sorted({form for forms in found.values() for form in forms})])
+            for words, found in zip((query, also), fixes)}
+    around = {id: near[words] for id, words in wording.items()}
     if list_mode:
-        result = pack_list_context([dict(row[1], score=round(row[0], 3)) for row in chosen], limit, budget_chars, stale, wording, project)
+        result = pack_list_context([dict(row[1], score=round(row[0], 3)) for row in chosen], limit, budget_chars, stale, around, project)
     else:
-        result = pack_context(records, limit, budget_chars, stale, query=wording, project=project, share=share,
+        result = pack_context(records, limit, budget_chars, stale, query=around, project=project, share=share,
                               scores=[row[0] for row in chosen])
     for key, words, found in zip(("corrected_terms", "also_corrected_terms"), (query, also), fixes) if explicit else ():
         if spelled := _corrections(words, found, [r for r in result["records"] if wording[r["id"]] == words]):
