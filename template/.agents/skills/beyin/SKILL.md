@@ -77,6 +77,8 @@ Kullanıcı "bugün ne yaptık", "nerede kaldık", "açık işler neler" veya "g
 
 Kullanıcının seçtiği klasörü ve mevcut dosyaları koru. **Yeni görev için `task-create` kullan; görevi `note-create` ile oluşturma.**
 
+Kullanıcı önceki bir kararını açıkça değiştirdiyse yazmadan önce eski kararın notunu ara. O not tümüyle geçersiz kaldıysa yeni nota `"supersedes":["eski-id"]` ekle (`note-create` için `metadata` içine): eski not aramadan hemen çıkar, ileri tarihli değişiklikte kullanma. Yalnız bir parçası değiştiyse ya da aynı notu düzenliyorsan eski metni koru, `note-edit` ile yanına yeni kararı tarihiyle yaz. Kapsam farklıysa ya da emin değilsen eski nota dokunma.
+
 Yeni `notes/` veya `knowledge/` kaydı için `python3 beyin.py note-create --file NOTE_JSON` mevcut dosyanın üzerine yazmayı reddeden güvenli giriş yoludur:
 
 ```json
