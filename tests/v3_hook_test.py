@@ -1802,7 +1802,7 @@ print(any(m in sys.modules for m in ('beyin_v3', 'beyin_v3_preferences', 'beyin_
         first = self.invoke(dict(self.payload, hook_event_name='SessionStart'), 'claude')
         context = first['hookSpecificOutput']['additionalContext']
         self.assertIn('Soru sirasi', context)
-        self.assertIn('Beden', context)
+        self.assertIn('"Beden/" klasoru 60 gundur bos.', context)
         stamps = list((self.state / 'soruldu').glob('*.stamp'))
         self.assertEqual([stamp.stem for stamp in stamps], ['Beden'])
         second = self.invoke(dict(self.payload, hook_event_name='SessionStart'), 'claude')
@@ -2104,6 +2104,13 @@ print(any(m in sys.modules for m in ('beyin_v3', 'beyin_v3_preferences', 'beyin_
         self.assertFalse((self.state / 'hook-error.json').exists())
 
     def test_sharing_violation_and_full_disk_are_not_sandbox_refusals(self):
+        for winerror in (5, 19, 32, 33):
+            error = OSError(0, 'synthetic')
+            error.winerror = winerror
+            self.assertEqual(self.hook.permission_refused(error), winerror in (5, 19), winerror)
+        for code in (errno.EROFS, errno.EBUSY, errno.ENOENT, errno.EIO):
+            self.assertEqual(self.hook.permission_refused(OSError(code, 'synthetic')), code == errno.EROFS, code)
+
         self.seed()
         error = OSError(errno.EACCES, 'held')
         error.winerror = 32

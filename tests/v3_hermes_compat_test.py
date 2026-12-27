@@ -97,10 +97,13 @@ class CompatTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "node-deps.mjs"):
             compat.operate("apply", self.root)
         self.dependency.touch()
-        with patch.dict(compat.RELEASES, clear=True):
+        with patch.dict(compat.RELEASES, {"0" * 40: "fixture"}, clear=True):
             for action in ("apply", "check"):
-                with self.assertRaisesRegex(ValueError, "Unsupported Hermes commit"):
+                with self.assertRaisesRegex(ValueError, "Unsupported Hermes commit") as error:
                     compat.operate(action, self.root)
+                for hint in ("Supported builds: fixture", "enabled in the active Hermes profile",
+                             "CLI and TUI get no", "docs/v3/HERMES.md"):
+                    self.assertIn(hint, str(error.exception))
         asset = compat.ASSETS / "hermes-agent-fixture.patch"
         asset.write_bytes(asset.read_bytes() + b"unexpected content")
         with self.assertRaisesRegex(ValueError, "checksum mismatch"):

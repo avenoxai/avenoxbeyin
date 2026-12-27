@@ -187,6 +187,7 @@ class HookReconcileTest(unittest.TestCase):
         self.assertEqual(self.cli('doctor')['hook_paths']['status'], 'stale')
         self.assertIn('hook-reconcile', self.installed('doctor', '--human'))
         text = self.installed('hook-reconcile', '--human')
+        self.assertIn('Hook mutabakatı tamamlandı', text)
         self.assertIn(CLAUDE, text)
         self.assertIn('.bak', text)
         self.assertEqual(path.with_suffix('.json.bak').read_bytes(), original)

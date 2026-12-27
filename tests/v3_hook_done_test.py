@@ -51,10 +51,13 @@ class HookDoneLedgerTest(unittest.TestCase):
         self.marker("recent-codex", harness="codex", event="Stop", old=False)
         report = self.doctor()
         self.assertEqual(report['acknowledged_events'], 2)
-        self.assertEqual(report['lifecycle']['claude']['events'], ['SessionStart'])
+        self.assertEqual(report['lifecycle']['claude'], {'status': 'observed_metadata', 'events': ['SessionStart']})
+        self.assertEqual(report['lifecycle']['hermes']['status'], 'never_seen')
         self.assertEqual(report['lifecycle']['codex']['events'], ['Stop'])
         with closing(sqlite3.connect(self.store.database)) as db:
             row = db.execute("SELECT key,harness,event FROM hook_done_ledger").fetchone()
+            with self.assertRaises(sqlite3.OperationalError):  # no second copy of every key in a rowid index
+                db.execute("SELECT rowid FROM hook_done_ledger")
         self.assertEqual(row, (key, "claude", "SessionStart"))
         self.assertNotIn("private-session", str(row))
 
@@ -81,6 +84,8 @@ class HookDoneLedgerTest(unittest.TestCase):
         key, recent = self.marker("recent", old=False)
         self.assertEqual(ledger.prune(self.store), 0)
         self.assertTrue(recent.exists())
+        with patch.object(Path, "glob", side_effect=AssertionError("repeated scan")):
+            self.assertEqual(ledger.prune(self.store), 0)
         self.assertFalse(ledger.acknowledged(self.state, key))
 
     def test_batch_limit_drains_backlog_without_forgetting(self):

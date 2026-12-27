@@ -406,6 +406,7 @@ class ChangedTextTest(Case):
         self.assertEqual((folder / '.agents/skills/beyin/SKILL.md').read_text(encoding='utf-8'), self.edited[1])
 
     def test_install_stops_by_default_and_names_the_way_out(self):
+        self.assertIn('beyin-v3:end satırının altına', self.clean[0])
         before = snapshot(self.old), snapshot(self.state)
         for extra in ([], ['--plan'], ['--uninstall']):
             message = self.refused(INSTALLER, '--vault', self.old, '--state', self.state, *extra)

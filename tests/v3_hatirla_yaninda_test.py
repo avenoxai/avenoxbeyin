@@ -93,6 +93,7 @@ class SideBySideSettingTest(unittest.TestCase):
             return [p.read_bytes() if p.exists() else None for p in files]
         before = snapshot()
         for args, expected in (([], False), (['acik'], True), ([], True), (['kapali'], False), ([], False)):
+            existed = self.setting.exists()
             result = beyin_here(self.vault, env, 'yakala', 'hatirla-yaninda', *args)
             result.check_returncode()
             payload = json.loads(result.stdout)
@@ -100,6 +101,8 @@ class SideBySideSettingTest(unittest.TestCase):
             self.assertEqual(payload['status'], 'kaydedildi' if args else 'hatirla_yaninda')
             if args:
                 self.assertEqual(json.loads(self.setting.read_bytes()), {'schema': 1, 'yaninda': expected})
+            else:
+                self.assertEqual(self.setting.exists(), existed)
             self.assertEqual(snapshot(), before)
 
     def test_uninstall_removes_setting_when_owned_and_preserves_foreign_or_unowned_state(self):
@@ -282,6 +285,31 @@ class SideBySidePopupTest(pano.ScreenshotFiles, unittest.TestCase):
                 self.assertFalse(root.alive)
                 first.terminate.assert_not_called()
                 first.kill.assert_not_called()
+
+    def test_startup_watcher_stops_on_exit_replacement_or_timeout(self):
+        yakala.configure_recall_side(self.state, 'acik')
+
+        def tick(root, _focus):
+            if case == 'timeout':
+                clock.return_value += yakala.RECALL_STARTUP_GRACE
+            elif case == 'exit':
+                first.poll.return_value = 0
+            else:
+                root._recall_process = self.running(5432)
+            for _ in range(2):  # a stale watcher must not schedule another poll
+                due, root.timers = root.timers, []
+                for handler, args in due:
+                    handler(*args)
+
+        for case in ('timeout', 'exit', 'replaced'):
+            first = self.running()
+            with self.subTest(case), patch.object(yakala.time, 'monotonic', return_value=100) as clock, \
+                    patch.object(yakala, '_find_recall_window', return_value=None) as find, \
+                    patch.object(yakala, '_focus_existing_recall', return_value=None), \
+                    patch.object(hatirla, 'launch', side_effect=[first, self.running(5432)]) as launch:
+                self.run_popup([FIND, ('call', tick), FIND, ESC])
+                self.assertEqual(find.call_count, 0 if case == 'replaced' else 1)
+                self.assertEqual(launch.call_count, 1 if case == 'replaced' else 2)
 
     def test_refused_focus_keeps_the_open_hatirla_instead_of_launching_another(self):
         yakala.configure_recall_side(self.state, 'acik')

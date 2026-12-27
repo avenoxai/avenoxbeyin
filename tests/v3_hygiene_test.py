@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import runpy
 import sys
 import tempfile
 import time
@@ -183,6 +184,8 @@ class HygieneTest(HygieneCase):
                      'projects/ornek/.HiddenDraft.MD', 'projects/ornek/.taslak.md', 'İşler/Müşteriler/Ayşe Kafe.md',
                      'Makaleler/uzun.md', 'Makaleler/Rapor.MD', 'İşler/uzun.md'):
             self.note(name, 'kelime ' * 900)
+        # Dropping a stray byte must not turn a damaged visibility value into public.
+        (self.vault / 'Makaleler/broken.md').write_bytes(b'---\nvisibility: public\xef\n---\n' + b'word ' * 900)
         self.assertCountEqual([r['file'] for r in hygiene.cap_scan(self.vault)['over']],
                               ['Makaleler/Rapor.MD', 'Makaleler/uzun.md', 'İşler/uzun.md'])
         self.assertEqual(hygiene.file_over_cap(self.vault, self.vault / 'Makaleler/Rapor.MD'), (900, True))
@@ -317,6 +320,17 @@ class InboxReportTest(HygieneCase):
         self.assertIn('inbox_report_notice', damaged)
         self.assertEqual(self.cli('doctor')['inbox'], {'enabled': False})
 
+    def test_human_inbox_report_shows_waiting_and_missing_folders_only_after_opt_in(self):
+        self.addCleanup(setattr, sys, 'dont_write_bytecode', sys.dont_write_bytecode)
+        human = runpy.run_path(str(ROOT / 'scripts/beyin_entry.py'))['human_result']
+        self.assertNotIn('Gelen kutusu', human(self.cli('doctor'), 'doctor'))
+        saved = self.cli('preferences', '--inbox-report', 'on', '--inbox-folder', '📥 000-Inbox',
+                         '--inbox-folder', 'Gone')
+        self.assertIn('açık (10 not / 7 gün; klasörler: 📥 000-Inbox, Gone)', human(saved, 'preferences'))
+        shown = human(self.cli('doctor'), 'doctor')
+        self.assertIn('📥 000-Inbox (2 not, en eskisi 12 gün)', shown)
+        self.assertIn('Gone (okunamadı: not_found)', shown)
+
     def test_folder_words_are_narrow_and_a_named_folder_list_replaces_them(self):
         for relative in ('Gelen Belgeler/belge.md', 'GelenKutusu/x.MD',
                          unicodedata.normalize('NFD', 'Yakalama Çekmecesi') + '/y.md'):
@@ -341,6 +355,9 @@ class InboxReportTest(HygieneCase):
         self.assertIn('📥 000-Inbox', {row['folder'] for row in self.cli('doctor')['inbox']['folders']})
 
         # Windows PowerShell 5.1 drops an empty "" argument, so argparse saw a flag without a value.
+        help_text = ''.join(self.cli('preferences', '--help').split())
+        for flag in ('--inbox-folder=', '--note-language='):
+            self.assertIn(flag, help_text)
         self.cli('preferences', '--inbox-folder', 'Yakalama')
         self.assertEqual(self.cli('preferences', '--inbox-folder=')['inbox_report']['folders'], [])
         self.cli('preferences', '--note-language', 'en')

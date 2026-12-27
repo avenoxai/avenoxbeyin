@@ -73,6 +73,8 @@ class HookClientHeaderTest(InstalledHook):
             with self.subTest(harness=harness):
                 text = companion.context(store, 5000, '0' * 24, harness)
                 self.assertEqual(re.findall(HEADER, text), ['CLIENT'])
+                # Keep the pre-clock allowance for both lines, including this 24-character session.
+                self.assertLessEqual(sum(map(len, text.splitlines(keepends=True)[:2])), 177)
 
 
 if __name__ == '__main__':
