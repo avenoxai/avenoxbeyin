@@ -13,7 +13,7 @@ import unicodedata
 
 from beyin_v3_hygiene import (
     CODE_DIRS, flat_front_value, fold, inbox_report,
-    iso_date_text, read_head, read_inbox_settings, sensitive_excluded,
+    iso_date_text, read_head, read_inbox_settings, sensitive_excluded, sensitive_source,
 )
 
 
@@ -344,7 +344,7 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
     return report
 
 
-def _companion_dir(vault, state):
+def _threads_source(vault, state, file='Threads.md'):
     from beyin_v3_companion import directory, enabled
     if not enabled(vault):
         return None, 'off'
@@ -364,36 +364,17 @@ def _companion_dir(vault, state):
             target = directory(vault)
             if target is None:
                 return None, 'ambiguous_directory'
+        source = target / file
         current = vault
-        for part in target.relative_to(vault).parts:
+        for part in source.relative_to(vault).parts:
             current = current / part
             if current.is_symlink():
                 return None, 'unsafe_source'
-        if not target.resolve().is_relative_to(vault):
-            return None, 'unsafe_source'
-        return target, None
-    except (OSError, ValueError, RuntimeError):
-        return None, 'unavailable_source'
-
-
-def _threads_source(vault, state):
-    target, reason = _companion_dir(vault, state)
-    if reason:
-        return None, reason
-    try:
-        source = target / 'Threads.md'
-        if source.is_symlink() or not source.resolve().is_relative_to(vault):
+        if not source.resolve().is_relative_to(vault):
             return None, 'unsafe_source'
         return source, None
     except (OSError, ValueError, RuntimeError):
         return None, 'unavailable_source'
-
-
-def _dir_excluded(folder, vault, excluded, root_excluded):
-    from beyin_v3_index import dir_key
-    parts = folder.relative_to(vault).parts
-    return (any(sensitive_excluded(part) or dir_key(part) in excluded for part in parts)
-            or bool(parts and dir_key(parts[0]) in root_excluded))
 
 
 _RULE_ITEM = re.compile(r'([ \t]*)(?:[-*+]|\d+[.)])[ \t](?=[ \t\0]*[^\s\0])')  # \0: a comment
@@ -619,7 +600,6 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
             mode = path.lstat().st_mode
             if stat.S_ISREG(mode):
                 text = path.read_text(encoding='utf-8-sig')
-                from beyin_v3_sync import header_hides
                 return None if header_hides(text, trust=True) else text
             if stat.S_ISDIR(mode):
                 unreadable.add(path.name)
@@ -629,24 +609,22 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
                 unreadable.add(path.name)
         return None
 
-    comp_dir, reason = _companion_dir(vault, state)
+    comp_dir, reason = _threads_source(vault, state, '')  # the folder: one file that cannot be read keeps the rest
     if reason == 'off':
         return dict(info, status='off')
-    if comp_dir is not None and comp_dir.is_dir():
-        excluded, root_excluded = _scan_exclusion_keys(vault, state)
-        resolved = comp_dir.resolve()
-        if (resolved.is_relative_to(vault)
-                and not _dir_excluded(comp_dir, vault, excluded, root_excluded)
-                and not _dir_excluded(resolved, vault, excluded, root_excluded)):
-            from beyin_v3_compact import _frontmatter_end
-            from beyin_v3_companion import without_parked
-            rules = (read(comp_dir / 'Kurallar.md') or '').splitlines()
-            info['rules_count'] = _rule_count(rules[_frontmatter_end(rules):])
-            threads = without_parked(read(comp_dir / 'Threads.md') or '')
-            info['active_threads'] = _active_thread_count(list(_unfenced_thread_lines(threads.splitlines())))
-            session = re.search(r'##\s*(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})', read(comp_dir / 'Last-Session.md') or '')
-            if session:
-                info['last_session'] = session[1]
+    from beyin_v3_index import path_excluded
+    relative = comp_dir and (comp_dir / 'Kurallar.md').relative_to(vault).as_posix()
+    if relative and not sensitive_source(relative) and not path_excluded(relative, *_scan_exclusion_keys(vault, state)):
+        from beyin_v3_compact import _frontmatter_end
+        from beyin_v3_companion import without_parked
+        from beyin_v3_sync import header_hides
+        rules = (read(comp_dir / 'Kurallar.md') or '').splitlines()
+        info['rules_count'] = _rule_count(rules[_frontmatter_end(rules):])
+        threads = without_parked(read(comp_dir / 'Threads.md') or '')
+        info['active_threads'] = _active_thread_count(list(_unfenced_thread_lines(threads.splitlines())))
+        session = re.search(r'##\s*(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})', read(comp_dir / 'Last-Session.md') or '')
+        if session:
+            info['last_session'] = session[1]
 
     if unreadable:
         info.update(status='partial', unreadable_sources=sorted(unreadable))
