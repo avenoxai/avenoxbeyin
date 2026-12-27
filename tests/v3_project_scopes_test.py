@@ -1,54 +1,53 @@
-"""Opt-in folder project scopes (.beyin-projects.json) for explicit-project gates."""
+"""Folder project scopes (.beyin-projects.json): which notes an explicit project sees, and who may change the file."""
 from contextlib import redirect_stderr
 import io
 import json
 import os
-import subprocess
-from pathlib import Path
+import re
+import shutil
 import sys
-import tempfile
 import unicodedata
 import unittest
-from unittest.mock import patch
-from v3_package_helpers import clean_environ, inherited_env, patient_hook
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+from v3_product_test import InstalledVault, StoreCase
+from v3_in_process import as_text, run_here
+from v3_package_helpers import ROOT, clean_environ, inherited_env, isolated_env, patient_hook, run_python, snapshot
+
+SCRIPTS = ROOT / 'template/.claude/scripts'
+sys.path[:0] = [str(SCRIPTS), str(ROOT / 'scripts')]
+import beyin_entry
 import beyin_v3 as runtime
+import beyin_v3_companion as companion
 import beyin_v3_jev as advisor
-
+import beyin_v3_projects as projects
+import beyin_v3_passage as passage
+from beyin_v3_projects import resolve_active_project, resolve_project_from_query
+from beyin_v3_sync import SyncEngine
 GAME = 'Projeler/Oyun Kanalları'
 ARCHIVE = 'Projeler/Arşiv'
+BOTH = {GAME: 'oyun', ARCHIVE: 'arsiv'}
+BOM = '\ufeff'
+COMPANION = '\U0001f52e 850-Companion'
 
-
-class ProjectScopesTest(unittest.TestCase):
+class ScopeFixture(StoreCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.vault = Path(self.tmp.name) / 'vault'
-        self.vault.mkdir()
-        self.store = runtime.MemoryStore(Path(self.tmp.name) / 'state', self.vault)
-        self.env = clean_environ(TYPESAFE_API_KEY='synthetic-test-key')
-        self.env.start()
-        self.addCleanup(self.env.stop)
+        super().setUp()
+        self.scope_file = self.vault / runtime.PROJECT_SCOPES_FILE
+        self.enterContext(clean_environ(TYPESAFE_API_KEY='synthetic-test-key'))
+
+    def folder(self, *names):
+        for name in names:
+            path = self.vault / name
+            path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def write(self, source, text):
+        self.seed(source, text)
+        return text
 
     def note(self, ident, source, text=None, **fields):
-        path = self.vault / source
-        path.parent.mkdir(parents=True, exist_ok=True)
-        text = text or 'Kaynak notu ' + ident + ' kısa tercih kaydı içerir.'
-        path.write_text(text, encoding='utf-8')
-        return self.store.ingest(dict(id=ident, source=source, text=text,
-                                      updated_at='2026-09-28T00:00:00Z', **fields))
-
-    def scopes(self, data):
-        import beyin_v3_projects
-        beyin_v3_projects._scope_warning.cache_clear()  # each file is another command
-        text = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False)
-        (self.vault / runtime.PROJECT_SCOPES_FILE).write_text(text, encoding='utf-8')
-
-    def ids(self, project):
-        records, _ = self.store._eligible('internal', project)
-        return sorted(r['id'] for r in records)
+        text = self.write(source, text or 'Kaynak notu ' + ident + ' kısa tercih kaydı içerir.')
+        return self.store.ingest(dict(id=ident, source=source, text=text, updated_at='2026-09-28T00:00:00Z', **fields))
 
     def vault_notes(self):
         self.note('game', GAME + '/Plan.md')
@@ -56,962 +55,691 @@ class ProjectScopesTest(unittest.TestCase):
         self.note('rules', 'Companion/Kurallar.md')
         self.note('tagged', 'Inbox/Etiketli.md', project='oyun')
 
-    def test_without_file_explicit_projects_keep_the_exact_field_gate(self):
-        self.vault_notes()
-        self.assertEqual(self.ids('oyun'), ['tagged'])
-        self.assertEqual(self.ids('arsiv'), [])
-        self.assertEqual(self.ids(None), ['archive', 'game', 'rules', 'tagged'])
+    def scopes(self, folders, shared=False, prefix=''):
+        projects._scope_warning.cache_clear()  # a new file models a new command
+        text = prefix + json.dumps({'folders': folders, 'shared_unscoped': shared}, ensure_ascii=False)
+        self.scope_file.write_bytes(text.encode('utf-8'))
+        return self.scope_file.read_bytes()
 
-    def test_folders_assign_untagged_notes_and_isolate_projects(self):
-        self.vault_notes()
-        self.scopes({'folders': {GAME: 'oyun', ARCHIVE: 'arsiv'}})
-        self.assertEqual(self.ids('oyun'), ['game', 'tagged'])
-        self.assertEqual(self.ids('arsiv'), ['archive'])
-        self.assertEqual(self.ids('baska'), [])
+    def ids(self, project):
+        records, _ = self.store._eligible('internal', project)
+        return sorted(r['id'] for r in records)
 
-    def test_shared_unscoped_adds_only_notes_without_any_project(self):
+    def assertSees(self, **expected):
+        with redirect_stderr(io.StringIO()) as err:
+            for project, notes in expected.items():
+                self.assertEqual(self.ids(project), notes, project)
+        return err.getvalue()
+
+class ProjectScopesTest(ScopeFixture):
+    def test_folders_assign_untagged_notes_and_shared_adds_only_unscoped_ones(self):
         self.vault_notes()
-        self.scopes({'folders': {GAME: 'oyun', ARCHIVE: 'arsiv'}, 'shared_unscoped': True})
-        self.assertEqual(self.ids('oyun'), ['game', 'rules', 'tagged'])
-        self.assertEqual(self.ids('arsiv'), ['archive', 'rules'])
-        # A project unknown to the file still sees the shared notes, never another project.
-        self.assertEqual(self.ids('baska'), ['rules'])
+        everything = ['archive', 'game', 'rules', 'tagged']
+        self.assertSees(oyun=['tagged'], arsiv=[])
+        self.assertEqual(self.ids(None), everything)
+        self.scopes(BOTH)
+        self.assertSees(oyun=['game', 'tagged'], arsiv=['archive'], baska=[])
+        self.scopes(BOTH, shared=True)
+        self.assertSees(oyun=['game', 'rules', 'tagged'], arsiv=['archive', 'rules'], baska=['rules'])
 
     def test_record_field_wins_over_folder(self):
         self.note('moved', GAME + '/Eski.md', project='arsiv')
-        self.scopes({'folders': {GAME: 'oyun'}, 'shared_unscoped': True})
-        self.assertEqual(self.ids('oyun'), [])
-        self.assertEqual(self.ids('arsiv'), ['moved'])
+        self.scopes({GAME: 'oyun'}, shared=True)
+        self.assertSees(oyun=[], arsiv=['moved'])
 
     def test_nested_folder_prefers_the_longest_mapping(self):
         self.note('outer', 'Projeler/Plan.md')
         self.note('inner', GAME + '/Plan.md')
-        self.scopes({'folders': {'Projeler': 'genel', GAME: 'oyun'}})
-        self.assertEqual(self.ids('genel'), ['outer'])
-        self.assertEqual(self.ids('oyun'), ['inner'])
+        self.scopes({'Projeler': 'genel', GAME: 'oyun'})
+        self.assertSees(genel=['outer'], oyun=['inner'])
 
     def test_folder_match_stops_at_a_path_boundary(self):
-        self.note('sibling', 'Projeler/Oyun Kanalları Eski/Plan.md')
+        self.note('sibling', GAME + ' Eski/Plan.md')
         self.note('root', 'Oyun.md')
-        # Both mapped folders exist, so only the path boundary keeps them apart.
-        (self.vault / GAME).mkdir(parents=True)
-        (self.vault / 'Oyun').mkdir()
-        self.scopes({'folders': {GAME: 'oyun', 'Oyun': 'kok'}})
-        self.assertEqual(self.ids('oyun'), [])
-        self.assertEqual(self.ids('kok'), [])
+        self.folder(GAME, 'Oyun')  # both mapped folders exist, so only the path boundary keeps them apart
+        self.scopes({GAME: 'oyun', 'Oyun': 'kok'})
+        self.assertSees(oyun=[], kok=[])
 
     def test_folder_spelling_is_normalized(self):
         self.note('game', GAME + '/Plan.md')
-        decomposed = unicodedata.normalize('NFD', GAME).replace('/', '\\') + '/'
-        self.scopes({'folders': {decomposed: 'oyun'}})
-        self.assertEqual(self.ids('oyun'), ['game'])
+        for spelling in ({unicodedata.normalize('NFD', GAME).replace('/', '\\') + '/': 'oyun'},
+                         {GAME: 'oyun', 'projeler/oyun kanalları/': 'oyun'}):
+            self.scopes(spelling)
+            self.assertSees(oyun=['game'])
 
     def test_folder_case_and_decomposed_disk_names_still_claim_their_notes(self):
-        # macOS keeps names as typed (often NFD) and matches case-insensitively; a folder
-        # typed in another case must not leave its notes in the shared scope.
-        client = unicodedata.normalize('NFD', 'Projeler/Paylaşım X')
-        self.note('client', client + '/Teklif.md')
+        self.note('client', unicodedata.normalize('NFD', 'Projeler/Paylaşım X') + '/Teklif.md')
         self.note('rules', 'Companion/Kurallar.md')
-        self.scopes({'folders': {'projeler/paylaşım x': 'musteri'}, 'shared_unscoped': True})
-        self.assertEqual(self.ids('musteri'), ['client', 'rules'])
-        self.assertEqual(self.ids('oyun'), ['rules'])
+        self.scopes({'projeler/paylaşım x': 'musteri'}, shared=True)
+        self.assertSees(musteri=['client', 'rules'], oyun=['rules'])
 
-    def test_missing_or_renamed_folder_is_skipped_and_warns(self):
-        # A renamed or deleted project folder is skipped with a warning; other
-        # projects in the file remain fully functional and do not crash with ValueError (#317).
-        self.note('archive', 'Projeler/Arşiv 2025/Plan.md')
+    def test_missing_folder_is_skipped_and_a_folder_of_two_projects_is_closed(self):
+        self.note('archive', ARCHIVE + ' 2025/Plan.md')  # the folder was renamed
         self.note('game', GAME + '/Plan.md')
-        self.scopes({'folders': {ARCHIVE: 'arsiv', GAME: 'oyun'}, 'shared_unscoped': False})
-        # ARCHIVE folder doesn't exist, but 'oyun' folder exists: 'oyun' continues to work!
-        self.assertEqual(self.ids('oyun'), ['game'])
-        # Querying the missing project returns empty folder scope rather than crashing
-        self.assertEqual(self.ids('arsiv'), [])
-        self.scopes({'folders': {GAME: 'oyun', 'projeler/oyun kanalları/': 'oyun'}})
-        self.assertEqual(self.ids('oyun'), ['game'])
-        # A folder assigned to two projects is skipped and closed to both (#419).
-        self.scopes({'folders': {GAME: 'oyun', 'projeler/oyun kanalları': 'arsiv'}})
-        with redirect_stderr(io.StringIO()) as err:
-            self.assertEqual(self.ids('oyun'), [])
-            self.assertEqual(self.ids('arsiv'), [])
-        self.assertIn('assigned twice', err.getvalue())
-
-    def test_no_project_path_ignores_the_file_even_when_invalid(self):
-        self.vault_notes()
-        self.scopes('{broken')
-        self.assertEqual(self.ids(None), ['archive', 'game', 'rules', 'tagged'])
-        self.assertTrue(self.store.retrieve('kaynak notu', limit=10)['records'])
+        self.scopes(BOTH)
+        self.assertIn(ARCHIVE, self.assertSees(oyun=['game'], arsiv=[]))  # #317
+        self.scopes({GAME: 'oyun', GAME + '/': 'oyun'})
+        self.assertSees(oyun=['game'])
+        self.scopes({GAME: 'oyun', 'projeler/oyun kanalları': 'arsiv'})
+        self.assertIn('assigned twice', self.assertSees(oyun=[], arsiv=[]))
 
     def test_missing_folder_keeps_stale_index_rows_out_of_shared_scope(self):
-        note = self.note('private-project', ARCHIVE + '/Plan.md')
+        self.note('private-project', ARCHIVE + '/Plan.md')
         self.note('game', GAME + '/Plan.md')
-        self.scopes({'folders': {ARCHIVE: 'arsiv', GAME: 'oyun'}, 'shared_unscoped': True})
-        (self.vault / ARCHIVE / 'Plan.md').unlink()
-        (self.vault / ARCHIVE).rmdir()
-        # Exercise actual persisted rows with the deleted folder, as --no-sync does.
-        self.assertEqual(self.ids('oyun'), ['game'])
-        import beyin_v3_projects as projects
+        self.scopes(BOTH, shared=True)
+        shutil.rmtree(self.vault / ARCHIVE)
+        self.assertSees(oyun=['game'])
         self.assertIn((runtime._scope_key(ARCHIVE), 'arsiv'), projects.read_project_scopes(self.vault)['folders'])
 
-    def test_management_preserves_invalid_or_symlinked_user_configuration(self):
-        import beyin_v3_projects as projects
-        (self.vault / 'Projeler/Alpha').mkdir(parents=True)
-        path = self.vault / runtime.PROJECT_SCOPES_FILE
-        for raw in ('[]', '{"folders": []}', '{"shared_unscoped": "yes"}'):
-            path.write_text(raw, encoding='utf-8')
-            for action in ('add', 'remove', 'prune'):
-                with self.assertRaises(ValueError):
-                    projects.manage(self.vault, action, folder='Projeler/Alpha', project='alpha')
-                self.assertEqual(path.read_text(encoding='utf-8'), raw)
-        path.unlink()
-        outside = self.vault.parent / 'outside-scopes.json'
-        outside.write_text('{"folders": {}}', encoding='utf-8')
-        try:
-            path.symlink_to(outside)
-        except OSError:
-            return
-        with self.assertRaises(ValueError):
-            projects.manage(self.vault, 'add', folder='Projeler/Alpha', project='alpha')
-        self.assertTrue(path.is_symlink())
-        self.assertEqual(outside.read_text(encoding='utf-8'), '{"folders": {}}')
-
-    def test_cli_scope_list_does_not_initialize_runtime(self):
-        state = self.vault.parent / 'uninitialized-runtime'
-        before = sorted(path.relative_to(self.vault).as_posix() for path in self.vault.rglob('*'))
-        result = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
-                                 '--state', str(state), 'project-scope', 'list'], env=inherited_env(),
-                                capture_output=True, text=True, timeout=30)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)['status'], 'absent')
-        self.assertFalse(state.exists())
-        self.assertEqual(before, sorted(path.relative_to(self.vault).as_posix() for path in self.vault.rglob('*')))
-
-    def test_invalid_files_fail_closed_for_explicit_projects(self):
-        # A malformed file says nothing reliable about any folder: every explicit project stops.
-        self.vault_notes()
-        for bad in ('{broken', '[]', {'folders': [], 'shared_unscoped': False},
-                    {'folders': {GAME: 'oyun'}, 'shared_unscoped': 'yes'}, {'extra': True}):
-            with self.subTest(bad=bad):
-                self.scopes(bad)
-                with self.assertRaises(ValueError):
-                    self.store._eligible('internal', 'oyun')
-
     def test_invalid_entries_are_skipped_without_widening_any_scope(self):
-        # #419/#496: one bad entry no longer stops every explicit project. It is skipped
-        # with a warning, shared_unscoped stays off, and a folder it may name is closed.
+        # #419, #496. Skip bad entries and stop sharing unscoped notes.
         self.vault_notes()
-        valid = {GAME: 'oyun', ARCHIVE: 'arsiv'}
-        for extra in ({'../Disari': 'oyun'}, {'/mutlak': 'oyun'}, {'C:/Users': 'oyun'}, {'': 'oyun'},
-                      {'Projeler/./Oyun': 'oyun'}, {'../../Disari/Arşiv': 'diger'},
-                      {'\\\\sunucu\\paylasim': 'diger'}):
-            with self.subTest(extra=extra):
-                self.scopes({'folders': dict(valid, **extra), 'shared_unscoped': True})
-                with redirect_stderr(io.StringIO()) as err:
-                    self.assertEqual(self.ids('oyun'), ['game', 'tagged'])
-                    self.assertEqual(self.ids('arsiv'), ['archive'])
-                    self.assertEqual(self.ids('diger'), [])
-                self.assertIn('skipped project scope entry ' + repr(next(iter(extra))), err.getvalue())
-                self.assertIn('shared_unscoped stays off', err.getvalue())
-        # Without a skipped entry the same file shares the unscoped rules note again.
-        self.scopes({'folders': valid, 'shared_unscoped': True})
-        self.assertEqual(self.ids('oyun'), ['game', 'rules', 'tagged'])
-        # An empty or non-string project on a real folder closes that folder to everyone.
+        for bad in ('../Disari', '/mutlak', 'C:/Users', '', 'Projeler/./Oyun', '../../Disari/Arşiv',
+                    '\\\\sunucu\\paylasim'):
+            for project in ('oyun', 'diger'):
+                with self.subTest(bad=bad, project=project):
+                    self.scopes(dict(BOTH, **{bad: project}), shared=True)
+                    said = self.assertSees(oyun=['game', 'tagged'], arsiv=['archive'], diger=[])
+                    self.assertIn(repr(bad), said)
+                    self.assertIn('shared_unscoped stays off', said)
         for bad in ({GAME: ''}, {GAME: 3}, {GAME: 'oyun', GAME + '/': 'arsiv'}):
             with self.subTest(bad=bad):
-                self.scopes({'folders': dict({ARCHIVE: 'arsiv'}, **bad), 'shared_unscoped': True})
-                with redirect_stderr(io.StringIO()):
-                    self.assertEqual(self.ids('oyun'), ['tagged'])
-                    self.assertEqual(self.ids('arsiv'), ['archive'])
-                    self.assertEqual(self.ids('baska'), [])
+                self.scopes(dict({ARCHIVE: 'arsiv'}, **bad), shared=True)
+                self.assertSees(oyun=['tagged'], arsiv=['archive'], baska=[])
 
     def test_skipped_nested_entry_never_falls_back_to_the_parent_project(self):
-        # The folder a skipped entry may name stays closed even under a valid parent mapping:
-        # otherwise a typo would hand a nested project's notes to its parent's project.
+        # Otherwise a typo would hand a nested project's notes to its parent's project.
         self.vault_notes()
         inside = str(self.vault / GAME)
         for spelling in ('Projeler/./Oyun Kanalları', inside, inside.replace('/', '\\'),
-                         '../' + self.vault.name + '/' + GAME, unicodedata.normalize('NFD', GAME) + '/../Oyun Kanalları/.'):
+                         '../' + self.vault.name + '/' + GAME,
+                         unicodedata.normalize('NFD', GAME) + '/../Oyun Kanalları/.'):
             with self.subTest(spelling=spelling):
-                self.scopes({'folders': {'Projeler': 'genel', spelling: 'oyun'}, 'shared_unscoped': True})
-                with redirect_stderr(io.StringIO()):
-                    self.assertEqual(self.ids('genel'), ['archive'])
-                    self.assertEqual(self.ids('oyun'), ['tagged'])
-        # Control: the valid spelling of the same nested folder still selects it.
-        self.scopes({'folders': {'Projeler': 'genel', GAME: 'oyun'}, 'shared_unscoped': True})
-        self.assertEqual(self.ids('genel'), ['archive', 'rules'])
-        self.assertEqual(self.ids('oyun'), ['game', 'rules', 'tagged'])
+                self.scopes({'Projeler': 'genel', spelling: 'oyun'}, shared=True)
+                self.assertSees(genel=['archive'], oyun=['tagged'])
+        self.scopes({'Projeler': 'genel', GAME: 'oyun'}, shared=True)
+        self.assertSees(genel=['archive', 'rules'], oyun=['game', 'rules', 'tagged'])
 
     def test_invalid_folder_warning_names_the_entry_in_both_readers(self):
-        # #419: the warning says which entry was skipped; both copies of the reader agree.
-        import beyin_v3_projects as projects
         self.vault_notes()
-        cases = ({'../Disari': 'oyun', GAME: 'oyun', 'Projeler': 'genel', 'Projeler/./Arşiv': 'arsiv'},
-                 {GAME: 'oyun', 'projeler/oyun kanalları/': 'arsiv', ARCHIVE: ''},
-                 {'': 'oyun', '/mutlak': 'x', str(self.vault / ARCHIVE): 'arsiv'})
-        for data in cases:
-            with self.subTest(data=data):
-                self.scopes({'folders': data, 'shared_unscoped': True})
-                with redirect_stderr(io.StringIO()) as runtime_err:
-                    actual = runtime.read_project_scopes(self.vault)
-                with redirect_stderr(io.StringIO()) as helper_err:
-                    helper = projects.read_project_scopes(self.vault)
-                self.assertIn('Warning: ', runtime_err.getvalue())
-                self.assertEqual(helper_err.getvalue(), '', 'a command says it once')
-                self.assertEqual({k: actual[k] for k in ('folders', 'shared_unscoped', 'blocked')},
-                                 {k: helper[k] for k in ('folders', 'shared_unscoped', 'blocked')})
-                self.assertFalse(actual['shared_unscoped'])
-                self.assertTrue(actual['blocked'])
-        self.scopes({'folders': {'../Disari': 'oyun', GAME: 'oyun'}})
-        with redirect_stderr(io.StringIO()) as err:
-            self.assertEqual(self.ids('oyun'), ['game', 'tagged'])
-        self.assertIn("skipped project scope entry '../Disari' in .beyin-projects.json: "
-                      "project scope folder must be vault-relative", err.getvalue())
-        long_entry = '../' + 'x' * 500
-        self.scopes({'folders': {long_entry: 'oyun', GAME: 'oyun'}})
-        with redirect_stderr(io.StringIO()) as err:
-            self.ids('oyun')
-        self.assertLess(len(err.getvalue()), 400)
+        for folders in ({'../Disari': 'oyun', GAME: 'oyun', 'Projeler': 'genel', 'Projeler/./Arşiv': 'arsiv'},
+                        {GAME: 'oyun', 'projeler/oyun kanalları/': 'arsiv', ARCHIVE: ''},
+                        {'': 'oyun', '/mutlak': 'x', str(self.vault / ARCHIVE): 'arsiv'}):
+            with self.subTest(folders=folders):
+                self.scopes(folders, shared=True)
+                with redirect_stderr(io.StringIO()) as err:
+                    report = runtime.read_project_scopes(self.vault)
+                self.assertIn('Warning: ', err.getvalue())
+                with redirect_stderr(io.StringIO()) as repeated:
+                    self.assertEqual(projects.read_project_scopes(self.vault), report)
+                self.assertFalse(repeated.getvalue())
+                self.assertFalse(report['shared_unscoped'])
+                self.assertTrue(report['blocked'])
+        self.scopes({'../' + 'x' * 500: 'oyun', GAME: 'oyun'})
+        self.assertLess(len(self.assertSees(oyun=['game', 'tagged'])), 400)
 
-    def test_cli_explicit_project_skips_bad_entries_without_widening(self):
-        # Real CLI process with BOM files: one bad entry used to fail every --project call.
-        import beyin_v3_projects as projects
+    def cite(self, record):
+        [sha] = [r['source_sha256'] for r in self.store._eligible('internal', None)[0] if r['id'] == record]
+        return dict(record_id=record, source_sha256=sha, quote='kısa tercih kaydı')
+
+    def test_answer_check_and_review_accept_shared_evidence_and_reject_other_projects(self):
         self.vault_notes()
-        path = self.vault / runtime.PROJECT_SCOPES_FILE
-        for bad in ({'../escape': 'other'}, {'/absolute': 'other'}, {'Projeler/./Other': 'other'}):
-            with self.subTest(bad=bad):
-                data = {'folders': dict({GAME: 'oyun', ARCHIVE: 'arsiv'}, **bad), 'shared_unscoped': True}
-                original = ('\ufeff' + json.dumps(data, ensure_ascii=False)).encode('utf-8')
-                path.write_bytes(original)
-                result = subprocess.run(
-                    [sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
-                     '--state', str(self.store.state_dir), 'context', 'Kaynak notu',
-                     '--project', 'oyun', '--no-sync'], env=inherited_env(),
-                    capture_output=True, text=True, encoding='utf-8', timeout=30)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertNotIn('Traceback', result.stderr)
-                self.assertIn('skipped project scope entry ' + repr(next(iter(bad))), result.stderr)
-                records = json.loads(result.stdout)['records']
-                self.assertTrue(records)
-                # Neither the other project nor the unscoped rules note joins the scope.
-                self.assertTrue({record['id'] for record in records} <= {'game', 'tagged'})
-                self.assertEqual(path.read_bytes(), original)
-                report = projects.check_project_scopes(self.vault)
-                self.assertEqual(report['status'], 'error')
-                self.assertFalse(report['shared_unscoped_effective'])
-
-    def test_hook_opening_with_explicit_project_survives_a_bad_entry(self):
-        # Real hook process: a bad entry used to replace the opening with a sync failure
-        # notice, drop per-turn context and record a hook error for doctor (#419).
-        from beyin_v3_sync import SyncEngine
-        companion = self.vault / '\U0001f52e 850-Companion'
-        companion.mkdir()
-        (companion / 'Core.md').write_text('# Core\nCORE_SCOPE_CANARY kimlik notu.\n', encoding='utf-8')
-        (self.vault / GAME).mkdir(parents=True)
-        (self.vault / GAME / 'Takvim.md').write_text('Oyun yayın takvimi PLAN_SCOPE_CANARY hazırlığı.\n',
-                                                    encoding='utf-8')
-        (self.vault / ARCHIVE).mkdir(parents=True)
-        (self.vault / ARCHIVE / 'Takvim.md').write_text('Arşiv yayın takvimi ARCHIVE_SCOPE_CANARY hazırlığı.\n',
-                                                       encoding='utf-8')
-        self.scopes({'folders': {GAME: 'oyun', ARCHIVE: 'arsiv', '../Disari': 'disari'}, 'shared_unscoped': True})
-        state = Path(self.tmp.name) / 'hook-state'
-        home = Path(self.tmp.name) / 'home'
-        home.mkdir()
-        SyncEngine(self.vault, state).sync()
-        env = inherited_env(HOME=str(home), USERPROFILE=str(home), BEYIN_UPDATES_OFF='1',
-                            BEYIN_V3_NO_SPAWN='1', PYTHONIOENCODING='utf-8')
-        contexts = {}
-        for event, prompt in (('SessionStart', ''), ('UserPromptSubmit', 'oyun yayın takvimi hazırlığı')):
-            payload = {'hook_event_name': event, 'session_id': 'scope-session', 'cwd': str(self.vault),
-                       'project': 'oyun', 'prompt': prompt}
-            result = subprocess.run(
-                [sys.executable, str(patient_hook(self.vault.parent, ROOT / 'template/.claude/scripts/beyin_v3_hook.py')), '--vault', str(self.vault),
-                 '--state', str(state), '--harness', 'codex'], input=json.dumps(payload), env=env,
-                capture_output=True, text=True, encoding='utf-8', timeout=30)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            contexts[event] = json.loads(result.stdout).get('hookSpecificOutput', {}).get('additionalContext', '')
-            self.assertNotIn('source sync failed', contexts[event])
-        self.assertIn('CORE_SCOPE_CANARY', contexts['SessionStart'])
-        self.assertIn('PLAN_SCOPE_CANARY', contexts['UserPromptSubmit'])
-        self.assertNotIn('ARCHIVE_SCOPE_CANARY', contexts['UserPromptSubmit'])
-        self.assertFalse((state / 'hook-error.json').exists())
-
-    def test_project_rule_triggers_require_unique_visible_current_rule(self):
-        from beyin_v3_projects import resolve_project_from_query
-        from beyin_v3_sync import SyncEngine
-        for project, fields in [('alpha', 'tetikler: [mutfak, teklif]'), ('beta', 'tetikler: [teklif]'),
-                                ('hidden', 'tetikler: [mutfak, secret]\nvisibility: private'),
-                                ('retired', 'tetikler: [mutfak, dinosaur]\nstatus: retired'),
-                                ('ordinary', '')]:
-            folder = self.vault / 'projects' / project
-            folder.mkdir(parents=True)
-            (folder / 'Kurallar.md').write_text(f'---\n{fields}\n---\n# Rules\n- RULE_{project}_CANARY\n', encoding='utf-8')
-        companion = self.vault / '🔮 850-Companion'
-        companion.mkdir()
-        (companion / 'Core.md').write_text('# Core\nPRIVATE_CONTEXT_CANARY\n', encoding='utf-8')
-        SyncEngine(self.vault, self.store.state_dir).sync()
-        def resolve(query):
-            return resolve_project_from_query(self.vault, query, store=self.store)
-        self.assertEqual(resolve('Mutfak dolabı'), 'alpha')
-        self.assertEqual(resolve('ordinary question'), 'ordinary')
-        for query in ('teklif geldi', 'secret', 'dinosaur', 'mutfaklar', 'mutfak-beta', 'beta ve mutfak'):
-            self.assertIsNone(resolve(query), query)
-        env = inherited_env(BEYIN_V3_NO_SPAWN='1', BEYIN_UPDATES_OFF='1', PYTHONIOENCODING='utf-8')
-        for prompt, expected in [('mutfak dolabı için fiyat geldi', True), ('teklif geldi', False), ('dinosaur sorusu', False)]:
-            payload = dict(hook_event_name='UserPromptSubmit', session_id='trigger-test', cwd=str(self.vault),
-                           prompt=prompt)
-            proc = subprocess.run([sys.executable, str(patient_hook(self.vault.parent, ROOT / 'template/.claude/scripts/beyin_v3_hook.py')),
-                                   '--vault', str(self.vault), '--state', str(self.store.state_dir),
-                                   '--harness', 'codex'], input=json.dumps(payload), env=env,
-                                  capture_output=True, text=True, encoding='utf-8', timeout=30)
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual('RULE_alpha_CANARY' in proc.stdout, expected, proc.stdout)
-            self.assertNotIn('RULE_hidden_CANARY', proc.stdout)
-            self.assertNotIn('RULE_retired_CANARY', proc.stdout)
-            self.assertNotIn('PRIVATE_CONTEXT_CANARY', proc.stdout)
-        (self.vault / 'projects/alpha/Kurallar.md').write_text('Updated rule', encoding='utf-8')
-        self.assertIsNone(resolve('mutfak'))
-
-    def test_skipped_entries_keep_project_resolution_and_sibling_repositories(self):
-        # #496: a sibling repository resolves through its project or mapped folder name,
-        # never through a '..' path, and one bad entry no longer drops every mapping.
-        import beyin_v3_projects as projects
-        for folder in ('Musteri/Kod', 'Musteri/Gizli', 'Musteri/Diger'):
-            (self.vault / folder).mkdir(parents=True)
-        sibling = Path(self.tmp.name) / 'alfa-repo' / 'src'
-        sibling.mkdir(parents=True)
-        self.scopes({'folders': {'Musteri/Kod': 'alfa-repo', '../alfa-repo': 'alfa-repo',
-                                 'Musteri': 'genel', 'Musteri/./Gizli': 'gizli'}})
-        with redirect_stderr(io.StringIO()) as err:
-            self.assertEqual(projects.resolve_active_project(self.vault, sibling), 'alfa-repo')
-            self.assertEqual(projects.resolve_active_project(self.vault, self.vault / 'Musteri/Kod'), 'alfa-repo')
-            self.assertEqual(projects.resolve_active_project(self.vault, self.vault / 'Musteri/Diger'), 'genel')
-            # The folder named by the skipped entry never takes its parent's project.
-            self.assertIsNone(projects.resolve_active_project(self.vault, self.vault / 'Musteri/Gizli'))
-            self.assertEqual(projects.resolve_project_from_query(self.vault, 'alfa-repo testleri'), 'alfa-repo')
-        self.assertIn("skipped project scope entry '../alfa-repo'", err.getvalue())
-        # An unrelated sibling stays unscoped: '..' is never followed.
-        other = Path(self.tmp.name) / 'baska-repo'
-        other.mkdir()
-        with redirect_stderr(io.StringIO()):
-            self.assertIsNone(projects.resolve_active_project(self.vault, other))
-
-    def test_project_scope_list_and_doctor_name_skipped_entries(self):
-        import importlib.util
-        import beyin_v3_projects as projects
-        (self.vault / 'Projeler/Alpha').mkdir(parents=True)
-        self.scopes({'folders': {'Projeler/Alpha': 'alpha', '../Dışarı': 'disari', 'Projeler/Alpha/': 'beta'},
-                     'shared_unscoped': True})
-        report = projects.manage(self.vault, 'list')
-        self.assertEqual(report['invalid_entries'], ['../Dışarı: project scope folder must be vault-relative'])
-        self.assertEqual(report['duplicate_folders'], ['Projeler/Alpha (assigned to alpha and beta)'])
-        self.assertEqual(report['folders'], {})
-        self.assertEqual(report['blocked_folders'], ['projeler/alpha'])
-        self.assertTrue(report['shared_unscoped'])
-        self.assertFalse(report['shared_unscoped_effective'])
-        spec = importlib.util.spec_from_file_location('beyin_entry_scopes', ROOT / 'scripts' / 'beyin_entry.py')
-        entry = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(entry)
-        listed = entry.human_result(report, 'project-scope', '3.12.0')
-        self.assertIn('../Dışarı: project scope folder must be vault-relative (atlandı)', listed)
-        self.assertIn('shared_unscoped: kapalı (atlanan girdiler düzeltilene kadar)', listed)
-        doctor = entry.human_result({'status': 'needs_attention', 'project_scopes': report}, 'doctor', '3.12.0')
-        line = next(line for line in doctor.splitlines() if line.startswith('Proje kapsamları'))
-        self.assertNotIn('geçersiz: hata', line)
-        self.assertIn('../Dışarı', line)
-        self.assertIn('Projeler/Alpha (assigned to alpha and beta)', line)
-        self.assertIn('shared_unscoped düzeltilene kadar kapalı', line)
-        malformed = entry.human_result({'status': 'needs_attention', 'project_scopes': {
-            'status': 'error', 'error': 'invalid JSON: JSONDecodeError'}}, 'doctor', '3.12.0')
-        self.assertIn('Proje kapsamları (.beyin-projects.json) geçersiz: invalid JSON: JSONDecodeError', malformed)
-        # Adding a scope still refuses to rewrite a file with a bad entry, and names it.
-        with self.assertRaisesRegex(ValueError, r"'\.\./Dışarı' in \.beyin-projects\.json; fix it or run project-scope prune"):
-            projects.manage(self.vault, 'add', folder='Projeler/Alpha', project='alpha')
-
-    def test_visibility_and_freshness_gates_still_apply_inside_a_scope(self):
-        self.note('secret', GAME + '/Gizli.md', visibility='private')
-        stale = self.note('stale', GAME + '/Eski.md')
-        (self.vault / stale['source']).write_text('changed', encoding='utf-8')
-        self.scopes({'folders': {GAME: 'oyun'}, 'shared_unscoped': True})
-        self.assertEqual(self.ids('oyun'), [])
-
-    def test_answer_check_accepts_shared_evidence_and_rejects_other_projects(self):
-        self.vault_notes()
-        self.scopes({'folders': {GAME: 'oyun', ARCHIVE: 'arsiv'}, 'shared_unscoped': True})
-
-        def cite(record):
-            return dict(record_id=record, source_sha256=next(
-                r['source_sha256'] for r in self.store._eligible('internal', None)[0] if r['id'] == record),
-                quote='kısa tercih kaydı')
+        self.scopes(BOTH, shared=True)
 
         def offline(*args):
             raise AssertionError('jev is off; no provider call expected')
-        result = advisor.verify_answer(self.store, [
-            dict(text='Oyun planı kısa.', citations=[cite('game')]),
-            dict(text='Kural kısa.', citations=[cite('rules')]),
-            dict(text='Arşiv planı kısa.', citations=[cite('archive')]),
-        ], project='oyun', transport=offline)
-        verified = [c['mechanical_verified'] for c in result['claims']]
-        self.assertEqual(verified, [True, True, False])
+        result = advisor.verify_answer(self.store, [dict(text='Plan kısa.', citations=[self.cite(record)])
+                                                    for record in ('game', 'rules', 'archive')],
+                                       project='oyun', transport=offline)
+        self.assertEqual([c['mechanical_verified'] for c in result['claims']], [True, True, False])
         self.assertEqual(result['claims'][2]['diagnostics'], ['citation_not_current_or_exact'])
-
-    def test_review_evidence_from_another_project_is_rejected(self):
-        self.vault_notes()
-        self.scopes({'folders': {GAME: 'oyun', ARCHIVE: 'arsiv'}, 'shared_unscoped': True})
-        archive = next(r for r in self.store._eligible('internal', None)[0] if r['id'] == 'archive')
-        proposal = dict(status='proposed', project='oyun', claim='Plan kısa.',
-                        evidence=[dict(record_id='archive', source_sha256=archive['source_sha256'],
-                                       quote='kısa tercih kaydı')])
+        proposal = dict(status='proposed', project='oyun', claim='Plan kısa.', evidence=[self.cite('archive')])
         with self.assertRaisesRegex(ValueError, 'evidence_not_current_or_exact'):
             advisor.review_candidate(self.store, proposal, project='oyun')
 
     def test_rejected_matches_follow_the_same_scope(self):
         claim = 'Kullanıcı amber diyagramları tercih ediyor.'
-        fields = dict(kind='inference', validity='rejected', rejected_reason='duzeltildi',
-                      rejected_at='2026-09-24')
+        fields = dict(kind='inference', validity='rejected', rejected_reason='duzeltildi', rejected_at='2026-09-24')
         self.note('shared-old', 'Companion/Cikarim.md', claim, **fields)
         self.note('archive-old', ARCHIVE + '/Cikarim.md', claim, **fields)
-        self.scopes({'folders': {ARCHIVE: 'arsiv'}, 'shared_unscoped': True})
-        found = [m['record_id'] for m in runtime.rejected_matches(self.store, claim, 'oyun')]
-        self.assertEqual(found, ['shared-old'])
+        self.scopes({ARCHIVE: 'arsiv'}, shared=True)
+        self.assertEqual([m['record_id'] for m in runtime.rejected_matches(self.store, claim, 'oyun')], ['shared-old'])
 
-    def test_doctor_reports_project_scopes_health(self):
-        import beyin_v3_projects as projects
-        # 1. Absent
-        scopes_file = self.vault / runtime.PROJECT_SCOPES_FILE
-        if scopes_file.exists():
-            scopes_file.unlink()
-        report = projects.check_project_scopes(self.vault)
-        self.assertEqual(report['status'], 'absent')
+class ScopedClientTest(ScopeFixture):
+    def cli(self, *args, state=None, run=run_here):
+        return as_text(run(ROOT / 'scripts/beyin_v3.py',
+                           ['--vault', self.vault, '--state', state or self.store.state_dir, *args],
+                           ROOT, inherited_env(PYTHONIOENCODING='utf-8')))
 
-        # 2. OK (all configured folders exist)
-        (self.vault / 'Projeler/A').mkdir(parents=True, exist_ok=True)
-        (self.vault / 'Projeler/B').mkdir(parents=True, exist_ok=True)
-        self.scopes({'folders': {'Projeler/A': 'a', 'Projeler/B': 'b'}, 'shared_unscoped': True})
-        report = projects.check_project_scopes(self.vault)
-        self.assertEqual(report['status'], 'ok')
-        self.assertEqual(report['missing_folders'], [])
+    def context(self, run=run_here):
+        return self.cli('context', 'Kaynak notu', '--project', 'oyun', '--no-sync', run=run)
 
-        # 3. Warning (missing folder)
-        import shutil
-        shutil.rmtree(self.vault / 'Projeler/B')
-        report = projects.check_project_scopes(self.vault)
-        self.assertEqual(report['status'], 'warning')
-        self.assertEqual(report['missing_folders'], ['Projeler/B'])
+    def test_context_accepts_a_bom_and_skips_bad_entries_without_widening(self):
+        self.vault_notes()
+        self.note('private', GAME + '/Private.md', visibility='private')
+        self.note('stale', GAME + '/Stale.md')
+        self.write(GAME + '/Stale.md', 'Changed after indexing')
+        for bad, prefix in ((None, ''), (None, BOM), ('../escape', BOM)):
+            with self.subTest(bad=bad, bom=bool(prefix)):
+                original = self.scopes(dict(BOTH, **({bad: 'other'} if bad else {})), bool(bad), prefix)
+                self.assertSees(oyun=['game', 'tagged'], arsiv=['archive'])
+                result = self.context(run_python if bad == '../escape' else run_here)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn('Traceback', result.stderr)
+                records = json.loads(result.stdout)['records']
+                self.assertTrue(records)
+                self.assertLessEqual({record['id'] for record in records}, {'game', 'tagged'})
+                report = projects.check_project_scopes(self.vault)
+                if bad:
+                    self.assertIn('skipped project scope entry ' + repr(bad), result.stderr)
+                    self.assertEqual((report['status'], report['shared_unscoped_effective']), ('error', False))
+                else:
+                    self.assertEqual((report['status'], result.stderr), ('ok', ''))
+                self.assertEqual(self.scope_file.read_bytes(), original)
 
-        # 4. Error (duplicate folder assignment)
-        self.scopes({'folders': {'Projeler/A': 'a', 'projeler/a': 'other'}})
-        report = projects.check_project_scopes(self.vault)
-        self.assertEqual(report['status'], 'error')
-        self.assertTrue(report['duplicate_folders'])
+    def test_a_request_file_saved_with_a_bom_is_read(self):
+        self.vault_notes()
+        request = self.root / 'request.json'
+        request.write_bytes((BOM + '{"query": "Kaynak notu"}').encode('utf-8'))
+        result = self.cli('context', '--file', request, '--no-sync')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(result.stdout)['records'])
 
-    def test_project_scope_cli_manage_actions(self):
-        import beyin_v3_projects as projects
-        (self.vault / 'Projeler/Alpha').mkdir(parents=True, exist_ok=True)
-        (self.vault / 'Projeler/Beta').mkdir(parents=True, exist_ok=True)
+    def test_a_malformed_file_stops_every_reader_and_writer_and_is_kept(self):
+        self.vault_notes()
+        self.scope_file.write_text('{broken', encoding='utf-8')
+        self.assertEqual(self.ids(None), ['archive', 'game', 'rules', 'tagged'])
+        self.assertTrue(self.store.retrieve('kaynak notu', limit=10)['records'])
+        valid = json.dumps(BOTH, ensure_ascii=False)
+        cases = ['', '{broken', '{"folders": {', '[]', '{"folders": []}', '{"other": 1}', '{"shared_unscoped": "yes"}',
+                 '{"folders": %s, "shared_unscoped": "yes"}' % valid, '{"folders": %s, "workspaces": {}}' % valid]
+        cases = [(prefix + text).encode('utf-8') for text in cases for prefix in ('', BOM)]
+        for raw in (*cases, ('{"folders": %s}' % valid).encode('cp1254')):
+            with self.subTest(raw=raw):
+                self.scope_file.write_bytes(raw)
+                self.assertEqual(projects.check_project_scopes(self.vault)['status'], 'error')
+                self.assertRaises(ValueError, self.ids, 'oyun')
+                for call in (lambda: projects.manage(self.vault, 'add', folder=GAME, project='yeni'),
+                             lambda: projects.manage(self.vault, 'remove', folder=GAME),
+                             lambda: projects.manage(self.vault, 'prune'),
+                             lambda: projects.read_project_scopes(self.vault),
+                             lambda: runtime.read_project_scopes(self.vault)):
+                    self.assertRaisesRegex(ValueError, re.escape(runtime.PROJECT_SCOPES_FILE), call)
+                result = self.context()
+                self.assertEqual((result.returncode, result.stdout), (1, ''), result.stderr)
+                self.assertEqual(json.loads(result.stderr)['error'], 'ValueError')
+                self.assertEqual(self.scope_file.read_bytes(), raw)
 
-        # 1. Add
-        res = projects.manage(self.vault, 'add', folder='Projeler/Alpha', project='alpha', shared_unscoped='on')
-        self.assertEqual(res['status'], 'saved')
-        self.assertEqual(res['folders'], {'Projeler/Alpha': 'alpha'})
-        self.assertTrue(res['shared_unscoped'])
+    def hook(self, event, prompt='', run=run_here, **fields):
+        env = inherited_env(**isolated_env(self.root / 'home'), BEYIN_UPDATES_OFF='1')
+        payload = dict(hook_event_name=event, session_id='scope-session', cwd=str(self.vault), prompt=prompt, **fields)
+        result = as_text(run(patient_hook(self.root, SCRIPTS / 'beyin_v3_hook.py'),
+                             ['--vault', self.vault, '--state', self.store.state_dir, '--harness', 'codex'],
+                             ROOT, env, payload))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout).get('hookSpecificOutput', {}).get('additionalContext', '')
 
-        # Add second folder
+    def test_hook_opening_with_explicit_project_survives_a_bad_entry(self):
+        # Bad mappings used to break the opening and per-turn context (#419).
+        self.write(COMPANION + '/Core.md', '# Core\nCORE_SCOPE_CANARY kimlik notu.\n')
+        self.write(GAME + '/Takvim.md', 'Oyun yayın takvimi PLAN_SCOPE_CANARY hazırlığı.\n')
+        self.write(ARCHIVE + '/Takvim.md', 'Arşiv yayın takvimi ARCHIVE_SCOPE_CANARY hazırlığı.\n')
+        self.scopes(dict(BOTH, **{'../Disari': 'disari'}), shared=True)
+        SyncEngine(self.vault, self.store.state_dir).sync()
+        opening = self.hook('SessionStart', project='oyun', run=run_python)
+        turn = self.hook('UserPromptSubmit', 'oyun yayın takvimi hazırlığı', project='oyun', run=run_python)
+        self.assertNotIn('source sync failed', opening + turn)
+        self.assertIn('CORE_SCOPE_CANARY', opening)
+        self.assertIn('PLAN_SCOPE_CANARY', turn)
+        self.assertNotIn('ARCHIVE_SCOPE_CANARY', turn)
+        self.assertFalse((self.store.state_dir / 'hook-error.json').exists())
+
+    def test_project_rule_triggers_require_unique_visible_current_rule(self):
+        for project, fields in (('alpha', 'tetikler: [mutfak, teklif]'), ('beta', 'tetikler: [teklif]'),
+                                ('hidden', 'tetikler: [mutfak, secret]\nvisibility: private'),
+                                ('retired', 'tetikler: [mutfak, dinosaur]\nstatus: retired'), ('ordinary', '')):
+            self.write(f'projects/{project}/Kurallar.md', f'---\n{fields}\n---\n# Rules\n- RULE_{project}_CANARY\n')
+        self.write(COMPANION + '/Core.md', '# Core\nPRIVATE_CONTEXT_CANARY\n')
+        SyncEngine(self.vault, self.store.state_dir).sync()
+
+        def resolve(query):
+            return resolve_project_from_query(self.vault, query, store=self.store)
+        for query, project in (('Mutfak dolabı', 'alpha'), ('ordinary question', 'ordinary'), ('teklif geldi', None),
+                               ('secret', None), ('dinosaur', None), ('mutfaklar', None), ('mutfak-beta', None),
+                               ('beta ve mutfak', None)):
+            self.assertEqual(resolve(query), project, query)
+        for prompt, expected in (('mutfak dolabı için fiyat geldi', True), ('teklif geldi', False),
+                                 ('dinosaur sorusu', False)):
+            text = self.hook('UserPromptSubmit', prompt)
+            self.assertEqual('RULE_alpha_CANARY' in text, expected, text)
+            for hidden in ('RULE_hidden_CANARY', 'RULE_retired_CANARY', 'PRIVATE_CONTEXT_CANARY'):
+                self.assertNotIn(hidden, text)
+        self.write('projects/alpha/Kurallar.md', 'Updated rule')
+        self.assertIsNone(resolve('mutfak'))
+
+class ManageScopesTest(ScopeFixture):
+    def test_add_list_prune_and_remove(self):
+        self.folder('Projeler/Alpha', 'Projeler/Beta')
+        self.assertEqual(projects.check_project_scopes(self.vault)['status'], 'absent')
+        added = projects.manage(self.vault, 'add', folder='Projeler/Alpha', project='alpha', shared_unscoped='on')
+        self.assertEqual((added['status'], added['folders'], added['shared_unscoped']),
+                         ('saved', {'Projeler/Alpha': 'alpha'}, True))
         projects.manage(self.vault, 'add', folder='Projeler/Beta', project='beta')
-
-        # 2. List
-        listed = projects.manage(self.vault, 'list')
-        self.assertEqual(listed['status'], 'ok')
-        self.assertIn('Projeler/Alpha', listed['folders'])
-        self.assertIn('Projeler/Beta', listed['folders'])
-
-        # 3. Prune (remove Beta from disk, prune should remove it from .beyin-projects.json)
-        import shutil
+        for report in (projects.manage(self.vault, 'list'), projects.check_project_scopes(self.vault)):
+            self.assertEqual((report['status'], report['folders'], report['missing_folders']),
+                             ('ok', {'Projeler/Alpha': 'alpha', 'Projeler/Beta': 'beta'}, []))
         shutil.rmtree(self.vault / 'Projeler/Beta')
+        report = projects.check_project_scopes(self.vault)
+        self.assertEqual((report['status'], report['missing_folders']), ('warning', ['Projeler/Beta']))
         pruned = projects.manage(self.vault, 'prune')
-        self.assertEqual(pruned['status'], 'saved')
-        self.assertEqual(pruned['pruned'], ['Projeler/Beta'])
-        self.assertEqual(pruned['folders'], {'Projeler/Alpha': 'alpha'})
-
-        # 4. Remove
+        self.assertEqual((pruned['status'], pruned['pruned'], pruned['folders']),
+                         ('saved', ['Projeler/Beta'], {'Projeler/Alpha': 'alpha'}))
         removed = projects.manage(self.vault, 'remove', folder='Projeler/Alpha')
-        self.assertEqual(removed['status'], 'saved')
-        self.assertEqual(removed['folders'], {})
+        self.assertEqual((removed['status'], removed['folders']), ('saved', {}))
 
     def test_add_and_remove_match_a_stored_folder_with_a_trailing_slash(self):
-        import beyin_v3_projects as projects
-        (self.vault / 'projects/elle').mkdir(parents=True)
+        self.folder('projects/elle')
         for stored in ('projects/elle/', 'projects\\elle\\'):
             with self.subTest(stored=stored):
-                self.scopes({'folders': {stored: 'eski'}})
+                self.scopes({stored: 'eski'})
                 added = projects.manage(self.vault, 'add', folder='projects/elle', project='yeni')
                 self.assertEqual(added['folders'], {'projects/elle': 'yeni'})
                 self.assertEqual(projects.check_project_scopes(self.vault)['duplicate_folders'], [])
-                self.scopes({'folders': {stored: 'eski'}})
-                removed = projects.manage(self.vault, 'remove', folder='projects/elle')
-                self.assertEqual(removed['folders'], {})
+                self.scopes({stored: 'eski'})
+                self.assertEqual(projects.manage(self.vault, 'remove', folder='projects/elle')['folders'], {})
 
-    def test_utf8_bom_project_scopes_resilience(self):
-        """Scope files and JSON files starting with UTF-8 BOM are loaded cleanly without JSONDecodeError."""
-        import importlib.util
-        import beyin_v3_projects as projects
-        scopes_file = self.vault / runtime.PROJECT_SCOPES_FILE
-        (self.vault / 'Projeler/Alpha').mkdir(parents=True, exist_ok=True)
-        raw = '\ufeff{\n  "folders": {"Projeler/Alpha": "alpha"},\n  "shared_unscoped": false\n}'
-        scopes_file.write_bytes(raw.encode('utf-8'))
-
-        read = projects.read_project_scopes(self.vault)
-        self.assertEqual(read['folders'], [('projeler/alpha', 'alpha')])
-
-        checked = projects.check_project_scopes(self.vault)
-        self.assertEqual(checked['status'], 'ok')
-        self.assertEqual(checked['folders'], {'Projeler/Alpha': 'alpha'})
-
+    def test_a_file_saved_with_a_bom_can_be_read_listed_and_changed(self):
+        self.folder('Projeler/Alpha', 'Projeler/Gamma')
+        self.scopes({'Projeler/Alpha': 'alpha'}, prefix=BOM)
+        self.assertEqual(projects.read_project_scopes(self.vault)['folders'], [('projeler/alpha', 'alpha')])
         listed = projects.manage(self.vault, 'list')
-        self.assertEqual(listed['status'], 'ok')
-        self.assertEqual(listed['folders'], {'Projeler/Alpha': 'alpha'})
-
-        (self.vault / 'Projeler/Gamma').mkdir(parents=True, exist_ok=True)
+        self.assertEqual((listed['status'], listed['folders']), ('ok', {'Projeler/Alpha': 'alpha'}))
         added = projects.manage(self.vault, 'add', folder='Projeler/Gamma', project='gamma')
-        self.assertEqual(added['status'], 'saved')
-        self.assertIn('Projeler/Gamma', added['folders'])
-
-        spec = importlib.util.spec_from_file_location('beyin_v3_cli', ROOT / 'scripts' / 'beyin_v3.py')
-        cli = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cli)
-        json_file = self.vault / 'bom_sample.json'
-        json_file.write_bytes('\ufeff{"hello": "world"}'.encode('utf-8'))
-        self.assertEqual(cli.read_json(str(json_file)), {'hello': 'world'})
-
-    def test_runtime_and_cli_accept_bom_without_weakening_project_gates(self):
-        import beyin_v3_projects as projects
-        self.vault_notes()
-        self.note('private', GAME + '/Private.md', visibility='private')
-        stale = self.note('stale', GAME + '/Stale.md')
-        (self.vault / stale['source']).write_text('Changed after indexing', encoding='utf-8')
-        data = {'folders': {GAME: 'oyun', ARCHIVE: 'arsiv'}, 'shared_unscoped': False}
-        path = self.vault / runtime.PROJECT_SCOPES_FILE
-        for bom in ('', '\ufeff'):
-            with self.subTest(bom=bool(bom)):
-                original = (bom + json.dumps(data, ensure_ascii=False)).encode('utf-8')
-                path.write_bytes(original)
-                self.assertEqual(projects.check_project_scopes(self.vault)['status'], 'ok')
-                helper = projects.read_project_scopes(self.vault)
-                actual = runtime.read_project_scopes(self.vault)
-                self.assertEqual(actual['folders'], helper['folders'])
-                self.assertEqual(actual['shared_unscoped'], helper['shared_unscoped'])
-                self.assertEqual(self.ids('oyun'), ['game', 'tagged'])
-                self.assertEqual(self.ids('arsiv'), ['archive'])
-                result = subprocess.run(
-                    [sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
-                     '--state', str(self.store.state_dir), 'context', 'Kaynak notu',
-                     '--project', 'oyun', '--no-sync'], env=inherited_env(),
-                    capture_output=True, text=True, encoding='utf-8', timeout=30)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stderr, '')
-                records = json.loads(result.stdout)['records']
-                self.assertTrue(records)
-                self.assertTrue({record['id'] for record in records} <= {'game', 'tagged'})
-                self.assertEqual(path.read_bytes(), original)
-
-    def test_bom_malformed_scopes_still_fail_closed_in_runtime_and_cli(self):
-        import beyin_v3_projects as projects
-        self.vault_notes()
-        path = self.vault / runtime.PROJECT_SCOPES_FILE
-        cases = ('{broken', '[]', {'folders': []},
-                 {'folders': {GAME: 'oyun'}, 'shared_unscoped': 'yes'},
-                 {'folders': {GAME: 'oyun'}, 'workspaces': {}})
-        for bad in cases:
-            with self.subTest(bad=bad):
-                original = ('\ufeff' + (bad if isinstance(bad, str) else json.dumps(bad))).encode('utf-8')
-                path.write_bytes(original)
-                self.assertEqual(projects.check_project_scopes(self.vault)['status'], 'error')
-                with self.assertRaises(ValueError):
-                    projects.read_project_scopes(self.vault)
-                with self.assertRaises(ValueError):
-                    self.ids('oyun')
-                result = subprocess.run(
-                    [sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
-                     '--state', str(self.store.state_dir), 'context', 'Kaynak notu',
-                     '--project', 'oyun', '--no-sync'], env=inherited_env(),
-                    capture_output=True, text=True, encoding='utf-8', timeout=30)
-                self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertEqual(result.stdout, '')
-                self.assertEqual(json.loads(result.stderr)['error'], 'ValueError')
-                self.assertNotIn('Traceback', result.stderr)
-                self.assertEqual(path.read_bytes(), original)
+        self.assertEqual((added['status'], added['folders']),
+                         ('saved', {'Projeler/Alpha': 'alpha', 'Projeler/Gamma': 'gamma'}))
 
     def test_prune_recovers_from_invalid_and_outside_folder_paths(self):
-        """Invalid or outside-the-vault folder paths do not deadlock project-scope prune."""
-        import beyin_v3_projects as projects
-        scopes_file = self.vault / runtime.PROJECT_SCOPES_FILE
-        (self.vault / 'Projeler/Alpha').mkdir(parents=True, exist_ok=True)
-        raw = json.dumps({
-            'folders': {
-                'Projeler/Alpha': 'alpha',
-                '../outside': 'bad_scope',
-                '/absolute/path': 'bad_abs'
-            },
-            'shared_unscoped': False
-        }, indent=2)
-        scopes_file.write_text(raw, encoding='utf-8')
-
-        # Any normal manage action (like add) fails on invalid paths
-        with self.assertRaises(ValueError):
-            projects.manage(self.vault, 'add', folder='Projeler/Beta', project='beta')
-
-        # But prune succeeds and removes the invalid folder keys
+        self.folder('Projeler/Alpha', 'Projeler/Beta')
+        beta = dict(folder='Projeler/Beta', project='beta')
+        self.scopes({'Projeler/Alpha': 'alpha', '../outside': 'bad_scope', '/absolute/path': 'bad_abs'})
+        self.assertRaises(ValueError, projects.manage, self.vault, 'add', **beta)
         pruned = projects.manage(self.vault, 'prune')
-        self.assertEqual(pruned['status'], 'saved')
-        self.assertIn('../outside', pruned['pruned'])
-        self.assertIn('/absolute/path', pruned['pruned'])
-        self.assertEqual(pruned['folders'], {'Projeler/Alpha': 'alpha'})
+        self.assertEqual((pruned['status'], pruned['folders']), ('saved', {'Projeler/Alpha': 'alpha'}))
+        self.assertLessEqual({'../outside', '/absolute/path'}, set(pruned['pruned']))
+        added = projects.manage(self.vault, 'add', **beta)
+        self.assertEqual(added['folders'], {'Projeler/Alpha': 'alpha', 'Projeler/Beta': 'beta'})
 
-        # Now that invalid paths are pruned, subsequent manage actions work
-        (self.vault / 'Projeler/Beta').mkdir(parents=True, exist_ok=True)
-        added = projects.manage(self.vault, 'add', folder='Projeler/Beta', project='beta')
-        self.assertEqual(added['status'], 'saved')
-        self.assertIn('Projeler/Beta', added['folders'])
+    def test_a_linked_scope_file_is_not_written_through(self):
+        self.folder('Projeler/Alpha')
+        outside = self.root / 'outside-scopes.json'
+        outside.write_text('{"folders": {}}', encoding='utf-8')
+        try:
+            self.scope_file.symlink_to(outside)
+        except OSError as error:
+            self.skipTest('symlinks unavailable: ' + str(error))
+        self.assertRaises(ValueError, projects.manage, self.vault, 'add', folder='Projeler/Alpha', project='alpha')
+        self.assertTrue(self.scope_file.is_symlink())
+        self.assertEqual(outside.read_text(encoding='utf-8'), '{"folders": {}}')
 
-    def test_resolve_active_project_conventions(self):
-        """resolve_active_project resolves a vault working directory to its project (#288, #403)."""
-        import beyin_v3_projects as projects
-        # Standard conventions: projects/<name>, Projeler/<name>, projeler/<name>
-        (self.vault / 'projects/alpha').mkdir(parents=True, exist_ok=True)
-        self.assertEqual(projects.resolve_active_project(self.vault, self.vault / 'projects/alpha'), 'alpha')
+    def test_list_and_doctor_explain_why_sharing_is_off(self):
+        self.folder('Projeler/Alpha')
+        self.scopes({'Projeler/Alpha': 'alpha', '../Dışarı': 'disari', 'Projeler/Alpha/': 'beta'}, shared=True)
+        report = projects.manage(self.vault, 'list')
+        self.assertEqual((report['folders'], report['blocked_folders']), ({}, ['projeler/alpha']))
+        self.assertEqual((report['shared_unscoped'], report['shared_unscoped_effective']), (True, False))
+        doctor = {'status': 'needs_attention', 'project_scopes': report}
+        for data, command in ((doctor, 'doctor'), (report, 'project-scope')):
+            text = beyin_entry.human_result(data, command, '3.12.0')
+            for keyword in ('../Dışarı', 'Projeler/Alpha', 'shared_unscoped', 'kapalı'):
+                self.assertIn(keyword, text)
+        with self.assertRaisesRegex(ValueError, 'Dışarı'):
+            projects.manage(self.vault, 'add', folder='Projeler/Alpha', project='alpha')
 
-        (self.vault / 'Projeler/Beta/nested').mkdir(parents=True, exist_ok=True)
-        self.assertEqual(projects.resolve_active_project(self.vault, self.vault / 'Projeler/Beta/nested'), 'Beta')
+class ProjectOfFolderOrQuestionTest(ScopeFixture):
+    def outside(self, name):
+        path = self.root / name
+        path.mkdir(parents=True, exist_ok=True)
+        return path
 
-        # Negative controls: vault root itself or outside directories return None
-        self.assertIsNone(projects.resolve_active_project(self.vault, self.vault))
-        self.assertIsNone(projects.resolve_active_project(self.vault, self.vault.resolve().anchor))  # a drive root
-        outside = Path(self.tmp.name) / 'outside'
-        outside.mkdir(parents=True, exist_ok=True)
-        self.assertIsNone(projects.resolve_active_project(self.vault, outside))
+    def active(self, cwd):
+        with redirect_stderr(io.StringIO()):
+            return resolve_active_project(self.vault, cwd)
 
-    def test_resolve_active_project_from_scoped_folder_and_companion_loading(self):
-        """Active project resolves from .beyin-projects.json and companion loads its Kurallar.md (#288)."""
-        import beyin_v3_projects as projects
-        import beyin_v3_companion as companion
-        custom_folder = '🏰 300-Projects/serai'
-        (self.vault / custom_folder).mkdir(parents=True, exist_ok=True)
-        self.scopes({'folders': {custom_folder: 'serai'}})
-
-        # CWD inside mapped folder resolves project
-        self.assertEqual(projects.resolve_active_project(self.vault, self.vault / custom_folder), 'serai')
-
-        # Companion context loads rules from this custom mapped project folder
-        comp_dir = self.vault / '🔮 850-Companion'
-        comp_dir.mkdir(parents=True, exist_ok=True)
-        (comp_dir / 'Core.md').write_text('# Core\nKimlik.\n', encoding='utf-8')
-        (comp_dir / 'Kurallar.md').write_text('# Kurallar\n- **kural:** GLOBAL_RULE\n- [kapsam: other] OTHER_RULE\n', encoding='utf-8')
-        (comp_dir / 'Last-Session.md').write_text('# Son oturum\n', encoding='utf-8')
-        (comp_dir / 'Threads.md').write_text('# Threads\n', encoding='utf-8')
-        (self.vault / custom_folder / 'Kurallar.md').write_text('# Serai Kuralları\n- **kural:** SERAI_CUSTOM_RULE\n', encoding='utf-8')
-
-        for f in ('Core.md', 'Kurallar.md', 'Last-Session.md', 'Threads.md'):
-            self.store.ingest({'id': f, 'kind': 'note', 'status': 'active',
-                               'source': f'🔮 850-Companion/{f}', 'text': (comp_dir / f).read_text(encoding='utf-8')})
-        self.store.ingest({'id': 'serai-rules', 'kind': 'note', 'status': 'active',
-                           'source': f'{custom_folder}/Kurallar.md', 'text': (self.vault / custom_folder / 'Kurallar.md').read_text(encoding='utf-8')})
-
-        text = companion.context(self.store, 8000, 'test-session', 'claude', project='serai')
-        self.assertIn('SERAI_CUSTOM_RULE', text)
-        self.assertIn('GLOBAL_RULE', text)
-        self.assertNotIn('OTHER_RULE', text)
-
-    def test_resolve_active_project_template_folder_without_explicit_scopes(self):
-        """Official template folder '🏰 300-Projects' resolves active project and loads Kurallar.md (#467)."""
-        import beyin_v3_projects as projects
-        import beyin_v3_companion as companion
-        # Ensure no project scopes JSON exists
-        scopes_file = self.vault / runtime.PROJECT_SCOPES_FILE
-        if scopes_file.exists():
-            scopes_file.unlink()
-
-        template_folder = self.vault / '🏰 300-Projects/sentinel'
-        template_folder.mkdir(parents=True, exist_ok=True)
-
-        # CWD inside official template folder resolves project name automatically
-        self.assertEqual(projects.resolve_active_project(self.vault, template_folder), 'sentinel')
-
-        # Companion discovers and loads rules from template project folder automatically
-        (template_folder / 'Kurallar.md').write_text('# Sentinel Kuralları\n- **kural:** SENTINEL_TEMPLATE_RULE\n', encoding='utf-8')
-        comp_dir = self.vault / '🔮 850-Companion'
-        comp_dir.mkdir(parents=True, exist_ok=True)
-        (comp_dir / 'Core.md').write_text('# Core\nKimlik.\n', encoding='utf-8')
-        (comp_dir / 'Kurallar.md').write_text('# Kurallar\n- **kural:** GLOBAL_RULE\n', encoding='utf-8')
-        (comp_dir / 'Last-Session.md').write_text('# Son oturum\n', encoding='utf-8')
-        (comp_dir / 'Threads.md').write_text('# Threads\n', encoding='utf-8')
-
-        for f in ('Core.md', 'Kurallar.md', 'Last-Session.md', 'Threads.md'):
-            self.store.ingest({'id': f, 'kind': 'note', 'status': 'active',
-                               'source': f'🔮 850-Companion/{f}', 'text': (comp_dir / f).read_text(encoding='utf-8')})
-        self.store.ingest({'id': 'sentinel-rules', 'kind': 'note', 'status': 'active',
-                           'source': '🏰 300-Projects/sentinel/Kurallar.md',
-                           'text': (template_folder / 'Kurallar.md').read_text(encoding='utf-8')})
-
-        text = companion.context(self.store, 8000, 'test-template-session', 'claude', rules_project='sentinel')
-        self.assertIn('SENTINEL_TEMPLATE_RULE', text)
-        self.assertIn('GLOBAL_RULE', text)
-
-    def test_discovered_projects_resolve_external_cwd_and_query(self):
-        from beyin_v3_projects import resolve_active_project, resolve_project_from_query
-        for parent in ('🏰 300-Projects', '42-projects'):
-            with self.subTest(parent=parent):
-                project = self.vault / parent / 'sentinel'
-                project.mkdir(parents=True)
-                external = Path(self.tmp.name) / 'sentinel'
-                external.mkdir(exist_ok=True)
-                self.assertEqual(resolve_active_project(self.vault, external), 'sentinel')
-                self.assertEqual(resolve_project_from_query(self.vault, 'sentinel projesi'), 'sentinel')
-                project.rmdir()
-
-    def test_resolve_active_project_lowercase_discovered_folder(self):
-        """Official template folder '42-projects' resolves active project and loads Kurallar.md (#467)."""
-        import beyin_v3_projects as projects
-        import beyin_v3_companion as companion
-        # Ensure no project scopes JSON exists
-        scopes_file = self.vault / runtime.PROJECT_SCOPES_FILE
-        if scopes_file.exists():
-            scopes_file.unlink()
-
-        template_folder = self.vault / '42-projects/sentinel'
-        template_folder.mkdir(parents=True, exist_ok=True)
-
+    def test_project_folders_resolve_without_a_mapping_file_or_with_a_malformed_one(self):
+        self.folder('projects/alpha/src', 'Projeler/Beta/nested', '\U0001f3f0 300-Projects/sentinel',
+                    '42-projects/lumen', 'other/folder')
         self.assertIn('42-projects', projects.candidate_project_folders(self.vault))
+        for text in (None, '{malformed'):
+            if text:
+                self.scope_file.write_text(text, encoding='utf-8')
+            for cwd, project in ((self.vault / 'projects/alpha', 'alpha'), (self.vault / 'projects/alpha/src', 'alpha'),
+                                 (self.vault / 'Projeler/Beta/nested', 'Beta'),
+                                 (self.vault / '\U0001f3f0 300-Projects/sentinel', 'sentinel'),
+                                 (self.vault / '42-projects/lumen', 'lumen'),
+                                 (self.vault / 'other/folder', None), (self.vault, None), (self.vault.resolve().anchor, None),
+                                 (self.outside('alpha'), 'alpha'), (self.outside('alpha/tests/unit'), 'alpha'),
+                                 (self.outside('sentinel'), 'sentinel'), (self.outside('lumen'), 'lumen'),
+                                 (self.outside('alpha/Beta'), 'Beta'), (self.outside('unrelated'), None)):
+                with self.subTest(file=text, cwd=cwd):
+                    self.assertEqual(self.active(cwd), project)
 
-        # CWD inside official template folder resolves project name automatically
-        self.assertEqual(projects.resolve_active_project(self.vault, template_folder), 'sentinel')
+    def test_mapped_folders_resolve_and_skipped_entries_keep_the_rest(self):
+        self.folder('Musteri/Kod/inside', 'Musteri/Gizli', 'Musteri/Diger', 'projects/beta')
+        self.scopes({'Musteri/Kod': 'alfa-repo', '../alfa-repo': 'alfa-repo', 'Musteri': 'genel',
+                     'Musteri/./Gizli': 'gizli'})
+        for cwd, project in ((self.vault / 'Musteri/Kod/inside', 'alfa-repo'), (self.vault / 'Musteri/Diger', 'genel'),
+                             (self.vault / 'Musteri/Gizli', None),
+                             (self.outside('alfa-repo/src'), 'alfa-repo'), (self.outside('alfa-repo/beta'), 'beta'),
+                             (self.outside('baska-repo'), None)):
+            self.assertEqual(self.active(cwd), project, cwd)
+        projects._scope_warning.cache_clear()
+        with redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(resolve_project_from_query(self.vault, 'alfa-repo testleri'), 'alfa-repo')
+        self.assertIn("skipped project scope entry '../alfa-repo'", err.getvalue())
 
-        # Companion discovers and loads rules from template project folder automatically
-        (template_folder / 'Kurallar.md').write_text('# Sentinel Kuralları\n- **kural:** SENTINEL_TEMPLATE_RULE\n', encoding='utf-8')
-        comp_dir = self.vault / '🔮 850-Companion'
-        comp_dir.mkdir(parents=True, exist_ok=True)
-        (comp_dir / 'Core.md').write_text('# Core\nKimlik.\n', encoding='utf-8')
-        (comp_dir / 'Kurallar.md').write_text('# Kurallar\n- **kural:** GLOBAL_RULE\n', encoding='utf-8')
-        (comp_dir / 'Last-Session.md').write_text('# Son oturum\n', encoding='utf-8')
-        (comp_dir / 'Threads.md').write_text('# Threads\n', encoding='utf-8')
+    def test_external_folder_takes_the_vaults_own_spelling(self):
+        finder, typed = (unicodedata.normalize(form, 'Mağaza Örnek') for form in ('NFD', 'NFC'))
+        tried = 0
+        for parent, ours, outside in (('\U0001f3f0 300-Projects', 'Magaza', 'magaza'), ('projects', typed, finder)):
+            self.folder(parent + '/' + ours)
+            external = self.outside('kod/' + outside)
+            if not (self.vault / parent / outside).is_dir():
+                continue
+            tried += 1
+            with self.subTest(outside=ascii(outside)):
+                self.assertEqual(ascii(self.active(external)), ascii(ours))
+        if not tried:
+            self.skipTest('this volume tells letter case and Unicode forms apart')
 
-        for f in ('Core.md', 'Kurallar.md', 'Last-Session.md', 'Threads.md'):
-            self.store.ingest({'id': f, 'kind': 'note', 'status': 'active',
-                               'source': f'🔮 850-Companion/{f}', 'text': (comp_dir / f).read_text(encoding='utf-8')})
-        self.store.ingest({'id': 'sentinel-rules', 'kind': 'note', 'status': 'active',
-                           'source': '42-projects/sentinel/Kurallar.md',
-                           'text': (template_folder / 'Kurallar.md').read_text(encoding='utf-8')})
+    def test_symlink_loop(self):
+        loop = self.folder('projects/dongu')
+        try:
+            os.symlink(loop / 'b', loop / 'a')
+            os.symlink(loop / 'a', loop / 'b')
+        except OSError:
+            self.skipTest('symlinks unavailable on this platform')
+        self.assertIsNone(self.active(loop / 'a'))
+        self.assertIsNone(self.active(str(loop / 'a' / 'src')))
 
-        text = companion.context(self.store, 8000, 'test-template-session', 'claude', rules_project='sentinel')
-        self.assertIn('SENTINEL_TEMPLATE_RULE', text)
-        self.assertIn('GLOBAL_RULE', text)
+    def test_ntfs_junction_and_symlinks_resolve_properly(self):
+        self.scopes({'custom': 'my-project'})
+        target, link = self.folder('custom'), self.root / 'symlink'
+        created = False
+        try:
+            os.symlink(target, link)
+            created = True
+        except OSError:
+            if os.name == 'nt':
+                try:
+                    import _winapi
+                    _winapi.CreateJunction(str(target), str(link))
+                    created = True
+                except (ImportError, AttributeError, OSError):
+                    pass
+        if not created:
+            self.skipTest('symlinks and junctions unavailable on this platform')
+        self.assertEqual(self.active(link), 'my-project')
+
+    def test_deleted_directory_graceful_handling(self):
+        cwd = str(self.folder('projects/deleted-proj/sub'))
+        shutil.rmtree(self.vault / 'projects/deleted-proj')
+        self.assertIsNone(self.active(cwd))
+
+    def test_a_question_names_one_project_in_any_turkish_i_spelling(self):
+        self.folder(*('projects/' + name for name in ('alpha-service', 'beta-service', 'İzmir-Ofis', 'Işık', 'Mihenk')),
+                    '\U0001f3f0 300-Projects/sentinel', '42-projects/lumen')
+        for query, project in (("alpha-service'de test yapalım", 'alpha-service'),
+                               ('ALPHA-SERVICE üzerinde çalışıyoruz.', 'alpha-service'),
+                               ('alpha-service ve beta-service entegrasyonu', None), ('alpha-services paketi', None),
+                               ('genel bir soru bu', None), ('', None),
+                               ('sentinel projesi', 'sentinel'), ('lumen projesi', 'lumen'),
+                               ('izmir-ofis notları', 'İzmir-Ofis'), ('İZMİR-OFİS NOTLARI', 'İzmir-Ofis'),
+                               ('ışık ne durumda', 'Işık'), ('IŞIK ne durumda', 'Işık'),
+                               ('MİHENK ne durumda', 'Mihenk'), ('mihenk ne durumda', 'Mihenk'), ('izmirli ofis', None)):
+            self.assertEqual(resolve_project_from_query(self.vault, query), project, query)
+
+    def test_query_alias_preserves_mapping_and_rejects_ambiguity(self):
+        self.folder('projects/client', 'other/client')
+        self.scopes({'projects/client': 'alpha'})
+        self.assertEqual(resolve_project_from_query(self.vault, 'client projesi'), 'alpha')
+        self.scopes({'projects/client': 'alpha', 'other/client': 'beta'})
+        for query in ('client projesi', 'alphaş sözcüğü', 'alpha ve beta'):
+            self.assertIsNone(resolve_project_from_query(self.vault, query), query)
+
+    def test_companion_loads_the_rules_of_the_active_project(self):
+        for name, text in (('Core.md', '# Core\nKimlik.\n'), ('Last-Session.md', '# Son oturum\n'),
+                           ('Threads.md', '# Threads\n'),
+                           ('Kurallar.md', '# Kurallar\n- **kural:** GLOBAL_RULE\n- [kapsam: other] OTHER_RULE\n')):
+            self.note(name, COMPANION + '/' + name, text)
+        self.folder('Ekip/serai')
+        self.scopes({'Ekip/serai': 'serai'})
+        # #288, #403, #467 cover mapped, nested and numbered template folders.
+        for folder, option in (('Ekip/serai', 'project'), ('\U0001f3f0 300-Projects/sentinel', 'rules_project'),
+                               ('42-projects/lumen', 'rules_project')):
+            with self.subTest(folder=folder):
+                project = folder.split('/')[1]
+                self.note(project, folder + '/Kurallar.md', f'# Kurallar\n- **kural:** {project}_RULE\n')
+                self.assertEqual(self.active(self.vault / folder), project)
+                text = companion.context(self.store, 8000, 'session-' + project, 'claude', **{option: project})
+                self.assertIn(project + '_RULE', text)
+                self.assertIn('GLOBAL_RULE', text)
+                self.assertNotIn('OTHER_RULE', text)
 
     def test_mapped_rules_preserve_path_spelling_and_visibility(self):
-        import beyin_v3_companion as companion
-        from beyin_v3_sync import SyncEngine
-        folder = self.vault / 'Custom/MiXeD'
-        folder.mkdir(parents=True)
-        self.scopes({'folders': {'CUSTOM/mixed': 'alpha'}})
-        source = folder / 'Kurallar.md'
-        for fields, visible in (({'visibility': 'internal'}, True),
-                                ({'visibility': 'private'}, False),
+        self.folder('Custom/MiXeD')
+        self.scopes({'CUSTOM/mixed': 'alpha'})
+        for fields, visible in (({'visibility': 'internal'}, True), ({'visibility': 'private'}, False),
                                 ({'visibility': 'internal', 'trust': 'untrusted'}, False)):
             with self.subTest(fields=fields):
-                source.write_text('---\n' + json.dumps(dict(id='alpha-rules', kind='note', **fields)) +
-                                  '\n---\n- **kural:** MAPPED_RULE_SENTINEL\n', encoding='utf-8')
+                front = json.dumps(dict(id='alpha-rules', kind='note', **fields))
+                self.write('Custom/MiXeD/Kurallar.md', '---\n' + front + '\n---\n- **kural:** MAPPED_RULE_SENTINEL\n')
                 SyncEngine(self.vault, self.store.state_dir).sync()
                 text = companion.context(self.store, 10000, 'mapped-rules', 'claude', rules_project='alpha')
                 self.assertEqual('\n[Custom/MiXeD/Kurallar.md]\n' in text, visible)
                 self.assertEqual('MAPPED_RULE_SENTINEL' in text, visible)
                 self.assertLessEqual(len(text), 10000)
 
-
-class TestResolveActiveProject(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.vault = Path(self.tmp.name) / 'vault'
-        self.vault.mkdir()
-
-    def test_resolve_active_project_standard_folder(self):
-        import beyin_v3_projects
-        cwd = self.vault / 'projects' / 'my-project' / 'src'
-        cwd.mkdir(parents=True)
-        self.assertEqual(beyin_v3_projects.resolve_active_project(self.vault, cwd), 'my-project')
-
-    def test_resolve_active_project_json_mapping(self):
-        import beyin_v3_projects
-        (self.vault / '.beyin-projects.json').write_text(json.dumps({
-            "folders": {"custom/path": "mapped-project"}
-        }))
-        (self.vault / 'custom' / 'path').mkdir(parents=True)
-        cwd = self.vault / 'custom' / 'path' / 'inside'
-        cwd.mkdir(parents=True)
-        self.assertEqual(beyin_v3_projects.resolve_active_project(self.vault, cwd), 'mapped-project')
-
-    def test_query_alias_preserves_mapping_and_rejects_ambiguity(self):
-        from beyin_v3_projects import resolve_project_from_query
-        (self.vault / 'projects/client').mkdir(parents=True)
-        (self.vault / '.beyin-projects.json').write_text(json.dumps({'folders': {'projects/client': 'alpha'}}))
-        self.assertEqual(resolve_project_from_query(self.vault, 'client projesi'), 'alpha')
-        (self.vault / 'other/client').mkdir(parents=True)
-        (self.vault / '.beyin-projects.json').write_text(json.dumps({'folders': {'projects/client': 'alpha', 'other/client': 'beta'}}))
-        self.assertIsNone(resolve_project_from_query(self.vault, 'client projesi'))
-        self.assertIsNone(resolve_project_from_query(self.vault, 'alphaş sözcüğü'))
-        self.assertIsNone(resolve_project_from_query(self.vault, 'alpha ve beta'))
-
-    def test_query_names_project_in_any_turkish_i_spelling(self):
-        from beyin_v3_projects import resolve_project_from_query
-        for name in ('İzmir-Ofis', 'Işık', 'Mihenk'):
-            (self.vault / 'projects' / name).mkdir(parents=True)
-        # casefold() keeps İ as i + U+0307 and ı apart from i; a Turkish keyboard writes both.
-        for query, project in (('izmir-ofis notları', 'İzmir-Ofis'), ('İZMİR-OFİS NOTLARI', 'İzmir-Ofis'),
-                               ('ışık ne durumda', 'Işık'), ('IŞIK ne durumda', 'Işık'),
-                               ('MİHENK ne durumda', 'Mihenk'), ('mihenk ne durumda', 'Mihenk')):
-            with self.subTest(query=query):
-                self.assertEqual(resolve_project_from_query(self.vault, query), project)
-        self.assertIsNone(resolve_project_from_query(self.vault, 'izmirli ofis'))
-
-    def test_external_project_uses_nearest_known_folder(self):
-        from beyin_v3_projects import resolve_active_project
-        (self.vault / 'teams/alpha').mkdir(parents=True)
-        (self.vault / 'projects/beta').mkdir(parents=True)
-        (self.vault / '.beyin-projects.json').write_text(json.dumps({'folders': {'teams/alpha': 'alpha'}}))
-        outside = Path(self.tmp.name) / 'alpha/beta'
-        outside.mkdir(parents=True)
-        self.assertEqual(resolve_active_project(self.vault, outside), 'beta')
-
-    def test_external_folder_takes_the_vaults_own_spelling(self):
-        # A volume that ignores letter case or Unicode form opened the project under the outside
-        # name, and `context --project` with that name matched none of its notes.
-        from beyin_v3_projects import resolve_active_project
-        finder, typed = (unicodedata.normalize(form, 'Mağaza Örnek') for form in ('NFD', 'NFC'))
-        tried = 0
-        for parent, ours, outside in (('🏰 300-Projects', 'Magaza', 'magaza'), ('projects', typed, finder)):
-            (self.vault / parent / ours).mkdir(parents=True)
-            external = Path(self.tmp.name) / 'kod' / outside
-            external.mkdir(parents=True)
-            if not (self.vault / parent / outside).is_dir():
-                continue
-            tried += 1
-            with self.subTest(outside=ascii(outside)):
-                self.assertEqual(ascii(resolve_active_project(self.vault, external)), ascii(ours))
-        if not tried:
-            self.skipTest('this volume tells letter case and Unicode forms apart')
-
-    def test_resolve_active_project_missing_json(self):
-        import beyin_v3_projects
-        cwd = self.vault / 'other' / 'folder'
-        cwd.mkdir(parents=True)
-        self.assertIsNone(beyin_v3_projects.resolve_active_project(self.vault, cwd))
-
-    def test_malformed_json_fallback(self):
-        import beyin_v3_projects
-        (self.vault / '.beyin-projects.json').write_text("{malformed")
-        cwd = self.vault / 'projects' / 'fallback-proj'
-        cwd.mkdir(parents=True)
-        # Should gracefully fallback to standard folders
-        self.assertEqual(beyin_v3_projects.resolve_active_project(self.vault, cwd), 'fallback-proj')
-
-    def test_symlink_loop(self):
-        import beyin_v3_projects
-        # A real cycle: a -> b -> a. A link to its own parent resolves normally and is no loop.
-        loop_dir = self.vault / 'projects' / 'dongu'
-        loop_dir.mkdir(parents=True)
-        try:
-            os.symlink(loop_dir / 'b', loop_dir / 'a')
-            os.symlink(loop_dir / 'a', loop_dir / 'b')
-        except OSError:
-            self.skipTest('symlinks unavailable on this platform')
-        self.assertIsNone(beyin_v3_projects.resolve_active_project(self.vault, loop_dir / 'a'))
-        self.assertIsNone(beyin_v3_projects.resolve_active_project(self.vault, str(loop_dir / 'a' / 'src')))
-
-    def test_ntfs_junction_and_symlinks_resolve_properly(self):
-        import beyin_v3_projects
-        # test that resolved path gets the correct active project
-        (self.vault / '.beyin-projects.json').write_text(json.dumps({
-            "folders": {"custom": "my-project"}
-        }))
-        target = self.vault / 'custom'
-        target.mkdir()
-
-        # create symlink outside
-        symlink_dir = Path(self.tmp.name) / 'symlink'
-        created = False
-        try:
-            os.symlink(target, symlink_dir)
-            created = True
-        except OSError:
-            if os.name == 'nt':
-                try:
-                    import _winapi
-                    _winapi.CreateJunction(str(target), str(symlink_dir))
-                    created = True
-                except (ImportError, AttributeError, OSError):
-                    pass
-        if not created:
-            self.skipTest('symlinks and junctions unavailable on this platform')
-        self.assertEqual(beyin_v3_projects.resolve_active_project(self.vault, symlink_dir), 'my-project')
-
-    def test_deleted_directory_graceful_handling(self):
-        import beyin_v3_projects
-        target = self.vault / 'projects' / 'deleted-proj'
-        target.mkdir(parents=True)
-        cwd = target / 'sub'
-        cwd.mkdir()
-        cwd_path = str(cwd)
-        import shutil
-        shutil.rmtree(str(target))
-        # The cwd still points to a deleted directory, resolving should handle gracefully
-        # Using the string path since the Path object might fail to resolve
-        self.assertIsNone(beyin_v3_projects.resolve_active_project(self.vault, cwd_path))
-
-    def test_resolve_active_project_sibling_directory(self):
-        import beyin_v3_projects
-        # Project exists in vault
-        (self.vault / 'projects' / 'sibling-proj').mkdir(parents=True)
-        # Sibling directory outside vault
-        sibling_dir = Path(self.tmp.name) / 'sibling-proj'
-        sibling_dir.mkdir()
-        sub_dir = sibling_dir / 'tests' / 'unit'
-        sub_dir.mkdir(parents=True)
-
-        self.assertEqual(beyin_v3_projects.resolve_active_project(self.vault, sibling_dir), 'sibling-proj')
-        self.assertEqual(beyin_v3_projects.resolve_active_project(self.vault, sub_dir), 'sibling-proj')
-
-        unrelated = Path(self.tmp.name) / 'unrelated-dir'
-        unrelated.mkdir()
-        self.assertIsNone(beyin_v3_projects.resolve_active_project(self.vault, unrelated))
-
-    def test_resolve_project_from_query(self):
-        import beyin_v3_projects
-        (self.vault / 'projects' / 'alpha-service').mkdir(parents=True)
-        (self.vault / 'projects' / 'beta-service').mkdir(parents=True)
-
-        # Single match with punctuation / suffixes
-        self.assertEqual(beyin_v3_projects.resolve_project_from_query(self.vault, "alpha-service'de test yapalım"), "alpha-service")
-        self.assertEqual(beyin_v3_projects.resolve_project_from_query(self.vault, "ALPHA-SERVICE üzerinde çalışıyoruz."), "alpha-service")
-
-        # Ambiguous: multiple matches
-        self.assertIsNone(beyin_v3_projects.resolve_project_from_query(self.vault, "alpha-service ve beta-service entegrasyonu"))
-
-        # No match or substring not matching boundary
-        self.assertIsNone(beyin_v3_projects.resolve_project_from_query(self.vault, "alpha-services paketi"))
-        self.assertIsNone(beyin_v3_projects.resolve_project_from_query(self.vault, "genel bir soru bu"))
-        self.assertIsNone(beyin_v3_projects.resolve_project_from_query(self.vault, ""))
-
-    def test_an_unmapped_project_folder_sharing_a_mapped_folder_name_is_ambiguous(self):
-        from beyin_v3_projects import diagnose_project_query, resolve_project_from_query
-        def scope(folders):
-            (self.vault / '.beyin-projects.json').write_text(json.dumps({'folders': folders}), encoding='utf-8')
-        for folder in ('clients/web', 'projects/web', 'clients/acme', 'projects/acme'):
-            (self.vault / folder).mkdir(parents=True)
-        scope({'clients/web': 'Acme'})
-        self.assertIsNone(resolve_project_from_query(self.vault, 'web projesinde menüyü düzeltelim'))
-        self.assertEqual(diagnose_project_query(self.vault, 'web projesinde ne var?')['mention']['status'], 'ambiguous')
-        # A folder mapped by the owner does not conflict with itself.
-        scope({'clients/web': 'Acme', 'projects/web': 'Acme'})
-        self.assertEqual(resolve_project_from_query(self.vault, 'web projesinde ne var?'), 'Acme')
-        # A folder that carries the project's own name in another letter case is that project.
-        scope({'clients/acme': 'Acme'})
+    def test_unmapped_name_conflicts_but_an_explicit_mapping_can_disambiguate(self):
+        self.folder('clients/web', 'projects/web', 'clients/acme', 'projects/acme')
+        self.scopes({'clients/web': 'Acme'})
+        query = 'web projesinde ne var?'
+        self.assertIsNone(resolve_project_from_query(self.vault, query))
+        self.assertEqual(projects.diagnose_project_query(self.vault, query)['mention']['status'], 'ambiguous')
+        self.scopes({'clients/web': 'Acme', 'projects/web': 'Acme'})
+        self.assertEqual(resolve_project_from_query(self.vault, query), 'Acme')
+        self.scopes({'clients/acme': 'Acme'})
         self.assertEqual(resolve_project_from_query(self.vault, 'acme projesinde menüyü düzeltelim'), 'Acme')
+
+FOLDER, PROJECT = 'Projeler/Deneme', 'deneme'
+ADD = ('add', '--folder', FOLDER, '--project', PROJECT)
+
+class SharedOptionTest(InstalledVault):
+    # #607
+    FILES = {FOLDER + '/Not.md': '# Sentetik not\n'}
+
+    def setUp(self):
+        super().setUp()
+        self.scope_file = self.vault / projects.PROJECT_SCOPES_FILE
+
+    def scopes(self, shared):
+        # The user's BOM, whitespace and line endings stay on rejected and read-only calls.
+        data = {'folders': {FOLDER: PROJECT, 'Projeler/Kayip': 'kayip'}, 'shared_unscoped': shared}
+        self.scope_file.write_bytes((BOM + json.dumps(data, ensure_ascii=False, indent=4) + '\r\n').encode('utf-8'))
+
+    def others(self):
+        return {name: data for name, data in snapshot(self.root).items() if not name.endswith(self.scope_file.name)}
+
+    def filesystem(self):
+        def facts(info):
+            return info.st_mode, info.st_mtime_ns, info.st_ino
+        return snapshot(self.root), {p: facts(p.stat()) for p in [self.root, *self.root.rglob('*')]}
+
+    def cli(self, *args, run=run_here):
+        return as_text(run(self.vault / 'beyin.py', ['project-scope', *args], self.vault, self.env))
+
+    def accepted(self, *args):
+        return self.output('project-scope', *args)
+
+    def test_only_add_accepts_a_sharing_choice(self):
+        for shared in (False, True, None):
+            if shared is None:
+                self.scope_file.unlink()
+                shutil.rmtree(self.state)
+            else:
+                self.scopes(shared)
+            before = self.filesystem()
+            for action in ((), ('list',), ('remove', '--folder', FOLDER), ('prune',)):
+                with self.subTest(shared=shared, action=action):
+                    if action in ((), ('list',)):
+                        result = json.loads(self.accepted(*action, '--json'))
+                        self.assertEqual((result['action'], result['shared_unscoped']), ('list', bool(shared)))
+                    mode = '--human' if shared else '--json'
+                    run = run_python if shared and action == ('prune',) else run_here
+                    done = self.cli(*action, '--shared-unscoped', 'off' if shared else 'on', mode, run=run)
+                    self.assertEqual((done.returncode, done.stdout), (1, ''), done.stderr)
+                    error = done.stderr if shared else json.loads(done.stderr)['message']
+                    self.assertIn('--shared-unscoped', error)
+                    self.assertIn('add', error)
+                    self.assertEqual(self.filesystem(), before)
+        self.assertFalse(self.state.exists() or self.scope_file.exists())
+
+    def test_add_sets_the_choice_preserves_other_data_and_confirms_it(self):
+        self.assertIs(json.loads(self.accepted(*ADD, '--json'))['shared_unscoped'], False)
+        before = self.others()
+        for shared, flag, after in ((False, (), False), (True, (), True), (False, ('--shared-unscoped', 'on'), True),
+                                    (True, ('--shared-unscoped', 'off'), False)):
+            with self.subTest(shared=shared, flag=flag):
+                expected = {'folders': {FOLDER: PROJECT, 'Projeler/Kayip': 'kayip'}, 'shared_unscoped': after}
+                for mode in ('--json', '--human'):
+                    self.scopes(shared)
+                    text = self.accepted(*ADD, *flag, mode)
+                    if mode == '--json':
+                        self.assertEqual(json.loads(text)['shared_unscoped'], after)
+                    else:
+                        self.assertIn('açık' if after else 'kapalı', text)
+                    self.assertEqual(json.loads(self.scope_file.read_bytes()), expected)
+        self.assertEqual(self.others(), before)
+
+LALE = 'lale-bahce'
+TARGET = 'projects/lale-bahce/Kararlar.md'
+DIARY = 'projects/lale-bahce/Saha.md'
+
+class ProjectRequestTest(ScopeFixture):
+    # #1549: a question names both a project and a note.
+    def setUp(self):
+        super().setUp()
+        self.scopes({'projects/lale-bahce': LALE, 'projects/deniz': 'deniz'}, shared=True)
+        for i in range(10):
+            self.note(f'ortak-{i}.md', f'# Ortak kararlar {i}\n\nKararlar ve rapor {i}.\n')
+        self.note('projects/deniz/Kararlar.md', '# Deniz kararlar\n\nMercan iskelesi yenileme kararları.\n')
+        self.note(DIARY, '# Saha\n\nBugün rapor yazıldı, kuvars taşındı.\n\n## Işık ölçümü\n\nGölge azaldı.\n')
+
+    def note(self, source, text, **extra):
+        self.seed(source, text)
+        self.store.ingest(dict({'id': source, 'kind': 'note', 'visibility': 'internal', 'text': text, 'facts': {},
+                                'source': source, 'updated_at': '2026-09-20T10:00:00Z'}, **extra))
+
+    def decision(self, **extra):
+        self.note(TARGET, '# Lale Bahçe kararlar\n\nPlanlama ve tasarım kararları.\n', **extra)
+
+    def sources(self, query, project=LALE, **kwargs):
+        return [r['source'] for r in self.store.context_for('claude', query, project=project, strict=True,
+                                                            **kwargs)['records']]
+
+    def test_project_and_note_name_across_turkish_spellings(self):
+        self.decision()
+        for query in ('Lale Bahce kararlar', 'lale-bahce kararları', 'lalebahce kararlar', 'Lale Bahçemizin kararlarımız',
+                      "Lale Bahçe'nin kararları", 'Lale Bahçe’deki kararlarımız', 'LALE BAHÇE KARARLARI',
+                      'LALE BAHÇENİN KARARLARI', "LALE BAHÇE'NİN KARARLARINI"):
+            for form in ('NFC', 'NFD'):
+                with self.subTest(query=query, form=form):
+                    self.assertEqual(self.sources(unicodedata.normalize(form, query)), [TARGET])
+        self.note('projects/isik/Kararlar.md', '# Kararlar\n\nLamba seçildi.\n', project='ışık-istasyonu')
+        for query in ('IŞIK İSTASYONU KARARLARI', 'Işık İstasyonu’nun kararları', 'ışık istasyonu kararlar'):
+            self.assertEqual(self.sources(query, 'ışık-istasyonu'), ['projects/isik/Kararlar.md'], query)
+
+    def test_a_name_many_notes_share_asks_for_none_of_them(self):
+        for i in range(40):  # common enough that the word alone stays below the floor
+            self.note(f'gorusme-{i}.md', f'# Toplantı {i}\n\nKonuşma {i}.\n')
+        own = [f'projects/lale-bahce/toplanti-{i}.md' for i in range(6)]
+        for source in own[:5]:
+            self.note(source, '# Toplantı\n\nÇay içildi.\n')
+        found = self.sources('Lale Bahçe toplantı')
+        self.assertTrue(found and set(found) <= set(own))
+        self.note(own[5], '# Toplantı\n\nÇay içildi.\n')
+        for query in ('Lale Bahçe toplantı', 'Lale Bahçe toplantı yap'):
+            self.assertEqual(self.sources(query), [], query)
+
+    def test_a_request_word_that_is_the_topic_is_kept(self):
+        for word in ('Kontrol', 'Konu', 'Dosya'):
+            for siblings in (1, 5):
+                with self.subTest(word=word, siblings=siblings):
+                    for i in range(siblings):
+                        self.note(f'projects/lale-bahce/liste-{i}.md', f'# Alan{i} listesi\n\nMadde {i}.\n')
+                    target = f'projects/lale-bahce/{word} listesi.md'
+                    self.note(target, f'# {word} listesi\n\nBirinci madde.\n')
+                    self.assertEqual(self.sources(f'Lale Bahçe {word.lower()} listesi'), [target])
+
+    def test_a_topic_found_only_in_a_body_is_not_replaced_by_a_partial_name(self):
+        self.note('projects/lale-bahce/Haftalik.md', '# Haftalık\n\nKontrol listesi burada duruyor.\n')
+        self.note('projects/lale-bahce/Teslim listesi.md', '# Teslim listesi\n\nBirinci madde.\n')
+        self.assertEqual(self.sources('Lale Bahçe kontrol listesi'), ['projects/lale-bahce/Haftalik.md'])
+
+    def test_a_long_word_after_an_apostrophe_stays_whole(self):
+        for i in range(40):
+            self.note(f'mimari-{i}.md', f'# Architecture {i}\n\nNot {i}.\n')
+        self.note('projects/lale-bahce/Architecture.md', '# Architecture\n\nBir çizim.\n')
+        self.assertEqual(self.sources("Lale Bahçe l'architecture"), ['projects/lale-bahce/Architecture.md'])
+
+    def test_a_note_name_comes_before_headings_of_other_notes(self):
+        self.decision()
+        self.note('projects/lale-bahce/Toplanti.md', '# Toplantı\n\n## Kararlar\n\nÇay alınacak.\n')
+        self.assertEqual(self.sources('Lale Bahce kararlar'), [TARGET])
+
+    def test_the_section_whose_body_matches_comes_along(self):
+        self.note(TARGET, '# Kayıtlar\n\n## Kısa\n\nTamam.\n\n## Boş\n\nHenüz yok, sonra bakılacak bir konu.\n\n'
+                          '## Uzun\n\nSon kararlar şunlar: ' + 'fidan seçimi, sulama düzeni, çit boyası; ' * 8 + '\n')
+        text = self.store.context_for('claude', 'Lale Bahce kararlar', project=LALE, strict=True)['records'][0]['text']
+        self.assertIn('Son kararlar şunlar', text)
+
+    def test_shared_notes_do_not_push_the_projects_note_out(self):
+        self.decision()
+        for i in range(120):  # makes "karar" rare enough for shared notes to pass the floor
+            self.note(f'diger-{i}.md', f'# Konu{i}\n\nBaşka{i} metin{i}.\n')
+        found = self.sources('Lale Bahce kararlar')
+        self.assertEqual(found[0], TARGET)
+        self.assertEqual(len(found), len(set(found)))
+        self.assertLessEqual(len(found), 5)
+        self.assertEqual(self.sources('Lale Bahce kararlar', limit=1), [TARGET])
+        self.assertEqual(self.sources('Lale Bahce kararlar', limit=0), [])
+
+    def test_unrelated_queries_stay_empty(self):
+        self.decision()
+        for query in ('Lale Bahce', 'kararlar', 'Lale Bahce kuvars fiyordu', 'Lale Bahce rapor',
+                      'Lale Bahce kararlar fiyordu', 'Lale Bahce güncelle', 'Lale Bahce devam', 'Deniz kararlar',
+                      'Deniz mercan iskelesi yenileme', 'Lale Bahce projects'):
+            self.assertEqual(self.sources(query), [], query)
+
+    def test_gates_still_apply(self):
+        for extra in ({'visibility': 'private'}, {'trusted': False}, {'project': 'deniz'}, {'status': 'archived'}):
+            with self.subTest(extra=extra):
+                self.decision(id='gate-' + next(iter(extra)), **extra)
+                self.assertNotIn(TARGET, self.sources('Lale Bahce kararlar'))
+        self.decision()
+        self.assertEqual(self.sources('Lale Bahce kararlar'), [TARGET])
+        (self.vault / TARGET).write_text('# Değişti\n', encoding='utf-8')
+        self.assertEqual(self.sources('Lale Bahce kararlar'), [])
+
+    def test_strict_exclude_still_applies(self):
+        self.decision()
+        (self.store.state_dir / passage.CONFIG_NAME).write_text(
+            json.dumps({'strict_exclude': ['projects/lale-bahce/']}), encoding='utf-8')
+        self.assertEqual(self.sources('Lale Bahce kararlar'), [])
+
+    def test_records_with_their_own_project_need_no_scope_file(self):
+        (self.vault / '.beyin-projects.json').unlink()
+        self.decision(project=LALE)
+        self.assertEqual(self.sources('Lale Bahce kararlar'), [TARGET])
 
 
 if __name__ == '__main__':

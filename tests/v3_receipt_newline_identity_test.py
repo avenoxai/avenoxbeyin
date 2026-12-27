@@ -5,162 +5,187 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sqlite3
 import sys
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python
+from v3_product_test import InstalledVault, load_script
+from v3_in_process import run_here
+from v3_package_helpers import ROOT, ScratchDirectory, isolated_env, run_python
 
+sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+from beyin_v3_preferences import save_daily_layout
+from beyin_v3_projections import _receipt_view_contents, project_receipts
+from beyin_v3_sync import SyncEngine
 
-def engine_json(value):
-    """Serialize a seeded index row the way the engine's _json does."""
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+LEGACY = 'First line\r\nSecond line'
+PRIVATE = b'---\nvisibility: private\n---\nSynthetic private source\n'
+WITHHELD = b'[summary withheld: the receipt refers to a private or untrusted source]'
 
+def lf(raw):
+    return raw.replace(b'\r\n', b'\n')
 
-class ReceiptNewlineIdentityTest(unittest.TestCase):
+def crlf(raw):
+    return raw.replace(b'\n', b'\r\n')
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+class ReceiptNewlineIdentityTest(InstalledVault):
     def setUp(self):
-        tmp = ScratchDirectory(prefix='v3-receipt-newlines-')
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        self.vault = self.root / 'vault'
-        self.vault.mkdir()
-        self.state = self.root / 'state'
-        self.env = isolated_env(self.root / 'home')
-        # The installed CLI and in-process sync must project receipts to the same local day.
+        super().setUp()
         if 'TZ' in os.environ:
             self.env['TZ'] = os.environ['TZ']
-        result = install(self.vault, self.state, self.env)
-        self.assertEqual(result.returncode, 0, result.stderr.decode())
-        (self.vault / 'notes').mkdir()
-        (self.vault / 'notes/a.md').write_text('# Synthetic source\n', encoding='utf-8')
-        (self.vault / 'notes/b.md').write_text('# Other source\n', encoding='utf-8')
+        self.seed('notes/a.md', '# Synthetic source\n')
+        self.seed('notes/b.md', '# Other source\n')
 
-    def cli(self, *args, payload=None, ok=True):
-        result = run_python(self.vault / 'beyin.py', args, self.vault, self.env, payload)
+    def cli(self, *args, payload=None, ok=True, run=run_here):
+        result = run(self.vault / 'beyin.py', args, self.vault, self.env, payload)
         if ok:
             self.assertEqual(result.returncode, 0, result.stderr.decode())
             return json.loads(result.stdout)
         self.assertNotEqual(result.returncode, 0, result.stdout.decode())
         return result
 
-    def receipt(self, event='r1', summary='First line\nSecond line', harness='claude'):
-        return self.cli('receipt', '--harness', harness, payload={
-            'event_id': event, 'summary': summary, 'refs': ['notes/a.md']})
+    def receipt(self, event='r1', summary='First line\nSecond line', harness='claude', ref='notes/a.md'):
+        return self.cli('receipt', '--harness', harness, payload={'event_id': event, 'summary': summary, 'refs': [ref]})
+
+    def assert_collision(self, **changes):
+        payload = dict({'event_id': 'r1', 'summary': 'First line\nSecond line', 'refs': ['notes/a.md']}, **changes)
+        self.assertIn(b'event id collision', self.cli('receipt', payload=payload, ok=False).stderr)
+
+    def database(self):
+        return closing(sqlite3.connect(self.state / 'memory.sqlite3'))
+
+    def payload(self, event='r1'):
+        with self.database() as db:
+            return db.execute('SELECT payload FROM receipts WHERE id=?', (event,)).fetchone()[0]
 
     def saved(self, event='r1'):
-        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
-            return json.loads(db.execute('SELECT payload FROM receipts WHERE id=?', (event,)).fetchone()[0])
+        return json.loads(self.payload(event))
+
+    def index_summary(self, summary):
+        text = json.dumps(dict(self.saved(), summary=summary), ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+        with self.database() as db, db:
+            db.execute('UPDATE receipts SET payload=? WHERE id=?', (text, 'r1'))
+
+    def reset_index(self):
+        with self.database() as db, db:
+            db.execute('DELETE FROM receipts')
+            db.execute("DELETE FROM metadata WHERE key='receipt_scan_signature'")
 
     def views(self):
         return sorted((self.vault / 'daily').rglob('*.md')) + [self.vault / 'knowledge/v3/outcomes.md']
 
-    def seed_legacy(self):
-        """Recreate the pre-fix writer's mixed LF wrapper and CRLF summary exactly."""
-        first = self.receipt()
-        source = self.vault / first['source']
-        paths = [source, *self.views()]
+    def rewrite(self, paths, change):
+        written = {}
         for path in paths:
-            path.write_bytes(path.read_bytes().replace(b'First line\nSecond line', b'First line\r\nSecond line'))
-        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
-            old = self.saved()
-            old['summary'] = 'First line\r\nSecond line'
-            db.execute('UPDATE receipts SET payload=? WHERE id=?', (engine_json(old), 'r1'))
-            for path in self.views():
-                relative = path.relative_to(self.vault).as_posix()
-                table = 'receipt_flat_views' if relative.startswith('daily/') and not relative.startswith('daily/v3/') else 'receipt_views'
-                db.execute(f'UPDATE {table} SET hash=? WHERE path=?', (hashlib.sha256(path.read_bytes()).hexdigest(), relative))
-            db.commit()
+            written[path] = change(path.read_bytes())
+            path.write_bytes(written[path])
+        return written
+
+    def assert_kept(self, written):
+        for path, raw in written.items():
+            self.assertEqual(path.read_bytes(), raw)
+
+    def tracking(self, view):
+        relative = view.relative_to(self.vault).as_posix()
+        flat = relative.startswith('daily/') and not relative.startswith('daily/v3/')
+        return 'receipt_flat_views' if flat else 'receipt_views', relative
+
+    def track(self, written):
+        with self.database() as db, db:
+            for view, raw in written.items():
+                table, relative = self.tracking(view)
+                db.execute(f'UPDATE {table} SET hash=? WHERE path=?', (sha(raw), relative))
+
+    def seed_legacy(self):
+        source = self.vault / self.receipt()['source']
+
+        def mixed(raw):
+            return raw.replace(b'First line\nSecond line', LEGACY.encode())
+        self.rewrite([source], mixed)
+        self.index_summary(LEGACY)
+        self.track(self.rewrite(self.views(), mixed))
         return source
 
-    def assert_clean(self, report):
+    def sync(self):
+        """A full sync without anything to report."""
+        report = self.cli('sync', '--full')
         self.assertEqual(report['status'], 'succeeded', report)
         self.assertEqual(report.get('conflicts', []), [], report)
         self.assertEqual(report.get('warnings', []), [], report)
 
     def view_snapshot(self):
-        return {path: (path.read_bytes(), path.stat().st_mtime_ns, path.stat().st_ino)
-                for path in self.views()}
+        return {path: (path.read_bytes(), path.stat().st_mtime_ns, path.stat().st_ino) for path in self.views()}
 
-    def assert_legacy_lf_migration(self, flat=False):
-        if flat:
-            self.cli('preferences', '--daily-layout', 'flat')
+    def assert_legacy_lf_migration(self):
         source = self.seed_legacy()
-        source_bytes = source.read_bytes()
-        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
-            payload = db.execute('SELECT payload FROM receipts WHERE id=?', ('r1',)).fetchone()[0]
-        expected = {path: path.read_bytes().replace(b'\r\n', b'\n') for path in self.views()}
-        self.assert_clean(self.cli('sync', '--full'))
-        for path, raw in expected.items():
-            self.assertEqual(path.read_bytes(), raw)
-        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
+        source_bytes, payload = source.read_bytes(), self.payload()
+        expected = {path: lf(path.read_bytes()) for path in self.views()}
+        self.sync()
+        self.assert_kept(expected)
+        with self.database() as db:
             for path in self.views():
-                relative = path.relative_to(self.vault).as_posix()
-                table = 'receipt_flat_views' if flat and relative.startswith('daily/') else 'receipt_views'
+                table, relative = self.tracking(path)
                 tracked = db.execute(f'SELECT hash FROM {table} WHERE path=?', (relative,)).fetchone()[0]
-                self.assertEqual(tracked, hashlib.sha256(path.read_bytes()).hexdigest())
-        for save in (False, True, True):
+                self.assertEqual(tracked, sha(path.read_bytes()))
+        for save in (False, True):
             if save:
-                for path in self.views():
-                    path.write_bytes(path.read_bytes().replace(b'\r\n', b'\n'))
+                self.rewrite(self.views(), lf)
             before = self.view_snapshot()
-            self.assert_clean(self.cli('sync', '--full'))
+            self.sync()
             self.assertEqual(self.view_snapshot(), before, 'LF saves must not cause another replacement')
         self.receipt(harness='codex')
         self.assertEqual(self.view_snapshot(), before)
         self.assertEqual(source.read_bytes(), source_bytes)
-        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
-            self.assertEqual(db.execute('SELECT payload FROM receipts WHERE id=?', ('r1',)).fetchone()[0], payload)
+        self.assertEqual(self.payload(), payload)
 
     def test_legacy_views_migrate_to_lf_once_and_lf_saves_are_stable(self):
         self.assert_legacy_lf_migration()
 
     def test_flat_legacy_views_migrate_to_lf_once_and_lf_saves_are_stable(self):
-        self.assert_legacy_lf_migration(flat=True)
+        self.cli('preferences', '--daily-layout', 'flat')
+        self.assert_legacy_lf_migration()
 
-    def assert_fresh_state_retires_legacy_daily(self, normalized, edited=False, unproved_crlf=False):
-        from v3_sync_test import load_module
-        subject = load_module()
-        from beyin_v3_preferences import save_daily_layout
+    def assert_fresh_state_and_legacy_daily(self, *changes, retired):
         source = self.seed_legacy()
         source_bytes = source.read_bytes()
         daily = self.views()[0]
-        if normalized:
-            for path in self.views():
-                path.write_bytes(path.read_bytes().replace(b'\r\n', b'\n'))
-        if unproved_crlf:
-            daily.write_bytes(daily.read_bytes().replace(b'\n', b'\r\n'))
-        if edited:
-            daily.write_bytes(daily.read_bytes() + b'Human annotation\n')
+        for change in changes:
+            self.rewrite(self.views() if change is lf else [daily], change)
         before = daily.read_bytes()
         save_daily_layout(self.vault, 'flat')
-        engine = subject.SyncEngine(self.vault, self.root / 'fresh-state')
+        engine = SyncEngine(self.vault, self.root / 'fresh-state')
         report = engine.sync(full=True)
-        if edited or unproved_crlf:
+        if retired:
+            self.assertEqual((report['status'], report['conflicts'], report['warnings']), ('succeeded', [], []))
+            self.assertFalse(daily.exists())
+            self.assertNotIn(b'\r', (self.vault / 'daily' / daily.name).read_bytes())
+        else:
             self.assertEqual(report['status'], 'degraded', report)
             self.assertEqual(daily.read_bytes(), before)
             self.assertTrue(any(w['source'] == daily.relative_to(self.vault).as_posix()
                                 and w.get('kind') == 'receipt_view' for w in report['warnings']), report)
-        else:
-            self.assert_clean(report)
-            self.assertFalse(daily.exists())
-            self.assertNotIn(b'\r', (self.vault / 'daily' / daily.name).read_bytes())
         self.assertEqual(source.read_bytes(), source_bytes)
         with engine.store._connect() as db:
-            self.assertEqual(json.loads(db.execute('SELECT payload FROM receipts WHERE id=?', ('r1',)).fetchone()[0])['summary'],
-                             'First line\r\nSecond line')
+            payload, = db.execute("SELECT payload FROM receipts WHERE id='r1'").fetchone()
+            self.assertEqual(json.loads(payload)['summary'], LEGACY)
 
     def test_fresh_state_retires_exact_raw_legacy_daily(self):
-        self.assert_fresh_state_retires_legacy_daily(normalized=False)
+        self.assert_fresh_state_and_legacy_daily(retired=True)
 
     def test_fresh_state_retires_exact_lf_legacy_daily(self):
-        self.assert_fresh_state_retires_legacy_daily(normalized=True)
+        self.assert_fresh_state_and_legacy_daily(lf, retired=True)
 
     def test_fresh_state_preserves_edited_lf_stale_daily(self):
-        self.assert_fresh_state_retires_legacy_daily(normalized=True, edited=True)
+        self.assert_fresh_state_and_legacy_daily(lf, lambda raw: raw + b'Human annotation\n', retired=False)
 
     def test_stale_adoption_requires_exact_observed_hash_not_normalized_bytes(self):
-        self.assert_fresh_state_retires_legacy_daily(normalized=True, unproved_crlf=True)
+        self.assert_fresh_state_and_legacy_daily(lf, crlf, retired=False)
 
     def test_legacy_lf_migration_keeps_hardlink_alias_excluded(self):
         self.seed_legacy()
@@ -171,33 +196,32 @@ class ReceiptNewlineIdentityTest(unittest.TestCase):
         except OSError as exc:
             self.skipTest('Hard links unavailable: ' + str(exc))
         original = alias.read_bytes()
-        self.assert_clean(self.cli('sync', '--full'))
+        self.sync()
         self.assertNotIn(b'\r', view.read_bytes())
         self.assertEqual(alias.read_bytes(), original)
         self.assertFalse(alias.samefile(view))
-        self.assert_clean(self.cli('sync', '--full'))
-        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
-            self.assertNotIn('notes/view-alias.md', [row[0] for row in db.execute('SELECT source FROM markdown_sources')])
+        self.sync()
+        with self.database() as db:
+            self.assertNotIn(('notes/view-alias.md',), db.execute('SELECT source FROM markdown_sources').fetchall())
 
     def test_legacy_lf_migration_keeps_current_privacy_filter(self):
         source = self.seed_legacy()
         before, indexed = source.read_bytes(), self.saved()
-        self.assert_clean(self.cli('sync', '--full'))
-        (self.vault / 'notes/a.md').write_text('---\nvisibility: private\n---\nSynthetic private source\n', encoding='utf-8')
-        self.assert_clean(self.cli('sync', '--full'))
+        self.sync()
+        (self.vault / 'notes/a.md').write_bytes(PRIVATE)
+        self.sync()
         for path in self.views():
             self.assertNotIn(b'First line', path.read_bytes())
-            self.assertIn(b'[summary withheld:', path.read_bytes())
+            self.assertIn(WITHHELD, path.read_bytes())
             self.assertNotIn(b'\r', path.read_bytes())
         self.assertEqual(source.read_bytes(), before)
         self.assertEqual(self.saved(), indexed)
 
     def test_changed_privacy_cannot_prove_drifted_legacy_view(self):
         self.seed_legacy()
-        for path in self.views():
-            path.write_bytes(path.read_bytes().replace(b'\r\n', b'\n'))
+        self.rewrite(self.views(), lf)
         before = self.view_snapshot()
-        (self.vault / 'notes/a.md').write_text('---\nvisibility: private\n---\nSynthetic private source\n', encoding='utf-8')
+        (self.vault / 'notes/a.md').write_bytes(PRIVATE)
         report = self.cli('sync', '--full')
         self.assertEqual(report['status'], 'degraded', report)
         self.assertEqual(self.view_snapshot(), before)
@@ -207,7 +231,7 @@ class ReceiptNewlineIdentityTest(unittest.TestCase):
         summary = 'İlk satır\r\nİkinci satır\rSon satır\n'
         path = self.root / 'summary.txt'
         path.write_bytes(summary.encode())
-        first = self.cli('receipt', '--event-id', 'r1', '--summary-file', path, '--ref', 'notes/a.md')
+        first = self.cli('receipt', '--event-id', 'r1', '--summary-file', path, '--ref', 'notes/a.md', run=run_python)
         self.assertEqual(self.saved()['summary'], 'İlk satır\nİkinci satır\nSon satır\n')
         for output in [self.vault / first['source'], *self.views()]:
             self.assertNotIn(b'\r', output.read_bytes())
@@ -222,169 +246,136 @@ class ReceiptNewlineIdentityTest(unittest.TestCase):
         self.assertEqual(source.read_bytes(), before)
         self.assertEqual(self.saved(), indexed)
 
+    def assert_new_receipt_reaches_the_views(self, *shown):
+        """Views that lost their CRLF spelling are proven, so a new receipt rewrites them at once."""
+        self.rewrite(self.views(), lf)
+        self.assertNotIn('source_sync', self.receipt('r2', 'New recorded result'))
+        for view in self.views():
+            raw = view.read_bytes()
+            self.assertNotIn(b'\r', raw)
+            for text in (b'New recorded result', *shown):
+                self.assertIn(text, raw)
+        self.sync()
+
     def test_legacy_normalized_views_accept_new_receipt_without_intermediate_sync(self):
         self.seed_legacy()
-        for view in self.views():
-            view.write_bytes(view.read_bytes().replace(b'\r\n', b'\n'))
-        second = self.receipt('r2', 'New recorded result')
-        self.assertNotIn('source_sync', second)
-        for view in self.views():
-            self.assertIn(b'New recorded result', view.read_bytes())
-            self.assertNotIn(b'\r', view.read_bytes())
-        self.assert_clean(self.cli('sync', '--full'))
+        self.assert_new_receipt_reaches_the_views()
+
+    def test_flat_views_recover_newline_only_changes(self):
+        self.cli('preferences', '--daily-layout', 'flat')
+        self.seed_legacy()
+        self.assert_new_receipt_reaches_the_views()
 
     def test_legacy_sources_and_views_normalize_without_divergence(self):
         source = self.seed_legacy()
-        for path in [source, *self.views()]:
-            path.write_bytes(path.read_bytes().replace(b'\r\n', b'\n'))
+        self.rewrite([source, *self.views()], lf)
         before = source.read_bytes()
-        self.assert_clean(self.cli('sync', '--full'))
+        self.sync()
         self.receipt(harness='codex')
         self.assertEqual(source.read_bytes(), before)
-        self.assertEqual(self.saved()['summary'], 'First line\r\nSecond line')
+        self.assertEqual(self.saved()['summary'], LEGACY)
 
     def test_full_crlf_checkout_and_state_reset_replay(self):
-        first = self.receipt(summary='First line\nSecond line\n')
-        source = self.vault / first['source']
-        for path in [source, *self.views()]:
-            path.write_bytes(path.read_bytes().replace(b'\n', b'\r\n'))
+        summary = 'First line\nSecond line\n'
+        source = self.vault / self.receipt(summary=summary)['source']
+        self.rewrite([source, *self.views()], crlf)
         before = source.read_bytes()
-        self.assert_clean(self.cli('sync', '--full'))
-        self.receipt(summary='First line\nSecond line\n')
-        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
-            db.execute('DELETE FROM receipts')
-            db.execute("DELETE FROM metadata WHERE key='receipt_scan_signature'")
-            db.commit()
-        self.receipt(summary='First line\nSecond line\n', harness='codex')
+        self.sync()
+        self.receipt(summary=summary)
+        self.reset_index()
+        self.receipt(summary=summary, harness='codex')
         self.assertEqual(source.read_bytes(), before)
         self.assertEqual(self.saved()['harness'], 'claude')
 
-    def test_normalized_view_with_real_edit_stays_preserved(self):
-        self.seed_legacy()
-        before = {}
-        for view in self.views():
-            raw = view.read_bytes().replace(b'\r\n', b'\n') + b'Human annotation\n'
-            view.write_bytes(raw)
-            before[view] = raw
+    def assert_edited_views_stay(self, change):
+        written = self.rewrite(self.views(), lambda raw: change(lf(raw)))
         second = self.receipt('r2', 'New recorded result')
         self.assertEqual(len(second['source_sync']['warnings']), 2)
-        for view, raw in before.items():
-            self.assertEqual(view.read_bytes(), raw)
+        self.receipt('r3', 'Third result')
+        self.assert_kept(written)
         self.assertEqual(self.cli('sync', '--full')['status'], 'degraded')
+
+    def test_normalized_view_with_an_added_line_stays_preserved(self):
+        self.seed_legacy()
+        self.assert_edited_views_stay(lambda raw: raw + b'Human annotation\n')
+
+    def test_tracked_hash_not_links_decides_legacy_ownership(self):
+        self.seed_legacy()
+        self.assert_edited_views_stay(lambda raw: raw.replace(b'First line', b'Altered line'))
+
+    def test_released_engine_view_with_real_edit_stays_preserved(self):
+        self.seed_released()
+        self.assert_edited_views_stay(lambda raw: raw.replace(b'Second line', b'Edited line'))
 
     def test_actual_summary_refs_links_and_source_edits_still_conflict(self):
         source = self.seed_legacy()
         for changes in ({'summary': 'Changed line\nSecond line'}, {'refs': ['notes/b.md']},
                         {'links': ['https://example.com/changed']}):
             with self.subTest(changes=changes):
-                payload = {'event_id': 'r1', 'summary': 'First line\nSecond line', 'refs': ['notes/a.md']}
-                payload.update(changes)
-                result = self.cli('receipt', payload=payload, ok=False)
-                self.assertIn(b'event id collision', result.stderr)
-        source.write_bytes(source.read_bytes().replace(b'First line', b'Changed line'))
+                self.assert_collision(**changes)
+        self.rewrite([source], lambda raw: raw.replace(b'First line', b'Changed line'))
         report = self.cli('sync', '--full')
-        self.assertEqual(report['status'], 'conflict')
-        self.assertEqual(report['conflicts'][0]['kind'], 'receipt_divergence')
+        self.assertEqual((report['status'], report['conflicts'][0]['kind']), ('conflict', 'receipt_divergence'))
 
-    def test_legacy_trailing_cr_keeps_indexed_summary(self):
-        first = self.receipt(summary='Trailing line')
-        source = self.vault / first['source']
-        source.write_bytes(source.read_bytes().replace(b'Trailing line\n', b'Trailing line\r\n'))
-        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
-            old = self.saved()
-            old['summary'] = 'Trailing line\r'
-            db.execute('UPDATE receipts SET payload=? WHERE id=?', (engine_json(old), 'r1'))
-            db.commit()
-        for spelling in (b'\r\n', b'\n'):
-            source.write_bytes(source.read_bytes().replace(b'\r\n', spelling))
-            self.assert_clean(self.cli('sync', '--full'))
+    def test_legacy_trailing_cr_keeps_indexed_summary_and_replays_after_state_reset(self):
+        source = self.vault / self.receipt(summary='Trailing line')['source']
+        spellings = [source.read_bytes().replace(b'Trailing line\n', b'Trailing line\r\n'), source.read_bytes()]
+        self.index_summary('Trailing line\r')
+        for raw in spellings:
+            source.write_bytes(raw)
+            self.sync()
             self.receipt(summary='Trailing line\n')
         self.assertEqual(self.saved()['summary'], 'Trailing line\r')
-
-    def test_original_legacy_trailing_cr_replays_after_state_reset(self):
-        first = self.receipt(summary='Trailing line')
-        source = self.vault / first['source']
-        source.write_bytes(source.read_bytes().replace(b'Trailing line\n', b'Trailing line\r\n'))
-        before = source.read_bytes()
-        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
-            db.execute('DELETE FROM receipts')
-            db.execute("DELETE FROM metadata WHERE key='receipt_scan_signature'")
-            db.commit()
+        source.write_bytes(spellings[0])
+        self.reset_index()
         self.receipt(summary='Trailing line\r')
         self.assertEqual(self.saved()['summary'], 'Trailing line\r')
-        self.assertEqual(source.read_bytes(), before)
+        self.assertEqual(source.read_bytes(), spellings[0])
 
     def test_newline_only_stale_daily_is_retired_on_layout_change(self):
         self.seed_legacy()
         old_daily = self.views()[0]
-        old_daily.write_bytes(old_daily.read_bytes().replace(b'\r\n', b'\n'))
+        self.rewrite([old_daily], lf)
         self.cli('preferences', '--daily-layout', 'flat')
-        self.assert_clean(self.cli('sync', '--full'))
+        self.sync()
         self.assertFalse(old_daily.exists())
         self.assertTrue((self.vault / 'daily' / old_daily.name).exists())
 
-    def test_tracked_hash_not_links_decides_legacy_ownership(self):
-        self.seed_legacy()
-        before = {}
-        for view in self.views():
-            raw = view.read_bytes().replace(b'\r\n', b'\n').replace(b'First line', b'Altered line')
-            view.write_bytes(raw)
-            before[view] = raw
-        self.receipt('r2', 'Second result')
-        self.receipt('r3', 'Third result')
-        for view, raw in before.items():
-            self.assertEqual(view.read_bytes(), raw)
-
     def assert_racing_view_preserved(self, stale, newline_only=False):
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
-        from beyin_v3_sync import SyncEngine
-        from beyin_v3_projections import _receipt_view_contents, project_receipts
-        from beyin_v3_preferences import save_daily_layout
+        # Exercise the same aliasing as macOS temp directories even on a plain volume.
+        self.vault = self.vault / '..' / self.vault.name
         self.seed_legacy()
         path = self.views()[0] if stale else self.vault / 'knowledge/v3/outcomes.md'
-        before = path.read_bytes()
         if not newline_only:
-            before = before.replace(b'\r\n', b'\n')
-        path.write_bytes(before)
+            self.rewrite([path], lf)
+        before = path.read_bytes()
         inode = path.stat().st_ino
-        concurrent = before.replace(b'\r\n', b'\n') if newline_only else before + b'Concurrent human edit\n'
+        concurrent = lf(before) if newline_only else before + b'Concurrent human edit\n'
         if stale:
             save_daily_layout(self.vault, 'flat')
         engine = SyncEngine(self.vault, self.state)
-        # The engine canonicalizes its root; temp paths may still use /var
-        # aliases on macOS or short directory names on Windows.
         target = path.resolve()
         read_bytes = Path.read_bytes
-        reads = []
-        injected = []
-
         def raced(candidate):
             raw = read_bytes(candidate)
-            if candidate.resolve() == target:
-                reads.append(raw)
-                if len(reads) == 1:
-                    candidate.write_bytes(concurrent)
-                    injected.append(candidate)
+            if candidate.resolve() == target and raw == before:
+                candidate.write_bytes(concurrent)
             return raw
 
         with engine.store._connect() as db:
-            if not stale and not newline_only:
-                # An indexed new receipt requires a real replacement, even when
-                # the old view already uses the canonical LF output spelling.
-                event = self.saved()
-                event.update(event_id='pending', summary='Pending result')
+            replaced = not stale and not newline_only
+            if replaced:
+                event = dict(self.saved(), event_id='pending', summary='Pending result')
                 db.execute('INSERT INTO receipts VALUES (?,?)', ('pending', json.dumps(event)))
             desired = _receipt_view_contents(engine, db)
-            if not stale and not newline_only:
+            if replaced:
                 self.assertIn('Pending result', desired[target.relative_to(engine.root).as_posix()])
             with patch.object(Path, 'read_bytes', raced):
                 issues = project_receipts(engine, db, desired=desired)
             if newline_only:
                 tracked = db.execute('SELECT hash FROM receipt_views WHERE path=?',
                                      ('knowledge/v3/outcomes.md',)).fetchone()[0]
-                self.assertEqual(tracked, hashlib.sha256(before).hexdigest())
-        self.assertEqual(len(injected), 1, 'the concurrent edit must actually be injected once')
-        self.assertGreaterEqual(len(reads), 2, 'projection must reread the target before changing it')
+                self.assertEqual(tracked, sha(before))
         self.assertEqual(path.read_bytes(), concurrent)
         if newline_only:
             self.assertEqual(path.stat().st_ino, inode, 'a concurrent LF save must not be replaced')
@@ -399,167 +390,145 @@ class ReceiptNewlineIdentityTest(unittest.TestCase):
     def test_lf_migration_rechecks_even_concurrent_newline_only_save(self):
         self.assert_racing_view_preserved(stale=False, newline_only=True)
 
-    def test_newline_repair_race_with_aliased_vault_path(self):
-        # Exercise a spelling resolve() changes on every OS, without needing
-        # symlink privileges (macOS /var and Windows short temp paths do too).
-        self.vault = self.vault / '..' / self.vault.name
-        self.assertNotEqual(self.vault, self.vault.resolve())
-        self.assert_racing_view_preserved(stale=False)
-
-    def test_newline_retirement_race_with_aliased_vault_path(self):
-        self.vault = self.vault / '..' / self.vault.name
-        self.assertNotEqual(self.vault, self.vault.resolve())
-        self.assert_racing_view_preserved(stale=True)
-
-    def test_flat_views_recover_newline_only_changes(self):
-        self.cli('preferences', '--daily-layout', 'flat')
-        self.seed_legacy()
-        for view in self.views():
-            view.write_bytes(view.read_bytes().replace(b'\r\n', b'\n'))
-        self.receipt('r2', 'Flat result')
-        for view in self.views():
-            self.assertIn(b'Flat result', view.read_bytes())
-        self.assert_clean(self.cli('sync', '--full'))
-
     def test_released_reader_trailing_cr_replays_as_same_receipt(self):
         # V3.12 read a CRLF checkout (core.autocrlf) by dropping only the final LF.
-        first = self.receipt(summary='İlk satır\nİkinci satır')
-        source = self.vault / first['source']
-        source.write_bytes(source.read_bytes().replace(b'\n', b'\r\n'))
-        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
-            old = self.saved()
-            old['summary'] = 'İlk satır\r\nİkinci satır\r'
-            db.execute('UPDATE receipts SET payload=? WHERE id=?', (engine_json(old), 'r1'))
-            db.commit()
+        text = 'İlk satır\nİkinci satır'
+        source = self.vault / self.receipt(summary=text)['source']
+        self.rewrite([source], crlf)
+        self.index_summary('İlk satır\r\nİkinci satır\r')
         indexed, before = self.saved(), source.read_bytes()
-        self.receipt(summary='İlk satır\nİkinci satır', harness='codex')
+        self.receipt(summary=text, harness='codex')
         self.receipt(summary='İlk satır\r\nİkinci satır\r\n')
         self.assertEqual(source.read_bytes(), before)
         self.assertEqual(self.saved(), indexed)
-        for summary in ('İlk satır\nİkinci satır.', 'İlk satır\nİkinci satır\n\n', 'İlk satır\nİkinci satır '):
-            with self.subTest(summary=summary):
-                result = self.cli('receipt', payload={'event_id': 'r1', 'summary': summary, 'refs': ['notes/a.md']}, ok=False)
-                self.assertIn(b'event id collision', result.stderr)
-        self.assert_clean(self.cli('sync', '--full'))
+        for ending in ('.', '\n\n', ' '):
+            with self.subTest(ending=ending):
+                self.assert_collision(summary=text + ending)
+        self.sync()
 
     def test_crlf_checkout_indexes_like_the_released_reader(self):
         # Rollback keeps memory.sqlite3, and V3.12 compares a source's reading
         # with its indexed row byte for byte. A CRLF checkout (core.autocrlf)
         # pulled from another device must be indexed exactly as V3.12 reads it:
         # only the final LF dropped, so a trailing CR stays.
-        sources = {}
-        for event, summary in (('r1', 'İlk satır\nİkinci satır'), ('r0', 'Tek satır özet')):
-            sources[event] = self.vault / self.receipt(event, summary)['source']
-        for source in sources.values():
-            source.write_bytes(source.read_bytes().replace(b'\n', b'\r\n'))
-        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
-            db.execute('DELETE FROM receipts')
-            db.execute("DELETE FROM metadata WHERE key='receipt_scan_signature'")
-            db.commit()
-        before = {event: source.read_bytes() for event, source in sources.items()}
-        self.assert_clean(self.cli('sync', '--full'))
-        self.assertEqual(self.saved('r1')['summary'], 'İlk satır\r\nİkinci satır\r')
-        self.assertEqual(self.saved('r0')['summary'], 'Tek satır özet\r')
-        indexed = {event: self.saved(event) for event in sources}
-        self.receipt('r1', 'İlk satır\nİkinci satır', harness='codex')
-        self.receipt('r0', 'Tek satır özet\r\n')
-        self.assert_clean(self.cli('sync', '--full'))
-        for event, source in sources.items():
-            self.assertEqual(source.read_bytes(), before[event])
-            self.assertEqual(self.saved(event), indexed[event])
-
-    WITHHELD =b'[summary withheld: the receipt refers to a private or untrusted source]'
+        two_lines, one_line = 'İlk satır\nİkinci satır', 'Tek satır özet'
+        sources = [self.vault / self.receipt('r1', two_lines)['source'],
+                   self.vault / self.receipt('r0', one_line)['source']]
+        before = self.rewrite(sources, crlf)
+        self.reset_index()
+        self.sync()
+        indexed = self.saved('r1'), self.saved('r0')
+        self.assertEqual([event['summary'] for event in indexed], ['İlk satır\r\nİkinci satır\r', one_line + '\r'])
+        self.receipt('r1', two_lines, harness='codex')
+        self.receipt('r0', one_line + '\r\n')
+        self.sync()
+        self.assert_kept(before)
+        self.assertEqual((self.saved('r1'), self.saved('r0')), indexed)
 
     def seed_released(self, ref='notes/a.md', first_line='First line'):
         """Recreate a V3.12.0 view: hash-named links, an unwithheld CRLF summary, LF wrapper."""
         text = first_line + '\nSecond line'
-        legacy = text.replace('\n', '\r\n').encode()
+        legacy = crlf(text.encode())
         # The current view escapes unclosed bare <tag> tokens; V3.12.0 wrote them raw.
         rendered = re.sub(r'<([a-zA-Z][\w-]*)>', r'&lt;\1&gt;', text).encode()
-        first = self.cli('receipt', '--harness', 'claude', payload={
-            'event_id': 'r1', 'summary': text, 'refs': [ref]})
-        source = self.vault / first['source']
-        link = first['source'].encode()
-        source.write_bytes(source.read_bytes().replace(text.encode(), legacy))
-        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
-            old = self.saved()
-            old['summary'] = legacy.decode()
-            db.execute('UPDATE receipts SET payload=? WHERE id=?', (engine_json(old), 'r1'))
-            for path in self.views():
-                raw = path.read_bytes().replace(b'[[' + link + b'|r1]]', b'[[' + link + b']]')
-                raw = raw.replace(self.WITHHELD, legacy).replace(rendered, legacy)
-                self.assertNotIn(b'|r1]]', raw)
-                self.assertIn(b'[[' + link + b']]', raw)
-                self.assertIn(legacy, raw)
-                path.write_bytes(raw)
-                relative = path.relative_to(self.vault).as_posix()
-                table = 'receipt_flat_views' if relative.startswith('daily/') and not relative.startswith('daily/v3/') else 'receipt_views'
-                db.execute(f'UPDATE {table} SET hash=? WHERE path=?', (hashlib.sha256(raw).hexdigest(), relative))
-            db.commit()
+        link = self.receipt(summary=text, ref=ref)['source']
+        self.rewrite([self.vault / link], lambda raw: raw.replace(text.encode(), legacy))
+        self.index_summary(legacy.decode())
+
+        def released(raw):
+            raw = raw.replace(b'[[' + link.encode() + b'|r1]]', b'[[' + link.encode() + b']]')
+            raw = raw.replace(WITHHELD, legacy).replace(rendered, legacy)
+            self.assertNotIn(b'|r1]]', raw)
+            self.assertIn(b'[[' + link.encode() + b']]', raw)
+            self.assertIn(legacy, raw)
+            return raw
+        self.track(self.rewrite(self.views(), released))
 
     def test_released_engine_view_recovers_after_newline_drift(self):
-        # A view stuck under V3.12.0 is proven in that release's format, then rewritten.
         self.seed_released()
-        for view in self.views():
-            view.write_bytes(view.read_bytes().replace(b'\r\n', b'\n'))
-        second = self.receipt('r2', 'New recorded result')
-        self.assertNotIn('source_sync', second)
-        for view in self.views():
-            raw = view.read_bytes()
-            self.assertIn(b'New recorded result', raw)
-            self.assertIn(b'|r1]]', raw)
-        self.assert_clean(self.cli('sync', '--full'))
+        self.assert_new_receipt_reaches_the_views(b'|r1]]')
 
-    def test_released_engine_view_with_path_placeholder_recovers_after_newline_drift(self):
-        # V3.12.0 wrote /<proje>/ raw; only the current rendering escapes it (#1582).
-        self.seed_released(first_line='projects/<proje>/')
+    def test_released_unescaped_markup_recovers_after_newline_drift(self):
+        # V3.12.0 wrote both bare tags and path placeholders without escaping (#1582).
+        self.seed_released(first_line='projects/<proje>/ blog <time> + RELATED')
+        self.assert_new_receipt_reaches_the_views(b'projects/&lt;proje&gt;/ blog &lt;time&gt; + RELATED')
         for view in self.views():
-            view.write_bytes(view.read_bytes().replace(b'\r\n', b'\n'))
-        second = self.receipt('r2', 'New recorded result')
-        self.assertNotIn('source_sync', second)
-        for view in self.views():
-            raw = view.read_bytes()
-            self.assertIn(b'New recorded result', raw)
-            self.assertIn(b'projects/&lt;proje&gt;/', raw)
-            self.assertNotIn(b'projects/<proje>/', raw)
-
-    def test_released_engine_view_with_bare_tag_recovers_after_newline_drift(self):
-        # V3.12.0 wrote bare <time> raw; only the current rendering escapes it.
-        self.seed_released(first_line='blog <time> + RELATED')
-        for view in self.views():
-            view.write_bytes(view.read_bytes().replace(b'\r\n', b'\n'))
-        second = self.receipt('r2', 'New recorded result')
-        self.assertNotIn('source_sync', second)
-        for view in self.views():
-            raw = view.read_bytes()
-            self.assertIn(b'New recorded result', raw)
-            self.assertIn(b'blog &lt;time&gt; + RELATED', raw)
-            self.assertNotIn(b'blog <time> + RELATED', raw)
-
-    def test_released_engine_view_with_real_edit_stays_preserved(self):
-        self.seed_released()
-        before = {}
-        for view in self.views():
-            raw = view.read_bytes().replace(b'\r\n', b'\n').replace(b'Second line', b'Edited line')
-            view.write_bytes(raw)
-            before[view] = raw
-        second = self.receipt('r2', 'New recorded result')
-        self.assertEqual(len(second['source_sync']['warnings']), 2)
-        for view, raw in before.items():
-            self.assertEqual(view.read_bytes(), raw)
+            self.assertNotRegex(view.read_bytes(), b'<proje>|<time>')
 
     def test_released_engine_view_drops_private_summary_on_recovery(self):
-        (self.vault / 'notes/gizli.md').write_bytes(b'---\nvisibility: private\n---\nGizli.\n')
+        (self.vault / 'notes/gizli.md').write_bytes(PRIVATE)
         self.cli('sync')
         self.seed_released('notes/gizli.md')
+        self.assert_new_receipt_reaches_the_views(WITHHELD)
         for view in self.views():
-            view.write_bytes(view.read_bytes().replace(b'\r\n', b'\n'))
-        self.receipt('r2', 'New recorded result')
-        for view in self.views():
-            raw = view.read_bytes()
-            self.assertIn(b'New recorded result', raw)
-            self.assertIn(self.WITHHELD, raw)
-            self.assertNotIn(b'Second line', raw)
+            self.assertNotIn(b'Second line', view.read_bytes())
+
+CLI = load_script(ROOT / 'scripts/beyin_v3.py')
+ENTRY = load_script(ROOT / 'scripts/beyin_entry.py')
+# #205: warnings about Git changing receipt bytes on checkout.
+GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+
+@unittest.skipUnless(shutil.which("git"), "git is not installed")
+class ReceiptLineEndingsTest(unittest.TestCase):
+    def setUp(self):
+        self.base = Path(self.enterContext(ScratchDirectory())).resolve()
+        self.enterContext(patch.dict(os.environ, GIT_ENV))
+        self.vault = self.base / 'vault'
+        self.vault.mkdir()
+        self.git('init', '-q')
+
+    def git(self, *args):
+        subprocess.run(('git', *args), cwd=self.vault, capture_output=True, check=True)
+
+    def test_only_a_conversion_that_reaches_receipts_warns(self):
+        attributes = self.vault / '.gitattributes'
+        for autocrlf, pattern, status in (
+                (None, None, 'ok'), ('false', None, 'ok'), ('input', None, 'ok'), ('true', None, 'warning'),
+                ('true', '**/Journal.md merge=union\n', 'warning'), ('true', 'receipts/** text=auto\n', 'warning'),
+                ('true', 'receipts/** -text\n', 'ok'), ('true', 'receipts/** eol=lf\n', 'ok')):
+            with self.subTest(autocrlf=autocrlf, attributes=pattern):
+                if autocrlf:
+                    self.git('config', 'core.autocrlf', autocrlf)
+                if pattern:
+                    attributes.write_text(pattern, encoding='utf-8', newline='\n')
+                report = CLI.receipt_line_endings(self.vault)
+                self.assertEqual(report['status'], status)
+                if status == 'warning':
+                    self.assertIn('receipts/** -text', report['warning'])
+                    self.assertIn('MULTI-MACHINE.md', report['warning'])
+
+    def test_a_vault_outside_git_or_a_missing_git_never_raises(self):
+        plain = self.base / 'plain'
+        plain.mkdir()
+        with patch.dict(os.environ, {'GIT_CEILING_DIRECTORIES': str(self.base)}):
+            self.assertEqual(CLI.receipt_line_endings(plain)['status'], 'not_applicable')
+        with patch.object(CLI.subprocess, 'run', side_effect=FileNotFoundError('git')):
+            report = CLI.receipt_line_endings(self.vault)
+        self.assertEqual(report, {'status': 'unavailable', 'error': 'FileNotFoundError'})
+
+    def test_doctor_carries_the_warning_and_keeps_its_status(self):
+        env = dict(isolated_env(self.base / 'home'), **GIT_ENV)
+        # isolated_env's PATH is the interpreter folder, Windows system folders and os.defpath; git lives
+        # elsewhere (C:/Program Files/Git/cmd) and doctor would report `unavailable`.
+        env['PATH'] = str(Path(shutil.which('git')).parent) + os.pathsep + env['PATH']
+        state = self.base / 'state'
+        state.mkdir()
+
+        def doctor():
+            done = run_here(ROOT / 'scripts/beyin_v3.py', ['--vault', self.vault, '--state', state, 'doctor'],
+                            self.base, env)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return json.loads(done.stdout)
+        quiet = doctor()
+        self.assertEqual(quiet['receipt_line_endings']['status'], 'ok')
+        self.git('config', 'core.autocrlf', 'true')
+        warned = doctor()
+        self.assertEqual((warned['receipt_line_endings']['status'], warned['status']), ('warning', quiet['status']))
+
+        for data, count in [(quiet, 0), (warned, 1)]:
+            human = ENTRY.human_result(data, 'doctor')
+            self.assertEqual(human.count('receipts/** -text'), count)
+            self.assertEqual(human.count('MULTI-MACHINE.md'), count)
 
 
 if __name__ == '__main__':

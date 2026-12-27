@@ -1,164 +1,56 @@
-import unittest
+"""A failed cleanup must preserve the original error or report the conflict."""
+from datetime import datetime, timezone
 import os
-import sys
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
+import unittest
 from unittest.mock import patch
 
-# Ensure the scripts directory is in sys.path
-sys.path.insert(0, str(Path(__file__).parent.parent / 'template/.claude/scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
+from beyin_v3_compact import _compact_files
+from beyin_v3_hygiene import save_settings, save_inbox_settings
 
+class CleanupRaceTest(unittest.TestCase):
+    def test_failed_settings_save_preserves_the_replace_error(self):
+        for save, settings in ((save_settings, {'max_words': 100}), (save_inbox_settings, {'enabled': True})):
+            for error in (FileNotFoundError, PermissionError):
+                with self.subTest(save=save.__name__, cleanup=error), TemporaryDirectory() as folder:
+                    with patch('os.replace', side_effect=PermissionError('replace locked')), \
+                            patch('os.unlink', side_effect=error('cleanup failed')) as unlink:
+                        with self.assertRaisesRegex(PermissionError, 'replace locked'):
+                            save(Path(folder), settings)
+                        unlink.assert_called()
 
-class TestHygieneAndCompactRaceEdgeCases(unittest.TestCase):
+    def test_archive_cleanup_after_a_concurrent_edit(self):
+        read, unlink = Path.read_bytes, os.unlink
+        now = datetime(2023, 10, 1, tzinfo=timezone.utc)
+        for error in (FileNotFoundError, PermissionError):
+            with self.subTest(cleanup=error), TemporaryDirectory() as folder:
+                vault = Path(folder).resolve()
+                target = vault / 'companion'
+                archive = target / 'Arşiv/Last-Session-2023-10.md'
+                archive.parent.mkdir(parents=True)
+                live = target / 'Last-Session.md'
+                original = b'## Previous\n2023-10-01 12:00: Test entry\n'
+                live.write_bytes(original)
+                attempts = []
 
-    def test_beyin_v3_hygiene_save_inbox_settings_unlink_crash(self):
-        from beyin_v3_hygiene import save_inbox_settings
-        with TemporaryDirectory() as d:
-            state = Path(d)
+                def changed(path):
+                    return b'edited' if path == live and archive.exists() else read(path)
 
-            def mock_replace(src, dst):
-                raise PermissionError("Mocked windows replace lock")
+                def cleanup(path, **kwargs):
+                    if Path(path) == archive:
+                        attempts.append(path)
+                        raise error('cleanup failed')
+                    unlink(path, **kwargs)
 
-            def mock_unlink(path):
-                # Trigger the crash if the exception is not handled
-                raise FileNotFoundError("Mocked concurrent deletion")
-
-            with patch('os.replace', mock_replace):
-                with patch('os.unlink', mock_unlink):
-                    with self.assertRaises(PermissionError):
-                        save_inbox_settings(state, {"enabled": True})
-
-    def test_beyin_v3_hygiene_save_settings_unlink_crash(self):
-        from beyin_v3_hygiene import save_settings
-        with TemporaryDirectory() as d:
-            state = Path(d)
-
-            def mock_replace(src, dst):
-                raise PermissionError("Mocked windows replace lock")
-
-            def mock_unlink(path):
-                # Trigger the crash if the exception is not handled
-                raise FileNotFoundError("Mocked concurrent deletion")
-
-            with patch('os.replace', mock_replace):
-                with patch('os.unlink', mock_unlink):
-                    with self.assertRaises(PermissionError):
-                        save_settings(state, {"max_words": 100})
-
-    def test_beyin_v3_compact_rollback_unlink_missing(self):
-        from beyin_v3_compact import _compact_files
-        with TemporaryDirectory() as d:
-            # macOS /var -> /private/var and Windows RUNNER~1: _inside() compares resolved paths.
-            vault = Path(d).resolve()
-            target = vault / 'companion'
-            target.mkdir()
-
-            last_session = target / 'Last-Session.md'
-            content = "## Previous\n2023-10-01 12:00: Test entry\n"
-            last_session.write_text(content, encoding='utf-8')
-            configured = {'Last-Session.md': 10, 'Threads.md': 1000}
-
-            archive_dir = target / 'Arşiv'
-            archive_dir.mkdir()
-            archive = archive_dir / 'Last-Session-2023-10.md'
-
-            original_read_bytes, real_unlink, unlinked = Path.read_bytes, os.unlink, []
-
-            def mock_read_bytes(self):
-                if self == last_session:
-                    if archive.exists():
-                        return b'different raw'
-                return original_read_bytes(self)
-
-            def mock_unlink(path, **_):
-                if Path(path) == archive:
-                    unlinked.append(path)
-                    raise FileNotFoundError("Simulated concurrent delete")
-                real_unlink(path)
-
-            with patch.object(Path, 'read_bytes', new=mock_read_bytes):
-                with patch.object(os, 'unlink', new=mock_unlink):
-                    from datetime import datetime, timezone
-                    now = datetime(2023, 10, 1, tzinfo=timezone.utc)
-                    result = _compact_files(vault, target, configured, dry_run=False, now=now)
-            # The rollback ran (live file changed after the archive write) and reported it.
-            self.assertEqual(result['files']['Last-Session.md']['status'], 'conflict')
-            self.assertEqual(len(unlinked), 1)
-
-    def test_beyin_v3_compact_rollback_unlink_permission_error(self):
-        from beyin_v3_compact import _compact_files
-        import errno
-        with TemporaryDirectory() as d:
-            vault = Path(d).resolve()
-            target = vault / 'companion'
-            target.mkdir()
-
-            last_session = target / 'Last-Session.md'
-            content = "## Previous\n2023-10-01 12:00: Test entry\n"
-            last_session.write_text(content, encoding='utf-8')
-            configured = {'Last-Session.md': 10, 'Threads.md': 1000}
-
-            archive_dir = target / 'Arşiv'
-            archive_dir.mkdir()
-            archive = archive_dir / 'Last-Session-2023-10.md'
-
-            original_read_bytes, real_unlink, unlinked = Path.read_bytes, os.unlink, []
-
-            def mock_read_bytes(self):
-                if self == last_session:
-                    if archive.exists():
-                        return b'different raw'
-                return original_read_bytes(self)
-
-            def mock_unlink(path, **_):
-                if Path(path) == archive:
-                    unlinked.append(path)
-                    raise OSError(errno.EACCES, "Simulated concurrent delete without missing_ok/PermissionError")
-                real_unlink(path)
-
-            with patch.object(Path, 'read_bytes', new=mock_read_bytes):
-                with patch.object(os, 'unlink', new=mock_unlink):
-                    from datetime import datetime, timezone
-                    now = datetime(2023, 10, 1, tzinfo=timezone.utc)
-                    result = _compact_files(vault, target, configured, dry_run=False, now=now)
-            
-            self.assertEqual(result['files']['Last-Session.md']['status'], 'conflict')
-            self.assertEqual(len(unlinked), 1)
-
-    def test_beyin_v3_hygiene_save_inbox_settings_unlink_permission_error(self):
-        from beyin_v3_hygiene import save_inbox_settings
-        import errno
-        with TemporaryDirectory() as d:
-            state = Path(d)
-
-            def mock_replace(src, dst):
-                raise PermissionError("Mocked windows replace lock")
-
-            def mock_unlink(path):
-                raise OSError(errno.EACCES, "Mocked concurrent deletion")
-
-            with patch('os.replace', mock_replace):
-                with patch('os.unlink', mock_unlink):
-                    with self.assertRaises(PermissionError):
-                        save_inbox_settings(state, {"enabled": True})
-
-    def test_beyin_v3_hygiene_save_settings_unlink_permission_error(self):
-        from beyin_v3_hygiene import save_settings
-        import errno
-        with TemporaryDirectory() as d:
-            state = Path(d)
-
-            def mock_replace(src, dst):
-                raise PermissionError("Mocked windows replace lock")
-
-            def mock_unlink(path):
-                raise OSError(errno.EACCES, "Mocked concurrent deletion")
-
-            with patch('os.replace', mock_replace):
-                with patch('os.unlink', mock_unlink):
-                    with self.assertRaises(PermissionError):
-                        save_settings(state, {"max_words": 100})
-
+                limits = {live.name: 10, 'Threads.md': 1000}
+                with patch.object(Path, 'read_bytes', changed), patch('os.unlink', cleanup):
+                    result = _compact_files(vault, target, limits, dry_run=False, now=now)
+                self.assertEqual(result['files'][live.name]['status'], 'conflict')
+                self.assertEqual(len(attempts), 1)
+                self.assertEqual(live.read_bytes(), original)
 
 if __name__ == '__main__':
     unittest.main()
