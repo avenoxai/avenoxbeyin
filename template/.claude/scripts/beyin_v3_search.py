@@ -443,11 +443,12 @@ def _needed(query, words):
     return line
 
 
-def _users_words(store, db, words, audience):
-    """{word: the user's own words for it}, of knowledge/Sozluk.md and the dictation aliases."""
+def _users_words(store, db, words, audience, project):
+    """{word: the user's own words for it}, of knowledge/Sozluk.md, unless it is another project's, and the dictation aliases."""
     rows = db.execute("SELECT payload FROM vault.records JOIN notes USING (id) WHERE NOT retired AND instr(payload, ?)",
                       (TERM_DICTIONARY_SOURCE,)).fetchall()
-    records = [record for record in (json.loads(payload) for payload, in rows) if record["source"] == TERM_DICTIONARY_SOURCE]
+    records = [record for record in (json.loads(payload) for payload, in rows) if record["source"] == TERM_DICTIONARY_SOURCE
+               and (project is None or (record.get("project") or project) == project)]
     meant = {}
     if records:
         _dictionary_expansion(_term_dictionary(store._eligible(audience, records=records)[0]), set(words), meant)
@@ -537,7 +538,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     query, about, spelled, best, names, doubts = wordings[0], automatic and asks_about_topic(wordings[0]), [], {}, [], []
     for wording in wordings:
         words, own, linked, second = _question(wording, project, automatic)
-        meant = {} if automatic else _users_words(store, db, words, audience)
+        meant = {} if automatic else _users_words(store, db, words, audience, project)
         # The site of a link that only goes along with a question is not what it asks for.
         beside = " ".join(word for word in wording.split() if "://" not in word)
         names += _query_dotted_names(beside if _tokens(beside) - STOPWORDS else wording)
