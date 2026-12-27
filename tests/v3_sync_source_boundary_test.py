@@ -90,6 +90,7 @@ class BoundaryCase(unittest.TestCase):
         self.assertEqual(set(named), set(refused), result['warnings'])
         for source in refused:
             self.assertIn(reason, named[source])
+            self.assertIn(source, self.engine.unreadable_sources)  # receipts that cite it stay withheld
             # doctor --human, where the user learns which note to fix, says it in plain Turkish.
             self.assertNotEqual(load_entry().unreadable_note_reason(named[source]), named[source])
         self.assertIn('notes/ok.md', self.indexed_sources())
@@ -106,7 +107,6 @@ class RefusedSourceTest(BoundaryCase):
         result = self.engine.sync()
         self.assert_only_these_refused(result, {'notes/deep-yaml.md', 'notes/deep-json.md'}, 'nested too deeply')
         self.assertIn(receipt, {w.get('source') for w in result['warnings']})
-        self.assertLessEqual({'notes/deep-yaml.md', 'notes/deep-json.md'}, self.engine.unreadable_sources)
 
     def test_lone_surrogate_escape_is_one_source_warning(self):
         self.write('notes/json-surrogate.md', '---\n{"title": "\\ud800"}\n---\nicerik\n')

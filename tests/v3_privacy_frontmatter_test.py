@@ -1141,10 +1141,10 @@ class PrivacyOutputTest(PrivacyCase):
         for args in (('context', 'Zirkon'), ('recap',), ('history', 'yok'), *more):
             with self.subTest(command=args):
                 done = self.cli(*args)
-                self.assertEqual([name for name in held if name in done.stdout + done.stderr], [])
-                self.assertNotIn('HISTORY_CANARY', done.stdout)
                 if args[0] == 'context':
                     shown = json.loads(done.stdout)['source_sync']
+                self.assertEqual([name for name in held if name in done.stdout + done.stderr], [])
+                self.assertNotIn('HISTORY_CANARY', done.stdout)
         self.assertEqual({w['source'] for w in shown['warnings'] if 'source' in w}, {f'notes/{name}.md' for name in named})
         return shown
 
