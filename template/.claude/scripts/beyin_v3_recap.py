@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import suppress
 from datetime import date, datetime, timezone
 from itertools import takewhile
 import json
@@ -21,13 +22,13 @@ except ImportError:  # not beside this module: an interrupted update, or a load 
 
 MAX_READ_BYTES = 4 * 1024 * 1024
 MAX_THREADS_BYTES = 2 * 1024 * 1024
-MAX_OPEN_TASKS_SHOWN = 15
-MAX_CARRIED_SHOWN = 15
-MAX_OVERDUE_TASKS_SHOWN = 15
-MAX_UNREADABLE_SHOWN = 15
+MAX_SHOWN = 15
 
-# Bidirectional overrides can reorder terminal display; Cc covers ESC/BEL/etc.
-_BIDI_CONTROLS = frozenset('\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069')
+# Unicode Cc is the C0 and C1 ranges (including DEL). Override line breaks and tabs last.
+_BIDI_CONTROLS = '\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069'
+_DISPLAY = dict.fromkeys((*range(32), *range(127, 160), *map(ord, _BIDI_CONTROLS)), '?')
+_DISPLAY.update(dict.fromkeys(map(ord, '\n\r\u2028\u2029\x85'), ' / '))
+_DISPLAY[ord('\t')] = ' '
 
 _TR_ASCII = str.maketrans({
     'ğ': 'g', 'Ğ': 'G', 'ü': 'u', 'Ü': 'U', 'ş': 's', 'Ş': 'S',
@@ -76,12 +77,7 @@ def _turkish_key(text: str) -> str:
 def plain_text(value) -> str:
     """One safe line from stored text: newlines fold, control and bidi characters become '?'."""
     text = str(value if value is not None else '').replace('\r\n', '\n').strip('\r\n')
-    return ''.join(
-        ' / ' if ch in '\n\r\u2028\u2029\x85' else
-        ' ' if ch == '\t' else
-        '?' if unicodedata.category(ch) == 'Cc' or ch in _BIDI_CONTROLS else ch
-        for ch in text
-    ).strip()
+    return text.translate(_DISPLAY).strip()
 
 
 def write_human_output(text: str, stream=None) -> None:
@@ -97,13 +93,12 @@ def write_human_output(text: str, stream=None) -> None:
 
 
 def _is_link_or_reparse(info) -> bool:
-    """True for symlinks and Windows junctions. os.lstat gives a tag for those only; a file that OneDrive
-    manages can carry the reparse attribute as well and is no link."""
+    """A Windows reparse attribute alone could be an ordinary OneDrive file."""
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0))
 
 
 def _safe_regular_file(path: Path, vault: Path, *, max_bytes: int = MAX_READ_BYTES) -> bool:
-    """Verify every component from vault to path has no symlink/reparse and target is a bounded file."""
+    """Reject links and junctions at every level, hard links and oversized files."""
     try:
         vault_root = vault.resolve()
         parts = path.relative_to(vault_root).parts
@@ -132,7 +127,6 @@ def source_filter(vault: Path, state: Path | None, *, index_walk_skips=()):
     from beyin_v3_index import dir_key, exclusions, root_keys
     from beyin_v3_triage import _scan_allowed
 
-    # Resolve the trusted root once, leaving each candidate component for lstat.
     vault = Path(vault).resolve()
     keys, report = exclusions(state, vault) if state is not None else (frozenset(), None)
     rkeys = root_keys(report)
@@ -146,8 +140,7 @@ def source_filter(vault: Path, state: Path | None, *, index_walk_skips=()):
             return False
         if any(part.startswith('.') for part in relative.parts) or sensitive_source(source):
             return False
-        # A receipt used as evidence can describe other withheld sources.
-        # Its own public header alone cannot authorize a second-hand claim.
+        # A receipt can describe other withheld sources.
         if reference and dir_key(relative.parts[0]) == 'receipts':
             return False
         path = vault / relative
@@ -169,7 +162,7 @@ def evidence_sentence(counts):
 
 
 def _group_receipt_sessions(receipt_result: dict) -> list[dict]:
-    """Group receipt items by session (one entry per session; sessionless receipts stay distinct)."""
+    """Group receipts per session. Keep sessionless receipts separate."""
     groups = {}
     for item in receipt_result.get('items') or []:
         session_id = item.get('session')
@@ -200,7 +193,7 @@ def _group_receipt_sessions(receipt_result: dict) -> list[dict]:
 
 
 def _below_label(lines: list[str], index: int) -> list[str]:
-    """The steps under a label that stands alone on its line: its open list items, or the text right below it."""
+    """Read the indented list or single line beneath a standalone step label."""
     from beyin_v3_compact import CARD_FIELD, ITEM, RULE, _following_open_list
     label, below = lines[index], lines[index + 1:]
     if ITEM.match(label.lstrip()):  # a label that is a list item itself holds only the lines indented deeper
@@ -219,12 +212,7 @@ def _below_label(lines: list[str], index: int) -> list[str]:
 
 
 def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], bool]:
-    """Read active Threads.md Next lines fail-open, obeying privacy, symlink, and fence guards.
-
-    A topic without a Next line gives its first open-work line (`Açık: …`), and the section
-    companion-compact fills gives every item it carried there. A label alone on its line stands
-    for the steps written below it.
-    """
+    """Prefer Next, then the first open item. Keep every item carried over by compact."""
     try:
         from beyin_v3_triage import _scan_allowed, _scan_exclusion_keys, _thread_topics, _threads_source
         from beyin_v3_compact import OPEN_HEADING, OPEN_WORDS, _placeholder
@@ -276,19 +264,16 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
                 if step.casefold() not in _PLACEHOLDER_NEXT and not _placeholder(step):
                     yield step
 
-    found = []
-    seen = set()
+    found = {}
 
     def add(topic, step, **kind):
         key = (_turkish_key(topic), _turkish_key(step))
-        if key not in seen:
-            seen.add(key)
-            found.append({'topic': topic, 'next': step, **kind})
+        found.setdefault(key, {'topic': topic, 'next': step, **kind})
 
     try:
         for raw_title, body in _thread_topics(text):
-            topic = re.sub(r'(?i)^(?:thread|konu):\s*', '', str(raw_title or '')).strip() or str(raw_title or '').strip()
-            topic = plain_text(topic)
+            title = str(raw_title or '')
+            topic = plain_text(re.sub(r'(?i)^(?:thread|konu):\s*', '', title).strip() or title.strip())
             if topic == carried_title:
                 for step in steps(open_line, body):
                     add(topic, re.sub(_CARRIED_FROM, '', step) or step, carried=True)
@@ -299,23 +284,19 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
                     add(topic, step, **kind)
                     break
     except Exception:
-        return found, True
-    return found, False
+        return list(found.values()), True
+    return list(found.values()), False
 
 
 def _parse_iso_day(raw) -> date | None:
     # fromisoformat alone would also read a week date (2026-W10-1).
-    if not isinstance(raw, str) or not re.match(r'\d{4}-\d{2}-\d{2}', raw.strip()):
-        return None
-    try:
-        return date.fromisoformat(raw.strip()[:10])
-    except ValueError:
-        return None
+    if isinstance(raw, str) and re.match(r'\d{4}-\d{2}-\d{2}', raw.strip()):
+        with suppress(ValueError):
+            return date.fromisoformat(raw.strip()[:10])
 
 
 def _unreadable_day(raw) -> str | None:
-    """A due date the user wrote that is no date here (24.12.2026). Words without a digit ("yakında"),
-    an empty property and a template placeholder name no day to get wrong."""
+    """Ignore empty dates, placeholders and words without a digit."""
     value = '' if raw is None else ' '.join(str(raw).split())
     if not re.search(r'\d', value) or value.startswith(('{{', '<%')) or _parse_iso_day(value) is not None:
         return None
@@ -323,7 +304,7 @@ def _unreadable_day(raw) -> str | None:
 
 
 def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], list[dict], bool]:
-    """Collect visible, trusted, open tasks split into non-overdue and overdue lists."""
+    """Split trusted open tasks by due date."""
     try:
         from beyin_v3 import (CLOSED_TASK_STATUSES, RETIRED_STATUSES, _status_word, _trusted_record,
                               effective_visibility, iso_date_text)
@@ -337,9 +318,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
         return [], [], True
 
     closed_statuses = CLOSED_TASK_STATUSES | RETIRED_STATUSES
-    open_tasks = []
-    overdue_tasks = []
-    seen_sources = set()
+    open_tasks, overdue_tasks = {}, {}
     incomplete = False
     for (payload,) in rows:
         try:
@@ -354,7 +333,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
             continue
 
         source = str(record.get('source') or '')
-        if not source or source in seen_sources:
+        if not source or source in open_tasks or source in overdue_tasks:
             continue
         parts = Path(source).parts[:-1]
         top_folder = fold(parts[0]) if parts else ''
@@ -366,20 +345,16 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
         body_text = str(record.get('text') or '')
         if not is_task and is_moc(source, body_text):
             continue
-        if status not in closed_statuses:
-            for line in _unfenced_thread_lines(body_text.splitlines()):
-                if re.match(r'^(?: {4}| {0,3}\t)', line):
-                    continue  # an indented code example is not task metadata; triage reads it the same way
-                match = re.match(r'(?i)^status:\s*(\S.*)', line.strip())
-                if match and _status_word({'status': match.group(1)}) in closed_statuses:
-                    status = _status_word({'status': match.group(1)})
-                    break
         if status in closed_statuses:
             continue
+        # An indented code example is not task metadata; triage reads it the same way.
+        lines = body_text.splitlines()
+        if any((match := re.match(r'(?i)^status:\s*(\S.*)', line.strip()))
+               and _status_word({'status': match[1]}) in closed_statuses
+               for line in _unfenced_thread_lines(lines) if not re.match(r'^(?: {4}| {0,3}\t)', line)):
+            continue
 
-        seen_sources.add(source)
-        title = (str(record.get('title') or '').strip() or _heading_title(body_text.splitlines())
-                 or Path(source).stem)
+        title = str(record.get('title') or '').strip() or _heading_title(lines) or Path(source).stem
         # The index holds `due_at` as ISO text; a day-first `due: 24.12.2026` is read here.
         due_date = _parse_iso_day(record.get('due_at')) or _parse_iso_day(iso_date_text(record.get('due')))
         task = {
@@ -388,37 +363,34 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
             'due_date': due_date.isoformat() if due_date is not None else None,
         }
         if due_date is not None and due_date < local_today:
-            overdue_tasks.append(dict(task, days_overdue=(local_today - due_date).days, status=status))
+            overdue_tasks[source] = dict(task, days_overdue=(local_today - due_date).days, status=status)
             continue
         unreadable = None
         if due_date is None:
             unreadable = _unreadable_day(record.get('due_at')) or _unreadable_day(record.get('due'))
-        open_tasks.append(dict(task, due_today=due_date == local_today, status=status, due_unreadable=unreadable))
+        open_tasks[source] = dict(task, due_today=due_date == local_today, status=status, due_unreadable=unreadable)
 
-    overdue_tasks.sort(key=lambda item: (item['due_date'], turkish_order(item['title'])))
-    open_tasks.sort(key=lambda item: (item['due_date'] is None, item['due_date'] or '', turkish_order(item['title'])))
-    return open_tasks, overdue_tasks, incomplete
+    def ordered(tasks):
+        return sorted(tasks.values(), key=lambda item: (item['due_date'] is None, item['due_date'],
+                                                        turkish_order(item['title'])))
+    return ordered(open_tasks), ordered(overdue_tasks), incomplete
 
 
 def _waiting_cards(vault: Path, state: Path | None) -> set[Path]:
-    """Captured Yakala cards that nobody has processed yet. Yakala marks its cards private, so the
-    summary gives their number only, as SessionStart and triage do."""
+    """Private Yakala cards contribute only to a count."""
     try:
         from beyin_v3_yakala_notice import _card_head, _card_head_status, find_inbox
         waiting = set()
         for path in (vault / find_inbox(vault, state)).glob('*.md'):
-            try:
+            with suppress(OSError):
                 if _safe_regular_file(path, vault) and _card_head_status(_card_head(path)) == 'bekliyor':
                     waiting.add(path)
-            except OSError:
-                continue
         return waiting
     except Exception:
         return set()
 
 
 def _collect_inbox(vault: Path, state: Path | None, now_ts: float, allowed) -> dict:
-    """Collect unprocessed inbox note counts fail-open."""
     cards = _waiting_cards(vault, state)
     waiting = {'waiting_cards': len(cards)} if cards else {}
     try:
@@ -454,7 +426,6 @@ def _classify_warning_kind(warning: dict) -> str | None:
 
 
 def _collect_unreadable_notes(sync_result: dict | None, allowed) -> list[dict]:
-    """Turn sync warnings into deduplicated, privacy-safe unreadable note entries."""
     if not isinstance(sync_result, dict):
         return []
     from beyin_v3 import agent_sync_warnings
@@ -472,7 +443,6 @@ def _collect_unreadable_notes(sync_result: dict | None, allowed) -> list[dict]:
 
 def _collect_over_limit_files(vault: Path, state: Path | None, store, allowed,
                              *, max_projects: int = 50) -> tuple[list[dict], bool]:
-    """Collect over-limit companion files and clipped Kurallar.md files fail-open."""
     items = {}
     incomplete = False
     directory = None
@@ -544,14 +514,15 @@ def collect_daily_summary(
     inbox = _collect_inbox(vault, state, now_ts, allowed)
     unreadable_notes = _collect_unreadable_notes(sync_result, allowed)
     over_limit_files, limits_unavailable = _collect_over_limit_files(vault, state, store, allowed)
+    count = len(receipt_result.get('items') or [])
 
     return {
         'days': int(days),
         'date': local_today.isoformat(),
         'sessions': sessions,
         'write_evidence': evidence_counts(receipt_result),
-        'total_receipts': int(receipt_result.get('total', len(receipt_result.get('items') or []))),
-        'shown_receipts': int(receipt_result.get('shown', len(receipt_result.get('items') or []))),
+        'total_receipts': int(receipt_result.get('total', count)),
+        'shown_receipts': int(receipt_result.get('shown', count)),
         'truncated_receipts': bool(receipt_result.get('truncated', False)),
         'undated_omitted': int(receipt_result.get('undated_omitted', 0)),
         'missing_source_omitted': int(receipt_result.get('missing_source_omitted', 0)),
@@ -612,15 +583,17 @@ def _format_open_task_line(task: dict) -> str:
             + (f' (son tarih: {due})' if due else '') + '.')
 
 
-def _listed(items: list, limit: int, line, more: str) -> list[str]:
-    """One line for each of the first `limit` items; `more` tells how many are left out."""
-    lines = [line(item) for item in items[:limit]]
-    return [*lines, more.format(len(items) - limit)] if len(items) > limit else lines
+def _listed(items: list, line, more: str) -> list[str]:
+    lines = [line(item) for item in items[:MAX_SHOWN]]
+    if len(items) > MAX_SHOWN:
+        lines.append(more.format(len(items) - MAX_SHOWN))
+    return lines
 
 
 def _done_section(summary: dict) -> list[str]:
     days = summary['days']
-    lines = ['## Bugün yapılanlar' if days == 1 else f'## Son {days} günde yapılanlar']
+    period = 'Bugün' if days == 1 else f'Son {days} günde'
+    lines = [f'## {period} yapılanlar']
     if summary['write_evidence']:
         lines.append(evidence_sentence(summary['write_evidence']))
     if summary['sessions']:
@@ -629,7 +602,7 @@ def _done_section(summary: dict) -> list[str]:
     elif summary['partial']:
         lines.append('Kaynaklar eksik olduğu için oturum kayıtlarının tamamı kontrol edilemedi.')
     else:
-        lines.append(('Bugün' if days == 1 else f'Son {days} günde') + ' kaydedilmiş bir oturum özeti bulunmuyor.')
+        lines.append(f'{period} kaydedilmiş bir oturum özeti bulunmuyor.')
 
     shown, total = summary['shown_receipts'], summary['total_receipts']
     if summary['truncated_receipts']:
@@ -647,14 +620,14 @@ def _pending_section(summary: dict) -> list[str]:
     for item in summary['thread_nexts']:
         if item.get('carried'):
             carried += 1
-            if carried <= MAX_CARRIED_SHOWN:
+            if carried <= MAX_SHOWN:
                 lines.append(_ensure_period(f'- Önceki oturumdan açık kalan iş: {item["next"]}'))
             continue
         label = 'açık kalan iş' if item.get('open') else 'sıradaki adım'
         lines.append(_ensure_period(f'- Açık konu "{item["topic"]}" için {label}: {item["next"]}'))
-    if carried > MAX_CARRIED_SHOWN:
-        lines.append(f'- Önceki oturumlardan {carried - MAX_CARRIED_SHOWN} açık iş daha bulunuyor.')
-    lines += _listed(summary['open_tasks'], MAX_OPEN_TASKS_SHOWN, _format_open_task_line,
+    if carried > MAX_SHOWN:
+        lines.append(f'- Önceki oturumlardan {carried - MAX_SHOWN} açık iş daha bulunuyor.')
+    lines += _listed(summary['open_tasks'], _format_open_task_line,
                      '- Ayrıca {} açık görev daha bulunuyor.')
 
     inbox = summary['inbox']
@@ -688,16 +661,16 @@ def _pending_section(summary: dict) -> list[str]:
 def _attention_section(summary: dict) -> list[str]:
     lines = ['## Sizden beklenen']
     unreadable = summary['unreadable_notes']
-    lines += _listed(unreadable, MAX_UNREADABLE_SHOWN,
+    lines += _listed(unreadable,
                      lambda item: f'- "{item["source"]}" {_UNREADABLE_TR[item["kind"]]}',
                      '- Okunamayan {} not daha var; dosyaların biçimini kontrol edin.')
     lines += [_format_over_limit_line(item) for item in summary['over_limit_files']]
-    lines += _listed(summary['overdue_tasks'], MAX_OVERDUE_TASKS_SHOWN,
+    lines += _listed(summary['overdue_tasks'],
                      lambda task: f'- "{task["title"]}" görevinin son tarihi {task["due_date"]} idi '
                                   f'({task["days_overdue"]} gün geçti); '
                                   'görevi tamamlayın ya da yeni bir son tarih belirleyin.',
                      '- Son tarihi geçmiş {} görev daha var; tarihlerini gözden geçirin.')
-    lines += _listed([task for task in summary['open_tasks'] if task['due_unreadable']], MAX_OVERDUE_TASKS_SHOWN,
+    lines += _listed([task for task in summary['open_tasks'] if task['due_unreadable']],
                      lambda task: f'- "{task["title"]}" görevinin son tarihi okunamıyor ({task["due_unreadable"]}); '
                                   'yıl-ay-gün biçiminde yazın, örneğin 2026-12-31.',
                      '- Son tarihi okunamayan {} görev daha var.')
@@ -716,7 +689,6 @@ def _attention_section(summary: dict) -> list[str]:
 
 
 def format_human(result: dict) -> str:
-    """Render the plain-language Turkish daily summary with three clear headings."""
     summary = result['daily_summary']
     sections = (_done_section(summary), _pending_section(summary), _attention_section(summary))
     return '\n\n'.join('\n'.join(lines) for lines in sections)
