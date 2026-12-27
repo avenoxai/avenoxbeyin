@@ -928,9 +928,8 @@ def _checkpoint_schema(db, state=None):
     db.execute('CREATE TABLE IF NOT EXISTS receipt_checkpoints(harness TEXT, session TEXT, at REAL, turn_at REAL DEFAULT 0, PRIMARY KEY(harness,session))')
     columns = {row[1] for row in db.execute('PRAGMA table_info(receipt_checkpoints)')}
     # edit_at: start of the latest turn that edited a file (#212); a later conversational turn keeps it.
-    # seen_at: latest prompt while the receipt gate was off; only tells a running session, never counts in coverage.
     for column, kind in (('turn_at', 'REAL DEFAULT 0'), ('prompt_at', 'REAL DEFAULT 0'), ('edit_at', 'REAL DEFAULT 0'),
-                         ('seen_at', 'REAL DEFAULT 0'), ('project', 'TEXT'), ('project_id', 'TEXT')):
+                         ('project', 'TEXT'), ('project_id', 'TEXT')):
         if column not in columns:
             db.execute(f'ALTER TABLE receipt_checkpoints ADD COLUMN {column} {kind}')
     if state is not None:
@@ -977,7 +976,6 @@ def backfill_edit_at(db, state):
 
 
 def record_checkpoints(engine, events, gate=True):
-    """With the receipt gate off only the time of a real prompt is kept (seen_at): compaction still sees a running session."""
     with engine.store._connect() as db:
         db.execute('BEGIN IMMEDIATE')  # two workers must not add the same column
         _checkpoint_schema(db)
@@ -990,8 +988,9 @@ def record_checkpoints(engine, events, gate=True):
             values = (event['harness'], event['session'], event['at'])
             asked = event.get('event') == 'UserPromptSubmit' or (event.get('event') == 'SessionStart' and event.get('prompted'))
             if not gate or event.get('receipt_gate_off'):
+                # Only prompt_at: compaction still sees a running session, and coverage counts no turn without its times.
                 if asked:
-                    db.execute('INSERT INTO receipt_checkpoints(harness,session,at,seen_at) VALUES (?,?,0,?) ON CONFLICT(harness,session) DO UPDATE SET seen_at=MAX(COALESCE(seen_at,0),excluded.seen_at)', values)
+                    db.execute('INSERT INTO receipt_checkpoints(harness,session,at,prompt_at) VALUES (?,?,0,?) ON CONFLICT(harness,session) DO UPDATE SET prompt_at=MAX(prompt_at,excluded.prompt_at)', values)
                 continue
             if asked:
                 db.execute('INSERT INTO receipt_checkpoints(harness,session,at,turn_at,prompt_at) VALUES (?,?,0,?,?) ON CONFLICT(harness,session) DO UPDATE SET turn_at=MAX(turn_at,excluded.turn_at), prompt_at=MAX(prompt_at,excluded.prompt_at)',
@@ -1041,10 +1040,8 @@ def hermes_without_terminal(db):
     columns = {row[1] for row in db.execute('PRAGMA table_info(receipt_checkpoints)')}
     if 'prompt_at' not in columns:
         return 0
-    older_terminal = ' OR at < turn_at' if 'turn_at' in columns else ''
     return db.execute("SELECT COUNT(*) FROM receipt_checkpoints "
-                      "WHERE harness = 'hermes' AND prompt_at <> 0 "
-                      f"AND (at IS NULL OR at = 0{older_terminal})").fetchone()[0]
+                      "WHERE harness = 'hermes' AND prompt_at <> 0 AND (at IS NULL OR at < turn_at)").fetchone()[0]
 
 
 _COVERAGE_COUNTS = ('covered', 'total', 'missing', 'no_observed_edit', 'without_prompt',
