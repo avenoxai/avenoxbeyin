@@ -28,31 +28,19 @@ class RecapPrivacyTest(unittest.TestCase):
         self.assertEqual(items, [{'source': 'broken.md', 'kind': 'frontmatter'}])
         self.assertEqual(checked_sources, ['broken.md'])
 
-    def test_tasks_reject_alias_private_records(self):
+    def test_only_public_tasks_are_shown_and_tag_lines_are_not_titles(self):
         db = sqlite3.connect(':memory:')
         self.addCleanup(db.close)
         db.execute('CREATE TABLE records(id INTEGER PRIMARY KEY, payload TEXT NOT NULL)')
-        rows = [
-            {'id': 'a', 'kind': 'task', 'source': 'tasks/a.md', 'title': 'Open public'},
-            {'id': 'b', 'kind': 'task', 'source': 'tasks/b.md', 'title': 'Hidden bool', 'private': True},
-            {'id': 'c', 'kind': 'task', 'source': 'tasks/c.md', 'title': 'Hidden tag', 'tags': ['gizli']},
-        ]
-        for row in rows:
+        for name, fields in [('a', dict(title='Open public')), ('b', dict(title='Hidden bool', private=True)),
+                             ('c', dict(title='Hidden tag', tags=['gizli'])),
+                             ('fatura', dict(text='#gorev #acil\n\n# Faturayı öde\n')),
+                             ('etiket', dict(text='#yalniz-etiket\nmetin\n'))]:
+            row = dict(id=name, kind='task', source=f'tasks/{name}.md', **fields)
             db.execute('INSERT INTO records(payload) VALUES (?)', (json.dumps(row),))
-        open_tasks, overdue, _incomplete = recap._collect_tasks(_Store(), db, date(2026, 12, 2), lambda s: True)
-        self.assertEqual([t['title'] for t in open_tasks], ['Open public'])
+        tasks, overdue, _ = recap._collect_tasks(_Store(), db, date(2026, 12, 2), lambda s: True)
+        self.assertEqual(sorted(t['title'] for t in tasks), ['Faturayı öde', 'Open public', 'etiket'])
         self.assertEqual(overdue, [])
-
-
-    def test_task_title_skips_a_tag_line(self):
-        db = sqlite3.connect(':memory:')
-        self.addCleanup(db.close)
-        db.execute('CREATE TABLE records(id INTEGER PRIMARY KEY, payload TEXT NOT NULL)')
-        for row in ({'id': 'a', 'kind': 'task', 'source': 'tasks/fatura.md', 'text': '#gorev #acil\n\n# Faturayı öde\n'},
-                    {'id': 'b', 'kind': 'task', 'source': 'tasks/etiket.md', 'text': '#yalniz-etiket\nmetin\n'}):
-            db.execute('INSERT INTO records(payload) VALUES (?)', (json.dumps(row),))
-        open_tasks, _, _ = recap._collect_tasks(_Store(), db, date(2026, 12, 2), lambda s: True)
-        self.assertEqual(sorted(t['title'] for t in open_tasks), ['Faturayı öde', 'etiket'])
 
 
 if __name__ == '__main__':

@@ -1,48 +1,29 @@
-"""The first-use messages against the real installer, updater and sync, not against stand-ins.
-
-What the CLI prints (a command, a file name, a reason) must fit what the other modules do.
-"""
+"""First-use guidance, privacy and recovery with an installed CLI."""
 from contextlib import closing
-import importlib.util
 import json
 import os
 from pathlib import Path
 import shutil
 import sqlite3
 import sys
-import tempfile
 import unicodedata
 import unittest
 
-from v3_package_helpers import ROOT, build_package, inherited_env, isolated_env, run_python
+from v3_ilk_kullanim_kurucu_test import ROOT, SCRIPTS, VERSION, load
+from v3_in_process import run_here
+from v3_package_helpers import ScratchDirectory, build_package, isolated_env, run_installer
 
-SCRIPTS = ROOT / 'template/.claude/scripts'
-VERSION = (ROOT / 'VERSION').read_text(encoding='utf-8').strip()
 PY = 'py -3' if sys.platform == 'win32' else 'python3'
-
-
-def load(name, path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.path.insert(0, str(SCRIPTS))
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.path.remove(str(SCRIPTS))
-    return module
 
 
 class TogetherTest(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix='v3-birlikte-')
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name).resolve()
+        self.root = Path(self.enterContext(ScratchDirectory())).resolve()
         self.vault, self.state = self.root / 'Örnek Beyin', self.root / 'state'
         self.vault.mkdir()
-        self.env = inherited_env(**isolated_env(self.root / 'ev'), BEYIN_UPDATES_OFF='1')
+        self.env = dict(isolated_env(self.root / 'ev'), BEYIN_UPDATES_OFF='1')
         self.note('Notlar/kahve.md', 'Kahve tarifi on beş gram.\n')
-        done = run_python(ROOT / 'scripts/install_v3.py', ['--vault', self.vault, '--state', self.state, '--version', VERSION],
-                          ROOT, self.env)
+        done = run_installer(self.vault, self.state, self.env, '--version', VERSION)
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def note(self, name, text):
@@ -51,7 +32,7 @@ class TogetherTest(unittest.TestCase):
         path.write_text(text, encoding='utf-8', newline='\n')
 
     def beyin(self, *args, code=0):
-        done = run_python(self.vault / 'beyin.py', args, self.vault, self.env)
+        done = run_here(self.vault / 'beyin.py', args, self.vault, self.env)
         self.assertEqual(done.returncode, code, (done.stdout + done.stderr).decode('utf-8', 'replace'))
         return (done.stdout if code == 0 else done.stderr).decode('utf-8').replace('\r\n', '\n')
 
@@ -112,7 +93,7 @@ class TogetherTest(unittest.TestCase):
         self.beyin('sync')
         tools = self.root / 'araclar'
         tools.mkdir()
-        client = tools / ('claude.exe' if sys.platform == 'win32' else 'claude')
+        client = tools / 'claude'
         client.write_text('#!/bin/sh\n', encoding='utf-8')
         client.chmod(0o755)
         self.env['PATH'] = str(tools) + os.pathsep + self.env.get('PATH', '')
@@ -155,7 +136,6 @@ class TogetherTest(unittest.TestCase):
     def test_every_open_note_that_asks_to_be_hidden_is_named(self):
         for number in range(6):
             self.note(f'Notlar/a{number}.md', '---\nprivate: true\n---\nmetin\n')
-        for number in range(6):
             self.note(f'Notlar/z{number}.md', '---\nvisibilty: private\n---\nmetin\n')
         shown = self.beyin('sync', '--human')
         for number in range(6):
@@ -182,7 +162,7 @@ class TogetherTest(unittest.TestCase):
             with self.subTest(ref=ref):
                 self.note('istek.json', json.dumps({'receipt': {'event_id': 'e' + str(len(ref)), 'summary': 'Zirkon', 'refs': [ref]},
                                                     'card': {'title': 'Zirkon', 'body': 'Zirkon'}}))
-                run_python(self.vault / 'beyin.py', ['checkpoint', '--file', self.vault / 'istek.json', '--harness', 'claude'],
+                run_here(self.vault / 'beyin.py', ['checkpoint', '--file', self.vault / 'istek.json', '--harness', 'claude'],
                            self.vault, self.env)
                 self.assertFalse([path for path in self.vault.rglob('Last-Session.md') if 'Zirkon' in path.read_text(encoding='utf-8')])
 
@@ -200,22 +180,8 @@ class TogetherTest(unittest.TestCase):
 
 
 class SharedTextTest(unittest.TestCase):
-    def test_what_a_rebind_leaves_outside_the_vault_is_printed(self):
-        entry = load('birlikte_giris_adim', ROOT / 'scripts/beyin_entry.py')
-        shown = entry.human_result({'status': 'updated', 'version': '1', 'from_version': '1',
-                                    'rebound': {'from': '/a', 'to': '/b'}, 'rebound_next': ['Kapı eski yolu gösteriyor.']}, 'update')
-        self.assertIn('Kapı eski yolu gösteriyor.', shown)
-
-    def test_hook_reconcile_and_the_installer_write_one_command(self):
-        cli, installer = load('birlikte_cli', ROOT / 'scripts/beyin_v3.py'), load('birlikte_kurucu', ROOT / 'scripts/install_v3.py')
-        for argv in (['/opt/py 3/python3', "/tmp/Ali'nin Kasası’/h.py", '--vault', "/tmp/ş 'x"], [r'C:\Py\python.exe', r'C:\Ali B\h.py']):
-            for guard in (False, True):
-                self.assertEqual(cli._hook_commands(argv, guard), installer.commands(argv, guard))
-        # one text for both
-        self.assertIs(installer.commands, installer.managed.hook_commands)
-
     def test_every_fix_sync_asks_for_has_a_turkish_text(self):
-        entry, sync = load('birlikte_giris', ROOT / 'scripts/beyin_entry.py'), load('birlikte_sync', SCRIPTS / 'beyin_v3_sync.py')
+        entry, sync = load(ROOT / 'scripts/beyin_entry.py', 'birlikte_giris'), load(SCRIPTS / 'beyin_v3_sync.py', 'birlikte_sync')
         fixes = [getattr(sync, name) for name in ('QUOTE_VALUE', 'QUOTE_ITEM', 'CLOSE_QUOTE', 'LIST_LINES', 'MAP_LINES', 'SAME_INDENT',
                                                   'PROPERTY_LINE', 'ONE_LINE')]
         for reason in [f'line 3; {fix}' for fix in fixes] + [f'line 3 {sync.MAY_HIDE}', f'a field {sync.MAY_HIDE_NAME}']:

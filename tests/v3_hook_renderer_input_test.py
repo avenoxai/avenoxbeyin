@@ -21,48 +21,30 @@ class HookRendererInputTest(unittest.TestCase):
                     launchers.plan_launchers('/unused-vault', {})
 
     def test_corrupt_or_unreadable_configuration_is_preserved(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            vault = Path(temporary)
-            adapter = vault / '.claude/scripts/antigravity_hooks.py'
-            adapter.parent.mkdir(parents=True)
-            adapter.touch()
-            for module, folder in ((antigravity, '.agents'), (codex, '.codex')):
-                destination = vault / folder / 'hooks.json'
-                destination.parent.mkdir()
-                for raw in (b'{"user-hook": broken', b'\xff', b'[1, 2]'):
-                    with self.subTest(folder=folder, raw=raw):
-                        destination.write_bytes(raw)
-                        with self.assertRaises(ValueError):
-                            module.write(vault, 'posix')
-                        self.assertEqual(destination.read_bytes(), raw)
-                with patch.object(Path, 'read_text', side_effect=PermissionError('test read denial')):
-                    with self.assertRaises(PermissionError):
+        vault = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        adapter = vault / '.claude/scripts/antigravity_hooks.py'
+        adapter.parent.mkdir(parents=True)
+        adapter.touch()
+        for module, folder in ((antigravity, '.agents'), (codex, '.codex')):
+            destination = vault / folder / 'hooks.json'
+            destination.parent.mkdir()
+            for raw in (b'{"user-hook": broken', b'\xff', b'[1, 2]'):
+                with self.subTest(folder=folder, raw=raw):
+                    destination.write_bytes(raw)
+                    with self.assertRaises(ValueError):
                         module.write(vault, 'posix')
-                self.assertEqual(destination.read_bytes(), raw)
-                destination.write_text(json.dumps({'user-key': {'keep': True}}), encoding='utf-8')
-                module.write(vault, 'posix')
-                self.assertEqual(json.loads(destination.read_text(encoding='utf-8'))['user-key'], {'keep': True})
-
-    def test_utf8_bom_configuration_is_merged(self):
-        # Windows PowerShell 5.1 `Set-Content -Encoding UTF8` and older editors
-        # prepend a BOM; such a file is valid JSON for the user and must not
-        # abort the install as invalid.
-        with tempfile.TemporaryDirectory() as temporary:
-            vault = Path(temporary)
-            adapter = vault / '.claude/scripts/antigravity_hooks.py'
-            adapter.parent.mkdir(parents=True)
-            adapter.touch()
-            for module, folder in ((antigravity, '.agents'), (codex, '.codex')):
-                with self.subTest(folder=folder):
-                    destination = vault / folder / 'hooks.json'
-                    destination.parent.mkdir()
-                    destination.write_bytes(
-                        b'\xef\xbb\xbf' + json.dumps({'user-key': {'keep': True}}).encode('utf-8')
-                    )
+                    self.assertEqual(destination.read_bytes(), raw)
+            with patch.object(Path, 'read_text', side_effect=PermissionError('test read denial')):
+                with self.assertRaises(PermissionError):
                     module.write(vault, 'posix')
-                    raw = destination.read_bytes()
-                    self.assertFalse(raw.startswith(b'\xef\xbb\xbf'))
-                    self.assertEqual(json.loads(raw.decode('utf-8'))['user-key'], {'keep': True})
+            self.assertEqual(destination.read_bytes(), raw)
+            for bom in (b'', b'\xef\xbb\xbf'):
+                with self.subTest(folder=folder, bom=bom):
+                    destination.write_bytes(bom + b'{"user-key":{"keep":true}}')
+                    module.write(vault, 'posix')
+                    merged = destination.read_bytes()
+                    self.assertFalse(merged.startswith(b'\xef\xbb\xbf'))
+                    self.assertEqual(json.loads(merged)['user-key'], {'keep': True})
 
 
 if __name__ == '__main__':
