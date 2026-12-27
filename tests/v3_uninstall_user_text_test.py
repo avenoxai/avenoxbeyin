@@ -407,6 +407,15 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         self.assertIn(CONFLICT, self.uninstall_conflict())
         self.assertEqual(json.loads(path.read_text(encoding='utf-8')), data)
 
+    def test_the_advice_to_delete_the_state_folder_names_the_only_copy_of_an_edit(self):
+        name = '.claude/skills/beyin/SKILL.md'
+        self.install()
+        self.append(name, NOTE)
+        self.assertIn('changed-files', self.ok(self.path('beyin.py'), 'kaldir', '--json')['message'])
+        result = self.install('--uninstall', '--restore-changed')
+        self.assertIn(NOTE, (Path(result['restored_changed']['folder']) / name).read_text(encoding='utf-8'))
+        self.assertIn('changed-files', '\n'.join(result['remaining']))
+
     def test_an_edited_settings_file_keeps_its_key_order(self):
         mine = {'hooks': [{'type': 'command', 'command': 'echo benim'}]}
         path = self.vault / '.claude/settings.json'

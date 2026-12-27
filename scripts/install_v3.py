@@ -828,6 +828,8 @@ def finish_uninstall(vault, state, journal, result):
     copied = " (içinde notlarının bir kopyası var)" if (state / "memory.sqlite3").exists() else ""
     lines = ["Notların yerinde duruyor: " + str(vault), "State klasörü duruyor" + copied + ": " + str(state),
              "Beyin'i yeniden kurmayacaksan state klasörünü kendin silebilirsin."]
+    if (state / "changed-files").is_dir():
+        lines.append("Silmeden önce içindeki changed-files klasörünü al: elle değiştirdiğin Beyin dosyalarının tek kopyası orada.")
     left = [name + " (kendi yazdıkların)" for name in result.get("kept_user_text", ())]
     left += [row["file"] + " (elle değiştirilmiş kanca kaydı)" for row in result.get("hook_registrations_left", ())]
     left += sorted(entry.name for entry in vault.iterdir() if entry.name.startswith(".beyin-"))

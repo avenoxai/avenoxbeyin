@@ -2854,7 +2854,8 @@ def unknown_command_lines(name):
 def kept_state_text(state):
     """What a removal leaves outside the vault. Someone removing Beyin for privacy has to know it."""
     return ('Kayıt klasörü de yerinde kalır; içinde notlarınızın bir kopyası olabilir: ' + plain_text(state) +
-            '. Beyin kaldırıldıktan sonra, yeniden kurmayacaksanız bu klasörü kendiniz silin.')
+            '. Beyin kaldırıldıktan sonra, yeniden kurmayacaksanız bu klasörü kendiniz silin.'
+            ' İçinde changed-files klasörü varsa önce onu alın: elle değiştirdiğiniz Beyin dosyalarının tek kopyası odur.')
 
 
 def removal_lines(vault, state):
