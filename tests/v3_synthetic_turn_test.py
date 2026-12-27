@@ -1,16 +1,13 @@
-#!/usr/bin/env python3
-"""Turns no person typed open no receipt checkpoint, and the gap warning tracks recent work (#373).
-
-Every case drives a real temporary install: the installed hook and beyin.py run as subprocesses
-with real lifecycle JSON on stdin, inside an isolated home.
-"""
+"""Synthetic turns stay out of receipts and advisor calls (#373, #1795)."""
+from v3_in_process import install_here, run_here
+from v3_package_helpers import clean_environ, isolated_env, patient_hook, run_python
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler
 import hashlib
 import json
 import os
 from pathlib import Path
 import sqlite3
-import subprocess
 import sys
 import tempfile
 import threading
@@ -18,11 +15,9 @@ import time
 import unittest
 
 from local_server import ThreadingHTTPServer
-from v3_package_helpers import HANG_GUARD, clean_environ, inherited_env, isolated_path, patient_hook
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
-INSTALLER = ROOT / 'scripts/install_v3.py'
 # The prompt Codex Desktop sends to a thread/fork to draft a suggested next user message (#373).
 CODEX_SUGGESTION = ('This is an app-generated request for a suggested next user message. '
                     'The user did not write this message.')
@@ -53,47 +48,29 @@ def session_key(session_id):
 
 class SyntheticPromptPrefixTest(unittest.TestCase):
     def setUp(self):
-        environment = clean_environ()
-        environment.start()
-        self.addCleanup(environment.stop)
+        self.enterContext(clean_environ())
         sys.path.insert(0, str(SCRIPTS))
         self.addCleanup(lambda: sys.path.remove(str(SCRIPTS)))
         import beyin_v3_hook
         self.hook = beyin_v3_hook
 
-    def test_codex_desktop_suggestion_fork_is_synthetic(self):
-        for prompt in (CODEX_SUGGESTION, '\n  ' + CODEX_SUGGESTION,
-                       CODEX_SUGGESTION.split(' The user')[0] + '\nConversation so far: ...'):
-            with self.subTest(prompt=prompt[:40]):
-                self.assertTrue(self.hook.is_synthetic_prompt({'prompt': prompt}))
-                self.assertTrue(self.hook.is_synthetic_prompt({'prompt': [{'type': 'text', 'text': prompt}]}))
-
-    def test_desktop_session_notifications_are_synthetic(self):
+    def test_synthetic_prefixes_origins_and_opt_out(self):
         from beyin_v3_chat_trace import _human_content
-        for text in DESKTOP_NOTIFICATIONS:
-            self.assertFalse(_human_content({'prompt': text}))
-            for prompt in (text, '\n  ' + text, [{'type': 'text', 'text': text}]):
-                for origin in (None, {'kind': 'sdk'}):
-                    with self.subTest(prompt=prompt, origin=origin):
-                        self.assertTrue(self.hook.is_synthetic_prompt({'prompt': prompt, 'origin': origin}))
-            self.assertFalse(self.hook.is_synthetic_prompt({'prompt': text, 'origin': {'kind': 'human'}}))
-            self.assertFalse(self.hook.is_synthetic_prompt({'prompt': 'Why did I receive ' + text}))
-        os.environ['BEYIN_V3_FILTER_HARNESS_TURNS'] = '0'
-        self.assertFalse(self.hook.is_synthetic_prompt({'prompt': DESKTOP_NOTIFICATIONS[0]}))
-
-    def test_messages_from_another_session_are_synthetic(self):
-        from beyin_v3_chat_trace import _human_content
-        peer, idle = PEER_ENVELOPE % 'Ayar değişti.\n\nBundan sonra geçerli.', IDLE_NOTICE % 'ok'
+        peer = PEER_ENVELOPE % 'Ayar değişti.\n\nBundan sonra geçerli.'
         self.assertTrue(self.hook.is_synthetic_prompt({'prompt': '[SYSTEM NOTIFICATION - NOT USER INPUT]\n' + TASK_NOTIFICATION}))
-        for prompt in (peer, idle, '\n ' + peer + '\n', peer.replace('\n', '\r\n'), peer + '\n\n' + peer,
-                       PEER_ENVELOPE % '', '<cross-session-message>\nok\n</cross-session-message>'):
-            with self.subTest(prompt=prompt):
-                self.assertTrue(self.hook.is_synthetic_prompt({'prompt': prompt}))
-                self.assertTrue(self.hook.is_synthetic_prompt({'prompt': [{'type': 'text', 'text': prompt}]}))
-                self.assertFalse(_human_content({'prompt': prompt}))
-        self.assertFalse(self.hook.is_synthetic_prompt({'prompt': peer, 'origin': {'kind': 'human'}}))
+        for text in (*DESKTOP_NOTIFICATIONS, peer, IDLE_NOTICE % 'ok', peer.replace('\n', '\r\n'),
+                     peer + '\n\n' + peer, PEER_ENVELOPE % '', '<cross-session-message>\nok\n</cross-session-message>',
+                     CODEX_SUGGESTION, CODEX_SUGGESTION.split(' The user')[0] + '\nConversation so far: ...'):
+            with self.subTest(text=text):
+                for prompt in (text, '\n  ' + text + '\n', [{'type': 'text', 'text': text}]):
+                    for origin in (None, {'kind': 'sdk'}):
+                        self.assertTrue(self.hook.is_synthetic_prompt({'prompt': prompt, 'origin': origin}))
+                if not text.startswith('This is an app-generated'):
+                    self.assertFalse(_human_content({'prompt': text}))
+                self.assertFalse(self.hook.is_synthetic_prompt({'prompt': text, 'origin': {'kind': 'human'}}))
         os.environ['BEYIN_V3_FILTER_HARNESS_TURNS'] = '0'
-        self.assertFalse(self.hook.is_synthetic_prompt({'prompt': peer}))
+        for text in (peer, DESKTOP_NOTIFICATIONS[0], CODEX_SUGGESTION):
+            self.assertFalse(self.hook.is_synthetic_prompt({'prompt': text}))
 
     def test_a_person_writing_around_a_session_message_is_not_synthetic(self):
         from beyin_v3_chat_trace import _human_content
@@ -107,20 +84,15 @@ class SyntheticPromptPrefixTest(unittest.TestCase):
                 self.assertTrue(_human_content({'prompt': prompt}))
 
     def test_a_person_quoting_the_suggestion_prompt_is_not_synthetic(self):
-        for prompt in ('Codex sends "' + CODEX_SUGGESTION + '" to a fork; why?',
+        for prompt in ('Why did I receive ' + DESKTOP_NOTIFICATIONS[0], 'Codex sends "' + CODEX_SUGGESTION + '" to a fork; why?',
                        'Neden şu metin geliyor: ' + CODEX_SUGGESTION,
                        CODEX_SUGGESTION.lower(),
                        'This is an app-generated request for a summary.'):
             with self.subTest(prompt=prompt[:40]):
                 self.assertFalse(self.hook.is_synthetic_prompt({'prompt': prompt}))
-        self.assertFalse(self.hook.is_synthetic_prompt({'prompt': CODEX_SUGGESTION, 'origin': {'kind': 'human'}}))
-        os.environ['BEYIN_V3_FILTER_HARNESS_TURNS'] = '0'
-        self.assertFalse(self.hook.is_synthetic_prompt({'prompt': CODEX_SUGGESTION}))
 
 
 class FakeLaya:
-    """Loopback stand-in for laya-serve: counts requests and fails each one."""
-
     def __init__(self, test):
         self.requests = 0
         owner = self
@@ -147,19 +119,11 @@ class FakeLaya:
 
 class SyntheticTurnCheckpointTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-synthetic-turn-')
-        self.addCleanup(self.tmp.cleanup)
-        root = Path(self.tmp.name)
-        self.vault = root / 'Sentetik Kasa Ölçüm'
-        self.state = root / 'state outside vault'
-        home = root / 'isolated-home'
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.vault, self.state = root / 'Sentetik Kasa Ölçüm', root / 'state outside vault'
+        self.env = isolated_env(root / 'isolated-home')
         self.vault.mkdir()
-        home.mkdir()
-        self.env = inherited_env(HOME=str(home), USERPROFILE=str(home), APPDATA=str(home / 'appdata'),
-                                 LOCALAPPDATA=str(home / 'localappdata'), TEMP=str(root), TMP=str(root),
-                                 TMPDIR=str(root), PATH=isolated_path(Path(sys.executable).parent),
-                                 PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1', BEYIN_V3_NO_SPAWN='1')
-        installed = self.run_python(INSTALLER, ['--vault', self.vault, '--state', self.state], cwd=ROOT)
+        installed = install_here(self.vault, self.state, self.env, repeated=False)
         self.assertEqual(installed.returncode, 0, installed.stderr)
         self.launcher = patient_hook(root, self.vault / '.claude/scripts/beyin_v3_hook.py')
         note = self.vault / 'notes/suggestion.md'
@@ -169,41 +133,39 @@ class SyntheticTurnCheckpointTest(unittest.TestCase):
                         encoding='utf-8')
         self.assertEqual(self.cli('sync')['status'], 'succeeded')
 
-    def run_python(self, script, args, payload=None, cwd=None):
-        return subprocess.run([sys.executable, str(script), *map(str, args)], cwd=cwd or self.vault, env=self.env,
-                              input=json.dumps(payload) if payload is not None else None, text=True,
-                              encoding='utf-8', capture_output=True, timeout=HANG_GUARD)
-
     def cli(self, *args):
-        result = self.run_python(self.vault / 'beyin.py', args)
+        result = run_here(self.vault / 'beyin.py', args, self.vault, self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def event(self, harness, session, event, **fields):
+        payload = dict(hook_event_name=event, session_id=session, cwd=str(self.vault), **fields)
+        # Exercise real client stdin/stdout for Codex. Other cases inspect files and decisions.
+        run = run_python if harness == 'codex' else run_here
+        result = run(self.launcher, ['--vault', self.vault, '--state', self.state, '--harness', harness],
+                     self.vault, self.env, payload)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
     def hook(self, harness, event, session, **fields):
-        payload = dict({'hook_event_name': event, 'session_id': session, 'cwd': str(self.vault)}, **fields)
-        result = self.run_python(self.launcher,
-                                 ['--vault', self.vault, '--state', self.state, '--harness', harness], payload)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        lines = [line for line in result.stdout.splitlines() if line.strip()]
-        self.assertEqual(len(lines), 1, result.stdout)
-        response = json.loads(lines[0])
+        response = self.event(harness, session, event, **fields)
         return (response.get('hookSpecificOutput') or {}).get('additionalContext', '')
 
     def drain(self):
-        result = self.run_python(self.vault / '.claude/scripts/beyin_v3_hook.py',
-                                 ['--vault', self.vault, '--state', self.state, '--harness', 'claude', '--drain-queue'])
+        result = run_here(self.vault / '.claude/scripts/beyin_v3_hook.py',
+                          ['--vault', self.vault, '--state', self.state, '--harness', 'claude', '--drain-queue'],
+                          self.vault, self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def receipt(self, harness, session_id):
-        time.sleep(0.02)  # created_at must follow the turn it closes
         self.cli('receipt', '--harness', harness, '--session', session_key(session_id), '--event-id',
                  'receipt-' + session_id + '-' + str(time.monotonic_ns()), '--summary', 'Not kontrol edildi.',
                  '--ref', 'notes/suggestion.md')
         self.drain()
 
     def queued(self, event):
-        return [json.loads(path.read_text(encoding='utf-8')) for path in (self.state / 'hook-queue').glob('*.json')
-                if json.loads(path.read_text(encoding='utf-8')).get('event') == event]
+        return [item for path in (self.state / 'hook-queue').glob('*.json')
+                if (item := json.loads(path.read_bytes())).get('event') == event]
 
     def gaps(self):
         return json.loads((self.state / 'receipt-gaps.json').read_text(encoding='utf-8'))
@@ -212,80 +174,40 @@ class SyntheticTurnCheckpointTest(unittest.TestCase):
         return {item['session'] for item in self.gaps()['checkpoints']}
 
     def checkpoint(self, harness, session_id):
-        db = sqlite3.connect(self.state / 'memory.sqlite3')
-        try:
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
             return db.execute('SELECT at,turn_at,prompt_at,edit_at FROM receipt_checkpoints WHERE harness=? AND session=?',
                               (harness, session_key(session_id))).fetchone()
-        finally:
-            db.close()
 
-    def test_codex_suggestion_fork_gets_no_retrieval_no_advisor_call_and_no_checkpoint(self):
+    def test_only_human_questions_get_notes_advice_and_checkpoints(self):
         laya = FakeLaya(self)
         self.cli('jev', 'shadow', '--provider', 'laya', '--base-url', laya.url, '--enable', 'auto_context')
-        # A person's prompt on the same topic reaches retrieval and the advisor: the setup is live.
-        human = self.hook('codex', 'UserPromptSubmit', 'codex-human', prompt='How does the suggested next user message flow work?')
-        self.assertIn('notes/suggestion.md', human)
-        self.assertEqual(laya.requests, 1)
-
-        self.hook('codex', 'SessionStart', 'codex-fork', source='startup')
-        context = self.hook('codex', 'UserPromptSubmit', 'codex-fork', prompt=CODEX_SUGGESTION, turn_id='turn-1',
-                            model='model', permission_mode='default', transcript_path=None)
-        self.assertEqual(context, '')
-        self.assertEqual(laya.requests, 1, 'the suggestion fork must not call the advisor')
-        calls = (self.state / 'jev-calls.jsonl').read_text(encoding='utf-8').count('"auto_context"')
-        self.assertEqual(calls, 1)
-        # The event stays observable for doctor; only the prompt fact is withheld.
-        fork = [item for item in self.queued('UserPromptSubmit') if item['session'] == session_key('codex-fork')]
-        self.assertEqual(len(fork), 1)
-        self.assertNotIn('prompted', fork[0])
-        self.assertIs(fork[0].get('synthetic'), True)
-        self.assertNotIn(CODEX_SUGGESTION, json.dumps(fork[0]))
-
-        self.hook('codex', 'Stop', 'codex-fork')
-        self.drain()
-        self.assertEqual(self.checkpoint('codex', 'codex-fork')[2], 0, 'no prompt_at: the fork saw no user prompt')
-        self.assertNotIn(session_key('codex-fork'), self.gap_sessions())
-        self.assertIn('UserPromptSubmit', self.cli('doctor')['lifecycle']['codex']['events'])
-
-    def test_desktop_notifications_skip_retrieval_and_receipt_checkpoint(self):
-        laya = FakeLaya(self)
-        self.cli('jev', 'shadow', '--provider', 'laya', '--base-url', laya.url, '--enable', 'auto_context')
-        human = self.hook('claude', 'UserPromptSubmit', 'desktop-human',
-                          prompt='How does the suggested next user message flow work?')
-        self.assertIn('notes/suggestion.md', human)
-        self.assertEqual(laya.requests, 1)
-        for index, prompt in enumerate(DESKTOP_NOTIFICATIONS):
-            prompt += '\nHow does the suggested next user message flow work?'
-            session = 'desktop-notification-' + str(index)
-            self.hook('claude', 'SessionStart', session, source='startup')
-            context = self.hook('claude', 'UserPromptSubmit', session, prompt=prompt, origin=None)
-            self.assertEqual(context, '')
-            self.assertEqual(laya.requests, 1, 'desktop notifications must not call the advisor')
-            queued = [item for item in self.queued('UserPromptSubmit') if item['session'] == session_key(session)]
-            self.assertEqual(len(queued), 1)
-            self.assertIs(queued[0].get('synthetic'), True)
-            self.assertNotIn('prompted', queued[0])
-            self.assertNotIn(prompt, json.dumps(queued[0]))
-            self.hook('claude', 'Stop', session)
-            self.drain()
-            self.assertEqual(self.checkpoint('claude', session)[2], 0)
-            self.assertNotIn(session_key(session), self.gap_sessions())
-
-    def test_a_message_from_another_session_gets_no_notes_and_no_checkpoint(self):
         question = 'How does the suggested next user message flow work?'
         peer = PEER_ENVELOPE % question
-        for index, prompt in enumerate((peer, IDLE_NOTICE % question)):
-            session = 'peer-' + str(index)
-            self.hook('claude', 'SessionStart', session, source='startup')
-            self.assertEqual(self.hook('claude', 'UserPromptSubmit', session, prompt=prompt), '')
-            queued = [item for item in self.queued('UserPromptSubmit') if item['session'] == session_key(session)]
-            self.assertEqual([item.get('synthetic') for item in queued], [True])
-            self.assertNotIn('prompted', queued[0])
-            self.hook('claude', 'Stop', session)
-            self.drain()
-            self.assertEqual(self.checkpoint('claude', session)[2], 0)
-            self.assertNotIn(session_key(session), self.gap_sessions())
-        # The same envelope with a person's own question under it is that person's turn.
+        for harness in ('codex', 'claude'):
+            human = self.hook(harness, 'UserPromptSubmit', harness + '-human', prompt=question)
+            self.assertIn('notes/suggestion.md', human)
+        self.assertEqual(laya.requests, 2)
+        cases = [('codex', CODEX_SUGGESTION, dict(turn_id='turn-1', model='model', permission_mode='default',
+                                                transcript_path=None)),
+                 ('claude', peer, {}), ('claude', IDLE_NOTICE % question, {})]
+        cases.extend(('claude', text + '\n' + question, {'origin': None}) for text in DESKTOP_NOTIFICATIONS)
+        for index, (harness, prompt, fields) in enumerate(cases):
+            session = f'fork-{index}'
+            with self.subTest(session=session):
+                self.hook(harness, 'SessionStart', session, source='startup')
+                self.assertEqual(self.hook(harness, 'UserPromptSubmit', session, prompt=prompt, **fields), '')
+                self.assertEqual(laya.requests, 2)
+                queued = [i for i in self.queued('UserPromptSubmit') if i['session'] == session_key(session)]
+                self.assertEqual([item.get('synthetic') for item in queued], [True])
+                self.assertNotIn('prompted', queued[0])
+                self.assertNotIn(json.dumps(prompt)[1:-1], json.dumps(queued[0]))
+                self.hook(harness, 'Stop', session)
+                self.drain()
+                self.assertEqual(self.checkpoint(harness, session)[2], 0)
+                self.assertNotIn(session_key(session), self.gap_sessions())
+        calls = (self.state / 'jev-calls.jsonl').read_text(encoding='utf-8').count('"auto_context"')
+        self.assertEqual(calls, 2)
+        self.assertIn('UserPromptSubmit', self.cli('doctor')['lifecycle']['codex']['events'])
         self.assertIn('notes/suggestion.md',
                       self.hook('claude', 'UserPromptSubmit', 'peer-quoted', prompt=peer + '\n' + question))
 
@@ -298,7 +220,6 @@ class SyntheticTurnCheckpointTest(unittest.TestCase):
         self.assertNotIn(session_key('claude-work'), self.gap_sessions())
         closed = self.checkpoint('claude', 'claude-work')
 
-        time.sleep(0.02)
         for fields in ({'prompt': TASK_NOTIFICATION}, {'prompt': 'Nebula', 'origin': {'kind': 'task-notification'}}):
             self.hook('claude', 'UserPromptSubmit', 'claude-work', **fields)
             self.hook('claude', 'Stop', 'claude-work')
@@ -308,8 +229,6 @@ class SyntheticTurnCheckpointTest(unittest.TestCase):
             self.assertEqual(reopened[1:3], closed[1:3], 'a synthetic turn must not move turn_at or prompt_at')
             self.assertEqual(self.gaps()['receipt_coverage']['missing'], 0)
 
-        # A person's next prompt still opens a new turn that needs its own receipt.
-        time.sleep(0.02)
         self.hook('claude', 'UserPromptSubmit', 'claude-work', prompt='Şimdi bir sonraki adımı yap')
         self.hook('claude', 'Stop', 'claude-work')
         self.drain()
@@ -340,14 +259,10 @@ class SyntheticTurnCheckpointTest(unittest.TestCase):
                     self.assertEqual((folder / (digest + suffix)).exists(), opt_out)
                 if not opt_out:
                     self.assertEqual(edited.read_bytes(), before)
-                result = self.run_python(self.vault / '.claude/scripts/beyin_v3_hook.py',
-                                         ['--vault', self.vault, '--state', self.state, '--harness', 'claude'],
-                                         {'hook_event_name': 'Stop', 'session_id': session, 'cwd': str(self.vault)})
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(json.loads(result.stdout).get('decision') == 'block', not opt_out)
+                response = self.event('claude', session, 'Stop')
+                self.assertEqual(response.get('decision') == 'block', not opt_out)
 
     def test_synthetic_only_session_is_not_counted(self):
-        self.hook('claude', 'SessionStart', 'only-notification', source='startup')
         self.hook('claude', 'UserPromptSubmit', 'only-notification', prompt=TASK_NOTIFICATION)
         self.hook('claude', 'Stop', 'only-notification')
         self.drain()
@@ -378,7 +293,6 @@ class SyntheticTurnCheckpointTest(unittest.TestCase):
         warnings = [line for line in context.splitlines() if 'lack structured receipts' in line]
         self.assertEqual(len(warnings), 1, context)
         self.assertIn('1 in the last 7 days', warnings[0])
-        # The all-time count stays a doctor figure.
         self.assertEqual(self.cli('doctor')['potential_missing_receipts'], 2)
 
 

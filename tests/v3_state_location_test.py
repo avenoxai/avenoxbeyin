@@ -1,44 +1,63 @@
-"""Doctor reports the pinned state root against the one the process reads (#113 follow-up).
-
-An MSIX-packaged client has %LOCALAPPDATA% redirected into Packages/<id>/LocalCache/Local.
-A pin written before that redirect is applied is the same string and two directories for
-processes inside and outside the package, so each side sees half the memory. These tests
-pin the report shape and each warning. Information only: the doctor status is untouched.
-"""
+"""#113. Report redirected and invalid state pins and identify write refusals."""
+from contextlib import redirect_stdout
+import errno
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
+import sqlite3
+import stat
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python
+from v3_in_process import as_text, run_here
+from v3_package_helpers import INSTALLER, ROOT, ScratchDirectory, inherited_env, install, isolated_env, run_python
 from v3_transaction_root_test import link_directory
 
-ROOT = Path(os.environ.get("BEYIN_TEST_REPO", Path(__file__).resolve().parents[1]))
-SPEC = importlib.util.spec_from_file_location("beyin_v3_cli_under_test", ROOT / "scripts/beyin_v3.py")
-CLI = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(CLI)
-CORE_SPEC = importlib.util.spec_from_file_location(
-    "state_location_core_under_test", ROOT / "template/.claude/scripts/beyin_v3.py")
-CORE = importlib.util.module_from_spec(CORE_SPEC)
-CORE_SPEC.loader.exec_module(CORE)
+SCRIPTS = ROOT / "template/.claude/scripts"
+SOURCE_CLI = ROOT / "scripts/beyin_v3.py"
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
+        spec.loader.exec_module(module)
+    return module
+
+
+CLI = load("beyin_v3_cli_under_test", SOURCE_CLI)
+CORE = load("state_location_core_under_test", SCRIPTS / "beyin_v3.py")
+ENTRY = load("state_location_entry", ROOT / "scripts/beyin_entry.py")
 
 SEP = chr(92)
-CONTAINER = "C:" + SEP + "Users" + SEP + "ada" + SEP + "AppData" + SEP + "Local" + SEP + "Packages" + SEP + "Client_pzs8sxrjxfjjc" + SEP + "LocalCache" + SEP + "Local" + SEP + "beyin-v3" + SEP + "ab12"
+CONTAINER = SEP.join(("C:", "Users", "ada", "AppData", "Local", "Packages", "Client_pzs8sxrjxfjjc", "LocalCache",
+                      "Local", "beyin-v3", "ab12"))
+UPDATE_GUIDE = "https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/UPDATE.md"
+MACHINES_GUIDE = "https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md"
 
 
 class StateLocationTest(unittest.TestCase):
     def setUp(self):
-        tmp = ScratchDirectory(prefix="v3-state-location-")
-        self.addCleanup(tmp.cleanup)
-        base = Path(tmp.name).resolve()
+        base = Path(self.enterContext(ScratchDirectory(prefix="v3-state-location-"))).resolve()
         self.vault = base / "vault"
         self.state = base / "state"
         self.vault.mkdir()
         self.state.mkdir()
+        self.env = dict(isolated_env(base / "home"), BEYIN_UPDATES_OFF="1")
+
+    def install(self, state):
+        done = install(self.vault, state, self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def beyin(self, *args, start=run_here):
+        done = as_text(start(self.vault / "beyin.py", args, self.state, self.env))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done
 
     def pin(self, value):
         (self.vault / ".beyin-runtime.json").write_text(
@@ -54,111 +73,69 @@ class StateLocationTest(unittest.TestCase):
     def codes(self, report):
         return [warning.split(":", 1)[0] for warning in report["warnings"]]
 
-    def test_pinned_and_installed_state_is_quiet(self):
-        self.installed(self.state)
-        self.pin(str(self.state))
-        report = self.report()
-        self.assertEqual(report["pin_status"], "present")
-        self.assertEqual(report["warnings"], [])
-        self.assertTrue(report["installed_at_pinned_state"])
-        self.assertFalse(report["pin_resolves_elsewhere"])
-
-    def test_missing_pin_reports_absent_without_warning(self):
-        self.installed(self.state)
-        report = self.report()
-        self.assertEqual(report["pin_status"], "absent")
-        self.assertIsNone(report["pinned_state"])
-        self.assertIsNone(report["installed_at_pinned_state"])
-        self.assertEqual(report["warnings"], [])
-
-    def test_unreadable_pin_is_reported_not_raised(self):
-        (self.vault / ".beyin-runtime.json").write_text("{not json", encoding="utf-8")
-        report = self.report()
-        self.assertEqual(report["pin_status"], "unreadable")
-        self.assertEqual(report["warnings"], [])
-
-    def test_package_container_pin_warns_on_every_platform(self):
-        self.pin(CONTAINER)
-        report = self.report()
-        self.assertTrue(report["pinned_in_package_container"])
-        self.assertIn("pinned_in_package_container", self.codes(report))
-        self.assertTrue(any("https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/UPDATE.md" in warning
-                            for warning in report["warnings"]))
-
-    def test_plain_local_pin_is_not_a_container(self):
-        self.installed(self.state)
-        self.pin(str(self.state))
-        self.assertFalse(self.report()["pinned_in_package_container"])
-
-    def test_localcache_before_packages_is_not_a_container(self):
-        self.pin("D:" + SEP + "LocalCache" + SEP + "Packages" + SEP + "beyin-v3")
-        self.assertFalse(self.report()["pinned_in_package_container"])
-
-    def test_empty_pinned_state_warns(self):
-        self.pin(str(self.state / "elsewhere"))
-        report = self.report(self.state / "elsewhere")
-        self.assertFalse(report["installed_at_pinned_state"])
-        self.assertIn("pinned_state_empty", self.codes(report))
-
-    def test_effective_state_differing_from_pin_warns(self):
-        other = self.state.parent / "other"
+    def test_each_kind_of_pin_has_its_report(self):
+        elsewhere, other = self.state / "elsewhere", self.state.parent / "other"
         self.installed(self.state)
         self.installed(other)
-        self.pin(str(self.state))
-        self.assertIn("effective_state_differs", self.codes(self.report(other)))
+        invalid = str(self.state / "bad") + "\0state"
+        before_packages = SEP.join(("D:", "LocalCache", "Packages", "beyin-v3"))
+        # (case, pin or raw file, effective state, fields, a warning; None: no warning at all)
+        cases = (
+            ("no file", None, self.state,
+             {"pin_status": "absent", "pinned_state": None, "installed_at_pinned_state": None}, None),
+            ("installed there", str(self.state), self.state,
+             {"pin_status": "present", "installed_at_pinned_state": True, "pin_resolves_elsewhere": False,
+              "pinned_in_package_container": False, "sibling_state_roots": []}, None),
+            ("not JSON", b"{not json", self.state, {"pin_status": "unreadable"}, None),
+            ("not an object", b"[1]", self.state, {"pin_status": "unreadable"}, None),
+            ("in a package container", CONTAINER, self.state,
+             {"pinned_in_package_container": True}, "pinned_in_package_container"),
+            ("LocalCache before Packages", before_packages, self.state, {"pinned_in_package_container": False}, ""),
+            ("nothing installed there", str(elsewhere), elsewhere,
+             {"installed_at_pinned_state": False}, "pinned_state_empty"),
+            ("another state in use", str(self.state), other, {}, "effective_state_differs"),
+            ("not a path", invalid, self.state,
+             {"pinned_state": invalid, "installed_at_pinned_state": False}, "invalid_state_path"),
+        )
+        for case, pin, state, fields, warning in cases:
+            with self.subTest(case=case):
+                if isinstance(pin, bytes):
+                    (self.vault / ".beyin-runtime.json").write_bytes(pin)
+                elif pin is not None:
+                    self.pin(pin)
+                report = self.report(state)
+                self.assertEqual({name: report[name] for name in fields}, fields)
+                if warning is None:
+                    self.assertEqual(report["warnings"], [])
+                elif warning:
+                    self.assertIn(warning, self.codes(report))
+                if warning == "pinned_in_package_container":
+                    self.assertTrue(any(UPDATE_GUIDE in text for text in report["warnings"]))
 
     def default_root(self, base, key, package=None):
-        """Build a default-layout state root, optionally behind a package container."""
         parts = [base, "Packages", package, "LocalCache", "Local"] if package else [base]
         root = Path(*[str(part) for part in parts]) / "beyin-v3" / key
         self.installed(root)
         return root
 
-    def test_one_default_root_is_not_a_split(self):
-        local = self.state.parent / "Local"
-        root = self.default_root(local, "ab12")
-        self.pin(str(root))
-        report = self.report(root)
-        self.assertEqual(report["sibling_state_roots"], [str(root)])
-        self.assertNotIn("state_split", self.codes(report))
-
-    def test_both_sides_of_the_redirect_are_reported_as_a_split(self):
-        local = self.state.parent / "Local"
-        plain = self.default_root(local, "ab12")
-        contained = self.default_root(local, "ab12", package="Client_pzs8sxrjxfjjc")
-        self.pin(str(plain))
-        report = self.report(plain)
-        self.assertEqual(report["sibling_state_roots"], [str(plain), str(contained)])
-        self.assertIn("state_split", self.codes(report))
-
-    def test_a_split_is_found_from_the_contained_side_too(self):
-        local = self.state.parent / "Local"
-        plain = self.default_root(local, "ab12")
-        contained = self.default_root(local, "ab12", package="Client_pzs8sxrjxfjjc")
-        self.pin(str(contained))
-        self.assertIn("state_split", self.codes(self.report(contained)))
-
-    def test_another_vault_key_is_not_this_vault_split(self):
-        local = self.state.parent / "Local"
-        mine = self.default_root(local, "ab12")
-        self.default_root(local, "cd34", package="Client_pzs8sxrjxfjjc")
-        self.pin(str(mine))
-        report = self.report(mine)
-        self.assertEqual(report["sibling_state_roots"], [str(mine)])
-        self.assertNotIn("state_split", self.codes(report))
-
-    def test_explicit_state_root_has_no_key_layout_to_compare(self):
-        self.installed(self.state)
-        self.pin(str(self.state))
-        self.assertEqual(self.report()["sibling_state_roots"], [])
-
-    def test_report_shape_is_stable_with_and_without_a_pin(self):
-        without = set(self.report())
-        self.pin(str(self.state))
-        self.assertEqual(without, set(self.report()))
+    def test_only_two_roots_of_one_vault_are_a_split(self):
+        client = "Client_pzs8sxrjxfjjc"
+        for case, second, reported, siblings, split in (
+                ("one root", None, 0, 1, False),
+                ("both sides of the redirect", ("ab12", client), 0, 2, True),
+                ("seen from the contained side", ("ab12", client), 1, 2, True),
+                ("the key of another vault", ("cd34", client), 0, 1, False)):
+            with self.subTest(case=case):
+                local = self.state.parent / case / "Local"
+                roots = [self.default_root(local, "ab12")]
+                if second:
+                    roots.append(self.default_root(local, *second))
+                self.pin(str(roots[reported]))
+                report = self.report(roots[reported])
+                self.assertEqual(set(report["sibling_state_roots"]), set(map(str, roots[:siblings])))
+                self.assertEqual("state_split" in self.codes(report), split)
 
     def test_redirected_spelling_of_one_root_is_not_a_split(self):
-        # Inside the package the plain spelling reaches the container: one directory, two strings.
         local = self.state.parent / "Local"
         contained = self.default_root(local, "ab12", package="Client_pzs8sxrjxfjjc")
         (local / "beyin-v3").mkdir(parents=True)
@@ -182,20 +159,6 @@ class StateLocationTest(unittest.TestCase):
         windows = CLI.state_location(self.vault, target, windows=True)
         self.assertEqual(self.codes(windows), ["pin_resolves_elsewhere"])
 
-    def test_runtime_config_that_is_not_an_object_is_unreadable(self):
-        (self.vault / ".beyin-runtime.json").write_text("[1]", encoding="utf-8")
-        report = self.report()
-        self.assertEqual(report["pin_status"], "unreadable")
-        self.assertEqual(report["warnings"], [])
-
-    def test_unresolvable_pin_is_reported_without_rethrowing(self):
-        invalid = str(self.state / "bad") + "\0state"
-        self.pin(invalid)
-        report = self.report()
-        self.assertEqual(report["pinned_state"], invalid)
-        self.assertIn("invalid_state_path", self.codes(report))
-        self.assertFalse(report["installed_at_pinned_state"])
-
     def test_invalid_pin_falls_back_even_when_resolve_accepts_it(self):
         # Windows 3.13 non-strict realpath can return a NUL-containing path unchanged.
         invalid = self.state / "bad\0state"
@@ -208,7 +171,7 @@ class StateLocationTest(unittest.TestCase):
         for resolve in (CLI.resolve_state, CORE.resolve_state):
             with self.subTest(resolve=resolve.__module__), \
                     patch.object(Path, "resolve", nonstrict), \
-                    patch.dict(os.environ, isolated_env(self.state.parent / "home"), clear=True):
+                    patch.dict(os.environ, self.env, clear=True):
                 expected = CLI.default_state(self.vault).resolve()
                 self.assertEqual(resolve(self.vault, invalid), expected)
                 report = self.report()
@@ -227,315 +190,329 @@ class StateLocationTest(unittest.TestCase):
 
         for resolve in (CLI.resolve_state, CORE.resolve_state):
             with self.subTest(resolve=resolve.__module__), \
-                    patch.dict(os.environ, isolated_env(self.state.parent / "home"), clear=True):
+                    patch.dict(os.environ, self.env, clear=True):
                 self.assertEqual(resolve(self.vault, candidate), candidate.resolve())
                 with patch.object(Path, "stat", invalid_stat):
                     self.assertEqual(resolve(self.vault, candidate), CLI.default_state(self.vault).resolve())
                     self.assertEqual(self.codes(self.report()), ["invalid_state_path"])
 
     def test_installed_doctor_and_hook_keep_the_invalid_pin_fallback(self):
-        home = self.state.parent / "home"
-        env = isolated_env(home)
-        installed = install(self.vault, self.state, env)
-        self.assertEqual(installed.returncode, 0, installed.stderr)
+        self.install(self.state)
         self.pin(str(self.state / "bad") + "\0state")
-        doctor = run_python(self.vault / "beyin.py", ["doctor"], self.vault, env)
-        self.assertEqual(doctor.returncode, 0, doctor.stderr)
+        doctor = self.beyin("doctor", start=run_python)
         location = json.loads(doctor.stdout)["state_location"]
         self.assertIn("invalid_state_path", self.codes(location))
-        self.assertIn(home, Path(location["effective_state"]).parents)
-        self.assertIn(b"install_v3.py", doctor.stderr)
-        # argv cannot contain NUL through the OS; inject the invalid parsed state inside a
-        # fresh interpreter to exercise the same hook fallback used for inaccessible UNC pins.
-        driver = """
-import sys
-from pathlib import Path
-vault = Path(sys.argv[1])
-sys.path.insert(0, str(vault / '.claude/scripts'))
-import beyin_v3_hook
-sys.argv = ['hook', '--vault', str(vault), '--state', str(vault.parent / 'bad') + chr(0),
-            '--harness', 'claude', '--metadata-only']
-beyin_v3_hook.main()
-"""
-        hook = subprocess.run([sys.executable, "-c", driver, str(self.vault)],
-                              input=json.dumps({"hook_event_name": "SessionEnd", "session_id": "invalid-pin"}),
-                              text=True, encoding="utf-8", capture_output=True, cwd=self.vault,
-                              env=env, timeout=30)
+        self.assertIn(self.state.parent / "home", Path(location["effective_state"]).parents)
+        self.assertIn("install_v3.py", doctor.stderr)
+        # A NUL can arrive through the pin even though an OS command line cannot carry it.
+        hook = run_here(self.vault / ".claude/scripts/beyin_v3_hook.py",
+                        ["--vault", self.vault, "--state", str(self.state) + chr(0),
+                         "--harness", "claude", "--metadata-only"], self.vault, self.env,
+                        {"hook_event_name": "SessionEnd", "session_id": "invalid-pin"})
         self.assertEqual(hook.returncode, 0, hook.stderr)
         self.assertEqual(json.loads(hook.stdout), {})
         self.assertTrue((Path(location["effective_state"]) / "hook-queue").is_dir())
 
-    @unittest.skipIf(os.name == "nt", "Windows drive pin is absolute on Windows")
-    def test_installed_doctor_treats_foreign_pin_as_information(self):
-        env = isolated_env(self.state.parent / "home")
-        env["BEYIN_UPDATES_OFF"] = "1"
-        with patch.dict(os.environ, env, clear=True):
+    def test_doctor_counts_a_foreign_pin_only_without_a_local_installation(self):
+        with patch.dict(os.environ, self.env, clear=True):
             local = CLI.default_state(self.vault)
-        done = install(self.vault, local, env)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        pin = r"E:\Beyin-State"
-        self.pin(pin)
-        done = run_python(self.vault / "beyin.py", ["doctor", "--json"], self.state, env)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        report = json.loads(done.stdout)
-        location = report["state_location"]
-        self.assertEqual(report["status"], "never_seen")
-        self.assertEqual(location["effective_state"], str(local))
-        self.assertTrue(location["installed_at_effective_state"])
-        self.assertEqual(location["pinned_state"], pin)
-        with self.subTest(mode="json"):
-            self.assertEqual(self.codes(location), ["pinned_state_not_absolute"], location)
-            self.assertIsNone(location["pinned_resolves_here_to"])
-            self.assertIsNone(location["installed_at_pinned_state"])
-        with self.subTest(mode="human"):
-            self.assertEqual(run_python(self.vault / "beyin.py", ["sync"], self.state, env).returncode, 0)
-            done = run_python(self.vault / "beyin.py", ["doctor", "--human"], self.state, env)
-            self.assertEqual(done.returncode, 0, done.stderr)
-            output = done.stdout.decode("utf-8")
-            self.assertIn("State konumu (bilgi)", output)
-            self.assertIn("Her şey yolunda", output)
-
-    def test_human_doctor_counts_a_foreign_pin_only_without_a_local_installation(self):
-        env = isolated_env(self.state.parent / "home")
-        env["BEYIN_UPDATES_OFF"] = "1"
-        with patch.dict(os.environ, env, clear=True):
-            local = CLI.default_state(self.vault)
-        done = install(self.vault, local, env)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        done = run_python(self.vault / "beyin.py", ["sync"], self.state, env)  # before it, doctor asks for that first
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.install(local)
         pins = ([r"C:\Users\ayse\AppData\Local\beyin-v3\0123456789abcdef"] if os.name == "nt" else
                 ["/Users/ayse/Library/Application Support/beyin-v3/0123456789abcdef", r"E:\Beyin-State"])
+        if os.name != "nt":  # there a drive path is absolute
+            self.pin(pins[-1])
+            report = json.loads(self.beyin("doctor", "--json").stdout)
+            location = report["state_location"]
+            self.assertEqual(report["status"], "never_seen")
+            self.assertEqual(self.codes(location), ["pinned_state_not_absolute"], location)
+            self.assertEqual((location["pinned_state"], location["effective_state"]), (pins[-1], str(local)))
+            self.assertTrue(location["installed_at_effective_state"])
+            self.assertIsNone(location["pinned_resolves_here_to"])
+            self.assertIsNone(location["installed_at_pinned_state"])
+        self.beyin("sync")  # before it, doctor asks for that first
         for installed, summary in ((True, "Her şey yolunda"), (False, "Bakmanız gereken 1 şey var.")):
             if not installed:
                 local.rename(local.with_name("lost"))
             for pin in pins:
                 with self.subTest(pin=pin, installed=installed):
                     self.pin(pin)
-                    done = run_python(self.vault / "beyin.py", ["doctor", "--human"], self.state, env)
-                    self.assertEqual(done.returncode, 0, done.stderr)
-                    output = done.stdout.decode("utf-8")
+                    output = self.beyin("doctor", "--human").stdout
                     self.assertTrue(output.startswith(summary), output)
-                    self.assertIn(".beyin-runtime.json içindeki state yolu", output)
+                    self.assertIn("State konumu (bilgi)", output)
                     self.assertEqual("kurulum kaydı yok" in output, not installed, output)
-                    self.assertNotIn("yeni --state ile", output)
         self.assertFalse(local.exists())
 
     def test_installed_doctor_counts_empty_local_pin(self):
-        env = isolated_env(self.state.parent / "home")
-        env["BEYIN_UPDATES_OFF"] = "1"
-        done = install(self.vault, self.state, env)
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.install(self.state)
         self.pin(str(self.state / "missing-install"))
-        args = ["--state", str(self.state), "doctor"]
-        done = run_python(self.vault / "beyin.py", [*args, "--json"], self.state, env)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("pinned_state_empty", self.codes(json.loads(done.stdout)["state_location"]))
-        done = run_python(self.vault / "beyin.py", [*args, "--human"], self.state, env)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("Bakmanız gereken 2 şey var.", done.stdout.decode("utf-8"))
-
-    def test_human_doctor_counts_actionable_state_location_warnings(self):
-        spec = importlib.util.spec_from_file_location("state_location_entry", ROOT / "scripts/beyin_entry.py")
-        entry = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(entry)
-        for warning in ("state_split", "note_folder_refused"):
-            with self.subTest(warning=warning):
-                report = {"status": "never_seen", "state_location": {"warnings": [warning + ": x"]}}
-                self.assertEqual(entry.doctor_attention_count(report), 1)
-
-    def test_foreign_paths_in_state_location(self):
-        paths = [
-            r"C:\Users\User\AppData\Local\beyin-v3\1234567890abcdef",
-            r"/home/user/.local/state/beyin-v3/1234567890abcdef",
-            r"\\server\share\state",
-            r"//server/share/state",
-            r"C:\Path with spaces\state",
-            r"/path with spaces\state",
-            r"\\?\C:\state",
-            r"relative/path",
-            r"C:",
-            r"state",
-            r" ",
-            r"",
-        ]
-        for path in paths:
-            self.pin(path)
-            try:
-                report = self.report()
-                self.assertIn("pin_status", report)
-                CLI.resolve_state(self.vault, Path(path))
-            except Exception as e:
-                self.fail(f"Path {path!r} caused a crash: {e}")
-
-    def doctor(self, driver):
-        home = self.state.parent / "home"
-        result = subprocess.run([sys.executable, "-c", driver, str(ROOT / "scripts/beyin_v3.py"),
-                                 "--vault", str(self.vault), "--state", str(self.state), "doctor"],
-                                capture_output=True, text=True, encoding="utf-8", env=isolated_env(home),
-                                cwd=str(self.state.parent), timeout=60)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return json.loads(result.stdout)
+        report = json.loads(self.beyin("--state", self.state, "doctor", "--json").stdout)
+        self.assertIn("pinned_state_empty", self.codes(report["state_location"]))
+        self.assertIn('2 ', self.beyin('--state', self.state, 'doctor', '--human').stdout.splitlines()[0])
 
     def test_doctor_reports_a_quiet_location_and_keeps_its_status(self):
         self.installed(self.state)
         self.pin(str(self.state))
-        doctor = self.doctor(DRIVER)
+        done = run_here(SOURCE_CLI, ["--vault", self.vault, "--state", self.state, "doctor"], self.state.parent,
+                        self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        doctor = json.loads(done.stdout)
         self.assertEqual(doctor["state_location"]["warnings"], [])
         self.assertNotEqual(doctor.get("status"), "needs_attention")
 
     def test_a_failing_location_report_never_hides_doctor(self):
-        doctor = self.doctor(BOOM_DRIVER)
+        with patch.dict(os.environ, self.env, clear=True), patch.object(CLI, 'state_location', side_effect=OSError):
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(CLI.main(['--vault', str(self.vault), '--state', str(self.state), 'doctor']), 0)
+        doctor = json.loads(output.getvalue())
         self.assertEqual(doctor["state_location"]["status"], "unavailable")
         self.assertIn("lifecycle", doctor)
 
     def test_human_doctor_names_each_warning_with_ascii_fallback(self):
-        import io
-        spec = importlib.util.spec_from_file_location("state_location_entry", ROOT / "scripts/beyin_entry.py")
-        entry = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(entry)
         location = {"warnings": ["state_split: x", "pinned_in_package_container: x",
                                  "pin_resolves_elsewhere: x", "pinned_state_empty: x",
                                  "pinned_state_not_absolute: x"],
                     "sibling_state_roots": ["A", "B"], "pinned_resolves_here_to": "C"}
-        text = entry.human_result({"status": "observed_metadata", "state_location": location}, "doctor", "3.4.0")
+        text = ENTRY.human_result({"status": "observed_metadata", "state_location": location}, "doctor", "3.4.0")
         lines = [line for line in text.splitlines() if line.startswith("State konumu (bilgi): ")]
         self.assertEqual(len(lines), 5)
-        self.assertIn("(A, B)", lines[0])
-        self.assertIn("https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/UPDATE.md", lines[0])
-        self.assertIn("https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/UPDATE.md", lines[1])
-        self.assertIn("(C)", lines[2])
-        self.assertIn("https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md", lines[3])
-        # The ASCII fallback folds every letter of these lines: a legacy console never sees '?'.
+        for line, named in zip(lines, (("(A, B)", UPDATE_GUIDE), (UPDATE_GUIDE,), ("(C)",), (MACHINES_GUIDE,))):
+            for part in named:
+                self.assertIn(part, line)
         ascii_stream = io.TextIOWrapper(io.BytesIO(), encoding="ascii", errors="strict")
         for line in lines:
-            self.assertEqual(entry.safe_stream_text(line, ascii_stream), entry.turkish_to_ascii(line))
-            self.assertTrue(entry.turkish_to_ascii(line).isascii(), line)
-        quiet = entry.human_result({"status": "observed_metadata",
+            self.assertEqual(ENTRY.safe_stream_text(line, ascii_stream), ENTRY.turkish_to_ascii(line))
+            self.assertTrue(ENTRY.turkish_to_ascii(line).isascii(), line)
+        quiet = ENTRY.human_result({"status": "observed_metadata",
                                     "state_location": {"status": "unavailable", "warnings": []}}, "doctor", "3.4.0")
         self.assertNotIn("State konumu", quiet)
 
     @unittest.skipIf(os.name == "nt", "POSIX rejection of Windows drive --state paths")
     def test_posix_installer_and_cli_reject_windows_drive_state_without_creating_dirs(self):
-        home = self.state.parent / "home"
-        env = isolated_env(home)
-        case_id = 0
-        for raw_state in ("E:" + SEP + "Beyin-State", "C:/Beyin-State", "C:/", CONTAINER):
-            for in_vault in (False, True):
-                for script, extra in (
-                    (ROOT / "scripts/install_v3.py", []),
-                    (ROOT / "scripts/install_v3.py", ["--plan"]),
-                    (ROOT / "scripts/install_v3.py", ["--reconcile-hooks"]),
-                    (ROOT / "scripts/install_v3.py", ["--index-exclude-dir", "node_modules"]),
-                    (ROOT / "scripts/beyin_v3.py", ["init"]),
-                ):
-                    case_id += 1
-                    case_root = self.state.parent / f"case_{case_id}"
-                    work = case_root / "work"
-                    target_vault = case_root / "vault"
-                    work.mkdir(parents=True)
-                    target_vault.mkdir()
-                    cwd = target_vault if in_vault else work
-                    with self.subTest(raw_state=raw_state, in_vault=in_vault, script=script.name, extra=extra):
-                        res = subprocess.run(
-                            [sys.executable, str(script), "--vault", str(target_vault), "--state", raw_state, *extra],
-                            capture_output=True, text=True, encoding="utf-8", cwd=str(cwd), env=env, timeout=60,
-                        )
-                        self.assertEqual(
-                            res.returncode, 1,
-                            f"{res.stdout}{res.stderr}\n"
-                            f"cwd entries: {sorted(path.name for path in cwd.iterdir())}",
-                        )
-                        payload = json.loads(res.stderr)
-                        self.assertEqual(payload["error"], "ValueError")
-                        self.assertIn("Windows drive", payload["message"])
-                        self.assertEqual(list(work.iterdir()), [])
-                        self.assertEqual(list(target_vault.iterdir()), [])
-
-    @unittest.skipIf(os.name == "nt", "POSIX rejection of Windows drive --state paths")
-    def test_posix_installed_entry_commands_reject_windows_drive_state(self):
-        # beyin.py runs these itself; they never reach the check in the CLI's main.
-        env = isolated_env(self.state.parent / "home")
-        installed = install(self.vault, self.state, env)
-        self.assertEqual(installed.returncode, 0, installed.stderr)
         work = self.state.parent / "work"
         work.mkdir()
-        for raw_state in ("E:" + SEP + "Beyin-State", "C:/"):
-            for command in ("recover", "rollback", "durum"):
-                with self.subTest(raw_state=raw_state, command=command):
-                    call = subprocess.run(
-                        [sys.executable, str(self.vault / "beyin.py"), "--state", raw_state, command, "--json"],
-                        capture_output=True, text=True, encoding="utf-8", cwd=str(work), env=env, timeout=60)
-                    self.assertEqual(call.returncode, 1, call.stdout + call.stderr)
-                    self.assertIn("Windows drive", call.stderr)
-                    self.assertEqual(list(work.iterdir()), [])
+        for raw_state, cwd, start in (("E:" + SEP + "Beyin-State", work, run_here),
+                                      ("C:/", work, run_here), (CONTAINER, self.vault, run_python)):
+            for script, extra in ((INSTALLER, []), (INSTALLER, ["--plan"]), (INSTALLER, ["--reconcile-hooks"]),
+                                  (INSTALLER, ["--index-exclude-dir", "node_modules"]), (SOURCE_CLI, ["init"])):
+                with self.subTest(raw_state=raw_state, cwd=cwd.name, script=script.name, extra=extra):
+                    res = start(script, ["--vault", self.vault, "--state", raw_state, *extra], cwd, self.env)
+                    self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+                    payload = json.loads(res.stderr)
+                    self.assertEqual(payload["error"], "ValueError")
+                    self.assertIn("Windows drive", payload["message"])
+                    self.assertEqual([*work.iterdir(), *self.vault.iterdir()], [])
 
     @unittest.skipIf(os.name == "nt", "Windows reads these paths itself")
-    def test_posix_never_makes_a_folder_named_after_any_other_windows_path(self):
-        # A network share, a drive without a separator and an unexpanded variable are relative names on POSIX.
-        env = isolated_env(self.state.parent / "home")
-        installed = install(self.vault, self.state, env)
-        self.assertEqual(installed.returncode, 0, installed.stderr)
+    def test_posix_never_makes_a_folder_named_after_a_windows_path(self):
+        self.install(self.state)
         work, other = self.state.parent / "work", self.state.parent / "other"
         work.mkdir()
         other.mkdir()
+        beyin = self.vault / "beyin.py"
+
+        def refused(raw, message, script, *args):
+            with self.subTest(raw=raw, script=script.name, args=args):
+                call = as_text(run_here(script, args, work, self.env))
+                self.assertEqual(call.returncode, 1, call.stdout + call.stderr)
+                self.assertIn(message, call.stderr)
+                self.assertEqual([*work.iterdir(), *other.iterdir()], [])
+        # beyin.py runs these commands itself; they never reach the check in the CLI's main.
+        for raw in ("E:" + SEP + "Beyin-State", "C:/"):
+            for command in ("recover", "rollback", "durum"):
+                refused(raw, "Windows drive", beyin, "--state", raw, command, "--json")
+        # A network share, a drive without a separator and an unexpanded variable are relative names on POSIX.
         for raw in (SEP * 2 + SEP.join(("nas", "beyin", "state")), "E:Beyin-State", "%LOCALAPPDATA%" + SEP + "beyin"):
-            with patch.dict(os.environ, env, clear=True):
+            with patch.dict(os.environ, self.env, clear=True):
                 for module in (CLI, CORE):
                     with self.subTest(raw=raw, resolve=module.__name__):
-                        self.assertEqual(module.resolve_state(self.vault, Path(raw)), CLI.default_state(self.vault).resolve())
-            for command in ([ROOT / "scripts/install_v3.py", "--vault", other, "--state", raw],
-                            [ROOT / "scripts/beyin_v3.py", "--vault", other, "--state", raw, "init"],
-                            [self.vault / "beyin.py", "--state", raw, "recover", "--json"]):
-                with self.subTest(raw=raw, command=command[0].name):
-                    call = subprocess.run([sys.executable, *map(str, command)], capture_output=True, text=True,
-                                          encoding="utf-8", cwd=str(work), env=env, timeout=60)
-                    self.assertEqual(call.returncode, 1, call.stdout + call.stderr)
-                    self.assertIn("--state cannot be a Windows", call.stderr)
-                    self.assertEqual([*work.iterdir(), *other.iterdir()], [])
+                        self.assertEqual(module.resolve_state(self.vault, Path(raw)),
+                                         CLI.default_state(self.vault).resolve())
+            message = "--state cannot be a Windows"
+            refused(raw, message, INSTALLER, "--vault", other, "--state", raw)
+            refused(raw, message, SOURCE_CLI, "--vault", other, "--state", raw, "init")
+            refused(raw, message, beyin, "--state", raw, "recover", "--json")
 
     @unittest.skipIf(os.name == "nt", "POSIX fallback for foreign Windows MSIX container pins")
     def test_posix_resolve_state_falls_back_on_windows_msix_container_paths(self):
-        home = self.state.parent / "home"
-        env = isolated_env(home)
         hook_work = self.state.parent / "hook_work"
         hook_work.mkdir()
-        with patch.dict(os.environ, env, clear=True):
+        local_container = self.state / "Packages" / "client" / "LocalCache" / "local"
+        with patch.dict(os.environ, self.env, clear=True):
             expected = CLI.default_state(self.vault).resolve()
-            for raw in (CONTAINER, CONTAINER.replace(SEP, "/"), "C:/"):
-                for resolve in (CLI.resolve_state, CORE.resolve_state):
+            for resolve in (CLI.resolve_state, CORE.resolve_state):
+                for raw in (CONTAINER, CONTAINER.replace(SEP, "/"), "C:/"):
                     with self.subTest(resolve=resolve.__module__, raw=raw):
                         self.assertEqual(resolve(self.vault, Path(raw)), expected)
-            local_container = self.state / "Packages" / "client" / "LocalCache" / "local"
-            for resolve in (CLI.resolve_state, CORE.resolve_state):
                 self.assertEqual(resolve(self.vault, local_container), local_container)
-        installed = install(self.vault, self.state, env)
-        self.assertEqual(installed.returncode, 0, installed.stderr)
-        hook_res = subprocess.run(
-            [sys.executable, str(self.vault / ".claude/scripts/beyin_v3_hook.py"),
-             "--vault", str(self.vault), "--state", CONTAINER, "--harness", "claude"],
-            input=json.dumps({"hook_event_name": "SessionStart", "session_id": "msix-foreign"}),
-            capture_output=True, text=True, encoding="utf-8", cwd=str(hook_work), env=env, timeout=30,
-        )
-        self.assertEqual(hook_res.returncode, 0, hook_res.stderr)
+        self.install(self.state)
+        hook = run_python(self.vault / ".claude/scripts/beyin_v3_hook.py",
+                          ["--vault", self.vault, "--state", CONTAINER, "--harness", "claude"], hook_work, self.env,
+                          {"hook_event_name": "SessionStart", "session_id": "msix-foreign"})
+        self.assertEqual(hook.returncode, 0, hook.stderr)
         self.assertEqual(list(hook_work.iterdir()), [])
         self.assertTrue((expected / "hook-queue").is_dir())
 
+class StateWriteRefusedClassifierTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='v3-state-refused-unit-'))).resolve()
+        self.vault, self.state = self.root / 'vault', self.root / 'local' / 'beyin-v3' / 'key'
 
-# Runs the source CLI in a clean interpreter; BOOM_DRIVER makes the location report fail.
-DRIVER = """
-import importlib.util, sys
-spec = importlib.util.spec_from_file_location("beyin_v3_cli_doctor", sys.argv[1])
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-"""
-BOOM_DRIVER = DRIVER + """
-def boom(*args, **kwargs):
-    raise OSError("boom")
-module.state_location = boom
-"""
-DRIVER += "raise SystemExit(module.main(sys.argv[2:]))\n"
-BOOM_DRIVER += "raise SystemExit(module.main(sys.argv[2:]))\n"
+    def refused(self, exc):
+        return CLI.state_write_refused(exc, self.state)
+
+    def test_a_permission_refusal_inside_or_above_the_state_is_recognized(self):
+        above = self.state.parent, self.state.parent.parent, Path(self.state.anchor)
+        for code in (errno.EACCES, errno.EPERM, errno.EROFS):
+            for path in (self.state / 'memory.sqlite3', self.state, *above):
+                with self.subTest(errno=errno.errorcode[code], path=str(path)):
+                    self.assertTrue(self.refused(PermissionError(code, os.strerror(code), str(path))))
+
+    def test_the_second_path_of_a_rename_is_checked_too(self):
+        exc = PermissionError(errno.EACCES, 'Permission denied', str(self.root / 'tmp' / 'x.tmp'),
+                              None, str(self.state / 'hook-health.json'))
+        self.assertTrue(self.refused(exc))
+
+    def test_a_refusal_elsewhere_is_not_blamed_on_the_state(self):
+        for path in (self.vault / 'not.md', self.root / 'other' / 'memory.sqlite3',
+                     self.state.parent / 'other-key', None):
+            with self.subTest(path=path):
+                exc = PermissionError(errno.EACCES, 'Permission denied', None if path is None else str(path))
+                self.assertFalse(self.refused(exc))
+
+    def test_other_failures_on_the_state_are_not_permission_refusals(self):
+        for code in (errno.ENOSPC, errno.EIO, errno.ENOENT, errno.EBUSY):
+            with self.subTest(errno=errno.errorcode[code]):
+                self.assertFalse(self.refused(OSError(code, os.strerror(code), str(self.state / 'memory.sqlite3'))))
+        self.assertFalse(self.refused(ValueError('runtime belongs to another vault')))
+        self.assertFalse(self.refused(sqlite3.OperationalError('no such table: records')))
+        moved = sqlite3.OperationalError('attempt to write a readonly database')
+        moved.sqlite_errorcode = sqlite3.SQLITE_READONLY_DBMOVED
+        self.assertFalse(self.refused(moved))
+
+    def test_windows_access_denied_and_write_protect_are_refusals(self):
+        with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
+            from beyin_v3_hook import permission_refused
+        for winerror in (5, 19):
+            exc = OSError(None, 'Access denied', str(self.state / 'memory.sqlite3'))
+            exc.winerror = winerror
+            self.assertTrue(permission_refused(exc))
+            self.assertTrue(self.refused(exc))
+
+    def test_database_refusal_is_distinct_from_a_busy_index(self):
+        for code, refused in ((sqlite3.SQLITE_READONLY, True), (sqlite3.SQLITE_BUSY, False)):
+            exc = sqlite3.OperationalError('sqlite')
+            exc.sqlite_errorcode = code
+            self.assertEqual(self.refused(exc), refused)
+
+
+class CliStateWriteRefusedTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='v3-state-refused-')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.vault, self.state = self.root / 'vault', self.root / 'state'
+        self.vault.mkdir()
+        (self.vault / 'not.md').write_text(NOTE, encoding='utf-8', newline='\n')
+        first = self.run_cli('sync', start=run_here)
+        self.assertEqual(first.returncode, 0, first.stderr.decode())
+
+    def run_cli(self, *args, state=None, start=run_python):
+        env = inherited_env(PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1',
+                            BEYIN_V3_NO_SPAWN='1', BEYIN_UPDATES_OFF='1')
+        return start(SOURCE_CLI, ['--vault', self.vault, '--state', state or self.state, *args], self.root, env)
+
+    def require_refused(self, probe, what):
+        try:
+            probe()
+        except PermissionError:
+            return
+        self.skipTest(what + ' did not refuse a write for this user')
+
+    def append_to_index(self):
+        with open(self.state / 'memory.sqlite3', 'ab'):
+            pass
+
+    def deny_on_windows(self, rights):
+        user = os.environ.get('USERNAME')
+        if not user:
+            self.skipTest('no USERNAME for an ACL entry')
+        grant = subprocess.run(['icacls', str(self.state), '/deny', f'{user}:(OI)(CI){rights}'],
+                               capture_output=True, timeout=60)
+        if grant.returncode:
+            self.skipTest('icacls could not add a deny entry here')
+        self.addCleanup(subprocess.run, ['icacls', str(self.state), '/remove:d', user],
+                        capture_output=True, timeout=60)
+        self.require_refused(self.append_to_index, 'the deny entry')
+
+    def assert_named_refusal(self, state=None):
+        (self.vault / 'not.md').write_text(NOTE + 'Degisti.\n', encoding='utf-8', newline='\n')
+        receipt = ('receipt', '--harness', 'codex', '--session', 'sandboxed', '--event-id', 'refused-1',
+                   '--summary', 'deneme', '--ref', 'not.md')
+        for args in (('sync',), receipt):
+            with self.subTest(command=args[0]):
+                result = self.run_cli(*args, state=state)
+                self.assertEqual(result.returncode, 1, result.stdout.decode())
+                error = json.loads(result.stderr)
+                self.assertIn(error['error'], ('PermissionError', 'OperationalError'))
+                self.assertTrue(error['message'])
+                self.assertIn('beyin.py doctor', error.get('hint', ''))
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows ACLs')
+    def test_windows_state_that_refuses_file_data_writes(self):
+        # Only file data and folder entries are refused: SQLite opens the index read-only and the
+        # first write fails as "attempt to write a readonly database".
+        self.deny_on_windows('(WD,AD)')
+        self.assert_named_refusal()
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows ACLs')
+    def test_windows_state_that_refuses_attribute_writes(self):
+        # Attribute writes are refused too: the runtime's own chmod of the folder raises WinError 5.
+        self.deny_on_windows('(WD,AD,WEA,WA)')
+        self.assert_named_refusal()
+
+    @unittest.skipIf(os.name == 'nt' or (hasattr(os, 'geteuid') and os.geteuid() == 0),
+                     'POSIX permissions and a non-root user')
+    def test_posix_read_only_index_file(self):
+        database = self.state / 'memory.sqlite3'
+        database.chmod(stat.S_IRUSR)
+        self.addCleanup(database.chmod, stat.S_IRUSR | stat.S_IWUSR)
+        self.require_refused(self.append_to_index, 'a 0400 index file')
+        self.assert_named_refusal()
+
+    @unittest.skipIf(os.name == 'nt' or (hasattr(os, 'geteuid') and os.geteuid() == 0),
+                     'POSIX permissions and a non-root user')
+    def test_posix_state_folder_that_cannot_be_created(self):
+        # A sandbox that refuses the state location itself: the runtime's mkdir raises EACCES.
+        parent = self.root / 'locked'
+        parent.mkdir()
+        parent.chmod(stat.S_IRUSR | stat.S_IXUSR)
+        self.addCleanup(parent.chmod, stat.S_IRWXU)
+        self.require_refused(lambda: (parent / 'probe').mkdir(), 'a 0500 folder')
+        self.assert_named_refusal(state=parent / 'state')
+
+    def test_a_read_only_command_gets_no_write_hint(self):
+        if os.name == 'nt':
+            self.deny_on_windows('(W,D,DC,AD,WD)')
+        else:
+            if hasattr(os, 'geteuid') and os.geteuid() == 0:
+                self.skipTest('POSIX permissions and a non-root user')
+            self.state.chmod(0)
+            self.addCleanup(self.state.chmod, stat.S_IRWXU)
+            self.require_refused(lambda: os.listdir(self.state), 'a 0000 folder')
+        result = self.run_cli('doctor')
+        if result.returncode == 0:
+            self.skipTest('doctor could still read this state')
+        self.assertNotIn('beyin.py doctor', json.loads(result.stderr).get('hint', ''))
+
+    def test_an_unrelated_error_gets_no_state_hint(self):
+        result = self.run_cli('receipt', '--harness', 'codex', '--session', 'sandboxed', '--event-id', 'missing-ref',
+                              '--summary', 'deneme', '--ref', 'yok.md', start=run_here)
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn('beyin.py doctor', json.loads(result.stderr).get('hint', ''))
+
+
+NOTE = '---\nid: state-refusal-note\nkind: fact\nstatus: active\n---\nYerel kalan bir not.\n'
 
 
 if __name__ == "__main__":

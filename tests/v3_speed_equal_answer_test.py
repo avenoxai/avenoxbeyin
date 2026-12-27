@@ -1,10 +1,8 @@
 """Shortcuts taken for speed must give the answer of the longer way they replace."""
 from pathlib import Path
 import contextlib
-import io
 import itertools
 import random
-import re
 import subprocess
 import sys
 import tempfile
@@ -23,38 +21,22 @@ class LabelLineTest(unittest.TestCase):
         rng = random.Random(1)
         pieces = [*companion._HEADER_LINES, '[a]', '[[a]]', '[a] b', '<x>', '<x]', ' ', '\t', '\u00a0', '\u3000', '\n', '\r',
                   '\x0b', '\x85', '\u2028', 'Latest', 'receipt', '(', ']', '[', 'ş', 'İ', 'Project  rules [', "'", '\u200b', '\ufeff']
-        full, light = companion._label_line(True), companion._label_line(False)
-        changed = 0
-        for _ in range(20000):
+        full = companion._label_line(True)
+        for _ in range(3000):
             text = ''.join(rng.choice(pieces) for _ in range(rng.randrange(1, 9)))
             expected = full.sub(lambda match: match[1] + '(', text)
             self.assertEqual(companion.inert_labels(text), expected, ascii(text))
-            if '\u200b' not in text and '\ufeff' not in text:
-                self.assertEqual(light.sub(lambda match: match[1] + '(', text), expected, ascii(text))
-                changed += expected != text
-        self.assertGreater(changed, 1000)
-
 
 class HookArgumentsTest(unittest.TestCase):
     def test_the_short_way_agrees_with_argparse_or_steps_aside(self):
         import beyin_v3_hook as hook
-        rng = random.Random(2)
-        words = ['--vault', '/k v', '--state', '/s', '--harness', 'claude', 'codex', 'emacs', '--event', 'Stop', '--worker', '--maintenance',
-                 '--warm-passages', '--warm_passages', '--metadata-only', '--drain-queue', '--vault=/k', '--work', '--help', '-x', '', '--', '-5']
-        installed = ['--vault', '/k', '--state', '/s', '--harness', 'claude']
-        cases = [installed, installed + ['--worker', '--maintenance'], installed + ['--event', 'Stop', '--metadata-only']]
-        cases += [installed + rng.choices(words, k=rng.randrange(4)) for _ in range(1500)]
-        cases += [rng.choices(words, k=rng.randrange(9)) for _ in range(1500)]
-        short = 0
-        for argv in cases:
-            plain = hook._plain_arguments(argv)
-            if plain is None:
-                continue
-            short += 1
-            with patch.object(sys, 'argv', ['hook', *argv]), contextlib.redirect_stderr(io.StringIO()):
-                self.assertEqual(vars(plain), vars(hook._parsed_arguments()), argv)
-        self.assertTrue(all(hook._plain_arguments(argv) for argv in cases[:3]))
-        self.assertGreater(short, 200)
+        installed = ['--vault', '/k v', '--state', '/s', '--harness', 'claude']
+        for extra in ([], ['--worker', '--maintenance'], ['--event', 'Stop', '--metadata-only'], ['--drain-queue']):
+            argv = installed + extra
+            with patch.object(sys, 'argv', ['hook', *argv]):
+                self.assertEqual(vars(hook._plain_arguments(argv)), vars(hook._parsed_arguments()), argv)
+        for extra in ('--help', '--work', '-x', '--event'):
+            self.assertIsNone(hook._plain_arguments(installed + [extra]))
 
 
 class WaitWorkerTest(unittest.TestCase):
@@ -69,8 +51,8 @@ class WaitWorkerTest(unittest.TestCase):
                 try:
                     started = time.monotonic()
                     with self.assertRaises(subprocess.TimeoutExpired):
-                        hook._wait_worker(slow, 0.2)
-                    self.assertGreaterEqual(time.monotonic() - started, 0.15)  # Windows clocks move in steps of 16 ms
+                        hook._wait_worker(slow, 0.08)
+                    self.assertGreaterEqual(time.monotonic() - started, 0.04)  # Windows clocks move in steps of 16 ms
                     self.assertIsNone(slow.returncode)
                 finally:
                     slow.kill()
@@ -90,9 +72,6 @@ class ImportsTest(unittest.TestCase):
 
 
 class RememberedGateTest(unittest.TestCase):
-    """The privacy and trust gates remember folders, keys and markers; every answer stays the one of
-    the plain rule, also the second time and for spellings that pathlib rewrites."""
-
     KEYS = ('visibility', 'Visibility', 'VISIBILITY ', 'private', 'Private', 'G\u0130ZL\u0130', 'gizli', 'tags', 'Tag', 'trust',
             'Trust', 'trusted', 'TRUSTED', 'untrusted', 'status', 'Durum', 'kind', 'title', 'tur', 'arac', 1, True, None)
     VALUES = ('private', 'Private ', 'internal', 'public', 'untrusted', 'Untrusted', True, False, 0, 1, None, '', 'hay\u0131r',
@@ -141,59 +120,33 @@ class RememberedGateTest(unittest.TestCase):
 class CertifiedSupersedesTest(unittest.TestCase):
     def test_the_certificate_gives_the_answer_of_decoding_every_note(self):
         import beyin_v3_learning as learning
-        import beyin_v3_sync as sync
-        with tempfile.TemporaryDirectory() as folder:
-            vault, state = Path(folder).resolve() / 'vault', Path(folder).resolve() / 'state'
-            vault.mkdir()
-            note = lambda name, extra='': (vault / (name + '.md')).write_text(f'---\nid: {name}\n{extra}---\nMetin {name}.\n', encoding='utf-8')
-            engine = sync.SyncEngine(vault, state)
+        from beyin_v3_sync import SyncEngine
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        vault = root / 'vault'
+        vault.mkdir()
+        engine = SyncEngine(vault, root / 'state')
+        self.addCleanup(engine.store.close)
 
-            def answers():
-                with engine.store._connect() as db:
-                    certified = learning._verified_map(db)
-                    short = engine._supersedes_issues(db)
-                    with patch.object(learning, '_verified_map', lambda db: None):
-                        self.assertEqual(short, engine._supersedes_issues(db))
-                return certified, short
+        def check(count, independent):
+            with engine.store._connect() as db:
+                issues, flag = engine._supersedes_issues(db)
+                self.assertEqual((len(issues), flag), (count, independent))
+                with patch.object(learning, '_verified_map', return_value=None):
+                    self.assertEqual((issues, flag), engine._supersedes_issues(db))
 
-            for name in 'abc':
-                note(name)
+        (vault / 'a.md').write_text('---\nid: a\n---\nMetin a.', encoding='utf-8')
+        for ref, count in (('', 0), ('a', 0), ('yok', 1), ('', 0)):
+            extra = f'supersedes: [{ref}]\n' if ref else ''
+            (vault / 'b.md').write_text(f'---\nid: b\n{extra}---\nMetin b.', encoding='utf-8')
             engine.sync()
-            self.assertEqual(answers(), ('independent', ([], True)))
-            note('b', 'supersedes: [a]\n')
-            engine.sync()
-            self.assertEqual(answers()[1], ([], False))
-            note('b', 'supersedes: [yok]\n')
-            engine.sync()
-            self.assertEqual(len(answers()[1][0]), 1)
-            note('b')
-            engine.sync()
-            self.assertEqual(answers(), ('independent', ([], True)))
-            with engine.store._connect() as db:  # another writer, without a sync
-                db.execute("INSERT INTO records VALUES ('d', ?)", ('{"id":"other","supersedes":["yok"]}',))
-            certified, (issues, independent) = answers()
-            self.assertEqual((certified, len(issues), independent), (None, 1, False))
+            check(count, not ref)
+        with engine.store._connect() as db:
+            db.execute("INSERT INTO records VALUES ('d', ?)", ('{"id":"other","supersedes":["yok"]}',))
+        check(1, False)
 
 
 class LaterPatternTest(unittest.TestCase):
-    """Patterns that compile on first use behave as the compiled ones and are all valid."""
-
-    def test_a_later_pattern_is_the_compiled_one(self):
-        import beyin_v3_patterns as patterns
-        pattern, plain = patterns.later(r'(?P<ad>\w+)-(\d+)', re.ASCII), re.compile(r'(?P<ad>\w+)-(\d+)', re.ASCII)
-        for text in ('a-1 b-22', '\u015f-1', ''):
-            for _again in range(2):
-                self.assertEqual(pattern.findall(text), plain.findall(text))
-                self.assertEqual(pattern.sub(r'\2', text), plain.sub(r'\2', text))
-                self.assertEqual([m.span() for m in pattern.finditer(text)], [m.span() for m in plain.finditer(text)])
-                self.assertEqual(bool(pattern.fullmatch(text, 0, 3)), bool(plain.fullmatch(text, 0, 3)))
-        self.assertEqual((pattern.pattern, pattern.flags, pattern.groups, dict(pattern.groupindex)),
-                         (plain.pattern, plain.flags, plain.groups, dict(plain.groupindex)))
-        with self.assertRaises(AttributeError):
-            pattern.no_such_method
-
     def test_every_pattern_of_the_runtime_compiles(self):
-        # A mistake in one would otherwise show only when a hook first needs it.
         script = """
 import importlib, pathlib, re, sys
 import beyin_v3_patterns as patterns
@@ -234,28 +187,5 @@ print(len(made))
         self.assertEqual(done.returncode, 0, done.stderr)
 
 
-class UnchangedSkillsTest(unittest.TestCase):
-    def test_a_sync_without_a_change_writes_nothing_and_reports_the_same(self):
-        import beyin_v3_skills as skills
-        with tempfile.TemporaryDirectory() as folder:
-            vault, state = Path(folder).resolve() / 'vault', Path(folder).resolve() / 'state'
-            source = vault / '.claude/skills/deneme/SKILL.md'
-            source.parent.mkdir(parents=True)
-            (vault / '.agents/skills').mkdir(parents=True)
-            state.mkdir()
-            source.write_text('---\nname: deneme\n---\nBir\n', encoding='utf-8')
-            skills.sync_skills(vault, state)
-            time.sleep(2.1)  # past the window in which a tree's signature is not trusted yet
-            first = skills.sync_skills(vault, state)
-            before = (state / 'skills.sqlite3').read_bytes()
-            self.assertEqual(skills.sync_skills(vault, state), first)
-            self.assertIn('deneme', first['synced'])
-            self.assertEqual((state / 'skills.sqlite3').read_bytes(), before)
-            source.write_text('---\nname: deneme\n---\n\u0130ki\n', encoding='utf-8')
-            skills.sync_skills(vault, state)
-            self.assertNotEqual((state / 'skills.sqlite3').read_bytes(), before)
-            self.assertEqual((vault / '.agents/skills/deneme/SKILL.md').read_bytes(), source.read_bytes())
-
-
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

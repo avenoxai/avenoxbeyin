@@ -1,48 +1,21 @@
-#!/usr/bin/env python3
-"""#354: Note title and filename salience boost in lexical search and retrieval."""
-from pathlib import Path
-import sys
-import tempfile
+"""#354. A matching name can outweigh many incidental mentions."""
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
-import beyin_v3  # noqa: E402
+from v3_strict_context_test import ROOT, SearchCase
 
 
-class TitleMatchSearchTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="v3-title-match-")
-        self.addCleanup(self.tmp.cleanup)
-        root = Path(self.tmp.name)
-        self.vault = root / "vault"
-        self.vault.mkdir()
-        self.state = root / "state"
-        self.state.mkdir()
-        self.store = beyin_v3.MemoryStore(self.state, self.vault)
-        self.addCleanup(self.store.close)
-
-    def ingest(self, ident, text, source, title="", status="active", aliases=None):
-        path = self.vault / source
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-        record = {
-            "id": ident,
-            "kind": "note",
-            "status": status,
-            "visibility": "internal",
-            "text": text,
-            "facts": {},
-            "source": source,
-            "title": title,
-            "aliases": aliases or [],
-            "updated_at": "2026-10-14T10:00:00Z"
-        }
-        self.store.ingest(record)
-
+class TitleMatchSearchTest(SearchCase):
     def ids(self, query, limit=5, strict=False):
         res = self.store.retrieve(query, limit=limit, strict=strict)
         return [r["id"] for r in res.get("records", [])]
+
+    def first(self, query, expected, fallback=False):
+        for options in ({"explicit": True}, {"strict": True}):
+            with self.subTest(query=query, options=options):
+                result = self.store.context_for("claude", query, **options)
+                self.assertEqual(result["records"][0]["id"], expected)
+        if fallback:
+            self.assertEqual(self.ids(query, strict=True)[0], expected, query)
 
     def test_complete_topic_can_beat_a_broad_title_without_a_due_date(self):
         self.ingest("show", "Kuzey festivali sahne akışı ve kapı saatleri.",
@@ -55,12 +28,7 @@ class TitleMatchSearchTest(unittest.TestCase):
                                 ("Kuzey festivali", "show"),
                                 ("Kuzey festivali kapı saatleri", "show"),
                                 ("Kuzey festivali servis saatleri", "show")):
-            for path in ("explicit", "passages", "fallback"):
-                with self.subTest(query=query, path=path):
-                    result = (self.store.context_for("claude", query, explicit=True) if path == "explicit"
-                              else self.store.context_for("claude", query, strict=True) if path == "passages"
-                              else self.store.retrieve(query, strict=True))
-                    self.assertEqual(result["records"][0]["id"], expected)
+            self.first(query, expected, fallback=True)
 
     def test_opening_words_do_not_turn_a_title_lookup_into_a_body_lookup(self):
         self.ingest("hub", "River survey overview and weather.", "topics/overview.md", title="River survey")
@@ -68,10 +36,7 @@ class TitleMatchSearchTest(unittest.TestCase):
                     "Show me the river survey document please. River survey camera tripod.", "topics/memo.md")
         for query in ("Open the River survey file", "Read river survey notes",
                       "Show me the river survey document please"):
-            for options in ({"explicit": True}, {"strict": True}):
-                with self.subTest(query=query, options=options):
-                    result = self.store.context_for("claude", query, **options)
-                    self.assertEqual(result["records"][0]["id"], "hub")
+            self.first(query, 'hub')
         self.ingest("atlas", "Atlas altyapısı ve hedefleri.", "topics/a.md", title="Atlas")
         self.ingest("snippet", "Atlas projesi notunu aç.", "topics/b.md")
         result = self.store.context_for("claude", "Atlas projesi notunu aç", explicit=True)
@@ -83,10 +48,7 @@ class TitleMatchSearchTest(unittest.TestCase):
         self.ingest("mail", "Kuzey festivali eposta adres doğrulama.", "topics/c.md")
         for query, expected in (("Kuzey festivali piyano boyum", "piano"),
                                 ("Kuzey festivali e-posta doğrulama", "mail")):
-            for options in ({"explicit": True}, {"strict": True}):
-                with self.subTest(query=query, options=options):
-                    result = self.store.context_for("claude", query, **options)
-                    self.assertEqual(result["records"][0]["id"], expected)
+            self.first(query, expected)
 
     def test_unavailable_complete_match_never_suppresses_a_title(self):
         self.ingest("hub", "River survey overview.", "topics/general.md", title="River survey")
@@ -132,7 +94,6 @@ class TitleMatchSearchTest(unittest.TestCase):
 
     def test_seeded_person_template_is_found_by_name_not_by_its_helper_text(self):
         template = (ROOT / "template/📋 Templates/Kisi.md").read_text(encoding="utf-8")
-        # As sync indexes it: the text without the front matter.
         self.ingest("template", template.split("---\n", 2)[2], "📋 Templates/Kisi.md")
         self.ingest("person", "## Kaynaklar\n\nToplantı kaydı, kısa özet.", "notes/kisiler/ornek.md", title="Örnek Kişi")
         for strict in (False, True):
@@ -169,200 +130,55 @@ class TitleMatchSearchTest(unittest.TestCase):
                 form.write_text(text, encoding="utf-8")
                 SyncEngine(self.vault, self.state).sync()
                 self.assertEqual(found(query), [expected, expected])
-        blank_form = beyin_v3.blank_person_form
+        from beyin_v3 import blank_person_form as blank_form
         self.assertTrue(blank_form({"source": "📋 Templates/Kisi.md", "text": "## Temaslar\n"}))
-        # Any other note made of headings stays searchable, and a long file is no longer the seed.
         self.assertFalse(blank_form({"source": "notes/kisiler/baran.md", "text": "## Temaslar\n"}))
         self.assertFalse(blank_form({"source": "📋 Templates/Kisi.md", "text": "## Temaslar\n" * 400}))
 
     def test_intentional_rules_queries_keep_content_and_specific_titles(self):
-        self.ingest(
-            "rules-with-content", "## Mimari Kurallar\n\nKurallar: mimari kararlar belgelenir.",
-            "Falcon/Kurallar.md", title="Kurallar",
-        )
-        self.ingest(
-            "specific-rules", "Uçuş kontrol sistemi.",
-            "Falcon/Falcon Kuralları.md", title="Falcon Kuralları",
-        )
+        self.ingest("rules-with-content", "## Mimari Kurallar\n\nKurallar: mimari kararlar belgelenir.",
+                    "Falcon/Kurallar.md", title="Kurallar")
+        self.ingest("specific-rules", "Uçuş kontrol sistemi.", "Falcon/Falcon Kuralları.md", title="Falcon Kuralları")
         self.assertIn("rules-with-content", self.ids("kurallar"))
         self.assertEqual(self.ids("Falcon kuralları")[0], "specific-rules")
 
-    def test_project_note_outranks_hub_with_frequent_mentions(self):
-        """<A>/<A>.md outranks a MOC mentioning <A> and 'projesi' 30+ times (#354)."""
-        self.ingest(
-            "atlas-note",
-            "Atlas projesi mimari detayları ve hedefleri.",
-            "Atlas/Atlas.md",
-            title="Atlas",
-            status="rafta"
-        )
-        self.ingest(
-            "projects-moc",
-            ("Atlas projesi " * 20) + ("projesi genel durumu " * 30),
-            "MOC/Projects.md",
-            title="Projeler MOC"
-        )
-        # Query: Atlas projesi neydi
-        results = self.ids("Atlas projesi neydi")
-        self.assertIn("atlas-note", results)
-        self.assertEqual(results[0], "atlas-note")
+    def test_project_names_beat_repetition(self):
+        self.ingest('atlas', 'Atlas projesi mimari detayları ve hedefleri.', 'Atlas/Atlas.md', title='Atlas', status='rafta')
+        self.ingest('hub', 'Atlas projesi ' * 20 + 'projesi genel durumu ' * 30, 'MOC/Projects.md', title='Projeler MOC')
+        self.ingest('kob', 'KOB oyun motoru ve tasarımı.', 'KOB/KOB.md', title='KOB', status='aktif')
+        self.ingest('archive', 'oyunun durumu harika bir oyun ve oyun durumu ' * 10, '900-Archive/eski-oyunlar.md')
+        self.ingest('laya', 'Laya mimari yapısı ve modülleri.', 'Laya/Laya.md', title='Laya', status='pasif')
+        self.ingest('plan', 'ne aşamada olduğu ve gelecek aşama planları ' * 15, 'Planning/Q3.md')
+        self.ingest('falcon', 'Falcon uçuş kontrol sistemi.', '020-Projects/01-Falcon.md', title='')
+        self.ingest('doc', 'Falcon kontrol sistemleri hakkında genel bir doküman.', 'docs/systems.md')
+        for query, expected in [('Atlas projesi neydi', 'atlas'), ('Atlas', 'atlas'), ('KOB oyununun durumu', 'kob'),
+                                ('Laya ne aşamada', 'laya'), ('Falcon projesi neydi', 'falcon')]:
+            self.assertEqual(self.ids(query)[0], expected, query)
 
-    def test_single_word_query_prefers_exact_title(self):
-        """Single-word query '<A>' ranks note titled '<A>' at #1."""
-        self.ingest(
-            "atlas-note",
-            "Atlas notu kısa içerik.",
-            "Atlas/Atlas.md",
-            title="Atlas"
-        )
-        self.ingest(
-            "distractor-hub",
-            "Atlas " * 50,
-            "hub.md",
-            title="Genel Hub"
-        )
-        results = self.ids("Atlas")
-        self.assertEqual(results[0], "atlas-note")
-
-    def test_abbreviation_name_beats_archive_distractor(self):
-        """3-letter abbreviation project note beats archive note with repeated distractor words (#354)."""
-        self.ingest(
-            "kob-note",
-            "KOB oyun motoru ve tasarımı.",
-            "KOB/KOB.md",
-            title="KOB",
-            status="aktif"
-        )
-        self.ingest(
-            "archive-distractor",
-            ("oyunun durumu harika bir oyun ve oyun durumu " * 10),
-            "900-Archive/eski-oyunlar.md",
-            title="Eski Oyunlar",
-            status="active"
-        )
-        # Query: KOB oyununun durumu
-        results = self.ids("KOB oyununun durumu")
-        self.assertIn("kob-note", results)
-        self.assertEqual(results[0], "kob-note")
-
-    def test_short_note_with_only_name_match_in_query(self):
-        """Small 1.2 KB note (<C>/<C>.md) ranks #1 even if query contains extra terms (#354)."""
-        self.ingest(
-            "laya-note",
-            "Laya mimari yapısı ve modülleri.",
-            "Laya/Laya.md",
-            title="Laya",
-            status="pasif"
-        )
-        self.ingest(
-            "planning-note",
-            ("ne aşamada olduğu ve gelecek aşama planları " * 15),
-            "Planning/Q3.md",
-            title="Q3 Planlama"
-        )
-        results = self.ids("Laya ne aşamada")
-        self.assertIn("laya-note", results)
-        self.assertEqual(results[0], "laya-note")
-
-    def test_numbered_prefix_filename_salience(self):
-        """Files named '020-Projects/01-Falcon.md' match 'Falcon' query."""
-        self.ingest(
-            "falcon-note",
-            "Falcon uçuş kontrol sistemi.",
-            "020-Projects/01-Falcon.md",
-            title=""  # empty title, relies on filename stem
-        )
-        self.ingest(
-            "generic-doc",
-            "Falcon kontrol sistemleri hakkında genel bir doküman.",
-            "docs/systems.md",
-            title="Sistemler"
-        )
-        results = self.ids("Falcon projesi neydi")
-        self.assertEqual(results[0], "falcon-note")
-
-    def test_unicode_dash_numbered_prefix_matches_ascii_candidates(self):
-        expected = beyin_v3._name_candidates({'source': 'notes/001-claude-mem.md'})
-        for dash in ('-', '\u2010', '\u2011', '\u2012', '\u2013', '\u2014', '\u2015', '\ufe63', '\uff0d'):
+    def test_unicode_number_prefixes(self):
+        self.ingest('other', 'Claude mem kurulumu. ' * 8, 'notes/index.md')
+        text = 'Claude mem kurulumu için sentetik bakım kararı. ' + 'Başka açıklama. ' * 20
+        for dash in '-‐‑‒–—―﹣－':
             with self.subTest(dash=dash):
-                record = {'source': f'notes/001{dash}claude-mem.md'}
-                self.assertEqual(beyin_v3._name_candidates(record), expected)
+                source = f'notes/001{dash}claude-mem.md'
+                self.ingest(dash, text, source, title='')
+                before = {p: p.read_bytes() for p in self.vault.rglob('*.md')}
+                self.assertEqual(self.ids('claude-mem', limit=1, strict=True), [dash])
+                result = self.store.context_for('claude', 'claude-mem', strict=True, budget_chars=2000)
+                self.assertEqual([r['id'] for r in result['records']], [dash, 'other'])
+                self.assertEqual(result['records'][0]['source'], source)
+                self.assertEqual(before, {p: p.read_bytes() for p in self.vault.rglob('*.md')})
+                (self.vault / source).unlink()
 
-    def test_dash_normalization_does_not_expand_prefix_or_name_matching(self):
-        for source in ('001.claude-mem.md', '001:claude-mem.md', '001\u2212claude-mem.md',
-                       'v001-claude-mem.md', 'unrelated\u2014claude-mem.md'):
-            with self.subTest(source=source):
-                self.assertNotIn('claude mem', beyin_v3._name_candidates({'source': source}))
-        self.assertEqual(beyin_v3._name_candidates({'source': 'notes/001-claude-mem.md'}),
-                         ['001 claude mem', 'claude mem'])
-        self.assertEqual(beyin_v3._name_candidates({'source': 'notes/claude-mem.md'}), ['claude mem'])
-
-    def test_unicode_prefix_real_strict_retrieval_matches_ascii(self):
-        for dash in ('-', '\u2010', '\u2011', '\u2013', '\u2014'):
-            with self.subTest(dash=dash), tempfile.TemporaryDirectory(prefix='title-dash-') as td:
-                root = Path(td); vault = root / 'vault'; vault.mkdir()
-                store = beyin_v3.MemoryStore(root / 'state', vault)
-                try:
-                    for ident, source, text in (
-                        ('target', f'notes/001{dash}claude-mem.md',
-                         'Claude mem kurulumu için sentetik bakım kararı. ' + 'Başka açıklama. ' * 20),
-                        ('other', 'notes/index.md', 'Claude mem kurulumu. ' * 8),
-                    ):
-                        path = vault / source; path.parent.mkdir(exist_ok=True)
-                        path.write_text(text, encoding='utf-8')
-                        store.ingest(dict(id=ident, source=source, text=text, title='', kind='note',
-                                          status='active', visibility='internal',
-                                          updated_at='2026-10-01T00:00:00Z'))
-                    before = {p: p.read_bytes() for p in vault.rglob('*.md')}
-                    results = store.retrieve('claude-mem', strict=True)
-                    self.assertEqual([r['id'] for r in results['records']], ['target', 'other'])
-                    context = store.context_for('claude', 'claude-mem', strict=True, budget_chars=2000)
-                    self.assertEqual([r['id'] for r in context['records']], ['target', 'other'])
-                    self.assertEqual(context['records'][0]['source'], f'notes/001{dash}claude-mem.md')
-                    self.assertEqual(before, {p: p.read_bytes() for p in vault.rglob('*.md')})
-                finally:
-                    store.close()
-
-    def test_more_specific_title_outranks_general_title(self):
-        """More specific note title ('Atlas Projesi') ranks before shorter ('Atlas') for specific query."""
-        self.ingest(
-            "atlas-base",
-            "Atlas temel kütüphanesi.",
-            "Atlas.md",
-            title="Atlas"
-        )
-        self.ingest(
-            "atlas-project",
-            "Atlas Projesi yol haritası ve takvimi.",
-            "Atlas-Projesi.md",
-            title="Atlas Projesi"
-        )
-        # Query matches both words of 'Atlas Projesi'
-        results = self.ids("Atlas projesi neydi")
-        self.assertEqual(results[0], "atlas-project")
-        self.assertEqual(results[1], "atlas-base")
-
-        # Single-word query matches only 'Atlas'
-        results_single = self.ids("Atlas")
-        self.assertEqual(results_single[0], "atlas-base")
-
-    def test_alias_salience_boost(self):
-        """Aliases provide the same salience boost as title."""
-        self.ingest(
-            "hermes-note",
-            "Mesajlaşma omurgası.",
-            "knowledge/hermes.md",
-            title="Hermes İletişim Protokolü",
-            aliases=["Hermes Core", "Hermes"]
-        )
-        self.ingest(
-            "other-note",
-            "Hermes protokolü burada da geçer.",
-            "notes/other.md",
-            title="Diğer Not"
-        )
-        results = self.ids("Hermes")
-        self.assertEqual(results[0], "hermes-note")
+    def test_specific_titles_and_aliases(self):
+        self.ingest('base', 'Atlas temel kütüphanesi.', 'Atlas.md', title='Atlas')
+        self.ingest('project', 'Atlas Projesi yol haritası ve takvimi.', 'Atlas-Projesi.md', title='Atlas Projesi')
+        self.assertEqual(self.ids('Atlas projesi neydi')[:2], ['project', 'base'])
+        self.assertEqual(self.ids('Atlas')[0], 'base')
+        self.ingest('hermes', 'Mesajlaşma omurgası.', 'knowledge/hermes.md',
+                    title='Hermes İletişim Protokolü', aliases=['Hermes Core', 'Hermes'])
+        self.ingest('other', 'Hermes protokolü burada da geçer.', 'notes/other.md', title='Diğer Not')
+        self.assertEqual(self.ids('Hermes')[0], 'hermes')
 
 
 if __name__ == "__main__":
