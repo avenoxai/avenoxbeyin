@@ -594,6 +594,13 @@ def _empty_step(name, data):
     return not any((item.get("old") and item.get("new")) or given(item, "heading", "next_step") for item in data)
 
 
+def _cited_sources(request):
+    """The vault paths the request names: the receipt's refs and the source of each learning."""
+    refs = (request.get("receipt") or {}).get("refs")
+    named = [*(refs if isinstance(refs, list) else ()), *(item.get("source") for item in request.get("learn") or ())]
+    return list(dict.fromkeys(ref.strip() for ref in named if isinstance(ref, str) and ref.strip()))
+
+
 def _ref_paths(vault, ref):
     """Also check wikilinks, omitted extensions, anchors and Unicode aliases for privacy."""
     link = re.fullmatch(r"!?\[\[([^\]|#]+)[^\]]*\]\]", ref)
@@ -610,15 +617,15 @@ def _ref_paths(vault, ref):
     return [vault / ref, *found]
 
 
-def _withheld_refs(vault, state, refs):
+def _withheld_refs(vault, state, refs, seen=()):
     """The sources whose receipt stays withheld for privacy: a note the header keeps private or may
-    want to, and anything in a sensitive folder or one the user keeps out of the index."""
+    want to, anything in a sensitive folder or one the user keeps out of the index, and a receipt about one."""
     if not refs:
         return []
     from beyin_v3_hygiene import sensitive_source
     from beyin_v3_index import applied_keys, exclusions, path_excluded, root_applied_keys, root_keys
     from beyin_v3_source_paths import EXCLUDED_DIRS
-    from beyin_v3_sync import raw_header_hides
+    from beyin_v3_sync import parse, raw_header_hides
     names, report = exclusions(state, vault)
     names, root_names = applied_keys(names, EXCLUDED_DIRS), root_applied_keys(root_keys(report), EXCLUDED_DIRS)
     withheld = []
@@ -632,9 +639,15 @@ def _withheld_refs(vault, state, refs):
                 path = path.resolve()
                 source = path.relative_to(vault).as_posix()
                 hidden = sensitive_source(source) or path_excluded(source, names, root_names)
-                if not hidden and path.suffix.casefold() == ".md" and path.stat().st_size <= _MAX_PREVIEW_BYTES:
-                    hidden = raw_header_hides(path.read_bytes())
-            except (OSError, ValueError):  # missing, or outside the vault: its own step says so
+                if not hidden and path.suffix.casefold() == ".md":
+                    with path.open("rb") as note:
+                        raw = note.read(_MAX_PREVIEW_BYTES)
+                    hidden = raw_header_hides(raw)
+                    if not hidden and source.casefold().startswith("receipts/") and source not in seen:
+                        # sync leaves a .private- marker beside it; the note may have moved since.
+                        hidden = any(path.parent.glob(path.name + ".private-*")) or bool(_withheld_refs(
+                            vault, state, _cited_sources({"receipt": parse(raw.decode("utf-8"))[0]}), (*seen, source)))
+            except (OSError, ValueError, RecursionError):  # missing, or outside the vault: its own step says so
                 continue
             if hidden:
                 withheld.append(ref)
@@ -698,13 +711,9 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     # Handoff notes and searchable chat traces must not expose a withheld source.
     private_refs = []
     if request.keys() & {"card", "threads", "chat_trace"}:
-        refs = request.get("receipt", {}).get("refs")
-        named = list(refs) if isinstance(refs, list) else []
-        named.extend(item.get("source") for item in request.get("learn", []))
-        sources = dict.fromkeys(ref.strip() for ref in named if isinstance(ref, str) and ref.strip())
         # Last-Session.md and Threads.md open every session in plain text. The receipt of private work is
         # withheld there; its card must not say the same thing in the open. A chat trace is a searchable note.
-        private_refs = _withheld_refs(vault, state, sources)
+        private_refs = _withheld_refs(vault, state, _cited_sources(request))
 
     companion_dir = locate_companion(vault, strict=False)
     owners = None

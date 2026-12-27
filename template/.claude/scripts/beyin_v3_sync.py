@@ -48,7 +48,7 @@ from beyin_v3_projections import (EXTERNAL_REASON_PREFIX, external_work_reason, 
                                   LAST_SYNC_WARNINGS_ROW, RECEIPT_VIEW_SOURCES_ROW, UNREADABLE_SOURCES_ROW)
 from beyin_v3_preferences import read as read_preferences
 from beyin_v3_secret_health import OutsideSecretRefused, record as record_redactions, refusal
-from beyin_v3_note_metadata import NoteReplacementRefused, atomic_note, staged_note
+from beyin_v3_note_metadata import NoteReplacementRefused, staged_note
 from beyin_v3_notes import (NoteConflict, locked as note_locked, _unlinked, _fsync_parent,
                             validate_source_name, refuse_unicode_alias,
                             read as note_read_source, apply as note_apply_edits,
@@ -1819,7 +1819,12 @@ class SyncEngine:
                     actual = _hash(path.read_bytes()) if path.exists() else None
                     desired = _hash(intent['content'])
                     if actual == intent['old_hash'] and intent.get('published') is not True:
-                        atomic_note(path, intent['content'], expected_exists=actual is not None)
+                        with staged_note(path, intent['content'].encode('utf-8'),
+                                         expected_exists=actual is not None) as publish:
+                            if actual is not None and _hash(path.read_bytes()) != actual:
+                                raise RevisionConflict('source changed before replace')  # the entry stays
+                            publish()
+                        _fsync_parent(path)
                         self._published(entry, intent, desired)
                     elif actual != desired:
                         # A later edit restoring old bytes must never revive this abandoned write.
@@ -1904,13 +1909,18 @@ class SyncEngine:
             receipts_dir = self._path('receipts')
             if not receipts_dir.is_dir():
                 return [], []
-            # Directory mtime covers new entries. A full sync also checks in-place edits.
+            # A warm sync stops at one listing. An editor saves in place, which leaves the directory's own mtime:
+            # without the files' sizes and times a receipt made private stayed in the views until --full.
             stat = receipts_dir.stat()
-            signature = f'{stat.st_dev}:{stat.st_ino}:{stat.st_mtime_ns}'
+            with os.scandir(receipts_dir) as listing:
+                files = {entry.name: entry.stat(follow_symlinks=False) if entry.name.endswith('.md') else None
+                         for entry in listing}
+            names = sorted(files)
+            saved = [(name, files[name].st_size, files[name].st_mtime_ns) for name in names if files[name]]
+            signature = f'{stat.st_dev}:{stat.st_ino}:{stat.st_mtime_ns}:{_hash(repr(saved))}'
             if not full and db.execute("SELECT 1 FROM metadata WHERE key='receipt_scan_signature' AND value=?", (signature,)).fetchone():
                 self._receipts_unchanged = True
                 return [], []
-            names = sorted(os.listdir(receipts_dir))
         except (ValueError, OSError) as exc:
             return [{'source': 'receipts', 'reason': str(exc)}], []
         warnings, conflicts, relinked = [], [], {}
@@ -2096,6 +2106,7 @@ class SyncEngine:
             completed, recovery_conflicts = ([], []) if index_only else self._recover(db, note_locks, recovery_warnings)
             # Recovery replaces the views, the only trace of a receipt the directory mtime hides.
             receipt_warnings, receipt_conflicts = self._scan_receipts(db, full=full or recover_views)
+            unconfirmed = {issue['source'] for issue in receipt_warnings + receipt_conflicts}
             layout_issue = None
             try:
                 from beyin_v3_preferences import read_daily_layout
@@ -2143,6 +2154,7 @@ class SyncEngine:
                            WHERE typeof(payload) != 'text' OR instr(payload, '"workspace_homepage"')
                               OR instr(payload, '\u00')""")
             records, warnings, conflicts = self._scan(cache, view_paths, alias_identities)
+            self.unreadable_sources.update(unconfirmed)  # their rows stay, but no reader shows them
             if self.unreadable_dirs:
                 # Keep withholding receipts that mention notes lost to an unreadable directory.
                 known = set(old_sources.values()) | _stored_names(db, UNREADABLE_SOURCES_ROW)

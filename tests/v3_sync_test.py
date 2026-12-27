@@ -1627,19 +1627,19 @@ class ReceiptStateResetTest(unittest.TestCase):
         engine.receipt('event-1', 'Done.', ['notes/task.md'], 'codex')
         self.assertEqual(engine.sync()['status'], 'succeeded')
 
-    def test_warm_sync_skips_receipt_scan_until_directory_changes(self):
-        """A warm sync stops at one stat of receipts/; any new entry changes its signature and is scanned."""
+    def test_warm_sync_skips_receipt_scan_until_a_file_changes(self):
+        """A warm sync stops at one listing of receipts/; any new entry changes its signature and is scanned."""
         engine = self.module.SyncEngine(self.vault, self.root / 'state_warm')
         engine.receipt('event-1', 'First device.', ['notes/task.md'], 'codex')
         receipts_dir = self.vault / 'receipts'
         past = (int(datetime.now().timestamp()) - 60) * 10**9
         os.utime(receipts_dir, ns=(past, past))  # Older than the same-tick window, so the signature is stored.
         self.assertEqual(engine.sync()['status'], 'succeeded')
+        with patch.object(self.module, 'render_receipt', side_effect=AssertionError('a warm sync read a receipt')):
+            self.assertEqual(engine.sync()['status'], 'succeeded')
         crafted = receipts_dir / f'{self._hash("ev-crafted")}.md'
         crafted.write_text('Not a receipt.\n', encoding='utf-8')
-        os.utime(receipts_dir, ns=(past, past))  # Same signature: nothing is listed or parsed.
-        self.assertEqual(engine.sync()['status'], 'succeeded')
-        os.utime(receipts_dir)
+        os.utime(receipts_dir, ns=(past, past))  # The directory looks unchanged; its listing does not.
         self.assertIn(f'receipts/{crafted.name}', {w['source'] for w in engine.sync()['warnings']})
         crafted.unlink()
         other = self.module.SyncEngine(self.vault, self.root / 'state_warm_other')
@@ -1648,8 +1648,7 @@ class ReceiptStateResetTest(unittest.TestCase):
         self.assertEqual(engine.sync()['conflicts'], [])
         self.assertIn('Second device.', (self.vault / 'knowledge/v3/outcomes.md').read_text(encoding='utf-8'))
 
-    def test_receipt_hidden_by_unchanged_directory_mtime_heals_on_next_sync(self):
-        """Where a filesystem keeps the directory mtime, a missed receipt costs one degraded sync, not a deadlock."""
+    def test_a_receipt_is_found_where_the_directory_mtime_stays(self):
         engine = self.module.SyncEngine(self.vault, self.root / 'state_heal')
         engine.receipt('event-1', 'First device.', ['notes/task.md'], 'codex')
         receipts_dir = self.vault / 'receipts'
@@ -1660,8 +1659,7 @@ class ReceiptStateResetTest(unittest.TestCase):
         self.assertEqual(other.sync()['conflicts'], [])
         self.assertEqual(other.receipt('event-2', 'Second device.', ['notes/task.md'], 'codex')['status'], 'succeeded')
         os.utime(receipts_dir, ns=(past, past))
-        self.assertTrue(any(w.get('kind') == 'receipt_view' for w in engine.sync()['warnings']))
-        self.assertEqual(engine.sync()['conflicts'], [])
+        self.assertEqual(engine.sync()['status'], 'succeeded')
         self.assertEqual(engine.receipt('event-3', 'Back in step.', ['notes/task.md'], 'codex')['status'], 'succeeded')
 
 

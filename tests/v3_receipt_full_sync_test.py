@@ -1,7 +1,6 @@
-"""sync --full bypasses receipt_scan_signature so in-place receipt changes are caught."""
-from contextlib import closing
+"""An in-place receipt change is caught by every sync, also when the directory mtime stays."""
 import json
-import sqlite3
+import os
 import unittest
 from pathlib import Path
 
@@ -27,23 +26,20 @@ class ReceiptFullSyncRescanTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         return json.loads(result.stdout)
 
-    def _pin_cached_signature(self):
-        receipts_dir = self.vault / 'receipts'
-        st = receipts_dir.stat()
-        signature = f'{st.st_dev}:{st.st_ino}:{st.st_mtime_ns}'
-        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
-            db.execute("INSERT OR REPLACE INTO metadata VALUES ('receipt_scan_signature', ?)", (signature,))
-            db.commit()
-        return st.st_mtime_ns
+    def settle_receipts(self):
+        """A folder last changed long ago: its next sync keeps the scan signature."""
+        os.utime(self.vault / 'receipts', (1_600_000_000,) * 2)
+        self.assertEqual(self.cli('sync')['status'], 'succeeded')
+        return (self.vault / 'receipts').stat().st_mtime_ns
 
-    def test_sync_full_detects_in_place_receipt_divergence_despite_cached_signature(self):
+    def test_every_sync_detects_an_in_place_receipt_divergence(self):
         created = self.cli('receipt', '--harness', 'claude', payload={
             'event_id': 'shared-event-2026-12-03',
             'summary': 'Summary written on device B',
             'refs': ['notes/a.md'],
         })
         receipt_path = self.vault / created['source']
-        dir_mtime_before = self._pin_cached_signature()
+        dir_mtime_before = self.settle_receipts()
 
         # Overwrite the receipt file in place without creating/removing directory entries.
         original = receipt_path.read_text(encoding='utf-8')
@@ -54,19 +50,14 @@ class ReceiptFullSyncRescanTest(unittest.TestCase):
         )
         self.assertEqual((self.vault / 'receipts').stat().st_mtime_ns, dir_mtime_before)
 
-        # Normal warm sync keeps the cached directory signature fast path.
-        warm = self.cli('sync')
-        self.assertEqual(warm['status'], 'succeeded', warm)
-        self.assertEqual(warm['conflicts'], [], warm)
-
-        # Explicit --full must ignore receipt_scan_signature and surface the divergence.
-        full = self.cli('sync', '--full')
-        self.assertEqual(full['status'], 'conflict', full)
-        self.assertTrue(
-            any(c.get('kind') == 'receipt_divergence' and c.get('source') == created['source']
-                for c in full['conflicts']),
-            full,
-        )
+        for args in (('sync',), ('sync', '--full')):
+            result = self.cli(*args)
+            self.assertEqual(result['status'], 'conflict', result)
+            self.assertTrue(
+                any(c.get('kind') == 'receipt_divergence' and c.get('source') == created['source']
+                    for c in result['conflicts']),
+                result,
+            )
 
     def test_sync_full_clean_vault_keeps_healthy_status(self):
         self.cli('receipt', '--harness', 'claude', payload={
@@ -74,7 +65,7 @@ class ReceiptFullSyncRescanTest(unittest.TestCase):
             'summary': 'Unchanged synthetic receipt',
             'refs': ['notes/a.md'],
         })
-        self._pin_cached_signature()
+        self.settle_receipts()
         full = self.cli('sync', '--full')
         self.assertEqual(full['status'], 'succeeded', full)
         self.assertEqual(full['conflicts'], [], full)
