@@ -5,6 +5,8 @@
   python3 bench/search_eval.py run --work DIR [--set open|closed|repo] [--way hook|command|reworded]
   python3 bench/search_eval.py speed --repo . --work DIR --notes 3000    a new process per question
 
+Both command and reworded stop on a failed context command or malformed output. An empty records list counts as silence.
+
 Notes and questions (bench/search_eval/) were written by hand by two authors who knew no search; everything in them is
 invented. Tune on `open`. `closed`, 40 % of the questions, only ever prints totals: look at it once, at the end, because
 every look makes it worth less. `repo` are the older sets under tests/fixtures/v3. DIR must be a new folder.
@@ -121,8 +123,17 @@ class Vault:
         if way != "hook":
             project = ["--project", question["project"]] if question.get("project") else []
             words = [question["search"][0], "--also", question["search"][1]] if way == "reworded" else [question["prompt"]]
-            out, ms = self.command("context", *words, "--no-sync", *project, check=False)
-            records = json.loads(out).get("records", []) if out.strip().startswith("{") else []
+            out, ms = self.command("context", *words, "--no-sync", *project)
+            try:
+                response = json.loads(out)
+            except json.JSONDecodeError as exc:
+                raise SystemExit(f"{question['id']}: invalid context JSON: {exc}") from None
+            records = response.get("records") if isinstance(response, dict) else None
+            if not isinstance(records, list) or any(
+                not isinstance(r, dict) or not isinstance(r.get("id"), str) or not r["id"]
+                or not isinstance(r.get("text", ""), str) for r in records
+            ):
+                raise SystemExit(f"{question['id']}: invalid context records")
             return records, sum(len(r.get("text", "")) for r in records), ms
         session = f"{run}-{question['id']}"
         earlier = self.hook(question["previous"], session)[0] if question.get("previous") else []
