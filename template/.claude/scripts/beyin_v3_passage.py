@@ -501,8 +501,9 @@ _NOTE_NAME = re.compile(r"(?:(?:bana|şu|lütfen|peki)\s+)*(\S.*?)(?:\.md)?\s+(?
 _REQUEST_WORDS = frozenset("""
     notu notum notunu notumu
     tamam peki ya olur evet lütfen teşekkürler şimdi sonra yine tekrar bir biraz daha
-    de da şu bu için ile ne mi mı mu mü misin mısın neler var aynı şekilde
-    aç açar açabilir bak bakar kontrol et göster gösterir anlat anlatır açıkla açıklar
+    de da şu bu için ile ne mi mı mu mü misin mısın musun müsün neler var aynı şekilde
+    aç açar açabilir oku okur okuyabilir bul bulur bulabilir getir getirir getirebilir
+    bak bakar kontrol et göster gösterir anlat anlatır açıkla açıklar
     anlatabilir açıklayabilir kısaca özetle özetler bilgi ver verir detay detayı
     hakkında konusunda ilgili dosyası dosyasını güncelle düzelt
     geç geçelim devam edelim tarafında ilerle dener dene neydi nedir durumdayız
