@@ -66,6 +66,12 @@ class RehberTest(unittest.TestCase):
         return subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'rehber', *names], cwd=self.base,
                               env=inherited_env(HOME=str(self.base), **env), capture_output=True, timeout=60)
 
+    def test_windows_powershell_json_warning_stays_in_the_skill(self):
+        warning = next((line for line in self.skill.splitlines() if 'Windows PowerShell 5.1' in line and 'JSON' in line), '')
+        self.assertIn('boruyla verme', warning)
+        self.assertIn('UTF-8', warning)
+        self.assertIn('--file DOSYA', warning)
+
     def test_privacy_consent_and_data_loss_rules_stay_in_the_skill(self):
         # An agent that never asks for a section must not miss a rule that protects the user.
         found = set()

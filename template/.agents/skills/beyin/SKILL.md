@@ -7,7 +7,7 @@ description: Obsidian beyin kasasında bilgi arar, not ve görevleri günceller,
 
 Bu dosyayı düzenleme, yerel ekleri `.agents/skills-local/beyin.md` dosyasına yaz. Varsa eki oku ve uygula, güvenlik ve onay kuralları dışında ek önceliklidir.
 
-Vault kökünü `beyin.py` ve AGENTS.md ile belirle. Bu skill'in komutları o kökte çalışır. macOS/Linux'ta `python3`, Windows'ta `py -3` kullan; çalışan Python yolu biliniyorsa onu tercih et.
+Vault kökünü `beyin.py` ve AGENTS.md ile belirle. Bu skill'in komutları o kökte çalışır. macOS/Linux'ta `python3`, Windows'ta `py -3` kullan; çalışan Python yolu biliniyorsa onu tercih et. Windows PowerShell 5.1'de JSON'u boruyla verme (`--file -`), Türkçe harfler bozulabilir. UTF-8 dosyaya yazıp `--file DOSYA` kullan.
 
 **Dış proje kurulum hedefi:** Cwd'nin vault olması dış bir projeyi buraya kurma izni değildir. Kod klonlamadan, bağımlılık kurmadan veya derlemeden önce hedefin vault dışında olduğunu doğrula. Kullanıcı açıkça vault içini gösterdiyse önce sor. Projenin notları vault'ta, kodu ayrı klasörde durur. Beyin'in yönetilen runtime/skill dosyaları bunun dışındadır; bu kural sandbox garantisi değildir. Vault içinde bulduğun iç içe repoyu bildir, silme veya taşıma.
 
