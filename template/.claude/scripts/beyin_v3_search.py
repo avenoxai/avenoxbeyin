@@ -680,6 +680,8 @@ def search(store, query, project=None, audience="internal", statuses=None, limit
     # promised to write nothing (--no-sync, the panel) takes the index as it is.
     chosen, spelled, stale, partial = _ask(store, 1.0 if strict else 20.0, write and (strict or not store.read_only), ask)
     # A note can move or turn private while others were read: look once more before it leaves.
+    if not chosen or limit == 0:
+        store._eligible(audience, project, records=[])
     need, ready, at, screen = 2 * limit, [], 0, None
     while len(ready) < need and at < len(chosen):
         batch = chosen[at:at + need - len(ready)]
