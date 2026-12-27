@@ -39,6 +39,10 @@ try:
     from beyin_v3_files import remove_file, sqlite_uri
 except ImportError:  # an older one or none beside this file (interrupted update, rollback)
     remove_file, sqlite_uri = os.unlink, lambda file, mode="ro": file.as_uri() + "?mode=" + mode
+try:
+    from beyin_v3 import stored_record
+except ImportError:  # an older core reads rows as they are
+    stored_record = json.loads
 from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _CASE_SUFFIX, _CODE,
                               _compile_dotted_patterns, _dotted_match_score, _folded_identifiers, _path_key, _query_dotted_names,
                               _query_terms, _requested_name, note_name, pool, second_stems, settings, split_blocks,
@@ -232,7 +236,7 @@ def _step(db, seconds, rebuild=False):
             db.execute("DELETE FROM notes WHERE id=?", (id,))
         if payload is not None:
             try:
-                _add(db, id, json.loads(payload), digest, rows)
+                _add(db, id, stored_record(payload), digest, rows)
             except (ValueError, TypeError, KeyError, AttributeError, RecursionError):  # an odd row costs only itself
                 db.execute("INSERT INTO notes(id, digest, level, replaces, updated, words) VALUES (?,?,?,0,'','1')", (id, digest, NOBODY))
         edges += 1
@@ -599,7 +603,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         for _, id, digest, *_ in rows:
             payload = (db.execute("SELECT payload FROM vault.records WHERE id=?", (id,)).fetchone() or (None,))[0]
             if payload and id not in gone and hashlib.sha256(payload.encode("utf-8", "surrogatepass")).digest() == digest:
-                records.append(json.loads(payload))
+                records.append(stored_record(payload))
         fresh, old = store._eligible(audience, project, records=records)
         stale += old
         if automatic:
