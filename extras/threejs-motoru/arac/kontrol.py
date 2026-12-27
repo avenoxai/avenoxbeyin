@@ -70,9 +70,7 @@ def yoldan_bul(ad):
     shutil.which Windows'ta önce bulunduğun klasöre bakar (proje ya da not kasası) ve göreli PATH
     girdilerini her yerde izler; oraya bırakılmış bir npm.cmd ya da node.exe bu kontrolde çalışırdı.
     Burada yalnız mutlak PATH girdileri taranır, bulunduğun klasörü gösteren girdi de atlanır."""
-    yol_listesi = os.environ.get("PATH")
-    if yol_listesi is None:
-        yol_listesi = os.defpath
+    yol_listesi = os.environ.get("PATH", os.defpath)
     try:
         burasi = os.path.normcase(os.path.realpath(os.getcwd()))
     except (OSError, ValueError):
@@ -83,9 +81,9 @@ def yoldan_bul(ad):
         if not any(ad.lower().endswith(u.lower()) for u in uzantilar):
             adlar = [ad + u for u in uzantilar]
     for girdi in yol_listesi.split(os.pathsep):
-        girdi = girdi.strip().strip('"')
-        if not girdi or not os.path.isabs(girdi) or (os.name == "nt" and not os.path.splitdrive(girdi)[0]):
+        if not mutlak_girdi(girdi):
             continue
+        girdi = girdi.strip().strip('"')
         try:
             if burasi is not None and os.path.normcase(os.path.realpath(girdi)) == burasi:
                 continue
@@ -98,34 +96,38 @@ def yoldan_bul(ad):
     return None
 
 
-def node_bak(rapor):
-    ikili = yoldan_bul("node")
+def arac_surumu(ad):
+    ikili = yoldan_bul(ad)
     if not ikili:
-        rapor.append({"ad": "node", "durum": "yok", "zorunlu": True, "ayrinti": f"Node.js {MIN_NODE}+ bulunamadı",
-                      "ipucu": NODE_IPUCU.get(platform.system(), "Node.js kur")})
-        return
+        return None, None
     kod, cikti = calistir([ikili, "--version"])
-    surum = ilk_satir(cikti)
+    return kod, ilk_satir(cikti)
+
+
+def _ekle(rapor, ad, durum, ayrinti, ipucu, *, zorunlu=True, **ek):
+    rapor.append({"ad": ad, "durum": durum, "zorunlu": zorunlu, "ayrinti": ayrinti, "ipucu": ipucu, **ek})
+
+
+def node_bak(rapor):
+    kod, surum = arac_surumu("node")
+    if surum is None:
+        _ekle(rapor, "node", "yok", f"Node.js {MIN_NODE}+ bulunamadı", NODE_IPUCU.get(platform.system(), "Node.js kur"))
+        return
     eslesme = re.match(r"v(\d+)\.", surum)
     ana = int(eslesme.group(1)) if eslesme else 0
     tamam = kod == 0 and ana >= MIN_NODE
-    rapor.append({"ad": "node", "durum": "tamam" if tamam else "eski", "zorunlu": True,
-                  "ayrinti": surum or "sürüm okunamadı",
-                  "ipucu": "" if tamam else f"Node.js {MIN_NODE}+ gerekli. {NODE_IPUCU.get(platform.system(), '')}".strip()})
+    _ekle(rapor, "node", "tamam" if tamam else "eski", surum or "sürüm okunamadı",
+          "" if tamam else f"Node.js {MIN_NODE}+ gerekli. {NODE_IPUCU.get(platform.system(), '')}".strip())
 
 
 def npm_bak(rapor):
-    ikili = yoldan_bul("npm")
-    if not ikili:
-        rapor.append({"ad": "npm", "durum": "yok", "zorunlu": True, "ayrinti": "bulunamadı",
-                      "ipucu": "npm Node.js ile gelir; Node.js kurulumunu tamamla."})
+    kod, surum = arac_surumu("npm")
+    if surum is None:
+        _ekle(rapor, "npm", "yok", "bulunamadı", "npm Node.js ile gelir; Node.js kurulumunu tamamla.")
         return
-    kod, cikti = calistir([ikili, "--version"])
-    surum = ilk_satir(cikti)
     tamam = kod == 0 and bool(surum)
-    rapor.append({"ad": "npm", "durum": "tamam" if tamam else "hata", "zorunlu": True,
-                  "ayrinti": surum if tamam else f"komut çalışmadı (çıkış {kod})",
-                  "ipucu": "" if tamam else "npm var ama yanıt vermiyor; Node.js kurulumunu onar."})
+    _ekle(rapor, "npm", "tamam" if tamam else "hata", surum if tamam else f"komut çalışmadı (çıkış {kod})",
+          "" if tamam else "npm var ama yanıt vermiyor; Node.js kurulumunu onar.")
 
 
 def tarayici_adaylari():
@@ -158,15 +160,12 @@ def tarayici_adaylari():
 def tarayici_bak(rapor):
     bulunan = [(ad, yol, kanal) for ad, yol, kanal in tarayici_adaylari() if yol.is_file()]
     if not bulunan:
-        rapor.append({"ad": "tarayici", "durum": "yok", "zorunlu": True,
-                      "ayrinti": "Chrome, Edge ya da Chromium bulunamadı", "ipucu": TARAYICI_IPUCU})
+        _ekle(rapor, "tarayici", "yok", "Chrome, Edge ya da Chromium bulunamadı", TARAYICI_IPUCU)
         return
     kanalli = [b for b in bulunan if b[2]]
     ad, yol, kanal = (kanalli or bulunan)[0]
-    ayrinti = f"{ad}: {yol}"
     ipucu = "" if kanal else f"bak.mjs'e --tarayici \"{yol}\" ver (Chromium'un playwright kanalı yok)."
-    rapor.append({"ad": "tarayici", "durum": "tamam", "zorunlu": True, "ayrinti": ayrinti, "ipucu": ipucu,
-                  "kanal": kanal, "yol": str(yol)})
+    _ekle(rapor, "tarayici", "tamam", f"{ad}: {yol}", ipucu, kanal=kanal, yol=str(yol))
 
 
 def node_modules_klasorleri(proje):
@@ -236,12 +235,12 @@ def paket_bak(rapor, proje, ad):
         disarida = disaridaki_kopya(proje, ad)
         if disarida:
             ayrinti += f"; proje dışında bulunan kopya kullanılmaz: {disarida}"
-        rapor.append({"ad": ad, "durum": "yok", "zorunlu": True, "ayrinti": ayrinti, "ipucu": ipucu})
+        _ekle(rapor, ad, "yok", ayrinti, ipucu)
         return
-    durum, ipucu = "tamam", ""
+    ipucu = ""
     if ad == "three" and not surum.startswith(THREE_HEDEF):
         ipucu = f"Paket r187 ({THREE_HEDEF}.x) ile yazıldı; API farkında node_modules/three kaynağına bak."
-    rapor.append({"ad": ad, "durum": durum, "zorunlu": True, "ayrinti": f"{surum} ({yer})", "ipucu": ipucu})
+    _ekle(rapor, ad, "tamam", f"{surum} ({yer})", ipucu)
 
 
 def ffmpeg_bak(rapor):
@@ -260,9 +259,9 @@ def ffmpeg_bak(rapor):
         var = any(p.name.startswith("ffmpeg") for p in kok.iterdir())
     except OSError:
         var = False
-    rapor.append({"ad": "kayit (ffmpeg)", "durum": "tamam" if var else "yok", "zorunlu": False,
-                  "ayrinti": str(kok) if var else "playwright ffmpeg'i bulunamadı; kareler yine alınır",
-                  "ipucu": "" if var else "Kayıt istersen: npx playwright-core install ffmpeg  (indirme yapar, önce sor)"})
+    _ekle(rapor, "kayit (ffmpeg)", "tamam" if var else "yok",
+          str(kok) if var else "playwright ffmpeg'i bulunamadı; kareler yine alınır",
+          "" if var else "Kayıt istersen: npx playwright-core install ffmpeg  (indirme yapar, önce sor)", zorunlu=False)
 
 
 def ozetle(rapor):
