@@ -71,7 +71,16 @@ def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False)
                 if not re.fullmatch('[0-9a-f]{16}',ident) or p['kind'] not in labels:continue
                 # Reading every note once takes most of this. The hook itself ends after 5 seconds.
                 if time.monotonic()-start>2.5:return ''
-                if ident in reviewed and check.inspect(ident,p,snap)['reason']!='fresh':continue
+                if ident in reviewed:
+                    reason=check.inspect(ident,p,snap)['reason']
+                    # Match the blocked section of the review page. A past review
+                    # cannot cover a source that is no longer verifiable.
+                    if reason in ('source','refusal','overflow'):
+                        if notify_review or greeting:
+                            reviewed.discard(ident)
+                            blocked.append(ident)
+                        continue
+                    if reason!='fresh':continue
                 if not check(p,snap):
                     if notify_review or greeting:blocked.append(ident)
                     continue
