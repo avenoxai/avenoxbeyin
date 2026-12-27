@@ -137,10 +137,12 @@ def score(question, records, private):
     def flat(text):
         return re.sub(r"\s+", " ", str(text))
     got = [r["id"] for r in records]
-    right, old = set(question.get("gold", [])) | set(question.get("also", [])), set(question.get("outdated", []))
-    first = next((i for i, key in enumerate(got) if key in right), None)
+    gold, old = set(question.get("gold", [])), set(question.get("outdated", []))
+    right = gold | set(question.get("also", []))
+    first, best = (next((i for i, key in enumerate(got) if key in good), None) for good in (right, gold))
     text = [flat(r.get("title", "")) + " " + flat(r.get("text", "")) for r in records if r["id"] not in old]
-    return dict(id=question["id"], kind=question["kind"], needs=bool(question.get("gold")), got=got, first=first == 0,
+    return dict(id=question["id"], kind=question["kind"], needs=bool(gold), got=got, first=first == 0,
+                gold_first=best == 0, gold_three=best is not None and best < 3,
                 three=first is not None and first < 3, useless=bool(got) and first is None, silent=not got,
                 answer=any(flat(a) in t for a in question.get("answer", []) for t in text),
                 outdated=any(key in old for key in (got if first is None else got[:first])),
@@ -156,6 +158,7 @@ def report(rows, title, detail):
     chars = statistics.mean(r["chars"] for r in rows)
     print(f"{title}: {len(need)} questions need a note, {len(none)} need none")
     print(f"  right note first {share(need, 'first')}, in the first three {share(need, 'three')}, answer in the text sent {share(need, 'answer')}")
+    print(f"  the answering note itself first {share(need, 'gold_first')}, in the first three {share(need, 'gold_three')}")
     print(f"  only useless notes {share(need, 'useless')}, silent {share(need, 'silent')}, outdated note above the right one {share(need, 'outdated')}")
     if none:
         print(f"  none needed: a useless note {share(none, 'useless')}, right silence {share(none, 'silent')}")
