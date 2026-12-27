@@ -1,33 +1,29 @@
-"""Windows capture completion: pure policies, real subprocess pipes, and in-memory COM/GPU models."""
+"""From the shortcut to a saved card: chosen sources, the window readers, popup pipe, Escape, `yakala ekle`.
+
+Real files and subprocess pipes; the clipboard, Win32, COM and the GPU are small models.
+"""
 import contextlib
 import ctypes as C
 import io
 import json
 import os
 from pathlib import Path
+import re
 import struct
-import subprocess
 import sys
 import tempfile
 import threading
 import time
 import types
 import unittest
-import uuid
 from unittest.mock import Mock, patch
+import uuid
+import zlib
 
-ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / 'template/.claude/scripts'
-sys.path.insert(0, str(SCRIPTS))
-import beyin_v3_yakala as y
-
-
-def windows_os():
-    return types.SimpleNamespace(**{**vars(os), 'name': 'nt'})
+from v3_yakala_ajan_test import simulated, yakala as y
 
 
 def png(width=2, height=2):
-    import zlib
     head = struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)
     body = zlib.compress((b'\0' + b'\x11\x22\x33' * width) * height)
     return y.PNG_MAGIC + y._png_chunk(b'IHDR', head) + y._png_chunk(b'IDAT', body) + y._png_chunk(b'IEND', b'')
@@ -42,14 +38,35 @@ def wait_for(check, seconds=3):
     return bool(check())
 
 
+def chosen_keys(sources):
+    return [source['key'] for source in sources if source['on']]
+
+
+def source(sources, key):
+    return next(item for item in sources if item['key'] == key)
+
+
 class WindowsPolicyTest(unittest.TestCase):
+    SHOT = dict(path='window.png', width=2, height=2, method='WGC')
+
+    def collect(self, context=None, clip=None, fresh=False, enriched=None, shot=None):
+        """One reading of the window and clipboard; `enriched` is what the window reader found."""
+        with patch.object(y, '_windows_clipboard', return_value=clip or {}), \
+                patch.object(y, 'clipboard_fresh', return_value=fresh), \
+                patch.object(y, 'clipboard_image', return_value=None), \
+                patch.object(y, 'windows_enrich', side_effect=lambda ctx, cancel=None: enriched or ctx), \
+                patch.object(y, 'window_image', return_value=shot) as image:
+            result = y._collect_windows(context or {}, '/unused', '/unused')
+        image.assert_called_once_with(result['context'] if enriched is None else enriched, cancel=None)
+        return result
+
     def test_screenshot_only_does_not_consume_copied_files(self):
         sources = y.windows_sources({'url': 'https://example.org/', 'dosyalar': ['copied.txt'],
                                      'dosyalar_pano': True}, '', True, shot={'path': 'window.png'})
-        for source in sources:
-            source['on'] = source['key'] == 'w'
-        self.assertFalse(any(source['clipboard'] for source in sources if source['on']))
-        self.assertTrue(next(source for source in sources if source['key'] == '1')['clipboard'])
+        for item in sources:
+            item['on'] = item['key'] == 'w'
+        self.assertFalse(source(sources, 'w')['clipboard'])
+        self.assertTrue(source(sources, '1')['clipboard'])
         self.assertEqual(y._source_arguments(sources)['files'], ['window.png'])
 
     def test_hovered_link_is_the_default_and_the_page_stays_selectable(self):
@@ -58,8 +75,7 @@ class WindowsPolicyTest(unittest.TestCase):
         sources = y.windows_sources(context, '', False)
         chosen = y._source_arguments(sources)
         self.assertEqual((chosen['url'], chosen['title']), ('https://www.youtube.com/watch?v=RgvsbigEylQ', 'Fragman'))
-        page = next(source for source in sources if source['key'] == 's')
-        y._source_toggle(sources, page)
+        y._source_toggle(sources, source(sources, 's'))
         self.assertEqual(y._source_arguments(sources)['extra_urls'], ['https://www.youtube.com/'])
         y._source_toggle(sources, sources[0])
         self.assertEqual(y._source_arguments(sources)['url'], 'https://www.youtube.com/')
@@ -67,37 +83,39 @@ class WindowsPolicyTest(unittest.TestCase):
     def test_copied_page_link_marks_the_page_source_and_the_hovered_link_stays_default(self):
         context = {'url': 'https://example.org/page', 'url_imlec': 'https://example.org/hover'}
         sources = y.windows_sources(context, 'https://example.org/page', True)
-        self.assertEqual(len([source for source in sources if source['kind'] == 'url']), 2)  # no duplicate row
-        chosen = [source for source in sources if source['on']]
-        self.assertEqual([(source['key'], source['clipboard']) for source in chosen], [('i', False)])
-        page = next(source for source in sources if source['key'] == 's')
-        self.assertTrue(page['clipboard'])  # choosing it consumes the clipboard, the hovered link never does
+        self.assertEqual([item['kind'] for item in sources].count('url'), 2)  # no duplicate row
+        self.assertEqual(chosen_keys(sources), ['i'])
+        self.assertFalse(source(sources, 'i')['clipboard'])
+        self.assertTrue(source(sources, 's')['clipboard'])  # only choosing the page consumes the clipboard
 
-    def test_hovered_link_alone_is_a_link_and_no_window_picture_is_preselected(self):
-        shot = dict(path='window.png', width=2, height=2, method='WGC')
-        sources = y.windows_sources({'url_imlec': 'https://example.org/hover'}, '', False, shot=shot)
-        self.assertEqual([source['key'] for source in sources if source['on']], ['i'])
-        with patch.object(y, '_windows_clipboard', return_value={}), \
-                patch.object(y, 'clipboard_fresh', return_value=False), \
-                patch.object(y, 'clipboard_image', return_value=None), \
-                patch.object(y, 'windows_enrich', return_value={'url_imlec': 'https://example.org/hover'}), \
-                patch.object(y, 'window_image', return_value=shot) as image:
-            y._collect_windows({}, '/unused', '/unused')
-        image.assert_called_once_with({'url_imlec': 'https://example.org/hover'}, cancel=None)
+    def test_a_window_picture_is_offered_but_never_selected_unasked(self):
+        hover, page = {'url_imlec': 'https://example.org/hover'}, {'url': 'https://example.org/page'}
+        for found, keys in ((hover, ['i']), (page, ['s'])):
+            with self.subTest(found=found):
+                result = self.collect(enriched=found, shot=self.SHOT)
+                self.assertIs(result['shot'], self.SHOT)
+                self.assertEqual(chosen_keys(result['sources']), keys)
+                self.assertFalse(source(result['sources'], 'w')['on'])
+        self.assertEqual(y._source_arguments(result['sources'])['url'], 'https://example.org/page')
+        image = dict(path='clip.png', width=2, height=2, on=True)
+        sources = y.windows_sources({}, 'old text', False, image, self.SHOT)
+        self.assertEqual(chosen_keys(sources), [])
+        y._source_toggle(sources, source(sources, 'w'))
+        self.assertEqual(y._source_arguments(sources)['files'], ['window.png'])
 
-    def test_a_window_switch_drops_the_hovered_link_too(self):
+    def test_a_window_switch_drops_the_page_and_the_hovered_link(self):
         context = {'hwnd': 42, 'uygulama': 'chrome', 'pencere': 'Old - Google Chrome', 'imlec': [10, 20]}
         with patch.object(y, '_win_foreground', side_effect=[42, 0]), \
-                patch.object(y, 'windows_browser_url', return_value=None), \
+                patch.object(y, 'windows_browser_url', return_value='https://example.org/wrong'), \
                 patch.object(y, 'windows_hovered_link', return_value=('https://example.org/hover', 'Video')) as hover:
             result = y.windows_enrich(context)
-        self.assertNotIn('url_imlec', result)
-        self.assertNotIn('baslik_imlec', result)
+        for field in ('url', 'baslik', 'url_imlec', 'baslik_imlec'):
+            self.assertNotIn(field, result)
         self.assertEqual(hover.call_args.args[2], [10, 20])  # the key press position, not the pointer now
 
     def test_hovered_link_reader_needs_a_chromium_window_and_a_web_link(self):
-        self.assertEqual(y.windows_hovered_link(42, 'notepad'), (None, None))
-        for returned, expected in (({'value': 'https://example.org/a', 'name': ' Bir\nvideo '}, ('https://example.org/a', 'Bir video')),
+        for returned, expected in (({'value': 'https://example.org/a', 'name': ' Bir\nvideo '},
+                                    ('https://example.org/a', 'Bir video')),
                                    ({'value': 'javascript:void(0)'}, (None, None)), ({}, (None, None))):
             with patch.object(y, '_windows_read', return_value=returned):
                 self.assertEqual(y.windows_hovered_link(42, 'chrome'), expected)
@@ -105,69 +123,56 @@ class WindowsPolicyTest(unittest.TestCase):
             y.windows_hovered_link(42, 'chrome', (5, -7))
         self.assertEqual(read.call_args.args[1], {'hwnd': 42, 'at': [5, -7]})
         with patch.object(y, '_windows_read') as read:
-            y.windows_hovered_link(42, 'notepad')
+            self.assertEqual(y.windows_hovered_link(42, 'notepad'), (None, None))
         read.assert_not_called()  # the isolated reader is never started outside a Chromium browser
 
-    def test_domain_boundary_and_nonstandard_port_are_not_aliases(self):
-        page = 'https://youtube.com/watch?v=abcdefghijk'
-        for other in ('https://notyoutube.com/watch?v=abcdefghijk', 'https://youtube.com.evil.org/watch?v=abcdefghijk',
-                      'https://youtube.com:8443/watch?v=abcdefghijk'):
-            self.assertNotEqual(y.canonical(page), y.canonical(other))
-        self.assertEqual(y.canonical(page), y.canonical('https://music.youtube.com/watch?v=abcdefghijk'))
-
-    def test_ambiguous_video_query_and_different_general_pages_stay_distinct(self):
-        self.assertNotEqual(y.canonical('https://youtube.com/watch?v=abcdefghijk&v=lmnopqrstuv'), 'youtube:abcdefghijk')
-        distinct = ('https://example.org/x', 'https://example.org:444/x', 'https://example.org/x#/a',
-                    'https://example.org/x#/b', 'https://example.org/y', 'https://example.org/x?q=1')
-        self.assertEqual(len(set(map(y.canonical, distinct))), len(distinct))
-        same = ('http://example.org/x', 'https://www.example.org/x/', 'https://example.org/x#section')
-        self.assertEqual(len(set(map(y.canonical, same))), 1)
-
-    def test_webmail_and_telegram_name_the_open_item_in_the_fragment(self):
-        for page, first, second in (('https://mail.google.com/mail/u/0/', '#inbox/FMfcgzQXKWdJbXqLA', '#inbox/FMfcgzQXKWdJbXqLB'),
-                                    ('https://web.telegram.org/a/', '#-1001', '#-1002'),
-                                    ('https://web.telegram.org/k/', '#@bir', '#@iki')):
-            with self.subTest(page=page):
-                self.assertEqual(len({y.canonical(page + part) for part in ('', first, second)}), 3)
-                self.assertEqual(y.canonical(page + first), y.canonical(page.replace('https:', 'http:') + first))
-
-    def test_ipv6_hosts_with_ports_stay_distinct(self):
-        self.assertNotEqual(y.canonical('https://[2001:4860:4860::8888]:8443/x'),
-                            y.canonical('https://[2001:4860:4860::8888:8443]/x'))
+    def test_one_address_has_one_name_and_different_pages_stay_distinct(self):
+        video, mail = 'https://youtube.com/watch?v=abcdefghijk', 'https://mail.google.com/mail/u/0/'
+        telegram = 'https://web.telegram.org/'
+        for pages in (
+                (video, 'https://notyoutube.com/watch?v=abcdefghijk',
+                 'https://youtube.com.evil.org/watch?v=abcdefghijk', 'https://youtube.com:8443/watch?v=abcdefghijk',
+                 video + '&v=lmnopqrstuv'),  # two videos named: neither is the page
+                ('https://example.org/x', 'https://example.org:444/x', 'https://example.org/x#/a',
+                 'https://example.org/x#/b', 'https://example.org/y', 'https://example.org/x?q=1'),
+                # Webmail and Telegram name the open item in the fragment.
+                (mail, mail + '#inbox/FMfcgzQXKWdJbXqLA', mail + '#inbox/FMfcgzQXKWdJbXqLB'),
+                (telegram + 'a/', telegram + 'a/#-1001', telegram + 'a/#-1002'),
+                (telegram + 'k/', telegram + 'k/#@bir', telegram + 'k/#@iki'),
+                ('https://[2001:4860:4860::8888]:8443/x', 'https://[2001:4860:4860::8888:8443]/x')):
+            with self.subTest(distinct=pages):
+                self.assertEqual(len(set(map(y.canonical, pages))), len(pages))
+        for pages in (
+                (video, 'https://music.youtube.com/watch?v=abcdefghijk'),
+                ('http://example.org/x', 'https://www.example.org/x/', 'https://example.org/x#section'),
+                *((page, page.replace('https:', 'http:')) for page in (
+                    mail + '#inbox/FMfcgzQXKWdJbXqLA', telegram + 'a/#-1001', telegram + 'k/#@bir'))):
+            with self.subTest(same=pages):
+                self.assertEqual(len(set(map(y.canonical, pages))), 1)
+        for system in ('nt', 'posix'):
+            with self.subTest(system=system), simulated(system):
+                self.assertEqual(y.canonical('https://www.example.org/x/'), 'example.org/x')
+                self.assertEqual(y.canonical('https://x.com/b/status/42?s=20'), 'x:42')
 
     def test_windows_link_with_an_attached_picture_stays_a_private_link_card(self):
         with tempfile.TemporaryDirectory() as tmp:
             vault, picture = Path(tmp) / 'vault', Path(tmp) / 'shot.png'
             vault.mkdir()
             picture.write_bytes(png())
-            with patch.object(y, 'os', windows_os()):
+            with simulated('nt'):
                 saved = y.capture(vault, url='https://www.youtube.com/watch?v=abcdefghijk', files=[picture])
             card = y.find_card(vault, saved['id'])
             self.assertEqual((card['meta']['kaynak_turu'], card['meta']['visibility']), ('youtube', 'private'))
 
-    def test_canonical_is_the_same_on_every_system(self):
-        for name in ('nt', 'posix'):
-            with patch.object(y, 'os', types.SimpleNamespace(**{**vars(os), 'name': name})):
-                self.assertEqual(y.canonical('https://www.example.org/x/'), 'example.org/x')
-                self.assertEqual(y.canonical('https://x.com/b/status/42?s=20'), 'x:42')
-
-    def test_window_image_is_offered_but_never_selected_unasked(self):
-        shot = dict(path='window.png', width=2, height=2, method='WGC')
-        image = dict(path='clip.png', width=2, height=2, on=True)
-        sources = y.windows_sources({}, 'old text', False, image, shot)
-        self.assertEqual([s['key'] for s in sources if s['on']], [])
-        self.assertIn('w', [s['key'] for s in sources])
-        y._source_toggle(sources, next(s for s in sources if s['key'] == 'w'))
-        self.assertEqual(y._source_arguments(sources)['files'], ['window.png'])
-
     def test_browser_link_wins_over_a_fresh_clipboard_which_stays_one_key_away(self):
         sources = y.windows_sources({'url': 'https://example.org/page'}, 'https://example.org/copy', True)
-        selected = [s for s in sources if s['on']]
-        self.assertEqual([(s['key'], s['clipboard']) for s in selected], [('s', False)])
-        y._source_toggle(sources, next(s for s in sources if s['key'] == 'p'))
-        self.assertEqual([(s['key'], s['clipboard']) for s in sources if s['on']], [('s', False), ('p', True)])
+        self.assertEqual(chosen_keys(sources), ['s'])
+        self.assertFalse(source(sources, 's')['clipboard'])
+        y._source_toggle(sources, source(sources, 'p'))
+        self.assertEqual(chosen_keys(sources), ['s', 'p'])
+        self.assertTrue(source(sources, 'p')['clipboard'])
         without_link = y.windows_sources({}, 'https://example.org/copy', True)
-        self.assertEqual([s['key'] for s in without_link if s['on']], ['p'])  # no browser link: fresh clipboard leads
+        self.assertEqual(chosen_keys(without_link), ['p'])  # no browser link: fresh clipboard leads
 
     def test_same_page_and_copied_link_have_one_selected_source(self):
         sources = y.windows_sources({'url': 'https://example.org/'}, 'https://example.org/', True)
@@ -188,33 +193,8 @@ class WindowsPolicyTest(unittest.TestCase):
             self.assertFalse(y.clipboard_fresh(tmp, 0, state, 10, 'first'))
 
     def test_source_change_after_hotkey_never_selects_new_clipboard(self):
-        with patch.object(y, '_windows_clipboard', return_value={'text': 'later', 'sequence': 12}), \
-                patch.object(y, 'clipboard_fresh', return_value=True), \
-                patch.object(y, 'clipboard_image', return_value=None), \
-                patch.object(y, 'windows_enrich', side_effect=lambda ctx, cancel=None: ctx), \
-                patch.object(y, 'window_image', return_value=None):
-            got = y._collect_windows({'pano_sira': 11}, '/unused', '/unused')
-        self.assertFalse(any(s['on'] for s in got['sources']))
-
-    def test_verified_page_also_offers_an_unselected_screenshot(self):
-        shot = dict(path='window.png', width=2, height=2)
-        with patch.object(y, '_windows_clipboard', return_value={}), \
-                patch.object(y, 'clipboard_fresh', return_value=False), \
-                patch.object(y, 'clipboard_image', return_value=None), \
-                patch.object(y, 'windows_enrich', return_value={'url': 'https://example.org/page'}), \
-                patch.object(y, 'window_image', return_value=shot) as image:
-            result = y._collect_windows({}, '/unused', '/unused')
-        image.assert_called_once_with({'url': 'https://example.org/page'}, cancel=None)
-        self.assertIs(result['shot'], shot)
-        self.assertFalse(next(s for s in result['sources'] if s['key'] == 'w')['on'])
-        self.assertEqual(y._source_arguments(result['sources'])['url'], 'https://example.org/page')
-
-    def test_url_read_after_a_foreground_switch_is_discarded(self):
-        with patch.object(y, '_win_foreground', side_effect=[42, 0]), \
-                patch.object(y, 'windows_browser_url', return_value='https://example.org/wrong'):
-            result = y.windows_enrich({'hwnd': 42, 'uygulama': 'chrome', 'pencere': 'Old - Google Chrome'})
-        self.assertNotIn('url', result)
-        self.assertNotIn('baslik', result)
+        got = self.collect({'pano_sira': 11}, {'text': 'later', 'sequence': 12}, fresh=True)
+        self.assertEqual(chosen_keys(got['sources']), [])
 
     def test_failed_source_acquisition_removes_owned_image(self):
         image = {'folder': 'private'}
@@ -226,64 +206,43 @@ class WindowsPolicyTest(unittest.TestCase):
                 y._collect_windows({}, '/unused', '/unused')
         self.assertIn(((image,), {}), [(c.args, c.kwargs) for c in done.call_args_list])
 
-    def test_windows_collect_clipboard_files_leads_without_browser_link(self):
-        with patch.object(y, '_windows_clipboard', return_value={'dosyalar': ['C:/test/sample.pdf'], 'sequence': 12}), \
-                patch.object(y, 'clipboard_fresh', return_value=True), \
-                patch.object(y, 'clipboard_image', return_value=None), \
-                patch.object(y, 'windows_enrich', side_effect=lambda ctx, cancel=None: ctx), \
-                patch.object(y, 'window_image', return_value=None):
-            result = y._collect_windows({'pano_sira': 12}, '/unused', '/unused')
-        self.assertEqual(result['context'].get('dosyalar'), ['C:/test/sample.pdf'])
-        self.assertTrue(result['context'].get('dosyalar_pano'))
-        file_source = next(s for s in result['sources'] if s['kind'] == 'file')
-        self.assertTrue(file_source['on'])
-        self.assertTrue(file_source['clipboard'])
-        self.assertEqual(y._source_arguments(result['sources'])['files'], ['C:/test/sample.pdf'])
-
-    def test_windows_collect_clipboard_files_unselected_when_browser_page_leads(self):
-        with patch.object(y, '_windows_clipboard', return_value={'dosyalar': ['C:/test/sample.pdf'], 'sequence': 12}), \
-                patch.object(y, 'clipboard_fresh', return_value=True), \
-                patch.object(y, 'clipboard_image', return_value=None), \
-                patch.object(y, 'windows_enrich', return_value={'url': 'https://example.org/page'}), \
-                patch.object(y, 'window_image', return_value=None):
-            result = y._collect_windows({'pano_sira': 12}, '/unused', '/unused')
-        self.assertEqual(result['context'].get('dosyalar'), ['C:/test/sample.pdf'])
-        page_source = next(s for s in result['sources'] if s['kind'] == 'url')
-        file_source = next(s for s in result['sources'] if s['kind'] == 'file')
-        self.assertTrue(page_source['on'])
-        self.assertFalse(file_source['on'])
-        self.assertTrue(file_source['clipboard'])
-        self.assertEqual(y._source_arguments(result['sources'])['url'], 'https://example.org/page')
-        self.assertEqual(y._source_arguments(result['sources'])['files'], [])
+    def test_copied_files_lead_only_without_a_browser_page(self):
+        clip = {'dosyalar': ['C:/test/sample.pdf'], 'sequence': 12}
+        page = {'url': 'https://example.org/page'}
+        for enriched, url, files in ((None, None, ['C:/test/sample.pdf']), (page, page['url'], [])):
+            with self.subTest(page=url):
+                result = self.collect({'pano_sira': 12}, clip, fresh=True, enriched=enriched)
+                self.assertEqual(result['context'].get('dosyalar'), ['C:/test/sample.pdf'])
+                self.assertTrue(result['context'].get('dosyalar_pano'))
+                copied = next(item for item in result['sources'] if item['kind'] == 'file')
+                self.assertEqual((copied['on'], copied['clipboard']), (not url, True))
+                chosen = y._source_arguments(result['sources'])
+                self.assertEqual((chosen.get('url'), chosen['files']), (url, files))
 
 
 class CommitAndFilesTest(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.vault = Path(self.temp.name) / 'Örnek Beyin'
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.vault, self.state = self.root / 'Örnek Beyin', self.root / 'state'
         self.vault.mkdir()
-        self.state = Path(self.temp.name) / 'state'
-        self.system = patch.object(y, 'os', windows_os())
-        self.system.start()
-        self.addCleanup(self.system.stop)
+        self.source = self.root / 'a.txt'
+        self.source.write_text('private', encoding='utf-8')
+        self.enterContext(simulated('nt'))
+
+    def capture(self, letter, **options):
+        return y.capture(self.vault, state=self.state, capture_id=letter * 32, **options)
 
     def test_extra_urls_survive_the_commit_lock_and_a_replay_is_still_idempotent(self):
-        saved = y.capture(self.vault, url='https://example.org/page', extra_urls=['https://example.org/quote'],
-                          state=self.state, capture_id='a' * 32)
-        replay = y.capture(self.vault, url='https://example.org/page', extra_urls=['https://example.org/other'],
-                           state=self.state, capture_id='a' * 32)
+        saved = self.capture('a', url='https://example.org/page', extra_urls=['https://example.org/quote'])
+        replay = self.capture('a', url='https://example.org/page', extra_urls=['https://example.org/other'])
         self.assertEqual(replay['status'], 'ayni_yakalama')
         self.assertEqual(y.find_card(self.vault, saved['id'], self.state)['meta']['ek_urller'],
                          ['https://example.org/quote'])
 
     def test_same_id_after_a_success_never_appends_or_copies_twice(self):
-        file = self.vault / 'source.txt'
-        file.write_text('private', encoding='utf-8')
-        first = y.capture(self.vault, url='https://example.org/x', files=[file], why='one',
-                          state=self.state, capture_id='a' * 32)
-        second = y.capture(self.vault, url='https://example.org/x', files=[file], why='two',
-                           state=self.state, capture_id='a' * 32)
+        page = 'https://example.org/x'
+        first = self.capture('a', url=page, files=[self.source], why='one')
+        second = self.capture('a', url=page, files=[self.source], why='two')
         self.assertEqual(first['id'], second['id'])
         cards = y.cards(self.vault, self.state)
         self.assertEqual(len(cards), 1)
@@ -292,23 +251,23 @@ class CommitAndFilesTest(unittest.TestCase):
         self.assertEqual(y._capture_ids(cards[0]['meta']), ['a' * 32])
         attached = [p for p in (cards[0]['path'].parent / 'dosyalar').iterdir() if not p.name.startswith('.')]
         self.assertEqual(len(attached), 1)
-        y.capture(self.vault, url='https://example.org/x', why='new capture', state=self.state, capture_id='e' * 32)
-        again = y.capture(self.vault, url='https://example.org/x', why='OLD REPLAY', state=self.state, capture_id='a' * 32)
-        self.assertEqual(again['status'], 'ayni_yakalama')
+        self.capture('e', url=page, why='new capture')
+        self.assertEqual(self.capture('a', url=page, why='OLD REPLAY')['status'], 'ayni_yakalama')
         self.assertNotIn('OLD REPLAY', y.cards(self.vault, self.state)[0]['body'])
 
     def test_two_threads_with_one_id_commit_once(self):
-        barrier, results, errors = threading.Barrier(3), [], []
+        barrier, results, errors = threading.Barrier(2), [], []
+
         def work():
             try:
                 barrier.wait()
-                results.append(y.capture(self.vault, text='one', state=self.state, capture_id='b' * 32))
+                results.append(self.capture('b', text='one'))
             except Exception as exc:
                 errors.append(exc)
+
         threads = [threading.Thread(target=work) for _ in range(2)]
         for t in threads:
             t.start()
-        barrier.wait()
         for t in threads:
             t.join(30)
             self.assertFalse(t.is_alive(), 'a capture is still running')
@@ -316,20 +275,26 @@ class CommitAndFilesTest(unittest.TestCase):
         self.assertEqual(len(results), 2)
         self.assertEqual(len(y.cards(self.vault, self.state)), 1)
 
-    def test_failed_card_replace_preserves_old_and_removes_staging(self):
+    def test_a_failed_replace_keeps_the_old_file_and_removes_staging(self):
         target = self.vault / 'card.md'
         target.write_text('original', encoding='utf-8')
         with patch.object(y.os, 'replace', side_effect=PermissionError('locked')):
-            with self.assertRaises(PermissionError):
-                y.write_card(target, {'private': True}, 'SECRET')
-        self.assertEqual(target.read_text(), 'original')
-        self.assertEqual(sorted(p.name for p in self.vault.iterdir()), ['card.md'])
+            for write in (y.write_card, y._write_raw):
+                arguments = ({'private': True}, 'SECRET') if write is y.write_card else ('SECRET',)
+                with self.subTest(write=write.__name__), self.assertRaises(PermissionError):
+                    write(target, *arguments)
+                self.assertEqual(target.read_text(), 'original')
+                self.assertEqual([path.name for path in self.vault.iterdir()], ['card.md'])
+            y._clipboard_saved(self.vault, 12, self.state, 'session')
+        self.assertEqual(list((self.state / 'yakala').iterdir()), [])
 
     def test_failed_fdopen_closes_descriptor_and_staging(self):
         real, descriptors = os.open, []
+
         def created(*args, **kw):
             descriptors.append(real(*args, **kw))
             return descriptors[-1]
+
         with patch.object(y.os, 'open', side_effect=created), \
                 patch.object(y.os, 'fdopen', side_effect=OSError('fdopen failed')):
             with self.assertRaises(OSError):
@@ -338,55 +303,39 @@ class CommitAndFilesTest(unittest.TestCase):
             os.fstat(descriptors[0])
         self.assertEqual(list(self.vault.iterdir()), [])
 
-    def test_raw_replace_failure_cleans_staging(self):
-        with patch.object(y.os, 'replace', side_effect=PermissionError):
-            with self.assertRaises(PermissionError):
-                y._write_raw(self.vault / 'raw.md', 'SECRET')
-        self.assertEqual(list(self.vault.iterdir()), [])
-
-    def test_clipboard_state_write_failure_leaves_no_staging(self):
-        with patch.object(y.os, 'replace', side_effect=PermissionError):
-            y._clipboard_saved(self.vault, 12, self.state, 'session')
-        self.assertEqual(list((self.state / 'yakala').iterdir()), [])
-
-    def test_failed_commit_removes_new_attachment_but_not_original(self):
-        source = self.vault / 'a.txt'
-        source.write_text('private', encoding='utf-8')
-        with patch.object(y, 'write_card', side_effect=PermissionError):
-            with self.assertRaises(PermissionError):
-                y.capture(self.vault, files=[source], state=self.state, capture_id='c' * 32)
-        self.assertEqual(source.read_text(), 'private')
-        self.assertEqual([p for p in y.inbox(self.vault, self.state).rglob('a.txt')], [])
-
-    def test_failed_file_copy_rolls_back_previous_attachments(self):
-        source = self.vault / 'a.txt'
-        source.write_text('private', encoding='utf-8')
+    def test_failed_commit_or_copy_removes_new_attachments_but_not_the_original(self):
+        with patch.object(y, 'write_card', side_effect=PermissionError), self.assertRaises(PermissionError):
+            self.capture('c', files=[self.source])
         with self.assertRaises(ValueError):
-            y.capture(self.vault, files=[source, self.vault / 'missing'], state=self.state, capture_id='d' * 32)
+            self.capture('d', files=[self.source, self.vault / 'missing'])
+        self.assertEqual(self.source.read_text(), 'private')
         self.assertEqual(list(y.inbox(self.vault, self.state).rglob('a.txt')), [])
 
 
 class ReaderProcessTest(unittest.TestCase):
-    def command(self, body):
-        return [sys.executable, '-c', body]
+    ANSWER = ('import sys,struct,json;sys.stdin.buffer.read();'
+              "h=json.dumps({'value':{'text':'ok'},'blobs':[]}).encode();"
+              "sys.stdout.buffer.write(struct.pack('<I',len(h))+h)")
 
-    def success(self):
-        return self.command("import sys,struct,json;sys.stdin.buffer.read();h=json.dumps({'value':{'text':'ok'},'blobs':[]}).encode();sys.stdout.buffer.write(struct.pack('<I',len(h))+h)")
+    def read(self, body, *limits):
+        return y._process_packet([sys.executable, '-c', body], {}, *limits)
 
     def test_timeout_kills_reader_and_next_read_succeeds(self):
         owners = []
         original = y._OwnedProcess
+
         def start(*a, **k):
             item = original(*a, **k)
             owners.append(item)
             return item
+
         with patch.object(y, '_OwnedProcess', side_effect=start):
             before = time.monotonic()
-            result = y._process_packet(self.command('import time;time.sleep(30)'), {}, 0.3)
+            result = self.read('import time;time.sleep(30)', 0.3)
             self.assertEqual(result.get('error'), 'timeout')
             self.assertLess(time.monotonic() - before, 3)
             self.assertIsNotNone(owners[0].process.poll())
-            self.assertEqual(y._process_packet(self.success(), {}, 3), {'text': 'ok'})
+            self.assertEqual(self.read(self.ANSWER, 3), {'text': 'ok'})
         self.assertEqual(len(owners), 2)
 
     def test_cancel_kills_reader(self):
@@ -394,7 +343,7 @@ class ReaderProcessTest(unittest.TestCase):
         timer = threading.Timer(0.2, event.set)
         timer.start()
         try:
-            result = y._process_packet(self.command('import time;time.sleep(30)'), {}, 10, event)
+            result = self.read('import time;time.sleep(30)', 10, event)
         finally:
             timer.join()
         self.assertEqual(result.get('error'), 'cancelled')
@@ -403,12 +352,12 @@ class ReaderProcessTest(unittest.TestCase):
         event = threading.Event()
         event.set()
         with patch.object(y, '_OwnedProcess') as spawn:
-            y._process_packet(self.success(), {}, 3, event)
+            self.read(self.ANSWER, 3, event)
         spawn.assert_not_called()
 
     def test_malformed_child_reply_and_child_crash_are_not_content(self):
-        self.assertEqual(y._process_packet(self.command("print('not a packet')"), {}, 3), {})
-        self.assertEqual(y._process_packet(self.command('raise SystemExit(4)'), {}, 3)['error'], 'reader-exit')
+        self.assertEqual(self.read("print('not a packet')", 3), {})
+        self.assertEqual(self.read('raise SystemExit(4)', 3)['error'], 'reader-exit')
 
     def test_packet_roundtrip_and_boundaries(self):
         value = dict(text='Türkçe', png=b'PNG', dib=b'DIB')
@@ -430,59 +379,36 @@ class ReaderProcessTest(unittest.TestCase):
             self.assertEqual(y._parse_read_packet(packet), {})
 
     def test_private_endpoint_never_needs_a_vault(self):
-        # Linux rejects native requests, but the private protocol is still the only output.
-        if os.name == 'nt':
-            request = {'hwnd': 0}
-        else:
-            request = {}
-        proc = subprocess.run([sys.executable, str(SCRIPTS / 'beyin_v3_yakala.py'), '_win-read', 'wgc'],
-                              input=json.dumps(request).encode(), capture_output=True, timeout=5)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(y._parse_read_packet(proc.stdout).get('error'), 'ValueError')
+        # The real reader process. Linux rejects native requests, but still answers in the private protocol.
+        answer = y._windows_read('wgc', {'hwnd': 0} if os.name == 'nt' else {}, 5)
+        self.assertEqual(answer.get('error'), 'ValueError')
 
 
 class ImageBackendTest(unittest.TestCase):
-    def setUp(self):
-        self.context = {'schema': 2, 'hwnd': 42}
-        self.valid = dict(png=png(), width=2, height=2)
+    def image(self, *answers, foreground=(42, 42, 42, 42)):
+        """The window picture after these reader answers, and the readers that were asked."""
+        with patch.object(y, '_win_foreground', side_effect=foreground), \
+                patch.object(y, '_windows_read', side_effect=answers) as read:
+            image = y.window_image({'schema': 2, 'hwnd': 42})
+        if image:
+            self.addCleanup(y._image_done, image)
+        return image, [call.args[0] for call in read.call_args_list]
 
-    def test_wgc_success_skips_printwindow_and_labels_source(self):
-        with patch.object(y, '_win_foreground', return_value=42), patch.object(y, '_windows_read', return_value=self.valid) as read:
-            image = y.window_image(self.context)
-        self.addCleanup(y._image_done, image)
-        self.assertEqual(image['method'], 'WGC')
-        self.assertEqual([c.args[0] for c in read.call_args_list], ['wgc'])
-
-    def test_wgc_failure_falls_back_only_to_printwindow(self):
-        for failure in ({}, {'error': 'timeout'}, {'png': b'broken', 'width': 2, 'height': 2}):
-            with patch.object(y, '_win_foreground', return_value=42), \
-                    patch.object(y, '_windows_read', side_effect=[failure, self.valid]) as read:
-                image = y.window_image(self.context)
-            self.assertEqual(image['method'], 'PrintWindow')
-            self.assertEqual([c.args[0] for c in read.call_args_list], ['wgc', 'printwindow'])
-            y._image_done(image)
-
-    def test_both_backends_fail_without_desktop_fallback(self):
-        with patch.object(y, '_win_foreground', return_value=42), patch.object(y, '_windows_read', return_value={}) as read:
-            self.assertIsNone(y.window_image(self.context))
-        self.assertEqual([c.args[0] for c in read.call_args_list], ['wgc', 'printwindow'])
-
-    def test_switch_after_frame_discards_it(self):
-        with patch.object(y, '_win_foreground', side_effect=[42, 42, 0]), \
-                patch.object(y, '_windows_read', return_value=self.valid), patch.object(y.tempfile, 'mkdtemp') as folder:
-            self.assertIsNone(y.window_image(self.context))
+    def test_wgc_leads_printwindow_is_the_only_fallback_and_a_switched_window_gives_nothing(self):
+        valid = dict(png=png(), width=2, height=2)
+        both = ['wgc', 'printwindow']
+        for answers, method, asked in (
+                ([valid], 'WGC', ['wgc']),
+                ([{}, valid], 'PrintWindow', both),
+                ([{'error': 'timeout'}, valid], 'PrintWindow', both),
+                ([{'png': b'broken', 'width': 2, 'height': 2}, valid], 'PrintWindow', both),
+                ([{}, {}], None, both)):  # never a picture of the whole desktop
+            with self.subTest(answers=answers):
+                image, readers = self.image(*answers)
+                self.assertEqual((image and image['method'], readers), (method, asked))
+        with patch.object(y.tempfile, 'mkdtemp') as folder:
+            self.assertIsNone(self.image(valid, foreground=(42, 42, 0))[0])
         folder.assert_not_called()
-
-    def test_oversized_png_never_reaches_tk(self):
-        header = struct.pack('>IIBBBBB', 100000, 100000, 8, 2, 0, 0, 0)
-        data = y.PNG_MAGIC + y._png_chunk(b'IHDR', header) + y._png_chunk(b'IDAT', b'x') + y._png_chunk(b'IEND', b'')
-        with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / 'image.png'
-            path.write_bytes(data)
-            fake = types.SimpleNamespace(PhotoImage=Mock(), TclError=RuntimeError)
-            with patch.dict(sys.modules, tkinter=fake):
-                self.assertIsNone(y._image_thumb(None, dict(path=path, width=100000, height=100000)))
-            fake.PhotoImage.assert_not_called()
 
     def test_duplicate_png_header_and_excess_pixels_are_rejected(self):
         first = png()
@@ -493,30 +419,30 @@ class ImageBackendTest(unittest.TestCase):
             dib = struct.pack('<IiiHHIIiiII', 40, 2, 2, 1, 32, 0, 16, 0, 0, 0, 0) + b'\0' * 16
             self.assertIsNone(y.dib_to_png(dib))
 
-    def test_thumbnail_opens_only_a_validated_picture(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / 'image.png'
+    def test_thumbnail_opens_only_a_validated_picture_of_the_stated_size(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'image.png'
+        photo = Mock()
+        photo.width.return_value, photo.height.return_value = 2, 2
+        fake = types.SimpleNamespace(PhotoImage=Mock(return_value=photo), TclError=RuntimeError)
+        header = struct.pack('>IIBBBBB', 100000, 100000, 8, 2, 0, 0, 0)
+        huge = y.PNG_MAGIC + y._png_chunk(b'IHDR', header) + y._png_chunk(b'IDAT', b'x') + y._png_chunk(b'IEND', b'')
+        with patch.dict(sys.modules, tkinter=fake), simulated('nt'):
+            path.write_bytes(huge)
+            self.assertIsNone(y._image_thumb(None, dict(path=path, width=100000, height=100000)))
             path.write_bytes(png())
-            photo = Mock()
-            photo.width.return_value, photo.height.return_value = 2, 2
-            fake = types.SimpleNamespace(PhotoImage=Mock(return_value=photo), TclError=RuntimeError)
-            with patch.dict(sys.modules, tkinter=fake), patch.object(y, 'os', windows_os()):
-                self.assertIs(y._image_thumb(None, dict(path=path, width=2, height=2)), photo)
-                self.assertEqual(fake.PhotoImage.call_args.kwargs['file'], path)
-                fake.PhotoImage.reset_mock()
-                self.assertIsNone(y._image_thumb(None, dict(path=path, width=3, height=2)))  # size must match
-                fake.PhotoImage.assert_not_called()
+            self.assertIsNone(y._image_thumb(None, dict(path=path, width=3, height=2)))
+            fake.PhotoImage.assert_not_called()
+            self.assertIs(y._image_thumb(None, dict(path=path, width=2, height=2)), photo)
+            self.assertEqual(fake.PhotoImage.call_args.kwargs['file'], path)
 
 
 class ProtocolClientTest(unittest.TestCase):
     def make(self, packets):
-        root = Mock()
         pipe = Mock()
         pipe.failed = threading.Event()
         pipe.receive.side_effect = list(packets) + [None] * 20
         pipe.send.return_value = True
-        session = y._WindowSession(root, 'a' * 32, pipe)
-        return session, pipe, root
+        return y._WindowSession(Mock(), 'a' * 32, pipe), pipe
 
     def activate(self, **changes):
         value = dict(capture_id='b' * 32, context={'schema': 2, 'hwnd': 42}, source_hwnd=42)
@@ -524,7 +450,7 @@ class ProtocolClientTest(unittest.TestCase):
         return y._protocol_message('ACTIVATE', 'a' * 32, **value)
 
     def test_ready_has_instance_schema_version_native_hwnd_and_pid(self):
-        session, pipe, root = self.make([])
+        session, pipe = self.make([])
         with patch.object(y, '_win_hwnd', return_value=123):
             session.ready()
         message = pipe.send.call_args.args[0]
@@ -533,7 +459,7 @@ class ProtocolClientTest(unittest.TestCase):
 
     def test_activate_once_then_focus_keeps_original_context(self):
         focus = y._protocol_message('FOCUS', 'a' * 32, capture_id='b' * 32, source_hwnd=77)
-        session, pipe, root = self.make([self.activate(), focus])
+        session, pipe = self.make([self.activate(), focus])
         session.focus = Mock()
         session.poll()
         self.assertEqual(session.context, {'schema': 2, 'hwnd': 42})
@@ -545,24 +471,24 @@ class ProtocolClientTest(unittest.TestCase):
         for field, value in (('schema', 2), ('version', 'old'), ('instance', 'c' * 32)):
             message = self.activate()
             message[field] = value
-            session, _, _ = self.make([message])
+            session, _ = self.make([message])
             session.poll()
             self.assertTrue(session.cancel.is_set(), field)
             self.assertIsNone(session.context)
         message = y._protocol_message('FOCUS', 'a' * 32, capture_id='c' * 32, source_hwnd=77)
-        session, _, _ = self.make([self.activate(), message])
+        session, _ = self.make([self.activate(), message])
         session.poll()
         self.assertTrue(session.cancel.is_set())
 
     def test_replayed_activate_is_not_a_second_capture(self):
-        session, _, _ = self.make([self.activate(), self.activate()])
+        session, _ = self.make([self.activate(), self.activate()])
         session.poll()
         self.assertTrue(session.cancel.is_set())
         self.assertEqual(session.capture_id, 'b' * 32)
 
     def test_parent_eof_and_stop_cancel_the_owned_popup(self):
         for packet in (None, y._protocol_message('STOP', 'a' * 32)):
-            session, pipe, root = self.make([packet] if packet else [])
+            session, pipe = self.make([packet] if packet else [])
             if not packet:
                 pipe.failed.set()
             session.dismiss = Mock()
@@ -607,19 +533,23 @@ class BrokerPipeTest(unittest.TestCase):
         script, log = root / 'popup.py', root / 'packets.jsonl'
         script.write_text(FAKE_POPUP, encoding='utf-8')
         grants, problems = [], []
+
         def command(*args):
             instance = args[args.index('--instance') + 1]
             return [sys.executable, str(script), instance, str(log), mode, y.WIN_CAPTURE_VERSION,
                     str(y.WIN_CAPTURE_SCHEMA if schema is None else schema)]
+
         with patch.object(y, '_clipboard_sequence', return_value=10):
             broker = y._WindowsPopupBroker(command, lambda pid: grants.append(pid) or True, problems.append,
                                             validate_window=lambda hwnd, pid: hwnd == 111 and pid > 0)
         self.addCleanup(broker.close)
+
         def records():
             try:
                 return [json.loads(line) for line in log.read_text(encoding='utf-8').splitlines() if line.strip()]
             except (OSError, ValueError):
                 return []
+
         return broker, records, grants, problems
 
     def test_real_pipe_one_popup_repeated_keys_and_cooperative_shutdown(self):
@@ -705,6 +635,201 @@ class AbiBasicsTest(unittest.TestCase):
         for args in ((7, 2, 2, 2, 2), (12, 3, 2, 2, 2), (12, 2, 3, 2, 2)):
             with self.assertRaises(ValueError):
                 y._mapped_rows(C.addressof(buffer), *args)
+
+
+class EscapeGuardTest(unittest.TestCase):
+    @contextlib.contextmanager
+    def guard(self, held=(), foreground=42):
+        user, kernel, root, dismiss = Mock(), Mock(), Mock(), Mock()
+        user.GetForegroundWindow.return_value = foreground
+        user.GetAsyncKeyState.side_effect = lambda key: -32768 if key in held else 0
+        user.SetWindowsHookExW.return_value = 100
+        user.CallNextHookEx.return_value = 73
+        kernel.GetModuleHandleW.return_value = 1
+        with patch.object(C, 'WinDLL', side_effect=lambda name, **_kw: user if name == 'user32' else kernel, create=True), \
+                patch.object(C, 'WINFUNCTYPE', C.CFUNCTYPE, create=True):
+            stop = y._win_escape_guard(root, 99, 42, dismiss)
+            callback = user.SetWindowsHookExW.call_args.args[1]
+
+            def key(vk, message=0x100, flags=0, code=0):
+                data = (C.c_uint32 * 6)(vk, 0, flags, 0, 0, 0)
+                return callback(code, message, C.addressof(data))
+
+            try:
+                yield key, root, dismiss, user
+            finally:
+                stop()
+
+    def test_modified_escape_passes_without_dismissing(self):
+        combos = [(0x11, 0x10), (0x11,), (0x12,), (0xA2,), (0xA3,), (0xA0,), (0xA1,), (0x5B,), (0x5C,)]
+        for keys in combos:
+            with self.subTest(keys=keys), self.guard() as (key, root, dismiss, user):
+                for vk in keys:
+                    self.assertEqual(key(vk, 0x104 if vk == 0x12 else 0x100), 73)
+                self.assertEqual(key(0x1B), 73)
+                root.after.call_args.args[1]()
+                dismiss.assert_not_called()
+                self.assertEqual(user.GetAsyncKeyState.call_count, 8, 'no asynchronous polling in the callback')
+
+    def test_releasing_one_of_two_control_keys_keeps_escape_modified(self):
+        with self.guard() as (key, root, dismiss, _user):
+            key(0xA2)
+            key(0xA3)
+            key(0xA2, 0x101)
+            self.assertEqual(key(0x1B), 73)
+            key(0xA3, 0x101)
+            self.assertEqual(key(0x1B), 1)
+            root.after.call_args.args[1]()
+            dismiss.assert_called_once()
+
+    def test_modifier_held_before_hook_is_respected_until_release(self):
+        for vk in (0xA0, 0xA2, 0xA3, 0xA4, 0x5B):
+            with self.subTest(vk=vk), self.guard(held=(vk,)) as (key, root, dismiss, _user):
+                self.assertEqual(key(0x1B), 73)
+                key(vk, 0x105 if vk == 0xA4 else 0x101)
+                self.assertEqual(key(0x1B), 1)
+                root.after.call_args.args[1]()
+                dismiss.assert_called_once()
+
+    def test_alt_context_and_key_up_are_passed(self):
+        with self.guard() as (key, root, dismiss, _user):
+            self.assertEqual(key(0x1B, 0x104, flags=0x20), 73)
+            self.assertEqual(key(0x1B, 0x101, flags=0x80), 73)
+            self.assertEqual(key(0x1B, code=-1), 73)
+            root.after.call_args.args[1]()
+            dismiss.assert_not_called()
+
+    def test_plain_escape_in_another_window_passes_and_dismisses(self):
+        with self.guard(foreground=777) as (key, root, dismiss, _user):
+            self.assertEqual(key(0x1B), 73)
+            root.after.call_args.args[1]()
+            dismiss.assert_called_once()
+
+
+class AddItemsTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='yakala-ekle-')
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.vault, self.state = self.root / 'vault', self.root / 'state'
+        self.vault.mkdir()
+        self.source = self.root / 'fiş 1.txt'
+        self.source.write_text('Kira 45.000 TL', encoding='utf-8')
+
+    def add(self, *items):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(y.main(['ekle', *map(str, items)], vault=self.vault, state=self.state), 0)
+        return y.find_card(self.vault, json.loads(out.getvalue())['id'])
+
+    def refuse(self, message, *items):
+        with self.assertRaisesRegex(ValueError, message):
+            self.add(*items)
+        self.assertEqual(y.cards(self.vault), [])  # nothing is reported as captured
+
+    def test_further_links_join_the_card_as_links(self):
+        first, second, third = ('https://youtu.be/aaaaaaaaaaa', 'https://youtu.be/bbbbbbbbbbb', 'https://example.org/yazi')
+        card = self.add(first, second, 'Karşılaştır', third, second)
+        self.assertEqual((card['meta']['url'], card['meta']['ek_urller']), (first, [second, third]))
+        self.assertEqual(y._section(card['body'], 'Secim'), '> Karşılaştır')
+        self.assertEqual(len(y.cards(self.vault)), 1)
+
+    def test_another_address_of_the_same_page_stays_on_the_card(self):
+        """One page is one source, but its `#` part or a video's `t=` is what the user meant to keep."""
+        video, sheet = 'https://youtu.be/aaaaaaaaaaa', 'https://docs.google.com/spreadsheets/d/x/edit'
+        for items in ((video + '?t=60', video + '?t=900'), ('https://example.org/belge#kira', 'https://example.org/belge#depozito'),
+                      (sheet + '#gid=0', sheet + '#gid=77', 'iki sekmeyi karsilastir'),
+                      ('https://example.org/yazi', 'http://10.0.0.1/x#bir', 'http://10.0.0.1/x#iki')):
+            with self.subTest(items=items):
+                body = self.add(*items)['body']
+                for item in items:
+                    self.assertEqual(len(re.findall(r'(?m)^(?:- |> )?' + re.escape(item) + '$', body)), 1, body)
+
+    def test_another_address_added_to_an_existing_card_stays_too(self):
+        page, video = 'https://example.org/yazi', 'https://youtu.be/aaaaaaaaaaa'
+        first = self.add(video)
+        for items in ((video, video + '?t=1500'), (video + '?t=1600', video), (video + '?t=1700',)):
+            with self.subTest(items=items):
+                again = self.add(*items)
+                self.assertEqual(again['id'], first['id'])
+                for item in items:
+                    self.assertIn(item + '\n', again['body'] + '\n')
+        self.add(page, video + '?t=1')
+        card = self.add(page, video + '?t=2')
+        self.assertEqual(card['meta']['ek_urller'], [video + '?t=1'])
+        self.assertIn('- ' + video + '?t=2', card['body'])
+        card = self.add(page, video + '?t=1')  # nothing new to say about addresses
+        self.assertEqual(card['body'].count(video + '?t=1'), 1)
+
+    def test_a_later_link_does_not_erase_the_noted_address(self):
+        page, video = 'https://example.org/yazi', 'https://youtu.be/aaaaaaaaaaa'
+        self.add(page)
+        self.add(page, video + '?t=1', video + '?t=2')
+        card = self.add(page, 'https://example.org/ucuncu')
+        self.assertEqual(card['meta']['ek_urller'], [video + '?t=1', 'https://example.org/ucuncu'])
+        self.assertIn('- ' + video + '?t=2\n', card['body'])
+
+    def test_an_item_next_to_metin_is_not_dropped(self):
+        self.assertEqual(y._section(self.add('birinci', '--metin', 'ikinci')['body'], 'Secim'), '> ikinci\n> birinci')
+
+    def test_a_folder_is_refused_not_stored_as_its_path(self):
+        folder = self.root / 'Tez'
+        folder.mkdir()
+        self.refuse('Klasor yakalanmaz.*Tez', folder)
+        self.refuse('Klasor yakalanmaz.*Tez', self.source, folder)
+
+    def test_a_missing_file_path_is_refused_not_stored_as_text(self):
+        self.refuse('bulunamadi.*yok.pdf', self.root / 'Belgelerim' / 'yok.pdf')
+        with patch.dict(os.environ, {'HOME': str(self.root), 'USERPROFILE': str(self.root)}):
+            self.refuse('bulunamadi.*yok.pdf', '~/yok.pdf')
+
+    def test_a_missing_folder_is_refused_too(self):
+        self.refuse('Dosya ya da klasor bulunamadi.*Tezz', self.root / 'Tezz')  # no extension to go by, but its place is there
+        with patch.dict(os.environ, {'HOME': str(self.root), 'USERPROFILE': str(self.root)}):
+            self.refuse('Dosya ya da klasor bulunamadi.*Tezz', '~/Tezz')
+
+    def test_a_file_address_names_the_file(self):
+        card = self.add(self.source.as_uri())
+        self.assertEqual((self.vault / card['meta']['ekli_dosyalar'][0]).read_text(encoding='utf-8'), 'Kira 45.000 TL')
+
+    def test_a_missing_file_address_is_refused(self):
+        self.refuse('bulunamadi.*yok.pdf', (self.root / 'yok.pdf').as_uri())
+        self.refuse('Klasor yakalanmaz', self.root.as_uri())
+
+    def test_a_file_is_still_copied(self):
+        card = self.add(self.source)
+        self.assertEqual(card['meta']['kaynak_turu'], 'dosya')
+        self.assertEqual((self.vault / card['meta']['ekli_dosyalar'][0]).read_text(encoding='utf-8'), 'Kira 45.000 TL')
+
+    def test_text_stays_text_whatever_it_looks_like(self):
+        for text in ('kelime ' * 200, '~50 kişi geldi', '~yok-boyle-biri/not', '/compact komutunu dene', 'rapor.pdf geldi mi',
+                     '/model v1.5', 've/veya', 'http hatası', '/plan yap/boz', 'file:// adresi nedir',
+                     '~/ klasörünü temizle', 'https adresi değil', '/clear ile başla\nsonra README.md', 'bugün/yarın'):
+            with self.subTest(text=text[:30]):
+                card = self.add(text)
+                self.assertEqual(card['meta']['kaynak_turu'], 'metin')
+                self.assertEqual(y._section(card['body'], 'Secim'), y._quote(text))
+        note = str(self.root) + '/notlar klasörünü temizle'  # a sentence that starts with a real place
+        self.assertEqual(y._section(self.add(note)['body'], 'Secim'), '> ' + note)
+        with self.assertRaisesRegex(ValueError, 'Yakalanacak bir sey yok'):
+            self.add('')
+
+    def test_send_to_shows_the_refusal_because_pythonw_has_no_console(self):
+        folder = self.root / 'Tez'
+        folder.mkdir()
+        box = Mock()
+        with simulated('nt'), \
+                patch.object(C, 'windll', Mock(user32=Mock(MessageBoxW=box)), create=True):
+            self.refuse('Klasor yakalanmaz', '--arac', 'gonder-menusu', folder)
+            self.assertIn('Tez', box.call_args.args[1])
+            box.reset_mock()
+            with patch.object(y, 'capture', side_effect=PermissionError('dosya kilitli')), \
+                    self.assertRaises(PermissionError):
+                self.add('--arac', 'gonder-menusu', self.source)
+            self.assertIn('dosya kilitli', box.call_args.args[1])
+            box.reset_mock()
+            self.refuse('Klasor yakalanmaz', folder)  # an agent or a terminal reads the error itself
+            box.assert_not_called()
 
 
 if __name__ == '__main__':
