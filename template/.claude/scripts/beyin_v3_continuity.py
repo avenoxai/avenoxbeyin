@@ -1,9 +1,5 @@
-"""Bounded local topic references, not a transcript or a source of new facts.
-
-Only sources actually delivered by a hook can become anchors. A vague continuation
-may reuse them within the same harness/session/project, for twenty minutes from the
-last concrete turn. Reusing an anchor never extends that deadline.
-"""
+"""Reuse only delivered ranges. Follow-ups never extend the original session and project deadline."""
+from contextlib import suppress
 import hashlib
 import json
 import os
@@ -26,8 +22,7 @@ TTL_SECONDS = 1200
 MAX_SESSIONS = 128
 MAX_REFS = 3
 MAX_RANGES = 8
-# Token composition rather than a list of complete prompts/prefixes. Novel content
-# words veto inheritance; false negatives are safer than carrying a wrong project.
+# Word classes, not a list of prompts. A new content word vetoes inheritance: a miss is safer than a wrong project.
 ACTIONS = _tokens('yap et incele araştır kurcala takıl dene test anlat raporla göster uygula '
                   'kaydır geri al devam kontrol bak aç detaylandır değiştir do inspect test '
                   'check investigate explain report continue apply move undo try')
@@ -38,11 +33,10 @@ GENERIC = _tokens('genel fayda faydaları faydalarını sonuç sonucu detay ayr�
                  'eder misin yapar mısın acaba lütfen general benefits result details please')
 FAREWELL = _tokens('teşekkür teşekkürler sağol görüşürüz teşekkür ederim thanks goodbye bye')
 SHIFT = _tokens('başka farklı konu instead unrelated')
+NON_TOPIC = ACTIONS | DEICTIC | GENERIC
 
 
-# Exact surfaces, not folded stems: Turkish "şunu" can point back, but "Sunu"
-# can name a presentation, and "ONU" can name a device. Never strip an extra
-# topic, quoted term, path, identifier or opaque symbol from a command.
+# Keep exact spelling to distinguish şunu from Sunu and onu from ONU.
 _OBJECTS = frozenset('bunu onu şunu bunları onları şunları buna ona şuna bunlara onlara şunlara'.split())
 _MODIFIERS = frozenset('da de bir biraz daha tekrar ayrıca şimdi lütfen peki tamam evet'.split())
 _ACTIONS = frozenset({
@@ -57,8 +51,6 @@ _ACTIONS = frozenset({
 
 
 def _literal_object(query):
-    # The ordinary tokenizer folds both "sunu" and "şunu" to the same
-    # word. Paths, quotes and other symbols can also disappear completely.
     for word in unicodedata.normalize('NFC', query).strip().rstrip('!?.…').split():
         plain = word.removesuffix(',')
         if (plain.casefold() == 'sunu' or (len(plain) > 1 and plain.isupper())
@@ -68,7 +60,6 @@ def _literal_object(query):
 
 
 def reference_only(query):
-    """Is the entire instruction a request about an unnamed previous object?"""
     if not query or len(query) > 160:
         return False
     words = unicodedata.normalize('NFC', query).strip().rstrip('!?.…').split()
@@ -122,9 +113,7 @@ def _current(store, saved):
         indexed = topic_records(store, ids)
     if indexed is None:
         indexed = store._records()
-    # Verify only the saved refs, through the gates of a search: visibility, trust, rejection, project scope and source freshness
-    # (_eligible), supersession checked against the entire index, so a hidden trusted
-    # superseder still retires its target, and the default retired-status filter.
+    # A hidden superseder still retires its target. Use the full snapshot for supersession.
     eligible, _ = store._eligible('internal', saved['project'], records=[r for r in indexed if r['id'] in ids])
     superseded = store._superseded_ids(indexed)
     from beyin_v3_passage import pool, settings
@@ -133,18 +122,18 @@ def _current(store, saved):
     by_id = {r['id']: r for r in eligible if not r.get('text_truncated')}
     records = []
     for ref in saved['refs']:
-        if not isinstance(ref, dict):
+        record = by_id.get(ref['id'])
+        if record is None or record.get('project') != saved['project']:
             return []
-        record = by_id.get(ref.get('id'))
-        if record is None or record.get('project') != saved['project'] or any(record.get(k) != ref.get(k) for k in ('revision', 'source_sha256')):
-            return []  # Never silently combine a changed source with an old topic.
+        if any(record.get(k) != ref.get(k) for k in ('revision', 'source_sha256')):
+            return []
         records.append(record)
     return records
 
 
 def _restore(record, ref):
-    """Reconstruct source ranges only after _current verified hash/revision and policy."""
-    from beyin_v3_evidence import reference, render_spans
+    """Only after _current verified hash, revision and policy."""
+    from beyin_v3_evidence import reference
     from beyin_v3_passage import split_blocks, _partial
     ranges = ref.get('ranges')
     if not isinstance(ranges, list) or not 1 <= len(ranges) <= MAX_RANGES:
@@ -160,24 +149,21 @@ def _restore(record, ref):
         head = next((head for head, left, right in blocks if left <= start < right), '')
         spans.append((head, start, end))
         previous = end
-    text, _ = render_spans(record, spans)
-    excerpt = dict(record, text=text, text_truncated=_partial(record, [(record, h, s, e, '') for h, s, e in spans]))
-    return excerpt, reference(record, spans, 'continuity')
+    proof = reference(record, spans, 'continuity')
+    partial = _partial(record, [(record, h, s, e, '') for h, s, e in spans])
+    return dict(record, text=proof['variants'][0]['text'], text_truncated=partial), proof
 
 
 def resolve(store, harness, session, query, local, *, budget_chars, project=None, now=None):
-    """Return (context, inherited). No provider import, raw prompt persistence or writes."""
     now = time.time() if now is None else now
     terms = _tokens(query) - STOPWORDS
-    # "eder" in "kontrol eder misin" also stems like the farewell
-    # "teşekkür ederim". Only an entire reference command can override it.
+    # The farewell stem in teşekkür ederim also occurs in kontrol eder misin.
     plain = reference_only(query)
     if not terms or terms & SHIFT or (terms & FAREWELL and not plain):
         return local, False
     saved = _read(_path(store, harness, session), now)
     if saved is None or (project is not None and saved['project'] != project):
         return local, False
-    # This necessary predicate needs no records or source freshness checks.
     continuation = bool(terms & DEICTIC or terms & ACTIONS) and len(terms) <= 16
     if not plain and (not continuation or (terms & DEICTIC and _literal_object(query))):
         return local, False
@@ -188,6 +174,7 @@ def resolve(store, harness, session, query, local, *, budget_chars, project=None
     if not records:
         return local, False
     selected, evidence = [], {}
+    unknown = terms - NON_TOPIC
     for record, ref in zip(records, saved['refs']):
         restored = _restore(record, ref)
         if restored is None:
@@ -195,17 +182,11 @@ def resolve(store, harness, session, query, local, *, budget_chars, project=None
         excerpt, proof = restored
         selected.append(excerpt)
         evidence[record['id']] = proof
-    # A source may cover several subjects. Only the delivered ranges establish
-    # the active topic; words from an unseen section must not replace a current
-    # query's local evidence with the previous passage.
-    vocabulary = set()
-    for record in selected:
-        title = record.get('title')
-        # Empty YAML and JSON null have no title; numeric zero is still a title.
+        # Only words in a delivered excerpt or its title can explain a new term.
+        title = excerpt.get('title')
         title_text = '' if title is None else str(title)
-        vocabulary.update(_tokens(title_text + ' ' + record['text']))
-    familiar = vocabulary | ACTIONS | DEICTIC | GENERIC
-    if terms - familiar and not plain:
+        unknown -= _tokens(title_text + ' ' + excerpt['text'])
+    if unknown and not plain:
         return local, False
     context = pack_context(selected, MAX_REFS, budget_chars)
     context['continuity'] = 'local_source_refs'
@@ -214,46 +195,35 @@ def resolve(store, harness, session, query, local, *, budget_chars, project=None
 
 
 def _delivered_literal(query, records):
-    """A folded pronoun may actually name a slide deck (Sunu) or device (ONU)."""
+    """Exactly one literal name in the prompt, also present in the delivered excerpt."""
     if len(records) != 1 or len(query) > 160:
         return False
-    # Require one name and its exact surface in the delivered excerpt. Do not
-    # infer it from a title, a longer identifier, or an unseen part of a note.
-    names = []
-    for raw in unicodedata.normalize('NFC', query).split():
-        word = raw.rstrip('.,:;!?…')
-        if word.casefold() == 'sunu':
-            names.append('sunu')
-        elif word == 'ONU':
-            names.append(word)  # Other all-caps pronouns may just be emphasis.
+
+    def names(text):
+        for raw in unicodedata.normalize('NFC', text).split():
+            word = raw.rstrip('.,:;!?…')
+            if word.casefold() == 'sunu':
+                yield 'sunu'
+            elif word == 'ONU':
+                yield word
+
+    asked = list(names(query))
     text = records[0].get('text')
-    if len(names) != 1 or not isinstance(text, str):
-        return False
-    name = names[0]
-    for raw in unicodedata.normalize('NFC', text).split():
-        word = raw.rstrip('.,:;!?…')
-        if (word.casefold() if name == 'sunu' else word) == name:
-            return True
-    return False
+    return len(asked) == 1 and isinstance(text, str) and asked[0] in names(text)
 
 
 def remember(store, harness, session, query, delivered, *, inherited=False, now=None):
     """Persist hash-bound delivered ranges, never source text or a raw prompt."""
     path = _path(store, harness, session)
-    if path is None:
-        return
-    if inherited:
-        return  # Do not refresh the concrete-topic TTL with an endless vague chain.
+    if path is None or inherited:
+        return  # an inherited turn never refreshes the deadline of the concrete topic
     terms = _tokens(query) - STOPWORDS
     records = delivered.get('records', [])
     projects = {r.get('project') for r in records}
-    if (not terms or terms & (FAREWELL | SHIFT) or not records or len(projects) != 1 or
-            (next(iter(projects)) is not None and not isinstance(next(iter(projects)), str))):
-        remove_file(path)
-        return
-    # A fresh result displaced the previous topic. If the new one cannot
-    # establish its own reference, a later pronoun must not resurrect the old one.
-    if not (terms - ACTIONS - DEICTIC - GENERIC) and not _delivered_literal(query, records):
+    project = next(iter(projects), None)
+    if (not terms or terms & (FAREWELL | SHIFT) or not records or len(projects) != 1
+            or project is not None and not isinstance(project, str)
+            or not terms - NON_TOPIC and not _delivered_literal(query, records)):
         remove_file(path)
         return
     now = time.time() if now is None else now
@@ -266,14 +236,13 @@ def remember(store, harness, session, query, delivered, *, inherited=False, now=
         ref = getattr(delivered, 'evidence', {}).get(record['id'])
         ranges = delivered_ranges(ref, record) if ref else []
         if ref is None:
-            # Note-level fallback/older callers still get exact prefix ranges. A
-            # passage without a reference is never guessed back to the note head.
+            # Without evidence, accept only a verified prefix of the same revision.
             if indexed is None:
                 indexed = {r['id']: r for r in store._records()}
             original = indexed.get(record['id'])
             text = record['text']
-            if record.get('text_truncated') and text.endswith(CONTEXT_MARKER):
-                text = text[:-len(CONTEXT_MARKER)]
+            if record.get('text_truncated'):
+                text = text.removesuffix(CONTEXT_MARKER)
             if (text and original and all(original.get(k) == record[k] for k in ('revision', 'source_sha256'))
                     and original['text'].startswith(text)):
                 ranges = [[0, len(text)]]
@@ -281,27 +250,21 @@ def remember(store, harness, session, query, delivered, *, inherited=False, now=
             remove_file(path)
             return  # Never silently replace one member of an ambiguous topic.
         refs.append(dict({k: record[k] for k in ('id', 'revision', 'source_sha256')}, ranges=ranges))
-    value = dict(version=2, at=now, project=next(iter(projects)), refs=refs)
-    try:
+    value = dict(version=2, at=now, project=project, refs=refs)
+    previous = None
+    with suppress(OSError):
         previous = path.stat(follow_symlinks=False)
-    except OSError:
-        previous = None
     try:
         path = _path(store, harness, session, create=True)
         if path is None:
             return
-        # This directory is owned by this feature; bound both lifetime and count. The prune runs
-        # before the write, so it leaves room for this session's file: MAX_SESSIONS in all.
         files = sorted((p for p in path.parent.glob('*.json') if not p.is_symlink() and p != path),
                        key=lambda p: p.stat().st_mtime, reverse=True)
         for candidate in files[MAX_SESSIONS - 1:]:
             remove_file(candidate)
         write_file(path, json.dumps(value).encode('utf-8'), mode=0o600, durable=False)
     except (OSError, ValueError):
-        # Prefer a miss to the earlier topic. If another turn has already
-        # replaced the file, its successful write is not ours to invalidate.
-        try:
+        # Invalidate the old topic only if no other turn replaced it.
+        with suppress(OSError):
             if previous is not None and os.path.samestat(previous, path.stat(follow_symlinks=False)):
                 remove_file(path)
-        except OSError:
-            pass
