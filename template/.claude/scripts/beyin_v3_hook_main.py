@@ -2734,6 +2734,8 @@ def main(*, grant_origin=None, gate=None):
             except subprocess.TimeoutExpired:
                 pending = True
             if process is not None and not pending and process.returncode:
+                from beyin_v3_hook_done import acknowledged
+                acknowledged(state, "")  # a damaged index raises its own error here: failure_notice names the file
                 raise RuntimeError("Source sync worker failed")
             # Context only reads the store. SyncEngine adds the Markdown journal and the
             # markdown_sources table, which the sync worker creates and every reader tolerates

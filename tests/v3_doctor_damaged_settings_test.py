@@ -309,9 +309,10 @@ class DamagedSettingsDiagnosticsTest(unittest.TestCase):
         report = self.doctor()
         item = self.damaged(report, 'memory.sqlite3')
         self.assertIn('sync --full', item['repair'])
-        context = self.prompt_hook()
-        self.assertIn('memory.sqlite3', context)
-        self.assertNotIn('sync failed', context)
+        for self.env['BEYIN_V3_NO_SPAWN'] in '10':  # also when the sync worker is the one that meets the damage
+            context = self.prompt_hook()
+            self.assertIn('memory.sqlite3', context)
+            self.assertNotIn('sync failed', context)
 
     def test_sync_rebuilds_a_damaged_index_and_keeps_every_text(self):
         receipt = self.root / 'receipt.json'

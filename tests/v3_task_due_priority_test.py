@@ -343,6 +343,15 @@ class TaskDuePriorityTest(unittest.TestCase):
                 # A small opening keeps the first task instead of five unreadable stubs.
                 self.assertIn('Adım 0', opening(700))
 
+    def test_opening_shows_a_handwritten_task_beside_long_explicit_ones(self):
+        self.record('kdv', source='tasks/kdv.md', kind='note', status='active', due_at='2020-01-01', text='Beyannameyi gönder.')
+        for index in range(3):
+            self.record(f'is-{index}', source=f'tasks/is-{index}.md', kind='task', status='active',
+                        due_at=f'2020-02-0{index + 1}', text='Uzun açıklama. ' * 100)
+        for ambient in (True, False):
+            output = companion_mod.context(self.store, 8000, 'session-12345678', 'claude', ambient_snapshot=ambient)
+            self.assertRegex(output, r'(?s)tasks/kdv\.md.*tasks/is-')
+
     def test_opening_notes_take_no_room_from_a_due_task_or_the_receipt(self):
         from datetime import date
         self.record('kasko', source='tasks/kasko.md', kind='task', title='Kasko', due_at=date.today().isoformat(),
