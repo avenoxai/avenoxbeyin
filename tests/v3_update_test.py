@@ -24,6 +24,7 @@ from v3_package_helpers import (ROOT, changed_runtime_release, clean_environ, is
 
 MODULE = ROOT / 'template/.claude/scripts/beyin_v3_update.py'
 CORE = '.claude/scripts/beyin_v3.py'
+sys.path.insert(0, str(MODULE.parent))  # the updater imports its neighbours when it needs them
 
 
 def load(path, name):
