@@ -1877,12 +1877,30 @@ def _grant_defuddle_approval(state):
            json.dumps({'schema': 1, 'approved': True, 'version': DEFUDDLE}, ensure_ascii=False))
 
 
+def _stdin_is_terminal():
+    if sys.stdin is None or not sys.stdin.isatty():
+        return False
+    if sys.platform != 'win32':
+        return True
+    # Windows isatty() accepts every character device. NUL is one that GetConsoleMode rejects.
+    try:
+        import ctypes
+        import msvcrt
+        handle = ctypes.c_void_p(msvcrt.get_osfhandle(sys.stdin.fileno()))
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        if not kernel32.GetConsoleMode(handle, ctypes.byref(ctypes.c_ulong())):
+            return ctypes.get_last_error() != 6 or kernel32.GetFileType(handle) != 2  # INVALID_HANDLE, FILE_TYPE_CHAR
+    except (AttributeError, ImportError, OSError, OverflowError, TypeError, ValueError):
+        pass  # Keep isatty() for streams without a usable native handle.
+    return True
+
+
 def _prompt_defuddle_approval(state):
     """Ask the person at the terminal; True and saved when granted."""
     try:
         # Never consume piped/agent input or wait for an open pipe. Saved consent still
         # permits headless use; the first approval requires a person's terminal.
-        if sys.stdin is None or not sys.stdin.isatty():
+        if not _stdin_is_terminal():
             print('Defuddle ilk onayı etkileşimli terminal gerektirir; npx çalıştırılmadı.', file=sys.stderr)
             return False
         print(f'\nYakala, web sayfalarından metin çıkarmak için "npx -y {DEFUDDLE}" paketini indirip çalıştırmak istiyor.', file=sys.stderr)
@@ -11679,7 +11697,7 @@ def _agent_select_client(client, as_json):
         return installed[0], 'tek-kurulu'
     if not installed:
         raise ValueError('Ajan istemcisi bulunamadi; Claude Code veya Codex CLI kur.')
-    if as_json or not sys.stdin or not sys.stdin.isatty():
+    if as_json or not sys.stdin or not _stdin_is_terminal():
         raise ValueError('Iki istemci de kurulu; --ajan claude veya --ajan codex sec.')
     try:
         answer = input('Ctrl+Enter ajani hangi istemciyi kullansin?\n'
@@ -11696,7 +11714,7 @@ def _agent_select_client(client, as_json):
 
 def _agent_ask_view(client, as_json):
     """At a person's terminal, kur asks how the agent should look; agents pass --ajan-gorunum."""
-    if client not in ('claude', 'codex') or not _agent_window_supported() or as_json or not sys.stdin or not sys.stdin.isatty():
+    if client not in ('claude', 'codex') or not _agent_window_supported() or as_json or not sys.stdin or not _stdin_is_terminal():
         return None
     answer = input('Ctrl+Enter ajani nasil calissin?\n'
                    '  1) gizli   - arka planda calisir, bitince bildirim gelir\n'
@@ -14072,7 +14090,7 @@ def configure_agent_music(vault, state, provider='durum', key_file=None):
             raise ValueError('Anahtar giris dosyasi vault disinda olmali.')
         token = _agent_read_text(source, 1024).strip()
     else:
-        if sys.stdin is None or not sys.stdin.isatty():
+        if not _stdin_is_terminal():
             raise ValueError('Etkilesimsiz giriste vault disi --anahtar-dosyasi kullan; anahtari argv/env icine yazma.')
         import warnings
         with warnings.catch_warnings():

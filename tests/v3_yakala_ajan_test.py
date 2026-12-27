@@ -353,6 +353,24 @@ class AgentAutomaticClientTest(AgentFiles):
                     yakala._agent_select_client('otomatik', as_json)
                 ask.assert_not_called()
 
+    def test_devnull_stdin_never_prompts(self):
+        # Windows reports NUL as a tty even though nobody can answer.
+        self.executable.side_effect = None
+        with open(os.devnull) as stream, patch.object(sys, 'stdin', stream), \
+                patch('builtins.input', return_value='1') as ask, patch('getpass.getpass', return_value='') as secret, \
+                patch.object(sys, 'stderr', io.StringIO()) as errors:
+            with self.subTest('client'), self.assertRaisesRegex(ValueError, 'Iki istemci de kurulu'):
+                yakala._agent_select_client('otomatik', False)
+            with self.subTest('view'):
+                self.assertIsNone(yakala._agent_ask_view('codex', False))
+            with self.subTest('music'), self.assertRaisesRegex(ValueError, '--anahtar-dosyasi'):
+                yakala.configure_agent_music(self.vault, self.state, 'audd')
+            with self.subTest('defuddle'):
+                self.assertFalse(yakala._prompt_defuddle_approval(self.state))
+                self.assertIn('etkileşimli terminal gerektirir', errors.getvalue())
+        ask.assert_not_called()
+        secret.assert_not_called()
+
     def test_both_installed_ask_for_the_client_at_a_terminal(self):
         self.executable.side_effect = None
         self.executable.return_value = ['native-cli']

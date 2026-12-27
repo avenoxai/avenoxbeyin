@@ -425,6 +425,9 @@ beyin.py yakala kaldir | durum | sablon
 Terminalde okunur metin, başka bir programa bağlıyken JSON yazar; `--json` her zaman JSON ister. `bitti` için
 `--bilgi` birden çok kez verilebilir. `sablon`, Web Clipper şablonunu yazdırır.
 
+Windows'ta standart giriş `NUL`'a bağlıysa Yakala ilk Defuddle onayını, ajan istemcisini ve görünümünü
+sormaz. AudD anahtarını bu durumda `--anahtar-dosyasi YOL` ile ver.
+
 <a id="arka-plan-ajani"></a>
 
 ## İsteğe bağlı: kaydet ve ajana ver
