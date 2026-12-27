@@ -5,14 +5,13 @@ inside the checksum-listed installer, because released updaters accept only the 
 starter SKILL.md members. These tests pin the safety rules of the text, the prompt templates
 it carries, the package shape, the mirrored install and a user's own same-named skill.
 """
-import importlib.util
 import json
 from pathlib import Path
 import re
 import unittest
 import zipfile
 
-from v3_package_helpers import ROOT, ScratchDirectory, build_package, inherited_env, run_installer, run_python
+from v3_package_helpers import ROOT, ScratchDirectory, build_package, inherited_env, released_skills, run_installer, run_python
 
 SKILL = ROOT / 'template/.agents/skills/veri-cek/SKILL.md'
 ROOTS = ('.agents', '.claude', '.kiro')
@@ -21,13 +20,6 @@ YAML_INDICATORS = tuple('-?:,[]{}#&*!|>\'"%@`')
 RELEASED_ALLOWLIST = re.compile(r'scripts/(?:install_v3|beyin_v3|beyin_entry)\.py|'
                                 r'template/\.claude/scripts/beyin_v3(?:_[a-z]+)*\.py|'
                                 r'template/\.agents/skills/(?:beyin|beyin-doktor|beyin-guncelle)/SKILL\.md')
-
-
-def installer():
-    spec = importlib.util.spec_from_file_location('beyin_veri_cek_installer', ROOT / 'scripts/install_v3.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def text():
@@ -40,11 +32,8 @@ def prompt_blocks():
 
 
 class VeriCekSkillTextTest(unittest.TestCase):
-    def test_installer_carries_the_template_bytes(self):
-        module = installer()
-        self.assertEqual(module.DATA_PULL_SKILL, 'veri-cek')
-        self.assertEqual(module.DATA_PULL_SKILL_TEXT.encode('utf-8'), SKILL.read_bytes())
-        self.assertIn((module.DATA_PULL_SKILL, module.DATA_PULL_SKILL_TEXT), module.EMBEDDED_SKILLS)
+    def test_a_release_carries_the_template_bytes(self):
+        self.assertEqual(released_skills()['veri-cek'].encode('utf-8'), SKILL.read_bytes())
 
     def test_frontmatter_is_a_single_line_plain_yaml_scalar(self):
         front = re.match(r'---\n(.*?)\n---\n', text(), re.S)

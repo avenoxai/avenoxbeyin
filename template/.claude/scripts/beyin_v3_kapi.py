@@ -1,16 +1,14 @@
 """Kapı: link a project folder to this vault from inside it, once, with a local confirmation.
 
-The project stays where it is, in its own git; Beyin writes nothing into it. A link is one entry in
-a machine-local registry beside this vault's state (<state>/kapi.json). The global bridge reads its
-project roots from there as well as from its command line, so linking or unlinking never rewrites
-client settings. `kapi kur` is the one-time step that puts the bridge in the clients and a small
-`beyin-bagla` skill beside them, so "use my memory here" works in any folder.
+Beyin writes nothing into the project. A link is one entry in a machine-local registry
+(<state>/kapi.json) that the global bridge reads, so linking never rewrites client settings.
+`kapi kur` puts the bridge and a small `beyin-bagla` skill in the clients, once.
 
 Scope is accident protection, not a security boundary: an agent with a shell can read the vault or
-edit this registry directly. The window is an explicit local confirmation, not proof that a person
-clicked it. Stdlib only; the hook path reads the registry and never writes it.
+edit this registry directly. The hook path reads the registry and never writes it.
 """
 import argparse
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -96,10 +94,8 @@ _I_FOLD = str.maketrans({'İ': 'i', 'I': 'i', 'ı': 'i'})
 
 
 def _same_place(left, right):
-    """True when two spellings name the same location: the same text, or the file system says
-    so (a case-insensitive volume, a Unicode form the volume does not tell apart). Text that only
-    normalizes alike is not enough: some file systems keep NFC and NFD names as two folders. A
-    spelling that names nothing is not the same place as anything."""
+    """True when two spellings name the same location: the same text, or the file system says so.
+    Text that only normalizes alike is not enough: some file systems keep NFC and NFD as two folders."""
     if left == right:
         return True
     try:
@@ -218,9 +214,8 @@ def _git_line(path):
 def _worktree_main(checkout):
     """The main checkout of a linked git worktree, or None. Read from git's own files, git is not run.
 
-    Git writes a pair: the folder's .git file names an entry under the repository's .git/worktrees, and
-    that entry names the folder back. Both must hold. Any folder can carry a .git file that points at
-    someone else's repository, but only a write inside that repository makes the way back."""
+    The folder's .git file names an entry under the repository's .git/worktrees, and that entry must name
+    the folder back: any folder can point at someone else's repository, only that one makes the way back."""
     marker = os.path.join(checkout, '.git')
     line = _git_line(marker)
     if not line.startswith('gitdir: '):
@@ -323,50 +318,43 @@ def _write_bytes(path, data):
     write_file(path, data)
 
 
-class _Lock:
+@contextmanager
+def _locked(state):
     """One exclusive advisory lock per registry change: flock on POSIX, msvcrt on Windows. Separate
     opens conflict even inside one process, so threads exclude each other too. The lock file is
     never deleted: a waiter could otherwise lock a file nobody else sees."""
+    path = os.path.join(os.fspath(state), LOCK)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'a+b') as handle:
+        if os.name == 'nt':  # pragma: no cover - Windows only
+            import msvcrt
+            take, free = msvcrt.LK_NBLCK, msvcrt.LK_UNLCK
 
-    def __init__(self, state, seconds=10.0):
-        self.path = os.path.join(os.fspath(state), LOCK)
-        self.seconds = seconds
-        self.handle = None
+            def switch(mode):
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), mode, 1)
+        else:
+            import fcntl
+            take, free = fcntl.LOCK_EX | fcntl.LOCK_NB, fcntl.LOCK_UN
 
-    def __enter__(self):
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        self.handle = open(self.path, 'a+b')
-        deadline = time.monotonic() + self.seconds
+            def switch(mode):
+                fcntl.flock(handle.fileno(), mode)
+        deadline = time.monotonic() + 10.0
         while True:
             try:
-                if os.name == 'nt':  # pragma: no cover - Windows only
-                    import msvcrt
-                    self.handle.seek(0)
-                    msvcrt.locking(self.handle.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(self.handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return self
+                switch(take)
+                break
             except OSError:
                 if time.monotonic() > deadline:
-                    self.handle.close()
                     raise KapiError('busy', 'Kapı kaydı başka bir işlemde açık; biraz sonra yeniden dene.')
                 time.sleep(0.02)
-
-    def __exit__(self, *exc):
         try:
-            if os.name == 'nt':  # pragma: no cover - Windows only
-                import msvcrt
-                self.handle.seek(0)
-                msvcrt.locking(self.handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(self.handle.fileno(), fcntl.LOCK_UN)
-        except OSError:
-            pass
+            yield
         finally:
-            self.handle.close()
-        return False
+            try:
+                switch(free)
+            except OSError:
+                pass
 
 
 def _stored_vault(state, name):
@@ -379,9 +367,8 @@ def _stored_vault(state, name):
 
 
 def owner_guard(vault, state):
-    """Refuse when this state's Kapı belongs to another vault that is still installed: a copied
-    vault that kept the state pin must not change the original's links, hooks or skill. A moved
-    vault (the recorded folder is gone) passes."""
+    """Refuse when this state's Kapı belongs to another vault that is still installed: a copied vault that
+    kept the state pin. A moved vault (the recorded folder is gone) passes."""
     for name in (REGISTRY, RECORD):
         other = _stored_vault(state, name)
         if _other_installed_vault(other, Path(_real(vault))):
@@ -391,7 +378,7 @@ def owner_guard(vault, state):
 
 def _change_links(state, change, vault=None):
     """change(links) -> (links, value) on the newest registry, under the lock."""
-    with _Lock(state):
+    with _locked(state):
         if vault is not None:
             owner_guard(vault, state)
         links, problem = _read_registry(state)
@@ -415,12 +402,11 @@ def _change_links(state, change, vault=None):
 # --- resolution (hook path) ----------------------------------------------------------------
 
 def match(folder, links):
-    """(link, reason) for one folder: walk up from it; the deepest link whose root names an
-    ancestor decides. The same folder object there links, unless a git checkout of its own lies
-    between (a submodule or a clone inside the project is a different project). A git worktree of the
-    linked repository is that project, wherever it lies, when the grant names worktrees; under an
-    older grant it is 'worktree' and gets nothing. Another object at that path is a replaced or restored folder: 'stale', and the walk stops there, so a linked
-    parent's project never reaches a folder that was linked on its own."""
+    """(link, reason) for one folder: walk up from it; the deepest link whose root names an ancestor
+    decides. The same folder object there links, unless a git checkout of its own lies between. A git
+    worktree of the linked repository is that project, wherever it lies, when the grant names worktrees;
+    under an older grant it is 'worktree' and gets nothing. Another object at that path is 'stale' and ends
+    the walk: a linked parent's project never reaches a folder that was linked on its own."""
     if not links:
         return None, 'none'
     by_key = {}
@@ -450,9 +436,8 @@ def match(folder, links):
 
 
 def linked_root(folders, vault, links, home=None):
-    """The one link that serves a session, or None. Every folder of the session (Antigravity sends
-    several workspaces) must resolve to the same link; a vault-owned folder, a refused root
-    (home, a disk root, a folder holding the vault) or any disagreement serves nothing."""
+    """The one link that serves a session, or None. Every folder of the session (Antigravity sends several)
+    must resolve to the same link; a vault-owned folder or a refused root serves nothing."""
     if not links or not folders:
         return None
     found = None
@@ -476,10 +461,8 @@ def linked_root(folders, vault, links, home=None):
 
 
 def project_block(vault, state, link):
-    """The project block for one grant, read only: the latest receipt recorded under this grant's
-    id and nothing else (no task matched by name, no other project). Rendered at one fixed cap;
-    the bridge sends it whole or not at all. Empty unless the grant includes it and the machine
-    setting is still on."""
+    """The project block for one grant, read only: the latest receipt recorded under this grant's id and
+    nothing else. Empty unless the grant includes it and the machine setting is still on."""
     import beyin_v3_bridge as bridge
     if not link.get('summary') or not bridge.read_project_context(state):
         return ''
@@ -640,36 +623,26 @@ def _refusal(root, vault, state):
 def _state_writable(state):
     try:
         os.makedirs(os.fspath(state), exist_ok=True)
-        with open(os.path.join(os.fspath(state), LOCK), 'a+b'):
-            pass
-        probe = tempfile.NamedTemporaryFile(dir=os.fspath(state), prefix='.kapi-yazma-', delete=True)
-        probe.close()
-        return True
+        with (open(os.path.join(os.fspath(state), LOCK), 'a+b'),
+              tempfile.NamedTemporaryFile(dir=os.fspath(state), prefix='.kapi-yazma-')):
+            return True
     except OSError:
         return False
 
 
-def _shared_lines(vault, state, candidate):
-    """What a session in this folder receives under this grant, as the window shows it; read only."""
-    lines = ['Bu klasörde açılan yeni oturumlar Beyin\'den şunları alır:',
-             '- Beyin komutu (Beyin\'in bu bilgisayardaki yeriyle) ve oturum sonunda kısa kayıt bırakma talimatı',
-             '- Tarihi gelmiş gözden geçirmelerin sayısı ve en eskisinin tarihi']
-    if candidate['summary']:
-        lines.append('- Bu bağ altında bırakılan son oturum özeti (şimdilik yok; yalnız bu bağın kendi özeti, '
-                     'başka proje ya da görev gelmez)')
-    else:
-        lines.append('- Proje özeti gelmez (bu bağda yok; sonradan açılırsa yeniden bağlamak gerekir)')
-    lines.append('Beyin komutuyla ajan bütün Beyin\'de arama yapabilir, yalnız bu projede değil '
-                 '(özel notlar aramada çıkmaz), yolunu bildiği notu da okuyabilir.')
-    lines.append('Bu klasörde şu an açık olan konuşmalar da bundan sonra Beyin\'e kayıt bırakabilir.')
-    return lines
-
-
-def window_text(vault, state, candidate, notes=()):
+def window_text(candidate, notes=()):
+    summary = ('- Bu bağ altında bırakılan son oturum özeti (şimdilik yok; yalnız bu bağın kendi özeti, '
+               'başka proje ya da görev gelmez)' if candidate['summary'] else
+               '- Proje özeti gelmez (bu bağda yok; sonradan açılırsa yeniden bağlamak gerekir)')
     return '\n'.join(['Bu klasör Beyin\'e bağlanacak:', candidate['root'], 'Beyin\'deki proje adı: ' + candidate['project'],
                       'Alt klasörleri de, bu deponun başka yerde duran git worktree\'leri de bu projeye sayılır; '
                       'kendi git deposu olan alt klasörler hariç.', '',
-                      *_shared_lines(vault, state, candidate), '',
+                      'Bu klasörde açılan yeni oturumlar Beyin\'den şunları alır:',
+                      '- Beyin komutu (Beyin\'in bu bilgisayardaki yeriyle) ve oturum sonunda kısa kayıt bırakma talimatı',
+                      '- Tarihi gelmiş gözden geçirmelerin sayısı ve en eskisinin tarihi', summary,
+                      'Beyin komutuyla ajan bütün Beyin\'de arama yapabilir, yalnız bu projede değil '
+                      '(özel notlar aramada çıkmaz), yolunu bildiği notu da okuyabilir.',
+                      'Bu klasörde şu an açık olan konuşmalar da bundan sonra Beyin\'e kayıt bırakabilir.', '',
                       'Beyin\'e yazılanlar: oturum özetleri ve ajanın kaydettiği notlar.',
                       'Proje klasörüne ve git deposuna hiçbir dosya yazılmaz.',
                       *notes,
@@ -685,9 +658,8 @@ def _covers(outer, inner):
 def link(vault, state, target=None, name=None, confirm=ask_window):
     """Link the project folder at or above target after the person confirms in a local window.
 
-    The grant saved is exactly what the window showed: this folder object, this name, a new id
-    (history of an earlier project at this path is not inherited), and the project block only if
-    the window included it. Links never nest, so `ayir` always ends what it names."""
+    The grant saved is exactly what the window showed, under a new id: the history of an earlier project
+    at this path is not inherited. Links never nest, so `ayir` always ends what it names."""
     vault, state = Path(vault), Path(state)
     folder = _real(target if target is not None else os.getcwd())
     if not os.path.isdir(folder):
@@ -698,9 +670,7 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
         holds = Path(_real(vault)).is_relative_to(root) or Path(_real(state)).is_relative_to(root)
         if holds or refused_root(Path(root), Path(_real(vault))) not in ('filesystem root or mount point',
                                                                            'home directory or one of its parents'):
-            # A checkout that holds the vault or the state (a home dotfiles repo tracking the vault
-            # included), or sits inside a vault, is refused as a whole: linking a subfolder would
-            # still put Beyin's writes into that repository.
+            # Refused as a whole: linking a subfolder would still put Beyin's writes into that repository.
             raise KapiError('refused', _refusal(root, vault, state))
         root = folder  # only a checkout as wide as home or a disk (a dotfiles repo) falls back
     reason = _refusal(root, vault, state)
@@ -762,7 +732,7 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
     notes = []
     if any(_same_place(other['root'], root) for other in links):
         notes.append('Bu yol daha önce başka bir klasöre bağlıydı; o bağ bu klasörle değiştirilir.')
-    answer = confirm(window_text(vault, state, candidate, notes))
+    answer = confirm(window_text(candidate, notes))
     if answer == 'unavailable':
         raise KapiError('unavailable', 'Onay penceresi açılamadı (ajan sandbox\'ı, uzak bağlantı ya da tkinter yok). '
                         'Kendi terminalinde çalıştır:\n  ' + command_hint(vault, 'bagla', folder))
@@ -775,8 +745,7 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
             raise KapiError('changed', 'Klasör pencere açıkken değişti; hiçbir şey kaydedilmedi. Yeniden dene.')
         here = sorted(other['id'] for other in current if _same_place(other['root'], root))
         kept = [other for other in current if not _same_place(other['root'], root)]
-        # What the window replaced must still be what is there: another window may have linked this
-        # folder meanwhile, and its grant must not be overwritten silently.
+        # Another window may have linked this folder meanwhile: never overwrite its grant silently.
         if here != seen or any(_name_key(other['project']) == _name_key(project) or _covers(other['root'], root) or
                                _covers(root, other['root']) for other in kept):
             raise KapiError('changed', 'Kayıt pencere açıkken değişti; hiçbir şey kaydedilmedi. Yeniden dene.')
@@ -788,9 +757,7 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
 
 def unlink(state, target=None, vault=None):
     """Remove the Kapı grant that covers target (a folder inside a linked project, or the exact
-    recorded path of a linked folder that no longer exists). No window: it only ever shares less.
-    The result names which clients' global bridges were checked for other roots that still serve
-    the folder; a client outside that check (Pi's own roots, another config folder) is not known."""
+    recorded path of a linked folder that no longer exists). No window: it only ever shares less."""
     raw = os.fspath(target) if target is not None else os.getcwd()
     folder = _real(raw)
 
@@ -879,7 +846,7 @@ def _runs_this_vault(info, vault):
 
 def status(vault, state, target=None, everything=False):
     """Read only: this folder and which clients run the bridge for this vault; every link with its
-    path only when asked (`durum --hepsi`, for the owner; the project-facing skill does not)."""
+    path only when asked (`durum --hepsi`)."""
     import beyin_v3_bridge as bridge
     record = _read_record(state)
     links, problem = _read_registry(state, vault)
@@ -927,32 +894,20 @@ def status(vault, state, target=None, everything=False):
 
 def _config_home(harness):
     home = Path.home()
-    if harness == 'claude':
-        custom = os.environ.get('CLAUDE_CONFIG_DIR')
-        return Path(custom) if custom else home / '.claude'
-    if harness == 'codex':
-        custom = os.environ.get('CODEX_HOME')
-        return Path(custom) if custom else home / '.codex'
-    if harness == 'antigravity':
-        return home / '.gemini'
-    return Path(os.environ.get('XDG_CONFIG_HOME') or (home / '.config')) / 'opencode'
+    if harness == 'opencode':
+        return Path(os.environ.get('XDG_CONFIG_HOME') or (home / '.config')) / 'opencode'
+    custom = {'claude': os.environ.get('CLAUDE_CONFIG_DIR'), 'codex': os.environ.get('CODEX_HOME')}.get(harness)
+    return Path(custom) if custom else home / {'claude': '.claude', 'codex': '.codex', 'antigravity': '.gemini'}[harness]
 
 
 def skill_path(harness):
     """Where each client reads user skills from (bodies load only when the skill is used)."""
-    home = Path.home()
-    if harness == 'claude':
-        return _config_home('claude') / 'skills' / SKILL / 'SKILL.md'
-    if harness == 'codex':
-        return home / '.agents' / 'skills' / SKILL / 'SKILL.md'
-    if harness == 'antigravity':
-        return home / '.gemini' / 'config' / 'skills' / SKILL / 'SKILL.md'
-    return _config_home('opencode') / 'skills' / SKILL / 'SKILL.md'
+    own = {'codex': Path.home() / '.agents', 'antigravity': Path.home() / '.gemini' / 'config'}
+    return (own.get(harness) or _config_home(harness)) / 'skills' / SKILL / 'SKILL.md'
 
 
 def skill_text(vault):
-    """The description every session sees names no path; the body, read only when the person asks,
-    carries this vault's command."""
+    """Every session sees the description, so it names no path; the body carries this vault's command."""
     cli = command_hint(vault)
     shell_note = ' Bu komutlar PowerShell içindir.' if os.name == 'nt' else ''
     return ('---\n'
@@ -1021,10 +976,9 @@ def _sha(data):
 def install(vault, state, harnesses=None):
     """Put the registry-reading bridge and the beyin-bagla skill into each chosen client.
 
-    A client already running this vault's bridge keeps its hooks (it reads the registry too). A
-    client owned by another vault, or with unclear ownership, is left alone. A skill file this
-    command did not write is never replaced. Every file is recorded before it is written, so
-    `kapi kaldir` can remove an interrupted install."""
+    A client owned by another vault, or with unclear ownership, is left alone, and so is a skill file this
+    command did not write. Every file is recorded before it is written, so `kapi kaldir` can remove an
+    interrupted install."""
     import beyin_v3_bridge as bridge
     vault, state = Path(_real(vault)), Path(state)
     chosen = list(dict.fromkeys(harnesses or [h for h in HARNESSES if _config_home(h).is_dir()]))
@@ -1032,7 +986,7 @@ def install(vault, state, harnesses=None):
         raise KapiError('no_client', 'Desteklenen istemci bulunamadı (Claude Code, Codex, Antigravity, OpenCode). '
                         '--istemci ile seç.')
     results = []
-    with _Lock(state):
+    with _locked(state):
         owner_guard(vault, state)  # a copied vault must not take over the original's Kapı
         record = _read_record(state) or {'hooks': {}, 'profiles': {}, 'skills': {}}
         record['vault'] = str(vault)
@@ -1051,39 +1005,31 @@ def install(vault, state, harnesses=None):
                 # One client settings folder per client in this release (a second profile is refused).
                 row['hooks'], row['file'] = 'other_profile', record['profiles'][harness]
                 continue
-            if owner == 'absent':
-                if harness not in record['hooks']:
-                    record['hooks'][harness] = here
-                    _write_record(state, record)
-                try:
+            if owner not in ('absent', 'mine'):
+                row['hooks'] = owner  # other, unidentified, mixed or unreadable: nothing written
+                continue
+            info = _hook_info(harness, state) if owner == 'mine' else {'roots': ()}
+            if not isinstance(info, dict):
+                row['hooks'] = 'unreadable'
+                continue
+            if owner == 'absent' and harness not in record['hooks']:
+                record['hooks'][harness] = here
+                _write_record(state, record)
+            if harness in record['hooks'] and not info['roots']:
+                try:  # new, or its own Kapı hooks again: a moved vault or another Python
                     bridge.install_bridge(vault, state, harness, [], kapi=True)
                 except (OSError, ValueError) as exc:
                     row['hooks'], row['error'] = 'error', str(exc)[:200]
                     continue
-                row['hooks'] = 'installed'
-            elif owner == 'mine':
-                info = _hook_info(harness, state)
-                if info == 'unreadable' or info is None:
-                    row['hooks'] = 'unreadable'
-                    continue
-                if harness in record['hooks'] and not info['roots']:
-                    try:  # its own Kapı hooks are rewritten: a moved vault or another Python
-                        bridge.install_bridge(vault, state, harness, [], kapi=True)
-                    except (OSError, ValueError) as exc:
-                        row['hooks'], row['error'] = 'error', str(exc)[:200]
-                        continue
-                elif not _runs_this_vault(info, vault):
-                    # A bridge this state owns that runs another script (installed from a source
-                    # checkout or an older layout) never reads Kapı links: no skill that would promise it.
-                    row['hooks'] = 'other_script'
-                    continue
-                elif info['python_gone']:  # hooks with project roots of their own are not rewritten here
-                    row['hooks'] = 'python_missing'
-                    continue
-                row['hooks'] = 'kept'
-            else:
-                row['hooks'] = owner  # other, unidentified, mixed or unreadable: nothing written
+            elif not _runs_this_vault(info, vault):
+                # Another script (a source checkout, an older layout) never reads Kapı links: no
+                # skill that would promise it.
+                row['hooks'] = 'other_script'
                 continue
+            elif info['python_gone']:  # hooks with project roots of their own are not rewritten here
+                row['hooks'] = 'python_missing'
+                continue
+            row['hooks'] = 'installed' if owner == 'absent' else 'kept'
             record['profiles'][harness] = here
             path = skill_path(harness)
             text = skill_text(vault).encode('utf-8')
@@ -1126,7 +1072,7 @@ def uninstall(state, vault=None):
     removal cannot be verified here (another config folder, unreadable settings) stays recorded."""
     import beyin_v3_bridge as bridge
     results = {'hooks': [], 'skills': [], 'kept': []}
-    with _Lock(state):
+    with _locked(state):
         if vault is not None:
             owner_guard(vault, state)
         record = _read_record(state)
@@ -1190,8 +1136,7 @@ def uninstall(state, vault=None):
                 harness = active_skills[key]
                 if harness in profiles:
                     pending_profiles[harness] = profiles[harness]
-        registry = Path(state) / REGISTRY
-        remove_file(registry)
+        remove_file(Path(state) / REGISTRY)
         retry_needed = bool(pending_profiles or pending_hooks or pending_skills)
         if retry_needed:
             _write_record(state, {'vault': record.get('vault'), 'hooks': pending_hooks,
@@ -1243,10 +1188,10 @@ def _lines(command, result):
                       'worktree': 'Bu klasör: bağlı bir projenin git worktree\'si, ama bağ onaylanırken worktree\'ler '
                                   'yoktu; bir şey almaz. Onları da kapsaması için projenin klasöründe ayir, sonra bagla.',
                       }.get(here['state'], 'Bu klasör: bağlı değil.'))
-        if here.get('state') != 'linked':
-            lines.extend(_coverage_lines(here))
-        if here.get('state') == 'linked':
+        if here['state'] == 'linked':
             lines.append('Proje özeti bu bağda ' + ('var.' if here.get('summary') else 'yok.'))
+        else:
+            lines.extend(_coverage_lines(here))
         installed = [LABELS[h] for h, owner in result['clients'].items() if owner == 'mine']
         lines.append('Köprü kurulu istemciler: ' + (', '.join(installed) if installed else 'yok (beyin.py kapi kur)'))
         others = [LABELS[h] for h, owner in result['clients'].items() if owner in ('other', 'unidentified', 'mixed')]
@@ -1292,19 +1237,18 @@ def _lines(command, result):
         if any(row.get('skill') in ('written', 'kept') for row in result['clients']):
             lines.append('Skill kurulan istemciyi yeniden başlat. Proje klasöründe ajana "hafızamı burada kullan" de.')
         return lines
-    if command == 'kaldir':
-        heading = 'Kapı kısmen kaldırıldı: ' if result['status'] == 'partial' else 'Kapı kaldırıldı: '
-        lines = [heading + str(len(result['hooks'])) + ' istemcinin kancaları, ' +
-                 str(len(result['skills'])) + ' skill dosyası, ' + str(result['links']) + ' bağlı klasör kaydı.']
-        for row in result['kept']:
-            lines.append('Bırakıldı: ' + (LABELS.get(row.get('harness'), '') or row.get('skill', '')) + ' (' +
-                         {'project_roots': 'kendi proje kökleriyle kurulmuş köprü; beyin.py bridge --uninstall ile kaldır',
-                          'edited': 'elle değiştirilmiş', 'unreadable': 'okunamadı, kayıtta tutuldu',
-                          'other_config': 'kur başka bir ayar klasörüyle yapıldı (' + str(row.get('file')) +
-                                          '); aynı CLAUDE_CONFIG_DIR / CODEX_HOME / XDG_CONFIG_HOME ile yeniden çalıştır'
-                          }[row['reason']] + ')')
-        return lines
-    return [json.dumps(result, ensure_ascii=False)]
+    # kaldir
+    heading = 'Kapı kısmen kaldırıldı: ' if result['status'] == 'partial' else 'Kapı kaldırıldı: '
+    lines = [heading + str(len(result['hooks'])) + ' istemcinin kancaları, ' +
+             str(len(result['skills'])) + ' skill dosyası, ' + str(result['links']) + ' bağlı klasör kaydı.']
+    for row in result['kept']:
+        lines.append('Bırakıldı: ' + (LABELS.get(row.get('harness'), '') or row.get('skill', '')) + ' (' +
+                     {'project_roots': 'kendi proje kökleriyle kurulmuş köprü; beyin.py bridge --uninstall ile kaldır',
+                      'edited': 'elle değiştirilmiş', 'unreadable': 'okunamadı, kayıtta tutuldu',
+                      'other_config': 'kur başka bir ayar klasörüyle yapıldı (' + str(row.get('file')) +
+                                      '); aynı CLAUDE_CONFIG_DIR / CODEX_HOME / XDG_CONFIG_HOME ile yeniden çalıştır'
+                      }[row['reason']] + ')')
+    return lines
 
 
 def _coverage_lines(result):
@@ -1332,8 +1276,7 @@ def _print(text, stream):
 
 
 def main(argv, vault, state, as_json=False):
-    # A pipe on Windows takes the ANSI code page: an agent reading `kapi baglam` or `durum` got
-    # mojibake, or "?" for ı and ş. Redirected output is UTF-8, as for other commands (#594).
+    # Redirected output is UTF-8 (#594). beyin.py does this too, but during a stopped update it can be an older one.
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, 'reconfigure') and not stream.isatty():
             stream.reconfigure(encoding='utf-8', errors='replace')
