@@ -420,9 +420,7 @@ def without_companion_audit(text):
     text = text[:start] + "Yalnız yukarıdaki komutların gösterdiği notları ve proje kurallarını incele. " + text[end:]
     text = re.sub(r'(?m)^`doctor` bağlantıları .*\n|^- \*\*yanlış yerde\*\*: .*\n', '', text)
     text = re.sub(r'`threads.stale_threads` .*?, (?=`tasks.stale_tasks`)', '', text)
-    return (text.replace('Threads, Last-Session, Kurallar, ', '')
-            .replace('CLAUDE.md, companion Kurallar.md ve skill', 'CLAUDE.md ve skill')
-            .replace(" (ör. ana Kurallar.md ile proje Kurallar.md'si)", '')
+    return (text.replace(" (ör. ana Kurallar.md ile proje Kurallar.md'si)", '')
             .replace(' veya Last-Session kartı', '')
             .replace('; büyüyen Last-Session veya Threads için `companion-compact` arşiv düzenini kullan', ''))
 
