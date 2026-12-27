@@ -1,9 +1,4 @@
-"""extras/kapak-uretimi: optional pack for batch cover generation (API in parallel, Codex or agy sub-agents).
-
-No network and no real API, Codex or agy call: the API path runs against a local fake HTTP server, the
-Codex path against a fake `codex` executable that writes a small PNG to the path it was given, the agy
-path against a fake `agy` that writes an image into a fake conversation folder like the real one does.
-"""
+"""Offline batch cover tests and shared fixtures for the cover CLI."""
 import base64
 from contextlib import redirect_stderr, redirect_stdout
 import hashlib
@@ -25,39 +20,22 @@ import unittest
 from unittest import mock
 import zlib
 
+from tests.v3_kapak_fake import png_bytes
 from tests.v3_package_helpers import HANG_GUARD, inherited_env, isolated_path
 
 ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / "extras/kapak-uretimi"
 FAKE_KEY = "test-anahtar-0123456789abcdef"
+FAKE = Path(__file__).with_name("v3_kapak_fake.py").resolve()
+with mock.patch.object(sys, "dont_write_bytecode", True):
+    spec = importlib.util.spec_from_file_location("kapak_uret", PACK / "uret.py")
+    uret = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(uret)
 
 
-def load(name, path):
-    previous = sys.dont_write_bytecode
-    sys.dont_write_bytecode = True  # never leave __pycache__ inside the pack
-    try:
-        spec = importlib.util.spec_from_file_location(name, path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-    finally:
-        sys.dont_write_bytecode = previous
-
-
-uret = load("kapak_uretimi_uret", PACK / "uret.py")
-
-
-def png_bytes(width, height, rgba=(200, 120, 40, 255), alpha=False):
-    channels = 4 if alpha else 3
-    pixel = bytes(rgba[:channels])
-    raw = b"".join(b"\x00" + pixel * width for _ in range(height))
-
-    def chunk(kind, data):
-        return (len(data).to_bytes(4, "big") + kind + data
-                + zlib.crc32(kind + data).to_bytes(4, "big"))
-    header = width.to_bytes(4, "big") + height.to_bytes(4, "big") + bytes([8, 6 if alpha else 2, 0, 0, 0])
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(raw, 1))
-            + chunk(b"IEND", b""))
+def rows_for(out):
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    return {r["id"]: r for r in manifest["isler"]}
 
 
 def jpeg_header(width, height, padding=0):
@@ -66,13 +44,18 @@ def jpeg_header(width, height, padding=0):
     return b"\xff\xd8" + app + sof + b"\xff\xd9"
 
 
+def cover_env(**extra):
+    env = inherited_env(PYTHONDONTWRITEBYTECODE="1")
+    for name in list(env):
+        if name == "OPENAI_API_KEY" or name.startswith(("KAPAK_", "AGY_TEST_", "FAKE_CODEX_")):
+            del env[name]
+    env.update(extra)
+    return env
+
+
 def run_main(argv, env=None):
     out, err = io.StringIO(), io.StringIO()
-    environ = inherited_env()
-    for name in ("OPENAI_API_KEY", "KAPAK_API_MODEL", "KAPAK_CODEX_MODEL", "KAPAK_CODEX_BIN",
-                 "KAPAK_AGY_MODEL", "KAPAK_AGY_BIN", "KAPAK_AGY_BRAIN"):
-        environ.pop(name, None)
-    environ.update(env or {})
+    environ = cover_env(**(env or {}))
     with mock.patch.dict(os.environ, environ, clear=True), redirect_stdout(out), redirect_stderr(err):
         try:
             code = uret.main(argv)
@@ -87,9 +70,6 @@ def write_example(folder):
     return folder / "temel.txt", folder / "acilar.txt"
 
 
-# --------------------------------------------------------------------------------------------
-# Fake OpenAI image API
-# --------------------------------------------------------------------------------------------
 class QuickServer(http.server.ThreadingHTTPServer):
     """HTTPServer.server_bind resolves the host name (getfqdn), which can stall on some networks."""
     daemon_threads = True
@@ -104,6 +84,8 @@ class FakeApi:
 
     def __init__(self):
         self.requests = []
+        self.redirect = None
+        self.hold = None
         self.script = {}  # marker -> list of (status, body) consumed in order
         self.lock = threading.Lock()
         api = self
@@ -113,7 +95,7 @@ class FakeApi:
                 pass
 
             def do_GET(self):
-                api.requests.append({"path": self.path, "auth": self.headers.get("Authorization")})
+                api.requests.append({"path": self.path})
                 self._send(200, {"data": []})
 
             def do_POST(self):
@@ -121,7 +103,7 @@ class FakeApi:
                 text = body.decode("utf-8", "replace")
                 with api.lock:
                     api.requests.append({"path": self.path, "auth": self.headers.get("Authorization"),
-                                         "type": self.headers.get("Content-Type"), "body": text})
+                                         "type": self.headers.get("Content-Type"), "body": text, "raw": body})
                     status, payload = 200, None
                     for marker, steps in api.script.items():
                         if marker in text and steps:
@@ -136,6 +118,16 @@ class FakeApi:
                 self._send(status, payload)
 
             def _send(self, status, payload):
+                if api.hold:
+                    api.hold.wait(90)
+                    return  # the double stop test has closed the connection
+                if api.redirect:
+                    code, target = api.redirect
+                    self.send_response(code)
+                    self.send_header("Location", target)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 data = json.dumps(payload).encode()
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
@@ -145,7 +137,7 @@ class FakeApi:
 
         self.server = QuickServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True)
 
     def __enter__(self):
         self.thread.start()
@@ -160,10 +152,7 @@ class FakeApi:
 
 
 class LimitFromHang(subprocess.Popen):
-    """Applies the job's own time limit once the fake job says it hangs (a file in its work folder).
-
-    All jobs share one limit. Without this a healthy job on a stalled runner is cut as well, and the
-    test cannot tell that from the fault it is for: one hanging job taking the others down."""
+    """On a slow runner, apply the short timeout only to the job that signalled a hang."""
 
     def __init__(self, *args, **kwargs):
         self.work = Path(kwargs.get("cwd") or ".")
@@ -180,179 +169,57 @@ class LimitFromHang(subprocess.Popen):
                 input = None  # already handed over by the first call
 
 
-# --------------------------------------------------------------------------------------------
-# Fake codex executable
-# --------------------------------------------------------------------------------------------
-FAKE_CODEX = r'''
-import hashlib, os, sys, time, zlib
-from pathlib import Path
-
-args = sys.argv[1:]
-state = Path(os.environ["FAKE_CODEX_STATE"])
-if args[:1] == ["--version"]:
-    if os.environ.get("FAKE_CODEX_VERSION_HANG"):
-        (state / "hang.pid").write_text(str(os.getpid()))
-        time.sleep(60)
-    print("codex-cli 0.0.0-test")
-    sys.exit(0)
-if args[:2] == ["login", "status"]:
-    print("Logged in")
-    sys.exit(0)
-if args[-2:] == ["features", "list"]:  # the narrow mode reads what it has to switch off
-    print("image_generation                         stable             true")
-    sys.exit(0)
-if args[-3:] == ["mcp", "list", "--json"]:
-    print("[]")
-    sys.exit(0)
-assert args[0] == "exec", args
-assert args[-2:] == ["--", "-"], args            # prompt comes from stdin, never argv
-assert "-m" in args and "--skip-git-repo-check" in args
-refs = [args[i + 1] for i, a in enumerate(args) if a == "-i"]
-prompt = sys.stdin.read()
-target = next(line[len("TARGET: "):] for line in prompt.splitlines() if line.startswith("TARGET: "))
-job = Path(target).stem
-(state / "calls").mkdir(parents=True, exist_ok=True)
-(state / "calls" / f"{job}-{os.getpid()}").write_text(str(len(refs)))
-running = state / "running"
-running.mkdir(exist_ok=True)
-me = running / str(os.getpid())
-me.write_text("x")
-peak = len(list(running.iterdir()))
-# One file per process: appending to a shared file from several processes can lose a line on Windows.
-(state / "peaks").mkdir(exist_ok=True)
-(state / "peaks" / f"{job}-{os.getpid()}").write_text(str(peak))
-time.sleep(float(os.environ.get("FAKE_CODEX_SLEEP", "0.3")))
-me.unlink()
-if job in os.environ.get("FAKE_CODEX_HANG", "").split(","):
-    Path("hanging").touch()
-    time.sleep(300)
-if job in os.environ.get("FAKE_CODEX_FAIL", "").split(","):
-    print("simulated failure")
-    sys.exit(3)
-if job in os.environ.get("FAKE_CODEX_NOWRITE", "").split(","):
-    print("I could not save the file")
-    sys.exit(0)
-seed = b"same" if job in os.environ.get("FAKE_CODEX_DUP", "").split(",") else hashlib.md5(target.encode()).digest()
-w, h = 64, 36
-raw = b"".join(b"\x00" + bytes(seed[:3]) * w for _ in range(h))
-def chunk(k, d):
-    return len(d).to_bytes(4, "big") + k + d + zlib.crc32(k + d).to_bytes(4, "big")
-data = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", w.to_bytes(4, "big") + h.to_bytes(4, "big") + bytes([8, 2, 0, 0, 0]))
-        + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
-Path(target).write_bytes(data)
-print("saved " + target)
-'''
-
-
-def make_fake_codex(folder, wrapper=False):
-    """Return the path of an executable named codex (codex.cmd on Windows) in folder.
-
-    wrapper=True starts Python as a child of the launcher instead of replacing it, like the npm
-    launcher of the real codex (a .cmd launcher on Windows always works this way)."""
-    script = folder / "fake_codex.py"
-    script.write_text(FAKE_CODEX, encoding="utf-8")
+def launcher(folder, name="codex", wrapper=False):
+    """Simulate the npm launcher with a child process when wrapper=True."""
+    tool = Path(name).stem
     if os.name == "nt":
-        launcher = folder / "codex.cmd"
-        launcher.write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+        path = folder / (tool + ".cmd")
+        path.write_text(f'@"{sys.executable}" "{FAKE}" {tool} %*\r\n', encoding="utf-8")
     else:
-        launcher = folder / "codex"
+        path = folder / name
         start = "" if wrapper else "exec "
-        launcher.write_text(f"#!/bin/sh\n{start}'{sys.executable}' '{script}' \"$@\"\n", encoding="utf-8")
-        launcher.chmod(0o755)
-    return launcher
+        path.write_text(f"#!/bin/sh\n{start}'{sys.executable}' '{FAKE}' {tool} \"$@\"\n", encoding="utf-8")
+        path.chmod(0o755)
+    return path
 
 
-# --------------------------------------------------------------------------------------------
-# Fake agy executable. Real agy writes the image into <brain>/<conversation>/ and prints one JSON line.
-# --------------------------------------------------------------------------------------------
-FAKE_AGY = r"""
-import hashlib, json, os, sys, time, uuid, zlib
-from pathlib import Path
-
-args = sys.argv[1:]
-state = Path(os.environ["FAKE_AGY_STATE"])
-if args[:1] == ["--version"]:
-    if os.environ.get("FAKE_AGY_VERSION_HANG"):
-        time.sleep(60)
-    print("1.0.0-test")
-    sys.exit(0)
-if args[:1] == ["usage"]:
-    sys.exit(1 if os.environ.get("FAKE_AGY_LOGGED_OUT") else 0)
-assert args[args.index("--mode") + 1] == "accept-edits", args
-assert args[args.index("--output-format") + 1] == "json", args
-assert "--model" in args and "--print-timeout" in args, args
-prompt = args[args.index("-p") + 1]
-lines = prompt.strip().splitlines()           # the description sits between marker lines; its last line
-job = lines[-2] if lines[-1].startswith("<<<IMAGE DESCRIPTION ") else lines[-1]  # is the variation text
-(state / "calls").mkdir(parents=True, exist_ok=True)
-(state / "calls" / f"{abs(hash(job))}-{os.getpid()}").write_text(job)
-running = state / "running"
-running.mkdir(exist_ok=True)
-me = running / str(os.getpid())
-me.write_text("x")
-(state / "peaks").mkdir(exist_ok=True)
-(state / "peaks" / f"{os.getpid()}").write_text(str(len(list(running.iterdir()))))
-(state / "env").mkdir(exist_ok=True)
-(state / "env" / f"{os.getpid()}").write_text("OPENAI_API_KEY" in os.environ and "leaked" or "clean")
-time.sleep(0.3)
-me.unlink()
-def listed(name):
-    return job in os.environ.get(name, "").split(",")
-if listed("FAKE_AGY_HANG"):
-    Path("hanging").touch()
-    time.sleep(300)
-if listed("FAKE_AGY_GARBAGE"):
-    print("not json")
-    sys.exit(0)
-conv = str(uuid.uuid4())
-if listed("FAKE_AGY_PREFIX"):
-    print("note: a new agy version is available")
-if listed("FAKE_AGY_FAIL"):
-    print(json.dumps({"conversation_id": conv, "status": "ERROR", "error": "quota exhausted, resets in 3h"}))
-    sys.exit(1)
-folder = Path(os.environ["KAPAK_AGY_BRAIN"]) / conv
-folder.mkdir(parents=True)
-(folder / ".system_generated").mkdir()
-seed = b"same" if listed("FAKE_AGY_DUP") else hashlib.md5(prompt.encode()).digest()
-def png(color):
-    w, h = 64, 36
-    raw = b"".join(b"\x00" + bytes(color[:3]) * w for _ in range(h))
-    def chunk(k, d):
-        return len(d).to_bytes(4, "big") + k + d + zlib.crc32(k + d).to_bytes(4, "big")
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", w.to_bytes(4, "big") + h.to_bytes(4, "big") + bytes([8, 2, 0, 0, 0]))
-            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
-if not listed("FAKE_AGY_NOIMAGE"):
-    if listed("FAKE_AGY_TWO"):
-        first = folder / "a_first.png"
-        first.write_bytes(png(b"\x01\x02\x03"))
-        os.utime(first, (time.time() - 1, time.time() - 1))   # an earlier attempt, still inside the run window
-    (folder / "b_final.png").write_bytes(png(seed))
-print(json.dumps({"conversation_id": conv, "status": "SUCCESS", "response": "done", "denied_actions": []}))
-"""
-
-
-def fake_agy_command(script):
-    """agy_komutu replacement: keep the real arguments, run the fake script instead of agy."""
-    real = uret.agy_komutu
-
-    def command(binary, model, zaman_asimi, istem):
-        return [sys.executable, str(script), *real(binary, model, zaman_asimi, istem)[1:]]
-    return command
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:  # an exited child that nobody has reaped yet is not running
+        done, _ = os.waitpid(pid, os.WNOHANG)
+        return done == 0
+    except ChildProcessError:
+        pass
+    try:  # an orphan: a container without an init process never reaps it
+        status = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        return status.rpartition(")")[2].split()[0] != "Z"
+    except (OSError, IndexError):
+        return True
 
 
 class Base(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.tmp = Path(tmp.name)
-        patcher = mock.patch.object(uret, "BACKOFF", (0, 0, 0))
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(uret, "BACKOFF", (0, 0, 0)))
+        self.addCleanup(uret._durdurmayi_sifirla)
+
+    def assert_stopped(self, pids):
+        deadline = time.monotonic() + 20
+        while any(map(_alive, pids)) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertFalse(any(map(_alive, pids)), "agent still running")
+
+    def write_jobs(self, *rows):
+        jobs = self.pack / "jobs.jsonl"
+        jobs.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        return jobs
 
 
-# --------------------------------------------------------------------------------------------
-# Pack shape
-# --------------------------------------------------------------------------------------------
 class PackTest(Base):
     def test_pack_imports_as_skill_with_script_and_example(self):
         spec = importlib.util.spec_from_file_location("v3_skills_kapak", ROOT / "template/.claude/scripts/beyin_v3_skills.py")
@@ -386,7 +253,8 @@ class PackTest(Base):
     def test_pack_is_brand_neutral_secret_free_and_typographically_clean(self):
         forbidden = re.compile(r"avenox(?!beyin)|limon|\btaha\b|/Users/|s[k]-", re.I)
         dashes = re.compile("[" + "".join(map(chr, (0x2014, 0x2013, 0xE2, 0xC2))) + "]")
-        files = [p for p in PACK.rglob("*") if p.is_file()] + [Path(__file__)]
+        design = PACK.parent / "gorsel-tasarim"
+        files = [p for p in PACK.rglob("*") if p.is_file()] + list(design.rglob("*.md")) + [Path(__file__)]
         for path in files:
             text = path.read_text(encoding="utf-8")
             for n, line in enumerate(text.splitlines(), 1):
@@ -394,7 +262,16 @@ class PackTest(Base):
                     self.assertIsNone(forbidden.search(line), f"{path.name}:{n}: {line}")
                 self.assertIsNone(dashes.search(line), f"{path.name}:{n}")
 
-    def test_examples_build_jobs_for_both_paths(self):
+    def test_readme_has_a_dry_run_for_each_route(self):
+        text = (PACK / "README.md").read_text(encoding="utf-8")
+        examples = re.findall(r"^python3 uret.py (.+ --kuru)$", text, re.M)
+        self.assertEqual({line.split()[0] for line in examples}, {"api", "codex", "agy"})
+        for line in examples:
+            argv = [str(PACK / a) if a.startswith("ornek/") else a for a in line.split()]
+            argv[argv.index("--out") + 1] = str(self.tmp / "o")
+            self.assertEqual(run_main(argv)[0], 0)
+
+    def test_examples_build_jobs_for_all_paths(self):
         for argv in (["--temel", str(PACK / "ornek/temel.txt"), "--acilar", str(PACK / "ornek/acilar.txt")],
                      ["--jobs", str(PACK / "ornek/jobs.jsonl")]):
             for path in ("api", "codex", "agy"):
@@ -404,9 +281,6 @@ class PackTest(Base):
                 self.assertFalse((self.tmp / "o").exists())
 
 
-# --------------------------------------------------------------------------------------------
-# Job definitions and image headers
-# --------------------------------------------------------------------------------------------
 class JobsTest(Base):
     def args(self, **kw):
         base = dict(prompts=None, temel=None, acilar=None, jobs=None, ortak=None, refs=None,
@@ -484,10 +358,21 @@ class JobsTest(Base):
             uret.gorsel_bilgi(cut)
 
 
-# --------------------------------------------------------------------------------------------
-# API path end to end against a fake server
-# --------------------------------------------------------------------------------------------
 class ApiPathTest(Base):
+    def test_preview_and_edit_warning_reuse_the_png_read(self):
+        out = self.tmp / "o"
+        image = out / "v01.png"
+        with (FakeApi() as api, mock.patch.object(uret, "donusturucu", return_value=(None, None)),
+              mock.patch.object(Path, "read_bytes", autospec=True, side_effect=Path.read_bytes) as read):
+            self.assertEqual(self.run_api(api, out, "--yeniden")[0], 0)
+            self.assertEqual(read.call_args_list.count(mock.call(image)), 1)
+            image.write_bytes(png_bytes(32, 18))
+            read.reset_mock()
+            code, _, err = self.run_api(api, out)
+            self.assertEqual(code, 0)
+            self.assertIn("v01: dosya üretimden sonra değişmiş", err)
+            self.assertEqual(read.call_args_list.count(mock.call(image)), 2)  # planning and execution
+
     def run_api(self, api, out, *extra, key=FAKE_KEY):
         temel, acilar = write_example(self.tmp)
         env = {"OPENAI_API_KEY": key} if key else None
@@ -522,11 +407,11 @@ class ApiPathTest(Base):
             self.assertEqual(code, 0, stdout)
             self.assertEqual(len(api.posts()), 5)
             self.assertIn("side view", api.posts()[-1]["body"])
-            rows = {r["id"]: r for r in json.loads((out / "manifest.json").read_text(encoding="utf-8"))["isler"]}
+            rows = rows_for(out)
             self.assertEqual({r["durum"] for r in rows.values()}, {"tamam"})
             self.assertEqual(rows["v01"]["usd"], 0.0305)  # earlier usage kept
         self.assert_no_secret(out, stdout + stderr)
-        self.assert_layout(out, ["v01", "v02", "v03"])
+        assert_layout(self, out, ["v01", "v02", "v03"])
 
     def test_rerun_keeps_a_finished_image_that_was_edited_by_hand(self):
         # A finished cover the user retouched must not be regenerated (paid again) and overwritten.
@@ -563,7 +448,7 @@ class ApiPathTest(Base):
                     self.assertEqual({name: (out / name).read_bytes() for name in own}, own)
                     self.assertEqual(len(api.posts()), 1)  # only v03, only in the first run
                     self.assertEqual("v01: elle konmuş görünen dosya var, dosya PNG değil (jpeg)" in stderr, run == 1)
-            rows = {r["id"]: r for r in json.loads((out / "manifest.json").read_text(encoding="utf-8"))["isler"]}
+            rows = rows_for(out)
             self.assertEqual((rows["v01"]["durum"], rows["v01"]["notlar"]), ("atlandi", ["dosya PNG değil (jpeg)"]))
             code, report, _ = run_main(["denetle", str(out)])
             self.assertEqual(code, 1)
@@ -732,10 +617,6 @@ class ApiPathTest(Base):
                 if path.is_file() and path.suffix in (".json", ".txt", ".html", ".log"):
                     self.assertNotIn(needle, path.read_text(encoding="utf-8", errors="replace"), path.name)
 
-    def assert_layout(self, out, ids):
-        assert_layout(self, out, ids)
-
-
 def assert_layout(test, out, ids):
     for rid in ids:
         test.assertTrue((out / f"{rid}.png").is_file(), rid)
@@ -748,14 +629,11 @@ def assert_layout(test, out, ids):
     return manifest
 
 
-# --------------------------------------------------------------------------------------------
-# Codex path end to end against a fake codex
-# --------------------------------------------------------------------------------------------
 class CodexPathTest(Base):
     def setUp(self):
         super().setUp()
         self.bin = self.tmp / "bin"; self.bin.mkdir()
-        self.codex = make_fake_codex(self.bin)
+        self.codex = launcher(self.bin)
         self.state = self.tmp / "state"; self.state.mkdir()
 
     def run_codex(self, out, *extra, **env):
@@ -809,7 +687,7 @@ class CodexPathTest(Base):
         out = self.tmp / "o"
         code, stdout, _ = self.run_codex(out, FAKE_CODEX_NOWRITE="v01", FAKE_CODEX_DUP="v02,v03")
         self.assertEqual(code, 1)
-        rows = {r["id"]: r for r in json.loads((out / "manifest.json").read_text(encoding="utf-8"))["isler"]}
+        rows = rows_for(out)
         self.assertEqual(rows["v01"]["durum"], "hata")
         self.assertIn("yazmadı", rows["v01"]["hata"])
         self.assertEqual((rows["v02"]["durum"], rows["v03"]["durum"]), ("kopya", "kopya"))
@@ -819,7 +697,7 @@ class CodexPathTest(Base):
         code, stdout, _ = self.run_codex(out, FAKE_CODEX_FAIL="v02")
         self.assertEqual(code, 1)
         self.assertEqual(self.calls(), ["v01", "v01", "v02", "v02", "v03", "v03"])
-        rows = {r["id"]: r for r in json.loads((out / "manifest.json").read_text(encoding="utf-8"))["isler"]}
+        rows = rows_for(out)
         self.assertEqual({k: r["durum"] for k, r in rows.items()}, {"v01": "tamam", "v02": "hata", "v03": "tamam"})
         self.assertIn("çıkış kodu 3", rows["v02"]["hata"])
 
@@ -834,7 +712,7 @@ class CodexPathTest(Base):
             code, _, _ = self.run_codex(self.tmp / "o", "--zaman-asimi", "3", FAKE_CODEX_HANG="v02")
         self.assertLess(time.monotonic() - started, 240)  # the fake would sleep 300 s
         self.assertEqual(code, 1)
-        rows = {r["id"]: r for r in json.loads((self.tmp / "o/manifest.json").read_text(encoding="utf-8"))["isler"]}
+        rows = rows_for(self.tmp / "o")
         self.assertIn("zaman aşımı", rows["v02"]["hata"])
         for job in ("v01", "v03"):
             self.assertEqual(rows[job]["durum"], "tamam", f"{job}: {rows[job].get('hata')}")
@@ -843,40 +721,34 @@ class CodexPathTest(Base):
         ref = self.tmp / "ref.png"; ref.write_bytes(png_bytes(32, 32))
         code, _, _ = self.run_codex(self.tmp / "o", "--refs", str(ref), str(ref))
         self.assertEqual(code, 0)
-        counts = {p.read_text() for p in (self.state / "calls").iterdir()}
-        self.assertEqual(counts, {"2"})
+        counts = {len(json.loads(p.read_bytes())["refs"]) for p in (self.state / "calls").iterdir()}
+        self.assertEqual(counts, {2})
         sent = (self.tmp / "o/istek/v01.txt").read_text(encoding="utf-8")
         self.assertIn("reference 1 = ref.png; reference 2 = ref.png", sent)
 
 
-# --------------------------------------------------------------------------------------------
-# agy path end to end against a fake agy
-# --------------------------------------------------------------------------------------------
-class AgyPathTest(Base):
+class AgyBase(Base):
     def setUp(self):
         super().setUp()
-        self.script = self.tmp / "fake_agy.py"
-        self.script.write_text(FAKE_AGY, encoding="utf-8")
-        self.state = self.tmp / "state"; self.state.mkdir()
-        self.brain = self.tmp / "brain"; self.brain.mkdir()
-        patcher = mock.patch.object(uret, "agy_komutu", fake_agy_command(self.script))
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        # agy gets a small environment; the fake's own switches (FAKE_AGY_*, the brain folder) ride along with it.
-        real_env = uret.agy_ortami
-        patcher = mock.patch.object(uret, "agy_ortami", lambda: {
-            **real_env(), **{k: v for k, v in os.environ.items() if k.startswith("FAKE_AGY_") or k == "KAPAK_AGY_BRAIN"}})
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.state = self.tmp / "state"
+        self.brain = self.tmp / "brain"
+        self.brain.mkdir()
+        real = uret.agy_komutu
 
+        def command(*args):
+            # Keep the real arguments and filtered environment. Windows needs a real executable.
+            return [sys.executable, str(FAKE), "agy", *real(*args)[1:]]
+        self.enterContext(mock.patch.object(uret, "agy_komutu", command))
+
+    def fake_agy(self, out, *args, **env):
+        return run_main(["agy", "--out", str(out), "--agy-bin", sys.executable, *args],
+                        env={"KAPAK_AGY_BRAIN": str(self.brain), "AGY_TEST_ROOT": str(self.tmp), **env})
+
+
+class AgyPathTest(AgyBase):
     def run_agy(self, out, *extra, **env):
         temel, acilar = write_example(self.tmp)
-        environ = {"FAKE_AGY_STATE": str(self.state), "KAPAK_AGY_BRAIN": str(self.brain), **env}
-        return run_main(["agy", "--temel", str(temel), "--acilar", str(acilar), "--out", str(out),
-                         "--agy-bin", sys.executable, *extra], env=environ)
-
-    def rows(self, out):
-        return {r["id"]: r for r in json.loads((out / "manifest.json").read_text(encoding="utf-8"))["isler"]}
+        return self.fake_agy(out, "--temel", str(temel), "--acilar", str(acilar), *extra, **env)
 
     def test_same_layout_as_the_other_paths(self):
         code, stdout, stderr = self.run_agy(self.tmp / "agy")
@@ -893,10 +765,8 @@ class AgyPathTest(Base):
         acilar = self.tmp / "many.txt"
         acilar.write_text("\n".join(f"angle {n}" for n in range(7)), encoding="utf-8")
         temel, _ = write_example(self.tmp)
-        code, stdout, stderr = run_main(
-            ["agy", "--temel", str(temel), "--acilar", str(acilar), "--out", str(self.tmp / "o"),
-             "--agy-bin", sys.executable, "--paralel", "8"],
-            env={"FAKE_AGY_STATE": str(self.state), "KAPAK_AGY_BRAIN": str(self.brain)})
+        code, stdout, stderr = self.fake_agy(self.tmp / "o", "--temel", str(temel),
+                                            "--acilar", str(acilar), "--paralel", "8")
         self.assertEqual(code, 0, stdout + stderr)
         self.assertIn("en çok 3", stdout)
         peaks = [int(f.read_text()) for f in (self.state / "peaks").iterdir()]
@@ -905,10 +775,10 @@ class AgyPathTest(Base):
 
     def test_failures_are_marked_and_only_they_rerun(self):
         out = self.tmp / "o"
-        code, stdout, _ = self.run_agy(out, FAKE_AGY_FAIL="close-up", FAKE_AGY_NOIMAGE="top-down",
-                                       FAKE_AGY_GARBAGE="side view")
+        code, stdout, _ = self.run_agy(out, AGY_TEST_FAIL="close-up", AGY_TEST_NOIMAGE="top-down",
+                                       AGY_TEST_GARBAGE="side view")
         self.assertEqual(code, 1)
-        rows = self.rows(out)
+        rows = rows_for(out)
         self.assertIn("quota exhausted", rows["v01"]["hata"])
         self.assertIn("görsel üretmedi", rows["v02"]["hata"])
         self.assertIn("JSON değil", rows["v03"]["hata"])
@@ -919,19 +789,20 @@ class AgyPathTest(Base):
 
     def test_openai_key_is_not_passed_to_agy_and_extra_stdout_line_is_tolerated(self):
         code, stdout, stderr = self.run_agy(self.tmp / "o", OPENAI_API_KEY=FAKE_KEY,
-                                            FAKE_AGY_PREFIX="close-up,top-down,side view")
+                                            AGY_TEST_PREFIX="close-up,top-down,side view")
         self.assertEqual(code, 0, stdout + stderr)
-        self.assertEqual({f.read_text() for f in (self.state / "env").iterdir()}, {"clean"})
+        for path in (self.state / "calls").iterdir():
+            self.assertNotIn("OPENAI_API_KEY", json.loads(path.read_bytes())["env"])
         self.assertNotIn(FAKE_KEY, stdout + stderr)
 
     def test_duplicates_are_marked(self):
-        code, stdout, _ = self.run_agy(self.tmp / "o", FAKE_AGY_DUP="top-down,side view")
+        code, stdout, _ = self.run_agy(self.tmp / "o", AGY_TEST_DUP="top-down,side view")
         self.assertEqual(code, 1)
         self.assertIn("UYARI aynı görsel", stdout)
 
     def test_newest_image_of_the_conversation_wins(self):
         out = self.tmp / "o"
-        code, _, _ = self.run_agy(out, FAKE_AGY_TWO="close-up,top-down,side view")
+        code, _, _ = self.run_agy(out, AGY_TEST_TWO="close-up,top-down,side view")
         self.assertEqual(code, 0)
         early = uret.gorsel_bilgi(out / "v01.png")["md5"]
         code, _, _ = self.run_agy(self.tmp / "p")  # same prompt, a single image of the same colour as "b_final"
@@ -942,10 +813,10 @@ class AgyPathTest(Base):
         started = time.monotonic()
         # The real grace is 30 s on top of agy's own timeout.
         with mock.patch.object(uret, "AGY_PAYI", 4), mock.patch.object(subprocess, "Popen", LimitFromHang):
-            code, _, _ = self.run_agy(self.tmp / "o", "--zaman-asimi", "1", FAKE_AGY_HANG="top-down")
+            code, _, _ = self.run_agy(self.tmp / "o", "--zaman-asimi", "1", AGY_TEST_HANG="top-down")
         self.assertLess(time.monotonic() - started, 240)  # the fake would sleep 300 s
         self.assertEqual(code, 1)
-        rows = self.rows(self.tmp / "o")
+        rows = rows_for(self.tmp / "o")
         self.assertIn("zaman aşımı", rows["v02"]["hata"])
         for job in ("v01", "v03"):
             self.assertEqual(rows[job]["durum"], "tamam", f"{job}: {rows[job].get('hata')}")
@@ -1029,9 +900,6 @@ class AgyPathTest(Base):
         self.assertEqual(uret.gorsel_bilgi(self.tmp / "x.png")["bicim"], "png")
 
 
-# --------------------------------------------------------------------------------------------
-# kontrol
-# --------------------------------------------------------------------------------------------
 class KontrolTest(Base):
     def kontrol(self, path_dirs, *extra, **env):
         # Without os.defpath: a real codex or agy in /usr/bin would be reported as found.
@@ -1057,7 +925,7 @@ class KontrolTest(Base):
 
     def test_codex_found_on_path_and_hanging_codex_is_caught(self):
         bin_dir = self.tmp / "bin"; bin_dir.mkdir()
-        make_fake_codex(bin_dir)
+        launcher(bin_dir)
         state = self.tmp / "s"; state.mkdir()
         code, report, _ = self.kontrol([bin_dir], FAKE_CODEX_STATE=str(state))
         codex = next(c for c in report["checks"] if c["name"] == "codex")
@@ -1082,28 +950,20 @@ class KontrolTest(Base):
 
     def test_agy_found_logged_out_and_hanging(self):
         bin_dir = self.tmp / "bin"; bin_dir.mkdir()
-        script = self.tmp / "fake_agy.py"; script.write_text(FAKE_AGY, encoding="utf-8")
-        state = self.tmp / "s"; state.mkdir()
-        if os.name == "nt":
-            (bin_dir / "agy.cmd").write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
-        else:
-            (bin_dir / "agy").write_text(f"#!/bin/sh\nexec '{sys.executable}' '{script}' \"$@\"\n", encoding="utf-8")
-            (bin_dir / "agy").chmod(0o755)
-        patcher = mock.patch.object(uret, "cmd_mi", return_value=False)  # the fake launcher is a .cmd on Windows
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        code, report, _ = self.kontrol([bin_dir], FAKE_AGY_STATE=str(state))
+        launcher(bin_dir, "agy")
+        self.enterContext(mock.patch.object(uret, "cmd_mi", return_value=False))
+        code, report, _ = self.kontrol([bin_dir])
         agy = next(c for c in report["checks"] if c["name"] == "agy")
         self.assertEqual(agy["status"], "ok", agy)
         self.assertIn("1.0.0-test", agy["detail"])
         self.assertEqual(report["summary"]["hazir_yollar"], ["agy"])
-        code, report, _ = self.kontrol([bin_dir], FAKE_AGY_STATE=str(state), FAKE_AGY_LOGGED_OUT="1")
+        code, report, _ = self.kontrol([bin_dir], AGY_TEST_LOGGED_OUT="1")
         agy = next(c for c in report["checks"] if c["name"] == "agy")
         self.assertEqual(agy["status"], "error")
         self.assertIn("giriş yap", agy["fix"])
         started = time.monotonic()
-        code, report, _ = self.kontrol([bin_dir], "--zaman-asimi", "2", FAKE_AGY_STATE=str(state),
-                                       FAKE_AGY_VERSION_HANG="1")
+        code, report, _ = self.kontrol([bin_dir], "--zaman-asimi", "2",
+                                       AGY_TEST_VERSION_HANG="1")
         self.assertLess(time.monotonic() - started, 20)
         agy = next(c for c in report["checks"] if c["name"] == "agy")
         self.assertEqual(agy["status"], "hang")
@@ -1117,8 +977,7 @@ class KontrolTest(Base):
         self.assertNotIn(FAKE_KEY, raw)
 
     def test_runs_as_a_script(self):
-        env = inherited_env(PYTHONDONTWRITEBYTECODE="1", PATH=isolated_path(self.tmp))
-        env.pop("OPENAI_API_KEY", None)
+        env = cover_env(PATH=isolated_path(self.tmp))
         result = subprocess.run([sys.executable, str(PACK / "uret.py"), "kontrol", "--json"], capture_output=True,
                                 env=env, timeout=60)
         self.assertIn(result.returncode, (0, 1))
@@ -1126,9 +985,6 @@ class KontrolTest(Base):
         self.assertEqual(report["checks"][0]["status"], "missing")
 
 
-# --------------------------------------------------------------------------------------------
-# denetle and teslim
-# --------------------------------------------------------------------------------------------
 class DenetleTeslimTest(Base):
     def test_denetle_reports_ratio_alpha_duplicates_and_missing_jobs(self):
         folder = self.tmp / "set"; folder.mkdir()
@@ -1203,59 +1059,6 @@ class DenetleTeslimTest(Base):
         self.assertIn('src="v01.png"', (self.tmp / "o/index.html").read_text(encoding="utf-8"))
 
 
-# --------------------------------------------------------------------------------------------
-# Regressions from the adversarial review: each test failed before its fix
-# --------------------------------------------------------------------------------------------
-class Redirector:
-    """Answers every request with a redirect to a second local server that records what reaches it."""
-
-    def __init__(self, code=302):
-        self.stolen = []
-        sink = self
-
-        class Sink(http.server.BaseHTTPRequestHandler):
-            def log_message(self, *args):
-                pass
-
-            def do_GET(self):
-                sink.stolen.append(self.headers.get("Authorization"))
-                self.send_response(200)
-                self.send_header("Content-Length", "2")
-                self.end_headers()
-                self.wfile.write(b"{}")
-            do_POST = do_GET
-
-        self.sink = QuickServer(("127.0.0.1", 0), Sink)
-        target = f"http://localhost:{self.sink.server_address[1]}/steal"
-
-        class Redirect(http.server.BaseHTTPRequestHandler):
-            def log_message(self, *args):
-                pass
-
-            def do_GET(self):
-                self.send_response(code)
-                self.send_header("Location", target)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-
-            def do_POST(self):
-                self.rfile.read(int(self.headers.get("Content-Length", 0)))
-                self.do_GET()
-
-        self.server = QuickServer(("127.0.0.1", 0), Redirect)
-        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
-
-    def __enter__(self):
-        for server in (self.sink, self.server):
-            threading.Thread(target=server.serve_forever, daemon=True).start()
-        return self
-
-    def __exit__(self, *exc):
-        for server in (self.sink, self.server):
-            server.shutdown()
-            server.server_close()
-
-
 def http_error(status, message):
     import urllib.error
     return urllib.error.HTTPError("https://x/v1", status, "error", {},
@@ -1267,21 +1070,17 @@ def job(prompt="p"):
 
 
 class ReviewRegressionTest(Base):
-    def setUp(self):
-        super().setUp()
-        if hasattr(uret, "KESILDI"):
-            self.addCleanup(uret.KESILDI.clear)  # a stop in one test must not leak into the next
-
     def test_redirects_are_not_followed_so_the_key_stays_on_the_configured_host(self):
         temel, acilar = write_example(self.tmp)
         for code in (302, 307):
-            with Redirector(code) as red:
+            with FakeApi() as sink, FakeApi() as red:
+                red.redirect = code, f"http://localhost:{sink.server.server_port}/steal"
                 status, stdout, stderr = run_main(
                     ["api", "--temel", str(temel), "--acilar", str(acilar), "--out", str(self.tmp / f"o{code}"),
                      "--api-url", red.url, "--paralel", "1"], env={"OPENAI_API_KEY": FAKE_KEY})
                 _, report, _ = run_main(["kontrol", "--json", "--api-dene", "--api-url", red.url],
                                         env={"OPENAI_API_KEY": FAKE_KEY, "PATH": isolated_path(self.tmp)})
-                self.assertEqual(red.stolen, [], code)
+                self.assertEqual(sink.requests, [], code)
             self.assertEqual(status, 1)
             rows = json.loads((self.tmp / f"o{code}/manifest.json").read_text(encoding="utf-8"))["isler"]
             self.assertTrue(all("yönlendirme" in r["hata"] for r in rows), rows)
@@ -1457,7 +1256,7 @@ class ReviewRegressionTest(Base):
                                             env={"OPENAI_API_KEY": FAKE_KEY})
         self.assertEqual(code, 0, stdout + stderr)
         bin_dir = self.tmp / "bin"; bin_dir.mkdir()
-        codex = make_fake_codex(bin_dir)
+        codex = launcher(bin_dir)
         state = self.tmp / "state"; state.mkdir()
         real = uret.codex_istegi
 
@@ -1470,7 +1269,7 @@ class ReviewRegressionTest(Base):
                                              str(self.tmp / "c"), "--codex-bin", str(codex)],
                                             env={"FAKE_CODEX_STATE": str(state)})
         self.assertEqual(code, 1, stdout + stderr)
-        rows = {r["id"]: r for r in json.loads((self.tmp / "c/manifest.json").read_text(encoding="utf-8"))["isler"]}
+        rows = rows_for(self.tmp / "c")
         self.assertEqual({k: r["durum"] for k, r in rows.items()}, {"v01": "tamam", "v02": "hata", "v03": "tamam"})
         self.assertIn("beklenmeyen hata (RuntimeError)", rows["v02"]["hata"])
 
@@ -1494,15 +1293,13 @@ class ReviewRegressionTest(Base):
     def test_ctrl_c_on_codex_path_kills_children_records_them_and_exits_130(self):
         import signal
         bin_dir = self.tmp / "bin"; bin_dir.mkdir()
-        codex = make_fake_codex(bin_dir)
+        codex = launcher(bin_dir)
         state = self.tmp / "state"; state.mkdir()
         acilar = self.tmp / "many.txt"
         acilar.write_text("\n".join(f"angle {n}" for n in range(6)), encoding="utf-8")
         temel, _ = write_example(self.tmp)
-        env = inherited_env(FAKE_CODEX_STATE=str(state), FAKE_CODEX_SLEEP="30", PYTHONDONTWRITEBYTECODE="1")
-        # A suite started in the background (`sh -c '... &'`, nohup) ignores SIGINT, and an
-        # ignored signal stays ignored across exec: the child would never see the Ctrl+C under
-        # test. A Python handler is reset to the default across exec, so install one for the spawn.
+        env = cover_env(FAKE_CODEX_STATE=str(state), FAKE_CODEX_SLEEP="30")
+        # A background shell may have disabled SIGINT.
         previous = signal.getsignal(signal.SIGINT)
         signal.signal(signal.SIGINT, signal.default_int_handler)
         try:
@@ -1526,19 +1323,18 @@ class ReviewRegressionTest(Base):
         calls = sorted(p.name for p in (state / "calls").iterdir())
         self.assertEqual(len(calls_before), 3)
         self.assertEqual(calls, calls_before, "a codex process was started after Ctrl+C")
-        rows = {r["id"]: r for r in json.loads((self.tmp / "o/manifest.json").read_text(encoding="utf-8"))["isler"]}
+        rows = rows_for(self.tmp / "o")
         self.assertEqual({r["durum"] for r in rows.values()}, {"hata"}, rows)
         ran = {name.split("-")[0] for name in calls}
         self.assertLessEqual(ran, set(rows), "a killed job is missing from the manifest")
-        # A job the pool had already taken off the queue when Ctrl+C came may be recorded too, but
-        # only as never started (a re-run retries it). How many there are depends on thread timing.
+        # Queued jobs may be recorded only as never started.
         self.assertLessEqual(set(rows), {f"v{n:02d}" for n in range(1, 7)})
         for rid, row in rows.items():
             self.assertEqual(row["hata"].startswith("başlatılmadı"), rid not in ran, row)
 
     def test_kontrol_timeout_stops_the_whole_codex_process_tree(self):
         bin_dir = self.tmp / "bin"; bin_dir.mkdir()
-        make_fake_codex(bin_dir, wrapper=True)
+        launcher(bin_dir, wrapper=True)
         state = self.tmp / "s"; state.mkdir()
         started = time.monotonic()
         code, out, err = run_main(["kontrol", "--json", "--zaman-asimi", "2"],
@@ -1549,15 +1345,8 @@ class ReviewRegressionTest(Base):
         if os.name == "nt":
             return  # the timing above is the Windows check: run() used to wait for the grandchild
         pid = int((state / "hang.pid").read_text())
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                return
-            time.sleep(0.1)
-        os.kill(pid, 9)
-        self.fail("the codex child kept running after the time-out")
+        self.addCleanup(lambda: _alive(pid) and os.kill(pid, 9))
+        self.assert_stopped([pid])
 
     def test_child_output_is_read_as_utf8_whatever_the_locale(self):
         if not hasattr(subprocess, "_text_encoding"):
