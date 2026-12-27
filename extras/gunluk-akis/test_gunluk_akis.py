@@ -1,7 +1,7 @@
 """Unit tests for extras/gunluk-akis/gunluk_akis.py (stdlib unittest only)."""
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 import importlib.util
 import io
 import json
@@ -13,7 +13,15 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+
+def tz_or_fixed(key: str, hours: int = 0):
+    """Use IANA ZoneInfo when tzdata is available, else a fixed UTC offset (Windows CI)."""
+    try:
+        return ZoneInfo(key)
+    except ZoneInfoNotFoundError:
+        return timezone(timedelta(hours=hours))
 
 MODULE_PATH = Path(__file__).resolve().parent / "gunluk_akis.py"
 SPEC = importlib.util.spec_from_file_location("gunluk_akis", MODULE_PATH)
@@ -106,7 +114,7 @@ class GunlukAkisTest(unittest.TestCase):
                 return GuardedStream(raw)
             return original_open(path_obj, *args, **kwargs)
 
-        tz = ZoneInfo("UTC")
+        tz = tz_or_fixed("UTC", 0)
         start, end = ga.day_window(date(2026, 1, 2), tz, cutoff_hour=0)
         with patch.object(Path, "open", guarded_open):
             items, skipped, withheld = ga.scan_receipts(vault, start, end, tz)
@@ -126,7 +134,7 @@ class GunlukAkisTest(unittest.TestCase):
             {"created_at": "2026-01-02T10:00:00+00:00", "visibility": "public", "harness": "claude", "event_id": "2"},
             "\n\nSensitive derived summary\nLearned: Secret lesson",
         )
-        tz = ZoneInfo("UTC")
+        tz = tz_or_fixed("UTC", 0)
         start, end = ga.day_window(date(2026, 1, 2), tz)
         items, skipped, withheld = ga.scan_receipts(
             vault, start, end, tz, withheld_sources={"receipts/mixed.md"}
@@ -230,7 +238,7 @@ class GunlukAkisTest(unittest.TestCase):
     def test_git_author_filter_and_dirty_today_only(self) -> None:
         if not shutil.which("git"):
             self.skipTest("git not installed")
-        tz = ZoneInfo("UTC")
+        tz = tz_or_fixed("UTC", 0)
         today = datetime.now(tz).date()
         stamp = f"{today.isoformat()}T12:00:00+00:00"
         repo = init_repo(self.root / "projects" / "app", name="Alice", email="alice@example.invalid")
@@ -270,7 +278,7 @@ class GunlukAkisTest(unittest.TestCase):
     def test_cutoff_hour_groups_late_night_work(self) -> None:
         if not shutil.which("git"):
             self.skipTest("git not installed")
-        tz = ZoneInfo("Europe/Istanbul")
+        tz = tz_or_fixed("Europe/Istanbul", 3)
         vault = self.root / "vault"
         write_record(
             vault / "receipts" / "late.md",

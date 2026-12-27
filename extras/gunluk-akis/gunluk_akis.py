@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -242,7 +242,12 @@ def atomic_write(path, content):
 def local_timezone(name=None):
     """Return the requested timezone or the system local timezone (POSIX and Windows safe)."""
     if name:
-        return ZoneInfo(name)
+        try:
+            return ZoneInfo(name)
+        except ZoneInfoNotFoundError:
+            if name.upper() == "UTC":
+                return timezone.utc
+            raise
     if os.name != "nt":
         try:
             localtime = Path("/etc/localtime").resolve()
