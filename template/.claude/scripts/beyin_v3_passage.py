@@ -268,11 +268,9 @@ def topicless(query, project=None):
     return terms <= ACK_WORDS
 
 
-# Long pasted text (a hand-off, a report, a brief) names every common word of the vault, so some passage always shares MIN_SHARED
-# terms with it and a whole prompt's worth of unrelated notes is injected. A prompt above LONG_CHARS characters or LONG_TERMS strict
-# terms is reduced before matching: terms that more than LONG_SHARE of the sources contain are dropped (they say nothing), only the
-# LONG_KEEP terms with the highest idf are kept (terms no note contains cannot match and are dropped too), and a passage must share
-# LONG_MIN_SHARED of them. Typed prompts stay far below both limits and are unchanged.
+# Long pasted text (a hand-off, a report, a brief) names every common word of the vault, so some note always shares a few of
+# them. Above LONG_CHARS characters or LONG_TERMS words only its rarest words are asked, and a passage must hold several of
+# them (LONG_WORDS and LONG_TOGETHER in beyin_v3_search).
 LONG_CHARS = 1500
 LONG_TERMS = 120
 # Only the opening "#" run is a pattern; the title and its optional closing "#" sequence are
