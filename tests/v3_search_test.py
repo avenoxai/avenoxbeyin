@@ -204,6 +204,19 @@ class SearchTest(unittest.TestCase):
             self.assertTrue(core._sound(db))
             self.assertEqual(core._waiting(db), [])
 
+    def test_a_day_is_the_same_day_however_the_note_writes_it(self):
+        promise = "Kamil ustaya balkon korkuluğu için söz verdik."
+        for source, text in (("g.md", "Toplantı 2026-12-03. " + promise), ("g.md", "Toplantı 03.12.2026. " + promise),
+                             ("2026-12-03 görüşme.md", "Toplantı notu. " + promise), ("g.md", "Toplantı 3 Aralık 2026. " + promise)):
+            with self.subTest(source=source, text=text[:25]):
+                self.setUp()
+                self.write("aa.md", "Toplantı 2026-12-30. Nevin hanıma perde ölçüsü için söz verdik.")
+                self.write("bb.md", "Toplantı 2026-11-03. Tarık beye zeytin siparişi için söz verdik.")
+                self.write(source, text)
+                for question in ("3 aralıkta kime söz vermiştik", "3 Aralık'taki toplantıda ne demiştik",
+                                 "03.12.2026 tarihinde kime söz vermiştik"):
+                    self.assertEqual(self.ids(question), [source[:-3]], question)
+
     def test_codes_names_and_grouped_numbers(self):
         self.write("2026-12-01-GÖREV-42.md", "Cuma günü kapandı.")
         self.write("karar.md", "D-68: vitrin mavi kalıyor.")

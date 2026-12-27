@@ -1,5 +1,6 @@
 """Identifiers (D-68, ADR-0007, 2026/213) are terms of their own in the strict passage path, on both sides."""
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -21,7 +22,8 @@ NOTES.update({f"knowledge/filler{n}.md": f"Sentetik dolgu notu {n}: bütçe fatu
 
 
 def codes(text):
-    return passage._folded_identifiers(runtime._fold(text))
+    words = passage._folded_identifiers(runtime._fold(text))
+    return {word for word in words if not re.fullmatch(r"\d+\.[a-z]+", word)}  # a day is no code
 
 
 class StrictIdentifierTest(unittest.TestCase):

@@ -73,12 +73,22 @@ _FILE_NUMBER = re.compile(r"(?<![a-z0-9/])(?:((?:19|20)[0-9]{2})(?: ?/ ?([1-9][0
 
 _CODE = re.compile(r"[a-z]{1,12}[0-9]{2,20}")  # the same without the hyphen: D68, kedi26
 _SYMBOL = re.compile(r"(?<![a-z0-9])[a-z](?:\+\+|#)(?![a-z0-9])")  # C++, C#
-_DAY = re.compile(r"(?<![0-9.,:/])0?([1-9]|[12][0-9]|3[01]) (ocak|subat|mart|nisan|mayis|haziran|temmuz|agustos|eylul|ekim|kasim|aralik)\b")  # 7 Ağustos is not 17 Ağustos
+_SOFT = {"ocag": "ocak", "aralig": "aralik"}
+_MONTHS = "ocak subat mart nisan mayis haziran temmuz agustos eylul ekim kasim aralik".split()
+# 7 Ağustos is not 17 Ağustos. A day may carry its case: 3 aralıkta, 3 Aralık'taki, 3 aralığın (folded aralig).
+_DAY = re.compile(r"(?<![0-9.,:/])0?([1-9]|[12][0-9]|3[01]) (ocak|subat|mart|nisan|mayis|haziran|temmuz|agustos|eylul|ekim|kasim|aralik|ocag(?=[ai])|aralig(?=[ai]))"
+                  r"(?=(?:['’]?(?:[dt][ae](?:n|ki)?|y?[ae]|[iu]n))?\b)")
+# The same day as a note or a file name writes it: 2026-12-03, 03.12.2026. Never without the year: 3.12 is a version.
+_DATED = re.compile(r"(?<![0-9.-])(?:(?:19|20)[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])(?![0-9])"
+                    r"|(0?[1-9]|[12][0-9]|3[01])\.(0?[1-9]|1[0-2])\.(?:19|20)[0-9]{2}(?![0-9]|\.[0-9]))")
 _GROUPED = re.compile(r"(?<![\w.,])[1-9]\d{0,2}(?:\.\d{3})+(?!\w|\.\d)")  # 18.500
 
 
 def _folded_identifiers(text):
-    out = {".".join(day) for day in _DAY.findall(text)}.union(_SYMBOL.findall(text), _GROUPED.findall(text))
+    out = set(_SYMBOL.findall(text)).union(_GROUPED.findall(text))
+    out.update(f"{day}.{_SOFT.get(month, month)}" for day, month in _DAY.findall(text))
+    for month, day, dotted_day, dotted_month in _DATED.findall(text):
+        out.add(f"{int(day or dotted_day)}.{_MONTHS[int(month or dotted_month) - 1]}")
     for match in _FILE_NUMBER.finditer(text):
         # Keep months (2026/12) and school years (2026/2027) as ordinary date words.
         number = match[2] or match[3]
