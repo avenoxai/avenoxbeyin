@@ -28,6 +28,14 @@ class LearningStreamTest(unittest.TestCase):
         self.state.mkdir()
         self.ledger = self.state / learning.LEARNING_STATE_FILE
 
+    def test_a_session_list_decodes_only_rows_that_can_match_also_an_escaped_id(self):
+        other = '{"session":"earlier","status":"candidate"}\n'
+        self.ledger.write_text(other * 100 + r'{"session":"\u0074oday","status":"candidate"}', encoding='utf-8')
+        with patch.object(json, 'loads', wraps=json.loads) as loads:
+            rows = learning.list_candidates(self.state, 'today', include_cli_fallback=False)
+        self.assertEqual(rows, [{'session': 'today', 'status': 'candidate'}])
+        self.assertEqual(loads.call_count, 1)
+
     def test_cursor_checks_late_private_alias_and_malformed_rows_after_public_match(self):
         class StreamOnly(sqlite3.Connection):
             def execute(self, *args):
