@@ -2932,14 +2932,14 @@ def main(argv=None):
                                   found_command is None and any(arg in ('-h', '--help') for arg in argv))
     everything = helping and any(arg in _ALL_FLAGS for arg in argv)
     removing = found_command in _REMOVE_WORDS
-    if human or guide or helping or removing or command in ('bagla', 'ayir', 'durum', 'kapi', 'web'):
-        # Use UTF-8 for pipes on Windows and preserve the terminal's own encoding.
-        for stream in (sys.stdout, sys.stderr):
-            if hasattr(stream, 'reconfigure'):
-                try:
-                    stream.reconfigure(**({} if stream.isatty() else {'encoding': 'utf-8'}), errors='replace')
-                except (OSError, ValueError):
-                    pass
+    prose = human or guide or helping or removing or command in ('bagla', 'ayir', 'durum', 'kapi', 'web')
+    # Use UTF-8 for pipes on Windows and preserve the terminal's own encoding. What goes to stderr is always text.
+    for stream in (sys.stderr, sys.stdout) if prose else (sys.stderr,):
+        if hasattr(stream, 'reconfigure'):
+            try:
+                stream.reconfigure(**({} if stream.isatty() else {'encoding': 'utf-8'}), errors='replace')
+            except (OSError, ValueError):
+                pass
     if helping and not everything:  # before the installation is read: help also works beside a broken one
         print_human('\n'.join(help_lines()))
         return 0
