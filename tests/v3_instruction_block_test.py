@@ -1,5 +1,4 @@
 """The generated AGENTS.md block must separate direct user statements from agent inferences."""
-import ast
 import base64
 import hashlib
 import json
@@ -194,9 +193,9 @@ class InstructionBlockTest(unittest.TestCase):
         self.assertIn('ama önce hedefini seç', skill)
         self.assertIn('`mevcut-proje-klasörü/Kurallar.md` (resmî şablonda `🏰 300-Projects/<proje>/Kurallar.md`, eski kasalarda `projects/<proje>/Kurallar.md`; aynı proje için ikinci klasör açma) dosyasına yaz', skill)
         # Document actual folder discovery and local project resolution (#456/#475).
-        source = (ROOT / 'template/.claude/scripts/beyin_v3_companion.py').read_text(encoding='utf-8')
-        folders = ast.literal_eval(re.search(r'for folder in (\([^)]*\))', source)[1])
-        for folder in folders:
+        from beyin_v3_projects import candidate_project_folders
+        for folder in ('projects', 'Projeler', 'projeler'):
+            self.assertIn(folder, candidate_project_folders())
             self.assertIn('`' + folder + '/`', skill)
         self.assertIn('çalışma dizininden veya sorguda geçen tek bir bilinen projeden', skill)
         self.assertIn('belirsiz eşleşmede proje seçmez', skill)
