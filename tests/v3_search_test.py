@@ -298,7 +298,7 @@ class SearchTest(unittest.TestCase):
             ("pasaport", "Vize için fotoğraf ve davetiye.", "?vizem için ne lazım"),
             ("aile", "Anne tarafı: hırka bedeni 44.", "?annem", "?annemin bedeni"),
             ("hukuk", "Dava dilekçesi 12 Ocakta verildi.", "?davam ne oldu"),
-            ("nişan", "Nişan 21 Eylül, salon 300 kişilik.", "nişan ne zaman"),
+            ("nişan", "Nişan 21 Eylül, salon 300 kişilik.", "nişan ne zaman", "nişana kaç kişi geliyor", "nişanım"),
             ("Web sitesi", "Alan adı mart ayında yenilenecek.", "Web sitesi notunu göster", "web sitesi notumu aç", "?Web sitesi notumu aç"),
             ("Test planı", "Önce giriş, sonra ödeme.", "Test planı notumu aç", "Test planı dosyasını aç"),
             ("Ekran kartı", "RTX olanı 32 bin liraydı.", "Ekran kartı notunu göster"),

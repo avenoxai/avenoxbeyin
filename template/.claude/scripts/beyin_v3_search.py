@@ -87,7 +87,7 @@ _LIGHT = EVERYDAY | CODE
 _TITLE = re.compile(r"(?:hanim|bey|hanimefendi|beyefendi|efendi|abi|abla|hoca|dayi|amca|teyze|yenge|eniste|usta|mudur)"
                     r"(?:n?[iu]n|[yn]?[aeiu]|[dt][ae]n?|y?l[ae])?")
 _TITLE_ALSO = {"doktor": "dr", "avukat": "av", "profesor": "prof"}
-_ASKS = frozenset(map(_stem, "kim kimdi kimin kime kac kaca kacta kacti kadar kadardi zaman zamandi nerede nere nereye lira tl".split()))
+_ASKS = frozenset(map(_stem, "kim kimdi kimin kime kac kaca kacta kacti kadar kadardi zaman zamandi nerede nere nereye lira tl kisi".split()))
 _ASKED_OF = re.compile(r"\b(?:numarasi|telefonu|adresi|maili|ibani|\w+[iu]yor)\b")
 # A name of nothing but these says no more than a folder does; every project has its Kurallar.md (#811).
 _STOCK = frozenset(map(_stem, "durum proje projeler not notlar karar kararlar arsiv sablon genel ozet guncel kural kurallar".split()))
@@ -421,8 +421,7 @@ def _question(query, project, automatic):
         return {}, own, set(), {}
     second = second_stems(query, terms, STOPWORDS)
     second = {term: found for term, found in second.items() if term.isalpha()}
-    # Kerem is not kere: an automatic turn asks for kira in kiram only where the name of a note has to say so.
-    mine = not automatic or not _ASKS.isdisjoint(terms)
+    mine = not automatic or len(terms) <= 4  # in a longer message kere for Kerem would only add up
     # durum is a word of its own, and dur only what is left of it in a vault that never says durum.
     words = {term: [{term, second.get(term, (term,))[0], _TITLE_ALSO.get(term, term)},
                     {_short_root(term), mine and _without_my(term)} - own - {None, False}] for term in terms}
@@ -592,8 +591,9 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     ratio = config["floor"] / FLOOR  # strict_floor of the user's settings moves the lines in the same proportion
     line = certain = _needed(query, words) * ratio if automatic and words else 0
     enough = WHOLE if about else 1 if person or words.keys().isdisjoint(light - aside) else 9
-    # "dolar ne kadar" is about the world, unless a note is called so.
-    called = not about and not person and not aside.isdisjoint(light)
+    # "dolar ne kadar" is about the world, unless a note is called so; and Kerem is kere (kiram is kira) only by name.
+    called = not about and not person and not aside.isdisjoint(light) or automatic and any(
+        words[word][0].isdisjoint(weights) and _without_my(word) in weights for word in words)
     asked = [set().union(*words[word]) for word in words.keys() - light - aside] if words and len(wordings) == 1 else []
     asked = asked if len(asked) <= 3 else []
     alone = _only_name(query, words.keys() - light - aside) if automatic and words else None
