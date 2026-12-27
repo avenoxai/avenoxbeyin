@@ -1,24 +1,18 @@
-"""Lossless size control for the two companion handoff files (#96): rotate, never delete.
+"""Lossless size control for the two companion handoff files: rotate, never delete.
 
-Runs only as the explicit `beyin.py companion-compact` command: no timer, no model call,
-no interpretation of the text. When Last-Session.md or Threads.md is over its limit, the
-Previous/Closed history section and then the oldest dated entries move verbatim into a
-private monthly archive beside the companion files, until the file fits. The newest entry
-of every container (the handoff, each thread) always stays. Every line either stays or
-moves; nothing is rewritten, summarized or dropped, except that a plain link starting with
-`../` or `./` in moved text gets an extra `../` so it reaches the same file from Arşiv/ (#1289).
+Runs only as the explicit `beyin.py companion-compact` command: no timer, no model call. When
+Last-Session.md or Threads.md is over its limit, the Previous/Closed history section and then the
+oldest dated entries move verbatim into a private monthly archive beside the companion files, until
+the file fits. The newest entry of every container (the handoff, each thread) always stays. Nothing
+is rewritten, summarized or dropped, except that a plain link starting with `../` or `./` in moved
+text gets an extra `../` so it reaches the same file from Arşiv/.
 
-Decision lines (`**Karar:**`, `**Karar (Ad):**`, `**Decision:**`) in the moved text are also
-copied, verbatim and once each, to Kararlar.md beside the companion files with the heading of
-the card they came from, so a decision stays in plain sight after its card is archived.
-
-Open-work lines (`**Açık:**`, `**Açık iş:**`, `**Open:**`) of a recent Last-Session card are
-carried the same way into Threads.md, under one active topic, before the card leaves the live
-file: the archive is private and stays out of search and the opening, so an open item written
-only on its card would otherwise reach no later session (#1400).
+The archive is private and stays out of search and the opening. So decision lines (`**Karar:**`) in
+the moved text are also copied, once each, to Kararlar.md with the heading of their card, and
+open-work lines (`**Açık:**`, `**Open:**`) of a recent Last-Session card into Threads.md.
 """
 import bisect
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, suppress
 from datetime import datetime, timedelta, timezone
 import difflib
 import errno
@@ -52,8 +46,8 @@ CHECKPOINT_CARD_START = re.compile(
     r'## \d{4}-\d{2}-\d{2} \d{2}:\d{2} · [^\r\n]+ · ([a-zA-Z0-9_-]{1,8}) '
     r'<!-- beyin-checkpoint:([0-9a-f]{64}):[0-9a-f]{64} -->')
 CHECKPOINT_CARD_END = re.compile(r'<!-- /beyin-checkpoint:([0-9a-f]{64}) -->')
-# Below the heading of a card its session replaced; only a person's edit kept it. Its open work and its
-# decisions are the old ones, so they are not carried.
+# Below the heading of a card its session replaced; only a person's edit kept it. What it says is
+# outdated, so its open work and decisions are not carried.
 REPLACED_CARD = '<!-- beyin-checkpoint-replaced -->'
 # Month names for dates written out as `12 Ekim 2026` or `12 October 2026`; `12.10.2026` is
 # the same day. A day range such as `4→5 Ekim 2026` or `26-27.09.2026` dates the entry by its last day.
@@ -101,12 +95,11 @@ OPEN_ITEM = re.compile(r'[ \t]*(?:[-*+][ \t]+(?:\[ \][ \t]+)?)?\*\*(?:A[çÇc][�
                        r'(?![^\W\d_])'
                        r'(?::\*\*|\*\*:)[ \t]*(?:(\S[^\n]*?)[ \t]*)?$', re.I)
 OPEN_HEADING = "### Last-Session'dan taşınan açık işler"
-# Every break str.splitlines() makes besides LF. A carried item or card label keeps none of them:
-# headings() would read a heading after one, in the middle of a Threads.md line.
+# Every break str.splitlines() makes besides LF: headings() would read a heading after one, in the
+# middle of a carried Threads.md line.
 LINE_BREAKS = re.compile('[\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]')
-# A value that says there is nothing open (`**Açık:** yok.`, `(yok)`, `Açık iş yok!`), compared whole
-# after the Turkish dotted/dotless i is folded, trailing punctuation, enclosing parentheses and a
-# leading open-work label dropped; `yok şimdilik` is still carried.
+# A value that says there is nothing open (`**Açık:** yok.`, `(yok)`, `Açık iş yok!`), compared whole:
+# `yok şimdilik` is still carried.
 OPEN_PLACEHOLDERS = {'yok', 'none', 'n/a', '-', '—', '–', 'hiç', 'kalmadi', 'nothing'}
 OPEN_PLACEHOLDER_LABEL = re.compile(r'(?:açik|acik|open)(?:[ \t]+(?:' + OPEN_WORDS + r')){0,2}[ \t]+')
 CHECKED_BOX = re.compile(r'\[[xX]\](?:[ \t]|$)')  # a checked task box; `[x](url)` is a link
@@ -117,8 +110,7 @@ HTML_COMMENT = re.compile(r'[ \t]*<!--.*?-->')
 # A line _carry_open_items wrote itself.
 CARRIED = re.compile(r'(?m)^- Açık: .*; arşiv: `[^`\n]*`\)$')
 # Only cards dated within this many days of the run carry their open work: a first compaction of
-# a long history must not fill the opening's topics with stale items. Older cards stay verbatim
-# in the archive.
+# a long history must not fill the opening's topics with stale items.
 OPEN_CARRY_DAYS = 14
 
 # A record header is one line: RECORD_START, a JSON object, RECORD_HEADER_END, then \r?\n.
@@ -127,12 +119,10 @@ RECORD_HEADER_END = ' -->'
 RECORD_END = '<!-- /beyin-compact-v1 -->'
 RECORD_CLOSING = re.compile(r'\r?\n' + re.escape(RECORD_END))
 DELTA_BACKUP = '{} karakter fark yedeği (needs_rewrite)'
-# Per monthly archive, the work spent on header lines that do not verify and on text rebuilt
-# from delta records may reach this many characters plus a few times the archive's own length.
-# Past it a header is plain text and a delta is unresolved: one more copy, never lost text.
+# The work a crafted monthly archive can cost a compaction that holds the note lock (_records). Past
+# it a header is plain text and a delta is unresolved: one more copy, never lost text.
 ARCHIVE_WORK_CHARS = 16 * 1024 * 1024
-# A line diff runs under the shared note-writer lock. Beyond this many changed lines a
-# complete copy is written instead; it is larger but never slow and never lossy (#596).
+# A line diff runs under the note lock too. Beyond this many changed lines a complete copy is written.
 DELTA_MAX_LINES = 20000
 _UNREAD = object()
 
@@ -142,11 +132,11 @@ def _hash(text):
 
 
 def archive_directory(target):
-    """Name of the archive folder beside the companion files: an existing one, else `Arşiv` (#1269).
+    """Name of the archive folder beside the companion files: an existing one, else `Arşiv`.
 
     `Arşiv` wins when it exists, and two alternatives are not guessed between. The name comes back as the
-    folder spells it: `archive` answers to `Archive`, and an NFD `Arşiv` from a Mac to `Arşiv`, on macOS
-    and Windows only, and a Linux machine that shares the vault would open a second folder.
+    folder spells it (`Archive`, an NFD `Arşiv` from a Mac), or a Linux machine that shares the vault
+    would open a second folder.
     """
     if os.path.lexists(target / ARCHIVE_DIRECTORY):
         return ARCHIVE_DIRECTORY
@@ -176,10 +166,7 @@ def _record(kind, source, identity, payload, newline):
 
 def _apply_delta(base, parts, limit=None):
     """Rebuild a version from ordered [start, end] slices of `base` and literal strings.
-
-    With `limit`, a version longer than `limit` characters is refused before it is built:
-    every part is checked first, so a refused delta copies nothing.
-    """
+    A version longer than `limit` characters is refused before anything is copied."""
     size = 0
     for part in parts:
         if isinstance(part, str):
@@ -219,10 +206,9 @@ def _newline_equivalent_record(content, start, size, digest):
 def _archive_headers(content):
     """(start, metadata JSON, payload start) of each record header line, in order, never overlapping.
 
-    One pass over the archive: a line full of RECORD_START copies without a closing costs its
-    length once, not once per copy, so a crafted archive line cannot stall a compaction that
-    holds the note lock. A header line starts with RECORD_START, ends with RECORD_HEADER_END
-    and an optional CR before its LF, and holds `{...}` of at least three characters between.
+    One pass: a crafted line full of RECORD_START copies costs its length once, not once per copy.
+    A header line starts with RECORD_START, ends with RECORD_HEADER_END and an optional CR before
+    its LF, and holds `{...}` of at least three characters between.
     """
     position, line_end = 0, -1
     while True:
@@ -254,12 +240,8 @@ def _records(content, source, restore=None):
 
     Deltas are rebuilt only for the identities in `restore` (a compaction asks for the one
     backup it is about to write), or all of them with restore=None (the offline recovery tool).
-    Verified records cost their own length once. Header lines that fail to verify, and the
-    deltas a compaction rebuilds, each get a budget per archive (ARCHIVE_WORK_CHARS plus a few
-    times the archive's length), so a crafted archive cannot stall a compaction that holds the
-    note lock. Damaged real records cost about three times their own length and stay inside it.
-    Once the header budget is spent, every later header is plain text, because telling a real
-    record from a crafted one costs a hash; a delta refused for its size copies nothing.
+    Header lines that fail to verify, and the deltas a compaction rebuilds, each get a budget
+    per archive. Damaged real records cost about three times their own length and stay inside it.
     """
     moves, fulls, deltas, spans = {}, {}, [], []
     latest_full, end = None, 0
@@ -331,12 +313,10 @@ def _records(content, source, restore=None):
 def _archive_files(target, name, vault, now=None, current=_UNREAD):
     """(path, text) of the monthly archives a lookup may read, nearest month first.
 
-    Compaction holds the shared note-writer lock, so with `now` this is the current
-    month (the file the run appends to; pass its text as `current` when already read),
-    the next one (see below) and at most BACKUP_LOOKBACK_MONTHS earlier months within BACKUP_LOOKBACK_BYTES,
-    the bound #460 set. Anything outside is a cache miss: the run writes one more
-    copy and never loses text. now=None reads every month; only the offline,
-    read-only recovery tool uses that.
+    With `now` (a compaction, under the note lock) that is the current month (pass its text as `current`
+    when already read), the next one (see below) and the earlier months within the BACKUP_LOOKBACK bounds.
+    Anything outside is a cache miss: the run writes one more copy. now=None, the offline
+    recovery tool, reads every month.
     """
     archives = target / archive_directory(target)
     stem = Path(name).stem
@@ -380,15 +360,13 @@ def _archive_history(target, name, vault, now=None, backup=None, locations=None,
 
     Returns (moves, versions): a move id maps to (payload, archive path), a SHA-256 to
     its exact text. `locations` receives the nearest archive holding each version and
-    a legacy full backup equal to `backup`. Legacy backups count as copies, never as
-    delta bases. No state sidecar can get ahead of the archive. With `now` (a compaction),
-    versions holds the complete records and, rebuilt from a delta, only `backup` itself.
+    a legacy full backup equal to `backup`; that one is a copy, never a delta base. With
+    `now` (a compaction), only the delta of `backup` itself is rebuilt.
     """
     source = _source(target, name, vault)
     locations = {} if locations is None else locations
     # Built once: a gap test per verified record must not copy the backup each time.
     needles = [BACKUP.format(len(backup)) + nl + nl + backup for nl in ('\n', '\r\n')] if backup is not None else []
-    # Under the lock only the backup about to be written needs its delta rebuilt.
     restore = None if now is None else () if backup is None else (_hash(backup),)
     moves, versions = {}, {}
     for path, content in _archive_files(target, name, vault, now, current):
@@ -424,8 +402,7 @@ def _delta_parts(base, backup):
     if len(old_mid) + len(new_mid) > DELTA_MAX_LINES:
         return None
     parts = [[0, offsets[head]]] if head else []
-    # Default autojunk keeps the matcher near-linear when blank or repeated lines are
-    # common; it can only make a delta larger, and the result is verified below.
+    # Default autojunk keeps the matcher near-linear; it can only make a delta larger.
     for tag, a, b, c, d in difflib.SequenceMatcher(None, old_mid, new_mid).get_opcodes():
         if tag == 'equal':
             parts.append([offsets[head + a], offsets[head + b]])
@@ -437,12 +414,10 @@ def _delta_parts(base, backup):
 
 
 def _backup_record(backup, source, current, newline):
-    """('full' or 'delta', record) for a needs_rewrite backup (#168, #596).
+    """('full' or 'delta', record) for a needs_rewrite backup.
 
-    The first backup of a month is complete. A later one in the same monthly file is a
-    delta against that file's latest complete record of the same source, and only when
-    it is at most half the text's size; otherwise it is complete again and becomes the
-    next base. A delta never depends on another month or on another delta.
+    A delta is written against the monthly file's latest complete record of the same source, and only
+    when it is at most half the text's size. It never depends on another month or on another delta.
     """
     identity = _hash(backup)
     if current is not None:
@@ -476,11 +451,10 @@ def _iso(match):
 def stamp(line, heading=False):
     """(ISO date, time) of an entry-opening line, or None.
 
-    The date (ISO, or written out as in MONTHS) must be among the first 48 characters and,
-    outside headings, before any colon: `**Status:** active, 2026-10-01` is a field,
-    `2026-09-24 14:05: ...` and `12 Ekim 2026: ...` are entries. A dotted date also opens the
-    line outside headings: `- Ada 14.03.2021 doğumlu` is a fact, not an old update. One of a
-    coming day dates a plan, as in companion.stamp (a day ahead may be another time zone's today).
+    The date must be among the first 48 characters and, outside headings, before any colon:
+    `**Status:** active, 2026-10-01` is a field, `12 Ekim 2026: ...` is an entry. A dotted date must
+    open the line there: `- Ada 14.03.2021 doğumlu` is a fact. One of a coming day dates a plan, as
+    in companion.stamp.
     """
     text = unicodedata.normalize('NFC', line.strip())
     date = iso = None
@@ -509,8 +483,7 @@ def _frontmatter_end(lines):
 
 
 def _open_fence(line):
-    # CommonMark forbids a backtick in a backtick fence's info string; inline code
-    # like ```code``` cannot swallow the cards and markers below it (#228).
+    # As in CommonMark: inline code like ```code``` cannot swallow the cards and markers below it.
     opened = FENCE.match(line)
     if opened and not (opened[1][0] == '`' and '`' in line[opened.end():]):
         return opened[1]
@@ -521,14 +494,11 @@ def _close_fence(line, fence):
     return re.match(r' {0,3}' + re.escape(fence[0]) + '{' + str(len(fence)) + r',}[ \t]*$', line)
 
 
-# #1289: the archive sits one folder deeper (Arşiv/), so a moved link that starts with '../'
-# or './' gets an extra '../' and still reaches the same file. Only the plainest form is rewritten:
-# a one-line inline link or image `[text](../path)` / `![alt](<./a b.md> "title")` on a plain
-# line of a paragraph the whole source parses the same way in any context. Everything else keeps
-# its bytes: code, comments, HTML, math, block quotes, indented or list-nested blocks, reference
-# definitions, footnotes, tables, wikilinks, autolinks, bare relative targets ('x.md')
-# and targets that leave the vault. One unsure construct leaves the line, its paragraph or the
-# whole file as main wrote it.
+# The archive sits one folder deeper (Arşiv/), so a moved link that starts with '../' or './' gets
+# an extra '../'. Only the plainest form is rewritten: a one-line inline link or image
+# `[text](../path)` / `![alt](<./a b.md> "title")` on a plain line of a paragraph. Everything else
+# (code, comments, HTML, quotes, tables, wikilinks, targets that leave the vault) keeps its bytes,
+# and one unsure construct leaves the line, its paragraph or the whole file as written.
 _LINK_HEAD = r'(?<![\\\[\]])(!?\[[^\[\]\\`<>\r\n]*\]\([ \t]*(?![ \t]))'  # no backtracking into the spaces
 _LINK_TAIL = r'((?:[ \t]+"[^"\\`$|\r\n]*")?[ \t]*\))'
 _RELINK_DEST = r'(<{prefix}[^<>\\&`$|\[\]\r\n]*>|{prefix}[^\s()<>\\&"`$|\[\]\x00-\x1f\x7f]*)'
@@ -560,8 +530,7 @@ def _relink_line(line, depth, *, legacy=False):
                 return match[0]  # leaves the vault or is not a plain path: as written
         pointy = match[2][:1] == '<'
         return match[1] + '<' * pointy + '../' + match[2][pointy:] + match[3]
-    # Consume the whole link, even for destinations we leave alone. Its title can contain
-    # text shaped like another link, which must not become a separate match.
+    # The whole link is consumed, even one left alone: its title can hold text shaped like another link.
     return (_LEGACY_RELINK if legacy else _ANY_LINK).sub(target, line)
 
 
@@ -654,8 +623,7 @@ def _checkpoint_ranges(lines, start):
         elif pending and (ending := CHECKPOINT_CARD_END.fullmatch(bare)):
             first, key, owner = pending
             if ending[1] == owner:
-                # A historical raw suffix does not identify an active session, but its
-                # correctly delimited body must still be kept together during rotation.
+                # Another suffix names no active session, but the card still moves or stays whole.
                 ranges[first] = index, key if re.fullmatch(r'[0-9a-f]{8}', key) else None, owner
             pending = None
     return ranges
@@ -709,9 +677,8 @@ def blocks(lines, name):
         if code is not None:
             boundary = False
             continue
-        # A dated heading opens a card (#118): up to the next heading of its own or a higher
-        # level, every line is that one entry, dated lines and sub-headings included, so a
-        # card moves or stays whole and an older date quoted inside it never splits it.
+        # A dated heading opens a card up to the next heading of its own or a higher level: it moves
+        # or stays whole, and an older date quoted inside it never splits it.
         card = found[-1]['level'] if found[-1]['kind'] == 'entry' else None
         heading = HEADING.match(bare)
         if heading:
@@ -735,9 +702,7 @@ def blocks(lines, name):
                     found[-1]['checkpoint_session'] = session_key
                     found[-1]['checkpoint_owner'] = owner_key
             elif found[-1]['kind'] in ('history', 'entry'):
-                # An undated heading closes a dated paragraph and a dated heading of the same
-                # or a higher level: it is the file's own structure, not part of the old entry.
-                begin('static', index)
+                begin('static', index)  # the file's own structure, not part of the old entry
             boundary = True
             continue
         if in_history or in_parked:
@@ -797,8 +762,7 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
     """Decide what moves. Returns None when nothing can move (the file needs a rewrite).
 
     `now` is the run's moment: an update of a thread dated after that local day never moves."""
-    # A leading BOM belongs to the live file, never to the first card. Let the
-    # checkpoint owner and any headings in its body be parsed just as in a plain file.
+    # A leading BOM belongs to the live file, never to the first card.
     prefix = '\ufeff' if text.startswith('\ufeff') else ''
     lines = LINE.findall(text[len(prefix):])
     parsed = blocks(lines, name)
@@ -821,9 +785,8 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
         keys = [parsed[p]['key'] for p in positions]
         rising = any(a < b for a, b in zip(keys, keys[1:]))
         falling = any(a > b for a, b in zip(keys, keys[1:]))
-        # Same-day entries carry no order of their own, and neither does a mixed order such as one
-        # backdated card (#220), so the file's direction decides: Last-Session cards are
-        # newest-first, thread updates are appended at the bottom (#163).
+        # Same-day entries and a mixed order (one backdated card) show no direction: Last-Session cards
+        # are newest-first, thread updates are appended at the bottom.
         newest_first = falling if rising != falling else name == 'Last-Session.md'
         for rank, p in enumerate(positions):
             order[p] = (parsed[p]['key'], -rank if newest_first else rank, p)
@@ -839,9 +802,7 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
     kept_pointers = {i for p in histories for i in range(parsed[p]['start'] + 1, parsed[p]['end'])
                      if POINTER_LINE.match(lines[i])}
     has_pointer = any(lines[i].rstrip('\r\n').rstrip() == pointer for i in kept_pointers)
-    # History sections are history by definition; their body moves first, blank lines
-    # included. Earlier pointer lines and one closing blank line stay, so the section
-    # keeps its heading and its separation from whatever follows it.
+    # A history section's body moves first. Its heading, earlier pointer lines and one closing blank line stay.
     history_moved = set()
     for p in histories:
         body = [i for i in range(parsed[p]['start'] + 1, parsed[p]['end']) if i not in kept_pointers and i not in marker_lines]
@@ -975,10 +936,8 @@ def decisions(text, moved_lines, pattern=DECISION, checkpoint_cards=False):
 def _following_open_list(lines, start, moved):
     """Sibling list items below an empty open-work label, blank lines between skipped, each whole.
 
-    A deeper-indented line belongs to the item above it, and so does one that _wraps it: a wrapped
-    line joins that item's text, a nested item or code block stays with its parent in the archive, and
-    the next sibling is still read, so no item is carried cut short and none after it is silently left
-    behind. An open box under a checked parent joins that parent's text: a finished parent alone would
+    A wrapped line joins its item's text; a nested item or code block stays with its parent in the
+    archive. An open box under a checked parent joins that parent's text: a finished parent alone would
     not be carried. A boxed item with its own label (`- [ ] **Açık:** ...`) carries itself: it is stepped over."""
     items, indent, nested, labelled, fence, in_item = [], None, False, False, None, item_line_fence(lines)
     for index in range(start, len(lines)):
@@ -1039,10 +998,8 @@ def _open_box_below(parent, body):
 
 
 def _wraps(above, line):
-    """Whether `line` continues the open-work value, decision or list item that the line `above` it holds.
-
-    An indented line does. A line at the margin does only after a comma: otherwise it may be
-    the card's next sentence, which is not open work."""
+    """Whether `line` continues the value, decision or list item of the line `above` it.
+    One at the margin does only after a comma: otherwise it may be the card's next sentence."""
     body = line.strip()
     return not (not above.strip() or not body or HEADING.match(body) or ITEM.match(body) or CARD_FIELD.match(body)
                 or RULE.match(line) or _open_fence(body) or body.startswith(('|', '>', '<!--'))
@@ -1050,9 +1007,7 @@ def _wraps(above, line):
 
 
 def _open_text(lines, index, item, moved):
-    """An open-work value or a decision line with the lines it wraps onto, so neither is copied cut short.
-
-    A placeholder such as `yok` takes nothing."""
+    """An open-work value or a decision line with the lines it wraps onto; a placeholder (`yok`) takes none."""
     if _placeholder(item):
         return item
     for following in range(index + 1, len(lines)):
@@ -1128,9 +1083,7 @@ def _one_line(text):
 
 def _line_starts(content, offsets):
     """headings() offsets that begin a LF line (or follow a leading BOM), as thread_section reads them.
-
-    An offset after another splitlines() break is mid-line: inserting there would cut that line
-    and turn its tail into a real heading."""
+    Inserting after another splitlines() break would cut a line in two."""
     return [pos for pos in offsets
             if pos == 0 or content[pos - 1] == '\n' or (pos == 1 and content[0] == '\ufeff')]
 
@@ -1143,18 +1096,22 @@ def _placeholder(item):
     return (value[label.end():] if label else value) in OPEN_PLACEHOLDERS
 
 
-def _threads_check(target, vault, *, preview_text=None):
-    path = target / 'Threads.md'
+def _present(path, vault, what):
+    """Whether the file exists. Anything but a real file inside the vault is refused."""
     _inside(path, vault)
-    if path.is_symlink() or (path.exists() and not path.is_file()):
-        raise ValueError('Threads.md must be a real UTF-8 file inside the vault')
-    text = preview_text
+    if path.exists() and not path.is_file():
+        raise ValueError(what + ' must be a real UTF-8 file inside the vault')
+    return path.exists()
+
+
+def _threads_check(target, vault, *, preview_text=None):
+    path, text = target / 'Threads.md', preview_text
+    present = _present(path, vault, 'Threads.md')
     if text is None:
-        if not path.exists():
+        if not present:
             return None
         text = path.read_bytes().decode('utf-8')
-    # A Threads.md that sync rejects (merge markers, broken front matter) would hide the
-    # carried items from search while their cards leave the live file.
+    # A Threads.md that sync rejects would hide the carried items while their cards leave the live file.
     from beyin_v3_sync import parse
     parse(text)
     return text
@@ -1263,10 +1220,7 @@ def _decision_source_allowed(text):
 
 def _decision_ledger_check(target, vault):
     path = target / DECISIONS
-    _inside(path, vault)
-    if path.is_symlink() or (path.exists() and not path.is_file()):
-        raise ValueError('decision ledger must be a real UTF-8 file inside the vault')
-    if path.exists():
+    if _present(path, vault, 'decision ledger'):
         from beyin_v3_sync import parse
         text = path.read_bytes().decode('utf-8')
         metadata, _ = parse(text)
@@ -1277,11 +1231,7 @@ def _decision_ledger_check(target, vault):
 
 def _archive_private(text):
     """True when an archive's own front matter keeps it `visibility: private`, as this command writes it.
-
-    Moved text and full-text backups go there verbatim; an archive another tool, device or edit
-    left internal or public would index them and serve them as automatic context. Only the front
-    matter is read: a quoted merge example in the moved text must not block the next move.
-    """
+    Only the front matter is read: a quoted merge example in the moved text must not block the next move."""
     from beyin_v3 import effective_visibility
     from beyin_v3_sync import parse
     # The front matter exactly as sync delimits it, so both read the same metadata.
@@ -1315,10 +1265,11 @@ def _archive_in_conflict(text):
     return False
 
 
+
+
 def _archive_text(vault, relative):
     path = vault / relative
-    _inside(path, vault)
-    if path.is_symlink() or not path.is_file():
+    if not _present(path, vault, 'companion archive'):
         raise ValueError('companion archive must be a real UTF-8 file inside the vault')
     return path.read_bytes().decode('utf-8')
 
@@ -1341,10 +1292,8 @@ def _current_bytes(path):
 
 
 def _undo(path, previous, written):
-    """Put `previous` (bytes, or None for absent) back while `path` still holds exactly `written`.
-
-    #193: a concurrent writer that already replaced the file is never reverted.
-    """
+    """Put `previous` (bytes, or None for absent) back while `path` still holds exactly `written`:
+    a concurrent writer that already replaced the file is never reverted."""
     def ours():
         if path.read_bytes() != written.encode('utf-8'):
             raise ValueError('changed')
@@ -1376,10 +1325,7 @@ def _record_decisions(target, vault, found, archive_relative, newline, source_re
     `written`, when given, receives (path, previous bytes or None, new text) so the caller can undo the append.
     """
     path = target / DECISIONS
-    _inside(path, vault)
-    if path.is_symlink() or (path.exists() and not path.is_file()):
-        raise ValueError('decision ledger must be a real UTF-8 file inside the vault')
-    previous = path.read_bytes() if path.exists() else None
+    previous = path.read_bytes() if _present(path, vault, 'decision ledger') else None
     existing = previous.decode('utf-8') if previous is not None else None
     fresh = _new_decisions(existing, found, source_relative or archive_relative)
     if not fresh:
@@ -1426,11 +1372,7 @@ def _inside(path, vault):
 
 
 def _previous_backup(target, vault, name, now, backup, locations=None):
-    """Locate an exact snapshot from the single bounded, verified archive scan (#460).
-
-    Legacy full backups are reusable cache entries, not bases for new delta records.
-    Missing, unsafe, corrupt or out-of-window history always falls back to a new copy.
-    """
+    """The archive that already holds `backup`, or None: then a new copy is written."""
     if locations is None:
         locations = {}
         _archive_history(target, name, vault, now, backup, locations)
@@ -1454,45 +1396,32 @@ def _compact_lock(target, timeout=10.0, step=0.1):
 
     deadline = time.monotonic() + timeout
     acquired = False
+    def lock(posix, windows):
+        if os.name == 'nt':
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), getattr(msvcrt, windows), 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), getattr(fcntl, posix) | fcntl.LOCK_NB)
     try:
-        while True:
+        while not acquired:
             try:
-                if os.name == 'nt':
-                    import msvcrt
-                    handle.seek(0)
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                    acquired = True
-                    break
-                else:
-                    import fcntl
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    acquired = True
-                    break
+                lock('LOCK_EX', 'LK_NBLCK')
+                acquired = True
             except OSError as exc:
                 if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
                     raise _LockError(f'cannot use compaction lock {lock_path}: {exc}') from exc
                 if time.monotonic() >= deadline:
-                    break
+                    raise TimeoutError('vault compaction lock busy; wait for completion') from None
                 time.sleep(step)
-        if not acquired:
-            raise TimeoutError('vault compaction lock busy; wait for completion')
         yield
     finally:
-        if acquired:
-            try:
-                if os.name == 'nt':
-                    import msvcrt
-                    handle.seek(0)
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-            except OSError:
-                pass
-        try:
+        with suppress(OSError):
+            if acquired:
+                lock('LOCK_UN', 'LK_UNLCK')
+        with suppress(OSError):
             handle.close()
-        except OSError:
-            pass
 
 
 def compact(vault, state, dry_run=False, now=None, protected_owners=None, overrides=None):
@@ -1514,15 +1443,13 @@ def compact(vault, state, dry_run=False, now=None, protected_owners=None, overri
     if dry_run:
         return _compact_files(vault, target, configured, dry_run=True, now=now, state=state,
                               protected_owners=protected_owners, overrides=overrides)
-    # An uninitialized vault has nothing to compact and should not gain a companion
-    # directory merely because the lock lives beside the files it protects.
+    # The lock lives beside the files it protects: an uninitialized vault must not gain a folder for it.
     if not target.is_dir():
         return {'status': 'within_limit', 'directory': target.relative_to(vault).as_posix(), 'files': {},
                 'dry_run': False, 'limits_file': 'ok', 'deleted_chars': 0, 'model_calls': False}
     with ExitStack() as guard:
-        # Plan reads, archive append, decision ledger and live replacement are one
-        # critical section shared with note-edit/create and note journal recovery.
-        # Retain the inner lock for compatibility with already-running compactors.
+        # Plan, archive append, decision ledger and live replacement are one critical section shared with
+        # the other note writers. The inner lock is for a compactor from before 3.13 that still runs.
         try:
             guard.enter_context(vault_locked(vault))
         except NoteConflict as exc:
@@ -1547,56 +1474,56 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
     month = now.strftime('%Y-%m')
     relative = target.relative_to(vault).as_posix()
     archive_folder = archive_directory(target)
-    files = {}
     active_keys, sessions_unknown = None, False
     if state is not None:
         try:
             from beyin_v3_parallel import active_session_keys
             active_keys = active_session_keys(state, vault=vault, now=now.timestamp())
         except Exception:
-            active_keys, sessions_unknown = None, True
-    for name in LIMITS:
+            sessions_unknown = True
+
+    def compact_file(name):
+        """The report of one companion file, or None when there is no real file."""
         path = target / name
         limit = configured[name]
+
         if dry_run and overrides and name in overrides:
             if path.is_symlink() or (path.exists() and not path.is_file()):
-                continue
+                return None
             _inside(path, vault)
             text = overrides[name]
         else:
             if path.is_symlink() or not path.is_file():
-                continue
+                return None
             _inside(path, vault)
             try:
                 raw = path.read_bytes()
+                text = raw.decode('utf-8')
             except PermissionError as exc:
                 # One file another program holds must not cost the report for the others.
-                files[name] = {'status': 'needs_attention', 'reason': _os_reason(exc) + '; nothing moved',
-                               'limit': limit}
-                continue
-            try:
-                text = raw.decode('utf-8')
+                return {'status': 'needs_attention', 'reason': _os_reason(exc) + '; nothing moved', 'limit': limit}
             except UnicodeDecodeError:
-                files[name] = {'status': 'needs_attention', 'reason': 'not UTF-8; nothing moved', 'limit': limit}
-                continue
+                return {'status': 'needs_attention', 'reason': 'not UTF-8; nothing moved', 'limit': limit}
         chars = companion_chars(name, text)
         report = {'chars': chars, 'limit': limit}
+
+        def refused(reason):
+            return dict(report, status='needs_attention', reason=reason)
+
+        def conflict(*outdated):
+            for key in ('backup', *outdated):
+                report.pop(key, None)
+            return dict(report, status='conflict', reason='file changed during compaction; nothing moved, retry')
+
         if not limit or chars <= limit:
-            files[name] = dict(report, status='within_limit' if limit else 'limit_off')
-            continue
+            return dict(report, status='within_limit' if limit else 'limit_off')
         from beyin_v3_sync import _has_conflict_markers
         if _has_conflict_markers(text):
-            # Moving part of a conflicted file would carry the markers into the private archive: the
-            # live file looks resolved, neither side stays live, and editing the archive record
-            # breaks its checksum.
-            files[name] = dict(report, status='needs_attention',
-                               reason='unresolved git conflict markers; nothing moved, resolve the merge first')
-            continue
+            # Moving the markers into the private archive would make the live file look resolved.
+            return refused('unresolved git conflict markers; nothing moved, resolve the merge first')
         if sessions_unknown and name == 'Last-Session.md':
             # A running session's card must not move on a guess (#759).
-            files[name] = dict(report, status='needs_attention',
-                               reason='running sessions could not be read; nothing moved')
-            continue
+            return refused('running sessions could not be read; nothing moved')
         archive_name = f'{Path(name).stem}-{month}.md'
         archive_relative = f'{relative}/{archive_folder}/{archive_name}'
         # Leave headroom only after crossing the configured limit.
@@ -1606,23 +1533,23 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
         report.update(archive=archive_relative)
         if result is None:
             deferred_cards = _deferred_active_cards(text, name, limit, active_keys, protected_owners)
-            if deferred_cards:
-                files[name] = dict(report, status='deferred_active_sessions', protected_cards=deferred_cards,
-                                   reason='Taşınabilir içerik yok; kartlar çalışan oturumlara ait, oturumlar kapanınca arşivlenecek.')
-                continue  # No move or backup, so an old archive need not even be read.
+            if deferred_cards:  # No move or backup, so an old archive need not even be read.
+                return dict(report, status='deferred_active_sessions', protected_cards=deferred_cards,
+                            reason='Taşınabilir içerik yok; kartlar çalışan oturumlara ait, oturumlar kapanınca arşivlenecek.')
             backup = text
         else:
             report.update(chars_after=companion_chars(name, result['live']), moved_chars=result['moved_chars'],
                           moved_entries=result['moved_entries'], moved_history=result['moved_history'],
                           within_limit_after=companion_chars(name, result['live']) <= limit)
-            deferred_cards = (_deferred_active_cards(result['live'], name, limit, active_keys, protected_owners)
-                              if not report['within_limit_after'] else 0)
-            if deferred_cards:
-                report.update(protected_cards=deferred_cards)
-            backup = None if (report['within_limit_after'] or deferred_cards) else result['live']
-        # #168: a file that stays over the limit is rewritten by the agent next, which may
-        # summarize. Its full remaining text goes to the archive first, verbatim, so the
-        # rewrite can never be the only copy of anything.
+            backup = None
+            if not report['within_limit_after']:
+                deferred_cards = _deferred_active_cards(result['live'], name, limit, active_keys, protected_owners)
+                if deferred_cards:
+                    report.update(protected_cards=deferred_cards)
+                else:
+                    backup = result['live']
+        # A file that stays over the limit is rewritten by the agent next, which may summarize: its full
+        # remaining text goes to the archive first, so the rewrite is never the only copy of anything.
         allowed = result is not None and _decision_source_allowed(text)
         # shortcut: a move an older version left between its ledger and live writes is recorded once more on
         # retry; its record named only the body heading, so skipping it could drop another card's decision.
@@ -1632,16 +1559,14 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             try:
                 ledger_text = _decision_ledger_check(target, vault)
             except (ValueError, UnicodeError, OSError) as exc:
-                files[name] = dict(report, status='needs_attention', reason=str(exc) + '; nothing moved')
-                continue
+                return refused(str(exc) + '; nothing moved')
         carried = open_items(text, result['moved_lines'], now) if allowed and name == 'Last-Session.md' else []
         if carried:
             threads_preview = overrides.get('Threads.md') if dry_run and overrides else None
             try:
                 threads_text = _threads_check(target, vault, preview_text=threads_preview)
             except (ValueError, UnicodeError, OSError) as exc:
-                files[name] = dict(report, status='needs_attention', reason=str(exc) + '; nothing moved')
-                continue
+                return refused(str(exc) + '; nothing moved')
             if not _carry_policy_allowed(vault, target, text, threads_text):
                 carried = []
         if dry_run:
@@ -1652,54 +1577,42 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             if backup is not None:
                 report.update(backup='planned')
             if result is None:
-                files[name] = dict(report, status='needs_rewrite',
-                                   reason='No Previous/Closed section and no older dated entry to move; a real run backs '
-                                          'up the full file to the archive first. Then rewrite the file within the limit.')
-            else:
-                files[name] = dict(report, status='planned')
-            continue
+                return dict(report, status='needs_rewrite',
+                            reason='No Previous/Closed section and no older dated entry to move; a real run backs '
+                                   'up the full file to the archive first. Then rewrite the file within the limit.')
+            return dict(report, status='planned')
         archive = target / archive_folder / archive_name
         _inside(archive, vault)
         try:
             previous = archive.read_bytes() if archive.exists() else None
-        except PermissionError as exc:
-            files[name] = dict(report, status='needs_attention', reason=_os_reason(exc) + '; nothing moved')
-            continue
-        try:
             existing = previous.decode('utf-8') if previous is not None else None
+        except PermissionError as exc:
+            return refused(_os_reason(exc) + '; nothing moved')
         except UnicodeDecodeError:
-            files[name] = dict(report, status='needs_attention', reason='existing archive is not UTF-8; nothing moved')
-            continue
+            return refused('existing archive is not UTF-8; nothing moved')
         if existing and _archive_in_conflict(existing):
-            files[name] = dict(report, status='needs_attention',
-                               reason='unresolved git conflict markers in the archive; nothing moved, resolve the merge first')
-            continue
+            return refused('unresolved git conflict markers in the archive; nothing moved, resolve the merge first')
         newline = result['newline'] if result else '\r\n' if '\r\n' in text else '\n'
         utc_now = now.astimezone(timezone.utc) if now.tzinfo else now
         heading = '## ' + utc_now.strftime('%Y-%m-%d %H:%M UTC') + ', ' + name + ', '
         source = _source(target, name, vault)
         locations = {}
         try:
-            # One bounded scan under the shared write lock: this month's archive, already
-            # read above, plus #460's 12-month/8 MiB window, for move retries as well as
-            # snapshots. A commit outside it costs one more copy, never any text.
+            # One bounded scan, for move retries as well as backups.
             moves, _ = _archive_history(target, name, vault, now, backup, locations, current=existing)
         except (ValueError, UnicodeError, OSError) as exc:
-            files[name] = dict(report, status='needs_attention', reason=str(exc) + '; nothing moved')
-            continue
+            return refused(str(exc) + '; nothing moved')
         added, reused, previous_backup = [], None, None
         if result is not None:
-            # Identity follows the exact moved payload, including card headings and
-            # repeated occurrences. Unrelated live edits and month rollover cannot
-            # turn a retry into a new archive operation; changed payloads still differ.
+            # Identity follows the exact moved payload, so unrelated live edits and a new month
+            # do not turn a retry into a new archive operation.
             identity = _hash(json.dumps([source, _hash(result['archive'])], ensure_ascii=False))
             committed = moves.get(identity)
             replanned = (plan(text, name, goal, POINTER.format(committed[1]), active_keys, protected_owners, now)
                          if committed is not None and _relink_variant(committed[0], result['archive'], relative)
                          else None)
             if replanned is not None and replanned['archive'] == result['archive']:
-                # A retry in another month must point at the actual committed
-                # archive, including a ledger not yet written before the crash.
+                # A retry in another month must point at the archive that holds the text.
                 archive_relative = reused = committed[1]
                 result = replanned
                 report.update(archive=archive_relative, chars_after=companion_chars(name, result['live']),
@@ -1732,18 +1645,13 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             exposed = sorted(other for other in relied_on if not _archive_private(
                 existing if other == current_relative and existing is not None else _archive_text(vault, other)))
         except (ValueError, UnicodeError, OSError) as exc:
-            files[name] = dict(report, status='needs_attention', reason=str(exc) + '; nothing moved')
-            continue
+            return refused(str(exc) + '; nothing moved')
         if exposed:
             report.pop('backup', None)
-            files[name] = dict(report, status='needs_attention', reason=(
-                'existing archive is not visibility: private (' + ', '.join(exposed) + '); nothing moved. '
-                'Mark it private or move it out of the archive folder, then retry.'))
-            continue
+            return refused('existing archive is not visibility: private (' + ', '.join(exposed) + '); nothing moved. '
+                           'Mark it private or move it out of the archive folder, then retry.')
         if result is not None and (added or found or carried):
-            # An archive or decision can publish before the live note. Check the
-            # later destinations now, while no part of this move has been written.
-            # The actual writer checks again in case an external editor intervenes.
+            # Check the later destinations now, while no part of this move has been written.
             from beyin_v3_note_metadata import staged_note
             try:
                 with staged_note(path, b'', expected_exists=True):
@@ -1755,9 +1663,8 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
                     with staged_note(target / 'Threads.md', b'', expected_exists=threads_text is not None):
                         pass
             except OSError as exc:
-                files[name] = {'status': 'needs_attention', 'chars': chars, 'limit': limit,
-                               'reason': str(exc) + '; nothing moved'}
-                continue
+                return {'status': 'needs_attention', 'chars': chars, 'limit': limit,
+                        'reason': str(exc) + '; nothing moved'}
         if added:
             if existing is None:
                 existing = newline.join([
@@ -1771,36 +1678,24 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
                 existing += newline
             archive_written = existing + ''.join(added)
             if _current_bytes(path) != raw or _current_bytes(archive) != previous:
-                report.pop('backup', None)
-                files[name] = dict(report, status='conflict',
-                                   reason='file changed during compaction; nothing moved, retry')
-                continue
+                return conflict()
             try:
                 _write(archive, archive_written)
             except PermissionError as exc:
                 for key in ('backup', 'backup_format', 'backup_archive'):
                     report.pop(key, None)
-                files[name] = dict(report, status='needs_attention', reason=_os_reason(exc) + '; nothing moved')
-                continue
+                return refused(_os_reason(exc) + '; nothing moved')
             # Best-effort conflict detection for writers that do not take our lock.
-            # Separate reads and writes are not an atomic compare-and-swap.
             if _current_bytes(path) != raw:
-                # #193: Roll back only if the archive still holds this invocation's exact write.
-                # A concurrent caller that already committed its own archive is never reverted.
                 _undo(archive, previous, archive_written)
-                report.pop('backup', None)
-                files[name] = dict(report, status='conflict', reason='file changed during compaction; nothing moved, retry')
-                continue
+                return conflict()
         elif _current_bytes(path) != raw:
             # Archive reuse still needs the external-writer check.
-            report.pop('backup', None)
-            files[name] = dict(report, status='conflict', reason='file changed during compaction; nothing moved, retry')
-            continue
+            return conflict()
         if result is None:
-            files[name] = dict(report, status='needs_rewrite',
-                               reason='No Previous/Closed section and no older dated entry to move; full file backed up to '
-                                      'the archive. Rewrite the file within the limit.')
-            continue
+            return dict(report, status='needs_rewrite',
+                        reason='No Previous/Closed section and no older dated entry to move; full file backed up to '
+                               'the archive. Rewrite the file within the limit.')
         ledger_written = []
         if found:
             # Store the searchable copy before removing its original live card.
@@ -1809,21 +1704,16 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
                                                                result['newline'], source_relative=f'{relative}/{name}',
                                                                written=ledger_written))
             except PermissionError as exc:
-                files[name] = dict(report, status='needs_attention', reason=_os_reason(exc) + '; card kept live, retry')
-                continue
+                return refused(_os_reason(exc) + '; card kept live, retry')
         if carried:
-            # An open item written only on its card reaches Threads.md before the card leaves
-            # (#1400). If that fails the card stays live; the next run reuses the archive copy.
+            # Before the card leaves: if this fails the card stays live and the next run reuses the archive copy.
             try:
                 report.update(open_items_carried=_carry_open_items(target, vault, carried, archive_relative))
             except (ValueError, UnicodeError, OSError) as exc:
-                files[name] = dict(report, status='needs_attention', reason=str(exc) + '; card kept live, retry')
-                continue
-        # The ledger and Threads.md writes above leave time for an editor, a sync client or
-        # another session to save the live note. Replace it only while it still holds the
-        # bytes this move was planned from; otherwise keep that save and undo this run's
-        # archive and ledger appends. A carried open item stays: it is still on its live
-        # card, and a retry does not carry it twice.
+                return refused(str(exc) + '; card kept live, retry')
+        # An editor, a sync client or another session may have saved the live note meanwhile. Then keep
+        # that save and undo this run's archive and ledger appends. A carried open item stays: it is
+        # still on its live card, and a retry does not carry it twice.
         changed = _current_bytes(path) != raw
         if not changed:
             try:
@@ -1834,18 +1724,16 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
                     raise
             except PermissionError as exc:
                 # The archive copy stays: the next run finds it and does not append the text again.
-                files[name] = dict(report, status='needs_attention', reason=_os_reason(exc) + '; card kept live, retry')
-                continue
+                return refused(_os_reason(exc) + '; card kept live, retry')
         if changed:
             for ledger, before, after in ledger_written:
                 _undo(ledger, before, after)
             if added:
                 _undo(archive, previous, archive_written)
-            for key in ('backup', 'decisions_added'):
-                report.pop(key, None)
-            files[name] = dict(report, status='conflict', reason='file changed during compaction; nothing moved, retry')
-            continue
-        files[name] = dict(report, status='compacted')
+            return conflict('decisions_added')
+        return dict(report, status='compacted')
+
+    files = {name: report for name in LIMITS if (report := compact_file(name))}
     statuses = {entry['status'] for entry in files.values()}
     still_over = any(entry.get('within_limit_after') is False and not entry.get('protected_cards')
                      for entry in files.values())
