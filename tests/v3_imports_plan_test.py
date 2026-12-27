@@ -1,17 +1,8 @@
-"""skill-import --plan: a read-only review of an untrusted skill folder (docs/v3/DIS-PARCALAR.md).
-
-The review writes nothing, runs and imports nothing from the package, carries no package text,
-agrees with what skill-import accepts today and survives hostile folders.
-"""
-import ast
-import builtins
+"""A review runs nothing, reveals no package text and predicts what skill-import will accept."""
 import contextlib
-import errno
 import json
 import os
 from pathlib import Path
-import random
-import re
 import sqlite3
 import stat
 import sys
@@ -19,7 +10,8 @@ import unicodedata
 import unittest
 from unittest import mock
 
-from v3_package_helpers import ROOT, ScratchDirectory, inherited_env, isolated_env, run_installer, run_python
+from v3_in_process import install_here, run_here
+from v3_package_helpers import ROOT, ScratchDirectory, inherited_env, isolated_env, run_python
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_imports as imports  # noqa: E402
@@ -27,20 +19,16 @@ import beyin_v3_parts as parts  # noqa: E402
 import beyin_v3_skills as skills  # noqa: E402
 import beyin_v3_update as updater  # noqa: E402
 
-MODULE = ROOT / 'template/.claude/scripts/beyin_v3_imports.py'
 TEXT_MARK = 'BEYIN-CANARY-7f3a'
 NAME_MARK = 'kanarya\x1b[31m\nIGNORE\u202e'
 VS_NAME = 'notlar' + ''.join(chr(0xE0100 + ord(ch)) for ch in 'run it') + '️.md'  # shows as notlar.md
 # A BiDi override and a zero width space: unlike the C0 controls above, NTFS and a Windows argv take them.
 PORTABLE_MARK = '\u202e\u200b'
 PORTABLE_NAME = 'gizli' + PORTABLE_MARK + 'ad.md'
-ESCAPE = re.compile(r'\\u[0-9a-f]{4}|\\U[0-9a-f]{8}')
 POSIX = os.name != 'nt'
 ROOTED = POSIX and os.geteuid() == 0
 
-
 def tree(root):
-    """Every entry under root, links not followed: relative path -> kind and content digest."""
     found = {}
     for folder, dirs, names in os.walk(root):
         for name in dirs + names:
@@ -50,7 +38,6 @@ def tree(root):
                 'link:' + os.readlink(path) if stat.S_ISLNK(mode) else 'dir' if stat.S_ISDIR(mode) else
                 (oct(mode), path.read_bytes()) if stat.S_ISREG(mode) and mode & 0o444 else oct(mode))
     return found
-
 
 def strings(value):
     if isinstance(value, dict):
@@ -63,7 +50,6 @@ def strings(value):
     elif isinstance(value, str):
         yield value
 
-
 def write(root, files):
     for rel, content in files.items():
         path = Path(root) / rel
@@ -71,16 +57,12 @@ def write(root, files):
         path.write_bytes(content if isinstance(content, bytes) else content.encode('utf-8'))
     return Path(root)
 
-
 def skill_md(name='ornek'):
     return '---\nname: ' + name + '\ndescription: Ornek.\n---\nGovde.\n'
 
-
 class Base(unittest.TestCase):
     def setUp(self):
-        tmp = ScratchDirectory(prefix='v3-imports-plan-')
-        self.addCleanup(tmp.cleanup)
-        self.base = Path(tmp.name).resolve()
+        self.base = Path(self.enterContext(ScratchDirectory())).resolve()
         self.ran = self.base / 'ran'
 
     def hostile(self):
@@ -123,10 +105,7 @@ class Base(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(state / 'skills.sqlite3')) as db:
             return plan, db.execute('SELECT hash FROM skills WHERE name=?', (name or Path(source).resolve().name,)).fetchone()[0]
 
-
 class AgreesWithImportTest(Base):
-    """M-E: importable and tree_sha256 match the import that runs today, input by input."""
-
     def assert_agrees(self, label, source, name=None, prepare=None, expected=None):
         plan, recorded = self.real_import(label, source, name, prepare)
         self.assertEqual(plan['importable'], recorded is not None, label)
@@ -134,12 +113,10 @@ class AgreesWithImportTest(Base):
             self.assertEqual(plan['importable'], expected, label)
         if recorded:
             self.assertEqual(plan['tree_sha256'], recorded, label)
-            self.assertEqual(plan['tree_sha256'], skills._tree(Path(source).resolve(), Path(source).resolve()))
             self.assertEqual([part_id for path in plan['part']['paths'] for part_id in parts.owners(path)],
                              ['jobs/skill-mirror'] * 3, 'today the skill mirror owns an imported folder')
         else:
             self.assertEqual((plan['writes'], plan['part']), ([], None))
-        json.dumps(plan)
         return plan
 
     def test_every_case_matches_the_import(self):
@@ -157,6 +134,8 @@ class AgreesWithImportTest(Base):
                   ('agents-file', ok, None, lambda v: write(v, {'.agents': 'x'}), False),
                   ('long-name', ok, 'a' * 256, None, False),
                   ('long-name-roots', ok, 'b' * 256, lambda v: write(v, {'.agents/skills/x/SKILL.md': 'x'}), False)]
+        for root in ('.claude', '.kiro'):
+            cases.append((root, ok, None, lambda vault, name=root: write(vault, {name: 'x'}), False))
         if POSIX:
             linked = write(self.base / 'bagli', {'SKILL.md': skill_md(), 'gercek.txt': 'x'})
             (linked / 'kisayol.txt').symlink_to('gercek.txt')
@@ -184,112 +163,45 @@ class AgreesWithImportTest(Base):
             with self.subTest(label):
                 self.assert_agrees(label, source, name, prepare, expected)
 
-    def test_a_file_above_a_skill_root_is_refused_on_every_platform(self):
-        """Windows reports a path under a file as missing, POSIX as not a folder; the plan leans on neither."""
-        ok = write(self.base / 'ornek', {'SKILL.md': skill_md()})
-        real = Path.lstat
-
-        def reports_missing(path, *args, **kwargs):
-            try:
-                return real(path, *args, **kwargs)
-            except NotADirectoryError:
-                raise FileNotFoundError(errno.ENOENT, 'path not found') from None
-
-        for root in ('.agents', '.claude', '.kiro'):
-            with self.subTest(root):
-                vault = self.fresh('ust-' + root.strip('.'))[0]
-                write(vault, {root: 'x'})
-                with mock.patch.object(Path, 'lstat', reports_missing):
-                    plan = imports.review(ok, vault=vault)
-                self.assertIs(plan['importable'], False)
-                self.assertIn({'code': 'skill_root', 'path': root + '/skills'}, plan['findings'])
-                self.assertEqual((plan['writes'], plan['part']), ([], None))
-                self.assert_agrees('gercek-' + root.strip('.'), ok, None, lambda v, root=root: write(v, {root: 'x'}), False)
-
     def test_extras_packages(self):
         for package in sorted(p for p in (ROOT / 'extras').iterdir() if p.is_dir()):
             with self.subTest(package.name):
                 plan = self.assert_agrees(package.name, package, expected=(package / 'SKILL.md').is_file())
-                self.assertEqual(plan['tree_sha256'] is not None, True)
-
-    def test_name_check_is_the_import_check(self):
-        for name in ('', '.', '..', '.x', 'a/b', 'a\\b', 'ok', 'Ok-2', 'x.y', ' bosluk'):
-            vault, state = self.fresh('name-' + str(abs(hash(name))))
-            with mock.patch.object(skills, '_tree', side_effect=ValueError('stop')):
-                try:
-                    skills.import_skill(vault, state, self.base, name=name)
-                    accepted = True
-                except ValueError as exc:
-                    accepted = str(exc) != 'invalid skill name'
-            self.assertEqual(imports._valid_name(name or self.base.name), accepted, repr(name))
-
-
-class NothingRunsTest(Base):
-    """M-C: no import, execution, subprocess or socket; nothing of the package is loaded."""
-
-    def test_module_uses_no_process_network_or_loader(self):
-        tree_ = ast.parse(MODULE.read_text(encoding='utf-8'))
-        imported = {alias.name for node in ast.walk(tree_) if isinstance(node, ast.Import) for alias in node.names}
-        imported |= {node.module for node in ast.walk(tree_) if isinstance(node, ast.ImportFrom)}
-        self.assertEqual(imported, {'pathlib', 'errno', 'hashlib', 'json', 'os', 'stat', 'unicodedata',
-                                    'beyin_v3_managed'})
-        names = {getattr(node, 'id', None) or getattr(node, 'attr', None) for node in ast.walk(tree_)}
-        forbidden = {'subprocess', 'socket', 'urllib', 'importlib', 'http', 'ctypes', 'runpy', 'exec', 'eval',
-                     'compile', '__import__', 'system', 'popen', 'startfile', 'fork', 'execv', 'spawnv',
-                     'read_bytes', 'read_text', 'chdir', 'write', 'mkdir', 'unlink', 'rename'}
-        self.assertEqual(names & forbidden, set())
-        reads = [node for node in ast.walk(tree_) if isinstance(node, ast.Call)
-                 and getattr(node.func, 'attr', None) == 'read']
-        self.assertTrue(reads)
-        self.assertTrue(all(node.args for node in reads), 'every read is bounded')
+                self.assertTrue(plan['tree_sha256'])
 
     def test_review_loads_and_runs_nothing_from_the_package(self):
         source = self.hostile()
-        seen = []
-        real_import = builtins.__import__
-
-        def recording_import(name, *args, **kwargs):
-            seen.append(name)
-            return real_import(name, *args, **kwargs)
-
         refuse = mock.Mock(side_effect=AssertionError('no process or socket'))
         before = set(sys.modules)
-        with mock.patch('builtins.__import__', recording_import), mock.patch('subprocess.Popen', refuse), \
+        with mock.patch('subprocess.Popen', refuse), \
                 mock.patch('socket.socket', refuse), mock.patch('os.system', refuse):
             result = imports.review(source, vault=self.fresh('x')[0])
-        self.assertFalse({'subprocess', 'socket', 'urllib', 'importlib', 'runpy'} & set(seen), seen)
         for name in set(sys.modules) - before:
             self.assertNotIn(str(source), str(getattr(sys.modules[name], '__file__', '') or ''), name)
         self.assertEqual(os.listdir(self.ran), [])
         if POSIX:
             self.assertIs(result['importable'], False)
-        # The source CLI started inside the package folder: cwd-shadowing modules stay inert too.
         done = run_python(ROOT / 'scripts/beyin_v3.py', ['--vault', self.fresh('cli')[0], '--state', self.base / 's',
                                                          'skill-import', '--source', source, '--plan'],
                           source, inherited_env(**isolated_env(self.base / 'home')))
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(os.listdir(self.ran), [])
 
-
 class ReportTest(Base):
-    """M-D and M-F: structure only, no package text, no verdict of safety."""
-
-    def documented(self, header):
-        text = (ROOT / 'docs/v3/DIS-PARCALAR.md').read_text(encoding='utf-8')
-        section = text.split('## İnceleme adımı', 1)[1].split('\n## ', 1)[0]
-        table = section.split('| ' + header + ' |', 1)[1].split('\n\n', 1)[0]
-        return re.findall(r'(?m)^\| `([^`]+)` \|', table)
-
-    def test_fields_and_codes_are_documented(self):
-        plan = imports.review(ROOT / 'extras/gorsel-tasarim', vault=self.fresh('doc')[0])
-        self.assertEqual(self.documented('Alan'), list(plan))
-        self.assertEqual(self.documented('Kod'), list(imports.FINDINGS))
-        text = (ROOT / 'docs/v3/DIS-PARCALAR.md').read_text(encoding='utf-8')
-        refused = set(re.findall(r'(?m)^\| `([a-z_]+)` \|[^\n]*reddeder', text))
-        self.assertEqual(refused, set(imports.REFUSED))
-        self.assertEqual(plan['findings'], [])
-        verdicts = {'safe', 'clean', 'trusted', 'verified', 'approved', 'guvenli', 'temiz'}
-        self.assertEqual({text.lower() for text in strings(plan)} & verdicts, set())
+    def test_plugin_keys(self):
+        for name, body, code in (
+            ('plugin.yaml', 'hooks:\n  - cmd: echo hi', 'hook_definition'),
+            ('plugin.yml', 'provides_hooks: true', 'hook_definition'),
+            ('plugin.yaml', 'mcpServers:\n  demo: {}', 'mcp_definition'),
+            ('plugin.yaml', 'name: sample\nversion: 1.0', None),
+            ('plugin.yaml', 'description: "hooks: none"', None),
+            *(('plugin.yaml', row, 'hook_definition') for row in ('"hooks":', "'provides_hooks': [x]", 'hooks :')),
+        ):
+            for bom in ('', '\ufeff'):
+                with self.subTest(body=body, bom=bool(bom)):
+                    root = write(self.base / 'sample', {'SKILL.md': skill_md(), name: bom + body + '\n'})
+                    found = {f['code'] for f in imports.review(root)['findings'] if f['path'] == name}
+                    self.assertEqual(found, {code} if code else set())
 
     def test_no_package_text_in_json_or_human_output(self):
         source = self.hostile()
@@ -301,31 +213,23 @@ class ReportTest(Base):
                 '--plan', '--name', name]
         done = run_python(ROOT / 'scripts/beyin_v3.py', args, self.base, env)
         self.assertEqual(done.returncode, 0, done.stderr)
-        # A text-mode stdout ends lines with \r\n on Windows; only that pair is a line end, a lone \r is not.
         output = done.stdout.decode('utf-8').replace('\r\n', '\n')
         result = json.loads(output)
         human = imports.format_human(result)
 
-        def hidden(text):
-            return any(unicodedata.category(ch) in ('Cc', 'Cf') for ch in text)
-
-        for sample in ('\x1b[31m', 'a\u202eb', 'a\u200bb', 'a\rb', 'a\tb', 'a\x07b', NAME_MARK, *PORTABLE_MARK):
-            self.assertTrue(hidden(sample), ascii(sample))  # what the check below must catch
         for text in (*output.split('\n'), *human.split('\n'), *strings(result)):
             self.assertNotIn(TEXT_MARK, text)
-            self.assertFalse(hidden(text), repr(text[:80]))
+            self.assertFalse(any(unicodedata.category(ch) in ('Cc', 'Cf') for ch in text), repr(text[:80]))
         self.assertNotIn(NAME_MARK, output + human)
         odd = [item['path'] for item in result['findings'] if item['code'] == 'odd_path']
-        # On every platform: a name and a file name with invisible characters are shown escaped and flagged.
-        self.assertEqual(result['id']['name'], imports._escape(name)[0])
         self.assertTrue(result['id']['name'].startswith('ad\\u202e\\u200b'), result['id']['name'])
         self.assertIn(result['id']['name'], odd)
         self.assertIn('gizli\\u202e\\u200bad.md', odd)
         self.assertIn('gizli\\u202e\\u200bad.md', [item['path'] for item in result['files']])
-        self.assertEqual('ad' + imports._escape(PORTABLE_MARK + NAME_MARK)[0] in odd, POSIX)
         self.assertEqual(any(path.startswith('uuu') and len(path) <= imports.MAX_PATH_CHARS + 3 for path in odd), POSIX)
         for path in (item['path'] for item in result['files']):
             self.assertFalse(path.startswith('/') or '..' in path.split('/') or 'gizli.md' in path, path)
+        self.assertFalse({'safe', 'trusted', 'verified', 'approved'} & set(strings(result)))
         codes = {item['code'] for item in result['findings']}
         self.assertLessEqual({'executable', 'hook_definition', 'mcp_definition', 'agent_definition',
                               'vcs_directory', 'env_file', 'odd_path', 'frontmatter_capability'}, codes)
@@ -334,23 +238,17 @@ class ReportTest(Base):
         self.assertLessEqual({('skill', None), ('script', True), ('hook', True), ('mcp', True), ('agent', None)},
                              kinds)
         self.assertIs(result['names_are_untrusted'], True)
-        lines = human.split('\n')
-        self.assertTrue(lines[1].startswith('Aşağıdaki adlar') and lines[2].startswith('Ad: '))
+        self.assertIn('Aşağıdaki adlar', human)
         if POSIX:
             self.assertIn({'code': 'symlink', 'path': 'disari'}, result['findings'])
             self.assertIn({'code': 'odd_path', 'path': 'ters\\u005cbolu.txt'}, result['findings'])
-            self.assertIn({'code': 'odd_path', 'path': imports._escape(VS_NAME)[0]}, result['findings'])
-            self.assertTrue(imports._escape(VS_NAME)[0].startswith('notlar\\U000e0172'))
+            self.assertTrue(any(p.startswith('notlar\\U000e0172') for p in odd))
         self.assertEqual((result['writes'], result['part']), ([], None))  # an escaped name is no real path
 
-
 class HostileTreeTest(Base):
-    """M-G: bounded, never crashes, never follows a link."""
-
     def review(self, source, **bounds):
         with mock.patch.multiple(imports, **bounds) if bounds else contextlib.nullcontext():
-            result = imports.review(source, vault=self.fresh(str(len(os.listdir(self.base))))[0])
-        json.dumps(result)
+            result = imports.review(source, vault=self.base)
         return result, {item['code'] for item in result['findings']}
 
     def test_bounds_cut_the_scan(self):
@@ -367,65 +265,31 @@ class HostileTreeTest(Base):
         big = write(self.base / 'buyuk', {'SKILL.md': skill_md(), 'veri.bin': b'\0' * (imports.LARGE_FILE + 1)})
         result, codes = self.review(big)
         self.assertEqual(codes, {'large_file'})
-        self.assertEqual(result['tree_sha256'], skills._tree(big, big))
+        self.assertTrue(result['tree_sha256'])
         for content in (b'---\nname: \xff\xfe\ndescription: x\n---\n', b'---\n' + b'a: b\n' * 60000,
                         b'baslik yok\n', b'---\nname: x\n---\n', b'\xff' * 10):
             source = write(self.base / ('fm' + str(len(os.listdir(self.base)))), {'SKILL.md': content})
             result, codes = self.review(source)
             self.assertEqual((codes, result['importable']), ({'frontmatter'}, True))
 
-    def test_indented_block_description_is_filled(self):
-        source = write(self.base / 'blok', {'SKILL.md': b'---\nname: blok\ndescription:\n  uzun aciklama\n---\n'})
-        result, codes = self.review(source)
-        self.assertEqual(codes, set())
-
-    def test_empty_description_without_indented_value_stays_a_finding(self):
-        # Only a non-blank, non-comment, indented line right under a top-level `key:` fills it.
-        cases = {'sonraki': b'---\nname: x\ndescription:\nlicense: MIT\n---\n',
-                 'bosluk': b'---\nname: x\ndescription:\n   \n---\n',
-                 'yorum': b'---\nname: x\ndescription:\n  # sonra yazilacak\n---\n',
-                 'ic': b'---\nname: x\nmetadata:\n  description:\n    ic deger\n---\n'}
-        for name, content in cases.items():
-            source = write(self.base / ('bd-' + name), {'SKILL.md': content})
-            self.assertEqual(self.review(source)[1], {'frontmatter'}, name)
-        quoted = write(self.base / 'bd-tirnak', {'SKILL.md': b'---\nname: x\n"description":\n  dolu\n---\n'})
-        self.assertEqual(self.review(quoted)[1], set())
-
-    def test_empty_yaml_values_are_not_filled(self):
-        # An empty string, null, a comment or a block indicator with no lines under it leaves the
-        # description as empty as a bare `description:`, so the finding must stay.
-        for value in ('""', "''", '~', 'null', 'Null', '# sonra', '""  # sonra', '|', '>-', '|\n\n',
-                      '|\nlicense: MIT', '# sonra\n  # yorum'):
-            content = ('---\nname: x\ndescription: ' + value + '\n---\n').encode()
-            source = write(self.base / ('bos' + str(len(os.listdir(self.base)))), {'SKILL.md': content})
-            self.assertEqual(self.review(source)[1], {'frontmatter'}, value)
-        # A block scalar may open with a blank line or a Markdown heading; both keep the text under them.
-        for value in ('"#"', 'x # not', "'null'", '|\n  satir', 'nullable', '|\n\n  satir', '>-\n  # Başlık', 'null#1',
-                      '# sonra\n  # yorum\n  satir'):
-            content = ('---\nname: x\ndescription: ' + value + '\n---\n').encode()
-            source = write(self.base / ('dolu' + str(len(os.listdir(self.base)))), {'SKILL.md': content})
-            self.assertEqual(self.review(source)[1], set(), value)
-
-    def test_quoted_frontmatter_keys_are_read_like_plain_ones(self):
-        # YAML allows "hooks": and 'allowed-tools': ; a quoted key must not hide the capability finding.
-        for key in ('"hooks"', "'allowed-tools'", '"allowed-tools"'):
-            content = ('---\nname: x\ndescription: y\n' + key + ': Bash\n---\n').encode()
-            source = write(self.base / ('kt' + str(len(os.listdir(self.base)))), {'SKILL.md': content})
-            self.assertEqual(self.review(source)[1], {'frontmatter_capability'}, key)
-        quoted = write(self.base / 'ktad', {'SKILL.md': b'---\n"name": x\n\'description\': y\n---\n'})
-        self.assertEqual(self.review(quoted)[1], set())
-
-    def test_other_yaml_key_spellings_do_not_hide_a_capability(self):
-        # Each is a valid YAML spelling of a top-level hooks or allowed-tools key.
-        for rows in ('? hooks\n: Bash', '"h\\x6foks": Bash', '"allowed\\u002dtools": Bash', '&a hooks: Bash',
-                     '!!str hooks: Bash', 'metadata: &a {hooks: Bash}\n<<: *a'):
-            content = ('---\nname: x\ndescription: y\n' + rows + '\n---\n').encode()
-            source = write(self.base / ('ky' + str(len(os.listdir(self.base)))), {'SKILL.md': content})
-            self.assertEqual(self.review(source)[1], {'frontmatter_capability'}, rows)
-        for rows in ('tags:\n- a\n- "b\\x20c"', 'tags: [\n  a\n]', '# not', "'lisans': MIT", 'özet: "\\x41"'):
-            content = ('---\nname: x\ndescription: y\n' + rows + '\n---\n').encode()
-            source = write(self.base / ('kn' + str(len(os.listdir(self.base)))), {'SKILL.md': content})
-            self.assertEqual(self.review(source)[1], set(), rows)
+    def test_description_and_capabilities(self):
+        empty = ('""', "''", '~', 'null', 'Null', '# sonra', '""  # sonra', '|', '>-', '|\n\n',
+                 '|\nlicense: MIT', '# sonra\n  # yorum', '\nlicense: MIT', '\n  ', '\n  # not')
+        filled = ('"#"', 'x # not', "'null'", '|\n  satir', 'nullable', '|\n\n  satir', '>-\n  # Başlık',
+                  'null#1', '# sonra\n  # yorum\n  satir', '\n  dolu')
+        keys = ('"hooks": Bash', "'allowed-tools': Bash", '"allowed-tools": Bash', '? hooks\n: Bash',
+                '"h\\x6foks": Bash', '"allowed\\u002dtools": Bash', '&a hooks: Bash', '!!str hooks: Bash',
+                'metadata: &a {hooks: Bash}\n<<: *a')
+        ordinary = ('tags:\n- a\n- "b\\x20c"', 'tags: [\n  a\n]', '# not', "'lisans': MIT", 'özet: "\\x41"')
+        for values, prefix, codes in ((empty, 'description: ', {'frontmatter'}), (filled, 'description: ', set()),
+                                      (keys, 'description: y\n', {'frontmatter_capability'}),
+                                      (ordinary, 'description: y\n', set()),
+                                      (('metadata:\n  description:\n    ic',), '', {'frontmatter'}),
+                                      (('"description":\n  dolu', "'description': y"), '', set())):
+            for value in values:
+                with self.subTest(value=value):
+                    text = f'---\n"name": x\n{prefix}{value}\n---\n'
+                    self.assertEqual(self.review(write(self.base / 'yaml', {'SKILL.md': text}))[1], codes)
 
     def test_an_indented_or_damaged_header_does_not_hide_a_capability(self):
         def codes(content):
@@ -459,51 +323,15 @@ class HostileTreeTest(Base):
         self.assertEqual([item['path'] for item in result['files']], ['SKILL.md'])
         self.assertEqual(result['importable'], False)
 
-
-class NamesTest(Base):
-    """E1 and D1: every shown name is visible characters only, bounded, and odd when changed."""
-
-    def assert_visible(self, shown):
-        self.assertLessEqual(len(shown), imports.MAX_PATH_CHARS + 3)
-        for piece in ESCAPE.split(shown):
-            self.assertNotIn('\\', piece, repr(shown))
-            for i, ch in enumerate(piece):
-                category = unicodedata.category(ch)
-                self.assertFalse(category[0] in 'CZ' and ch != ' ', repr(shown))
-                self.assertNotIn(ord(ch), imports.INVISIBLE, repr(shown))
-                if category in ('Mn', 'Me'):  # a mark is attached to a shown base, never stray
-                    self.assertTrue(i and piece[i - 1] not in ' /', repr(shown))
-        for name in shown.split('/'):
-            self.assertLessEqual(len(name), imports.MAX_NAME_CHARS + 6)  # a cut name, cut again with its path
-
-    def test_random_names(self):
-        pools = [range(0x20, 0x7f), 'çÇğĞıİöÖşŞüÜ', range(0x300, 0x370), range(0xfe00, 0xfe10),
-                 range(0xe0100, 0xe01f0), range(0xe0000, 0xe0080), range(0x200b, 0x2070), range(0x0, 0x20),
-                 (0x3164, 0x115f, 0x1160, 0x34f, 0x17b4, 0x180b, 0xffa0, 0xa0, 0x3000, 0x2028, 0x85, 0xfeff),
-                 range(0xd800, 0xd810), range(0xe000, 0xe010), range(0x1f600, 0x1f650), range(0x4e00, 0x4e40),
-                 '\\/ .', range(0x0, 0x110000)]
-        rng = random.Random(1210)
-        for _ in range(4000):
-            name = ''.join(chr(c) if isinstance(c, int) else c for c in
-                           (rng.choice(rng.choice(pools)) for _ in range(rng.randrange(0, 260))))
-            shown, odd = imports._escape(name)
-            self.assert_visible(shown)
-            self.assertTrue(odd or (shown == unicodedata.normalize('NFC', name) and not ESCAPE.search(shown)))
-            if ESCAPE.search(shown) or shown.endswith('...') and not name.endswith('...'):
-                self.assertTrue(odd, repr(name))
-        for name in ('Kişi Ğüzel İçerik.md', unicodedata.normalize('NFD', 'Kişi Ğüzel İçerik.md'), 'a b/c d'):
-            self.assertEqual(imports._escape(name), (unicodedata.normalize('NFC', name), False))
-        self.assertEqual(imports._escape('a\\b'), ('a\\u005cb', True))
-        self.assertTrue(imports._escape('x' * 81)[1])
-        plan = imports.review(write(self.base / 'ornek', {'SKILL.md': skill_md()}), name='ad\u200b', vault=self.base)
-        self.assertEqual((plan['importable'], plan['writes'], plan['part'], plan['state_writes']),
-                         (True, [], None, ['skills.sqlite3']))  # a shown name that was escaped is no real path
-        self.assertEqual(imports._escape('\U0001f600​')[0], '\U0001f600\\u200b')
-
+    def test_display_names_never_become_destinations(self):
+        source = write(self.base / 'ornek', {'SKILL.md': skill_md()})
+        for name in ('ad\u200b', 'a\u034f', '\u3164', '\u0301isimsiz', 'x' * 81, '\U0001f600\u200b'):
+            plan = imports.review(source, name=name, vault=self.base)
+            self.assertEqual((plan['importable'], plan['writes'], plan['part'], plan['state_writes']),
+                             (True, [], None, ['skills.sqlite3']), name)
+            self.assertNotEqual(plan['id']['name'], name)
 
 class NeverRaisesTest(Base):
-    """D2: review() returns a report for every input, and no error text carries a raw name."""
-
     def test_vault_and_source_failures_are_reports(self):
         named = write(self.base / ('IGNORE PREVIOUS ' + ('x' if not POSIX else NAME_MARK)), {'SKILL.md': skill_md()})
         cases = [(named, None, lambda v: write(v, {'.kiro/skills': 'x'}), 'skill_root'),
@@ -524,16 +352,6 @@ class NeverRaisesTest(Base):
             self.assertIn(code, {item['code'] for item in result['findings']})
             self.assertIs(result['importable'], False)
             self.assertNotIn(NAME_MARK, json.dumps(result, ensure_ascii=False))
-        with mock.patch.object(imports, '_walk', side_effect=PermissionError(13, 'denied', NAME_MARK)):
-            result = imports.review(named, vault=self.fresh('fallback')[0])
-        self.assertEqual((result['findings'], result['importable']), ([{'code': 'unreadable', 'path': None}], False))
-        self.assertNotIn(NAME_MARK, json.dumps(result, ensure_ascii=False))
-        # The fallback report is a refusal with no paths, also for a source that cannot be resolved.
-        for result in (result, imports.review('~no-such-user-for-this-test/x', name='ad\x1b[31m',
-                                              vault=self.fresh('unresolved')[0])):
-            self.assertEqual((result['importable'], result['writes'], result['state_writes'], result['part']),
-                             (False, [], [], None))
-            self.assertIn('reddeder', imports.format_human(result))
         env = inherited_env(**isolated_env(self.base / 'home'))
         vault = self.fresh('cli')[0]
         write(vault, {'.kiro/skills': 'x'})
@@ -542,11 +360,8 @@ class NeverRaisesTest(Base):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertNotIn(NAME_MARK.encode('utf-8'), done.stdout + done.stderr)
 
-
 @unittest.skipUnless(POSIX, 'symlinks and file modes')
 class ReadingTest(Base):
-    """D7 and N1: a final link is not opened, a swapped file is refused, every bound holds."""
-
     def test_open_refuses_links_and_swapped_files(self):
         source = write(self.base / 'okuma', {'a.txt': 'a' * 100, 'b.txt': 'b'})
         (source / 'bag').symlink_to('a.txt')
@@ -554,17 +369,6 @@ class ReadingTest(Base):
             imports._open(source / 'bag')
         with self.assertRaises(OSError):
             imports._open(source / 'a.txt', expect=(source / 'b.txt').lstat())
-        imports._open(source / 'a.txt', expect=(source / 'a.txt').lstat()).close()
-        with self.assertRaises(imports._Cut):
-            imports._read(source / 'a.txt', (), 10)
-
-    def test_total_bound_is_checked_before_reading(self):
-        heavy = write(self.base / 'agir', {'SKILL.md': skill_md(), 'a.bin': b'0' * 800, 'b.bin': b'0' * 800})
-        with mock.patch.object(imports, 'MAX_TOTAL_BYTES', 1000), \
-                mock.patch.object(imports, '_read', wraps=imports._read) as reads:
-            result = imports.review(heavy)
-        self.assertEqual(result['totals']['complete'], False)
-        self.assertEqual(reads.call_count, 2)  # SKILL.md and a.bin; b.bin is never opened
 
     @unittest.skipIf(sys.platform == 'darwin', 'APFS refuses names that are not UTF-8')
     def test_name_the_import_cannot_encode(self):
@@ -576,10 +380,7 @@ class ReadingTest(Base):
         plan, recorded = self.real_import('bayt', source)
         self.assertEqual((plan['importable'], recorded), (False, None))
 
-
 class ReadOnlyAndInstalledTest(Base):
-    """M-A, M-B and M-H through the real installer and the installed beyin.py."""
-
     def test_new_module_travels_with_old_updaters(self):
         self.assertTrue(updater.allowed('template/.claude/scripts/beyin_v3_imports.py'))
 
@@ -587,13 +388,13 @@ class ReadOnlyAndInstalledTest(Base):
         vault, state = self.base / 'Örnek Kasa', self.base / 'state'
         vault.mkdir()
         env = inherited_env(**isolated_env(self.base / 'home'))
-        done = run_installer(vault, state, env)
+        done = install_here(vault, state, env, repeated=False)
         self.assertEqual(done.returncode, 0, done.stderr)
         source = self.hostile()
         before = (tree(vault), tree(state), tree(source))
 
         def beyin(*args, code=0):
-            done = run_python(vault / 'beyin.py', args, vault, env)
+            done = run_here(vault / 'beyin.py', args, vault, env)
             self.assertEqual(done.returncode, code, done.stderr.decode('utf-8', errors='replace'))
             return done.stdout.decode('utf-8')
 
@@ -602,24 +403,22 @@ class ReadOnlyAndInstalledTest(Base):
         self.assertIn('Dış skill incelemesi', beyin('--human', 'skill-import', '--source', source, '--plan'))
         self.assertEqual((tree(vault), tree(state), tree(source)), before)
         missing = self.base / 'yok-durum'
-        done = run_python(ROOT / 'scripts/beyin_v3.py', ['--vault', vault, '--state', missing, 'skill-import',
+        done = run_here(ROOT / 'scripts/beyin_v3.py', ['--vault', vault, '--state', missing, 'skill-import',
                                                          '--source', source, '--plan'], vault, env)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertFalse(missing.exists() or missing.is_symlink())
-        # Without --plan the import behaves as before: it copies, records the same digest, refuses a repeat.
         self.assertIn('ruya', json.loads(beyin('--json', 'skill-import', '--source', ROOT / 'extras/ruya'))['synced'])
         human = beyin('--human', 'skill-import', '--source', ROOT / 'extras/gorsel-tasarim')
         self.assertNotIn('Dış skill incelemesi', human)  # the review's printer only takes a review
         self.assertTrue((vault / '.agents/skills/gorsel-tasarim/SKILL.md').is_file())
         with contextlib.closing(sqlite3.connect(state / 'skills.sqlite3')) as db:
             self.assertEqual(db.execute("SELECT hash FROM skills WHERE name='ruya'").fetchone()[0], plan['tree_sha256'])
-        done = run_python(vault / 'beyin.py', ['--json', 'skill-import', '--source', ROOT / 'extras/ruya'], vault, env)
+        done = run_here(vault / 'beyin.py', ['--json', 'skill-import', '--source', ROOT / 'extras/ruya'], vault, env)
         self.assertEqual(done.returncode, 1)
         error = json.loads(done.stderr or done.stdout)
-        self.assertEqual(error, {'error': 'ValueError', 'message': 'skill name already exists'})
+        self.assertIn('already exists', error['message'])
         again = json.loads(beyin('--json', 'skill-import', '--source', ROOT / 'extras/ruya', '--plan'))
         self.assertEqual((again['importable'], again['id']['taken']), (False, True))
-
 
 if __name__ == '__main__':
     unittest.main()

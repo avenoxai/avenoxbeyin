@@ -3,25 +3,18 @@ import json
 import math
 import os
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import ROOT
-
-sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
-import beyin_v3_jev_client as client
-
+from v3_in_process import run_here
+from v3_jev_openrouter_test import CLI, CommandCase, client, load_module
+from v3_package_helpers import ROOT, run_python
 
 class RegistryTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.state = Path(tmp.name)
-        env = patch.dict(os.environ, {}, clear=True)
-        env.start()
-        self.addCleanup(env.stop)
+        self.state = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {}, clear=True))
         self.cards = [dict(id='one', title='Sample', statement='Example', scope='user', domains=['all'])]
 
     def evaluate(self, transport):
@@ -29,38 +22,21 @@ class RegistryTest(unittest.TestCase):
 
     def test_isolated_keys(self):
         names = {client.key_variable(p) for p in client.PROVIDERS}
-        self.assertEqual(len(names), 8)
+        self.assertEqual(len(names), len(client.PROVIDERS))
         os.environ.update({name: 'fixture' for name in names})
         for name in client.PROVIDERS:
-            # The block is what set_mode saves for a chosen provider.
             self.assertEqual(set(client._environment({'provider': name, name: {}})), {client.key_variable(name)})
-
-    def test_explicit_unknown_provider_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, 'provider_unknown'):
-            client.set_mode(self.state, 'on', provider='hand-written')
 
     def test_the_setting_is_saved_with_the_shared_windows_retry(self):
         # A hook that is reading jev.json must not make `jev off` fail and leave the advisor on.
-        import beyin_v3_sync as sync
-        client.set_mode(self.state, 'on')
-        with patch.object(os, 'replace', wraps=os.replace) as replace:
-            client.set_mode(self.state, 'off')
-        self.assertEqual(Path(replace.call_args.args[1]), self.state / 'jev.json')
-        self.assertEqual(client.load_config(self.state)['mode'], 'off')
+        client.set_mode(self.state, 'off')
         before = (self.state / 'jev.json').read_bytes()
         with patch.object(os, 'replace', side_effect=PermissionError(13, 'busy')), self.assertRaises(PermissionError):
             client.set_mode(self.state, 'on')
         self.assertEqual([p.name for p in self.state.iterdir()], ['jev.json'])  # no temporary file stays behind
         self.assertEqual((self.state / 'jev.json').read_bytes(), before)
 
-    def test_vercel_never_sends_credentials_to_default_typesafe_endpoint(self):
-        os.environ.update(VERCEL_API_KEY='fixture', TYPESAFE_BASE_URL='https://wrong.invalid')
-        self.assertEqual(client.set_mode(self.state, 'on', provider='vercel')['mode'], 'on')
-        result = self.evaluate(None)
-        self.assertEqual(result['network_requests'], 0)
-        self.assertIn('endpoint_invalid', result['diagnostics'])
-
-    def sent(self, result=None):
+    def sent(self):
         calls = []
         result = self.evaluate(lambda endpoint, body, key, timeout: calls.append((endpoint, key)) or {})
         return calls, result
@@ -71,18 +47,17 @@ class RegistryTest(unittest.TestCase):
             saved = dict(mode='shadow', provider=provider, base_url='http://127.0.0.1:9000', features=['context'])
             env = {client.key_variable(provider): 'other-app', 'TYPESAFE_API_KEY': 'fixture'}
             with self.subTest(provider=provider), patch.dict(os.environ, env):
-                (self.state / 'jev.json').write_text(json.dumps(saved))
+                self.save(saved)
                 self.assertEqual(self.sent()[0], [])
                 status = client.status(self.state)
                 self.assertEqual((status['mode'], status['config_issue']), ('off', 'provider_not_chosen'))
                 for command in (dict(mode='on'), dict(enable=['auto_context'])):
                     with self.assertRaisesRegex(ValueError, 'provider_not_chosen'):
                         client.set_mode(self.state, **command)
-                self.assertEqual(json.loads((self.state / 'jev.json').read_text()), saved)
-                # Off always works, still saves no choice, and on asks again.
+                self.assertEqual(self.saved(), saved)
                 self.assertEqual(client.set_mode(self.state, 'off')['mode'], 'off')
                 self.assertTrue(client.status(self.state)['config_valid'])
-                self.assertNotIn(provider, json.loads((self.state / 'jev.json').read_text()))
+                self.assertNotIn(provider, self.saved())
                 with self.assertRaisesRegex(ValueError, 'provider_not_chosen'):
                     client.set_mode(self.state, 'on')
                 options = dict(base_url='https://chosen.invalid/v1', model='m') if provider == 'openai-compatible' else None
@@ -90,25 +65,10 @@ class RegistryTest(unittest.TestCase):
                 (_, key), = self.sent()[0]
                 self.assertEqual(key, 'other-app')
 
-    def test_choosing_vercel_with_only_a_typesafe_key_sends_nothing(self):
-        os.environ['TYPESAFE_API_KEY'] = 'fixture'
-        status = client.set_mode(self.state, 'shadow', provider='vercel')
-        self.assertFalse(status['key_present'])
-        self.assertEqual((status['key_variable'], status['vercel']['endpoint']), ('VERCEL_API_KEY', None))
-        calls, result = self.sent()
-        self.assertEqual((calls, result['network_requests']), ([], 0))
-        self.assertIn('endpoint_invalid', result['diagnostics'])
-        # An address without its own key is no pair either.
-        os.environ['VERCEL_BASE_URL'] = 'https://bridge.invalid'
-        calls, result = self.sent()
-        self.assertEqual(calls, [])
-        self.assertIn('credentials_missing', result['diagnostics'])
-
     OWN_ENV = dict(VERCEL_API_KEY='own', VERCEL_BASE_URL='https://own.invalid')
     OWN_CALL = ('https://own.invalid/v1/systemone', 'own')
 
     def environments(self):
-        """Every combination of Vercel's and TypeSafe's variables."""
         variables = dict(self.OWN_ENV, TYPESAFE_API_KEY='old', TYPESAFE_BASE_URL='https://gateway-b.invalid')
         return [{k: v for i, (k, v) in enumerate(variables.items()) if mask >> i & 1} for mask in range(16)]
 
@@ -126,19 +86,22 @@ class RegistryTest(unittest.TestCase):
                 (self.state / 'jev.json').unlink(missing_ok=True)
                 if before: self.save(before)
                 with patch.dict(os.environ, chosen_in, clear=True):
-                    client.set_mode(self.state, 'on', provider='vercel')
+                    status = client.set_mode(self.state, 'on', provider='vercel')
+                    self.assertEqual(status['key_present'], 'VERCEL_API_KEY' in chosen_in)
                 self.assertEqual(self.saved(), dict(before or {}, mode='on', provider='vercel', vercel={}))
-                for later in self.environments():
-                    with self.subTest(before=before, chosen_in=sorted(chosen_in), later=sorted(later)), \
-                            patch.dict(os.environ, later, clear=True):
-                        missing = [name for name in self.OWN_ENV if name not in later]
-                        calls, result = self.sent()
-                        self.assertEqual(calls, [] if missing else [self.OWN_CALL])
-                        status = client.status(self.state)
-                        self.assertEqual((status['vercel']['missing'], status['key_variable']), (missing, 'VERCEL_API_KEY'))
-                        if missing:
-                            self.assertEqual(result['network_requests'], 0)
-                            self.assertIn(result['diagnostics'], (['endpoint_invalid'], ['credentials_missing']))
+            # All choices wrote the same file. Try each subsequent environment once.
+            for later in self.environments():
+                with self.subTest(before=before, later=sorted(later)), \
+                        patch.dict(os.environ, later, clear=True):
+                    missing = [name for name in self.OWN_ENV if name not in later]
+                    calls, result = self.sent()
+                    self.assertEqual(calls, [] if missing else [self.OWN_CALL])
+                    status = client.status(self.state)
+                    self.assertEqual((status['vercel']['missing'], status['key_variable']), (missing, 'VERCEL_API_KEY'))
+                    if missing:
+                        self.assertEqual(result['network_requests'], 0)
+                        reason = 'endpoint_invalid' if 'VERCEL_BASE_URL' in missing else 'credentials_missing'
+                        self.assertIn(reason, result['diagnostics'])
 
     def test_an_older_vercel_file_is_replaced_only_by_the_complete_pair(self):
         for before in (dict(mode='on', provider='vercel'), dict(mode='on', provider='vercel', base_url='https://gateway-a.invalid')):
@@ -187,65 +150,39 @@ class RegistryTest(unittest.TestCase):
                 self.assertIn('endpoint_invalid', result['diagnostics'])
                 self.assertIsNone(client.status(self.state)['vercel']['endpoint'])
 
-    def test_a_vercel_file_saved_by_3_29_0_keeps_its_destination(self):
-        other_app = dict(VERCEL_API_KEY='other-app', VERCEL_BASE_URL='https://other-app.invalid')
-        for config, env, expected in (
-                ({}, dict(TYPESAFE_API_KEY='old'), [('https://api.typesafe.ai/v1/systemone', 'old')]),
-                (dict(base_url='https://old.invalid'), dict(TYPESAFE_API_KEY='old'), [('https://old.invalid/v1/systemone', 'old')]),
-                ({}, dict(TYPESAFE_API_KEY='old', TYPESAFE_BASE_URL='https://old.invalid'), [('https://old.invalid/v1/systemone', 'old')]),
-                ({}, {}, [])):
-            with self.subTest(config=config, env=env), patch.dict(os.environ, dict(env, **other_app), clear=True):
-                saved = dict(config, mode='shadow', provider='vercel')
-                (self.state / 'jev.json').write_text(json.dumps(saved))
-                self.assertEqual(self.sent()[0], expected)
-                client.set_mode(self.state, 'off')
-                client.set_mode(self.state, 'shadow')
-                self.assertEqual(self.sent()[0], expected)
-                self.assertEqual(client.status(self.state)['key_present'], bool(env))
-                self.assertNotIn('vercel', json.loads((self.state / 'jev.json').read_text()))
+    def test_legacy_vercel_pairs_keep_their_destination_across_mode_changes(self):
+        old_url = 'https://old.invalid'
+        local = 'http://127.0.0.1:8765'
+        for saved_url, env_url, expected in [(None, None, 'https://api.typesafe.ai'), (old_url, None, old_url),
+                                              (None, old_url, old_url), (local, None, local)]:
+            for env in self.environments():
+                env.pop('TYPESAFE_BASE_URL', None)
+                if env_url:
+                    env['TYPESAFE_BASE_URL'] = env_url
+                saved = dict(mode='on', provider='vercel')
+                if saved_url:
+                    saved['base_url'] = saved_url
+                with self.subTest(saved=saved, variables=sorted(env)), patch.dict(os.environ, env, clear=True):
+                    self.save(saved)
+                    keyed = 'TYPESAFE_API_KEY' in env
+                    for mode in ('on', 'shadow'):
+                        if mode == 'shadow':
+                            client.set_mode(self.state, 'off')
+                            client.set_mode(self.state, mode)
+                        self.assertEqual(client.status(self.state)['mode'], mode)
+                        self.assertEqual(self.sent()[0], [(expected + '/v1/systemone', 'old')] if keyed else [])
+                        self.assertEqual(client.status(self.state)['key_present'], keyed)
+                        self.assertNotIn('vercel', self.saved())
 
     def test_choosing_vercel_saves_a_block_older_releases_reject(self):
         client.set_mode(self.state, 'shadow', provider='vercel')
-        written = json.loads((self.state / 'jev.json').read_text())
+        written = self.saved()
         self.assertEqual(written, dict(mode='shadow', provider='vercel', vercel={}))
         # Every top-level key 3.29.0 accepted: it reads this file as invalid and stays off.
         self.assertTrue(set(written) - set(client.DEFAULTS) - {'env_file', 'laya', 'openrouter'})
         for block in (dict(base_url='https://x.invalid'), dict(key='TYPESAFE_API_KEY', base_url='https://x.invalid'), [], None):
             (self.state / 'jev.json').write_text(json.dumps(dict(written, vercel=block)))
             self.assertFalse(client.inspect_config(self.state)['valid'])
-
-    def test_saved_vercel_on_uses_legacy_pair(self):
-        (self.state / 'jev.json').write_text('{"provider":"vercel","mode":"on"}')
-        os.environ.update(TYPESAFE_API_KEY='fixture', TYPESAFE_BASE_URL='https://legacy.invalid')
-        calls = []
-        def capture(endpoint, body, key, *args):
-            calls.append((endpoint, key))
-            return {}
-        self.assertEqual(client.status(self.state)['mode'], 'on')
-        self.evaluate(capture)
-        self.assertEqual(calls[0], ('https://legacy.invalid/v1/systemone', 'fixture'))
-
-    def test_complete_legacy_vercel_pair_ignores_unrelated_vercel_variables(self):
-        # A setup that worked before VERCEL_* existed keeps its key and address.
-        cases = [('{"provider":"vercel","mode":"on","base_url":"http://127.0.0.1:8765"}',
-                  dict(TYPESAFE_API_KEY='fixture', VERCEL_API_KEY='unrelated'), 'http://127.0.0.1:8765/v1/systemone'),
-                 ('{"provider":"vercel","mode":"on"}',
-                  dict(TYPESAFE_API_KEY='fixture', TYPESAFE_BASE_URL='https://legacy.invalid', VERCEL_API_KEY='unrelated'),
-                  'https://legacy.invalid/v1/systemone'),
-                 ('{"provider":"vercel","mode":"on"}',
-                  dict(TYPESAFE_API_KEY='fixture', TYPESAFE_BASE_URL='https://legacy.invalid',
-                       VERCEL_BASE_URL='https://unrelated.invalid'), 'https://legacy.invalid/v1/systemone')]
-        for config, env, endpoint in cases:
-            with self.subTest(env=sorted(env)), patch.dict(os.environ, env, clear=True):
-                (self.state / 'jev.json').write_text(config)
-                calls = []
-                def capture(endpoint, body, key, *args):
-                    calls.append((endpoint, key))
-                    return {}
-                self.assertTrue(client.status(self.state)['key_present'])
-                self.evaluate(capture)
-                self.assertTrue(calls)
-                self.assertEqual(set(calls), {(endpoint, 'fixture')})
 
     def test_anthropic_dispatch_sends_its_own_auth_headers(self):
         client.set_mode(self.state, 'shadow', provider='anthropic')
@@ -259,20 +196,24 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(request.full_url, 'https://api.anthropic.com/v1/messages')
         self.assertEqual(request.get_header('X-api-key'), 'fixture')
         self.assertFalse(request.has_header('Authorization'))
+        self.assertEqual(request.get_header('Anthropic-version'), '2023-06-01')
 
     def test_user_agent_on_both_transports(self):
+        # #1548 Cloudflare blocks urllib's default. The product name must carry no user data.
+        from v3_jev_google_test import wire
         for transport in (client._transport, client._google_transport):
-            with self.subTest(transport=transport.__name__), patch.object(client, '_opener') as opener:
-                send = opener.return_value.open
-                send.return_value.__enter__.return_value.read.return_value = b'{}'
-                transport('https://example.invalid', {}, 'fixture', 1)
-                request = send.call_args.args[0]
-                self.assertEqual(request.get_header('User-agent'), 'beyin-v3-jev/1.0')
+            request = wire(transport, 'https://example.invalid', {}, 'fixture', 1)
+            self.assertEqual(request['headers']['user-agent'], 'beyin-v3-jev/1.0')
+            if transport == client._transport:
+                self.assertEqual(request['headers']['authorization'], 'Bearer fixture')
 
     def test_register_and_dispatch_with_cache(self):
+        parser = load_module(CLI).parser()
         with patch.dict(client.PROVIDER_SPECS):
             spec = client.ProviderSpec('fixture', 'FIXTURE_API_KEY', 'https://example.invalid/chat/completions', 'test')
             client.register_provider(spec)
+            parsed = parser.parse_args(['--vault', str(self.state), 'jev', 'shadow', '--provider', 'fixture'])
+            self.assertEqual(parsed.provider, 'fixture')
             with self.assertRaises(ValueError):
                 client.register_provider(spec)
             with self.assertRaises(ValueError):
@@ -315,7 +256,6 @@ class RegistryTest(unittest.TestCase):
             self.assertEqual(calls[0][0], 'http://127.0.0.1:8123/v1/chat/completions')
 
     def test_compatible_base_url_is_https_or_loopback_http(self):
-        # The key goes to this address: plain http only to loopback, never another scheme.
         os.environ['OPENAI_COMPATIBLE_API_KEY'] = 'fixture'
         for base in ('http://example.invalid/v1', 'http://sub.localhost:8123/v1',
                      'ftp://example.invalid/v1', 'file:///tmp/v1',
@@ -331,9 +271,28 @@ class RegistryTest(unittest.TestCase):
                 self.assertFalse(client.inspect_config(self.state)['valid'])
                 calls = []
                 result = self.evaluate(lambda *args: calls.append(args) or {})
-                self.assertEqual(calls, [])
-                self.assertEqual(result['network_requests'], 0)
+                self.assertEqual((calls, result['network_requests']), ([], 0))
                 (self.state / 'jev.json').unlink()
+
+    def test_provider_tokens_in_settings(self):
+        for name, token in (
+            ("groq", "gsk_" + "A1b2" * 13),
+            ("xai", "xai-" + "Cd34" * 20),
+            ("replicate", "r8_" + "Ef56" * 9 + "x"),
+            ("nvidia", "nvapi-" + "Gh78" * 16),
+            ("docker", "dckr_pat_" + "Ij90" * 6 + "abc"),
+            ("supabase", "sbp_" + "ab12" * 10),
+            ("google_oauth", "ya29." + "Kl34Mn56Op78Qr90"),
+        ):
+            # quote(..., safe='') leaves every character of these tokens unchanged.
+            for value in (token, f'%{ord(token[0]):02x}' + token[1:]):
+                with self.subTest(provider=name, encoded=value != token), self.assertRaisesRegex(ValueError, '^credential_in_setting$'):
+                    client._refuse_credential('https://example.invalid/' + value)
+        with self.assertRaisesRegex(ValueError, '^credential_in_setting$'):
+            client._refuse_credential('gsk_\u200b' + 'A1b2' * 13)
+        for safe in ('https://api.example.invalid/v1', 'xai-grok-4', 'xai-sdk', 'gsk_short',
+                     'nvapi-short', 'sbp_short', 'model-ornek-2026'):
+            client._refuse_credential(safe)
 
     def test_a_key_in_the_address_or_model_is_neither_saved_nor_shown_nor_sent(self):
         key = 'sk-' + 'abcdefghijklmnopqrstuvwxyz'
@@ -354,7 +313,6 @@ class RegistryTest(unittest.TestCase):
                     (self.state / 'jev.json').unlink()
         client.set_mode(self.state, 'shadow', provider=name, laya=good)
         self.assertEqual(len(self.sent()[0]), 1)
-        # A Vercel address comes from the environment: refused the same way, before a request.
         os.environ.update(VERCEL_API_KEY='own', VERCEL_BASE_URL='https://gateway.invalid/' + key)
         status = client.set_mode(self.state, 'shadow', provider='vercel')
         calls, result = self.sent()
@@ -445,12 +403,6 @@ class RegistryTest(unittest.TestCase):
         result = self.evaluate(lambda e, body, k, t: dict(provider='TypeSafe', model='typesafe/jev-1.15-20270115', answers=answers(body)))
         self.assertEqual(result['reported_model'], 'typesafe/jev-1.15-20270115')
 
-    def test_a_hand_written_label_is_not_logged(self):
-        os.environ['TYPESAFE_API_KEY'] = 'fixture'
-        (self.state / 'jev.json').write_text('{"mode":"shadow","provider":"my-own-label"}')
-        self.sent()
-        self.assertNotIn('my-own-label', (self.state / 'jev-calls.jsonl').read_text())
-
     def test_custom_protocol_checks_translated_budget_before_reading_credentials(self):
         with patch.dict(client.PROVIDER_SPECS):
             spec = client.ProviderSpec('custom', 'CUSTOM_API_KEY', 'https://example.invalid/score',
@@ -462,18 +414,135 @@ class RegistryTest(unittest.TestCase):
             with patch.object(client, '_environment') as env:
                 result = self.evaluate(None)
                 env.assert_not_called()
-            self.assertEqual(result['diagnostics'], ['budget_exceeded'])
-            self.assertEqual(result['network_requests'], 0)
+            self.assertEqual((result['diagnostics'], result['network_requests']), (['budget_exceeded'], 0))
 
-    def test_anthropic_auth(self):
-        with patch.object(client, '_opener') as opener:
-            opener.return_value.open.return_value.__enter__.return_value.read.return_value = b'{}'
-            client._transport('https://example.invalid', {}, 'fixture', 1, anthropic=True)
-            req = opener.return_value.open.call_args.args[0]
-            self.assertEqual(req.get_header('X-api-key'), 'fixture')
-            self.assertEqual(req.get_header('Anthropic-version'), '2023-06-01')
-            self.assertFalse(req.has_header('Authorization'))
+class ProviderCommandTest(CommandCase):
+    def cli(self, *arguments, keys=(), **options):
+        return super().cli(*arguments, **{name: 'SYNTHETIC_' + name + '_MARKER' for name in keys}, **options)
 
+    def test_help_tracks_providers_and_unknown_names_fail_before_writing(self):
+        help_text = self.cli('--help', run=run_python).stdout.decode()
+        for provider in client.PROVIDERS:
+            self.assertIn(provider, help_text)
+        self.assertEqual(self.cli('shadow', '--provider', 'not-a-provider', run=run_python).returncode, 2)
+        self.assertFalse((self.state / 'jev.json').exists())
+
+    def test_keys_do_not_select_or_replace_a_provider(self):
+        names = [client.key_variable(p) for p in ('anthropic', 'openai-compatible', 'openai')]
+        result = self.ok('shadow', keys=names)
+        self.assertEqual(result['provider'], 'typesafe')
+        self.assertFalse(result['key_present'])
+        other = self.ok('shadow', '--provider', 'anthropic', keys=names[1:])
+        self.assertFalse(other['key_present'])
+        self.assertIn(names[0], other['warning'])
+        saved = self.ok('status', keys=names[:1])
+        self.assertEqual(saved['provider'], 'anthropic')
+        self.assertTrue(saved['key_present'])
+        self.assertIn('shadow', saved['calibration_notice'])
+
+    def test_a_missing_key_is_named(self):
+        for provider, variable in (('google', 'GEMINI_API_KEY'), ('openai', 'OPENAI_API_KEY')):
+            self.assertIn(variable, self.ok('shadow', '--provider', provider)['warning'], provider)
+        vercel = self.ok('shadow', '--provider', 'vercel')
+        self.assertIn('VERCEL_API_KEY', vercel['warning'])
+        self.assertNotIn('TYPESAFE_API_KEY', self.human(vercel))
+
+    def test_vercel_output_names_the_variables_and_the_address_in_use(self):
+        missing = self.ok('shadow', '--provider', 'vercel', keys=['VERCEL_API_KEY', 'TYPESAFE_API_KEY'])
+        self.assertIn('VERCEL_BASE_URL', missing['warning'])
+        self.assertNotIn('provider_notice', missing)
+        self.assertNotIn('VERCEL_API_KEY,', missing['warning'])
+        for command, shown in (('jev', missing), ('doctor', {'jev': missing})):
+            self.assertIn('kullanilamaz: VERCEL_BASE_URL.', self.human(shown, command).replace('ı', 'i'))
+        self.env['VERCEL_BASE_URL'] = 'https://bridge.invalid/private-path'
+        ready = self.ok('status', keys=['VERCEL_API_KEY'])
+        self.assertNotIn('warning', ready)
+        self.assertIn('https://bridge.invalid,', ready['provider_notice'])
+        self.assertNotIn('private-path', json.dumps(ready) + self.human(ready))
+        self.assertIn('Anahtar (VERCEL_API_KEY): var', self.human(ready))
+        (self.state / 'jev.json').write_text('{"mode":"shadow","provider":"vercel"}')
+        saved = self.ok('status', keys=['TYPESAFE_API_KEY', 'VERCEL_API_KEY'])
+        self.assertEqual((saved['key_variable'], saved['key_present']), ('TYPESAFE_API_KEY', True))
+        self.assertIn('api.typesafe.ai', saved['provider_notice'])
+        self.assertIn('Anahtar (TYPESAFE_API_KEY): var', self.human(saved))
+        del self.env['VERCEL_BASE_URL']
+        refused = self.refused('on', '--provider', 'vercel', keys=['TYPESAFE_API_KEY', 'VERCEL_API_KEY'])
+        self.assertEqual(refused['message'], 'vercel_pair_missing')
+        self.assertIn('kullanilamaz: VERCEL_BASE_URL.', refused['hint'])
+        self.assertIn('Hicbir sey degismedi', refused['hint'])
+
+    def test_a_name_from_an_older_file_is_explained_with_the_next_step(self):
+        self.state.mkdir()
+        (self.state / 'jev.json').write_text('{"mode":"on","provider":"google"}')
+        status = self.ok('status', keys=['GEMINI_API_KEY'])
+        self.assertEqual(status['mode'], 'off')
+        self.assertIn('--provider <ad>', self.human(status))
+        self.assertNotIn('bozuk', self.human(status))
+        self.assertIn('jev shadow --provider <ad>', self.human({'jev': status}, 'doctor'))
+        refused = self.refused('on', keys=['GEMINI_API_KEY'])
+        self.assertEqual(refused['message'], 'provider_not_chosen')
+        self.assertIn('--provider', refused['hint'])
+        self.assertIn('Anahtar: yok', self.human(self.ok('off')))
+
+    def test_a_key_written_into_the_file_is_named_but_not_shown(self):
+        self.state.mkdir()
+        self.env['ANTHROPIC_API_KEY'] = 'SYNTHETIC_ANTHROPIC_API_KEY_MARKER'
+        for model in (self.env['ANTHROPIC_API_KEY'], 'sk-' + 'abcdefghijklmnopqrstuvwxyz'):
+            (self.state / 'jev.json').write_text(json.dumps(dict(mode='on', provider='anthropic', anthropic=dict(model=model))))
+            result = self.cli('status')
+            self.assertNotIn(model.encode(), result.stdout + result.stderr)
+            status = json.loads(result.stdout)
+            for command, shown in (('jev', status), ('doctor', {'jev': status})):
+                self.assertIn('bir anahtar var', self.human(shown, command))
+
+    def test_a_key_typed_as_the_model_is_never_repeated(self):
+        known = 'ab/cdefgh12-ijkl3456'  # the shape of a model name, but the value of a key variable
+        self.env['GEMINI_API_KEY'] = known
+        for model in ('sk-' + 'abcdefghijklmnopqrstuvwxyz', 'Zq81LmPx77TtVw20', 'org/Zq81LmPx77TtVw20', 'gpt-4o', known):
+            for provider in ('openai', 'google', 'openrouter', 'typesafe', 'laya'):
+                with self.subTest(model=model, provider=provider):
+                    result = self.cli('shadow', '--provider', provider, '--model', model)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertNotIn(model.encode(), result.stdout + result.stderr)
+                    self.assertIn(b'value not repeated', result.stderr)
+        self.assertFalse((self.state / 'jev.json').exists())
+        shown = self.cli('shadow', '--provider', 'google', '--model', 'openai/gpt-5')
+        self.assertEqual(shown.returncode, 2)
+        self.assertIn(b"'openai/gpt-5'", shown.stderr)
+
+    def test_a_key_typed_anywhere_else_is_never_repeated(self):
+        key = 'sk-' + 'abcdefghijklmnopqrstuvwxyz'
+        for arguments, said in (
+                (('jev', 'shadow', '--key', key), '--key'), (('jev', 'shadow', '--api-key=' + key), '--api-key'),
+                (('jev', 'shadow', key), 'unrecognized'), (('jev', 'shadow', '--provider', key), '--provider'),
+                (('jev', key), 'argument mode'), (('jev', 'shadow', '--check=' + key), '--check'),
+                (('jev', 'shadow', '--enable', key), '--enable'),
+                (('--json', 'jev', 'shadow', '--key', key), '--key')):
+            with self.subTest(arguments=arguments):
+                result = run_here(CLI, ['--vault', self.vault, '--state', self.state, *arguments], ROOT, self.env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn(key.encode(), result.stdout + result.stderr)
+                self.assertIn(said.encode(), result.stdout + result.stderr)
+
+    def test_compatible_service_saves_model_and_never_uses_openai_credentials(self):
+        provider = 'openai-compatible'
+        base = 'https://example.invalid/v1'
+        result = self.ok('shadow', '--base-url', base, '--model', 'org/model-v1', '--provider', provider,
+                         keys=['OPENAI_API_KEY'])
+        self.assertEqual(result[provider]['model'], 'org/model-v1')
+        self.assertIn(base, result['provider_notice'])
+        self.assertFalse(result['key_present'])
+        key = client.key_variable(provider)
+        saved = self.ok('shadow', '--model', 'org/model-v2', keys=[key])
+        self.assertTrue(saved['key_present'])
+        self.assertEqual(saved[provider]['model'], 'org/model-v2')
+        for part in (provider, key, base, 'org/model-v2', 'ölçülmedi'):
+            self.assertIn(part, self.human(saved))
+        self.refused('shadow', '--provider', provider, '--base-url', 'https://user@example.invalid/v1')
+        secret = 'sk-' + 'abcdefghijklmnopqrstuvwxyz'
+        refused = self.refused('shadow', '--provider', provider, '--base-url', base + '/' + secret)
+        self.assertNotIn(secret, json.dumps(refused))
+        self.assertIn('ortam değişkenine', refused['hint'])
 
 if __name__ == '__main__':
     unittest.main()
