@@ -143,10 +143,11 @@ class JevToggleTest(unittest.TestCase):
         self.assertIs(disabled['automatic_model_calls'], False)
         self.assertNotIn('warning', disabled)
 
-    def test_shadow_can_disable_one_feature(self):
-        result = self.jev('shadow', '--disable', 'answer')
+    def test_shadow_can_disable_features(self):
+        result = self.jev('shadow', '--disable', 'answer', '--disable', 'review')
         self.assertEqual(result['mode'], 'shadow')
         self.assertIs(result['features']['answer'], False)
+        self.assertIs(result['features']['review'], False)
         self.assertIs(result['features']['context'], True)
 
     def test_laya_needs_no_typesafe_key_and_names_the_local_server(self):
@@ -182,6 +183,7 @@ class JevToggleTest(unittest.TestCase):
             with self.subTest(arguments=arguments):
                 error = self.refused(*arguments)
                 self.assertEqual(error['message'], 'laya_shadow_only')
+                self.assertIn('Laya yalnız gölge modda çalışır', error['hint'])
                 self.assertIn('jev shadow --provider laya', error['hint'])
                 self.assertIn('jev on --provider typesafe', error['hint'])
                 self.assertTrue(self.entry['turkish_to_ascii'](error['hint']).isascii())
@@ -247,6 +249,8 @@ class JevToggleTest(unittest.TestCase):
                 self.assertEqual((current['kill_switch'], current['kill_switch_source']), (True, name))
                 for text in self.human(current):
                     self.assertEqual('bu kabuk' in text, name == 'env')
+                    if name == 'env':
+                        self.assertIn('yalnız onu taşıyan süreçleri durdurur', text)
                     self.assertNotIn('devam eder', text)
                 with patch.dict(os.environ, dict(env, TYPESAFE_API_KEY=KEY), clear=True):
                     advice = client.evaluate(self.state, QUERY, [self.card()], transport=self.transport)
@@ -334,13 +338,14 @@ class JevToggleTest(unittest.TestCase):
         self.assertIn('Jev: açık', on[0])
         self.assertIn('otomatik bağlam: açık', on[1])
         self.assertIn('Akıllı bağlam desteği (Jev): kapalı', off[0])
-        for words in ('laya', 'Anahtar: gerekmez', 'ulaşılamadı'):
+        for words in ('laya (yerel, model multilingual)', 'Anahtar: gerekmez', 'ulaşılamadı'):
             self.assertIn(words, local[0])
+        self.assertIn('sağlayıcı: laya', local[1])
         self.assertNotIn('TYPESAFE_API_KEY', local[0])
         self.assertNotIn('jev.json açık mod istiyor', local[0])
-        self.assertIn('jev.json açık mod istiyor', edited[0])
+        self.assertIn('jev.json açık mod istiyor ama Laya yalnız gölge modda çalışır', edited[0])
         for text in local + edited:
-            self.assertIn('gölge', text)
+            self.assertIn('gölge (yalnız)', text)
             self.assertNotIn('Jev: açık', text)
 
     def test_jev_status_and_doctor_report_context_mode_notice_when_not_turn(self):
@@ -350,6 +355,8 @@ class JevToggleTest(unittest.TestCase):
             prefs.save(self.vault, {'context_mode': mode})
             for status in (self.jev('status'), self.answer('doctor')['jev']):
                 self.assertEqual('context_mode_notice' in status, mode == 'session')
+                if mode == 'session':
+                    self.assertIn("requires context_mode 'turn'", status['context_mode_notice'])
         # Unknown preferences from a newer release must not break the off switch.
         (self.vault / '.beyin-preferences.json').write_text('{"context_mode": "session", "future_key": 1}\n',
                                                             encoding='utf-8')

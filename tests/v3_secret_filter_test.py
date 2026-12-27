@@ -10,11 +10,12 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 from beyin_v3_jev import _safe
-from beyin_v3_secrets import redact
+from beyin_v3_secrets import _without_format, redact
 
 VALUE = 'Synth3ticValue99xyz'
 PHRASE = 'legal winner thank year wave sausage worth useful legal winner thank yellow'
@@ -630,7 +631,10 @@ class SecretFilterTest(unittest.TestCase):
     def test_custom_literals_with_hidden_characters_keep_the_surrounding_text(self):
         self.custom_literal('AbsentOne\nAbsentTwo\nFixtureAA1\nAbsentThree\nFixtureBB2')
         text = '\ufeffILIK FixtureA\u2060A1 and FixtureB\u2060B2.'
-        self.assertEqual(redact(text, self.state), ('\ufeffILIK [REDACTED] and [REDACTED].', 2))
+        with patch('beyin_v3_secrets._without_format', wraps=_without_format) as normalize:
+            self.assertEqual(redact(text, self.state), ('\ufeffILIK [REDACTED] and [REDACTED].', 2))
+        # Two versions of the note need scanning, regardless of the number of absent literals.
+        self.assertLessEqual(sum(call.args[0].startswith('\ufeff') for call in normalize.call_args_list), 2)
 
     def test_the_secret_is_masked_and_the_text_around_it_stays(self):
         self.assert_masked(MASKED)

@@ -162,6 +162,8 @@ class TestRuyaSurveyDottedTargets(unittest.TestCase):
             with self.subTest(link=name):
                 self.assertEqual(survey.targets(source, name), {target})
                 self.assertEqual(survey.private_link(source, line), name == "rapor.pdf")
+        doc = self.corpus.db.execute("SELECT * FROM docs WHERE path=?", ("notes/26-link.md",)).fetchone()
+        self.assertEqual([row["path"] for row in self.corpus._link_targets(doc, "26.12")], ["other/26.12.md"])
         self.assertTrue(survey.allows([{"path": "notes/26-link.md", "start": 4, "end": 4}], "Bkz [[26.12]]."))
         self.assertTrue(survey.shareable("notes/rapor-ozet.md"))
         self.assertNotIn("notes/rapor-ozet.md", survey.private)

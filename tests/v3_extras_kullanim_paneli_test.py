@@ -332,6 +332,16 @@ class PanelCommandTest(PanelCase):
                 self.assertNotIn('GIZLI-METIN', out['mesaj'])
                 path.rmdir() if data is None else path.unlink()
 
+    def test_missing_store_link_target_is_not_a_permission_error(self):
+        store = usage.db_path(self.state)
+        try:
+            store.symlink_to(self.state / 'missing' / store.name)
+        except OSError as exc:
+            self.skipTest(str(exc))
+        code, out = self.ozet()
+        self.assertEqual(code, 1)
+        self.assertIn(f'{store} olmayan bir dosyaya bağlantı', out['mesaj'])
+
     def test_deeply_nested_state_counts_as_malformed(self):
         deep = '{"a":' * 60000 + '1' + '}' * 60000
         for path in (self.state / 'jev-calls.jsonl', panel._running_path(self.state)):

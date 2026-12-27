@@ -39,7 +39,7 @@ class SpacedPropertyTest(unittest.TestCase):
         for key in ('is private', 'Gizli not', 'GİZLİ NOT', 'note visibility', 'trust level', 'not trusted',
                     'untrusted source', 'remote allowed', 'Remote  Allowed', 'is-private note',
                     'my remote_allowed flag'):
-            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'private or untrusted'):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "private or untrusted.*visibility: private"):
                 parse(f'---\n{key}: true\n---\nGövde.\n')
 
     def test_spaced_property_that_says_private_stays_refused(self):

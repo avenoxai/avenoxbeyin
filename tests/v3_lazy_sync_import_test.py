@@ -60,8 +60,11 @@ class LazySyncImportTest(unittest.TestCase):
         self.assertIn('lazy-note', hook(prompt=prompt))
         command('receipt', '--event-id', 'lazy-receipt', '--harness', 'claude', '--session', 'lazy-author',
                 '--summary', 'Calibration was checked.', '--ref', 'notes/lazy.md', sync=None)
-        self.assertIn('Calibration was checked.', hook(prompt=prompt))
-        self.assertIn('2020-01-02', hook('SessionStart', source='startup'))
+        receipt = hook(prompt=prompt)
+        self.assertIn('Calibration was checked.', receipt)
+        self.assertIn('Referenced writes at submission:', receipt)
+        command('sync', sync=True)  # Drain the pending prompt events before the next session.
+        self.assertIn('Due reviews: 1; oldest 2020-01-02.', hook('SessionStart', source='startup'))
 
     def test_sync_engine_loads_the_secret_scanner_only_to_scan(self):
         root = Path(self.enterContext(ScratchDirectory()))

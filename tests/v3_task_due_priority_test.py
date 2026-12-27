@@ -189,6 +189,10 @@ class TaskDuePriorityTest(SearchCase):
         self.assertIn('tasks/urgent.md', output)
         self.assertNotIn('knowledge/arch.md', output)
 
+    def test_the_opening_does_not_request_a_contact_list_as_a_companion_file(self):
+        self.record('contacts', source='Personal Echo/kisiler.md', text='Adres defteri.')
+        self.assertNotIn('Adres defteri.', self.opening(ambient_snapshot=False))
+
     def test_opening_shows_five_due_tasks_and_a_long_one_leaves_room(self):
         for index, body in enumerate(('Uzun açıklama. ' * 200, 'Kısa.', 'Saat 17.30.', 'Dekontu sakla.',
                                       'Üç fatura eksik.')):

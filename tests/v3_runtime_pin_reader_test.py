@@ -119,7 +119,7 @@ class RuntimePinReaderTest(unittest.TestCase):
                     if kind == 'nested':
                         # A decoder that can read it falls back to the default. Otherwise identify the file.
                         if result.returncode:
-                            self.assertIn('.beyin-runtime.json', output)
+                            self.assertIn('Kurulum ayarı okunamadı: .beyin-runtime.json', output)
                         elif command[0] == 'doctor':
                             self.assertNotEqual(json.loads(result.stdout)['state_location']['pin_status'], 'present')
                     else:

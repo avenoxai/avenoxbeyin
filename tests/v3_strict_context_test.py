@@ -85,6 +85,8 @@ class QuestionTest(SearchCase):
         self.assertIn('var', runtime._strict_query_tokens('JavaScript var hakkında ne biliyoruz'))
         # Hatırla and --strip-fillers share this text; a title made of these words keeps them.
         self.assertEqual(runtime.strip_query_fillers('Ne Var Ne Yok'), 'Ne Var Ne Yok')
+        self.assertEqual(runtime.strip_query_fillers('konu konusunda').strip(), 'konu')
+        self.assertEqual(runtime.strip_query_fillers('client-server hakkında').strip(), 'client-server')
 
     def test_everyday_question_does_not_bring_a_note_that_shares_one_word(self):
         self.ingest('folders', 'Klasör düzeni: indirilenler her cuma boşaltılır.', 'notes/klasor.md')

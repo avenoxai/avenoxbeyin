@@ -15,6 +15,7 @@ class InFlightQueryTest(WindowCase):
             self.change_query(w)
             w.key('<Return>')
             self.assertEqual((self.copied, self.listing.items), ([], []))
+            self.assertEqual(self.status(w), 'Aranıyor…')
             self.assertEqual(len(self.pending), 1)
             self.finish(w)
             self.assertEqual(self.listing.items, [hatirla.row_text(self.result('beta'))])

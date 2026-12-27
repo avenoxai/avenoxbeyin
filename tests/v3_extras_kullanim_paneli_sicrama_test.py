@@ -27,6 +27,12 @@ class ContextJumpTest(PanelCase):
         self.assertEqual([jump['project'] for jump in self._jumps(project='tek')[0]], ['tek'])
         self.assertEqual(self._jumps(day='2026-11-29')[0], [])
 
+    def test_tip_leads_with_total_tokens_even_if_another_project_jumps_more_often(self):
+        self._contexts('buyuk', [10_000, 510_000])
+        self._contexts('sik', [10_000, 111_000, 212_000])
+        _, (tip,) = self._jumps()
+        self.assertIn('Token olarak en çoğu buyuk projesinde: 1 kez, 500 K', tip)
+
     def test_steady_growth_and_a_return_after_a_small_side_request_are_no_jump(self):
         self._contexts('duz', [50_000, 90_000, 150_000, 249_000])
         self._contexts('sayacsiz', [150_000, 170_000, 0, 0, 175_000])

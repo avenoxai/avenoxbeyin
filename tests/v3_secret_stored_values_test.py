@@ -135,10 +135,10 @@ class SecretWriteTest(SecretCase):
         doctor = subprocess.run([sys.executable, str(ROOT/'scripts/beyin_v3.py'), '--vault', str(self.vault),
                                  '--state', str(self.state), 'doctor'], capture_output=True, text=True)
         self.assertEqual(doctor.returncode, 0, doctor.stderr)
-        self.assertGreaterEqual(json.loads(doctor.stdout)['secret_filter']['total'], 3)
+        self.assertGreaterEqual(json.loads(doctor.stdout)['secret_filter']['total'], 4)
         drain_queue(self.vault, self.state)
         hook_health = json.loads((self.state/'hook-health.json').read_text(encoding='utf-8'))
-        self.assertGreaterEqual(hook_health['sync']['secrets_redacted'], 3)
+        self.assertGreaterEqual(hook_health['sync']['secrets_redacted'], 4)
 
     def test_a_custom_literal_is_masked_and_never_written_to_health(self):
         self.filter_on()

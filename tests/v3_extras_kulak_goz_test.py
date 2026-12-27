@@ -1,12 +1,16 @@
 import argparse
+import errno
 import io
 import json
 import os
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+import random
 import re
+import struct
 import tempfile
 import unittest
+import wave
 from unittest.mock import patch
 
 from v3_extras_video_motoru_test import check_pipe, broken_json, load_module
@@ -50,6 +54,25 @@ class PackShapeTest(Base):
             self.assertNotRegex(body, r'["|&<>^%]', name)
             self.assertNotIn("#", body)
 
+class CalibrationTest(Base):
+    def test_audio_events_are_spaced_and_audible(self):
+        times = kg.rastgele_anlar(random.Random(1), 6, 150, 12)
+        self.assertEqual(len(times), 6)
+        self.assertTrue(all(b - a >= 12 for a, b in zip(times, times[1:])))
+        path = self.root / "test.wav"
+        kg.wav_yaz(path, 2, [1.0], random.Random(2), ornekleme=8000)
+        with wave.open(str(path)) as audio:
+            def peak(frame):
+                audio.setpos(frame)
+                return max(abs(x) for x, in struct.iter_unpack("<h", audio.readframes(800)))
+            self.assertGreater(peak(8160), 3 * peak(0))
+
+    def test_scores_count_only_matches(self):
+        ear = kg.puanla_kulak('{"beeps":[10.4,31,80]}', [10, 30, 50])
+        self.assertAlmostEqual(ear["ortalama_hata"], 0.7)
+        eye = kg.puanla_goz('{"cards":[{"t":11,"code":"k-1234"}]}', [(10, "K-1234")])
+        self.assertEqual((eye["dogru"], eye["ortalama_hata"]), (1, 0))
+
 class TimeAndCommandTest(unittest.TestCase):
     def test_time_format_and_parse(self):
         for raw, expected in (("3:12", 192), ("1:02:03", 3723), ("3:12.5", 192.5), ("192", 192), (192.5, 192.5),
@@ -71,7 +94,7 @@ class TimeAndCommandTest(unittest.TestCase):
 class PlanAndPromptTest(Base):
     def test_slice_overlap_and_limits(self):
         self.assertEqual(kg.dilim_plani(271, 240, 15), [(0, 240), (225, 271)])
-        for bad in ((100, 20, 0), (100, 60, 30), (100, 60, -1), (80_000, 30, 0)):
+        for bad in ((float("nan"), 60, 0), (100, 20, 0), (100, 60, 30), (100, 60, -1), (80_000, 30, 0)):
             with self.subTest(plan=bad), self.assertRaises(kg.Hata):
                 kg.dilim_plani(*bad)
 
@@ -87,6 +110,11 @@ class PlanAndPromptTest(Base):
         own = self.root / "benim.txt"
         own.write_text("# aciklama\nCount the dogs.\n", encoding="utf-8-sig")
         self.assertEqual(kg.istek_govdesi(own), "Count the dogs.")
+        own.write_text("# comment only", encoding="utf-8")
+        with self.assertRaises(kg.Hata):
+            kg.istek_govdesi(own)
+        with self.assertRaisesRegex(kg.Hata, "dinle-tekrar"):
+            kg.istek_dosyasi("yok-boyle")
         report = self.root / "bulgular.json"
         report.write_text(json.dumps({"bulgular": [{"an_sn": 2.0}]}), encoding="utf-8-sig")
         with patch.object(kg, "kare_cikar", return_value=[]) as cut:
@@ -133,6 +161,8 @@ class StreamAndFindingsTest(Base):
                 self.assertEqual(result, {"status": "SUCCESS", "response": text})
 
     def test_absolute_time_conversion(self):
+        self.assertEqual(kg.mutlak_zaman(12, 225, 465, True), (237, "dilim_ici_cevrildi"))
+        self.assertEqual(kg.mutlak_zaman(900, 225, 465, True), (900, "saat_aralik_disi"))
         found, _ = kg.bulgulari_cikar({"yanit": answer(finding("5:00"), finding("0:10"))}, self.SECOND, False)
         self.assertEqual((found[0]["zaman_notu"], found[1]["an_sn"]), ("dilim_disi", 235.0))
         found, _ = kg.bulgulari_cikar({"yanit": '{"findings": [{"t": Infinity, "type": "x"}, {"t": "inf"}]}'},
@@ -140,6 +170,8 @@ class StreamAndFindingsTest(Base):
         self.assertEqual([f["an"] for f in found], [None, None])  # no crash, time just unknown
 
     def test_findings_from_response_and_overlap_merge(self):
+        missing = {"yanit": '{"summary":"cannot access"}'}
+        self.assertEqual(kg.bulgulari_cikar(missing, self.FIRST, True), (None, None))
         one = {"yanit": "Opened {dilim-01.mp4}\n```json\n" + answer(
             finding("3:50", note="a", quote="x / x", confidence="medium"),
             {"t": "1:00", "end": "1:05", "type": "glitch", "note": "black", "confidence": 0.9}, summary="s1") + '\n```\n```json\n{"x":1}\n```'}
@@ -342,6 +374,18 @@ class ErrorMessageTest(Base):
         video.write_bytes(b"x")
         (self.root / "is/video").mkdir(parents=True)
         return video
+
+    def test_missing_tool_and_copy_errors_name_the_remedy(self):
+        video = self.root / "v.mp4"
+        video.write_bytes(b"x")
+        with patch.object(kg, "arac", return_value=None):
+            self.assertIn("agy (Antigravity CLI) bulunamadı", self.main_error("sor", video, "?", "--motor", "agy"))
+        with patch.object(kg, "motor_gerekli", return_value="agy"), \
+                patch.object(kg.shutil, "copyfile", side_effect=OSError(errno.ENOSPC, "full")):
+            self.assertIn("Geçici diskte yer aç", self.main_error("sor", video, "?", "--motor", "agy"))
+        folder = self.root / "closed"
+        error = kg.dosya_hatasi("Dilim planı", folder / "plan.json", PermissionError())
+        self.assertIn(f"Klasörün iznini düzelt: {folder}", str(error))
 
     def test_broken_text_and_findings_files_are_named_with_a_next_step(self):
         path, good = self.root / "x.txt", self.root / "iyi.txt"

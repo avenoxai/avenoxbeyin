@@ -67,7 +67,7 @@ class CountsTest(JourneyCase):
             return checked
 
         for name in shared:
-            self.write(name, '---\ncreated: 2026-10-05\n---\nNot.\n')
+            self.write(name, '---\ntrusted: true\ncreated: 2026-10-05\n---\nNot.\n')
         private = 'notes/secret-item.md'
         self.write(private, '---\nvisibility: private\ncreated: 2026-10-06\n---\nNot.\n')
         for number in range(5):
@@ -78,6 +78,8 @@ class CountsTest(JourneyCase):
         self.addCleanup(store.close)
         with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db, \
                 mock.patch.object(journey, 'source_filter', counting_filter):
+            # One receipt predates tracking the visibility of its references.
+            db.execute('DELETE FROM receipt_ref_origins WHERE digest=?', (hashlib.sha256(b'ev-0').hexdigest(),))
             result = journey.collect_journey(self.vault, self.state, store, db, today=date(2026, 10, 20))
         self.assertEqual((result['totals']['receipts'], result['totals']['notes']), (5, 2))
         asked = [c.args[0] for c in checked.call_args_list if c.kwargs.get('reference')]

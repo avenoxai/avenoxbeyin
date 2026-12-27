@@ -58,31 +58,40 @@ class PortableNameTest(unittest.TestCase):
         return sorted(path.relative_to(self.vault).as_posix() for path in self.vault.rglob('*')
                       if '.beyin-note-write' not in path.parts)
 
-    def refused(self, command, source, message=None):
+    def refused(self, command, source, message):
         """Refused before the journal: nothing is left that a later sync would finish or report."""
         before = self.files()
         result, code = self.invoke(command, self.request(command, source))
         self.assertEqual((code, result['error']), (1, 'ValueError'), result)
-        if message:
-            self.assertIn(message, result['message'])
+        self.assertIn(message, result['message'])
         self.assertFalse(list((self.state / 'markdown-journal').glob('*')))
         self.assertEqual(self.files(), before)
 
     def test_names_windows_cannot_store_are_refused(self):
         long = 'ç' * 130
-        for command, folder, names in (
-                ('note-create', 'knowledge/', (
-                    'a.md:akis.md', 'CON.md', 'nul.md', 'COM1.md', 'LPT9.md', 'AUX/note.md', 'COM0.md',
-                    'lpt0.md', 'Con.tar.md', 'prn', 'CONIN$.md', 'CONOUT$.md', 'COM¹.md', 'LPT².md', 'con .md',
-                    'nokta.', 'nokta./note.md', 'bosluk /note.md', 'not.md ', 'a<b.md', 'a>b.md', 'a"b.md',
-                    'a|b.md', 'a?b.md', 'a*b.md', 'no\x01te.md', 'sek\tme.md', 'alt/sat\nir.md', 'geri\\bolu.md',
-                    'ş' * 128 + '.md', 'a' * 300 + '.md', long + '/not.md', ('ç' * 100 + '/') * 3 + 'not.md')),
-                ('task-create', 'tasks/', ('a.md:akis.md', 'CON.md', 'NUL.md', 'nokta./task.md',
-                                           'bosluk /task.md', 'a?b.md', 'b' * 300 + '.md')),
-                ('note-edit', 'notes/', ('Yeni?.md',))):
-            for name in names:
-                with self.subTest(command=command, name=name):
-                    self.refused(command, folder + name)
+        for command, folder, cases in (
+                ('note-create', 'knowledge/', {
+                    'Windows cannot store (:)': ('a.md:akis.md',),
+                    'reserved Windows device name': ('CON.md', 'nul.md', 'COM1.md', 'LPT9.md', 'AUX/note.md',
+                                                     'COM0.md', 'lpt0.md', 'Con.tar.md', 'prn'),
+                    'device paths are not sources': ('CONIN$.md', 'CONOUT$.md', 'COM¹.md', 'LPT².md', 'con .md'),
+                    'ends with a dot or space': ('nokta.', 'nokta./note.md', 'bosluk /note.md', 'not.md '),
+                    'characters Windows cannot store': ('a<b.md', 'a>b.md', 'a"b.md', 'a|b.md', 'a?b.md', 'a*b.md',
+                                                        'no\x01te.md', 'sek\tme.md', 'alt/sat\nir.md'),
+                    'use a vault-relative Markdown path with / separators': ('geri\\bolu.md',),
+                    'at most 255': ('ş' * 128 + '.md', 'a' * 300 + '.md', long + '/not.md'),
+                    'at most 512': (('ç' * 100 + '/') * 3 + 'not.md',)}),
+                ('task-create', 'tasks/', {
+                    'Windows cannot store (:)': ('a.md:akis.md',),
+                    'device paths are not sources': ('CON.md', 'NUL.md'),
+                    'ends with a dot or space': ('nokta./task.md', 'bosluk /task.md'),
+                    'Windows cannot store (?)': ('a?b.md',),
+                    'at most 255': ('b' * 300 + '.md',)}),
+                ('note-edit', 'notes/', {'Windows cannot store (?)': ('Yeni?.md',)})):
+            for message, names in cases.items():
+                for name in names:
+                    with self.subTest(command=command, name=name):
+                        self.refused(command, folder + name, message)
         # A name refused after journaling left every later sync in conflict.
         self.assertEqual(self.engine.sync()['status'], 'succeeded')
 
@@ -152,6 +161,9 @@ class InstalledTest(unittest.TestCase):
             done = as_text(run(vault / 'beyin.py', [*args, '--json'], vault, env, payload))
             self.assertEqual(done.returncode, code, done.stdout + done.stderr)
             return json.loads(done.stderr if code else done.stdout)
+
+        (vault / 'ilk.md').write_bytes('Önceki not.\n'.encode('utf-8'))
+        self.assertEqual(beyin('note-read', 'ilk.md')['content'], 'Önceki not.\n')
         source = 'knowledge/İş-çığ.md'
         self.assertEqual(beyin('note-create', run=run_python, payload={'source': source, 'text': TEXT})['source'], source)
         raw = (vault / source).read_bytes()

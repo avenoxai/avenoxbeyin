@@ -168,8 +168,9 @@ class LineEndingGateTest(unittest.TestCase):
                  (self.uninstall, 'Uninstall conflict: managed file changed; preserve and reconcile '),
                  (self.rollback, 'rollback conflict: changed managed file '))
         for name, case, (gate, prefix) in itertools.product(self.managed, CASES, gates):
-            if gate == self.reinstall and name not in self.installer.USER_REGION_FILES:
-                continue  # covered in one batch above
+            if (gate == self.reinstall and name not in self.installer.USER_REGION_FILES
+                    and (name, case) != ('.claude/scripts/beyin_v3_hook.py', 'edited')):
+                continue  # Keep one isolated script edit as well as the batch above.
             if case == 'deleted' and gate == self.uninstall:
                 continue  # covered by test_uninstall_counts_deleted_files_as_done
             with self.subTest(file=name, case=case, gate=gate.__name__):

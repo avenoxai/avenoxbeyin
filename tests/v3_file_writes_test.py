@@ -314,7 +314,11 @@ class FirstWriteTest(Folder):
                     self.assertEqual(waits, list(files.WAITS) if code == 33 else [])
                     self.assertEqual((len(calls), self.names(folder)), (len(waits) + 1, []))
             with self.subTest(name), held(2) as (calls, _):
-                save(folder)
+                saved = save(folder)
+                if name in ('exclusions', 'index'):
+                    self.assertEqual(saved, expected)
+                elif name in ('parallel', 'marker'):
+                    self.assertTrue(saved)
                 self.assertEqual((len(calls), read(folder)), (3, expected))
 
 PLACES = {}
@@ -848,11 +852,20 @@ class OneWayTest(unittest.TestCase):
                     yield path.relative_to(ROOT).as_posix(), path.read_text(encoding='utf-8')
 
     def test_only_safe_writes_and_guarded_imports(self):
-        own, new = set(), set()
+        own, new, copies = set(), set(), {}
         for name, source in self.sources():
             if not re.search(r'replace|rename|move|write_|copy|open|beyin_v3_files', source):
                 continue
-            nodes = list(ast.walk(ast.parse(source)))
+            tree = ast.parse(source)
+            # Standalone scripts ship their own copies of the Windows retry and atomic writer.
+            parts = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+            if '_patiently' in parts:
+                parts.update((t.id, n.value) for n in tree.body if isinstance(n, ast.Assign)
+                             for t in n.targets if isinstance(t, ast.Name) and t.id == 'WAITS')
+                for part in parts.keys() & {'WAITS', '_read_only', '_patiently', 'write_file', 'replace_file', 'remove_file'}:
+                    body = ast.dump(parts[part])
+                    self.assertEqual(copies.setdefault(part, body), body, name)
+            nodes = list(ast.walk(tree))
             for node in nodes:
                 for child in ast.iter_child_nodes(node):
                     if child._fields:  # skip shared operator and context nodes

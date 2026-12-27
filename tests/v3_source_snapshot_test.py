@@ -64,6 +64,7 @@ class SourceSnapshotTest(unittest.TestCase):
         self.add('z-tie', 'echo/Core.md')
         self.add('a-tie', 'echo/Core.md')
         self.add('private', 'diary/Threads.md', visibility='private')
+        self.add('sensitive', 'private/Threads.md')
         self.add('public', 'public/Threads.md', visibility='public', owned=False)
         for key, value in [('trust', 'untrusted'), ('trusted', False),
                            ('status', 'untrusted'), ('kind', 'untrusted')]:
@@ -103,9 +104,11 @@ class SourceSnapshotTest(unittest.TestCase):
             self.assertEqual(self.ids(names + [f'absent-{i}.md' for i in range(1100)]), expected)
             result = self.store.source_snapshot(names, budget_chars=20000)
             self.assertEqual(result['stale_excluded'], 2)
+            # The companion checks for changed rules even when it requests no text.
+            self.assertEqual(self.store.source_snapshot(names, budget_chars=0)['stale_excluded'], 2)
             self.assertEqual(result['missing_sources'], ['Missing.md'])
         # Check each gate without a better ranked namesake hiding a leak.
-        for folder in ('trust', 'trusted', 'status', 'kind', 'rejected', 'legacy', 'diary'):
+        for folder in ('trust', 'trusted', 'status', 'kind', 'rejected', 'legacy', 'diary', 'private'):
             with self.subTest(folder=folder):
                 self.assertEqual(self.ids(['Core.md', 'Threads.md'], source_directory=folder), [])
         self.assertEqual(self.ids(['Threads.md'], source_directory='diary', audience='private'), ['private'])

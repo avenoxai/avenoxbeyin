@@ -412,6 +412,7 @@ class PrivacyGateTest(WebKopruCase):
         self.assertNotIn("KANARYA", text)
         self.assertEqual(reasons(info)["Şifreler/ek.md"], "sensitive_source")
 
+    @mock.patch("beyin_v3_sync.RACY_WINDOW_NS", 0)  # exercise cached sources even on fast in-process runs
     def test_homepage_is_left_out_when_a_source_of_its_values_is_not_shareable(self):
         source, home = "projects/acme/maas.md", "projects/acme/Home.md"
         page = ("---\ntitle: Acme\nworkspace_homepage: true\n---\n# Acme\n\n- Tutar: "
@@ -611,6 +612,8 @@ class StateTest(WebKopruCase):
     def test_broken_files_are_named_without_leaking_contents(self):
         policy, pin = self.vault / ".beyin-remote.json", self.vault / ".beyin-runtime.json"
         pins = (b'{"state": "a", "state": "b"}', b'{"state": 5}', b"[]")
+        # Reach the decoder below the 64 KiB config limit.
+        extra = {pin: pins, self.config: (b"[" * 30000 + b"]" * 30000,)}
         for path, code, args in ((self.config, r"config_\w+", ("--config", self.config)),
                                  (policy, "remote_policy_invalid", ()), (pin, "runtime_pin_invalid", ()),
                                  (pin, "runtime_pin_invalid", ("--state", self.secret_state(self.state)))):
@@ -618,7 +621,7 @@ class StateTest(WebKopruCase):
                 info = self.refused(code, *args)
                 self.assertNotIn("gizli-metin", json.dumps(info))
                 return info["mesaj"]
-            broken_json(self, path, check, b'["gizli-metin"]', *(pins if path == pin else ()))
+            broken_json(self, path, check, b'["gizli-metin"]', *extra.get(path, ()))
 
 class AyristirTest(WebKopruCase):
     def test_a_folder_of_answers_is_read_with_docs_escapes_and_secrets_masked(self):
@@ -635,7 +638,9 @@ class AyristirTest(WebKopruCase):
         block = "[BEYIN-NOTU]\nbaslik: Şehir\nozet: Ölçüm günü\n[/BEYIN-NOTU]\n"
         (gelen / "c-ansi.md").write_bytes(block.encode("cp1254"))
         (gelen / "d-bom.md").write_bytes(block.encode("utf-8-sig"))
-        result = self.run_cli("ayristir", "--dir", gelen, "--vault", self.vault, "--json", process=True)
+        args = ("ayristir", "--dir", gelen, "--vault", self.vault)
+        self.assertIn("1 atlandı", self.run_cli(*args).stdout)
+        result = self.run_cli(*args, "--json", process=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         info = json.loads(result.stdout)
         self.assertEqual((info["status"], info["count"], info["secrets_redacted"]), ("ok", 3, 1))

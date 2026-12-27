@@ -37,6 +37,13 @@ class SearchDottedNamePriorityTest(v3_passage_test.Vault):
         self.ingest('uk', '# Kısa\n\nBbc news example.co.uk notu.', 'notes/uk.md', updated_at='2026-10-01T10:00:00Z')
         self.assertOrder('https://www.bbc.co.uk/news', 'bbc', 'uk')
 
+    def test_dotted_names_keep_turkish_letters_and_ignore_unrelated_numbers(self):
+        query = 'türkçe.com İŞLEM.dev v3.24.0 192.168.1.5 https://user.name@www.bbc.co.uk/path/config.json'
+        self.assertEqual(passage._query_dotted_names(query), ('türkçe.com', 'işlem.dev', 'bbc.co.uk', 'config.json'))
+        for pattern in passage._compile_dotted_patterns(('e.com',))[0]:
+            self.assertIsNone(pattern.search('türkçe.com'))
+        self.assertCountEqual(passage._dotted_subparts('news.bbc.co.uk'), ('bbc.co.uk', 'news.bbc'))
+
     def test_section_selection_admission_and_closed_task_gates(self):
         text = f'# Rehber\n\n## Genel\n\nNext ts config özeti.\n\n## Ayar\n\nÜretimde next.config.ts strictMode açık. {PAD}\n'
         self.ingest('guide', text, 'notes/guide.md')
@@ -85,7 +92,12 @@ class SearchDottedNamePriorityTest(v3_passage_test.Vault):
 
     def test_address_noise_is_not_part_of_the_query(self):
         # Never turn a user name, secret parameter or fragment into an extra search term.
+        plain = 'config.json main.py app.ts ali@example.com'
+        self.assertEqual(passage._clean_query_urls(plain), plain)
+        self.assertEqual(passage._clean_query_urls('(http://localhost:3000/item?id=77)'), '(localhost /item 77)')
         for url, query in (
+            ('example.com/path?utm_source=test', 'example /path'), ('foo.dev#başlık', 'foo #başlık'),
+            ('foo.com.tr', 'foo'), ('www.example.de', 'example'),
             ('https://user.name@api.example.com/cb?access_token=abcxyz&state=qq', 'api example /cb'),
             ('https://a.com/x?a=(b)c&token=zz', 'a /x'),
             ('(https://a.com/item?id=77&token=zz)', '(a /item 77)'),
@@ -94,7 +106,7 @@ class SearchDottedNamePriorityTest(v3_passage_test.Vault):
             ('svn+ssh://user@example.com/path#x', 'example /path'),
             ('https://example.com?mail=a@b.com', 'example'),
             ('https://a.com/x#v=1', 'a /x'),
-            ('http://192.168.1.5:8080/x#fragment', '/x'),
+            ('http://192.168.1.5:8080/x#fragment', ''),
             ('[README.md#x](https://a.com/p?token=zz)', '[README.md#x](a /p)'),
             ('git+https://user@example.com/path?x=1', 'example /path'),
             ('https://www.bbc.co.uk/news', 'bbc news'),
