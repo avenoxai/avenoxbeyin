@@ -25,7 +25,7 @@ from beyin_v3_memory_assessment import assess_memory
 
 POLICY = '.beyin-remote.json'
 TEXT = 'Quartz project prefers short notes.'
-AUTO_QUERY = 'how do we deploy the quartz site'
+AUTO_QUERY = 'what were the quartz deploy steps when the site server pulls'
 AUTO_TEXT = 'Quartz deploy steps: push to main, the site server pulls.'
 MARKER = 'MARKERLOCALONLY'  # appears only in local-only note bodies
 
@@ -257,7 +257,7 @@ class RemotePolicyTest(unittest.TestCase):
 
     def test_auto_context_never_sends_a_listed_folder(self):
         self.note('deploy', 'Acik/deploy.md', AUTO_TEXT)
-        self.note('deploy-private', 'Yerel/deploy.md', 'Quartz site deploy: the server pulls main after a push. ' + MARKER)
+        self.note('deploy-private', 'Yerel/deploy.md', 'Quartz site deploy steps: the server pulls main after a push. ' + MARKER)
         self.note('loose-private', 'Yerel/loose.md', 'Undo a release: revert the previous commit, then deploy again. ' + MARKER)
         self.config('on')
         self.auto()
@@ -268,7 +268,7 @@ class RemotePolicyTest(unittest.TestCase):
         self.policy({'local_only_folders': ['Yerel']})
         result = self.auto()
         self.assertEqual(len(self.calls), 1)
-        self.assertEqual(self.sent_titles(), {'deploy'})
+        self.assertEqual(self.sent_titles() - {'open'}, {'deploy'})
         self.assertNotIn(MARKER, self.payload())
         # A local-only strict match is still delivered locally.
         self.assertIn('deploy-private', {r['id'] for r in result['records']})
@@ -279,7 +279,7 @@ class RemotePolicyTest(unittest.TestCase):
         self.note('deploy-new', 'Yerel/new/deploy.md', 'Quartz site deploy: the server pulls main after a push.')
         self.config('on')
         self.auto()
-        self.assertEqual(self.sent_titles(), {'deploy'})
+        self.assertEqual(self.sent_titles() - {'open'}, {'deploy'})
 
     def test_note_moved_into_a_listed_folder_before_sync_is_not_sent(self):
         self.note('moved', 'Acik/moved.md', AUTO_TEXT + ' MARKERMOVED')

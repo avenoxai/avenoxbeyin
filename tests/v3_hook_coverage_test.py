@@ -157,7 +157,7 @@ class HookVault(unittest.TestCase):
 
 class HookUnmatchedTermsTest(HookVault):
     def test_partly_covered_prompt_names_its_unmatched_words(self):
-        body = envelope(self.invoke('what is the Orbit API GraphQL schema version'))
+        body = envelope(self.invoke('what was the Orbit rate limit in the GraphQL schema version'))
         self.assertIn('projects/orbit/decisions.md', [r['source'] for r in body['records']])
         self.assertFalse(body['abstained'])
         self.assertEqual(body['unmatched_terms'], ['graphql', 'schema', 'version'])
@@ -263,20 +263,20 @@ class HookFieldNeverCostsARecordTest(HookVault):
 
 class HookAbstainThresholdTest(HookVault):
     """Opt-in abstention (#909): BEYIN_V3_ABSTAIN_COVERAGE; off by default, byte for byte."""
-    PARTIAL = 'what is the Orbit API GraphQL schema version'  # 2 of 5 terms: coverage 2/4
+    PARTIAL = 'what was the Orbit rate limit in the GraphQL schema version'  # 3 of 6 terms
     COVERED = 'what is the Orbit API rate limit'
     CHATTY = ('Before we continue the parser refactor, the docs cleanup and the release notes '
               'checklist for tomorrow, remind me what the Orbit rate limit is')
 
     def test_low_coverage_match_is_withheld_behind_a_note(self):
         self.assertFalse(envelope(self.invoke(self.PARTIAL, BEYIN_V3_ABSTAIN_COVERAGE='0.5'))['abstained'])
-        context = self.invoke(self.PARTIAL, BEYIN_V3_ABSTAIN_COVERAGE='0.6')
+        context = self.invoke(self.PARTIAL, BEYIN_V3_ABSTAIN_COVERAGE='0.8')
         body = envelope(context)
         self.assertEqual(body['records'], [])
         self.assertTrue(body['abstained'])
         self.assertEqual(body['unmatched_terms'], ['graphql', 'schema', 'version'])
         self.assertIn('No reliable related record', body['note'])
-        self.assertIn('2 of 5 prompt terms (coverage 0.50, threshold 0.6)', body['note'])
+        self.assertIn('3 of 6 prompt terms (coverage 0.75, threshold 0.8)', body['note'])
         self.assertNotIn('Orbit API decisions', context)
 
     def test_covered_match_is_delivered_with_the_threshold_on(self):

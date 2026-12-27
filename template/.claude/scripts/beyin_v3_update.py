@@ -776,9 +776,10 @@ def _apply(vault, state, journal, migration=None):
     if journal['direction'] == 'update':
         previous = previous_release(vault, state, journal['from_version'], journal['to_version'])
     _sweep_update_temps(vault, state, journal)
+    left = []
     if journal['direction'] == 'uninstall':
         _unlink_skill_mirrors(vault, journal)
-    left = []
+        _remove_search_index(state)
     if journal['direction'] == 'rollback':
         _homepage_rollback_guard(vault, journal['operations'])
         if any(_writes_index(item) and item['new'] is None for item in journal['operations']):
@@ -874,11 +875,11 @@ INDEX_LEFT = 'arama-dizini-silinemedi.txt'  # beyin_v3_retention sweeps it
 def _writes_index(item):
     """Whether an operation installs or removes the module that writes the index, under the lock of locked().
     By its file name: a linked .claude/scripts is recorded under the folder it leads to."""
-    return item['scope'] == 'vault' and Path(item['name']).name == 'beyin_v3_passage_store.py'
+    return item['scope'] == 'vault' and Path(item['name']).name == 'beyin_v3_search.py'
 
 
 def _remove_search_index(state, wait=None):
-    """Delete the passage index of the release that is undone; the files that stay with their contents.
+    """Delete the search index of the release that is undone or removed; the files that stay with their contents.
 
     It holds words of the notes, and a release that does not know the file would never take a deleted
     note out of it. One that does know it keeps it: it checks the format itself. Windows refuses to
@@ -886,7 +887,7 @@ def _remove_search_index(state, wait=None):
     named in a file beside it: the message of this command is gone with the terminal.
     """
     left, until = [], time.monotonic() + (INDEX_WAIT if wait is None else wait)
-    for path in (state / ('passages.sqlite3' + end) for end in ('', '-journal', '-wal', '-shm')):
+    for path in (state / ('search.sqlite3' + end) for end in ('', '-journal', '-wal', '-shm')):
         while True:
             try:
                 remove_file(path, waits=())

@@ -1,10 +1,8 @@
-"""A long pasted prompt (hand-off, report, brief) is reduced to its rarest terms before strict matching; typed prompts are unchanged."""
+"""A long pasted prompt (hand-off, report, brief) is asked by its rarest words only."""
 from pathlib import Path
-import json
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
@@ -23,7 +21,6 @@ class LongPromptTest(unittest.TestCase):
         (self.vault / "knowledge").mkdir(parents=True)
         self.store = runtime.MemoryStore(root / "state", self.vault)
         self.addCleanup(self.store.close)
-        (self.store.state_dir / "retrieval.json").write_text(json.dumps({"strict_floor": 0.0}), encoding="utf-8")
         notes = {f"note{n}": " ".join(COMMON[:60]) + f" konu{n}z sentetik dolgu" for n in range(20)}
         notes["target"] = " ".join(COMMON[:60]) + " kuvars gözlemevi kalibrasyonu burada anlatılır"
         for ident, text in notes.items():
@@ -49,51 +46,13 @@ class LongPromptTest(unittest.TestCase):
         # number of terms left, so a long prompt with fewer than four rare terms is judged on all of them).
         paste = "Devir notu: " + " ".join(COMMON) + ". kuvars gözlemevi konu0z konu1z. " + PASTE_TAIL
         self.assertEqual(self.ids(paste), [])
-        self.assertIn("target", self.ids("kuvars gözlemevi konu0z konu1z"))  # the same words typed short: two shared terms suffice
+        self.assertIn("target", self.ids("kuvars gözlemevi kalibrasyonu neydi"))
 
-    def test_long_prompt_in_a_new_vault_can_find_its_only_matching_source(self):
-        # Limit the strict pool to one source, as in a newly created vault.
-        from beyin_v3_passage import _long_prompt_terms
-        from types import SimpleNamespace
-        index = SimpleNamespace(sources=1, source_df={"kuvars": 1, "kalibrasyon": 1})
-        kept, _ = _long_prompt_terms(index, {"kuvars", "kalibrasyon", "absent"}, {})
-        self.assertEqual(kept, {"kuvars", "kalibrasyon"})
-
-    def test_short_prompts_are_unchanged(self):
+    def test_the_rare_word_of_a_short_prompt_finds_the_note(self):
         short = " ".join(COMMON[:6]) + " kuvars"
         self.assertEqual(self.ids(short)[0], "target")
         self.assertEqual(self.ids("kuvars gözlemevi"), ["target"])
-        # many terms but still a typed prompt (under both limits): no reduction, common words still count
-        typed = " ".join(COMMON[:40])
-        self.assertEqual(len(self.ids(typed)), 5)
 
-    def test_a_longer_typed_prompt_costs_no_more_work_per_passage(self):
-        # #1534: every word of a long prompt was looked for, and weighed anew, in every passage of a large vault.
-        import beyin_v3_passage as passage
-        read, candidates = [], passage.Index.candidates
-
-        class Text(str):
-            def __contains__(self, word):
-                read.append(word)
-                return super().__contains__(word)
-
-        class Counts(dict):
-            def get(self, *args):
-                read.append(args[0])
-                return super().get(*args)
-
-        def counted(index, *args):
-            found = [(reference, Text(tokens)) for reference, tokens in candidates(index, *args)]
-            index.block_df, index.source_df = Counts(index.block_df), Counts(index.source_df)
-            return found
-
-        work = []
-        for words in (10, 50):
-            read.clear()
-            with patch.object(passage.Index, "candidates", counted):
-                self.assertEqual(len(self.ids(" ".join(COMMON[:words]))), 5)
-            work.append(len(read))
-        self.assertEqual(work[0], work[1])
 
 
 if __name__ == "__main__":

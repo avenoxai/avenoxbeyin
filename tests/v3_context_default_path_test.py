@@ -2,7 +2,7 @@
 
 `context --share balanced` and `context --list` are opt-in. Without them, pack_context,
 pack_widened and render_context must deliver exactly the same bytes. PACK_SHA256 covers the two
-packers and is what the 3.18.0 engine gives (origin/main 18001d2a). DEFAULT_PATH_SHA256 adds the
+packers and is what the 3.39.0 engine gives for the same grid. DEFAULT_PATH_SHA256 adds the
 hook envelope, which 3.39.0 made shorter on purpose. Change a digest only together with a
 deliberate change of that delivery.
 """
@@ -25,8 +25,8 @@ if str(ROOT / 'tests') not in sys.path:
     sys.path.insert(0, str(ROOT / 'tests'))
 from v3_package_helpers import inherited_env, isolated_env  # noqa: E402
 
-PACK_SHA256 = '8360ddc2b2820335e9bfd3c6bd6d0e69469df61623cc772c7722c8808920b643'
-DEFAULT_PATH_SHA256 = 'e552dcc84e8aa87b5f2af464fdef50268f4b99dae3564af8c4f875bb0e1e997c'
+PACK_SHA256 = '22cf3b4521b4ba42e7cd615aef19baaa1d197ab5b85f1da819dacf47f87a0bbb'
+DEFAULT_PATH_SHA256 = '2a8416cbcf73cad3249f30dbb3682a05cc656e4f9840224a741b8eab9ddb797d'
 FILLER = ('İstanbul', 'KALDIK', 'ılık', '"quoted"', 'back\\slash', 'çay', 'bud', 'drain', 'gate', 'note')
 TERMS = ('orchard', 'pruning', 'tree', 'şifre', 'müşteri', 'arşivi')
 SIZES = (0, 120, 151, 480, 520, 1150, 2600, 5200)
@@ -64,15 +64,13 @@ def grid():
         for offset in (0, 2):
             records = _records(count, offset)
             wider = {r['id']: dict(r, text=r['text'] + ' wider ' + r['text'][:120]) for r in records[::2]}
-            extensions = {r['id']: [dict(r, text=r['text'] + ' extra' * 20)] for r in records[1::2]}
             for limit in (1, 5, 8):
                 for budget in (250, 900, 1500, 2200, 4000, 8000):
                     for query in (None, 'orchard pruning', 'şifre müşteri arşivi'):
                         project = 'p1' if count == 5 and offset == 2 else None
                         packed = runtime.pack_context(records, limit, budget, offset, query=query, project=project)
-                        widened = runtime.pack_widened(records, wider, limit, budget, 0, extensions=extensions,
-                                                       query=query, project=project)
-                        widened.wider, widened.extensions = wider, extensions
+                        widened = runtime.pack_widened(records, wider, limit, budget, 0, query=query, project=project)
+                        widened.wider = wider
                         text, delivered = runtime.render_context(widened, budget + 200, prefix='P\n', suffix='\nS')
                         out.append([packed, [s['id'] for s in packed.sources],
                                     widened, [s['id'] for s in widened.sources],

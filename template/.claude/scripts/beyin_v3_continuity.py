@@ -122,12 +122,9 @@ def _current(store, saved):
         indexed = topic_records(store, ids)
     if indexed is None:
         indexed = store._records()
-    # Verify only the saved refs, through the same gates _retrieve applies to an empty
-    # snapshot query: visibility, trust, rejection, project scope and source freshness
+    # Verify only the saved refs, through the gates of a search: visibility, trust, rejection, project scope and source freshness
     # (_eligible), supersession checked against the entire index, so a hidden trusted
-    # superseder still retires its target, and the default retired-status filter. The
-    # previous whole-vault snapshot hashed every source to look up at most MAX_REFS ids,
-    # and in a vault over its 10M-character packing budget could drop a valid anchor.
+    # superseder still retires its target, and the default retired-status filter.
     eligible, _ = store._eligible('internal', saved['project'], records=[r for r in indexed if r['id'] in ids])
     superseded = store._superseded_ids(indexed)
     from beyin_v3_passage import pool, settings

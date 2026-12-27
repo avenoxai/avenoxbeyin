@@ -3,12 +3,10 @@
 CommonMark: the info string of a backtick fence holds no backtick, and a closing fence carries
 nothing but spaces. A reader that takes the line for an opener skips the rest of the note.
 """
-import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -52,19 +50,6 @@ class InlineCodeLineTest(unittest.TestCase):
                 text = f'# Not\n\n{line}\n\n## Teslimat\n\nCuma günü.\n'
                 self.assertEqual([(head, text[start:end]) for head, start, end in passage.split_blocks(text)],
                                  [('Not', line.strip()), ('Not > Teslimat', 'Cuma günü.')])
-
-    def test_passages_cached_by_an_older_release_are_split_again(self):
-        # The cache key is the note, not the splitter: an unchanged note keeps its old passages.
-        text = '# Not\n\n```kod```\n\n## Teslimat\n\nCuma günü.\n'
-        record = {'id': 'not', 'source': 'knowledge/not.md', 'title': 'Not', 'text': text}
-        older = json.loads(passage._FORMAT)
-        older[2] = 2  # 3.30.0: the inline line opened a fence that hid the second heading
-        with tempfile.TemporaryDirectory(prefix='v3-fence-inline-') as tmp:
-            with patch.object(passage, '_FORMAT', json.dumps(older, separators=(',', ':'))), \
-                    patch.object(passage, '_passages', return_value=[['Not', 0, len(text), 'kod teslimat cuma', '']]):
-                self.assertEqual(len(passage.build(tmp, [record]).passages), 1)
-            heads = [row[1] for row in passage.build(tmp, [record]).passages]
-            self.assertEqual(heads, ['Not', 'Not > Teslimat'])
 
     def test_companion_reads_headings_rules_and_prose_after_the_line(self):
         for line in INLINE:

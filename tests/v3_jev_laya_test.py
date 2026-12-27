@@ -596,7 +596,7 @@ class GateTest(StoreCase):
         super().setUp()
         unhurried_advisor(self, advisor)
         self.record('deploy', 'Quartz deploy steps: push to main, the site server pulls. RELEVANT')
-        self.record('pricing', 'Quartz pricing: deploy the yearly plan at ninety dollars.')
+        self.record('pricing', 'Quartz site pricing: deploy the yearly plan at ninety dollars.')
         self.record('rollback', 'Undo a release: revert the previous commit, then deploy again.')
 
     def local(self, query=None):
@@ -788,7 +788,7 @@ class HookTest(unittest.TestCase):
             root = Path(tmp)
             vault, state = root / 'vault', root / 'state'
             (vault / 'notes').mkdir(parents=True)
-            (vault / 'notes/deploy.md').write_text('---\nid: deploy\n---\nQuartz deploy steps: push to main.\n', encoding='utf-8')
+            (vault / 'notes/deploy.md').write_text('---\nid: deploy\n---\nQuartz deploy steps: the site server pulls main.\n', encoding='utf-8')
             from beyin_v3_sync import SyncEngine
             SyncEngine(vault.resolve(), state.resolve()).sync()
             wrapper = root / 'wrapper.py'

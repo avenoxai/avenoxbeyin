@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""The per-turn search skips sources whose settled sync signature still holds (#1534).
+"""A search reads the notes it delivers, and each of them again on disk before it goes out (#1534).
 
-A signature may only save a read: every delivered note is verified on disk. An undelivered
-rewrite that keeps size and times can still affect ranking.
+An undelivered rewrite that keeps size and times can still affect ranking.
 """
 import ctypes
 from ctypes import wintypes
@@ -20,7 +19,7 @@ from unittest.mock import Mock, patch
 SCRIPTS = Path(__file__).resolve().parents[1] / 'template/.claude/scripts'
 sys.path.insert(0, str(SCRIPTS))
 import beyin_v3 as runtime
-import beyin_v3_passage as passage
+import beyin_v3_search as search
 import beyin_v3_sync as sync
 from v3_package_helpers import temp_has_change_time
 
@@ -91,22 +90,13 @@ class PromptSignatureTest(unittest.TestCase):
             result = self.store.context_for('claude', QUERY, strict=True)
         return result, read
 
-    def full(self):
-        """The same search when no signature is trusted."""
-        with patch.object(self.store, '_signed_records', lambda: (self.store._records(), None)):
-            return self.store.context_for('claude', QUERY, strict=True)
-
-    def assertSameAsFull(self, result):
-        self.assertEqual(json.dumps(result, sort_keys=True), json.dumps(self.full(), sort_keys=True))
-
     def ids(self, result):
         return {record['id'] for record in result['records']}
 
     def test_unchanged_vault_reads_only_what_it_delivers(self):
         result, read = self.search()
         self.assertEqual(self.ids(result), {'target', 'second'})
-        self.assertEqual(sorted(read), ['second', 'target'])
-        self.assertSameAsFull(result)
+        self.assertEqual(set(read), {'second', 'target'})  # and each a second time before it goes out
 
     def opening(self, **options):
         """The notes an opening shows and the notes that were read for it."""
@@ -124,10 +114,6 @@ class PromptSignatureTest(unittest.TestCase):
         result, read = self.opening()
         self.assertEqual(len(result['records']), 2)
         self.assertEqual(sorted(read), sorted(self.ids(result)))
-        with patch.object(self.store, '_signed_records', lambda: (self.store._records(), None)):
-            full, everything = self.opening()
-        self.assertEqual(len(everything), 14)
-        self.assertEqual(json.dumps(result, sort_keys=True), json.dumps(full, sort_keys=True))
 
     def test_one_odd_row_does_not_cost_the_opening(self):
         shown = self.ids(self.opening()[0])
@@ -152,14 +138,12 @@ class PromptSignatureTest(unittest.TestCase):
         result, _read = self.search()
         self.assertEqual(self.ids(result), {'second'})
         self.assertEqual(result['stale_count'], 1)
-        self.assertSameAsFull(result)
 
     def test_note_made_private_is_not_delivered(self):
         # "internal" and "private " have the same length, so size and mtime stay as they were.
         self.rewrite(self.note, 'visibility: internal', 'visibility: private ')
         result, _read = self.search()
         self.assertEqual(self.ids(result), {'second'})
-        self.assertSameAsFull(result)
         self.write('target', 'Nebula kalibrasyon planı: önce mercek, sonra ayna ölçülür.', 'private')
         self.sync()
         self.assertEqual(self.ids(self.search()[0]), {'second'})
@@ -169,7 +153,6 @@ class PromptSignatureTest(unittest.TestCase):
             self.rewrite(path, 'visibility: internal', 'visibility: private ')
         result, _read = self.search()
         self.assertEqual(result['records'], [])
-        self.assertSameAsFull(result)
 
     def test_the_context_command_and_the_opening_read_only_what_they_deliver(self):
         # The same rule for whole notes: an explicit search, the opening's search and its open notes.
@@ -177,8 +160,6 @@ class PromptSignatureTest(unittest.TestCase):
             read, original = [], Path.read_bytes
             with patch.object(Path, 'read_bytes', lambda path: read.append(path.stem) or original(path)):
                 result = call()
-            with patch.object(self.store, '_signed_records', lambda: (self.store._records(), None)):
-                self.assertEqual(json.dumps(result, sort_keys=True), json.dumps(call(), sort_keys=True))
             return self.ids(result), {stem for stem in read if (self.vault / f'{stem}.md').exists()}
         calls = {'command': lambda: self.store.retrieve(QUERY, explicit=True, limit=2),
                  'list': lambda: self.store.retrieve(QUERY, explicit=True, limit=2, list_mode=True),
@@ -201,8 +182,7 @@ class PromptSignatureTest(unittest.TestCase):
         result, read = self.search()
         self.assertEqual(self.ids(result), {'second'})
         self.assertEqual(result['stale_count'], 1)
-        self.assertEqual(read, ['second'])
-        self.assertSameAsFull(result)
+        self.assertEqual(set(read), {'second'})
 
     def test_note_deleted_during_the_search_is_not_delivered(self):
         original, calls = self.store._eligible, []
@@ -217,36 +197,18 @@ class PromptSignatureTest(unittest.TestCase):
             result = self.store.context_for('claude', QUERY, strict=True)
         self.assertEqual(self.ids(result), {'second'})
 
-    def test_a_note_made_private_during_the_second_search_is_not_delivered(self):
-        # The first search loses 'target', so a second one reads everything; 'second' turns
-        # private after that read, while its passages are ranked.
-        original, passes = passage.build, []
+    def test_a_note_made_private_while_the_notes_are_ranked_is_not_delivered(self):
+        original = search.rank
 
-        def build(*args, **kwargs):
-            passes.append(1)
-            if len(passes) == 1:
-                self.note.unlink()
-            else:
-                self.rewrite(self.second, 'visibility: internal', 'visibility: private ')
-            return original(*args, **kwargs)
-        with patch.object(passage, 'build', build):
+        def rank(*args, **kwargs):
+            found = original(*args, **kwargs)
+            self.note.unlink()
+            self.rewrite(self.second, 'visibility: internal', 'visibility: private ')
+            return found
+        with patch.object(search, 'rank', rank):
             result = self.store.context_for('claude', QUERY, strict=True)
-        self.assertEqual(len(passes), 2)
         self.assertEqual(result['records'], [])
         self.assertTrue(result['abstained'])
-
-    def test_a_search_that_read_everything_is_checked_too(self):
-        with self.store._connect() as db:
-            db.execute("DELETE FROM metadata WHERE key='source_signature_epoch'")
-        original = passage.build
-
-        def build(*args, **kwargs):
-            if self.note.exists():
-                self.note.unlink()
-            return original(*args, **kwargs)
-        with patch.object(passage, 'build', build):
-            result = self.store.context_for('claude', QUERY, strict=True)
-        self.assertEqual(self.ids(result), {'second'})
 
     def test_a_link_into_a_folder_sync_never_indexes_is_not_delivered(self):
         for folder in ('private', 'node_modules'):
@@ -327,95 +289,21 @@ class PromptSignatureTest(unittest.TestCase):
             os.replace(target, path)
             self.skipTest(f'symlinks unavailable: {exc.errno}')
 
-    def test_the_deadline_is_checked_while_the_index_is_read(self):
-        # Windows has no alarm that could interrupt a read of all rows at once.
-        seen, connect = [], runtime.sqlite3.connect
-
-        class Rows(sqlite3.Cursor):
-            def __next__(self):
-                row = super().__next__()
-                seen.append(1)
-                return row
-
-            def fetchall(self):
-                return list(self)
-
-        class Database(sqlite3.Connection):
-            def execute(self, *args):
-                return self.cursor(Rows).execute(*args)
-
-        def check():
-            if len(seen) >= 3:
-                raise runtime.ContextDeadlineExceeded
-        with patch.object(runtime.sqlite3, 'connect', lambda *args, **kwargs: connect(*args, factory=Database, **kwargs)), \
-                patch.object(runtime, '_check_deadline', check):
-            self.assertRaises(runtime.ContextDeadlineExceeded, self.store._signed_records)
-        self.assertEqual(len(seen), 3)
-
-    def test_the_deadline_ends_a_statement_before_its_first_row(self):
-        # The join sorts out its signatures before the first row, where no check of ours runs.
-        with self.store._connect() as db:
-            payload, = db.execute("SELECT payload FROM records WHERE id='other-0'").fetchone()
-            db.executemany('INSERT INTO records VALUES (?,?)',
-                           [(f'z-{number}', payload.replace('other-0', f'z-{number}')) for number in range(2000)])
-        handlers = []
-
-        class Database(sqlite3.Connection):
-            def set_progress_handler(self, handler, steps):
-                handlers.append(handler)
-                super().set_progress_handler(handler, steps)
-        connect = runtime.sqlite3.connect
-        for left, expected in ((-1, runtime.ContextDeadlineExceeded), (60, None)):
-            with self.subTest(left), patch.object(runtime, '_check_deadline', lambda: None), \
-                    patch.object(runtime.sqlite3, 'connect',
-                                 lambda *args, **kwargs: connect(*args, factory=Database, **kwargs)):
-                token = runtime._context_deadline.set(time.monotonic() + left)
-                try:
-                    if expected:
-                        self.assertRaises(expected, self.store._signed_records)
-                    else:
-                        self.assertEqual(len(self.store._signed_records()[0]), 2014)
-                finally:
-                    runtime._context_deadline.reset(token)
-                self.assertIsNone(handlers[-1])
-
-    def test_a_locked_index_is_waited_for_once(self):
+    def test_a_locked_index_is_not_waited_for_long(self):
         self.store = runtime.MemoryStore(self.store.state_dir, self.vault, read_only=True, busy_timeout=0.05)
         lock = sqlite3.connect(self.store.database, isolation_level=None)
         self.addCleanup(lock.close)
         lock.execute('BEGIN EXCLUSIVE')
-        with patch.object(self.store, '_records') as again, self.assertRaises(sqlite3.OperationalError):
-            self.store._signed_records()
-        again.assert_not_called()
+        started = time.monotonic()
+        with self.assertRaises(sqlite3.OperationalError):
+            self.store.context_for('claude', QUERY, strict=True)
+        self.assertLess(time.monotonic() - started, 2)
 
     def test_ordinary_edit_is_read_and_left_out(self):
         self.write('target', 'Nebula kalibrasyon planı iptal edildi.')
         result, read = self.search()
         self.assertEqual(self.ids(result), {'second'})
         self.assertEqual(read.count('target'), 1)
-        self.assertSameAsFull(result)
-
-    def test_untrusted_signatures_read_every_source(self):
-        def change(sql, *values):
-            with self.store._connect() as db:
-                db.execute(sql, values)
-        cases = {
-            'other code': ("UPDATE metadata SET value='other' WHERE key='source_signature_epoch'",),
-            'unsettled': ("UPDATE source_signatures SET payload_sha256=''",),
-            'payload from another writer': ("UPDATE source_signatures SET payload_sha256=?", '0' * 64),
-            'no table': ('DROP TABLE source_signatures',),
-        }
-        for name, statement in cases.items():
-            with self.subTest(name):
-                change(*statement)
-                result, read = self.search()
-                self.assertEqual(self.ids(result), {'target', 'second'})
-                self.assertEqual(len(set(read)), 14)
-                self.assertTrue(result.evidence)  # still the passage search, not the whole-note fallback
-                with self.store._connect() as db:
-                    db.execute("DELETE FROM metadata WHERE key='source_signature_epoch'")
-                self.sync()
-                self.sync()
 
     def test_next_match_replaces_a_note_made_private(self):
         def first():
@@ -425,30 +313,10 @@ class PromptSignatureTest(unittest.TestCase):
         self.rewrite(paths[top], 'visibility: internal', 'visibility: private ')
         self.assertEqual(first(), paths.keys() - {top})
 
-    def test_read_only_store_and_pending_index_verify_too(self):
+    def test_a_read_only_store_verifies_too(self):
         self.store = runtime.MemoryStore(self.store.state_dir, self.vault, read_only=True)
         self.rewrite(self.note, 'visibility: internal', 'visibility: private ')
         self.assertEqual(self.ids(self.search()[0]), {'second'})
-        with patch.object(passage, 'build', side_effect=passage.IndexPending(0, 14)):
-            result, _read = self.search()
-        self.assertEqual(self.ids(result), {'second'})
-
-    def test_id_claimed_by_two_sources_is_read(self):
-        for copy in ('copy.md', 'zz-copy.md'):  # before and after other-0.md
-            with self.subTest(copy):
-                with self.store._connect() as db:
-                    db.execute("INSERT INTO source_signatures SELECT ?, id, size, mtime_ns, ctime_ns, ino, "
-                               "payload_sha256, seen_ns FROM source_signatures WHERE source='other-0.md'", (copy,))
-                result, read = self.search()
-                self.assertEqual(self.ids(result), {'target', 'second'})
-                self.assertEqual(sorted(read), ['other-0', 'second', 'target'])
-                with self.store._connect() as db:
-                    db.execute('DELETE FROM source_signatures WHERE source=?', (copy,))
-
-    def test_the_signature_of_another_source_does_not_count(self):
-        with self.store._connect() as db:
-            db.execute("UPDATE source_signatures SET source='moved.md' WHERE source='other-0.md'")
-        self.assertEqual(sorted(self.search()[1]), ['other-0', 'second', 'target'])
 
     def test_undelivered_rewrite_never_reaches_the_prompt(self):
         for number in range(6):

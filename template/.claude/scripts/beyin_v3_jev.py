@@ -697,7 +697,7 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
         strict = _unclipped(context)
     known = {r['id'] for r in strict}
     try:
-        from beyin_v3_passage import settings as passage_settings, _matches_keep, _path_key, loose_ranking
+        from beyin_v3_passage import settings as passage_settings, _matches_keep, _path_key
         config = passage_settings(store.state_dir)
         exclude_prefixes = tuple(_path_key(p) for p in config.get('exclude', ()))
         keep_prefixes = config.get('strict_keep', ())
@@ -705,7 +705,6 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
         exclude_prefixes = ()
         keep_prefixes = ()
         _path_key = lambda s: str(s).lower()
-        loose_ranking = lambda *args, **kwargs: []
 
     def sendable(record):
         return str(record.get('text', '')).strip() and allowed(record)
@@ -717,7 +716,6 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
 
     from beyin_v3_evidence import loose_passages, loose_delivery, card_excerpt as passage_card
     wider = dict(getattr(context, 'wider', {}))
-    extensions = dict(getattr(context, 'extensions', {}))
     evidence = dict(getattr(context, 'evidence', {}))
     whole = {r.get('id'): r for r in indexed}
     # Strict records have verified lexical matches and take precedence in the advisor pool.
@@ -736,14 +734,7 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
         # places of loose candidates.
         found = store.candidates(query, project=project, limit=AUTO_SCAN)
         due()
-        by_words = [r for r in found if loose_admissible(r)]
-        # A second, passage-level order puts a long note whose one section answers the prompt next
-        # to the short notes whole-note BM25 prefers. The orders alternate; the same gates apply.
-        ranked_ids = loose_ranking(store, query, project, AUTO_SCAN)
-        passage_pool = _eligible(store, project, ids=set(ranked_ids), records=indexed) if ranked_ids else {}
-        by_passage = [passage_pool[i] for i in ranked_ids
-                      if i in passage_pool and loose_admissible(passage_pool[i])]
-        loose_remote = _interleave([by_words, by_passage])
+        loose_remote = [r for r in found if loose_admissible(r)]
 
         # The secret gate reads each record whole, before a card window can hide part of a secret. A
         # strict record may be a passage, so its indexed note is read once as well. Withheld ones stay local.
@@ -790,8 +781,8 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
             return records, keys, None, withheld
 
         def excerpt(record):
-            # Selected ranges give each passage its share of the card. A strict record without them
-            # (the note-level fallback while the passage index builds) gets the heading-aware best block.
+            # Selected ranges give each passage its share of the card. A record without them gets the
+            # heading-aware best block.
             due()
             ref = evidence.get(record['id'])
             if ref is None:
@@ -924,13 +915,11 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     ranked_remote = sorted([r for r in keep if r['id'] in by_record],
                            key=lambda r: (-by_record[r['id']], r['id']))
     ranked_local = [r for r in keep if r['id'] not in by_record and r['id'] in known]
-    packed = pack_widened(_interleave([ranked_remote, ranked_local]), wider, AUTO_LIMIT, budget_chars,
-                          extensions=extensions)
+    packed = pack_widened(_interleave([ranked_remote, ranked_local]), wider, AUTO_LIMIT, budget_chars)
     selected_ids = {r['id'] for r in packed['records']}
     # Report delivered membership changes, not pre-budget model intentions.
     result = PackedContext(context, **packed)
     result.sources, result.wider = packed.sources, packed.wider  # the final envelope repacks from these
-    result.extensions = packed.extensions
     result.seconds = getattr(context, 'seconds', {})
     result.evidence = {ident: evidence[ident] for ident in selected_ids if ident in evidence}
     result['jev'] = dict(dropped=len(known - selected_ids), added=len(selected_ids - known))
@@ -943,17 +932,12 @@ def _eligible(store, project, ids=None, records=None):
     With `ids`, only those records and their sources are read; supersession and homepages are still
     resolved over the whole index. `records` reuses an index already decoded in the same step.
     """
-    if ids is not None:
-        everything = store._records() if records is None else records
-        wanted = [r for r in everything if r.get('id') in ids]
-        passed, _stale = store._eligible('internal', project, records=wanted)
-        superseded = store._superseded_ids(everything)
-        return {r['id']: r for r in passed if r['id'] not in superseded
-                and _status_allowed(r, None) and not r.get('text_truncated')}
-    # Existing runtime gates enforce scope, visibility, trust, freshness and supersession.
-    eligible = store._retrieve('', project=project, audience='internal',
-                               limit=100000, budget_chars=10000000, snapshot=True)['records']
-    return {r['id']: r for r in eligible if not r.get('text_truncated')}
+    everything = store._records() if records is None else records
+    wanted = everything if ids is None else [r for r in everything if r.get('id') in ids]
+    passed, _stale = store._eligible('internal', project, records=wanted)
+    superseded = store._superseded_ids(everything)
+    return {r['id']: r for r in passed if r['id'] not in superseded
+            and _status_allowed(r, None) and not r.get('text_truncated')}
 
 
 def _index_rows(store, records):

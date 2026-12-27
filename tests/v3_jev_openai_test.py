@@ -473,7 +473,7 @@ class EngineTest(Case):
         self.vault.mkdir()
         self.store = runtime.MemoryStore(self.state, self.vault)
         self.state = self.store.state_dir
-        for ident, text in (('pricing', 'Quartz pricing: deploy the yearly plan at ninety dollars.'),
+        for ident, text in (('pricing', 'Quartz site pricing: deploy the yearly plan at ninety dollars.'),
                             ('deploy', 'Quartz deploy steps: push to main, the site server pulls.'),
                             ('rollback', 'Undo a release: revert the previous commit, then deploy again.')):
             path = self.vault / (ident + '.md')

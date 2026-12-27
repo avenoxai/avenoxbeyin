@@ -13,11 +13,10 @@ import beyin_v3_continuity as continuity
 
 
 def full_scan_current(store, saved):
-    """Original implementation retained as an independent compatibility oracle."""
-    eligible = store._retrieve('', project=saved['project'], snapshot=True,
-                               limit=100000, budget_chars=10000000)['records']
+    """The same answer from a pass over the whole vault."""
     from beyin_v3_passage import pool, settings
-    eligible = pool(store, eligible, exclude=settings(store.state_dir)['exclude'])
+    eligible = pool(store, store._eligible('internal', saved['project'])[0], exclude=settings(store.state_dir)['exclude'],
+                    superseded=store._superseded_ids())
     by_id = {r['id']: r for r in eligible if not r.get('text_truncated')}
     records = []
     for ref in saved['refs']:
@@ -178,17 +177,6 @@ class ContinuityTest(unittest.TestCase):
         self.assertCountEqual(reads, [self.vault / row['source'] for row in refs])
         self.assertEqual(len(reads), continuity.MAX_REFS)
 
-    def test_large_vault_anchor_no_longer_depends_on_snapshot_packing(self):
-        # The previous whole-vault snapshot packed 10M characters before looking up the
-        # saved id, so a large unrelated note could clip a valid anchor. Verification is
-        # now per ref, with the same gates, and unrelated files no longer matter.
-        target = self.note('a-target', text='.' * 6000000)
-        blocker = self.note('z-blocker', text='.' * 6000000)
-        saved = self.saved(target)
-        self.assertEqual(full_scan_current(self.store, saved), [])
-        self.assertEqual([r['id'] for r in continuity._current(self.store, saved)], ['a-target'])
-        (self.vault / blocker['source']).write_text('Stale blocker.', encoding='utf-8')
-        self.assertEqual(continuity._current(self.store, saved), full_scan_current(self.store, saved))
 
 if __name__ == '__main__':
     unittest.main()

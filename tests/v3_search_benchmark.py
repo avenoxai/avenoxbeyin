@@ -68,7 +68,7 @@ class SearchBenchmarkTest(unittest.TestCase):
                            "24a0916869def44895d78f07962ff8d9bd54bb76a5d845962af57293de65e710")
         self.topic_fixture("context_titles.json",
                            "170f709f8df1247086f6433f7f93b9c0369177e73b03711a0ae09db37cb247b1")
-        # Keep the CLI-only fields out of automatic prompts. Run the entire corpus
+        # What a task is about is said in its fields too. Run the entire corpus
         # with evaluate_v3_search.py for a release comparison, not in every CI job.
         with tempfile.TemporaryDirectory() as folder:
             runtime = evaluator.load_runtime()
@@ -77,7 +77,7 @@ class SearchBenchmarkTest(unittest.TestCase):
             cases = [q for q in data["cases"] if q["category"] == "task_metadata"]
             self.assertEqual(len(cases), 2)
             self.assertEqual(evaluator.evaluate_mode(store, cases, "explicit")["recall_at_1"], 1.0)
-            self.assertEqual(evaluator.evaluate_mode(store, cases, "context")["recall_at_5"], 0.0)
+            self.assertEqual(evaluator.evaluate_mode(store, cases, "context")["recall_at_5"], 1.0)
 
     def test_benchmark_execution_and_baseline_contract(self):
         """Execute benchmark and assert operational performance boundaries."""

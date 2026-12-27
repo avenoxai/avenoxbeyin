@@ -254,30 +254,19 @@ isteğe bağlıdır. Yanıt örneği (süre bitmiş):
 - **Yan etki yok:** kasaya ve durum klasörüne yazmaz, eşitlemez, işçi başlatmaz, Jev çağırmaz, receipt
   hatırlatmaz. Oturum özeti, teslim kaydı ve istemciye özel yanıt zarfı da yoktur.
 
-### Pasaj önbelleğini ve indeksi güncel tutmak
+### Arama dizinini güncel tutmak
 
-Bütün istemcilerin kancaları `replaced` ya da `off` iken pasaj önbelleğini (durum klasöründe
-`passages.sqlite3`) kimse kurmaz; `hook run prompt-context` indeksi de güncellemez. Önbellek yokken büyük kasada istem bağlamı süreye sığmaz ve her çağrıda boş döner.
-Arka planda şunu çalıştırın:
+<a id="pasaj-önbelleğini-ve-indeksi-güncel-tutmak"></a>
+
+Bütün istemcilerin kancaları `replaced` ya da `off` iken kimse eşitleme yapmaz; `hook run prompt-context` de hiçbir şey yazmaz. Kurulum ve güncellemeden sonra bir kez, sonra notlar değiştikçe arka planda şunu çalıştırın:
 
 ```sh
 python3 beyin.py sync --passages
 ```
 
-- **Ne zaman:** kurulum ve güncellemeden sonra bir kez, sonra notlar değiştikçe. Önce düz `sync` gibi
-  indeksi günceller, sonra önbelleği tamamlar.
-- **Düz `sync` önbelleğe dokunmaz.** Değişen notların pasajları bir sonraki `--passages` çalışmasına
-  kadar her istemde yeniden hesaplanır; değişiklik çoksa iş yine boş dönebilir.
-- **Maliyet:** yalnız değişen notların satırlarını yazar, boyut sınırı yoktur. 8.000 notluk sentetik bir
-  kasada ilk çalışma yaklaşık 20 saniye, değişmemiş kasada 2 saniye sürdü. Hazır önbellekle istem işi
-  yaklaşık 0,9 saniye sürdü; 800 ms bütçe yetmedi. Kısa bütçe için indeks kapsamını daraltın
-  ([PREFERENCES.md](PREFERENCES.md), `index.json`).
-- **Kesilirse** ilerleme beş saniyelik adımlarla kayıtlıdır, sonraki çalışma kaldığı yerden sürer.
-- **Sonuç:** `passages.status` `complete` ise hazırdır. `pending` önbelleğin tamamlanamadığını bildirir:
-  durum klasörü yazılamıyor, disk dolu, başka bir süreç dosyayı kullanıyor ya da bir güncelleme yarım
-  kalmış. Nedeni giderip biraz sonra yeniden deneyin. `error` beklenmeyen hatadır; indeks yine günceldir.
-- **Kapsam:** önbellek `project` vermeyen istemler için tamamlanır. `project` veren istemler aynı
-  pasajları kullanır, kelime sıklıklarını her çağrıda yeniden sayar.
+- Önce indeksi günceller, sonra arama dizinini (`search.sqlite3`) süre sınırı olmadan tamamlar. Düz `sync` da dizini günceller, ama ona en çok üç saniye ayırır.
+- **Kesilirse** ilerleme kayıtlıdır, sonraki çalışma kaldığı yerden sürer.
+- **Sonuç:** `passages.status` `complete` ise hazırdır. `pending` dizinin tamamlanamadığını bildirir: durum klasörü yazılamıyor, disk dolu ya da başka bir süreç dosyayı kullanıyor. Nedeni giderip yeniden deneyin.
 
 ## Birlikte yaşama kuralları
 

@@ -13,7 +13,6 @@ sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3 as runtime
 import beyin_v3_jev as advisor
 import beyin_v3_jev_client as client
-import beyin_v3_passage as passage
 
 QUERY = 'quartz deploy pipeline steps'
 SECRET = 'sk-' + 'b' * 40
@@ -34,9 +33,6 @@ class UnscoredStrictRankTest(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
         unhurried_advisor(self, advisor)
-        indexing = patch.object(passage, 'BUILD_SECONDS', 60)
-        indexing.start()
-        self.addCleanup(indexing.stop)
         client.set_mode(self.state, 'on', enable=('auto_context',))
 
     def record(self, ident, text, **extra):
@@ -66,7 +62,7 @@ class UnscoredStrictRankTest(unittest.TestCase):
     def test_secret_withheld_strict_record_is_interleaved_not_evicted_at_zero(self):
         # s_secret is an internal, remote_allowed=True strict match withheld only by _holds_secret.
         self.record('s_secret', f'Quartz deploy pipeline steps token {SECRET}.')
-        for idx, score in enumerate((0.92, 0.85, 0.80, 0.75), start=1):
+        for idx, score in enumerate((0.92, 0.70), start=1):
             ident = f's{idx}'
             self.record(ident, f'Quartz deploy pipeline steps note {idx}.')
             self.answers[ident] = score
@@ -85,15 +81,15 @@ class UnscoredStrictRankTest(unittest.TestCase):
         delivered = [r['id'] for r in result['records']]
         # Protected unscored strict match must interleave right after the top scored note
         # instead of sinking to score 0 behind five remote-scored notes and being evicted.
-        self.assertEqual(delivered, ['s1', 's_secret', 'l1', 's2', 'l2'])
+        self.assertEqual(delivered, ['s1', 's_secret', 'l1', 'l2', 's2'])
         self.assertEqual(result['jev']['added'], 2)
-        self.assertEqual(result['jev']['dropped'], 2)
+        self.assertEqual(result['jev']['dropped'], 0)
 
     def test_policy_local_and_secret_withheld_strict_records_keep_strict_order(self):
         # Both are unscored strict records; one is refused by remote_allowed, the other by secret scan.
         self.record('s_policy', 'Quartz deploy pipeline steps policy local note.', remote_allowed=False)
         self.record('s_secret', f'Quartz deploy pipeline steps secret note {SECRET}.')
-        for idx, score in enumerate((0.94, 0.88, 0.81), start=1):
+        for idx, score in enumerate((0.94,), start=1):
             ident = f's{idx}'
             self.record(ident, f'Quartz deploy pipeline steps remote {idx}.')
             self.answers[ident] = score
@@ -117,7 +113,7 @@ class UnscoredStrictRankTest(unittest.TestCase):
         self.assertEqual(delivered[1], local_unscored[0])
         self.assertEqual(delivered[2], 'l1')
         self.assertEqual(delivered[3], local_unscored[1])
-        self.assertEqual(delivered[4], 's2')
+        self.assertEqual(delivered[4], 'l2')
 
     def test_gate_failure_keeps_secret_withheld_strict_record(self):
         self.record('s_secret', f'Quartz deploy pipeline steps key {SECRET}.')

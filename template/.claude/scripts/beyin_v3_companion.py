@@ -1922,48 +1922,16 @@ def ends(text, budget, *, rules_report=None, repeated=None):
 
 
 CLIP_MARKER = '\n[truncated: read source]\n'
-# Related notes of a "where were we" question in a large vault. Ranking whole notes takes 5 to 7 seconds
-# of CPU at 90 million characters of indexed words (indexed_characters), the passage search every prompt
-# uses far less; above RELATED_WHOLE_NOTES characters that one goes first. Counted in what the notes hold,
-# not in what a file takes: 3.34.0 drew the line at 16 MiB of passages.json, here 13.0 to 14.3 million.
-RELATED_WHOLE_NOTES = 13_400_000
 RELATED_LATE = '\n[Related notes: the search ran out of time]\n'
 
 
 def _related_notes(store, harness, query, project, room, deadline):
-    """Search only the topic of a recall question. In large vaults try the prompt search first.
-
-    It leaves out what covers too little of the question, so its answer is final only when it holds a
-    note the question names. Otherwise whole notes are ranked in the time left; when that ends without
-    an answer, the first one stands. A question without a topic of its own is about the handoff."""
-    from beyin_v3 import STOPWORDS, ContextDeadlineExceeded, _name_candidates, _name_match_score, _tokens
-    from beyin_v3_passage import indexed_characters, second_stems, topicless
+    """Search only the topic of a recall question. One without a topic of its own is about the handoff."""
+    from beyin_v3_passage import topicless
     topic = recall_topic(query)
     if topicless(topic, project):
         return {'records': []}
-    if indexed_characters(store.state_dir, deadline) <= RELATED_WHOLE_NOTES:
-        return store.context_for(harness, topic, project=project, budget_chars=room, deadline=deadline)
-    quick = store.context_for(harness, topic, project=project, budget_chars=room, strict=True, deadline=deadline)
-    words = _tokens(topic)
-    cases = second_stems(topic, words, STOPWORDS | _tokens(project or '')).values()
-
-    def named(record):
-        names = ' '.join(_name_candidates(record))
-        return _name_match_score(record, words | {second for second, test in cases if test(names)})
-    if any(map(named, quick['records'])):
-        return quick
-    store._passage_index = None  # its memory is not needed twice
-    try:
-        whole = store.context_for(harness, topic, project=project, budget_chars=room, deadline=deadline)
-        if whole['records']:
-            return whole
-    except ContextDeadlineExceeded:
-        if not quick['records']:
-            raise
-    # The first answer waited for the second search: a note in it may have changed or turned private.
-    quick['records'] = store._eligible(project=project, records=quick['records'])[0]
-    return quick
-
+    return store.context_for(harness, topic, project=project, budget_chars=room, deadline=deadline)
 
 
 # The opening frames each section with a bare line: [source], [Related source: ...],

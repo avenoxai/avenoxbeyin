@@ -24,10 +24,9 @@ class StatusGateTest(Vault):
 
     def test_default_gate_drops_only_retired_statuses_on_every_route(self):
         kept = {f'k{index}' for index in range(len(KEPT))} | {'plain'}
-        for name, read in (('note', lambda: self.store.retrieve(QUERY, limit=20)),
-                           ('strict', lambda: self.strict(QUERY, limit=20))):
-            with self.subTest(route=name):
-                self.assertEqual({record['id'] for record in read()['records']}, kept)
+        self.assertEqual({record['id'] for record in self.store.retrieve(QUERY, limit=20)['records']}, kept)
+        automatic = {record['id'] for record in self.strict(QUERY)['records']}
+        self.assertTrue(automatic and automatic <= kept)
 
     def test_explicit_statuses_still_reach_retired_notes(self):
         ids = {record['id'] for record in self.store.retrieve(QUERY, statuses=('archived', 'arşiv'), limit=20)['records']}

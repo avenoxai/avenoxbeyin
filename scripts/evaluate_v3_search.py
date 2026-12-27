@@ -161,10 +161,10 @@ def evaluate_mode(store, cases: List[Dict[str, Any]], mode: str, limit: int = 10
             res = store.context_for("claude", query, explicit=True, term_dictionary=True, limit=limit, **options)
             records = res.get("records", [])
         elif mode == "non_strict":
-            res = store._retrieve(query, limit=limit, strict=False, **options)
+            res = store.retrieve(query, limit=limit, strict=False, **options)
             records = res.get("records", [])
         elif mode == "strict":
-            res = store._retrieve(query, limit=limit, strict=True, **options)
+            res = store.retrieve(query, limit=limit, strict=True, **options)
             records = res.get("records", [])
         elif mode == "non_strict_no_daily":
             # Control for the reranker: the same candidate pool minus the sources the hook's

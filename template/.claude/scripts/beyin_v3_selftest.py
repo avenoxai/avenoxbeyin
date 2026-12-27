@@ -151,7 +151,7 @@ def run_selftest(vault, state, questions_path=None, limit=5, audience="internal"
                                         audience=audience, limit=limit, budget_chars=budget,
                                         explicit=True, share=share, term_dictionary=True)
             return context["records"], context.sources
-        return store.candidates(query, audience=audience, limit=limit, due_tiebreak=True), ()
+        return store.candidates(query, audience=audience, limit=limit), ()
 
     truncated = 0
     for q in questions:
