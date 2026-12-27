@@ -103,7 +103,7 @@ def _stamp(value):
     if not isinstance(value, str) or not value:
         return None
     try:
-        moment = datetime.fromisoformat(value[:-1] + '+00:00' if value.endswith('Z') else value)
+        moment = datetime.fromisoformat(value)
     except ValueError:
         return None
     return moment.timestamp() if moment.tzinfo is not None else None
@@ -121,13 +121,7 @@ def _tail(raw):
         if not stat.S_ISREG(info.st_mode) or getattr(info, 'st_reparse_tag', 0):
             return None
         flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
-        fd = os.open(path, flags)
-        try:
-            handle = os.fdopen(fd, 'rb')
-        except BaseException:
-            os.close(fd)
-            raise
-        with handle:
+        with os.fdopen(os.open(path, flags), 'rb') as handle:
             opened = os.fstat(handle.fileno())
             if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
                 return None
@@ -221,10 +215,8 @@ def turn_commands(lines):
         for block in content:
             if isinstance(block, dict) and block.get('type') == 'tool_result' and block.get('tool_use_id') in ids:
                 finished.setdefault(block['tool_use_id'], moment)
-    found = [(moment, finished[tool], command, cwd, powershell)
-             for tool, moment, command, cwd, powershell in calls if tool in finished]
-    found.reverse()
-    return found
+    return [(moment, finished[tool], command, cwd, powershell)
+            for tool, moment, command, cwd, powershell in reversed(calls) if tool in finished]
 
 
 def antigravity_arg(value, *, prefix=False):
@@ -274,17 +266,10 @@ def antigravity_turn_commands(lines, *, powershell=None):
     calls = []
     next_planner = None
     latest_after = None
-    for index in range(len(lines) - 1, -1, -1):
-        line = lines[index]
-        if not line or not line.strip():
+    for line in reversed(lines):
+        if (next_planner is not None
+                and b'PLANNER_RESPONSE' not in line and b'USER_INPUT' not in line and b'CHECKPOINT' not in line):
             continue
-        if next_planner is not None:
-            if isinstance(line, bytes):
-                if b'PLANNER_RESPONSE' not in line and b'USER_INPUT' not in line and b'CHECKPOINT' not in line:
-                    continue
-            elif isinstance(line, str):
-                if 'PLANNER_RESPONSE' not in line and 'USER_INPUT' not in line and 'CHECKPOINT' not in line:
-                    continue
         try:
             row = json.loads(line)
         except ValueError:
@@ -412,18 +397,23 @@ class _Probe:
         anchor = Path(*resolved.parts[:len(self.root.parts)])
         return anchor == self.root or os.path.samefile(anchor, self.root)
 
-    def relative(self, path):
-        """The vault-relative Markdown source this path names, or None (outside, link, dot folder)."""
+    def _inside(self, path):
+        """This path resolved, or None for a link and anything outside the vault."""
         try:
-            if other_share(path, self.root):
-                return None
-            if path.is_symlink():
+            if other_share(path, self.root) or path.is_symlink():
                 return None
             resolved = path.resolve()
             key = self._key(resolved)
-            if not key.startswith(self.key + '/') or not self._same_root(resolved):
-                return None
+            if (key == self.key or key.startswith(self.key + '/')) and self._same_root(resolved):
+                return resolved
         except (OSError, RuntimeError, ValueError):
+            pass
+        return None
+
+    def relative(self, path):
+        """The vault-relative Markdown source this path names, or None (outside, link, dot folder)."""
+        resolved = self._inside(path)
+        if resolved is None:
             return None
         parts = resolved.parts[len(self.root.parts):]
         if not parts or any(part.startswith('.') for part in parts) or not parts[-1].casefold().endswith('.md'):
@@ -485,7 +475,7 @@ class _Probe:
         A note can be named `[Taslak] plan.md`: a path that exists as written is that note."""
         if not _GLOB.search(path.name):
             return [path]
-        if self.stats >= MAX_STATS or self.relative_dir(path.parent) is None:
+        if self.stats >= MAX_STATS or self._inside(path.parent) is None:
             return []
         self.stats += 1
         matches = [path] if os.path.lexists(path) else []
@@ -502,20 +492,6 @@ class _Probe:
         except (OSError, ValueError):
             return matches
         return sorted(matches)
-
-    def relative_dir(self, path):
-        try:
-            if other_share(path, self.root):
-                return None
-            if path.is_symlink():
-                return None
-            resolved = path.resolve()
-            key = self._key(resolved)
-            if (key == self.key or key.startswith(self.key + '/')) and self._same_root(resolved):
-                return key
-        except (OSError, RuntimeError, ValueError):
-            pass
-        return None
 
     def listed(self, path):
         """The vault-relative spelling the directory listing gives a changed file, or None.
@@ -550,12 +526,7 @@ class _Probe:
 def _paths(token, bases, powershell=False):
     if os.name == 'nt' and not powershell:
         token = msys_drive(token)
-    variants = [token]
-    for form in ('NFC', 'NFD'):
-        other = unicodedata.normalize(form, token)
-        if other not in variants:
-            variants.append(other)
-    for text in variants:
+    for text in dict.fromkeys((token, unicodedata.normalize('NFC', token), unicodedata.normalize('NFD', token))):
         path = Path(os.path.expanduser(text) if text.startswith('~') else text)
         if path.is_absolute():
             yield path
