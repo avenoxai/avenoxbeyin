@@ -117,7 +117,7 @@ Komutun sonucu:
 | `within_limit`, `compacted`, `off` (sınır kapalı) | Bir şey yapma |
 | `dry_run`, `planned` | Yalnız önizleme, hiçbir şey yazılmadı |
 | `needs_rewrite` | Taşınacak eski kayıt yok ya da yetmedi. Çıktıda `"backup": "written"` veya `"exists"` varsa tam metin arşivdedir, dosyayı sınır içinde yeniden yaz. `"planned"` ise yedek henüz yoktur; önce komutu `--dry-run` olmadan çalıştır |
-| `deferred_active_sessions` | Kartlar çalışan oturumlara ait, taşınmadı ve yedeklenmedi. Oturumlar kapanınca yeniden çalıştır |
+| `deferred_active_sessions` | Kartlar süren oturumlara ait ya da son iki saatte yazılmış; taşınmadı ve yedeklenmedi. Sonra yeniden çalıştır |
 | `conflict` | Dosya o sırada değişti. Yeniden çalıştır |
 | `needs_attention` | Yazılamayan ya da okunamayan bir şey var, kart yerinde kaldı; öbür dosya yine işlenir. Dosya başka bir programda açık olabilir ya da çözülmemiş Git çakışması taşıyabilir. Çıktıdaki nedeni düzelt, yeniden çalıştır |
 

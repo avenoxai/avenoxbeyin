@@ -1017,7 +1017,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertEqual(report['recommendations'], [])
 
     def test_a_day_written_with_one_digit_dates_a_task_and_a_note(self):
-        for raw in ('5.12.2026', '05.12.2026', '5/12/2026', '5-12-2026', '2026/12/05', '2026-12-05'):
+        for raw in ('5.12.2026', 'Cumartesi 05.12.2026', '05 12 2026', '(05.12.2026)', '05.12.2026', '5/12/2026', '5-12-2026', '2026/12/05', '2026-12-05'):
             with self.subTest(raw=raw):
                 self.assertEqual(triage_module._parse_timestamp(raw), datetime(2026, 12, 5).timestamp())
         for raw in ('32.12.2026', '12/31/2026', '5.12.26'):

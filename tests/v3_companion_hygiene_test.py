@@ -896,7 +896,7 @@ class HumanOutputTest(unittest.TestCase):
         deferred = self.entry.human_result({'status': 'deferred_active_sessions', 'files': {
             'Last-Session.md': {'status': 'deferred_active_sessions', 'chars': 3600, 'limit': 3000,
                                 'protected_cards': 3}}}, 'companion-compact')
-        self.assertIn('Last-Session.md: taşınabilir içerik yok; kartlar çalışan oturumlara ait (3 kart), oturumlar kapanınca arşivlenecek.', deferred)
+        self.assertIn('Last-Session.md: taşınabilir içerik yok; kartlar süren oturumlara ait ya da son iki saatte yazılmış (3 kart). Sonra yeniden çalıştırınca arşivlenecek.', deferred)
         for status in ('planned', 'compacted'):
             mixed = self.entry.human_result({'status': status, 'files': {
                 'Last-Session.md': {'status': status, 'chars': 4200, 'chars_after': 3800, 'limit': 3000,

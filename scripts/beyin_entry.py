@@ -1714,15 +1714,16 @@ def human_result(result, command, installed_version=None, *, brief=False):
                              (' olacak' if entry['status'] == 'planned' else '') + ', ' + str(entry.get('moved_chars')) +
                              ' karakter arşive ' + ('taşınacak' if entry['status'] == 'planned' else 'taşındı') + '.')
                 if entry.get('protected_cards'):
-                    lines.append(name + ': çalışan oturumlara ait ' + str(entry['protected_cards']) +
-                                 ' kart korunuyor. Arşivlemek için oturumların kapanmasını bekle.')
+                    lines.append(name + ': ' + str(entry['protected_cards']) + ' kart korunuyor: süren bir oturumun ya da son iki saatin. '
+                                 'Sonra yeniden çalıştırınca arşivlenir.')
                 elif not entry.get('within_limit_after'):
                     lines.append(name + ' hala sınırın (' + str(entry.get('limit')) + ') üstünde' + rewrite_note(entry))
             elif entry.get('status') == 'needs_rewrite':
                 lines.append(name + ': taşınacak tarihli eski kayıt yok' + rewrite_note(entry))
             elif entry.get('status') == 'deferred_active_sessions':
                 cards = f' ({entry["protected_cards"]} kart)' if entry.get('protected_cards') else ''
-                lines.append(name + ': taşınabilir içerik yok; kartlar çalışan oturumlara ait' + cards + ', oturumlar kapanınca arşivlenecek.')
+                lines.append(name + ': taşınabilir içerik yok; kartlar süren oturumlara ait ya da son iki saatte yazılmış' + cards +
+                             '. Sonra yeniden çalıştırınca arşivlenecek.')
             elif entry.get('status') == 'needs_attention':
                 lines.append(name + ': ' + str(entry.get('reason', 'kontrol gerekiyor')) + '.')
             elif entry.get('status') in unchanged:

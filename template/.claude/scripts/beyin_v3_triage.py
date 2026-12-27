@@ -92,7 +92,9 @@ def _parse_timestamp(val: str) -> float | None:
             return dt.replace(tzinfo=timezone.utc).timestamp() if dt.tzinfo is None else dt.timestamp()
         except ValueError:
             return None
-    match = DATE_PATTERN.match(iso_date_text(val_str) or '')  # 5.12.2026 too, as sync reads it
+    # A weekday or a bracket may stand before the day, and blanks between its parts.
+    day = re.search(r'\d{1,2}[-/. ]\d{1,2}[-/. ]\d{4}|\d{4}/\d{2}/\d{2}', val_str)
+    match = DATE_PATTERN.match(iso_date_text(val_str) or day and iso_date_text(day[0].replace(' ', '.')) or '')
     if not match:
         return None
 

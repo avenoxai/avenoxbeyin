@@ -2130,7 +2130,7 @@ class CheckpointTest(unittest.TestCase):
         self.assertEqual(entry["protected_cards"], 2)
         self.assertEqual(
             entry["reason"],
-            "Taşınabilir içerik yok; kartlar çalışan oturumlara ait, oturumlar kapanınca arşivlenecek.",
+            "Taşınabilir içerik yok; kartlar süren oturumlara ait ya da son iki saatte yazılmış, sonra arşivlenecek.",
         )
 
         # When a third active session joins and Last-Session already has a pointer-only history section,

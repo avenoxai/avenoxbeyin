@@ -1634,7 +1634,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             deferred_cards = _deferred_active_cards(text, name, limit, active_keys, protected_owners, now)
             if deferred_cards:
                 files[name] = dict(report, status='deferred_active_sessions', protected_cards=deferred_cards,
-                                   reason='Taşınabilir içerik yok; kartlar çalışan oturumlara ait, oturumlar kapanınca arşivlenecek.')
+                                   reason='Taşınabilir içerik yok; kartlar süren oturumlara ait ya da son iki saatte yazılmış, sonra arşivlenecek.')
                 continue  # No move or backup, so an old archive need not even be read.
             backup = text
         else:

@@ -1503,8 +1503,9 @@ def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=Non
         for pattern in patterns:
             spans = [(start, stop, '[REDACTED]') for start, stop in _secret_spans(pattern, result)
                      if not (preserve_status and pattern is _ASSIGNMENT and _is_status_line(result, start, stop))]
-            result, matches = _restore_original(result, spans, collect)
-            count += matches
+            if spans:
+                result, matches = _restore_original(result, spans, collect)
+                count += matches
         return result, count
     # Normalization can remove a regex boundary (x + Cf + sk-...), so the raw matches count too: the
     # union of the original spans is masked.
